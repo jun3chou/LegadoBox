@@ -445,6 +445,65 @@ func TestLegadoShelfAPI(t *testing.T) {
 	}
 }
 
+func TestBookAutoImportAndFallback(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	origFn := runLocalBookImportFn
+	defer func() { runLocalBookImportFn = origFn }()
+
+	// 1. Auto-import succeeds
+	runLocalBookImportFn = func(r string) ImportResult {
+		return ImportResult{AutoImported: true, ImportedCount: 1, Detail: `{"ok":true,"imported":1}`}
+	}
+	res := postMultipartFile(t, ts.URL+"/api/books?target=legado", "demo.epub", []byte("epub-data"))
+	if res["ok"] != true || res["autoImported"] != true {
+		t.Fatalf("expected autoImported=true, got %v", res)
+	}
+
+	// 2. Auto-import falls back gracefully when worker fails / protocol changes
+	runLocalBookImportFn = func(r string) ImportResult {
+		return ImportResult{
+			AutoImported:   false,
+			FallbackReason: "自动解析未成功，请在开源阅读手动点击「导入 → USB 导入」",
+			Detail:         "worker error: unknown op",
+		}
+	}
+	res2 := postMultipartFile(t, ts.URL+"/api/books?target=legado", "fallback.txt", []byte("txt-data"))
+	if res2["ok"] != true || res2["autoImported"] != false || res2["fallbackReason"] == "" {
+		t.Fatalf("expected graceful fallback, got %v", res2)
+	}
+	// File must still exist in inbox/books for manual USB import
+	if _, err := os.Stat(filepath.Join(root, "kindle-legado", "inbox", "books", "fallback.txt")); err != nil {
+		t.Fatalf("expected fallback.txt to remain in inbox/books: %v", err)
+	}
+
+	// 3. Retry endpoint
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/books/import", nil)
+	retryResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/books/import: %v", err)
+	}
+	defer retryResp.Body.Close()
+	var retryData map[string]any
+	if err := json.NewDecoder(retryResp.Body).Decode(&retryData); err != nil {
+		t.Fatalf("decode retry: %v", err)
+	}
+	if retryData["ok"] != true || retryData["autoImported"] != false {
+		t.Fatalf("unexpected retry response: %v", retryData)
+	}
+
+	// 4. parseWorkerImportResponse sanity
+	if parsed, err := parseWorkerImportResponse([]byte("{\"ok\":true,\"imported\":2}\n")); err != nil || !parsed.AutoImported || parsed.ImportedCount != 2 {
+		t.Fatalf("parseWorkerImportResponse failed: %+v err=%v", parsed, err)
+	}
+	if _, err := parseWorkerImportResponse([]byte(`{"error":"bad request"}`)); err == nil {
+		t.Fatalf("expected error from worker error JSON")
+	}
+}
+
 func postMultipartFile(t *testing.T, url, filename string, data []byte) map[string]any {
 	t.Helper()
 	resp := postRawMultipart(t, url, filename, data)

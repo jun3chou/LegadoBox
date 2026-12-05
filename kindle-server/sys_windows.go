@@ -83,3 +83,10 @@ func platformWlanIP() string {
 }
 
 func platformShowQR(_, _ string) {}
+
+func platformImportLocalBooks(_ string) ImportResult {
+	return ImportResult{
+		AutoImported:   false,
+		FallbackReason: "Windows 本地预览不支持调用 Kindle 原生解析器，文件已放入待导入书箱",
+	}
+}

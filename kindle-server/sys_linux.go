@@ -4,6 +4,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -11,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func platformDiskUsage(path string) (uint64, uint64, error) {
@@ -297,4 +301,81 @@ func platformShowQR(pngPath, urlStr string) {
 		qrY = 0
 	}
 	_ = exec.Command("eips", "-g", pngPath, "-x", strconv.Itoa(qrX), "-y", strconv.Itoa(qrY)).Run()
+}
+
+func platformImportLocalBooks(root string) ImportResult {
+	const fallbackMsg = "自动解析未成功（可能因开源阅读版本更新导致接口变化），文件已保留在待导入书箱，请手动在开源阅读点击「导入 → USB 导入」"
+	if isLegadoRunningFn() {
+		return ImportResult{
+			AutoImported:   false,
+			FallbackReason: "开源阅读正在运行，已放入待导入书箱，请在开源阅读点击「导入 → USB 导入」",
+		}
+	}
+
+	arch := "kindlepw2"
+	if fileExists("/lib/ld-linux-armhf.so.3") {
+		arch = "kindlehf"
+	}
+	srcWorker := filepath.Join(root, "kindle-legado", "bin", arch, "kindle-worker")
+	if !fileExists(srcWorker) {
+		return ImportResult{
+			AutoImported:   false,
+			FallbackReason: "未找到 kindle-worker 解析程序，已放入待导入书箱，请手动在开源阅读点击「导入 → USB 导入」",
+			Detail:         "missing " + srcWorker,
+		}
+	}
+
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	booksDir := filepath.Join(root, "kindle-legado", "data", "books")
+	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	inboxBooksDir := filepath.Join(inboxDir, "books")
+	for _, d := range []string{stateDir, booksDir, progressDir, inboxBooksDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}
+		}
+	}
+
+	tmpWorker := "/tmp/legado-box-worker"
+	if err := copyFile(srcWorker, tmpWorker, 0o700); err != nil {
+		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}
+	}
+	defer os.Remove(tmpWorker)
+
+	reqBytes, _ := json.Marshal(map[string]string{
+		"op":    "import_local_books",
+		"inbox": inboxBooksDir,
+	})
+	reqBytes = append(reqBytes, '\n')
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, tmpWorker, stateDir)
+	cmd.Env = append(os.Environ(),
+		"KL_LOCAL_BOOKS="+booksDir,
+		"KL_PROGRESS="+progressDir,
+		"KL_INBOX="+inboxDir,
+	)
+	cmd.Stdin = bytes.NewReader(reqBytes)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	err := cmd.Run()
+	log.Printf("kindle-worker import_local_books err=%v stdout=%q stderr=%q", err, truncateStr(stdout.String(), 300), truncateStr(stderr.String(), 300))
+	if err != nil {
+		detail := err.Error()
+		if s := truncateStr(stderr.String(), 120); s != "" {
+			detail += ": " + s
+		}
+		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: detail}
+	}
+
+	res, parseErr := parseWorkerImportResponse(stdout.Bytes())
+	if parseErr != nil {
+		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: parseErr.Error()}
+	}
+	return res
 }

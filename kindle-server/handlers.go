@@ -71,6 +71,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/show-qr", a.handleShowQR)
 	mux.HandleFunc("/api/mode", a.handleMode)
 	mux.HandleFunc("/api/books", a.handleBooks)
+	mux.HandleFunc("/api/books/import", a.handleBooksImport)
 	mux.HandleFunc("/api/books/download", a.handleBookDownload)
 	mux.HandleFunc("/api/shelf", a.handleShelf)
 	mux.HandleFunc("/api/shelf/cover", a.handleShelfCover)
@@ -255,13 +256,25 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("保存文件失败: %v", err))
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"ok":       true,
 			"target":   target,
 			"fileName": safeName,
 			"size":     written,
 			"path":     filepath.ToSlash(dstPath),
-		})
+		}
+		if target == "legado" && r.URL.Query().Get("autoImport") != "0" {
+			imp := a.runAutoImport()
+			resp["autoImported"] = imp.AutoImported
+			resp["importedCount"] = imp.ImportedCount
+			if imp.FallbackReason != "" {
+				resp["fallbackReason"] = imp.FallbackReason
+			}
+			if imp.Detail != "" {
+				resp["importDetail"] = imp.Detail
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
 	case http.MethodDelete:
 		a.touchActivity()
 		target := r.URL.Query().Get("target")
@@ -320,6 +333,26 @@ func (a *App) handleBookDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
 	http.ServeFile(w, r, p)
+}
+
+func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	imp := a.runAutoImport()
+	inboxCount := len(listBooksInDir(filepath.Join(a.root, "kindle-legado", "inbox", "books"), false))
+	shelfCount := len(ReadLegadoShelf(a.root))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"autoImported":    imp.AutoImported,
+		"importedCount":   imp.ImportedCount,
+		"fallbackReason":  imp.FallbackReason,
+		"detail":          imp.Detail,
+		"shelfCount":      shelfCount,
+		"inboxBooksCount": inboxCount,
+	})
 }
 
 func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {

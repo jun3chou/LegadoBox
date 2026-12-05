@@ -483,6 +483,13 @@
   .toast.is-open { opacity: 1; transform: translateY(0) scale(1); }
   .toast.err { background: var(--err); color: #fff; }
   .toast.ok { background: #16a34a; color: #fff; }
+  .toast.warn { background: #d97706; color: #fff; }
+  .inbox-warn {
+    padding: 10px 12px; border-radius: 12px; margin-bottom: 10px;
+    background: var(--warn-soft); color: var(--warn);
+    font-size: 13px; display: none; align-items: center; gap: 8px;
+  }
+  .inbox-warn.is-open { display: flex; }
 
   .empty { text-align: center; padding: 22px 10px; color: var(--muted); font-size: 13px; }
 </style>
@@ -689,7 +696,7 @@
           <div class="dropzone" id="bookDrop" style="margin-top:16px;padding:20px 14px" onclick="document.getElementById('bookInput').click()">
             <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <div class="dropzone-title">拖入或点击上传电子书到开源阅读</div>
-            <div class="dropzone-sub">TXT · EPUB（传完在书架点「导入 → USB 导入」）</div>
+            <div class="dropzone-sub">TXT · EPUB · 上传后自动解析入书架</div>
           </div>
           <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf" onchange="handleBookFiles(this.files)">
 
@@ -702,7 +709,14 @@
         <div class="card" id="inboxCard" style="display:none">
           <div class="card-head">
             <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>待导入书箱</span>
-            <span class="chip" id="booksListCount">0 本</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="chip" id="booksListCount">0 本</span>
+              <button class="btn btn-soft btn-sm" id="retryImportBtn" onclick="retryInboxImport()">重试解析</button>
+            </div>
+          </div>
+          <div class="inbox-warn" id="inboxWarn">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span id="inboxWarnText">自动解析未成功，请在开源阅读点击「导入 → USB 导入」</span>
           </div>
           <div class="list" id="booksList"></div>
         </div>
@@ -1245,15 +1259,52 @@ async function handleBookFiles(files) {
   if (!files?.length || S.isBusy) return;
   S.isBusy = true;
   let ok = 0;
+  let lastRes = null;
   try {
-    for (const f of files) {
-      await xhrPost('/api/books?target=legado', f, 'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar');
+    const arr = Array.from(files);
+    for (let i = 0; i < arr.length; i++) {
+      const auto = (i === arr.length - 1) ? '1' : '0';
+      if (auto === '1') {
+        document.getElementById('bookProgName').textContent = '上传并解析入书架…';
+      }
+      lastRes = await xhrPost('/api/books?target=legado&autoImport=' + auto, arr[i], 'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar');
       ok++;
     }
-    toast(`已传至待导入书箱 (${ok} 本)`, 'ok');
+    const warnEl = document.getElementById('inboxWarn');
+    if (lastRes && lastRes.autoImported) {
+      warnEl.classList.remove('is-open');
+      toast(`已自动解析并加入书架 (${ok} 本)`, 'ok');
+    } else {
+      const reason = lastRes?.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
+      document.getElementById('inboxWarnText').textContent = reason;
+      warnEl.classList.add('is-open');
+      toast(reason, 'warn');
+    }
     loadBooks(); refreshStatus();
   } catch (e) { toast(e.message, 'err'); }
   finally { S.isBusy = false; document.getElementById('bookInput').value = ''; }
+}
+async function retryInboxImport() {
+  if (S.isBusy) return;
+  S.isBusy = true;
+  const btn = document.getElementById('retryImportBtn');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/books/import', { method: 'POST' });
+    const d = await r.json();
+    const warnEl = document.getElementById('inboxWarn');
+    if (d.autoImported) {
+      warnEl.classList.remove('is-open');
+      toast('已自动解析并加入书架', 'ok');
+    } else {
+      const reason = d.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
+      document.getElementById('inboxWarnText').textContent = reason;
+      warnEl.classList.add('is-open');
+      toast(reason, 'warn');
+    }
+    loadBooks(); refreshStatus();
+  } catch (e) { toast('请求失败: ' + e.message, 'err'); }
+  finally { S.isBusy = false; btn.disabled = false; }
 }
 function deleteBook(name) {
   openConfirm('删除待导入文件', `确定要删除「${name}」吗？`, '删除', true, async () => {
