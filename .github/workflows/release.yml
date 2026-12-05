@@ -1,0 +1,59 @@
+name: Release LegadoBox
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Run unit tests
+        working-directory: kindle-server
+        run: go test -count=1 ./...
+
+      - name: Build ARM32 static binary and package zip
+        run: |
+          TAG="${GITHUB_REF_NAME:-v2.0.0}"
+          VER="${TAG#v}"
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VER=${VER}" >> "$GITHUB_ENV"
+          mkdir -p dist
+          (
+            cd kindle-server
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build \
+              -trimpath \
+              -ldflags="-s -w -X main.AppVersion=${VER}" \
+              -o kindle-pkg/legado-box/bin/legado-box .
+            chmod +x kindle-pkg/legado-box/bin/legado-box kindle-pkg/legado-box/start.sh kindle-pkg/documents/LegadoBox.sh
+            (
+              cd kindle-pkg
+              zip -r -9 "../../dist/legado-box-kindle-${TAG}.zip" .
+            )
+          )
+          (
+            cd dist
+            sha256sum "legado-box-kindle-${TAG}.zip" > "legado-box-kindle-${TAG}.zip.sha256"
+          )
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/legado-box-kindle-${{ env.TAG }}.zip
+            dist/legado-box-kindle-${{ env.TAG }}.zip.sha256
+          generate_release_notes: true
