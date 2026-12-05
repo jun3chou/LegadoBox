@@ -3,6 +3,7 @@
 package main
 
 import (
+	"log"
 	"net"
 	"runtime"
 	"syscall"
@@ -38,7 +39,10 @@ func platformIsLegadoRunning() bool {
 
 func platformTelemetry() SystemTelemetry {
 	return SystemTelemetry{
-		Model:            "Kindle (Local Preview)",
+		Model:            "Kindle Paperwhite 5 (本地预览)",
+		ModelFamily:      "paperwhite",
+		ModelCode:        "PW5",
+		Hardware:         "Local Preview",
 		Firmware:         "Kindle 5.20.2",
 		Kernel:           runtime.GOOS + "/" + runtime.GOARCH,
 		Screen:           "1072x1448",
@@ -50,11 +54,12 @@ func platformTelemetry() SystemTelemetry {
 		BatteryStatus:    "Discharging",
 		BatteryTempC:     28.5,
 		BatteryVoltageMv: 3980,
+		Frontlight:       12,
+		FrontlightWarmth: 6,
 		WifiSsid:         "LocalWiFi",
 		WifiSignalDbm:    -52,
 		WifiQuality:      58,
 		IP:               platformWlanIP(),
-		MdnsHost:         "legado.local",
 	}
 }
 
@@ -89,4 +94,9 @@ func platformImportLocalBooks(_ string) ImportResult {
 		AutoImported:   false,
 		FallbackReason: "Windows 本地预览不支持调用 Kindle 原生解析器，文件已放入待导入书箱",
 	}
+}
+
+func platformRestartSelf(_, mode string) error {
+	log.Printf("Windows preview: skipping self-restart (mode=%s)", mode)
+	return nil
 }

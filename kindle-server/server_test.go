@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -54,48 +55,6 @@ func TestUDPDiscovery(t *testing.T) {
 	}
 	if resp.Magic != DiscoverMagicResp || resp.Nonce != "abc123" || resp.LegadoVersion != "0.2.0" || resp.Port != 18951 {
 		t.Fatalf("unexpected discovery reply: %+v", resp)
-	}
-}
-
-func TestMDNSResponse(t *testing.T) {
-	var q bytes.Buffer
-	var hdr [12]byte
-	binary.BigEndian.PutUint16(hdr[4:6], 1) // QDCOUNT=1
-	q.Write(hdr[:])
-	writeDNSName(&q, "kindle.local")
-	var qtail [4]byte
-	binary.BigEndian.PutUint16(qtail[0:2], 1) // QTYPE=A
-	binary.BigEndian.PutUint16(qtail[2:4], 1) // QCLASS=IN
-	q.Write(qtail[:])
-
-	ip := net.ParseIP("192.168.31.150").To4()
-	resp, ok := buildMDNSResponseIfMatched(q.Bytes(), []string{"legado.local", "kindle.local"}, ip)
-	if !ok {
-		t.Fatalf("expected mDNS match for kindle.local")
-	}
-	if len(resp) < 16 || binary.BigEndian.Uint16(resp[2:4]) != 0x8400 || binary.BigEndian.Uint16(resp[6:8]) != 1 {
-		t.Fatalf("unexpected mDNS response header: %x", resp[:12])
-	}
-	if !bytes.Equal(resp[len(resp)-4:], []byte{192, 168, 31, 150}) {
-		t.Fatalf("expected trailing IPv4 192.168.31.150, got %v", resp[len(resp)-4:])
-	}
-
-	// legado.local query
-	var qLegado bytes.Buffer
-	qLegado.Write(hdr[:])
-	writeDNSName(&qLegado, "legado.local")
-	qLegado.Write(qtail[:])
-	if _, ok := buildMDNSResponseIfMatched(qLegado.Bytes(), []string{"legado.local", "kindle.local"}, ip); !ok {
-		t.Fatalf("expected mDNS match for legado.local")
-	}
-
-	// Non-matching hostname ignored
-	var qOther bytes.Buffer
-	qOther.Write(hdr[:])
-	writeDNSName(&qOther, "printer.local")
-	qOther.Write(qtail[:])
-	if _, ok := buildMDNSResponseIfMatched(qOther.Bytes(), []string{"legado.local", "kindle.local"}, ip); ok {
-		t.Fatalf("expected no match for printer.local")
 	}
 }
 
@@ -273,20 +232,33 @@ func TestWallpapersFontsBackupAndMode(t *testing.T) {
 	var st StatusResponse
 	_ = json.NewDecoder(modeResp.Body).Decode(&st)
 	modeResp.Body.Close()
-	if st.Mode != "daemon" || st.Version != "2.0.0" || st.WallpapersCount != 1 || st.CustomFontsCount != 1 {
+	if st.Mode != "daemon" || st.Version != AppVersion || st.WallpapersCount != 1 || st.CustomFontsCount != 1 {
 		t.Fatalf("unexpected status after mode switch: %+v", st)
 	}
 
-	// Backup data zip
+	// Backup data zip (GET with Content-Length + HEAD)
 	bkResp, err := http.Get(ts.URL + "/api/backup-data")
 	if err != nil {
 		t.Fatalf("GET /api/backup-data: %v", err)
 	}
+	bkCL := bkResp.Header.Get("Content-Length")
 	bkBytes, _ := io.ReadAll(bkResp.Body)
 	bkResp.Body.Close()
+	if bkResp.StatusCode != http.StatusOK || bkCL == "" || len(bkBytes) == 0 || strconv.Itoa(len(bkBytes)) != bkCL {
+		t.Fatalf("unexpected backup response: status=%d cl=%q len=%d", bkResp.StatusCode, bkCL, len(bkBytes))
+	}
 	zr, err := zip.NewReader(bytes.NewReader(bkBytes), int64(len(bkBytes)))
 	if err != nil || len(zr.File) == 0 {
 		t.Fatalf("invalid backup zip: err=%v files=%d", err, len(zr.File))
+	}
+	headResp, err := http.Head(ts.URL + "/api/backup-data")
+	if err != nil {
+		t.Fatalf("HEAD /api/backup-data: %v", err)
+	}
+	headCL := headResp.Header.Get("Content-Length")
+	headResp.Body.Close()
+	if headResp.StatusCode != http.StatusOK || headCL == "" || headCL == "0" {
+		t.Fatalf("unexpected HEAD /api/backup-data response: status=%d cl=%q", headResp.StatusCode, headCL)
 	}
 }
 
@@ -551,6 +523,176 @@ func TestCleanupImportedInboxBooks(t *testing.T) {
 	}
 }
 
+func TestResolveKindleModel(t *testing.T) {
+	cases := []struct {
+		serial   string
+		rawModel string
+		screen   string
+		wantName string
+		wantFam  string
+	}{
+		{"G001PX1234567890", "MediaTek MT8110", "1236x1648", "Kindle Paperwhite 5 (11代)", "paperwhite"},
+		{"G6G3KM1234567890", "MT811 Bellatrix device", "1072x1448", "Kindle 青春版 (2024)", "basic"},
+		{"G000WL1234567890", "Freescale i.MX7D", "1264x1680", "Kindle Oasis 3", "oasis"},
+		{"G0923L1234567890", "Bellatrix", "1860x2480", "Kindle Scribe", "scribe"},
+		{"G003H21234567890", "", "1264x1680", "Kindle Colorsoft", "colorsoft"},
+		{"B054123456789012", "", "1072x1448", "Kindle Voyage", "voyage"},
+		{"", "Amazon Bellatrix", "1236x1648", "Kindle Paperwhite 5 (11代)", "paperwhite"},
+		{"", "Amazon Bellatrix", "1860x2480", "Kindle Scribe", "scribe"},
+		{"", "Freescale i.MX6SoloLite", "1072x1448", "Kindle", "generic"},
+	}
+	for _, tc := range cases {
+		got := ResolveKindleModel(tc.serial, tc.rawModel, tc.screen)
+		if got.Name != tc.wantName || got.Family != tc.wantFam {
+			t.Fatalf("ResolveKindleModel(%q, %q, %q) = %+v, want name=%q family=%q",
+				tc.serial, tc.rawModel, tc.screen, got, tc.wantName, tc.wantFam)
+		}
+	}
+}
+
+func TestShelfRenameAPI(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	bookHash := "hash001"
+	bookDir := filepath.Join(root, "kindle-legado", "data", "books", bookHash)
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.MkdirAll(bookDir, 0o755)
+
+	shelfJSON := `[{"id":"b1","source":"local-book","bookUrl":"local://hash001","name":"旧书名","author":"作者A","lastOpened":9,"customExtra":"keep-me"}]`
+	shelfPath := filepath.Join(stateDir, "kindle-shelf.json")
+	_ = os.WriteFile(shelfPath, []byte(shelfJSON), 0o644)
+	_ = os.WriteFile(filepath.Join(bookDir, "book.epub"), []byte("epub-bytes"), 0o644)
+
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. Conflict when kindle-legado is running
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return true }
+	reqRun, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/shelf", bytes.NewBufferString(`{"id":"b1","name":"新书名"}`))
+	respRun, err := http.DefaultClient.Do(reqRun)
+	if err != nil {
+		t.Fatalf("PATCH while running: %v", err)
+	}
+	respRun.Body.Close()
+	if respRun.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when running, got %d", respRun.StatusCode)
+	}
+	isLegadoRunningFn = origRunning
+
+	// 2. Empty name -> 400
+	reqEmpty, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/shelf", bytes.NewBufferString(`{"id":"b1","name":"   "}`))
+	respEmpty, _ := http.DefaultClient.Do(reqEmpty)
+	respEmpty.Body.Close()
+	if respEmpty.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 BadRequest on empty name, got %d", respEmpty.StatusCode)
+	}
+
+	// 3. Unknown id -> 404
+	reqMiss, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/shelf", bytes.NewBufferString(`{"id":"nope","name":"新书名"}`))
+	respMiss, _ := http.DefaultClient.Do(reqMiss)
+	respMiss.Body.Close()
+	if respMiss.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 NotFound on missing id, got %d", respMiss.StatusCode)
+	}
+
+	// 4. Valid rename + author update preserves unknown fields and updates download filename
+	reqOK, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/shelf", bytes.NewBufferString(`{"id":"b1","name":"新书名《修订版》","author":"新作者B"}`))
+	respOK, err := http.DefaultClient.Do(reqOK)
+	if err != nil {
+		t.Fatalf("PATCH rename: %v", err)
+	}
+	var patchRes struct {
+		OK   bool      `json:"ok"`
+		Book ShelfBook `json:"book"`
+	}
+	_ = json.NewDecoder(respOK.Body).Decode(&patchRes)
+	respOK.Body.Close()
+	if respOK.StatusCode != http.StatusOK || !patchRes.OK || patchRes.Book.Name != "新书名《修订版》" || patchRes.Book.Author != "新作者B" {
+		t.Fatalf("unexpected PATCH response: status=%d body=%+v", respOK.StatusCode, patchRes)
+	}
+
+	rawAfter, _ := os.ReadFile(shelfPath)
+	if !bytes.Contains(rawAfter, []byte(`"customExtra": "keep-me"`)) {
+		t.Fatalf("expected unknown field customExtra to be preserved: %s", string(rawAfter))
+	}
+
+	dlResp, err := http.Get(ts.URL + "/api/shelf/download?id=b1")
+	if err != nil {
+		t.Fatalf("GET shelf download: %v", err)
+	}
+	cd := dlResp.Header.Get("Content-Disposition")
+	dlResp.Body.Close()
+	if !bytes.Contains([]byte(cd), []byte("新书名《修订版》.epub")) && !bytes.Contains([]byte(cd), []byte("%E6%96%B0%E4%B9%A6%E5%90%8D")) {
+		t.Fatalf("expected Content-Disposition to reflect renamed book, got %q", cd)
+	}
+}
+
+func TestSourcesPatchEnabledAPI(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	initial := `[{"bookSourceUrl":"https://a.example","bookSourceName":"A1","bookSourceGroup":"正版","bookSourceComment":"稳定可用","enabled":true,"customKey":42}]`
+	_ = postMultipartFile(t, ts.URL+"/api/sources?mode=replace", "s.json", []byte(initial))
+
+	// Check comment returned in GET /api/sources
+	getResp, err := http.Get(ts.URL + "/api/sources")
+	if err != nil {
+		t.Fatalf("GET /api/sources: %v", err)
+	}
+	var srcList struct {
+		Items []SourceSummary `json:"items"`
+	}
+	_ = json.NewDecoder(getResp.Body).Decode(&srcList)
+	getResp.Body.Close()
+	if len(srcList.Items) != 1 || srcList.Items[0].Comment != "稳定可用" || !srcList.Items[0].Enabled {
+		t.Fatalf("unexpected source summary: %+v", srcList.Items)
+	}
+
+	// Disable via PATCH
+	reqPatch, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/sources", bytes.NewBufferString(`{"url":"https://a.example","enabled":false}`))
+	patchResp, err := http.DefaultClient.Do(reqPatch)
+	if err != nil {
+		t.Fatalf("PATCH /api/sources: %v", err)
+	}
+	patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 PATCH /api/sources, got %d", patchResp.StatusCode)
+	}
+
+	rawBytes, _ := os.ReadFile(filepath.Join(root, "kindle-legado", "inbox", "sources.json"))
+	if !bytes.Contains(rawBytes, []byte(`"customKey": 42`)) || !bytes.Contains(rawBytes, []byte(`"enabled": false`)) {
+		t.Fatalf("expected enabled=false and customKey preserved: %s", string(rawBytes))
+	}
+}
+
+func TestStatusRecentBookAndUsage(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[{"id":"old","name":"旧书","lastOpened":10},{"id":"top","name":"最近书","lastOpened":99}]`), 0o644)
+
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	defer resp.Body.Close()
+	var st StatusResponse
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if st.RecentBook == nil || st.RecentBook.ID != "top" || st.LegadoUsageBytes == 0 || st.ModelFamily == "" {
+		t.Fatalf("unexpected status recent/usage/family: %+v", st)
+	}
+}
+
 func postMultipartFile(t *testing.T, url, filename string, data []byte) map[string]any {
 	t.Helper()
 	resp := postRawMultipart(t, url, filename, data)
@@ -585,4 +727,760 @@ func postRawMultipart(t *testing.T, url, filename string, data []byte) *http.Res
 		t.Fatalf("http.Post %s: %v", url, err)
 	}
 	return resp
+}
+
+func TestFontFilePreviewAPI(t *testing.T) {
+	root := t.TempDir()
+	fontsDir := filepath.Join(root, "kindle-legado", "fonts")
+	_ = os.MkdirAll(fontsDir, 0o755)
+	_ = os.WriteFile(filepath.Join(fontsDir, "MyFont.ttf"), []byte("ttf-font-bytes"), 0o644)
+	_ = os.WriteFile(filepath.Join(fontsDir, "NotFont.txt"), []byte("secret"), 0o644)
+
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/fonts/file?name=MyFont.ttf")
+	if err != nil {
+		t.Fatalf("GET /api/fonts/file: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ttf-font-bytes" || resp.Header.Get("Content-Type") != "font/ttf" {
+		t.Fatalf("unexpected font file response: status=%d ct=%q body=%q", resp.StatusCode, resp.Header.Get("Content-Type"), string(body))
+	}
+
+	badResp, err := http.Get(ts.URL + "/api/fonts/file?name=NotFont.txt")
+	if err != nil {
+		t.Fatalf("GET /api/fonts/file invalid ext: %v", err)
+	}
+	badResp.Body.Close()
+	if badResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for non-font file, got %d", badResp.StatusCode)
+	}
+}
+
+func buildTestSelfUpdateZip(t *testing.T, includeStart, validARM bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+
+	binData := make([]byte, 32)
+	if validARM {
+		binData[0], binData[1], binData[2], binData[3] = 0x7F, 'E', 'L', 'F'
+		binData[4] = 1
+		binary.LittleEndian.PutUint16(binData[18:20], 40)
+	} else {
+		copy(binData, []byte("not-arm-elf-data-placeholder"))
+	}
+
+	w1, _ := zw.Create("legado-box/bin/legado-box")
+	_, _ = w1.Write(binData)
+
+	if includeStart {
+		w2, _ := zw.Create("legado-box/start.sh")
+		_, _ = w2.Write([]byte("#!/bin/sh\necho new-start\n"))
+	}
+	w3, _ := zw.Create("documents/LegadoBox.sh")
+	_, _ = w3.Write([]byte("#!/bin/sh\necho new-doc\n"))
+
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func TestSelfUpdateCheckAndApply(t *testing.T) {
+	if compareSemver("2.0.0", "2.1.0") >= 0 || compareSemver("v2.1.0", "2.1.0") != 0 || compareSemver("2.2.0", "2.1.9") <= 0 {
+		t.Fatalf("compareSemver logic failed")
+	}
+
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "legado-box", "bin"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "documents"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "legado-box", "bin", "legado-box"), []byte("old-bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "legado-box", "start.sh"), []byte("old-start"), 0o755)
+
+	goodZip := buildTestSelfUpdateZip(t, true, true)
+	goodSha := ComputeSha256Hex(goodZip)
+	badArchZip := buildTestSelfUpdateZip(t, true, false)
+	missingStartZip := buildTestSelfUpdateZip(t, false, true)
+
+	var mockSrv *httptest.Server
+	mockSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + SelfUpdateRepo + "/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"tag_name":"v9.9.9",
+				"body":"1. 修复若干问题",
+				"published_at":"2026-12-05T12:00:00Z",
+				"html_url":"https://github.com/` + SelfUpdateRepo + `/releases/tag/v9.9.9",
+				"assets":[{
+					"name":"legado-box-kindle-v9.9.9.zip",
+					"size":` + strconv.Itoa(len(goodZip)) + `,
+					"browser_download_url":"` + mockSrv.URL + `/dl/legado-box-kindle-v9.9.9.zip",
+					"digest":"sha256:` + goodSha + `"
+				}]
+			}`))
+		case "/dl/legado-box-kindle-v9.9.9.zip":
+			_, _ = w.Write(goodZip)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSrv.Close()
+
+	origAPI := selfUpdateAPIBase
+	origGH := selfUpdateGitHubBase
+	origProxies := selfUpdateProxyPrefixes
+	origRestart := restartSelfFn
+	defer func() {
+		selfUpdateAPIBase = origAPI
+		selfUpdateGitHubBase = origGH
+		selfUpdateProxyPrefixes = origProxies
+		restartSelfFn = origRestart
+	}()
+
+	selfUpdateAPIBase = mockSrv.URL
+	selfUpdateGitHubBase = mockSrv.URL
+	selfUpdateProxyPrefixes = nil
+	restarted := make(chan string, 1)
+	restartSelfFn = func(_ string, mode string) error {
+		restarted <- mode
+		return nil
+	}
+
+	app := NewApp(root, 18951, "daemon", "Kindle", 0)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. Check remote update
+	chkResp, err := http.Get(ts.URL + "/api/self-update/check")
+	if err != nil {
+		t.Fatalf("GET /api/self-update/check: %v", err)
+	}
+	var chk SelfUpdateCheckResult
+	_ = json.NewDecoder(chkResp.Body).Decode(&chk)
+	chkResp.Body.Close()
+	if !chk.OK || !chk.HasUpdate || chk.LatestVersion != "9.9.9" || chk.ExpectedSha256 != goodSha {
+		t.Fatalf("unexpected self-update check: %+v", chk)
+	}
+
+	// 2. Reject invalid ARM binary & missing start.sh on upload
+	badResp1 := postRawMultipart(t, ts.URL+"/api/self-update", "bad.zip", badArchZip)
+	badResp1.Body.Close()
+	if badResp1.StatusCode == http.StatusOK {
+		t.Fatalf("expected non-ARM binary zip to be rejected")
+	}
+	badResp2 := postRawMultipart(t, ts.URL+"/api/self-update", "miss.zip", missingStartZip)
+	badResp2.Body.Close()
+	if badResp2.StatusCode == http.StatusOK {
+		t.Fatalf("expected missing start.sh zip to be rejected")
+	}
+
+	// 3. Apply remote update via /api/self-update/remote
+	remResp, err := http.Post(ts.URL+"/api/self-update/remote", "application/json", bytes.NewBufferString(`{}`))
+	if err != nil {
+		t.Fatalf("POST /api/self-update/remote: %v", err)
+	}
+	var upRes SelfUpdateResult
+	_ = json.NewDecoder(remResp.Body).Decode(&upRes)
+	remResp.Body.Close()
+	if remResp.StatusCode != http.StatusOK || !upRes.OK || !upRes.Restarting {
+		t.Fatalf("unexpected remote self-update result: status=%d res=%+v", remResp.StatusCode, upRes)
+	}
+
+	if b, err := os.ReadFile(filepath.Join(root, "legado-box", "bin", "legado-box.bak")); err != nil || string(b) != "old-bin" {
+		t.Fatalf("expected backup legado-box.bak with old-bin: err=%v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "legado-box", "start.sh")); err != nil || !bytes.Contains(b, []byte("new-start")) {
+		t.Fatalf("expected updated start.sh: err=%v body=%q", err, string(b))
+	}
+
+	select {
+	case m := <-restarted:
+		if m != "daemon" {
+			t.Fatalf("expected restart with mode=daemon, got %q", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected restartSelfFn to be called")
+	}
+}
+
+func TestReadingTime(t *testing.T) {
+	now := time.Date(2026, 12, 5, 22, 10, 0, 0, time.Local)
+
+	// 1. Missing file
+	missingRoot := t.TempDir()
+	rtMissing := ReadLegadoReadingTime(missingRoot, now)
+	if rtMissing.HasData || rtMissing.TodaySec != 0 || rtMissing.TotalSec != 0 {
+		t.Fatalf("expected empty reading time when file missing, got %+v", rtMissing)
+	}
+
+	// 2. Same day equal
+	rtEq := parseReadingTimeBytes([]byte("20261205 1664 1664\n"), now)
+	if !rtEq.HasData || rtEq.Date != "20261205" || rtEq.TodaySec != 1664 || rtEq.TotalSec != 1664 {
+		t.Fatalf("unexpected equal reading time: %+v", rtEq)
+	}
+
+	// 3. Same day ascending and reversed (order-independent min/max)
+	rtAsc := parseReadingTimeBytes([]byte("20261205 900 5400"), now)
+	if !rtAsc.HasData || rtAsc.TodaySec != 900 || rtAsc.TotalSec != 5400 {
+		t.Fatalf("unexpected ascending reading time: %+v", rtAsc)
+	}
+	rtRev := parseReadingTimeBytes([]byte("20261205 5400 900"), now)
+	if !rtRev.HasData || rtRev.TodaySec != 900 || rtRev.TotalSec != 5400 {
+		t.Fatalf("unexpected reversed reading time: %+v", rtRev)
+	}
+
+	// 4. Previous day resets todaySec to 0 while keeping totalSec
+	rtPrev := parseReadingTimeBytes([]byte("20261204 900 5400"), now)
+	if !rtPrev.HasData || rtPrev.Date != "20261204" || rtPrev.TodaySec != 0 || rtPrev.TotalSec != 5400 {
+		t.Fatalf("unexpected previous-day reading time: %+v", rtPrev)
+	}
+
+	// 5. UTF-8 BOM & malformed/negative inputs
+	rtBom := parseReadingTimeBytes([]byte("\xEF\xBB\xBF20261205 600 1200\n"), now)
+	if !rtBom.HasData || rtBom.TodaySec != 600 || rtBom.TotalSec != 1200 {
+		t.Fatalf("unexpected BOM reading time: %+v", rtBom)
+	}
+	for _, bad := range []string{"bad data", "20261205 -1 10", "2026125 10 20", "20261205"} {
+		if got := parseReadingTimeBytes([]byte(bad), now); got.HasData {
+			t.Fatalf("expected malformed input %q to return HasData=false, got %+v", bad, got)
+		}
+	}
+
+	// 6. End-to-end GET /api/status
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatalf("mkdir source-state: %v", err)
+	}
+	todayStr := time.Now().Format("20060102")
+	if err := os.WriteFile(filepath.Join(stateDir, "reading-time"), []byte(todayStr+" 1200 3600\n"), 0o644); err != nil {
+		t.Fatalf("write reading-time: %v", err)
+	}
+
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	defer resp.Body.Close()
+	var st StatusResponse
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+		t.Fatalf("decode /api/status: %v", err)
+	}
+	if !st.ReadingTime.HasData || st.ReadingTime.TodaySec != 1200 || st.ReadingTime.TotalSec != 3600 || st.ReadingTime.Date != todayStr {
+		t.Fatalf("unexpected /api/status readingTime: %+v", st.ReadingTime)
+	}
+}
+
+type syntheticNameEntry struct {
+	pid, eid, lid, nid uint16
+	text               string
+}
+
+func buildSyntheticTTFWithNames(entries []syntheticNameEntry) []byte {
+	var strBuf bytes.Buffer
+	type recMeta struct {
+		pid, eid, lid, nid uint16
+		ln, off            uint16
+	}
+	recs := make([]recMeta, 0, len(entries))
+	for _, e := range entries {
+		off := uint16(strBuf.Len())
+		var raw []byte
+		if e.pid == 3 || e.pid == 0 {
+			for _, r := range []rune(e.text) {
+				var b [2]byte
+				binary.BigEndian.PutUint16(b[:], uint16(r))
+				raw = append(raw, b[:]...)
+			}
+		} else {
+			raw = []byte(e.text)
+		}
+		strBuf.Write(raw)
+		recs = append(recs, recMeta{
+			pid: e.pid, eid: e.eid, lid: e.lid, nid: e.nid,
+			ln: uint16(len(raw)), off: off,
+		})
+	}
+
+	strOffset := uint16(6 + len(recs)*12)
+	var nameTbl bytes.Buffer
+	var tblHdr [6]byte
+	binary.BigEndian.PutUint16(tblHdr[0:2], 0)
+	binary.BigEndian.PutUint16(tblHdr[2:4], uint16(len(recs)))
+	binary.BigEndian.PutUint16(tblHdr[4:6], strOffset)
+	nameTbl.Write(tblHdr[:])
+	for _, r := range recs {
+		var rec [12]byte
+		binary.BigEndian.PutUint16(rec[0:2], r.pid)
+		binary.BigEndian.PutUint16(rec[2:4], r.eid)
+		binary.BigEndian.PutUint16(rec[4:6], r.lid)
+		binary.BigEndian.PutUint16(rec[6:8], r.nid)
+		binary.BigEndian.PutUint16(rec[8:10], r.ln)
+		binary.BigEndian.PutUint16(rec[10:12], r.off)
+		nameTbl.Write(rec[:])
+	}
+	nameTbl.Write(strBuf.Bytes())
+
+	var out bytes.Buffer
+	var sfntHdr [12]byte
+	binary.BigEndian.PutUint32(sfntHdr[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(sfntHdr[4:6], 1)
+	out.Write(sfntHdr[:])
+
+	var dir [16]byte
+	copy(dir[0:4], "name")
+	binary.BigEndian.PutUint32(dir[8:12], 12+16)
+	binary.BigEndian.PutUint32(dir[12:16], uint32(nameTbl.Len()))
+	out.Write(dir[:])
+	out.Write(nameTbl.Bytes())
+	return out.Bytes()
+}
+
+func TestFontDisplayNameParsing(t *testing.T) {
+	root := t.TempDir()
+	fontsDir := filepath.Join(root, "kindle-legado", "fonts")
+	if err := os.MkdirAll(fontsDir, 0o755); err != nil {
+		t.Fatalf("mkdir fonts: %v", err)
+	}
+
+	// 1. Simplified Chinese + English -> Simplified Chinese
+	zhBytes := buildSyntheticTTFWithNames([]syntheticNameEntry{
+		{pid: 3, eid: 1, lid: 0x0409, nid: 1, text: "LXGW WenKai"},
+		{pid: 3, eid: 1, lid: 0x0804, nid: 1, text: "霞鹜文楷"},
+	})
+	zhPath := filepath.Join(fontsDir, "LXGWWenKai-Regular.ttf")
+	if err := os.WriteFile(zhPath, zhBytes, 0o644); err != nil {
+		t.Fatalf("write zh font: %v", err)
+	}
+
+	// 2. English only with Regular suffix trimmed
+	enBytes := buildSyntheticTTFWithNames([]syntheticNameEntry{
+		{pid: 3, eid: 1, lid: 0x0409, nid: 1, text: "Noto Emoji"},
+		{pid: 3, eid: 1, lid: 0x0409, nid: 4, text: "Noto Emoji Regular"},
+	})
+	enPath := filepath.Join(fontsDir, "NotoEmoji.ttf")
+	if err := os.WriteFile(enPath, enBytes, 0o644); err != nil {
+		t.Fatalf("write en font: %v", err)
+	}
+
+	// 3. Traditional Chinese + English -> Traditional Chinese
+	twBytes := buildSyntheticTTFWithNames([]syntheticNameEntry{
+		{pid: 3, eid: 1, lid: 0x0409, nid: 1, text: "Source Han Serif"},
+		{pid: 3, eid: 1, lid: 0x0404, nid: 1, text: "思源宋體"},
+	})
+	twPath := filepath.Join(fontsDir, "SourceHanSerifTC.otf")
+	if err := os.WriteFile(twPath, twBytes, 0o644); err != nil {
+		t.Fatalf("write tw font: %v", err)
+	}
+
+	// 4. Invalid TTF falls back to filename without extension
+	badPath := filepath.Join(fontsDir, "CustomFont.ttf")
+	if err := os.WriteFile(badPath, []byte("not-a-ttf"), 0o644); err != nil {
+		t.Fatalf("write bad font: %v", err)
+	}
+
+	if got := ReadFontDisplayName(zhPath, "LXGWWenKai-Regular.ttf", int64(len(zhBytes)), 1); got != "霞鹜文楷" {
+		t.Fatalf("expected 霞鹜文楷, got %q", got)
+	}
+	if got := ReadFontDisplayName(enPath, "NotoEmoji.ttf", int64(len(enBytes)), 1); got != "Noto Emoji" {
+		t.Fatalf("expected Noto Emoji, got %q", got)
+	}
+	if got := ReadFontDisplayName(twPath, "SourceHanSerifTC.otf", int64(len(twBytes)), 1); got != "思源宋體" {
+		t.Fatalf("expected 思源宋體, got %q", got)
+	}
+	if got := ReadFontDisplayName(badPath, "CustomFont.ttf", 9, 1); got != "CustomFont" {
+		t.Fatalf("expected CustomFont fallback, got %q", got)
+	}
+
+	// 5. End-to-end GET /api/fonts
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/api/fonts")
+	if err != nil {
+		t.Fatalf("GET /api/fonts: %v", err)
+	}
+	defer resp.Body.Close()
+	var listRes struct {
+		OK    bool        `json:"ok"`
+		Items []FileEntry `json:"items"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listRes); err != nil {
+		t.Fatalf("decode /api/fonts: %v", err)
+	}
+	gotByFile := map[string]string{}
+	for _, it := range listRes.Items {
+		gotByFile[it.Name] = it.DisplayName
+	}
+	if gotByFile["LXGWWenKai-Regular.ttf"] != "霞鹜文楷" || gotByFile["NotoEmoji.ttf"] != "Noto Emoji" || gotByFile["SourceHanSerifTC.otf"] != "思源宋體" || gotByFile["CustomFont.ttf"] != "CustomFont" {
+		t.Fatalf("unexpected /api/fonts displayNames: %+v", gotByFile)
+	}
+}
+
+func TestShelfCoverUploadAndDelete(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	progDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	bookDir := filepath.Join(root, "kindle-legado", "data", "books", "hash1")
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.MkdirAll(progDir, 0o755)
+	_ = os.MkdirAll(bookDir, 0o755)
+
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+  {
+    "id": "b1",
+    "source": "local-book",
+    "bookUrl": "local://hash1",
+    "name": "测试书籍",
+    "author": "测试作者",
+    "lastOpened": 5,
+    "extraKeep": "keep-me"
+  }
+]`), 0o644)
+	_ = os.WriteFile(filepath.Join(progDir, "b1.json"), []byte(`{"context":"hello"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(bookDir, "book.epub"), []byte("epub"), 0o644)
+
+	origRunning := isLegadoRunningFn
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	running := false
+	isLegadoRunningFn = func() bool { return running }
+
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. Upload JPEG cover
+	fakeJPG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
+	upRes := postMultipartFile(t, ts.URL+"/api/shelf/cover?id=b1", "cover.jpg", fakeJPG)
+	if upRes["ok"] != true {
+		t.Fatalf("expected cover upload ok, got %v", upRes)
+	}
+	bookMap := upRes["book"].(map[string]any)
+	coverName, _ := bookMap["coverFile"].(string)
+	if coverName == "" || bookMap["hasCover"] != true {
+		t.Fatalf("expected custom coverFile and hasCover=true, got %+v", bookMap)
+	}
+	coverPath := filepath.Join(stateDir, "reader", "cache", "covers", coverName)
+	if b, err := os.ReadFile(coverPath); err != nil || !bytes.Equal(b, fakeJPG) {
+		t.Fatalf("cover file mismatch: err=%v", err)
+	}
+	rawShelf, _ := os.ReadFile(filepath.Join(stateDir, "kindle-shelf.json"))
+	if !bytes.Contains(rawShelf, []byte(`"extraKeep": "keep-me"`)) {
+		t.Fatalf("expected unknown field preserved, got %s", string(rawShelf))
+	}
+
+	// 2. Block when Legado is running
+	running = true
+	lockCoverResp := postRawMultipart(t, ts.URL+"/api/shelf/cover?id=b1", "cover2.jpg", fakeJPG)
+	lockCoverResp.Body.Close()
+	if lockCoverResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on cover upload while running, got %d", lockCoverResp.StatusCode)
+	}
+	lockDelReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/shelf?id=b1", nil)
+	lockDelResp, _ := http.DefaultClient.Do(lockDelReq)
+	lockDelResp.Body.Close()
+	if lockDelResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 on shelf delete while running, got %d", lockDelResp.StatusCode)
+	}
+
+	// 3. Delete book and verify cleanup + [] serialization
+	running = false
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/shelf?id=b1", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE /api/shelf: %v", err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 deleting shelf book, got %d", delResp.StatusCode)
+	}
+	afterShelf, _ := os.ReadFile(filepath.Join(stateDir, "kindle-shelf.json"))
+	if string(bytes.TrimSpace(afterShelf)) != "[]" {
+		t.Fatalf("expected empty JSON array [], got %q", string(afterShelf))
+	}
+	if fileExists(filepath.Join(progDir, "b1.json")) || dirExists(bookDir) || fileExists(coverPath) {
+		t.Fatalf("expected orphaned progress, bookDir, and custom cover to be cleaned up")
+	}
+}
+
+func TestSourcesJSONURLAndBatch(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[
+			{"bookSourceUrl":"https://r1.example","bookSourceName":"R1","bookSourceGroup":"分组B","enabled":true},
+			{"bookSourceUrl":"https://r2.example","bookSourceName":"R2","bookSourceGroup":"分组B","enabled":true}
+		]`))
+	}))
+	defer remoteSrv.Close()
+
+	// 1. Raw JSON paste import (replace)
+	r1, err := http.Post(ts.URL+"/api/sources", "application/json", bytes.NewBufferString(`{"mode":"replace","rawJson":"[{\"bookSourceUrl\":\"https://p1.example\",\"bookSourceName\":\"P1\",\"enabled\":true}]"}`))
+	if err != nil {
+		t.Fatalf("POST rawJson: %v", err)
+	}
+	var res1 map[string]any
+	_ = json.NewDecoder(r1.Body).Decode(&res1)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK || res1["total"] != float64(1) {
+		t.Fatalf("unexpected rawJson import response: status=%d res=%+v", r1.StatusCode, res1)
+	}
+
+	// 2. Remote URL import (merge)
+	r2, err := http.Post(ts.URL+"/api/sources", "application/json", bytes.NewBufferString(`{"mode":"merge","url":"`+remoteSrv.URL+`/s.json"}`))
+	if err != nil {
+		t.Fatalf("POST url: %v", err)
+	}
+	var res2 map[string]any
+	_ = json.NewDecoder(r2.Body).Decode(&res2)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusOK || res2["total"] != float64(3) || res2["added"] != float64(2) {
+		t.Fatalf("unexpected url import response: status=%d res=%+v", r2.StatusCode, res2)
+	}
+
+	// 3. Batch disable [1, 2]
+	b1, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"disable","indices":[1,2]}`))
+	if err != nil {
+		t.Fatalf("POST batch disable: %v", err)
+	}
+	var bres1 map[string]any
+	_ = json.NewDecoder(b1.Body).Decode(&bres1)
+	b1.Body.Close()
+	if b1.StatusCode != http.StatusOK || bres1["affected"] != float64(2) {
+		t.Fatalf("unexpected batch disable: %+v", bres1)
+	}
+
+	items := listSourceSummaries(filepath.Join(root, "kindle-legado", "inbox", "sources.json"))
+	if len(items) != 3 || !items[0].Enabled || items[1].Enabled || items[2].Enabled {
+		t.Fatalf("expected item 0 enabled and items 1..2 disabled: %+v", items)
+	}
+
+	// 4. Batch enable [1]
+	b2, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"enable","indices":[1]}`))
+	if err != nil {
+		t.Fatalf("POST batch enable: %v", err)
+	}
+	b2.Body.Close()
+	items = listSourceSummaries(filepath.Join(root, "kindle-legado", "inbox", "sources.json"))
+	if !items[1].Enabled || items[2].Enabled {
+		t.Fatalf("expected item 1 re-enabled and item 2 still disabled: %+v", items)
+	}
+
+	// 5. Batch delete [0, 2]
+	b3, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"delete","indices":[0,2]}`))
+	if err != nil {
+		t.Fatalf("POST batch delete: %v", err)
+	}
+	var bres3 map[string]any
+	_ = json.NewDecoder(b3.Body).Decode(&bres3)
+	b3.Body.Close()
+	if bres3["affected"] != float64(2) || bres3["total"] != float64(1) {
+		t.Fatalf("unexpected batch delete: %+v", bres3)
+	}
+	items = listSourceSummaries(filepath.Join(root, "kindle-legado", "inbox", "sources.json"))
+	if len(items) != 1 || items[0].Name != "R1" {
+		t.Fatalf("expected only R1 left, got %+v", items)
+	}
+}
+
+func TestWallpaperActiveDetection(t *testing.T) {
+	root := t.TempDir()
+	wpDir := filepath.Join(root, "kindle-legado", "inbox", "wallpapers")
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(wpDir, 0o755)
+	_ = os.MkdirAll(stateDir, 0o755)
+
+	_ = os.WriteFile(filepath.Join(wpDir, "a.jpg"), []byte("a"), 0o644)
+	_ = os.WriteFile(filepath.Join(wpDir, "b.png"), []byte("b"), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "sleep-wallpaper"), []byte("custom:b.png\n"), 0o644)
+
+	app := NewApp(root, 18951, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	r1, err := http.Get(ts.URL + "/api/wallpapers")
+	if err != nil {
+		t.Fatalf("GET /api/wallpapers: %v", err)
+	}
+	var res1 struct {
+		OK         bool        `json:"ok"`
+		ActiveName string      `json:"activeName"`
+		Items      []FileEntry `json:"items"`
+	}
+	_ = json.NewDecoder(r1.Body).Decode(&res1)
+	r1.Body.Close()
+	if res1.ActiveName != "b.png" {
+		t.Fatalf("expected activeName b.png, got %q", res1.ActiveName)
+	}
+	activeCount := 0
+	for _, it := range res1.Items {
+		if it.Active && it.Name == "b.png" {
+			activeCount++
+		}
+		if it.Active && it.Name == "a.jpg" {
+			t.Fatalf("a.jpg should not be active")
+		}
+	}
+	if activeCount != 1 {
+		t.Fatalf("expected 1 active wallpaper, got %d (%+v)", activeCount, res1.Items)
+	}
+
+	// System wallpaper -> none active
+	_ = os.WriteFile(filepath.Join(stateDir, "sleep-wallpaper"), []byte("system:default\n"), 0o644)
+	r2, err := http.Get(ts.URL + "/api/wallpapers")
+	if err != nil {
+		t.Fatalf("GET /api/wallpapers 2: %v", err)
+	}
+	var res2 struct {
+		ActiveName string      `json:"activeName"`
+		Items      []FileEntry `json:"items"`
+	}
+	_ = json.NewDecoder(r2.Body).Decode(&res2)
+	r2.Body.Close()
+	if res2.ActiveName != "" {
+		t.Fatalf("expected empty activeName for system wallpaper, got %q", res2.ActiveName)
+	}
+	for _, it := range res2.Items {
+		if it.Active {
+			t.Fatalf("expected no active wallpaper for system mode, got %+v", it)
+		}
+	}
+
+	// Real Kindle two-line v2 custom wallpaper format ("v2 2 1\na.jpg\n")
+	_ = os.WriteFile(filepath.Join(stateDir, "sleep-wallpaper"), []byte("v2 2 1\na.jpg\n"), 0o644)
+	r3, err := http.Get(ts.URL + "/api/wallpapers")
+	if err != nil {
+		t.Fatalf("GET /api/wallpapers 3: %v", err)
+	}
+	var res3 struct {
+		ActiveName string      `json:"activeName"`
+		Items      []FileEntry `json:"items"`
+	}
+	_ = json.NewDecoder(r3.Body).Decode(&res3)
+	r3.Body.Close()
+	if res3.ActiveName != "a.jpg" {
+		t.Fatalf("expected activeName a.jpg for v2 format, got %q", res3.ActiveName)
+	}
+	aActive := false
+	for _, it := range res3.Items {
+		if it.Name == "a.jpg" && it.Active {
+			aActive = true
+		}
+		if it.Name == "b.png" && it.Active {
+			t.Fatalf("b.png should not be active")
+		}
+	}
+	if !aActive {
+		t.Fatalf("expected a.jpg marked active: %+v", res3.Items)
+	}
+
+	// Two-line v2 system mode ("v2 1 1\nbg_ss05.png\n") -> none active
+	_ = os.WriteFile(filepath.Join(stateDir, "sleep-wallpaper"), []byte("v2 1 1\nbg_ss05.png\n"), 0o644)
+	r4, err := http.Get(ts.URL + "/api/wallpapers")
+	if err != nil {
+		t.Fatalf("GET /api/wallpapers 4: %v", err)
+	}
+	var res4 struct {
+		ActiveName string      `json:"activeName"`
+		Items      []FileEntry `json:"items"`
+	}
+	_ = json.NewDecoder(r4.Body).Decode(&res4)
+	r4.Body.Close()
+	if res4.ActiveName != "" {
+		t.Fatalf("expected empty activeName for v2 system mode, got %q", res4.ActiveName)
+	}
+}
+
+func TestShelfFinishedDetection(t *testing.T) {
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "kindle-legado", "data", "source-state")
+	progDir := filepath.Join(tmp, "kindle-legado", "data", "progress")
+	bookDir := filepath.Join(tmp, "kindle-legado", "data", "books", "hashlocal1")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(progDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(bookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	shelfJSON := `[
+  {"id":"b1","source":"local-book","bookUrl":"local://hashlocal1","tocUrl":"local://hashlocal1","name":"已读完本地书","author":"作者A","lastOpened":30},
+  {"id":"b2","source":"https://src.example","bookUrl":"https://src.example/b2","tocUrl":"https://src.example/b2/toc","name":"已读完在线书","author":"作者B","lastOpened":20},
+  {"id":"b3","source":"https://src.example","bookUrl":"https://src.example/b3","tocUrl":"https://src.example/b3/toc","name":"在读在线书","author":"作者C","lastOpened":10}
+]`
+	if err := os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(shelfJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var chapters []map[string]string
+	for i := 0; i < 10; i++ {
+		n := strconv.Itoa(i + 1)
+		chapters = append(chapters, map[string]string{"title": "第" + n + "章", "path": "c" + n + ".xhtml"})
+	}
+	epubBytes, _ := json.Marshal(map[string]any{"chapters": chapters})
+	if err := os.WriteFile(filepath.Join(bookDir, "epub.json"), epubBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// b1: local finished book (chapter omitted or at start, finishedChapter set)
+	_ = os.WriteFile(filepath.Join(progDir, "b1.json"), []byte(`{"version":1,"source":"local-book","chapter":"","finishedChapter":"local://hashlocal1/9","offset":0,"context":"尾声"}`), 0o644)
+	// b2: online finished book
+	_ = os.WriteFile(filepath.Join(progDir, "b2.json"), []byte(`{"version":1,"source":"https://src.example","chapter":"https://src.example/c/99","finishedChapter":"https://src.example/c/99","offset":12}`), 0o644)
+	// b3: unfinished book
+	_ = os.WriteFile(filepath.Join(progDir, "b3.json"), []byte(`{"version":1,"source":"https://src.example","chapter":"https://src.example/c/5","offset":12}`), 0o644)
+
+	app := NewApp(tmp, 0, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	sr, err := http.Get(ts.URL + "/api/shelf")
+	if err != nil {
+		t.Fatalf("GET /api/shelf: %v", err)
+	}
+	var shelfRes struct {
+		Items []ShelfBook `json:"items"`
+	}
+	_ = json.NewDecoder(sr.Body).Decode(&shelfRes)
+	sr.Body.Close()
+
+	byID := map[string]ShelfBook{}
+	for _, it := range shelfRes.Items {
+		byID[it.ID] = it
+	}
+	if b1 := byID["b1"]; !b1.Finished || b1.ProgressPct != 100 || b1.ChapterIndex != 10 || b1.ChapterTotal != 10 {
+		t.Fatalf("unexpected b1 finished state: %+v", b1)
+	}
+	if b2 := byID["b2"]; !b2.Finished || b2.ProgressPct != 100 {
+		t.Fatalf("unexpected b2 finished state: %+v", b2)
+	}
+	if b3 := byID["b3"]; b3.Finished {
+		t.Fatalf("b3 should not be finished: %+v", b3)
+	}
+
+	stR, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	var statusRes StatusResponse
+	_ = json.NewDecoder(stR.Body).Decode(&statusRes)
+	stR.Body.Close()
+	if statusRes.FinishedCount != 2 {
+		t.Fatalf("expected finishedCount=2, got %d", statusRes.FinishedCount)
+	}
 }

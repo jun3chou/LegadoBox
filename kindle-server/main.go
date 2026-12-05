@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-const AppVersion = "2.0.0"
+var AppVersion = "2.1.0"
 
 //go:embed web/index.html
 var webIndexHTML []byte
@@ -32,6 +32,10 @@ type App struct {
 	idleTimeout time.Duration
 	lastActive  time.Time
 	opMu        sync.Mutex
+
+	usageMu    sync.Mutex
+	usageBytes uint64
+	usageAt    time.Time
 
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
@@ -73,6 +77,42 @@ func (a *App) triggerShutdown() {
 	})
 }
 
+func (a *App) invalidateUsageCache() {
+	a.usageMu.Lock()
+	a.usageAt = time.Time{}
+	a.usageMu.Unlock()
+}
+
+func (a *App) cachedLegadoUsageBytes() uint64 {
+	a.usageMu.Lock()
+	if !a.usageAt.IsZero() && time.Since(a.usageAt) < 30*time.Second {
+		val := a.usageBytes
+		a.usageMu.Unlock()
+		return val
+	}
+	a.usageMu.Unlock()
+
+	var total uint64
+	klDir := filepath.Join(a.root, "kindle-legado")
+	if dirExists(klDir) {
+		_ = filepath.Walk(klDir, func(_ string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() {
+				return nil
+			}
+			if sz := info.Size(); sz > 0 {
+				total += uint64(sz)
+			}
+			return nil
+		})
+	}
+
+	a.usageMu.Lock()
+	a.usageBytes = total
+	a.usageAt = time.Now()
+	a.usageMu.Unlock()
+	return total
+}
+
 func (a *App) snapshotStatus() StatusResponse {
 	a.mu.Lock()
 	last := a.lastActive
@@ -94,7 +134,18 @@ func (a *App) snapshotStatus() StatusResponse {
 	tel := platformTelemetry()
 	wallpapers := listFilesWithExt(filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers"), map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil)
 	inboxBooks := len(listBooksInDir(filepath.Join(a.root, "kindle-legado", "inbox", "books"), false))
-	shelfCount := len(ReadLegadoShelf(a.root))
+	shelf := ReadLegadoShelf(a.root)
+	finishedCount := 0
+	for _, b := range shelf {
+		if b.Finished {
+			finishedCount++
+		}
+	}
+	var recent *ShelfBook
+	if len(shelf) > 0 {
+		b := shelf[0]
+		recent = &b
+	}
 
 	return StatusResponse{
 		OK:                  true,
@@ -105,12 +156,16 @@ func (a *App) snapshotStatus() StatusResponse {
 		LegadoRunning:       isLegadoRunningFn(),
 		FreeBytes:           freeBytes,
 		TotalBytes:          totalBytes,
+		LegadoUsageBytes:    a.cachedLegadoUsageBytes(),
 		Mode:                mode,
 		IdleTimeoutSec:      idleTimeoutSec,
 		IdleRemainingSec:    idleRemainingSec,
 		Backups:             ListBackups(a.root),
 		SourcesCount:        countSourcesFile(a.root),
-		ShelfCount:          shelfCount,
+		ShelfCount:          len(shelf),
+		FinishedCount:       finishedCount,
+		RecentBook:          recent,
+		ReadingTime:         ReadLegadoReadingTime(a.root, time.Now()),
 		InboxBooksCount:     inboxBooks,
 		LegadoBooksCount:    inboxBooks,
 		DocumentsBooksCount: len(listBooksInDir(filepath.Join(a.root, "documents"), true)),
@@ -140,8 +195,7 @@ func main() {
 			}
 			u = fmt.Sprintf("http://%s:%d", ip, *port)
 		}
-		alt := fmt.Sprintf("http://legado.local:%d", *port)
-		pngBytes, err := RenderQRCardPNG(u, alt)
+		pngBytes, err := RenderQRCardPNG(u, "")
 		if err != nil {
 			log.Fatalf("render qr failed: %v", err)
 		}
@@ -164,13 +218,6 @@ func main() {
 	if err != nil {
 		_ = httpLn.Close()
 		log.Fatalf("listen udp :%d failed: %v", *discoverPort, err)
-	}
-
-	mdnsCloser, mdnsErr := startMDNSResponder("legado", "kindle")
-	if mdnsErr != nil {
-		log.Printf("mdns responder disabled: %v", mdnsErr)
-	} else {
-		log.Printf("mDNS responder active for legado.local and kindle.local")
 	}
 
 	srv := &http.Server{
@@ -199,9 +246,6 @@ func main() {
 		log.Printf("shutting down cleanly")
 	}
 
-	if mdnsCloser != nil {
-		_ = mdnsCloser.Close()
-	}
 	_ = udpConn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -209,7 +253,16 @@ func main() {
 }
 
 func (a *App) watchIdle() {
-	ticker := time.NewTicker(1 * time.Second)
+	interval := 10 * time.Second
+	a.mu.Lock()
+	if a.idleTimeout > 0 && a.idleTimeout < interval {
+		interval = a.idleTimeout / 2
+		if interval < 20*time.Millisecond {
+			interval = 20 * time.Millisecond
+		}
+	}
+	a.mu.Unlock()
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {

@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,33 +21,39 @@ import (
 )
 
 type StatusResponse struct {
-	OK                  bool     `json:"ok"`
-	Version             string   `json:"version"`
-	DeviceName          string   `json:"deviceName"`
-	Port                int      `json:"port"`
-	LegadoVersion       string   `json:"legadoVersion"`
-	LegadoRunning       bool     `json:"legadoRunning"`
-	FreeBytes           uint64   `json:"freeBytes"`
-	TotalBytes          uint64   `json:"totalBytes"`
-	Mode                string   `json:"mode"`
-	IdleTimeoutSec      int64    `json:"idleTimeoutSec"`
-	IdleRemainingSec    int64    `json:"idleRemainingSec"`
-	Backups             []string `json:"backups"`
-	SourcesCount        int      `json:"sourcesCount"`
-	ShelfCount          int      `json:"shelfCount"`
-	InboxBooksCount     int      `json:"inboxBooksCount"`
-	LegadoBooksCount    int      `json:"legadoBooksCount"`
-	DocumentsBooksCount int      `json:"documentsBooksCount"`
-	WallpapersCount     int      `json:"wallpapersCount"`
-	CustomFontsCount    int      `json:"customFontsCount"`
+	OK                  bool       `json:"ok"`
+	Version             string     `json:"version"`
+	DeviceName          string     `json:"deviceName"`
+	Port                int        `json:"port"`
+	LegadoVersion       string     `json:"legadoVersion"`
+	LegadoRunning       bool       `json:"legadoRunning"`
+	FreeBytes           uint64     `json:"freeBytes"`
+	TotalBytes          uint64     `json:"totalBytes"`
+	LegadoUsageBytes    uint64     `json:"legadoUsageBytes"`
+	Mode                string     `json:"mode"`
+	IdleTimeoutSec      int64      `json:"idleTimeoutSec"`
+	IdleRemainingSec    int64      `json:"idleRemainingSec"`
+	Backups             []string   `json:"backups"`
+	SourcesCount        int         `json:"sourcesCount"`
+	ShelfCount          int         `json:"shelfCount"`
+	FinishedCount       int         `json:"finishedCount"`
+	RecentBook          *ShelfBook  `json:"recentBook,omitempty"`
+	ReadingTime         ReadingTime `json:"readingTime"`
+	InboxBooksCount     int         `json:"inboxBooksCount"`
+	LegadoBooksCount    int        `json:"legadoBooksCount"`
+	DocumentsBooksCount int        `json:"documentsBooksCount"`
+	WallpapersCount     int        `json:"wallpapersCount"`
+	CustomFontsCount    int        `json:"customFontsCount"`
 	SystemTelemetry
 }
 
 type FileEntry struct {
-	Name    string `json:"name"`
-	Size    int64  `json:"size"`
-	ModTime int64  `json:"modTime"`
-	Builtin bool   `json:"builtin,omitempty"`
+	Name        string `json:"name"`
+	DisplayName string `json:"displayName,omitempty"`
+	Size        int64  `json:"size"`
+	ModTime     int64  `json:"modTime"`
+	Builtin     bool   `json:"builtin,omitempty"`
+	Active      bool   `json:"active,omitempty"`
 }
 
 type SourceSummary struct {
@@ -53,6 +61,7 @@ type SourceSummary struct {
 	Name    string `json:"name"`
 	URL     string `json:"url"`
 	Group   string `json:"group"`
+	Comment string `json:"comment,omitempty"`
 	Enabled bool   `json:"enabled"`
 }
 
@@ -77,12 +86,17 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf/cover", a.handleShelfCover)
 	mux.HandleFunc("/api/shelf/download", a.handleShelfDownload)
 	mux.HandleFunc("/api/sources", a.handleSources)
+	mux.HandleFunc("/api/sources/batch", a.handleSourcesBatch)
 	mux.HandleFunc("/api/update", a.handleUpdate)
 	mux.HandleFunc("/api/rollback", a.handleRollback)
 	mux.HandleFunc("/api/backup-data", a.handleBackupData)
 	mux.HandleFunc("/api/wallpapers", a.handleWallpapers)
 	mux.HandleFunc("/api/wallpapers/file", a.handleWallpaperFile)
 	mux.HandleFunc("/api/fonts", a.handleFonts)
+	mux.HandleFunc("/api/fonts/file", a.handleFontFile)
+	mux.HandleFunc("/api/self-update/check", a.handleSelfUpdateCheck)
+	mux.HandleFunc("/api/self-update", a.handleSelfUpdateUpload)
+	mux.HandleFunc("/api/self-update/remote", a.handleSelfUpdateRemote)
 	mux.HandleFunc("/api/shutdown", a.handleShutdown)
 	return mux
 }
@@ -144,8 +158,7 @@ func (a *App) handleQRPng(w http.ResponseWriter, r *http.Request) {
 		ip = strings.Split(r.Host, ":")[0]
 	}
 	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	altStr := fmt.Sprintf("http://legado.local:%d", a.port)
-	pngBytes, err := RenderQRCardPNG(urlStr, altStr)
+	pngBytes, err := RenderQRCardPNG(urlStr, "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -166,8 +179,7 @@ func (a *App) handleShowQR(w http.ResponseWriter, r *http.Request) {
 		ip = strings.Split(r.Host, ":")[0]
 	}
 	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	altStr := fmt.Sprintf("http://legado.local:%d", a.port)
-	pngBytes, err := RenderQRCardPNG(urlStr, altStr)
+	pngBytes, err := RenderQRCardPNG(urlStr, "")
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -276,6 +288,7 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 				resp["importDetail"] = imp.Detail
 			}
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, resp)
 	case http.MethodDelete:
 		a.touchActivity()
@@ -302,6 +315,7 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("删除失败: %v", err))
 			return
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
@@ -344,6 +358,7 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 	}
 	a.touchActivity()
 	imp := a.runAutoImport()
+	a.invalidateUsageCache()
 	inboxCount := len(listBooksInDir(filepath.Join(a.root, "kindle-legado", "inbox", "books"), false))
 	shelfCount := len(ReadLegadoShelf(a.root))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -360,35 +375,132 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
-		return
+	switch r.Method {
+	case http.MethodGet:
+		items := ReadLegadoShelf(a.root)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"total": len(items),
+			"items": items,
+		})
+	case http.MethodPatch:
+		a.touchActivity()
+		if !a.opMu.TryLock() {
+			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
+			return
+		}
+		defer a.opMu.Unlock()
+
+		var req struct {
+			ID     string  `json:"id"`
+			Name   string  `json:"name"`
+			Author *string `json:"author"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		updated, err := UpdateShelfBookMeta(a.root, req.ID, req.Name, req.Author)
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrShelfConflict):
+				status = http.StatusConflict
+			case errors.Is(err, ErrShelfBadInput):
+				status = http.StatusBadRequest
+			case errors.Is(err, ErrShelfNotFound):
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"book": updated,
+		})
+	case http.MethodDelete:
+		a.touchActivity()
+		if !a.opMu.TryLock() {
+			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
+			return
+		}
+		defer a.opMu.Unlock()
+
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if err := DeleteShelfBook(a.root, id); err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrShelfConflict):
+				status = http.StatusConflict
+			case errors.Is(err, ErrShelfBadInput):
+				status = http.StatusBadRequest
+			case errors.Is(err, ErrShelfNotFound):
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		a.invalidateUsageCache()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true,
+			"id": id,
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET、PATCH 或 DELETE")
 	}
-	items := ReadLegadoShelf(a.root)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"total": len(items),
-		"items": items,
-	})
 }
 
 func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
-		return
+	switch r.Method {
+	case http.MethodGet:
+		name := sanitizeUploadFilename(r.URL.Query().Get("file"))
+		if name == "" {
+			http.NotFound(w, r)
+			return
+		}
+		p := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", name)
+		if !fileExists(p) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		http.ServeFile(w, r, p)
+	case http.MethodPost:
+		a.touchActivity()
+		if !a.opMu.TryLock() {
+			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
+			return
+		}
+		defer a.opMu.Unlock()
+
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		origName, imgData, err := readUploadBytesWithName(r, 10<<20)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		updated, err := UpdateShelfBookCover(a.root, id, origName, imgData)
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrShelfConflict):
+				status = http.StatusConflict
+			case errors.Is(err, ErrShelfBadInput):
+				status = http.StatusBadRequest
+			case errors.Is(err, ErrShelfNotFound):
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		a.invalidateUsageCache()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":   true,
+			"book": updated,
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 POST")
 	}
-	name := sanitizeUploadFilename(r.URL.Query().Get("file"))
-	if name == "" {
-		http.NotFound(w, r)
-		return
-	}
-	p := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", name)
-	if !fileExists(p) {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Cache-Control", "public, max-age=3600")
-	http.ServeFile(w, r, p)
 }
 
 func (a *App) handleShelfDownload(w http.ResponseWriter, r *http.Request) {
@@ -433,16 +545,47 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		a.touchActivity()
 		mode := r.URL.Query().Get("mode")
+		var rawData []byte
+		ct := strings.ToLower(r.Header.Get("Content-Type"))
+		if strings.HasPrefix(ct, "application/json") {
+			var req struct {
+				RawJSON string `json:"rawJson"`
+				URL     string `json:"url"`
+				Mode    string `json:"mode"`
+			}
+			if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+				return
+			}
+			if strings.TrimSpace(req.Mode) != "" {
+				mode = strings.TrimSpace(req.Mode)
+			}
+			if strings.TrimSpace(req.RawJSON) != "" {
+				rawData = []byte(req.RawJSON)
+			} else if strings.TrimSpace(req.URL) != "" {
+				fetched, fetchErr := fetchBookSourcesURL(r.Context(), req.URL)
+				if fetchErr != nil {
+					writeJSONError(w, http.StatusBadGateway, fetchErr.Error())
+					return
+				}
+				rawData = fetched
+			} else {
+				writeJSONError(w, http.StatusBadRequest, "请提供书源 JSON 内容或链接")
+				return
+			}
+		} else {
+			var err error
+			rawData, err = readUploadBytes(r, 32<<20)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
 		if mode == "" {
 			mode = "merge"
 		}
 		if mode != "merge" && mode != "replace" {
 			writeJSONError(w, http.StatusBadRequest, "无效的 mode 参数，仅支持 merge 或 replace")
-			return
-		}
-		rawData, err := readUploadBytes(r, 32<<20)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		incoming, err := parseBookSourcesJSON(rawData)
@@ -473,6 +616,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateUsageCache()
 		info, _ := os.Stat(sourcesPath)
 		sz := int64(0)
 		if info != nil {
@@ -485,6 +629,57 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			"updated": updated,
 			"total":   len(finalList),
 			"size":    sz,
+		})
+	case http.MethodPatch:
+		a.touchActivity()
+		var req struct {
+			Index   *int   `json:"index"`
+			URL     string `json:"url"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		b, err := os.ReadFile(sourcesPath)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
+			return
+		}
+		list, err := parseBookSourcesJSON(b)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		pos := -1
+		targetURL := strings.TrimSpace(req.URL)
+		if targetURL != "" {
+			for i, item := range list {
+				u, _ := item["bookSourceUrl"].(string)
+				if strings.TrimSpace(u) == targetURL {
+					pos = i
+					break
+				}
+			}
+		}
+		if pos < 0 && req.Index != nil && *req.Index >= 0 && *req.Index < len(list) {
+			pos = *req.Index
+		}
+		if pos < 0 {
+			writeJSONError(w, http.StatusNotFound, "未找到对应的书源条目")
+			return
+		}
+		list[pos]["enabled"] = req.Enabled
+		if err := writeSourcesAtomic(sourcesPath, list); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		u, _ := list[pos]["bookSourceUrl"].(string)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"index":   pos,
+			"url":     strings.TrimSpace(u),
+			"enabled": req.Enabled,
 		})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -522,6 +717,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(next) == 0 {
 			_ = os.Remove(sourcesPath)
+			a.invalidateUsageCache()
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": 0})
 			return
 		}
@@ -529,10 +725,154 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": len(next)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 	}
+}
+
+func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		Action  string `json:"action"`
+		Indices []int  `json:"indices"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	if req.Action != "enable" && req.Action != "disable" && req.Action != "delete" {
+		writeJSONError(w, http.StatusBadRequest, "无效的批量操作类型")
+		return
+	}
+	if len(req.Indices) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "未指定要操作的书源")
+		return
+	}
+
+	sourcesPath := filepath.Join(a.root, "kindle-legado", "inbox", "sources.json")
+	b, err := os.ReadFile(sourcesPath)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
+		return
+	}
+	list, err := parseBookSourcesJSON(b)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	idxSet := make(map[int]bool, len(req.Indices))
+	for _, idx := range req.Indices {
+		if idx >= 0 && idx < len(list) {
+			idxSet[idx] = true
+		}
+	}
+
+	affected := 0
+	var next []map[string]any
+	if req.Action == "delete" {
+		next = make([]map[string]any, 0, len(list))
+		for i, item := range list {
+			if idxSet[i] {
+				affected++
+				continue
+			}
+			next = append(next, item)
+		}
+		if len(next) == 0 {
+			_ = os.Remove(sourcesPath)
+			a.invalidateUsageCache()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":       true,
+				"action":   req.Action,
+				"affected": affected,
+				"total":    0,
+			})
+			return
+		}
+	} else {
+		enableVal := req.Action == "enable"
+		for i, item := range list {
+			if idxSet[i] {
+				item["enabled"] = enableVal
+				affected++
+			}
+		}
+		next = list
+	}
+
+	if err := writeSourcesAtomic(sourcesPath, next); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	a.invalidateUsageCache()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"action":   req.Action,
+		"affected": affected,
+		"total":    len(next),
+	})
+}
+
+func fetchBookSourcesURL(ctx context.Context, rawURL string) ([]byte, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, errors.New("仅支持有效的 http/https 书源订阅链接")
+	}
+	normURL := parsed.String()
+	candidates := []string{normURL}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "github.com" || host == "raw.githubusercontent.com" || host == "gist.githubusercontent.com" {
+		for _, p := range selfUpdateProxyPrefixes {
+			if p != "" {
+				candidates = append(candidates, strings.TrimRight(p, "/")+"/"+normURL)
+			}
+		}
+	}
+
+	client := &http.Client{Timeout: 20 * time.Second}
+	var lastErr error
+	for _, u := range candidates {
+		reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+		if reqErr != nil {
+			cancel()
+			lastErr = reqErr
+			continue
+		}
+		req.Header.Set("User-Agent", "LegadoBox/"+AppVersion)
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			cancel()
+			lastErr = doErr
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			_ = resp.Body.Close()
+			cancel()
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
+		_ = resp.Body.Close()
+		cancel()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if int64(len(data)) > 32<<20 {
+			return nil, errors.New("远程书源超过 32MB 限制")
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("拉取远程书源失败: %v", lastErr)
 }
 
 func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -567,6 +907,7 @@ func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	a.invalidateUsageCache()
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
 }
@@ -594,13 +935,14 @@ func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	a.invalidateUsageCache()
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
 }
 
 func (a *App) handleBackupData(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 HEAD")
 		return
 	}
 	a.touchActivity()
@@ -612,15 +954,20 @@ func (a *App) handleBackupData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fileName := fmt.Sprintf("kindle-legado-data-%s.zip", time.Now().Format("20060102-150405"))
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
+	tmpFile, err := os.CreateTemp(a.root, ".legado-backup-export-*.zip")
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("创建临时备份文件失败: %v", err))
+		return
+	}
+	tmpPath := tmpFile.Name()
+	defer func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}()
 
-	zw := zip.NewWriter(w)
-	defer zw.Close()
-
+	zw := zip.NewWriter(tmpFile)
 	if dirExists(dataDir) {
-		_ = filepath.Walk(dataDir, func(path string, info os.FileInfo, err error) error {
+		if walkErr := filepath.Walk(dataDir, func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return nil
 			}
@@ -629,22 +976,59 @@ func (a *App) handleBackupData(w http.ResponseWriter, r *http.Request) {
 				return nil
 			}
 			return addFileToZip(zw, path, filepath.ToSlash(rel), info)
-		})
+		}); walkErr != nil {
+			_ = zw.Close()
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("打包阅读数据失败: %v", walkErr))
+			return
+		}
 	}
 	if fileExists(sourcesFile) {
 		if info, err := os.Stat(sourcesFile); err == nil {
-			_ = addFileToZip(zw, sourcesFile, "inbox/sources.json", info)
+			if addErr := addFileToZip(zw, sourcesFile, "inbox/sources.json", info); addErr != nil {
+				_ = zw.Close()
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("打包书源失败: %v", addErr))
+				return
+			}
 		}
 	}
+	if err := zw.Close(); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("生成备份压缩包失败: %v", err))
+		return
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("读取备份压缩包失败: %v", err))
+		return
+	}
+	stat, err := tmpFile.Stat()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("获取备份文件大小失败: %v", err))
+		return
+	}
+
+	fileName := fmt.Sprintf("kindle-legado-data-%s.zip", time.Now().Format("20060102-150405"))
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, fileName, stat.ModTime(), tmpFile)
 }
 
 func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 	dir := filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers")
 	switch r.Method {
 	case http.MethodGet:
+		items := listFilesWithExt(dir, map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil)
+		activeName := readActiveWallpaperName(a.root)
+		if activeName != "" {
+			for i := range items {
+				if strings.EqualFold(items[i].Name, activeName) {
+					items[i].Active = true
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"items": listFilesWithExt(dir, map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil),
+			"ok":         true,
+			"activeName": activeName,
+			"items":      items,
 		})
 	case http.MethodPost:
 		a.touchActivity()
@@ -663,7 +1047,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		ext := strings.ToLower(filepath.Ext(safe))
 		if safe == "" || (ext != ".png" && ext != ".jpg" && ext != ".jpeg") {
 			_ = os.Remove(tmp)
-			writeJSONError(w, http.StatusBadRequest, "休眠壁纸仅支持 PNG / JPG / JPEG 格式")
+			writeJSONError(w, http.StatusBadRequest, "自定义壁纸仅支持 PNG / JPG / JPEG 格式")
 			return
 		}
 		if err := os.Rename(tmp, filepath.Join(dir, safe)); err != nil {
@@ -671,6 +1055,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -684,6 +1069,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
@@ -709,9 +1095,13 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 	dir := filepath.Join(a.root, "kindle-legado", "fonts")
 	switch r.Method {
 	case http.MethodGet:
+		items := listFilesWithExt(dir, map[string]bool{".ttf": true, ".otf": true}, builtinFontNames)
+		for i := range items {
+			items[i].DisplayName = ReadFontDisplayName(filepath.Join(dir, items[i].Name), items[i].Name, items[i].Size, items[i].ModTime)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":    true,
-			"items": listFilesWithExt(dir, map[string]bool{".ttf": true, ".otf": true}, builtinFontNames),
+			"items": items,
 		})
 	case http.MethodPost:
 		a.touchActivity()
@@ -738,6 +1128,7 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -755,10 +1146,147 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateUsageCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 	}
+}
+
+func (a *App) handleFontFile(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	dir := filepath.Join(a.root, "kindle-legado", "fonts")
+	name := sanitizeUploadFilename(r.URL.Query().Get("name"))
+	ext := strings.ToLower(filepath.Ext(name))
+	if name == "" || (ext != ".ttf" && ext != ".otf") {
+		http.NotFound(w, r)
+		return
+	}
+	p := filepath.Join(dir, name)
+	if !fileExists(p) {
+		http.NotFound(w, r)
+		return
+	}
+	if ext == ".otf" {
+		w.Header().Set("Content-Type", "font/otf")
+	} else {
+		w.Header().Set("Content-Type", "font/ttf")
+	}
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	http.ServeFile(w, r, p)
+}
+
+func (a *App) handleSelfUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	a.touchActivity()
+	res, err := CheckSelfUpdate(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *App) handleSelfUpdateUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	if !a.opMu.TryLock() {
+		writeJSONError(w, http.StatusConflict, "已有更新或导入操作正在执行，请稍后再试")
+		return
+	}
+	defer a.opMu.Unlock()
+
+	tmpZip := filepath.Join(a.root, ".legado-box-self-upload.zip")
+	_ = os.Remove(tmpZip)
+	_, _, err := streamUploadToFile(r, tmpZip)
+	if err != nil {
+		_ = os.Remove(tmpZip)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer os.Remove(tmpZip)
+
+	a.applySelfUpdateAndRestart(w, tmpZip, "")
+}
+
+func (a *App) handleSelfUpdateRemote(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	if !a.opMu.TryLock() {
+		writeJSONError(w, http.StatusConflict, "已有更新或导入操作正在执行，请稍后再试")
+		return
+	}
+	defer a.opMu.Unlock()
+
+	var req struct {
+		URL    string `json:"url"`
+		Sha256 string `json:"sha256"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
+
+	dlURL := strings.TrimSpace(req.URL)
+	expectedSha := strings.TrimSpace(req.Sha256)
+	if dlURL == "" {
+		chk, err := CheckSelfUpdate(r.Context())
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		if !chk.HasUpdate || chk.DownloadURL == "" {
+			writeJSONError(w, http.StatusBadRequest, "当前未检测到可用的远程更新包")
+			return
+		}
+		dlURL = chk.DownloadURL
+		if expectedSha == "" {
+			expectedSha = chk.ExpectedSha256
+		}
+	}
+
+	tmpZip := filepath.Join(a.root, ".legado-box-self-remote.zip")
+	_ = os.Remove(tmpZip)
+	if err := DownloadSelfUpdateZip(r.Context(), dlURL, tmpZip); err != nil {
+		_ = os.Remove(tmpZip)
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer os.Remove(tmpZip)
+
+	a.applySelfUpdateAndRestart(w, tmpZip, expectedSha)
+}
+
+func (a *App) applySelfUpdateAndRestart(w http.ResponseWriter, zipPath, expectedSha string) {
+	if err := verifyFileSha256(zipPath, expectedSha); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := ApplySelfUpdate(a.root, zipPath)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	a.mu.Lock()
+	mode := a.mode
+	a.mu.Unlock()
+
+	a.touchActivity()
+	writeJSON(w, http.StatusOK, res)
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		_ = restartSelfFn(a.root, mode)
+	}()
 }
 
 func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {
@@ -773,13 +1301,23 @@ func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
+var storeZipExts = map[string]bool{
+	".epub": true, ".zip": true, ".jpg": true, ".jpeg": true, ".png": true,
+	".webp": true, ".gif": true, ".gz": true, ".xz": true, ".7z": true,
+	".pdf": true, ".azw3": true, ".mobi": true,
+}
+
 func addFileToZip(zw *zip.Writer, fullPath, relPath string, info os.FileInfo) error {
 	hdr, err := zip.FileInfoHeader(info)
 	if err != nil {
 		return err
 	}
 	hdr.Name = relPath
-	hdr.Method = zip.Deflate
+	if storeZipExts[strings.ToLower(filepath.Ext(fullPath))] {
+		hdr.Method = zip.Store
+	} else {
+		hdr.Method = zip.Deflate
+	}
 	w, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return err
@@ -893,6 +1431,7 @@ func listSourceSummaries(sourcesPath string) []SourceSummary {
 		name, _ := item["bookSourceName"].(string)
 		u, _ := item["bookSourceUrl"].(string)
 		grp, _ := item["bookSourceGroup"].(string)
+		cmt, _ := item["bookSourceComment"].(string)
 		en := true
 		if v, ok := item["enabled"].(bool); ok {
 			en = v
@@ -902,6 +1441,7 @@ func listSourceSummaries(sourcesPath string) []SourceSummary {
 			Name:    strings.TrimSpace(name),
 			URL:     strings.TrimSpace(u),
 			Group:   strings.TrimSpace(grp),
+			Comment: strings.TrimSpace(cmt),
 			Enabled: en,
 		})
 	}
@@ -989,13 +1529,56 @@ func copyStreamToFile(src io.Reader, dstPath string) (int64, error) {
 	return n, nil
 }
 
+func readActiveWallpaperName(root string) string {
+	p := filepath.Join(root, "kindle-legado", "data", "source-state", "sleep-wallpaper")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})))
+	if raw == "" {
+		return ""
+	}
+	var lines []string
+	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln != "" {
+			lines = append(lines, ln)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	low0 := strings.ToLower(lines[0])
+	if strings.HasPrefix(low0, "v2 ") {
+		fields := strings.Fields(lines[0])
+		if len(fields) >= 2 && fields[1] == "2" && len(lines) >= 2 {
+			return sanitizeUploadFilename(lines[1])
+		}
+		return ""
+	}
+	if strings.HasPrefix(low0, "system") || low0 == "default" || low0 == "none" || low0 == "cover" {
+		return ""
+	}
+	val := lines[0]
+	if strings.HasPrefix(low0, "custom:") {
+		val = strings.TrimSpace(val[len("custom:"):])
+	}
+	return sanitizeUploadFilename(val)
+}
+
 func readUploadBytes(r *http.Request, maxBytes int64) ([]byte, error) {
+	_, data, err := readUploadBytesWithName(r, maxBytes)
+	return data, err
+}
+
+func readUploadBytesWithName(r *http.Request, maxBytes int64) (string, []byte, error) {
 	ct := r.Header.Get("Content-Type")
 	mediaType, params, err := mime.ParseMediaType(ct)
 	if err == nil && strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if boundary == "" {
-			return nil, errors.New("multipart 请求缺少 boundary")
+			return "", nil, errors.New("multipart 请求缺少 boundary")
 		}
 		mr := multipart.NewReader(r.Body, boundary)
 		for {
@@ -1004,33 +1587,41 @@ func readUploadBytes(r *http.Request, maxBytes int64) ([]byte, error) {
 				break
 			}
 			if err != nil {
-				return nil, fmt.Errorf("读取表单失败: %w", err)
+				return "", nil, fmt.Errorf("读取表单失败: %w", err)
 			}
 			if part.FileName() == "" && part.FormName() != "file" {
 				_ = part.Close()
 				continue
 			}
+			fn := part.FileName()
+			if fn == "" {
+				fn = r.Header.Get("X-Filename")
+			}
 			data, readErr := io.ReadAll(io.LimitReader(part, maxBytes+1))
 			_ = part.Close()
 			if readErr != nil {
-				return nil, readErr
+				return "", nil, readErr
 			}
 			if int64(len(data)) > maxBytes {
-				return nil, errors.New("书源文件过大（超过 32MB）")
+				return "", nil, errors.New("上传内容过大")
 			}
-			return data, nil
+			return fn, data, nil
 		}
-		return nil, errors.New("未找到上传的书源文件")
+		return "", nil, errors.New("未找到上传的文件")
 	}
 
+	fn := r.Header.Get("X-Filename")
+	if fn == "" {
+		fn = r.URL.Query().Get("filename")
+	}
 	data, readErr := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
 	if readErr != nil {
-		return nil, readErr
+		return "", nil, readErr
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, errors.New("书源文件过大（超过 32MB）")
+		return "", nil, errors.New("上传内容过大")
 	}
-	return data, nil
+	return fn, data, nil
 }
 
 func parseBookSourcesJSON(raw []byte) ([]map[string]any, error) {

@@ -2,7 +2,10 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default" id="metaStatusBar">
+<meta name="color-scheme" content="light dark" id="metaColorScheme">
 <meta name="theme-color" content="#ffffff" id="metaTheme">
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -21,7 +24,11 @@
     --pill-bg: #f1f3f5;
     --pill-active: #ffffff;
     --ok: #16a34a;
-    --ok-soft: rgba(22, 163, 74, 0.10);
+    --ok-soft: rgba(22, 163, 74, 0.11);
+    --info: #2563eb;
+    --info-soft: rgba(37, 99, 235, 0.10);
+    --online-fg: #c2410c;
+    --online-soft: rgba(234, 88, 12, 0.11);
     --warn: #d97706;
     --warn-soft: rgba(217, 119, 6, 0.12);
     --err: #dc2626;
@@ -29,13 +36,21 @@
     --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
     --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.08);
     --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.14);
-    --glass: rgba(255, 255, 255, 0.84);
+    --glass: rgba(255, 255, 255, 0.86);
     --backdrop: rgba(15, 23, 42, 0.28);
+    --mezz-bg: #f5f7fa;
+    --bar-fill: rgba(17, 24, 39, 0.56);
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
+  html[data-theme="light"] {
+    color-scheme: light;
+    color-scheme: light only;
+  }
   html[data-theme="dark"] {
+    color-scheme: dark;
+    color-scheme: dark only;
     --bg: #0b0c0e;
-    --surface: #14161a;
+    --surface: #1a1d24;
     --card: #121418;
     --ink: #f3f4f6;
     --muted: #9ca3af;
@@ -43,10 +58,15 @@
     --border-strong: rgba(255, 255, 255, 0.16);
     --accent: #f9fafb;
     --accent-fg: #0b0c0e;
-    --pill-bg: #1a1d24;
-    --pill-active: #252932;
+    --pill-bg: #222630;
+    --pill-active: #2c313e;
+    --bar-fill: rgba(243, 244, 246, 0.46);
     --ok: #22c55e;
-    --ok-soft: rgba(34, 197, 94, 0.14);
+    --ok-soft: rgba(34, 197, 94, 0.16);
+    --info: #60a5fa;
+    --info-soft: rgba(96, 165, 250, 0.16);
+    --online-fg: #fb923c;
+    --online-soft: rgba(251, 146, 60, 0.16);
     --warn: #f59e0b;
     --warn-soft: rgba(245, 158, 11, 0.14);
     --err: #ef4444;
@@ -54,8 +74,9 @@
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
     --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
     --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.65);
-    --glass: rgba(18, 20, 24, 0.84);
+    --glass: rgba(18, 20, 24, 0.86);
     --backdrop: rgba(0, 0, 0, 0.56);
+    --mezz-bg: #171a20;
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -73,36 +94,26 @@
     stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
   }
   svg.ic-sm { width: 15px; height: 15px; }
+  svg.ic-xs { width: 13px; height: 13px; }
   svg.ic-lg { width: 22px; height: 22px; }
 
   .shell {
     max-width: 920px; margin: 0 auto;
-    padding: 18px 20px 104px;
+    padding: 12px 20px 88px;
   }
 
   /* Header */
   .topbar {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; margin-bottom: 18px; position: relative; z-index: 20;
+    gap: 12px; margin-bottom: 12px; position: relative; z-index: 30;
   }
-  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .brand-logo {
     width: 36px; height: 36px; border-radius: 11px;
     background: var(--surface); border: 1px solid var(--border);
-    display: grid; place-items: center;
+    display: grid; place-items: center; flex-shrink: 0;
   }
   .brand-title { font-size: 17px; font-weight: 650; letter-spacing: -0.02em; }
-  .status-pill {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
-    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-    transition: all 0.25s var(--ease);
-  }
-  .dot {
-    width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
-    box-shadow: 0 0 0 3px var(--ok-soft);
-  }
-  .dot.offline { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
 
   .top-actions { display: flex; align-items: center; gap: 8px; position: relative; }
   .icon-btn {
@@ -115,9 +126,25 @@
   .icon-btn:hover { border-color: var(--border-strong); background: var(--surface); }
   .icon-btn:active { transform: scale(0.94); }
 
+  .status-pill-btn {
+    height: 38px; padding: 0 12px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--card); color: var(--ink);
+    display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
+    font-size: 13px; font-weight: 550; box-shadow: var(--shadow-sm);
+    transition: transform 0.18s var(--ease), background-color 0.22s var(--ease), border-color 0.22s var(--ease);
+  }
+  .status-pill-btn:hover { border-color: var(--border-strong); background: var(--surface); }
+  .status-pill-btn:active { transform: scale(0.96); }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
+    box-shadow: 0 0 0 3px var(--ok-soft); flex-shrink: 0;
+  }
+  .dot.offline { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+
   /* Popover Menu */
   .popover {
-    position: absolute; top: 46px; right: 0; width: 228px;
+    position: absolute; top: 46px; right: 0; width: 248px;
     background: var(--card); border: 1px solid var(--border); border-radius: 16px;
     padding: 6px; box-shadow: var(--shadow-lg);
     transform-origin: top right;
@@ -126,13 +153,24 @@
     z-index: 50;
   }
   .popover.is-open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+  .popover-addr {
+    padding: 8px 10px; border-radius: 10px; background: var(--surface);
+    margin: 2px 2px 4px; cursor: pointer; text-align: left; border: 0; width: calc(100% - 4px);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink);
+    transition: background-color 0.18s var(--ease);
+  }
+  .popover-addr:hover { background: var(--pill-bg); }
+  .popover-addr-label { font-size: 11px; color: var(--muted); display: block; }
+  .popover-addr-val { font-size: 12.5px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .popover-item {
     width: 100%; border: 0; background: transparent; color: var(--ink);
     padding: 10px 12px; border-radius: 11px; cursor: pointer;
-    display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 13.5px; font-weight: 500;
     transition: background-color 0.18s var(--ease), transform 0.16s var(--ease);
     text-align: left;
   }
+  .popover-item-l { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .popover-item:hover { background: var(--surface); }
   .popover-item:active { transform: scale(0.98); }
   .popover-item.danger { color: var(--err); }
@@ -140,7 +178,7 @@
 
   /* Navigation Bar with Sliding Pill */
   .nav-wrap {
-    display: flex; justify-content: center; margin-bottom: 22px;
+    display: flex; justify-content: center; margin-bottom: 14px;
   }
   .nav-bar {
     position: relative; display: grid; grid-template-columns: repeat(4, 1fr);
@@ -151,7 +189,7 @@
   .nav-indicator {
     position: absolute; top: 4px; left: 4px; height: calc(100% - 8px);
     width: calc(25% - 2px); border-radius: 12px;
-    background: var(--pill-active); box-shadow: var(--shadow-sm);
+    background: var(--accent); box-shadow: var(--shadow-sm);
     transition: transform 0.34s var(--ease), background-color 0.28s var(--ease);
     z-index: 0;
   }
@@ -162,11 +200,18 @@
     display: flex; align-items: center; justify-content: center; gap: 6px;
     transition: color 0.24s var(--ease), transform 0.16s var(--ease);
   }
-  .nav-btn.active { color: var(--ink); }
+  .nav-btn.active { color: var(--accent-fg); }
   .nav-btn:active { transform: scale(0.96); }
 
   @media (max-width: 640px) {
-    .shell { padding: 14px 14px 96px; }
+    .shell { padding: 10px 12px 84px; }
+    .topbar { margin-bottom: 8px; }
+    .brand-logo { width: 32px; height: 32px; border-radius: 10px; }
+    .brand-title { font-size: 16px; }
+    .icon-btn { width: 34px; height: 34px; border-radius: 10px; }
+    .status-pill-btn { height: 34px; padding: 0 10px; border-radius: 10px; font-size: 12.5px; }
+    .popover { top: 40px; }
+    #view0 > .stack { gap: 14px; }
     .nav-wrap {
       position: fixed; left: 14px; right: 14px; bottom: max(12px, env(safe-area-inset-bottom));
       margin: 0; z-index: 40;
@@ -184,7 +229,7 @@
   .view {
     display: none;
     opacity: 0; transform: translateY(10px);
-    transition: opacity 0.28s var(--ease), transform 0.32s var(--ease);
+    transition: opacity 0.26s var(--ease), transform 0.30s var(--ease);
   }
   .view.is-visible { display: block; }
   .view.is-active { opacity: 1; transform: translateY(0); }
@@ -192,12 +237,11 @@
 
   /* Cards & Grids */
   .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-  .grid-4 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-  @media (min-width: 720px) {
-    .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  }
-  @media (max-width: 719px) {
-    .grid-2 { grid-template-columns: 1fr; }
+  .grid-2 > .card { display: flex; flex-direction: column; }
+  .stat-grid { gap: 10px; }
+  .grid-2-resp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 640px) {
+    .grid-2-resp { grid-template-columns: 1fr; }
   }
 
   .card {
@@ -210,7 +254,7 @@
 
   .card-head {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 10px; margin-bottom: 12px;
+    gap: 10px; margin-bottom: 12px; flex-wrap: wrap;
   }
   .card-title {
     display: flex; align-items: center; gap: 8px;
@@ -218,11 +262,16 @@
   }
   .metric-val {
     font-size: 24px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .metric-sub {
     margin-top: 6px; font-size: 12px; color: var(--muted);
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
   }
+  .metric-bar-foot {
+    margin-top: auto; padding-top: 12px;
+  }
+  .metric-bar-foot .bar { margin-top: 0; }
   .bar {
     height: 5px; border-radius: 999px; background: var(--pill-bg);
     overflow: hidden; margin-top: 12px;
@@ -231,19 +280,48 @@
     display: block; height: 100%; width: 0%; border-radius: 999px;
     background: var(--ink); transition: width 0.55s var(--ease), background-color 0.28s var(--ease);
   }
+  .bar.is-indeterminate > i {
+    width: 42% !important;
+    animation: barSlide 1.1s ease-in-out infinite;
+  }
+  @keyframes barSlide {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(260%); }
+  }
+
+  /* Alert Banner */
+  .alert-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 14px; border-radius: 14px; font-size: 13px;
+    background: var(--warn-soft); color: var(--warn); border: 1px solid rgba(217, 119, 6, 0.18);
+  }
+  .alert-strip-l { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
 
   /* Hero Device Card */
+  .hero-card { padding: 13px 16px; }
   .hero {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+    display: flex; align-items: center; gap: 12px;
   }
-  .hero-left { display: flex; align-items: center; gap: 14px; }
   .hero-icon {
-    width: 48px; height: 48px; border-radius: 15px;
+    width: 44px; height: 44px; border-radius: 13px;
     background: var(--surface); border: 1px solid var(--border);
-    display: grid; place-items: center;
+    display: grid; place-items: center; flex-shrink: 0; color: var(--ink);
   }
-  .hero-name { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
-  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .hero-icon svg { width: 28px; height: 28px; }
+  .hero-name-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .hero-name { font-size: 16.5px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.25; }
+  .hero-uptime { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+  .hero-versions {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px;
+  }
+  .ver-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    border: 0; cursor: default; line-height: 1.3;
+  }
+  .ver-pill.is-fw { background: var(--info-soft); color: var(--info); }
+  .ver-pill.is-legado { background: var(--ok-soft); color: var(--ok); cursor: pointer; transition: opacity 0.18s var(--ease); }
+  .ver-pill.is-legado:hover { opacity: 0.85; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px;
     padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
@@ -251,31 +329,159 @@
   }
   .chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
   .chip.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+  .chip.sm { padding: 2px 8px; font-size: 11px; }
+  .title-count { font-size: 12px; font-weight: 500; color: var(--muted); }
+
+  /* Composite Device Card (Hero + 2x2 Metrics) */
+  .device-card { padding: 15px 16px; }
+  .dev-metrics {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px; margin-top: 12px;
+  }
+  .dev-metric {
+    display: flex; flex-direction: column;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 9px 11px; min-width: 0;
+  }
+  .dev-metric-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;
+  }
+  .dev-metric-title {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; flex-shrink: 0;
+  }
+  .dev-metric-title svg.ic-sm { width: 13px; height: 13px; }
+  .metric-badge {
+    font-size: 11px; color: var(--muted); white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis; min-width: 0; text-align: right;
+  }
+  .dev-metric .metric-val { font-size: 18px; letter-spacing: -0.025em; line-height: 1.15; }
+  .dev-metric .metric-sub {
+    margin-top: 2px; font-size: 11px; gap: 6px; flex-wrap: nowrap; white-space: nowrap;
+  }
+  .dev-metric .metric-sub > span { overflow: hidden; text-overflow: ellipsis; }
+  .dev-metric .metric-bar-foot { margin-top: auto; padding-top: 7px; }
+  .dev-metric .metric-bar-foot .bar { height: 3.5px; background: var(--border); }
+  .dev-metric .metric-bar-foot .bar > i { background: var(--bar-fill); }
+
+  /* Composite Reading Hub Card */
+  .reading-hub {
+    padding: 15px 16px; display: flex; flex-direction: column; gap: 13px;
+  }
+  .reading-stats {
+    display: grid; grid-template-columns: 1fr 1px 1fr 1px 1fr; align-items: center;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 10px;
+  }
+  .reading-col { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 0 10px; }
+  .reading-col:first-child { padding-left: 4px; }
+  .reading-col:last-child { padding-right: 4px; }
+  .reading-col.is-clickable { cursor: pointer; border-radius: 8px; transition: opacity 0.18s var(--ease); }
+  .reading-col.is-clickable:hover { opacity: 0.78; }
+  .reading-sep { width: 1px; align-self: stretch; background: var(--border-strong); margin: 2px 0; }
+  .reading-label {
+    display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--muted);
+  }
+  .reading-val {
+    font-size: 19px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.2;
+    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .reading-val.is-zero { color: var(--muted); font-weight: 600; }
+  .recent-empty {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 4px 4px; color: var(--muted); font-size: 12.5px; cursor: pointer;
+    transition: color 0.18s var(--ease);
+  }
+  .recent-empty:hover { color: var(--ink); }
+  .recent-empty-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+  /* Recent Book Row inside Reading Hub */
+  .recent-row {
+    display: flex; align-items: center; gap: 13px; padding: 2px;
+    border-radius: 10px; cursor: pointer;
+    transition: opacity 0.18s var(--ease), transform 0.18s var(--ease);
+  }
+  .recent-row:hover { opacity: 0.88; }
+  .recent-row:active { transform: scale(0.99); }
+  .recent-thumb {
+    width: 54px; aspect-ratio: 3 / 4; border-radius: 9px; overflow: hidden; flex-shrink: 0;
+    background: var(--surface); border: 1px solid var(--border);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
+    display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: var(--muted);
+  }
+  .recent-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .recent-info { min-width: 0; flex: 1; }
+  .recent-eyebrow {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 3px;
+  }
+  .recent-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+  .recent-name {
+    font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .recent-author {
+    margin-top: 2px; font-size: 12px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .recent-sub {
+    margin-top: 3px; font-size: 12px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .recent-quote {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 11px; padding: 9px 12px;
+    font-size: 12px; line-height: 1.5; color: var(--muted); cursor: pointer;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    transition: border-color 0.18s var(--ease);
+  }
+  .recent-quote:hover { border-color: var(--border-strong); }
+
+  @media (max-width: 560px) {
+    .grid-2 { gap: 10px; }
+    .card { padding: 14px; border-radius: 16px; }
+    .device-card { padding: 12px 13px; border-radius: 16px; }
+    .hero-name { font-size: 15.5px; }
+    .dev-metrics { gap: 7px; margin-top: 10px; }
+    .dev-metric { padding: 8px 10px; border-radius: 11px; }
+    .metric-val { font-size: 20px; }
+    .dev-metric .metric-val { font-size: 17px; }
+    .reading-hub { padding: 14px 14px; gap: 12px; border-radius: 16px; }
+    .reading-stats { padding: 10px 8px; border-radius: 11px; }
+    .reading-col { padding: 0 6px; }
+    .reading-col:first-child { padding-left: 4px; }
+    .reading-col:last-child { padding-right: 4px; }
+    .reading-val { font-size: 17px; }
+    .recent-thumb { width: 52px; border-radius: 9px; }
+    .recent-name { font-size: 14.5px; }
+  }
 
   /* Buttons & Segmented Control */
   .seg {
-    position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    position: relative; display: grid; grid-template-columns: repeat(3, 1fr);
     background: var(--pill-bg); border: 1px solid var(--border);
-    border-radius: 12px; padding: 3px;
+    border-radius: 11px; padding: 3px; flex-shrink: 0;
   }
   .seg-ind {
-    position: absolute; top: 3px; left: 3px; width: calc(50% - 3px); height: calc(100% - 6px);
-    background: var(--pill-active); border-radius: 9px; box-shadow: var(--shadow-sm);
+    position: absolute; top: 3px; left: 3px; width: calc(33.333% - 2px); height: calc(100% - 6px);
+    background: var(--pill-active); border-radius: 8px; box-shadow: var(--shadow-sm);
     transition: transform 0.28s var(--ease);
   }
   .seg button {
     position: relative; z-index: 1; border: 0; background: transparent; color: var(--muted);
-    padding: 8px 10px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
-    transition: color 0.2s var(--ease);
+    padding: 6px 11px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    transition: color 0.2s var(--ease); white-space: nowrap;
   }
   .seg button.active { color: var(--ink); }
+  .seg.seg-4 { grid-template-columns: repeat(4, 1fr); }
+  .seg.seg-4 .seg-ind { width: calc(25% - 1.5px); }
+  .seg.seg-4 button { padding: 6px 9px; }
 
   .btn {
-    border: 0; border-radius: 12px; padding: 11px 16px;
+    border: 0; border-radius: 12px; padding: 10px 15px;
     background: var(--accent); color: var(--accent-fg);
-    font-size: 14px; font-weight: 600; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    font-size: 13.5px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
     transition: transform 0.16s var(--ease), opacity 0.2s var(--ease), background-color 0.22s var(--ease);
+    text-decoration: none;
   }
   .btn:hover { opacity: 0.92; }
   .btn:active { transform: scale(0.97); }
@@ -283,21 +489,11 @@
   .btn-soft {
     background: var(--surface); color: var(--ink); border: 1px solid var(--border);
   }
+  .btn-soft:hover { border-color: var(--border-strong); opacity: 1; }
   .btn-danger { background: var(--err-soft); color: var(--err); }
-  .btn-sm { padding: 7px 12px; font-size: 13px; border-radius: 10px; }
+  .btn-sm { padding: 7px 12px; font-size: 12.5px; border-radius: 10px; }
+  .btn-xs { padding: 5px 10px; font-size: 12px; border-radius: 9px; }
 
-  /* Dropzone */
-  .dropzone {
-    border: 1.5px dashed var(--border-strong); border-radius: 16px;
-    background: var(--surface); padding: 28px 18px; text-align: center;
-    cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 8px;
-    transition: border-color 0.22s var(--ease), background-color 0.22s var(--ease), transform 0.2s var(--ease);
-  }
-  .dropzone:hover, .dropzone.dragover {
-    border-color: var(--ink); transform: scale(1.008);
-  }
-  .dropzone-title { font-size: 14px; font-weight: 600; }
-  .dropzone-sub { font-size: 12px; color: var(--muted); }
   input[type=file].hidden { display: none; }
 
   /* Progress */
@@ -305,75 +501,89 @@
     overflow: hidden; max-height: 0; opacity: 0;
     transition: max-height 0.28s var(--ease), opacity 0.24s var(--ease), margin 0.24s var(--ease);
   }
-  .prog-wrap.is-open { max-height: 72px; opacity: 1; margin-top: 6px; }
-  .prog-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .prog-wrap.is-open { max-height: 76px; opacity: 1; margin-top: 10px; }
+  .prog-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; gap: 8px; }
 
-  /* Lists */
-  .list { display: flex; flex-direction: column; }
-  .list-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 11px 4px; border-bottom: 1px solid var(--border);
-    transition: background-color 0.18s var(--ease);
+  /* Filter Row */
+  .filter-bar {
+    display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap;
   }
-  .list-row:last-child { border-bottom: 0; }
-  .list-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
-  .list-name {
-    font-size: 14px; font-weight: 500;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .list-meta { font-size: 12px; color: var(--muted); flex-shrink: 0; }
-  .row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  .mini-btn {
-    width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--border);
-    background: var(--card); color: var(--muted); cursor: pointer;
-    display: inline-grid; place-items: center;
-    transition: all 0.18s var(--ease);
-  }
-  .mini-btn:hover { color: var(--ink); border-color: var(--border-strong); }
-  .mini-btn.del:hover { color: var(--err); border-color: var(--err-soft); background: var(--err-soft); }
-  .mini-btn:active { transform: scale(0.92); }
-
-  /* Search / Inputs */
   .input {
-    width: 100%; padding: 9px 12px; border-radius: 11px;
+    width: 100%; padding: 8px 12px; border-radius: 11px;
     border: 1px solid var(--border); background: var(--surface); color: var(--ink);
-    font-size: 14px; outline: none;
+    font-size: 13.5px; outline: none;
     transition: border-color 0.2s var(--ease), background-color 0.2s var(--ease);
   }
   .input:focus { border-color: var(--ink); background: var(--card); }
-  select.input { cursor: pointer; }
+  .shelf-search-wrap { flex: 1; min-width: 120px; }
+  #shelfSearchWrap .input {
+    height: 34px; padding: 0 32px 0 12px; font-size: 13px; background: var(--surface);
+  }
+  #shelfSearchWrap .input:focus { background: var(--card); }
+  #shelfSearchWrap .input-clear {
+    top: 50%; transform: translateY(-50%); right: 8px;
+  }
+  .shelf-bar-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .shelf-view-btn {
+    width: 34px; height: 34px; border-radius: 11px;
+    background: var(--surface); color: var(--muted);
+  }
+  .shelf-view-btn:hover:not(:disabled) { background: var(--card); color: var(--ink); }
 
-  /* Accordion */
-  .acc-head {
-    width: 100%; border: 0; background: transparent; color: var(--ink); padding: 0;
-    display: flex; align-items: center; justify-content: space-between; cursor: pointer;
-    font-size: 15px; font-weight: 600;
+  /* Custom Styled Dropdown */
+  .csel { position: relative; display: inline-flex; flex-shrink: 0; }
+  .csel.is-full { display: flex; flex: 1; min-width: 0; }
+  .csel-btn {
+    width: 100%; height: 34px; padding: 0 10px 0 11px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-size: 12.5px; font-weight: 500; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 6px;
+    transition: border-color 0.18s var(--ease), background-color 0.18s var(--ease);
+    text-align: left; font-family: inherit;
   }
-  .acc-chev { transition: transform 0.28s var(--ease); }
-  .acc.is-open .acc-chev { transform: rotate(180deg); }
-  .acc-body {
-    display: grid; grid-template-rows: 0fr; opacity: 0;
-    transition: grid-template-rows 0.32s var(--ease), opacity 0.26s var(--ease), margin-top 0.32s var(--ease);
+  .csel.is-full .csel-btn { height: 36px; font-size: 13px; }
+  .csel.is-sm .csel-btn { height: 32px; padding: 0 9px; border-radius: 9px; }
+  .csel-btn:hover:not(:disabled) { border-color: var(--border-strong); background: var(--card); }
+  .csel.is-open .csel-btn { border-color: var(--ink); background: var(--card); }
+  .csel-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .csel-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .csel-chev { color: var(--muted); flex-shrink: 0; transition: transform 0.22s var(--ease); }
+  .csel.is-open .csel-chev { transform: rotate(180deg); color: var(--ink); }
+  .csel-menu {
+    position: absolute; top: calc(100% + 6px); right: 0; left: auto; min-width: 148px; max-width: min(82vw, 280px);
+    max-height: 240px; overflow-y: auto;
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 5px; box-shadow: var(--shadow-lg); z-index: 55;
+    transform-origin: top right; opacity: 0; transform: translateY(-6px) scale(0.96); pointer-events: none;
+    transition: opacity 0.18s var(--ease), transform 0.22s var(--ease);
   }
-  .acc.is-open .acc-body { grid-template-rows: 1fr; opacity: 1; margin-top: 14px; }
-  .acc-inner { overflow: hidden; }
+  .csel.is-full .csel-menu { width: 100%; max-width: none; }
+  .csel.align-left .csel-menu { left: 0; right: auto; transform-origin: top left; }
+  .csel.drop-up .csel-menu { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; transform: translateY(6px) scale(0.96); }
+  .csel.align-left.drop-up .csel-menu { transform-origin: bottom left; }
+  .csel.is-open .csel-menu { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+  .csel-opt {
+    width: 100%; border: 0; background: transparent; color: var(--ink);
+    padding: 8px 10px; border-radius: 9px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 13px; font-weight: 500; text-align: left; font-family: inherit;
+    transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
+  }
+  .csel-opt:hover { background: var(--surface); }
+  .csel-opt.is-active { font-weight: 600; background: var(--surface); }
+  .csel-opt-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .csel-check { color: var(--ok); flex-shrink: 0; opacity: 0; }
+  .csel-opt.is-active .csel-check { opacity: 1; }
+  @media (max-width: 640px) {
+    .alert-strip { padding: 9px 12px; font-size: 12.5px; border-radius: 12px; }
+    .shelf-filter-bar { gap: 8px; }
+    #shelfFilterSeg { order: 1; flex: 1 0 100%; }
+    #shelfSearchWrap { order: 2; flex: 1 1 0; min-width: 0; }
+    .shelf-bar-tools { order: 3; margin-left: 0; }
+    #shelfSort .csel-btn { padding: 0 8px 0 9px; font-size: 12px; }
+  }
 
-  /* Wallpaper Grid */
-  .wp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin-top: 12px; }
-  .wp-item {
-    position: relative; aspect-ratio: 3/4; border-radius: 12px; overflow: hidden;
-    border: 1px solid var(--border); background: var(--surface); cursor: pointer;
-    transition: transform 0.22s var(--ease);
-  }
-  .wp-item:hover { transform: translateY(-2px); }
-  .wp-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .wp-del {
-    position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 8px;
-    border: 0; background: rgba(0, 0, 0, 0.58); color: #fff; cursor: pointer;
-    display: grid; place-items: center;
-  }
-
-  /* Bookshelf Grid */
+  /* Bookshelf Grid & Inline Mezzanine */
   .shelf-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -389,13 +599,19 @@
     cursor: pointer; display: flex; flex-direction: column;
     transition: transform 0.24s var(--ease);
   }
-  .book-card:hover { transform: translateY(-4px); }
+  @media (hover: hover) and (pointer: fine) {
+    .book-card:hover { transform: translateY(-3px); }
+  }
   .book-card:active { transform: scale(0.97); }
+  .book-card.is-selected .book-cover {
+    border-color: var(--ink);
+    box-shadow: 0 0 0 2px var(--ink), 0 10px 24px rgba(15, 23, 42, 0.14);
+  }
   .book-cover {
     position: relative; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden;
     background: var(--surface); border: 1px solid var(--border);
     box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08), inset 4px 0 10px rgba(0, 0, 0, 0.06);
-    transition: box-shadow 0.24s var(--ease);
+    transition: box-shadow 0.24s var(--ease), border-color 0.24s var(--ease);
   }
   html[data-theme="dark"] .book-cover {
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 4px 0 10px rgba(255, 255, 255, 0.04);
@@ -419,12 +635,38 @@
     background: rgba(17, 24, 39, 0.68); color: #fff;
     backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   }
+  .book-seal {
+    position: absolute; top: 10px; right: -24px; width: 84px;
+    padding: 2.5px 0; text-align: center; pointer-events: none; z-index: 2;
+    transform: rotate(45deg);
+    background: linear-gradient(135deg, #15803d 0%, #166534 100%);
+    color: #f0fdf4; font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em; line-height: 1.25;
+    border-top: 1px solid rgba(255, 255, 255, 0.24);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.22);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.26);
+  }
+  html[data-theme="dark"] .book-seal {
+    background: linear-gradient(135deg, #16a34a 0%, #15803d 100%);
+    color: #ecfdf5;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+  }
+  .book-card.is-finished .book-cover img {
+    filter: saturate(0.84);
+    transition: filter 0.24s var(--ease);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .book-card.is-finished:hover .book-cover img { filter: saturate(1); }
+  }
+  .book-card.is-finished.is-selected .book-cover img { filter: saturate(1); }
   .book-prog {
-    position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
-    background: rgba(0, 0, 0, 0.14);
+    position: absolute; left: 0; right: 0; bottom: 0; height: 5px;
+    background: rgba(15, 23, 42, 0.62);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   }
   .book-prog > i {
-    display: block; height: 100%; background: #ffffff;
+    display: block; height: 100%; background: var(--ok);
+    border-radius: 0 999px 999px 0;
+    box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
   }
   .book-title {
     margin-top: 8px; font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--ink);
@@ -434,16 +676,309 @@
     margin-top: 2px; font-size: 11px; color: var(--muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .book-detail-top { display: flex; gap: 14px; text-align: left; align-items: flex-start; }
-  .book-detail-cover {
-    width: 84px; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; flex-shrink: 0;
-    border: 1px solid var(--border); background: var(--surface);
+
+  /* Inline Mezzanine (Shelf) */
+  .shelf-mezz {
+    grid-column: 1 / -1;
+    position: relative;
+    background: var(--mezz-bg);
+    border: 1px solid var(--border-strong);
+    border-radius: 16px;
+    padding: 14px 16px;
+    margin: 2px 0 4px;
+    --arrow-x: 48px;
+    animation: mezzIn 0.24s var(--ease);
   }
-  .book-detail-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .book-quote {
-    margin-top: 12px; padding: 10px 12px; border-radius: 12px;
+  @keyframes mezzIn {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .shelf-mezz::before {
+    content: "";
+    position: absolute; top: -7px; left: var(--arrow-x);
+    width: 12px; height: 12px; transform: translateX(-50%) rotate(45deg);
+    background: var(--mezz-bg);
+    border-left: 1px solid var(--border-strong);
+    border-top: 1px solid var(--border-strong);
+    transition: left 0.26s var(--ease);
+  }
+  .shelf-grid.is-list {
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .book-row {
+    display: flex; align-items: center; gap: 12px; padding: 9px 11px;
+    border-radius: 13px; background: var(--surface); border: 1px solid var(--border);
+    cursor: pointer;
+    transition: border-color 0.18s var(--ease), background-color 0.18s var(--ease), transform 0.16s var(--ease);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .book-row:hover { border-color: var(--border-strong); background: var(--card); }
+  }
+  .book-row:active { transform: scale(0.99); }
+  .book-row.is-selected {
+    border-color: var(--ink); background: var(--card);
+    box-shadow: 0 0 0 1px var(--ink);
+  }
+  .book-row-thumb {
+    position: relative;
+    width: 38px; height: 50px; border-radius: 7px; overflow: hidden; flex-shrink: 0;
+    background: var(--card); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 700; color: var(--muted);
+  }
+  .book-row.is-finished .book-row-thumb::after {
+    content: ""; position: absolute; top: 0; right: 0;
+    width: 0; height: 0;
+    border-style: solid; border-width: 0 13px 13px 0;
+    border-color: transparent #16a34a transparent transparent;
+  }
+  .book-row-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .book-row-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+  .book-row-top { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .book-row-title {
+    font-size: 13.5px; font-weight: 600; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  }
+  .book-row-meta {
+    font-size: 11.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .book-row-prog {
+    height: 3px; border-radius: 999px; background: var(--border);
+    overflow: hidden; margin-top: 2px; max-width: 180px;
+  }
+  .book-row-prog > i {
+    display: block; height: 100%; background: var(--ok); border-radius: 999px;
+  }
+  .book-row-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .book-row-pct {
+    font-size: 12px; font-weight: 600; color: var(--ok); font-variant-numeric: tabular-nums;
+  }
+  .book-row-chev { color: var(--muted); transition: transform 0.2s var(--ease); }
+  .book-row.is-selected .book-row-chev { transform: rotate(90deg); color: var(--ink); }
+  .shelf-mezz.is-list-mezz { --arrow-x: 30px; margin: 0 0 2px; }
+  .mezz-eyebrow {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 5px;
+  }
+  .mezz-title { font-size: 15.5px; font-weight: 700; line-height: 1.4; word-break: break-word; }
+  .src-badge {
+    display: inline-flex; align-items: center;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+  }
+  .src-badge.is-local { background: var(--info-soft); color: var(--info); }
+  .src-badge.is-online { background: var(--online-soft); color: var(--online-fg); }
+  .src-badge.is-finished { background: var(--ok-soft); color: var(--ok); }
+  .mezz-edit-link {
+    border: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500;
+    padding: 2px 7px; border-radius: 7px; cursor: pointer; flex-shrink: 0;
+    display: inline-flex; align-items: center; gap: 4px;
+    transition: color 0.18s var(--ease), background-color 0.18s var(--ease);
+  }
+  .mezz-edit-link:hover:not(:disabled) { color: var(--ink); background: var(--card); }
+  .mezz-edit-link:disabled { opacity: 0.48; cursor: not-allowed; }
+  .mezz-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .mezz-ic-btn {
+    width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--card); color: var(--muted); cursor: pointer; text-decoration: none;
+    display: inline-grid; place-items: center;
+    transition: color 0.16s var(--ease), border-color 0.16s var(--ease), background-color 0.16s var(--ease);
+  }
+  .mezz-ic-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--border-strong); }
+  .mezz-ic-btn.del:hover:not(:disabled) { color: var(--err); border-color: var(--err-soft); background: var(--err-soft); }
+  .mezz-ic-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .src-text-area {
+    width: 100%; min-height: 132px; resize: vertical;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.45;
+  }
+  .mezz-author {
+    margin-top: 4px; font-size: 12.5px; color: var(--muted); line-height: 1.4; word-break: break-word;
+  }
+  .mezz-edit-form {
+    display: flex; flex-direction: column; gap: 8px; width: 100%;
+  }
+  .mezz-edit-field {
+    display: flex; align-items: flex-start; gap: 8px;
+  }
+  .mezz-edit-field label {
+    font-size: 12px; color: var(--muted); width: 32px; flex-shrink: 0; padding-top: 7px;
+  }
+  .clearable-wrap {
+    position: relative; flex: 1; min-width: 0;
+  }
+  .clearable-wrap .input {
+    padding: 6px 28px 6px 10px; font-size: 13.5px; background: var(--card);
+  }
+  .input-clear {
+    position: absolute; top: 6px; right: 6px; width: 20px; height: 20px;
+    border: 0; border-radius: 50%; background: var(--pill-bg); color: var(--muted);
+    cursor: pointer; display: none; align-items: center; justify-content: center;
+    padding: 0; transition: color 0.16s var(--ease), background-color 0.16s var(--ease);
+  }
+  .input-clear.is-visible { display: inline-flex; }
+  .input-clear:hover { color: var(--ink); background: var(--border-strong); }
+  .mezz-textarea {
+    resize: none; line-height: 1.4; font-family: inherit; min-height: 52px;
+  }
+  .mezz-edit-btns {
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+  .mezz-prog {
+    margin-top: 10px;
+  }
+  .mezz-prog-meta {
+    display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 5px;
+  }
+  .mezz-prog .bar { margin-top: 0; height: 4px; background: var(--border-strong); }
+  .mezz-quote {
+    margin-top: 10px; padding: 8px 11px; border-radius: 10px;
+    background: var(--card); border: 1px solid var(--border);
+    font-size: 12px; line-height: 1.5; color: var(--muted);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+
+  /* Lists, Sources & Pagination */
+  .list { display: flex; flex-direction: column; }
+  .list-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 4px; border-bottom: 1px solid var(--border);
+    transition: background-color 0.18s var(--ease);
+  }
+  .list-row:last-child { border-bottom: 0; }
+  .list-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .list-name {
+    font-size: 14px; font-weight: 500;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .list-meta { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+  .row-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .mini-btn {
+    width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--card); color: var(--muted); cursor: pointer;
+    display: inline-grid; place-items: center;
+    transition: all 0.18s var(--ease); text-decoration: none;
+  }
+  .mini-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--border-strong); }
+  .mini-btn.del:hover:not(:disabled) { color: var(--err); border-color: var(--err-soft); background: var(--err-soft); }
+  .mini-btn:active:not(:disabled) { transform: scale(0.92); }
+  .mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .mini-btn.primary {
+    background: var(--accent); color: var(--accent-fg); border-color: transparent;
+  }
+  .mini-btn.primary:hover:not(:disabled) { color: var(--accent-fg); opacity: 0.9; border-color: transparent; }
+
+  .src-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 2px; border-bottom: 1px solid var(--border);
+  }
+  .src-row:last-child { border-bottom: 0; }
+  .src-main { min-width: 0; flex: 1; }
+  .src-top { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .src-sub {
+    margin-top: 3px; font-size: 11.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+    transition: color 0.16s var(--ease);
+  }
+  .src-sub:hover { color: var(--ink); }
+
+  .switch {
+    position: relative; width: 38px; height: 22px; border-radius: 999px;
+    border: 1px solid var(--border-strong); background: var(--pill-bg);
+    cursor: pointer; padding: 0; flex-shrink: 0;
+    transition: background-color 0.22s var(--ease), border-color 0.22s var(--ease);
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+    border-radius: 50%; background: var(--muted);
+    transition: transform 0.22s var(--ease), background-color 0.22s var(--ease);
+  }
+  .switch.is-on { background: var(--ok); border-color: var(--ok); }
+  .switch.is-on::after { transform: translateX(16px); background: #fff; }
+
+  .pager {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .pager-nav { display: flex; align-items: center; gap: 8px; }
+  .pager-info { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+
+  /* Source Import Dropdown */
+  .rel-wrap { position: relative; }
+  .popover.menu-sm { top: 38px; width: 204px; }
+
+  /* Management Page (View 3) */
+  .ver-hero {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .ver-big { font-size: 28px; font-weight: 750; letter-spacing: -0.03em; line-height: 1.1; margin-top: 4px; }
+
+  /* Accordion */
+  .acc-head-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .acc-head {
+    flex: 1; min-width: 0; border: 0; background: transparent; color: var(--ink); padding: 0;
+    display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+    font-size: 15px; font-weight: 600;
+  }
+  .acc-chev { transition: transform 0.28s var(--ease); }
+  .acc.is-open .acc-chev { transform: rotate(180deg); }
+  .acc-body {
+    display: grid; grid-template-rows: 0fr; opacity: 0;
+    transition: grid-template-rows 0.32s var(--ease), opacity 0.26s var(--ease), margin-top 0.32s var(--ease);
+  }
+  .acc.is-open .acc-body { grid-template-rows: 1fr; opacity: 1; margin-top: 14px; }
+  .acc-inner { overflow: hidden; }
+
+  /* Wallpaper Grid & Lightbox */
+  .wp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
+  .wp-item {
+    position: relative; aspect-ratio: 3/4; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border); background: var(--surface); cursor: pointer;
+    transition: transform 0.22s var(--ease), border-color 0.22s var(--ease);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .wp-item:hover { transform: translateY(-2px); border-color: var(--border-strong); }
+  }
+  .wp-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .lightbox-img {
+    width: 100%; max-height: 60vh; object-fit: contain; border-radius: 14px; display: block;
+    background: var(--surface); transition: filter 0.24s var(--ease);
+  }
+  .lightbox-img.is-eink {
+    filter: grayscale(100%) contrast(1.22) brightness(1.04);
+  }
+  .lightbox-meta {
+    margin-top: 10px; font-size: 12px; color: var(--muted);
+    display: flex; justify-content: space-between; gap: 8px; text-align: left;
+  }
+  .lightbox-actions {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap;
+  }
+
+  /* Font Sample Preview */
+  .font-row-wrap {
+    border-bottom: 1px solid var(--border);
+  }
+  .font-row-wrap:last-child { border-bottom: 0; }
+  .font-row-wrap .list-row { border-bottom: 0; }
+  .font-sample {
+    margin: 0 2px 10px; padding: 10px 12px; border-radius: 11px;
     background: var(--surface); border: 1px solid var(--border);
-    font-size: 12px; line-height: 1.55; color: var(--muted); text-align: left;
+    font-size: 15px; line-height: 1.55; color: var(--ink);
+    animation: mezzIn 0.2s var(--ease);
+  }
+  .font-sample-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  /* Self-Update Box */
+  .self-up-box {
+    padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
+    display: none; flex-direction: column; gap: 10px;
+  }
+  .self-up-box.is-open { display: flex; }
+  .self-up-notes {
+    font-size: 12.5px; color: var(--muted); line-height: 1.55; white-space: pre-wrap;
+    max-height: 140px; overflow-y: auto;
   }
 
   /* Modals */
@@ -468,17 +1003,40 @@
   .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
   .qr-img { width: 230px; border-radius: 14px; border: 1px solid var(--border); background: #fff; }
 
+  /* Full-page Global Drag Overlay */
+  .drop-overlay {
+    position: fixed; inset: 0; z-index: 75;
+    background: var(--glass); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    display: none; align-items: center; justify-content: center; padding: 24px;
+    opacity: 0; transition: opacity 0.2s var(--ease); pointer-events: none;
+  }
+  .drop-overlay.is-visible { display: flex; }
+  .drop-overlay.is-open { opacity: 1; }
+  .drop-overlay-box {
+    width: min(92vw, 400px); padding: 34px 24px; border-radius: 22px;
+    border: 2px dashed var(--ink); background: var(--card);
+    box-shadow: var(--shadow-lg); text-align: center;
+    display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .drop-overlay-title { font-size: 16px; font-weight: 700; }
+  .drop-overlay-sub { font-size: 13px; color: var(--muted); }
+
   /* Toast */
   .toast-wrap {
-    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
-    z-index: 80; pointer-events: none; display: flex; flex-direction: column; gap: 8px; width: min(92vw, 420px);
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    z-index: 80; pointer-events: none; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    width: auto; max-width: min(88vw, 360px);
+  }
+  @media (max-width: 640px) {
+    .toast-wrap { bottom: calc(86px + env(safe-area-inset-bottom)); }
   }
   .toast {
-    background: var(--ink); color: var(--bg); border-radius: 14px; padding: 11px 16px;
+    background: var(--ink); color: var(--bg); border-radius: 999px; padding: 9px 16px;
     font-size: 13px; font-weight: 500; box-shadow: var(--shadow-lg);
-    display: flex; align-items: center; gap: 9px;
-    opacity: 0; transform: translateY(-12px) scale(0.96);
-    transition: opacity 0.24s var(--ease), transform 0.28s var(--ease);
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    opacity: 0; transform: translateY(12px) scale(0.96);
+    transition: opacity 0.22s var(--ease), transform 0.26s var(--ease);
   }
   .toast.is-open { opacity: 1; transform: translateY(0) scale(1); }
   .toast.err { background: var(--err); color: #fff; }
@@ -491,11 +1049,19 @@
   }
   .inbox-warn.is-open { display: flex; }
 
-  .empty { text-align: center; padding: 22px 10px; color: var(--muted); font-size: 13px; }
+  .empty { text-align: center; padding: 26px 10px; color: var(--muted); font-size: 13px; }
 </style>
 </head>
 <body>
 <div class="toast-wrap" id="toastWrap"></div>
+
+<div class="drop-overlay" id="dropOverlay">
+  <div class="drop-overlay-box">
+    <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+    <div class="drop-overlay-title" id="dropOverlayTitle">松手上传文件</div>
+    <div class="drop-overlay-sub" id="dropOverlaySub">自动识别并导入当前页面</div>
+  </div>
+</div>
 
 <div class="shell">
   <header class="topbar">
@@ -503,36 +1069,43 @@
       <div class="brand-logo">
         <svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg>
       </div>
-      <div>
-        <div class="brand-title">LegadoBox</div>
-      </div>
-      <span class="status-pill" id="connPill"><i class="dot" id="connDot"></i><span id="connText">连接中</span></span>
+      <div class="brand-title">LegadoBox</div>
     </div>
 
     <div class="top-actions">
       <button class="icon-btn" id="themeBtn" title="切换主题" onclick="cycleTheme()">
         <svg class="ic" id="themeIcon" viewBox="0 0 24 24"></svg>
       </button>
-      <button class="icon-btn" title="二维码" onclick="openQrModal()">
+      <button class="icon-btn" title="扫码访问" onclick="openQrModal()">
         <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM17 17h4v4h-4zM14 21h1M21 14v1"/></svg>
       </button>
-      <button class="icon-btn" id="menuBtn" title="服务菜单" onclick="toggleMenu(event)">
-        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+      <button class="status-pill-btn" id="connBtn" title="服务状态与控制" onclick="toggleMenu(event)">
+        <i class="dot" id="connDot"></i>
+        <span id="connText">连接中</span>
+        <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
 
       <div class="popover" id="serviceMenu">
-        <button class="popover-item" onclick="showQrOnKindle()">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h3v3H7zM14 7h3v3h-3zM7 14h3v3H7zM14 14h3v3h-3z"/></svg>
-          <span>Kindle 亮出二维码</span>
+        <button class="popover-addr" onclick="copyLanUrl()">
+          <span style="min-width:0">
+            <span class="popover-addr-label">局域网地址（点击复制）</span>
+            <span class="popover-addr-val" id="menuLanAddr">-</span>
+          </span>
+          <svg class="ic ic-sm" style="color:var(--muted)" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         </button>
         <button class="popover-item" id="modeMenuItem" onclick="toggleRunMode()">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-          <span id="modeMenuLabel">切换常驻模式</span>
+          <span class="popover-item-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            <span id="modeMenuLabel">切换常驻模式</span>
+          </span>
+          <span class="chip sm" id="modeMenuBadge">-</span>
         </button>
         <div class="popover-sep"></div>
         <button class="popover-item danger" onclick="confirmShutdown()">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
-          <span>关闭 LegadoBox 服务</span>
+          <span class="popover-item-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            <span>关闭 LegadoBox 服务</span>
+          </span>
         </button>
       </div>
     </div>
@@ -554,8 +1127,8 @@
         <span>书源</span>
       </button>
       <button class="nav-btn" onclick="switchTab(3)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span>阅读</span>
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span>管理</span>
       </button>
     </nav>
   </div>
@@ -564,113 +1137,133 @@
     <!-- View 0: Status Dashboard -->
     <section class="view is-visible is-active" id="view0">
       <div class="stack">
-        <div class="card">
+        <div class="alert-strip" id="runningAlert" style="display:none">
+          <div class="alert-strip-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            <span>开源阅读运行中，编辑与更新已锁定</span>
+          </div>
+        </div>
+        <div class="alert-strip" id="inboxAlert" style="display:none">
+          <div class="alert-strip-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span id="inboxAlertText">待导入书箱有未入书架书籍</span>
+          </div>
+          <button class="btn btn-soft btn-xs" onclick="switchTab(1)">前往书架</button>
+        </div>
+
+        <!-- Card 1: Device Overview + 2x2 Hardware Metrics -->
+        <div class="card device-card">
           <div class="hero">
-            <div class="hero-left">
-              <div class="hero-icon">
-                <svg class="ic ic-lg" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
-              </div>
-              <div>
+            <div class="hero-icon" id="devIconWrap"></div>
+            <div style="min-width:0;flex:1">
+              <div class="hero-name-row">
                 <div class="hero-name" id="devModel">Kindle</div>
-                <div class="chip-row">
-                  <span class="chip" id="chipFw">-</span>
-                  <span class="chip" id="chipScreen">-</span>
-                  <span class="chip" id="chipUptime">-</span>
-                </div>
+                <span class="chip sm" id="chipCode" style="display:none">-</span>
               </div>
+              <div class="hero-uptime" id="chipUptime">已运行 -</div>
             </div>
-            <div class="chip-row">
-              <span class="chip ok" id="chipLegado">开源阅读 -</span>
-              <span class="chip warn" id="chipRunning" style="display:none">正在运行中</span>
+          </div>
+          <div class="hero-versions">
+            <span class="ver-pill is-fw" id="chipFw">-</span>
+            <button class="ver-pill is-legado" id="chipLegado" type="button" onclick="switchTab(3)">开源阅读 -</button>
+          </div>
+
+          <div class="dev-metrics">
+            <!-- 1. Battery -->
+            <div class="dev-metric">
+              <div class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
+                <span class="metric-badge" id="mBatExtra"></span>
+              </div>
+              <div class="metric-val" id="mBat">-</div>
+              <div class="metric-sub"><span id="mBatState">-</span></div>
+              <div class="metric-bar-foot"><div class="bar"><i id="barBat"></i></div></div>
+            </div>
+
+            <!-- 2. Wi-Fi -->
+            <div class="dev-metric">
+              <div class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
+                <span class="metric-badge" id="mSig"></span>
+              </div>
+              <div class="metric-val" id="mWifi">-</div>
+              <div class="metric-sub"><span id="mIp">-</span></div>
+              <div class="metric-bar-foot"><div class="bar"><i id="barWifi"></i></div></div>
+            </div>
+
+            <!-- 3. Memory / Load -->
+            <div class="dev-metric">
+              <div class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>内存</span>
+                <span class="metric-badge" id="mLoad"></span>
+              </div>
+              <div class="metric-val" id="mMem">-</div>
+              <div class="metric-sub"><span id="mMemTotal">-</span></div>
+              <div class="metric-bar-foot"><div class="bar"><i id="barMem"></i></div></div>
+            </div>
+
+            <!-- 4. Storage -->
+            <div class="dev-metric">
+              <div class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>存储空间</span>
+                <span class="metric-badge" id="mLegadoUsage" style="display:none"></span>
+              </div>
+              <div class="metric-val" id="mFree">-</div>
+              <div class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></div>
+              <div class="metric-bar-foot"><div class="bar"><i id="barDisk"></i></div></div>
             </div>
           </div>
         </div>
 
-        <div class="grid-4">
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
-            </div>
-            <div class="metric-val" id="mBat">-</div>
-            <div class="metric-sub"><span id="mBatState">-</span><span id="mBatExtra">-</span></div>
-            <div class="bar"><i id="barBat"></i></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>存储空间</span>
-            </div>
-            <div class="metric-val" id="mFree">-</div>
-            <div class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></div>
-            <div class="bar"><i id="barDisk"></i></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>内存 / 负载</span>
-            </div>
-            <div class="metric-val" id="mMem">-</div>
-            <div class="metric-sub"><span id="mMemTotal">-</span><span id="mLoad">-</span></div>
-            <div class="bar"><i id="barMem"></i></div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
-            </div>
-            <div class="metric-val" id="mWifi" style="font-size:18px;padding-top:3px">-</div>
-            <div class="metric-sub"><span id="mIp">-</span><span id="mSig">-</span></div>
-            <div class="bar"><i id="barWifi"></i></div>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>资源概览</span>
-              <span class="chip" id="mKernel">-</span>
-            </div>
-            <div class="grid-2" style="gap:10px">
-              <div class="card card-soft" style="padding:12px">
-                <div class="metric-sub" style="margin-top:0"><span>书架藏书</span></div>
-                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mShelfCount">0</div>
+        <!-- Card 2: Reading Hub (Reading Time + Recent Book) -->
+        <div class="card reading-hub" id="readingHubCard">
+          <div class="reading-stats" id="readingTimeCard">
+            <div class="reading-col">
+              <div class="reading-label">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                <span>今日阅读</span>
               </div>
-              <div class="card card-soft" style="padding:12px">
-                <div class="metric-sub" style="margin-top:0"><span>待导入书箱</span></div>
-                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mInboxBooks">0</div>
+              <div class="reading-val" id="mReadToday">-</div>
+            </div>
+            <div class="reading-sep"></div>
+            <div class="reading-col">
+              <div class="reading-label">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                <span>累计阅读</span>
               </div>
-              <div class="card card-soft" style="padding:12px">
-                <div class="metric-sub" style="margin-top:0"><span>已导入书源</span></div>
-                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mSrcCount">0</div>
+              <div class="reading-val" id="mReadTotal">-</div>
+            </div>
+            <div class="reading-sep"></div>
+            <div class="reading-col is-clickable" onclick="openFinishedInShelf()" title="查看已读完书籍">
+              <div class="reading-label">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                <span>已读完</span>
               </div>
-              <div class="card card-soft" style="padding:12px">
-                <div class="metric-sub" style="margin-top:0"><span>壁纸 / 字体</span></div>
-                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mAssets">0 / 0</div>
-              </div>
+              <div class="reading-val" id="mReadFinished">-</div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>快捷访问与服务</span>
-              <span class="chip" id="mModeChip">-</span>
-            </div>
-            <div class="stack" style="gap:10px">
-              <div class="card card-soft" style="padding:12px;display:flex;justify-content:space-between;align-items:center">
-                <span style="font-size:13px;color:var(--muted)">局域网域名</span>
-                <b style="font-size:14px" id="mMdns">http://legado.local:18951</b>
+          <div class="recent-row" id="recentBookCard" style="display:none" onclick="openRecentInShelf()">
+            <div class="recent-thumb" id="recentThumb"></div>
+            <div class="recent-info">
+              <div class="recent-eyebrow">
+                <span class="recent-label">最近在读</span>
+                <span class="chip ok sm" id="recentPct" style="display:none"></span>
               </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-                <button class="btn btn-soft" onclick="openQrModal()">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h7v7h-7z"/></svg>
-                  <span>扫码访问</span>
-                </button>
-                <button class="btn btn-soft" onclick="toggleRunMode()">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg>
-                  <span id="modeBtnText">切常驻</span>
-                </button>
-              </div>
+              <div class="recent-name" id="recentName">-</div>
+              <div class="recent-author" id="recentAuthor">-</div>
+              <div class="recent-sub" id="recentSub">-</div>
+              <div class="bar" id="recentBarWrap" style="margin-top:7px;height:4px;display:none"><i id="recentBar" style="background:var(--ok)"></i></div>
             </div>
+            <svg class="ic ic-sm" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          </div>
+          <div class="recent-quote" id="recentQuote" style="display:none" onclick="openRecentInShelf()"></div>
+          <div class="recent-empty" id="recentEmptyRow" style="display:none" onclick="switchTab(1)">
+            <span class="recent-empty-l">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+              <span>暂无在读书籍，点击前往书架传书</span>
+            </span>
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
           </div>
         </div>
       </div>
@@ -691,18 +1284,58 @@
             </div>
           </div>
 
-          <div class="shelf-grid" id="shelfGrid"></div>
-
-          <div class="dropzone" id="bookDrop" style="margin-top:16px;padding:20px 14px" onclick="document.getElementById('bookInput').click()">
-            <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <div class="dropzone-title">拖入或点击上传电子书到开源阅读</div>
-            <div class="dropzone-sub">TXT · EPUB · 上传后自动解析入书架</div>
+          <div class="filter-bar shelf-filter-bar">
+            <div class="seg seg-4" id="shelfFilterSeg">
+              <div class="seg-ind" id="shelfSegInd"></div>
+              <button class="active" onclick="setShelfFilter('all', 0)">全部</button>
+              <button onclick="setShelfFilter('local', 1)">本地</button>
+              <button onclick="setShelfFilter('online', 2)">在线</button>
+              <button onclick="setShelfFilter('finished', 3)">已读完</button>
+            </div>
+            <div class="clearable-wrap shelf-search-wrap" id="shelfSearchWrap">
+              <input class="input" id="shelfSearch" placeholder="搜索书名或作者…" oninput="onShelfSearchInput()">
+              <button type="button" class="input-clear" id="shelfSearchClear" title="清空搜索" onclick="clearShelfSearch()">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+            <div class="shelf-bar-tools">
+              <div class="csel" id="shelfSort">
+                <button type="button" class="csel-btn" id="shelfSortBtn" title="排序方式" onclick="toggleCSelect('shelfSort', event)">
+                  <span class="csel-label" id="shelfSortLabel">最近阅读</span>
+                  <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                </button>
+                <div class="csel-menu" id="shelfSortMenu"></div>
+              </div>
+              <button type="button" class="mini-btn shelf-view-btn" id="shelfViewBtn" title="切换为列表视图" onclick="toggleShelfView()"></button>
+            </div>
           </div>
-          <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf" onchange="handleBookFiles(this.files)">
 
-          <div class="prog-wrap" id="bookProgWrap">
+          <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf" onchange="handleBookFiles(this.files)">
+          <input type="file" id="shelfCoverInput" class="hidden" accept="image/png,image/jpeg,image/webp" onchange="handleShelfCoverFile(this.files)">
+
+          <div class="prog-wrap" id="bookProgWrap" style="margin-bottom:12px">
             <div class="prog-meta"><span id="bookProgName">上传中…</span><span id="bookProgPct">0%</span></div>
-            <div class="bar" style="margin-top:0"><i id="bookProgBar"></i></div>
+            <div class="bar" id="bookProgTrack" style="margin-top:0"><i id="bookProgBar"></i></div>
+          </div>
+
+          <div class="shelf-grid" id="shelfGrid"></div>
+          <div class="pager" id="shelfPager" style="display:none">
+            <div class="csel is-sm align-left drop-up" id="shelfPageSize">
+              <button type="button" class="csel-btn" id="shelfPageSizeBtn" title="每页显示本数" onclick="toggleCSelect('shelfPageSize', event)">
+                <span class="csel-label" id="shelfPageSizeLabel">12 本/页</span>
+                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="csel-menu" id="shelfPageSizeMenu"></div>
+            </div>
+            <div class="pager-nav">
+              <button class="mini-btn" id="shelfPrevBtn" title="上一页" onclick="setShelfPage(-1)">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <span class="pager-info" id="shelfPageInfo">-</span>
+              <button class="mini-btn" id="shelfNextBtn" title="下一页" onclick="setShelfPage(1)">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -726,88 +1359,179 @@
     <!-- View 2: Sources -->
     <section class="view" id="view2">
       <div class="stack">
-        <div class="card stack">
-          <div class="seg" id="srcSeg">
-            <div class="seg-ind" id="srcSegInd"></div>
-            <button class="active" onclick="setSrcMode('merge', 0)">合并去重</button>
-            <button onclick="setSrcMode('replace', 1)">覆盖原有书源</button>
-          </div>
-
-          <div class="dropzone" id="srcDrop" onclick="document.getElementById('srcInput').click()">
-            <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
-            <div class="dropzone-title">上传 Legado 3.0 书源文件</div>
-            <div class="dropzone-sub">自动保存为 sources.json</div>
-          </div>
-          <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
-        </div>
-
         <div class="card">
           <div class="card-head">
-            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>已存书源</span>
+            <span class="card-title">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              <span>书源管理</span>
+              <span class="title-count" id="srcListCount"></span>
+            </span>
             <div style="display:flex;gap:8px;align-items:center">
-              <span class="chip" id="srcListCount">0 条</span>
-              <a class="btn btn-soft btn-sm" href="/api/sources?download=1" style="text-decoration:none">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>导出</span>
+              <div class="rel-wrap">
+                <button class="mini-btn primary" id="srcImportBtn" title="导入书源" onclick="toggleSrcImportMenu(event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+                <div class="popover menu-sm" id="srcImportMenu">
+                  <button class="popover-item" onclick="pickSourceFile('merge')">
+                    <span>导入 JSON 文件（合并）</span>
+                  </button>
+                  <button class="popover-item danger" onclick="pickSourceFile('replace')">
+                    <span>导入 JSON 文件（覆盖）</span>
+                  </button>
+                  <div class="popover-sep"></div>
+                  <button class="popover-item" onclick="openSrcTextModal()">
+                    <span>粘贴文本 / 链接导入</span>
+                  </button>
+                </div>
+              </div>
+              <div class="rel-wrap" id="srcBatchWrap" style="display:none">
+                <button class="mini-btn" id="srcBatchBtn" title="批量操作当前筛选" onclick="toggleSrcBatchMenu(event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+                </button>
+                <div class="popover menu-sm" id="srcBatchMenu">
+                  <button class="popover-item" onclick="runSourceBatch('enable')">
+                    <span id="srcBatchEnLbl">全部启用当前筛选</span>
+                  </button>
+                  <button class="popover-item" onclick="runSourceBatch('disable')">
+                    <span id="srcBatchDisLbl">全部禁用当前筛选</span>
+                  </button>
+                  <div class="popover-sep"></div>
+                  <button class="popover-item danger" onclick="confirmSourceBatchDelete()">
+                    <span id="srcBatchDelLbl">删除当前筛选</span>
+                  </button>
+                </div>
+              </div>
+              <a class="mini-btn" href="/api/sources?download=1" title="导出书源">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
               </a>
             </div>
           </div>
-          <input class="input" id="srcSearch" placeholder="搜索书源名称或分组…" oninput="renderSources()" style="margin-bottom:10px">
+          <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
+
+          <div class="filter-bar" style="margin-bottom:10px">
+            <input class="input" id="srcSearch" style="flex:1;min-width:160px" placeholder="搜索书源名称、分组或链接…" oninput="onSourceFilterChange()">
+            <div class="csel" id="srcGroupFilter" style="display:none;min-width:112px;max-width:176px">
+              <button type="button" class="csel-btn" id="srcGroupFilterBtn" title="筛选书源分组" onclick="toggleCSelect('srcGroupFilter', event)">
+                <span class="csel-label" id="srcGroupFilterLabel">全部分组</span>
+                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="csel-menu" id="srcGroupFilterMenu"></div>
+            </div>
+          </div>
           <div class="list" id="sourcesList"></div>
+          <div class="pager" id="srcPager" style="display:none">
+            <div class="csel is-sm align-left drop-up" id="srcPageSize">
+              <button type="button" class="csel-btn" id="srcPageSizeBtn" title="每页显示条数" onclick="toggleCSelect('srcPageSize', event)">
+                <span class="csel-label" id="srcPageSizeLabel">20 条/页</span>
+                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="csel-menu" id="srcPageSizeMenu"></div>
+            </div>
+            <div class="pager-nav">
+              <button class="mini-btn" id="srcPrevBtn" title="上一页" onclick="setSourcePage(-1)">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+              </button>
+              <span class="pager-info" id="srcPageInfo">-</span>
+              <button class="mini-btn" id="srcNextBtn" title="下一页" onclick="setSourcePage(1)">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- View 3: Legado Update & Assets -->
+    <!-- View 3: Management -->
     <section class="view" id="view3">
       <div class="stack">
+        <!-- LegadoBox Self-Update Card -->
         <div class="card stack">
-          <div class="card-head" style="margin-bottom:0">
-            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>版本更新</span>
-            <span class="chip ok" id="upCurVer">-</span>
+          <div class="ver-hero">
+            <div>
+              <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg>LegadoBox 版本</div>
+              <div class="ver-big" id="selfCurVer">v2.0.0</div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn btn-sm" id="selfCheckBtn" onclick="checkSelfUpdate()">检查更新</button>
+            </div>
           </div>
 
-          <div class="dropzone" id="upDrop" onclick="document.getElementById('upInput').click()">
-            <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
-            <div class="dropzone-title">选择新版 kindle-legado-*.zip 更新</div>
-            <div class="dropzone-sub">自动保留书架、书源与自定义字体</div>
+          <div class="prog-wrap" id="selfUpProgWrap" style="margin-top:0">
+            <div class="prog-meta"><span id="selfUpProgName">正在从加速源下载并校验…</span><span id="selfUpProgPct">进行中</span></div>
+            <div class="bar" id="selfUpProgTrack" style="margin-top:0"><i id="selfUpProgBar"></i></div>
+          </div>
+
+          <div class="self-up-box" id="selfUpdateBox">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span style="font-size:13.5px;font-weight:650" id="selfUpTitle">-</span>
+              <span class="chip sm" id="selfUpVerChip" style="display:none">-</span>
+            </div>
+            <div class="self-up-notes" id="selfUpNotes" style="display:none"></div>
+            <div style="display:none;gap:8px;flex-wrap:wrap" id="selfUpActions">
+              <button class="btn btn-sm" id="selfRemoteBtn" onclick="runRemoteSelfUpdate()">一键在线更新</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Legado Version Card -->
+        <div class="card stack">
+          <div class="ver-hero">
+            <div>
+              <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>开源阅读版本</div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <div class="ver-big" id="upCurVer">-</div>
+                <span class="chip warn sm" id="upRunningChip" style="display:none">正在运行中</span>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="btn btn-soft btn-sm" id="backupDataBtn" type="button" onclick="exportBackupData()">导出数据</button>
+              <button class="btn btn-sm" id="upUploadBtn" onclick="document.getElementById('upInput').click()">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>上传更新包</span>
+              </button>
+            </div>
           </div>
           <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
 
-          <div class="prog-wrap" id="upProgWrap">
+          <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
             <div class="prog-meta"><span id="upProgName">正在上传…</span><span id="upProgPct">0%</span></div>
             <div class="bar" style="margin-top:0"><i id="upProgBar"></i></div>
           </div>
 
-          <div class="grid-2" style="gap:10px">
-            <div style="display:flex;gap:8px">
-              <select class="input" id="backupSelect" style="flex:1"></select>
-              <button class="btn btn-soft btn-sm" id="rollbackBtn" onclick="confirmRollback()">回退</button>
+          <div id="rollbackRow" style="display:none;gap:8px;align-items:center">
+            <div class="csel is-full align-left drop-up" id="backupSelect">
+              <button type="button" class="csel-btn" id="backupSelectBtn" title="选择历史备份版本" onclick="toggleCSelect('backupSelect', event)">
+                <span class="csel-label" id="backupSelectLabel">-</span>
+                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="csel-menu" id="backupSelectMenu"></div>
             </div>
-            <a class="btn btn-soft" href="/api/backup-data" style="text-decoration:none">
-              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              <span>打包下载阅读数据</span>
-            </a>
+            <button class="btn btn-soft btn-sm" id="rollbackBtn" onclick="confirmRollback()">回退</button>
           </div>
         </div>
 
         <!-- Wallpapers Accordion -->
         <div class="card acc" id="accWp">
-          <button class="acc-head" onclick="toggleAcc('accWp')">
-            <span style="display:flex;align-items:center;gap:8px">
-              <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-              <span>休眠壁纸</span>
-              <span class="chip" id="wpCount">0 张</span>
-            </span>
-            <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-          </button>
+          <div class="acc-head-bar">
+            <button class="acc-head" onclick="toggleAcc('accWp')">
+              <span style="display:flex;align-items:center;gap:8px">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>自定义壁纸</span>
+                <span class="chip" id="wpCount">0 张</span>
+              </span>
+              <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button class="mini-btn" title="上传自定义壁纸" onclick="document.getElementById('wpInput').click()">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+          </div>
+          <input type="file" id="wpInput" class="hidden" multiple accept=".png,.jpg,.jpeg,image/png,image/jpeg" onchange="handleWallpaperFiles(this.files)">
+          <div class="prog-wrap" id="wpProgWrap">
+            <div class="prog-meta"><span id="wpProgName">上传中…</span><span id="wpProgPct">0%</span></div>
+            <div class="bar" style="margin-top:0"><i id="wpProgBar"></i></div>
+          </div>
           <div class="acc-body">
             <div class="acc-inner">
-              <button class="btn btn-soft" style="width:100%" onclick="document.getElementById('wpInput').click()">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>上传壁纸 (PNG / JPG)</span>
-              </button>
-              <input type="file" id="wpInput" class="hidden" multiple accept=".png,.jpg,.jpeg,image/png,image/jpeg" onchange="handleWallpaperFiles(this.files)">
               <div class="wp-grid" id="wpGrid"></div>
             </div>
           </div>
@@ -815,21 +1539,26 @@
 
         <!-- Fonts Accordion -->
         <div class="card acc" id="accFont">
-          <button class="acc-head" onclick="toggleAcc('accFont')">
-            <span style="display:flex;align-items:center;gap:8px">
-              <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-              <span>自定义字体</span>
-              <span class="chip" id="fontCount">0 个</span>
-            </span>
-            <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-          </button>
+          <div class="acc-head-bar">
+            <button class="acc-head" onclick="toggleAcc('accFont')">
+              <span style="display:flex;align-items:center;gap:8px">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+                <span>自定义字体</span>
+                <span class="chip" id="fontCount">0 个</span>
+              </span>
+              <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button class="mini-btn" title="上传自定义字体" onclick="document.getElementById('fontInput').click()">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+          </div>
+          <input type="file" id="fontInput" class="hidden" accept=".ttf,.otf" onchange="handleFontFile(this.files)">
+          <div class="prog-wrap" id="fontProgWrap">
+            <div class="prog-meta"><span id="fontProgName">上传中…</span><span id="fontProgPct">0%</span></div>
+            <div class="bar" style="margin-top:0"><i id="fontProgBar"></i></div>
+          </div>
           <div class="acc-body">
             <div class="acc-inner">
-              <button class="btn btn-soft" style="width:100%;margin-bottom:8px" onclick="document.getElementById('fontInput').click()">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>上传字体 (TTF / OTF)</span>
-              </button>
-              <input type="file" id="fontInput" class="hidden" accept=".ttf,.otf" onchange="handleFontFile(this.files)">
               <div class="list" id="fontsList"></div>
             </div>
           </div>
@@ -865,65 +1594,145 @@
 </div>
 
 <!-- Lightbox Modal -->
-<div class="modal-backdrop" id="imgModal" onclick="closeModal('imgModal')">
-  <div class="modal-card" style="max-width:440px;padding:12px">
-    <img id="imgModalEl" style="width:100%;border-radius:14px;display:block" alt="preview">
+<div class="modal-backdrop" id="imgModal" onclick="if(event.target===this)closeModal('imgModal')">
+  <div class="modal-card" style="max-width:420px;padding:14px">
+    <img id="imgModalEl" class="lightbox-img" alt="preview">
+    <div class="lightbox-meta">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
+        <span id="imgMetaName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">-</span>
+        <span class="chip ok sm" id="imgActiveChip" style="display:none;flex-shrink:0">当前使用中</span>
+      </div>
+      <span id="imgMetaSize" style="flex-shrink:0">-</span>
+    </div>
+    <div class="lightbox-actions">
+      <button class="btn btn-soft btn-xs" id="imgEinkBtn" onclick="toggleImgEink()">墨水屏预览</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-danger btn-xs" onclick="deletePreviewImg()">删除</button>
+        <button class="btn btn-xs" onclick="closeModal('imgModal')">关闭</button>
+      </div>
+    </div>
   </div>
 </div>
 
-<!-- Book Detail Modal -->
-<div class="modal-backdrop" id="bookModal" onclick="if(event.target===this)closeModal('bookModal')">
-  <div class="modal-card" style="max-width:420px">
-    <div class="book-detail-top">
-      <div class="book-detail-cover" id="bdCover"></div>
-      <div style="min-width:0;flex:1">
-        <div style="font-size:16px;font-weight:700;line-height:1.35" id="bdTitle">-</div>
-        <div style="font-size:13px;color:var(--muted);margin-top:4px" id="bdAuthor">-</div>
-        <div class="chip-row" style="margin-top:8px">
-          <span class="chip" id="bdType">-</span>
-          <span class="chip ok" id="bdProg" style="display:none">-</span>
-        </div>
+<!-- Paste / URL Source Import Modal -->
+<div class="modal-backdrop" id="srcTextModal" onclick="if(event.target===this)closeModal('srcTextModal')">
+  <div class="modal-card" style="max-width:440px;text-align:left">
+    <h3 class="modal-title" style="text-align:center">粘贴或链接导入书源</h3>
+    <p class="modal-desc" style="text-align:center;margin-bottom:10px">支持粘贴 Legado JSON 文本，或填写 http/https 订阅链接</p>
+    <textarea class="input src-text-area" id="srcTextInput" placeholder="https://example.com/sources.json&#10;或直接粘贴 [{&quot;bookSourceUrl&quot;:...}]"></textarea>
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;gap:10px">
+      <span style="font-size:12.5px;color:var(--muted)">导入方式</span>
+      <div class="seg" style="grid-template-columns:repeat(2,1fr)" id="srcTextModeSeg">
+        <div class="seg-ind" id="srcTextSegInd" style="width:calc(50% - 2px)"></div>
+        <button class="active" type="button" onclick="setSrcTextMode('merge', 0)">合并去重</button>
+        <button type="button" onclick="setSrcTextMode('replace', 1)">覆盖原有</button>
       </div>
     </div>
-    <div style="text-align:left;font-size:12px;color:var(--muted);margin-top:12px;display:none" id="bdChap"></div>
-    <div class="book-quote" id="bdQuote" style="display:none"></div>
-    <div class="modal-actions" id="bdActions" style="grid-template-columns:1fr">
-      <button class="btn" onclick="closeModal('bookModal')">关闭</button>
+    <div class="modal-actions">
+      <button class="btn btn-soft" type="button" onclick="closeModal('srcTextModal')">取消</button>
+      <button class="btn" type="button" id="srcTextOkBtn" onclick="submitSrcTextImport()">导入</button>
     </div>
   </div>
 </div>
 
 <script>
+const TAB_KEYS = ['status', 'shelf', 'sources', 'manage'];
+function normalizePageSize(v) {
+  const n = Number(v);
+  return [10, 20, 50, 100].includes(n) ? n : 20;
+}
+function normalizeShelfPageSize(v) {
+  if (v === null || v === undefined || v === '') return 12;
+  const n = Number(v);
+  return [12, 18, 24, 0].includes(n) ? n : 12;
+}
+function resolveInitialTab() {
+  const h = (location.hash || '').replace(/^#/, '').toLowerCase();
+  const hi = TAB_KEYS.indexOf(h);
+  if (hi >= 0) return hi;
+  const saved = parseInt(localStorage.getItem('kd_tab') || '0', 10);
+  return (saved >= 0 && saved < TAB_KEYS.length) ? saved : 0;
+}
+
 const S = {
-  tab: 0,
+  tab: resolveInitialTab(),
   themePref: localStorage.getItem('kd_theme') || 'auto',
   srcMode: 'merge',
+  srcTextMode: 'merge',
+  online: true,
   status: null,
   shelf: [],
+  shelfFilter: 'all',
+  shelfSort: localStorage.getItem('kd_shelf_sort') || 'recent',
+  shelfView: localStorage.getItem('kd_shelf_view') === 'list' ? 'list' : 'grid',
+  shelfPage: 1,
+  shelfPageSize: normalizeShelfPageSize(localStorage.getItem('kd_shelf_page_size')),
+  shelfJumpToSelected: false,
+  shelfSelectedId: null,
+  shelfCoverTargetId: null,
+  shelfEditingId: null,
+  winWidth: window.innerWidth,
+  shelfCols: 0,
+  inboxItems: [],
   sources: [],
+  srcPage: 1,
+  srcPageSize: normalizePageSize(localStorage.getItem('kd_src_page_size')),
+  wallpapers: [],
+  imgIdx: -1,
+  imgEink: false,
+  fonts: [],
+  fontPreviewName: null,
+  fontLoaded: {},
+  selfUpdateInfo: null,
   confirmFn: null,
-  isBusy: false
+  isBusy: false,
+  pollTimer: null,
+  toastTimer: null
 };
 
 const ICON_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
 const ICON_MOON = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
 const ICON_AUTO = '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>';
+const ICON_VIEW_LIST = '<svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
+const ICON_VIEW_GRID = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
+
+function getKindleFamilySvg(family) {
+  switch (family) {
+    case 'oasis':
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="24" height="24" rx="3"/><rect x="7" y="7" width="13.5" height="18" rx="1"/><rect x="23" y="10.5" width="2.2" height="4.2" rx="1" fill="currentColor" stroke="none"/><rect x="23" y="17.3" width="2.2" height="4.2" rx="1" fill="currentColor" stroke="none"/></svg>';
+    case 'scribe':
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="19.5" height="24" rx="2.5"/><rect x="6.5" y="6.8" width="14" height="18.4" rx="1"/><path d="M27.5 7v16l-1.5 3-1.5-3V7a1.5 1.5 0 0 1 3 0z"/><path d="M24.5 10.5h3"/></svg>';
+    case 'colorsoft':
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.8"/><rect x="8.8" y="5.5" width="14.4" height="19.5" rx="1"/><circle cx="13" cy="15" r="2.2" fill="#ef4444" stroke="none" opacity="0.85"/><circle cx="16.5" cy="13.5" r="2.2" fill="#22c55e" stroke="none" opacity="0.85"/><circle cx="18.2" cy="17" r="2.2" fill="#3b82f6" stroke="none" opacity="0.85"/><line x1="14" y1="26.8" x2="18" y2="26.8"/></svg>';
+    case 'voyage':
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.4"/><rect x="9.5" y="5.8" width="13" height="19" rx="1"/><line x1="8" y1="12" x2="8" y2="17"/><line x1="24" y1="12" x2="24" y2="17"/><circle cx="8" cy="10" r="0.6" fill="currentColor"/><circle cx="24" cy="10" r="0.6" fill="currentColor"/></svg>';
+    case 'basic':
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="18" height="24" rx="3.2"/><rect x="9.8" y="7" width="12.4" height="16.5" rx="1"/><line x1="14.2" y1="25.8" x2="17.8" y2="25.8"/></svg>';
+    case 'paperwhite':
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.8"/><rect x="8.8" y="5.5" width="14.4" height="19.5" rx="1"/><path d="M12 11h8M12 14.5h8M12 18h5"/><line x1="14" y1="26.8" x2="18" y2="26.8"/></svg>';
+    default:
+      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.8"/><rect x="9" y="6" width="14" height="19" rx="1"/><line x1="14" y1="26.8" x2="18" y2="26.8"/></svg>';
+  }
+}
 
 function applyTheme() {
   const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   const resolved = S.themePref === 'auto' ? (sysDark ? 'dark' : 'light') : S.themePref;
   document.documentElement.setAttribute('data-theme', resolved);
+  document.documentElement.style.colorScheme = resolved === 'dark' ? 'dark' : 'light';
   document.getElementById('metaTheme').setAttribute('content', resolved === 'dark' ? '#0b0c0e' : '#ffffff');
+  document.getElementById('metaColorScheme').setAttribute('content', resolved === 'dark' ? 'dark' : 'only light');
+  document.getElementById('metaStatusBar').setAttribute('content', resolved === 'dark' ? 'black-translucent' : 'default');
   const icon = S.themePref === 'auto' ? ICON_AUTO : (S.themePref === 'dark' ? ICON_MOON : ICON_SUN);
   document.getElementById('themeIcon').innerHTML = icon;
-  document.getElementById('themeBtn').title = S.themePref === 'auto' ? '主题：跟随系统' : (S.themePref === 'dark' ? '主题：深色' : '主题：纯白');
+  document.getElementById('themeBtn').title = S.themePref === 'auto' ? '主题：自动' : (S.themePref === 'dark' ? '主题：深色模式' : '主题：浅色模式');
 }
 function cycleTheme() {
   const order = ['auto', 'light', 'dark'];
   S.themePref = order[(order.indexOf(S.themePref) + 1) % 3];
   localStorage.setItem('kd_theme', S.themePref);
   applyTheme();
-  toast(S.themePref === 'auto' ? '已切换：跟随系统主题' : (S.themePref === 'dark' ? '已切换：暗黑模式' : '已切换：纯白模式'));
+  toast(S.themePref === 'auto' ? '已切换：自动' : (S.themePref === 'dark' ? '已切换：深色模式' : '已切换：浅色模式'));
 }
 if (window.matchMedia) {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -945,29 +1754,93 @@ function fmtUptime(sec) {
   if (h > 0) return `${h}时${m}分`;
   return `${m}分钟`;
 }
+function fmtReadingTime(sec) {
+  if (!sec || sec <= 0) return '0 分钟';
+  if (sec < 60) return `${sec} 秒`;
+  const totalMin = Math.floor(sec / 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h > 0) return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
+  return `${m} 分钟`;
+}
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
 function toast(text, type = '') {
   const wrap = document.getElementById('toastWrap');
+  if (S.toastTimer) {
+    clearTimeout(S.toastTimer);
+    S.toastTimer = null;
+  }
+  wrap.innerHTML = '';
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   el.textContent = text;
   wrap.appendChild(el);
   requestAnimationFrame(() => el.classList.add('is-open'));
-  setTimeout(() => {
+  const dur = (type === 'err' || type === 'warn') ? 3000 : 1800;
+  S.toastTimer = setTimeout(() => {
     el.classList.remove('is-open');
-    setTimeout(() => el.remove(), 280);
-  }, 2800);
+    setTimeout(() => { if (el.parentNode === wrap) el.remove(); }, 240);
+  }, dur);
 }
 
-/* Smooth Tab Switching */
+async function copyText(text, label = '已复制') {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(label + '：' + text, 'ok');
+  } catch {
+    toast('复制失败，请手动复制', 'err');
+  }
+}
+
+/* Smooth Tab Switching & Persistence */
+function persistTab(idx) {
+  localStorage.setItem('kd_tab', String(idx));
+  const targetHash = '#' + TAB_KEYS[idx];
+  if (location.hash !== targetHash && history && history.replaceState) {
+    history.replaceState(null, '', targetHash);
+  }
+}
+function loadTabData(idx) {
+  if (idx === 1) loadBooks();
+  if (idx === 2) loadSources();
+  if (idx === 3) { loadWallpapers(); loadFonts(); }
+}
+function applyInitialTab() {
+  const idx = S.tab;
+  const ind = document.getElementById('navInd');
+  ind.style.transition = 'none';
+  ind.style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+  for (let i = 0; i < TAB_KEYS.length; i++) {
+    const v = document.getElementById('view' + i);
+    v.classList.toggle('is-visible', i === idx);
+    v.classList.toggle('is-active', i === idx);
+    v.classList.remove('is-leaving');
+  }
+  requestAnimationFrame(() => { ind.style.transition = ''; });
+  persistTab(idx);
+  loadTabData(idx);
+}
 function switchTab(idx) {
-  if (idx === S.tab) return;
+  if (idx === S.tab || idx < 0 || idx >= TAB_KEYS.length) return;
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
   S.tab = idx;
+  persistTab(idx);
   document.getElementById('navInd').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
 
@@ -976,23 +1849,135 @@ function switchTab(idx) {
   setTimeout(() => {
     oldV.classList.remove('is-visible', 'is-leaving');
     newV.classList.add('is-visible');
-    requestAnimationFrame(() => newV.classList.add('is-active'));
-  }, 160);
+    requestAnimationFrame(() => {
+      newV.classList.add('is-active');
+      if (idx === 1 && S.shelfSelectedId) renderShelf();
+    });
+  }, 150);
 
-  if (idx === 1) loadBooks();
-  if (idx === 2) loadSources();
-  if (idx === 3) { loadWallpapers(); loadFonts(); }
+  loadTabData(idx);
+}
+window.addEventListener('hashchange', () => {
+  const h = (location.hash || '').replace(/^#/, '').toLowerCase();
+  const idx = TAB_KEYS.indexOf(h);
+  if (idx >= 0 && idx !== S.tab) switchTab(idx);
+});
+
+/* Custom Dropdown Engine & Popover Menus */
+const CSEL = {};
+const CSEL_CHECK_SVG = '<svg class="ic ic-xs csel-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+
+function closeAllCSelects(exceptId = '') {
+  Object.keys(CSEL).forEach(k => {
+    if (k !== exceptId) document.getElementById(k)?.classList.remove('is-open');
+  });
+}
+function toggleCSelect(id, e) {
+  if (e) e.stopPropagation();
+  const root = document.getElementById(id);
+  const btn = document.getElementById(id + 'Btn');
+  if (!root || (btn && btn.disabled)) return;
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('srcImportMenu').classList.remove('is-open');
+  document.getElementById('srcBatchMenu').classList.remove('is-open');
+  closeAllCSelects(id);
+  root.classList.toggle('is-open');
+}
+function setCSelectOptions(id, options, preferredVal, onChange) {
+  const opts = options || [];
+  let val = preferredVal;
+  if (!opts.some(o => o.value === val)) {
+    val = opts.length ? opts[0].value : '';
+  }
+  CSEL[id] = { options: opts, value: val, onChange };
+  const menu = document.getElementById(id + 'Menu');
+  if (menu) {
+    menu.innerHTML = opts.map((o, idx) => `<button type="button" class="csel-opt${o.value === val ? ' is-active' : ''}" onclick="pickCSelect('${id}', ${idx})"><span class="csel-opt-t">${esc(o.label)}</span>${CSEL_CHECK_SVG}</button>`).join('');
+  }
+  const active = opts.find(o => o.value === val);
+  const lbl = document.getElementById(id + 'Label');
+  if (lbl) lbl.textContent = active ? active.label : '-';
+}
+function setCSelectValue(id, val) {
+  const st = CSEL[id];
+  if (!st || !st.options.some(o => o.value === val)) return;
+  st.value = val;
+  const menu = document.getElementById(id + 'Menu');
+  if (menu) {
+    menu.querySelectorAll('.csel-opt').forEach((el, idx) => {
+      el.classList.toggle('is-active', st.options[idx]?.value === val);
+    });
+  }
+  const active = st.options.find(o => o.value === val);
+  const lbl = document.getElementById(id + 'Label');
+  if (lbl && active) lbl.textContent = active.label;
+}
+function getCSelectValue(id) {
+  return CSEL[id]?.value ?? '';
+}
+function setCSelectDisabled(id, disabled) {
+  const btn = document.getElementById(id + 'Btn');
+  if (btn) btn.disabled = !!disabled;
+  if (disabled) document.getElementById(id)?.classList.remove('is-open');
+}
+function pickCSelect(id, idx) {
+  const st = CSEL[id];
+  if (!st || !st.options[idx]) return;
+  const nextVal = st.options[idx].value;
+  const changed = nextVal !== st.value;
+  setCSelectValue(id, nextVal);
+  document.getElementById(id)?.classList.remove('is-open');
+  if (changed && typeof st.onChange === 'function') st.onChange(nextVal);
 }
 
-/* Popover Menu */
+function closePopovers() {
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('srcImportMenu').classList.remove('is-open');
+  document.getElementById('srcBatchMenu').classList.remove('is-open');
+  closeAllCSelects();
+}
 function toggleMenu(e) {
   e.stopPropagation();
+  if (!S.online) {
+    toast('正在尝试重连…');
+    refreshStatus();
+  }
+  closeAllCSelects();
+  document.getElementById('srcImportMenu').classList.remove('is-open');
+  document.getElementById('srcBatchMenu').classList.remove('is-open');
   document.getElementById('serviceMenu').classList.toggle('is-open');
 }
+function toggleSrcImportMenu(e) {
+  e.stopPropagation();
+  closeAllCSelects();
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('srcBatchMenu').classList.remove('is-open');
+  document.getElementById('srcImportMenu').classList.toggle('is-open');
+}
+function toggleSrcBatchMenu(e) {
+  e.stopPropagation();
+  closeAllCSelects();
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('srcImportMenu').classList.remove('is-open');
+  document.getElementById('srcBatchMenu').classList.toggle('is-open');
+}
 document.addEventListener('click', (e) => {
-  const m = document.getElementById('serviceMenu');
-  if (m.classList.contains('is-open') && !e.target.closest('#menuBtn') && !e.target.closest('#serviceMenu')) {
-    m.classList.remove('is-open');
+  if (!e.target.closest('.csel')) {
+    closeAllCSelects();
+  }
+  if (!e.target.closest('#connBtn') && !e.target.closest('#serviceMenu')) {
+    document.getElementById('serviceMenu').classList.remove('is-open');
+  }
+  if (!e.target.closest('#srcImportBtn') && !e.target.closest('#srcImportMenu')) {
+    document.getElementById('srcImportMenu').classList.remove('is-open');
+  }
+  if (!e.target.closest('#srcBatchBtn') && !e.target.closest('#srcBatchMenu')) {
+    document.getElementById('srcBatchMenu').classList.remove('is-open');
+  }
+  if (S.tab === 1 && S.shelfSelectedId) {
+    if (!e.target.closest('#shelfMezz') && !e.target.closest('.shelf-item') && !e.target.closest('.modal-backdrop') && !e.target.closest('#recentBookCard') && !e.target.closest('#shelfCoverInput')) {
+      closeShelfMezzanine();
+    }
   }
 });
 
@@ -1023,91 +2008,290 @@ function runConfirm() {
 }
 
 function openQrModal() {
-  const st = S.status;
-  const ip = st?.ip || location.hostname;
-  const port = st?.port || location.port || 18951;
-  document.getElementById('qrUrlText').textContent = `http://${ip}:${port}  ·  http://legado.local:${port}`;
+  const ipUrl = getAccessUrls().ipUrl;
+  document.getElementById('qrUrlText').textContent = ipUrl;
   document.getElementById('qrModalImg').src = '/api/qr.png?t=' + Date.now();
   openModal('qrModal');
 }
-function toggleAcc(id) { document.getElementById(id).classList.toggle('is-open'); }
+const ICON_LOCK_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+const ICON_LOCK_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+const ICON_UPLOAD_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
+
+function toggleAcc(id) {
+  const el = document.getElementById(id);
+  const open = el.classList.toggle('is-open');
+  localStorage.setItem('kd_acc_' + id, open ? '1' : '0');
+}
+function restoreAccState(id, defaultOpen) {
+  const saved = localStorage.getItem('kd_acc_' + id);
+  const open = saved === null ? !!defaultOpen : (saved === '1');
+  document.getElementById(id).classList.toggle('is-open', open);
+}
+function isLegadoLocked() {
+  return !!(S.status && S.status.legadoRunning);
+}
+function syncRunningLockUI(running) {
+  const retryBtn = document.getElementById('retryImportBtn');
+  if (retryBtn) {
+    retryBtn.disabled = running || S.isBusy;
+    retryBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '重试解析';
+  }
+  const upBtn = document.getElementById('upUploadBtn');
+  if (upBtn) {
+    upBtn.disabled = running;
+    upBtn.innerHTML = running ? `${ICON_LOCK_SM}<span>已锁定</span>` : `${ICON_UPLOAD_SM}<span>上传更新包</span>`;
+  }
+  setCSelectDisabled('backupSelect', running);
+  const rbBtn = document.getElementById('rollbackBtn');
+  if (rbBtn) {
+    rbBtn.disabled = running || !(CSEL.backupSelect?.options?.length);
+    rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
+  }
+  if (S.tab === 1 && S.shelfSelectedId && !S.shelfEditingId) {
+    const mezz = document.getElementById('shelfMezz');
+    const b = S.shelf.find(x => x.id === S.shelfSelectedId);
+    if (mezz && b) mezz.innerHTML = buildShelfMezzHtml(b);
+  }
+}
+
+function getAccessUrls() {
+  const st = S.status;
+  const port = st?.port || location.port || 18951;
+  const ip = st?.ip || location.hostname;
+  return {
+    ipPort: `${ip}:${port}`,
+    ipUrl: `http://${ip}:${port}`
+  };
+}
+function copyLanUrl() {
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  copyText(getAccessUrls().ipUrl, '已复制访问地址');
+}
+
+function wifiSignalText(dbm) {
+  if (!dbm || dbm === 0) return '';
+  if (dbm >= -55) return '信号极佳';
+  if (dbm >= -68) return '信号良好';
+  if (dbm >= -78) return '信号一般';
+  return '信号较弱';
+}
 
 /* Status Telemetry */
 async function refreshStatus() {
   try {
-    const r = await fetch('/api/status?passive=1');
+    const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
     const d = await r.json();
+    const prevRunning = isLegadoLocked();
+    S.online = true;
     S.status = d;
-    document.getElementById('connDot').classList.remove('offline');
-    document.getElementById('connText').textContent = d.mode === 'daemon' ? '常驻在线' : `${Math.ceil((d.idleRemainingSec||0)/60)}m`;
 
+    const dot = document.getElementById('connDot');
+    dot.classList.remove('offline', 'warn');
+    document.getElementById('connText').textContent = d.mode === 'daemon' ? '常驻在线' : `${Math.max(1, Math.ceil((d.idleRemainingSec||0)/60))}m`;
+
+    // On-demand banners
+    document.getElementById('runningAlert').style.display = d.legadoRunning ? 'flex' : 'none';
+    const inboxCnt = d.inboxBooksCount || 0;
+    const inboxAlert = document.getElementById('inboxAlert');
+    if (inboxCnt > 0) {
+      inboxAlert.style.display = 'flex';
+      document.getElementById('inboxAlertText').textContent = `待导入书箱有 ${inboxCnt} 本电子书尚未入书架`;
+    } else {
+      inboxAlert.style.display = 'none';
+    }
+
+    // Hero Device Card
+    document.getElementById('devIconWrap').innerHTML = getKindleFamilySvg(d.modelFamily);
     document.getElementById('devModel').textContent = d.model || d.deviceName || 'Kindle';
+    const codeEl = document.getElementById('chipCode');
+    if (d.modelCode) {
+      codeEl.style.display = 'inline-flex';
+      codeEl.textContent = d.modelCode;
+    } else {
+      codeEl.style.display = 'none';
+    }
     document.getElementById('chipFw').textContent = d.firmware || 'KindleOS';
-    document.getElementById('chipScreen').textContent = d.screen || '-';
+    document.getElementById('chipLegado').textContent = '开源阅读 ' + (d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装');
     document.getElementById('chipUptime').textContent = '已运行 ' + fmtUptime(d.uptimeSec);
-    document.getElementById('chipLegado').textContent = '开源阅读 ' + (d.legadoVersion || '未装');
-    document.getElementById('chipRunning').style.display = d.legadoRunning ? 'inline-flex' : 'none';
-    document.getElementById('upCurVer').textContent = d.legadoVersion || '未安装';
 
+    // Management tab versions
+    if (d.version) document.getElementById('selfCurVer').textContent = 'v' + d.version.replace(/^v/i, '');
+    document.getElementById('upCurVer').textContent = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
+    document.getElementById('upRunningChip').style.display = d.legadoRunning ? 'inline-flex' : 'none';
+
+    // 1. Battery
     const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
     document.getElementById('mBat').textContent = d.batteryLevel >= 0 ? (bat + '%') : '-';
     document.getElementById('mBatState').textContent = d.batteryStatus === 'Charging' ? '充电中' : '使用电池';
     document.getElementById('mBatExtra').textContent = d.batteryTempC > 0 ? `${d.batteryTempC.toFixed(1)}°C` : '';
-    document.getElementById('barBat').style.width = bat + '%';
+    const barBat = document.getElementById('barBat');
+    barBat.style.width = bat + '%';
+    if (d.batteryStatus === 'Charging') barBat.style.background = 'var(--ok)';
+    else if (d.batteryLevel >= 0 && d.batteryLevel <= 15) barBat.style.background = 'var(--err)';
+    else if (d.batteryLevel >= 0 && d.batteryLevel <= 25) barBat.style.background = 'var(--warn)';
+    else barBat.style.background = '';
 
+    // 2. Wi-Fi
+    document.getElementById('mWifi').textContent = d.wifiSsid || 'Wi-Fi';
+    document.getElementById('mIp').textContent = d.ip || location.hostname;
+    document.getElementById('mSig').textContent = wifiSignalText(d.wifiSignalDbm);
+    const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
+    document.getElementById('barWifi').style.width = sigPct + '%';
+    document.getElementById('menuLanAddr').textContent = `${d.ip || location.hostname}:${d.port}`;
+
+    // 3. Memory / Load
+    const memUsed = Math.max(0, (d.memTotalBytes||0) - (d.memAvailBytes||0));
+    const memPct = d.memTotalBytes > 0 ? Math.round(memUsed * 100 / d.memTotalBytes) : 0;
+    document.getElementById('mMem').textContent = memPct + '%';
+    document.getElementById('mMemTotal').textContent = `${fmtBytes(memUsed)} / ${fmtBytes(d.memTotalBytes)}`;
+    document.getElementById('mLoad').textContent = d.loadAvg ? ('负载 ' + d.loadAvg.split(' ')[0]) : '';
+    document.getElementById('barMem').style.width = memPct + '%';
+
+    // 4. Storage
     const usedDisk = Math.max(0, (d.totalBytes||0) - (d.freeBytes||0));
     const diskPct = d.totalBytes > 0 ? Math.round(usedDisk * 100 / d.totalBytes) : 0;
     document.getElementById('mFree').textContent = fmtBytes(d.freeBytes);
     document.getElementById('mDiskUsed').textContent = '已用 ' + fmtBytes(usedDisk);
     document.getElementById('mDiskTotal').textContent = '共 ' + fmtBytes(d.totalBytes);
     document.getElementById('barDisk').style.width = diskPct + '%';
+    const usageEl = document.getElementById('mLegadoUsage');
+    if (d.legadoUsageBytes > 0) {
+      usageEl.style.display = 'inline';
+      usageEl.textContent = '阅读 ' + fmtBytes(d.legadoUsageBytes);
+    } else {
+      usageEl.style.display = 'none';
+    }
 
-    const memUsed = Math.max(0, (d.memTotalBytes||0) - (d.memAvailBytes||0));
-    const memPct = d.memTotalBytes > 0 ? Math.round(memUsed * 100 / d.memTotalBytes) : 0;
-    document.getElementById('mMem').textContent = memPct + '%';
-    document.getElementById('mMemTotal').textContent = `${fmtBytes(memUsed)} / ${fmtBytes(d.memTotalBytes)}`;
-    document.getElementById('mLoad').textContent = d.loadAvg ? d.loadAvg.split(' ')[0] : '-';
-    document.getElementById('barMem').style.width = memPct + '%';
+    // Reading Time Card
+    const rt = d.readingTime || {};
+    const readTodayEl = document.getElementById('mReadToday');
+    readTodayEl.textContent = fmtReadingTime(rt.todaySec);
+    readTodayEl.classList.toggle('is-zero', !(rt.todaySec > 0) && (rt.totalSec > 0));
+    document.getElementById('mReadTotal').textContent = fmtReadingTime(rt.totalSec);
+    const finEl = document.getElementById('mReadFinished');
+    const finCnt = d.finishedCount || 0;
+    finEl.textContent = finCnt + ' 本';
+    finEl.classList.toggle('is-zero', finCnt === 0);
 
-    document.getElementById('mWifi').textContent = d.wifiSsid || 'Wi-Fi';
-    document.getElementById('mIp').textContent = `${d.ip || location.hostname}:${d.port}`;
-    document.getElementById('mSig').textContent = d.wifiSignalDbm ? `${d.wifiSignalDbm} dBm` : '';
-    const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
-    document.getElementById('barWifi').style.width = sigPct + '%';
+    // Recent Book Strip
+    const rb = d.recentBook;
+    const rbCard = document.getElementById('recentBookCard');
+    const rbEmpty = document.getElementById('recentEmptyRow');
+    const rbQuote = document.getElementById('recentQuote');
+    if (rb && rb.id) {
+      rbCard.style.display = 'flex';
+      rbEmpty.style.display = 'none';
+      document.getElementById('recentThumb').innerHTML = rb.hasCover
+        ? `<img src="/api/shelf/cover?file=${encodeURIComponent(rb.coverFile)}" alt="${esc(rb.name)}">`
+        : `<span>${esc((rb.name || '书').slice(0, 2))}</span>`;
+      const pctEl = document.getElementById('recentPct');
+      if (rb.finished) {
+        pctEl.style.display = 'inline-flex';
+        pctEl.textContent = '已读完';
+      } else if (rb.progressPct > 0) {
+        pctEl.style.display = 'inline-flex';
+        pctEl.textContent = `已读 ${rb.progressPct}%`;
+      } else {
+        pctEl.style.display = 'none';
+      }
+      document.getElementById('recentName').textContent = rb.name || '-';
+      document.getElementById('recentAuthor').textContent = rb.author || (rb.isLocal ? '本地书籍' : '在线书源');
+      const parts = [];
+      if (rb.chapterIndex > 0 && rb.chapterTotal > 0) {
+        parts.push(`第 ${rb.chapterIndex}/${rb.chapterTotal} 章`);
+      }
+      if (rb.chapterTitle) parts.push(rb.chapterTitle);
+      const subEl = document.getElementById('recentSub');
+      if (parts.length > 0) {
+        subEl.style.display = 'block';
+        subEl.textContent = parts.join(' · ');
+      } else {
+        subEl.style.display = 'none';
+      }
+      const rbBar = document.getElementById('recentBarWrap');
+      if (rb.progressPct > 0) {
+        rbBar.style.display = 'block';
+        document.getElementById('recentBar').style.width = rb.progressPct + '%';
+      } else {
+        rbBar.style.display = 'none';
+      }
+      if (rb.context) {
+        rbQuote.style.display = '-webkit-box';
+        rbQuote.textContent = `“${rb.context}”`;
+      } else {
+        rbQuote.style.display = 'none';
+      }
+    } else {
+      rbCard.style.display = 'none';
+      rbEmpty.style.display = 'flex';
+      rbQuote.style.display = 'none';
+    }
 
-    document.getElementById('mKernel').textContent = d.kernel || '-';
-    document.getElementById('mShelfCount').textContent = d.shelfCount ?? 0;
-    document.getElementById('mInboxBooks').textContent = d.inboxBooksCount ?? 0;
-    document.getElementById('mSrcCount').textContent = d.sourcesCount ?? 0;
-    document.getElementById('mAssets').textContent = `${d.wallpapersCount ?? 0} / ${d.customFontsCount ?? 0}`;
-    document.getElementById('mMdns').textContent = `http://${d.mdnsHost || 'legado.local'}:${d.port}`;
-
+    // Service menu mode state
     const isDaemon = d.mode === 'daemon';
-    document.getElementById('mModeChip').textContent = isDaemon ? '常驻后台' : '15分钟自动关';
-    document.getElementById('modeBtnText').textContent = isDaemon ? '切自动关闭' : '切常驻模式';
-    document.getElementById('modeMenuLabel').textContent = isDaemon ? '切回 15 分钟自动关' : '切换常驻模式';
+    document.getElementById('modeMenuLabel').textContent = isDaemon ? '切回 15 分钟自动关' : '切换常驻后台模式';
+    document.getElementById('modeMenuBadge').textContent = isDaemon ? '常驻中' : '自动关';
 
-    const sel = document.getElementById('backupSelect');
-    const prev = sel.value;
+    // Backups select (hidden when empty)
+    const rbRow = document.getElementById('rollbackRow');
+    const prev = getCSelectValue('backupSelect');
     const bks = d.backups || [];
-    sel.innerHTML = bks.length
-      ? bks.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')
-      : '<option value="">暂无历史备份</option>';
-    if (prev && bks.includes(prev)) sel.value = prev;
-    document.getElementById('rollbackBtn').disabled = bks.length === 0 || d.legadoRunning;
+    if (bks.length > 0) {
+      rbRow.style.display = 'flex';
+      setCSelectOptions('backupSelect', bks.map(b => ({ value: b, label: b })), prev, null);
+    } else {
+      rbRow.style.display = 'none';
+      setCSelectOptions('backupSelect', [], '', null);
+    }
+    syncRunningLockUI(!!d.legadoRunning);
+    if (prevRunning !== !!d.legadoRunning && S.tab === 1 && S.shelfSelectedId && S.shelfEditingId) {
+      const saveBtn = document.getElementById('renameSaveBtn');
+      if (saveBtn) saveBtn.disabled = !!d.legadoRunning;
+    }
   } catch {
+    S.online = false;
     document.getElementById('connDot').classList.add('offline');
     document.getElementById('connText').textContent = '离线';
   }
 }
 
-/* Upload Helper with Speed & Progress */
-function xhrPost(url, file, wrapId, nameId, pctId, barId) {
+async function openRecentInShelf() {
+  const rb = S.status?.recentBook;
+  if (!rb || !rb.id) return;
+  S.shelfFilter = 'all';
+  document.getElementById('shelfSearch').value = '';
+  syncClearBtn('shelfSearch', 'shelfSearchClear');
+  document.getElementById('shelfSegInd').style.transform = 'translateX(0%)';
+  document.querySelectorAll('#shelfFilterSeg button').forEach((b, i) => b.classList.toggle('active', i === 0));
+  S.shelfSelectedId = rb.id;
+  S.shelfEditingId = null;
+  S.shelfJumpToSelected = true;
+  switchTab(1);
+}
+
+function openFinishedInShelf() {
+  S.shelfFilter = 'finished';
+  S.shelfPage = 1;
+  document.getElementById('shelfSearch').value = '';
+  syncClearBtn('shelfSearch', 'shelfSearchClear');
+  document.getElementById('shelfSegInd').style.transform = 'translateX(300%)';
+  document.querySelectorAll('#shelfFilterSeg button').forEach((b, i) => b.classList.toggle('active', i === 3));
+  S.shelfSelectedId = null;
+  S.shelfEditingId = null;
+  if (S.tab === 1) renderShelf();
+  else switchTab(1);
+}
+
+/* Upload Helper with Speed, Progress & Optional Parsing State */
+function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
   return new Promise((resolve, reject) => {
     const wrap = document.getElementById(wrapId);
     const nameEl = document.getElementById(nameId);
     const pctEl = document.getElementById(pctId);
     const barEl = document.getElementById(barId);
+    const trackEl = opts.trackId ? document.getElementById(opts.trackId) : null;
+    if (trackEl) trackEl.classList.remove('is-indeterminate');
+
     wrap.classList.add('is-open');
     nameEl.textContent = file.name;
     pctEl.textContent = '0%';
@@ -1125,29 +2309,566 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId) {
       const spd = fmtBytes(e.loaded / sec) + '/s';
       barEl.style.width = p + '%';
       pctEl.textContent = `${p}% · ${spd}`;
+      if (p >= 100 && opts.parsingText) {
+        nameEl.textContent = opts.parsingText;
+        pctEl.textContent = '解析中…';
+        if (trackEl) trackEl.classList.add('is-indeterminate');
+      }
     };
     x.onload = () => {
-      setTimeout(() => wrap.classList.remove('is-open'), 400);
+      if (trackEl) trackEl.classList.remove('is-indeterminate');
+      setTimeout(() => wrap.classList.remove('is-open'), 350);
       try {
         const d = JSON.parse(x.responseText || '{}');
         if (x.status >= 200 && x.status < 300 && d.ok) resolve(d);
         else reject(new Error(d.error || '请求失败'));
       } catch { reject(new Error('响应解析失败')); }
     };
-    x.onerror = () => { wrap.classList.remove('is-open'); reject(new Error('网络连接中断')); };
+    x.onerror = () => {
+      if (trackEl) trackEl.classList.remove('is-indeterminate');
+      wrap.classList.remove('is-open');
+      reject(new Error('网络连接中断'));
+    };
     x.send(fd);
   });
 }
 
-/* Drag & Drop Binding */
-function bindDrop(id, handler) {
-  const el = document.getElementById(id);
-  ['dragenter','dragover'].forEach(ev => el.addEventListener(ev, e => { e.preventDefault(); el.classList.add('dragover'); }));
-  ['dragleave','drop'].forEach(ev => el.addEventListener(ev, e => { e.preventDefault(); el.classList.remove('dragover'); }));
-  el.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) handler(e.dataTransfer.files); });
+/* Bookshelf & Inline Mezzanine */
+function setShelfFilter(mode, idx) {
+  S.shelfFilter = mode;
+  S.shelfPage = 1;
+  document.getElementById('shelfSegInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#shelfFilterSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  renderShelf();
+}
+function onShelfSearchInput() {
+  syncClearBtn('shelfSearch', 'shelfSearchClear');
+  S.shelfPage = 1;
+  renderShelf();
+}
+function clearShelfSearch() {
+  const inp = document.getElementById('shelfSearch');
+  if (!inp) return;
+  inp.value = '';
+  syncClearBtn('shelfSearch', 'shelfSearchClear');
+  S.shelfPage = 1;
+  renderShelf();
+  inp.focus();
 }
 
-/* Legado Shelf & Inbox Books */
+function onShelfSortChange(val) {
+  S.shelfSort = val || getCSelectValue('shelfSort') || 'recent';
+  localStorage.setItem('kd_shelf_sort', S.shelfSort);
+  S.shelfPage = 1;
+  renderShelf();
+}
+
+function syncShelfViewBtn() {
+  const btn = document.getElementById('shelfViewBtn');
+  if (!btn) return;
+  const isList = S.shelfView === 'list';
+  btn.innerHTML = isList ? ICON_VIEW_GRID : ICON_VIEW_LIST;
+  btn.title = isList ? '切换为网格视图' : '切换为列表视图';
+}
+function toggleShelfView() {
+  S.shelfView = S.shelfView === 'list' ? 'grid' : 'list';
+  localStorage.setItem('kd_shelf_view', S.shelfView);
+  syncShelfViewBtn();
+  renderShelf();
+}
+
+function onShelfPageSizeChange(val) {
+  const raw = (val !== undefined && val !== null) ? val : getCSelectValue('shelfPageSize');
+  S.shelfPageSize = normalizeShelfPageSize(raw);
+  localStorage.setItem('kd_shelf_page_size', String(S.shelfPageSize));
+  S.shelfPage = 1;
+  renderShelf();
+}
+function setShelfPage(delta) {
+  const list = getFilteredShelf();
+  const totalPages = S.shelfPageSize > 0 ? Math.max(1, Math.ceil(list.length / S.shelfPageSize)) : 1;
+  const next = Math.max(1, Math.min(totalPages, S.shelfPage + delta));
+  if (next === S.shelfPage) return;
+  S.shelfPage = next;
+  S.shelfSelectedId = null;
+  S.shelfEditingId = null;
+  renderShelf();
+  document.getElementById('view1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function getFilteredShelf() {
+  const q = (document.getElementById('shelfSearch').value || '').trim().toLowerCase();
+  const arr = S.shelf.filter(b => {
+    if (S.shelfFilter === 'local' && !b.isLocal) return false;
+    if (S.shelfFilter === 'online' && b.isLocal) return false;
+    if (S.shelfFilter === 'finished' && !b.finished) return false;
+    if (!q) return true;
+    return (b.name || '').toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q);
+  });
+  if (S.shelfSort === 'name') {
+    arr.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'));
+  } else if (S.shelfSort === 'progress') {
+    arr.sort((a, b) => (b.progressPct - a.progressPct) || (b.lastOpened - a.lastOpened));
+  }
+  return arr;
+}
+
+function getShelfPageState() {
+  const list = getFilteredShelf();
+  if (S.shelfJumpToSelected && S.shelfSelectedId && S.shelf.length > 0) {
+    const idx = list.findIndex(b => b.id === S.shelfSelectedId);
+    if (idx >= 0 && S.shelfPageSize > 0) {
+      S.shelfPage = Math.floor(idx / S.shelfPageSize) + 1;
+    }
+    S.shelfJumpToSelected = false;
+  }
+  const totalPages = S.shelfPageSize > 0 ? Math.max(1, Math.ceil(list.length / S.shelfPageSize)) : 1;
+  if (S.shelfPage > totalPages) S.shelfPage = totalPages;
+  if (S.shelfPage < 1) S.shelfPage = 1;
+  const start = S.shelfPageSize > 0 ? (S.shelfPage - 1) * S.shelfPageSize : 0;
+  const pageItems = S.shelfPageSize > 0 ? list.slice(start, start + S.shelfPageSize) : list;
+  return { list, totalPages, pageItems, start };
+}
+
+function getShelfGridCols() {
+  const grid = document.getElementById('shelfGrid');
+  if (grid && grid.offsetParent !== null) {
+    const tpl = getComputedStyle(grid).gridTemplateColumns || '';
+    const cols = tpl.trim().split(/\s+/).filter(t => t && !t.startsWith('repeat(')).length;
+    if (cols > 0) return cols;
+  }
+  const w = window.innerWidth;
+  if (w >= 820) return 5;
+  if (w >= 600) return 4;
+  return 3;
+}
+
+function renderShelf() {
+  const { list, totalPages, pageItems } = getShelfPageState();
+  const grid = document.getElementById('shelfGrid');
+  const pager = document.getElementById('shelfPager');
+  const q = (document.getElementById('shelfSearch').value || '').trim();
+  const isFiltered = S.shelfFilter !== 'all' || q.length > 0;
+  document.getElementById('shelfCountChip').textContent = isFiltered
+    ? `${list.length} / ${S.shelf.length} 本`
+    : `${S.shelf.length} 本`;
+  grid.classList.toggle('is-list', S.shelfView === 'list');
+
+  if (!S.shelf.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">书架暂无藏书，点击右上角「传书」或直接拖入电子书</div>';
+    if (pager) pager.style.display = 'none';
+    return;
+  }
+  if (!list.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">没有符合筛选条件的书籍</div>';
+    if (pager) pager.style.display = 'none';
+    return;
+  }
+
+  if (pager) {
+    if (list.length > 12) {
+      pager.style.display = 'flex';
+      document.getElementById('shelfPageInfo').textContent = `${S.shelfPage} / ${totalPages}`;
+      document.getElementById('shelfPrevBtn').disabled = S.shelfPage <= 1;
+      document.getElementById('shelfNextBtn').disabled = S.shelfPage >= totalPages;
+    } else {
+      pager.style.display = 'none';
+    }
+  }
+
+  if (S.shelfSelectedId && !pageItems.some(b => b.id === S.shelfSelectedId)) {
+    S.shelfSelectedId = null;
+    S.shelfEditingId = null;
+  }
+
+  if (S.shelfView === 'list') {
+    S.shelfCols = 1;
+    grid.innerHTML = pageItems.map(b => {
+      const isSel = b.id === S.shelfSelectedId;
+      const thumbHtml = b.hasCover
+        ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
+        : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
+      const metaParts = [b.author || (b.isLocal ? '本地书籍' : '在线书源')];
+      if (b.chapterIndex > 0 && b.chapterTotal > 0) metaParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} 章`);
+      else if (b.chapterTitle) metaParts.push(b.chapterTitle);
+      const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}" style="flex-shrink:0">${b.isLocal ? '本地' : '在线'}</span>`;
+      const finBadgeHtml = b.finished ? `<span class="src-badge is-finished" style="flex-shrink:0">已读完</span>` : '';
+      const rowBarHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-row-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
+      const pctHtml = (!b.finished && b.progressPct > 0) ? `<span class="book-row-pct">${b.progressPct}%</span>` : '';
+      const chevHtml = '<svg class="ic ic-xs book-row-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>';
+      return `<div class="book-row shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}" data-book-id="${esc(b.id)}" onclick="toggleShelfBook(this.dataset.bookId, event)">
+        <div class="book-row-thumb">${thumbHtml}</div>
+        <div class="book-row-main">
+          <div class="book-row-top">
+            <div class="book-row-title">${esc(b.name)}</div>
+            ${badgeHtml}${finBadgeHtml}
+          </div>
+          <div class="book-row-meta">${esc(metaParts.join(' · '))}</div>
+          ${rowBarHtml}
+        </div>
+        <div class="book-row-right">${pctHtml}${chevHtml}</div>
+      </div>`;
+    }).join('');
+  } else {
+    S.shelfCols = getShelfGridCols();
+    grid.innerHTML = pageItems.map(b => {
+      const isSel = b.id === S.shelfSelectedId;
+      const coverHtml = b.hasCover
+        ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
+        : `<div class="book-typo"><div class="book-typo-title">${esc(b.name)}</div><div class="book-typo-author">${esc(b.author || '')}</div></div>`;
+      const sealHtml = b.finished ? '<span class="book-seal">已读完</span>' : '';
+      const progHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
+      return `<div class="book-card shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}" data-book-id="${esc(b.id)}" onclick="toggleShelfBook(this.dataset.bookId, event)">
+        <div class="book-cover">
+          ${coverHtml}
+          ${sealHtml}
+          ${progHtml}
+        </div>
+        <div class="book-title">${esc(b.name)}</div>
+        <div class="book-author">${esc(b.author || (b.isLocal ? '本地书籍' : '在线书源'))}</div>
+      </div>`;
+    }).join('');
+  }
+
+  if (S.shelfSelectedId) {
+    const selIdx = pageItems.findIndex(b => b.id === S.shelfSelectedId);
+    if (selIdx >= 0) insertShelfMezzanine(pageItems, selIdx, false);
+  }
+}
+
+function toggleShelfBook(bookId, ev) {
+  if (ev) ev.stopPropagation();
+  const { pageItems } = getShelfPageState();
+  const selIdx = pageItems.findIndex(x => x.id === bookId);
+  const b = selIdx >= 0 ? pageItems[selIdx] : null;
+  if (!b) return;
+
+  if (S.shelfSelectedId === b.id) {
+    closeShelfMezzanine();
+    return;
+  }
+
+  const isList = S.shelfView === 'list';
+  const prevIdx = S.shelfSelectedId ? pageItems.findIndex(x => x.id === S.shelfSelectedId) : -1;
+  const cols = isList ? 1 : getShelfGridCols();
+  const sameRow = !isList && prevIdx >= 0 && Math.floor(prevIdx / cols) === Math.floor(selIdx / cols);
+
+  S.shelfSelectedId = b.id;
+  S.shelfEditingId = null;
+
+  const grid = document.getElementById('shelfGrid');
+  grid.querySelectorAll('.shelf-item').forEach(el => {
+    el.classList.toggle('is-selected', el.dataset.bookId === b.id);
+  });
+
+  if (sameRow) {
+    const existing = grid.querySelector('.shelf-mezz');
+    if (existing) {
+      existing.innerHTML = buildShelfMezzHtml(b);
+      requestAnimationFrame(() => updateShelfMezzArrow());
+      return;
+    }
+  }
+  insertShelfMezzanine(pageItems, selIdx, true);
+}
+
+function insertShelfMezzanine(pageItems, selIdx, smoothScroll) {
+  const grid = document.getElementById('shelfGrid');
+  const oldMezz = grid.querySelector('.shelf-mezz');
+  if (oldMezz) oldMezz.remove();
+
+  const isList = S.shelfView === 'list';
+  const cols = isList ? 1 : getShelfGridCols();
+  const rowEndIdx = isList
+    ? selIdx
+    : Math.min(pageItems.length - 1, (Math.floor(selIdx / cols) + 1) * cols - 1);
+  const items = grid.querySelectorAll('.shelf-item');
+  const anchor = items[rowEndIdx];
+  if (!anchor) return;
+
+  const mezz = document.createElement('div');
+  mezz.className = 'shelf-mezz' + (isList ? ' is-list-mezz' : '');
+  mezz.id = 'shelfMezz';
+  mezz.addEventListener('click', (e) => e.stopPropagation());
+  mezz.innerHTML = buildShelfMezzHtml(pageItems[selIdx]);
+  anchor.insertAdjacentElement('afterend', mezz);
+
+  requestAnimationFrame(() => {
+    if (!isList) updateShelfMezzArrow();
+    if (smoothScroll) {
+      const rect = mezz.getBoundingClientRect();
+      if (rect.bottom > window.innerHeight - 64 || rect.top < 16) {
+        mezz.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+  });
+}
+
+function updateShelfMezzArrow() {
+  if (S.shelfView === 'list') return;
+  const grid = document.getElementById('shelfGrid');
+  const mezz = document.getElementById('shelfMezz');
+  if (!grid || !mezz || !S.shelfSelectedId) return;
+  const card = Array.from(grid.querySelectorAll('.shelf-item')).find(el => el.dataset.bookId === S.shelfSelectedId);
+  if (!card) return;
+  const cr = card.getBoundingClientRect();
+  const mr = mezz.getBoundingClientRect();
+  if (mr.width <= 0) return;
+  const x = Math.max(20, Math.min(mr.width - 20, (cr.left + cr.width / 2) - mr.left));
+  mezz.style.setProperty('--arrow-x', x + 'px');
+}
+
+function closeShelfMezzanine() {
+  S.shelfSelectedId = null;
+  S.shelfEditingId = null;
+  const grid = document.getElementById('shelfGrid');
+  const mezz = grid?.querySelector('.shelf-mezz');
+  if (mezz) mezz.remove();
+  grid?.querySelectorAll('.shelf-item.is-selected').forEach(el => el.classList.remove('is-selected'));
+}
+
+function buildShelfMezzHtml(b) {
+  const isEditing = S.shelfEditingId === b.id;
+  const locked = isLegadoLocked();
+
+  let progHtml = '';
+  const progParts = [];
+  if (b.finished) progParts.push('已读完');
+  else if (b.progressPct > 0) progParts.push(`已读 ${b.progressPct}%`);
+  if (b.chapterIndex > 0 && b.chapterTotal > 0) {
+    progParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} 章`);
+  }
+  if (b.chapterTitle) progParts.push(b.chapterTitle);
+  if (progParts.length > 0) {
+    const pct = b.finished ? 100 : Math.max(0, Math.min(100, b.progressPct || 0));
+    progHtml = `<div class="mezz-prog">
+      <div class="mezz-prog-meta"><span>${esc(progParts.join(' · '))}</span></div>
+      ${pct > 0 ? `<div class="bar"><i style="width:${pct}%${b.finished ? ';background:var(--ok)' : ''}"></i></div>` : ''}
+    </div>`;
+  }
+
+  const quoteHtml = b.context ? `<div class="mezz-quote">“${esc(b.context)}”</div>` : '';
+
+  if (isEditing) {
+    const clearSvg = '<svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    return `<div class="mezz-edit-form">
+      <div class="mezz-edit-field">
+        <label for="renameInput">书名</label>
+        <div class="clearable-wrap">
+          <textarea class="input mezz-textarea" id="renameInput" rows="2" maxlength="200" oninput="syncClearBtn('renameInput','renameClearBtn')" onkeydown="onRenameKey(event)">${esc(b.name)}</textarea>
+          <button type="button" class="input-clear${b.name ? ' is-visible' : ''}" id="renameClearBtn" title="清空书名" onclick="clearField('renameInput','renameClearBtn')">${clearSvg}</button>
+        </div>
+      </div>
+      <div class="mezz-edit-field">
+        <label for="authorInput">作者</label>
+        <div class="clearable-wrap">
+          <input class="input" id="authorInput" value="${esc(b.author || '')}" maxlength="200" placeholder="未知作者" oninput="syncClearBtn('authorInput','authorClearBtn')" onkeydown="onRenameKey(event)">
+          <button type="button" class="input-clear${b.author ? ' is-visible' : ''}" id="authorClearBtn" title="清空作者" onclick="clearField('authorInput','authorClearBtn')">${clearSvg}</button>
+        </div>
+      </div>
+      <div class="mezz-edit-btns">
+        <button class="btn btn-soft btn-xs" onclick="cancelBookRename()">取消</button>
+        <button class="btn btn-xs" id="renameSaveBtn" ${locked ? 'disabled' : ''} onclick="saveBookRename()">${locked ? `${ICON_LOCK_XS}<span>已锁定</span>` : '保存'}</button>
+      </div>
+    </div>
+    ${progHtml}
+    ${quoteHtml}`;
+  }
+
+  const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}">${b.isLocal ? '本地' : '在线'}</span>`;
+  const finMezzBadge = b.finished ? '<span class="src-badge is-finished">已读完</span>' : '';
+  const dlHtml = b.hasLocalFile
+    ? `<a class="mezz-ic-btn" href="/api/shelf/download?id=${encodeURIComponent(b.id)}" title="下载原书"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>`
+    : '';
+  const coverBtnHtml = `<button class="mezz-ic-btn" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()"><svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>`;
+  const editBtnHtml = `<button class="mezz-ic-btn" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="编辑书名与作者"'} onclick="startBookRename()"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>`;
+  const delBtnHtml = `<button class="mezz-ic-btn del" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="从书架移除"'} onclick="confirmDeleteShelfBook()"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`;
+
+  return `<div class="mezz-eyebrow">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${badgeHtml}${finMezzBadge}</div>
+      <div class="mezz-actions">${dlHtml}${coverBtnHtml}${editBtnHtml}${delBtnHtml}</div>
+    </div>
+    <div class="mezz-title">${esc(b.name || '-')}</div>
+    <div class="mezz-author">${esc(b.author || '未知作者')}</div>
+    ${progHtml}
+    ${quoteHtml}`;
+}
+
+function syncClearBtn(inputId, btnId) {
+  const inp = document.getElementById(inputId);
+  const btn = document.getElementById(btnId);
+  if (inp && btn) btn.classList.toggle('is-visible', inp.value.length > 0);
+}
+function clearField(inputId, btnId) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  inp.value = '';
+  syncClearBtn(inputId, btnId);
+  inp.focus();
+}
+
+function startBookRename() {
+  if (!S.shelfSelectedId || isLegadoLocked()) return;
+  S.shelfEditingId = S.shelfSelectedId;
+  const mezz = document.getElementById('shelfMezz');
+  const b = S.shelf.find(x => x.id === S.shelfSelectedId);
+  if (mezz && b) {
+    mezz.innerHTML = buildShelfMezzHtml(b);
+    const inp = document.getElementById('renameInput');
+    if (inp) {
+      inp.focus();
+      const end = inp.value.length;
+      if (inp.setSelectionRange) inp.setSelectionRange(end, end);
+    }
+  }
+}
+function cancelBookRename() {
+  S.shelfEditingId = null;
+  const mezz = document.getElementById('shelfMezz');
+  const b = S.shelf.find(x => x.id === S.shelfSelectedId);
+  if (mezz && b) mezz.innerHTML = buildShelfMezzHtml(b);
+}
+function onRenameKey(e) {
+  if (e.key === 'Enter') { e.preventDefault(); saveBookRename(); }
+  if (e.key === 'Escape') { e.stopPropagation(); cancelBookRename(); }
+}
+async function saveBookRename() {
+  const inp = document.getElementById('renameInput');
+  const authInp = document.getElementById('authorInput');
+  const btn = document.getElementById('renameSaveBtn');
+  if (!inp || !S.shelfSelectedId) return;
+  const nextName = inp.value.replace(/[\r\n]+/g, ' ').trim();
+  const nextAuthor = authInp ? authInp.value.trim() : '';
+  if (!nextName) { toast('书籍名称不能为空', 'warn'); inp.focus(); return; }
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/shelf', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: S.shelfSelectedId, name: nextName, author: nextAuthor })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '修改失败');
+    const idx = S.shelf.findIndex(x => x.id === S.shelfSelectedId);
+    if (idx >= 0 && d.book) S.shelf[idx] = d.book;
+    S.shelfEditingId = null;
+    toast('已保存修改', 'ok');
+    renderShelf();
+    refreshStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function cropImageToBlob(file, targetW, targetH, quality = 0.9) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = reject;
+      img.src = url;
+    });
+    const sw = img.naturalWidth || img.width;
+    const sh = img.naturalHeight || img.height;
+    if (!sw || !sh) return null;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    const srcRatio = sw / sh;
+    const dstRatio = targetW / targetH;
+    let sx = 0, sy = 0, cw = sw, ch = sh;
+    if (srcRatio > dstRatio) {
+      cw = sh * dstRatio;
+      sx = (sw - cw) / 2;
+    } else if (srcRatio < dstRatio) {
+      ch = sw / dstRatio;
+      sy = (sh - ch) / 2;
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, sx, sy, cw, ch, 0, 0, targetW, targetH);
+    return await new Promise(res => canvas.toBlob(res, 'image/jpeg', quality));
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function triggerShelfCoverUpload() {
+  if (!S.shelfSelectedId || isLegadoLocked()) return;
+  S.shelfCoverTargetId = S.shelfSelectedId;
+  document.getElementById('shelfCoverInput').click();
+}
+
+async function handleShelfCoverFile(files) {
+  const bookId = S.shelfCoverTargetId || S.shelfSelectedId;
+  if (!files?.length || !bookId || S.isBusy) {
+    S.shelfCoverTargetId = null;
+    document.getElementById('shelfCoverInput').value = '';
+    return;
+  }
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请退出后再修改封面', 'warn');
+    S.shelfCoverTargetId = null;
+    document.getElementById('shelfCoverInput').value = '';
+    return;
+  }
+  const f = files[0];
+  S.isBusy = true;
+  try {
+    toast('正在处理并上传封面…');
+    const blob = await cropImageToBlob(f, 360, 480, 0.88);
+    const fd = new FormData();
+    if (blob) {
+      const base = (f.name || 'cover').replace(/\.[^.]+$/, '');
+      fd.append('file', blob, base + '.jpg');
+    } else {
+      fd.append('file', f);
+    }
+    const r = await fetch('/api/shelf/cover?id=' + encodeURIComponent(bookId), { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '上传封面失败');
+    const idx = S.shelf.findIndex(x => x.id === bookId);
+    if (idx >= 0 && d.book) S.shelf[idx] = d.book;
+    toast('封面已更新', 'ok');
+    renderShelf();
+    refreshStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+    S.shelfCoverTargetId = null;
+    document.getElementById('shelfCoverInput').value = '';
+  }
+}
+
+function confirmDeleteShelfBook() {
+  if (!S.shelfSelectedId || isLegadoLocked()) return;
+  const b = S.shelf.find(x => x.id === S.shelfSelectedId);
+  if (!b) return;
+  const bookId = b.id;
+  const hint = b.isLocal ? '将同时清理本地电子书文件与阅读进度。' : '将从书架及阅读进度中移除。';
+  openConfirm('从书架移除', `确定移除「${b.name || '此书'}」吗？${hint}`, '移除', true, async () => {
+    try {
+      const r = await fetch('/api/shelf?id=' + encodeURIComponent(bookId), { method: 'DELETE' });
+      const d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || '移除失败');
+      closeShelfMezzanine();
+      S.shelf = S.shelf.filter(x => x.id !== bookId);
+      toast('已从书架移除', 'ok');
+      renderShelf();
+      refreshStatus();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+}
+
 async function loadBooks() {
   const [shelfResp, inboxResp] = await Promise.all([
     fetch('/api/shelf', { cache: 'no-store' }).catch(() => null),
@@ -1157,39 +2878,19 @@ async function loadBooks() {
   if (shelfResp) {
     const sd = await shelfResp.json();
     S.shelf = sd.items || [];
-    document.getElementById('shelfCountChip').textContent = S.shelf.length + ' 本';
-    const grid = document.getElementById('shelfGrid');
-    if (!S.shelf.length) {
-      grid.innerHTML = '<div class="empty" style="grid-column:1/-1">书架暂无藏书</div>';
-    } else {
-      grid.innerHTML = S.shelf.map((b, i) => {
-        const coverHtml = b.hasCover
-          ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
-          : `<div class="book-typo"><div class="book-typo-title">${esc(b.name)}</div><div class="book-typo-author">${esc(b.author || '')}</div></div>`;
-        const progHtml = b.progressPct > 0 ? `<div class="book-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
-        return `<div class="book-card" onclick="openBookDetail(${i})">
-          <div class="book-cover">
-            ${coverHtml}
-            <span class="book-tag">${b.isLocal ? '本地' : '在线'}</span>
-            ${progHtml}
-          </div>
-          <div class="book-title">${esc(b.name)}</div>
-          <div class="book-author">${esc(b.author || (b.isLocal ? '本地书籍' : '在线书源'))}</div>
-        </div>`;
-      }).join('');
-    }
+    renderShelf();
   }
 
   if (inboxResp) {
     const idata = await inboxResp.json();
-    const items = idata.items || [];
+    S.inboxItems = idata.items || [];
     const card = document.getElementById('inboxCard');
-    if (!items.length) {
+    if (!S.inboxItems.length) {
       card.style.display = 'none';
     } else {
       card.style.display = 'block';
-      document.getElementById('booksListCount').textContent = items.length + ' 本';
-      document.getElementById('booksList').innerHTML = items.map(it => `
+      document.getElementById('booksListCount').textContent = S.inboxItems.length + ' 本';
+      document.getElementById('booksList').innerHTML = S.inboxItems.map((it, idx) => `
         <div class="list-row">
           <div class="list-main">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -1200,7 +2901,7 @@ async function loadBooks() {
             <a class="mini-btn" title="下载" href="/api/books/download?target=legado&name=${encodeURIComponent(it.name)}">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             </a>
-            <button class="mini-btn del" title="删除" onclick="deleteBook('${esc(it.name)}')">
+            <button class="mini-btn del" title="删除" onclick="deleteBook(${idx})">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
             </button>
           </div>
@@ -1209,66 +2910,21 @@ async function loadBooks() {
   }
 }
 
-function openBookDetail(idx) {
-  const b = S.shelf[idx];
-  if (!b) return;
-  const cov = document.getElementById('bdCover');
-  cov.innerHTML = b.hasCover
-    ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" alt="${esc(b.name)}">`
-    : `<div class="book-typo" style="padding:10px"><div class="book-typo-title" style="font-size:11px">${esc(b.name)}</div></div>`;
-  document.getElementById('bdTitle').textContent = b.name || '-';
-  document.getElementById('bdAuthor').textContent = b.author || '-';
-  document.getElementById('bdType').textContent = b.isLocal ? '本地书籍' : '在线书源';
-
-  const progEl = document.getElementById('bdProg');
-  if (b.progressPct > 0) {
-    progEl.style.display = 'inline-flex';
-    progEl.textContent = `已读 ${b.progressPct}%`;
-  } else {
-    progEl.style.display = 'none';
-  }
-
-  const chapEl = document.getElementById('bdChap');
-  if (b.chapterIndex > 0 && b.chapterTotal > 0) {
-    chapEl.style.display = 'block';
-    chapEl.textContent = `当前进度：第 ${b.chapterIndex} / ${b.chapterTotal} 章${b.chapterTitle ? ' · ' + b.chapterTitle : ''}`;
-  } else {
-    chapEl.style.display = 'none';
-  }
-
-  const qEl = document.getElementById('bdQuote');
-  if (b.context) {
-    qEl.style.display = 'block';
-    qEl.textContent = '“' + b.context + '”';
-  } else {
-    qEl.style.display = 'none';
-  }
-
-  const act = document.getElementById('bdActions');
-  if (b.hasLocalFile) {
-    act.style.gridTemplateColumns = '1fr 1fr';
-    act.innerHTML = `<a class="btn btn-soft" style="text-decoration:none" href="/api/shelf/download?id=${encodeURIComponent(b.id)}">下载原书</a><button class="btn" onclick="closeModal('bookModal')">关闭</button>`;
-  } else {
-    act.style.gridTemplateColumns = '1fr';
-    act.innerHTML = `<button class="btn" onclick="closeModal('bookModal')">关闭</button>`;
-  }
-  openModal('bookModal');
-}
-
 async function handleBookFiles(files) {
   if (!files?.length || S.isBusy) return;
   S.isBusy = true;
-  let ok = 0;
   let lastRes = null;
   try {
     const arr = Array.from(files);
     for (let i = 0; i < arr.length; i++) {
-      const auto = (i === arr.length - 1) ? '1' : '0';
-      if (auto === '1') {
-        document.getElementById('bookProgName').textContent = '上传并解析入书架…';
-      }
-      lastRes = await xhrPost('/api/books?target=legado&autoImport=' + auto, arr[i], 'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar');
-      ok++;
+      const isLast = (i === arr.length - 1);
+      const auto = isLast ? '1' : '0';
+      lastRes = await xhrPost(
+        '/api/books?target=legado&autoImport=' + auto,
+        arr[i],
+        'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar',
+        isLast ? { trackId: 'bookProgTrack', parsingText: '正在解析入书架，请稍候…' } : {}
+      );
     }
     const warnEl = document.getElementById('inboxWarn');
     if (lastRes && lastRes.autoImported) {
@@ -1290,6 +2946,7 @@ async function handleBookFiles(files) {
   } catch (e) { toast(e.message, 'err'); }
   finally { S.isBusy = false; document.getElementById('bookInput').value = ''; }
 }
+
 async function retryInboxImport() {
   if (S.isBusy) return;
   S.isBusy = true;
@@ -1316,50 +2973,176 @@ async function retryInboxImport() {
     }
     await Promise.all([loadBooks(), refreshStatus()]);
   } catch (e) { toast('请求失败: ' + e.message, 'err'); }
-  finally { S.isBusy = false; btn.disabled = false; }
+  finally { S.isBusy = false; syncRunningLockUI(isLegadoLocked()); }
 }
-function deleteBook(name) {
-  openConfirm('删除待导入文件', `确定要删除「${name}」吗？`, '删除', true, async () => {
-    const r = await fetch(`/api/books?target=legado&name=${encodeURIComponent(name)}`, { method: 'DELETE' });
+
+function deleteBook(idx) {
+  const it = S.inboxItems[idx];
+  if (!it) return;
+  openConfirm('删除待导入文件', `确定要删除「${it.name}」吗？`, '删除', true, async () => {
+    const r = await fetch(`/api/books?target=legado&name=${encodeURIComponent(it.name)}`, { method: 'DELETE' });
     const d = await r.json();
-    if (d.ok) { toast('已删除 ' + name); loadBooks(); refreshStatus(); }
+    if (d.ok) { toast('已删除 ' + it.name); loadBooks(); refreshStatus(); }
     else toast(d.error || '删除失败', 'err');
   });
 }
 
-/* Sources */
-function setSrcMode(m, idx) {
-  S.srcMode = m;
-  document.getElementById('srcSegInd').style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('#srcSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+/* Sources & Pagination */
+function pickSourceFile(mode) {
+  S.srcMode = mode;
+  document.getElementById('srcImportMenu').classList.remove('is-open');
+  document.getElementById('srcInput').click();
 }
+function syncSourceGroupSelect() {
+  const wrap = document.getElementById('srcGroupFilter');
+  const prev = getCSelectValue('srcGroupFilter');
+  const groups = Array.from(new Set(S.sources.map(it => (it.group || '').trim()).filter(Boolean))).sort();
+  if (!groups.length) {
+    wrap.style.display = 'none';
+    setCSelectOptions('srcGroupFilter', [{ value: '', label: '全部分组' }], '', onSourceFilterChange);
+    return;
+  }
+  wrap.style.display = 'inline-flex';
+  const opts = [{ value: '', label: '全部分组' }].concat(groups.map(g => ({ value: g, label: g })));
+  setCSelectOptions('srcGroupFilter', opts, prev, onSourceFilterChange);
+}
+function onSourceFilterChange() {
+  S.srcPage = 1;
+  renderSources();
+}
+function setSourcePage(delta) {
+  const list = getFilteredSources();
+  const totalPages = Math.max(1, Math.ceil(list.length / S.srcPageSize));
+  const next = Math.max(1, Math.min(totalPages, S.srcPage + delta));
+  if (next === S.srcPage) return;
+  S.srcPage = next;
+  renderSources();
+  document.getElementById('view2')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function onSourcePageSizeChange(val) {
+  S.srcPageSize = normalizePageSize(val || getCSelectValue('srcPageSize'));
+  localStorage.setItem('kd_src_page_size', String(S.srcPageSize));
+  S.srcPage = 1;
+  renderSources();
+}
+
+function updateSourceCountText() {
+  const el = document.getElementById('srcListCount');
+  if (!el) return;
+  if (!S.sources.length) {
+    el.textContent = '';
+    return;
+  }
+  const en = S.sources.filter(x => x.enabled).length;
+  el.textContent = `(${en}/${S.sources.length})`;
+}
+
 async function loadSources() {
-  const r = await fetch('/api/sources').catch(() => null);
+  const r = await fetch('/api/sources', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
   const d = await r.json();
   S.sources = d.items || [];
-  document.getElementById('srcListCount').textContent = S.sources.length + ' 条';
+  updateSourceCountText();
+  setCSelectValue('srcPageSize', String(S.srcPageSize));
+  syncSourceGroupSelect();
   renderSources();
 }
-function renderSources() {
+
+function getFilteredSources() {
   const q = (document.getElementById('srcSearch').value || '').trim().toLowerCase();
-  const list = S.sources.filter(it => !q || (it.name||'').toLowerCase().includes(q) || (it.group||'').toLowerCase().includes(q) || (it.url||'').toLowerCase().includes(q));
+  const grp = getCSelectValue('srcGroupFilter') || '';
+  return S.sources.filter(it => {
+    if (grp && (it.group || '').trim() !== grp) return false;
+    if (!q) return true;
+    return (it.name || '').toLowerCase().includes(q)
+      || (it.group || '').toLowerCase().includes(q)
+      || (it.url || '').toLowerCase().includes(q);
+  });
+}
+
+function renderSources() {
+  const list = getFilteredSources();
   const box = document.getElementById('sourcesList');
-  if (!list.length) { box.innerHTML = '<div class="empty">暂无书源</div>'; return; }
-  box.innerHTML = list.map(it => `
-    <div class="list-row">
-      <div class="list-main">
-        <i class="dot ${it.enabled ? '' : 'offline'}" style="box-shadow:none"></i>
-        <div class="list-name">${esc(it.name || it.url)}</div>
-        ${it.group ? `<span class="chip" style="padding:2px 8px;font-size:11px">${esc(it.group)}</span>` : ''}
+  const pager = document.getElementById('srcPager');
+  const batchWrap = document.getElementById('srcBatchWrap');
+  if (batchWrap) {
+    if (list.length > 0) {
+      batchWrap.style.display = 'block';
+      document.getElementById('srcBatchEnLbl').textContent = `全部启用 (${list.length} 条)`;
+      document.getElementById('srcBatchDisLbl').textContent = `全部禁用 (${list.length} 条)`;
+      document.getElementById('srcBatchDelLbl').textContent = `删除当前筛选 (${list.length} 条)`;
+    } else {
+      batchWrap.style.display = 'none';
+      document.getElementById('srcBatchMenu').classList.remove('is-open');
+    }
+  }
+
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">暂无书源</div>';
+    pager.style.display = 'none';
+    return;
+  }
+
+  const totalPages = Math.max(1, Math.ceil(list.length / S.srcPageSize));
+  if (S.srcPage > totalPages) S.srcPage = totalPages;
+  const start = (S.srcPage - 1) * S.srcPageSize;
+  const slice = list.slice(start, start + S.srcPageSize);
+
+  pager.style.display = 'flex';
+  document.getElementById('srcPageInfo').textContent = `${S.srcPage} / ${totalPages}`;
+  document.getElementById('srcPrevBtn').disabled = S.srcPage <= 1;
+  document.getElementById('srcNextBtn').disabled = S.srcPage >= totalPages;
+
+  box.innerHTML = slice.map(it => {
+    const subParts = [];
+    if (it.url) subParts.push(it.url);
+    if (it.comment) subParts.push(it.comment);
+    const subText = subParts.join(' · ') || '无链接';
+    return `<div class="src-row">
+      <div class="src-main">
+        <div class="src-top">
+          <div class="list-name">${esc(it.name || it.url)}</div>
+          ${it.group ? `<span class="chip sm">${esc(it.group)}</span>` : ''}
+        </div>
+        <div class="src-sub" onclick="copySourceUrl(${it.index})" title="${esc(subText)}">${esc(subText)}</div>
       </div>
       <div class="row-actions">
-        <button class="mini-btn del" title="删除书源" onclick="deleteSource(${it.index}, '${esc(it.name || it.url)}')">
+        <button class="switch${it.enabled ? ' is-on' : ''}" role="switch" aria-checked="${it.enabled ? 'true' : 'false'}" title="${it.enabled ? '已启用，点击禁用' : '已禁用，点击启用'}" onclick="toggleSourceEnabled(${it.index})"></button>
+        <button class="mini-btn del" title="删除书源" onclick="deleteSource(${it.index})">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
         </button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 }
+
+function copySourceUrl(index) {
+  const it = S.sources.find(x => x.index === index);
+  if (!it || !it.url) return;
+  copyText(it.url, '已复制书源链接');
+}
+
+async function toggleSourceEnabled(index) {
+  const it = S.sources.find(x => x.index === index);
+  if (!it) return;
+  const nextEnabled = !it.enabled;
+  try {
+    const r = await fetch('/api/sources', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ index: it.index, url: it.url, enabled: nextEnabled })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
+    it.enabled = nextEnabled;
+    toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用'), 'ok');
+    updateSourceCountText();
+    renderSources();
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
 async function handleSourceFile(files) {
   if (!files?.length || S.isBusy) return;
   S.isBusy = true;
@@ -1369,22 +3152,206 @@ async function handleSourceFile(files) {
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
     toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}）`, 'ok');
+    S.srcPage = 1;
     loadSources(); refreshStatus();
   } catch (e) { toast(e.message, 'err'); }
   finally { S.isBusy = false; document.getElementById('srcInput').value = ''; }
 }
-function deleteSource(index, label) {
+
+function deleteSource(index) {
+  const it = S.sources.find(x => x.index === index);
+  if (!it) return;
+  const label = it.name || it.url || ('#' + index);
   openConfirm('删除书源', `确定从 sources.json 中移除「${label}」吗？`, '删除', true, async () => {
-    const r = await fetch('/api/sources?index=' + index, { method: 'DELETE' });
+    const qs = it.url ? ('url=' + encodeURIComponent(it.url)) : ('index=' + it.index);
+    const r = await fetch('/api/sources?' + qs, { method: 'DELETE' });
     const d = await r.json();
-    if (d.ok) { toast('已移除'); loadSources(); refreshStatus(); }
-    else toast(d.error || '删除失败', 'err');
+    if (d.ok) {
+      toast('已移除');
+      loadSources(); refreshStatus();
+    } else toast(d.error || '删除失败', 'err');
   });
+}
+
+function openSrcTextModal() {
+  document.getElementById('srcImportMenu').classList.remove('is-open');
+  setSrcTextMode('merge', 0);
+  openModal('srcTextModal');
+  setTimeout(() => document.getElementById('srcTextInput')?.focus(), 80);
+}
+function setSrcTextMode(mode, idx) {
+  S.srcTextMode = mode;
+  document.getElementById('srcTextSegInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#srcTextModeSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+}
+async function submitSrcTextImport() {
+  if (S.isBusy) return;
+  const val = (document.getElementById('srcTextInput').value || '').trim();
+  if (!val) { toast('请先输入书源 JSON 文本或订阅链接', 'warn'); return; }
+  const btn = document.getElementById('srcTextOkBtn');
+  btn.disabled = true;
+  btn.textContent = '导入中…';
+  S.isBusy = true;
+  try {
+    const isUrl = /^https?:\/\/\S+$/i.test(val);
+    const payload = isUrl ? { url: val, mode: S.srcTextMode } : { rawJson: val, mode: S.srcTextMode };
+    const r = await fetch('/api/sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
+    closeModal('srcTextModal');
+    document.getElementById('srcTextInput').value = '';
+    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}）`, 'ok');
+    S.srcPage = 1;
+    loadSources(); refreshStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+    btn.disabled = false;
+    btn.textContent = '导入';
+  }
+}
+
+async function runSourceBatch(action) {
+  document.getElementById('srcBatchMenu').classList.remove('is-open');
+  const list = getFilteredSources();
+  if (!list.length || S.isBusy) return;
+  const indices = list.map(x => x.index);
+  S.isBusy = true;
+  try {
+    const r = await fetch('/api/sources/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, indices })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '批量操作失败');
+    const verb = action === 'enable' ? '启用' : (action === 'disable' ? '禁用' : '删除');
+    toast(`已批量${verb} ${d.affected} 条书源`, 'ok');
+    loadSources(); refreshStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+  }
+}
+
+function confirmSourceBatchDelete() {
+  document.getElementById('srcBatchMenu').classList.remove('is-open');
+  const list = getFilteredSources();
+  if (!list.length) return;
+  openConfirm('批量删除书源', `确定要删除当前筛选出的 ${list.length} 条书源吗？此操作不可撤销。`, '确认删除', true, () => {
+    runSourceBatch('delete');
+  });
+}
+
+/* LegadoBox Self-Update */
+async function checkSelfUpdate() {
+  const btn = document.getElementById('selfCheckBtn');
+  const box = document.getElementById('selfUpdateBox');
+  const titleEl = document.getElementById('selfUpTitle');
+  const chipEl = document.getElementById('selfUpVerChip');
+  const notesEl = document.getElementById('selfUpNotes');
+  const actEl = document.getElementById('selfUpActions');
+  btn.disabled = true;
+  btn.textContent = '检查中…';
+  try {
+    const r = await fetch('/api/self-update/check', { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '检查更新失败');
+    S.selfUpdateInfo = d;
+    box.classList.add('is-open');
+    titleEl.textContent = d.message || (d.hasUpdate ? `发现新版本 v${d.latestVersion}` : '当前已是最新版本');
+    if (d.latestVersion) {
+      chipEl.style.display = 'inline-flex';
+      chipEl.className = 'chip sm ' + (d.hasUpdate ? 'ok' : '');
+      chipEl.textContent = 'v' + d.latestVersion;
+    } else {
+      chipEl.style.display = 'none';
+    }
+    if (d.releaseNotes) {
+      notesEl.style.display = 'block';
+      notesEl.textContent = d.releaseNotes;
+    } else {
+      notesEl.style.display = 'none';
+    }
+    actEl.style.display = (d.hasUpdate && d.downloadUrl) ? 'flex' : 'none';
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '检查更新';
+  }
+}
+
+async function runRemoteSelfUpdate() {
+  if (S.isBusy || !S.selfUpdateInfo?.downloadUrl) return;
+  const info = S.selfUpdateInfo;
+  openConfirm('在线更新 LegadoBox', `确定更新到 v${info.latestVersion} 吗？更新后服务会自动重启（约 3~5 秒）。`, '立即更新', false, async () => {
+    S.isBusy = true;
+    const btn = document.getElementById('selfRemoteBtn');
+    const wrap = document.getElementById('selfUpProgWrap');
+    const track = document.getElementById('selfUpProgTrack');
+    btn.disabled = true;
+    wrap.classList.add('is-open');
+    track.classList.add('is-indeterminate');
+    document.getElementById('selfUpProgName').textContent = '正在从加速源下载并校验…';
+    document.getElementById('selfUpProgPct').textContent = '进行中';
+    try {
+      const r = await fetch('/api/self-update/remote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: info.downloadUrl, sha256: info.expectedSha256 || '' })
+      });
+      const d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || '更新失败');
+      toast(d.message || '更新成功，正在重启服务…', 'ok');
+      waitForSelfRestart();
+    } catch (e) {
+      toast(e.message, 'err');
+      btn.disabled = false;
+    } finally {
+      S.isBusy = false;
+      track.classList.remove('is-indeterminate');
+      wrap.classList.remove('is-open');
+    }
+  });
+}
+
+function waitForSelfRestart() {
+  stopPolling();
+  document.getElementById('connDot').classList.add('warn');
+  document.getElementById('connText').textContent = '重启中';
+  let tries = 0;
+  const timer = setInterval(async () => {
+    tries++;
+    if (tries > 20) {
+      clearInterval(timer);
+      toast('重启耗时较长，请稍后手动刷新', 'warn');
+      return;
+    }
+    try {
+      const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
+      if (r.ok) {
+        clearInterval(timer);
+        location.reload();
+      }
+    } catch {}
+  }, 1500);
 }
 
 /* Legado Update, Rollback, Wallpapers, Fonts */
 async function handleUpdateFile(files) {
   if (!files?.length || S.isBusy) return;
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请退出后再更新', 'warn');
+    document.getElementById('upInput').value = '';
+    return;
+  }
   S.isBusy = true;
   try {
     toast('开始上传并校验安装包…');
@@ -1395,7 +3362,7 @@ async function handleUpdateFile(files) {
   finally { S.isBusy = false; document.getElementById('upInput').value = ''; }
 }
 function confirmRollback() {
-  const bk = document.getElementById('backupSelect').value;
+  const bk = getCSelectValue('backupSelect');
   if (!bk) return;
   openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。`, '确认回退', false, async () => {
     const r = await fetch('/api/rollback?backup=' + encodeURIComponent(bk), { method: 'POST' });
@@ -1405,85 +3372,212 @@ function confirmRollback() {
   });
 }
 
+async function exportBackupData() {
+  const btn = document.getElementById('backupDataBtn');
+  if (S.isBusy || (btn && btn.disabled)) return;
+  if (btn) { btn.disabled = true; btn.textContent = '导出中…'; }
+  try {
+    const r = await fetch('/api/backup-data', { cache: 'no-store' });
+    if (!r.ok) {
+      let msg = '导出失败';
+      try { const j = await r.json(); if (j && j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+    const blob = await r.blob();
+    if (!blob || blob.size === 0) throw new Error('导出文件为空，请重试');
+    let filename = 'kindle-legado-data.zip';
+    const cd = r.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+    if (m && m[1]) {
+      try { filename = decodeURIComponent(m[1]); } catch { filename = m[1]; }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast('数据已导出（' + fmtBytes(blob.size) + '）', 'ok');
+  } catch (e) {
+    toast(e.message || '导出失败', 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '导出数据'; }
+  }
+}
+
 async function loadWallpapers() {
-  const r = await fetch('/api/wallpapers').catch(() => null);
+  const r = await fetch('/api/wallpapers', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
   const d = await r.json();
-  const items = d.items || [];
-  document.getElementById('wpCount').textContent = items.length + ' 张';
+  S.wallpapers = d.items || [];
+  document.getElementById('wpCount').textContent = S.wallpapers.length + ' 张';
+  restoreAccState('accWp', S.wallpapers.length > 0);
   const grid = document.getElementById('wpGrid');
-  if (!items.length) { grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无自定义休眠壁纸</div>'; return; }
-  grid.innerHTML = items.map(it => {
+  if (!S.wallpapers.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无自定义壁纸</div>';
+    return;
+  }
+  grid.innerHTML = S.wallpapers.map((it, idx) => {
     const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
-    return `<div class="wp-item" onclick="previewImg('${src}')">
+    return `<div class="wp-item" onclick="previewImg(${idx})">
       <img src="${src}" loading="lazy" alt="${esc(it.name)}">
-      <button class="wp-del" onclick="event.stopPropagation();deleteWallpaper('${esc(it.name)}')">✕</button>
     </div>`;
   }).join('');
 }
-function previewImg(src) {
-  document.getElementById('imgModalEl').src = src;
+function previewImg(idx) {
+  const it = S.wallpapers[idx];
+  if (!it) return;
+  S.imgIdx = idx;
+  const img = document.getElementById('imgModalEl');
+  img.src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
+  img.classList.toggle('is-eink', S.imgEink);
+  document.getElementById('imgEinkBtn').className = 'btn btn-xs ' + (S.imgEink ? '' : 'btn-soft');
+  document.getElementById('imgMetaName').textContent = it.name;
+  document.getElementById('imgMetaSize').textContent = fmtBytes(it.size);
+  document.getElementById('imgActiveChip').style.display = it.active ? 'inline-flex' : 'none';
   openModal('imgModal');
 }
+function toggleImgEink() {
+  S.imgEink = !S.imgEink;
+  document.getElementById('imgModalEl').classList.toggle('is-eink', S.imgEink);
+  document.getElementById('imgEinkBtn').className = 'btn btn-xs ' + (S.imgEink ? '' : 'btn-soft');
+}
+function deletePreviewImg() {
+  const idx = S.imgIdx;
+  if (idx < 0) return;
+  closeModal('imgModal');
+  deleteWallpaper(idx);
+}
+function parseKindleScreenSize() {
+  const raw = S.status?.screen || '';
+  const m = raw.match(/(\d+)\s*[xX×]\s*(\d+)/);
+  if (m) {
+    const w = parseInt(m[1], 10), h = parseInt(m[2], 10);
+    if (w >= 400 && h >= 400 && w <= 3000 && h <= 4000) return { w, h };
+  }
+  return { w: 1072, h: 1448 };
+}
 async function handleWallpaperFiles(files) {
-  if (!files?.length) return;
+  if (!files?.length || S.isBusy) return;
+  S.isBusy = true;
+  document.getElementById('accWp').classList.add('is-open');
+  localStorage.setItem('kd_acc_accWp', '1');
+  const { w, h } = parseKindleScreenSize();
   try {
     for (const f of files) {
-      const fd = new FormData(); fd.append('file', f);
-      const r = await fetch('/api/wallpapers', { method: 'POST', body: fd });
-      const d = await r.json();
-      if (!r.ok || !d.ok) throw new Error(d.error || '上传失败');
+      let uploadFile = f;
+      const blob = await cropImageToBlob(f, w, h, 0.90);
+      if (blob) {
+        const base = (f.name || 'wallpaper').replace(/\.[^.]+$/, '');
+        uploadFile = new File([blob], base + '.jpg', { type: 'image/jpeg' });
+      }
+      await xhrPost('/api/wallpapers', uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar');
     }
-    toast('壁纸已上传', 'ok');
+    toast('壁纸已自动适配分辨率并上传', 'ok');
     loadWallpapers(); refreshStatus();
   } catch (e) { toast(e.message, 'err'); }
-  finally { document.getElementById('wpInput').value = ''; }
+  finally { S.isBusy = false; document.getElementById('wpInput').value = ''; }
 }
-function deleteWallpaper(name) {
-  openConfirm('删除壁纸', `删除休眠壁纸「${name}」？`, '删除', true, async () => {
-    const r = await fetch('/api/wallpapers?name=' + encodeURIComponent(name), { method: 'DELETE' });
+function deleteWallpaper(idx) {
+  const it = S.wallpapers[idx];
+  if (!it) return;
+  openConfirm('删除壁纸', `删除自定义壁纸「${it.name}」？`, '删除', true, async () => {
+    const r = await fetch('/api/wallpapers?name=' + encodeURIComponent(it.name), { method: 'DELETE' });
     const d = await r.json();
     if (d.ok) { toast('已删除'); loadWallpapers(); refreshStatus(); }
     else toast(d.error || '删除失败', 'err');
   });
 }
 
+function fontDisplayInfo(fileName) {
+  const dot = fileName.lastIndexOf('.');
+  const base = dot > 0 ? fileName.slice(0, dot) : fileName;
+  const ext = dot > 0 ? fileName.slice(dot + 1).toUpperCase() : '';
+  return { base, ext };
+}
+
+function renderFontsList() {
+  const box = document.getElementById('fontsList');
+  if (!S.fonts.length) { box.innerHTML = '<div class="empty">暂无字体</div>'; return; }
+  box.innerHTML = S.fonts.map((it, idx) => {
+    const label = it.displayName || fontDisplayInfo(it.name).base;
+    const isPrev = S.fontPreviewName === it.name;
+    const fam = S.fontLoaded[it.name] || '';
+    const sampleHtml = isPrev ? `<div class="font-sample" style="${fam ? `font-family:'${fam}',sans-serif` : ''}">
+      <div>${fam ? '“纵浪大化中，不喜亦不惧。”' : '正在加载字体样张…'}</div>
+      ${fam ? '<div class="font-sample-sub">LegadoBox · ABC 0123 · 📖 ✨ 🌙 ☕</div>' : ''}
+    </div>` : '';
+    return `<div class="font-row-wrap">
+      <div class="list-row">
+        <div class="list-main">
+          <div class="list-name" title="${esc(it.name)}">${esc(label)}</div>
+          ${it.builtin ? '<span class="chip sm">内置</span>' : ''}
+        </div>
+        <div class="row-actions">
+          <span class="list-meta">${fmtBytes(it.size)}</span>
+          <button class="mini-btn" title="样字预览" onclick="previewFont(${idx})">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          ${it.builtin ? '' : `<button class="mini-btn del" title="删除字体" onclick="deleteFont(${idx})"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`}
+        </div>
+      </div>${sampleHtml}
+    </div>`;
+  }).join('');
+}
+
+async function previewFont(idx) {
+  const it = S.fonts[idx];
+  if (!it) return;
+  if (S.fontPreviewName === it.name) {
+    S.fontPreviewName = null;
+    renderFontsList();
+    return;
+  }
+  S.fontPreviewName = it.name;
+  renderFontsList();
+  if (!S.fontLoaded[it.name]) {
+    try {
+      const fam = 'LBF_' + idx + '_' + Date.now();
+      const ff = new FontFace(fam, `url(/api/fonts/file?name=${encodeURIComponent(it.name)})`);
+      await ff.load();
+      document.fonts.add(ff);
+      S.fontLoaded[it.name] = fam;
+      if (S.fontPreviewName === it.name) renderFontsList();
+    } catch {
+      toast('字体预览加载失败', 'warn');
+    }
+  }
+}
+
 async function loadFonts() {
-  const r = await fetch('/api/fonts').catch(() => null);
+  const r = await fetch('/api/fonts', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
   const d = await r.json();
-  const items = d.items || [];
-  const customN = items.filter(x => !x.builtin).length;
-  document.getElementById('fontCount').textContent = customN + ' 个自装';
-  const box = document.getElementById('fontsList');
-  if (!items.length) { box.innerHTML = '<div class="empty">暂无字体</div>'; return; }
-  box.innerHTML = items.map(it => `
-    <div class="list-row">
-      <div class="list-main">
-        <div class="list-name">${esc(it.name)}</div>
-        ${it.builtin ? '<span class="chip" style="padding:2px 8px;font-size:11px">内置</span>' : ''}
-      </div>
-      <div class="row-actions">
-        <span class="list-meta">${fmtBytes(it.size)}</span>
-        ${it.builtin ? '' : `<button class="mini-btn del" onclick="deleteFont('${esc(it.name)}')"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`}
-      </div>
-    </div>`).join('');
+  S.fonts = d.items || [];
+  const customN = S.fonts.filter(x => !x.builtin).length;
+  document.getElementById('fontCount').textContent = S.fonts.length + ' 个';
+  restoreAccState('accFont', customN > 0);
+  renderFontsList();
 }
 async function handleFontFile(files) {
-  if (!files?.length) return;
+  if (!files?.length || S.isBusy) return;
+  S.isBusy = true;
+  document.getElementById('accFont').classList.add('is-open');
+  localStorage.setItem('kd_acc_accFont', '1');
   try {
-    const fd = new FormData(); fd.append('file', files[0]);
-    const r = await fetch('/api/fonts', { method: 'POST', body: fd });
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || '上传失败');
+    const d = await xhrPost('/api/fonts', files[0], 'fontProgWrap', 'fontProgName', 'fontProgPct', 'fontProgBar');
     toast('字体已上传：' + d.fileName, 'ok');
     loadFonts(); refreshStatus();
   } catch (e) { toast(e.message, 'err'); }
-  finally { document.getElementById('fontInput').value = ''; }
+  finally { S.isBusy = false; document.getElementById('fontInput').value = ''; }
 }
-function deleteFont(name) {
-  openConfirm('删除字体', `删除自装字体「${name}」？`, '删除', true, async () => {
-    const r = await fetch('/api/fonts?name=' + encodeURIComponent(name), { method: 'DELETE' });
+function deleteFont(idx) {
+  const it = S.fonts[idx];
+  if (!it) return;
+  openConfirm('删除字体', `删除自装字体「${it.displayName || it.name}」？`, '删除', true, async () => {
+    const r = await fetch('/api/fonts?name=' + encodeURIComponent(it.name), { method: 'DELETE' });
     const d = await r.json();
     if (d.ok) { toast('已删除'); loadFonts(); refreshStatus(); }
     else toast(d.error || '删除失败', 'err');
@@ -1492,7 +3586,6 @@ function deleteFont(name) {
 
 /* Service Actions */
 async function showQrOnKindle() {
-  document.getElementById('serviceMenu').classList.remove('is-open');
   const r = await fetch('/api/show-qr', { method: 'POST' }).catch(() => null);
   if (r && r.ok) toast('已在 Kindle 屏幕显示二维码', 'ok');
   else toast('触发失败', 'err');
@@ -1516,11 +3609,165 @@ function confirmShutdown() {
   });
 }
 
-bindDrop('bookDrop', handleBookFiles);
-bindDrop('srcDrop', handleSourceFile);
-bindDrop('upDrop', handleUpdateFile);
+/* Full-Page Smart Drag & Drop */
+let dragDepth = 0;
+function showDropOverlay() {
+  const ov = document.getElementById('dropOverlay');
+  const titleEl = document.getElementById('dropOverlayTitle');
+  const subEl = document.getElementById('dropOverlaySub');
+  if (S.tab === 1) {
+    titleEl.textContent = '松手上传电子书到开源阅读';
+    subEl.textContent = '支持 TXT · EPUB · AZW3 · MOBI · PDF';
+  } else if (S.tab === 2) {
+    titleEl.textContent = '松手导入 Legado 书源';
+    subEl.textContent = '默认以「合并去重」导入 sources.json';
+  } else if (S.tab === 3) {
+    titleEl.textContent = '松手上传更新包、壁纸或字体';
+    subEl.textContent = '自动按文件后缀识别（.zip / .png .jpg / .ttf .otf）';
+  } else {
+    titleEl.textContent = '松手智能识别并上传';
+    subEl.textContent = '支持电子书、书源 JSON、更新包 ZIP、壁纸与字体';
+  }
+  ov.classList.add('is-visible');
+  requestAnimationFrame(() => ov.classList.add('is-open'));
+}
+function hideDropOverlay() {
+  const ov = document.getElementById('dropOverlay');
+  ov.classList.remove('is-open');
+  setTimeout(() => { if (!ov.classList.contains('is-open')) ov.classList.remove('is-visible'); }, 200);
+}
+function extOf(name) {
+  const i = (name || '').lastIndexOf('.');
+  return i >= 0 ? name.slice(i).toLowerCase() : '';
+}
+function routeDroppedFiles(files) {
+  const arr = Array.from(files || []);
+  if (!arr.length) return;
+  if (S.tab === 1) { handleBookFiles(arr); return; }
+  if (S.tab === 2) { S.srcMode = 'merge'; handleSourceFile(arr); return; }
+
+  const firstExt = extOf(arr[0].name);
+  if (firstExt === '.zip') {
+    if (S.tab !== 3) switchTab(3);
+    handleUpdateFile(arr);
+  } else if (firstExt === '.ttf' || firstExt === '.otf') {
+    if (S.tab !== 3) switchTab(3);
+    handleFontFile(arr);
+  } else if (firstExt === '.png' || firstExt === '.jpg' || firstExt === '.jpeg') {
+    if (S.tab !== 3) switchTab(3);
+    handleWallpaperFiles(arr);
+  } else if (firstExt === '.json') {
+    if (S.tab !== 2) switchTab(2);
+    S.srcMode = 'merge';
+    handleSourceFile(arr);
+  } else if (['.txt', '.epub', '.azw3', '.mobi', '.pdf'].includes(firstExt)) {
+    if (S.tab !== 1) switchTab(1);
+    handleBookFiles(arr);
+  } else {
+    toast('未识别的文件类型：' + arr[0].name, 'warn');
+  }
+}
+
+window.addEventListener('dragenter', (e) => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  e.preventDefault();
+  dragDepth++;
+  if (dragDepth === 1) showDropOverlay();
+});
+window.addEventListener('dragover', (e) => {
+  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  e.preventDefault();
+});
+window.addEventListener('dragleave', (e) => {
+  if (dragDepth > 0) dragDepth--;
+  if (dragDepth <= 0) { dragDepth = 0; hideDropOverlay(); }
+});
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  hideDropOverlay();
+  if (e.dataTransfer?.files?.length) routeDroppedFiles(e.dataTransfer.files);
+});
+
+/* Keyboard Shortcuts & Resize Alignment */
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (S.shelfEditingId) { cancelBookRename(); return; }
+  for (const id of ['confirmModal', 'qrModal', 'imgModal', 'srcTextModal']) {
+    if (document.getElementById(id).classList.contains('is-open')) {
+      closeModal(id);
+      return;
+    }
+  }
+  const sm = document.getElementById('serviceMenu');
+  const sim = document.getElementById('srcImportMenu');
+  const sbm = document.getElementById('srcBatchMenu');
+  const anyCsel = !!document.querySelector('.csel.is-open');
+  if (sm.classList.contains('is-open') || sim.classList.contains('is-open') || sbm.classList.contains('is-open') || anyCsel) {
+    closePopovers();
+    return;
+  }
+  if (S.tab === 1 && S.shelfSelectedId) { closeShelfMezzanine(); }
+});
+
+window.addEventListener('resize', () => {
+  const w = window.innerWidth;
+  if (w === S.winWidth) return;
+  S.winWidth = w;
+  if (S.tab === 1 && S.shelfSelectedId && !S.shelfEditingId && S.shelfView !== 'list') {
+    const nextCols = getShelfGridCols();
+    if (nextCols !== S.shelfCols) {
+      renderShelf();
+    } else {
+      updateShelfMezzArrow();
+    }
+  }
+});
+
+/* Visibility-aware Polling (Battery Saver) */
+function startPolling() {
+  stopPolling();
+  S.pollTimer = setInterval(() => {
+    if (!document.hidden) refreshStatus();
+  }, 5000);
+}
+function stopPolling() {
+  if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopPolling();
+  } else {
+    refreshStatus();
+    startPolling();
+  }
+});
+
+window.addEventListener('online', () => refreshStatus());
+
+const initSort = ['recent', 'name', 'progress'].includes(S.shelfSort) ? S.shelfSort : 'recent';
+S.shelfSort = initSort;
+setCSelectOptions('shelfSort', [
+  { value: 'recent', label: '最近阅读' },
+  { value: 'name', label: '按书名' },
+  { value: 'progress', label: '阅读进度' }
+], initSort, onShelfSortChange);
+setCSelectOptions('shelfPageSize', [
+  { value: '12', label: '12 本/页' },
+  { value: '18', label: '18 本/页' },
+  { value: '24', label: '24 本/页' },
+  { value: '0', label: '全部' }
+], String(S.shelfPageSize), onShelfPageSizeChange);
+syncShelfViewBtn();
+setCSelectOptions('srcPageSize', [
+  { value: '10', label: '10 条/页' },
+  { value: '20', label: '20 条/页' },
+  { value: '50', label: '50 条/页' },
+  { value: '100', label: '100 条/页' }
+], String(S.srcPageSize), onSourcePageSizeChange);
+applyInitialTab();
 refreshStatus();
-setInterval(refreshStatus, 5000);
+startPolling();
 </script>
 </body>
 </html>

@@ -10,7 +10,6 @@ LOG_FILE="/tmp/legado-box.log"
 CHAIN="LEGADO_BOX"
 HTTP_PORT=18951
 UDP_PORT=18950
-MDNS_PORT=5353
 
 show_qr() {
     ip_addr="$1"
@@ -68,7 +67,6 @@ open_fw() {
     iptables -F "$CHAIN" 2>/dev/null || :
     iptables -A "$CHAIN" -p tcp --dport "$HTTP_PORT" -j ACCEPT
     iptables -A "$CHAIN" -p udp --dport "$UDP_PORT" -j ACCEPT
-    iptables -A "$CHAIN" -p udp --dport "$MDNS_PORT" -j ACCEPT
     iptables -I INPUT 1 -i wlan0 -j "$CHAIN" 2>/dev/null || :
 }
 
@@ -126,13 +124,14 @@ start_svc() {
     open_fw
 
     (
-        trap 'close_fw; rm -f "$PID_FILE" "$QR_PNG"' EXIT HUP INT TERM
         "$TMP_BIN" --root /mnt/us --port "$HTTP_PORT" --discover-port "$UDP_PORT" --mode "$mode" --idle-timeout "$idle" >"$LOG_FILE" 2>&1 &
         srv_pid=$!
         echo "$srv_pid" >"$PID_FILE"
         wait "$srv_pid"
-        rm -f "$PID_FILE" "$QR_PNG"
-        close_fw
+        if [ "$(cat "$PID_FILE" 2>/dev/null)" = "$srv_pid" ]; then
+            rm -f "$PID_FILE" "$QR_PNG"
+            close_fw
+        fi
     ) </dev/null >/dev/null 2>&1 &
 
     sleep 1
@@ -153,6 +152,18 @@ case "$cmd" in
         ;;
     stop)
         stop_svc
+        ;;
+    restart)
+        rmode="${2:-manual}"
+        (
+            sleep 1
+            stop_svc
+            if [ "$rmode" = "daemon" ]; then
+                start_svc "daemon" "0s"
+            else
+                start_svc "manual" "15m"
+            fi
+        ) </dev/null >/dev/null 2>&1 &
         ;;
     toggle)
         if is_running; then
@@ -178,7 +189,7 @@ case "$cmd" in
         fi
         ;;
     *)
-        echo "Usage: $0 {toggle|start|daemon|qr|stop|status}"
+        echo "Usage: $0 {toggle|start|daemon|restart|qr|stop|status}"
         exit 2
         ;;
 esac

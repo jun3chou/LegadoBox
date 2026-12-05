@@ -62,26 +62,29 @@ func platformIsLegadoRunning() bool {
 
 func platformTelemetry() SystemTelemetry {
 	t := SystemTelemetry{
-		BatteryLevel: -1,
-		MdnsHost:     "legado.local",
-		IP:           platformWlanIP(),
+		BatteryLevel:     -1,
+		Frontlight:       -1,
+		FrontlightWarmth: -1,
+		IP:               platformWlanIP(),
 	}
 
+	var rawModel string
 	if b, err := os.ReadFile("/proc/device-tree/model"); err == nil {
-		t.Model = strings.TrimSpace(string(bytes.TrimRight(b, "\x00\r\n ")))
+		rawModel = strings.TrimSpace(string(bytes.TrimRight(b, "\x00\r\n ")))
 	}
-	if t.Model == "" {
+	if rawModel == "" {
 		if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
 			for _, line := range strings.Split(string(b), "\n") {
 				if strings.HasPrefix(line, "Hardware") {
 					if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
-						t.Model = strings.TrimSpace(parts[1])
+						rawModel = strings.TrimSpace(parts[1])
 						break
 					}
 				}
 			}
 		}
 	}
+	t.Hardware = rawModel
 
 	if b, err := os.ReadFile("/etc/prettyversion.txt"); err == nil {
 		fw := strings.TrimSpace(string(b))
@@ -106,6 +109,12 @@ func platformTelemetry() SystemTelemetry {
 			}
 		}
 	}
+
+	serial := readKindleSerial()
+	info := ResolveKindleModel(serial, rawModel, t.Screen)
+	t.Model = info.Name
+	t.ModelFamily = info.Family
+	t.ModelCode = info.Code
 
 	if b, err := os.ReadFile("/proc/uptime"); err == nil {
 		fields := strings.Fields(string(b))
@@ -145,6 +154,44 @@ func platformTelemetry() SystemTelemetry {
 	readBatteryTelemetry(&t)
 	readWifiTelemetry(&t)
 	return t
+}
+
+func readKindleSerial() string {
+	if b, err := os.ReadFile("/proc/usid"); err == nil {
+		if s := strings.TrimSpace(string(bytes.TrimRight(b, "\x00\r\n "))); s != "" {
+			return s
+		}
+	}
+	if b, err := os.ReadFile("/proc/cmdline"); err == nil {
+		for _, field := range strings.Fields(string(b)) {
+			for _, prefix := range []string{"androidboot.serialno=", "serial="} {
+				if strings.HasPrefix(field, prefix) {
+					if s := strings.TrimSpace(strings.TrimPrefix(field, prefix)); s != "" {
+						return s
+					}
+				}
+			}
+		}
+	}
+	if out, err := exec.Command("idme", "--print", "serial").Output(); err == nil {
+		if s := strings.TrimSpace(string(out)); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func readFrontlightTelemetry(t *SystemTelemetry) {
+	if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "flIntensity").Output(); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && v >= 0 {
+			t.Frontlight = v
+		}
+	}
+	if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "schedAmberLevel").Output(); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && v >= 0 {
+			t.FrontlightWarmth = v
+		}
+	}
 }
 
 func readBatteryTelemetry(t *SystemTelemetry) {
@@ -395,4 +442,14 @@ func platformImportLocalBooks(root string) ImportResult {
 		}
 	}
 	return res
+}
+
+func platformRestartSelf(root, mode string) error {
+	if mode != "daemon" {
+		mode = "manual"
+	}
+	startSh := filepath.Join(root, "legado-box", "start.sh")
+	cmd := exec.Command("/bin/sh", startSh, "restart", mode)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return cmd.Start()
 }
