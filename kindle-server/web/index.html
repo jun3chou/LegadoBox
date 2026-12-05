@@ -1150,8 +1150,8 @@ function bindDrop(id, handler) {
 /* Legado Shelf & Inbox Books */
 async function loadBooks() {
   const [shelfResp, inboxResp] = await Promise.all([
-    fetch('/api/shelf').catch(() => null),
-    fetch('/api/books?target=legado').catch(() => null)
+    fetch('/api/shelf', { cache: 'no-store' }).catch(() => null),
+    fetch('/api/books?target=legado', { cache: 'no-store' }).catch(() => null)
   ]);
 
   if (shelfResp) {
@@ -1273,14 +1273,20 @@ async function handleBookFiles(files) {
     const warnEl = document.getElementById('inboxWarn');
     if (lastRes && lastRes.autoImported) {
       warnEl.classList.remove('is-open');
-      toast(`已自动解析并加入书架 (${ok} 本)`, 'ok');
+      if ((lastRes.importedCount || 0) > 0) {
+        toast(`已自动解析并加入书架 (${lastRes.importedCount} 本)`, 'ok');
+      } else if ((lastRes.unchangedCount || 0) > 0) {
+        toast('书籍已在书架中（无需重复导入）', 'ok');
+      } else {
+        toast('已自动解析并加入书架', 'ok');
+      }
     } else {
       const reason = lastRes?.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
       document.getElementById('inboxWarnText').textContent = reason;
       warnEl.classList.add('is-open');
       toast(reason, 'warn');
     }
-    loadBooks(); refreshStatus();
+    await Promise.all([loadBooks(), refreshStatus()]);
   } catch (e) { toast(e.message, 'err'); }
   finally { S.isBusy = false; document.getElementById('bookInput').value = ''; }
 }
@@ -1295,14 +1301,20 @@ async function retryInboxImport() {
     const warnEl = document.getElementById('inboxWarn');
     if (d.autoImported) {
       warnEl.classList.remove('is-open');
-      toast('已自动解析并加入书架', 'ok');
+      if ((d.importedCount || 0) > 0) {
+        toast(`已自动解析并加入书架 (${d.importedCount} 本)`, 'ok');
+      } else if ((d.unchangedCount || 0) > 0) {
+        toast('书籍已在书架中（无需重复导入）', 'ok');
+      } else {
+        toast('已自动解析并加入书架', 'ok');
+      }
     } else {
       const reason = d.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
       document.getElementById('inboxWarnText').textContent = reason;
       warnEl.classList.add('is-open');
       toast(reason, 'warn');
     }
-    loadBooks(); refreshStatus();
+    await Promise.all([loadBooks(), refreshStatus()]);
   } catch (e) { toast('请求失败: ' + e.message, 'err'); }
   finally { S.isBusy = false; btn.disabled = false; }
 }

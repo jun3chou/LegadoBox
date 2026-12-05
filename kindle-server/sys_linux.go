@@ -336,6 +336,8 @@ func platformImportLocalBooks(root string) ImportResult {
 		}
 	}
 
+	pendingBefore := len(listBooksInDir(inboxBooksDir, false))
+
 	tmpWorker := "/tmp/legado-box-worker"
 	if err := copyFile(srcWorker, tmpWorker, 0o700); err != nil {
 		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}
@@ -344,7 +346,7 @@ func platformImportLocalBooks(root string) ImportResult {
 
 	reqBytes, _ := json.Marshal(map[string]string{
 		"op":    "import_local_books",
-		"inbox": inboxBooksDir,
+		"inbox": inboxDir,
 	})
 	reqBytes = append(reqBytes, '\n')
 
@@ -373,9 +375,24 @@ func platformImportLocalBooks(root string) ImportResult {
 		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: detail}
 	}
 
-	res, parseErr := parseWorkerImportResponse(stdout.Bytes())
+	res, parseErr := parseWorkerImportResponse(stdout.Bytes(), pendingBefore)
 	if parseErr != nil {
-		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: parseErr.Error()}
+		reason := fallbackMsg
+		if res.FailedCount > 0 || strings.Contains(parseErr.Error(), "开源阅读") {
+			reason = parseErr.Error()
+		}
+		detail := res.Detail
+		if detail == "" {
+			detail = parseErr.Error()
+		}
+		return ImportResult{
+			AutoImported:   false,
+			ImportedCount:  res.ImportedCount,
+			UnchangedCount: res.UnchangedCount,
+			FailedCount:    res.FailedCount,
+			FallbackReason: reason,
+			Detail:         detail,
+		}
 	}
 	return res
 }

@@ -2,14 +2,21 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
 type ImportResult struct {
 	AutoImported   bool   `json:"autoImported"`
 	ImportedCount  int    `json:"importedCount,omitempty"`
+	UnchangedCount int    `json:"unchangedCount,omitempty"`
+	FailedCount    int    `json:"failedCount,omitempty"`
 	FallbackReason string `json:"fallbackReason,omitempty"`
 	Detail         string `json:"detail,omitempty"`
 }
@@ -24,10 +31,86 @@ func (a *App) runAutoImport() ImportResult {
 		}
 	}
 	defer a.opMu.Unlock()
-	return runLocalBookImportFn(a.root)
+	res := runLocalBookImportFn(a.root)
+	if res.AutoImported {
+		cleanupImportedInboxBooks(a.root)
+	}
+	return res
 }
 
-func parseWorkerImportResponse(rawStdout []byte) (ImportResult, error) {
+func sha256FileHex(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func cleanupImportedInboxBooks(root string) int {
+	shelf := ReadLegadoShelf(root)
+	shelfHashes := make(map[string]bool)
+	for _, b := range shelf {
+		if strings.HasPrefix(b.BookURL, "local://") {
+			h := strings.TrimSpace(strings.TrimPrefix(b.BookURL, "local://"))
+			if h != "" {
+				shelfHashes[h] = true
+			}
+		}
+	}
+	if len(shelfHashes) == 0 {
+		return 0
+	}
+
+	inboxBooksDir := filepath.Join(root, "kindle-legado", "inbox", "books")
+	entries, err := os.ReadDir(inboxBooksDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, ent := range entries {
+		if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+			continue
+		}
+		p := filepath.Join(inboxBooksDir, ent.Name())
+		h, err := sha256FileHex(p)
+		if err != nil || !shelfHashes[h] {
+			continue
+		}
+		bookDataDir := filepath.Join(root, "kindle-legado", "data", "books", h)
+		dataEntries, err := os.ReadDir(bookDataDir)
+		if err != nil || len(dataEntries) == 0 {
+			continue
+		}
+		if os.Remove(p) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func readStatInt(m map[string]any, keys ...string) int {
+	if m == nil {
+		return 0
+	}
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		case []any:
+			return len(v)
+		}
+	}
+	return 0
+}
+
+func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResult, error) {
 	trimmed := bytes.TrimSpace(rawStdout)
 	if len(trimmed) == 0 {
 		return ImportResult{}, fmt.Errorf("worker returned empty stdout")
@@ -51,32 +134,55 @@ func parseWorkerImportResponse(rawStdout []byte) (ImportResult, error) {
 		return ImportResult{}, fmt.Errorf("invalid worker JSON: %w", err)
 	}
 	if errStr, ok := obj["error"].(string); ok && strings.TrimSpace(errStr) != "" {
-		return ImportResult{}, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
+		return ImportResult{Detail: jsonLine}, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
 	}
 	if okVal, hasOK := obj["ok"].(bool); hasOK && !okVal {
 		msg, _ := obj["message"].(string)
 		if msg == "" {
 			msg = "worker ok=false"
 		}
-		return ImportResult{}, fmt.Errorf("%s", msg)
+		return ImportResult{Detail: jsonLine}, fmt.Errorf("%s", msg)
 	}
 
-	count := 0
-	for _, key := range []string{"imported", "importedCount", "count", "added"} {
-		if v, ok := obj[key].(float64); ok {
-			count = int(v)
-			break
+	stats := obj
+	if resMap, ok := obj["result"].(map[string]any); ok && resMap != nil {
+		if errStr, ok := resMap["error"].(string); ok && strings.TrimSpace(errStr) != "" {
+			return ImportResult{Detail: jsonLine}, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
 		}
+		stats = resMap
 	}
-	if count == 0 {
-		if arr, ok := obj["books"].([]any); ok {
-			count = len(arr)
-		}
+
+	added := readStatInt(stats, "added", "imported", "importedCount", "count")
+	if added == 0 {
+		added = readStatInt(stats, "books")
 	}
+	if added == 0 && stats != nil {
+		added = readStatInt(obj, "books")
+	}
+	unchanged := readStatInt(stats, "unchanged", "skipped")
+	failed := readStatInt(stats, "failed", "errors")
+
+	if failed > 0 {
+		return ImportResult{
+			AutoImported:   false,
+			ImportedCount:  added,
+			UnchangedCount: unchanged,
+			FailedCount:    failed,
+			Detail:         jsonLine,
+		}, fmt.Errorf("自动解析有 %d 本失败，文件已保留在待导入书箱，请在开源阅读手动点击「导入 → USB 导入」", failed)
+	}
+	if pendingBefore > 0 && added == 0 && unchanged == 0 {
+		return ImportResult{
+			AutoImported: false,
+			Detail:       jsonLine,
+		}, fmt.Errorf("自动解析未识别到待导入书籍（可能因开源阅读版本更新导致接口变化），文件已保留在待导入书箱，请在开源阅读手动点击「导入 → USB 导入」")
+	}
+
 	return ImportResult{
-		AutoImported:  true,
-		ImportedCount: count,
-		Detail:        jsonLine,
+		AutoImported:   true,
+		ImportedCount:  added,
+		UnchangedCount: unchanged,
+		Detail:         jsonLine,
 	}, nil
 }
 

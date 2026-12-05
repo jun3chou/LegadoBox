@@ -267,6 +267,8 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			imp := a.runAutoImport()
 			resp["autoImported"] = imp.AutoImported
 			resp["importedCount"] = imp.ImportedCount
+			resp["unchangedCount"] = imp.UnchangedCount
+			resp["failedCount"] = imp.FailedCount
 			if imp.FallbackReason != "" {
 				resp["fallbackReason"] = imp.FallbackReason
 			}
@@ -348,6 +350,8 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 		"ok":              true,
 		"autoImported":    imp.AutoImported,
 		"importedCount":   imp.ImportedCount,
+		"unchangedCount":  imp.UnchangedCount,
+		"failedCount":     imp.FailedCount,
 		"fallbackReason":  imp.FallbackReason,
 		"detail":          imp.Detail,
 		"shelfCount":      shelfCount,

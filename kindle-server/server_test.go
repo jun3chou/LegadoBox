@@ -3,7 +3,9 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"image/png"
 	"io"
@@ -495,12 +497,57 @@ func TestBookAutoImportAndFallback(t *testing.T) {
 		t.Fatalf("unexpected retry response: %v", retryData)
 	}
 
-	// 4. parseWorkerImportResponse sanity
-	if parsed, err := parseWorkerImportResponse([]byte("{\"ok\":true,\"imported\":2}\n")); err != nil || !parsed.AutoImported || parsed.ImportedCount != 2 {
-		t.Fatalf("parseWorkerImportResponse failed: %+v err=%v", parsed, err)
+	// 4. parseWorkerImportResponse with real kindle-worker schema and regression checks
+	if parsed, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":1,"unchanged":0,"failed":0}}`+"\n"), 1); err != nil || !parsed.AutoImported || parsed.ImportedCount != 1 {
+		t.Fatalf("parseWorkerImportResponse result.added=1 failed: %+v err=%v", parsed, err)
 	}
-	if _, err := parseWorkerImportResponse([]byte(`{"error":"bad request"}`)); err == nil {
+	if parsed, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":0,"unchanged":1,"failed":0}}`+"\n"), 1); err != nil || !parsed.AutoImported || parsed.UnchangedCount != 1 {
+		t.Fatalf("parseWorkerImportResponse result.unchanged=1 failed: %+v err=%v", parsed, err)
+	}
+	if _, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":0,"unchanged":0,"failed":0}}`+"\n"), 1); err == nil {
+		t.Fatalf("expected error when pendingBefore=1 but worker added=0 and unchanged=0")
+	}
+	if parsed, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":0,"unchanged":0,"failed":1}}`+"\n"), 1); err == nil || parsed.FailedCount != 1 {
+		t.Fatalf("expected error with FailedCount=1, got %+v err=%v", parsed, err)
+	}
+	if parsed, err := parseWorkerImportResponse([]byte("{\"ok\":true,\"imported\":2}\n"), 2); err != nil || !parsed.AutoImported || parsed.ImportedCount != 2 {
+		t.Fatalf("parseWorkerImportResponse backwards-compat failed: %+v err=%v", parsed, err)
+	}
+	if _, err := parseWorkerImportResponse([]byte(`{"error":"bad request"}`), 1); err == nil {
 		t.Fatalf("expected error from worker error JSON")
+	}
+}
+
+func TestCleanupImportedInboxBooks(t *testing.T) {
+	root := t.TempDir()
+	inboxBooksDir := filepath.Join(root, "kindle-legado", "inbox", "books")
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(inboxBooksDir, 0o755)
+	_ = os.MkdirAll(stateDir, 0o755)
+
+	importedBytes := []byte("imported-epub-bytes")
+	sum := sha256.Sum256(importedBytes)
+	importedHash := hex.EncodeToString(sum[:])
+
+	_ = os.WriteFile(filepath.Join(inboxBooksDir, "imported.epub"), importedBytes, 0o644)
+	_ = os.WriteFile(filepath.Join(inboxBooksDir, "pending.epub"), []byte("still-pending-bytes"), 0o644)
+
+	shelfJSON := `[{"id":"b1","source":"local-book","bookUrl":"local://` + importedHash + `","name":"已导入书","author":"作者"}]`
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(shelfJSON), 0o644)
+
+	bookDataDir := filepath.Join(root, "kindle-legado", "data", "books", importedHash)
+	_ = os.MkdirAll(bookDataDir, 0o755)
+	_ = os.WriteFile(filepath.Join(bookDataDir, "book.epub"), importedBytes, 0o644)
+
+	removed := cleanupImportedInboxBooks(root)
+	if removed != 1 {
+		t.Fatalf("expected 1 removed file, got %d", removed)
+	}
+	if _, err := os.Stat(filepath.Join(inboxBooksDir, "imported.epub")); !os.IsNotExist(err) {
+		t.Fatalf("expected imported.epub to be deleted")
+	}
+	if _, err := os.Stat(filepath.Join(inboxBooksDir, "pending.epub")); err != nil {
+		t.Fatalf("expected pending.epub to be preserved: %v", err)
 	}
 }
 
