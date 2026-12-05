@@ -1,0 +1,21 @@
+package main
+
+type SystemTelemetry struct {
+	Model            string  `json:"model"`
+	Firmware         string  `json:"firmware"`
+	Kernel           string  `json:"kernel"`
+	Screen           string  `json:"screen"`
+	UptimeSec        int64   `json:"uptimeSec"`
+	LoadAvg          string  `json:"loadAvg"`
+	MemTotalBytes    uint64  `json:"memTotalBytes"`
+	MemAvailBytes    uint64  `json:"memAvailBytes"`
+	BatteryLevel     int     `json:"batteryLevel"`
+	BatteryStatus    string  `json:"batteryStatus"`
+	BatteryTempC     float64 `json:"batteryTempC"`
+	BatteryVoltageMv int     `json:"batteryVoltageMv"`
+	WifiSsid         string  `json:"wifiSsid"`
+	WifiSignalDbm    int     `json:"wifiSignalDbm"`
+	WifiQuality      int     `json:"wifiQuality"`
+	IP               string  `json:"ip"`
+	MdnsHost         string  `json:"mdnsHost"`
+}

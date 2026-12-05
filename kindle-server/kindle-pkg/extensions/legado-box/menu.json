@@ -1,0 +1,45 @@
+{
+  "items": [
+    {
+      "name": "LegadoBox 开源阅读管家",
+      "priority": 1,
+      "items": [
+        {
+          "name": "开启/关闭 LegadoBox (15分钟自动关)",
+          "action": "/bin/sh",
+          "params": "/mnt/us/legado-box/start.sh toggle",
+          "exitmenu": true,
+          "status": false
+        },
+        {
+          "name": "显示扫码二维码",
+          "action": "/bin/sh",
+          "params": "/mnt/us/legado-box/start.sh qr",
+          "exitmenu": true,
+          "status": false
+        },
+        {
+          "name": "开启 常驻后台模式 (极低功耗/不自动关)",
+          "action": "/bin/sh",
+          "params": "/mnt/us/legado-box/start.sh daemon",
+          "exitmenu": true,
+          "status": false
+        },
+        {
+          "name": "关闭 LegadoBox",
+          "action": "/bin/sh",
+          "params": "/mnt/us/legado-box/start.sh stop",
+          "exitmenu": true,
+          "status": false
+        },
+        {
+          "name": "查看运行状态与二维码",
+          "action": "/bin/sh",
+          "params": "/mnt/us/legado-box/start.sh status",
+          "exitmenu": true,
+          "status": false
+        }
+      ]
+    }
+  ]
+}

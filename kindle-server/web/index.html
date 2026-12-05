@@ -1,0 +1,1463 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff" id="metaTheme">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>LegadoBox</title>
+<style>
+  :root {
+    --bg: #ffffff;
+    --surface: #f7f8fa;
+    --card: #ffffff;
+    --ink: #111827;
+    --muted: #6b7280;
+    --border: rgba(15, 23, 42, 0.08);
+    --border-strong: rgba(15, 23, 42, 0.14);
+    --accent: #111827;
+    --accent-fg: #ffffff;
+    --pill-bg: #f1f3f5;
+    --pill-active: #ffffff;
+    --ok: #16a34a;
+    --ok-soft: rgba(22, 163, 74, 0.10);
+    --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --err: #dc2626;
+    --err-soft: rgba(220, 38, 38, 0.10);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.08);
+    --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.14);
+    --glass: rgba(255, 255, 255, 0.84);
+    --backdrop: rgba(15, 23, 42, 0.28);
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  html[data-theme="dark"] {
+    --bg: #0b0c0e;
+    --surface: #14161a;
+    --card: #121418;
+    --ink: #f3f4f6;
+    --muted: #9ca3af;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --accent: #f9fafb;
+    --accent-fg: #0b0c0e;
+    --pill-bg: #1a1d24;
+    --pill-active: #252932;
+    --ok: #22c55e;
+    --ok-soft: rgba(34, 197, 94, 0.14);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --err: #ef4444;
+    --err-soft: rgba(239, 68, 68, 0.14);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+    --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
+    --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.65);
+    --glass: rgba(18, 20, 24, 0.84);
+    --backdrop: rgba(0, 0, 0, 0.56);
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+    transition: background-color 0.28s var(--ease), color 0.28s var(--ease);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  svg.ic {
+    width: 18px; height: 18px; stroke: currentColor; fill: none;
+    stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0;
+  }
+  svg.ic-sm { width: 15px; height: 15px; }
+  svg.ic-lg { width: 22px; height: 22px; }
+
+  .shell {
+    max-width: 920px; margin: 0 auto;
+    padding: 18px 20px 104px;
+  }
+
+  /* Header */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; margin-bottom: 18px; position: relative; z-index: 20;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-logo {
+    width: 36px; height: 36px; border-radius: 11px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: grid; place-items: center;
+  }
+  .brand-title { font-size: 17px; font-weight: 650; letter-spacing: -0.02em; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+    transition: all 0.25s var(--ease);
+  }
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
+    box-shadow: 0 0 0 3px var(--ok-soft);
+  }
+  .dot.offline { background: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
+
+  .top-actions { display: flex; align-items: center; gap: 8px; position: relative; }
+  .icon-btn {
+    width: 38px; height: 38px; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--card); color: var(--ink);
+    display: inline-grid; place-items: center; cursor: pointer;
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.18s var(--ease), background-color 0.22s var(--ease), border-color 0.22s var(--ease);
+  }
+  .icon-btn:hover { border-color: var(--border-strong); background: var(--surface); }
+  .icon-btn:active { transform: scale(0.94); }
+
+  /* Popover Menu */
+  .popover {
+    position: absolute; top: 46px; right: 0; width: 228px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 6px; box-shadow: var(--shadow-lg);
+    transform-origin: top right;
+    opacity: 0; transform: translateY(-8px) scale(0.95); pointer-events: none;
+    transition: opacity 0.22s var(--ease), transform 0.24s var(--ease);
+    z-index: 50;
+  }
+  .popover.is-open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+  .popover-item {
+    width: 100%; border: 0; background: transparent; color: var(--ink);
+    padding: 10px 12px; border-radius: 11px; cursor: pointer;
+    display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 500;
+    transition: background-color 0.18s var(--ease), transform 0.16s var(--ease);
+    text-align: left;
+  }
+  .popover-item:hover { background: var(--surface); }
+  .popover-item:active { transform: scale(0.98); }
+  .popover-item.danger { color: var(--err); }
+  .popover-sep { height: 1px; background: var(--border); margin: 4px 8px; }
+
+  /* Navigation Bar with Sliding Pill */
+  .nav-wrap {
+    display: flex; justify-content: center; margin-bottom: 22px;
+  }
+  .nav-bar {
+    position: relative; display: grid; grid-template-columns: repeat(4, 1fr);
+    background: var(--pill-bg); border: 1px solid var(--border);
+    border-radius: 16px; padding: 4px; width: 100%; max-width: 480px;
+    transition: background-color 0.28s var(--ease), border-color 0.28s var(--ease);
+  }
+  .nav-indicator {
+    position: absolute; top: 4px; left: 4px; height: calc(100% - 8px);
+    width: calc(25% - 2px); border-radius: 12px;
+    background: var(--pill-active); box-shadow: var(--shadow-sm);
+    transition: transform 0.34s var(--ease), background-color 0.28s var(--ease);
+    z-index: 0;
+  }
+  .nav-btn {
+    position: relative; z-index: 1; border: 0; background: transparent;
+    color: var(--muted); padding: 9px 6px; border-radius: 12px;
+    font-size: 13px; font-weight: 600; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+    transition: color 0.24s var(--ease), transform 0.16s var(--ease);
+  }
+  .nav-btn.active { color: var(--ink); }
+  .nav-btn:active { transform: scale(0.96); }
+
+  @media (max-width: 640px) {
+    .shell { padding: 14px 14px 96px; }
+    .nav-wrap {
+      position: fixed; left: 14px; right: 14px; bottom: max(12px, env(safe-area-inset-bottom));
+      margin: 0; z-index: 40;
+    }
+    .nav-bar {
+      background: var(--glass); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      box-shadow: var(--shadow-md); max-width: none; border-radius: 20px; padding: 5px;
+    }
+    .nav-indicator { border-radius: 15px; top: 5px; height: calc(100% - 10px); }
+    .nav-btn { flex-direction: column; gap: 3px; font-size: 11px; padding: 7px 4px; }
+  }
+
+  /* View Transitions */
+  .views { position: relative; }
+  .view {
+    display: none;
+    opacity: 0; transform: translateY(10px);
+    transition: opacity 0.28s var(--ease), transform 0.32s var(--ease);
+  }
+  .view.is-visible { display: block; }
+  .view.is-active { opacity: 1; transform: translateY(0); }
+  .view.is-leaving { opacity: 0; transform: translateY(-6px); }
+
+  /* Cards & Grids */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (min-width: 720px) {
+    .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  }
+  @media (max-width: 719px) {
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 18px; padding: 18px; box-shadow: var(--shadow-sm);
+    transition: background-color 0.28s var(--ease), border-color 0.28s var(--ease), transform 0.22s var(--ease);
+  }
+  .card-soft { background: var(--surface); box-shadow: none; }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 12px;
+  }
+  .card-title {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 14px; font-weight: 600; color: var(--muted);
+  }
+  .metric-val {
+    font-size: 24px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15;
+  }
+  .metric-sub {
+    margin-top: 6px; font-size: 12px; color: var(--muted);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .bar {
+    height: 5px; border-radius: 999px; background: var(--pill-bg);
+    overflow: hidden; margin-top: 12px;
+  }
+  .bar > i {
+    display: block; height: 100%; width: 0%; border-radius: 999px;
+    background: var(--ink); transition: width 0.55s var(--ease), background-color 0.28s var(--ease);
+  }
+
+  /* Hero Device Card */
+  .hero {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px;
+  }
+  .hero-left { display: flex; align-items: center; gap: 14px; }
+  .hero-icon {
+    width: 48px; height: 48px; border-radius: 15px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: grid; place-items: center;
+  }
+  .hero-name { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+  }
+  .chip.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .chip.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
+
+  /* Buttons & Segmented Control */
+  .seg {
+    position: relative; display: grid; grid-template-columns: 1fr 1fr;
+    background: var(--pill-bg); border: 1px solid var(--border);
+    border-radius: 12px; padding: 3px;
+  }
+  .seg-ind {
+    position: absolute; top: 3px; left: 3px; width: calc(50% - 3px); height: calc(100% - 6px);
+    background: var(--pill-active); border-radius: 9px; box-shadow: var(--shadow-sm);
+    transition: transform 0.28s var(--ease);
+  }
+  .seg button {
+    position: relative; z-index: 1; border: 0; background: transparent; color: var(--muted);
+    padding: 8px 10px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: color 0.2s var(--ease);
+  }
+  .seg button.active { color: var(--ink); }
+
+  .btn {
+    border: 0; border-radius: 12px; padding: 11px 16px;
+    background: var(--accent); color: var(--accent-fg);
+    font-size: 14px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    transition: transform 0.16s var(--ease), opacity 0.2s var(--ease), background-color 0.22s var(--ease);
+  }
+  .btn:hover { opacity: 0.92; }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .btn-soft {
+    background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+  }
+  .btn-danger { background: var(--err-soft); color: var(--err); }
+  .btn-sm { padding: 7px 12px; font-size: 13px; border-radius: 10px; }
+
+  /* Dropzone */
+  .dropzone {
+    border: 1.5px dashed var(--border-strong); border-radius: 16px;
+    background: var(--surface); padding: 28px 18px; text-align: center;
+    cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    transition: border-color 0.22s var(--ease), background-color 0.22s var(--ease), transform 0.2s var(--ease);
+  }
+  .dropzone:hover, .dropzone.dragover {
+    border-color: var(--ink); transform: scale(1.008);
+  }
+  .dropzone-title { font-size: 14px; font-weight: 600; }
+  .dropzone-sub { font-size: 12px; color: var(--muted); }
+  input[type=file].hidden { display: none; }
+
+  /* Progress */
+  .prog-wrap {
+    overflow: hidden; max-height: 0; opacity: 0;
+    transition: max-height 0.28s var(--ease), opacity 0.24s var(--ease), margin 0.24s var(--ease);
+  }
+  .prog-wrap.is-open { max-height: 72px; opacity: 1; margin-top: 6px; }
+  .prog-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+
+  /* Lists */
+  .list { display: flex; flex-direction: column; }
+  .list-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 4px; border-bottom: 1px solid var(--border);
+    transition: background-color 0.18s var(--ease);
+  }
+  .list-row:last-child { border-bottom: 0; }
+  .list-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  .list-name {
+    font-size: 14px; font-weight: 500;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .list-meta { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+  .row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .mini-btn {
+    width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--border);
+    background: var(--card); color: var(--muted); cursor: pointer;
+    display: inline-grid; place-items: center;
+    transition: all 0.18s var(--ease);
+  }
+  .mini-btn:hover { color: var(--ink); border-color: var(--border-strong); }
+  .mini-btn.del:hover { color: var(--err); border-color: var(--err-soft); background: var(--err-soft); }
+  .mini-btn:active { transform: scale(0.92); }
+
+  /* Search / Inputs */
+  .input {
+    width: 100%; padding: 9px 12px; border-radius: 11px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--ink);
+    font-size: 14px; outline: none;
+    transition: border-color 0.2s var(--ease), background-color 0.2s var(--ease);
+  }
+  .input:focus { border-color: var(--ink); background: var(--card); }
+  select.input { cursor: pointer; }
+
+  /* Accordion */
+  .acc-head {
+    width: 100%; border: 0; background: transparent; color: var(--ink); padding: 0;
+    display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+    font-size: 15px; font-weight: 600;
+  }
+  .acc-chev { transition: transform 0.28s var(--ease); }
+  .acc.is-open .acc-chev { transform: rotate(180deg); }
+  .acc-body {
+    display: grid; grid-template-rows: 0fr; opacity: 0;
+    transition: grid-template-rows 0.32s var(--ease), opacity 0.26s var(--ease), margin-top 0.32s var(--ease);
+  }
+  .acc.is-open .acc-body { grid-template-rows: 1fr; opacity: 1; margin-top: 14px; }
+  .acc-inner { overflow: hidden; }
+
+  /* Wallpaper Grid */
+  .wp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; margin-top: 12px; }
+  .wp-item {
+    position: relative; aspect-ratio: 3/4; border-radius: 12px; overflow: hidden;
+    border: 1px solid var(--border); background: var(--surface); cursor: pointer;
+    transition: transform 0.22s var(--ease);
+  }
+  .wp-item:hover { transform: translateY(-2px); }
+  .wp-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .wp-del {
+    position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 8px;
+    border: 0; background: rgba(0, 0, 0, 0.58); color: #fff; cursor: pointer;
+    display: grid; place-items: center;
+  }
+
+  /* Bookshelf Grid */
+  .shelf-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px 12px;
+  }
+  @media (min-width: 600px) {
+    .shelf-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 14px; }
+  }
+  @media (min-width: 820px) {
+    .shelf-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px 16px; }
+  }
+  .book-card {
+    cursor: pointer; display: flex; flex-direction: column;
+    transition: transform 0.24s var(--ease);
+  }
+  .book-card:hover { transform: translateY(-4px); }
+  .book-card:active { transform: scale(0.97); }
+  .book-cover {
+    position: relative; aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden;
+    background: var(--surface); border: 1px solid var(--border);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08), inset 4px 0 10px rgba(0, 0, 0, 0.06);
+    transition: box-shadow 0.24s var(--ease);
+  }
+  html[data-theme="dark"] .book-cover {
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 4px 0 10px rgba(255, 255, 255, 0.04);
+  }
+  .book-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .book-typo {
+    width: 100%; height: 100%; padding: 14px 10px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    background: linear-gradient(155deg, var(--surface) 0%, var(--card) 100%);
+  }
+  .book-typo-title {
+    font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--ink);
+    display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .book-typo-author {
+    font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .book-tag {
+    position: absolute; top: 7px; left: 7px;
+    padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
+    background: rgba(17, 24, 39, 0.68); color: #fff;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  }
+  .book-prog {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+    background: rgba(0, 0, 0, 0.14);
+  }
+  .book-prog > i {
+    display: block; height: 100%; background: #ffffff;
+  }
+  .book-title {
+    margin-top: 8px; font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--ink);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .book-author {
+    margin-top: 2px; font-size: 11px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .book-detail-top { display: flex; gap: 14px; text-align: left; align-items: flex-start; }
+  .book-detail-cover {
+    width: 84px; aspect-ratio: 3 / 4; border-radius: 10px; overflow: hidden; flex-shrink: 0;
+    border: 1px solid var(--border); background: var(--surface);
+  }
+  .book-detail-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .book-quote {
+    margin-top: 12px; padding: 10px 12px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 12px; line-height: 1.55; color: var(--muted); text-align: left;
+  }
+
+  /* Modals */
+  .modal-backdrop {
+    position: fixed; inset: 0; z-index: 60;
+    background: var(--backdrop); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; padding: 18px;
+    opacity: 0; transition: opacity 0.24s var(--ease);
+  }
+  .modal-backdrop.is-visible { display: flex; }
+  .modal-backdrop.is-open { opacity: 1; }
+  .modal-card {
+    width: 100%; max-width: 380px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 22px; padding: 20px;
+    box-shadow: var(--shadow-lg); text-align: center;
+    transform: translateY(14px) scale(0.95); opacity: 0;
+    transition: transform 0.28s var(--ease), opacity 0.24s var(--ease);
+  }
+  .modal-backdrop.is-open .modal-card { transform: translateY(0) scale(1); opacity: 1; }
+  .modal-title { font-size: 17px; font-weight: 700; margin: 0 0 8px; }
+  .modal-desc { font-size: 13px; color: var(--muted); margin: 0 0 16px; line-height: 1.5; }
+  .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+  .qr-img { width: 230px; border-radius: 14px; border: 1px solid var(--border); background: #fff; }
+
+  /* Toast */
+  .toast-wrap {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    z-index: 80; pointer-events: none; display: flex; flex-direction: column; gap: 8px; width: min(92vw, 420px);
+  }
+  .toast {
+    background: var(--ink); color: var(--bg); border-radius: 14px; padding: 11px 16px;
+    font-size: 13px; font-weight: 500; box-shadow: var(--shadow-lg);
+    display: flex; align-items: center; gap: 9px;
+    opacity: 0; transform: translateY(-12px) scale(0.96);
+    transition: opacity 0.24s var(--ease), transform 0.28s var(--ease);
+  }
+  .toast.is-open { opacity: 1; transform: translateY(0) scale(1); }
+  .toast.err { background: var(--err); color: #fff; }
+  .toast.ok { background: #16a34a; color: #fff; }
+
+  .empty { text-align: center; padding: 22px 10px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="toast-wrap" id="toastWrap"></div>
+
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">LegadoBox</div>
+      </div>
+      <span class="status-pill" id="connPill"><i class="dot" id="connDot"></i><span id="connText">连接中</span></span>
+    </div>
+
+    <div class="top-actions">
+      <button class="icon-btn" id="themeBtn" title="切换主题" onclick="cycleTheme()">
+        <svg class="ic" id="themeIcon" viewBox="0 0 24 24"></svg>
+      </button>
+      <button class="icon-btn" title="二维码" onclick="openQrModal()">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM17 17h4v4h-4zM14 21h1M21 14v1"/></svg>
+      </button>
+      <button class="icon-btn" id="menuBtn" title="服务菜单" onclick="toggleMenu(event)">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>
+      </button>
+
+      <div class="popover" id="serviceMenu">
+        <button class="popover-item" onclick="showQrOnKindle()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h3v3H7zM14 7h3v3h-3zM7 14h3v3H7zM14 14h3v3h-3z"/></svg>
+          <span>Kindle 亮出二维码</span>
+        </button>
+        <button class="popover-item" id="modeMenuItem" onclick="toggleRunMode()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span id="modeMenuLabel">切换常驻模式</span>
+        </button>
+        <div class="popover-sep"></div>
+        <button class="popover-item danger" onclick="confirmShutdown()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+          <span>关闭 LegadoBox 服务</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="nav-wrap">
+    <nav class="nav-bar" id="navBar">
+      <div class="nav-indicator" id="navInd"></div>
+      <button class="nav-btn active" onclick="switchTab(0)">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>状态</span>
+      </button>
+      <button class="nav-btn" onclick="switchTab(1)">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>书架</span>
+      </button>
+      <button class="nav-btn" onclick="switchTab(2)">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <span>书源</span>
+      </button>
+      <button class="nav-btn" onclick="switchTab(3)">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>阅读</span>
+      </button>
+    </nav>
+  </div>
+
+  <main class="views">
+    <!-- View 0: Status Dashboard -->
+    <section class="view is-visible is-active" id="view0">
+      <div class="stack">
+        <div class="card">
+          <div class="hero">
+            <div class="hero-left">
+              <div class="hero-icon">
+                <svg class="ic ic-lg" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M9 7h6M9 11h6M9 15h4"/></svg>
+              </div>
+              <div>
+                <div class="hero-name" id="devModel">Kindle</div>
+                <div class="chip-row">
+                  <span class="chip" id="chipFw">-</span>
+                  <span class="chip" id="chipScreen">-</span>
+                  <span class="chip" id="chipUptime">-</span>
+                </div>
+              </div>
+            </div>
+            <div class="chip-row">
+              <span class="chip ok" id="chipLegado">开源阅读 -</span>
+              <span class="chip warn" id="chipRunning" style="display:none">正在运行中</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-4">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
+            </div>
+            <div class="metric-val" id="mBat">-</div>
+            <div class="metric-sub"><span id="mBatState">-</span><span id="mBatExtra">-</span></div>
+            <div class="bar"><i id="barBat"></i></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>存储空间</span>
+            </div>
+            <div class="metric-val" id="mFree">-</div>
+            <div class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></div>
+            <div class="bar"><i id="barDisk"></i></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>内存 / 负载</span>
+            </div>
+            <div class="metric-val" id="mMem">-</div>
+            <div class="metric-sub"><span id="mMemTotal">-</span><span id="mLoad">-</span></div>
+            <div class="bar"><i id="barMem"></i></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
+            </div>
+            <div class="metric-val" id="mWifi" style="font-size:18px;padding-top:3px">-</div>
+            <div class="metric-sub"><span id="mIp">-</span><span id="mSig">-</span></div>
+            <div class="bar"><i id="barWifi"></i></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>资源概览</span>
+              <span class="chip" id="mKernel">-</span>
+            </div>
+            <div class="grid-2" style="gap:10px">
+              <div class="card card-soft" style="padding:12px">
+                <div class="metric-sub" style="margin-top:0"><span>书架藏书</span></div>
+                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mShelfCount">0</div>
+              </div>
+              <div class="card card-soft" style="padding:12px">
+                <div class="metric-sub" style="margin-top:0"><span>待导入书箱</span></div>
+                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mInboxBooks">0</div>
+              </div>
+              <div class="card card-soft" style="padding:12px">
+                <div class="metric-sub" style="margin-top:0"><span>已导入书源</span></div>
+                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mSrcCount">0</div>
+              </div>
+              <div class="card card-soft" style="padding:12px">
+                <div class="metric-sub" style="margin-top:0"><span>壁纸 / 字体</span></div>
+                <div class="metric-val" style="font-size:20px;margin-top:4px" id="mAssets">0 / 0</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>快捷访问与服务</span>
+              <span class="chip" id="mModeChip">-</span>
+            </div>
+            <div class="stack" style="gap:10px">
+              <div class="card card-soft" style="padding:12px;display:flex;justify-content:space-between;align-items:center">
+                <span style="font-size:13px;color:var(--muted)">局域网域名</span>
+                <b style="font-size:14px" id="mMdns">http://legado.local:18951</b>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+                <button class="btn btn-soft" onclick="openQrModal()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h7v7h-7z"/></svg>
+                  <span>扫码访问</span>
+                </button>
+                <button class="btn btn-soft" onclick="toggleRunMode()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4"/></svg>
+                  <span id="modeBtnText">切常驻</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 1: Legado Bookshelf -->
+    <section class="view" id="view1">
+      <div class="stack">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>开源阅读书架</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="chip" id="shelfCountChip">0 本</span>
+              <button class="btn btn-sm" onclick="document.getElementById('bookInput').click()">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>传书</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="shelf-grid" id="shelfGrid"></div>
+
+          <div class="dropzone" id="bookDrop" style="margin-top:16px;padding:20px 14px" onclick="document.getElementById('bookInput').click()">
+            <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <div class="dropzone-title">拖入或点击上传电子书到开源阅读</div>
+            <div class="dropzone-sub">TXT · EPUB（传完在书架点「导入 → USB 导入」）</div>
+          </div>
+          <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf" onchange="handleBookFiles(this.files)">
+
+          <div class="prog-wrap" id="bookProgWrap">
+            <div class="prog-meta"><span id="bookProgName">上传中…</span><span id="bookProgPct">0%</span></div>
+            <div class="bar" style="margin-top:0"><i id="bookProgBar"></i></div>
+          </div>
+        </div>
+
+        <div class="card" id="inboxCard" style="display:none">
+          <div class="card-head">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>待导入书箱</span>
+            <span class="chip" id="booksListCount">0 本</span>
+          </div>
+          <div class="list" id="booksList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 2: Sources -->
+    <section class="view" id="view2">
+      <div class="stack">
+        <div class="card stack">
+          <div class="seg" id="srcSeg">
+            <div class="seg-ind" id="srcSegInd"></div>
+            <button class="active" onclick="setSrcMode('merge', 0)">合并去重</button>
+            <button onclick="setSrcMode('replace', 1)">覆盖原有书源</button>
+          </div>
+
+          <div class="dropzone" id="srcDrop" onclick="document.getElementById('srcInput').click()">
+            <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 12 15 15"/></svg>
+            <div class="dropzone-title">上传 Legado 3.0 书源文件</div>
+            <div class="dropzone-sub">自动保存为 sources.json</div>
+          </div>
+          <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>已存书源</span>
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="chip" id="srcListCount">0 条</span>
+              <a class="btn btn-soft btn-sm" href="/api/sources?download=1" style="text-decoration:none">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>导出</span>
+              </a>
+            </div>
+          </div>
+          <input class="input" id="srcSearch" placeholder="搜索书源名称或分组…" oninput="renderSources()" style="margin-bottom:10px">
+          <div class="list" id="sourcesList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- View 3: Legado Update & Assets -->
+    <section class="view" id="view3">
+      <div class="stack">
+        <div class="card stack">
+          <div class="card-head" style="margin-bottom:0">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>版本更新</span>
+            <span class="chip ok" id="upCurVer">-</span>
+          </div>
+
+          <div class="dropzone" id="upDrop" onclick="document.getElementById('upInput').click()">
+            <svg class="ic ic-lg" viewBox="0 0 24 24"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+            <div class="dropzone-title">选择新版 kindle-legado-*.zip 更新</div>
+            <div class="dropzone-sub">自动保留书架、书源与自定义字体</div>
+          </div>
+          <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
+
+          <div class="prog-wrap" id="upProgWrap">
+            <div class="prog-meta"><span id="upProgName">正在上传…</span><span id="upProgPct">0%</span></div>
+            <div class="bar" style="margin-top:0"><i id="upProgBar"></i></div>
+          </div>
+
+          <div class="grid-2" style="gap:10px">
+            <div style="display:flex;gap:8px">
+              <select class="input" id="backupSelect" style="flex:1"></select>
+              <button class="btn btn-soft btn-sm" id="rollbackBtn" onclick="confirmRollback()">回退</button>
+            </div>
+            <a class="btn btn-soft" href="/api/backup-data" style="text-decoration:none">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>打包下载阅读数据</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Wallpapers Accordion -->
+        <div class="card acc" id="accWp">
+          <button class="acc-head" onclick="toggleAcc('accWp')">
+            <span style="display:flex;align-items:center;gap:8px">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span>休眠壁纸</span>
+              <span class="chip" id="wpCount">0 张</span>
+            </span>
+            <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="acc-body">
+            <div class="acc-inner">
+              <button class="btn btn-soft" style="width:100%" onclick="document.getElementById('wpInput').click()">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>上传壁纸 (PNG / JPG)</span>
+              </button>
+              <input type="file" id="wpInput" class="hidden" multiple accept=".png,.jpg,.jpeg,image/png,image/jpeg" onchange="handleWallpaperFiles(this.files)">
+              <div class="wp-grid" id="wpGrid"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Fonts Accordion -->
+        <div class="card acc" id="accFont">
+          <button class="acc-head" onclick="toggleAcc('accFont')">
+            <span style="display:flex;align-items:center;gap:8px">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+              <span>自定义字体</span>
+              <span class="chip" id="fontCount">0 个</span>
+            </span>
+            <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="acc-body">
+            <div class="acc-inner">
+              <button class="btn btn-soft" style="width:100%;margin-bottom:8px" onclick="document.getElementById('fontInput').click()">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>上传字体 (TTF / OTF)</span>
+              </button>
+              <input type="file" id="fontInput" class="hidden" accept=".ttf,.otf" onchange="handleFontFile(this.files)">
+              <div class="list" id="fontsList"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- QR Modal -->
+<div class="modal-backdrop" id="qrModal" onclick="if(event.target===this)closeModal('qrModal')">
+  <div class="modal-card">
+    <h3 class="modal-title">扫码访问 LegadoBox</h3>
+    <p class="modal-desc" id="qrUrlText">-</p>
+    <img class="qr-img" id="qrModalImg" alt="QR">
+    <div class="modal-actions">
+      <button class="btn btn-soft" onclick="showQrOnKindle()">Kindle 屏幕显示</button>
+      <button class="btn" onclick="closeModal('qrModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- Confirm Modal -->
+<div class="modal-backdrop" id="confirmModal" onclick="if(event.target===this)closeModal('confirmModal')">
+  <div class="modal-card">
+    <h3 class="modal-title" id="confirmTitle">确认操作</h3>
+    <p class="modal-desc" id="confirmDesc"></p>
+    <div class="modal-actions">
+      <button class="btn btn-soft" onclick="closeModal('confirmModal')">取消</button>
+      <button class="btn" id="confirmOkBtn" onclick="runConfirm()">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- Lightbox Modal -->
+<div class="modal-backdrop" id="imgModal" onclick="closeModal('imgModal')">
+  <div class="modal-card" style="max-width:440px;padding:12px">
+    <img id="imgModalEl" style="width:100%;border-radius:14px;display:block" alt="preview">
+  </div>
+</div>
+
+<!-- Book Detail Modal -->
+<div class="modal-backdrop" id="bookModal" onclick="if(event.target===this)closeModal('bookModal')">
+  <div class="modal-card" style="max-width:420px">
+    <div class="book-detail-top">
+      <div class="book-detail-cover" id="bdCover"></div>
+      <div style="min-width:0;flex:1">
+        <div style="font-size:16px;font-weight:700;line-height:1.35" id="bdTitle">-</div>
+        <div style="font-size:13px;color:var(--muted);margin-top:4px" id="bdAuthor">-</div>
+        <div class="chip-row" style="margin-top:8px">
+          <span class="chip" id="bdType">-</span>
+          <span class="chip ok" id="bdProg" style="display:none">-</span>
+        </div>
+      </div>
+    </div>
+    <div style="text-align:left;font-size:12px;color:var(--muted);margin-top:12px;display:none" id="bdChap"></div>
+    <div class="book-quote" id="bdQuote" style="display:none"></div>
+    <div class="modal-actions" id="bdActions" style="grid-template-columns:1fr">
+      <button class="btn" onclick="closeModal('bookModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const S = {
+  tab: 0,
+  themePref: localStorage.getItem('kd_theme') || 'auto',
+  srcMode: 'merge',
+  status: null,
+  shelf: [],
+  sources: [],
+  confirmFn: null,
+  isBusy: false
+};
+
+const ICON_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
+const ICON_MOON = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
+const ICON_AUTO = '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>';
+
+function applyTheme() {
+  const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const resolved = S.themePref === 'auto' ? (sysDark ? 'dark' : 'light') : S.themePref;
+  document.documentElement.setAttribute('data-theme', resolved);
+  document.getElementById('metaTheme').setAttribute('content', resolved === 'dark' ? '#0b0c0e' : '#ffffff');
+  const icon = S.themePref === 'auto' ? ICON_AUTO : (S.themePref === 'dark' ? ICON_MOON : ICON_SUN);
+  document.getElementById('themeIcon').innerHTML = icon;
+  document.getElementById('themeBtn').title = S.themePref === 'auto' ? '主题：跟随系统' : (S.themePref === 'dark' ? '主题：深色' : '主题：纯白');
+}
+function cycleTheme() {
+  const order = ['auto', 'light', 'dark'];
+  S.themePref = order[(order.indexOf(S.themePref) + 1) % 3];
+  localStorage.setItem('kd_theme', S.themePref);
+  applyTheme();
+  toast(S.themePref === 'auto' ? '已切换：跟随系统主题' : (S.themePref === 'dark' ? '已切换：暗黑模式' : '已切换：纯白模式'));
+}
+if (window.matchMedia) {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if (S.themePref === 'auto') applyTheme();
+  });
+}
+applyTheme();
+
+function fmtBytes(b) {
+  if (!b || b <= 0) return '0 B';
+  const u = ['B','KB','MB','GB','TB'];
+  let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i === 0 ? b : b.toFixed(1)) + ' ' + u[i];
+}
+function fmtUptime(sec) {
+  if (!sec || sec <= 0) return '-';
+  const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d}天${h}时`;
+  if (h > 0) return `${h}时${m}分`;
+  return `${m}分钟`;
+}
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function toast(text, type = '') {
+  const wrap = document.getElementById('toastWrap');
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = text;
+  wrap.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('is-open'));
+  setTimeout(() => {
+    el.classList.remove('is-open');
+    setTimeout(() => el.remove(), 280);
+  }, 2800);
+}
+
+/* Smooth Tab Switching */
+function switchTab(idx) {
+  if (idx === S.tab) return;
+  const oldV = document.getElementById('view' + S.tab);
+  const newV = document.getElementById('view' + idx);
+  S.tab = idx;
+  document.getElementById('navInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+
+  oldV.classList.remove('is-active');
+  oldV.classList.add('is-leaving');
+  setTimeout(() => {
+    oldV.classList.remove('is-visible', 'is-leaving');
+    newV.classList.add('is-visible');
+    requestAnimationFrame(() => newV.classList.add('is-active'));
+  }, 160);
+
+  if (idx === 1) loadBooks();
+  if (idx === 2) loadSources();
+  if (idx === 3) { loadWallpapers(); loadFonts(); }
+}
+
+/* Popover Menu */
+function toggleMenu(e) {
+  e.stopPropagation();
+  document.getElementById('serviceMenu').classList.toggle('is-open');
+}
+document.addEventListener('click', (e) => {
+  const m = document.getElementById('serviceMenu');
+  if (m.classList.contains('is-open') && !e.target.closest('#menuBtn') && !e.target.closest('#serviceMenu')) {
+    m.classList.remove('is-open');
+  }
+});
+
+/* Modals with Open/Close Animation */
+function openModal(id) {
+  const el = document.getElementById(id);
+  el.classList.add('is-visible');
+  requestAnimationFrame(() => el.classList.add('is-open'));
+}
+function closeModal(id) {
+  const el = document.getElementById(id);
+  el.classList.remove('is-open');
+  setTimeout(() => el.classList.remove('is-visible'), 250);
+}
+function openConfirm(title, desc, btnText, isDanger, fn) {
+  document.getElementById('confirmTitle').textContent = title;
+  document.getElementById('confirmDesc').textContent = desc;
+  const ok = document.getElementById('confirmOkBtn');
+  ok.textContent = btnText;
+  ok.className = 'btn ' + (isDanger ? 'btn-danger' : '');
+  S.confirmFn = fn;
+  openModal('confirmModal');
+}
+function runConfirm() {
+  const fn = S.confirmFn;
+  closeModal('confirmModal');
+  if (fn) fn();
+}
+
+function openQrModal() {
+  const st = S.status;
+  const ip = st?.ip || location.hostname;
+  const port = st?.port || location.port || 18951;
+  document.getElementById('qrUrlText').textContent = `http://${ip}:${port}  ·  http://legado.local:${port}`;
+  document.getElementById('qrModalImg').src = '/api/qr.png?t=' + Date.now();
+  openModal('qrModal');
+}
+function toggleAcc(id) { document.getElementById(id).classList.toggle('is-open'); }
+
+/* Status Telemetry */
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status?passive=1');
+    const d = await r.json();
+    S.status = d;
+    document.getElementById('connDot').classList.remove('offline');
+    document.getElementById('connText').textContent = d.mode === 'daemon' ? '常驻在线' : `${Math.ceil((d.idleRemainingSec||0)/60)}m`;
+
+    document.getElementById('devModel').textContent = d.model || d.deviceName || 'Kindle';
+    document.getElementById('chipFw').textContent = d.firmware || 'KindleOS';
+    document.getElementById('chipScreen').textContent = d.screen || '-';
+    document.getElementById('chipUptime').textContent = '已运行 ' + fmtUptime(d.uptimeSec);
+    document.getElementById('chipLegado').textContent = '开源阅读 ' + (d.legadoVersion || '未装');
+    document.getElementById('chipRunning').style.display = d.legadoRunning ? 'inline-flex' : 'none';
+    document.getElementById('upCurVer').textContent = d.legadoVersion || '未安装';
+
+    const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
+    document.getElementById('mBat').textContent = d.batteryLevel >= 0 ? (bat + '%') : '-';
+    document.getElementById('mBatState').textContent = d.batteryStatus === 'Charging' ? '充电中' : '使用电池';
+    document.getElementById('mBatExtra').textContent = d.batteryTempC > 0 ? `${d.batteryTempC.toFixed(1)}°C` : '';
+    document.getElementById('barBat').style.width = bat + '%';
+
+    const usedDisk = Math.max(0, (d.totalBytes||0) - (d.freeBytes||0));
+    const diskPct = d.totalBytes > 0 ? Math.round(usedDisk * 100 / d.totalBytes) : 0;
+    document.getElementById('mFree').textContent = fmtBytes(d.freeBytes);
+    document.getElementById('mDiskUsed').textContent = '已用 ' + fmtBytes(usedDisk);
+    document.getElementById('mDiskTotal').textContent = '共 ' + fmtBytes(d.totalBytes);
+    document.getElementById('barDisk').style.width = diskPct + '%';
+
+    const memUsed = Math.max(0, (d.memTotalBytes||0) - (d.memAvailBytes||0));
+    const memPct = d.memTotalBytes > 0 ? Math.round(memUsed * 100 / d.memTotalBytes) : 0;
+    document.getElementById('mMem').textContent = memPct + '%';
+    document.getElementById('mMemTotal').textContent = `${fmtBytes(memUsed)} / ${fmtBytes(d.memTotalBytes)}`;
+    document.getElementById('mLoad').textContent = d.loadAvg ? d.loadAvg.split(' ')[0] : '-';
+    document.getElementById('barMem').style.width = memPct + '%';
+
+    document.getElementById('mWifi').textContent = d.wifiSsid || 'Wi-Fi';
+    document.getElementById('mIp').textContent = `${d.ip || location.hostname}:${d.port}`;
+    document.getElementById('mSig').textContent = d.wifiSignalDbm ? `${d.wifiSignalDbm} dBm` : '';
+    const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
+    document.getElementById('barWifi').style.width = sigPct + '%';
+
+    document.getElementById('mKernel').textContent = d.kernel || '-';
+    document.getElementById('mShelfCount').textContent = d.shelfCount ?? 0;
+    document.getElementById('mInboxBooks').textContent = d.inboxBooksCount ?? 0;
+    document.getElementById('mSrcCount').textContent = d.sourcesCount ?? 0;
+    document.getElementById('mAssets').textContent = `${d.wallpapersCount ?? 0} / ${d.customFontsCount ?? 0}`;
+    document.getElementById('mMdns').textContent = `http://${d.mdnsHost || 'legado.local'}:${d.port}`;
+
+    const isDaemon = d.mode === 'daemon';
+    document.getElementById('mModeChip').textContent = isDaemon ? '常驻后台' : '15分钟自动关';
+    document.getElementById('modeBtnText').textContent = isDaemon ? '切自动关闭' : '切常驻模式';
+    document.getElementById('modeMenuLabel').textContent = isDaemon ? '切回 15 分钟自动关' : '切换常驻模式';
+
+    const sel = document.getElementById('backupSelect');
+    const prev = sel.value;
+    const bks = d.backups || [];
+    sel.innerHTML = bks.length
+      ? bks.map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')
+      : '<option value="">暂无历史备份</option>';
+    if (prev && bks.includes(prev)) sel.value = prev;
+    document.getElementById('rollbackBtn').disabled = bks.length === 0 || d.legadoRunning;
+  } catch {
+    document.getElementById('connDot').classList.add('offline');
+    document.getElementById('connText').textContent = '离线';
+  }
+}
+
+/* Upload Helper with Speed & Progress */
+function xhrPost(url, file, wrapId, nameId, pctId, barId) {
+  return new Promise((resolve, reject) => {
+    const wrap = document.getElementById(wrapId);
+    const nameEl = document.getElementById(nameId);
+    const pctEl = document.getElementById(pctId);
+    const barEl = document.getElementById(barId);
+    wrap.classList.add('is-open');
+    nameEl.textContent = file.name;
+    pctEl.textContent = '0%';
+    barEl.style.width = '0%';
+
+    const fd = new FormData();
+    fd.append('file', file);
+    const startT = Date.now();
+    const x = new XMLHttpRequest();
+    x.open('POST', url);
+    x.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      const p = Math.round(e.loaded * 100 / e.total);
+      const sec = Math.max(0.2, (Date.now() - startT) / 1000);
+      const spd = fmtBytes(e.loaded / sec) + '/s';
+      barEl.style.width = p + '%';
+      pctEl.textContent = `${p}% · ${spd}`;
+    };
+    x.onload = () => {
+      setTimeout(() => wrap.classList.remove('is-open'), 400);
+      try {
+        const d = JSON.parse(x.responseText || '{}');
+        if (x.status >= 200 && x.status < 300 && d.ok) resolve(d);
+        else reject(new Error(d.error || '请求失败'));
+      } catch { reject(new Error('响应解析失败')); }
+    };
+    x.onerror = () => { wrap.classList.remove('is-open'); reject(new Error('网络连接中断')); };
+    x.send(fd);
+  });
+}
+
+/* Drag & Drop Binding */
+function bindDrop(id, handler) {
+  const el = document.getElementById(id);
+  ['dragenter','dragover'].forEach(ev => el.addEventListener(ev, e => { e.preventDefault(); el.classList.add('dragover'); }));
+  ['dragleave','drop'].forEach(ev => el.addEventListener(ev, e => { e.preventDefault(); el.classList.remove('dragover'); }));
+  el.addEventListener('drop', e => { if (e.dataTransfer?.files?.length) handler(e.dataTransfer.files); });
+}
+
+/* Legado Shelf & Inbox Books */
+async function loadBooks() {
+  const [shelfResp, inboxResp] = await Promise.all([
+    fetch('/api/shelf').catch(() => null),
+    fetch('/api/books?target=legado').catch(() => null)
+  ]);
+
+  if (shelfResp) {
+    const sd = await shelfResp.json();
+    S.shelf = sd.items || [];
+    document.getElementById('shelfCountChip').textContent = S.shelf.length + ' 本';
+    const grid = document.getElementById('shelfGrid');
+    if (!S.shelf.length) {
+      grid.innerHTML = '<div class="empty" style="grid-column:1/-1">书架暂无藏书</div>';
+    } else {
+      grid.innerHTML = S.shelf.map((b, i) => {
+        const coverHtml = b.hasCover
+          ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
+          : `<div class="book-typo"><div class="book-typo-title">${esc(b.name)}</div><div class="book-typo-author">${esc(b.author || '')}</div></div>`;
+        const progHtml = b.progressPct > 0 ? `<div class="book-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
+        return `<div class="book-card" onclick="openBookDetail(${i})">
+          <div class="book-cover">
+            ${coverHtml}
+            <span class="book-tag">${b.isLocal ? '本地' : '在线'}</span>
+            ${progHtml}
+          </div>
+          <div class="book-title">${esc(b.name)}</div>
+          <div class="book-author">${esc(b.author || (b.isLocal ? '本地书籍' : '在线书源'))}</div>
+        </div>`;
+      }).join('');
+    }
+  }
+
+  if (inboxResp) {
+    const idata = await inboxResp.json();
+    const items = idata.items || [];
+    const card = document.getElementById('inboxCard');
+    if (!items.length) {
+      card.style.display = 'none';
+    } else {
+      card.style.display = 'block';
+      document.getElementById('booksListCount').textContent = items.length + ' 本';
+      document.getElementById('booksList').innerHTML = items.map(it => `
+        <div class="list-row">
+          <div class="list-main">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <div class="list-name">${esc(it.name)}</div>
+          </div>
+          <div class="row-actions">
+            <span class="list-meta">${fmtBytes(it.size)}</span>
+            <a class="mini-btn" title="下载" href="/api/books/download?target=legado&name=${encodeURIComponent(it.name)}">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            </a>
+            <button class="mini-btn del" title="删除" onclick="deleteBook('${esc(it.name)}')">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+            </button>
+          </div>
+        </div>`).join('');
+    }
+  }
+}
+
+function openBookDetail(idx) {
+  const b = S.shelf[idx];
+  if (!b) return;
+  const cov = document.getElementById('bdCover');
+  cov.innerHTML = b.hasCover
+    ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" alt="${esc(b.name)}">`
+    : `<div class="book-typo" style="padding:10px"><div class="book-typo-title" style="font-size:11px">${esc(b.name)}</div></div>`;
+  document.getElementById('bdTitle').textContent = b.name || '-';
+  document.getElementById('bdAuthor').textContent = b.author || '-';
+  document.getElementById('bdType').textContent = b.isLocal ? '本地书籍' : '在线书源';
+
+  const progEl = document.getElementById('bdProg');
+  if (b.progressPct > 0) {
+    progEl.style.display = 'inline-flex';
+    progEl.textContent = `已读 ${b.progressPct}%`;
+  } else {
+    progEl.style.display = 'none';
+  }
+
+  const chapEl = document.getElementById('bdChap');
+  if (b.chapterIndex > 0 && b.chapterTotal > 0) {
+    chapEl.style.display = 'block';
+    chapEl.textContent = `当前进度：第 ${b.chapterIndex} / ${b.chapterTotal} 章${b.chapterTitle ? ' · ' + b.chapterTitle : ''}`;
+  } else {
+    chapEl.style.display = 'none';
+  }
+
+  const qEl = document.getElementById('bdQuote');
+  if (b.context) {
+    qEl.style.display = 'block';
+    qEl.textContent = '“' + b.context + '”';
+  } else {
+    qEl.style.display = 'none';
+  }
+
+  const act = document.getElementById('bdActions');
+  if (b.hasLocalFile) {
+    act.style.gridTemplateColumns = '1fr 1fr';
+    act.innerHTML = `<a class="btn btn-soft" style="text-decoration:none" href="/api/shelf/download?id=${encodeURIComponent(b.id)}">下载原书</a><button class="btn" onclick="closeModal('bookModal')">关闭</button>`;
+  } else {
+    act.style.gridTemplateColumns = '1fr';
+    act.innerHTML = `<button class="btn" onclick="closeModal('bookModal')">关闭</button>`;
+  }
+  openModal('bookModal');
+}
+
+async function handleBookFiles(files) {
+  if (!files?.length || S.isBusy) return;
+  S.isBusy = true;
+  let ok = 0;
+  try {
+    for (const f of files) {
+      await xhrPost('/api/books?target=legado', f, 'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar');
+      ok++;
+    }
+    toast(`已传至待导入书箱 (${ok} 本)`, 'ok');
+    loadBooks(); refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { S.isBusy = false; document.getElementById('bookInput').value = ''; }
+}
+function deleteBook(name) {
+  openConfirm('删除待导入文件', `确定要删除「${name}」吗？`, '删除', true, async () => {
+    const r = await fetch(`/api/books?target=legado&name=${encodeURIComponent(name)}`, { method: 'DELETE' });
+    const d = await r.json();
+    if (d.ok) { toast('已删除 ' + name); loadBooks(); refreshStatus(); }
+    else toast(d.error || '删除失败', 'err');
+  });
+}
+
+/* Sources */
+function setSrcMode(m, idx) {
+  S.srcMode = m;
+  document.getElementById('srcSegInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#srcSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+}
+async function loadSources() {
+  const r = await fetch('/api/sources').catch(() => null);
+  if (!r) return;
+  const d = await r.json();
+  S.sources = d.items || [];
+  document.getElementById('srcListCount').textContent = S.sources.length + ' 条';
+  renderSources();
+}
+function renderSources() {
+  const q = (document.getElementById('srcSearch').value || '').trim().toLowerCase();
+  const list = S.sources.filter(it => !q || (it.name||'').toLowerCase().includes(q) || (it.group||'').toLowerCase().includes(q) || (it.url||'').toLowerCase().includes(q));
+  const box = document.getElementById('sourcesList');
+  if (!list.length) { box.innerHTML = '<div class="empty">暂无书源</div>'; return; }
+  box.innerHTML = list.map(it => `
+    <div class="list-row">
+      <div class="list-main">
+        <i class="dot ${it.enabled ? '' : 'offline'}" style="box-shadow:none"></i>
+        <div class="list-name">${esc(it.name || it.url)}</div>
+        ${it.group ? `<span class="chip" style="padding:2px 8px;font-size:11px">${esc(it.group)}</span>` : ''}
+      </div>
+      <div class="row-actions">
+        <button class="mini-btn del" title="删除书源" onclick="deleteSource(${it.index}, '${esc(it.name || it.url)}')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+        </button>
+      </div>
+    </div>`).join('');
+}
+async function handleSourceFile(files) {
+  if (!files?.length || S.isBusy) return;
+  S.isBusy = true;
+  try {
+    const fd = new FormData(); fd.append('file', files[0]);
+    const r = await fetch('/api/sources?mode=' + S.srcMode, { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
+    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}）`, 'ok');
+    loadSources(); refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { S.isBusy = false; document.getElementById('srcInput').value = ''; }
+}
+function deleteSource(index, label) {
+  openConfirm('删除书源', `确定从 sources.json 中移除「${label}」吗？`, '删除', true, async () => {
+    const r = await fetch('/api/sources?index=' + index, { method: 'DELETE' });
+    const d = await r.json();
+    if (d.ok) { toast('已移除'); loadSources(); refreshStatus(); }
+    else toast(d.error || '删除失败', 'err');
+  });
+}
+
+/* Legado Update, Rollback, Wallpapers, Fonts */
+async function handleUpdateFile(files) {
+  if (!files?.length || S.isBusy) return;
+  S.isBusy = true;
+  try {
+    toast('开始上传并校验安装包…');
+    const d = await xhrPost('/api/update', files[0], 'upProgWrap', 'upProgName', 'upProgPct', 'upProgBar');
+    toast(`更新成功：${d.oldVersion} → ${d.newVersion}`, 'ok');
+    refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { S.isBusy = false; document.getElementById('upInput').value = ''; }
+}
+function confirmRollback() {
+  const bk = document.getElementById('backupSelect').value;
+  if (!bk) return;
+  openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。`, '确认回退', false, async () => {
+    const r = await fetch('/api/rollback?backup=' + encodeURIComponent(bk), { method: 'POST' });
+    const d = await r.json();
+    if (d.ok) { toast(d.message, 'ok'); refreshStatus(); }
+    else toast(d.error || '回退失败', 'err');
+  });
+}
+
+async function loadWallpapers() {
+  const r = await fetch('/api/wallpapers').catch(() => null);
+  if (!r) return;
+  const d = await r.json();
+  const items = d.items || [];
+  document.getElementById('wpCount').textContent = items.length + ' 张';
+  const grid = document.getElementById('wpGrid');
+  if (!items.length) { grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无自定义休眠壁纸</div>'; return; }
+  grid.innerHTML = items.map(it => {
+    const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
+    return `<div class="wp-item" onclick="previewImg('${src}')">
+      <img src="${src}" loading="lazy" alt="${esc(it.name)}">
+      <button class="wp-del" onclick="event.stopPropagation();deleteWallpaper('${esc(it.name)}')">✕</button>
+    </div>`;
+  }).join('');
+}
+function previewImg(src) {
+  document.getElementById('imgModalEl').src = src;
+  openModal('imgModal');
+}
+async function handleWallpaperFiles(files) {
+  if (!files?.length) return;
+  try {
+    for (const f of files) {
+      const fd = new FormData(); fd.append('file', f);
+      const r = await fetch('/api/wallpapers', { method: 'POST', body: fd });
+      const d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || '上传失败');
+    }
+    toast('壁纸已上传', 'ok');
+    loadWallpapers(); refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { document.getElementById('wpInput').value = ''; }
+}
+function deleteWallpaper(name) {
+  openConfirm('删除壁纸', `删除休眠壁纸「${name}」？`, '删除', true, async () => {
+    const r = await fetch('/api/wallpapers?name=' + encodeURIComponent(name), { method: 'DELETE' });
+    const d = await r.json();
+    if (d.ok) { toast('已删除'); loadWallpapers(); refreshStatus(); }
+    else toast(d.error || '删除失败', 'err');
+  });
+}
+
+async function loadFonts() {
+  const r = await fetch('/api/fonts').catch(() => null);
+  if (!r) return;
+  const d = await r.json();
+  const items = d.items || [];
+  const customN = items.filter(x => !x.builtin).length;
+  document.getElementById('fontCount').textContent = customN + ' 个自装';
+  const box = document.getElementById('fontsList');
+  if (!items.length) { box.innerHTML = '<div class="empty">暂无字体</div>'; return; }
+  box.innerHTML = items.map(it => `
+    <div class="list-row">
+      <div class="list-main">
+        <div class="list-name">${esc(it.name)}</div>
+        ${it.builtin ? '<span class="chip" style="padding:2px 8px;font-size:11px">内置</span>' : ''}
+      </div>
+      <div class="row-actions">
+        <span class="list-meta">${fmtBytes(it.size)}</span>
+        ${it.builtin ? '' : `<button class="mini-btn del" onclick="deleteFont('${esc(it.name)}')"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`}
+      </div>
+    </div>`).join('');
+}
+async function handleFontFile(files) {
+  if (!files?.length) return;
+  try {
+    const fd = new FormData(); fd.append('file', files[0]);
+    const r = await fetch('/api/fonts', { method: 'POST', body: fd });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '上传失败');
+    toast('字体已上传：' + d.fileName, 'ok');
+    loadFonts(); refreshStatus();
+  } catch (e) { toast(e.message, 'err'); }
+  finally { document.getElementById('fontInput').value = ''; }
+}
+function deleteFont(name) {
+  openConfirm('删除字体', `删除自装字体「${name}」？`, '删除', true, async () => {
+    const r = await fetch('/api/fonts?name=' + encodeURIComponent(name), { method: 'DELETE' });
+    const d = await r.json();
+    if (d.ok) { toast('已删除'); loadFonts(); refreshStatus(); }
+    else toast(d.error || '删除失败', 'err');
+  });
+}
+
+/* Service Actions */
+async function showQrOnKindle() {
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  const r = await fetch('/api/show-qr', { method: 'POST' }).catch(() => null);
+  if (r && r.ok) toast('已在 Kindle 屏幕显示二维码', 'ok');
+  else toast('触发失败', 'err');
+}
+async function toggleRunMode() {
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  const next = S.status?.mode === 'daemon' ? 'manual' : 'daemon';
+  const r = await fetch('/api/mode?mode=' + next, { method: 'POST' }).catch(() => null);
+  if (r && r.ok) {
+    toast(next === 'daemon' ? '已切换为常驻后台模式' : '已切换为 15 分钟无操作自动关闭', 'ok');
+    refreshStatus();
+  }
+}
+function confirmShutdown() {
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  openConfirm('关闭 LegadoBox 服务', '关闭后需重新在 Kindle 书库点击「LegadoBox」开启。确定关闭吗？', '关闭服务', true, async () => {
+    await fetch('/api/shutdown', { method: 'POST' }).catch(() => {});
+    toast('LegadoBox 服务已关闭');
+    document.getElementById('connDot').classList.add('offline');
+    document.getElementById('connText').textContent = '已关闭';
+  });
+}
+
+bindDrop('bookDrop', handleBookFiles);
+bindDrop('srcDrop', handleSourceFile);
+bindDrop('upDrop', handleUpdateFile);
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>
