@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"image"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -1558,7 +1559,25 @@ func TestShelfFinishedDetection(t *testing.T) {
 	}
 }
 
+func stubTestScreenshot(t *testing.T) {
+	t.Helper()
+	var buf bytes.Buffer
+	img := image.NewGray(image.Rect(0, 0, 2, 2))
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("encode stub png: %v", err)
+	}
+	stubBytes := buf.Bytes()
+	orig := captureScreenshotFn
+	captureScreenshotFn = func() ([]byte, error) {
+		return stubBytes, nil
+	}
+	t.Cleanup(func() {
+		captureScreenshotFn = orig
+	})
+}
+
 func TestPinAuthFlowAndQR(t *testing.T) {
+	stubTestScreenshot(t)
 	root := t.TempDir()
 	app := NewApp(root, 9527, "manual", "KindleTest", time.Hour)
 	ts := httptest.NewServer(app.routes())
@@ -1734,6 +1753,7 @@ func TestPinAuthFlowAndQR(t *testing.T) {
 }
 
 func TestScreenshotEndpoint(t *testing.T) {
+	stubTestScreenshot(t)
 	root := t.TempDir()
 	app := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
 	ts := httptest.NewServer(app.routes())
