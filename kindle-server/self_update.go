@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	SelfUpdateRepo       = "jun3chou/LegadoBox"
+	SelfUpdateRepo       = "legadobox/releases"
 	maxSelfUpdateZipSize = 32 << 20
 )
 
