@@ -973,13 +973,38 @@
   /* Self-Update Box */
   .self-up-box {
     padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
-    display: none; flex-direction: column; gap: 10px;
+    display: none; flex-direction: column; gap: 8px;
+    animation: mezzIn 0.22s var(--ease);
   }
   .self-up-box.is-open { display: flex; }
-  .self-up-notes {
-    font-size: 12.5px; color: var(--muted); line-height: 1.55; white-space: pre-wrap;
-    max-height: 140px; overflow-y: auto;
+  .self-up-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
+  .self-up-title { font-size: 13px; font-weight: 650; color: var(--ink); }
+  .self-up-meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+  .self-up-notes {
+    font-size: 12.5px; color: var(--muted); line-height: 1.55;
+    max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+  }
+  .self-up-notes .rn-h {
+    font-size: 12.5px; font-weight: 650; color: var(--ink); margin-top: 4px;
+  }
+  .self-up-notes .rn-h:first-child { margin-top: 0; }
+  .self-up-notes .rn-p { word-break: break-word; }
+  .self-up-notes .rn-li {
+    position: relative; padding-left: 12px; word-break: break-word;
+  }
+  .self-up-notes .rn-li::before {
+    content: ""; position: absolute; left: 2px; top: 0.58em;
+    width: 4px; height: 4px; border-radius: 50%; background: var(--muted); opacity: 0.75;
+  }
+  .self-up-notes strong { color: var(--ink); font-weight: 600; }
+  .self-up-notes code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+    padding: 1px 5px; border-radius: 5px; background: var(--card); border: 1px solid var(--border); color: var(--ink);
+  }
+  @keyframes spin360 { to { transform: rotate(360deg); } }
+  .is-spinning svg { animation: spin360 0.8s linear infinite; }
 
   /* Modals */
   .modal-backdrop {
@@ -1449,10 +1474,17 @@
           <div class="ver-hero">
             <div>
               <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg>LegadoBox 版本</div>
-              <div class="ver-big" id="selfCurVer">v2.0.0</div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <div class="ver-big" id="selfCurVer">v2.1.0</div>
+                <span class="chip ok sm" id="selfUpLatestChip" style="display:none">已是最新</span>
+              </div>
             </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-              <button class="btn btn-sm" id="selfCheckBtn" onclick="checkSelfUpdate()">检查更新</button>
+            <div style="display:flex;gap:8px;align-items:center">
+              <button class="btn btn-sm" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">检查更新</button>
+              <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+              <button class="btn btn-sm" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">立即更新</button>
             </div>
           </div>
 
@@ -1462,14 +1494,11 @@
           </div>
 
           <div class="self-up-box" id="selfUpdateBox">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <span style="font-size:13.5px;font-weight:650" id="selfUpTitle">-</span>
-              <span class="chip sm" id="selfUpVerChip" style="display:none">-</span>
+            <div class="self-up-head">
+              <span class="self-up-title" id="selfUpTitle">-</span>
+              <span class="self-up-meta" id="selfUpMeta" style="display:none"></span>
             </div>
             <div class="self-up-notes" id="selfUpNotes" style="display:none"></div>
-            <div style="display:none;gap:8px;flex-wrap:wrap" id="selfUpActions">
-              <button class="btn btn-sm" id="selfRemoteBtn" onclick="runRemoteSelfUpdate()">一键在线更新</button>
-            </div>
           </div>
         </div>
 
@@ -3250,41 +3279,85 @@ function confirmSourceBatchDelete() {
 }
 
 /* LegadoBox Self-Update */
+function formatReleaseNotes(raw) {
+  const lines = String(raw || '').replace(/\r\n/g, '\n').split('\n');
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  const out = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    let m = t.match(/^#{1,6}\s+(.+)$/);
+    if (m) { out.push(`<div class="rn-h">${inline(m[1])}</div>`); continue; }
+    m = t.match(/^[-*+]\s+(.+)$/);
+    if (m) { out.push(`<div class="rn-li">${inline(m[1])}</div>`); continue; }
+    out.push(`<div class="rn-p">${inline(t)}</div>`);
+  }
+  return out.join('');
+}
+
 async function checkSelfUpdate() {
-  const btn = document.getElementById('selfCheckBtn');
+  const checkBtn = document.getElementById('selfCheckBtn');
+  const recheckBtn = document.getElementById('selfRecheckBtn');
+  const remoteBtn = document.getElementById('selfRemoteBtn');
+  const latestChip = document.getElementById('selfUpLatestChip');
   const box = document.getElementById('selfUpdateBox');
   const titleEl = document.getElementById('selfUpTitle');
-  const chipEl = document.getElementById('selfUpVerChip');
+  const metaEl = document.getElementById('selfUpMeta');
   const notesEl = document.getElementById('selfUpNotes');
-  const actEl = document.getElementById('selfUpActions');
-  btn.disabled = true;
-  btn.textContent = '检查中…';
+
+  checkBtn.disabled = true;
+  checkBtn.textContent = '检查中…';
+  recheckBtn.disabled = true;
+  recheckBtn.classList.add('is-spinning');
+  remoteBtn.disabled = true;
   try {
     const r = await fetch('/api/self-update/check', { cache: 'no-store' });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '检查更新失败');
     S.selfUpdateInfo = d;
-    box.classList.add('is-open');
-    titleEl.textContent = d.message || (d.hasUpdate ? `发现新版本 v${d.latestVersion}` : '当前已是最新版本');
-    if (d.latestVersion) {
-      chipEl.style.display = 'inline-flex';
-      chipEl.className = 'chip sm ' + (d.hasUpdate ? 'ok' : '');
-      chipEl.textContent = 'v' + d.latestVersion;
+    if (d.hasUpdate && d.downloadUrl) {
+      latestChip.style.display = 'none';
+      checkBtn.style.display = 'none';
+      recheckBtn.style.display = 'inline-grid';
+      remoteBtn.style.display = 'inline-flex';
+      box.classList.add('is-open');
+      titleEl.textContent = 'v' + d.latestVersion + ' 更新内容';
+      if (d.assetSize > 0) {
+        metaEl.style.display = 'inline';
+        metaEl.textContent = fmtBytes(d.assetSize);
+      } else {
+        metaEl.style.display = 'none';
+      }
+      const notesHtml = formatReleaseNotes(d.releaseNotes);
+      if (notesHtml) {
+        notesEl.innerHTML = notesHtml;
+        notesEl.style.display = 'flex';
+      } else {
+        notesEl.innerHTML = '';
+        notesEl.style.display = 'none';
+      }
     } else {
-      chipEl.style.display = 'none';
+      checkBtn.style.display = 'inline-flex';
+      recheckBtn.style.display = 'none';
+      remoteBtn.style.display = 'none';
+      box.classList.remove('is-open');
+      if (!d.hasUpdate && d.latestVersion) {
+        latestChip.style.display = 'inline-flex';
+      } else {
+        latestChip.style.display = 'none';
+      }
+      toast(d.message || '当前已是最新版本', d.hasUpdate ? 'warn' : 'ok');
     }
-    if (d.releaseNotes) {
-      notesEl.style.display = 'block';
-      notesEl.textContent = d.releaseNotes;
-    } else {
-      notesEl.style.display = 'none';
-    }
-    actEl.style.display = (d.hasUpdate && d.downloadUrl) ? 'flex' : 'none';
   } catch (e) {
     toast(e.message, 'err');
   } finally {
-    btn.disabled = false;
-    btn.textContent = '检查更新';
+    checkBtn.disabled = false;
+    checkBtn.textContent = '检查更新';
+    recheckBtn.disabled = false;
+    recheckBtn.classList.remove('is-spinning');
+    remoteBtn.disabled = false;
   }
 }
 
@@ -3294,9 +3367,11 @@ async function runRemoteSelfUpdate() {
   openConfirm('在线更新 LegadoBox', `确定更新到 v${info.latestVersion} 吗？更新后服务会自动重启（约 3~5 秒）。`, '立即更新', false, async () => {
     S.isBusy = true;
     const btn = document.getElementById('selfRemoteBtn');
+    const recheckBtn = document.getElementById('selfRecheckBtn');
     const wrap = document.getElementById('selfUpProgWrap');
     const track = document.getElementById('selfUpProgTrack');
     btn.disabled = true;
+    recheckBtn.disabled = true;
     wrap.classList.add('is-open');
     track.classList.add('is-indeterminate');
     document.getElementById('selfUpProgName').textContent = '正在从加速源下载并校验…';
@@ -3314,6 +3389,7 @@ async function runRemoteSelfUpdate() {
     } catch (e) {
       toast(e.message, 'err');
       btn.disabled = false;
+      recheckBtn.disabled = false;
     } finally {
       S.isBusy = false;
       track.classList.remove('is-indeterminate');
