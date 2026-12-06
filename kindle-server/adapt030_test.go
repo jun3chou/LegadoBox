@@ -148,7 +148,7 @@ func TestShelfMultiFormatOriginalDownloadAndAnnotationCleanupP0(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(pdfDir, "book.epub"), []byte("intermediate"), 0o644)
 	_ = os.WriteFile(filepath.Join(pdfDir, "original.pdf"), []byte("real-pdf-bytes"), 0o644)
 	_ = os.WriteFile(filepath.Join(progDir, "pdf1.json"), []byte(`{"fixedPage":4,"context":"寄存器与指令"}`), 0o644)
-	_ = os.WriteFile(filepath.Join(progDir, "pdf1.annotations.json"), []byte(`{"version":1,"items":[{"quote":"核心摘录","note":"好句","fixedPage":4}]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(progDir, "pdf1.json.annotations.json"), []byte(`{"version":1,"items":[{"quote":"核心摘录","note":"好句","fixedPage":4}]}`), 0o644)
 
 	// Generic 0.3.0 index.json book
 	idxDir := filepath.Join(booksDir, "hashidx")
@@ -180,12 +180,13 @@ func TestShelfMultiFormatOriginalDownloadAndAnnotationCleanupP0(t *testing.T) {
 		t.Fatalf("expected original.pdf download, got path=%q name=%q ok=%v", p, dlName, ok)
 	}
 
-	// DeleteShelfBook cleans up .annotations.json too
+	// DeleteShelfBook cleans up .json.annotations.json and .annotations.json too
+	_ = os.WriteFile(filepath.Join(progDir, "pdf1.annotations.json"), []byte(`{"version":1,"items":[]}`), 0o644)
 	if err := DeleteShelfBook(root, "pdf1"); err != nil {
 		t.Fatalf("DeleteShelfBook: %v", err)
 	}
-	if fileExists(filepath.Join(progDir, "pdf1.annotations.json")) {
-		t.Fatalf("expected orphaned .annotations.json to be removed")
+	if fileExists(filepath.Join(progDir, "pdf1.json.annotations.json")) || fileExists(filepath.Join(progDir, "pdf1.annotations.json")) {
+		t.Fatalf("expected orphaned annotation files to be removed")
 	}
 }
 
@@ -198,14 +199,26 @@ func TestAnnotationsViewerAndExportP1(t *testing.T) {
 	_ = os.MkdirAll(progDir, 0o755)
 	_ = os.MkdirAll(bDir, 0o755)
 
-	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[{"id":"b1","name":"测试书","author":"作者甲","source":"local-book","bookUrl":"local://h1","lastOpened":100}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+		{"id":"b1","name":"测试书","author":"作者甲","source":"local-book","bookUrl":"local://h1","lastOpened":200},
+		{"id":"b2","name":"兼容书","author":"作者乙","source":"local-book","bookUrl":"local://h1","lastOpened":100}
+	]`), 0o644)
 	_ = os.WriteFile(filepath.Join(bDir, "epub.json"), []byte(`{"chapters":[{"title":"第一章 启程"},{"title":"第二章 归途"}]}`), 0o644)
-	_ = os.WriteFile(filepath.Join(progDir, "b1.annotations.json"), []byte(`{
+	// Primary 0.3.0 filename (<id>.json.annotations.json) takes precedence if legacy also exists.
+	_ = os.WriteFile(filepath.Join(progDir, "b1.json.annotations.json"), []byte(`{
 		"version": 1,
 		"items": [
-			{"chapter":"local://h1/0","start":10,"end":10},
-			{"chapter":"local://h1/0","start":20,"end":50,"quote":"这是划线原文"},
-			{"chapter":"local://h1/1","start":5,"end":25,"quote":"重点段落","note":"我的读书笔记"}
+			{"chapter":"local://h1/0","document":"a007e076b9c9afc9","start":10,"end":10},
+			{"chapter":"local://h1/0","document":"a007e076b9c9afc9","start":20,"end":50,"quote":"这是划线原文","before":"前缀","after":"后缀","uniqueQuote":true},
+			{"chapter":"local://h1/1","document":"a007e076b9c9afc9","start":5,"end":25,"quote":"重点段落","note":"我的读书笔记","before":"上文","after":"下文","uniqueQuote":true}
+		]
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(progDir, "b1.annotations.json"), []byte(`{"version":1,"items":[{"chapter":"local://h1/0","quote":"旧文件"}]}`), 0o644)
+	// Fallback legacy filename (<id>.annotations.json) still works.
+	_ = os.WriteFile(filepath.Join(progDir, "b2.annotations.json"), []byte(`{
+		"version": 1,
+		"items": [
+			{"chapter":"local://h1/1","start":1,"end":8,"quote":"兼容划线"}
 		]
 	}`), 0o644)
 
@@ -226,6 +239,17 @@ func TestAnnotationsViewerAndExportP1(t *testing.T) {
 	}
 	if annRes.Items[0].ChapterTitle != "第一章 启程" || annRes.Items[2].ChapterTitle != "第二章 归途" {
 		t.Fatalf("expected resolved chapter titles, got %+v", annRes.Items)
+	}
+
+	respB2, err := http.Get(ts.URL + "/api/shelf/annotations?id=b2")
+	if err != nil {
+		t.Fatalf("GET b2 annotations: %v", err)
+	}
+	var annResB2 BookAnnotationsResponse
+	_ = json.NewDecoder(respB2.Body).Decode(&annResB2)
+	respB2.Body.Close()
+	if !annResB2.OK || annResB2.Total != 1 || annResB2.Highlights != 1 || annResB2.Items[0].Quote != "兼容划线" {
+		t.Fatalf("unexpected fallback b2 annotations: %+v", annResB2)
 	}
 
 	mdResp, err := http.Get(ts.URL + "/api/shelf/annotations?id=b1&format=md")

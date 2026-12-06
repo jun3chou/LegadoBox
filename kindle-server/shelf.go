@@ -738,7 +738,9 @@ func DeleteShelfBook(root, id string) error {
 	// Best-effort cleanup of orphaned progress, annotations, local book folder, and custom cover.
 	if safeID := sanitizeUploadFilename(id); safeID != "" {
 		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".json"))
-		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".annotations.json"))
+		for _, annPath := range annotationFileCandidates(root, safeID) {
+			_ = os.Remove(annPath)
+		}
 	}
 	removedBookURL, _ := removed["bookUrl"].(string)
 	if strings.HasPrefix(removedBookURL, "local://") {

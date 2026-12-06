@@ -96,12 +96,48 @@ func parseRawAnnotationItems(data []byte) []rawAnnotationEntry {
 	return combined
 }
 
+func annotationFileCandidates(root, safeID string) []string {
+	if safeID == "" {
+		return nil
+	}
+	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	return []string{
+		filepath.Join(progressDir, safeID+".json.annotations.json"),
+		filepath.Join(progressDir, safeID+".annotations.json"),
+	}
+}
+
+func readBookAnnotationsFile(root, safeID string) ([]byte, error) {
+	var lastErr error
+	for _, p := range annotationFileCandidates(root, safeID) {
+		b, err := os.ReadFile(p)
+		if err == nil {
+			return b, nil
+		}
+		if !os.IsNotExist(err) {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	return nil, os.ErrNotExist
+}
+
+func annotationFileStatSig(root, safeID string) fileSig {
+	for _, p := range annotationFileCandidates(root, safeID) {
+		if sig := fileStatSig(p); sig.exists {
+			return sig
+		}
+	}
+	return fileSig{}
+}
+
 func countBookAnnotations(root, safeID string) int {
 	if safeID == "" {
 		return 0
 	}
-	p := filepath.Join(root, "kindle-legado", "data", "progress", safeID+".annotations.json")
-	b, err := os.ReadFile(p)
+	b, err := readBookAnnotationsFile(root, safeID)
 	if err != nil {
 		return 0
 	}
@@ -137,8 +173,7 @@ func ReadBookAnnotations(root, bookID string) (BookAnnotationsResponse, error) {
 	if safeID == "" {
 		return res, nil
 	}
-	annPath := filepath.Join(root, "kindle-legado", "data", "progress", safeID+".annotations.json")
-	b, err := os.ReadFile(annPath)
+	b, err := readBookAnnotationsFile(root, safeID)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return res, nil

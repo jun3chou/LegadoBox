@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var AppVersion = "1.0.2"
+var AppVersion = "1.0.3"
 
 //go:embed web/index.html
 var webIndexHTML []byte
@@ -93,6 +93,7 @@ type appStatusCache struct {
 	shelfFileSig   fileSig
 	progressDirSig fileSig
 	recentProgSig  fileSig
+	recentAnnSig   fileSig
 	shelfCount     int
 	finishedCount  int
 	recentBook     *ShelfBook
@@ -289,12 +290,14 @@ func (a *App) snapshotStatus() StatusResponse {
 	readingTime := c.readingTime
 
 	var recentProgSig fileSig
+	var recentAnnSig fileSig
 	if c.recentBook != nil && c.recentBook.ID != "" {
 		if safeID := sanitizeUploadFilename(c.recentBook.ID); safeID != "" {
 			recentProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
+			recentAnnSig = annotationFileStatSig(a.root, safeID)
 		}
 	}
-	if c.shelfAt.IsZero() || now.Sub(c.shelfAt) >= dirTTL || c.shelfFileSig != shelfSig || c.progressDirSig != progressDirSig || c.recentProgSig != recentProgSig {
+	if c.shelfAt.IsZero() || now.Sub(c.shelfAt) >= dirTTL || c.shelfFileSig != shelfSig || c.progressDirSig != progressDirSig || c.recentProgSig != recentProgSig || c.recentAnnSig != recentAnnSig {
 		shelf := ReadLegadoShelf(a.root)
 		finishedCount := 0
 		for _, b := range shelf {
@@ -304,11 +307,13 @@ func (a *App) snapshotStatus() StatusResponse {
 		}
 		var recentCopy *ShelfBook
 		var nextProgSig fileSig
+		var nextAnnSig fileSig
 		if len(shelf) > 0 {
 			b := shelf[0]
 			recentCopy = &b
 			if safeID := sanitizeUploadFilename(b.ID); safeID != "" {
 				nextProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
+				nextAnnSig = annotationFileStatSig(a.root, safeID)
 			}
 		}
 		c.shelfCount = len(shelf)
@@ -317,6 +322,7 @@ func (a *App) snapshotStatus() StatusResponse {
 		c.shelfFileSig = shelfSig
 		c.progressDirSig = progressDirSig
 		c.recentProgSig = nextProgSig
+		c.recentAnnSig = nextAnnSig
 		c.shelfAt = now
 	}
 	shelfCount := c.shelfCount
