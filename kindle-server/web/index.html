@@ -202,6 +202,14 @@
   }
   .nav-btn.active { color: var(--accent-fg); }
   .nav-btn:active { transform: scale(0.96); }
+  .nav-dot {
+    position: absolute; top: 6px; right: 10px;
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--danger); box-shadow: 0 0 0 2px var(--pill-bg);
+    display: none; pointer-events: none;
+  }
+  .nav-dot.is-on { display: block; }
+  .nav-btn.active .nav-dot { box-shadow: 0 0 0 2px var(--accent); }
 
   @media (max-width: 640px) {
     .shell { padding: 10px 12px calc(96px + env(safe-area-inset-bottom)); }
@@ -222,6 +230,7 @@
     }
     .nav-indicator { border-radius: 15px; top: 5px; height: calc(100% - 10px); }
     .nav-btn { flex-direction: column; gap: 3px; font-size: 11px; padding: 7px 4px; }
+    .nav-dot { top: 5px; right: calc(50% - 16px); }
   }
 
   /* View Transitions */
@@ -435,6 +444,192 @@
   }
   .recent-quote:hover { border-color: var(--border-strong); }
 
+  /* Reading Stats Card */
+  :root {
+    --hm-0: rgba(15, 23, 42, 0.055);
+    --hm-1: rgba(22, 163, 74, 0.24);
+    --hm-2: rgba(22, 163, 74, 0.45);
+    --hm-3: rgba(22, 163, 74, 0.72);
+    --hm-4: #15803d;
+  }
+  html[data-theme="dark"] {
+    --hm-0: rgba(255, 255, 255, 0.07);
+    --hm-1: rgba(34, 197, 94, 0.24);
+    --hm-2: rgba(34, 197, 94, 0.46);
+    --hm-3: rgba(34, 197, 94, 0.72);
+    --hm-4: #22c55e;
+  }
+  .stats-card { display: flex; flex-direction: column; gap: 16px; }
+  .stats-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .stats-kpis {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+  }
+  .stats-kpi {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 12px; min-width: 0;
+  }
+  .stats-kpi-l { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .stats-kpi-v {
+    margin-top: 3px; font-size: 16px; font-weight: 700; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .stats-kpi-v.is-zero { color: var(--muted); font-weight: 600; }
+  .stats-notice {
+    display: flex; align-items: center; gap: 9px; padding: 11px 13px;
+    border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+    font-size: 12.5px; color: var(--muted); line-height: 1.5;
+  }
+  .stats-block {
+    display: flex; flex-direction: column; gap: 10px;
+    padding-top: 14px; border-top: 1px solid var(--border);
+  }
+  .stats-block-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  }
+  .stats-block-title {
+    font-size: 13px; font-weight: 650; color: var(--ink);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .stats-readout {
+    font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .stats-readout strong { color: var(--ink); font-weight: 600; }
+
+  /* 26-week Heatmap */
+  .hm-wrap {
+    display: flex; align-items: flex-start; gap: 8px;
+  }
+  .hm-weekdays {
+    display: grid; grid-template-rows: 16px repeat(7, 1fr); gap: 3px;
+    flex-shrink: 0; padding-top: 2px;
+  }
+  .hm-wd {
+    height: 14px; font-size: 10px; color: var(--muted); line-height: 14px;
+    display: flex; align-items: center; justify-content: flex-end; min-width: 14px;
+  }
+  .hm-scroll {
+    flex: 1; min-width: 0; overflow-x: auto; padding-bottom: 4px;
+    scrollbar-width: thin;
+  }
+  .hm-inner { min-width: 480px; }
+  .hm-months {
+    display: grid; grid-template-columns: repeat(26, minmax(0, 1fr)); gap: 3px;
+    height: 16px; margin-bottom: 3px; align-items: center;
+  }
+  .hm-month {
+    font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: visible;
+    line-height: 16px;
+  }
+  .hm-cols {
+    display: grid; grid-template-columns: repeat(26, minmax(0, 1fr)); gap: 3px;
+    padding: 2px 2px 0;
+  }
+  .hm-col { display: grid; grid-template-rows: repeat(7, 1fr); gap: 3px; }
+  .hm-cell {
+    width: 100%; aspect-ratio: 1 / 1; min-height: 12px;
+    border-radius: 3px; border: 0; padding: 0; cursor: pointer;
+    background: var(--hm-0);
+    transition: transform 0.12s var(--ease), outline-color 0.12s var(--ease);
+  }
+  .hm-cell[data-lv="1"] { background: var(--hm-1); }
+  .hm-cell[data-lv="2"] { background: var(--hm-2); }
+  .hm-cell[data-lv="3"] { background: var(--hm-3); }
+  .hm-cell[data-lv="4"] { background: var(--hm-4); }
+  .hm-cell.is-future { opacity: 0; pointer-events: none; cursor: default; }
+  .hm-cell:hover { transform: scale(1.12); position: relative; z-index: 2; }
+  .hm-cell.is-today { box-shadow: inset 0 0 0 1px var(--ink); }
+  .hm-cell.is-selected { outline: 2px solid var(--ink); outline-offset: 1px; position: relative; z-index: 3; }
+  .hm-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    font-size: 11.5px; color: var(--muted);
+  }
+  .hm-legend { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+  .hm-leg-sq { width: 11px; height: 11px; border-radius: 2.5px; background: var(--hm-0); display: inline-block; }
+  .hm-leg-sq[data-lv="1"] { background: var(--hm-1); }
+  .hm-leg-sq[data-lv="2"] { background: var(--hm-2); }
+  .hm-leg-sq[data-lv="3"] { background: var(--hm-3); }
+  .hm-leg-sq[data-lv="4"] { background: var(--hm-4); }
+
+  /* Duration Bar Chart */
+  .chart-panel {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 12px 12px 10px;
+  }
+  .chart-readout {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-size: 12px; color: var(--muted); margin-bottom: 10px; min-height: 18px;
+  }
+  .chart-readout strong { color: var(--ink); font-weight: 650; }
+  .chart-bars {
+    display: flex; align-items: flex-end; gap: 4px; height: 118px;
+    padding-top: 8px;
+  }
+  .chart-bars.is-wide { gap: 8px; }
+  .chart-col {
+    flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: flex-end; gap: 5px;
+    cursor: pointer; border-radius: 6px; padding: 0 1px;
+  }
+  .chart-bar-wrap {
+    flex: 1; width: 100%; display: flex; align-items: flex-end; justify-content: center;
+  }
+  .chart-bar {
+    width: 100%; max-width: 30px; min-height: 3px; border-radius: 4px 4px 2px 2px;
+    background: var(--hm-2); transition: height 0.28s var(--ease), background-color 0.16s var(--ease), opacity 0.16s var(--ease);
+  }
+  .chart-bar.is-zero { background: var(--hm-0); }
+  .chart-col:hover .chart-bar:not(.is-zero),
+  .chart-col.is-selected .chart-bar:not(.is-zero) { background: var(--hm-4); }
+  .chart-col.is-selected .chart-bar.is-zero { background: var(--border-strong); }
+  .chart-lbl {
+    font-size: 10px; color: var(--muted); white-space: nowrap; line-height: 1;
+    height: 12px; display: flex; align-items: center; justify-content: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .chart-col.is-selected .chart-lbl { color: var(--ink); font-weight: 650; }
+
+  /* Book Reading Rank Top 10 */
+  .rank-list { display: flex; flex-direction: column; gap: 7px; }
+  .rank-item {
+    display: flex; align-items: center; gap: 11px; padding: 8px 10px;
+    border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+    transition: border-color 0.18s var(--ease), transform 0.14s var(--ease);
+  }
+  .rank-item.is-clickable { cursor: pointer; }
+  .rank-item.is-clickable:hover { border-color: var(--border-strong); }
+  .rank-item.is-clickable:active { transform: scale(0.992); }
+  .rank-no {
+    width: 22px; height: 22px; border-radius: 7px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 11.5px; font-weight: 700; color: var(--muted);
+    background: var(--card); border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+  }
+  .rank-no.is-top { background: var(--accent); color: var(--accent-fg); border-color: transparent; }
+  .rank-cover {
+    width: 34px; aspect-ratio: 3 / 4; border-radius: 6px; overflow: hidden; flex-shrink: 0;
+    background: var(--card); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 10px; font-weight: 700; color: var(--muted);
+  }
+  .rank-cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .rank-meta { flex: 1; min-width: 0; }
+  .rank-name {
+    font-size: 13px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .rank-sub {
+    margin-top: 2px; font-size: 11px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .rank-bar {
+    margin-top: 5px; height: 4px; border-radius: 99px; background: var(--hm-0); overflow: hidden;
+  }
+  .rank-bar i { display: block; height: 100%; border-radius: 99px; background: var(--hm-3); }
+  .rank-dur {
+    font-size: 12.5px; font-weight: 650; color: var(--ink); white-space: nowrap;
+    font-variant-numeric: tabular-nums; flex-shrink: 0;
+  }
+
   @media (max-width: 560px) {
     .grid-2 { gap: 10px; }
     .card { padding: 14px; border-radius: 16px; }
@@ -452,6 +647,10 @@
     .reading-val { font-size: 17px; }
     .recent-thumb { width: 52px; border-radius: 9px; }
     .recent-name { font-size: 14.5px; }
+    .stats-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hm-wd { height: 12px; font-size: 9.5px; }
+    .hm-cell { min-height: 11px; }
+    .chart-bars { height: 104px; }
   }
 
   /* Buttons & Segmented Control */
@@ -474,6 +673,9 @@
   .seg.seg-4 { grid-template-columns: repeat(4, 1fr); }
   .seg.seg-4 .seg-ind { width: calc(25% - 1.5px); }
   .seg.seg-4 button { padding: 6px 9px; }
+  .seg.seg-2 { grid-template-columns: repeat(2, 1fr); }
+  .seg.seg-2 .seg-ind { width: calc(50% - 3px); }
+  .seg.seg-2 button { padding: 5px 11px; }
 
   .btn {
     border: 0; border-radius: 12px; padding: 10px 15px;
@@ -785,6 +987,7 @@
     transition: color 0.16s var(--ease), border-color 0.16s var(--ease), background-color 0.16s var(--ease);
   }
   .mezz-ic-btn:hover:not(:disabled) { color: var(--ink); border-color: var(--border-strong); }
+  .mezz-ic-btn.is-on { color: var(--ink); border-color: var(--ink); background: var(--surface); }
   .mezz-ic-btn.del:hover:not(:disabled) { color: var(--err); border-color: var(--err-soft); background: var(--err-soft); }
   .mezz-ic-btn:disabled { opacity: 0.42; cursor: not-allowed; }
   .src-text-area {
@@ -1240,6 +1443,109 @@
   }
   .inbox-warn.is-open { display: flex; }
 
+  /* Multi-Kindle LAN Sync */
+  .sync-box {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .sync-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .sync-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .sync-input-row { display: flex; align-items: center; gap: 7px; }
+  .sync-input {
+    flex: 1; min-width: 120px; height: 34px; padding: 0 10px;
+    border-radius: 10px; border: 1px solid var(--border);
+    background: var(--card); color: var(--ink); font-size: 13px; outline: none;
+  }
+  .sync-input:focus { border-color: var(--ink); }
+  .sync-input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; font-weight: 600; }
+  .sync-peer-list { display: flex; flex-direction: column; gap: 8px; }
+  .sync-peer-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .sync-peer-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .sync-peer-title { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; flex-wrap: wrap; }
+  .sync-peer-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; opacity: 0.45; }
+  .sync-peer-dot.is-on { background: var(--ok); opacity: 1; box-shadow: 0 0 0 3px var(--ok-soft); }
+  .sync-peer-name { font-size: 13.5px; font-weight: 700; color: var(--ink); }
+  .sync-peer-meta { font-size: 12px; color: var(--muted); line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sync-peer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .sync-dev-list { display: flex; flex-direction: column; gap: 6px; }
+  .sync-dev-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--border);
+    font-size: 12.5px;
+  }
+  .sync-pending-strip {
+    margin-top: 8px; padding: 7px 10px; border-radius: 10px;
+    background: var(--info-soft); color: var(--info); font-size: 12px; font-weight: 500;
+    display: none; align-items: center; gap: 6px;
+  }
+  .sync-pending-strip.is-open { display: flex; }
+  .sync-body-panel { display: none; flex-direction: column; gap: 10px; }
+  .sync-body-panel.is-open { display: flex; animation: mezzIn 0.2s var(--ease); }
+  .card.is-readonly { opacity: 0.56; }
+  .card.is-readonly .acc-head { cursor: not-allowed; }
+  .card.is-readonly .acc-chev { opacity: 0.45; }
+
+  /* 0.3.0 Annotations, Import Results & WebDAV Config */
+  .import-summary {
+    margin-bottom: 12px; padding: 10px 12px; border-radius: 14px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .import-summary-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12.5px; font-weight: 650; color: var(--ink);
+  }
+  .import-summary-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
+  .import-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px; padding: 5px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--border);
+  }
+  .import-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .import-item-msg { flex-shrink: 0; font-size: 11.5px; color: var(--muted); }
+  .import-item.is-ok .import-item-msg { color: var(--ok); }
+  .import-item.is-err .import-item-msg { color: var(--err); }
+  .import-item.is-warn .import-item-msg { color: var(--warn); }
+
+  .ann-collapse {
+    display: grid; grid-template-rows: 0fr; opacity: 0; margin-top: 0;
+    transition: grid-template-rows 0.28s var(--ease), opacity 0.22s var(--ease), margin-top 0.28s var(--ease);
+  }
+  .ann-collapse.is-open { grid-template-rows: 1fr; opacity: 1; margin-top: 12px; }
+  .ann-collapse-inner { overflow: hidden; min-height: 0; }
+  .ann-panel {
+    padding-top: 12px; border-top: 1px dashed var(--border);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .ann-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .ann-stats { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .ann-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .ann-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
+  .ann-item {
+    padding: 9px 11px; border-radius: 11px; background: var(--card); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 5px; font-size: 12.5px;
+  }
+  .ann-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); }
+  .ann-quote {
+    padding-left: 9px; border-left: 2.5px solid var(--border-strong);
+    color: var(--ink); line-height: 1.5; word-break: break-word;
+  }
+  .ann-note { color: var(--ink); font-weight: 500; line-height: 1.5; word-break: break-word; }
+
+  .dav-sub-title { font-size: 12.5px; font-weight: 700; color: var(--ink); margin-top: 2px; }
+  .dav-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  @media (max-width: 520px) { .dav-grid { grid-template-columns: 1fr; } }
+  .dav-field { display: flex; flex-direction: column; gap: 4px; }
+  .dav-field label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+  .dav-toggle-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 6px 0; font-size: 12.5px;
+  }
+
   .empty { text-align: center; padding: 26px 10px; color: var(--muted); font-size: 13px; }
 </style>
 </head>
@@ -1338,6 +1644,7 @@
       <button class="nav-btn" onclick="switchTab(3)">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
         <span>管理</span>
+        <span class="nav-dot" id="navUpdateDot" title="LegadoBox 有新版本"></span>
       </button>
     </nav>
   </div>
@@ -1459,6 +1766,10 @@
               <div class="reading-val" id="mReadFinished">-</div>
             </div>
           </div>
+          <div class="sync-pending-strip" id="readingSyncPendingStrip">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <span>多台 Kindle 阅读时长已合并，退出开源阅读后自动写入本机</span>
+          </div>
 
           <div class="recent-row" id="recentBookCard" style="display:none" onclick="openRecentInShelf()">
             <div class="recent-thumb" id="recentThumb"></div>
@@ -1481,6 +1792,95 @@
               <span>暂无在读书籍，点击前往书架传书</span>
             </span>
             <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          </div>
+        </div>
+
+        <!-- Card 3: Reading Stats (Heatmap, Trend Bar Chart, Top 10 Books) -->
+        <div class="card stats-card" id="readingStatsCard" style="display:none">
+          <div class="card-head" style="margin-bottom:0">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
+            <div class="stats-badges" id="statsBadges"></div>
+          </div>
+
+          <div class="stats-kpis" id="statsKpis">
+            <div class="stats-kpi">
+              <div class="stats-kpi-l">本周阅读</div>
+              <div class="stats-kpi-v" id="stWeek">-</div>
+            </div>
+            <div class="stats-kpi">
+              <div class="stats-kpi-l">近 30 天</div>
+              <div class="stats-kpi-v" id="stMonth">-</div>
+            </div>
+            <div class="stats-kpi">
+              <div class="stats-kpi-l">日均阅读</div>
+              <div class="stats-kpi-v" id="stAvg">-</div>
+            </div>
+            <div class="stats-kpi">
+              <div class="stats-kpi-l">最长连续</div>
+              <div class="stats-kpi-v" id="stStreak">-</div>
+            </div>
+          </div>
+
+          <div class="stats-notice" id="statsNotice" style="display:none"></div>
+
+          <div id="statsRichBody" style="display:none;flex-direction:column;gap:14px">
+            <div class="stats-block">
+              <div class="stats-block-head">
+                <span class="stats-block-title">近半年热力图</span>
+                <span class="stats-readout" id="hmReadout">点击或悬停方格查看当日时长</span>
+              </div>
+              <div class="hm-wrap">
+                <div class="hm-weekdays" aria-hidden="true">
+                  <div class="hm-wd"></div>
+                  <div class="hm-wd">一</div>
+                  <div class="hm-wd"></div>
+                  <div class="hm-wd">三</div>
+                  <div class="hm-wd"></div>
+                  <div class="hm-wd">五</div>
+                  <div class="hm-wd"></div>
+                  <div class="hm-wd">日</div>
+                </div>
+                <div class="hm-scroll" id="hmScroll">
+                  <div class="hm-inner">
+                    <div class="hm-months" id="hmMonths"></div>
+                    <div class="hm-cols" id="hmCols"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="hm-foot">
+                <span id="hmSummary">最近 26 周记录</span>
+                <span class="hm-legend">少 <i class="hm-leg-sq" data-lv="0"></i><i class="hm-leg-sq" data-lv="1"></i><i class="hm-leg-sq" data-lv="2"></i><i class="hm-leg-sq" data-lv="3"></i><i class="hm-leg-sq" data-lv="4"></i> 多</span>
+              </div>
+            </div>
+
+            <div class="stats-block">
+              <div class="stats-block-head">
+                <span class="stats-block-title">阅读时长趋势</span>
+                <div class="seg seg-4" id="statsChartSeg">
+                  <div class="seg-ind" id="statsChartInd"></div>
+                  <button type="button" class="active" onclick="switchStatsChartMode('week', 0)">周</button>
+                  <button type="button" onclick="switchStatsChartMode('month', 1)">月</button>
+                  <button type="button" onclick="switchStatsChartMode('year', 2)">年</button>
+                  <button type="button" onclick="switchStatsChartMode('total', 3)">累计</button>
+                </div>
+              </div>
+              <div class="chart-panel">
+                <div class="chart-readout" id="chartReadout"></div>
+                <div class="chart-bars" id="chartBars"></div>
+              </div>
+            </div>
+
+            <div class="stats-block">
+              <div class="stats-block-head">
+                <span class="stats-block-title">单本阅读排行 · Top 10</span>
+                <div class="seg seg-2" id="statsRankSeg">
+                  <div class="seg-ind" id="statsRankInd"></div>
+                  <button type="button" class="active" onclick="switchStatsRankMode('recent', 0)">近期</button>
+                  <button type="button" onclick="switchStatsRankMode('total', 1)">累计</button>
+                </div>
+              </div>
+              <div class="rank-list" id="statsRankList"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -1527,13 +1927,14 @@
             </div>
           </div>
 
-          <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf" onchange="handleBookFiles(this.files)">
+          <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf,.fb2,.fbz,.fb2.zip,.html,.htm,.docx,.rtf,.cbz" onchange="handleBookFiles(this.files)">
           <input type="file" id="shelfCoverInput" class="hidden" accept="image/png,image/jpeg,image/webp" onchange="handleShelfCoverFile(this.files)">
 
           <div class="prog-wrap" id="bookProgWrap" style="margin-bottom:12px">
             <div class="prog-meta"><span id="bookProgName">上传中…</span><span id="bookProgPct">0%</span></div>
             <div class="bar" id="bookProgTrack" style="margin-top:0"><i id="bookProgBar"></i></div>
           </div>
+          <div class="import-summary" id="bookImportSummary" style="display:none"></div>
 
           <div class="shelf-grid" id="shelfGrid"></div>
           <div class="pager" id="shelfPager" style="display:none">
@@ -1645,6 +2046,10 @@
               </button>
               <div class="csel-menu" id="srcGroupFilterMenu"></div>
             </div>
+          </div>
+          <div class="inbox-warn" id="srcSizeWarn" style="margin-bottom:10px">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span id="srcSizeWarnText"></span>
           </div>
           <div class="list" id="sourcesList"></div>
           <div class="pager" id="srcPager" style="display:none">
@@ -1791,7 +2196,117 @@
           </div>
           <div class="acc-body">
             <div class="acc-inner">
+              <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/。</div>
               <div class="list" id="fontsList"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- LAN Sync Card -->
+        <div class="card stack" id="lanSyncCard">
+          <div class="sec-row">
+            <div style="min-width:0">
+              <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>局域网同步</div>
+            </div>
+            <button class="switch" id="lanSyncSwitch" type="button" role="switch" aria-checked="false" title="开启或关闭局域网同步" onclick="toggleLanSync()"></button>
+          </div>
+
+          <div class="sync-body-panel" id="lanSyncBody">
+            <div class="sync-row">
+              <div style="display:flex;align-items:center;gap:6px">
+                <button class="btn btn-soft btn-xs" id="syncScanBtn" type="button" onclick="loadSyncPeers(true)">扫描</button>
+                <button class="btn btn-soft btn-xs" type="button" onclick="toggleManualPeerBox()">+ 手动 IP</button>
+              </div>
+              <button class="btn btn-xs" id="syncAllPeersBtn" type="button" onclick="runSyncAllPeers()">全部同步</button>
+            </div>
+
+            <div class="sync-box" id="syncManualBox" style="display:none">
+              <div class="sync-input-row">
+                <input class="sync-input" id="syncManualIp" type="text" placeholder="输入另一台 Kindle IP（如 192.168.1.88）">
+                <input class="sync-input" id="syncManualPort" type="number" value="9527" style="max-width:78px">
+                <button class="btn btn-sm" type="button" onclick="addManualPeer()">添加</button>
+              </div>
+            </div>
+
+            <div class="sync-peer-list" id="syncPeersList">
+              <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
+            </div>
+
+            <div class="stack" id="syncReadingContribWrap" style="gap:6px;display:none">
+              <div class="sync-row">
+                <span class="sync-label">各设备阅读时长</span>
+                <span class="chip sm" id="syncReadingPendingBadge" style="display:none">待退出写入</span>
+              </div>
+              <div class="sync-dev-list" id="syncReadingDevList"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- WebDAV Config Accordion -->
+        <div class="card acc" id="accWebdavCfg">
+          <div class="acc-head-bar">
+            <button class="acc-head" onclick="toggleWebdavAcc()">
+              <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+                <span>WebDav配置</span>
+                <span class="chip sm" id="webdavCfgChip">未配置</span>
+              </span>
+              <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+          </div>
+          <div class="acc-body">
+            <div class="acc-inner stack" style="gap:10px">
+              <div class="sync-box">
+                <div class="dav-sub-title">WebDAV 服务器参数</div>
+                <div class="dav-field">
+                  <label for="davCfgUrl">服务器地址</label>
+                  <input class="sync-input" id="davCfgUrl" type="text" placeholder="https://dav.example.com/dav/">
+                </div>
+                <div class="dav-grid">
+                  <div class="dav-field">
+                    <label for="davCfgUser">账号</label>
+                    <input class="sync-input" id="davCfgUser" type="text" placeholder="username">
+                  </div>
+                  <div class="dav-field">
+                    <label for="davCfgPass">密码</label>
+                    <input class="sync-input" id="davCfgPass" type="password" placeholder="留空则保持原密码">
+                  </div>
+                </div>
+                <div class="dav-toggle-row">
+                  <span>关闭书籍退回书架时自动同步</span>
+                  <button class="switch" id="davCfgAutoSync" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgAutoSync')"></button>
+                </div>
+                <div class="dav-toggle-row">
+                  <span>允许 HTTP 明文地址</span>
+                  <button class="switch" id="davCfgAllowHttp" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgAllowHttp')"></button>
+                </div>
+              </div>
+
+              <div class="sync-box">
+                <div class="dav-sub-title">Android 手机进度互通</div>
+                <div class="dav-grid">
+                  <div class="dav-field">
+                    <label for="davCfgApDir">进度子目录</label>
+                    <input class="sync-input" id="davCfgApDir" type="text" placeholder="legado">
+                  </div>
+                  <div class="dav-field">
+                    <label for="davCfgApIndent">段首缩进</label>
+                    <input class="sync-input" id="davCfgApIndent" type="text" placeholder="　　">
+                  </div>
+                </div>
+                <div class="dav-toggle-row">
+                  <span>同步正文位置时显示章名</span>
+                  <button class="switch" id="davCfgApTitle" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgApTitle')"></button>
+                </div>
+                <div class="dav-toggle-row">
+                  <span>图片嵌入文字</span>
+                  <button class="switch" id="davCfgApImages" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgApImages')"></button>
+                </div>
+              </div>
+
+              <div style="display:flex;justify-content:flex-end">
+                <button class="btn btn-sm" id="davCfgSaveAllBtn" type="button" onclick="saveWebdavConfig()">保存</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1844,6 +2359,19 @@
       </div>
     </section>
   </main>
+</div>
+
+<!-- Pair Peer PIN Modal -->
+<div class="modal-backdrop" id="pairPinModal" onclick="if(event.target===this)closeModal('pairPinModal')">
+  <div class="modal-card">
+    <h3 class="modal-title" id="pairModalTitle">验证并同步</h3>
+    <p class="modal-desc" id="pairModalDesc">输入目标 Kindle 屏幕上的 4 位验证码（验证一次后后续免输）。</p>
+    <input class="sync-input mono" id="pairPinInput" type="text" inputmode="numeric" maxlength="4" placeholder="4 位验证码" onkeydown="if(event.key==='Enter')submitPairPeer()" style="width:100%;text-align:center;font-size:16px;height:40px">
+    <div class="modal-actions">
+      <button class="btn btn-soft" type="button" onclick="closeModal('pairPinModal')">取消</button>
+      <button class="btn" id="pairPinSubmitBtn" type="button" onclick="submitPairPeer()">验证并同步</button>
+    </div>
+  </div>
 </div>
 
 <!-- QR Modal -->
@@ -1981,6 +2509,12 @@ const S = {
   requirePin: true,
   securityPin: '',
   status: null,
+  readingStats: null,
+  readingStatsSig: '',
+  statsChartMode: 'week',
+  statsRankMode: 'recent',
+  hmSelectedDate: '',
+  chartSelectedIdx: -1,
   shelf: [],
   shelfFilter: 'all',
   shelfSort: localStorage.getItem('kd_shelf_sort') || 'recent',
@@ -2012,6 +2546,13 @@ const S = {
   shotBlobUrl: '',
   shotInverted: false,
   selfUpdateInfo: null,
+  selfUpdateManualChecking: false,
+  syncCfg: null,
+  syncPeers: [],
+  pairTarget: null,
+  shelfAnnBookId: null,
+  shelfAnnCache: {},
+  webdavCfg: null,
   confirmFn: null,
   isBusy: false,
   pollTimer: null,
@@ -2144,9 +2685,10 @@ function persistTab(idx) {
 }
 function loadTabData(idx) {
   if (!S.authenticated) return;
+  if (idx === 0) loadReadingStats(false);
   if (idx === 1) loadBooks();
   if (idx === 2) loadSources();
-  if (idx === 3) { loadWallpapers(); loadFonts(); loadSecuritySettings(); }
+  if (idx === 3) { loadWallpapers(); loadFonts(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); }
 }
 function applyInitialTab() {
   const idx = S.tab;
@@ -2304,7 +2846,7 @@ document.addEventListener('click', (e) => {
     document.getElementById('srcBatchMenu').classList.remove('is-open');
   }
   if (S.tab === 1 && S.shelfSelectedId) {
-    if (!e.target.closest('#shelfMezz') && !e.target.closest('.shelf-item') && !e.target.closest('.modal-backdrop') && !e.target.closest('#recentBookCard') && !e.target.closest('#shelfCoverInput')) {
+    if (!e.target.closest('#shelfMezz') && !e.target.closest('.shelf-item') && !e.target.closest('.modal-backdrop') && !e.target.closest('#recentBookCard') && !e.target.closest('#statsRankList') && !e.target.closest('#shelfCoverInput')) {
       closeShelfMezzanine();
     }
   }
@@ -2389,10 +2931,21 @@ function syncRunningLockUI(running) {
     rbBtn.disabled = running || !(CSEL.backupSelect?.options?.length);
     rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
   }
-  if (S.tab === 1 && S.shelfSelectedId && !S.shelfEditingId) {
-    const mezz = document.getElementById('shelfMezz');
-    const b = S.shelf.find(x => x.id === S.shelfSelectedId);
-    if (mezz && b) mezz.innerHTML = buildShelfMezzHtml(b);
+  ['davCfgSaveApBtn', 'davCfgSaveAllBtn', 'davCfgApplyBoxBtn'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = running;
+  });
+  const mezz = document.getElementById('shelfMezz');
+  if (mezz) {
+    mezz.querySelectorAll('[data-lock-title]').forEach(btn => {
+      btn.disabled = running;
+      btn.title = running ? '开源阅读运行中，已锁定' : btn.dataset.lockTitle;
+    });
+    const saveBtn = mezz.querySelector('#renameSaveBtn');
+    if (saveBtn) {
+      saveBtn.disabled = running;
+      saveBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '保存';
+    }
   }
 }
 
@@ -2520,7 +3073,7 @@ async function submitPinAuth() {
     applyInitialTab();
     await refreshStatus();
     startPolling();
-    if (S.tab === 3) loadSecuritySettings();
+    if (S.tab === 3) { loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); }
   } catch {
     errEl.textContent = '无法连接 Kindle，请确认在同一局域网';
   } finally {
@@ -2643,11 +3196,15 @@ async function refreshStatus() {
 
     // Hero Device Card
     document.getElementById('devIconWrap').innerHTML = getKindleFamilySvg(d.modelFamily);
-    document.getElementById('devModel').textContent = d.model || d.deviceName || 'Kindle';
+    const modelBase = d.model || d.deviceName || 'Kindle';
+    document.getElementById('devModel').textContent = d.deviceAlias ? `${d.deviceAlias} · ${modelBase}` : modelBase;
     const codeEl = document.getElementById('chipCode');
-    if (d.modelCode) {
+    const codeParts = [];
+    if (d.modelCode) codeParts.push(d.modelCode);
+    if (d.serialTail) codeParts.push(d.serialTail);
+    if (codeParts.length > 0) {
       codeEl.style.display = 'inline-flex';
-      codeEl.textContent = d.modelCode;
+      codeEl.textContent = codeParts.join(' · ');
     } else {
       codeEl.style.display = 'none';
     }
@@ -2713,6 +3270,14 @@ async function refreshStatus() {
     const finCnt = d.finishedCount || 0;
     finEl.textContent = finCnt + ' 本';
     finEl.classList.toggle('is-zero', finCnt === 0);
+
+    const rtSig = `${rt.date || ''}|${rt.todaySec || 0}|${rt.totalSec || 0}|${rt.hasData ? 1 : 0}|${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}`;
+    const pendStrip = document.getElementById('readingSyncPendingStrip');
+    if (pendStrip) pendStrip.classList.toggle('is-open', !!d.pendingReadingFlush);
+    if (!S.readingStats || S.readingStatsSig !== rtSig) {
+      S.readingStatsSig = rtSig;
+      loadReadingStats(false);
+    }
 
     // Recent Book Strip
     const rb = d.recentBook;
@@ -2785,9 +3350,13 @@ async function refreshStatus() {
       setCSelectOptions('backupSelect', [], '', null);
     }
     syncRunningLockUI(!!d.legadoRunning);
-    if (prevRunning !== !!d.legadoRunning && S.tab === 1 && S.shelfSelectedId && S.shelfEditingId) {
-      const saveBtn = document.getElementById('renameSaveBtn');
-      if (saveBtn) saveBtn.disabled = !!d.legadoRunning;
+    if (!S.selfUpdateManualChecking) {
+      if (d.selfUpdate?.result) {
+        applySelfUpdateResult(d.selfUpdate.result, false);
+      } else {
+        const dot = document.getElementById('navUpdateDot');
+        if (dot) dot.classList.remove('is-on');
+      }
     }
   } catch {
     S.online = false;
@@ -2811,20 +3380,349 @@ async function retryConnection() {
   }
 }
 
-async function openRecentInShelf() {
-  const rb = S.status?.recentBook;
-  if (!rb || !rb.id) return;
+function openBookInShelfById(bookId) {
+  if (!bookId) return;
   S.shelfFilter = 'all';
   document.getElementById('shelfSearch').value = '';
   syncClearBtn('shelfSearch', 'shelfSearchClear');
   document.getElementById('shelfSegInd').style.transform = 'translateX(0%)';
   document.querySelectorAll('#shelfFilterSeg button').forEach((b, i) => b.classList.toggle('active', i === 0));
-  S.shelfSelectedId = rb.id;
+  S.shelfSelectedId = bookId;
   S.shelfEditingId = null;
   S.shelfJumpToSelected = true;
   S.shelfScrollToSelected = true;
   if (S.tab === 1) renderShelf();
   else switchTab(1);
+}
+
+async function openRecentInShelf() {
+  const rb = S.status?.recentBook;
+  if (!rb || !rb.id) return;
+  openBookInShelfById(rb.id);
+}
+
+/* Reading Stats (Heatmap, Trend Chart, Top 10 Books) */
+let _statsReqLock = false;
+async function loadReadingStats(force) {
+  if (!S.authenticated) return;
+  if (_statsReqLock && !force) return;
+  _statsReqLock = true;
+  try {
+    const r = await fetch('/api/reading-stats', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data || !data.ok) return;
+    S.readingStats = data;
+    renderReadingStatsCard();
+  } catch {
+  } finally {
+    _statsReqLock = false;
+  }
+}
+
+function parseYmdLocal(ymd) {
+  if (!ymd || ymd.length !== 8) return null;
+  return new Date(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)));
+}
+
+function fmtYmdDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}${m}${day}`;
+}
+
+function fmtYmdHuman(ymd) {
+  if (!ymd || ymd.length !== 8) return '-';
+  const dt = parseYmdLocal(ymd);
+  const wds = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)} ${dt ? wds[dt.getDay()] : ''}`;
+}
+
+function heatmapLevel(sec) {
+  if (!sec || sec <= 0) return 0;
+  if (sec < 900) return 1;
+  if (sec < 2700) return 2;
+  if (sec < 5400) return 3;
+  return 4;
+}
+
+function renderReadingStatsCard() {
+  const card = document.getElementById('readingStatsCard');
+  const d = S.readingStats;
+  if (!card || !d) return;
+  card.style.display = 'flex';
+
+  const badges = [];
+  if (d.currentStreak > 0) badges.push(`<span class="chip ok sm">连续 ${d.currentStreak} 天</span>`);
+  if (d.activeDays > 0) badges.push(`<span class="chip sm">活跃 ${d.activeDays} 天</span>`);
+  document.getElementById('statsBadges').innerHTML = badges.join('');
+
+  const setKpi = (id, text, zero) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('is-zero', !!zero);
+  };
+  setKpi('stWeek', fmtReadingTime(d.weekSec), !(d.weekSec > 0));
+  setKpi('stMonth', fmtReadingTime(d.monthSec), !(d.monthSec > 0));
+  setKpi('stAvg', fmtReadingTime(d.avgDailySec), !(d.avgDailySec > 0));
+  setKpi('stStreak', (d.longestStreak || 0) + ' 天', !(d.longestStreak > 0));
+
+  const noticeEl = document.getElementById('statsNotice');
+  const richBody = document.getElementById('statsRichBody');
+
+  if (!d.hasData || d.format === 'none') {
+    noticeEl.style.display = 'flex';
+    noticeEl.textContent = '暂无阅读时长统计，在开源阅读中打开任意书籍阅读后将自动记录。';
+    richBody.style.display = 'none';
+    return;
+  }
+  if (d.format === 'v1') {
+    noticeEl.style.display = 'flex';
+    noticeEl.textContent = '当前开源阅读为 0.2.0 统计格式，升级至开源阅读 0.3.0 后可解锁半年热力图、趋势图与单本排行。';
+    richBody.style.display = 'none';
+    return;
+  }
+
+  noticeEl.style.display = 'none';
+  richBody.style.display = 'flex';
+
+  renderStatsHeatmap(d);
+  renderStatsBarChart(d);
+  renderStatsRank(d);
+}
+
+function renderStatsHeatmap(d) {
+  const dailyMap = {};
+  (d.daily || []).forEach(it => { dailyMap[it.date] = it.sec || 0; });
+  const todayStr = d.today || fmtYmdDate(new Date());
+  const today = parseYmdLocal(todayStr) || new Date();
+
+  const todayDowMon0 = (today.getDay() + 6) % 7;
+  const endSunday = new Date(today);
+  endSunday.setDate(today.getDate() + (6 - todayDowMon0));
+  const startMonday = new Date(endSunday);
+  startMonday.setDate(endSunday.getDate() - (26 * 7 - 1));
+
+  let monthHtml = '';
+  let colsHtml = '';
+  let prevMonth = -1;
+  let totalHalfYear = 0;
+  let activeHalfYear = 0;
+
+  for (let w = 0; w < 26; w++) {
+    const colStart = new Date(startMonday);
+    colStart.setDate(startMonday.getDate() + w * 7);
+    let colCells = '';
+    let monthLabel = '';
+    for (let row = 0; row < 7; row++) {
+      const cellDt = new Date(colStart);
+      cellDt.setDate(colStart.getDate() + row);
+      const ymd = fmtYmdDate(cellDt);
+      if (row === 0 || cellDt.getDate() === 1) {
+        const m = cellDt.getMonth() + 1;
+        if (m !== prevMonth && cellDt <= today && !monthLabel) {
+          monthLabel = `${m}月`;
+          prevMonth = m;
+        }
+      }
+      const isFuture = cellDt > today;
+      const sec = isFuture ? 0 : (dailyMap[ymd] || 0);
+      if (!isFuture) {
+        totalHalfYear += sec;
+        if (sec > 0) activeHalfYear++;
+      }
+      const lv = isFuture ? 0 : heatmapLevel(sec);
+      const selCls = S.hmSelectedDate === ymd ? ' is-selected' : '';
+      const todCls = ymd === todayStr ? ' is-today' : '';
+      const futCls = isFuture ? ' is-future' : '';
+      colCells += `<button type="button" class="hm-cell${futCls}${todCls}${selCls}" data-date="${ymd}" data-sec="${sec}" data-lv="${lv}" title="${ymd} · ${fmtReadingTime(sec)}" onmouseenter="previewHeatmapDay('${ymd}', ${sec})" onclick="selectHeatmapDay('${ymd}', ${sec})"></button>`;
+    }
+    monthHtml += `<div class="hm-month">${monthLabel}</div>`;
+    colsHtml += `<div class="hm-col">${colCells}</div>`;
+  }
+
+  document.getElementById('hmMonths').innerHTML = monthHtml;
+  document.getElementById('hmCols').innerHTML = colsHtml;
+  document.getElementById('hmSummary').textContent = `近半年累计 ${fmtReadingTime(totalHalfYear)} · 活跃 ${activeHalfYear} 天`;
+
+  const initDate = S.hmSelectedDate && dailyMap[S.hmSelectedDate] !== undefined ? S.hmSelectedDate : todayStr;
+  previewHeatmapDay(initDate, dailyMap[initDate] || 0);
+
+  const sc = document.getElementById('hmScroll');
+  if (sc && !sc.dataset.inited) {
+    sc.dataset.inited = '1';
+    requestAnimationFrame(() => { sc.scrollLeft = sc.scrollWidth; });
+  }
+}
+
+function previewHeatmapDay(ymd, sec) {
+  const el = document.getElementById('hmReadout');
+  if (!el) return;
+  el.innerHTML = `<strong>${fmtYmdHuman(ymd)}</strong> · ${sec > 0 ? fmtReadingTime(sec) : '未记录阅读'}`;
+}
+
+function selectHeatmapDay(ymd, sec) {
+  S.hmSelectedDate = ymd;
+  document.querySelectorAll('#hmCols .hm-cell.is-selected').forEach(c => c.classList.remove('is-selected'));
+  const target = document.querySelector(`#hmCols .hm-cell[data-date="${ymd}"]`);
+  if (target) target.classList.add('is-selected');
+  previewHeatmapDay(ymd, sec);
+}
+
+function switchStatsChartMode(mode, idx) {
+  S.statsChartMode = mode;
+  S.chartSelectedIdx = -1;
+  document.getElementById('statsChartInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#statsChartSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  if (S.readingStats) renderStatsBarChart(S.readingStats);
+}
+
+function buildChartBuckets(d, mode) {
+  const dailyMap = {};
+  (d.daily || []).forEach(it => { dailyMap[it.date] = it.sec || 0; });
+  const todayStr = d.today || fmtYmdDate(new Date());
+  const today = parseYmdLocal(todayStr) || new Date();
+  const buckets = [];
+
+  if (mode === 'week') {
+    for (let i = 6; i >= 0; i--) {
+      const dt = new Date(today);
+      dt.setDate(today.getDate() - i);
+      const ymd = fmtYmdDate(dt);
+      const lbl = i === 0 ? '今日' : `${dt.getMonth() + 1}/${dt.getDate()}`;
+      buckets.push({ label: lbl, title: fmtYmdHuman(ymd), sec: dailyMap[ymd] || 0 });
+    }
+  } else if (mode === 'month') {
+    for (let i = 29; i >= 0; i--) {
+      const dt = new Date(today);
+      dt.setDate(today.getDate() - i);
+      const ymd = fmtYmdDate(dt);
+      const idx = 29 - i;
+      const showLbl = idx === 0 || idx === 29 || idx % 5 === 0;
+      buckets.push({
+        label: showLbl ? `${dt.getMonth() + 1}/${dt.getDate()}` : '',
+        title: fmtYmdHuman(ymd),
+        sec: dailyMap[ymd] || 0
+      });
+    }
+  } else if (mode === 'year') {
+    const monthTotals = {};
+    (d.daily || []).forEach(it => {
+      if (it.date && it.date.length >= 6) {
+        const ym = it.date.slice(0, 6);
+        monthTotals[ym] = (monthTotals[ym] || 0) + (it.sec || 0);
+      }
+    });
+    for (let i = 11; i >= 0; i--) {
+      const dt = new Date(today.getFullYear(), today.getMonth() - i, 1);
+      const ym = `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      buckets.push({
+        label: `${dt.getMonth() + 1}月`,
+        title: `${dt.getFullYear()}年${dt.getMonth() + 1}月`,
+        sec: monthTotals[ym] || 0
+      });
+    }
+  } else {
+    const ys = (d.years || []).slice(-10);
+    if (!ys.length) {
+      buckets.push({ label: String(today.getFullYear()), title: `${today.getFullYear()}年`, sec: d.totalSec || 0 });
+    } else {
+      ys.forEach(y => {
+        buckets.push({ label: `${y.year}`, title: `${y.year}年`, sec: y.sec || 0 });
+      });
+    }
+  }
+  return buckets;
+}
+
+let _lastChartBuckets = [];
+function renderStatsBarChart(d) {
+  const buckets = buildChartBuckets(d, S.statsChartMode);
+  _lastChartBuckets = buckets;
+  const maxSec = Math.max(1, ...buckets.map(b => b.sec));
+  const sumSec = buckets.reduce((a, b) => a + b.sec, 0);
+  const barsEl = document.getElementById('chartBars');
+  barsEl.classList.toggle('is-wide', buckets.length <= 12);
+
+  const defIdx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < buckets.length ? S.chartSelectedIdx : buckets.length - 1;
+  barsEl.innerHTML = buckets.map((b, i) => {
+    const pct = b.sec > 0 ? Math.max(6, Math.round((b.sec / maxSec) * 100)) : 3;
+    const zeroCls = b.sec > 0 ? '' : ' is-zero';
+    const selCls = i === defIdx ? ' is-selected' : '';
+    return `<div class="chart-col${selCls}" data-idx="${i}" title="${esc(b.title)} · ${fmtReadingTime(b.sec)}" onmouseenter="previewStatsBar(${i})" onclick="selectStatsBar(${i})">
+      <div class="chart-bar-wrap"><div class="chart-bar${zeroCls}" style="height:${pct}%"></div></div>
+      <div class="chart-lbl">${esc(b.label)}</div>
+    </div>`;
+  }).join('');
+
+  updateChartReadout(defIdx, sumSec);
+}
+
+function updateChartReadout(idx, sumSec) {
+  const ro = document.getElementById('chartReadout');
+  const b = _lastChartBuckets[idx];
+  if (!ro || !b) return;
+  const peak = _lastChartBuckets.reduce((m, x) => x.sec > m ? x.sec : m, 0);
+  const tot = sumSec !== undefined ? sumSec : _lastChartBuckets.reduce((a, x) => a + x.sec, 0);
+  ro.innerHTML = `<span><strong>${esc(b.title)}</strong> · ${b.sec > 0 ? fmtReadingTime(b.sec) : '0 分钟'}</span><span>区间合计 ${fmtReadingTime(tot)}${peak > 0 ? ' · 峰值 ' + fmtReadingTime(peak) : ''}</span>`;
+}
+
+function previewStatsBar(idx) {
+  updateChartReadout(idx);
+}
+
+function selectStatsBar(idx) {
+  S.chartSelectedIdx = idx;
+  document.querySelectorAll('#chartBars .chart-col.is-selected').forEach(el => el.classList.remove('is-selected'));
+  const target = document.querySelector(`#chartBars .chart-col[data-idx="${idx}"]`);
+  if (target) target.classList.add('is-selected');
+  updateChartReadout(idx);
+}
+
+function switchStatsRankMode(mode, idx) {
+  S.statsRankMode = mode;
+  document.getElementById('statsRankInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#statsRankSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  if (S.readingStats) renderStatsRank(S.readingStats);
+}
+
+function renderStatsRank(d) {
+  const listEl = document.getElementById('statsRankList');
+  if (!listEl) return;
+  const isRecent = S.statsRankMode === 'recent';
+  const items = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
+  if (!items.length) {
+    listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近 30 天暂无单本阅读记录' : '暂无单本阅读排行数据'}</div>`;
+    return;
+  }
+  const maxSec = Math.max(1, ...items.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
+  listEl.innerHTML = items.map((b, idx) => {
+    const val = isRecent ? (b.recentSec || 0) : (b.totalSec || 0);
+    const pct = val > 0 ? Math.max(4, Math.round((val / maxSec) * 100)) : 0;
+    const coverHtml = b.hasCover && b.coverFile
+      ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
+      : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
+    const subParts = [];
+    if (b.author) subParts.push(b.author);
+    if (b.activeDays > 0) subParts.push(`读过 ${b.activeDays} 天`);
+    if (b.lastDate && b.lastDate.length === 8) subParts.push(`最近 ${b.lastDate.slice(4, 6)}-${b.lastDate.slice(6, 8)}`);
+    const clickAttr = b.inShelf ? ` data-book-id="${esc(b.id)}" onclick="openBookInShelfById(this.dataset.bookId)" title="在书架中定位此书"` : '';
+    const arrowHtml = b.inShelf ? '<svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>' : '';
+    return `<div class="rank-item${b.inShelf ? ' is-clickable' : ''}"${clickAttr}>
+      <span class="rank-no${idx < 3 ? ' is-top' : ''}">${idx + 1}</span>
+      <div class="rank-cover">${coverHtml}</div>
+      <div class="rank-meta">
+        <div class="rank-name">${esc(b.name || b.id)}</div>
+        <div class="rank-sub">${esc(subParts.join(' · ') || (b.inShelf ? '在书架中' : '已移出书架'))}</div>
+        <div class="rank-bar"><i style="width:${pct}%"></i></div>
+      </div>
+      <span class="rank-dur">${fmtReadingTime(val)}</span>
+      ${arrowHtml}
+    </div>`;
+  }).join('');
 }
 
 function openFinishedInShelf() {
@@ -2860,6 +3758,11 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
     const startT = Date.now();
     const x = new XMLHttpRequest();
     x.open('POST', url);
+    if (opts.headers) {
+      Object.entries(opts.headers).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) x.setRequestHeader(k, String(v));
+      });
+    }
     x.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
       const p = Math.round(e.loaded * 100 / e.total);
@@ -3047,8 +3950,9 @@ function renderShelf() {
         ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
         : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
       const metaParts = [b.author || (b.isLocal ? '本地书籍' : '在线书源')];
-      if (b.chapterIndex > 0 && b.chapterTotal > 0) metaParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} 章`);
+      if (b.chapterIndex > 0 && b.chapterTotal > 0) metaParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} ${b.pageMode ? '页' : '章'}`);
       else if (b.chapterTitle) metaParts.push(b.chapterTitle);
+      if (b.annotationsCount > 0) metaParts.push(`${b.annotationsCount} 标注`);
       const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}" style="flex-shrink:0">${b.isLocal ? '本地' : '在线'}</span>`;
       const finBadgeHtml = b.finished ? `<span class="src-badge is-finished" style="flex-shrink:0">已读完</span>` : '';
       const rowBarHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-row-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
@@ -3118,6 +4022,7 @@ function toggleShelfBook(bookId, ev) {
 
   S.shelfSelectedId = b.id;
   S.shelfEditingId = null;
+  S.shelfAnnBookId = null;
 
   const grid = document.getElementById('shelfGrid');
   grid.querySelectorAll('.shelf-item').forEach(el => {
@@ -3184,6 +4089,7 @@ function updateShelfMezzArrow() {
 function closeShelfMezzanine() {
   S.shelfSelectedId = null;
   S.shelfEditingId = null;
+  S.shelfAnnBookId = null;
   const grid = document.getElementById('shelfGrid');
   const mezz = grid?.querySelector('.shelf-mezz');
   if (mezz) mezz.remove();
@@ -3199,7 +4105,7 @@ function buildShelfMezzHtml(b) {
   if (b.finished) progParts.push('已读完');
   else if (b.progressPct > 0) progParts.push(`已读 ${b.progressPct}%`);
   if (b.chapterIndex > 0 && b.chapterTotal > 0) {
-    progParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} 章`);
+    progParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} ${b.pageMode ? '页' : '章'}`);
   }
   if (b.chapterTitle) progParts.push(b.chapterTitle);
   if (progParts.length > 0) {
@@ -3240,21 +4146,132 @@ function buildShelfMezzHtml(b) {
 
   const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}">${b.isLocal ? '本地' : '在线'}</span>`;
   const finMezzBadge = b.finished ? '<span class="src-badge is-finished">已读完</span>' : '';
+  const annBadge = b.annotationsCount > 0 ? `<span class="chip sm" style="cursor:pointer" onclick="toggleShelfAnnotations('${esc(b.id)}')">${b.annotationsCount} 条标注</span>` : '';
   const dlHtml = b.hasLocalFile
     ? `<a class="mezz-ic-btn" href="/api/shelf/download?id=${encodeURIComponent(b.id)}" title="下载原书"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>`
     : '';
-  const coverBtnHtml = `<button class="mezz-ic-btn" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()"><svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>`;
-  const editBtnHtml = `<button class="mezz-ic-btn" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="编辑书名与作者"'} onclick="startBookRename()"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>`;
-  const delBtnHtml = `<button class="mezz-ic-btn del" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="从书架移除"'} onclick="confirmDeleteShelfBook()"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`;
+  const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看书签、划线与笔记" onclick="toggleShelfAnnotations('${esc(b.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>`;
+  const coverBtnHtml = `<button class="mezz-ic-btn" data-lock-title="更换封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()"><svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>`;
+  const editBtnHtml = `<button class="mezz-ic-btn" data-lock-title="编辑书名与作者" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="编辑书名与作者"'} onclick="startBookRename()"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>`;
+  const delBtnHtml = `<button class="mezz-ic-btn del" data-lock-title="从书架移除" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="从书架移除"'} onclick="confirmDeleteShelfBook()"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`;
 
   return `<div class="mezz-eyebrow">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${badgeHtml}${finMezzBadge}</div>
-      <div class="mezz-actions">${dlHtml}${coverBtnHtml}${editBtnHtml}${delBtnHtml}</div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${badgeHtml}${finMezzBadge}${annBadge}</div>
+      <div class="mezz-actions">${annBtnHtml}${dlHtml}${coverBtnHtml}${editBtnHtml}${delBtnHtml}</div>
     </div>
     <div class="mezz-title">${esc(b.name || '-')}</div>
     <div class="mezz-author">${esc(b.author || '未知作者')}</div>
     ${progHtml}
-    ${quoteHtml}`;
+    ${quoteHtml}
+    ${buildShelfAnnPanelHtml(b.id)}`;
+}
+
+function buildShelfAnnContentHtml(bookId) {
+  const data = S.shelfAnnCache[bookId];
+  if (!data) {
+    return `<div class="ann-stats">正在加载书签与笔记…</div>`;
+  }
+  const summary = data.total > 0
+    ? `共 ${data.total} 条（笔记 ${data.notes || 0} · 划线 ${data.highlights || 0} · 书签 ${data.bookmarks || 0}）`
+    : '暂无书签、划线或笔记';
+  const toolbar = `<div class="ann-toolbar">
+    <button class="btn btn-soft btn-xs" type="button" onclick="copyShelfAnnotationsMd('${esc(bookId)}')">复制 Markdown</button>
+    <a class="btn btn-soft btn-xs" href="/api/shelf/annotations?id=${encodeURIComponent(bookId)}&format=md">导出 MD</a>
+    <a class="btn btn-soft btn-xs" href="/api/shelf/annotations?id=${encodeURIComponent(bookId)}&format=json">导出 JSON</a>
+  </div>`;
+  const listHtml = (data.items || []).map(it => {
+    const kindLbl = it.kind === 'note' ? '笔记' : (it.kind === 'highlight' ? '划线' : '书签');
+    const loc = it.chapterTitle || (it.page > 0 ? `第 ${it.page} 页` : '');
+    return `<div class="ann-item">
+      <div class="ann-meta">
+        <span class="chip sm">${kindLbl}</span>
+        ${loc ? `<span>${esc(loc)}</span>` : ''}
+      </div>
+      ${it.quote ? `<div class="ann-quote">${esc(it.quote)}</div>` : ''}
+      ${it.note ? `<div class="ann-note">${esc(it.note)}</div>` : ''}
+    </div>`;
+  }).join('');
+  return `<div class="ann-head"><span class="ann-stats">${summary}</span>${data.total > 0 ? toolbar : ''}</div>
+    ${listHtml ? `<div class="ann-list">${listHtml}</div>` : ''}`;
+}
+
+function buildShelfAnnPanelHtml(bookId) {
+  const isOpen = S.shelfAnnBookId === bookId;
+  return `<div class="ann-collapse${isOpen ? ' is-open' : ''}" id="shelfAnnCollapse" data-book-id="${esc(bookId)}">
+    <div class="ann-collapse-inner">
+      <div class="ann-panel" id="shelfAnnPanel">${isOpen ? buildShelfAnnContentHtml(bookId) : ''}</div>
+    </div>
+  </div>`;
+}
+
+let _annCollapseTimer = null;
+async function toggleShelfAnnotations(bookId) {
+  const collapse = document.getElementById('shelfAnnCollapse');
+  const panel = document.getElementById('shelfAnnPanel');
+  const btn = document.getElementById('shelfAnnBtn');
+
+  if (S.shelfAnnBookId === bookId) {
+    S.shelfAnnBookId = null;
+    if (btn) btn.classList.remove('is-on');
+    if (collapse) {
+      collapse.classList.remove('is-open');
+      if (_annCollapseTimer) clearTimeout(_annCollapseTimer);
+      _annCollapseTimer = setTimeout(() => {
+        _annCollapseTimer = null;
+        if (S.shelfAnnBookId !== bookId && collapse && !collapse.classList.contains('is-open') && panel) {
+          panel.innerHTML = '';
+        }
+      }, 300);
+    }
+    return;
+  }
+
+  if (_annCollapseTimer) { clearTimeout(_annCollapseTimer); _annCollapseTimer = null; }
+  S.shelfAnnBookId = bookId;
+  if (btn) btn.classList.add('is-on');
+
+  const prevCached = S.shelfAnnCache[bookId];
+  if (panel) panel.innerHTML = buildShelfAnnContentHtml(bookId);
+  if (collapse) {
+    void collapse.offsetHeight;
+    requestAnimationFrame(() => {
+      if (S.shelfAnnBookId === bookId && collapse.dataset.bookId === bookId) {
+        collapse.classList.add('is-open');
+      }
+    });
+  }
+
+  try {
+    const r = await fetch('/api/shelf/annotations?id=' + encodeURIComponent(bookId), { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '读取标注失败');
+    const changed = !prevCached || JSON.stringify(prevCached) !== JSON.stringify(d);
+    S.shelfAnnCache[bookId] = d;
+    if (S.shelfAnnBookId === bookId && S.shelfSelectedId === bookId && changed) {
+      const curPanel = document.getElementById('shelfAnnPanel');
+      if (curPanel) {
+        const oldList = curPanel.querySelector('.ann-list');
+        const prevScrollTop = oldList ? oldList.scrollTop : 0;
+        curPanel.innerHTML = buildShelfAnnContentHtml(bookId);
+        const newList = curPanel.querySelector('.ann-list');
+        if (newList && prevScrollTop > 0) newList.scrollTop = prevScrollTop;
+      }
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function copyShelfAnnotationsMd(bookId) {
+  try {
+    const r = await fetch('/api/shelf/annotations?id=' + encodeURIComponent(bookId) + '&format=md', { cache: 'no-store' });
+    if (!r.ok) throw new Error('获取 Markdown 失败');
+    const txt = await r.text();
+    await copyText(txt, '已复制 Markdown 标注笔记');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
 }
 
 function syncClearBtn(inputId, btnId) {
@@ -3494,31 +4511,87 @@ async function loadBooks() {
   }
 }
 
+function getLegadoBookLimit(name) {
+  const low = String(name || '').trim().toLowerCase();
+  if (low.endsWith('.fb2.zip')) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
+  const dot = low.lastIndexOf('.');
+  const ext = dot >= 0 ? low.slice(dot) : '';
+  if (ext === '.epub' || ext === '.pdf' || ext === '.cbz') return { maxBytes: 4 * 1024 * 1024 * 1024 - 1, mult: 2 };
+  if (ext === '.mobi' || ext === '.azw3') return { maxBytes: 32 * 1024 * 1024, mult: 3 };
+  if (['.txt', '.fb2', '.fbz', '.html', '.htm', '.docx', '.rtf'].includes(ext)) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
+  return null;
+}
+
+function hideBookImportSummary() {
+  const box = document.getElementById('bookImportSummary');
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+}
+
+function renderBookImportSummary(items) {
+  const box = document.getElementById('bookImportSummary');
+  if (!box) return;
+  if (!items || !items.length) { hideBookImportSummary(); return; }
+  const rowsHtml = items.map(it => {
+    const cls = it.status === 'failed' ? 'is-err' : (it.status === 'unchanged' || it.status === 'skipped' || it.status === 'pending' ? 'is-warn' : 'is-ok');
+    const msg = it.reason || (it.status === 'unchanged' ? '已在书架中' : (it.status === 'pending' ? '已放入待导入书箱' : '已加入书架'));
+    return `<div class="import-item ${cls}">
+      <span class="import-item-name" title="${esc(it.name)}">${esc(it.name || '未知文件')}</span>
+      <span class="import-item-msg">${esc(msg)}</span>
+    </div>`;
+  }).join('');
+  box.innerHTML = `<div class="import-summary-head">
+      <span>传书与导入结果（${items.length} 本）</span>
+      <button class="btn btn-soft btn-xs" type="button" onclick="hideBookImportSummary()">收起</button>
+    </div>
+    <div class="import-summary-list">${rowsHtml}</div>`;
+  box.style.display = 'flex';
+}
+
 async function handleBookFiles(files) {
   if (!files?.length || S.isBusy) return;
   S.isBusy = true;
   const arr = Array.from(files);
   let uploadedCount = 0;
   let failedNames = [];
+  const outcomes = [];
+  const uploadedNames = [];
+  const freeBytes = S.status?.freeBytes || 0;
   const wrap = document.getElementById('bookProgWrap');
   const nameEl = document.getElementById('bookProgName');
   const pctEl = document.getElementById('bookProgPct');
   const barEl = document.getElementById('bookProgBar');
   const trackEl = document.getElementById('bookProgTrack');
+  hideBookImportSummary();
   try {
     for (let i = 0; i < arr.length; i++) {
       const f = arr[i];
+      const lim = getLegadoBookLimit(f.name);
+      if (lim) {
+        if (f.size > lim.maxBytes) {
+          failedNames.push(f.name);
+          outcomes.push({ name: f.name, status: 'failed', reason: `超过单文件上限 (${fmtBytes(lim.maxBytes)})` });
+          continue;
+        }
+        const need = f.size * lim.mult + 16 * 1024 * 1024;
+        if (freeBytes > 0 && freeBytes < need) {
+          failedNames.push(f.name);
+          outcomes.push({ name: f.name, status: 'failed', reason: `空间不足（需 ${fmtBytes(need)}，剩余 ${fmtBytes(freeBytes)}）` });
+          continue;
+        }
+      }
       const label = arr.length > 1 ? `(${i + 1}/${arr.length}) ${f.name}` : f.name;
       try {
         await xhrPost(
-          '/api/books?target=legado&autoImport=0',
+          '/api/books?target=legado&autoImport=0&filename=' + encodeURIComponent(f.name),
           f,
           'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar',
-          { displayName: label }
+          { displayName: label, headers: { 'X-File-Size': String(f.size) } }
         );
         uploadedCount++;
-      } catch {
+        uploadedNames.push(f.name);
+      } catch (e) {
         failedNames.push(f.name);
+        outcomes.push({ name: f.name, status: 'failed', reason: e?.message || '上传失败' });
       }
     }
 
@@ -3538,10 +4611,20 @@ async function handleBookFiles(files) {
       trackEl.classList.remove('is-indeterminate');
       wrap.classList.remove('is-open');
 
+      if (importRes?.items?.length) {
+        importRes.items.forEach(it => outcomes.push(it));
+      } else if (importRes && importRes.autoImported) {
+        const st = (importRes.importedCount || 0) === 0 && (importRes.unchangedCount || 0) > 0 ? 'unchanged' : 'imported';
+        uploadedNames.forEach(nm => outcomes.push({ name: nm, status: st }));
+      } else {
+        const rs = importRes?.fallbackReason || '已放入待导入书箱';
+        uploadedNames.forEach(nm => outcomes.push({ name: nm, status: 'pending', reason: rs }));
+      }
+
       const warnEl = document.getElementById('inboxWarn');
       if (importRes && importRes.autoImported) {
         warnEl.classList.remove('is-open');
-        const failSuffix = failedNames.length ? `（${failedNames.length} 本上传失败）` : '';
+        const failSuffix = failedNames.length ? `（${failedNames.length} 本失败）` : '';
         if ((importRes.importedCount || 0) > 0) {
           toast(`已自动解析并加入书架 (${importRes.importedCount} 本)${failSuffix}`, failedNames.length ? 'warn' : 'ok');
         } else if ((importRes.unchangedCount || 0) > 0) {
@@ -3555,9 +4638,13 @@ async function handleBookFiles(files) {
         warnEl.classList.add('is-open');
         toast(failedNames.length ? `部分上传失败 (${failedNames.length} 本)，其余已放入书箱` : reason, 'warn');
       }
+      if (arr.length > 1 || failedNames.length > 0 || importRes?.items?.length) {
+        renderBookImportSummary(outcomes);
+      }
       await Promise.all([loadBooks(), refreshStatus()]);
     } else if (failedNames.length) {
-      toast(`上传失败：${failedNames[0]}`, 'err');
+      renderBookImportSummary(outcomes);
+      toast(`${failedNames[0]}：${outcomes[0]?.reason || '上传失败'}`, 'err');
     }
   } finally {
     trackEl.classList.remove('is-indeterminate');
@@ -3675,12 +4762,25 @@ function updateSourceCountText() {
   el.textContent = `(${en}/${S.sources.length})`;
 }
 
+function updateSourceSizeWarning(msg) {
+  const warn = document.getElementById('srcSizeWarn');
+  const txt = document.getElementById('srcSizeWarnText');
+  if (!warn || !txt) return;
+  if (msg) {
+    txt.textContent = msg;
+    warn.classList.add('is-open');
+  } else {
+    warn.classList.remove('is-open');
+  }
+}
+
 async function loadSources() {
   const r = await fetch('/api/sources', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.sources = d.items || [];
+  updateSourceSizeWarning(d.sizeWarning || '');
   updateSourceCountText();
   setCSelectValue('srcPageSize', String(S.srcPageSize));
   syncSourceGroupSelect();
@@ -3744,6 +4844,7 @@ function renderSources() {
         <div class="src-top">
           <div class="list-name">${esc(it.name || it.url)}</div>
           ${it.group ? `<span class="chip sm">${esc(it.group)}</span>` : ''}
+          ${it.hasReview ? '<span class="chip sm">章评</span>' : ''}
         </div>
         <div class="src-sub" onclick="copySourceUrl(${it.index})" title="${esc(subText)}">${esc(subText)}</div>
       </div>
@@ -3792,7 +4893,9 @@ async function handleSourceFile(files) {
     const r = await fetch('/api/sources?mode=' + S.srcMode, { method: 'POST', body: fd });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
-    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}）`, 'ok');
+    const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
+    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`, d.sizeWarning ? 'warn' : 'ok');
+    updateSourceSizeWarning(d.sizeWarning || '');
     S.srcPage = 1;
     loadSources(); refreshStatus();
   } catch (e) { toast(e.message, 'err'); }
@@ -3845,7 +4948,9 @@ async function submitSrcTextImport() {
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
     closeModal('srcTextModal');
     document.getElementById('srcTextInput').value = '';
-    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}）`, 'ok');
+    const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
+    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`, d.sizeWarning ? 'warn' : 'ok');
+    updateSourceSizeWarning(d.sizeWarning || '');
     S.srcPage = 1;
     loadSources(); refreshStatus();
   } catch (e) {
@@ -3909,7 +5014,7 @@ function formatReleaseNotes(raw) {
   return out.join('');
 }
 
-async function checkSelfUpdate() {
+function applySelfUpdateResult(d, showToast) {
   const checkBtn = document.getElementById('selfCheckBtn');
   const recheckBtn = document.getElementById('selfRecheckBtn');
   const remoteBtn = document.getElementById('selfRemoteBtn');
@@ -3918,7 +5023,55 @@ async function checkSelfUpdate() {
   const titleEl = document.getElementById('selfUpTitle');
   const metaEl = document.getElementById('selfUpMeta');
   const notesEl = document.getElementById('selfUpNotes');
+  const navDot = document.getElementById('navUpdateDot');
 
+  S.selfUpdateInfo = d || null;
+  const hasRemoteUpdate = !!(d && d.hasUpdate && d.downloadUrl);
+  if (navDot) navDot.classList.toggle('is-on', hasRemoteUpdate);
+
+  if (hasRemoteUpdate) {
+    latestChip.style.display = 'none';
+    checkBtn.style.display = 'none';
+    recheckBtn.style.display = 'inline-grid';
+    remoteBtn.style.display = 'inline-flex';
+    box.classList.add('is-open');
+    titleEl.textContent = 'v' + d.latestVersion + ' 更新内容';
+    if (d.assetSize > 0) {
+      metaEl.style.display = 'inline';
+      metaEl.textContent = fmtBytes(d.assetSize);
+    } else {
+      metaEl.style.display = 'none';
+    }
+    const notesHtml = formatReleaseNotes(d.releaseNotes);
+    if (notesHtml) {
+      notesEl.innerHTML = notesHtml;
+      notesEl.style.display = 'flex';
+    } else {
+      notesEl.innerHTML = '';
+      notesEl.style.display = 'none';
+    }
+  } else {
+    checkBtn.style.display = 'inline-flex';
+    recheckBtn.style.display = 'none';
+    remoteBtn.style.display = 'none';
+    box.classList.remove('is-open');
+    if (d && !d.hasUpdate && d.latestVersion) {
+      latestChip.style.display = 'inline-flex';
+    } else {
+      latestChip.style.display = 'none';
+    }
+    if (showToast && d) {
+      toast(d.message || '当前已是最新版本', d.hasUpdate ? 'warn' : 'ok');
+    }
+  }
+}
+
+async function checkSelfUpdate() {
+  const checkBtn = document.getElementById('selfCheckBtn');
+  const recheckBtn = document.getElementById('selfRecheckBtn');
+  const remoteBtn = document.getElementById('selfRemoteBtn');
+
+  S.selfUpdateManualChecking = true;
   checkBtn.disabled = true;
   checkBtn.textContent = '检查中…';
   recheckBtn.disabled = true;
@@ -3928,43 +5081,11 @@ async function checkSelfUpdate() {
     const r = await fetch('/api/self-update/check', { cache: 'no-store' });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '检查更新失败');
-    S.selfUpdateInfo = d;
-    if (d.hasUpdate && d.downloadUrl) {
-      latestChip.style.display = 'none';
-      checkBtn.style.display = 'none';
-      recheckBtn.style.display = 'inline-grid';
-      remoteBtn.style.display = 'inline-flex';
-      box.classList.add('is-open');
-      titleEl.textContent = 'v' + d.latestVersion + ' 更新内容';
-      if (d.assetSize > 0) {
-        metaEl.style.display = 'inline';
-        metaEl.textContent = fmtBytes(d.assetSize);
-      } else {
-        metaEl.style.display = 'none';
-      }
-      const notesHtml = formatReleaseNotes(d.releaseNotes);
-      if (notesHtml) {
-        notesEl.innerHTML = notesHtml;
-        notesEl.style.display = 'flex';
-      } else {
-        notesEl.innerHTML = '';
-        notesEl.style.display = 'none';
-      }
-    } else {
-      checkBtn.style.display = 'inline-flex';
-      recheckBtn.style.display = 'none';
-      remoteBtn.style.display = 'none';
-      box.classList.remove('is-open');
-      if (!d.hasUpdate && d.latestVersion) {
-        latestChip.style.display = 'inline-flex';
-      } else {
-        latestChip.style.display = 'none';
-      }
-      toast(d.message || '当前已是最新版本', d.hasUpdate ? 'warn' : 'ok');
-    }
+    applySelfUpdateResult(d, true);
   } catch (e) {
     toast(e.message, 'err');
   } finally {
+    S.selfUpdateManualChecking = false;
     checkBtn.disabled = false;
     checkBtn.textContent = '检查更新';
     recheckBtn.disabled = false;
@@ -4309,7 +5430,7 @@ function resetFontSample() {
 }
 function renderFontsList() {
   const box = document.getElementById('fontsList');
-  if (!S.fonts.length) { box.innerHTML = '<div class="empty">暂无字体</div>'; return; }
+  if (!S.fonts.length) { box.innerHTML = '<div class="empty">暂无自定义字体</div>'; return; }
   box.innerHTML = S.fonts.map((it, idx) => {
     const label = it.displayName || fontDisplayInfo(it.name).base;
     const isPrev = S.fontPreviewName === it.name;
@@ -4332,18 +5453,19 @@ function renderFontsList() {
         </div>`;
       }
     }
+    const roleChip = it.roleHint ? `<span class="chip sm">${esc(it.roleHint)}</span>` : '';
     return `<div class="font-row-wrap">
       <div class="list-row">
         <div class="list-main">
           <div class="list-name" title="${esc(it.name)}">${esc(label)}</div>
-          ${it.builtin ? '<span class="chip sm">内置</span>' : ''}
+          ${roleChip}
         </div>
         <div class="row-actions">
           <span class="list-meta">${fmtBytes(it.size)}</span>
           <button class="mini-btn" title="样字预览" onclick="previewFont(${idx})">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
-          ${it.builtin ? '' : `<button class="mini-btn del" title="删除字体" onclick="deleteFont(${idx})"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`}
+          <button class="mini-btn del" title="删除字体" onclick="deleteFont(${idx})"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
         </div>
       </div>${sampleHtml}
     </div>`;
@@ -4385,9 +5507,8 @@ async function loadFonts() {
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.fonts = d.items || [];
-  const customN = S.fonts.filter(x => !x.builtin).length;
   document.getElementById('fontCount').textContent = S.fonts.length + ' 个';
-  restoreAccState('accFont', customN > 0);
+  restoreAccState('accFont', S.fonts.length > 0);
   renderFontsList();
 }
 async function handleFontFile(files) {
@@ -4526,7 +5647,7 @@ function showDropOverlay() {
   const subEl = document.getElementById('dropOverlaySub');
   if (S.tab === 1) {
     titleEl.textContent = '松手上传电子书到开源阅读';
-    subEl.textContent = '支持 TXT · EPUB · AZW3 · MOBI · PDF';
+    subEl.textContent = '支持 TXT · EPUB · MOBI · AZW3 · PDF · CBZ · FB2 · DOCX 等';
   } else if (S.tab === 2) {
     titleEl.textContent = '松手导入 Legado 书源';
     subEl.textContent = '默认以「合并去重」导入 sources.json';
@@ -4558,7 +5679,7 @@ function routeDroppedFiles(files) {
   for (const f of arr) {
     const ext = extOf(f.name);
     const low = (f.name || '').toLowerCase();
-    if (['.txt', '.epub', '.azw3', '.mobi', '.pdf'].includes(ext)) buckets.books.push(f);
+    if (low.endsWith('.fb2.zip') || ['.txt', '.epub', '.azw3', '.mobi', '.pdf', '.fb2', '.fbz', '.html', '.htm', '.docx', '.rtf', '.cbz'].includes(ext)) buckets.books.push(f);
     else if (ext === '.json') buckets.sources.push(f);
     else if (ext === '.ttf' || ext === '.otf') buckets.fonts.push(f);
     else if (ext === '.png' || ext === '.jpg' || ext === '.jpeg') buckets.wallpapers.push(f);
@@ -4660,7 +5781,7 @@ window.addEventListener('keydown', (e) => {
     closeWpCropModal();
     return;
   }
-  for (const id of ['confirmModal', 'qrModal', 'imgModal', 'srcTextModal']) {
+  for (const id of ['confirmModal', 'qrModal', 'imgModal', 'srcTextModal', 'pairPinModal']) {
     if (document.getElementById(id).classList.contains('is-open')) {
       closeModal(id);
       return;
@@ -4754,6 +5875,431 @@ async function bootstrapApp() {
   startPolling();
 }
 bootstrapApp();
+
+/* LAN Sync & WebDav Config Linkage */
+function isLanSyncEnabled() {
+  return !!(S.syncCfg && S.syncCfg.lanSyncEnabled);
+}
+
+function syncWebdavReadonlyState() {
+  const on = isLanSyncEnabled();
+  const sw = document.getElementById('lanSyncSwitch');
+  const body = document.getElementById('lanSyncBody');
+  if (sw) {
+    sw.classList.toggle('is-on', on);
+    sw.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+  if (body) body.classList.toggle('is-open', on);
+
+  const acc = document.getElementById('accWebdavCfg');
+  if (acc) {
+    if (on) {
+      acc.classList.remove('is-open');
+      acc.classList.add('is-readonly');
+    } else {
+      acc.classList.remove('is-readonly');
+    }
+    acc.querySelectorAll('.acc-body input, .acc-body button').forEach(el => {
+      el.disabled = on;
+    });
+  }
+
+  const chip = document.getElementById('webdavCfgChip');
+  if (chip) {
+    if (on) {
+      chip.textContent = '局域网同步中';
+      chip.className = 'chip sm ok';
+    } else if (S.webdavCfg?.configured) {
+      chip.textContent = '已配置';
+      chip.className = 'chip sm ok';
+    } else {
+      chip.textContent = '未配置';
+      chip.className = 'chip sm';
+    }
+  }
+}
+
+function toggleWebdavAcc() {
+  if (isLanSyncEnabled()) {
+    toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDav配置', 'warn');
+    return;
+  }
+  toggleAcc('accWebdavCfg');
+}
+
+async function loadSyncPanel() {
+  await loadSyncConfig();
+  if (isLanSyncEnabled()) {
+    await loadSyncPeers(false);
+  }
+}
+
+async function loadSyncConfig() {
+  try {
+    const r = await fetch('/api/sync/config', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) return;
+    S.syncCfg = d;
+    renderSyncConfig();
+  } catch {}
+}
+
+function renderSyncConfig() {
+  const c = S.syncCfg;
+  if (!c) return;
+  syncWebdavReadonlyState();
+
+  const wrap = document.getElementById('syncReadingContribWrap');
+  const listEl = document.getElementById('syncReadingDevList');
+  const pendBadge = document.getElementById('syncReadingPendingBadge');
+  const devs = c.readingDevices || [];
+  if (wrap && listEl) {
+    if (devs.length > 1) {
+      wrap.style.display = 'flex';
+      if (pendBadge) pendBadge.style.display = c.pendingReadingFlush ? 'inline-flex' : 'none';
+      listEl.innerHTML = devs.map(dv => {
+        const subRaw = [dv.modelCode, dv.serialTail].filter(Boolean).join(' · ');
+        const sub = subRaw && subRaw !== (dv.deviceName || '').trim() ? subRaw : '';
+        return `<div class="sync-dev-row">
+          <div style="min-width:0">
+            <div style="font-weight:600">${esc(dv.deviceName)}${dv.isSelf ? ' <span class="chip sm ok">本机</span>' : ''}</div>
+            ${sub ? `<div style="font-size:11px;color:var(--muted)">${esc(sub)}</div>` : ''}
+          </div>
+          <div style="text-align:right;font-size:12px;white-space:nowrap">
+            <div style="font-weight:600">${fmtReadingTime(dv.totalSec)}</div>
+            <div style="font-size:11px;color:var(--muted)">今日 ${fmtReadingTime(dv.todaySec)}</div>
+          </div>
+        </div>`;
+      }).join('');
+    } else {
+      wrap.style.display = 'none';
+    }
+  }
+}
+
+async function toggleLanSync() {
+  if (S.isBusy) return;
+  const next = !isLanSyncEnabled();
+  S.isBusy = true;
+  try {
+    const r = await fetch('/api/sync/apply-legado-webdav', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next })
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
+    if (S.syncCfg) {
+      S.syncCfg.lanSyncEnabled = !!d.lanSyncEnabled;
+      S.syncCfg.legadoWebdav = d.legadoWebdav;
+    } else {
+      S.syncCfg = { lanSyncEnabled: !!d.lanSyncEnabled, legadoWebdav: d.legadoWebdav, readingDevices: [] };
+    }
+    await loadWebdavConfig();
+    renderSyncConfig();
+    toast(d.message || (next ? '已开启局域网同步' : '已关闭局域网同步'), 'ok');
+    if (next) loadSyncPeers(false);
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+  }
+}
+
+function toggleManualPeerBox() {
+  const box = document.getElementById('syncManualBox');
+  if (!box) return;
+  box.style.display = box.style.display === 'none' ? 'flex' : 'none';
+}
+
+async function loadSyncPeers(showToast) {
+  const btn = document.getElementById('syncScanBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+  try {
+    const r = await fetch('/api/sync/peers', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '扫描失败');
+    S.syncPeers = d.peers || [];
+    renderSyncPeers();
+    if (showToast) {
+      const onlineCnt = S.syncPeers.filter(p => p.online).length;
+      toast(onlineCnt > 0 ? `发现 ${onlineCnt} 台在线 Kindle` : '暂未发现其他在线 Kindle', onlineCnt > 0 ? 'ok' : '');
+    }
+  } catch (e) {
+    if (showToast) toast(e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '扫描'; }
+  }
+}
+
+function renderSyncPeers() {
+  const list = document.getElementById('syncPeersList');
+  if (!list) return;
+  const peers = S.syncPeers || [];
+  const allBtn = document.getElementById('syncAllPeersBtn');
+  const syncableCount = peers.filter(p => p.online && !p.needsPin).length;
+  if (allBtn) allBtn.disabled = syncableCount === 0;
+
+  if (peers.length === 0) {
+    list.innerHTML = '<div class="empty" style="padding:12px 10px">暂无其他 Kindle，请确认对方已开启 LegadoBox 且在同一 Wi-Fi 下</div>';
+    return;
+  }
+  list.innerHTML = peers.map((p, idx) => {
+    const idTag = [p.modelCode, p.serialTail].filter(Boolean).join(' · ');
+    const showIdTag = idTag && idTag !== (p.deviceName || '').trim();
+    const metaParts = [esc(p.ip)];
+    if (p.online) {
+      metaParts.push(`今日 ${fmtReadingTime(p.todaySec)} / 累计 ${fmtReadingTime(p.totalSec)}`);
+    } else if (p.lastSyncStatus) {
+      metaParts.push(esc(p.lastSyncStatus));
+    } else {
+      metaParts.push('离线');
+    }
+
+    let actionHtml = '';
+    if (p.online && p.needsPin) {
+      actionHtml = `<button class="btn btn-xs" type="button" onclick="openPairPeerModal(${idx})">输 PIN 同步</button>`;
+    } else if (p.online) {
+      actionHtml = `<button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
+    } else {
+      actionHtml = `<span class="chip sm">离线</span><button class="btn btn-soft btn-xs" type="button" onclick="removeManualPeer(${idx})">移除</button>`;
+    }
+
+    return `<div class="sync-peer-card">
+      <div class="sync-peer-head">
+        <div class="sync-peer-title">
+          <span class="sync-peer-dot ${p.online ? 'is-on' : ''}"></span>
+          <span class="sync-peer-name">${esc(p.deviceName)}</span>
+          ${showIdTag ? `<span class="chip sm">${esc(idTag)}</span>` : ''}
+        </div>
+        <div class="sync-peer-actions">${actionHtml}</div>
+      </div>
+      <div class="sync-peer-meta">${metaParts.join(' · ')}</div>
+    </div>`;
+  }).join('');
+}
+
+async function addManualPeer() {
+  const ip = (document.getElementById('syncManualIp')?.value || '').trim();
+  const port = parseInt(document.getElementById('syncManualPort')?.value || '9527', 10) || 9527;
+  if (!ip) { toast('请输入对方 Kindle IP', 'warn'); return; }
+  try {
+    const r = await fetch('/api/sync/peers/manual', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip, port })
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '添加失败');
+    toast(`已添加 ${d.peer?.deviceName || ip}`, 'ok');
+    document.getElementById('syncManualIp').value = '';
+    document.getElementById('syncManualBox').style.display = 'none';
+    await loadSyncPeers(false);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+async function removeManualPeer(idx) {
+  const p = S.syncPeers?.[idx];
+  if (!p?.deviceId) return;
+  try {
+    const r = await fetch('/api/sync/peers/manual?deviceId=' + encodeURIComponent(p.deviceId), { method: 'DELETE' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '移除失败');
+    await loadSyncPeers(false);
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function openPairPeerModal(idx) {
+  const p = S.syncPeers?.[idx];
+  if (!p) return;
+  S.pairTarget = { deviceId: p.deviceId, ip: p.ip, port: p.port || 9527, name: p.deviceName };
+  document.getElementById('pairModalTitle').textContent = `验证并同步「${p.deviceName || p.ip}」`;
+  document.getElementById('pairModalDesc').textContent = `输入目标 Kindle 屏幕上显示的 4 位验证码（验证一次后后续免输）。`;
+  const inp = document.getElementById('pairPinInput');
+  inp.value = '';
+  openModal('pairPinModal');
+  setTimeout(() => inp.focus(), 80);
+}
+
+async function submitPairPeer() {
+  if (!S.pairTarget) return;
+  const targetId = S.pairTarget.deviceId;
+  const pin = (document.getElementById('pairPinInput')?.value || '').trim();
+  const btn = document.getElementById('pairPinSubmitBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+  try {
+    const r = await fetch('/api/sync/peers/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ip: S.pairTarget.ip,
+        port: S.pairTarget.port,
+        pin
+      })
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '验证码错误');
+    closeModal('pairPinModal');
+    await executeSyncRun([targetId], 'auto');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '验证并同步'; }
+  }
+}
+
+async function runSyncPeer(idx, direction) {
+  const p = S.syncPeers?.[idx];
+  if (!p?.deviceId) return;
+  await executeSyncRun([p.deviceId], direction, idx);
+}
+
+async function runSyncAllPeers() {
+  await executeSyncRun([], 'auto');
+}
+
+async function executeSyncRun(deviceIds, direction, peerIdx) {
+  const btn = document.getElementById('syncAllPeersBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+  try {
+    const r = await fetch('/api/sync/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceIds, direction })
+    });
+    if (r.status === 401) {
+      if (typeof peerIdx === 'number' && S.syncPeers?.[peerIdx]) {
+        openPairPeerModal(peerIdx);
+        toast('请重新输入对方 4 位验证码', 'warn');
+        return;
+      }
+      const d = await r.json().catch(() => ({}));
+      throw new Error(d.error || '需要输入对方 4 位验证码');
+    }
+    const d = await r.json();
+    if (!r.ok || !d.ok) {
+      const firstErr = d.outcomes?.find(o => !o.ok)?.error;
+      throw new Error(firstErr || d.error || '同步失败');
+    }
+    const okList = (d.outcomes || []).filter(o => o.ok);
+    const msg = okList.length === 1
+      ? `${okList[0].deviceName}：${okList[0].summary}`
+      : `已同步 ${d.syncedPeers} 台 Kindle`;
+    toast(msg, 'ok');
+    await Promise.all([refreshStatus(), loadReadingStats(true), loadSyncPanel()]);
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    if (btn) { btn.textContent = '全部同步'; }
+    renderSyncPeers();
+  }
+}
+
+/* WebDav Config */
+function setSwitchState(id, on) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle('is-on', !!on);
+  el.setAttribute('aria-checked', on ? 'true' : 'false');
+}
+
+function getSwitchState(id) {
+  return document.getElementById(id)?.classList.contains('is-on') || false;
+}
+
+function toggleDavCfgSwitch(id) {
+  if (isLanSyncEnabled()) return;
+  setSwitchState(id, !getSwitchState(id));
+}
+
+async function loadWebdavConfig() {
+  try {
+    const r = await fetch('/api/webdav-config', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) return;
+    S.webdavCfg = d.config;
+    renderWebdavConfig();
+  } catch {}
+}
+
+function renderWebdavConfig() {
+  const c = S.webdavCfg;
+  if (!c) return;
+  const urlInp = document.getElementById('davCfgUrl');
+  if (urlInp && document.activeElement !== urlInp) urlInp.value = c.url || '';
+  const userInp = document.getElementById('davCfgUser');
+  if (userInp && document.activeElement !== userInp) userInp.value = c.username || '';
+  const passInp = document.getElementById('davCfgPass');
+  if (passInp && document.activeElement !== passInp) {
+    passInp.value = '';
+    passInp.placeholder = c.hasPassword ? '已保存密码，留空保持不变' : '请输入密码';
+  }
+  setSwitchState('davCfgAutoSync', !!c.autoSync);
+  setSwitchState('davCfgAllowHttp', !!c.allowHttp);
+
+  const ap = c.androidProgress || {};
+  const apDir = document.getElementById('davCfgApDir');
+  if (apDir && document.activeElement !== apDir) apDir.value = ap.directory || 'legado';
+  const apIndent = document.getElementById('davCfgApIndent');
+  if (apIndent && document.activeElement !== apIndent) apIndent.value = ap.paragraphIndent !== undefined ? ap.paragraphIndent : '\u3000\u3000';
+  setSwitchState('davCfgApTitle', ap.showChapterTitle !== false);
+  setSwitchState('davCfgApImages', !!ap.inlineImages);
+  syncWebdavReadonlyState();
+}
+
+async function saveWebdavConfig() {
+  if (isLanSyncEnabled()) {
+    toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDav配置', 'warn');
+    return;
+  }
+  if (isLegadoLocked()) {
+    toast('开源阅读正在运行，请先退出后再修改 WebDav配置', 'warn');
+    return;
+  }
+  const passVal = document.getElementById('davCfgPass')?.value || '';
+  const payload = {
+    onlyAndroidProgress: false,
+    url: (document.getElementById('davCfgUrl')?.value || '').trim(),
+    username: (document.getElementById('davCfgUser')?.value || '').trim(),
+    password: passVal,
+    keepPassword: passVal === '',
+    autoSync: getSwitchState('davCfgAutoSync'),
+    allowHttp: getSwitchState('davCfgAllowHttp'),
+    androidProgress: {
+      directory: (document.getElementById('davCfgApDir')?.value || '').trim() || 'legado',
+      paragraphIndent: document.getElementById('davCfgApIndent')?.value ?? '\u3000\u3000',
+      showChapterTitle: getSwitchState('davCfgApTitle'),
+      inlineImages: getSwitchState('davCfgApImages')
+    }
+  };
+  try {
+    const r = await fetch('/api/webdav-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '保存失败');
+    S.webdavCfg = d.config;
+    renderWebdavConfig();
+    loadSyncConfig();
+    toast('WebDav配置已保存', 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
 </script>
 </body>
 </html>

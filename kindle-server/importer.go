@@ -12,13 +12,20 @@ import (
 	"strings"
 )
 
+type ImportBookOutcome struct {
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
 type ImportResult struct {
-	AutoImported   bool   `json:"autoImported"`
-	ImportedCount  int    `json:"importedCount,omitempty"`
-	UnchangedCount int    `json:"unchangedCount,omitempty"`
-	FailedCount    int    `json:"failedCount,omitempty"`
-	FallbackReason string `json:"fallbackReason,omitempty"`
-	Detail         string `json:"detail,omitempty"`
+	AutoImported   bool                `json:"autoImported"`
+	ImportedCount  int                 `json:"importedCount,omitempty"`
+	UnchangedCount int                 `json:"unchangedCount,omitempty"`
+	FailedCount    int                 `json:"failedCount,omitempty"`
+	FallbackReason string              `json:"fallbackReason,omitempty"`
+	Detail         string              `json:"detail,omitempty"`
+	Items          []ImportBookOutcome `json:"items,omitempty"`
 }
 
 var runLocalBookImportFn = platformImportLocalBooks
@@ -161,6 +168,7 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 	}
 	unchanged := readStatInt(stats, "unchanged", "skipped")
 	failed := readStatInt(stats, "failed", "errors")
+	items := extractWorkerImportItems(stats, obj)
 
 	if failed > 0 {
 		return ImportResult{
@@ -169,12 +177,14 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 			UnchangedCount: unchanged,
 			FailedCount:    failed,
 			Detail:         jsonLine,
+			Items:          items,
 		}, fmt.Errorf("自动解析有 %d 本失败，文件已保留在待导入书箱，请在开源阅读手动点击「导入 → USB 导入」", failed)
 	}
 	if pendingBefore > 0 && added == 0 && unchanged == 0 {
 		return ImportResult{
 			AutoImported: false,
 			Detail:       jsonLine,
+			Items:        items,
 		}, fmt.Errorf("自动解析未识别到待导入书籍（可能因开源阅读版本更新导致接口变化），文件已保留在待导入书箱，请在开源阅读手动点击「导入 → USB 导入」")
 	}
 
@@ -183,7 +193,73 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 		ImportedCount:  added,
 		UnchangedCount: unchanged,
 		Detail:         jsonLine,
+		Items:          items,
 	}, nil
+}
+
+func extractWorkerImportItems(stats, rootObj map[string]any) []ImportBookOutcome {
+	var rawList []any
+	for _, src := range []map[string]any{stats, rootObj} {
+		if src == nil {
+			continue
+		}
+		for _, key := range []string{"items", "results", "books"} {
+			if arr, ok := src[key].([]any); ok && len(arr) > 0 {
+				rawList = arr
+				break
+			}
+		}
+		if len(rawList) > 0 {
+			break
+		}
+	}
+	if len(rawList) == 0 {
+		return nil
+	}
+	var out []ImportBookOutcome
+	for _, el := range rawList {
+		m, ok := el.(map[string]any)
+		if !ok || m == nil {
+			continue
+		}
+		var name string
+		for _, nk := range []string{"name", "fileName", "filename", "file", "title"} {
+			if s, _ := m[nk].(string); strings.TrimSpace(s) != "" {
+				name = strings.TrimSpace(s)
+				break
+			}
+		}
+		var status string
+		for _, sk := range []string{"status", "state", "result"} {
+			if s, _ := m[sk].(string); strings.TrimSpace(s) != "" {
+				status = strings.ToLower(strings.TrimSpace(s))
+				break
+			}
+		}
+		var reason string
+		for _, rk := range []string{"reason", "error", "message"} {
+			if s, _ := m[rk].(string); strings.TrimSpace(s) != "" {
+				reason = strings.TrimSpace(s)
+				break
+			}
+		}
+		if status == "" {
+			if reason != "" {
+				status = "failed"
+			} else {
+				status = "imported"
+			}
+		}
+		if name == "" && reason == "" {
+			continue
+		}
+		out = append(out, ImportBookOutcome{
+			Name:   name,
+			Status: status,
+			Reason: reason,
+		})
+	}
+	return out
 }
 
 func truncateStr(s string, max int) string {

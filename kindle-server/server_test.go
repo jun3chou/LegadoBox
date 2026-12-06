@@ -3,10 +3,13 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -20,6 +23,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -225,12 +229,12 @@ func TestWallpapersFontsBackupAndMode(t *testing.T) {
 		t.Fatalf("font upload failed: %v", fontRes)
 	}
 
-	// Protect built-in font
-	delBuiltin, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/fonts?name=LXGWWenKai-Regular.ttf", nil)
-	dbResp, _ := http.DefaultClient.Do(delBuiltin)
-	dbResp.Body.Close()
-	if dbResp.StatusCode == http.StatusOK {
-		t.Fatalf("expected built-in font deletion to be blocked")
+	// Legacy font in kindle-legado/fonts is ignored by /api/fonts and CustomFontsCount
+	delLegacy, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/fonts?name=LXGWWenKai-Regular.ttf", nil)
+	dlResp, _ := http.DefaultClient.Do(delLegacy)
+	dlResp.Body.Close()
+	if dlResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when font only exists in legacy dir, got %d", dlResp.StatusCode)
 	}
 
 	// Switch mode to daemon & inspect status
@@ -741,7 +745,7 @@ func postRawMultipart(t *testing.T, url, filename string, data []byte) *http.Res
 
 func TestFontFilePreviewAPI(t *testing.T) {
 	root := t.TempDir()
-	fontsDir := filepath.Join(root, "kindle-legado", "fonts")
+	fontsDir := filepath.Join(root, "fonts")
 	_ = os.MkdirAll(fontsDir, 0o755)
 	_ = os.WriteFile(filepath.Join(fontsDir, "MyFont.ttf"), []byte("ttf-font-bytes"), 0o644)
 	_ = os.WriteFile(filepath.Join(fontsDir, "NotFont.txt"), []byte("secret"), 0o644)
@@ -1089,7 +1093,7 @@ func buildSyntheticTTFWithNames(entries []syntheticNameEntry) []byte {
 
 func TestFontDisplayNameParsing(t *testing.T) {
 	root := t.TempDir()
-	fontsDir := filepath.Join(root, "kindle-legado", "fonts")
+	fontsDir := filepath.Join(root, "fonts")
 	if err := os.MkdirAll(fontsDir, 0o755); err != nil {
 		t.Fatalf("mkdir fonts: %v", err)
 	}
@@ -2009,5 +2013,312 @@ func TestLegadoUpdateNestedAndPrefixedZips(t *testing.T) {
 	}
 	if !res2.OK || res2.NewVersion != "0.3.1" || ReadLegadoVersion(root2) != "0.3.1" {
 		t.Fatalf("unexpected UpdateResult for prefixed zip: %+v", res2)
+	}
+}
+
+func TestReadingStatsAPI(t *testing.T) {
+	now := time.Now()
+	d0 := now.Format("20060102")
+	d1 := now.AddDate(0, 0, -1).Format("20060102")
+	d2 := now.AddDate(0, 0, -2).Format("20060102")
+	dOld := now.AddDate(0, 0, -45).Format("20060102")
+	yCur := now.Year()
+
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	coversDir := filepath.Join(stateDir, "reader", "cache", "covers")
+	_ = os.MkdirAll(coversDir, 0o755)
+	_ = os.WriteFile(filepath.Join(coversDir, "aabbccddeeff00112233445566778899.jpg"), []byte("img"), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+		{"id":"b1","name":"卡拉马佐夫兄弟","author":"陀思妥耶夫斯基","source":"local-book","bookUrl":"local://h1","coverFile":"aabbccddeeff00112233445566778899.jpg","lastOpened":100},
+		{"id":"b2","name":"漫画测试","author":"作者B","source":"local-book","bookUrl":"local://h2","lastOpened":90}
+	]`), 0o644)
+
+	// New 0.3.0 book formats: .cbz & .fb2.zip
+	b1Dir := filepath.Join(root, "kindle-legado", "data", "books", "h1")
+	b2Dir := filepath.Join(root, "kindle-legado", "data", "books", "h2")
+	_ = os.MkdirAll(b1Dir, 0o755)
+	_ = os.MkdirAll(b2Dir, 0o755)
+	_ = os.WriteFile(filepath.Join(b1Dir, "book.fb2.zip"), []byte("fb2zip"), 0o644)
+	_ = os.WriteFile(filepath.Join(b2Dir, "book.cbz"), []byte("cbz"), 0o644)
+
+	if _, dl1, ok1 := findShelfBookDownload(root, "b1"); !ok1 || dl1 != "卡拉马佐夫兄弟.fb2.zip" {
+		t.Fatalf("expected 卡拉马佐夫兄弟.fb2.zip, got (%q, %v)", dl1, ok1)
+	}
+	if _, dl2, ok2 := findShelfBookDownload(root, "b2"); !ok2 || dl2 != "漫画测试.cbz" {
+		t.Fatalf("expected 漫画测试.cbz, got (%q, %v)", dl2, ok2)
+	}
+
+	// Empty state -> format: "none"
+	noneStats := ReadLegadoReadingStats(root, now)
+	if noneStats.Format != "none" || noneStats.HasData {
+		t.Fatalf("expected none format when files absent, got %+v", noneStats)
+	}
+
+	// Legacy v1 fallback
+	_ = os.WriteFile(filepath.Join(stateDir, "reading-time"), []byte(d0+" 300 1200\n"), 0o644)
+	v1Stats := ReadLegadoReadingStats(root, now)
+	if v1Stats.Format != "v1" || !v1Stats.HasData || v1Stats.TodaySec != 300 || v1Stats.TotalSec != 1200 {
+		t.Fatalf("unexpected v1 fallback stats: %+v", v1Stats)
+	}
+
+	// Full reading-time-v2
+	v2Text := fmt.Sprintf("1 7500\n%s 2400\n%s 1800\n%s 1500\n%s 1800\nyears\n%d 7500\nbooks\nb1 3900 \"旧书名\"\t%s:1500 %s:1200 %s:1200\nb2 1800 \"漫画测试\"\t%s:1800\nb_removed 3000 \"已删除老书\"\t%s:1800\n",
+		dOld, d2, d1, d0, yCur, dOld, d1, d0, d2, dOld)
+	_ = os.WriteFile(filepath.Join(stateDir, "reading-time-v2"), []byte(v2Text), 0o644)
+
+	st := ReadLegadoReadingStats(root, now)
+	if st.Format != "v2" || !st.HasData || st.TodaySec != 1800 || st.WeekSec != 5100 || st.MonthSec != 5100 || st.TotalSec != 7500 {
+		t.Fatalf("unexpected v2 summary stats: %+v", st)
+	}
+	if st.ActiveDays != 4 || st.CurrentStreak != 3 || st.LongestStreak != 3 || st.AvgDailySec != 1875 {
+		t.Fatalf("unexpected v2 streak/avg stats: %+v", st)
+	}
+	if len(st.TopBooksTotal) != 3 || st.TopBooksTotal[0].ID != "b1" || !st.TopBooksTotal[0].InShelf || !st.TopBooksTotal[0].HasCover {
+		t.Fatalf("unexpected TopBooksTotal: %+v", st.TopBooksTotal)
+	}
+	if st.TopBooksTotal[0].Name != "卡拉马佐夫兄弟" || st.TopBooksTotal[0].RecentSec != 2400 {
+		t.Fatalf("expected shelf name & recentSec=2400 on b1, got %+v", st.TopBooksTotal[0])
+	}
+	if len(st.TopBooksRecent) != 2 || st.TopBooksRecent[0].ID != "b1" || st.TopBooksRecent[1].ID != "b2" {
+		t.Fatalf("unexpected TopBooksRecent: %+v", st.TopBooksRecent)
+	}
+
+	// Auth check + HTTP endpoint
+	app := NewApp(root, 9527, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+	unauthR, err := client.Get(ts.URL + "/api/reading-stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthR.Body.Close()
+	if unauthR.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 before PIN unlock, got %d", unauthR.StatusCode)
+	}
+
+	vR, err := client.Post(ts.URL+"/api/auth/verify", "application/json", strings.NewReader(`{"pin":"`+app.currentPin()+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vR.Body.Close()
+	if vR.StatusCode != http.StatusOK {
+		t.Fatalf("verify pin failed: %d", vR.StatusCode)
+	}
+
+	authR, err := client.Get(ts.URL + "/api/reading-stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer authR.Body.Close()
+	if authR.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after unlock, got %d", authR.StatusCode)
+	}
+	var httpStats ReadingStatsResponse
+	if err := json.NewDecoder(authR.Body).Decode(&httpStats); err != nil {
+		t.Fatal(err)
+	}
+	if !httpStats.OK || httpStats.Format != "v2" || httpStats.TotalSec != 7500 {
+		t.Fatalf("unexpected HTTP reading stats: %+v", httpStats)
+	}
+}
+
+func TestAutoSelfUpdateScheduleAndCatchUp(t *testing.T) {
+	origCheck := checkSelfUpdateFn
+	origNow := selfUpdateNowFn
+	defer func() {
+		checkSelfUpdateFn = origCheck
+		selfUpdateNowFn = origNow
+	}()
+
+	fakeNow := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	selfUpdateNowFn = func() time.Time { return fakeNow }
+
+	var calls int32
+	var shouldFail int32
+	checkDone := make(chan struct{}, 16)
+	checkSelfUpdateFn = func(ctx context.Context) (SelfUpdateCheckResult, error) {
+		defer func() { checkDone <- struct{}{} }()
+		atomic.AddInt32(&calls, 1)
+		if atomic.LoadInt32(&shouldFail) != 0 {
+			return SelfUpdateCheckResult{}, errors.New("network unreachable")
+		}
+		return SelfUpdateCheckResult{
+			OK:             true,
+			CurrentVersion: AppVersion,
+			LatestVersion:  "9.9.9",
+			HasUpdate:      true,
+			ReleaseNotes:   "- auto update test",
+			DownloadURL:    "https://github.com/legadobox/releases/download/v9.9.9/legado-box-kindle-v9.9.9.zip",
+			Message:        "发现新版本 v9.9.9",
+		}, nil
+	}
+
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
+	app.selfUpdateMu.Lock()
+	app.autoUpdateEnabled = true
+	app.selfUpdateMu.Unlock()
+
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	waitCheckDone := func(wantCalls int32) {
+		t.Helper()
+		select {
+		case <-checkDone:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for auto self-update check (want calls=%d)", wantCalls)
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			app.selfUpdateMu.Lock()
+			busy := app.selfUpdateChecking
+			app.selfUpdateMu.Unlock()
+			if !busy {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if got := atomic.LoadInt32(&calls); got != wantCalls {
+			t.Fatalf("check calls = %d, want %d", got, wantCalls)
+		}
+	}
+
+	fetchStatus := func(serverURL string) StatusResponse {
+		t.Helper()
+		resp, err := http.Get(serverURL + "/api/status")
+		if err != nil {
+			t.Fatalf("GET /api/status: %v", err)
+		}
+		defer resp.Body.Close()
+		var st StatusResponse
+		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		return st
+	}
+
+	// 1. Initial GET /api/status triggers first check automatically and persists cache.
+	_ = fetchStatus(ts.URL)
+	waitCheckDone(1)
+	st1 := fetchStatus(ts.URL)
+	if st1.SelfUpdate == nil || st1.SelfUpdate.Result == nil || !st1.SelfUpdate.Result.HasUpdate || st1.SelfUpdate.LastCheckedUnix != fakeNow.Unix() {
+		t.Fatalf("expected persisted update result in status, got %+v", st1.SelfUpdate)
+	}
+	if _, err := os.Stat(selfUpdateCachePath(root)); err != nil {
+		t.Fatalf("expected update-cache.json persisted: %v", err)
+	}
+
+	// 2. Within 24h (+12h), GET /api/status does NOT trigger another check.
+	fakeNow = fakeNow.Add(12 * time.Hour)
+	_ = fetchStatus(ts.URL)
+	time.Sleep(30 * time.Millisecond)
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("expected no check within 24h, got calls=%d", got)
+	}
+
+	// 3. Restart App on same root at +12h: loads cache from disk and skips check within 24h.
+	app2 := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
+	app2.selfUpdateMu.Lock()
+	app2.autoUpdateEnabled = true
+	app2.selfUpdateMu.Unlock()
+	ts2 := httptest.NewServer(app2.routes())
+	defer ts2.Close()
+
+	st2 := fetchStatus(ts2.URL)
+	time.Sleep(30 * time.Millisecond)
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("expected restarted App within 24h to reuse cache without checking, got calls=%d", got)
+	}
+	if st2.SelfUpdate == nil || st2.SelfUpdate.Result == nil || !st2.SelfUpdate.Result.HasUpdate {
+		t.Fatalf("expected restarted App to report cached HasUpdate=true, got %+v", st2.SelfUpdate)
+	}
+
+	// Switch to app2 for remainder so app1 won't interfere.
+	app = app2
+	ts = ts2
+
+	// 4. Missed 24h window (+25h from first check): triggers catch-up check automatically.
+	fakeNow = fakeNow.Add(13 * time.Hour) // total +25h
+	_ = fetchStatus(ts.URL)
+	waitCheckDone(2)
+	st3 := fetchStatus(ts.URL)
+	if st3.SelfUpdate == nil || st3.SelfUpdate.LastCheckedUnix != fakeNow.Unix() {
+		t.Fatalf("expected updated LastCheckedUnix=%d after catch-up, got %+v", fakeNow.Unix(), st3.SelfUpdate)
+	}
+	lastGoodUnix := fakeNow.Unix()
+
+	// 5. Failure retry cooldown: error at +50h does NOT overwrite lastGoodUnix; +10m skipped; +65m retries and succeeds.
+	fakeNow = fakeNow.Add(25 * time.Hour)
+	atomic.StoreInt32(&shouldFail, 1)
+	_ = fetchStatus(ts.URL)
+	waitCheckDone(3)
+	snapAfterFail := app.getSelfUpdateSnapshot()
+	if snapAfterFail == nil || snapAfterFail.LastCheckedUnix != lastGoodUnix {
+		t.Fatalf("failed check must preserve previous LastCheckedUnix=%d, got %+v", lastGoodUnix, snapAfterFail)
+	}
+
+	fakeNow = fakeNow.Add(10 * time.Minute)
+	_ = fetchStatus(ts.URL)
+	time.Sleep(30 * time.Millisecond)
+	if got := atomic.LoadInt32(&calls); got != 3 {
+		t.Fatalf("expected retry within 1h cooldown to be skipped, got calls=%d", got)
+	}
+
+	fakeNow = fakeNow.Add(55 * time.Minute) // +65m from failure attempt
+	atomic.StoreInt32(&shouldFail, 0)
+	_ = fetchStatus(ts.URL)
+	waitCheckDone(4)
+	if snapAfterRetry := app.getSelfUpdateSnapshot(); snapAfterRetry == nil || snapAfterRetry.LastCheckedUnix != fakeNow.Unix() {
+		t.Fatalf("expected LastCheckedUnix updated after cooldown retry, got %+v", snapAfterRetry)
+	}
+
+	// 6. Version upgrade invalidation: cached latestVersion <= AppVersion reports hasUpdate == false.
+	app.selfUpdateMu.Lock()
+	app.selfUpdateCache.Result.LatestVersion = AppVersion
+	app.selfUpdateMu.Unlock()
+	if snapUpgraded := app.getSelfUpdateSnapshot(); snapUpgraded == nil || snapUpgraded.Result == nil || snapUpgraded.Result.HasUpdate {
+		t.Fatalf("expected HasUpdate=false when LatestVersion <= AppVersion, got %+v", snapUpgraded)
+	}
+}
+
+func TestPickPreferredWlanIP(t *testing.T) {
+	// 1. /var/run/wlan0 lease parsing
+	if got := parseWlanRunIP([]byte("ip=192.168.0.102\nbroadcast=192.168.0.255\n")); got != "192.168.0.102" {
+		t.Fatalf("parseWlanRunIP = %q, want 192.168.0.102", got)
+	}
+	if got := parseWlanRunIP([]byte("ip=127.0.0.1\n")); got != "" {
+		t.Fatalf("expected loopback ignored, got %q", got)
+	}
+
+	// 2. /var/run/wlan0 bound IP beats plugin static alias listed first
+	if got := pickPreferredWlanIP([]string{"192.168.0.250", "192.168.0.102"}, "192.168.0.102", "", ""); got != "192.168.0.102" {
+		t.Fatalf("expected /var/run/wlan0 IP 192.168.0.102, got %q", got)
+	}
+
+	// 3. Stale /var/run/wlan0 ignored; dynamic or exact wlan0 label beats wlan0:0 alias
+	ipAddrAlias := `2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+    inet 192.168.0.250/24 scope global wlan0:0
+    inet 192.168.0.102/24 brd 192.168.0.255 scope global dynamic wlan0`
+	if got := pickPreferredWlanIP([]string{"192.168.0.250", "192.168.0.102"}, "10.0.0.99", ipAddrAlias, ""); got != "192.168.0.102" {
+		t.Fatalf("expected dynamic wlan0 IP 192.168.0.102, got %q", got)
+	}
+
+	// 4. Two static addresses on wlan0 -> route src selects active IP
+	ipAddrStatic := `2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP>
+    inet 192.168.0.250/24 scope global wlan0:0
+    inet 192.168.0.102/24 scope global wlan0`
+	routeOut := "default via 192.168.0.1 dev wlan0\n192.168.0.0/24 dev wlan0 scope link src 192.168.0.102\n"
+	if got := pickPreferredWlanIP([]string{"192.168.0.250", "192.168.0.102"}, "", ipAddrStatic, routeOut); got != "192.168.0.102" {
+		t.Fatalf("expected route src 192.168.0.102, got %q", got)
+	}
+
+	// 5. Single IP fast path
+	if got := pickPreferredWlanIP([]string{"192.168.31.150"}, "", "", ""); got != "192.168.31.150" {
+		t.Fatalf("expected single IP 192.168.31.150, got %q", got)
 	}
 }

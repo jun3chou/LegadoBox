@@ -52,7 +52,7 @@ func platformIsLegadoRunning() bool {
 		commBytes, err := os.ReadFile(filepath.Join("/proc", name, "comm"))
 		if err == nil {
 			comm := strings.TrimSpace(string(commBytes))
-			if comm == "kindle-legado" || comm == "kindle-worker" {
+			if comm == "kindle-legado" || comm == "kindle-worker" || comm == "kindle-mobi" || comm == "kindle-pages" {
 				return true
 			}
 		}
@@ -61,7 +61,9 @@ func platformIsLegadoRunning() bool {
 			cmd := strings.ReplaceAll(string(cmdBytes), "\x00", " ")
 			if strings.Contains(cmd, "/kindle-legado/bin/") ||
 				strings.Contains(cmd, "kindle-legado/start.sh") ||
-				strings.Contains(cmd, "kindle-worker") {
+				strings.Contains(cmd, "kindle-worker") ||
+				strings.Contains(cmd, "kindle-mobi") ||
+				strings.Contains(cmd, "kindle-pages") {
 				return true
 			}
 		}
@@ -212,6 +214,33 @@ func readKindleSerial() string {
 	return ""
 }
 
+// platformDeviceSerial returns a stable hardware serial (or wlan0 MAC fallback) for multi-Kindle identity.
+func platformDeviceSerial() string {
+	if s := readKindleSerial(); s != "" {
+		return s
+	}
+	if b, err := os.ReadFile("/sys/class/net/wlan0/address"); err == nil {
+		mac := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(string(b)), ":", ""))
+		if mac != "" {
+			return "MAC" + mac
+		}
+	}
+	return ""
+}
+
+func platformNativeDeviceName() string {
+	for _, p := range []string{"/var/local/java/prefs/reginfo", "/var/local/java/prefs/reginfo.ini"} {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if name := parseKindleReginfoDeviceName(b); name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
 func readFrontlightTelemetry(t *SystemTelemetry) {
 	if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "flIntensity").Output(); err == nil {
 		if v, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && v >= 0 {
@@ -342,11 +371,38 @@ func readWifiTelemetry(t *SystemTelemetry) {
 func platformWlanIP() string {
 	if iface, err := net.InterfaceByName("wlan0"); err == nil {
 		if addrs, err := iface.Addrs(); err == nil {
+			var wlanAddrs []string
 			for _, a := range addrs {
 				if ipNet, ok := a.(*net.IPNet); ok {
 					if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
-						return v4.String()
+						wlanAddrs = append(wlanAddrs, v4.String())
 					}
+				}
+			}
+			if len(wlanAddrs) == 1 {
+				return wlanAddrs[0]
+			}
+			if len(wlanAddrs) > 1 {
+				var runIP string
+				for _, p := range []string{"/var/run/wlan0", "/tmp/wlan0"} {
+					if b, err := os.ReadFile(p); err == nil {
+						if parsed := parseWlanRunIP(b); parsed != "" {
+							runIP = parsed
+							break
+						}
+					}
+				}
+				if runIP != "" {
+					for _, a := range wlanAddrs {
+						if a == runIP {
+							return runIP
+						}
+					}
+				}
+				addrOut, _ := exec.Command("ip", "-4", "addr", "show", "dev", "wlan0").Output()
+				routeOut, _ := exec.Command("ip", "-4", "route", "show", "dev", "wlan0").Output()
+				if best := pickPreferredWlanIP(wlanAddrs, runIP, string(addrOut), string(routeOut)); best != "" {
+					return best
 				}
 			}
 		}
@@ -433,7 +489,8 @@ func platformImportLocalBooks(root string) ImportResult {
 	if fileExists("/lib/ld-linux-armhf.so.3") {
 		arch = "kindlehf"
 	}
-	srcWorker := filepath.Join(root, "kindle-legado", "bin", arch, "kindle-worker")
+	binDir := filepath.Join(root, "kindle-legado", "bin", arch)
+	srcWorker := filepath.Join(binDir, "kindle-worker")
 	if !fileExists(srcWorker) {
 		return ImportResult{
 			AutoImported:   false,
@@ -453,13 +510,33 @@ func platformImportLocalBooks(root string) ImportResult {
 		}
 	}
 
-	pendingBefore := len(listBooksInDir(inboxBooksDir, false))
+	pendingItems := listBooksInDir(inboxBooksDir, false)
+	pendingBefore := len(pendingItems)
+	var pendingTotalBytes int64
+	for _, it := range pendingItems {
+		pendingTotalBytes += it.Size
+	}
 
-	tmpWorker := "/tmp/legado-box-worker"
-	if err := copyFile(srcWorker, tmpWorker, 0o700); err != nil {
+	binNames := []string{"kindle-worker"}
+	for _, helper := range []string{"kindle-mobi", "kindle-pages"} {
+		if fileExists(filepath.Join(binDir, helper)) {
+			binNames = append(binNames, helper)
+		}
+	}
+	var totalBinBytes uint64
+	for _, bn := range binNames {
+		if info, err := os.Stat(filepath.Join(binDir, bn)); err == nil && info.Size() > 0 {
+			totalBinBytes += uint64(info.Size())
+		}
+	}
+
+	tmpBinDir, err := stageWorkerBinaries(binDir, binNames, totalBinBytes)
+	if err != nil {
 		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}
 	}
-	defer os.Remove(tmpWorker)
+	defer os.RemoveAll(tmpBinDir)
+
+	tmpWorker := filepath.Join(tmpBinDir, "kindle-worker")
 
 	reqBytes, _ := json.Marshal(map[string]string{
 		"op":    "import_local_books",
@@ -467,7 +544,11 @@ func platformImportLocalBooks(root string) ImportResult {
 	})
 	reqBytes = append(reqBytes, '\n')
 
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	timeout := 120 * time.Second
+	if pendingTotalBytes > 32<<20 {
+		timeout = 300 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, tmpWorker, stateDir)
@@ -482,7 +563,7 @@ func platformImportLocalBooks(root string) ImportResult {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	err = cmd.Run()
 	log.Printf("kindle-worker import_local_books err=%v stdout=%q stderr=%q", err, truncateStr(stdout.String(), 300), truncateStr(stderr.String(), 300))
 	if err != nil {
 		detail := err.Error()
@@ -509,9 +590,46 @@ func platformImportLocalBooks(root string) ImportResult {
 			FailedCount:    res.FailedCount,
 			FallbackReason: reason,
 			Detail:         detail,
+			Items:          res.Items,
 		}
 	}
 	return res
+}
+
+func stageWorkerBinaries(binDir string, binNames []string, totalBinBytes uint64) (string, error) {
+	candidates := []string{
+		"/tmp/legado-box-worker-bin",
+		"/dev/shm/legado-box-worker-bin",
+	}
+	var lastErr error
+	for _, dstDir := range candidates {
+		parent := filepath.Dir(dstDir)
+		if free, _, err := platformDiskUsage(parent); err == nil && totalBinBytes > 0 && free < totalBinBytes+(4<<20) {
+			lastErr = fmt.Errorf("insufficient space in %s: free=%d need=%d", parent, free, totalBinBytes+(4<<20))
+			continue
+		}
+		_ = os.RemoveAll(dstDir)
+		if err := os.MkdirAll(dstDir, 0o700); err != nil {
+			lastErr = err
+			continue
+		}
+		copyOK := true
+		for _, bn := range binNames {
+			if err := copyFile(filepath.Join(binDir, bn), filepath.Join(dstDir, bn), 0o700); err != nil {
+				lastErr = err
+				copyOK = false
+				break
+			}
+		}
+		if copyOK {
+			return dstDir, nil
+		}
+		_ = os.RemoveAll(dstDir)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("failed to stage worker binaries")
+	}
+	return "", lastErr
 }
 
 func platformRestartSelf(root, mode string) error {

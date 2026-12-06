@@ -293,6 +293,11 @@ func RollbackLegado(root, backupName string) (RollbackResult, error) {
 			}
 		}
 	}
+	if dirExists(filepath.Join(root, "apps")) && dirExists(filepath.Join(backupDir, "apps", "tech.isword.legado")) {
+		dstApp := filepath.Join(root, "apps", "tech.isword.legado")
+		_ = os.RemoveAll(dstApp)
+		_ = copyDir(filepath.Join(backupDir, "apps", "tech.isword.legado"), dstApp)
+	}
 
 	ver := ReadLegadoVersion(root)
 	return RollbackResult{
@@ -612,6 +617,12 @@ func backupCurrentLegado(root, backupDir string) error {
 			if err := copyFile(src, filepath.Join(backupDir, "documents", name), 0o755); err != nil {
 				return err
 			}
+		}
+	}
+	appKL := filepath.Join(root, "apps", "tech.isword.legado")
+	if dirExists(appKL) {
+		if err := copyDir(appKL, filepath.Join(backupDir, "apps", "tech.isword.legado")); err != nil {
+			return err
 		}
 	}
 	return nil

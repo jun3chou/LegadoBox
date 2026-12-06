@@ -1,0 +1,893 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type BookTimeContrib struct {
+	Key        string           `json:"key"`
+	LastBookID string           `json:"lastBookId,omitempty"`
+	Name       string           `json:"name,omitempty"`
+	ExtraSec   int64            `json:"extraSec,omitempty"`
+	Daily      map[string]int64 `json:"daily,omitempty"`
+}
+
+type DeviceReadingContrib struct {
+	DeviceID      string                      `json:"deviceId"`
+	DeviceName    string                      `json:"deviceName,omitempty"`
+	ModelCode     string                      `json:"modelCode,omitempty"`
+	SerialTail    string                      `json:"serialTail,omitempty"`
+	UpdatedAtUnix int64                       `json:"updatedAtUnix,omitempty"`
+	ExtraTotal    int64                       `json:"extraTotal,omitempty"`
+	Daily         map[string]int64            `json:"daily,omitempty"`
+	Books         map[string]*BookTimeContrib `json:"books,omitempty"`
+}
+
+type ReadingSnapshot struct {
+	TotalSec int64                       `json:"totalSec"`
+	Daily    map[string]int64            `json:"daily,omitempty"`
+	Books    map[string]*BookTimeContrib `json:"books,omitempty"`
+}
+
+type ReadingLedger struct {
+	Version      int                              `json:"version"`
+	Revision     int64                            `json:"revision"`
+	PendingFlush bool                             `json:"pendingFlush"`
+	Devices      map[string]*DeviceReadingContrib `json:"devices"`
+	LastObserved *ReadingSnapshot                 `json:"lastObserved,omitempty"`
+}
+
+type DeviceReadingSummary struct {
+	DeviceID      string `json:"deviceId"`
+	DeviceName    string `json:"deviceName"`
+	ModelCode     string `json:"modelCode,omitempty"`
+	SerialTail    string `json:"serialTail,omitempty"`
+	TodaySec      int64  `json:"todaySec"`
+	TotalSec      int64  `json:"totalSec"`
+	UpdatedAtUnix int64  `json:"updatedAtUnix,omitempty"`
+	IsSelf        bool   `json:"isSelf,omitempty"`
+}
+
+func readingLedgerPath(root string) string {
+	return filepath.Join(root, "legado-box", "reading-ledger.json")
+}
+
+func loadReadingLedger(root string) ReadingLedger {
+	b, err := os.ReadFile(readingLedgerPath(root))
+	if err != nil {
+		return ReadingLedger{
+			Version: 1,
+			Devices: make(map[string]*DeviceReadingContrib),
+		}
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return ReadingLedger{
+			Version: 1,
+			Devices: make(map[string]*DeviceReadingContrib),
+		}
+	}
+	var ledger ReadingLedger
+	if err := json.Unmarshal(trimmed, &ledger); err != nil {
+		return ReadingLedger{
+			Version: 1,
+			Devices: make(map[string]*DeviceReadingContrib),
+		}
+	}
+	if ledger.Version <= 0 {
+		ledger.Version = 1
+	}
+	if ledger.Devices == nil {
+		ledger.Devices = make(map[string]*DeviceReadingContrib)
+	}
+	for id, dev := range ledger.Devices {
+		if dev == nil {
+			delete(ledger.Devices, id)
+			continue
+		}
+		if dev.DeviceID == "" {
+			dev.DeviceID = id
+		}
+		if dev.Daily == nil {
+			dev.Daily = make(map[string]int64)
+		}
+		if dev.Books == nil {
+			dev.Books = make(map[string]*BookTimeContrib)
+		}
+		for bkKey, bk := range dev.Books {
+			if bk == nil {
+				delete(dev.Books, bkKey)
+				continue
+			}
+			if bk.Key == "" {
+				bk.Key = bkKey
+			}
+			if bk.Daily == nil {
+				bk.Daily = make(map[string]int64)
+			}
+		}
+	}
+	return ledger
+}
+
+func saveReadingLedger(root string, ledger ReadingLedger) error {
+	p := readingLedgerPath(root)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return fmt.Errorf("创建阅读账本目录失败: %w", err)
+	}
+	data, err := json.MarshalIndent(ledger, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化阅读账本失败: %w", err)
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("写入阅读账本失败: %w", err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("保存阅读账本失败: %w", err)
+	}
+	return nil
+}
+
+func buildShelfBookKeyMaps(root string) (idToCanon map[string]string, canonToID map[string]string, idToName map[string]string) {
+	idToCanon = make(map[string]string)
+	canonToID = make(map[string]string)
+	idToName = make(map[string]string)
+	shelf := ReadLegadoShelf(root)
+	for _, b := range shelf {
+		id := strings.TrimSpace(b.ID)
+		if id == "" {
+			continue
+		}
+		if b.Name != "" {
+			idToName[id] = b.Name
+		}
+		var canon string
+		if strings.HasPrefix(b.BookURL, "local://") {
+			canon = strings.TrimSpace(b.BookURL)
+		} else if strings.TrimSpace(b.BookURL) != "" {
+			canon = "online:" + strings.TrimSpace(b.Source) + "|" + strings.TrimSpace(b.BookURL)
+		} else {
+			canon = "id:" + id
+		}
+		idToCanon[id] = canon
+		if _, exists := canonToID[canon]; !exists {
+			canonToID[canon] = id
+		}
+	}
+	return idToCanon, canonToID, idToName
+}
+
+func readDiskReadingV2(root string, now time.Time) (RawReadingV2, bool) {
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time-v2")); err == nil {
+		if doc, ok := ParseReadingTimeV2Full(b); ok {
+			return doc, true
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time")); err == nil {
+		rt := parseReadingTimeBytes(b, now)
+		if rt.HasData {
+			doc := RawReadingV2{
+				Version:  1,
+				TotalSec: rt.TotalSec,
+				Daily:    make(map[string]int64),
+				Years:    make(map[int]int64),
+				Books:    make(map[string]*RawReadingV2Book),
+			}
+			if rt.Date != "" && rt.TodaySec > 0 {
+				doc.Daily[rt.Date] = rt.TodaySec
+			}
+			return doc, true
+		}
+	}
+	return RawReadingV2{
+		Version: 1,
+		Daily:   make(map[string]int64),
+		Years:   make(map[int]int64),
+		Books:   make(map[string]*RawReadingV2Book),
+	}, false
+}
+
+func snapshotFromRawReadingV2(doc RawReadingV2, idToCanon, idToName map[string]string) ReadingSnapshot {
+	snap := ReadingSnapshot{
+		TotalSec: doc.TotalSec,
+		Daily:    make(map[string]int64, len(doc.Daily)),
+		Books:    make(map[string]*BookTimeContrib, len(doc.Books)),
+	}
+	var sumDaily int64
+	for d, sec := range doc.Daily {
+		if sec > 0 && isEightDigits(d) {
+			snap.Daily[d] = sec
+			sumDaily += sec
+		}
+	}
+	if snap.TotalSec < sumDaily {
+		snap.TotalSec = sumDaily
+	}
+	for id, bk := range doc.Books {
+		if bk == nil || id == "" {
+			continue
+		}
+		canon := idToCanon[id]
+		if canon == "" {
+			canon = "id:" + id
+		}
+		name := strings.TrimSpace(bk.Name)
+		if name == "" {
+			name = idToName[id]
+		}
+		var sumBk int64
+		dailyCopy := make(map[string]int64, len(bk.Daily))
+		for d, sec := range bk.Daily {
+			if sec > 0 && isEightDigits(d) {
+				dailyCopy[d] = sec
+				sumBk += sec
+			}
+		}
+		extra := bk.TotalSec - sumBk
+		if extra < 0 {
+			extra = 0
+		}
+		if prev, exists := snap.Books[canon]; exists {
+			for d, sec := range dailyCopy {
+				prev.Daily[d] += sec
+			}
+			prev.ExtraSec += extra
+			if prev.Name == "" {
+				prev.Name = name
+			}
+		} else {
+			snap.Books[canon] = &BookTimeContrib{
+				Key:        canon,
+				LastBookID: id,
+				Name:       name,
+				ExtraSec:   extra,
+				Daily:      dailyCopy,
+			}
+		}
+	}
+	return snap
+}
+
+func sumDailyMap(m map[string]int64) int64 {
+	var total int64
+	for _, v := range m {
+		if v > 0 {
+			total += v
+		}
+	}
+	return total
+}
+
+func cloneReadingSnapshot(src *ReadingSnapshot) *ReadingSnapshot {
+	if src == nil {
+		return nil
+	}
+	cp := &ReadingSnapshot{
+		TotalSec: src.TotalSec,
+		Daily:    make(map[string]int64, len(src.Daily)),
+		Books:    make(map[string]*BookTimeContrib, len(src.Books)),
+	}
+	for d, sec := range src.Daily {
+		cp.Daily[d] = sec
+	}
+	for k, bk := range src.Books {
+		if bk == nil {
+			continue
+		}
+		bcp := &BookTimeContrib{
+			Key:        bk.Key,
+			LastBookID: bk.LastBookID,
+			Name:       bk.Name,
+			ExtraSec:   bk.ExtraSec,
+			Daily:      make(map[string]int64, len(bk.Daily)),
+		}
+		for d, sec := range bk.Daily {
+			bcp.Daily[d] = sec
+		}
+		cp.Books[k] = bcp
+	}
+	return cp
+}
+
+func snapshotsEqual(a, b *ReadingSnapshot) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.TotalSec != b.TotalSec || len(a.Daily) != len(b.Daily) || len(a.Books) != len(b.Books) {
+		return false
+	}
+	for d, sec := range a.Daily {
+		if b.Daily[d] != sec {
+			return false
+		}
+	}
+	for k, bk := range a.Books {
+		ob, ok := b.Books[k]
+		if !ok || bk.ExtraSec != ob.ExtraSec || len(bk.Daily) != len(ob.Daily) {
+			return false
+		}
+		for d, sec := range bk.Daily {
+			if ob.Daily[d] != sec {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (a *App) ensureSelfLedgerContribLocked(ledger *ReadingLedger) *DeviceReadingContrib {
+	selfID := a.getDeviceID()
+	if selfID == "" {
+		selfID = "kl-local"
+	}
+	dev, ok := ledger.Devices[selfID]
+	if !ok || dev == nil {
+		dev = &DeviceReadingContrib{
+			DeviceID: selfID,
+			Daily:    make(map[string]int64),
+			Books:    make(map[string]*BookTimeContrib),
+		}
+		ledger.Devices[selfID] = dev
+	}
+	tel := platformTelemetry()
+	dev.DeviceName = a.displayDeviceName()
+	dev.ModelCode = tel.ModelCode
+	dev.SerialTail = a.getSerialTail()
+	if dev.Daily == nil {
+		dev.Daily = make(map[string]int64)
+	}
+	if dev.Books == nil {
+		dev.Books = make(map[string]*BookTimeContrib)
+	}
+	return dev
+}
+
+func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, error) {
+	ledger := loadReadingLedger(a.root)
+	dev := a.ensureSelfLedgerContribLocked(&ledger)
+
+	doc, hasDisk := readDiskReadingV2(a.root, now)
+	if !hasDisk {
+		return ledger, false, nil
+	}
+
+	idToCanon, _, idToName := buildShelfBookKeyMaps(a.root)
+	curSnap := snapshotFromRawReadingV2(doc, idToCanon, idToName)
+
+	prev := ledger.LastObserved
+	if prev == nil {
+		prev = &ReadingSnapshot{
+			TotalSec: 0,
+			Daily:    make(map[string]int64),
+			Books:    make(map[string]*BookTimeContrib),
+		}
+	}
+
+	changed := false
+	for d, curSec := range curSnap.Daily {
+		if delta := curSec - prev.Daily[d]; delta > 0 {
+			dev.Daily[d] += delta
+			changed = true
+		}
+	}
+	curExtra := curSnap.TotalSec - sumDailyMap(curSnap.Daily)
+	if curExtra < 0 {
+		curExtra = 0
+	}
+	prevExtra := prev.TotalSec - sumDailyMap(prev.Daily)
+	if prevExtra < 0 {
+		prevExtra = 0
+	}
+	if deltaExtra := curExtra - prevExtra; deltaExtra > 0 {
+		dev.ExtraTotal += deltaExtra
+		changed = true
+	}
+
+	for canon, curBk := range curSnap.Books {
+		prevBk := prev.Books[canon]
+		var prevBkDaily map[string]int64
+		var prevBkExtra int64
+		if prevBk != nil {
+			prevBkDaily = prevBk.Daily
+			prevBkExtra = prevBk.ExtraSec
+		}
+		targetBk := dev.Books[canon]
+		if targetBk == nil {
+			targetBk = &BookTimeContrib{
+				Key:        canon,
+				LastBookID: curBk.LastBookID,
+				Name:       curBk.Name,
+				Daily:      make(map[string]int64),
+			}
+		}
+		bkChanged := false
+		for d, sec := range curBk.Daily {
+			var pSec int64
+			if prevBkDaily != nil {
+				pSec = prevBkDaily[d]
+			}
+			if delta := sec - pSec; delta > 0 {
+				targetBk.Daily[d] += delta
+				bkChanged = true
+			}
+		}
+		if deltaBkExtra := curBk.ExtraSec - prevBkExtra; deltaBkExtra > 0 {
+			targetBk.ExtraSec += deltaBkExtra
+			bkChanged = true
+		}
+		if curBk.Name != "" && targetBk.Name != curBk.Name {
+			targetBk.Name = curBk.Name
+		}
+		if curBk.LastBookID != "" && targetBk.LastBookID == "" {
+			targetBk.LastBookID = curBk.LastBookID
+		}
+		if bkChanged || len(targetBk.Daily) > 0 || targetBk.ExtraSec > 0 {
+			dev.Books[canon] = targetBk
+		}
+		if bkChanged {
+			changed = true
+		}
+	}
+
+	if changed {
+		dev.UpdatedAtUnix = now.Unix()
+		ledger.Revision++
+	}
+	snapChanged := !snapshotsEqual(ledger.LastObserved, &curSnap)
+	if snapChanged || changed {
+		ledger.LastObserved = &curSnap
+		if err := saveReadingLedger(a.root, ledger); err != nil {
+			return ledger, changed, err
+		}
+	}
+	return ledger, changed, nil
+}
+
+// IngestLocalReadingTime records incremental reading time from disk into the per-device CRDT ledger.
+func (a *App) IngestLocalReadingTime() error {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+	_, _, err := a.ingestLocalReadingTimeLocked(time.Now())
+	return err
+}
+
+func (a *App) getReadingRev() int64 {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+	ledger, _, _ := a.ingestLocalReadingTimeLocked(time.Now())
+	return ledger.Revision
+}
+
+func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
+	_, canonToID, idToName := buildShelfBookKeyMaps(a.root)
+	doc := RawReadingV2{
+		Version: 1,
+		Daily:   make(map[string]int64),
+		Years:   make(map[int]int64),
+		Books:   make(map[string]*RawReadingV2Book),
+	}
+
+	type mergedBookAgg struct {
+		canon      string
+		lastBookID string
+		name       string
+		extraSec   int64
+		daily      map[string]int64
+	}
+	bookAggs := make(map[string]*mergedBookAgg)
+
+	var extraTotalSum int64
+	for _, dev := range ledger.Devices {
+		if dev == nil {
+			continue
+		}
+		extraTotalSum += dev.ExtraTotal
+		for d, sec := range dev.Daily {
+			if sec > 0 && isEightDigits(d) {
+				doc.Daily[d] += sec
+			}
+		}
+		for canon, bk := range dev.Books {
+			if bk == nil {
+				continue
+			}
+			agg, ok := bookAggs[canon]
+			if !ok {
+				agg = &mergedBookAgg{
+					canon:      canon,
+					lastBookID: bk.LastBookID,
+					name:       bk.Name,
+					daily:      make(map[string]int64),
+				}
+				bookAggs[canon] = agg
+			}
+			if agg.lastBookID == "" && bk.LastBookID != "" {
+				agg.lastBookID = bk.LastBookID
+			}
+			if agg.name == "" && bk.Name != "" {
+				agg.name = bk.Name
+			}
+			agg.extraSec += bk.ExtraSec
+			for d, sec := range bk.Daily {
+				if sec > 0 && isEightDigits(d) {
+					agg.daily[d] += sec
+				}
+			}
+		}
+	}
+
+	var sumDaily int64
+	for d, sec := range doc.Daily {
+		if sec <= 0 {
+			continue
+		}
+		sumDaily += sec
+		if yr, err := strconv.Atoi(d[:4]); err == nil {
+			doc.Years[yr] += sec
+		}
+	}
+	doc.TotalSec = sumDaily + extraTotalSum
+
+	canonKeys := make([]string, 0, len(bookAggs))
+	for k := range bookAggs {
+		canonKeys = append(canonKeys, k)
+	}
+	sort.Strings(canonKeys)
+
+	usedIDs := make(map[string]bool)
+	for _, canon := range canonKeys {
+		agg := bookAggs[canon]
+		targetID := canonToID[canon]
+		if targetID == "" {
+			if strings.HasPrefix(canon, "id:") {
+				targetID = strings.TrimPrefix(canon, "id:")
+			} else if agg.lastBookID != "" {
+				targetID = agg.lastBookID
+			}
+		}
+		if targetID == "" || (canonToID[canon] == "" && usedIDs[targetID]) {
+			targetID = strings.TrimPrefix(canon, "local://")
+			targetID = strings.ReplaceAll(targetID, ":", "_")
+			targetID = strings.ReplaceAll(targetID, "|", "_")
+			targetID = strings.ReplaceAll(targetID, "/", "_")
+			if len(targetID) > 24 {
+				targetID = targetID[:24]
+			}
+		}
+		if targetID == "" {
+			continue
+		}
+		usedIDs[targetID] = true
+
+		var sumBkDaily int64
+		for _, sec := range agg.daily {
+			sumBkDaily += sec
+		}
+		name := agg.name
+		if idToName[targetID] != "" {
+			name = idToName[targetID]
+		}
+		if existing := doc.Books[targetID]; existing != nil {
+			existing.TotalSec += sumBkDaily + agg.extraSec
+			for d, sec := range agg.daily {
+				existing.Daily[d] += sec
+			}
+		} else {
+			doc.Books[targetID] = &RawReadingV2Book{
+				ID:       targetID,
+				Name:     name,
+				TotalSec: sumBkDaily + agg.extraSec,
+				Daily:    agg.daily,
+			}
+		}
+	}
+	return doc
+}
+
+func (a *App) writeMergedReadingTimeV2Locked(mergedDoc RawReadingV2, ledger *ReadingLedger) error {
+	stateDir := filepath.Join(a.root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return err
+	}
+	v2Path := filepath.Join(stateDir, "reading-time-v2")
+	bakPath := filepath.Join(stateDir, "reading-time-v2.pre-sync.bak")
+	if fileExists(v2Path) && !fileExists(bakPath) {
+		_ = copyFile(v2Path, bakPath, 0o644)
+	}
+
+	payload := FormatReadingTimeV2(mergedDoc)
+	tmp := v2Path + ".tmp"
+	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, v2Path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+
+	idToCanon, _, idToName := buildShelfBookKeyMaps(a.root)
+	snap := snapshotFromRawReadingV2(mergedDoc, idToCanon, idToName)
+	ledger.LastObserved = &snap
+	ledger.PendingFlush = false
+	return saveReadingLedger(a.root, *ledger)
+}
+
+func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
+	changed := false
+	for devID, rDev := range remote.Devices {
+		if rDev == nil || devID == "" {
+			continue
+		}
+		lDev, exists := dst.Devices[devID]
+		if !exists || lDev == nil {
+			cp := &DeviceReadingContrib{
+				DeviceID:      devID,
+				DeviceName:    rDev.DeviceName,
+				ModelCode:     rDev.ModelCode,
+				SerialTail:    rDev.SerialTail,
+				UpdatedAtUnix: rDev.UpdatedAtUnix,
+				ExtraTotal:    rDev.ExtraTotal,
+				Daily:         make(map[string]int64, len(rDev.Daily)),
+				Books:         make(map[string]*BookTimeContrib, len(rDev.Books)),
+			}
+			for d, sec := range rDev.Daily {
+				if sec > 0 {
+					cp.Daily[d] = sec
+				}
+			}
+			for canon, rBk := range rDev.Books {
+				if rBk == nil {
+					continue
+				}
+				bcp := &BookTimeContrib{
+					Key:        canon,
+					LastBookID: rBk.LastBookID,
+					Name:       rBk.Name,
+					ExtraSec:   rBk.ExtraSec,
+					Daily:      make(map[string]int64, len(rBk.Daily)),
+				}
+				for d, sec := range rBk.Daily {
+					if sec > 0 {
+						bcp.Daily[d] = sec
+					}
+				}
+				cp.Books[canon] = bcp
+			}
+			dst.Devices[devID] = cp
+			changed = true
+			continue
+		}
+
+		if rDev.UpdatedAtUnix > lDev.UpdatedAtUnix {
+			if rDev.DeviceName != "" {
+				lDev.DeviceName = rDev.DeviceName
+			}
+			if rDev.ModelCode != "" {
+				lDev.ModelCode = rDev.ModelCode
+			}
+			if rDev.SerialTail != "" {
+				lDev.SerialTail = rDev.SerialTail
+			}
+			lDev.UpdatedAtUnix = rDev.UpdatedAtUnix
+		}
+		if rDev.ExtraTotal > lDev.ExtraTotal {
+			lDev.ExtraTotal = rDev.ExtraTotal
+			changed = true
+		}
+		if lDev.Daily == nil {
+			lDev.Daily = make(map[string]int64)
+		}
+		for d, sec := range rDev.Daily {
+			if sec > lDev.Daily[d] {
+				lDev.Daily[d] = sec
+				changed = true
+			}
+		}
+		if lDev.Books == nil {
+			lDev.Books = make(map[string]*BookTimeContrib)
+		}
+		for canon, rBk := range rDev.Books {
+			if rBk == nil {
+				continue
+			}
+			lBk := lDev.Books[canon]
+			if lBk == nil {
+				bcp := &BookTimeContrib{
+					Key:        canon,
+					LastBookID: rBk.LastBookID,
+					Name:       rBk.Name,
+					ExtraSec:   rBk.ExtraSec,
+					Daily:      make(map[string]int64, len(rBk.Daily)),
+				}
+				for d, sec := range rBk.Daily {
+					if sec > 0 {
+						bcp.Daily[d] = sec
+					}
+				}
+				lDev.Books[canon] = bcp
+				changed = true
+				continue
+			}
+			if lBk.Name == "" && rBk.Name != "" {
+				lBk.Name = rBk.Name
+			}
+			if lBk.LastBookID == "" && rBk.LastBookID != "" {
+				lBk.LastBookID = rBk.LastBookID
+			}
+			if rBk.ExtraSec > lBk.ExtraSec {
+				lBk.ExtraSec = rBk.ExtraSec
+				changed = true
+			}
+			if lBk.Daily == nil {
+				lBk.Daily = make(map[string]int64)
+			}
+			for d, sec := range rBk.Daily {
+				if sec > lBk.Daily[d] {
+					lBk.Daily[d] = sec
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+// MergeReadingLedger merges a remote device's CRDT ledger into local state and writes back when safe.
+func (a *App) MergeReadingLedger(remote ReadingLedger) (merged ReadingLedger, changed bool, flushed bool, err error) {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+
+	now := time.Now()
+	ledger, _, err := a.ingestLocalReadingTimeLocked(now)
+	if err != nil {
+		return ledger, false, false, err
+	}
+
+	changed = mergeReadingLedgerDevices(ledger, remote)
+	if changed {
+		ledger.Revision++
+	}
+
+	mergedDoc := a.buildMergedReadingV2(ledger)
+	diskDoc, hasDisk := readDiskReadingV2(a.root, now)
+	idToCanon, _, idToName := buildShelfBookKeyMaps(a.root)
+	mergedSnap := snapshotFromRawReadingV2(mergedDoc, idToCanon, idToName)
+	diskSnap := snapshotFromRawReadingV2(diskDoc, idToCanon, idToName)
+
+	needsDiskWrite := !hasDisk || !snapshotsEqual(&mergedSnap, &diskSnap)
+	if !needsDiskWrite {
+		ledger.PendingFlush = false
+		if changed {
+			err = saveReadingLedger(a.root, ledger)
+		}
+		return ledger, changed, false, err
+	}
+
+	if isLegadoRunningFn() {
+		ledger.PendingFlush = true
+		err = saveReadingLedger(a.root, ledger)
+		a.invalidateStatusCache()
+		return ledger, changed, false, err
+	}
+
+	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
+		return ledger, changed, false, err
+	}
+	a.invalidateStatusCache()
+	return ledger, changed, true, nil
+}
+
+// FlushPendingReadingTime writes merged reading time back to reading-time-v2 once kindle-legado is not running.
+func (a *App) FlushPendingReadingTime() (bool, error) {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+
+	now := time.Now()
+	ledger, _, err := a.ingestLocalReadingTimeLocked(now)
+	if err != nil {
+		return false, err
+	}
+	if !ledger.PendingFlush || isLegadoRunningFn() {
+		return false, nil
+	}
+
+	mergedDoc := a.buildMergedReadingV2(ledger)
+	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
+		return false, err
+	}
+	a.invalidateStatusCache()
+	return true, nil
+}
+
+func (a *App) getExportableReadingLedger() (ReadingLedger, error) {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+	ledger, _, err := a.ingestLocalReadingTimeLocked(time.Now())
+	if err != nil {
+		return ReadingLedger{}, err
+	}
+	out := ledger
+	out.LastObserved = nil
+	return out, nil
+}
+
+func (a *App) isPendingReadingFlush() bool {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+	return loadReadingLedger(a.root).PendingFlush
+}
+
+func (a *App) getMergedReadingTime(now time.Time) ReadingTime {
+	a.readingMu.Lock()
+	ledger, _, _ := a.ingestLocalReadingTimeLocked(now)
+	a.readingMu.Unlock()
+
+	if len(ledger.Devices) <= 1 && !ledger.PendingFlush {
+		return ReadLegadoReadingTime(a.root, now)
+	}
+	doc := a.buildMergedReadingV2(ledger)
+	b := FormatReadingTimeV2(doc)
+	return parseReadingTimeV2Bytes(b, now)
+}
+
+func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []DeviceReadingSummary, bool) {
+	a.readingMu.Lock()
+	ledger, _, _ := a.ingestLocalReadingTimeLocked(now)
+	a.readingMu.Unlock()
+
+	selfID := a.getDeviceID()
+	todayStr := now.Format("20060102")
+	summaries := make([]DeviceReadingSummary, 0, len(ledger.Devices))
+	for id, dev := range ledger.Devices {
+		if dev == nil {
+			continue
+		}
+		tot := sumDailyMap(dev.Daily) + dev.ExtraTotal
+		name := dev.DeviceName
+		if name == "" {
+			name = id
+		}
+		summaries = append(summaries, DeviceReadingSummary{
+			DeviceID:      id,
+			DeviceName:    name,
+			ModelCode:     dev.ModelCode,
+			SerialTail:    dev.SerialTail,
+			TodaySec:      dev.Daily[todayStr],
+			TotalSec:      tot,
+			UpdatedAtUnix: dev.UpdatedAtUnix,
+			IsSelf:        id == selfID,
+		})
+	}
+	sort.Slice(summaries, func(i, j int) bool {
+		if summaries[i].IsSelf != summaries[j].IsSelf {
+			return summaries[i].IsSelf
+		}
+		if summaries[i].TotalSec != summaries[j].TotalSec {
+			return summaries[i].TotalSec > summaries[j].TotalSec
+		}
+		return summaries[i].DeviceID < summaries[j].DeviceID
+	})
+
+	if len(ledger.Devices) <= 1 && !ledger.PendingFlush {
+		return ReadLegadoReadingStats(a.root, now), summaries, false
+	}
+	doc := a.buildMergedReadingV2(ledger)
+	b := FormatReadingTimeV2(doc)
+	if stats, ok := parseReadingStatsV2(b, ReadLegadoShelf(a.root), now); ok {
+		return stats, summaries, ledger.PendingFlush
+	}
+	return ReadLegadoReadingStats(a.root, now), summaries, ledger.PendingFlush
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,8 +23,10 @@ import (
 )
 
 const (
-	SelfUpdateRepo       = "legadobox/releases"
-	maxSelfUpdateZipSize = 32 << 20
+	SelfUpdateRepo              = "legadobox/releases"
+	maxSelfUpdateZipSize        = 32 << 20
+	autoSelfUpdateInterval      = 24 * time.Hour
+	autoSelfUpdateRetryCooldown = 1 * time.Hour
 )
 
 var (
@@ -33,8 +37,21 @@ var (
 		"https://ghfast.top/",
 		"https://github.akams.cn/",
 	}
-	restartSelfFn = platformRestartSelf
+	restartSelfFn     = platformRestartSelf
+	checkSelfUpdateFn = CheckSelfUpdate
+	selfUpdateNowFn   = time.Now
 )
+
+type SelfUpdateCache struct {
+	LastCheckedUnix int64                  `json:"lastCheckedUnix,omitempty"`
+	Result          *SelfUpdateCheckResult `json:"result,omitempty"`
+}
+
+type SelfUpdateStatus struct {
+	LastCheckedUnix int64                  `json:"lastCheckedUnix,omitempty"`
+	Checking        bool                   `json:"checking,omitempty"`
+	Result          *SelfUpdateCheckResult `json:"result,omitempty"`
+}
 
 type SelfUpdateCheckResult struct {
 	OK              bool     `json:"ok"`
@@ -559,4 +576,210 @@ func ApplySelfUpdate(root, zipPath string) (SelfUpdateResult, error) {
 func ComputeSha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func selfUpdateCachePath(root string) string {
+	return filepath.Join(root, "legado-box", "update-cache.json")
+}
+
+func cloneSelfUpdateCheckResult(r *SelfUpdateCheckResult) *SelfUpdateCheckResult {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if len(r.AcceleratedURLs) > 0 {
+		cp.AcceleratedURLs = append([]string(nil), r.AcceleratedURLs...)
+	}
+	return &cp
+}
+
+func loadSelfUpdateCache(root string) SelfUpdateCache {
+	b, err := os.ReadFile(selfUpdateCachePath(root))
+	if err != nil {
+		return SelfUpdateCache{}
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return SelfUpdateCache{}
+	}
+	var c SelfUpdateCache
+	if err := json.Unmarshal(trimmed, &c); err != nil {
+		return SelfUpdateCache{}
+	}
+	return c
+}
+
+func saveSelfUpdateCache(root string, c SelfUpdateCache) error {
+	p := selfUpdateCachePath(root)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func (a *App) initSelfUpdateState() {
+	c := loadSelfUpdateCache(a.root)
+	a.selfUpdateMu.Lock()
+	a.selfUpdateCache = c
+	a.selfUpdateMu.Unlock()
+}
+
+func (a *App) recordSelfUpdateResult(res SelfUpdateCheckResult) {
+	nowUnix := selfUpdateNowFn().Unix()
+	cp := cloneSelfUpdateCheckResult(&res)
+	a.selfUpdateMu.Lock()
+	a.selfUpdateCache = SelfUpdateCache{
+		LastCheckedUnix: nowUnix,
+		Result:          cp,
+	}
+	toSave := SelfUpdateCache{
+		LastCheckedUnix: nowUnix,
+		Result:          cloneSelfUpdateCheckResult(cp),
+	}
+	a.selfUpdateMu.Unlock()
+	if err := saveSelfUpdateCache(a.root, toSave); err != nil {
+		log.Printf("save self-update cache failed: %v", err)
+	}
+}
+
+func (a *App) getSelfUpdateSnapshot() *SelfUpdateStatus {
+	a.selfUpdateMu.Lock()
+	lastUnix := a.selfUpdateCache.LastCheckedUnix
+	checking := a.selfUpdateChecking
+	resCopy := cloneSelfUpdateCheckResult(a.selfUpdateCache.Result)
+	a.selfUpdateMu.Unlock()
+
+	if lastUnix == 0 && resCopy == nil && !checking {
+		return nil
+	}
+	if resCopy != nil {
+		resCopy.CurrentVersion = AppVersion
+		hasUpdate := resCopy.LatestVersion != "" && compareSemver(AppVersion, resCopy.LatestVersion) < 0
+		resCopy.HasUpdate = hasUpdate
+		if !hasUpdate && resCopy.LatestVersion != "" && (resCopy.Message == "" || strings.HasPrefix(resCopy.Message, "发现新版本")) {
+			resCopy.Message = "当前已是最新版本"
+		}
+	}
+	return &SelfUpdateStatus{
+		LastCheckedUnix: lastUnix,
+		Checking:        checking,
+		Result:          resCopy,
+	}
+}
+
+func (a *App) maybeTriggerAutoSelfUpdate() bool {
+	now := selfUpdateNowFn()
+
+	a.selfUpdateMu.Lock()
+	if !a.autoUpdateEnabled || a.selfUpdateChecking {
+		a.selfUpdateMu.Unlock()
+		return false
+	}
+	select {
+	case <-a.shutdownCh:
+		a.selfUpdateMu.Unlock()
+		return false
+	default:
+	}
+	if a.selfUpdateCache.LastCheckedUnix > 0 {
+		elapsed := now.Sub(time.Unix(a.selfUpdateCache.LastCheckedUnix, 0))
+		if elapsed >= 0 && elapsed < autoSelfUpdateInterval {
+			a.selfUpdateMu.Unlock()
+			return false
+		}
+	}
+	if !a.selfUpdateLastAttempt.IsZero() && now.Sub(a.selfUpdateLastAttempt) < autoSelfUpdateRetryCooldown {
+		a.selfUpdateMu.Unlock()
+		return false
+	}
+	a.selfUpdateChecking = true
+	a.selfUpdateLastAttempt = now
+	a.selfUpdateMu.Unlock()
+
+	go func() {
+		defer func() {
+			a.selfUpdateMu.Lock()
+			a.selfUpdateChecking = false
+			a.selfUpdateMu.Unlock()
+		}()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		doneCh := make(chan struct{})
+		defer close(doneCh)
+		go func() {
+			select {
+			case <-a.shutdownCh:
+				cancel()
+			case <-doneCh:
+			}
+		}()
+
+		res, err := checkSelfUpdateFn(ctx)
+		if err != nil {
+			log.Printf("auto self-update check failed: %v", err)
+			return
+		}
+		if !res.OK {
+			return
+		}
+		select {
+		case <-a.shutdownCh:
+			return
+		default:
+			a.recordSelfUpdateResult(res)
+		}
+	}()
+	return true
+}
+
+func (a *App) startAutoSelfUpdate() {
+	a.selfUpdateMu.Lock()
+	a.autoUpdateEnabled = true
+	a.selfUpdateMu.Unlock()
+	go a.watchAutoSelfUpdate()
+}
+
+func (a *App) watchAutoSelfUpdate() {
+	hasWifi := func() bool {
+		ip := strings.TrimSpace(platformWlanIP())
+		return ip != "" && ip != "127.0.0.1"
+	}
+
+	initTimer := time.NewTimer(5 * time.Second)
+	select {
+	case <-a.shutdownCh:
+		initTimer.Stop()
+		return
+	case <-initTimer.C:
+	}
+	if hasWifi() {
+		a.maybeTriggerAutoSelfUpdate()
+	}
+
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.shutdownCh:
+			return
+		case <-ticker.C:
+			if hasWifi() {
+				a.maybeTriggerAutoSelfUpdate()
+			}
+		}
+	}
 }

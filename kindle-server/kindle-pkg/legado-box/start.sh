@@ -23,17 +23,58 @@ show_qr() {
     fi
     if [ -x "$TMP_BIN" ]; then
         "$TMP_BIN" --render-qr "$QR_PNG" --show-qr --root /mnt/us --qr-url "$url" --port "$HTTP_PORT" 2>/dev/null || :
+        cur_pid=$(cat "$PID_FILE" 2>/dev/null)
+        (
+            for delay in 1 2; do
+                sleep "$delay"
+                [ -f "$QR_PNG" ] || exit 0
+                [ -n "$cur_pid" ] && [ "$(cat "$PID_FILE" 2>/dev/null)" = "$cur_pid" ] || exit 0
+                kill -0 "$cur_pid" 2>/dev/null || exit 0
+                "$TMP_BIN" --render-qr "$QR_PNG" --show-qr --root /mnt/us --qr-url "$url" --port "$HTTP_PORT" 2>/dev/null || :
+            done
+        ) </dev/null >/dev/null 2>&1 &
     fi
 }
 
 get_wlan_ip() {
     ip_addr=""
+    run_ip=""
+    for f in /var/run/wlan0 /tmp/wlan0; do
+        if [ -f "$f" ]; then
+            run_ip=$(sed -n 's/^ip=\([0-9.]*\).*/\1/p' "$f" | head -n 1)
+            [ -n "$run_ip" ] && break
+        fi
+    done
+
     if command -v ip >/dev/null 2>&1; then
-        ip_addr=$(ip -4 addr show wlan0 2>/dev/null | awk '/inet /{print $2}' | head -n 1 | cut -d/ -f1)
+        addr_out=$(ip -4 addr show dev wlan0 2>/dev/null)
+        if [ -n "$run_ip" ] && printf '%s\n' "$addr_out" | awk '/inet /{print $2}' | cut -d/ -f1 | grep -Fx "$run_ip" >/dev/null 2>&1; then
+            ip_addr="$run_ip"
+        fi
+        if [ -z "$ip_addr" ]; then
+            ip_addr=$(printf '%s\n' "$addr_out" | awk '/inet / && /dynamic/ {split($2,a,"/"); print a[1]; exit}')
+        fi
+        if [ -z "$ip_addr" ]; then
+            route_src=$(ip -4 route show dev wlan0 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1); exit}}')
+            if [ -n "$route_src" ]; then
+                ip_addr=$(printf '%s\n' "$addr_out" | awk -v src="$route_src" '/inet / && $NF=="wlan0" {split($2,a,"/"); if(a[1]==src){print a[1]; exit}}')
+            fi
+        fi
+        if [ -z "$ip_addr" ]; then
+            ip_addr=$(printf '%s\n' "$addr_out" | awk '/inet / && $NF=="wlan0" {split($2,a,"/"); print a[1]; exit}')
+        fi
+        if [ -z "$ip_addr" ]; then
+            ip_addr=$(printf '%s\n' "$addr_out" | awk '/inet / {split($2,a,"/"); print a[1]; exit}')
+        fi
+    elif command -v ifconfig >/dev/null 2>&1; then
+        if [ -n "$run_ip" ] && ifconfig -a 2>/dev/null | grep -F "addr:$run_ip " >/dev/null 2>&1; then
+            ip_addr="$run_ip"
+        fi
+        if [ -z "$ip_addr" ]; then
+            ip_addr=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -n 1)
+        fi
     fi
-    if [ -z "$ip_addr" ] && command -v ifconfig >/dev/null 2>&1; then
-        ip_addr=$(ifconfig wlan0 2>/dev/null | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p' | head -n 1)
-    fi
+
     if [ -z "$ip_addr" ]; then
         ip_addr="0.0.0.0"
     fi

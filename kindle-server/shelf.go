@@ -37,6 +37,9 @@ type rawProgressEntry struct {
 	Offset          int64  `json:"offset"`
 	Context         string `json:"context"`
 	FinishedChapter string `json:"finishedChapter"`
+	FixedPage       *int   `json:"fixedPage"`
+	Page            *int   `json:"page"`
+	Document        string `json:"document"`
 }
 
 type rawEpubMeta struct {
@@ -46,23 +49,32 @@ type rawEpubMeta struct {
 	} `json:"chapters"`
 }
 
+type rawPdfOutlineItem struct {
+	Page  *int   `json:"page"`
+	Depth int    `json:"depth"`
+	Label string `json:"label"`
+	Title string `json:"title"`
+}
+
 type ShelfBook struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Author       string `json:"author"`
-	Source       string `json:"source"`
-	IsLocal      bool   `json:"isLocal"`
-	BookURL      string `json:"bookUrl"`
-	CoverFile    string `json:"coverFile"`
-	HasCover     bool   `json:"hasCover"`
-	LastOpened   int64  `json:"lastOpened"`
-	ChapterTitle string `json:"chapterTitle"`
-	ChapterIndex int    `json:"chapterIndex"`
-	ChapterTotal int    `json:"chapterTotal"`
-	ProgressPct  int    `json:"progressPct"`
-	Finished     bool   `json:"finished"`
-	Context      string `json:"context"`
-	HasLocalFile bool   `json:"hasLocalFile"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	Author           string `json:"author"`
+	Source           string `json:"source"`
+	IsLocal          bool   `json:"isLocal"`
+	BookURL          string `json:"bookUrl"`
+	CoverFile        string `json:"coverFile"`
+	HasCover         bool   `json:"hasCover"`
+	LastOpened       int64  `json:"lastOpened"`
+	ChapterTitle     string `json:"chapterTitle"`
+	ChapterIndex     int    `json:"chapterIndex"`
+	ChapterTotal     int    `json:"chapterTotal"`
+	ProgressPct      int    `json:"progressPct"`
+	Finished         bool   `json:"finished"`
+	Context          string `json:"context"`
+	HasLocalFile     bool   `json:"hasLocalFile"`
+	PageMode         bool   `json:"pageMode,omitempty"`
+	AnnotationsCount int    `json:"annotationsCount,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
@@ -98,7 +110,7 @@ func ReadLegadoShelf(root string) []ShelfBook {
 			LastOpened: entry.LastOpened,
 		}
 
-		// Read progress JSON if present.
+		// Read progress JSON and annotation count if present.
 		safeID := sanitizeUploadFilename(entry.ID)
 		var prog rawProgressEntry
 		if safeID != "" {
@@ -108,6 +120,7 @@ func ReadLegadoShelf(root string) []ShelfBook {
 					book.Finished = strings.TrimSpace(prog.FinishedChapter) != ""
 				}
 			}
+			book.AnnotationsCount = countBookAnnotations(root, safeID)
 		}
 
 		// Resolve local book metadata & downloadable file.
@@ -118,17 +131,7 @@ func ReadLegadoShelf(root string) []ShelfBook {
 				if findLocalShelfFile(bDir) != "" {
 					book.HasLocalFile = true
 				}
-				if eb, err := os.ReadFile(filepath.Join(bDir, "epub.json")); err == nil {
-					var meta rawEpubMeta
-					if json.Unmarshal(eb, &meta) == nil && len(meta.Chapters) > 0 {
-						book.ChapterTotal = len(meta.Chapters)
-						if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(meta.Chapters) {
-							book.ChapterIndex = idx + 1
-							book.ChapterTitle = strings.TrimSpace(meta.Chapters[idx].Title)
-							book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
-						}
-					}
-				}
+				applyLocalBookMeta(bDir, prog, &book)
 			}
 		}
 
@@ -166,9 +169,239 @@ func parseLocalChapterIndex(chapter string) (int, bool) {
 	return idx, true
 }
 
+func parseFixedTotalPages(b []byte) int {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return 0
+	}
+	if trimmed[0] == '[' {
+		var arr []json.RawMessage
+		if json.Unmarshal(trimmed, &arr) == nil {
+			return len(arr)
+		}
+		return 0
+	}
+	var obj struct {
+		Pages      []json.RawMessage `json:"pages"`
+		Items      []json.RawMessage `json:"items"`
+		PageCount  int               `json:"pageCount"`
+		TotalPages int               `json:"totalPages"`
+		Count      int               `json:"count"`
+	}
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return 0
+	}
+	switch {
+	case len(obj.Pages) > 0:
+		return len(obj.Pages)
+	case obj.PageCount > 0:
+		return obj.PageCount
+	case obj.TotalPages > 0:
+		return obj.TotalPages
+	case obj.Count > 0:
+		return obj.Count
+	case len(obj.Items) > 0:
+		return len(obj.Items)
+	default:
+		return 0
+	}
+}
+
+func lookupPdfOutlineTitle(bDir string, curPage0 int) string {
+	if bDir == "" || curPage0 < 0 {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(bDir, "pdf-outline.json"))
+	if err != nil {
+		return ""
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return ""
+	}
+	var items []rawPdfOutlineItem
+	if trimmed[0] == '[' {
+		_ = json.Unmarshal(trimmed, &items)
+	} else {
+		var obj struct {
+			Entries []rawPdfOutlineItem `json:"entries"`
+			Items   []rawPdfOutlineItem `json:"items"`
+			Outline []rawPdfOutlineItem `json:"outline"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			switch {
+			case len(obj.Entries) > 0:
+				items = obj.Entries
+			case len(obj.Items) > 0:
+				items = obj.Items
+			case len(obj.Outline) > 0:
+				items = obj.Outline
+			}
+		}
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	bestPage := -1
+	bestTitle := ""
+	for _, it := range items {
+		if it.Page == nil {
+			continue
+		}
+		pg := *it.Page
+		if pg < 0 || pg > curPage0 {
+			continue
+		}
+		title := strings.TrimSpace(it.Label)
+		if title == "" {
+			title = strings.TrimSpace(it.Title)
+		}
+		if title == "" {
+			continue
+		}
+		if pg >= bestPage {
+			bestPage = pg
+			bestTitle = title
+		}
+	}
+	return bestTitle
+}
+
+func loadLocalChapterTitles(bDir string) []string {
+	if bDir == "" {
+		return nil
+	}
+	for _, name := range []string{"epub.json", "index.json"} {
+		b, err := os.ReadFile(filepath.Join(bDir, name))
+		if err != nil {
+			continue
+		}
+		var meta rawEpubMeta
+		if json.Unmarshal(b, &meta) == nil && len(meta.Chapters) > 0 {
+			titles := make([]string, len(meta.Chapters))
+			for i, ch := range meta.Chapters {
+				titles[i] = strings.TrimSpace(ch.Title)
+			}
+			return titles
+		}
+	}
+	return nil
+}
+
+func resolveProgressPageIndex(prog rawProgressEntry) (int, bool) {
+	if prog.FixedPage != nil && *prog.FixedPage >= 0 {
+		return *prog.FixedPage, true
+	}
+	if prog.Page != nil && *prog.Page >= 0 {
+		return *prog.Page, true
+	}
+	return parseLocalChapterIndex(prog.Chapter)
+}
+
+func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
+	// 1. Fixed-layout / PDF / CBZ metadata (fixed.json, epub-fixed.json)
+	for _, fixedName := range []string{"fixed.json", "epub-fixed.json"} {
+		if fb, err := os.ReadFile(filepath.Join(bDir, fixedName)); err == nil {
+			if total := parseFixedTotalPages(fb); total > 0 {
+				book.PageMode = true
+				book.ChapterTotal = total
+				if idx, ok := resolveProgressPageIndex(prog); ok && idx >= 0 {
+					if idx >= total {
+						idx = total - 1
+					}
+					book.ChapterIndex = idx + 1
+					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+					book.ChapterTitle = lookupPdfOutlineTitle(bDir, idx)
+				}
+				return
+			}
+		}
+	}
+
+	// 2. Reflowable EPUB metadata (epub.json)
+	if eb, err := os.ReadFile(filepath.Join(bDir, "epub.json")); err == nil {
+		var meta rawEpubMeta
+		if json.Unmarshal(eb, &meta) == nil && len(meta.Chapters) > 0 {
+			book.ChapterTotal = len(meta.Chapters)
+			if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(meta.Chapters) {
+				book.ChapterIndex = idx + 1
+				book.ChapterTitle = strings.TrimSpace(meta.Chapters[idx].Title)
+				book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+			}
+			return
+		}
+	}
+
+	// 3. Generic 0.3.0 local index (index.json)
+	if ib, err := os.ReadFile(filepath.Join(bDir, "index.json")); err == nil {
+		var idxMeta struct {
+			Chapters []struct {
+				Title string `json:"title"`
+			} `json:"chapters"`
+			Pages        []json.RawMessage `json:"pages"`
+			ChapterCount int               `json:"chapterCount"`
+			PageCount    int               `json:"pageCount"`
+			Count        int               `json:"count"`
+		}
+		if json.Unmarshal(ib, &idxMeta) == nil {
+			if len(idxMeta.Chapters) > 0 {
+				book.ChapterTotal = len(idxMeta.Chapters)
+				if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(idxMeta.Chapters) {
+					book.ChapterIndex = idx + 1
+					book.ChapterTitle = strings.TrimSpace(idxMeta.Chapters[idx].Title)
+					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+				}
+				return
+			}
+			if total := len(idxMeta.Pages); total > 0 || idxMeta.PageCount > 0 {
+				if total == 0 {
+					total = idxMeta.PageCount
+				}
+				book.PageMode = true
+				book.ChapterTotal = total
+				if idx, ok := resolveProgressPageIndex(prog); ok && idx >= 0 {
+					if idx >= total {
+						idx = total - 1
+					}
+					book.ChapterIndex = idx + 1
+					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+					book.ChapterTitle = lookupPdfOutlineTitle(bDir, idx)
+				}
+				return
+			}
+			total := idxMeta.ChapterCount
+			if total == 0 {
+				total = idxMeta.Count
+			}
+			if total > 0 {
+				book.ChapterTotal = total
+				if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 {
+					if idx >= total {
+						idx = total - 1
+					}
+					book.ChapterIndex = idx + 1
+					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+				}
+			}
+		}
+	}
+}
+
+var supportedLocalBookExts = []string{
+	".fb2.zip",
+	".epub", ".txt", ".azw3", ".mobi", ".pdf",
+	".fb2", ".fbz", ".html", ".htm", ".docx", ".rtf", ".cbz",
+}
+
 func findLocalShelfFile(bookDir string) string {
-	for _, cand := range []string{"book.epub", "book.txt", "book.azw3", "book.mobi", "book.pdf"} {
-		p := filepath.Join(bookDir, cand)
+	for _, ext := range supportedLocalBookExts {
+		p := filepath.Join(bookDir, "original"+ext)
+		if fileExists(p) {
+			return p
+		}
+	}
+	for _, ext := range supportedLocalBookExts {
+		p := filepath.Join(bookDir, "book"+ext)
 		if fileExists(p) {
 			return p
 		}
@@ -182,7 +415,7 @@ func findLocalShelfFile(bookDir string) string {
 			continue
 		}
 		lower := strings.ToLower(ent.Name())
-		for _, ext := range []string{".epub", ".txt", ".azw3", ".mobi", ".pdf"} {
+		for _, ext := range supportedLocalBookExts {
 			if strings.HasSuffix(lower, ext) {
 				return filepath.Join(bookDir, ent.Name())
 			}
@@ -209,6 +442,9 @@ func findShelfBookDownload(root, id string) (filePath, downloadName string, ok b
 			return "", "", false
 		}
 		ext := filepath.Ext(p)
+		if strings.HasSuffix(strings.ToLower(p), ".fb2.zip") {
+			ext = ".fb2.zip"
+		}
 		safeTitle := sanitizeUploadFilename(b.Name)
 		if safeTitle == "" {
 			safeTitle = hash
@@ -499,9 +735,10 @@ func DeleteShelfBook(root, id string) error {
 		return fmt.Errorf("更新 kindle-shelf.json 失败: %w", err)
 	}
 
-	// Best-effort cleanup of orphaned progress, local book folder, and custom cover.
+	// Best-effort cleanup of orphaned progress, annotations, local book folder, and custom cover.
 	if safeID := sanitizeUploadFilename(id); safeID != "" {
 		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".json"))
+		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".annotations.json"))
 	}
 	removedBookURL, _ := removed["bookUrl"].(string)
 	if strings.HasPrefix(removedBookURL, "local://") {

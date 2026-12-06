@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -36,42 +35,17 @@ func activePinFilePath(root string) string {
 }
 
 func loadSecurityConfig(root string) SecurityConfig {
-	b, err := os.ReadFile(configFilePath(root))
-	if err != nil {
+	cfg := loadBoxConfig(root)
+	if cfg.RequirePin == nil {
 		return SecurityConfig{RequirePin: true}
 	}
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
-	if len(trimmed) == 0 {
-		return SecurityConfig{RequirePin: true}
-	}
-	var raw struct {
-		RequirePin *bool `json:"requirePin"`
-	}
-	if err := json.Unmarshal(trimmed, &raw); err != nil || raw.RequirePin == nil {
-		return SecurityConfig{RequirePin: true}
-	}
-	return SecurityConfig{RequirePin: *raw.RequirePin}
+	return SecurityConfig{RequirePin: *cfg.RequirePin}
 }
 
-func saveSecurityConfig(root string, cfg SecurityConfig) error {
-	p := configFilePath(root)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return fmt.Errorf("创建配置目录失败: %w", err)
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化安全配置失败: %w", err)
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("写入安全配置失败: %w", err)
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("保存安全配置失败: %w", err)
-	}
-	return nil
+func saveSecurityConfig(root string, sec SecurityConfig) error {
+	cfg := loadBoxConfig(root)
+	cfg.RequirePin = boolPtr(sec.RequirePin)
+	return saveBoxConfig(root, cfg)
 }
 
 func generateFourDigitPin() string {
@@ -215,7 +189,10 @@ func (a *App) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) setRequirePin(enable bool, rotate bool) (string, error) {
-	if err := saveSecurityConfig(a.root, SecurityConfig{RequirePin: enable}); err != nil {
+	if _, err := a.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.RequirePin = boolPtr(enable)
+		return nil
+	}); err != nil {
 		return "", err
 	}
 	pinPath := activePinFilePath(a.root)

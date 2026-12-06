@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var AppVersion = "1.0.1"
+var AppVersion = "1.0.2"
 
 //go:embed web/index.html
 var webIndexHTML []byte
@@ -44,6 +44,25 @@ type App struct {
 
 	statusCacheMu sync.Mutex
 	statusCache   appStatusCache
+
+	configMu   sync.Mutex
+	boxCfg     BoxConfig
+	serialTail string
+
+	webdavMu            sync.RWMutex
+	webdavRev           int64
+	webdavETagCache     map[string]webdavETagEntry
+	activeProxyHubMu    sync.Mutex
+	activeProxyHubURL   string
+	activeProxyHubUntil time.Time
+
+	readingMu sync.Mutex
+
+	selfUpdateMu          sync.Mutex
+	autoUpdateEnabled     bool
+	selfUpdateChecking    bool
+	selfUpdateLastAttempt time.Time
+	selfUpdateCache       SelfUpdateCache
 
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
@@ -94,9 +113,9 @@ type appStatusCache struct {
 	wpDirSig        fileSig
 	wallpapersCount int
 
-	fontsAt          time.Time
-	fontsDirSig      fileSig
-	customFontsCount int
+	fontsAt           time.Time
+	sharedFontsDirSig fileSig
+	customFontsCount  int
 }
 
 func fileStatSig(path string) fileSig {
@@ -124,6 +143,8 @@ func NewApp(root string, port int, mode, deviceName string, idleTimeout time.Dur
 		shutdownCh:  make(chan struct{}),
 	}
 	app.initAuth()
+	app.initSyncState()
+	app.initSelfUpdateState()
 	return app
 }
 
@@ -236,8 +257,8 @@ func (a *App) snapshotStatus() StatusResponse {
 	docsDirSig := fileStatSig(docsDir)
 	wpDir := filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers")
 	wpDirSig := fileStatSig(wpDir)
-	fontsDir := filepath.Join(a.root, "kindle-legado", "fonts")
-	fontsDirSig := fileStatSig(fontsDir)
+	sharedFontsDir := filepath.Join(a.root, "fonts")
+	sharedFontsDirSig := fileStatSig(sharedFontsDir)
 
 	const dirTTL = 15 * time.Second
 
@@ -259,7 +280,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	sourcesCount := c.sourcesCount
 
 	if !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr {
-		c.readingTime = ReadLegadoReadingTime(a.root, now)
+		c.readingTime = a.getMergedReadingTime(now)
 		c.readingTimeSig = rtSig
 		c.readingTimeV2Sig = rtV2Sig
 		c.readingTimeDate = todayStr
@@ -335,9 +356,9 @@ func (a *App) snapshotStatus() StatusResponse {
 	}
 	wallpapersCount := c.wallpapersCount
 
-	if c.fontsAt.IsZero() || now.Sub(c.fontsAt) >= dirTTL || c.fontsDirSig != fontsDirSig {
+	if c.fontsAt.IsZero() || now.Sub(c.fontsAt) >= dirTTL || c.sharedFontsDirSig != sharedFontsDirSig {
 		c.customFontsCount = countCustomFonts(a.root)
-		c.fontsDirSig = fontsDirSig
+		c.sharedFontsDirSig = sharedFontsDirSig
 		c.fontsAt = now
 	}
 	customFontsCount := c.customFontsCount
@@ -369,6 +390,11 @@ func (a *App) snapshotStatus() StatusResponse {
 		DocumentsBooksCount: docsBooks,
 		WallpapersCount:     wallpapersCount,
 		CustomFontsCount:    customFontsCount,
+		DeviceID:            a.getDeviceID(),
+		DeviceAlias:         a.getDeviceAlias(),
+		SerialTail:          a.getSerialTail(),
+		PendingReadingFlush: a.isPendingReadingFlush(),
+		SelfUpdate:          a.getSelfUpdateSnapshot(),
 		SystemTelemetry:     tel,
 	}
 }
@@ -443,6 +469,8 @@ func main() {
 	}()
 
 	go app.watchIdle()
+	go app.watchSyncLifecycle()
+	app.startAutoSelfUpdate()
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)

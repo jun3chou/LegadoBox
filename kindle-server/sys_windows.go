@@ -41,6 +41,14 @@ func platformIsLegadoRunning() bool {
 	return false
 }
 
+func platformDeviceSerial() string {
+	return ""
+}
+
+func platformNativeDeviceName() string {
+	return ""
+}
+
 func platformTelemetry() SystemTelemetry {
 	return SystemTelemetry{
 		Model:            "Kindle Paperwhite 5 (本地预览)",
