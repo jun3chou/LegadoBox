@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var AppVersion = "2.1.0"
+var AppVersion = "2.1.1"
 
 //go:embed web/index.html
 var webIndexHTML []byte
