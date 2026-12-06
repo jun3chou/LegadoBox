@@ -5,7 +5,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -13,8 +20,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 func platformDiskUsage(path string) (uint64, uint64, error) {
@@ -60,61 +69,93 @@ func platformIsLegadoRunning() bool {
 	return false
 }
 
+type staticTelemetryInfo struct {
+	Model       string
+	ModelFamily string
+	ModelCode   string
+	Hardware    string
+	Firmware    string
+	Kernel      string
+	Screen      string
+}
+
+var (
+	staticTelemetryOnce sync.Once
+	staticTelemetryVal  staticTelemetryInfo
+
+	wifiSsidMu    sync.Mutex
+	wifiSsidValue string
+	wifiSsidAt    time.Time
+)
+
+func getStaticTelemetry() staticTelemetryInfo {
+	staticTelemetryOnce.Do(func() {
+		var rawModel string
+		if b, err := os.ReadFile("/proc/device-tree/model"); err == nil {
+			rawModel = strings.TrimSpace(string(bytes.TrimRight(b, "\x00\r\n ")))
+		}
+		if rawModel == "" {
+			if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
+				for _, line := range strings.Split(string(b), "\n") {
+					if strings.HasPrefix(line, "Hardware") {
+						if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
+							rawModel = strings.TrimSpace(parts[1])
+							break
+						}
+					}
+				}
+			}
+		}
+		staticTelemetryVal.Hardware = rawModel
+
+		if b, err := os.ReadFile("/etc/prettyversion.txt"); err == nil {
+			fw := strings.TrimSpace(string(b))
+			fw = strings.ReplaceAll(fw, "(~~otaVersion~~)", "")
+			staticTelemetryVal.Firmware = strings.TrimSpace(fw)
+		}
+
+		if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
+			staticTelemetryVal.Kernel = strings.TrimSpace(string(b))
+		}
+
+		if b, err := os.ReadFile("/sys/class/graphics/fb0/virtual_size"); err == nil {
+			parts := strings.Split(strings.TrimSpace(string(b)), ",")
+			if len(parts) == 2 {
+				w, err1 := strconv.Atoi(parts[0])
+				h, err2 := strconv.Atoi(parts[1])
+				if err1 == nil && err2 == nil && w > 0 && h > 0 {
+					if float64(h) > float64(w)*1.8 && h%2 == 0 {
+						h = h / 2
+					}
+					staticTelemetryVal.Screen = strconv.Itoa(w) + "x" + strconv.Itoa(h)
+				}
+			}
+		}
+
+		serial := readKindleSerial()
+		info := ResolveKindleModel(serial, rawModel, staticTelemetryVal.Screen)
+		staticTelemetryVal.Model = info.Name
+		staticTelemetryVal.ModelFamily = info.Family
+		staticTelemetryVal.ModelCode = info.Code
+	})
+	return staticTelemetryVal
+}
+
 func platformTelemetry() SystemTelemetry {
+	st := getStaticTelemetry()
 	t := SystemTelemetry{
+		Model:            st.Model,
+		ModelFamily:      st.ModelFamily,
+		ModelCode:        st.ModelCode,
+		Hardware:         st.Hardware,
+		Firmware:         st.Firmware,
+		Kernel:           st.Kernel,
+		Screen:           st.Screen,
 		BatteryLevel:     -1,
 		Frontlight:       -1,
 		FrontlightWarmth: -1,
 		IP:               platformWlanIP(),
 	}
-
-	var rawModel string
-	if b, err := os.ReadFile("/proc/device-tree/model"); err == nil {
-		rawModel = strings.TrimSpace(string(bytes.TrimRight(b, "\x00\r\n ")))
-	}
-	if rawModel == "" {
-		if b, err := os.ReadFile("/proc/cpuinfo"); err == nil {
-			for _, line := range strings.Split(string(b), "\n") {
-				if strings.HasPrefix(line, "Hardware") {
-					if parts := strings.SplitN(line, ":", 2); len(parts) == 2 {
-						rawModel = strings.TrimSpace(parts[1])
-						break
-					}
-				}
-			}
-		}
-	}
-	t.Hardware = rawModel
-
-	if b, err := os.ReadFile("/etc/prettyversion.txt"); err == nil {
-		fw := strings.TrimSpace(string(b))
-		fw = strings.ReplaceAll(fw, "(~~otaVersion~~)", "")
-		t.Firmware = strings.TrimSpace(fw)
-	}
-
-	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
-		t.Kernel = strings.TrimSpace(string(b))
-	}
-
-	if b, err := os.ReadFile("/sys/class/graphics/fb0/virtual_size"); err == nil {
-		parts := strings.Split(strings.TrimSpace(string(b)), ",")
-		if len(parts) == 2 {
-			w, err1 := strconv.Atoi(parts[0])
-			h, err2 := strconv.Atoi(parts[1])
-			if err1 == nil && err2 == nil && w > 0 && h > 0 {
-				if float64(h) > float64(w)*1.8 && h%2 == 0 {
-					h = h / 2
-				}
-				t.Screen = strconv.Itoa(w) + "x" + strconv.Itoa(h)
-			}
-		}
-	}
-
-	serial := readKindleSerial()
-	info := ResolveKindleModel(serial, rawModel, t.Screen)
-	t.Model = info.Name
-	t.ModelFamily = info.Family
-	t.ModelCode = info.Code
 
 	if b, err := os.ReadFile("/proc/uptime"); err == nil {
 		fields := strings.Fields(string(b))
@@ -252,20 +293,39 @@ func readBatteryTelemetry(t *SystemTelemetry) {
 	}
 }
 
-func readWifiTelemetry(t *SystemTelemetry) {
-	if out, err := exec.Command("iwgetid", "-r").Output(); err == nil {
-		t.WifiSsid = strings.TrimSpace(string(out))
+func cachedWifiSsid() string {
+	wifiSsidMu.Lock()
+	if !wifiSsidAt.IsZero() && time.Since(wifiSsidAt) < 30*time.Second {
+		val := wifiSsidValue
+		wifiSsidMu.Unlock()
+		return val
 	}
-	if t.WifiSsid == "" {
+	wifiSsidMu.Unlock()
+
+	var ssid string
+	if out, err := exec.Command("iwgetid", "-r").Output(); err == nil {
+		ssid = strings.TrimSpace(string(out))
+	}
+	if ssid == "" {
 		if out, err := exec.Command("wpa_cli", "status").Output(); err == nil {
 			for _, line := range strings.Split(string(out), "\n") {
 				if strings.HasPrefix(line, "ssid=") {
-					t.WifiSsid = strings.TrimSpace(strings.TrimPrefix(line, "ssid="))
+					ssid = strings.TrimSpace(strings.TrimPrefix(line, "ssid="))
 					break
 				}
 			}
 		}
 	}
+
+	wifiSsidMu.Lock()
+	wifiSsidValue = ssid
+	wifiSsidAt = time.Now()
+	wifiSsidMu.Unlock()
+	return ssid
+}
+
+func readWifiTelemetry(t *SystemTelemetry) {
+	t.WifiSsid = cachedWifiSsid()
 	if b, err := os.ReadFile("/proc/net/wireless"); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			if !strings.Contains(line, "wlan0") {
@@ -452,4 +512,248 @@ func platformRestartSelf(root, mode string) error {
 	cmd := exec.Command("/bin/sh", startSh, "restart", mode)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return cmd.Start()
+}
+
+const (
+	fbioGetVScreenInfo = 0x4600
+	fbioGetFScreenInfo = 0x4602
+)
+
+type fbBitfield struct {
+	Offset   uint32
+	Length   uint32
+	MsbRight uint32
+}
+
+type fbVarScreeninfo struct {
+	Xres         uint32
+	Yres         uint32
+	XresVirtual  uint32
+	YresVirtual  uint32
+	Xoffset      uint32
+	Yoffset      uint32
+	BitsPerPixel uint32
+	Grayscale    uint32
+	Red          fbBitfield
+	Green        fbBitfield
+	Blue         fbBitfield
+	Transp       fbBitfield
+	Nonstd       uint32
+	Activate     uint32
+	Height       uint32
+	Width        uint32
+	AccelFlags   uint32
+	Pixclock     uint32
+	LeftMargin   uint32
+	RightMargin  uint32
+	UpperMargin  uint32
+	LowerMargin  uint32
+	HsyncLen     uint32
+	VsyncLen     uint32
+	Sync         uint32
+	Vmode        uint32
+	Rotate       uint32
+	Colorspace   uint32
+	Reserved     [4]uint32
+}
+
+type fbFixScreeninfo struct {
+	ID           [16]byte
+	SmemStart    uintptr
+	SmemLen      uint32
+	Type         uint32
+	TypeAux      uint32
+	Visual       uint32
+	Xpanstep     uint16
+	Ypanstep     uint16
+	Ywrapstep    uint16
+	LineLength   uint32
+	MmioStart    uintptr
+	MmioLen      uint32
+	Accel        uint32
+	Capabilities uint16
+	Reserved     [2]uint16
+}
+
+func extractBitfield(val uint32, bf fbBitfield, defOff, defLen uint32) uint8 {
+	off := bf.Offset
+	length := bf.Length
+	if length == 0 {
+		off = defOff
+		length = defLen
+	}
+	if length == 0 || length > 8 {
+		if length > 8 {
+			length = 8
+		} else {
+			return 0
+		}
+	}
+	mask := uint32((1 << length) - 1)
+	raw := (val >> off) & mask
+	if mask == 255 {
+		return uint8(raw)
+	}
+	return uint8((raw * 255) / mask)
+}
+
+func platformCaptureScreenshot() ([]byte, error) {
+	f, err := os.Open("/dev/fb0")
+	if err != nil {
+		return nil, fmt.Errorf("打开 /dev/fb0 失败: %w", err)
+	}
+	defer f.Close()
+
+	var vinfo fbVarScreeninfo
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(fbioGetVScreenInfo), uintptr(unsafe.Pointer(&vinfo))); errno != 0 {
+		return nil, fmt.Errorf("读取屏幕参数失败: %v", errno)
+	}
+
+	var finfo fbFixScreeninfo
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(fbioGetFScreenInfo), uintptr(unsafe.Pointer(&finfo))); errno != 0 {
+		return nil, fmt.Errorf("读取帧缓冲布局失败: %v", errno)
+	}
+
+	w := int(vinfo.Xres)
+	h := int(vinfo.Yres)
+	bpp := int(vinfo.BitsPerPixel)
+	if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+		return nil, fmt.Errorf("无效的屏幕分辨率: %dx%d", w, h)
+	}
+	if bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32 {
+		return nil, fmt.Errorf("不支持的帧缓冲色深: %d bpp", bpp)
+	}
+
+	stride := int(finfo.LineLength)
+	if stride <= 0 {
+		xVirt := int(vinfo.XresVirtual)
+		if xVirt < w {
+			xVirt = w
+		}
+		stride = (xVirt*bpp + 7) / 8
+	}
+
+	startOffset := int64(vinfo.Yoffset) * int64(stride)
+	if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("定位帧缓冲偏移失败: %w", err)
+	}
+
+	raw := make([]byte, h*stride)
+	if _, err := io.ReadFull(f, raw); err != nil {
+		return nil, fmt.Errorf("读取帧缓冲数据失败: %w", err)
+	}
+
+	inverted := vinfo.Grayscale == 2
+	var img image.Image
+
+	switch bpp {
+	case 8:
+		gray := image.NewGray(image.Rect(0, 0, w, h))
+		xOff := int(vinfo.Xoffset)
+		for y := 0; y < h; y++ {
+			rowOff := y * stride
+			dstOff := y * gray.Stride
+			for x := 0; x < w; x++ {
+				idx := rowOff + xOff + x
+				if idx >= len(raw) {
+					break
+				}
+				v := raw[idx]
+				if inverted {
+					v = 255 - v
+				}
+				gray.Pix[dstOff+x] = v
+			}
+		}
+		img = gray
+	case 4:
+		gray := image.NewGray(image.Rect(0, 0, w, h))
+		xOff := int(vinfo.Xoffset)
+		for y := 0; y < h; y++ {
+			rowOff := y * stride
+			dstOff := y * gray.Stride
+			for x := 0; x < w; x++ {
+				px := xOff + x
+				idx := rowOff + px/2
+				if idx >= len(raw) {
+					break
+				}
+				b := raw[idx]
+				var nib uint8
+				if px%2 == 0 {
+					nib = (b >> 4) & 0x0F
+				} else {
+					nib = b & 0x0F
+				}
+				v := nib * 17
+				if inverted {
+					v = 255 - v
+				}
+				gray.Pix[dstOff+x] = v
+			}
+		}
+		img = gray
+	case 16:
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		xOff := int(vinfo.Xoffset) * 2
+		for y := 0; y < h; y++ {
+			rowOff := y * stride
+			for x := 0; x < w; x++ {
+				idx := rowOff + xOff + x*2
+				if idx+1 >= len(raw) {
+					break
+				}
+				val := uint32(binary.LittleEndian.Uint16(raw[idx : idx+2]))
+				r := extractBitfield(val, vinfo.Red, 11, 5)
+				g := extractBitfield(val, vinfo.Green, 5, 6)
+				b := extractBitfield(val, vinfo.Blue, 0, 5)
+				rgba.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		img = rgba
+	case 24:
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		xOff := int(vinfo.Xoffset) * 3
+		for y := 0; y < h; y++ {
+			rowOff := y * stride
+			for x := 0; x < w; x++ {
+				idx := rowOff + xOff + x*3
+				if idx+2 >= len(raw) {
+					break
+				}
+				val := uint32(raw[idx]) | (uint32(raw[idx+1]) << 8) | (uint32(raw[idx+2]) << 16)
+				r := extractBitfield(val, vinfo.Red, 16, 8)
+				g := extractBitfield(val, vinfo.Green, 8, 8)
+				b := extractBitfield(val, vinfo.Blue, 0, 8)
+				rgba.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		img = rgba
+	case 32:
+		rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+		xOff := int(vinfo.Xoffset) * 4
+		for y := 0; y < h; y++ {
+			rowOff := y * stride
+			for x := 0; x < w; x++ {
+				idx := rowOff + xOff + x*4
+				if idx+3 >= len(raw) {
+					break
+				}
+				val := binary.LittleEndian.Uint32(raw[idx : idx+4])
+				r := extractBitfield(val, vinfo.Red, 16, 8)
+				g := extractBitfield(val, vinfo.Green, 8, 8)
+				b := extractBitfield(val, vinfo.Blue, 0, 8)
+				rgba.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+		img = rgba
+	default:
+		return nil, errors.New("不支持的像素格式")
+	}
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, fmt.Errorf("编码截图 PNG 失败: %w", err)
+	}
+	return buf.Bytes(), nil
 }

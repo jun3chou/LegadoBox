@@ -204,7 +204,7 @@
   .nav-btn:active { transform: scale(0.96); }
 
   @media (max-width: 640px) {
-    .shell { padding: 10px 12px 84px; }
+    .shell { padding: 10px 12px calc(96px + env(safe-area-inset-bottom)); }
     .topbar { margin-bottom: 8px; }
     .brand-logo { width: 32px; height: 32px; border-radius: 10px; }
     .brand-title { font-size: 16px; }
@@ -937,10 +937,23 @@
     border: 1px solid var(--border); background: var(--surface); cursor: pointer;
     transition: transform 0.22s var(--ease), border-color 0.22s var(--ease);
   }
+  .wp-item.is-active {
+    border-color: var(--ok);
+    box-shadow: 0 0 0 1px var(--ok);
+  }
+  .wp-active-badge {
+    position: absolute; top: 6px; left: 6px; z-index: 2;
+    padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700;
+    background: var(--ok); color: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+  }
   @media (hover: hover) and (pointer: fine) {
     .wp-item:hover { transform: translateY(-2px); border-color: var(--border-strong); }
   }
   .wp-item img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .lightbox-stage {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    touch-action: pan-y;
+  }
   .lightbox-img {
     width: 100%; max-height: 60vh; object-fit: contain; border-radius: 14px; display: block;
     background: var(--surface); transition: filter 0.24s var(--ease);
@@ -948,12 +961,42 @@
   .lightbox-img.is-eink {
     filter: grayscale(100%) contrast(1.22) brightness(1.04);
   }
+  .lightbox-nav {
+    position: absolute; top: 50%; transform: translateY(-50%); z-index: 3;
+    width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border);
+    background: var(--glass); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    color: var(--ink); display: inline-grid; place-items: center; cursor: pointer;
+    box-shadow: var(--shadow-md); transition: transform 0.16s var(--ease), background-color 0.18s var(--ease);
+  }
+  .lightbox-nav:hover { background: var(--card); }
+  .lightbox-nav:active { transform: translateY(-50%) scale(0.92); }
+  .lightbox-nav.prev { left: 8px; }
+  .lightbox-nav.next { right: 8px; }
   .lightbox-meta {
     margin-top: 10px; font-size: 12px; color: var(--muted);
-    display: flex; justify-content: space-between; gap: 8px; text-align: left;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left;
   }
   .lightbox-actions {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap;
+  }
+
+  /* Wallpaper Upload Crop Preview */
+  .wp-crop-stage {
+    width: 100%; display: flex; justify-content: center; margin-bottom: 12px;
+  }
+  .wp-crop-canvas {
+    max-width: 100%; max-height: 44vh; border-radius: 12px;
+    border: 1px solid var(--border); background: #fff;
+    box-shadow: var(--shadow-sm); transition: filter 0.24s var(--ease);
+  }
+  .wp-crop-canvas.is-eink {
+    filter: grayscale(100%) contrast(1.22) brightness(1.04);
+  }
+  .wp-crop-controls {
+    display: flex; flex-direction: column; gap: 10px; align-items: stretch;
+  }
+  .wp-crop-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   }
 
   /* Font Sample Preview */
@@ -968,7 +1011,130 @@
     font-size: 15px; line-height: 1.55; color: var(--ink);
     animation: mezzIn 0.2s var(--ease);
   }
-  .font-sample-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .font-loading {
+    display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted);
+  }
+  .spin-dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    border: 2px solid var(--border-strong); border-top-color: var(--ink);
+    animation: spin360 0.75s linear infinite; flex-shrink: 0;
+  }
+  .font-sample-input-row {
+    display: flex; align-items: center; gap: 6px;
+  }
+  .font-sample-input {
+    width: 100%; border: 1px solid transparent; border-radius: 8px;
+    background: transparent; color: var(--ink); padding: 4px 6px; margin: -4px -6px 0;
+    font-size: 16px; line-height: 1.5; outline: none;
+    transition: border-color 0.18s var(--ease), background-color 0.18s var(--ease);
+  }
+  .font-sample-input:hover { background: var(--card); border-color: var(--border); }
+  .font-sample-input:focus { background: var(--card); border-color: var(--ink); }
+  .font-sample-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+  /* Sources Filter Bar */
+  .src-search-wrap { flex: 1; min-width: 140px; }
+  #srcSearchWrap .input {
+    height: 34px; padding: 0 32px 0 12px; font-size: 13px; background: var(--surface);
+  }
+  #srcSearchWrap .input:focus { background: var(--card); }
+  #srcSearchWrap .input-clear {
+    top: 50%; transform: translateY(-50%); right: 8px;
+  }
+  @media (max-width: 640px) {
+    .src-filter-bar { gap: 8px; }
+    #srcFilterSeg { order: 1; flex: 1 0 100%; }
+    #srcSearchWrap { order: 2; flex: 1 1 0; min-width: 0; }
+    #srcGroupFilter { order: 3; }
+  }
+
+  /* Screenshot & Access Security Cards */
+  .shot-box {
+    display: none; flex-direction: column; gap: 10px;
+    padding: 12px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
+    animation: mezzIn 0.22s var(--ease);
+  }
+  .shot-box.is-open { display: flex; }
+  .shot-img-wrap {
+    display: flex; justify-content: center; align-items: center;
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 8px;
+  }
+  .shot-img {
+    max-width: 100%; max-height: 52vh; object-fit: contain; border-radius: 8px; display: block;
+    transition: filter 0.22s var(--ease);
+  }
+  .shot-img.is-inv { filter: invert(1); }
+  .shot-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  .shot-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .shot-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  .sec-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  }
+  .sec-desc {
+    font-size: 12.5px; color: var(--muted); line-height: 1.5; margin-top: 4px;
+  }
+  .sec-pin-panel {
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
+    animation: mezzIn 0.2s var(--ease);
+  }
+  .sec-pin-panel.is-open { display: flex; }
+  .sec-pin-digits {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 22px; font-weight: 750; letter-spacing: 0.22em; color: var(--ink);
+  }
+  .sec-pin-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  /* Global Offline Banner */
+  .offline-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 14px; margin-bottom: 12px; border-radius: 14px; font-size: 13px;
+    background: var(--err-soft); color: var(--err); border: 1px solid rgba(220, 38, 38, 0.22);
+  }
+  .offline-banner.is-open { display: flex; }
+  .offline-banner-l { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
+
+  /* Full-Screen PIN Verification Gate */
+  .auth-gate {
+    position: fixed; inset: 0; z-index: 90;
+    background: var(--bg); display: none; align-items: center; justify-content: center; padding: 20px;
+  }
+  .auth-gate.is-open { display: flex; }
+  .auth-card {
+    width: 100%; max-width: 360px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 22px; padding: 26px 22px;
+    box-shadow: var(--shadow-lg); text-align: center;
+  }
+  .auth-icon {
+    width: 48px; height: 48px; border-radius: 14px; margin: 0 auto 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: grid; place-items: center; color: var(--ink);
+  }
+  .auth-title { font-size: 18px; font-weight: 700; margin: 0 0 6px; }
+  .auth-sub { font-size: 13px; color: var(--muted); margin: 0 0 18px; line-height: 1.5; }
+  .pin-boxes {
+    display: flex; justify-content: center; gap: 10px; margin-bottom: 10px;
+  }
+  .pin-boxes.is-shake { animation: shakeX 0.36s ease; }
+  @keyframes shakeX {
+    0%, 100% { transform: translateX(0); }
+    20% { transform: translateX(-7px); }
+    40% { transform: translateX(7px); }
+    60% { transform: translateX(-5px); }
+    80% { transform: translateX(5px); }
+  }
+  .pin-digit {
+    width: 52px; height: 60px; border-radius: 14px;
+    border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--ink);
+    font-size: 24px; font-weight: 700; text-align: center; outline: none;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    transition: border-color 0.18s var(--ease), background-color 0.18s var(--ease), transform 0.14s var(--ease);
+  }
+  .pin-digit:focus { border-color: var(--ink); background: var(--card); transform: translateY(-1px); }
+  .auth-err { min-height: 18px; font-size: 12.5px; color: var(--err); margin-bottom: 12px; }
 
   /* Self-Update Box */
   .self-up-box {
@@ -1088,6 +1254,24 @@
   </div>
 </div>
 
+<div class="auth-gate" id="authGate">
+  <div class="auth-card">
+    <div class="auth-icon">
+      <svg class="ic ic-lg" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+    </div>
+    <h2 class="auth-title">LegadoBox 访问验证</h2>
+    <p class="auth-sub" id="authGateSub">请输入 Kindle 屏幕二维码上的 4 位数字验证码</p>
+    <div class="pin-boxes" id="pinBoxes">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="验证码第1位">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第2位">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第3位">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第4位">
+    </div>
+    <div class="auth-err" id="authGateErr"></div>
+    <button class="btn" style="width:100%" id="authSubmitBtn" type="button" onclick="submitPinAuth()">进入 LegadoBox</button>
+  </div>
+</div>
+
 <div class="shell">
   <header class="topbar">
     <div class="brand">
@@ -1159,6 +1343,14 @@
   </div>
 
   <main class="views">
+    <div class="offline-banner" id="offlineBanner">
+      <div class="offline-banner-l">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        <span id="offlineBannerText">与 Kindle 连接已断开，设备可能已休眠或服务已自动关闭</span>
+      </div>
+      <button class="btn btn-soft btn-xs" id="offlineRetryBtn" type="button" onclick="retryConnection()">立即重试</button>
+    </div>
+
     <!-- View 0: Status Dashboard -->
     <section class="view is-visible is-active" id="view0">
       <div class="stack">
@@ -1433,8 +1625,19 @@
           </div>
           <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
 
-          <div class="filter-bar" style="margin-bottom:10px">
-            <input class="input" id="srcSearch" style="flex:1;min-width:160px" placeholder="搜索书源名称、分组或链接…" oninput="onSourceFilterChange()">
+          <div class="filter-bar src-filter-bar" style="margin-bottom:10px">
+            <div class="seg" id="srcFilterSeg">
+              <div class="seg-ind" id="srcSegInd"></div>
+              <button class="active" type="button" onclick="setSourceStatusFilter('all', 0)">全部</button>
+              <button type="button" onclick="setSourceStatusFilter('enabled', 1)">已启用</button>
+              <button type="button" onclick="setSourceStatusFilter('disabled', 2)">已禁用</button>
+            </div>
+            <div class="clearable-wrap src-search-wrap" id="srcSearchWrap">
+              <input class="input" id="srcSearch" placeholder="搜索书源名称、分组或链接…" oninput="onSourceSearchInput()">
+              <button type="button" class="input-clear" id="srcSearchClear" title="清空搜索" onclick="clearSourceSearch()">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
             <div class="csel" id="srcGroupFilter" style="display:none;min-width:112px;max-width:176px">
               <button type="button" class="csel-btn" id="srcGroupFilterBtn" title="筛选书源分组" onclick="toggleCSelect('srcGroupFilter', event)">
                 <span class="csel-label" id="srcGroupFilterLabel">全部分组</span>
@@ -1581,7 +1784,7 @@
               <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </button>
           </div>
-          <input type="file" id="fontInput" class="hidden" accept=".ttf,.otf" onchange="handleFontFile(this.files)">
+          <input type="file" id="fontInput" class="hidden" multiple accept=".ttf,.otf" onchange="handleFontFile(this.files)">
           <div class="prog-wrap" id="fontProgWrap">
             <div class="prog-meta"><span id="fontProgName">上传中…</span><span id="fontProgPct">0%</span></div>
             <div class="bar" style="margin-top:0"><i id="fontProgBar"></i></div>
@@ -1589,6 +1792,52 @@
           <div class="acc-body">
             <div class="acc-inner">
               <div class="list" id="fontsList"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Kindle Screenshot Card -->
+        <div class="card stack" id="screenshotCard">
+          <div class="card-head" style="margin-bottom:0">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>Kindle 屏幕截图</span>
+            <button class="btn btn-sm" id="screenshotBtn" type="button" onclick="captureKindleScreenshot()">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span>截取屏幕</span>
+            </button>
+          </div>
+          <div class="shot-box" id="screenshotBox">
+            <div class="shot-img-wrap">
+              <img class="shot-img" id="screenshotImg" alt="Kindle 屏幕截图">
+            </div>
+            <div class="shot-foot">
+              <span class="shot-meta" id="screenshotMeta">-</span>
+              <div class="shot-actions">
+                <button class="btn btn-soft btn-xs" id="screenshotInvBtn" type="button" onclick="toggleScreenshotInvert()">反色</button>
+                <button class="btn btn-soft btn-xs" type="button" onclick="downloadScreenshot()">保存图片</button>
+                <button class="btn btn-soft btn-xs" type="button" onclick="hideScreenshotBox()">收起</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Access Security Card -->
+        <div class="card stack" id="securityCard">
+          <div class="sec-row">
+            <div style="min-width:0">
+              <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>访问安全</div>
+              <div class="sec-desc">开启后，Kindle 屏幕二维码将显示 4 位数字验证码，浏览器需输入验证码后才能进入。</div>
+            </div>
+            <button class="switch" id="secPinSwitch" type="button" role="switch" aria-checked="false" title="切换验证码保护" onclick="togglePinSetting()"></button>
+          </div>
+          <div class="sec-pin-panel" id="secPinPanel">
+            <div>
+              <div style="font-size:11.5px;color:var(--muted);margin-bottom:2px">当前访问验证码</div>
+              <div class="sec-pin-digits" id="secPinValue">----</div>
+            </div>
+            <div class="sec-pin-actions">
+              <button class="btn btn-soft btn-xs" id="secRotateBtn" type="button" onclick="rotateSecurityPin()">换一个</button>
+              <button class="btn btn-soft btn-xs" type="button" onclick="showQrOnKindle()">屏幕显示二维码</button>
+              <button class="btn btn-danger btn-xs" type="button" onclick="logoutPinSession()">锁定退出</button>
             </div>
           </div>
         </div>
@@ -1602,6 +1851,7 @@
   <div class="modal-card">
     <h3 class="modal-title">扫码访问 LegadoBox</h3>
     <p class="modal-desc" id="qrUrlText">-</p>
+    <div id="qrPinChip" style="display:none;margin:-8px 0 12px"><span class="chip ok">当前验证码：<strong id="qrPinVal" style="letter-spacing:0.15em">-</strong></span></div>
     <img class="qr-img" id="qrModalImg" alt="QR">
     <div class="modal-actions">
       <button class="btn btn-soft" onclick="showQrOnKindle()">Kindle 屏幕显示</button>
@@ -1625,13 +1875,24 @@
 <!-- Lightbox Modal -->
 <div class="modal-backdrop" id="imgModal" onclick="if(event.target===this)closeModal('imgModal')">
   <div class="modal-card" style="max-width:420px;padding:14px">
-    <img id="imgModalEl" class="lightbox-img" alt="preview">
+    <div class="lightbox-stage" id="imgModalStage">
+      <button type="button" class="lightbox-nav prev" id="imgPrevBtn" title="上一张" onclick="stepPreviewImg(-1)">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <img id="imgModalEl" class="lightbox-img" alt="preview">
+      <button type="button" class="lightbox-nav next" id="imgNextBtn" title="下一张" onclick="stepPreviewImg(1)">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
     <div class="lightbox-meta">
       <div style="display:flex;align-items:center;gap:6px;min-width:0;flex:1">
         <span id="imgMetaName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">-</span>
         <span class="chip ok sm" id="imgActiveChip" style="display:none;flex-shrink:0">当前使用中</span>
       </div>
-      <span id="imgMetaSize" style="flex-shrink:0">-</span>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <span id="imgMetaCounter" style="display:none"></span>
+        <span id="imgMetaSize">-</span>
+      </div>
     </div>
     <div class="lightbox-actions">
       <button class="btn btn-soft btn-xs" id="imgEinkBtn" onclick="toggleImgEink()">墨水屏预览</button>
@@ -1639,6 +1900,32 @@
         <button class="btn btn-danger btn-xs" onclick="deletePreviewImg()">删除</button>
         <button class="btn btn-xs" onclick="closeModal('imgModal')">关闭</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Wallpaper Upload Crop & Preview Modal -->
+<div class="modal-backdrop" id="wpCropModal" onclick="if(event.target===this)closeWpCropModal()">
+  <div class="modal-card" style="max-width:420px;padding:16px">
+    <h3 class="modal-title" id="wpCropTitle">壁纸裁剪与预览</h3>
+    <p class="modal-desc" id="wpCropSub" style="margin-bottom:10px">已适配当前 Kindle 屏幕比例</p>
+    <div class="wp-crop-stage">
+      <canvas class="wp-crop-canvas" id="wpCropCanvas"></canvas>
+    </div>
+    <div class="wp-crop-controls">
+      <div class="wp-crop-row">
+        <div class="seg" id="wpCropModeSeg" style="flex:1">
+          <div class="seg-ind" id="wpCropSegInd"></div>
+          <button class="active" type="button" onclick="setWpCropMode('center', 0)">居中裁切</button>
+          <button type="button" onclick="setWpCropMode('top', 1)">靠上裁切</button>
+          <button type="button" onclick="setWpCropMode('contain', 2)">留白适配</button>
+        </div>
+        <button class="btn btn-soft btn-xs" id="wpCropEinkBtn" type="button" onclick="toggleWpCropEink()">墨水屏预览</button>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-soft" type="button" onclick="closeWpCropModal()">取消</button>
+      <button class="btn" type="button" id="wpCropConfirmBtn" onclick="confirmWallpaperUpload()">确认上传</button>
     </div>
   </div>
 </div>
@@ -1688,7 +1975,11 @@ const S = {
   themePref: localStorage.getItem('kd_theme') || 'auto',
   srcMode: 'merge',
   srcTextMode: 'merge',
+  srcFilter: 'all',
   online: true,
+  authenticated: true,
+  requirePin: true,
+  securityPin: '',
   status: null,
   shelf: [],
   shelfFilter: 'all',
@@ -1697,6 +1988,7 @@ const S = {
   shelfPage: 1,
   shelfPageSize: normalizeShelfPageSize(localStorage.getItem('kd_shelf_page_size')),
   shelfJumpToSelected: false,
+  shelfScrollToSelected: false,
   shelfSelectedId: null,
   shelfCoverTargetId: null,
   shelfEditingId: null,
@@ -1709,9 +2001,16 @@ const S = {
   wallpapers: [],
   imgIdx: -1,
   imgEink: false,
+  wpPendingFiles: [],
+  wpCropMode: 'center',
+  wpCropEink: false,
   fonts: [],
   fontPreviewName: null,
+  fontLoadingName: null,
   fontLoaded: {},
+  fontSampleText: localStorage.getItem('kd_font_sample') || '纵浪大化中，不喜亦不惧。',
+  shotBlobUrl: '',
+  shotInverted: false,
   selfUpdateInfo: null,
   confirmFn: null,
   isBusy: false,
@@ -1844,9 +2143,10 @@ function persistTab(idx) {
   }
 }
 function loadTabData(idx) {
+  if (!S.authenticated) return;
   if (idx === 1) loadBooks();
   if (idx === 2) loadSources();
-  if (idx === 3) { loadWallpapers(); loadFonts(); }
+  if (idx === 3) { loadWallpapers(); loadFonts(); loadSecuritySettings(); }
 }
 function applyInitialTab() {
   const idx = S.tab;
@@ -2036,10 +2336,23 @@ function runConfirm() {
   if (fn) fn();
 }
 
-function openQrModal() {
+async function openQrModal() {
   const ipUrl = getAccessUrls().ipUrl;
   document.getElementById('qrUrlText').textContent = ipUrl;
   document.getElementById('qrModalImg').src = '/api/qr.png?t=' + Date.now();
+  if (S.status?.requirePin && !S.securityPin) {
+    await loadSecuritySettings();
+  }
+  const pinChip = document.getElementById('qrPinChip');
+  const pinVal = document.getElementById('qrPinVal');
+  if (pinChip && pinVal) {
+    if (S.requirePin && S.securityPin) {
+      pinVal.textContent = S.securityPin;
+      pinChip.style.display = 'block';
+    } else {
+      pinChip.style.display = 'none';
+    }
+  }
   openModal('qrModal');
 }
 const ICON_LOCK_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
@@ -2085,7 +2398,7 @@ function syncRunningLockUI(running) {
 
 function getAccessUrls() {
   const st = S.status;
-  const port = st?.port || location.port || 18951;
+  const port = st?.port || location.port || 9527;
   const ip = st?.ip || location.hostname;
   return {
     ipPort: `${ip}:${port}`,
@@ -2105,14 +2418,213 @@ function wifiSignalText(dbm) {
   return '信号较弱';
 }
 
+/* Auth Gate & Security Settings */
+function showAuthGate(deviceName) {
+  S.authenticated = false;
+  stopPolling();
+  const gate = document.getElementById('authGate');
+  const sub = document.getElementById('authGateSub');
+  const errEl = document.getElementById('authGateErr');
+  if (sub) {
+    sub.textContent = deviceName
+      ? `请输入「${deviceName}」屏幕二维码上的 4 位数字验证码`
+      : '请输入 Kindle 屏幕二维码上的 4 位数字验证码';
+  }
+  if (errEl) errEl.textContent = '';
+  clearPinInputs();
+  gate.classList.add('is-open');
+  setTimeout(() => document.querySelector('#pinBoxes .pin-digit')?.focus(), 50);
+}
+function hideAuthGate() {
+  S.authenticated = true;
+  document.getElementById('authGate')?.classList.remove('is-open');
+}
+function getPinDigits() {
+  return Array.from(document.querySelectorAll('#pinBoxes .pin-digit'));
+}
+function getPinValue() {
+  return getPinDigits().map(el => el.value).join('');
+}
+function clearPinInputs() {
+  getPinDigits().forEach(el => { el.value = ''; });
+}
+function initPinInputs() {
+  const inputs = getPinDigits();
+  inputs.forEach((inp, idx) => {
+    inp.addEventListener('input', () => {
+      const digits = inp.value.replace(/\D/g, '');
+      document.getElementById('authGateErr').textContent = '';
+      if (!digits) { inp.value = ''; return; }
+      if (digits.length > 1) {
+        for (let k = 0; k < digits.length && idx + k < inputs.length; k++) {
+          inputs[idx + k].value = digits[k];
+        }
+        const nextIdx = Math.min(inputs.length - 1, idx + digits.length);
+        inputs[nextIdx].focus();
+      } else {
+        inp.value = digits;
+        if (idx < inputs.length - 1) inputs[idx + 1].focus();
+      }
+      if (getPinValue().length === 4) submitPinAuth();
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Backspace' && !inp.value && idx > 0) {
+        inputs[idx - 1].value = '';
+        inputs[idx - 1].focus();
+      } else if (e.key === 'Enter') {
+        submitPinAuth();
+      }
+    });
+    inp.addEventListener('paste', (e) => {
+      const txt = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
+      if (!txt) return;
+      e.preventDefault();
+      for (let k = 0; k < inputs.length; k++) {
+        inputs[k].value = txt[k] || '';
+      }
+      const focusIdx = Math.min(inputs.length - 1, Math.max(0, txt.length - 1));
+      inputs[focusIdx].focus();
+      if (getPinValue().length === 4) submitPinAuth();
+    });
+  });
+}
+async function submitPinAuth() {
+  const pin = getPinValue();
+  const errEl = document.getElementById('authGateErr');
+  const boxes = document.getElementById('pinBoxes');
+  const btn = document.getElementById('authSubmitBtn');
+  if (!/^\d{4}$/.test(pin)) {
+    errEl.textContent = '请输入完整的 4 位数字验证码';
+    boxes.classList.remove('is-shake'); void boxes.offsetWidth; boxes.classList.add('is-shake');
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '验证中…';
+  try {
+    const r = await fetch('/api/auth/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      errEl.textContent = d.error || '验证码错误';
+      boxes.classList.remove('is-shake'); void boxes.offsetWidth; boxes.classList.add('is-shake');
+      if (r.status !== 429) {
+        clearPinInputs();
+        getPinDigits()[0]?.focus();
+      }
+      return;
+    }
+    hideAuthGate();
+    applyInitialTab();
+    await refreshStatus();
+    startPolling();
+    if (S.tab === 3) loadSecuritySettings();
+  } catch {
+    errEl.textContent = '无法连接 Kindle，请确认在同一局域网';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '进入 LegadoBox';
+  }
+}
+async function logoutPinSession() {
+  await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  S.securityPin = '';
+  showAuthGate(S.status?.model || S.status?.deviceName || '');
+}
+function renderSecurityCard() {
+  const sw = document.getElementById('secPinSwitch');
+  const panel = document.getElementById('secPinPanel');
+  const valEl = document.getElementById('secPinValue');
+  if (!sw || !panel || !valEl) return;
+  sw.classList.toggle('is-on', !!S.requirePin);
+  sw.setAttribute('aria-checked', S.requirePin ? 'true' : 'false');
+  panel.classList.toggle('is-open', !!S.requirePin);
+  valEl.textContent = S.securityPin || '----';
+}
+async function loadSecuritySettings() {
+  try {
+    const r = await fetch('/api/settings/security', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (r.ok && d.ok) {
+      S.requirePin = !!d.requirePin;
+      S.securityPin = d.pin || '';
+      renderSecurityCard();
+    }
+  } catch {}
+}
+async function togglePinSetting() {
+  if (S.isBusy) return;
+  const next = !S.requirePin;
+  S.isBusy = true;
+  try {
+    const r = await fetch('/api/settings/security', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requirePin: next })
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '设置失败');
+    S.requirePin = !!d.requirePin;
+    S.securityPin = d.pin || '';
+    renderSecurityCard();
+    toast(S.requirePin ? `已开启验证码保护（${S.securityPin}）` : '已关闭验证码保护', 'ok');
+    refreshStatus();
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+  }
+}
+async function rotateSecurityPin() {
+  if (S.isBusy || !S.requirePin) return;
+  S.isBusy = true;
+  const btn = document.getElementById('secRotateBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/settings/security', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requirePin: true, rotatePin: true })
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '刷新失败');
+    S.requirePin = !!d.requirePin;
+    S.securityPin = d.pin || '';
+    renderSecurityCard();
+    toast('已生成新验证码：' + S.securityPin, 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 /* Status Telemetry */
 async function refreshStatus() {
   try {
     const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
+    if (r.status === 401) {
+      showAuthGate(S.status?.model || S.status?.deviceName || '');
+      return;
+    }
+    if (!r.ok) throw new Error('status error');
     const d = await r.json();
+    const wasOffline = !S.online;
     const prevRunning = isLegadoLocked();
     S.online = true;
     S.status = d;
+    S.requirePin = !!d.requirePin;
+    document.getElementById('offlineBanner')?.classList.remove('is-open');
+    if (wasOffline) {
+      toast('已重新连接 Kindle', 'ok');
+      loadTabData(S.tab);
+    }
 
     const dot = document.getElementById('connDot');
     dot.classList.remove('offline', 'warn');
@@ -2281,6 +2793,21 @@ async function refreshStatus() {
     S.online = false;
     document.getElementById('connDot').classList.add('offline');
     document.getElementById('connText').textContent = '离线';
+    const banner = document.getElementById('offlineBanner');
+    if (banner) {
+      document.getElementById('offlineBannerText').textContent = '与 Kindle 连接已断开，设备可能已休眠或服务已自动关闭';
+      banner.classList.add('is-open');
+    }
+  }
+}
+
+async function retryConnection() {
+  const btn = document.getElementById('offlineRetryBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '重连中…'; }
+  try {
+    await refreshStatus();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '立即重试'; }
   }
 }
 
@@ -2295,7 +2822,9 @@ async function openRecentInShelf() {
   S.shelfSelectedId = rb.id;
   S.shelfEditingId = null;
   S.shelfJumpToSelected = true;
-  switchTab(1);
+  S.shelfScrollToSelected = true;
+  if (S.tab === 1) renderShelf();
+  else switchTab(1);
 }
 
 function openFinishedInShelf() {
@@ -2322,7 +2851,7 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
     if (trackEl) trackEl.classList.remove('is-indeterminate');
 
     wrap.classList.add('is-open');
-    nameEl.textContent = file.name;
+    nameEl.textContent = opts.displayName || file.name;
     pctEl.textContent = '0%';
     barEl.style.width = '0%';
 
@@ -2561,7 +3090,12 @@ function renderShelf() {
 
   if (S.shelfSelectedId) {
     const selIdx = pageItems.findIndex(b => b.id === S.shelfSelectedId);
-    if (selIdx >= 0) insertShelfMezzanine(pageItems, selIdx, false);
+    if (selIdx >= 0) {
+      const view1Visible = S.tab === 1 && document.getElementById('view1')?.classList.contains('is-visible');
+      const shouldScroll = !!(S.shelfScrollToSelected && view1Visible);
+      if (view1Visible) S.shelfScrollToSelected = false;
+      insertShelfMezzanine(pageItems, selIdx, shouldScroll);
+    }
   }
 }
 
@@ -2790,7 +3324,45 @@ async function saveBookRename() {
   }
 }
 
-async function cropImageToBlob(file, targetW, targetH, quality = 0.9) {
+function drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode = 'center') {
+  const sw = img.naturalWidth || img.width;
+  const sh = img.naturalHeight || img.height;
+  if (!sw || !sh) return false;
+
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetW, targetH);
+
+  const srcRatio = sw / sh;
+  const dstRatio = targetW / targetH;
+  if (mode === 'contain') {
+    let dw = targetW, dh = targetH, dx = 0, dy = 0;
+    if (srcRatio > dstRatio) {
+      dh = targetW / srcRatio;
+      dy = (targetH - dh) / 2;
+    } else if (srcRatio < dstRatio) {
+      dw = targetH * srcRatio;
+      dx = (targetW - dw) / 2;
+    }
+    ctx.drawImage(img, 0, 0, sw, sh, dx, dy, dw, dh);
+    return true;
+  }
+
+  let sx = 0, sy = 0, cw = sw, ch = sh;
+  if (srcRatio > dstRatio) {
+    cw = sh * dstRatio;
+    sx = (sw - cw) / 2;
+  } else if (srcRatio < dstRatio) {
+    ch = sw / dstRatio;
+    sy = mode === 'top' ? 0 : (sh - ch) / 2;
+  }
+  ctx.drawImage(img, sx, sy, cw, ch, 0, 0, targetW, targetH);
+  return true;
+}
+
+async function cropImageToBlob(file, targetW, targetH, quality = 0.9, mode = 'center') {
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
@@ -2799,27 +3371,8 @@ async function cropImageToBlob(file, targetW, targetH, quality = 0.9) {
       img.onerror = reject;
       img.src = url;
     });
-    const sw = img.naturalWidth || img.width;
-    const sh = img.naturalHeight || img.height;
-    if (!sw || !sh) return null;
-
     const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    const srcRatio = sw / sh;
-    const dstRatio = targetW / targetH;
-    let sx = 0, sy = 0, cw = sw, ch = sh;
-    if (srcRatio > dstRatio) {
-      cw = sh * dstRatio;
-      sx = (sw - cw) / 2;
-    } else if (srcRatio < dstRatio) {
-      ch = sw / dstRatio;
-      sy = (sh - ch) / 2;
-    }
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.drawImage(img, sx, sy, cw, ch, 0, 0, targetW, targetH);
+    if (!drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode)) return null;
     return await new Promise(res => canvas.toBlob(res, 'image/jpeg', quality));
   } catch {
     return null;
@@ -2905,12 +3458,14 @@ async function loadBooks() {
   ]);
 
   if (shelfResp) {
+    if (shelfResp.status === 401) { showAuthGate(); return; }
     const sd = await shelfResp.json();
     S.shelf = sd.items || [];
     renderShelf();
   }
 
   if (inboxResp) {
+    if (inboxResp.status === 401) { showAuthGate(); return; }
     const idata = await inboxResp.json();
     S.inboxItems = idata.items || [];
     const card = document.getElementById('inboxCard');
@@ -2942,38 +3497,74 @@ async function loadBooks() {
 async function handleBookFiles(files) {
   if (!files?.length || S.isBusy) return;
   S.isBusy = true;
-  let lastRes = null;
+  const arr = Array.from(files);
+  let uploadedCount = 0;
+  let failedNames = [];
+  const wrap = document.getElementById('bookProgWrap');
+  const nameEl = document.getElementById('bookProgName');
+  const pctEl = document.getElementById('bookProgPct');
+  const barEl = document.getElementById('bookProgBar');
+  const trackEl = document.getElementById('bookProgTrack');
   try {
-    const arr = Array.from(files);
     for (let i = 0; i < arr.length; i++) {
-      const isLast = (i === arr.length - 1);
-      const auto = isLast ? '1' : '0';
-      lastRes = await xhrPost(
-        '/api/books?target=legado&autoImport=' + auto,
-        arr[i],
-        'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar',
-        isLast ? { trackId: 'bookProgTrack', parsingText: '正在解析入书架，请稍候…' } : {}
-      );
-    }
-    const warnEl = document.getElementById('inboxWarn');
-    if (lastRes && lastRes.autoImported) {
-      warnEl.classList.remove('is-open');
-      if ((lastRes.importedCount || 0) > 0) {
-        toast(`已自动解析并加入书架 (${lastRes.importedCount} 本)`, 'ok');
-      } else if ((lastRes.unchangedCount || 0) > 0) {
-        toast('书籍已在书架中（无需重复导入）', 'ok');
-      } else {
-        toast('已自动解析并加入书架', 'ok');
+      const f = arr[i];
+      const label = arr.length > 1 ? `(${i + 1}/${arr.length}) ${f.name}` : f.name;
+      try {
+        await xhrPost(
+          '/api/books?target=legado&autoImport=0',
+          f,
+          'bookProgWrap', 'bookProgName', 'bookProgPct', 'bookProgBar',
+          { displayName: label }
+        );
+        uploadedCount++;
+      } catch {
+        failedNames.push(f.name);
       }
-    } else {
-      const reason = lastRes?.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
-      document.getElementById('inboxWarnText').textContent = reason;
-      warnEl.classList.add('is-open');
-      toast(reason, 'warn');
     }
-    await Promise.all([loadBooks(), refreshStatus()]);
-  } catch (e) { toast(e.message, 'err'); }
-  finally { S.isBusy = false; document.getElementById('bookInput').value = ''; }
+
+    if (uploadedCount > 0) {
+      wrap.classList.add('is-open');
+      trackEl.classList.add('is-indeterminate');
+      nameEl.textContent = `正在解析入书架 (${uploadedCount} 本)，请稍候…`;
+      pctEl.textContent = '解析中…';
+      barEl.style.width = '100%';
+
+      let importRes = null;
+      try {
+        const r = await fetch('/api/books/import', { method: 'POST' });
+        importRes = await r.json().catch(() => ({}));
+      } catch {}
+
+      trackEl.classList.remove('is-indeterminate');
+      wrap.classList.remove('is-open');
+
+      const warnEl = document.getElementById('inboxWarn');
+      if (importRes && importRes.autoImported) {
+        warnEl.classList.remove('is-open');
+        const failSuffix = failedNames.length ? `（${failedNames.length} 本上传失败）` : '';
+        if ((importRes.importedCount || 0) > 0) {
+          toast(`已自动解析并加入书架 (${importRes.importedCount} 本)${failSuffix}`, failedNames.length ? 'warn' : 'ok');
+        } else if ((importRes.unchangedCount || 0) > 0) {
+          toast(`书籍已在书架中（无需重复导入）${failSuffix}`, failedNames.length ? 'warn' : 'ok');
+        } else {
+          toast(`已自动解析并加入书架${failSuffix}`, failedNames.length ? 'warn' : 'ok');
+        }
+      } else {
+        const reason = importRes?.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
+        document.getElementById('inboxWarnText').textContent = reason;
+        warnEl.classList.add('is-open');
+        toast(failedNames.length ? `部分上传失败 (${failedNames.length} 本)，其余已放入书箱` : reason, 'warn');
+      }
+      await Promise.all([loadBooks(), refreshStatus()]);
+    } else if (failedNames.length) {
+      toast(`上传失败：${failedNames[0]}`, 'err');
+    }
+  } finally {
+    trackEl.classList.remove('is-indeterminate');
+    wrap.classList.remove('is-open');
+    S.isBusy = false;
+    document.getElementById('bookInput').value = '';
+  }
 }
 
 async function retryInboxImport() {
@@ -3035,6 +3626,24 @@ function syncSourceGroupSelect() {
   const opts = [{ value: '', label: '全部分组' }].concat(groups.map(g => ({ value: g, label: g })));
   setCSelectOptions('srcGroupFilter', opts, prev, onSourceFilterChange);
 }
+function setSourceStatusFilter(mode, idx) {
+  S.srcFilter = mode;
+  document.getElementById('srcSegInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#srcFilterSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  onSourceFilterChange();
+}
+function onSourceSearchInput() {
+  syncClearBtn('srcSearch', 'srcSearchClear');
+  onSourceFilterChange();
+}
+function clearSourceSearch() {
+  const inp = document.getElementById('srcSearch');
+  if (!inp) return;
+  inp.value = '';
+  syncClearBtn('srcSearch', 'srcSearchClear');
+  onSourceFilterChange();
+  inp.focus();
+}
 function onSourceFilterChange() {
   S.srcPage = 1;
   renderSources();
@@ -3069,6 +3678,7 @@ function updateSourceCountText() {
 async function loadSources() {
   const r = await fetch('/api/sources', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
+  if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.sources = d.items || [];
   updateSourceCountText();
@@ -3081,6 +3691,8 @@ function getFilteredSources() {
   const q = (document.getElementById('srcSearch').value || '').trim().toLowerCase();
   const grp = getCSelectValue('srcGroupFilter') || '';
   return S.sources.filter(it => {
+    if (S.srcFilter === 'enabled' && !it.enabled) return false;
+    if (S.srcFilter === 'disabled' && it.enabled) return false;
     if (grp && (it.group || '').trim() !== grp) return false;
     if (!q) return true;
     return (it.name || '').toLowerCase().includes(q)
@@ -3107,7 +3719,7 @@ function renderSources() {
   }
 
   if (!list.length) {
-    box.innerHTML = '<div class="empty">暂无书源</div>';
+    box.innerHTML = `<div class="empty">${S.sources.length ? '没有符合筛选条件的书源' : '暂无书源'}</div>`;
     pager.style.display = 'none';
     return;
   }
@@ -3412,12 +4024,31 @@ function waitForSelfRestart() {
     }
     try {
       const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
-      if (r.ok) {
+      if (r.ok || r.status === 401) {
         clearInterval(timer);
         location.reload();
       }
     } catch {}
   }, 1500);
+}
+
+function handleSelfUpdateFile(file) {
+  if (!file || S.isBusy) return;
+  openConfirm('本地更新 LegadoBox', `确定使用「${file.name}」更新 LegadoBox 吗？更新后服务会自动重启（约 3~5 秒）。`, '立即更新', false, async () => {
+    S.isBusy = true;
+    try {
+      const d = await xhrPost('/api/self-update', file, 'selfUpProgWrap', 'selfUpProgName', 'selfUpProgPct', 'selfUpProgBar', {
+        trackId: 'selfUpProgTrack',
+        parsingText: '正在校验并安装更新…'
+      });
+      toast(d.message || '更新成功，正在重启服务…', 'ok');
+      waitForSelfRestart();
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      S.isBusy = false;
+    }
+  });
 }
 
 /* Legado Update, Rollback, Wallpapers, Fonts */
@@ -3486,6 +4117,7 @@ async function exportBackupData() {
 async function loadWallpapers() {
   const r = await fetch('/api/wallpapers', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
+  if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.wallpapers = d.items || [];
   document.getElementById('wpCount').textContent = S.wallpapers.length + ' 张';
@@ -3497,12 +4129,14 @@ async function loadWallpapers() {
   }
   grid.innerHTML = S.wallpapers.map((it, idx) => {
     const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
-    return `<div class="wp-item" onclick="previewImg(${idx})">
+    const activeBadge = it.active ? '<span class="wp-active-badge">使用中</span>' : '';
+    return `<div class="wp-item${it.active ? ' is-active' : ''}" onclick="previewImg(${idx})">
+      ${activeBadge}
       <img src="${src}" loading="lazy" alt="${esc(it.name)}">
     </div>`;
   }).join('');
 }
-function previewImg(idx) {
+function updateLightboxContent(idx) {
   const it = S.wallpapers[idx];
   if (!it) return;
   S.imgIdx = idx;
@@ -3513,7 +4147,27 @@ function previewImg(idx) {
   document.getElementById('imgMetaName').textContent = it.name;
   document.getElementById('imgMetaSize').textContent = fmtBytes(it.size);
   document.getElementById('imgActiveChip').style.display = it.active ? 'inline-flex' : 'none';
+  const total = S.wallpapers.length;
+  const prevBtn = document.getElementById('imgPrevBtn');
+  const nextBtn = document.getElementById('imgNextBtn');
+  const ctr = document.getElementById('imgMetaCounter');
+  if (prevBtn) prevBtn.style.display = total > 1 ? 'inline-grid' : 'none';
+  if (nextBtn) nextBtn.style.display = total > 1 ? 'inline-grid' : 'none';
+  if (ctr) {
+    if (total > 1) { ctr.style.display = 'inline'; ctr.textContent = `${idx + 1} / ${total}`; }
+    else { ctr.style.display = 'none'; }
+  }
+}
+function previewImg(idx) {
+  if (!S.wallpapers[idx]) return;
+  updateLightboxContent(idx);
   openModal('imgModal');
+}
+function stepPreviewImg(delta) {
+  const total = S.wallpapers.length;
+  if (total <= 1) return;
+  const next = (S.imgIdx + delta + total) % total;
+  updateLightboxContent(next);
 }
 function toggleImgEink() {
   S.imgEink = !S.imgEink;
@@ -3535,26 +4189,91 @@ function parseKindleScreenSize() {
   }
   return { w: 1072, h: 1448 };
 }
-async function handleWallpaperFiles(files) {
+function renderWpCropPreview() {
+  const file = S.wpPendingFiles[0];
+  const canvas = document.getElementById('wpCropCanvas');
+  if (!file || !canvas) return;
+  const { w, h } = parseKindleScreenSize();
+  const prevW = 240;
+  const prevH = Math.round(prevW * (h / w));
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    drawCroppedImageToCanvas(img, canvas, prevW, prevH, S.wpCropMode);
+    URL.revokeObjectURL(url);
+  };
+  img.onerror = () => URL.revokeObjectURL(url);
+  img.src = url;
+  canvas.classList.toggle('is-eink', S.wpCropEink);
+  document.getElementById('wpCropEinkBtn').className = 'btn btn-xs ' + (S.wpCropEink ? '' : 'btn-soft');
+}
+function setWpCropMode(mode, idx) {
+  S.wpCropMode = mode;
+  document.getElementById('wpCropSegInd').style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#wpCropModeSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  renderWpCropPreview();
+}
+function toggleWpCropEink() {
+  S.wpCropEink = !S.wpCropEink;
+  document.getElementById('wpCropCanvas')?.classList.toggle('is-eink', S.wpCropEink);
+  document.getElementById('wpCropEinkBtn').className = 'btn btn-xs ' + (S.wpCropEink ? '' : 'btn-soft');
+}
+function closeWpCropModal() {
+  S.wpPendingFiles = [];
+  document.getElementById('wpInput').value = '';
+  closeModal('wpCropModal');
+}
+function handleWallpaperFiles(files) {
   if (!files?.length || S.isBusy) return;
+  S.wpPendingFiles = Array.from(files);
+  S.wpCropMode = 'center';
+  document.getElementById('wpCropSegInd').style.transform = 'translateX(0%)';
+  document.querySelectorAll('#wpCropModeSeg button').forEach((b, i) => b.classList.toggle('active', i === 0));
+  const { w, h } = parseKindleScreenSize();
+  const n = S.wpPendingFiles.length;
+  document.getElementById('wpCropTitle').textContent = n > 1 ? `壁纸裁剪与预览 (共 ${n} 张)` : '壁纸裁剪与预览';
+  document.getElementById('wpCropSub').textContent = `目标分辨率 ${w}×${h}` + (n > 1 ? '（将对全部图片应用相同裁切方式）' : '');
+  openModal('wpCropModal');
+  renderWpCropPreview();
+}
+async function confirmWallpaperUpload() {
+  if (!S.wpPendingFiles.length || S.isBusy) return;
+  const files = S.wpPendingFiles.slice();
+  const mode = S.wpCropMode;
+  closeModal('wpCropModal');
+  S.wpPendingFiles = [];
+
   S.isBusy = true;
   document.getElementById('accWp').classList.add('is-open');
   localStorage.setItem('kd_acc_accWp', '1');
   const { w, h } = parseKindleScreenSize();
+  let okCount = 0;
+  let errCount = 0;
   try {
-    for (const f of files) {
-      let uploadFile = f;
-      const blob = await cropImageToBlob(f, w, h, 0.90);
-      if (blob) {
-        const base = (f.name || 'wallpaper').replace(/\.[^.]+$/, '');
-        uploadFile = new File([blob], base + '.jpg', { type: 'image/jpeg' });
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      const disp = files.length > 1 ? `(${i + 1}/${files.length}) ${f.name}` : f.name;
+      try {
+        let uploadFile = f;
+        const blob = await cropImageToBlob(f, w, h, 0.90, mode);
+        if (blob) {
+          const base = (f.name || 'wallpaper').replace(/\.[^.]+$/, '');
+          uploadFile = new File([blob], base + '.jpg', { type: 'image/jpeg' });
+        }
+        await xhrPost('/api/wallpapers', uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar', { displayName: disp });
+        okCount++;
+      } catch {
+        errCount++;
       }
-      await xhrPost('/api/wallpapers', uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar');
     }
-    toast('壁纸已自动适配分辨率并上传', 'ok');
+    if (okCount > 0 && errCount === 0) toast(`壁纸已适配并上传 (${okCount} 张)`, 'ok');
+    else if (okCount > 0) toast(`已上传 ${okCount} 张，${errCount} 张失败`, 'warn');
+    else toast('壁纸上传失败', 'err');
     loadWallpapers(); refreshStatus();
-  } catch (e) { toast(e.message, 'err'); }
-  finally { S.isBusy = false; document.getElementById('wpInput').value = ''; }
+  } finally {
+    S.isBusy = false;
+    document.getElementById('wpInput').value = '';
+  }
 }
 function deleteWallpaper(idx) {
   const it = S.wallpapers[idx];
@@ -3574,6 +4293,20 @@ function fontDisplayInfo(fileName) {
   return { base, ext };
 }
 
+const DEFAULT_FONT_SAMPLE = '纵浪大化中，不喜亦不惧。';
+function onFontSampleInput(inp) {
+  S.fontSampleText = inp.value;
+  localStorage.setItem('kd_font_sample', S.fontSampleText);
+  const resetBtn = document.getElementById('fontSampleResetBtn');
+  if (resetBtn) {
+    resetBtn.style.display = S.fontSampleText !== DEFAULT_FONT_SAMPLE ? 'inline-flex' : 'none';
+  }
+}
+function resetFontSample() {
+  S.fontSampleText = DEFAULT_FONT_SAMPLE;
+  localStorage.setItem('kd_font_sample', S.fontSampleText);
+  renderFontsList();
+}
 function renderFontsList() {
   const box = document.getElementById('fontsList');
   if (!S.fonts.length) { box.innerHTML = '<div class="empty">暂无字体</div>'; return; }
@@ -3581,10 +4314,24 @@ function renderFontsList() {
     const label = it.displayName || fontDisplayInfo(it.name).base;
     const isPrev = S.fontPreviewName === it.name;
     const fam = S.fontLoaded[it.name] || '';
-    const sampleHtml = isPrev ? `<div class="font-sample" style="${fam ? `font-family:'${fam}',sans-serif` : ''}">
-      <div>${fam ? '“纵浪大化中，不喜亦不惧。”' : '正在加载字体样张…'}</div>
-      ${fam ? '<div class="font-sample-sub">LegadoBox · ABC 0123 · 📖 ✨ 🌙 ☕</div>' : ''}
-    </div>` : '';
+    const isLoading = S.fontLoadingName === it.name && !fam;
+    let sampleHtml = '';
+    if (isPrev) {
+      if (fam) {
+        const showReset = S.fontSampleText !== DEFAULT_FONT_SAMPLE;
+        sampleHtml = `<div class="font-sample">
+          <div class="font-sample-input-row">
+            <input class="font-sample-input" style="font-family:'${fam}',sans-serif" value="${esc(S.fontSampleText)}" placeholder="输入自定义测试文字…" oninput="onFontSampleInput(this)">
+            <button type="button" class="btn btn-soft btn-xs" id="fontSampleResetBtn" style="display:${showReset ? 'inline-flex' : 'none'};flex-shrink:0" onclick="resetFontSample()">重置</button>
+          </div>
+          <div class="font-sample-sub" style="font-family:'${fam}',sans-serif">LegadoBox · ABC 0123 · 📖 ✨ 🌙 ☕</div>
+        </div>`;
+      } else {
+        sampleHtml = `<div class="font-sample">
+          <div class="font-loading">${isLoading ? '<span class="spin-dot"></span>' : ''}<span>正在加载字体样张（约 ${fmtBytes(it.size)}）…</span></div>
+        </div>`;
+      }
+    }
     return `<div class="font-row-wrap">
       <div class="list-row">
         <div class="list-main">
@@ -3612,24 +4359,30 @@ async function previewFont(idx) {
     return;
   }
   S.fontPreviewName = it.name;
-  renderFontsList();
   if (!S.fontLoaded[it.name]) {
+    S.fontLoadingName = it.name;
+    renderFontsList();
     try {
       const fam = 'LBF_' + idx + '_' + Date.now();
       const ff = new FontFace(fam, `url(/api/fonts/file?name=${encodeURIComponent(it.name)})`);
       await ff.load();
       document.fonts.add(ff);
       S.fontLoaded[it.name] = fam;
-      if (S.fontPreviewName === it.name) renderFontsList();
     } catch {
       toast('字体预览加载失败', 'warn');
+    } finally {
+      if (S.fontLoadingName === it.name) S.fontLoadingName = null;
+      if (S.fontPreviewName === it.name) renderFontsList();
     }
+  } else {
+    renderFontsList();
   }
 }
 
 async function loadFonts() {
   const r = await fetch('/api/fonts', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
+  if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.fonts = d.items || [];
   const customN = S.fonts.filter(x => !x.builtin).length;
@@ -3639,15 +4392,35 @@ async function loadFonts() {
 }
 async function handleFontFile(files) {
   if (!files?.length || S.isBusy) return;
+  const arr = Array.from(files);
   S.isBusy = true;
   document.getElementById('accFont').classList.add('is-open');
   localStorage.setItem('kd_acc_accFont', '1');
+  let okCount = 0;
+  let errMsg = '';
   try {
-    const d = await xhrPost('/api/fonts', files[0], 'fontProgWrap', 'fontProgName', 'fontProgPct', 'fontProgBar');
-    toast('字体已上传：' + d.fileName, 'ok');
+    for (let i = 0; i < arr.length; i++) {
+      const f = arr[i];
+      const disp = arr.length > 1 ? `(${i + 1}/${arr.length}) ${f.name}` : f.name;
+      try {
+        await xhrPost('/api/fonts', f, 'fontProgWrap', 'fontProgName', 'fontProgPct', 'fontProgBar', { displayName: disp });
+        okCount++;
+      } catch (e) {
+        errMsg = e.message;
+      }
+    }
+    if (okCount > 0 && !errMsg) {
+      toast(arr.length > 1 ? `已上传 ${okCount} 套字体` : '字体已上传：' + arr[0].name, 'ok');
+    } else if (okCount > 0) {
+      toast(`已上传 ${okCount} 套字体，部分失败`, 'warn');
+    } else if (errMsg) {
+      toast(errMsg, 'err');
+    }
     loadFonts(); refreshStatus();
-  } catch (e) { toast(e.message, 'err'); }
-  finally { S.isBusy = false; document.getElementById('fontInput').value = ''; }
+  } finally {
+    S.isBusy = false;
+    document.getElementById('fontInput').value = '';
+  }
 }
 function deleteFont(idx) {
   const it = S.fonts[idx];
@@ -3660,9 +4433,61 @@ function deleteFont(idx) {
   });
 }
 
+/* Kindle Remote Screenshot */
+async function captureKindleScreenshot() {
+  const btn = document.getElementById('screenshotBtn');
+  if (btn && btn.disabled) return;
+  if (btn) { btn.disabled = true; btn.querySelector('span').textContent = '截图中…'; }
+  try {
+    const r = await fetch('/api/screenshot?t=' + Date.now(), { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    if (!r.ok) {
+      let msg = '截取失败';
+      try { const j = await r.json(); if (j && j.error) msg = j.error; } catch {}
+      throw new Error(msg);
+    }
+    const blob = await r.blob();
+    if (!blob || blob.size === 0) throw new Error('截图数据为空');
+    if (S.shotBlobUrl) URL.revokeObjectURL(S.shotBlobUrl);
+    S.shotBlobUrl = URL.createObjectURL(blob);
+    const img = document.getElementById('screenshotImg');
+    const nowStr = new Date().toTimeString().slice(0, 8);
+    img.onload = () => {
+      document.getElementById('screenshotMeta').textContent = `${nowStr} · ${img.naturalWidth}×${img.naturalHeight} · ${fmtBytes(blob.size)}`;
+    };
+    img.src = S.shotBlobUrl;
+    img.classList.toggle('is-inv', S.shotInverted);
+    document.getElementById('screenshotBox').classList.add('is-open');
+    toast('已截取当前 Kindle 屏幕', 'ok');
+  } catch (e) {
+    toast(e.message || '截取失败', 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.querySelector('span').textContent = '截取屏幕'; }
+  }
+}
+function toggleScreenshotInvert() {
+  S.shotInverted = !S.shotInverted;
+  document.getElementById('screenshotImg')?.classList.toggle('is-inv', S.shotInverted);
+  document.getElementById('screenshotInvBtn').className = 'btn btn-xs ' + (S.shotInverted ? '' : 'btn-soft');
+}
+function downloadScreenshot() {
+  if (!S.shotBlobUrl) return;
+  const a = document.createElement('a');
+  a.href = S.shotBlobUrl;
+  const ts = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  a.download = `kindle-screenshot-${ts}.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+function hideScreenshotBox() {
+  document.getElementById('screenshotBox')?.classList.remove('is-open');
+}
+
 /* Service Actions */
 async function showQrOnKindle() {
   const r = await fetch('/api/show-qr', { method: 'POST' }).catch(() => null);
+  if (r && r.status === 401) { showAuthGate(); return; }
   if (r && r.ok) toast('已在 Kindle 屏幕显示二维码', 'ok');
   else toast('触发失败', 'err');
 }
@@ -3670,6 +4495,7 @@ async function toggleRunMode() {
   document.getElementById('serviceMenu').classList.remove('is-open');
   const next = S.status?.mode === 'daemon' ? 'manual' : 'daemon';
   const r = await fetch('/api/mode?mode=' + next, { method: 'POST' }).catch(() => null);
+  if (r && r.status === 401) { showAuthGate(); return; }
   if (r && r.ok) {
     toast(next === 'daemon' ? '已切换为常驻后台模式' : '已切换为 15 分钟无操作自动关闭', 'ok');
     refreshStatus();
@@ -3679,9 +4505,16 @@ function confirmShutdown() {
   document.getElementById('serviceMenu').classList.remove('is-open');
   openConfirm('关闭 LegadoBox 服务', '关闭后需重新在 Kindle 书库点击「LegadoBox」开启。确定关闭吗？', '关闭服务', true, async () => {
     await fetch('/api/shutdown', { method: 'POST' }).catch(() => {});
+    stopPolling();
+    S.online = false;
     toast('LegadoBox 服务已关闭');
     document.getElementById('connDot').classList.add('offline');
     document.getElementById('connText').textContent = '已关闭';
+    const banner = document.getElementById('offlineBanner');
+    if (banner) {
+      document.getElementById('offlineBannerText').textContent = 'LegadoBox 服务已关闭，请在 Kindle 重新开启';
+      banner.classList.add('is-open');
+    }
   });
 }
 
@@ -3717,41 +4550,70 @@ function extOf(name) {
   return i >= 0 ? name.slice(i).toLowerCase() : '';
 }
 function routeDroppedFiles(files) {
+  if (!S.authenticated) return;
   const arr = Array.from(files || []);
   if (!arr.length) return;
-  if (S.tab === 1) { handleBookFiles(arr); return; }
-  if (S.tab === 2) { S.srcMode = 'merge'; handleSourceFile(arr); return; }
 
-  const firstExt = extOf(arr[0].name);
-  if (firstExt === '.zip') {
-    if (S.tab !== 3) switchTab(3);
-    handleUpdateFile(arr);
-  } else if (firstExt === '.ttf' || firstExt === '.otf') {
-    if (S.tab !== 3) switchTab(3);
-    handleFontFile(arr);
-  } else if (firstExt === '.png' || firstExt === '.jpg' || firstExt === '.jpeg') {
-    if (S.tab !== 3) switchTab(3);
-    handleWallpaperFiles(arr);
-  } else if (firstExt === '.json') {
+  const buckets = { books: [], sources: [], fonts: [], wallpapers: [], selfZips: [], legadoZips: [], unknown: [] };
+  for (const f of arr) {
+    const ext = extOf(f.name);
+    const low = (f.name || '').toLowerCase();
+    if (['.txt', '.epub', '.azw3', '.mobi', '.pdf'].includes(ext)) buckets.books.push(f);
+    else if (ext === '.json') buckets.sources.push(f);
+    else if (ext === '.ttf' || ext === '.otf') buckets.fonts.push(f);
+    else if (ext === '.png' || ext === '.jpg' || ext === '.jpeg') buckets.wallpapers.push(f);
+    else if (ext === '.zip') {
+      if (low.includes('legado-box') || low.includes('legadobox')) buckets.selfZips.push(f);
+      else buckets.legadoZips.push(f);
+    } else {
+      buckets.unknown.push(f);
+    }
+  }
+
+  if (buckets.unknown.length) {
+    toast(`未识别的文件类型：${buckets.unknown.map(f => f.name).join(', ')}`, 'warn');
+  }
+
+  if (buckets.books.length) {
+    if (S.tab !== 1) switchTab(1);
+    handleBookFiles(buckets.books);
+    return;
+  }
+  if (buckets.sources.length) {
     if (S.tab !== 2) switchTab(2);
     S.srcMode = 'merge';
-    handleSourceFile(arr);
-  } else if (['.txt', '.epub', '.azw3', '.mobi', '.pdf'].includes(firstExt)) {
-    if (S.tab !== 1) switchTab(1);
-    handleBookFiles(arr);
-  } else {
-    toast('未识别的文件类型：' + arr[0].name, 'warn');
+    handleSourceFile(buckets.sources);
+    return;
+  }
+  if (buckets.fonts.length) {
+    if (S.tab !== 3) switchTab(3);
+    handleFontFile(buckets.fonts);
+    return;
+  }
+  if (buckets.wallpapers.length) {
+    if (S.tab !== 3) switchTab(3);
+    handleWallpaperFiles(buckets.wallpapers);
+    return;
+  }
+  if (buckets.selfZips.length) {
+    if (S.tab !== 3) switchTab(3);
+    handleSelfUpdateFile(buckets.selfZips[0]);
+    return;
+  }
+  if (buckets.legadoZips.length) {
+    if (S.tab !== 3) switchTab(3);
+    handleUpdateFile(buckets.legadoZips);
   }
 }
 
 window.addEventListener('dragenter', (e) => {
-  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  if (!S.authenticated || !e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
   e.preventDefault();
   dragDepth++;
   if (dragDepth === 1) showDropOverlay();
 });
 window.addEventListener('dragover', (e) => {
-  if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+  if (!S.authenticated || !e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
   e.preventDefault();
 });
 window.addEventListener('dragleave', (e) => {
@@ -3762,13 +4624,42 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   hideDropOverlay();
-  if (e.dataTransfer?.files?.length) routeDroppedFiles(e.dataTransfer.files);
+  if (S.authenticated && e.dataTransfer?.files?.length) routeDroppedFiles(e.dataTransfer.files);
 });
+
+/* Lightbox Swipe Gesture */
+(function initLightboxSwipe() {
+  const stage = document.getElementById('imgModalStage');
+  if (!stage) return;
+  let startX = 0;
+  let startY = 0;
+  stage.addEventListener('touchstart', (e) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+  }, { passive: true });
+  stage.addEventListener('touchend', (e) => {
+    if (!e.changedTouches || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - startX;
+    const dy = e.changedTouches[0].clientY - startY;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+      stepPreviewImg(dx > 0 ? -1 : 1);
+    }
+  }, { passive: true });
+})();
 
 /* Keyboard Shortcuts & Resize Alignment */
 window.addEventListener('keydown', (e) => {
+  if (document.getElementById('imgModal')?.classList.contains('is-open')) {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepPreviewImg(-1); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepPreviewImg(1); return; }
+  }
   if (e.key !== 'Escape') return;
   if (S.shelfEditingId) { cancelBookRename(); return; }
+  if (document.getElementById('wpCropModal')?.classList.contains('is-open')) {
+    closeWpCropModal();
+    return;
+  }
   for (const id of ['confirmModal', 'qrModal', 'imgModal', 'srcTextModal']) {
     if (document.getElementById(id).classList.contains('is-open')) {
       closeModal(id);
@@ -3813,13 +4704,15 @@ function stopPolling() {
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     stopPolling();
-  } else {
+  } else if (S.authenticated) {
     refreshStatus();
     startPolling();
   }
 });
 
-window.addEventListener('online', () => refreshStatus());
+window.addEventListener('online', () => {
+  if (S.authenticated) refreshStatus();
+});
 
 const initSort = ['recent', 'name', 'progress'].includes(S.shelfSort) ? S.shelfSort : 'recent';
 S.shelfSort = initSort;
@@ -3841,9 +4734,26 @@ setCSelectOptions('srcPageSize', [
   { value: '50', label: '50 条/页' },
   { value: '100', label: '100 条/页' }
 ], String(S.srcPageSize), onSourcePageSizeChange);
-applyInitialTab();
-refreshStatus();
-startPolling();
+
+initPinInputs();
+
+async function bootstrapApp() {
+  try {
+    const r = await fetch('/api/auth/status', { cache: 'no-store' });
+    const d = await r.json();
+    S.requirePin = !!d.requirePin;
+    S.authenticated = !!d.authenticated;
+    if (S.requirePin && !S.authenticated) {
+      showAuthGate(d.deviceName || '');
+      return;
+    }
+  } catch {}
+  hideAuthGate();
+  applyInitialTab();
+  refreshStatus();
+  startPolling();
+}
+bootstrapApp();
 </script>
 </body>
 </html>

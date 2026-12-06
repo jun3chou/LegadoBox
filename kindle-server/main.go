@@ -33,24 +33,97 @@ type App struct {
 	lastActive  time.Time
 	opMu        sync.Mutex
 
+	requirePin bool
+	activePin  string
+	sessions   map[string]time.Time
+	authFails  map[string][]time.Time
+
 	usageMu    sync.Mutex
 	usageBytes uint64
 	usageAt    time.Time
+
+	statusCacheMu sync.Mutex
+	statusCache   appStatusCache
 
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
 }
 
+type fileSig struct {
+	exists      bool
+	size        int64
+	modUnixNano int64
+}
+
+type appStatusCache struct {
+	legadoVerReady bool
+	legadoVerSig   fileSig
+	legadoVersion  string
+
+	sourcesReady bool
+	sourcesSig   fileSig
+	sourcesCount int
+
+	readingTimeReady bool
+	readingTimeSig   fileSig
+	readingTimeDate  string
+	readingTime      ReadingTime
+
+	shelfAt        time.Time
+	shelfFileSig   fileSig
+	progressDirSig fileSig
+	recentProgSig  fileSig
+	shelfCount     int
+	finishedCount  int
+	recentBook     *ShelfBook
+
+	backupsAt     time.Time
+	backupsDirSig fileSig
+	backups       []string
+
+	inboxAt         time.Time
+	inboxDirSig     fileSig
+	inboxBooksCount int
+
+	docsAt         time.Time
+	docsDirSig     fileSig
+	docsBooksCount int
+
+	wpAt            time.Time
+	wpDirSig        fileSig
+	wallpapersCount int
+
+	fontsAt          time.Time
+	fontsDirSig      fileSig
+	customFontsCount int
+}
+
+func fileStatSig(path string) fileSig {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileSig{}
+	}
+	return fileSig{
+		exists:      true,
+		size:        info.Size(),
+		modUnixNano: info.ModTime().UnixNano(),
+	}
+}
+
 func NewApp(root string, port int, mode, deviceName string, idleTimeout time.Duration) *App {
-	return &App{
+	app := &App{
 		root:        root,
 		port:        port,
 		mode:        mode,
 		deviceName:  deviceName,
 		idleTimeout: idleTimeout,
 		lastActive:  time.Now(),
+		sessions:    make(map[string]time.Time),
+		authFails:   make(map[string][]time.Time),
 		shutdownCh:  make(chan struct{}),
 	}
+	app.initAuth()
+	return app
 }
 
 func (a *App) touchActivity() {
@@ -81,6 +154,13 @@ func (a *App) invalidateUsageCache() {
 	a.usageMu.Lock()
 	a.usageAt = time.Time{}
 	a.usageMu.Unlock()
+}
+
+func (a *App) invalidateStatusCache() {
+	a.invalidateUsageCache()
+	a.statusCacheMu.Lock()
+	a.statusCache = appStatusCache{}
+	a.statusCacheMu.Unlock()
 }
 
 func (a *App) cachedLegadoUsageBytes() uint64 {
@@ -132,27 +212,140 @@ func (a *App) snapshotStatus() StatusResponse {
 
 	freeBytes, totalBytes, _ := platformDiskUsage(a.root)
 	tel := platformTelemetry()
-	wallpapers := listFilesWithExt(filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers"), map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil)
-	inboxBooks := len(listBooksInDir(filepath.Join(a.root, "kindle-legado", "inbox", "books"), false))
-	shelf := ReadLegadoShelf(a.root)
-	finishedCount := 0
-	for _, b := range shelf {
-		if b.Finished {
-			finishedCount++
+	now := time.Now()
+	todayStr := now.Format("20060102")
+
+	legadoVerPath := filepath.Join(a.root, "kindle-legado", "VERSION")
+	legadoVerSig := fileStatSig(legadoVerPath)
+	sourcesPath := filepath.Join(a.root, "kindle-legado", "inbox", "sources.json")
+	sourcesSig := fileStatSig(sourcesPath)
+	rtPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time")
+	rtSig := fileStatSig(rtPath)
+	shelfPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	shelfSig := fileStatSig(shelfPath)
+	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
+	progressDirSig := fileStatSig(progressDir)
+	backupsDir := filepath.Join(a.root, "kindle-legado-backup")
+	backupsDirSig := fileStatSig(backupsDir)
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
+	inboxDirSig := fileStatSig(inboxDir)
+	docsDir := filepath.Join(a.root, "documents")
+	docsDirSig := fileStatSig(docsDir)
+	wpDir := filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers")
+	wpDirSig := fileStatSig(wpDir)
+	fontsDir := filepath.Join(a.root, "kindle-legado", "fonts")
+	fontsDirSig := fileStatSig(fontsDir)
+
+	const dirTTL = 15 * time.Second
+
+	a.statusCacheMu.Lock()
+	c := &a.statusCache
+
+	if !c.legadoVerReady || c.legadoVerSig != legadoVerSig {
+		c.legadoVersion = ReadLegadoVersion(a.root)
+		c.legadoVerSig = legadoVerSig
+		c.legadoVerReady = true
+	}
+	legadoVersion := c.legadoVersion
+
+	if !c.sourcesReady || c.sourcesSig != sourcesSig {
+		c.sourcesCount = countSourcesFile(a.root)
+		c.sourcesSig = sourcesSig
+		c.sourcesReady = true
+	}
+	sourcesCount := c.sourcesCount
+
+	if !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeDate != todayStr {
+		c.readingTime = ReadLegadoReadingTime(a.root, now)
+		c.readingTimeSig = rtSig
+		c.readingTimeDate = todayStr
+		c.readingTimeReady = true
+	}
+	readingTime := c.readingTime
+
+	var recentProgSig fileSig
+	if c.recentBook != nil && c.recentBook.ID != "" {
+		if safeID := sanitizeUploadFilename(c.recentBook.ID); safeID != "" {
+			recentProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
 		}
 	}
+	if c.shelfAt.IsZero() || now.Sub(c.shelfAt) >= dirTTL || c.shelfFileSig != shelfSig || c.progressDirSig != progressDirSig || c.recentProgSig != recentProgSig {
+		shelf := ReadLegadoShelf(a.root)
+		finishedCount := 0
+		for _, b := range shelf {
+			if b.Finished {
+				finishedCount++
+			}
+		}
+		var recentCopy *ShelfBook
+		var nextProgSig fileSig
+		if len(shelf) > 0 {
+			b := shelf[0]
+			recentCopy = &b
+			if safeID := sanitizeUploadFilename(b.ID); safeID != "" {
+				nextProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
+			}
+		}
+		c.shelfCount = len(shelf)
+		c.finishedCount = finishedCount
+		c.recentBook = recentCopy
+		c.shelfFileSig = shelfSig
+		c.progressDirSig = progressDirSig
+		c.recentProgSig = nextProgSig
+		c.shelfAt = now
+	}
+	shelfCount := c.shelfCount
+	finishedCount := c.finishedCount
 	var recent *ShelfBook
-	if len(shelf) > 0 {
-		b := shelf[0]
+	if c.recentBook != nil {
+		b := *c.recentBook
 		recent = &b
 	}
+
+	if c.backupsAt.IsZero() || now.Sub(c.backupsAt) >= dirTTL || c.backupsDirSig != backupsDirSig {
+		c.backups = ListBackups(a.root)
+		c.backupsDirSig = backupsDirSig
+		c.backupsAt = now
+	}
+	backups := append([]string(nil), c.backups...)
+
+	if c.inboxAt.IsZero() || now.Sub(c.inboxAt) >= dirTTL || c.inboxDirSig != inboxDirSig {
+		c.inboxBooksCount = len(listBooksInDir(inboxDir, false))
+		c.inboxDirSig = inboxDirSig
+		c.inboxAt = now
+	}
+	inboxBooks := c.inboxBooksCount
+
+	if c.docsAt.IsZero() || now.Sub(c.docsAt) >= dirTTL || c.docsDirSig != docsDirSig {
+		c.docsBooksCount = len(listBooksInDir(docsDir, true))
+		c.docsDirSig = docsDirSig
+		c.docsAt = now
+	}
+	docsBooks := c.docsBooksCount
+
+	if c.wpAt.IsZero() || now.Sub(c.wpAt) >= dirTTL || c.wpDirSig != wpDirSig {
+		wallpapers := listFilesWithExt(wpDir, map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil)
+		c.wallpapersCount = len(wallpapers)
+		c.wpDirSig = wpDirSig
+		c.wpAt = now
+	}
+	wallpapersCount := c.wallpapersCount
+
+	if c.fontsAt.IsZero() || now.Sub(c.fontsAt) >= dirTTL || c.fontsDirSig != fontsDirSig {
+		c.customFontsCount = countCustomFonts(a.root)
+		c.fontsDirSig = fontsDirSig
+		c.fontsAt = now
+	}
+	customFontsCount := c.customFontsCount
+
+	a.statusCacheMu.Unlock()
 
 	return StatusResponse{
 		OK:                  true,
 		Version:             AppVersion,
 		DeviceName:          a.deviceName,
 		Port:                a.port,
-		LegadoVersion:       ReadLegadoVersion(a.root),
+		LegadoVersion:       legadoVersion,
 		LegadoRunning:       isLegadoRunningFn(),
 		FreeBytes:           freeBytes,
 		TotalBytes:          totalBytes,
@@ -160,30 +353,32 @@ func (a *App) snapshotStatus() StatusResponse {
 		Mode:                mode,
 		IdleTimeoutSec:      idleTimeoutSec,
 		IdleRemainingSec:    idleRemainingSec,
-		Backups:             ListBackups(a.root),
-		SourcesCount:        countSourcesFile(a.root),
-		ShelfCount:          len(shelf),
+		RequirePin:          a.isPinRequired(),
+		Backups:             backups,
+		SourcesCount:        sourcesCount,
+		ShelfCount:          shelfCount,
 		FinishedCount:       finishedCount,
 		RecentBook:          recent,
-		ReadingTime:         ReadLegadoReadingTime(a.root, time.Now()),
+		ReadingTime:         readingTime,
 		InboxBooksCount:     inboxBooks,
 		LegadoBooksCount:    inboxBooks,
-		DocumentsBooksCount: len(listBooksInDir(filepath.Join(a.root, "documents"), true)),
-		WallpapersCount:     len(wallpapers),
-		CustomFontsCount:    countCustomFonts(a.root),
+		DocumentsBooksCount: docsBooks,
+		WallpapersCount:     wallpapersCount,
+		CustomFontsCount:    customFontsCount,
 		SystemTelemetry:     tel,
 	}
 }
 
 func main() {
 	root := flag.String("root", "/mnt/us", "Kindle user storage root")
-	port := flag.Int("port", 18951, "HTTP listen port")
+	port := flag.Int("port", 9527, "HTTP listen port")
 	discoverPort := flag.Int("discover-port", 18950, "UDP discovery listen port")
 	idleTimeout := flag.Duration("idle-timeout", 15*time.Minute, "Idle auto-shutdown duration (0 disables)")
 	mode := flag.String("mode", "manual", "Run mode: manual or daemon")
 	deviceName := flag.String("device-name", "Kindle", "Advertised device name")
 	renderQR := flag.String("render-qr", "", "Render QR card PNG to path and exit")
 	qrURL := flag.String("qr-url", "", "URL to encode when --render-qr is set")
+	qrPin := flag.String("pin", "", "Optional 4-digit PIN to display on QR card")
 	flag.Parse()
 
 	if *renderQR != "" {
@@ -195,7 +390,11 @@ func main() {
 			}
 			u = fmt.Sprintf("http://%s:%d", ip, *port)
 		}
-		pngBytes, err := RenderQRCardPNG(u, "")
+		pin := *qrPin
+		if pin == "" {
+			pin = readActivePinForQR(*root)
+		}
+		pngBytes, err := RenderQRCardPNGWithPin(u, "", pin)
 		if err != nil {
 			log.Fatalf("render qr failed: %v", err)
 		}
@@ -206,6 +405,7 @@ func main() {
 	}
 
 	app := NewApp(*root, *port, *mode, *deviceName, *idleTimeout)
+	defer app.cleanupAuthFiles()
 
 	httpLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", *port))
 	if err != nil {

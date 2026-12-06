@@ -3,6 +3,10 @@
 package main
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"log"
 	"net"
 	"runtime"
@@ -99,4 +103,49 @@ func platformImportLocalBooks(_ string) ImportResult {
 func platformRestartSelf(_, mode string) error {
 	log.Printf("Windows preview: skipping self-restart (mode=%s)", mode)
 	return nil
+}
+
+func platformCaptureScreenshot() ([]byte, error) {
+	const w, h = 420, 560
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	white := color.Gray{Y: 250}
+	black := color.Gray{Y: 24}
+	muted := color.Gray{Y: 130}
+	lineCol := color.Gray{Y: 205}
+
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetGray(x, y, white)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		for x := i; x < w-i; x++ {
+			img.SetGray(x, i, black)
+			img.SetGray(x, h-1-i, black)
+		}
+		for y := i; y < h-i; y++ {
+			img.SetGray(i, y, black)
+			img.SetGray(w-1-i, y, black)
+		}
+	}
+	drawCenteredText(img, 28, "KINDLE SCREENSHOT", 2, black)
+	for row := 0; row < 12; row++ {
+		ly := 96 + row*30
+		endX := w - 44
+		if row%4 == 3 {
+			endX = w - 130
+		}
+		for y := ly; y < ly+6; y++ {
+			for x := 44; x < endX; x++ {
+				img.SetGray(x, y, lineCol)
+			}
+		}
+	}
+	drawCenteredText(img, h-46, "LOCAL PREVIEW", 2, muted)
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

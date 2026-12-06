@@ -8,7 +8,7 @@ QR_PNG="/tmp/legado-box-qr.png"
 PID_FILE="/tmp/legado-box.pid"
 LOG_FILE="/tmp/legado-box.log"
 CHAIN="LEGADO_BOX"
-HTTP_PORT=18951
+HTTP_PORT=9527
 UDP_PORT=18950
 
 show_qr() {
@@ -22,7 +22,7 @@ show_qr() {
         chmod 0755 "$TMP_BIN"
     fi
     if [ -x "$TMP_BIN" ]; then
-        "$TMP_BIN" --render-qr "$QR_PNG" --qr-url "$url" --port "$HTTP_PORT" 2>/dev/null || :
+        "$TMP_BIN" --render-qr "$QR_PNG" --root /mnt/us --qr-url "$url" --port "$HTTP_PORT" 2>/dev/null || :
     fi
     if command -v eips >/dev/null 2>&1 && [ -f "$QR_PNG" ]; then
         w=1072

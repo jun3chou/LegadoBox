@@ -33,6 +33,7 @@ type StatusResponse struct {
 	Mode                string     `json:"mode"`
 	IdleTimeoutSec      int64      `json:"idleTimeoutSec"`
 	IdleRemainingSec    int64      `json:"idleRemainingSec"`
+	RequirePin          bool       `json:"requirePin"`
 	Backups             []string   `json:"backups"`
 	SourcesCount        int         `json:"sourcesCount"`
 	ShelfCount          int         `json:"shelfCount"`
@@ -75,29 +76,34 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/", a.handleIndex)
 	mux.HandleFunc("/manifest.json", a.handleManifest)
 	mux.HandleFunc("/icon.svg", a.handleIconSVG)
-	mux.HandleFunc("/api/status", a.handleStatus)
-	mux.HandleFunc("/api/qr.png", a.handleQRPng)
-	mux.HandleFunc("/api/show-qr", a.handleShowQR)
-	mux.HandleFunc("/api/mode", a.handleMode)
-	mux.HandleFunc("/api/books", a.handleBooks)
-	mux.HandleFunc("/api/books/import", a.handleBooksImport)
-	mux.HandleFunc("/api/books/download", a.handleBookDownload)
-	mux.HandleFunc("/api/shelf", a.handleShelf)
-	mux.HandleFunc("/api/shelf/cover", a.handleShelfCover)
-	mux.HandleFunc("/api/shelf/download", a.handleShelfDownload)
-	mux.HandleFunc("/api/sources", a.handleSources)
-	mux.HandleFunc("/api/sources/batch", a.handleSourcesBatch)
-	mux.HandleFunc("/api/update", a.handleUpdate)
-	mux.HandleFunc("/api/rollback", a.handleRollback)
-	mux.HandleFunc("/api/backup-data", a.handleBackupData)
-	mux.HandleFunc("/api/wallpapers", a.handleWallpapers)
-	mux.HandleFunc("/api/wallpapers/file", a.handleWallpaperFile)
-	mux.HandleFunc("/api/fonts", a.handleFonts)
-	mux.HandleFunc("/api/fonts/file", a.handleFontFile)
-	mux.HandleFunc("/api/self-update/check", a.handleSelfUpdateCheck)
-	mux.HandleFunc("/api/self-update", a.handleSelfUpdateUpload)
-	mux.HandleFunc("/api/self-update/remote", a.handleSelfUpdateRemote)
-	mux.HandleFunc("/api/shutdown", a.handleShutdown)
+	mux.HandleFunc("/api/auth/status", a.handleAuthStatus)
+	mux.HandleFunc("/api/auth/verify", a.handleAuthVerify)
+	mux.HandleFunc("/api/auth/logout", a.handleAuthLogout)
+	mux.HandleFunc("/api/settings/security", a.requireAuth(a.handleSecuritySettings))
+	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
+	mux.HandleFunc("/api/qr.png", a.requireAuth(a.handleQRPng))
+	mux.HandleFunc("/api/show-qr", a.requireAuth(a.handleShowQR))
+	mux.HandleFunc("/api/screenshot", a.requireAuth(a.handleScreenshot))
+	mux.HandleFunc("/api/mode", a.requireAuth(a.handleMode))
+	mux.HandleFunc("/api/books", a.requireAuth(a.handleBooks))
+	mux.HandleFunc("/api/books/import", a.requireAuth(a.handleBooksImport))
+	mux.HandleFunc("/api/books/download", a.requireAuth(a.handleBookDownload))
+	mux.HandleFunc("/api/shelf", a.requireAuth(a.handleShelf))
+	mux.HandleFunc("/api/shelf/cover", a.requireAuth(a.handleShelfCover))
+	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
+	mux.HandleFunc("/api/sources", a.requireAuth(a.handleSources))
+	mux.HandleFunc("/api/sources/batch", a.requireAuth(a.handleSourcesBatch))
+	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
+	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
+	mux.HandleFunc("/api/backup-data", a.requireAuth(a.handleBackupData))
+	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
+	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
+	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
+	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
+	mux.HandleFunc("/api/self-update/check", a.requireAuth(a.handleSelfUpdateCheck))
+	mux.HandleFunc("/api/self-update", a.requireAuth(a.handleSelfUpdateUpload))
+	mux.HandleFunc("/api/self-update/remote", a.requireAuth(a.handleSelfUpdateRemote))
+	mux.HandleFunc("/api/shutdown", a.requireAuth(a.handleShutdown))
 	return mux
 }
 
@@ -158,7 +164,7 @@ func (a *App) handleQRPng(w http.ResponseWriter, r *http.Request) {
 		ip = strings.Split(r.Host, ":")[0]
 	}
 	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	pngBytes, err := RenderQRCardPNG(urlStr, "")
+	pngBytes, err := RenderQRCardPNGWithPin(urlStr, "", a.currentPin())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -179,7 +185,7 @@ func (a *App) handleShowQR(w http.ResponseWriter, r *http.Request) {
 		ip = strings.Split(r.Host, ":")[0]
 	}
 	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	pngBytes, err := RenderQRCardPNG(urlStr, "")
+	pngBytes, err := RenderQRCardPNGWithPin(urlStr, "", a.currentPin())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -189,6 +195,28 @@ func (a *App) handleShowQR(w http.ResponseWriter, r *http.Request) {
 		platformShowQR(qrPath, urlStr)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": urlStr})
+}
+
+var captureScreenshotFn = platformCaptureScreenshot
+
+func (a *App) handleScreenshot(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	a.touchActivity()
+	pngBytes, err := captureScreenshotFn()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("截取 Kindle 屏幕失败: %v", err))
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Query().Get("download") == "1" {
+		fname := fmt.Sprintf("kindle-screenshot-%s.png", time.Now().Format("20060102-150405"))
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fname}))
+	}
+	_, _ = w.Write(pngBytes)
 }
 
 func (a *App) handleMode(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +316,7 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 				resp["importDetail"] = imp.Detail
 			}
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, resp)
 	case http.MethodDelete:
 		a.touchActivity()
@@ -315,7 +343,7 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("删除失败: %v", err))
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
@@ -358,7 +386,7 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 	}
 	a.touchActivity()
 	imp := a.runAutoImport()
-	a.invalidateUsageCache()
+	a.invalidateStatusCache()
 	inboxCount := len(listBooksInDir(filepath.Join(a.root, "kindle-legado", "inbox", "books"), false))
 	shelfCount := len(ReadLegadoShelf(a.root))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -414,6 +442,7 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, status, err.Error())
 			return
 		}
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":   true,
 			"book": updated,
@@ -440,7 +469,7 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, status, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok": true,
 			"id": id,
@@ -493,7 +522,8 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, status, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":   true,
 			"book": updated,
@@ -616,7 +646,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		info, _ := os.Stat(sourcesPath)
 		sz := int64(0)
 		if info != nil {
@@ -674,6 +704,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.invalidateStatusCache()
 		u, _ := list[pos]["bookSourceUrl"].(string)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
@@ -717,7 +748,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(next) == 0 {
 			_ = os.Remove(sourcesPath)
-			a.invalidateUsageCache()
+			a.invalidateStatusCache()
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": 0})
 			return
 		}
@@ -725,7 +756,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": len(next)})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
@@ -788,7 +819,7 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(next) == 0 {
 			_ = os.Remove(sourcesPath)
-			a.invalidateUsageCache()
+			a.invalidateStatusCache()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":       true,
 				"action":   req.Action,
@@ -812,7 +843,7 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	a.invalidateUsageCache()
+	a.invalidateStatusCache()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"action":   req.Action,
@@ -907,7 +938,7 @@ func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	a.invalidateUsageCache()
+	a.invalidateStatusCache()
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
 }
@@ -935,7 +966,7 @@ func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
-	a.invalidateUsageCache()
+	a.invalidateStatusCache()
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
 }
@@ -1055,7 +1086,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -1069,7 +1100,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
@@ -1128,7 +1159,7 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -1146,7 +1177,7 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateUsageCache()
+		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")

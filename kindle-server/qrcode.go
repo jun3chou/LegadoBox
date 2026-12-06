@@ -466,6 +466,11 @@ func absInt(v int) int {
 
 // RenderQRCardPNG renders a high-contrast 8-bit grayscale PNG card suitable for Kindle eips -g and web preview.
 func RenderQRCardPNG(urlStr, altURL string) ([]byte, error) {
+	return RenderQRCardPNGWithPin(urlStr, altURL, "")
+}
+
+// RenderQRCardPNGWithPin renders a high-contrast 8-bit grayscale PNG card with an optional 4-digit PIN box.
+func RenderQRCardPNGWithPin(urlStr, altURL, pin string) ([]byte, error) {
 	matrix, err := EncodeQRMatrix(urlStr)
 	if err != nil {
 		return nil, err
@@ -476,6 +481,7 @@ func RenderQRCardPNG(urlStr, altURL string) ([]byte, error) {
 	white := color.Gray{Y: 255}
 	black := color.Gray{Y: 0}
 	muted := color.Gray{Y: 96}
+	pinFill := color.Gray{Y: 240}
 
 	for y := 0; y < cardH; y++ {
 		for x := 0; x < cardW; x++ {
@@ -495,38 +501,86 @@ func RenderQRCardPNG(urlStr, altURL string) ([]byte, error) {
 		}
 	}
 
-	drawCenteredText(img, 24, "LEGADOBOX", 3, black)
+	pin = strings.TrimSpace(pin)
+	if pin != "" {
+		drawCenteredText(img, 20, "LEGADOBOX", 3, black)
 
-	// QR with quiet zone >= 4 modules
-	n := len(matrix)
-	quiet := 4
-	totalModules := n + quiet*2
-	cell := 340 / totalModules
-	if cell < 5 {
-		cell = 5
-	}
-	qrPx := n * cell
-	startX := (cardW - qrPx) / 2
-	startY := 72 + (350-qrPx)/2
+		n := len(matrix)
+		quiet := 4
+		totalModules := n + quiet*2
+		cell := 340 / totalModules
+		if cell < 5 {
+			cell = 5
+		}
+		qrPx := n * cell
+		startX := (cardW - qrPx) / 2
+		startY := 56 + (340-qrPx)/2
 
-	for my := 0; my < n; my++ {
-		for mx := 0; mx < n; mx++ {
-			if !matrix[my][mx] {
-				continue
-			}
-			px := startX + mx*cell
-			py := startY + my*cell
-			for dy := 0; dy < cell; dy++ {
-				for dx := 0; dx < cell; dx++ {
-					img.SetGray(px+dx, py+dy, black)
+		for my := 0; my < n; my++ {
+			for mx := 0; mx < n; mx++ {
+				if !matrix[my][mx] {
+					continue
+				}
+				px := startX + mx*cell
+				py := startY + my*cell
+				for dy := 0; dy < cell; dy++ {
+					for dx := 0; dx < cell; dx++ {
+						img.SetGray(px+dx, py+dy, black)
+					}
 				}
 			}
 		}
-	}
 
-	drawCenteredText(img, 444, urlStr, 2, black)
-	if altURL != "" {
-		drawCenteredText(img, 474, altURL, 2, muted)
+		drawCenteredText(img, 408, urlStr, 2, black)
+
+		// Bordered high-contrast PIN box at x=64..356, y=442..498
+		const boxX0, boxX1 = 64, 356
+		const boxY0, boxY1 = 442, 498
+		for y := boxY0; y <= boxY1; y++ {
+			for x := boxX0; x <= boxX1; x++ {
+				if x < boxX0+2 || x > boxX1-2 || y < boxY0+2 || y > boxY1-2 {
+					img.SetGray(x, y, black)
+				} else {
+					img.SetGray(x, y, pinFill)
+				}
+			}
+		}
+		spacedPin := strings.Join(strings.Split(pin, ""), " ")
+		drawCenteredText(img, 460, "PIN: "+spacedPin, 3, black)
+	} else {
+		drawCenteredText(img, 24, "LEGADOBOX", 3, black)
+
+		// QR with quiet zone >= 4 modules
+		n := len(matrix)
+		quiet := 4
+		totalModules := n + quiet*2
+		cell := 340 / totalModules
+		if cell < 5 {
+			cell = 5
+		}
+		qrPx := n * cell
+		startX := (cardW - qrPx) / 2
+		startY := 72 + (350-qrPx)/2
+
+		for my := 0; my < n; my++ {
+			for mx := 0; mx < n; mx++ {
+				if !matrix[my][mx] {
+					continue
+				}
+				px := startX + mx*cell
+				py := startY + my*cell
+				for dy := 0; dy < cell; dy++ {
+					for dx := 0; dx < cell; dx++ {
+						img.SetGray(px+dx, py+dy, black)
+					}
+				}
+			}
+		}
+
+		drawCenteredText(img, 444, urlStr, 2, black)
+		if altURL != "" {
+			drawCenteredText(img, 474, altURL, 2, muted)
+		}
 	}
 
 	var buf bytes.Buffer
