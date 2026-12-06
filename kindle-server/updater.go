@@ -303,56 +303,150 @@ func RollbackLegado(root, backupName string) (RollbackResult, error) {
 	}, nil
 }
 
+const maxUpdateZipDepth = 4
+
+func isAppleDoubleOrMeta(rel string) bool {
+	if strings.HasPrefix(rel, "__MACOSX/") {
+		return true
+	}
+	base := rel
+	if idx := strings.LastIndexByte(rel, '/'); idx >= 0 {
+		base = rel[idx+1:]
+	}
+	return strings.HasPrefix(base, "._")
+}
+
+func cleanDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return os.MkdirAll(dir, 0o755)
+		}
+		return err
+	}
+	for _, ent := range entries {
+		if err := os.RemoveAll(filepath.Join(dir, ent.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func unpackAndVerifyUpdateZip(zipPath, staging string) (int, error) {
+	return unpackAndVerifyUpdateZipDepth(zipPath, staging, 0)
+}
+
+func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return 0, fmt.Errorf("无法打开更新压缩包: %w", err)
 	}
-	defer zr.Close()
 
-	// Check whether this is a direct install zip or an outer wrapper containing *-install.zip.
-	hasDirectStart := false
-	var innerEntry *zip.File
+	var stripPrefix string
+	foundStart := false
+	var nestedZips []*zip.File
+
 	for _, f := range zr.File {
 		name := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
-		if strings.HasPrefix(name, "__MACOSX/") {
+		name = strings.TrimLeft(name, "/")
+		if name == "" || isAppleDoubleOrMeta(name) || f.FileInfo().IsDir() {
 			continue
 		}
 		if name == "kindle-legado/start.sh" {
-			hasDirectStart = true
+			foundStart = true
+			stripPrefix = ""
 			break
 		}
-		if !f.FileInfo().IsDir() && strings.HasSuffix(strings.ToLower(name), "-install.zip") && !strings.Contains(name, "/") {
-			innerEntry = f
+		if strings.HasSuffix(name, "/kindle-legado/start.sh") {
+			foundStart = true
+			stripPrefix = strings.TrimSuffix(name, "kindle-legado/start.sh")
+			break
+		}
+		if depth < maxUpdateZipDepth && strings.HasSuffix(strings.ToLower(name), ".zip") {
+			nestedZips = append(nestedZips, f)
 		}
 	}
 
-	if !hasDirectStart && innerEntry != nil {
-		innerPath := filepath.Join(staging, ".inner-install.zip")
-		if err := extractZipEntryToFile(innerEntry, innerPath); err != nil {
-			return 0, fmt.Errorf("解压内层安装包失败: %w", err)
-		}
-		defer os.Remove(innerPath)
-		zr2, err := zip.OpenReader(innerPath)
-		if err != nil {
-			return 0, fmt.Errorf("打开内层安装包失败: %w", err)
-		}
-		defer zr2.Close()
-		return extractAndVerifyReader(&zr2.Reader, staging)
+	if foundStart {
+		n, err := extractAndVerifyReader(&zr.Reader, staging, stripPrefix)
+		_ = zr.Close()
+		return n, err
 	}
 
-	return extractAndVerifyReader(&zr.Reader, staging)
+	if len(nestedZips) > 0 {
+		sort.SliceStable(nestedZips, func(i, j int) bool {
+			li := strings.ToLower(nestedZips[i].Name)
+			lj := strings.ToLower(nestedZips[j].Name)
+			bi := strings.HasSuffix(li, "-install.zip")
+			bj := strings.HasSuffix(lj, "-install.zip")
+			if bi != bj {
+				return bi
+			}
+			return nestedZips[i].UncompressedSize64 > nestedZips[j].UncompressedSize64
+		})
+
+		var lastErr error
+		for _, cand := range nestedZips {
+			tmpFile, err := os.CreateTemp(filepath.Dir(staging), ".legado-inner-*.zip")
+			if err != nil {
+				_ = zr.Close()
+				return 0, fmt.Errorf("创建临时内层包失败: %w", err)
+			}
+			innerPath := tmpFile.Name()
+			_ = tmpFile.Close()
+
+			if err := extractZipEntryToFile(cand, innerPath); err != nil {
+				_ = os.Remove(innerPath)
+				lastErr = fmt.Errorf("解压内层安装包失败: %w", err)
+				continue
+			}
+
+			if err := cleanDir(staging); err != nil {
+				_ = os.Remove(innerPath)
+				_ = zr.Close()
+				return 0, fmt.Errorf("清理临时目录失败: %w", err)
+			}
+
+			n, err := unpackAndVerifyUpdateZipDepth(innerPath, staging, depth+1)
+			_ = os.Remove(innerPath)
+			if err == nil {
+				_ = zr.Close()
+				return n, nil
+			}
+			if lastErr == nil || !strings.Contains(err.Error(), "缺少 kindle-legado/start.sh") {
+				lastErr = err
+			}
+		}
+		_ = zr.Close()
+		if lastErr != nil {
+			return 0, lastErr
+		}
+	} else {
+		_ = zr.Close()
+	}
+
+	return 0, errors.New("压缩包中缺少 kindle-legado/start.sh，请确认选择了正确的 Kindle-Legado 安装包")
 }
 
-func extractAndVerifyReader(r *zip.Reader, staging string) (int, error) {
+func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, error) {
 	var manifest *manifestDoc
 	extracted := 0
 	hasStart := false
 
 	for _, f := range r.File {
 		rel := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
-		if rel == "" || strings.HasPrefix(rel, "__MACOSX/") {
+		rel = strings.TrimLeft(rel, "/")
+		if rel == "" || isAppleDoubleOrMeta(rel) {
 			continue
+		}
+		if stripPrefix != "" {
+			if !strings.HasPrefix(rel, stripPrefix) {
+				continue
+			}
+			rel = strings.TrimPrefix(rel, stripPrefix)
+			if rel == "" {
+				continue
+			}
 		}
 		cleanRel := filepath.Clean(filepath.FromSlash(rel))
 		if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {

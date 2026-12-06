@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -984,6 +985,40 @@ func TestReadingTime(t *testing.T) {
 	if !st.ReadingTime.HasData || st.ReadingTime.TodaySec != 1200 || st.ReadingTime.TotalSec != 3600 || st.ReadingTime.Date != todayStr {
 		t.Fatalf("unexpected /api/status readingTime: %+v", st.ReadingTime)
 	}
+
+	// 7. reading-time-v2 unit cases (with years/books sections, BOM, and malformed input)
+	v2Today := "1 1678\n20261204 1000\n20261205 678\nyears\n2026 1678\nbooks\nbook1 678 \"书名\"\t20261205:678\n"
+	rtV2 := parseReadingTimeV2Bytes([]byte("\xEF\xBB\xBF"+v2Today), now)
+	if !rtV2.HasData || rtV2.Date != "20261205" || rtV2.TodaySec != 678 || rtV2.TotalSec != 1678 {
+		t.Fatalf("unexpected reading-time-v2 today result: %+v", rtV2)
+	}
+	v2Prev := parseReadingTimeV2Bytes([]byte("1 1678\n20261203 1000\n20261204 678\nyears\n2026 1678\n"), now)
+	if !v2Prev.HasData || v2Prev.Date != "20261204" || v2Prev.TodaySec != 0 || v2Prev.TotalSec != 1678 {
+		t.Fatalf("unexpected reading-time-v2 prev-day result: %+v", v2Prev)
+	}
+	for _, bad := range []string{"", "1\n20261205 10", "0 100", "1 -5"} {
+		if got := parseReadingTimeV2Bytes([]byte(bad), now); got.HasData {
+			t.Fatalf("expected malformed v2 input %q to return HasData=false, got %+v", bad, got)
+		}
+	}
+
+	// 8. End-to-end GET /api/status picks up reading-time-v2 and invalidates status cache
+	v2Payload := "1 5400\n" + todayStr + " 450\nyears\n" + todayStr[:4] + " 5400\nbooks\n"
+	if err := os.WriteFile(filepath.Join(stateDir, "reading-time-v2"), []byte(v2Payload), 0o644); err != nil {
+		t.Fatalf("write reading-time-v2: %v", err)
+	}
+	resp2, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status v2: %v", err)
+	}
+	defer resp2.Body.Close()
+	var st2 StatusResponse
+	if err := json.NewDecoder(resp2.Body).Decode(&st2); err != nil {
+		t.Fatalf("decode /api/status v2: %v", err)
+	}
+	if !st2.ReadingTime.HasData || st2.ReadingTime.TodaySec != 450 || st2.ReadingTime.TotalSec != 5400 || st2.ReadingTime.Date != todayStr {
+		t.Fatalf("expected /api/status to prefer reading-time-v2, got %+v", st2.ReadingTime)
+	}
 }
 
 type syntheticNameEntry struct {
@@ -1174,8 +1209,9 @@ func TestShelfCoverUploadAndDelete(t *testing.T) {
 	}
 	bookMap := upRes["book"].(map[string]any)
 	coverName, _ := bookMap["coverFile"].(string)
-	if coverName == "" || bookMap["hasCover"] != true {
-		t.Fatalf("expected custom coverFile and hasCover=true, got %+v", bookMap)
+	jpgPattern := regexp.MustCompile(`^[0-9a-f]{32}\.jpg$`)
+	if !jpgPattern.MatchString(coverName) || len(coverName) != 36 || bookMap["hasCover"] != true {
+		t.Fatalf("expected 32-hex .jpg coverFile (len 36) and hasCover=true, got %+v", bookMap)
 	}
 	coverPath := filepath.Join(stateDir, "reader", "cache", "covers", coverName)
 	if b, err := os.ReadFile(coverPath); err != nil || !bytes.Equal(b, fakeJPG) {
@@ -1184,6 +1220,35 @@ func TestShelfCoverUploadAndDelete(t *testing.T) {
 	rawShelf, _ := os.ReadFile(filepath.Join(stateDir, "kindle-shelf.json"))
 	if !bytes.Contains(rawShelf, []byte(`"extraKeep": "keep-me"`)) {
 		t.Fatalf("expected unknown field preserved, got %s", string(rawShelf))
+	}
+
+	// 1b. Replace with PNG cover and verify old cover cleanup
+	fakePNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0x00}
+	upPngRes := postMultipartFile(t, ts.URL+"/api/shelf/cover?id=b1", "cover.png", fakePNG)
+	if upPngRes["ok"] != true {
+		t.Fatalf("expected PNG cover upload ok, got %v", upPngRes)
+	}
+	pngBookMap := upPngRes["book"].(map[string]any)
+	pngCoverName, _ := pngBookMap["coverFile"].(string)
+	pngPattern := regexp.MustCompile(`^[0-9a-f]{32}\.png$`)
+	if !pngPattern.MatchString(pngCoverName) || len(pngCoverName) != 36 || pngCoverName == coverName {
+		t.Fatalf("expected new 32-hex .png coverFile (len 36), got %+v", pngBookMap)
+	}
+	pngCoverPath := filepath.Join(stateDir, "reader", "cache", "covers", pngCoverName)
+	if b, err := os.ReadFile(pngCoverPath); err != nil || !bytes.Equal(b, fakePNG) {
+		t.Fatalf("png cover file mismatch: err=%v", err)
+	}
+	if fileExists(coverPath) {
+		t.Fatalf("expected previous cover %s to be cleaned up", coverPath)
+	}
+	coverPath = pngCoverPath
+
+	// 1c. Reject WebP cover with 400 Bad Request
+	fakeWebP := []byte("RIFF\x00\x00\x00\x00WEBP")
+	webpResp := postRawMultipart(t, ts.URL+"/api/shelf/cover?id=b1", "cover.webp", fakeWebP)
+	webpResp.Body.Close()
+	if webpResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting WebP cover, got %d", webpResp.StatusCode)
 	}
 
 	// 2. Block when Legado is running
@@ -1763,5 +1828,166 @@ func TestStatusCacheInvalidation(t *testing.T) {
 	st3 := getStatus()
 	if st3.InboxBooksCount != 1 || st3.WallpapersCount != 1 {
 		t.Fatalf("expected inboxBooksCount=1 and wallpapersCount=1 after uploads, got inbox=%d wp=%d", st3.InboxBooksCount, st3.WallpapersCount)
+	}
+}
+
+func TestQRScreenSizeParsingAndCentering(t *testing.T) {
+	kpw4EipsInfo := `
+display info:
+  id: mxc_epdc_fb
+  xres: 1072
+  yres: 1448
+  xres_virtual: 1088
+  yres_virtual: 6144
+  bits_per_pixel: 8
+`
+	if w, h, ok := parseEipsInfoResolution(kpw4EipsInfo); !ok || w != 1072 || h != 1448 {
+		t.Fatalf("parseEipsInfoResolution failed: got (%d,%d,%v)", w, h, ok)
+	}
+	if _, _, ok := parseEipsInfoResolution("xres_virtual: 1088\nyres_virtual: 6144"); ok {
+		t.Fatalf("expected xres_virtual/yres_virtual alone not to match xres/yres")
+	}
+
+	if w, h, ok := parseFbModesResolution("U:1072x1448p-0\n"); !ok || w != 1072 || h != 1448 {
+		t.Fatalf("parseFbModesResolution failed for KPW4: got (%d,%d,%v)", w, h, ok)
+	}
+	if w, h, ok := parseFbModesResolution("D:600x800p-0"); !ok || w != 600 || h != 800 {
+		t.Fatalf("parseFbModesResolution failed for 600x800: got (%d,%d,%v)", w, h, ok)
+	}
+
+	vCases := []struct {
+		in   string
+		w, h int
+	}{
+		{"1088,6144", 1088, 1536},
+		{"1072,2896", 1072, 1448},
+		{"1236,3708", 1236, 1854},
+		{"1236,4944", 1236, 2472},
+		{"601,1803", 601, 601},
+	}
+	for _, tc := range vCases {
+		w, h, ok := parseVirtualSizeFallback(tc.in)
+		if !ok || w != tc.w || h != tc.h {
+			t.Fatalf("parseVirtualSizeFallback(%q) = (%d,%d,%v), want (%d,%d,true)", tc.in, w, h, ok, tc.w, tc.h)
+		}
+	}
+
+	screens := [][2]int{
+		{600, 800},
+		{800, 600},
+		{758, 1024},
+		{1072, 1448},
+		{1236, 1648},
+		{1264, 1680},
+		{1860, 2480},
+	}
+	for _, sc := range screens {
+		x, y := computeCenteredQRPosition(sc[0], sc[1], 420, 520)
+		if x < 0 || y < 0 || x+420 > sc[0] || y+520 > sc[1] || x%2 != 0 {
+			t.Fatalf("screen %dx%d gave out-of-bounds or unaligned pos (%d,%d)", sc[0], sc[1], x, y)
+		}
+	}
+}
+
+func makeInMemoryZip(t *testing.T, entries map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestLegadoUpdateNestedAndPrefixedZips(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	defer func() { isLegadoRunningFn = origRunning }()
+	isLegadoRunningFn = func() bool { return false }
+
+	buildInstallZip := func(prefix string, version string) []byte {
+		startBytes := []byte("#!/bin/sh\necho new\n")
+		verBytes := []byte(version + "\n")
+		sumStart := sha256.Sum256(startBytes)
+		sumVer := sha256.Sum256(verBytes)
+		manifestJSON, _ := json.Marshal(map[string]any{
+			"files": map[string]any{
+				"kindle-legado/start.sh": map[string]any{
+					"bytes":  len(startBytes),
+					"mode":   "0755",
+					"sha256": hex.EncodeToString(sumStart[:]),
+				},
+				"kindle-legado/VERSION": map[string]any{
+					"bytes":  len(verBytes),
+					"mode":   "0644",
+					"sha256": hex.EncodeToString(sumVer[:]),
+				},
+			},
+		})
+		return makeInMemoryZip(t, map[string][]byte{
+			prefix + "kindle-legado/start.sh": startBytes,
+			prefix + "kindle-legado/VERSION":  verBytes,
+			prefix + "MANIFEST.json":          manifestJSON,
+		})
+	}
+
+	// Case 1: 3-layer nested zip (outer.zip -> 归档.zip -> kindle-legado-0.3.0-install.zip) with __MACOSX junk
+	root1 := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root1, "kindle-legado", "data"), 0o755)
+	_ = os.WriteFile(filepath.Join(root1, "kindle-legado", "VERSION"), []byte("0.2.0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root1, "kindle-legado", "start.sh"), []byte("#!/bin/sh\necho old\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(root1, "kindle-legado", "data", "shelf.db"), []byte("keep-data"), 0o644)
+
+	layer3 := buildInstallZip("", "0.3.0")
+	layer2 := makeInMemoryZip(t, map[string][]byte{
+		"kindle-legado-0.3.0-install.zip":            layer3,
+		"__MACOSX/._kindle-legado-0.3.0-install.zip": []byte("junk"),
+		"README.md": []byte("notes"),
+	})
+	layer1 := makeInMemoryZip(t, map[string][]byte{
+		"归档.zip":            layer2,
+		"__MACOSX/._归档.zip": []byte("junk"),
+		"安装说明.md":           []byte("install"),
+	})
+	zip1Path := filepath.Join(t.TempDir(), "kindle-legado-0.3.0.zip")
+	if err := os.WriteFile(zip1Path, layer1, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res1, err := ApplyLegadoUpdate(root1, zip1Path)
+	if err != nil {
+		t.Fatalf("ApplyLegadoUpdate 3-layer nested zip failed: %v", err)
+	}
+	if !res1.OK || res1.OldVersion != "0.2.0" || res1.NewVersion != "0.3.0" {
+		t.Fatalf("unexpected UpdateResult for nested zip: %+v", res1)
+	}
+	if b, err := os.ReadFile(filepath.Join(root1, "kindle-legado", "data", "shelf.db")); err != nil || string(b) != "keep-data" {
+		t.Fatalf("data/shelf.db not preserved: err=%v", err)
+	}
+
+	// Case 2: single wrapper folder inside zip (kindle-legado-0.3.0/kindle-legado/start.sh)
+	root2 := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root2, "kindle-legado", "data"), 0o755)
+	_ = os.WriteFile(filepath.Join(root2, "kindle-legado", "VERSION"), []byte("0.2.0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root2, "kindle-legado", "start.sh"), []byte("#!/bin/sh\necho old\n"), 0o755)
+
+	prefixedZip := buildInstallZip("kindle-legado-0.3.0/", "0.3.1")
+	zip2Path := filepath.Join(t.TempDir(), "prefixed.zip")
+	if err := os.WriteFile(zip2Path, prefixedZip, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res2, err := ApplyLegadoUpdate(root2, zip2Path)
+	if err != nil {
+		t.Fatalf("ApplyLegadoUpdate prefixed zip failed: %v", err)
+	}
+	if !res2.OK || res2.NewVersion != "0.3.1" || ReadLegadoVersion(root2) != "0.3.1" {
+		t.Fatalf("unexpected UpdateResult for prefixed zip: %+v", res2)
 	}
 }

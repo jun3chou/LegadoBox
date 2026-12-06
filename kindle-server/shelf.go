@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -323,7 +324,7 @@ func detectCoverImageExt(origFilename string, data []byte) (string, bool) {
 		return ".png", true
 	}
 	if len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")) {
-		return ".webp", true
+		return "", false
 	}
 	ext := strings.ToLower(filepath.Ext(origFilename))
 	switch ext {
@@ -331,10 +332,23 @@ func detectCoverImageExt(origFilename string, data []byte) (string, bool) {
 		return ".jpg", true
 	case ".png":
 		return ".png", true
-	case ".webp":
-		return ".webp", true
 	}
 	return "", false
+}
+
+func isCoverReferenced(entries []map[string]any, coverName string) bool {
+	if coverName == "" {
+		return false
+	}
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		if c, _ := entry["coverFile"].(string); sanitizeUploadFilename(c) == coverName {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateShelfBookCover saves a custom cover image into covers cache and binds it to kindle-shelf.json.
@@ -348,7 +362,7 @@ func UpdateShelfBookCover(root, id, origFilename string, imgData []byte) (ShelfB
 	}
 	ext, ok := detectCoverImageExt(origFilename, imgData)
 	if !ok {
-		return ShelfBook{}, fmt.Errorf("%w: 封面仅支持 JPG / PNG / WebP 图片", ErrShelfBadInput)
+		return ShelfBook{}, fmt.Errorf("%w: 封面仅支持 JPG / PNG 图片", ErrShelfBadInput)
 	}
 	if isLegadoRunningFn() {
 		return ShelfBook{}, fmt.Errorf("%w: 检测到开源阅读正在运行，为防止书架数据被覆盖，请先退出开源阅读后再修改", ErrShelfConflict)
@@ -383,16 +397,15 @@ func UpdateShelfBookCover(root, id, origFilename string, imgData []byte) (ShelfB
 		return ShelfBook{}, fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
 	}
 
-	safeID := sanitizeUploadFilename(id)
-	if safeID == "" {
-		safeID = "book"
-	}
 	coversDir := filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers")
 	if err := os.MkdirAll(coversDir, 0o755); err != nil {
 		return ShelfBook{}, fmt.Errorf("创建封面缓存目录失败: %w", err)
 	}
 
-	newCoverName := fmt.Sprintf("custom-%s-%d%s", safeID, time.Now().UnixMilli(), ext)
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s:%d:", id, time.Now().UnixNano())
+	_, _ = h.Write(imgData)
+	newCoverName := fmt.Sprintf("%x%s", h.Sum(nil)[:16], ext)
 	newCoverPath := filepath.Join(coversDir, newCoverName)
 	if err := os.WriteFile(newCoverPath, imgData, 0o644); err != nil {
 		return ShelfBook{}, fmt.Errorf("写入封面文件失败: %w", err)
@@ -419,7 +432,7 @@ func UpdateShelfBookCover(root, id, origFilename string, imgData []byte) (ShelfB
 	}
 
 	oldSafe := sanitizeUploadFilename(oldCover)
-	if strings.HasPrefix(oldSafe, "custom-") && oldSafe != newCoverName {
+	if oldSafe != "" && oldSafe != newCoverName && !isCoverReferenced(entries, oldSafe) {
 		_ = os.Remove(filepath.Join(coversDir, oldSafe))
 	}
 
@@ -506,17 +519,8 @@ func DeleteShelfBook(root, id string) error {
 		}
 	}
 	removedCover, _ := removed["coverFile"].(string)
-	if safeCover := sanitizeUploadFilename(removedCover); strings.HasPrefix(safeCover, "custom-") {
-		sharedCover := false
-		for _, entry := range remaining {
-			if c, _ := entry["coverFile"].(string); sanitizeUploadFilename(c) == safeCover {
-				sharedCover = true
-				break
-			}
-		}
-		if !sharedCover {
-			_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", safeCover))
-		}
+	if safeCover := sanitizeUploadFilename(removedCover); safeCover != "" && !isCoverReferenced(remaining, safeCover) {
+		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", safeCover))
 	}
 	return nil
 }

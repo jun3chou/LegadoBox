@@ -6,6 +6,8 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -694,4 +696,88 @@ var font5x7 = map[rune][7]byte{
 
 func trimLowerHost(s string) string {
 	return strings.TrimSpace(strings.ToLower(s))
+}
+
+var (
+	reEipsXres  = regexp.MustCompile(`(?i)\bxres\s*:\s*(\d+)`)
+	reEipsYres  = regexp.MustCompile(`(?i)\byres\s*:\s*(\d+)`)
+	reFbModeRes = regexp.MustCompile(`(\d{3,4})x(\d{3,4})`)
+)
+
+func validScreenDims(w, h int) bool {
+	return w >= 200 && w <= 4096 && h >= 200 && h <= 4096
+}
+
+// parseEipsInfoResolution extracts visible xres/yres from `eips -i` output (ignoring xres_virtual/yres_virtual).
+func parseEipsInfoResolution(out string) (int, int, bool) {
+	xm := reEipsXres.FindStringSubmatch(out)
+	ym := reEipsYres.FindStringSubmatch(out)
+	if len(xm) != 2 || len(ym) != 2 {
+		return 0, 0, false
+	}
+	w, err1 := strconv.Atoi(xm[1])
+	h, err2 := strconv.Atoi(ym[1])
+	if err1 != nil || err2 != nil || !validScreenDims(w, h) {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+// parseFbModesResolution extracts WxH from `/sys/class/graphics/fb0/modes` (e.g. "U:1072x1448p-0").
+func parseFbModesResolution(s string) (int, int, bool) {
+	for _, line := range strings.Split(s, "\n") {
+		m := reFbModeRes.FindStringSubmatch(strings.TrimSpace(line))
+		if len(m) != 3 {
+			continue
+		}
+		w, err1 := strconv.Atoi(m[1])
+		h, err2 := strconv.Atoi(m[2])
+		if err1 == nil && err2 == nil && validScreenDims(w, h) {
+			return w, h, true
+		}
+	}
+	return 0, 0, false
+}
+
+// parseVirtualSizeFallback parses `/sys/class/graphics/fb0/virtual_size` (w,h) when fb0 ioctl, eips -i, and modes fail.
+func parseVirtualSizeFallback(s string) (int, int, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ",")
+	if len(parts) != 2 {
+		return 0, 0, false
+	}
+	w, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if err1 != nil || err2 != nil || w < 200 || w > 4096 || h < 200 {
+		return 0, 0, false
+	}
+	for h > w*2 && h%2 == 0 {
+		h /= 2
+	}
+	if h > w*2 && h%3 == 0 {
+		h /= 3
+	}
+	if !validScreenDims(w, h) {
+		return 0, 0, false
+	}
+	return w, h, true
+}
+
+// computeCenteredQRPosition returns even-aligned top-left coordinates to center a QR card on screen.
+func computeCenteredQRPosition(screenW, screenH, cardW, cardH int) (int, int) {
+	if screenW <= 0 || screenH <= 0 {
+		screenW, screenH = 1072, 1448
+	}
+	if cardW <= 0 || cardH <= 0 {
+		cardW, cardH = 420, 520
+	}
+	x := (screenW - cardW) / 2
+	y := (screenH - cardH) / 2
+	if x < 0 {
+		x = 0
+	}
+	if y < 0 {
+		y = 0
+	}
+	x = x &^ 1
+	return x, y
 }

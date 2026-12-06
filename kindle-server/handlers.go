@@ -523,7 +523,6 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.invalidateStatusCache()
-		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":   true,
 			"book": updated,

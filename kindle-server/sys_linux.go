@@ -118,18 +118,8 @@ func getStaticTelemetry() staticTelemetryInfo {
 			staticTelemetryVal.Kernel = strings.TrimSpace(string(b))
 		}
 
-		if b, err := os.ReadFile("/sys/class/graphics/fb0/virtual_size"); err == nil {
-			parts := strings.Split(strings.TrimSpace(string(b)), ",")
-			if len(parts) == 2 {
-				w, err1 := strconv.Atoi(parts[0])
-				h, err2 := strconv.Atoi(parts[1])
-				if err1 == nil && err2 == nil && w > 0 && h > 0 {
-					if float64(h) > float64(w)*1.8 && h%2 == 0 {
-						h = h / 2
-					}
-					staticTelemetryVal.Screen = strconv.Itoa(w) + "x" + strconv.Itoa(h)
-				}
-			}
+		if w, h, ok := detectFramebufferScreenSize(); ok {
+			staticTelemetryVal.Screen = strconv.Itoa(w) + "x" + strconv.Itoa(h)
 		}
 
 		serial := readKindleSerial()
@@ -384,29 +374,49 @@ func platformWlanIP() string {
 	return ""
 }
 
-func platformShowQR(pngPath, urlStr string) {
-	w, h := 1072, 1448
-	if b, err := os.ReadFile("/sys/class/graphics/fb0/virtual_size"); err == nil {
-		parts := strings.Split(strings.TrimSpace(string(b)), ",")
-		if len(parts) == 2 {
-			pw, e1 := strconv.Atoi(parts[0])
-			ph, e2 := strconv.Atoi(parts[1])
-			if e1 == nil && e2 == nil && pw > 0 && ph > 0 {
-				if float64(ph) > float64(pw)*1.8 && ph%2 == 0 {
-					ph = ph / 2
-				}
-				w, h = pw, ph
+func detectFramebufferScreenSize() (int, int, bool) {
+	if f, err := os.Open("/dev/fb0"); err == nil {
+		var vinfo fbVarScreeninfo
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(fbioGetVScreenInfo), uintptr(unsafe.Pointer(&vinfo)))
+		_ = f.Close()
+		if errno == 0 {
+			w, h := int(vinfo.Xres), int(vinfo.Yres)
+			if validScreenDims(w, h) {
+				return w, h, true
 			}
 		}
 	}
-	qrX := (w - 420) / 2
-	qrY := (h - 520) / 2
-	if qrX < 0 {
-		qrX = 0
+	if out, err := exec.Command("eips", "-i").Output(); err == nil {
+		if w, h, ok := parseEipsInfoResolution(string(out)); ok {
+			return w, h, true
+		}
 	}
-	if qrY < 0 {
-		qrY = 0
+	if b, err := os.ReadFile("/sys/class/graphics/fb0/modes"); err == nil {
+		if w, h, ok := parseFbModesResolution(string(b)); ok {
+			return w, h, true
+		}
 	}
+	if b, err := os.ReadFile("/sys/class/graphics/fb0/virtual_size"); err == nil {
+		if w, h, ok := parseVirtualSizeFallback(string(b)); ok {
+			return w, h, true
+		}
+	}
+	return 0, 0, false
+}
+
+func platformShowQR(pngPath, urlStr string) {
+	w, h, ok := detectFramebufferScreenSize()
+	if !ok {
+		w, h = 1072, 1448
+	}
+	cardW, cardH := 420, 520
+	if f, err := os.Open(pngPath); err == nil {
+		if cfg, err := png.DecodeConfig(f); err == nil && cfg.Width > 0 && cfg.Height > 0 {
+			cardW, cardH = cfg.Width, cfg.Height
+		}
+		_ = f.Close()
+	}
+	qrX, qrY := computeCenteredQRPosition(w, h, cardW, cardH)
 	_ = exec.Command("eips", "-g", pngPath, "-x", strconv.Itoa(qrX), "-y", strconv.Itoa(qrY)).Run()
 }
 

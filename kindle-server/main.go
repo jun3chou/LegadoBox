@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var AppVersion = "1.0.0"
+var AppVersion = "1.0.1"
 
 //go:embed web/index.html
 var webIndexHTML []byte
@@ -66,6 +66,7 @@ type appStatusCache struct {
 
 	readingTimeReady bool
 	readingTimeSig   fileSig
+	readingTimeV2Sig fileSig
 	readingTimeDate  string
 	readingTime      ReadingTime
 
@@ -221,6 +222,8 @@ func (a *App) snapshotStatus() StatusResponse {
 	sourcesSig := fileStatSig(sourcesPath)
 	rtPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time")
 	rtSig := fileStatSig(rtPath)
+	rtV2Path := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-v2")
+	rtV2Sig := fileStatSig(rtV2Path)
 	shelfPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
 	shelfSig := fileStatSig(shelfPath)
 	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
@@ -255,9 +258,10 @@ func (a *App) snapshotStatus() StatusResponse {
 	}
 	sourcesCount := c.sourcesCount
 
-	if !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeDate != todayStr {
+	if !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr {
 		c.readingTime = ReadLegadoReadingTime(a.root, now)
 		c.readingTimeSig = rtSig
+		c.readingTimeV2Sig = rtV2Sig
 		c.readingTimeDate = todayStr
 		c.readingTimeReady = true
 	}
@@ -379,6 +383,7 @@ func main() {
 	renderQR := flag.String("render-qr", "", "Render QR card PNG to path and exit")
 	qrURL := flag.String("qr-url", "", "URL to encode when --render-qr is set")
 	qrPin := flag.String("pin", "", "Optional 4-digit PIN to display on QR card")
+	showQR := flag.Bool("show-qr", false, "Display rendered QR PNG on Kindle screen via eips")
 	flag.Parse()
 
 	if *renderQR != "" {
@@ -400,6 +405,9 @@ func main() {
 		}
 		if err := os.WriteFile(*renderQR, pngBytes, 0o644); err != nil {
 			log.Fatalf("write qr failed: %v", err)
+		}
+		if *showQR {
+			platformShowQR(*renderQR, u)
 		}
 		return
 	}

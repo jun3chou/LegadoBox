@@ -17,14 +17,81 @@ type ReadingTime struct {
 	HasData  bool   `json:"hasData"`
 }
 
-// ReadLegadoReadingTime reads kindle-legado's persisted reading-time file.
+// ReadLegadoReadingTime reads kindle-legado's persisted reading-time-v2 (0.3.0+) or legacy reading-time file.
 func ReadLegadoReadingTime(root string, now time.Time) ReadingTime {
-	p := filepath.Join(root, "kindle-legado", "data", "source-state", "reading-time")
-	b, err := os.ReadFile(p)
-	if err != nil {
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time-v2")); err == nil {
+		if rt := parseReadingTimeV2Bytes(b, now); rt.HasData {
+			return rt
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time")); err == nil {
+		return parseReadingTimeBytes(b, now)
+	}
+	return ReadingTime{}
+}
+
+func parseReadingTimeV2Bytes(b []byte, now time.Time) ReadingTime {
+	trimmed := bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+	rawLines := strings.Split(strings.ReplaceAll(string(trimmed), "\r\n", "\n"), "\n")
+
+	var headerParsed bool
+	var totalSec int64
+	var todaySec int64
+	var latestDate string
+	todayStr := now.Format("20060102")
+	hasToday := false
+
+	for _, line := range rawLines {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if !headerParsed {
+			if len(fields) < 2 {
+				return ReadingTime{}
+			}
+			ver, err1 := strconv.ParseInt(fields[0], 10, 64)
+			tot, err2 := strconv.ParseInt(fields[1], 10, 64)
+			if err1 != nil || err2 != nil || ver <= 0 || tot < 0 {
+				return ReadingTime{}
+			}
+			totalSec = tot
+			headerParsed = true
+			continue
+		}
+		if !isEightDigits(fields[0]) || len(fields) < 2 {
+			break
+		}
+		sec, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || sec < 0 {
+			continue
+		}
+		if fields[0] > latestDate {
+			latestDate = fields[0]
+		}
+		if fields[0] == todayStr {
+			todaySec += sec
+			hasToday = true
+		}
+	}
+
+	if !headerParsed {
 		return ReadingTime{}
 	}
-	return parseReadingTimeBytes(b, now)
+	if todaySec > totalSec {
+		totalSec = todaySec
+	}
+	date := latestDate
+	if hasToday {
+		date = todayStr
+	}
+	return ReadingTime{
+		Date:     date,
+		TodaySec: todaySec,
+		TotalSec: totalSec,
+		HasData:  true,
+	}
 }
 
 func parseReadingTimeBytes(b []byte, now time.Time) ReadingTime {

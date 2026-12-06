@@ -22,28 +22,7 @@ show_qr() {
         chmod 0755 "$TMP_BIN"
     fi
     if [ -x "$TMP_BIN" ]; then
-        "$TMP_BIN" --render-qr "$QR_PNG" --root /mnt/us --qr-url "$url" --port "$HTTP_PORT" 2>/dev/null || :
-    fi
-    if command -v eips >/dev/null 2>&1 && [ -f "$QR_PNG" ]; then
-        w=1072
-        h=1448
-        if [ -r /sys/class/graphics/fb0/virtual_size ]; then
-            vs=$(cat /sys/class/graphics/fb0/virtual_size 2>/dev/null)
-            pw=$(echo "$vs" | cut -d, -f1)
-            ph=$(echo "$vs" | cut -d, -f2)
-            if [ -n "$pw" ] && [ -n "$ph" ] && [ "$pw" -gt 0 ] && [ "$ph" -gt 0 ] 2>/dev/null; then
-                w="$pw"
-                h="$ph"
-                if [ $((h * 10)) -gt $((w * 18)) ] && [ $((h % 2)) -eq 0 ]; then
-                    h=$((h / 2))
-                fi
-            fi
-        fi
-        qx=$(( (w - 420) / 2 ))
-        qy=$(( (h - 520) / 2 ))
-        [ "$qx" -lt 0 ] && qx=0
-        [ "$qy" -lt 0 ] && qy=0
-        eips -g "$QR_PNG" -x "$qx" -y "$qy" 2>/dev/null || :
+        "$TMP_BIN" --render-qr "$QR_PNG" --show-qr --root /mnt/us --qr-url "$url" --port "$HTTP_PORT" 2>/dev/null || :
     fi
 }
 
@@ -135,6 +114,11 @@ start_svc() {
     ) </dev/null >/dev/null 2>&1 &
 
     sleep 1
+    if [ ! -f /tmp/legado-box.pin ]; then
+        if [ ! -f "$ROOT_DIR/config.json" ] || ! grep -qE '"requirePin"[[:space:]]*:[[:space:]]*false' "$ROOT_DIR/config.json" 2>/dev/null; then
+            sleep 1
+        fi
+    fi
     ip_addr=$(get_wlan_ip)
     show_qr "$ip_addr"
 }
@@ -185,7 +169,7 @@ case "$cmd" in
             ip_addr=$(get_wlan_ip)
             show_qr "$ip_addr"
         else
-            command -v eips >/dev/null 2>&1 && eips 2 36 " LegadoBox OFF " 2>/dev/null || :
+            command -v eips >/dev/null 2>&1 && eips 2 2 " LegadoBox OFF " 2>/dev/null || :
         fi
         ;;
     *)
