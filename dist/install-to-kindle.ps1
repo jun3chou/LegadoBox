@@ -3,7 +3,7 @@
     [string]$Mode = "mtp",
     [string]$HostIp = "192.168.31.150",
     [string]$Password = "kindle",
-    [string]$ZipPath = (Join-Path $PSScriptRoot "legado-box-kindle-v2.0.0.zip")
+    [string]$ZipPath = (Join-Path $PSScriptRoot "legado-box-kindle-v1.0.0.zip")
 )
 
 $ErrorActionPreference = "Stop"

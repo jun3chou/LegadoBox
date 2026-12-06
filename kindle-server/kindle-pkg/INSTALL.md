@@ -1,4 +1,4 @@
-# LegadoBox 2.0（Kindle 开源阅读管家）
+# LegadoBox v1.0（Kindle 开源阅读管家）
 
 单二进制 ARM32 静态编译，同时兼容 `kindlehf` 与 `kindlepw2` 设备。
 
