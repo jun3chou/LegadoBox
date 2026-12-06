@@ -50,6 +50,7 @@ jobs:
             cd dist
             sha256sum "legado-box-kindle-${TAG}.zip" > "legado-box-kindle-${TAG}.zip.sha256"
           )
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
           git tag -l --format='%(contents)' "${TAG}" > dist/release-notes.md
           if [ ! -s dist/release-notes.md ]; then
             echo "LegadoBox ${TAG}" > dist/release-notes.md
