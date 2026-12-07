@@ -83,6 +83,15 @@ const S = {
   shelfAnnCache: {},
   webdavCfg: null,
   confirmFn: null,
+  legadoCtrlState: '',
+  deviceLight: null,
+  lastNonZeroLight: 10,
+  lastNonZeroWarmth: 10,
+  lightTimer: null,
+  warmthTimer: null,
+  lightGen: 0,
+  warmthGen: 0,
+  ctrlBusy: false,
   isBusy: false,
   inboxImporting: false,
   pollTimer: null,
@@ -387,6 +396,7 @@ function pickCSelect(id, idx) {
 
 function closePopovers() {
   document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.remove('is-open');
   if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
@@ -399,6 +409,7 @@ function toggleMenu(e) {
     refreshStatus();
   }
   closeAllCSelects();
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.remove('is-open');
   document.getElementById('serviceMenu').classList.toggle('is-open');
@@ -407,6 +418,7 @@ function toggleSrcImportMenu(e) {
   e.stopPropagation();
   closeAllCSelects();
   document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.toggle('is-open');
 }
@@ -414,6 +426,7 @@ function toggleSrcBatchMenu(e) {
   e.stopPropagation();
   closeAllCSelects();
   document.getElementById('serviceMenu').classList.remove('is-open');
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.toggle('is-open');
 }
@@ -423,6 +436,9 @@ document.addEventListener('click', (e) => {
   }
   if (!e.target.closest('#connBtn') && !e.target.closest('#serviceMenu')) {
     document.getElementById('serviceMenu').classList.remove('is-open');
+  }
+  if (!e.target.closest('#topDeviceCtrlBtn') && !e.target.closest('#deviceCtrlMenu')) {
+    document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   }
   if (!e.target.closest('#srcImportBtn') && !e.target.closest('#srcImportMenu')) {
     document.getElementById('srcImportMenu').classList.remove('is-open');
@@ -453,19 +469,33 @@ function closeModal(id) {
   el.classList.remove('is-open');
   setTimeout(() => el.classList.remove('is-visible'), 250);
 }
-function openConfirm(title, desc, btnText, isDanger, fn) {
+function openConfirm(title, desc, btnText, isDanger, fn, opt) {
   document.getElementById('confirmTitle').textContent = title;
   document.getElementById('confirmDesc').textContent = desc;
   const ok = document.getElementById('confirmOkBtn');
   ok.textContent = btnText;
   ok.className = 'btn ' + (isDanger ? 'btn-danger' : '');
+  const optWrap = document.getElementById('confirmOptWrap');
+  const optCheck = document.getElementById('confirmOptCheck');
+  const optLabel = document.getElementById('confirmOptLabel');
+  if (optWrap && optCheck && optLabel) {
+    if (opt && opt.label) {
+      optLabel.textContent = opt.label;
+      optCheck.checked = !!opt.checked;
+      optWrap.style.display = 'flex';
+    } else {
+      optCheck.checked = false;
+      optWrap.style.display = 'none';
+    }
+  }
   S.confirmFn = fn;
   openModal('confirmModal');
 }
 function runConfirm() {
   const fn = S.confirmFn;
+  const optChecked = !!document.getElementById('confirmOptCheck')?.checked;
   closeModal('confirmModal');
-  if (fn) fn();
+  if (fn) fn(optChecked);
 }
 
 async function openQrModal() {
@@ -491,6 +521,8 @@ async function openQrModal() {
 const ICON_LOCK_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 const ICON_LOCK_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 const ICON_UPLOAD_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
+const ICON_OPEN_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+const ICON_EXIT_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
 
 function toggleAcc(id) {
   const el = document.getElementById(id);
@@ -544,6 +576,358 @@ function syncRunningLockUI(running) {
     }
   }
   updateShelfBatchBar();
+  syncLegadoControlUI();
+  syncDeviceCtrlActions();
+}
+
+function syncLegadoControlUI() {
+  const running = isLegadoLocked();
+  const installed = !!(S.status && S.status.legadoVersion);
+  const state = S.legadoCtrlState;
+  const busy = !!state || !!S.isBusy;
+
+  const openBtn = document.getElementById('heroLegadoOpenBtn');
+  if (openBtn) {
+    const showOpen = (installed && !running) || state === 'starting';
+    openBtn.style.display = showOpen ? 'inline-flex' : 'none';
+    openBtn.disabled = busy;
+    openBtn.innerHTML = state === 'starting'
+      ? `${ICON_OPEN_XS}<span>打开中…</span>`
+      : `${ICON_OPEN_XS}<span>打开阅读</span>`;
+  }
+
+  const sysStopBtn = document.getElementById('sysLegadoStopBtn');
+  if (sysStopBtn) {
+    const showStop = running || state === 'stopping';
+    sysStopBtn.style.display = showStop ? 'inline-flex' : 'none';
+    sysStopBtn.disabled = busy;
+    sysStopBtn.innerHTML = state === 'stopping'
+      ? '<span>退出中…</span>'
+      : `${ICON_EXIT_XS}<span>退出</span>`;
+  }
+
+  const stopAlertBtn = document.getElementById('runningAlertStopBtn');
+  if (stopAlertBtn) {
+    stopAlertBtn.disabled = busy;
+    stopAlertBtn.textContent = state === 'stopping' ? '退出中…' : '退出';
+  }
+}
+
+async function startLegadoApp() {
+  if (S.legadoCtrlState || S.isBusy) return;
+  S.legadoCtrlState = 'starting';
+  syncLegadoControlUI();
+  try {
+    const r = await fetch('/api/legado/start', { method: 'POST' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      toast(d.error || '打开开源阅读失败', 'err');
+      return;
+    }
+    toast(d.message || '开源阅读已打开', 'ok');
+  } catch {
+    toast('请求打开开源阅读失败，请检查网络连接', 'err');
+  } finally {
+    S.legadoCtrlState = '';
+    await refreshStatus();
+    syncLegadoControlUI();
+  }
+}
+
+function stopLegadoApp() {
+  if (S.legadoCtrlState || S.isBusy) return;
+  openConfirm(
+    '退出开源阅读',
+    '将安全退出 Kindle 上的开源阅读，当前阅读进度与时长会自动保存并返回原厂主页。确定退出吗？',
+    '确认退出',
+    false,
+    async () => {
+      if (S.legadoCtrlState || S.isBusy) return;
+      S.legadoCtrlState = 'stopping';
+      syncLegadoControlUI();
+      try {
+        const r = await fetch('/api/legado/stop', { method: 'POST' });
+        if (r.status === 401) { showAuthGate(); return; }
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) {
+          toast(d.error || '退出开源阅读失败', 'err');
+          return;
+        }
+        toast(d.message || '开源阅读已安全退出', 'ok');
+      } catch {
+        toast('请求退出开源阅读失败，请检查网络连接', 'err');
+      } finally {
+        S.legadoCtrlState = '';
+        await refreshStatus();
+        syncLegadoControlUI();
+      }
+    }
+  );
+}
+
+function renderFrontlightIcon(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) {
+    return {
+      cls: 'is-off',
+      svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/><line x1="3" y1="3" x2="21" y2="21"/></svg>'
+    };
+  }
+  if (n <= 8) {
+    return {
+      cls: 'is-low',
+      svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 4v2M12 18v2M4 12h2M18 12h2"/></svg>'
+    };
+  }
+  if (n <= 16) {
+    return {
+      cls: 'is-mid',
+      svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.2M12 19.8V22M4.93 4.93l1.56 1.56M17.51 17.51l1.56 1.56M2 12h2.2M19.8 12H22M6.49 17.51l-1.56 1.56M19.07 4.93l-1.56 1.56"/></svg>'
+    };
+  }
+  return {
+    cls: 'is-high',
+    svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.3" fill="currentColor"/><path d="M12 1.5v2.8M12 19.7v2.8M4.58 4.58l1.98 1.98M17.44 17.44l1.98 1.98M1.5 12h2.8M19.7 12h2.8M6.56 17.44l-1.98 1.98M19.42 4.58l-1.98 1.98"/></svg>'
+  };
+}
+
+function renderWarmthIcon(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) {
+    return {
+      cls: 'is-cool',
+      svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 2v20M4.93 6.5l14.14 11M19.07 6.5L4.93 17.5"/><path d="M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5"/></svg>'
+    };
+  }
+  if (n <= 12) {
+    return {
+      cls: 'is-warm-low',
+      svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20.5 13.5A8.5 8.5 0 0 1 10.5 3.5a8.5 8.5 0 1 0 10 10z"/></svg>'
+    };
+  }
+  return {
+    cls: 'is-warm-high',
+    svg: '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M20.5 13.5A8.5 8.5 0 0 1 10.5 3.5a8.5 8.5 0 1 0 10 10z" fill="currentColor"/><path d="M17 4v3M15.5 5.5h3"/></svg>'
+  };
+}
+
+function updateSliderVisual(kind, val, maxVal) {
+  const max = maxVal > 0 ? maxVal : 24;
+  const v = Math.max(0, Math.min(max, Number(val) || 0));
+  const pct = Math.round((v / max) * 100) + '%';
+  if (kind === 'light') {
+    const range = document.getElementById('ctrlLightRange');
+    const valEl = document.getElementById('ctrlLightVal');
+    const iconBtn = document.getElementById('ctrlLightIconBtn');
+    if (range) {
+      range.max = String(max);
+      range.value = String(v);
+      range.style.setProperty('--pct', pct);
+    }
+    if (valEl) valEl.textContent = v === 0 ? '已关' : `${v}/${max}`;
+    if (iconBtn) {
+      const icon = renderFrontlightIcon(v);
+      iconBtn.className = `ctrl-icon-btn ${icon.cls}`;
+      iconBtn.innerHTML = icon.svg;
+    }
+    if (v > 0) S.lastNonZeroLight = v;
+  } else {
+    const range = document.getElementById('ctrlWarmthRange');
+    const valEl = document.getElementById('ctrlWarmthVal');
+    const iconBtn = document.getElementById('ctrlWarmthIconBtn');
+    if (range) {
+      range.max = String(max);
+      range.value = String(v);
+      range.style.setProperty('--pct', pct);
+    }
+    if (valEl) valEl.textContent = v === 0 ? '冷白' : `${v}/${max}`;
+    if (iconBtn) {
+      const icon = renderWarmthIcon(v);
+      iconBtn.className = `ctrl-icon-btn ${icon.cls}`;
+      iconBtn.innerHTML = icon.svg;
+    }
+    if (v > 0) S.lastNonZeroWarmth = v;
+  }
+}
+
+function applyDeviceLightUI(light) {
+  if (!light) return;
+  S.deviceLight = light;
+  const lightRow = document.getElementById('ctrlLightRow');
+  const warmthRow = document.getElementById('ctrlWarmthRow');
+  const sep = document.getElementById('ctrlLightSep');
+  const hasLight = !!light.hasFrontlight;
+  const hasWarmth = !!light.hasWarmth;
+
+  if (lightRow) lightRow.style.display = hasLight ? 'block' : 'none';
+  if (warmthRow) warmthRow.style.display = hasWarmth ? 'block' : 'none';
+  if (sep) sep.style.display = (hasLight || hasWarmth) ? 'block' : 'none';
+
+  if (hasLight) updateSliderVisual('light', light.frontlight, light.maxFrontlight || 24);
+  if (hasWarmth) updateSliderVisual('warmth', light.warmth, light.maxWarmth || 24);
+}
+
+function syncDeviceCtrlActions() {
+  const running = isLegadoLocked();
+  const refreshBtn = document.getElementById('ctrlRefreshBtn');
+  if (refreshBtn) {
+    refreshBtn.disabled = running || S.ctrlBusy;
+    refreshBtn.title = running ? '开源阅读运行中，请在阅读器内刷新' : '触发一次全屏黑底白闪清除残影';
+  }
+  const lockBtn = document.getElementById('ctrlLockBtn');
+  if (lockBtn) {
+    lockBtn.disabled = S.ctrlBusy;
+  }
+}
+
+async function loadDeviceLight() {
+  const r = await fetch('/api/device/light', { cache: 'no-store' }).catch(() => null);
+  if (!r) return;
+  if (r.status === 401) { showAuthGate(); return; }
+  const d = await r.json().catch(() => null);
+  if (r.ok && d && d.light) applyDeviceLightUI(d.light);
+}
+
+function toggleDeviceCtrlMenu(e) {
+  e.stopPropagation();
+  closeAllCSelects();
+  document.getElementById('serviceMenu')?.classList.remove('is-open');
+  document.getElementById('srcImportMenu')?.classList.remove('is-open');
+  document.getElementById('srcBatchMenu')?.classList.remove('is-open');
+  const menu = document.getElementById('deviceCtrlMenu');
+  if (!menu) return;
+  const open = menu.classList.toggle('is-open');
+  if (open) {
+    syncDeviceCtrlActions();
+    if (S.deviceLight) applyDeviceLightUI(S.deviceLight);
+    loadDeviceLight();
+  }
+}
+
+async function commitDeviceLight(kind, val) {
+  const isLight = kind === 'light';
+  const gen = isLight ? ++S.lightGen : ++S.warmthGen;
+  const payload = isLight ? { frontlight: Number(val) } : { warmth: Number(val) };
+  try {
+    const r = await fetch('/api/device/light', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      toast(d.error || '调节失败', 'err');
+      loadDeviceLight();
+      return;
+    }
+    const latestGen = isLight ? S.lightGen : S.warmthGen;
+    if (d.light && gen === latestGen) {
+      applyDeviceLightUI(d.light);
+    }
+  } catch {
+    toast('设置灯光失败，请检查网络连接', 'err');
+  }
+}
+
+function onFrontlightInput(raw) {
+  const val = Number(raw);
+  const max = S.deviceLight?.maxFrontlight || 24;
+  updateSliderVisual('light', val, max);
+  if (S.deviceLight) S.deviceLight.frontlight = val;
+  clearTimeout(S.lightTimer);
+  S.lightTimer = setTimeout(() => commitDeviceLight('light', val), 180);
+}
+
+function onFrontlightCommit(raw) {
+  clearTimeout(S.lightTimer);
+  commitDeviceLight('light', Number(raw));
+}
+
+function toggleFrontlightQuick() {
+  const max = S.deviceLight?.maxFrontlight || 24;
+  const cur = Number(document.getElementById('ctrlLightRange')?.value || 0);
+  const next = cur > 0 ? 0 : (S.lastNonZeroLight > 0 ? S.lastNonZeroLight : Math.min(10, max));
+  updateSliderVisual('light', next, max);
+  if (S.deviceLight) S.deviceLight.frontlight = next;
+  clearTimeout(S.lightTimer);
+  commitDeviceLight('light', next);
+}
+
+function onWarmthInput(raw) {
+  const val = Number(raw);
+  const max = S.deviceLight?.maxWarmth || 24;
+  updateSliderVisual('warmth', val, max);
+  if (S.deviceLight) S.deviceLight.warmth = val;
+  clearTimeout(S.warmthTimer);
+  S.warmthTimer = setTimeout(() => commitDeviceLight('warmth', val), 180);
+}
+
+function onWarmthCommit(raw) {
+  clearTimeout(S.warmthTimer);
+  commitDeviceLight('warmth', Number(raw));
+}
+
+function toggleWarmthQuick() {
+  const max = S.deviceLight?.maxWarmth || 24;
+  const cur = Number(document.getElementById('ctrlWarmthRange')?.value || 0);
+  const next = cur > 0 ? 0 : (S.lastNonZeroWarmth > 0 ? S.lastNonZeroWarmth : Math.min(10, max));
+  updateSliderVisual('warmth', next, max);
+  if (S.deviceLight) S.deviceLight.warmth = next;
+  clearTimeout(S.warmthTimer);
+  commitDeviceLight('warmth', next);
+}
+
+async function triggerKindleRefresh() {
+  if (S.ctrlBusy || isLegadoLocked()) return;
+  S.ctrlBusy = true;
+  syncDeviceCtrlActions();
+  try {
+    const r = await fetch('/api/device/refresh', { method: 'POST' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      toast(d.error || '全刷失败', 'err');
+      return;
+    }
+    toast(d.message || '已触发屏幕全刷', 'ok');
+  } catch {
+    toast('请求全刷失败，请检查网络连接', 'err');
+  } finally {
+    S.ctrlBusy = false;
+    syncDeviceCtrlActions();
+  }
+}
+
+function confirmKindleLock() {
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
+  openConfirm(
+    '锁屏休眠',
+    '将立即向 Kindle 发送锁屏休眠指令，设备进入屏保后 Wi-Fi 可能随后断开。确定锁屏吗？',
+    '立即锁屏',
+    false,
+    async () => {
+      if (S.ctrlBusy) return;
+      S.ctrlBusy = true;
+      syncDeviceCtrlActions();
+      try {
+        const r = await fetch('/api/device/lock', { method: 'POST' });
+        if (r.status === 401) { showAuthGate(); return; }
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.ok === false) {
+          toast(d.error || '锁屏失败', 'err');
+          return;
+        }
+        toast(d.message || '已发送锁屏休眠指令', 'ok');
+      } catch {
+        toast('请求锁屏失败，请检查网络连接', 'err');
+      } finally {
+        S.ctrlBusy = false;
+        syncDeviceCtrlActions();
+      }
+    }
+  );
 }
 
 function getAccessUrls() {
@@ -806,7 +1190,8 @@ async function refreshStatus() {
       codeEl.style.display = 'none';
     }
     document.getElementById('chipFw').textContent = d.firmware || 'KindleOS';
-    document.getElementById('chipLegado').textContent = '开源阅读 ' + (d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装');
+    const legadoVerText = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
+    document.getElementById('chipLegado').textContent = '开源阅读 ' + legadoVerText + (d.legadoRunning ? ' · 运行中' : '');
     document.getElementById('chipUptime').textContent = '已运行 ' + fmtUptime(d.uptimeSec);
 
     // Management tab versions
@@ -3023,41 +3408,6 @@ function confirmRollback() {
   });
 }
 
-async function exportBackupData() {
-  const btn = document.getElementById('backupDataBtn');
-  if (S.isBusy || (btn && btn.disabled)) return;
-  if (btn) { btn.disabled = true; btn.textContent = '导出中…'; }
-  try {
-    const r = await fetch('/api/backup-data', { cache: 'no-store' });
-    if (!r.ok) {
-      let msg = '导出失败';
-      try { const j = await r.json(); if (j && j.error) msg = j.error; } catch {}
-      throw new Error(msg);
-    }
-    const blob = await r.blob();
-    if (!blob || blob.size === 0) throw new Error('导出文件为空，请重试');
-    let filename = 'kindle-legado-data.zip';
-    const cd = r.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
-    if (m && m[1]) {
-      try { filename = decodeURIComponent(m[1]); } catch { filename = m[1]; }
-    }
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    toast('数据已导出（' + fmtBytes(blob.size) + '）', 'ok');
-  } catch (e) {
-    toast(e.message || '导出失败', 'err');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '导出数据'; }
-  }
-}
-
 async function loadWallpapers() {
   const r = await fetch('/api/wallpapers', { cache: 'no-store' }).catch(() => null);
   if (!r) return;
@@ -3523,19 +3873,35 @@ function confirmRestart() {
 }
 function confirmShutdown() {
   document.getElementById('serviceMenu').classList.remove('is-open');
-  openConfirm('关闭服务', '关闭后需重新在 Kindle 书库点击「LegadoBox」开启。确定关闭吗？', '关闭服务', true, async () => {
-    await fetch('/api/shutdown', { method: 'POST' }).catch(() => {});
-    stopPolling();
-    S.online = false;
-    toast('LegadoBox 服务已关闭');
-    document.getElementById('connDot').classList.add('offline');
-    document.getElementById('connText').textContent = '已关闭';
-    const banner = document.getElementById('offlineBanner');
-    if (banner) {
-      document.getElementById('offlineBannerText').textContent = 'LegadoBox 服务已关闭，请在 Kindle 重新开启';
-      banner.classList.add('is-open');
-    }
-  });
+  const defaultAirplane = localStorage.getItem('kd_shutdown_airplane') === '1';
+  openConfirm(
+    '关闭服务',
+    '关闭后需重新在 Kindle 书库点击「开源阅读工具箱」开启。确定关闭吗？',
+    '关闭服务',
+    true,
+    async (airplaneMode) => {
+      const enableAirplane = !!airplaneMode;
+      localStorage.setItem('kd_shutdown_airplane', enableAirplane ? '1' : '0');
+      await fetch('/api/shutdown', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ airplaneMode: enableAirplane })
+      }).catch(() => {});
+      stopPolling();
+      S.online = false;
+      toast(enableAirplane ? 'LegadoBox 已关闭，并正在开启飞行模式' : 'LegadoBox 服务已关闭');
+      document.getElementById('connDot').classList.add('offline');
+      document.getElementById('connText').textContent = '已关闭';
+      const banner = document.getElementById('offlineBanner');
+      if (banner) {
+        document.getElementById('offlineBannerText').textContent = enableAirplane
+          ? 'LegadoBox 服务已关闭并开启飞行模式，请在 Kindle 重新开启'
+          : 'LegadoBox 服务已关闭，请在 Kindle 重新开启';
+        banner.classList.add('is-open');
+      }
+    },
+    { label: '同时开启飞行模式（省电）', checked: defaultAirplane }
+  );
 }
 
 /* Full-Page Smart Drag & Drop */

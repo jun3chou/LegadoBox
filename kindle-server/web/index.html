@@ -77,11 +77,48 @@
       <button class="icon-btn" id="topScreenshotBtn" title="截取 Kindle 屏幕" onclick="captureKindleScreenshot()">
         <svg class="ic" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
       </button>
+      <button class="icon-btn" id="topDeviceCtrlBtn" title="Kindle 快捷控制" onclick="toggleDeviceCtrlMenu(event)">
+        <svg class="ic" viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="var(--card)"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="var(--card)"/></svg>
+      </button>
       <button class="status-pill-btn" id="connBtn" title="服务状态与控制" onclick="toggleMenu(event)">
         <i class="dot" id="connDot"></i>
         <span id="connText">连接中</span>
         <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
+
+      <div class="popover device-ctrl-popover" id="deviceCtrlMenu">
+        <div class="ctrl-section" id="ctrlLightRow">
+          <div class="ctrl-head">
+            <span class="ctrl-label">屏幕前光</span>
+            <span class="ctrl-val" id="ctrlLightVal">-</span>
+          </div>
+          <div class="ctrl-slider-row">
+            <button type="button" class="ctrl-icon-btn is-off" id="ctrlLightIconBtn" title="一键开关前光" onclick="toggleFrontlightQuick()"></button>
+            <input type="range" class="ctrl-range" id="ctrlLightRange" min="0" max="24" step="1" value="0" aria-label="屏幕前光亮度" oninput="onFrontlightInput(this.value)" onchange="onFrontlightCommit(this.value)">
+          </div>
+        </div>
+        <div class="ctrl-section" id="ctrlWarmthRow" style="display:none">
+          <div class="ctrl-head">
+            <span class="ctrl-label">暖光色温</span>
+            <span class="ctrl-val" id="ctrlWarmthVal">-</span>
+          </div>
+          <div class="ctrl-slider-row">
+            <button type="button" class="ctrl-icon-btn is-cool" id="ctrlWarmthIconBtn" title="一键开关暖光" onclick="toggleWarmthQuick()"></button>
+            <input type="range" class="ctrl-range is-warm" id="ctrlWarmthRange" min="0" max="24" step="1" value="0" aria-label="暖光色温" oninput="onWarmthInput(this.value)" onchange="onWarmthCommit(this.value)">
+          </div>
+        </div>
+        <div class="popover-sep" id="ctrlLightSep"></div>
+        <div class="ctrl-actions">
+          <button type="button" class="btn btn-soft btn-sm" id="ctrlRefreshBtn" onclick="triggerKindleRefresh()">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>全刷清残影</span>
+          </button>
+          <button type="button" class="btn btn-soft btn-sm" id="ctrlLockBtn" onclick="confirmKindleLock()">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+            <span>锁屏休眠</span>
+          </button>
+        </div>
+      </div>
 
       <div class="popover" id="serviceMenu">
         <button class="popover-addr" onclick="copyLanUrl()">
@@ -161,6 +198,7 @@
             <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
             <span>开源阅读运行中，编辑与更新已锁定</span>
           </div>
+          <button class="btn btn-soft btn-xs" id="runningAlertStopBtn" type="button" onclick="stopLegadoApp()">退出</button>
         </div>
         <div class="alert-strip" id="inboxAlert" style="display:none">
           <div class="alert-strip-l">
@@ -185,6 +223,7 @@
           <div class="hero-versions">
             <span class="ver-pill is-fw" id="chipFw">-</span>
             <button class="ver-pill is-legado" id="chipLegado" type="button" onclick="openMgmtTab('system')">开源阅读 -</button>
+            <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="startLegadoApp()"></button>
           </div>
 
           <div class="dev-metrics">
@@ -870,16 +909,16 @@
 
           <!-- Legado Version Card -->
           <div class="card stack">
-            <div class="ver-hero">
+            <div class="ver-hero legado-ver-hero">
               <div>
                 <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>开源阅读版本</div>
-                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                   <div class="ver-big" id="upCurVer">-</div>
-                  <span class="chip warn sm" id="upRunningChip" style="display:none">正在运行中</span>
+                  <span class="chip warn sm" id="upRunningChip" style="display:none">运行中</span>
                 </div>
               </div>
-              <div style="display:flex;gap:8px;align-items:center">
-                <button class="btn btn-soft btn-sm" id="backupDataBtn" type="button" onclick="exportBackupData()">导出数据</button>
+              <div class="ver-hero-actions">
+                <button class="btn btn-soft btn-sm" id="sysLegadoStopBtn" type="button" style="display:none" onclick="stopLegadoApp()"></button>
                 <button class="btn btn-sm" id="upUploadBtn" onclick="document.getElementById('upInput').click()">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                   <span>上传更新包</span>
@@ -986,6 +1025,10 @@
   <div class="modal-card">
     <h3 class="modal-title" id="confirmTitle">确认操作</h3>
     <p class="modal-desc" id="confirmDesc"></p>
+    <label class="confirm-opt" id="confirmOptWrap" style="display:none">
+      <input type="checkbox" id="confirmOptCheck">
+      <span id="confirmOptLabel"></span>
+    </label>
     <div class="modal-actions">
       <button class="btn btn-soft" onclick="closeModal('confirmModal')">取消</button>
       <button class="btn" id="confirmOkBtn" onclick="runConfirm()">确定</button>

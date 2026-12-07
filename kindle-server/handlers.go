@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -109,7 +110,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/sources/import", a.requireAuth(a.handleSourcesImport))
 	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
 	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
-	mux.HandleFunc("/api/backup-data", a.requireAuth(a.handleBackupData))
+	mux.HandleFunc("/api/legado/start", a.requireAuth(a.handleLegadoStart))
+	mux.HandleFunc("/api/legado/stop", a.requireAuth(a.handleLegadoStop))
+	mux.HandleFunc("/api/device/light", a.requireAuth(a.handleDeviceLight))
+	mux.HandleFunc("/api/device/refresh", a.requireAuth(a.handleDeviceRefresh))
+	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
@@ -1461,76 +1466,172 @@ func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (a *App) handleBackupData(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 HEAD")
+type legadoControlError struct {
+	Status int
+	Msg    string
+}
+
+func (e *legadoControlError) Error() string {
+	return e.Msg
+}
+
+func writeLegadoControlError(w http.ResponseWriter, err error) {
+	var ctrlErr *legadoControlError
+	if errors.As(err, &ctrlErr) && ctrlErr.Status > 0 {
+		writeJSONError(w, ctrlErr.Status, ctrlErr.Msg)
+		return
+	}
+	writeJSONError(w, http.StatusInternalServerError, err.Error())
+}
+
+func (a *App) handleLegadoStart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
 	a.touchActivity()
-	klDir := filepath.Join(a.root, "kindle-legado")
-	dataDir := filepath.Join(klDir, "data")
-	sourcesFile := filepath.Join(klDir, "inbox", "sources.json")
-	if !dirExists(dataDir) && !fileExists(sourcesFile) {
-		writeJSONError(w, http.StatusNotFound, "暂无可备份的开源阅读数据")
-		return
-	}
+	a.legadoCtrlMu.Lock()
+	defer a.legadoCtrlMu.Unlock()
 
-	tmpFile, err := os.CreateTemp(a.root, ".legado-backup-export-*.zip")
+	msg, err := startLegadoFn(a.root)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("创建临时备份文件失败: %v", err))
+		writeLegadoControlError(w, err)
 		return
 	}
-	tmpPath := tmpFile.Name()
-	defer func() {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-	}()
+	a.invalidateStatusCache()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"legadoRunning": true,
+		"message":       msg,
+	})
+}
 
-	zw := zip.NewWriter(tmpFile)
-	if dirExists(dataDir) {
-		if walkErr := filepath.Walk(dataDir, func(path string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(klDir, path)
-			if err != nil {
-				return nil
-			}
-			return addFileToZip(zw, path, filepath.ToSlash(rel), info)
-		}); walkErr != nil {
-			_ = zw.Close()
-			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("打包阅读数据失败: %v", walkErr))
+func (a *App) handleLegadoStop(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	a.legadoCtrlMu.Lock()
+	defer a.legadoCtrlMu.Unlock()
+
+	msg, err := stopLegadoFn(a.root)
+	if err != nil {
+		writeLegadoControlError(w, err)
+		return
+	}
+	_ = a.IngestLocalReadingTime()
+	_, _ = a.FlushPendingReadingTime()
+	a.invalidateStatusCache()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"legadoRunning": false,
+		"message":       msg,
+	})
+}
+
+type DeviceLightState struct {
+	HasFrontlight bool `json:"hasFrontlight"`
+	Frontlight    int  `json:"frontlight"`
+	MaxFrontlight int  `json:"maxFrontlight"`
+	HasWarmth     bool `json:"hasWarmth"`
+	Warmth        int  `json:"warmth"`
+	MaxWarmth     int  `json:"maxWarmth"`
+}
+
+func (a *App) handleDeviceLight(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		a.touchActivity()
+		light, err := getDeviceLightFn()
+		if err != nil {
+			writeLegadoControlError(w, err)
 			return
 		}
-	}
-	if fileExists(sourcesFile) {
-		if info, err := os.Stat(sourcesFile); err == nil {
-			if addErr := addFileToZip(zw, sourcesFile, "inbox/sources.json", info); addErr != nil {
-				_ = zw.Close()
-				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("打包书源失败: %v", addErr))
-				return
-			}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"light": light,
+		})
+	case http.MethodPost:
+		a.touchActivity()
+		var req struct {
+			Frontlight *int `json:"frontlight"`
+			Warmth     *int `json:"warmth"`
 		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "请求参数格式无效")
+			return
+		}
+		if req.Frontlight == nil && req.Warmth == nil {
+			writeJSONError(w, http.StatusBadRequest, "请提供前光亮度或色温参数")
+			return
+		}
+		if req.Frontlight != nil && (*req.Frontlight < 0 || *req.Frontlight > 24) {
+			writeJSONError(w, http.StatusBadRequest, "前光亮度须在 0~24 之间")
+			return
+		}
+		if req.Warmth != nil && (*req.Warmth < 0 || *req.Warmth > 24) {
+			writeJSONError(w, http.StatusBadRequest, "色温等级须在 0~24 之间")
+			return
+		}
+		a.deviceCtrlMu.Lock()
+		light, err := setDeviceLightFn(req.Frontlight, req.Warmth)
+		a.deviceCtrlMu.Unlock()
+		if err != nil {
+			writeLegadoControlError(w, err)
+			return
+		}
+		a.invalidateStatusCache()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":    true,
+			"light": light,
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 POST")
 	}
-	if err := zw.Close(); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("生成备份压缩包失败: %v", err))
-		return
-	}
-	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("读取备份压缩包失败: %v", err))
-		return
-	}
-	stat, err := tmpFile.Stat()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("获取备份文件大小失败: %v", err))
-		return
-	}
+}
 
-	fileName := fmt.Sprintf("kindle-legado-data-%s.zip", time.Now().Format("20060102-150405"))
-	w.Header().Set("Content-Type", "application/zip")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, fileName, stat.ModTime(), tmpFile)
+func (a *App) handleDeviceRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	a.deviceCtrlMu.Lock()
+	defer a.deviceCtrlMu.Unlock()
+
+	if isLegadoRunningFn() {
+		writeJSONError(w, http.StatusConflict, "开源阅读运行中，请在阅读器内刷新画面或退出后再全刷")
+		return
+	}
+	if err := refreshScreenFn(); err != nil {
+		writeLegadoControlError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": "已触发屏幕全刷",
+	})
+}
+
+func (a *App) handleDeviceLock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	a.deviceCtrlMu.Lock()
+	defer a.deviceCtrlMu.Unlock()
+
+	msg, err := lockKindleFn()
+	if err != nil {
+		writeLegadoControlError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": msg,
+	})
 }
 
 func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
@@ -1865,11 +1966,34 @@ func (a *App) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "服务即将关闭"})
-	go func() {
+	var req struct {
+		AirplaneMode bool `json:"airplaneMode"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSONError(w, http.StatusBadRequest, "请求参数格式无效")
+			return
+		}
+	}
+	msg := "服务即将关闭"
+	if req.AirplaneMode {
+		msg = "服务即将关闭，并正在开启飞行模式"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"airplaneMode": req.AirplaneMode,
+		"message":      msg,
+	})
+	go func(enableAirplane bool) {
 		time.Sleep(200 * time.Millisecond)
+		if enableAirplane {
+			if err := enableAirplaneModeFn(); err != nil {
+				log.Printf("enable airplane mode before shutdown failed: %v", err)
+			}
+			time.Sleep(150 * time.Millisecond)
+		}
 		a.triggerShutdown()
-	}()
+	}(req.AirplaneMode)
 }
 
 var storeZipExts = map[string]bool{
@@ -1911,30 +2035,6 @@ func validateBookUploadBudget(root, filename string, size int64) (int, string) {
 		}
 	}
 	return 0, ""
-}
-
-func addFileToZip(zw *zip.Writer, fullPath, relPath string, info os.FileInfo) error {
-	hdr, err := zip.FileInfoHeader(info)
-	if err != nil {
-		return err
-	}
-	hdr.Name = relPath
-	if storeZipExts[strings.ToLower(filepath.Ext(fullPath))] {
-		hdr.Method = zip.Store
-	} else {
-		hdr.Method = zip.Deflate
-	}
-	w, err := zw.CreateHeader(hdr)
-	if err != nil {
-		return err
-	}
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	_, err = io.Copy(w, f)
-	return err
 }
 
 func listBooksInDir(dir string, filterDocuments bool) []FileEntry {

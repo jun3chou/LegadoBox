@@ -9,7 +9,9 @@ import (
 	"image/png"
 	"log"
 	"net"
+	"net/http"
 	"runtime"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -122,6 +124,77 @@ func platformImportBookSources(_ string) SourceImportResult {
 
 func platformRestartSelf(_, mode string) error {
 	log.Printf("Windows preview: skipping self-restart (mode=%s)", mode)
+	return nil
+}
+
+func platformStartLegado(_ string) (string, error) {
+	return "", &legadoControlError{
+		Status: http.StatusNotImplemented,
+		Msg:    "本地预览不支持直接控制 Kindle 开源阅读进程",
+	}
+}
+
+func platformStopLegado(_ string) (string, error) {
+	return "", &legadoControlError{
+		Status: http.StatusNotImplemented,
+		Msg:    "本地预览不支持直接控制 Kindle 开源阅读进程",
+	}
+}
+
+var (
+	previewLightMu    sync.Mutex
+	previewLightState = DeviceLightState{
+		HasFrontlight: true,
+		Frontlight:    12,
+		MaxFrontlight: 24,
+		HasWarmth:     true,
+		Warmth:        6,
+		MaxWarmth:     24,
+	}
+)
+
+func platformGetDeviceLight() (DeviceLightState, error) {
+	previewLightMu.Lock()
+	defer previewLightMu.Unlock()
+	return previewLightState, nil
+}
+
+func platformSetDeviceLight(frontlight, warmth *int) (DeviceLightState, error) {
+	previewLightMu.Lock()
+	defer previewLightMu.Unlock()
+	if frontlight != nil {
+		v := *frontlight
+		if v < 0 {
+			v = 0
+		} else if v > previewLightState.MaxFrontlight {
+			v = previewLightState.MaxFrontlight
+		}
+		previewLightState.Frontlight = v
+	}
+	if warmth != nil {
+		v := *warmth
+		if v < 0 {
+			v = 0
+		} else if v > previewLightState.MaxWarmth {
+			v = previewLightState.MaxWarmth
+		}
+		previewLightState.Warmth = v
+	}
+	return previewLightState, nil
+}
+
+func platformRefreshScreen() error {
+	log.Printf("Windows preview: skipping full screen refresh")
+	return nil
+}
+
+func platformLockKindle() (string, error) {
+	log.Printf("Windows preview: skipping Kindle lock")
+	return "本地预览：已模拟发送锁屏休眠指令", nil
+}
+
+func platformEnableAirplaneMode() error {
+	log.Printf("Windows preview: skipping airplane mode")
 	return nil
 }
 

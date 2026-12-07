@@ -58,7 +58,9 @@ type App struct {
 	activeProxyHubURL   string
 	activeProxyHubUntil time.Time
 
-	readingMu sync.Mutex
+	readingMu    sync.Mutex
+	legadoCtrlMu sync.Mutex
+	deviceCtrlMu sync.Mutex
 
 	selfUpdateMu          sync.Mutex
 	autoUpdateEnabled     bool
@@ -73,6 +75,16 @@ type App struct {
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
 }
+
+var (
+	startLegadoFn        = platformStartLegado
+	stopLegadoFn         = platformStopLegado
+	getDeviceLightFn     = platformGetDeviceLight
+	setDeviceLightFn     = platformSetDeviceLight
+	refreshScreenFn      = platformRefreshScreen
+	lockKindleFn         = platformLockKindle
+	enableAirplaneModeFn = platformEnableAirplaneMode
+)
 
 type fileSig struct {
 	exists      bool

@@ -16,6 +16,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1122,6 +1123,492 @@ func platformRestartSelf(root, mode string) error {
 	cmd := exec.Command("/bin/sh", startSh, "restart", mode)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return cmd.Start()
+}
+
+const (
+	qrGuardPIDFile      = "/tmp/legado-box-qr-guard.pid"
+	legadoActiveSession = "/var/local/kindle-legado/runs/active/session"
+	legadoActiveDir     = "/var/local/kindle-legado/runs/active"
+	legadoSharedPending = "/var/run/weread-session/pending"
+	legadoLaunchLogFile = "/var/local/kindle-legado/launch.log"
+)
+
+func pathExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func stopQRGuardProcess() {
+	_ = os.Remove(qrGuardTokenFile)
+	if pid, ok := readPIDFile(qrGuardPIDFile); ok && pid > 0 && pid != os.Getpid() {
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+	}
+	_ = os.Remove(qrGuardPIDFile)
+}
+
+func detectConflictingReader() string {
+	if pathExists("/mnt/us/weread/runs/active") || pathExists("/mnt/us/wrdev/runs/active") {
+		return "微信读书正在运行，请先退出微信读书再打开开源阅读"
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return ""
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		var comm, cmd string
+		if commBytes, err := os.ReadFile(filepath.Join("/proc", name, "comm")); err == nil {
+			comm = strings.TrimSpace(string(commBytes))
+		}
+		if cmdBytes, err := os.ReadFile(filepath.Join("/proc", name, "cmdline")); err == nil && len(cmdBytes) > 0 {
+			cmd = strings.ReplaceAll(string(cmdBytes), "\x00", " ")
+		}
+		if comm == "weread_ui" {
+			return "微信读书正在运行，请先退出微信读书再打开开源阅读"
+		}
+		if comm == "reader.lua" || strings.Contains(cmd, "/mnt/us/koreader/koreader.sh") || strings.Contains(cmd, "/var/tmp/koreader.sh") {
+			return "KOReader 正在运行，请先退出 KOReader 再打开开源阅读"
+		}
+	}
+	return ""
+}
+
+func checkKindlePowerActive() error {
+	if _, err := exec.LookPath("lipc-get-prop"); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "lipc-get-prop", "com.lab126.powerd", "state").Output()
+	if err != nil {
+		return nil
+	}
+	state := strings.TrimSpace(string(out))
+	if state != "" && !strings.EqualFold(state, "Active") {
+		return &legadoControlError{
+			Status: http.StatusConflict,
+			Msg:    "Kindle 当前处于锁屏/屏保状态，请先唤醒屏幕后再打开",
+		}
+	}
+	return nil
+}
+
+func isLegadoSessionPending() bool {
+	if dirExists(legadoActiveDir) {
+		return true
+	}
+	b, err := os.ReadFile(legadoSharedPending)
+	if err != nil {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(string(b)), "/var/local/kindle-legado/")
+}
+
+func isLegadoMainProcess(comm, cmd, exe string) bool {
+	if strings.Contains(cmd, "legado-box-worker-bin") || strings.Contains(exe, "legado-box-worker-bin") {
+		return false
+	}
+	if comm == "kindle-legado" {
+		return true
+	}
+	return strings.HasSuffix(strings.TrimSpace(exe), "/kindle-legado")
+}
+
+func findLegadoMainPIDs() []int {
+	seen := make(map[int]bool)
+	var pids []int
+	addIfMain := func(pid int) {
+		if pid <= 1 || seen[pid] {
+			return
+		}
+		pDir := filepath.Join("/proc", strconv.Itoa(pid))
+		commB, err := os.ReadFile(filepath.Join(pDir, "comm"))
+		if err != nil {
+			return
+		}
+		comm := strings.TrimSpace(string(commB))
+		var cmd string
+		if cmdB, err := os.ReadFile(filepath.Join(pDir, "cmdline")); err == nil && len(cmdB) > 0 {
+			cmd = strings.ReplaceAll(string(cmdB), "\x00", " ")
+		}
+		exe, _ := os.Readlink(filepath.Join(pDir, "exe"))
+		if isLegadoMainProcess(comm, cmd, exe) {
+			seen[pid] = true
+			pids = append(pids, pid)
+		}
+	}
+
+	if sessB, err := os.ReadFile(legadoActiveSession); err == nil {
+		sessDir := strings.TrimSpace(string(sessB))
+		if sessDir != "" {
+			if pid, ok := readPIDFile(filepath.Join(sessDir, "app.pid")); ok {
+				addIfMain(pid)
+			}
+		}
+	}
+
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return pids
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		pid, err := strconv.Atoi(ent.Name())
+		if err != nil || pid <= 1 {
+			continue
+		}
+		addIfMain(pid)
+	}
+	return pids
+}
+
+func tailNonEmptyLine(text string) string {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+func localizeLegadoFailureLine(line string) string {
+	low := strings.ToLower(line)
+	switch {
+	case strings.Contains(low, "another kindle-legado session is active"):
+		return "开源阅读会话正在启动或恢复中，请稍后再试"
+	case strings.Contains(low, "another reading application is active"):
+		return "检测到其他阅读应用正在运行，请先退出后再打开开源阅读"
+	case strings.Contains(low, "usb") && (strings.Contains(low, "export") || strings.Contains(low, "storage") || strings.Contains(low, "cable")):
+		return "Kindle 当前处于 USB 连接存储状态，请断开电脑数据线或安全弹出后再打开"
+	case strings.Contains(low, "missing reading font"):
+		return "缺少阅读字体文件，请先检查开源阅读或 /fonts 字体目录"
+	case strings.Contains(low, "previous session has not recovered"):
+		return "上次开源阅读会话尚未完成恢复，请先恢复原厂界面后再试"
+	default:
+		return truncateStr(strings.TrimPrefix(line, "Kindle-Legado: "), 140)
+	}
+}
+
+func readLegadoLaunchFailureHint(stderrText string) string {
+	if line := tailNonEmptyLine(stderrText); line != "" {
+		return localizeLegadoFailureLine(line)
+	}
+	if f, err := os.Open(legadoLaunchLogFile); err == nil {
+		defer f.Close()
+		if info, err := f.Stat(); err == nil && info.Size() > 0 {
+			const tailMax = 4096
+			if info.Size() > tailMax {
+				_, _ = f.Seek(-tailMax, io.SeekEnd)
+			}
+			if b, err := io.ReadAll(f); err == nil {
+				if line := tailNonEmptyLine(string(b)); line != "" {
+					return localizeLegadoFailureLine(line)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func buildStartEnvWithoutDocLaunch() []string {
+	raw := os.Environ()
+	env := make([]string, 0, len(raw))
+	for _, kv := range raw {
+		if strings.HasPrefix(kv, "KL_DOCUMENT_LAUNCH=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+func platformStartLegado(root string) (string, error) {
+	startSh := filepath.Join(root, "kindle-legado", "start.sh")
+	if !fileExists(startSh) {
+		return "", &legadoControlError{Status: http.StatusNotFound, Msg: "未找到开源阅读启动脚本，请确认已安装开源阅读"}
+	}
+	if isLegadoRunningFn() {
+		return "开源阅读已在运行", nil
+	}
+	if conflict := detectConflictingReader(); conflict != "" {
+		return "", &legadoControlError{Status: http.StatusConflict, Msg: conflict}
+	}
+	if err := checkKindlePowerActive(); err != nil {
+		return "", err
+	}
+
+	stopQRGuardProcess()
+
+	var outBuf bytes.Buffer
+	cmd := exec.Command("/bin/sh", startSh)
+	cmd.Dir = filepath.Dir(startSh)
+	cmd.Env = buildStartEnvWithoutDocLaunch()
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &outBuf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return "", &legadoControlError{Status: http.StatusInternalServerError, Msg: fmt.Sprintf("拉起开源阅读失败: %v", err)}
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	var waitDone bool
+	for time.Now().Before(deadline) {
+		if isLegadoRunningFn() {
+			return "开源阅读已打开", nil
+		}
+		if !waitDone {
+			select {
+			case werr := <-waitCh:
+				waitDone = true
+				if werr != nil && !isLegadoRunningFn() {
+					hint := readLegadoLaunchFailureHint(outBuf.String())
+					if hint == "" {
+						hint = fmt.Sprintf("启动脚本退出: %v", werr)
+					}
+					return "", &legadoControlError{Status: http.StatusInternalServerError, Msg: "打开开源阅读失败: " + hint}
+				}
+			default:
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	if isLegadoRunningFn() {
+		return "开源阅读已打开", nil
+	}
+	hint := readLegadoLaunchFailureHint(outBuf.String())
+	if hint != "" {
+		return "", &legadoControlError{Status: http.StatusGatewayTimeout, Msg: "打开开源阅读超时: " + hint}
+	}
+	return "", &legadoControlError{Status: http.StatusGatewayTimeout, Msg: "打开开源阅读超时，请查看 Kindle 屏幕或稍后重试"}
+}
+
+func platformStopLegado(_ string) (string, error) {
+	if !isLegadoRunningFn() && !isLegadoSessionPending() {
+		return "开源阅读未在运行", nil
+	}
+
+	signaled := make(map[int]bool)
+	sendSignals := func() {
+		for _, pid := range findLegadoMainPIDs() {
+			if signaled[pid] {
+				continue
+			}
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+			signaled[pid] = true
+		}
+	}
+
+	sendSignals()
+	deadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(deadline) {
+		if !isLegadoRunningFn() && !isLegadoSessionPending() {
+			return "开源阅读已安全退出", nil
+		}
+		sendSignals()
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	if !isLegadoRunningFn() && !isLegadoSessionPending() {
+		return "开源阅读已安全退出", nil
+	}
+	return "", &legadoControlError{
+		Status: http.StatusGatewayTimeout,
+		Msg:    "已发送安全退出指令，但开源阅读尚未完全返回原厂界面，请稍候或在 Kindle 上确认",
+	}
+}
+
+const maxKindleLightLevel = 24
+
+func modelSupportsWarmth(code string) bool {
+	switch code {
+	case "KOA3", "PW5", "PW5SE", "PW6", "KS", "KS2", "KCS":
+		return true
+	case "":
+		return true
+	default:
+		return false
+	}
+}
+
+func readLipcProp(source, prop string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "lipc-get-prop", source, prop).Output()
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func readLipcInt(source, prop string) (int, bool) {
+	s, err := readLipcProp(source, prop)
+	if err != nil {
+		return 0, false
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+func setLipcInt(source, prop string, val int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "lipc-set-prop", source, prop, strconv.Itoa(val)).CombinedOutput()
+	if err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail != "" {
+			return fmt.Errorf("%v: %s", err, detail)
+		}
+		return err
+	}
+	return nil
+}
+
+func resolveWarmthProp() (string, int, bool) {
+	if !modelSupportsWarmth(getStaticTelemetry().ModelCode) {
+		return "", -1, false
+	}
+	for _, prop := range []string{"currentAmberLevel", "amberLevel", "schedAmberLevel"} {
+		if v, ok := readLipcInt("com.lab126.powerd", prop); ok {
+			return prop, v, true
+		}
+	}
+	return "", -1, false
+}
+
+func platformGetDeviceLight() (DeviceLightState, error) {
+	st := DeviceLightState{
+		Frontlight:    -1,
+		MaxFrontlight: maxKindleLightLevel,
+		Warmth:        -1,
+		MaxWarmth:     maxKindleLightLevel,
+	}
+	if maxVal, ok := readLipcInt("com.lab126.powerd", "flMaxIntensity"); ok && maxVal > 0 && maxVal <= 48 {
+		st.MaxFrontlight = maxVal
+	}
+	if v, ok := readLipcInt("com.lab126.powerd", "flIntensity"); ok {
+		st.HasFrontlight = true
+		st.Frontlight = v
+	}
+	if _, w, ok := resolveWarmthProp(); ok {
+		st.HasWarmth = true
+		st.Warmth = w
+	}
+	return st, nil
+}
+
+func clampLightLevel(v, max int) int {
+	if max <= 0 {
+		max = maxKindleLightLevel
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
+func platformSetDeviceLight(frontlight, warmth *int) (DeviceLightState, error) {
+	cur, _ := platformGetDeviceLight()
+	if frontlight != nil {
+		if !cur.HasFrontlight {
+			return cur, &legadoControlError{Status: http.StatusBadRequest, Msg: "当前设备不支持或未检测到前光控制"}
+		}
+		target := clampLightLevel(*frontlight, cur.MaxFrontlight)
+		if err := setLipcInt("com.lab126.powerd", "flIntensity", target); err != nil {
+			return cur, &legadoControlError{Status: http.StatusInternalServerError, Msg: fmt.Sprintf("设置前光亮度失败: %v", err)}
+		}
+	}
+	if warmth != nil {
+		prop, _, ok := resolveWarmthProp()
+		if !ok {
+			return cur, &legadoControlError{Status: http.StatusBadRequest, Msg: "当前设备不支持暖光色温调节"}
+		}
+		target := clampLightLevel(*warmth, cur.MaxWarmth)
+		if err := setLipcInt("com.lab126.powerd", prop, target); err != nil {
+			return cur, &legadoControlError{Status: http.StatusInternalServerError, Msg: fmt.Sprintf("设置暖光色温失败: %v", err)}
+		}
+	}
+	return platformGetDeviceLight()
+}
+
+func platformRefreshScreen() error {
+	ran := false
+	var lastErr error
+	if _, err := exec.LookPath("eips"); err == nil {
+		ran = true
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		out, err := exec.CommandContext(ctx, "eips", "-f", "").CombinedOutput()
+		cancel()
+		if err != nil {
+			ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+			out2, err2 := exec.CommandContext(ctx2, "eips", "-f").CombinedOutput()
+			cancel2()
+			if err2 != nil {
+				lastErr = fmt.Errorf("eips 全刷失败: %v (%s / %s)", err2, strings.TrimSpace(string(out)), strings.TrimSpace(string(out2)))
+			}
+		}
+	}
+	if _, err := exec.LookPath("xrefresh"); err == nil {
+		ran = true
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = exec.CommandContext(ctx, "xrefresh").Run()
+		cancel()
+	}
+	if !ran {
+		return &legadoControlError{Status: http.StatusNotImplemented, Msg: "当前设备缺少 eips/xrefresh 刷新命令"}
+	}
+	if lastErr != nil {
+		return &legadoControlError{Status: http.StatusInternalServerError, Msg: lastErr.Error()}
+	}
+	return nil
+}
+
+func platformLockKindle() (string, error) {
+	if _, err := exec.LookPath("lipc-set-prop"); err != nil {
+		return "", &legadoControlError{Status: http.StatusNotImplemented, Msg: "当前设备缺少 lipc-set-prop 命令"}
+	}
+	if state, err := readLipcProp("com.lab126.powerd", "state"); err == nil && state != "" && !strings.EqualFold(state, "Active") {
+		return "Kindle 当前已处于锁屏/休眠状态", nil
+	}
+	if !isLegadoRunningFn() && detectConflictingReader() == "" {
+		if prevSS, ok := readLipcInt("com.lab126.powerd", "preventScreenSaver"); ok && prevSS == 1 {
+			_ = setLipcInt("com.lab126.powerd", "preventScreenSaver", 0)
+		}
+	}
+	if err := setLipcInt("com.lab126.powerd", "powerButton", 1); err != nil {
+		if err2 := setLipcInt("com.lab126.powerd", "wakeUp", 0); err2 != nil {
+			return "", &legadoControlError{Status: http.StatusInternalServerError, Msg: fmt.Sprintf("触发锁屏失败: %v", err2)}
+		}
+	}
+	return "已发送锁屏休眠指令", nil
+}
+
+func platformEnableAirplaneMode() error {
+	if _, err := exec.LookPath("lipc-set-prop"); err != nil {
+		return errors.New("missing lipc-set-prop")
+	}
+	return setLipcInt("com.lab126.cmd", "wirelessEnable", 0)
 }
 
 const (

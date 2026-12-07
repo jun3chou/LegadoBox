@@ -1,8 +1,6 @@
 package main
 
 import (
-	"archive/zip"
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -435,29 +433,6 @@ func TestBookPreflightSourceStatsAndBackupOptimizationsP1(t *testing.T) {
 		if !storeZipExts[ext] {
 			t.Fatalf("expected %s in storeZipExts", ext)
 		}
-	}
-	// Verify backup-data stores .cbz without Deflate compression
-	bookData := filepath.Join(root, "kindle-legado", "data", "books", "cbzh")
-	_ = os.MkdirAll(bookData, 0o755)
-	_ = os.WriteFile(filepath.Join(bookData, "original.cbz"), []byte("cbz-data-payload"), 0o644)
-	bkResp, err := http.Get(ts.URL + "/api/backup-data")
-	if err != nil {
-		t.Fatalf("GET /api/backup-data: %v", err)
-	}
-	bkBytes, _ := io.ReadAll(bkResp.Body)
-	bkResp.Body.Close()
-	zr, err := zip.NewReader(bytes.NewReader(bkBytes), int64(len(bkBytes)))
-	if err != nil {
-		t.Fatalf("open backup zip: %v", err)
-	}
-	foundStoredCbz := false
-	for _, f := range zr.File {
-		if strings.HasSuffix(f.Name, "original.cbz") && f.Method == zip.Store {
-			foundStoredCbz = true
-		}
-	}
-	if !foundStoredCbz {
-		t.Fatalf("expected original.cbz to use zip.Store")
 	}
 
 	// P1-8: backupCurrentLegado & RollbackLegado preserve apps/tech.isword.legado/

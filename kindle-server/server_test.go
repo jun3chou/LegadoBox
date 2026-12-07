@@ -250,31 +250,6 @@ func TestWallpapersFontsBackupAndMode(t *testing.T) {
 	if st.Mode != "daemon" || st.Version != AppVersion || st.WallpapersCount != 1 || st.CustomFontsCount != 1 {
 		t.Fatalf("unexpected status after mode switch: %+v", st)
 	}
-
-	// Backup data zip (GET with Content-Length + HEAD)
-	bkResp, err := http.Get(ts.URL + "/api/backup-data")
-	if err != nil {
-		t.Fatalf("GET /api/backup-data: %v", err)
-	}
-	bkCL := bkResp.Header.Get("Content-Length")
-	bkBytes, _ := io.ReadAll(bkResp.Body)
-	bkResp.Body.Close()
-	if bkResp.StatusCode != http.StatusOK || bkCL == "" || len(bkBytes) == 0 || strconv.Itoa(len(bkBytes)) != bkCL {
-		t.Fatalf("unexpected backup response: status=%d cl=%q len=%d", bkResp.StatusCode, bkCL, len(bkBytes))
-	}
-	zr, err := zip.NewReader(bytes.NewReader(bkBytes), int64(len(bkBytes)))
-	if err != nil || len(zr.File) == 0 {
-		t.Fatalf("invalid backup zip: err=%v files=%d", err, len(zr.File))
-	}
-	headResp, err := http.Head(ts.URL + "/api/backup-data")
-	if err != nil {
-		t.Fatalf("HEAD /api/backup-data: %v", err)
-	}
-	headCL := headResp.Header.Get("Content-Length")
-	headResp.Body.Close()
-	if headResp.StatusCode != http.StatusOK || headCL == "" || headCL == "0" {
-		t.Fatalf("unexpected HEAD /api/backup-data response: status=%d cl=%q", headResp.StatusCode, headCL)
-	}
 }
 
 func TestRealLegadoUpdateAndRollback(t *testing.T) {
@@ -3655,5 +3630,266 @@ func TestAutoImportBookSources(t *testing.T) {
 	batchDelResp.Body.Close()
 	if batchDelResp.StatusCode != http.StatusOK || calls != 5 {
 		t.Fatalf("batch delete should not invoke auto-import: status=%d calls=%d", batchDelResp.StatusCode, calls)
+	}
+}
+
+func TestLegadoStartStopEndpoints(t *testing.T) {
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// Removed /api/backup-data must return 404
+	bkResp, err := http.Get(ts.URL + "/api/backup-data")
+	if err != nil {
+		t.Fatalf("GET /api/backup-data: %v", err)
+	}
+	bkResp.Body.Close()
+	if bkResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /api/backup-data, got %d", bkResp.StatusCode)
+	}
+
+	// Method checks
+	for _, ep := range []string{"/api/legado/start", "/api/legado/stop"} {
+		resp, err := http.Get(ts.URL + ep)
+		if err != nil {
+			t.Fatalf("GET %s: %v", ep, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405 for GET %s, got %d", ep, resp.StatusCode)
+		}
+	}
+
+	origStart := startLegadoFn
+	origStop := stopLegadoFn
+	defer func() {
+		startLegadoFn = origStart
+		stopLegadoFn = origStop
+	}()
+
+	// Mock start success
+	startLegadoFn = func(gotRoot string) (string, error) {
+		if gotRoot != root {
+			t.Fatalf("unexpected root: %q", gotRoot)
+		}
+		return "开源阅读已打开", nil
+	}
+	rStart, err := http.Post(ts.URL+"/api/legado/start", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/legado/start: %v", err)
+	}
+	var resStart map[string]any
+	_ = json.NewDecoder(rStart.Body).Decode(&resStart)
+	rStart.Body.Close()
+	if rStart.StatusCode != http.StatusOK || resStart["ok"] != true || resStart["legadoRunning"] != true || resStart["message"] != "开源阅读已打开" {
+		t.Fatalf("unexpected start response: status=%d body=%+v", rStart.StatusCode, resStart)
+	}
+
+	// Mock start conflict (e.g., locked screen / KOReader active)
+	startLegadoFn = func(string) (string, error) {
+		return "", &legadoControlError{
+			Status: http.StatusConflict,
+			Msg:    "Kindle 当前处于锁屏/屏保状态，请先唤醒屏幕后再打开",
+		}
+	}
+	rConflict, err := http.Post(ts.URL+"/api/legado/start", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/legado/start conflict: %v", err)
+	}
+	var resConflict map[string]any
+	_ = json.NewDecoder(rConflict.Body).Decode(&resConflict)
+	rConflict.Body.Close()
+	if rConflict.StatusCode != http.StatusConflict || !strings.Contains(fmt.Sprint(resConflict["error"]), "锁屏/屏保") {
+		t.Fatalf("unexpected conflict response: status=%d body=%+v", rConflict.StatusCode, resConflict)
+	}
+
+	// Mock stop success
+	stopLegadoFn = func(gotRoot string) (string, error) {
+		if gotRoot != root {
+			t.Fatalf("unexpected root: %q", gotRoot)
+		}
+		return "开源阅读已安全退出", nil
+	}
+	rStop, err := http.Post(ts.URL+"/api/legado/stop", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/legado/stop: %v", err)
+	}
+	var resStop map[string]any
+	_ = json.NewDecoder(rStop.Body).Decode(&resStop)
+	rStop.Body.Close()
+	if rStop.StatusCode != http.StatusOK || resStop["ok"] != true || resStop["legadoRunning"] != false || resStop["message"] != "开源阅读已安全退出" {
+		t.Fatalf("unexpected stop response: status=%d body=%+v", rStop.StatusCode, resStop)
+	}
+}
+
+func TestDeviceControlAndShutdownAirplaneEndpoints(t *testing.T) {
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	origGetLight := getDeviceLightFn
+	origSetLight := setDeviceLightFn
+	origRefresh := refreshScreenFn
+	origLock := lockKindleFn
+	origRunning := isLegadoRunningFn
+	origAirplane := enableAirplaneModeFn
+	defer func() {
+		getDeviceLightFn = origGetLight
+		setDeviceLightFn = origSetLight
+		refreshScreenFn = origRefresh
+		lockKindleFn = origLock
+		isLegadoRunningFn = origRunning
+		enableAirplaneModeFn = origAirplane
+	}()
+
+	curLight := DeviceLightState{
+		HasFrontlight: true,
+		Frontlight:    10,
+		MaxFrontlight: 24,
+		HasWarmth:     true,
+		Warmth:        4,
+		MaxWarmth:     24,
+	}
+	getDeviceLightFn = func() (DeviceLightState, error) {
+		return curLight, nil
+	}
+	setDeviceLightFn = func(frontlight, warmth *int) (DeviceLightState, error) {
+		if frontlight != nil {
+			curLight.Frontlight = *frontlight
+		}
+		if warmth != nil {
+			curLight.Warmth = *warmth
+		}
+		return curLight, nil
+	}
+
+	// GET /api/device/light
+	rGet, err := http.Get(ts.URL + "/api/device/light")
+	if err != nil {
+		t.Fatalf("GET /api/device/light: %v", err)
+	}
+	var getBody struct {
+		OK    bool             `json:"ok"`
+		Light DeviceLightState `json:"light"`
+	}
+	_ = json.NewDecoder(rGet.Body).Decode(&getBody)
+	rGet.Body.Close()
+	if rGet.StatusCode != http.StatusOK || !getBody.OK || getBody.Light.Frontlight != 10 || getBody.Light.Warmth != 4 {
+		t.Fatalf("unexpected GET light response: status=%d body=%+v", rGet.StatusCode, getBody)
+	}
+
+	// Invalid POST payloads -> 400
+	for _, body := range []string{`{}`, `{"frontlight":-1}`, `{"frontlight":25}`, `{"warmth":25}`} {
+		rBad, err := http.Post(ts.URL+"/api/device/light", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST invalid %s: %v", body, err)
+		}
+		rBad.Body.Close()
+		if rBad.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", body, rBad.StatusCode)
+		}
+	}
+
+	// Valid POST /api/device/light
+	rSet, err := http.Post(ts.URL+"/api/device/light", "application/json", strings.NewReader(`{"frontlight":18,"warmth":12}`))
+	if err != nil {
+		t.Fatalf("POST /api/device/light: %v", err)
+	}
+	var setBody struct {
+		OK    bool             `json:"ok"`
+		Light DeviceLightState `json:"light"`
+	}
+	_ = json.NewDecoder(rSet.Body).Decode(&setBody)
+	rSet.Body.Close()
+	if rSet.StatusCode != http.StatusOK || !setBody.OK || setBody.Light.Frontlight != 18 || setBody.Light.Warmth != 12 {
+		t.Fatalf("unexpected POST light response: status=%d body=%+v", rSet.StatusCode, setBody)
+	}
+
+	// POST /api/device/refresh: blocked while legado running, allowed otherwise
+	var refreshed atomic.Int32
+	refreshScreenFn = func() error {
+		refreshed.Add(1)
+		return nil
+	}
+	isLegadoRunningFn = func() bool { return true }
+	rRefLock, err := http.Post(ts.URL+"/api/device/refresh", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/device/refresh running: %v", err)
+	}
+	rRefLock.Body.Close()
+	if rRefLock.StatusCode != http.StatusConflict || refreshed.Load() != 0 {
+		t.Fatalf("expected 409 when running, got status=%d refreshed=%d", rRefLock.StatusCode, refreshed.Load())
+	}
+
+	isLegadoRunningFn = func() bool { return false }
+	rRefOK, err := http.Post(ts.URL+"/api/device/refresh", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/device/refresh idle: %v", err)
+	}
+	rRefOK.Body.Close()
+	if rRefOK.StatusCode != http.StatusOK || refreshed.Load() != 1 {
+		t.Fatalf("expected 200 and refreshed=1, got status=%d refreshed=%d", rRefOK.StatusCode, refreshed.Load())
+	}
+
+	// POST /api/device/lock
+	lockKindleFn = func() (string, error) { return "已发送锁屏休眠指令", nil }
+	rLock, err := http.Post(ts.URL+"/api/device/lock", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/device/lock: %v", err)
+	}
+	var lockRes map[string]any
+	_ = json.NewDecoder(rLock.Body).Decode(&lockRes)
+	rLock.Body.Close()
+	if rLock.StatusCode != http.StatusOK || lockRes["ok"] != true {
+		t.Fatalf("unexpected lock response: status=%d body=%+v", rLock.StatusCode, lockRes)
+	}
+
+	// POST /api/shutdown without airplaneMode -> does NOT call enableAirplaneModeFn
+	var airplaneCalls atomic.Int32
+	enableAirplaneModeFn = func() error {
+		airplaneCalls.Add(1)
+		return nil
+	}
+	rSD1, err := http.Post(ts.URL+"/api/shutdown", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/shutdown plain: %v", err)
+	}
+	rSD1.Body.Close()
+	if rSD1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 for plain shutdown, got %d", rSD1.StatusCode)
+	}
+	select {
+	case <-app.shutdownCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected app shutdown after plain /api/shutdown")
+	}
+	if airplaneCalls.Load() != 0 {
+		t.Fatalf("expected airplaneMode not called for plain shutdown, got %d", airplaneCalls.Load())
+	}
+
+	// POST /api/shutdown with {"airplaneMode":true} -> calls enableAirplaneModeFn
+	app2 := newTestAppNoPin(root, 9528, "manual", "Kindle", time.Hour)
+	ts2 := httptest.NewServer(app2.routes())
+	defer ts2.Close()
+
+	rSD2, err := http.Post(ts2.URL+"/api/shutdown", "application/json", strings.NewReader(`{"airplaneMode":true}`))
+	if err != nil {
+		t.Fatalf("POST /api/shutdown airplane: %v", err)
+	}
+	var sd2Body map[string]any
+	_ = json.NewDecoder(rSD2.Body).Decode(&sd2Body)
+	rSD2.Body.Close()
+	if rSD2.StatusCode != http.StatusOK || sd2Body["airplaneMode"] != true {
+		t.Fatalf("unexpected airplane shutdown response: status=%d body=%+v", rSD2.StatusCode, sd2Body)
+	}
+	select {
+	case <-app2.shutdownCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected app2 shutdown after airplane /api/shutdown")
+	}
+	if airplaneCalls.Load() != 1 {
+		t.Fatalf("expected airplaneMode called once, got %d", airplaneCalls.Load())
 	}
 }
