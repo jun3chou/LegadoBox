@@ -680,63 +680,9 @@ func UpdateShelfBookCover(root, id, origFilename string, imgData []byte) (ShelfB
 	return ShelfBook{ID: id, CoverFile: newCoverName, HasCover: true}, nil
 }
 
-// DeleteShelfBook removes a book from kindle-shelf.json and cleans up orphaned progress, local book directory, and custom cover.
-func DeleteShelfBook(root, id string) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return fmt.Errorf("%w: 缺少书籍 ID", ErrShelfBadInput)
-	}
-	if isLegadoRunningFn() {
-		return fmt.Errorf("%w: 检测到开源阅读正在运行，为防止书架数据被覆盖，请先退出开源阅读后再删除", ErrShelfConflict)
-	}
-
-	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
-	rawBytes, err := os.ReadFile(shelfPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: 尚未找到书架数据", ErrShelfNotFound)
-		}
-		return fmt.Errorf("读取书架数据失败: %w", err)
-	}
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF}))
-	var entries []map[string]any
-	if err := json.Unmarshal(trimmed, &entries); err != nil {
-		return fmt.Errorf("解析书架数据失败: %w", err)
-	}
-
-	remaining := make([]map[string]any, 0, len(entries))
-	var removed map[string]any
-	for _, entry := range entries {
-		if entry == nil {
-			continue
-		}
-		entryID, _ := entry["id"].(string)
-		if removed == nil && strings.TrimSpace(entryID) == id {
-			removed = entry
-			continue
-		}
-		remaining = append(remaining, entry)
-	}
-	if removed == nil {
-		return fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
-	}
-
-	outBytes, err := json.MarshalIndent(remaining, "", "  ")
-	if err != nil {
-		return fmt.Errorf("序列化书架数据失败: %w", err)
-	}
-	tmpPath := shelfPath + ".tmp"
-	if err := os.WriteFile(tmpPath, outBytes, 0o644); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("写入书架数据失败: %w", err)
-	}
-	if err := os.Rename(tmpPath, shelfPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("更新 kindle-shelf.json 失败: %w", err)
-	}
-
-	// Best-effort cleanup of orphaned progress, annotations, local book folder, and custom cover.
-	if safeID := sanitizeUploadFilename(id); safeID != "" {
+func cleanupRemovedShelfEntry(root string, removed map[string]any, remaining []map[string]any) {
+	entryID, _ := removed["id"].(string)
+	if safeID := sanitizeUploadFilename(strings.TrimSpace(entryID)); safeID != "" {
 		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".json"))
 		for _, annPath := range annotationFileCandidates(root, safeID) {
 			_ = os.Remove(annPath)
@@ -761,5 +707,82 @@ func DeleteShelfBook(root, id string) error {
 	if safeCover := sanitizeUploadFilename(removedCover); safeCover != "" && !isCoverReferenced(remaining, safeCover) {
 		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", safeCover))
 	}
+}
+
+// DeleteShelfBook removes a book from kindle-shelf.json and cleans up orphaned progress, local book directory, and custom cover.
+func DeleteShelfBook(root, id string) error {
+	n, err := DeleteShelfBooksBatch(root, []string{id})
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
+	}
 	return nil
+}
+
+// DeleteShelfBooksBatch removes multiple books from kindle-shelf.json atomically and cleans up orphaned files.
+func DeleteShelfBooksBatch(root string, ids []string) (int, error) {
+	want := make(map[string]bool, len(ids))
+	for _, rawID := range ids {
+		if id := strings.TrimSpace(rawID); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return 0, fmt.Errorf("%w: 缺少书籍 ID", ErrShelfBadInput)
+	}
+	if isLegadoRunningFn() {
+		return 0, fmt.Errorf("%w: 检测到开源阅读正在运行，为防止书架数据被覆盖，请先退出开源阅读后再删除", ErrShelfConflict)
+	}
+
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	rawBytes, err := os.ReadFile(shelfPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, fmt.Errorf("%w: 尚未找到书架数据", ErrShelfNotFound)
+		}
+		return 0, fmt.Errorf("读取书架数据失败: %w", err)
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF}))
+	var entries []map[string]any
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return 0, fmt.Errorf("解析书架数据失败: %w", err)
+	}
+
+	remaining := make([]map[string]any, 0, len(entries))
+	removedList := make([]map[string]any, 0, len(want))
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		entryID, _ := entry["id"].(string)
+		if want[strings.TrimSpace(entryID)] {
+			removedList = append(removedList, entry)
+			continue
+		}
+		remaining = append(remaining, entry)
+	}
+	if len(removedList) == 0 {
+		return 0, fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
+	}
+
+	outBytes, err := json.MarshalIndent(remaining, "", "  ")
+	if err != nil {
+		return 0, fmt.Errorf("序列化书架数据失败: %w", err)
+	}
+	tmpPath := shelfPath + ".tmp"
+	if err := os.WriteFile(tmpPath, outBytes, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("写入书架数据失败: %w", err)
+	}
+	if err := os.Rename(tmpPath, shelfPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, fmt.Errorf("更新 kindle-shelf.json 失败: %w", err)
+	}
+
+	for _, removed := range removedList {
+		cleanupRemovedShelfEntry(root, removed, remaining)
+	}
+	return len(removedList), nil
 }

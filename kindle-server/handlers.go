@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,9 +37,10 @@ type StatusResponse struct {
 	RequirePin          bool       `json:"requirePin"`
 	Backups             []string   `json:"backups"`
 	SourcesCount        int         `json:"sourcesCount"`
-	ShelfCount          int         `json:"shelfCount"`
-	FinishedCount       int         `json:"finishedCount"`
-	RecentBook          *ShelfBook  `json:"recentBook,omitempty"`
+	ShelfCount            int         `json:"shelfCount"`
+	FinishedCount         int         `json:"finishedCount"`
+	TotalAnnotationsCount int         `json:"totalAnnotationsCount"`
+	RecentBook            *ShelfBook  `json:"recentBook,omitempty"`
 	ReadingTime         ReadingTime `json:"readingTime"`
 	InboxBooksCount     int         `json:"inboxBooksCount"`
 	LegadoBooksCount    int        `json:"legadoBooksCount"`
@@ -77,6 +79,7 @@ type SourceSummary struct {
 func (a *App) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", a.handleIndex)
+	mux.HandleFunc("/assets/", a.handleWebAsset)
 	mux.HandleFunc("/manifest.json", a.handleManifest)
 	mux.HandleFunc("/icon.svg", a.handleIconSVG)
 	mux.HandleFunc("/api/auth/status", a.handleAuthStatus)
@@ -93,9 +96,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/books/import", a.requireAuth(a.handleBooksImport))
 	mux.HandleFunc("/api/books/download", a.requireAuth(a.handleBookDownload))
 	mux.HandleFunc("/api/shelf", a.requireAuth(a.handleShelf))
+	mux.HandleFunc("/api/shelf/batch", a.requireAuth(a.handleShelfBatch))
 	mux.HandleFunc("/api/shelf/cover", a.requireAuth(a.handleShelfCover))
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
+	mux.HandleFunc("/api/annotations", a.requireAuth(a.handleAllAnnotations))
 	mux.HandleFunc("/api/webdav-config", a.requireAuth(a.handleWebDavConfig))
 	mux.HandleFunc("/api/sources", a.requireAuth(a.handleSources))
 	mux.HandleFunc("/api/sources/batch", a.requireAuth(a.handleSourcesBatch))
@@ -124,7 +129,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/sync/peers/manual", a.requireAuth(a.handleSyncManualPeer))
 	mux.HandleFunc("/api/sync/peers/pair", a.requireAuth(a.handleSyncPairPeer))
 	mux.HandleFunc("/api/sync/run", a.requireAuth(a.handleSyncRun))
-	return mux
+	return gzipMiddleware(mux)
 }
 
 func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -133,9 +138,51 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.touchActivity()
+	data, err := webAssetsFS.ReadFile("web/index.html")
+	if err != nil {
+		http.Error(w, "missing web/index.html", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(webIndexHTML)
+	_, _ = w.Write(data)
+}
+
+func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(r.URL.Path, "/assets/")
+	var ct string
+	switch name {
+	case "styles.css":
+		ct = "text/css; charset=utf-8"
+	case "app.js", "notes-hub.js", "reading-report.js":
+		ct = "application/javascript; charset=utf-8"
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	data, err := webAssetsFS.ReadFile("web/" + name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	sum := sha256.Sum256(data)
+	etag := fmt.Sprintf(`"%s-%x"`, AppVersion, sum[:8])
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag || inm == "W/"+etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(data)
 }
 
 func (a *App) handleManifest(w http.ResponseWriter, _ *http.Request) {
@@ -672,6 +719,188 @@ func (a *App) handleShelfAnnotations(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func (a *App) handleAllAnnotations(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	a.touchActivity()
+
+	var bookIDs []string
+	if rawIDs := strings.TrimSpace(r.URL.Query().Get("ids")); rawIDs != "" {
+		for _, part := range strings.Split(rawIDs, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				bookIDs = append(bookIDs, t)
+			}
+		}
+	}
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	style := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("style")))
+	switch format {
+	case "md", "markdown":
+		md, count := FormatAllShelfAnnotationsMarkdown(a.root, bookIDs)
+		if count == 0 {
+			writeJSONError(w, http.StatusNotFound, "暂无可导出的标注或笔记")
+			return
+		}
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "全书架阅读笔记.md"}))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, md)
+	case "zip":
+		obsidian := style == "obsidian"
+		var buf bytes.Buffer
+		count, err := WriteAnnotationsZip(&buf, a.root, bookIDs, obsidian)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if count == 0 {
+			writeJSONError(w, http.StatusNotFound, "暂无可导出的标注或笔记")
+			return
+		}
+		zipName := "全书架阅读笔记.zip"
+		if obsidian {
+			zipName = "Obsidian-阅读笔记.zip"
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": zipName}))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(buf.Bytes())
+	default:
+		res := ReadAllShelfAnnotations(a.root)
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, res)
+	}
+}
+
+func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		Action string   `json:"action"`
+		IDs    []string `json:"ids"`
+		Style  string   `json:"style"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	cleanIDs := make([]string, 0, len(req.IDs))
+	seen := make(map[string]bool, len(req.IDs))
+	for _, raw := range req.IDs {
+		id := strings.TrimSpace(raw)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			cleanIDs = append(cleanIDs, id)
+		}
+	}
+	if len(cleanIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "请先选择至少一本书籍")
+		return
+	}
+	if len(cleanIDs) > 200 {
+		writeJSONError(w, http.StatusBadRequest, "单次最多操作 200 本书籍")
+		return
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "delete":
+		if !a.opMu.TryLock() {
+			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
+			return
+		}
+		defer a.opMu.Unlock()
+
+		deleted, err := DeleteShelfBooksBatch(a.root, cleanIDs)
+		if err != nil {
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrShelfConflict):
+				status = http.StatusConflict
+			case errors.Is(err, ErrShelfBadInput):
+				status = http.StatusBadRequest
+			case errors.Is(err, ErrShelfNotFound):
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		a.invalidateStatusCache()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"deleted": deleted,
+		})
+	case "exportannotations":
+		obsidian := strings.EqualFold(strings.TrimSpace(req.Style), "obsidian")
+		var buf bytes.Buffer
+		count, err := WriteAnnotationsZip(&buf, a.root, cleanIDs, obsidian)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if count == 0 {
+			writeJSONError(w, http.StatusNotFound, "所选书籍暂无书签、划线或笔记")
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "书架笔记批量导出.zip"}))
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(buf.Bytes())
+	case "exportbooks":
+		type bookFileItem struct {
+			path string
+			name string
+		}
+		var files []bookFileItem
+		for _, id := range cleanIDs {
+			p, dlName, ok := findShelfBookDownload(a.root, id)
+			if ok {
+				files = append(files, bookFileItem{path: p, name: dlName})
+			}
+		}
+		if len(files) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "所选书籍中没有可导出的本地图书文件")
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "书架书籍批量导出.zip"}))
+		w.Header().Set("Cache-Control", "no-store")
+
+		zw := zip.NewWriter(w)
+		usedNames := make(map[string]int, len(files))
+		for _, item := range files {
+			entryName := item.name
+			lower := strings.ToLower(entryName)
+			if n := usedNames[lower]; n > 0 {
+				ext := filepath.Ext(entryName)
+				stem := strings.TrimSuffix(entryName, ext)
+				entryName = fmt.Sprintf("%s-%d%s", stem, n+1, ext)
+			}
+			usedNames[lower]++
+			f, err := os.Open(item.path)
+			if err != nil {
+				continue
+			}
+			fw, err := zw.Create(entryName)
+			if err != nil {
+				_ = f.Close()
+				break
+			}
+			_, _ = io.Copy(fw, f)
+			_ = f.Close()
+		}
+		_ = zw.Close()
+	default:
+		writeJSONError(w, http.StatusBadRequest, "不支持的批量操作")
 	}
 }
 

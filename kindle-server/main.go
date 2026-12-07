@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -19,8 +19,8 @@ import (
 
 var AppVersion = "1.0.3"
 
-//go:embed web/index.html
-var webIndexHTML []byte
+//go:embed web/*
+var webAssetsFS embed.FS
 
 type App struct {
 	root       string
@@ -94,9 +94,10 @@ type appStatusCache struct {
 	progressDirSig fileSig
 	recentProgSig  fileSig
 	recentAnnSig   fileSig
-	shelfCount     int
-	finishedCount  int
-	recentBook     *ShelfBook
+	shelfCount            int
+	finishedCount         int
+	totalAnnotationsCount int
+	recentBook            *ShelfBook
 
 	backupsAt     time.Time
 	backupsDirSig fileSig
@@ -300,9 +301,13 @@ func (a *App) snapshotStatus() StatusResponse {
 	if c.shelfAt.IsZero() || now.Sub(c.shelfAt) >= dirTTL || c.shelfFileSig != shelfSig || c.progressDirSig != progressDirSig || c.recentProgSig != recentProgSig || c.recentAnnSig != recentAnnSig {
 		shelf := ReadLegadoShelf(a.root)
 		finishedCount := 0
+		totalAnnotationsCount := 0
 		for _, b := range shelf {
 			if b.Finished {
 				finishedCount++
+			}
+			if safeID := sanitizeUploadFilename(b.ID); safeID != "" {
+				totalAnnotationsCount += countBookNotesAndHighlights(a.root, safeID)
 			}
 		}
 		var recentCopy *ShelfBook
@@ -318,6 +323,7 @@ func (a *App) snapshotStatus() StatusResponse {
 		}
 		c.shelfCount = len(shelf)
 		c.finishedCount = finishedCount
+		c.totalAnnotationsCount = totalAnnotationsCount
 		c.recentBook = recentCopy
 		c.shelfFileSig = shelfSig
 		c.progressDirSig = progressDirSig
@@ -327,6 +333,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	}
 	shelfCount := c.shelfCount
 	finishedCount := c.finishedCount
+	totalAnnotationsCount := c.totalAnnotationsCount
 	var recent *ShelfBook
 	if c.recentBook != nil {
 		b := *c.recentBook
@@ -387,9 +394,10 @@ func (a *App) snapshotStatus() StatusResponse {
 		RequirePin:          a.isPinRequired(),
 		Backups:             backups,
 		SourcesCount:        sourcesCount,
-		ShelfCount:          shelfCount,
-		FinishedCount:       finishedCount,
-		RecentBook:          recent,
+		ShelfCount:            shelfCount,
+		FinishedCount:         finishedCount,
+		TotalAnnotationsCount: totalAnnotationsCount,
+		RecentBook:            recent,
 		ReadingTime:         readingTime,
 		InboxBooksCount:     inboxBooks,
 		LegadoBooksCount:    inboxBooks,

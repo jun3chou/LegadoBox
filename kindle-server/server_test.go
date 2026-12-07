@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -2320,5 +2321,235 @@ func TestPickPreferredWlanIP(t *testing.T) {
 	// 5. Single IP fast path
 	if got := pickPreferredWlanIP([]string{"192.168.31.150"}, "", "", ""); got != "192.168.31.150" {
 		t.Fatalf("expected single IP 192.168.31.150, got %q", got)
+	}
+}
+
+func TestGzipAndStaticAssets(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp(root, 9527, "manual", "Kindle", 0)
+	_, _ = app.setRequirePin(true, false)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// Disable automatic transparent decompression so we can inspect Content-Encoding: gzip directly.
+	client := &http.Client{
+		Transport: &http.Transport{DisableCompression: true},
+	}
+
+	assets := []struct {
+		path string
+		ct   string
+	}{
+		{"/", "text/html"},
+		{"/assets/styles.css", "text/css"},
+		{"/assets/app.js", "application/javascript"},
+		{"/assets/notes-hub.js", "application/javascript"},
+		{"/assets/reading-report.js", "application/javascript"},
+	}
+
+	for _, tc := range assets {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+tc.path, nil)
+		req.Header.Set("Accept-Encoding", "gzip, deflate")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			t.Fatalf("GET %s status = %d, want 200 even behind PIN", tc.path, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, tc.ct) {
+			resp.Body.Close()
+			t.Fatalf("GET %s Content-Type = %q, want %q", tc.path, ct, tc.ct)
+		}
+		if ce := resp.Header.Get("Content-Encoding"); ce != "gzip" {
+			resp.Body.Close()
+			t.Fatalf("GET %s Content-Encoding = %q, want gzip", tc.path, ce)
+		}
+		zr, err := gzip.NewReader(resp.Body)
+		if err != nil {
+			resp.Body.Close()
+			t.Fatalf("GET %s gzip.NewReader: %v", tc.path, err)
+		}
+		body, err := io.ReadAll(zr)
+		_ = zr.Close()
+		resp.Body.Close()
+		if err != nil || len(body) == 0 {
+			t.Fatalf("GET %s gunzip read failed: len=%d err=%v", tc.path, len(body), err)
+		}
+
+		if etag := resp.Header.Get("ETag"); strings.HasPrefix(tc.path, "/assets/") && etag != "" {
+			req304, _ := http.NewRequest(http.MethodGet, ts.URL+tc.path, nil)
+			req304.Header.Set("If-None-Match", etag)
+			resp304, err := client.Do(req304)
+			if err != nil {
+				t.Fatalf("conditional GET %s: %v", tc.path, err)
+			}
+			resp304.Body.Close()
+			if resp304.StatusCode != http.StatusNotModified {
+				t.Fatalf("GET %s with ETag %s status = %d, want 304", tc.path, etag, resp304.StatusCode)
+			}
+		}
+	}
+
+	// Non-whitelisted asset -> 404
+	r404, err := client.Get(ts.URL + "/assets/unknown.js")
+	if err != nil {
+		t.Fatalf("GET /assets/unknown.js: %v", err)
+	}
+	r404.Body.Close()
+	if r404.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /assets/unknown.js = %d, want 404", r404.StatusCode)
+	}
+
+	// Binary PNG endpoint must skip gzip even when client asks for gzip.
+	reqQR, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/qr.png", nil)
+	reqQR.Header.Set("Accept-Encoding", "gzip")
+	rQR, err := client.Do(reqQR)
+	if err != nil {
+		t.Fatalf("GET /api/qr.png: %v", err)
+	}
+	rQR.Body.Close()
+	if ce := rQR.Header.Get("Content-Encoding"); ce != "" {
+		t.Fatalf("expected binary /api/qr.png not gzipped, got Content-Encoding=%q", ce)
+	}
+}
+
+func TestAllAnnotationsAndShelfBatchAPI(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	annDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	b1Dir := filepath.Join(root, "kindle-legado", "data", "books", "hash-b1")
+	b2Dir := filepath.Join(root, "kindle-legado", "data", "books", "hash-b2")
+	for _, d := range []string{stateDir, annDir, b1Dir, b2Dir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", d, err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(b1Dir, "santi.txt"), []byte("三体正文示例"), 0o644)
+	_ = os.WriteFile(filepath.Join(b2Dir, "weicheng.txt"), []byte("围城正文示例"), 0o644)
+
+	shelfJSON := `[
+		{"id":"book-1","source":"local-book","bookUrl":"local://hash-b1","name":"三体","author":"刘慈欣","lastOpened":2000},
+		{"id":"book-2","source":"local-book","bookUrl":"local://hash-b2","name":"围城","author":"钱钟书","lastOpened":1000}
+	]`
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(shelfJSON), 0o644)
+
+	ann1JSON := `[
+		{"kind":"note","chapter":"第一章","quote":"给岁月以文明","note":"震撼人心的宇宙观"},
+		{"kind":"highlight","chapter":"第二章","quote":"弱小和无知不是生存的障碍"}
+	]`
+	ann2JSON := `[
+		{"kind":"bookmark","chapter":"第一章","quote":"城外的人想冲进去"}
+	]`
+	_ = os.WriteFile(filepath.Join(annDir, "book-1.annotations.json"), []byte(ann1JSON), 0o644)
+	_ = os.WriteFile(filepath.Join(annDir, "book-2.annotations.json"), []byte(ann2JSON), 0o644)
+
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", 0)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. Status includes totalAnnotationsCount (excluding bookmarks)
+	stResp, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	var st StatusResponse
+	_ = json.NewDecoder(stResp.Body).Decode(&st)
+	stResp.Body.Close()
+	if st.TotalAnnotationsCount != 2 || st.ShelfCount != 2 {
+		t.Fatalf("status counts = annotations:%d shelf:%d, want 2 / 2", st.TotalAnnotationsCount, st.ShelfCount)
+	}
+
+	// 2. Aggregated JSON (excludes bookmarks)
+	annResp, err := http.Get(ts.URL + "/api/annotations")
+	if err != nil {
+		t.Fatalf("GET /api/annotations: %v", err)
+	}
+	var allRes AllAnnotationsResponse
+	_ = json.NewDecoder(annResp.Body).Decode(&allRes)
+	annResp.Body.Close()
+	if !allRes.OK || allRes.TotalBooks != 1 || allRes.Total != 2 || allRes.Notes != 1 || allRes.Highlights != 1 || allRes.Bookmarks != 0 {
+		t.Fatalf("unexpected AllAnnotationsResponse: %+v", allRes)
+	}
+
+	// 3. Combined Markdown & Obsidian ZIP (bookmarks excluded -> book-2 skipped)
+	mdResp, err := http.Get(ts.URL + "/api/annotations?format=md")
+	if err != nil {
+		t.Fatalf("GET /api/annotations?format=md: %v", err)
+	}
+	mdBytes, _ := io.ReadAll(mdResp.Body)
+	mdResp.Body.Close()
+	if !strings.Contains(string(mdBytes), "给岁月以文明") || strings.Contains(string(mdBytes), "城外的人想冲进去") {
+		t.Fatalf("combined markdown unexpected bookmark/contents: %s", string(mdBytes))
+	}
+
+	obsResp, err := http.Get(ts.URL + "/api/annotations?format=zip&style=obsidian")
+	if err != nil {
+		t.Fatalf("GET obsidian zip: %v", err)
+	}
+	obsBytes, _ := io.ReadAll(obsResp.Body)
+	obsResp.Body.Close()
+	zr, err := zip.NewReader(bytes.NewReader(obsBytes), int64(len(obsBytes)))
+	if err != nil || len(zr.File) != 1 {
+		t.Fatalf("expected 1 file in obsidian zip (bookmarks excluded), err=%v len=%d", err, len(zr.File))
+	}
+	f0, _ := zr.File[0].Open()
+	f0Bytes, _ := io.ReadAll(f0)
+	_ = f0.Close()
+	if !strings.HasPrefix(string(f0Bytes), "---\ntitle:") {
+		t.Fatalf("expected obsidian YAML frontmatter, got: %s", string(f0Bytes))
+	}
+
+	// 4. Batch exportBooks ZIP
+	expBooksResp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"exportBooks","ids":["book-1","book-2"]}`))
+	if err != nil {
+		t.Fatalf("POST exportBooks: %v", err)
+	}
+	expBooksBytes, _ := io.ReadAll(expBooksResp.Body)
+	expBooksResp.Body.Close()
+	bzr, err := zip.NewReader(bytes.NewReader(expBooksBytes), int64(len(expBooksBytes)))
+	if err != nil || len(bzr.File) != 2 {
+		t.Fatalf("expected 2 books in exportBooks zip, err=%v len=%d", err, len(bzr.File))
+	}
+
+	// 5. Batch exportAnnotations ZIP
+	expNotesResp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"exportAnnotations","ids":["book-1"]}`))
+	if err != nil {
+		t.Fatalf("POST exportAnnotations: %v", err)
+	}
+	expNotesBytes, _ := io.ReadAll(expNotesResp.Body)
+	expNotesResp.Body.Close()
+	nzr, err := zip.NewReader(bytes.NewReader(expNotesBytes), int64(len(expNotesBytes)))
+	if err != nil || len(nzr.File) != 1 {
+		t.Fatalf("expected 1 annotation file in zip, err=%v len=%d", err, len(nzr.File))
+	}
+
+	// 6. Batch delete book-1
+	delResp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"delete","ids":["book-1"]}`))
+	if err != nil {
+		t.Fatalf("POST batch delete: %v", err)
+	}
+	var delOut struct {
+		OK      bool `json:"ok"`
+		Deleted int  `json:"deleted"`
+	}
+	_ = json.NewDecoder(delResp.Body).Decode(&delOut)
+	delResp.Body.Close()
+	if !delOut.OK || delOut.Deleted != 1 {
+		t.Fatalf("unexpected delete response: %+v", delOut)
+	}
+	if _, err := os.Stat(b1Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected b1Dir cleaned up after batch delete")
+	}
+	if _, err := os.Stat(filepath.Join(annDir, "book-1.annotations.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected book-1 annotations cleaned up after batch delete")
+	}
+	if rem := ReadLegadoShelf(root); len(rem) != 1 || rem[0].ID != "book-2" {
+		t.Fatalf("expected only book-2 remaining, got %+v", rem)
 	}
 }
