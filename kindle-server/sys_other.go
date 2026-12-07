@@ -1,0 +1,164 @@
+//go:build !linux && !windows
+
+package main
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"log"
+	"net"
+	"runtime"
+	"syscall"
+	"time"
+)
+
+func platformDiskUsage(path string) (uint64, uint64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, 0, err
+	}
+	if st.Bsize <= 0 {
+		return 0, 0, nil
+	}
+	bsize := uint64(st.Bsize)
+	var free uint64
+	if st.Bavail > 0 {
+		free = uint64(st.Bavail) * bsize
+	}
+	total := uint64(st.Blocks) * bsize
+	return free, total, nil
+}
+
+func platformIsLegadoRunning() bool {
+	return false
+}
+
+func platformDeviceSerial() string {
+	return ""
+}
+
+func platformNativeDeviceName() string {
+	return ""
+}
+
+func platformTelemetry() SystemTelemetry {
+	return SystemTelemetry{
+		Model:            "Kindle Paperwhite 5 (本地预览)",
+		ModelFamily:      "paperwhite",
+		ModelCode:        "PW5",
+		Hardware:         "Local Preview",
+		Firmware:         "Kindle 5.20.2",
+		Kernel:           runtime.GOOS + "/" + runtime.GOARCH,
+		Screen:           "1072x1448",
+		UptimeSec:        3600,
+		LoadAvg:          "0.12 0.15 0.18",
+		MemTotalBytes:    1017118720,
+		MemAvailBytes:    542113792,
+		BatteryLevel:     82,
+		BatteryStatus:    "Discharging",
+		BatteryTempC:     28.5,
+		BatteryVoltageMv: 3980,
+		Frontlight:       12,
+		FrontlightWarmth: 6,
+		WifiSsid:         "LocalWiFi",
+		WifiSignalDbm:    -52,
+		WifiQuality:      58,
+		IP:               platformWlanIP(),
+	}
+}
+
+func platformWlanIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "127.0.0.1"
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok {
+				if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
+					return v4.String()
+				}
+			}
+		}
+	}
+	return "127.0.0.1"
+}
+
+func platformShowQR(_, _, _ string) {}
+
+func platformShowQRGuarded(_, _, _ string, _, _ time.Duration) {}
+
+func platformLogWlanDiagnostics(_ string) {}
+
+func platformImportLocalBooks(_ string) ImportResult {
+	return ImportResult{
+		AutoImported:   false,
+		FallbackReason: "本地预览不支持调用 Kindle 原生解析器，文件已放入待导入书箱",
+	}
+}
+
+func platformImportBookSources(_ string) SourceImportResult {
+	return SourceImportResult{
+		AutoImported:   false,
+		FallbackReason: "本地预览不支持调用 Kindle 原生解析器，书源已保存到 inbox/sources.json",
+	}
+}
+
+func platformRestartSelf(_, mode string) error {
+	log.Printf("Local preview: skipping self-restart (mode=%s)", mode)
+	return nil
+}
+
+func platformCaptureScreenshot() ([]byte, error) {
+	const w, h = 420, 560
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	white := color.Gray{Y: 250}
+	black := color.Gray{Y: 24}
+	muted := color.Gray{Y: 130}
+	lineCol := color.Gray{Y: 205}
+
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetGray(x, y, white)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		for x := i; x < w-i; x++ {
+			img.SetGray(x, i, black)
+			img.SetGray(x, h-1-i, black)
+		}
+		for y := i; y < h-i; y++ {
+			img.SetGray(i, y, black)
+			img.SetGray(w-1-i, y, black)
+		}
+	}
+	drawCenteredText(img, 28, "KINDLE SCREENSHOT", 2, black)
+	for row := 0; row < 12; row++ {
+		ly := 96 + row*30
+		endX := w - 44
+		if row%4 == 3 {
+			endX = w - 130
+		}
+		for y := ly; y < ly+6; y++ {
+			for x := 44; x < endX; x++ {
+				img.SetGray(x, y, lineCol)
+			}
+		}
+	}
+	drawCenteredText(img, h-46, "LOCAL PREVIEW", 2, muted)
+
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/color"
 	"image/png"
@@ -49,23 +50,16 @@ func platformIsLegadoRunning() bool {
 		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
 			continue
 		}
-		commBytes, err := os.ReadFile(filepath.Join("/proc", name, "comm"))
-		if err == nil {
-			comm := strings.TrimSpace(string(commBytes))
-			if comm == "kindle-legado" || comm == "kindle-worker" || comm == "kindle-mobi" || comm == "kindle-pages" {
-				return true
-			}
+		var comm, cmd string
+		if commBytes, err := os.ReadFile(filepath.Join("/proc", name, "comm")); err == nil {
+			comm = strings.TrimSpace(string(commBytes))
 		}
-		cmdBytes, err := os.ReadFile(filepath.Join("/proc", name, "cmdline"))
-		if err == nil && len(cmdBytes) > 0 {
-			cmd := strings.ReplaceAll(string(cmdBytes), "\x00", " ")
-			if strings.Contains(cmd, "/kindle-legado/bin/") ||
-				strings.Contains(cmd, "kindle-legado/start.sh") ||
-				strings.Contains(cmd, "kindle-worker") ||
-				strings.Contains(cmd, "kindle-mobi") ||
-				strings.Contains(cmd, "kindle-pages") {
-				return true
-			}
+		if cmdBytes, err := os.ReadFile(filepath.Join("/proc", name, "cmdline")); err == nil && len(cmdBytes) > 0 {
+			cmd = strings.ReplaceAll(string(cmdBytes), "\x00", " ")
+		}
+		exe, _ := os.Readlink(filepath.Join("/proc", name, "exe"))
+		if isLegadoProcess(comm, cmd, exe) {
+			return true
 		}
 	}
 	return false
@@ -368,14 +362,40 @@ func readWifiTelemetry(t *SystemTelemetry) {
 	}
 }
 
+func ioctlWlanIPv4(ifname string) string {
+	if ifname == "" || len(ifname) >= 16 {
+		return ""
+	}
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return ""
+	}
+	defer syscall.Close(fd)
+
+	const siocgifaddr = 0x8915
+	var ifr [40]byte
+	copy(ifr[:15], ifname)
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), uintptr(siocgifaddr), uintptr(unsafe.Pointer(&ifr[0])))
+	if errno != 0 {
+		return ""
+	}
+	ip := net.IPv4(ifr[20], ifr[21], ifr[22], ifr[23])
+	if s, ok := isUsableLANIPv4(ip.String()); ok {
+		return s
+	}
+	return ""
+}
+
 func platformWlanIP() string {
 	if iface, err := net.InterfaceByName("wlan0"); err == nil {
 		if addrs, err := iface.Addrs(); err == nil {
 			var wlanAddrs []string
 			for _, a := range addrs {
 				if ipNet, ok := a.(*net.IPNet); ok {
-					if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
-						wlanAddrs = append(wlanAddrs, v4.String())
+					if v4 := ipNet.IP.To4(); v4 != nil {
+						if s, ok := isUsableLANIPv4(v4.String()); ok {
+							wlanAddrs = append(wlanAddrs, s)
+						}
 					}
 				}
 			}
@@ -400,34 +420,114 @@ func platformWlanIP() string {
 					}
 				}
 				addrOut, _ := exec.Command("ip", "-4", "addr", "show", "dev", "wlan0").Output()
+				if len(bytes.TrimSpace(addrOut)) == 0 {
+					addrOut, _ = exec.Command("ip", "addr", "show", "dev", "wlan0").Output()
+				}
 				routeOut, _ := exec.Command("ip", "-4", "route", "show", "dev", "wlan0").Output()
+				if len(bytes.TrimSpace(routeOut)) == 0 {
+					routeOut, _ = exec.Command("ip", "route", "show", "dev", "wlan0").Output()
+				}
 				if best := pickPreferredWlanIP(wlanAddrs, runIP, string(addrOut), string(routeOut)); best != "" {
 					return best
 				}
 			}
 		}
 	}
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			if ipNet, ok := a.(*net.IPNet); ok {
-				if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() {
-					return v4.String()
+	if ifaces, err := net.Interfaces(); err == nil {
+		var cands []string
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, a := range addrs {
+				if ipNet, ok := a.(*net.IPNet); ok {
+					if v4 := ipNet.IP.To4(); v4 != nil {
+						if s, ok := isUsableLANIPv4(v4.String()); ok {
+							cands = append(cands, s)
+						}
+					}
 				}
+			}
+		}
+		if best := preferNonLinkLocalIPv4(cands); best != "" {
+			return best
+		}
+	}
+
+	// Legacy kernel / BusyBox fallbacks (e.g. KPW1 Linux 2.6.31).
+	if ip := ioctlWlanIPv4("wlan0"); ip != "" {
+		return ip
+	}
+	for _, args := range [][]string{{"wlan0"}, {}} {
+		if out, err := exec.Command("ifconfig", args...).Output(); err == nil {
+			if ip := parseIfconfigIPv4(string(out)); ip != "" {
+				return ip
+			}
+		}
+	}
+	for _, args := range [][]string{{"addr", "show", "dev", "wlan0"}, {"addr", "show"}} {
+		if out, err := exec.Command("ip", args...).Output(); err == nil {
+			if ip := parseIPAddrIPv4(string(out)); ip != "" {
+				return ip
+			}
+		}
+	}
+	if out, err := exec.Command("wpa_cli", "status").Output(); err == nil {
+		if ip := parseWpaCliIPv4(string(out)); ip != "" {
+			return ip
+		}
+	}
+	for _, p := range []string{"/var/run/wlan0", "/tmp/wlan0"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if ip := parseWlanRunIP(b); ip != "" {
+				return ip
 			}
 		}
 	}
 	return ""
+}
+
+func platformLogWlanDiagnostics(root string) {
+	var parts []string
+	if ifaces, err := net.Interfaces(); err != nil {
+		parts = append(parts, fmt.Sprintf("net.Interfaces err=%v", err))
+	} else {
+		var ifDesc []string
+		for _, iface := range ifaces {
+			addrs, aErr := iface.Addrs()
+			var addrStrs []string
+			for _, a := range addrs {
+				addrStrs = append(addrStrs, a.String())
+			}
+			if aErr != nil {
+				ifDesc = append(ifDesc, fmt.Sprintf("%s(%v,err=%v)", iface.Name, iface.Flags, aErr))
+			} else {
+				ifDesc = append(ifDesc, fmt.Sprintf("%s(%v)=%v", iface.Name, iface.Flags, addrStrs))
+			}
+		}
+		parts = append(parts, "ifaces="+strings.Join(ifDesc, "; "))
+	}
+	if out, err := exec.Command("ifconfig").CombinedOutput(); err == nil || len(out) > 0 {
+		parts = append(parts, "ifconfig="+truncateStr(string(out), 600))
+	}
+	if out, err := exec.Command("ip", "addr", "show").CombinedOutput(); err == nil || len(out) > 0 {
+		parts = append(parts, "ip_addr="+truncateStr(string(out), 400))
+	}
+	if out, err := exec.Command("lipc-get-prop", "com.lab126.wifid", "cmState").CombinedOutput(); err == nil || len(out) > 0 {
+		parts = append(parts, "wifid_cmState="+strings.TrimSpace(string(out)))
+	}
+	summary := strings.Join(parts, "\n")
+	log.Printf("wlan ip unresolved:\n%s", summary)
+	if strings.TrimSpace(root) != "" {
+		dir := filepath.Join(root, "legado-box")
+		if os.MkdirAll(dir, 0o755) == nil {
+			_ = os.WriteFile(filepath.Join(dir, "last-error.log"), []byte("wlan ip unresolved\n"+summary+"\n"), 0o644)
+		}
+	}
 }
 
 func detectFramebufferScreenSize() (int, int, bool) {
@@ -460,20 +560,291 @@ func detectFramebufferScreenSize() (int, int, bool) {
 	return 0, 0, false
 }
 
-func platformShowQR(pngPath, urlStr string) {
+const (
+	qrGuardTokenFile = "/tmp/legado-box-qr-guard.tok"
+	servicePIDFile   = "/tmp/legado-box.pid"
+)
+
+func claimQRGuardToken() string {
+	tok := fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano())
+	tmp := fmt.Sprintf("%s.%d", qrGuardTokenFile, os.Getpid())
+	if err := os.WriteFile(tmp, []byte(tok), 0o644); err == nil {
+		if err := os.Rename(tmp, qrGuardTokenFile); err == nil {
+			return tok
+		}
+		_ = os.Remove(tmp)
+	}
+	_ = os.WriteFile(qrGuardTokenFile, []byte(tok), 0o644)
+	return tok
+}
+
+func resolveQRCardPlacement(pngPath string) (qrX, qrY, cardW, cardH int) {
 	w, h, ok := detectFramebufferScreenSize()
 	if !ok {
 		w, h = 1072, 1448
 	}
-	cardW, cardH := 420, 520
+	cardW, cardH = 420, 520
 	if f, err := os.Open(pngPath); err == nil {
 		if cfg, err := png.DecodeConfig(f); err == nil && cfg.Width > 0 && cfg.Height > 0 {
 			cardW, cardH = cfg.Width, cfg.Height
 		}
 		_ = f.Close()
 	}
-	qrX, qrY := computeCenteredQRPosition(w, h, cardW, cardH)
-	_ = exec.Command("eips", "-g", pngPath, "-x", strconv.Itoa(qrX), "-y", strconv.Itoa(qrY)).Run()
+	qrX, qrY = computeCenteredQRPosition(w, h, cardW, cardH)
+	return qrX, qrY, cardW, cardH
+}
+
+func drawQROnce(pngPath, urlStr, pin string) (qrX, qrY, cardW, cardH int) {
+	qrX, qrY, cardW, cardH = resolveQRCardPlacement(pngPath)
+	out, err := exec.Command("eips", "-g", pngPath, "-x", strconv.Itoa(qrX), "-y", strconv.Itoa(qrY)).CombinedOutput()
+	if err != nil {
+		log.Printf("eips -g failed (x=%d y=%d): %v output=%q", qrX, qrY, err, strings.TrimSpace(string(out)))
+		out2, err2 := exec.Command("eips", "-g", pngPath).CombinedOutput()
+		if err2 != nil {
+			log.Printf("eips -g fallback failed: %v output=%q", err2, strings.TrimSpace(string(out2)))
+			_ = exec.Command("eips", "2", "2", " LegadoBox ON ").Run()
+			_ = exec.Command("eips", "2", "4", " "+urlStr+" ").Run()
+			if strings.TrimSpace(pin) != "" {
+				_ = exec.Command("eips", "2", "6", " PIN: "+strings.TrimSpace(pin)+" ").Run()
+			}
+		}
+	}
+	return qrX, qrY, cardW, cardH
+}
+
+func platformShowQR(pngPath, urlStr, pin string) {
+	_ = claimQRGuardToken()
+	drawQROnce(pngPath, urlStr, pin)
+}
+
+func fbHashRegion(rx, ry, rw, rh, rowStep int, fullScreen bool) (uint64, bool) {
+	f, err := os.Open("/dev/fb0")
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+
+	var vinfo fbVarScreeninfo
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(fbioGetVScreenInfo), uintptr(unsafe.Pointer(&vinfo))); errno != 0 {
+		return 0, false
+	}
+	var finfo fbFixScreeninfo
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(fbioGetFScreenInfo), uintptr(unsafe.Pointer(&finfo))); errno != 0 {
+		return 0, false
+	}
+
+	w := int(vinfo.Xres)
+	h := int(vinfo.Yres)
+	bpp := int(vinfo.BitsPerPixel)
+	if !validScreenDims(w, h) || (bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32) {
+		return 0, false
+	}
+	stride := int(finfo.LineLength)
+	if stride <= 0 {
+		xVirt := int(vinfo.XresVirtual)
+		if xVirt < w {
+			xVirt = w
+		}
+		stride = (xVirt*bpp + 7) / 8
+	}
+
+	if fullScreen {
+		rx, ry, rw, rh = 0, 0, w, h
+		if rowStep <= 0 {
+			rowStep = h / 32
+		}
+	}
+	if rowStep <= 0 {
+		rowStep = 1
+	}
+
+	x0, y0 := rx, ry
+	x1, y1 := rx+rw, ry+rh
+	if x0 < 0 {
+		x0 = 0
+	}
+	if y0 < 0 {
+		y0 = 0
+	}
+	if x1 > w {
+		x1 = w
+	}
+	if y1 > h {
+		y1 = h
+	}
+	if x1 <= x0 || y1 <= y0 {
+		return 0, false
+	}
+
+	xByteStart := ((int(vinfo.Xoffset) + x0) * bpp) / 8
+	xByteEnd := ((int(vinfo.Xoffset) + x1)*bpp + 7) / 8
+	rowBytes := xByteEnd - xByteStart
+	if xByteStart < 0 || rowBytes <= 0 || xByteEnd > stride {
+		return 0, false
+	}
+
+	rowBuf := make([]byte, rowBytes)
+	hasher := fnv.New64a()
+	yBase := int64(vinfo.Yoffset)
+	for y := y0; y < y1; y += rowStep {
+		off := (yBase+int64(y))*int64(stride) + int64(xByteStart)
+		if _, err := f.Seek(off, io.SeekStart); err != nil {
+			return 0, false
+		}
+		if _, err := io.ReadFull(f, rowBuf); err != nil {
+			return 0, false
+		}
+		_, _ = hasher.Write(rowBuf)
+	}
+	return hasher.Sum64(), true
+}
+
+type linuxTouchWatcher struct {
+	fds []int
+}
+
+func openLinuxTouchWatcher() *linuxTouchWatcher {
+	tw := &linuxTouchWatcher{}
+	entries, err := os.ReadDir("/sys/class/input")
+	if err != nil {
+		return tw
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, "event") {
+			continue
+		}
+		base := filepath.Join("/sys/class/input", name, "device", "capabilities")
+		evBytes, err1 := os.ReadFile(filepath.Join(base, "ev"))
+		absBytes, err2 := os.ReadFile(filepath.Join(base, "abs"))
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		if !isTouchCapabilities(string(evBytes), string(absBytes)) {
+			continue
+		}
+		devPath := filepath.Join("/dev/input", name)
+		fd, err := syscall.Open(devPath, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			fd, err = syscall.Open(devPath, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+		}
+		if err == nil && fd >= 0 {
+			tw.fds = append(tw.fds, fd)
+		}
+	}
+	return tw
+}
+
+func (tw *linuxTouchWatcher) close() {
+	if tw == nil {
+		return
+	}
+	for _, fd := range tw.fds {
+		_ = syscall.Close(fd)
+	}
+	tw.fds = nil
+}
+
+func (tw *linuxTouchWatcher) drain() {
+	if tw == nil || len(tw.fds) == 0 {
+		return
+	}
+	buf := make([]byte, 512)
+	for _, fd := range tw.fds {
+		for {
+			n, err := syscall.Read(fd, buf)
+			if n <= 0 {
+				if err == syscall.EINTR {
+					continue
+				}
+				break
+			}
+		}
+	}
+}
+
+func (tw *linuxTouchWatcher) hasTouch() bool {
+	if tw == nil || len(tw.fds) == 0 {
+		return false
+	}
+	ptrSize := int(unsafe.Sizeof(uintptr(0)))
+	typeOff := ptrSize * 2
+	recSize := typeOff + 8
+	buf := make([]byte, recSize*32)
+
+	for _, fd := range tw.fds {
+		for {
+			n, err := syscall.Read(fd, buf)
+			if n <= 0 {
+				if err == syscall.EINTR {
+					continue
+				}
+				break
+			}
+			for off := 0; off+recSize <= n; off += recSize {
+				evType := binary.LittleEndian.Uint16(buf[off+typeOff : off+typeOff+2])
+				evCode := binary.LittleEndian.Uint16(buf[off+typeOff+2 : off+typeOff+4])
+				if evType == linuxEvAbsType || (evType == linuxEvKeyType && evCode == linuxBtnTouchCode) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func readPIDFile(path string) (int, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func platformShowQRGuarded(pngPath, urlStr, pin string, waitStable, guardDur time.Duration) {
+	tok := claimQRGuardToken()
+	svcPID, hadSvcPID := readPIDFile(servicePIDFile)
+	tw := openLinuxTouchWatcher()
+	defer tw.close()
+
+	qrX, qrY, cardW, cardH := resolveQRCardPlacement(pngPath)
+	opts := defaultQRGuardOpts(waitStable, guardDur)
+	stats := runQRGuard(opts, qrGuardDeps{
+		HashFull: func() (uint64, bool) {
+			return fbHashRegion(0, 0, 0, 0, 0, true)
+		},
+		HashRect: func() (uint64, bool) {
+			return fbHashRegion(qrX, qrY, cardW, cardH, 4, false)
+		},
+		Draw: func() {
+			qrX, qrY, cardW, cardH = drawQROnce(pngPath, urlStr, pin)
+		},
+		DrainTouch: tw.drain,
+		HasTouch:   tw.hasTouch,
+		StillActive: func() bool {
+			b, err := os.ReadFile(qrGuardTokenFile)
+			if err != nil || strings.TrimSpace(string(b)) != tok {
+				return false
+			}
+			if _, err := os.Stat(pngPath); err != nil {
+				return false
+			}
+			if hadSvcPID {
+				curPID, ok := readPIDFile(servicePIDFile)
+				if !ok || curPID != svcPID || syscall.Kill(svcPID, 0) != nil {
+					return false
+				}
+			}
+			return true
+		},
+	})
+	if stats.Heals > 0 {
+		log.Printf("qr guard: restored QR %d time(s) (fallback=%v touch=%v)", stats.Heals, stats.UsedFallback, stats.AbortedByTouch)
+	}
 }
 
 func platformImportLocalBooks(root string) ImportResult {
@@ -485,13 +856,8 @@ func platformImportLocalBooks(root string) ImportResult {
 		}
 	}
 
-	arch := "kindlepw2"
-	if fileExists("/lib/ld-linux-armhf.so.3") {
-		arch = "kindlehf"
-	}
-	binDir := filepath.Join(root, "kindle-legado", "bin", arch)
-	srcWorker := filepath.Join(binDir, "kindle-worker")
-	if !fileExists(srcWorker) {
+	binDir, srcWorker, hasWorker := resolveKindleWorkerBinDir(root)
+	if !hasWorker {
 		return ImportResult{
 			AutoImported:   false,
 			FallbackReason: "未找到 kindle-worker 解析程序，已放入待导入书箱，请手动在开源阅读点击「导入 → USB 导入」",
@@ -523,6 +889,75 @@ func platformImportLocalBooks(root string) ImportResult {
 			binNames = append(binNames, helper)
 		}
 	}
+
+	timeout := 120 * time.Second
+	if pendingTotalBytes > 32<<20 {
+		timeout = 300 * time.Second
+	}
+	stdoutBytes, stderrBytes, err := execKindleWorker(binDir, binNames, stateDir, booksDir, progressDir, inboxDir, map[string]string{
+		"op":    "import_local_books",
+		"inbox": inboxDir,
+	}, timeout)
+	log.Printf("kindle-worker import_local_books err=%v stdout=%q stderr=%q", err, truncateStr(string(stdoutBytes), 300), truncateStr(string(stderrBytes), 300))
+	if err != nil {
+		detail := err.Error()
+		if s := truncateStr(string(stderrBytes), 120); s != "" {
+			detail += ": " + s
+		}
+		return ImportResult{
+			AutoImported:   false,
+			FallbackReason: formatImportFailureReason(fallbackMsg, detail, nil),
+			Detail:         detail,
+		}
+	}
+
+	res, parseErr := parseWorkerImportResponse(stdoutBytes, pendingBefore)
+	if parseErr != nil {
+		detail := res.Detail
+		if detail == "" {
+			detail = parseErr.Error()
+		}
+		reasonInput := detail
+		if len(res.Items) == 0 && extractImportErrorText(reasonInput) == "" {
+			if stderrStr := truncateStr(string(stderrBytes), 200); stderrStr != "" {
+				reasonInput = stderrStr
+				if detail == "" {
+					detail = stderrStr
+				} else {
+					detail += " | " + stderrStr
+				}
+			} else if !strings.HasPrefix(strings.TrimSpace(parseErr.Error()), "自动解析") {
+				reasonInput = parseErr.Error()
+			}
+		}
+		reason := formatImportFailureReason(fallbackMsg, reasonInput, res.Items)
+		if reason == fallbackMsg && (res.FailedCount > 0 || strings.Contains(parseErr.Error(), "开源阅读")) {
+			reason = parseErr.Error()
+		}
+		return ImportResult{
+			AutoImported:   false,
+			ImportedCount:  res.ImportedCount,
+			UnchangedCount: res.UnchangedCount,
+			FailedCount:    res.FailedCount,
+			FallbackReason: reason,
+			Detail:         detail,
+			Items:          res.Items,
+		}
+	}
+	return res
+}
+
+func resolveKindleWorkerBinDir(root string) (string, string, bool) {
+	arch := "kindlepw2"
+	if fileExists("/lib/ld-linux-armhf.so.3") {
+		arch = "kindlehf"
+	}
+	binDir := filepath.Join(root, "kindle-legado", "bin", arch)
+	srcWorker := filepath.Join(binDir, "kindle-worker")
+	return binDir, srcWorker, fileExists(srcWorker)
+}
+
+func execKindleWorker(binDir string, binNames []string, stateDir, booksDir, progressDir, inboxDir string, req map[string]string, timeout time.Duration) ([]byte, []byte, error) {
 	var totalBinBytes uint64
 	for _, bn := range binNames {
 		if info, err := os.Stat(filepath.Join(binDir, bn)); err == nil && info.Size() > 0 {
@@ -532,22 +967,14 @@ func platformImportLocalBooks(root string) ImportResult {
 
 	tmpBinDir, err := stageWorkerBinaries(binDir, binNames, totalBinBytes)
 	if err != nil {
-		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}
+		return nil, nil, err
 	}
 	defer os.RemoveAll(tmpBinDir)
 
 	tmpWorker := filepath.Join(tmpBinDir, "kindle-worker")
-
-	reqBytes, _ := json.Marshal(map[string]string{
-		"op":    "import_local_books",
-		"inbox": inboxDir,
-	})
+	reqBytes, _ := json.Marshal(req)
 	reqBytes = append(reqBytes, '\n')
 
-	timeout := 120 * time.Second
-	if pendingTotalBytes > 32<<20 {
-		timeout = 300 * time.Second
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
@@ -563,34 +990,89 @@ func platformImportLocalBooks(root string) ImportResult {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err = cmd.Run()
-	log.Printf("kindle-worker import_local_books err=%v stdout=%q stderr=%q", err, truncateStr(stdout.String(), 300), truncateStr(stderr.String(), 300))
-	if err != nil {
-		detail := err.Error()
-		if s := truncateStr(stderr.String(), 120); s != "" {
-			detail += ": " + s
+	runErr := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), runErr
+}
+
+func platformImportBookSources(root string) SourceImportResult {
+	const fallbackMsg = "自动入库未成功，书源已保存到 inbox/sources.json，请在开源阅读「搜书 → 书源管理 → 导入书源」手动导入"
+	if isLegadoRunningFn() {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "开源阅读运行中，书源已保存到 inbox/sources.json，请退出开源阅读后重试或在开源阅读手动导入",
 		}
-		return ImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: detail}
 	}
 
-	res, parseErr := parseWorkerImportResponse(stdout.Bytes(), pendingBefore)
-	if parseErr != nil {
-		reason := fallbackMsg
-		if res.FailedCount > 0 || strings.Contains(parseErr.Error(), "开源阅读") {
-			reason = parseErr.Error()
+	binDir, srcWorker, hasWorker := resolveKindleWorkerBinDir(root)
+	if !hasWorker {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "未找到 kindle-worker 解析程序，书源已保存到 inbox/sources.json，请在开源阅读手动导入",
+			Detail:         "missing " + srcWorker,
 		}
+	}
+
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	booksDir := filepath.Join(root, "kindle-legado", "data", "books")
+	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	for _, d := range []string{stateDir, booksDir, progressDir, inboxDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return SourceImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}
+		}
+	}
+
+	sourcesPath := filepath.Join(inboxDir, "sources.json")
+	info, err := os.Stat(sourcesPath)
+	if err != nil {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "未找到 inbox/sources.json，请先保存或上传书源后再试",
+			Detail:         err.Error(),
+		}
+	}
+	if info.Size() > 16<<20 {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "书源超过 16 MiB 上限，自动入库失败，书源已保存到 inbox/sources.json",
+			Detail:         fmt.Sprintf("sources.json size %d exceeds 16 MiB", info.Size()),
+		}
+	}
+
+	timeout := 60 * time.Second
+	if info.Size() > 4<<20 {
+		timeout = 120 * time.Second
+	}
+	stdoutBytes, stderrBytes, err := execKindleWorker(binDir, []string{"kindle-worker"}, stateDir, booksDir, progressDir, inboxDir, map[string]string{
+		"op":    "import_sources_file",
+		"inbox": inboxDir,
+	}, timeout)
+	log.Printf("kindle-worker import_sources_file err=%v stdout=%q stderr=%q", err, truncateStr(string(stdoutBytes), 300), truncateStr(string(stderrBytes), 300))
+	if err != nil {
+		detail := err.Error()
+		if s := truncateStr(string(stderrBytes), 160); s != "" {
+			detail += ": " + s
+		}
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: formatSourceImportFailureReason(fallbackMsg, detail),
+			Detail:         detail,
+		}
+	}
+
+	res, parseErr := parseWorkerSourcesImportResponse(stdoutBytes)
+	if parseErr != nil {
 		detail := res.Detail
 		if detail == "" {
 			detail = parseErr.Error()
 		}
-		return ImportResult{
+		if stderrStr := truncateStr(string(stderrBytes), 160); stderrStr != "" {
+			detail += " | " + stderrStr
+		}
+		return SourceImportResult{
 			AutoImported:   false,
-			ImportedCount:  res.ImportedCount,
-			UnchangedCount: res.UnchangedCount,
-			FailedCount:    res.FailedCount,
-			FallbackReason: reason,
+			FallbackReason: formatSourceImportFailureReason(fallbackMsg, detail),
 			Detail:         detail,
-			Items:          res.Items,
 		}
 	}
 	return res

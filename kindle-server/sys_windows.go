@@ -11,6 +11,7 @@ import (
 	"net"
 	"runtime"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -99,12 +100,23 @@ func platformWlanIP() string {
 	return "127.0.0.1"
 }
 
-func platformShowQR(_, _ string) {}
+func platformShowQR(_, _, _ string) {}
+
+func platformShowQRGuarded(_, _, _ string, _, _ time.Duration) {}
+
+func platformLogWlanDiagnostics(_ string) {}
 
 func platformImportLocalBooks(_ string) ImportResult {
 	return ImportResult{
 		AutoImported:   false,
 		FallbackReason: "Windows 本地预览不支持调用 Kindle 原生解析器，文件已放入待导入书箱",
+	}
+}
+
+func platformImportBookSources(_ string) SourceImportResult {
+	return SourceImportResult{
+		AutoImported:   false,
+		FallbackReason: "Windows 本地预览不支持调用 Kindle 原生解析器，书源已保存到 inbox/sources.json",
 	}
 }
 

@@ -21,7 +21,8 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24'
+          # Pin Go 1.22 for legacy Kindle kernels (e.g. KPW1 Linux 2.6.31): Go 1.23 switched netpoll to eventfd2, Go 1.24 dropped ARM accept4->accept ENOSYS fallback.
+          go-version: '1.22'
 
       - name: Run unit tests
         working-directory: kindle-server
@@ -36,10 +37,17 @@ jobs:
           mkdir -p dist
           (
             cd kindle-server
+            GOROOT_DIR="$(go env GOROOT)"
+            OVERLAY_JSON="$(mktemp)"
+            trap 'rm -f "$OVERLAY_JSON"' EXIT
+            printf '{"Replace":{"%s/src/runtime/internal/syscall/defs_linux_arm.go":"%s/build-patches/defs_linux_arm.go"}}\n' "$GOROOT_DIR" "$PWD" > "$OVERLAY_JSON"
             CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build \
+              -overlay "$OVERLAY_JSON" \
               -trimpath \
               -ldflags="-s -w -X main.AppVersion=${VER}" \
               -o kindle-pkg/legado-box/bin/legado-box .
+            rm -f "$OVERLAY_JSON"
+            trap - EXIT
             chmod +x kindle-pkg/legado-box/bin/legado-box kindle-pkg/legado-box/start.sh kindle-pkg/documents/LegadoBox.sh
             (
               cd kindle-pkg

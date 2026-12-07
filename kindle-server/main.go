@@ -17,15 +17,17 @@ import (
 	"time"
 )
 
-var AppVersion = "1.0.3"
+var AppVersion = "1.1.0"
 
 //go:embed web/*
 var webAssetsFS embed.FS
 
 type App struct {
-	root       string
-	port       int
-	deviceName string
+	root         string
+	port         int
+	discoverPort int
+	deviceName   string
+	bootID       string
 
 	mu          sync.Mutex
 	mode        string
@@ -63,6 +65,10 @@ type App struct {
 	selfUpdateChecking    bool
 	selfUpdateLastAttempt time.Time
 	selfUpdateCache       SelfUpdateCache
+
+	udpMu      sync.Mutex
+	udpConn    net.PacketConn
+	udpWaiters map[string]chan discoveredUDPReply
 
 	shutdownOnce sync.Once
 	shutdownCh   chan struct{}
@@ -134,20 +140,55 @@ func fileStatSig(path string) fileSig {
 
 func NewApp(root string, port int, mode, deviceName string, idleTimeout time.Duration) *App {
 	app := &App{
-		root:        root,
-		port:        port,
-		mode:        mode,
-		deviceName:  deviceName,
-		idleTimeout: idleTimeout,
-		lastActive:  time.Now(),
-		sessions:    make(map[string]time.Time),
-		authFails:   make(map[string][]time.Time),
-		shutdownCh:  make(chan struct{}),
+		root:         root,
+		port:         port,
+		discoverPort: 18950,
+		mode:         mode,
+		deviceName:   deviceName,
+		bootID:       fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
+		idleTimeout:  idleTimeout,
+		lastActive:   time.Now(),
+		sessions:     make(map[string]time.Time),
+		authFails:    make(map[string][]time.Time),
+		udpWaiters:   make(map[string]chan discoveredUDPReply),
+		shutdownCh:   make(chan struct{}),
 	}
 	app.initAuth()
 	app.initSyncState()
+	app.initRunMode()
 	app.initSelfUpdateState()
 	return app
+}
+
+func (a *App) initRunMode() {
+	a.mu.Lock()
+	mode := a.mode
+	a.mu.Unlock()
+
+	if mode == "daemon" {
+		a.mu.Lock()
+		a.idleTimeout = 0
+		a.mu.Unlock()
+		if a.getBoxConfig().RunMode != "daemon" {
+			_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
+				cfg.RunMode = "daemon"
+				return nil
+			})
+		}
+		return
+	}
+
+	if a.getBoxConfig().RunMode == "daemon" {
+		a.mu.Lock()
+		a.mode = "daemon"
+		a.idleTimeout = 0
+		a.mu.Unlock()
+		return
+	}
+
+	a.mu.Lock()
+	a.mode = "manual"
+	a.mu.Unlock()
 }
 
 func (a *App) touchActivity() {
@@ -166,6 +207,10 @@ func (a *App) setMode(mode string) {
 	}
 	a.lastActive = time.Now()
 	a.mu.Unlock()
+	_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.RunMode = mode
+		return nil
+	})
 }
 
 func (a *App) triggerShutdown() {
@@ -381,6 +426,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	return StatusResponse{
 		OK:                  true,
 		Version:             AppVersion,
+		BootID:              a.bootID,
 		DeviceName:          a.deviceName,
 		Port:                a.port,
 		LegadoVersion:       legadoVersion,
@@ -424,14 +470,21 @@ func main() {
 	qrURL := flag.String("qr-url", "", "URL to encode when --render-qr is set")
 	qrPin := flag.String("pin", "", "Optional 4-digit PIN to display on QR card")
 	showQR := flag.Bool("show-qr", false, "Display rendered QR PNG on Kindle screen via eips")
+	qrGuard := flag.Duration("qr-guard", 0, "Guard displayed QR card against partial refreshes for this duration")
+	qrWaitStable := flag.Duration("qr-wait-stable", 0, "Wait for framebuffer stability before displaying QR card")
 	flag.Parse()
 
 	if *renderQR != "" {
 		u := *qrURL
-		if u == "" {
+		if isUnresolvedQRURL(u) {
 			ip := platformWlanIP()
+			for retry := 0; ip == "" && retry < 6; retry++ {
+				time.Sleep(500 * time.Millisecond)
+				ip = platformWlanIP()
+			}
 			if ip == "" {
-				ip = "127.0.0.1"
+				platformLogWlanDiagnostics(*root)
+				ip = "0.0.0.0"
 			}
 			u = fmt.Sprintf("http://%s:%d", ip, *port)
 		}
@@ -447,12 +500,17 @@ func main() {
 			log.Fatalf("write qr failed: %v", err)
 		}
 		if *showQR {
-			platformShowQR(*renderQR, u)
+			if *qrGuard > 0 || *qrWaitStable > 0 {
+				platformShowQRGuarded(*renderQR, u, pin, *qrWaitStable, *qrGuard)
+			} else {
+				platformShowQR(*renderQR, u, pin)
+			}
 		}
 		return
 	}
 
 	app := NewApp(*root, *port, *mode, *deviceName, *idleTimeout)
+	app.discoverPort = *discoverPort
 	defer app.cleanupAuthFiles()
 
 	httpLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", *port))
@@ -473,9 +531,14 @@ func main() {
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 
+	app.mu.Lock()
+	effectiveMode := app.mode
+	effectiveIdle := app.idleTimeout
+	app.mu.Unlock()
+
 	go func() {
 		log.Printf("LegadoBox %s listening on http=:%d udp=:%d root=%s mode=%s idle=%v",
-			AppVersion, actualPort, *discoverPort, *root, *mode, *idleTimeout)
+			AppVersion, actualPort, *discoverPort, *root, effectiveMode, effectiveIdle)
 		if err := srv.Serve(httpLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("http serve error: %v", err)
 			app.triggerShutdown()

@@ -31,7 +31,6 @@ const S = {
   readingStatsSig: '',
   statsChartMode: 'week',
   statsRankMode: 'recent',
-  hmSelectedDate: '',
   chartSelectedIdx: -1,
   shelf: [],
   shelfMode: 'books',
@@ -49,11 +48,11 @@ const S = {
   shelfEditingId: null,
   winWidth: window.innerWidth,
   shelfCols: 0,
-  mgmtTab: ['sync', 'media', 'system'].includes(localStorage.getItem('kd_mgmt_tab')) ? localStorage.getItem('kd_mgmt_tab') : 'sync',
+  mgmtTab: ['sync', 'media', 'files', 'system'].includes(localStorage.getItem('kd_mgmt_tab')) ? localStorage.getItem('kd_mgmt_tab') : 'sync',
   notesHub: null,
   notesKind: 'all',
   notesBookId: '',
-  reportPeriod: 'halfYear',
+  reportPeriod: 'year',
   reportTheme: 'paper',
   reportShowQuote: true,
   reportQuotes: [],
@@ -85,6 +84,7 @@ const S = {
   webdavCfg: null,
   confirmFn: null,
   isBusy: false,
+  inboxImporting: false,
   pollTimer: null,
   toastTimer: null
 };
@@ -178,7 +178,7 @@ function toast(text, type = '') {
   el.textContent = text;
   wrap.appendChild(el);
   requestAnimationFrame(() => el.classList.add('is-open'));
-  const dur = (type === 'err' || type === 'warn') ? 3000 : 1800;
+  const dur = (type === 'err' || type === 'warn') ? 3800 : 1800;
   S.toastTimer = setTimeout(() => {
     el.classList.remove('is-open');
     setTimeout(() => { if (el.parentNode === wrap) el.remove(); }, 240);
@@ -226,28 +226,76 @@ function loadTabData(idx) {
     loadWallpapers(); loadFonts(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
   }
 }
-function applyInitialTab() {
+let _bootRaf1 = 0;
+let _bootRaf2 = 0;
+function syncInitialTabVisual() {
+  if (_bootRaf1) { cancelAnimationFrame(_bootRaf1); _bootRaf1 = 0; }
+  if (_bootRaf2) { cancelAnimationFrame(_bootRaf2); _bootRaf2 = 0; }
+  const de = document.documentElement;
   const idx = S.tab;
+  const mgmtKeys = ['sync', 'media', 'files', 'system'];
+  const mgmtIdx = Math.max(0, mgmtKeys.indexOf(S.mgmtTab));
+  de.setAttribute('data-init-tab', String(idx));
+  de.setAttribute('data-init-mgmt', mgmtKeys[mgmtIdx]);
+  de.classList.add('is-booting');
+
   const ind = document.getElementById('navInd');
-  ind.style.transition = 'none';
-  ind.style.transform = `translateX(${idx * 100}%)`;
+  if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
   for (let i = 0; i < TAB_KEYS.length; i++) {
     const v = document.getElementById('view' + i);
+    if (!v) continue;
     v.classList.toggle('is-visible', i === idx);
     v.classList.toggle('is-active', i === idx);
     v.classList.remove('is-leaving');
   }
-  requestAnimationFrame(() => { ind.style.transition = ''; });
-  persistTab(idx);
-  loadTabData(idx);
+
+  const mgmtInd = document.getElementById('mgmtTabInd');
+  if (mgmtInd) mgmtInd.style.transform = `translateX(${mgmtIdx * 100}%)`;
+  document.querySelectorAll('#mgmtTabSeg button').forEach((b, i) => b.classList.toggle('active', i === mgmtIdx));
+  mgmtKeys.forEach((k, i) => {
+    document.getElementById('mgmtPane_' + k)?.classList.toggle('is-active', i === mgmtIdx);
+  });
+
+  if (ind) void ind.offsetWidth;
+  if (mgmtInd) void mgmtInd.offsetWidth;
+
+  _bootRaf1 = requestAnimationFrame(() => {
+    _bootRaf1 = 0;
+    _bootRaf2 = requestAnimationFrame(() => {
+      _bootRaf2 = 0;
+      de.classList.remove('is-booting');
+      de.removeAttribute('data-init-tab');
+      de.removeAttribute('data-init-mgmt');
+    });
+  });
+}
+function syncFilesViewportLock() {
+  const lock = S.tab === 3 && S.mgmtTab === 'files';
+  const de = document.documentElement;
+  const wasLocked = de.classList.contains('fm-viewport-lock');
+  if (lock && !wasLocked) {
+    window.scrollTo(0, 0);
+  }
+  de.classList.toggle('fm-viewport-lock', lock);
+}
+function applyInitialTab() {
+  syncInitialTabVisual();
+  syncFilesViewportLock();
+  persistTab(S.tab);
+  loadTabData(S.tab);
 }
 function switchTab(idx) {
   if (idx === S.tab || idx < 0 || idx >= TAB_KEYS.length) return;
+  if (S.tab === 3 && S.mgmtTab === 'files') {
+    if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
+    if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
+  }
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
   S.tab = idx;
   persistTab(idx);
+  syncFilesViewportLock();
   document.getElementById('navInd').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
 
@@ -341,6 +389,7 @@ function closePopovers() {
   document.getElementById('serviceMenu').classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.remove('is-open');
+  if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   closeAllCSelects();
 }
 function toggleMenu(e) {
@@ -380,6 +429,11 @@ document.addEventListener('click', (e) => {
   }
   if (!e.target.closest('#srcBatchBtn') && !e.target.closest('#srcBatchMenu')) {
     document.getElementById('srcBatchMenu').classList.remove('is-open');
+  }
+  if (!e.target.closest('#fmUploadBtn') && !e.target.closest('#fmUploadMenu')
+    && !e.target.closest('#fmMoreBtn') && !e.target.closest('#fmMoreMenu')
+    && !e.target.closest('#fileRowMenu') && !e.target.closest('.fm-row-actions')) {
+    if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   }
   if (S.tab === 1 && S.shelfSelectedId) {
     if (!e.target.closest('#shelfMezz') && !e.target.closest('.shelf-item') && !e.target.closest('.modal-backdrop') && !e.target.closest('#recentBookCard') && !e.target.closest('#statsRankList') && !e.target.closest('#shelfCoverInput')) {
@@ -454,8 +508,13 @@ function isLegadoLocked() {
 function syncRunningLockUI(running) {
   const retryBtn = document.getElementById('retryImportBtn');
   if (retryBtn) {
-    retryBtn.disabled = running || S.isBusy;
-    retryBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '重试解析';
+    if (S.inboxImporting) {
+      retryBtn.disabled = true;
+      retryBtn.innerHTML = '解析中…';
+    } else {
+      retryBtn.disabled = running || S.isBusy;
+      retryBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '重试解析';
+    }
   }
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
@@ -801,23 +860,26 @@ async function refreshStatus() {
     // Reading Time Card
     const rt = d.readingTime || {};
     const readTodayEl = document.getElementById('mReadToday');
-    readTodayEl.textContent = fmtReadingTime(rt.todaySec);
-    readTodayEl.classList.toggle('is-zero', !(rt.todaySec > 0) && (rt.totalSec > 0));
-    document.getElementById('mReadTotal').textContent = fmtReadingTime(rt.totalSec);
+    if (readTodayEl) {
+      readTodayEl.textContent = fmtReadingTime(rt.todaySec);
+      readTodayEl.classList.toggle('is-zero', !(rt.todaySec > 0));
+    }
+    const readTotalEl = document.getElementById('mReadTotal');
+    if (readTotalEl) {
+      readTotalEl.textContent = fmtReadingTime(rt.totalSec);
+      readTotalEl.classList.toggle('is-zero', !(rt.totalSec > 0));
+    }
     const finEl = document.getElementById('mReadFinished');
     const finCnt = d.finishedCount || 0;
-    finEl.textContent = finCnt + ' 本';
-    finEl.classList.toggle('is-zero', finCnt === 0);
+    if (finEl) {
+      finEl.textContent = finCnt + ' 本';
+      finEl.classList.toggle('is-zero', finCnt === 0);
+    }
 
     const rtSig = `${rt.date || ''}|${rt.todaySec || 0}|${rt.totalSec || 0}|${rt.hasData ? 1 : 0}|${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}`;
     const pendStrip = document.getElementById('readingSyncPendingStrip');
     if (pendStrip) pendStrip.classList.toggle('is-open', !!d.pendingReadingFlush);
-    const annBadge = document.getElementById('statsAnnBadge');
     const annCnt = d.totalAnnotationsCount || 0;
-    if (annBadge) {
-      annBadge.style.display = annCnt > 0 ? 'inline-flex' : 'none';
-      annBadge.textContent = `${annCnt} 条笔记`;
-    }
     const notesTabEl = document.getElementById('notesTabCount');
     if (notesTabEl) notesTabEl.textContent = String(annCnt);
     const shelfTabEl = document.getElementById('shelfTabCount');
@@ -885,8 +947,8 @@ async function refreshStatus() {
 
     // Service menu mode state
     const isDaemon = d.mode === 'daemon';
-    document.getElementById('modeMenuLabel').textContent = isDaemon ? '切回 15 分钟自动关' : '切换常驻后台模式';
-    document.getElementById('modeMenuBadge').textContent = isDaemon ? '常驻中' : '自动关';
+    document.getElementById('modeMenuLabel').textContent = '后台常驻';
+    document.getElementById('modeMenuBadge').textContent = isDaemon ? '已开' : '15分关';
 
     // Backups select (hidden when empty)
     const rbRow = document.getElementById('rollbackRow');
@@ -980,7 +1042,7 @@ async function openRecentInShelf() {
   openBookInShelfById(rb.id);
 }
 
-/* Reading Stats (Heatmap, Trend Chart, Top 10 Books) */
+/* Reading Stats (KPIs, Trend Chart, Reading Rank) */
 let _statsReqLock = false;
 async function loadReadingStats(force) {
   if (!S.authenticated) return;
@@ -1035,7 +1097,6 @@ function renderReadingStatsCard() {
 
   const badges = [];
   if (d.currentStreak > 0) badges.push(`<span class="chip ok sm">连续 ${d.currentStreak} 天</span>`);
-  if (d.activeDays > 0) badges.push(`<span class="chip sm">活跃 ${d.activeDays} 天</span>`);
   document.getElementById('statsBadges').innerHTML = badges.join('');
 
   const setKpi = (id, text, zero) => {
@@ -1044,8 +1105,11 @@ function renderReadingStatsCard() {
     el.textContent = text;
     el.classList.toggle('is-zero', !!zero);
   };
+  if (d.hasData) {
+    setKpi('mReadToday', fmtReadingTime(d.todaySec), !(d.todaySec > 0));
+    setKpi('mReadTotal', fmtReadingTime(d.totalSec), !(d.totalSec > 0));
+  }
   setKpi('stWeek', fmtReadingTime(d.weekSec), !(d.weekSec > 0));
-  setKpi('stMonth', fmtReadingTime(d.monthSec), !(d.monthSec > 0));
   setKpi('stAvg', fmtReadingTime(d.avgDailySec), !(d.avgDailySec > 0));
   setKpi('stStreak', (d.longestStreak || 0) + ' 天', !(d.longestStreak > 0));
 
@@ -1054,13 +1118,13 @@ function renderReadingStatsCard() {
 
   if (!d.hasData || d.format === 'none') {
     noticeEl.style.display = 'flex';
-    noticeEl.textContent = '暂无阅读时长统计，在开源阅读中打开任意书籍阅读后将自动记录。';
+    noticeEl.textContent = '暂无阅读记录';
     richBody.style.display = 'none';
     return;
   }
   if (d.format === 'v1') {
     noticeEl.style.display = 'flex';
-    noticeEl.textContent = '当前开源阅读为 0.2.0 统计格式，升级至开源阅读 0.3.0 后可解锁半年热力图、趋势图与单本排行。';
+    noticeEl.textContent = '当前为旧版统计格式，升级开源阅读 0.3.0 后可查看趋势与排行';
     richBody.style.display = 'none';
     return;
   }
@@ -1068,87 +1132,8 @@ function renderReadingStatsCard() {
   noticeEl.style.display = 'none';
   richBody.style.display = 'flex';
 
-  renderStatsHeatmap(d);
   renderStatsBarChart(d);
   renderStatsRank(d);
-}
-
-function renderStatsHeatmap(d) {
-  const dailyMap = {};
-  (d.daily || []).forEach(it => { dailyMap[it.date] = it.sec || 0; });
-  const todayStr = d.today || fmtYmdDate(new Date());
-  const today = parseYmdLocal(todayStr) || new Date();
-
-  const todayDowMon0 = (today.getDay() + 6) % 7;
-  const endSunday = new Date(today);
-  endSunday.setDate(today.getDate() + (6 - todayDowMon0));
-  const startMonday = new Date(endSunday);
-  startMonday.setDate(endSunday.getDate() - (26 * 7 - 1));
-
-  let monthHtml = '';
-  let colsHtml = '';
-  let prevMonth = -1;
-  let totalHalfYear = 0;
-  let activeHalfYear = 0;
-
-  for (let w = 0; w < 26; w++) {
-    const colStart = new Date(startMonday);
-    colStart.setDate(startMonday.getDate() + w * 7);
-    let colCells = '';
-    let monthLabel = '';
-    for (let row = 0; row < 7; row++) {
-      const cellDt = new Date(colStart);
-      cellDt.setDate(colStart.getDate() + row);
-      const ymd = fmtYmdDate(cellDt);
-      if (row === 0 || cellDt.getDate() === 1) {
-        const m = cellDt.getMonth() + 1;
-        if (m !== prevMonth && cellDt <= today && !monthLabel) {
-          monthLabel = `${m}月`;
-          prevMonth = m;
-        }
-      }
-      const isFuture = cellDt > today;
-      const sec = isFuture ? 0 : (dailyMap[ymd] || 0);
-      if (!isFuture) {
-        totalHalfYear += sec;
-        if (sec > 0) activeHalfYear++;
-      }
-      const lv = isFuture ? 0 : heatmapLevel(sec);
-      const selCls = S.hmSelectedDate === ymd ? ' is-selected' : '';
-      const todCls = ymd === todayStr ? ' is-today' : '';
-      const futCls = isFuture ? ' is-future' : '';
-      colCells += `<button type="button" class="hm-cell${futCls}${todCls}${selCls}" data-date="${ymd}" data-sec="${sec}" data-lv="${lv}" title="${ymd} · ${fmtReadingTime(sec)}" onmouseenter="previewHeatmapDay('${ymd}', ${sec})" onclick="selectHeatmapDay('${ymd}', ${sec})"></button>`;
-    }
-    monthHtml += `<div class="hm-month">${monthLabel}</div>`;
-    colsHtml += `<div class="hm-col">${colCells}</div>`;
-  }
-
-  document.getElementById('hmMonths').innerHTML = monthHtml;
-  document.getElementById('hmCols').innerHTML = colsHtml;
-  document.getElementById('hmSummary').textContent = `近半年累计 ${fmtReadingTime(totalHalfYear)} · 活跃 ${activeHalfYear} 天`;
-
-  const initDate = S.hmSelectedDate && dailyMap[S.hmSelectedDate] !== undefined ? S.hmSelectedDate : todayStr;
-  previewHeatmapDay(initDate, dailyMap[initDate] || 0);
-
-  const sc = document.getElementById('hmScroll');
-  if (sc && !sc.dataset.inited) {
-    sc.dataset.inited = '1';
-    requestAnimationFrame(() => { sc.scrollLeft = sc.scrollWidth; });
-  }
-}
-
-function previewHeatmapDay(ymd, sec) {
-  const el = document.getElementById('hmReadout');
-  if (!el) return;
-  el.innerHTML = `<strong>${fmtYmdHuman(ymd)}</strong> · ${sec > 0 ? fmtReadingTime(sec) : '未记录阅读'}`;
-}
-
-function selectHeatmapDay(ymd, sec) {
-  S.hmSelectedDate = ymd;
-  document.querySelectorAll('#hmCols .hm-cell.is-selected').forEach(c => c.classList.remove('is-selected'));
-  const target = document.querySelector(`#hmCols .hm-cell[data-date="${ymd}"]`);
-  if (target) target.classList.add('is-selected');
-  previewHeatmapDay(ymd, sec);
 }
 
 function switchStatsChartMode(mode, idx) {
@@ -1222,7 +1207,6 @@ function renderStatsBarChart(d) {
   const buckets = buildChartBuckets(d, S.statsChartMode);
   _lastChartBuckets = buckets;
   const maxSec = Math.max(1, ...buckets.map(b => b.sec));
-  const sumSec = buckets.reduce((a, b) => a + b.sec, 0);
   const barsEl = document.getElementById('chartBars');
   barsEl.classList.toggle('is-wide', buckets.length <= 12);
 
@@ -1237,16 +1221,14 @@ function renderStatsBarChart(d) {
     </div>`;
   }).join('');
 
-  updateChartReadout(defIdx, sumSec);
+  updateChartReadout(defIdx);
 }
 
-function updateChartReadout(idx, sumSec) {
+function updateChartReadout(idx) {
   const ro = document.getElementById('chartReadout');
   const b = _lastChartBuckets[idx];
   if (!ro || !b) return;
-  const peak = _lastChartBuckets.reduce((m, x) => x.sec > m ? x.sec : m, 0);
-  const tot = sumSec !== undefined ? sumSec : _lastChartBuckets.reduce((a, x) => a + x.sec, 0);
-  ro.innerHTML = `<span><strong>${esc(b.title)}</strong> · ${b.sec > 0 ? fmtReadingTime(b.sec) : '0 分钟'}</span><span>区间合计 ${fmtReadingTime(tot)}${peak > 0 ? ' · 峰值 ' + fmtReadingTime(peak) : ''}</span>`;
+  ro.innerHTML = `<span><strong>${esc(b.title)}</strong></span><span class="chart-readout-val">${b.sec > 0 ? fmtReadingTime(b.sec) : '0 分钟'}</span>`;
 }
 
 function previewStatsBar(idx) {
@@ -1274,7 +1256,7 @@ function renderStatsRank(d) {
   const isRecent = S.statsRankMode === 'recent';
   const items = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
   if (!items.length) {
-    listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近 30 天暂无单本阅读记录' : '暂无单本阅读排行数据'}</div>`;
+    listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近期暂无阅读记录' : '暂无阅读记录'}</div>`;
     return;
   }
   const maxSec = Math.max(1, ...items.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
@@ -1284,10 +1266,8 @@ function renderStatsRank(d) {
     const coverHtml = b.hasCover && b.coverFile
       ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
       : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
-    const subParts = [];
-    if (b.author) subParts.push(b.author);
-    if (b.activeDays > 0) subParts.push(`读过 ${b.activeDays} 天`);
-    if (b.lastDate && b.lastDate.length === 8) subParts.push(`最近 ${b.lastDate.slice(4, 6)}-${b.lastDate.slice(6, 8)}`);
+    const subText = b.author || (b.activeDays > 0 ? `读过 ${b.activeDays} 天` : '');
+    const subHtml = subText ? `<div class="rank-sub">${esc(subText)}</div>` : '';
     const clickAttr = b.inShelf ? ` data-book-id="${esc(b.id)}" onclick="openBookInShelfById(this.dataset.bookId)" title="在书架中定位此书"` : '';
     const arrowHtml = b.inShelf ? '<svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>' : '';
     return `<div class="rank-item${b.inShelf ? ' is-clickable' : ''}"${clickAttr}>
@@ -1295,7 +1275,7 @@ function renderStatsRank(d) {
       <div class="rank-cover">${coverHtml}</div>
       <div class="rank-meta">
         <div class="rank-name">${esc(b.name || b.id)}</div>
-        <div class="rank-sub">${esc(subParts.join(' · ') || (b.inShelf ? '在书架中' : '已移出书架'))}</div>
+        ${subHtml}
         <div class="rank-bar"><i style="width:${pct}%"></i></div>
       </div>
       <span class="rank-dur">${fmtReadingTime(val)}</span>
@@ -1883,7 +1863,7 @@ function buildShelfMezzHtml(b) {
   const dlHtml = b.hasLocalFile
     ? `<a class="mezz-ic-btn" href="/api/shelf/download?id=${encodeURIComponent(b.id)}" title="下载原书"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>`
     : '';
-  const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看划线与笔记" onclick="toggleShelfAnnotations('${esc(b.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg></button>`;
+  const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看划线与笔记" onclick="toggleShelfAnnotations('${esc(b.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg></button>`;
   const coverBtnHtml = `<button class="mezz-ic-btn" data-lock-title="更换封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()"><svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>`;
   const editBtnHtml = `<button class="mezz-ic-btn" data-lock-title="编辑书名与作者" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="编辑书名与作者"'} onclick="startBookRename()"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>`;
   const delBtnHtml = `<button class="mezz-ic-btn del" data-lock-title="从书架移除" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="从书架移除"'} onclick="confirmDeleteShelfBook()"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`;
@@ -2342,10 +2322,14 @@ async function handleBookFiles(files) {
       barEl.style.width = '100%';
 
       let importRes = null;
+      S.inboxImporting = true;
+      syncRunningLockUI(isLegadoLocked());
       try {
         const r = await fetch('/api/books/import', { method: 'POST' });
         importRes = await r.json().catch(() => ({}));
-      } catch {}
+      } catch {} finally {
+        S.inboxImporting = false;
+      }
 
       trackEl.classList.remove('is-indeterminate');
       wrap.classList.remove('is-open');
@@ -2396,8 +2380,12 @@ async function handleBookFiles(files) {
 async function retryInboxImport() {
   if (S.isBusy) return;
   S.isBusy = true;
+  S.inboxImporting = true;
   const btn = document.getElementById('retryImportBtn');
-  btn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = '解析中…';
+  }
   try {
     const r = await fetch('/api/books/import', { method: 'POST' });
     const d = await r.json();
@@ -2412,14 +2400,23 @@ async function retryInboxImport() {
         toast('已自动解析并加入书架', 'ok');
       }
     } else {
-      const reason = d.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
+      if (d.items?.length) renderBookImportSummary(d.items);
+      let reason = d.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
+      const detailText = String(d.detail || '').trim();
+      if (detailText && !detailText.startsWith('{') && !reason.includes(detailText) && reason.includes('可能因开源阅读版本更新')) {
+        reason += `（${detailText}）`;
+      }
       document.getElementById('inboxWarnText').textContent = reason;
       warnEl.classList.add('is-open');
       toast(reason, 'warn');
     }
     await Promise.all([loadBooks(), refreshStatus()]);
   } catch (e) { toast('请求失败: ' + e.message, 'err'); }
-  finally { S.isBusy = false; syncRunningLockUI(isLegadoLocked()); }
+  finally {
+    S.inboxImporting = false;
+    S.isBusy = false;
+    syncRunningLockUI(isLegadoLocked());
+  }
 }
 
 function deleteBook(idx) {
@@ -2603,6 +2600,54 @@ function copySourceUrl(index) {
   copyText(it.url, '已复制书源链接');
 }
 
+function formatSourceImportToast(d, mode) {
+  const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
+  if (d.autoImported) {
+    if (mode === 'replace') {
+      return {
+        msg: `已覆盖保存并入库开源阅读（${d.total} 条；开源阅读原有旧书源不会被自动删除）`,
+        kind: d.sizeWarning ? 'warn' : 'ok',
+      };
+    }
+    return {
+      msg: `已保存并自动入库开源阅读（共 ${d.total} 条，新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`,
+      kind: d.sizeWarning ? 'warn' : 'ok',
+    };
+  }
+  const reason = d.fallbackReason || '请在开源阅读「搜书 → 书源管理 → 导入书源」手动导入';
+  return {
+    msg: `已保存 ${d.total} 条${skipTxt}，${reason}`,
+    kind: 'warn',
+  };
+}
+
+async function syncSourcesToLegado() {
+  document.getElementById('srcImportMenu')?.classList.remove('is-open');
+  if (S.isBusy) return;
+  S.isBusy = true;
+  try {
+    const r = await fetch('/api/sources/import', { method: 'POST' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '同步失败');
+    if (d.autoImported) {
+      const wi = d.workerImport || {};
+      const stats = [];
+      if (wi.importedCount > 0) stats.push(`新增 ${wi.importedCount}`);
+      if (wi.updatedCount > 0) stats.push(`更新 ${wi.updatedCount}`);
+      if (wi.totalCount > 0) stats.push(`库内共 ${wi.totalCount} 条`);
+      const suffix = stats.length ? `（${stats.join('，')}）` : '';
+      toast(`已同步入库到开源阅读${suffix}`, 'ok');
+    } else {
+      toast(d.fallbackReason || '未能自动同步，请在开源阅读手动导入', 'warn');
+    }
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+  }
+}
+
 async function toggleSourceEnabled(index) {
   const it = S.sources.find(x => x.index === index);
   if (!it) return;
@@ -2613,10 +2658,17 @@ async function toggleSourceEnabled(index) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ index: it.index, url: it.url, enabled: nextEnabled })
     });
+    if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
     it.enabled = nextEnabled;
-    toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用'), 'ok');
+    if (d.autoImported) {
+      toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用') + '，已同步到开源阅读', 'ok');
+    } else if (d.fallbackReason) {
+      toast((it.name || '书源') + (nextEnabled ? ' 已启用（仅写入 sources.json）：' : ' 已禁用（仅写入 sources.json）：') + d.fallbackReason, 'warn');
+    } else {
+      toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用'), 'ok');
+    }
     updateSourceCountText();
     renderSources();
   } catch (e) {
@@ -2630,10 +2682,11 @@ async function handleSourceFile(files) {
   try {
     const fd = new FormData(); fd.append('file', files[0]);
     const r = await fetch('/api/sources?mode=' + S.srcMode, { method: 'POST', body: fd });
+    if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
-    const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
-    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`, d.sizeWarning ? 'warn' : 'ok');
+    const fb = formatSourceImportToast(d, d.mode || S.srcMode);
+    toast(fb.msg, fb.kind);
     updateSourceSizeWarning(d.sizeWarning || '');
     S.srcPage = 1;
     loadSources(); refreshStatus();
@@ -2645,12 +2698,13 @@ function deleteSource(index) {
   const it = S.sources.find(x => x.index === index);
   if (!it) return;
   const label = it.name || it.url || ('#' + index);
-  openConfirm('删除书源', `确定从 sources.json 中移除「${label}」吗？`, '删除', true, async () => {
+  openConfirm('删除书源', `确定从 sources.json 中移除「${label}」吗？（不会自动删除开源阅读内部已导入的旧书源）`, '删除', true, async () => {
     const qs = it.url ? ('url=' + encodeURIComponent(it.url)) : ('index=' + it.index);
     const r = await fetch('/api/sources?' + qs, { method: 'DELETE' });
+    if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (d.ok) {
-      toast('已移除');
+      toast('已从 sources.json 移除（开源阅读内已导入书源需手动清理）');
       loadSources(); refreshStatus();
     } else toast(d.error || '删除失败', 'err');
   });
@@ -2683,12 +2737,13 @@ async function submitSrcTextImport() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
     closeModal('srcTextModal');
     document.getElementById('srcTextInput').value = '';
-    const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
-    toast(`已保存 ${d.total} 条（新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`, d.sizeWarning ? 'warn' : 'ok');
+    const fb = formatSourceImportToast(d, d.mode || S.srcTextMode);
+    toast(fb.msg, fb.kind);
     updateSourceSizeWarning(d.sizeWarning || '');
     S.srcPage = 1;
     loadSources(); refreshStatus();
@@ -2713,10 +2768,21 @@ async function runSourceBatch(action) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, indices })
     });
+    if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '批量操作失败');
-    const verb = action === 'enable' ? '启用' : (action === 'disable' ? '禁用' : '删除');
-    toast(`已批量${verb} ${d.affected} 条书源`, 'ok');
+    if (action === 'delete') {
+      toast(`已从 sources.json 移除 ${d.affected} 条书源（开源阅读内已导入书源需手动清理）`, 'ok');
+    } else {
+      const verb = action === 'enable' ? '启用' : '禁用';
+      if (d.autoImported) {
+        toast(`已批量${verb} ${d.affected} 条书源，并同步到开源阅读`, 'ok');
+      } else if (d.fallbackReason) {
+        toast(`已批量${verb} ${d.affected} 条（仅写入 sources.json）：${d.fallbackReason}`, 'warn');
+      } else {
+        toast(`已批量${verb} ${d.affected} 条书源`, 'ok');
+      }
+    }
     loadSources(); refreshStatus();
   } catch (e) {
     toast(e.message, 'err');
@@ -2729,7 +2795,7 @@ function confirmSourceBatchDelete() {
   document.getElementById('srcBatchMenu').classList.remove('is-open');
   const list = getFilteredSources();
   if (!list.length) return;
-  openConfirm('批量删除书源', `确定要删除当前筛选出的 ${list.length} 条书源吗？此操作不可撤销。`, '确认删除', true, () => {
+  openConfirm('批量删除书源', `确定从 sources.json 中删除当前筛选出的 ${list.length} 条书源吗？此操作不可撤销，且不会自动删除开源阅读内部已导入的旧书源。`, '确认删除', true, () => {
     runSourceBatch('delete');
   });
 }
@@ -2840,10 +2906,12 @@ async function runRemoteSelfUpdate() {
     S.isBusy = true;
     const btn = document.getElementById('selfRemoteBtn');
     const recheckBtn = document.getElementById('selfRecheckBtn');
+    const uploadBtn = document.getElementById('selfUploadBtn');
     const wrap = document.getElementById('selfUpProgWrap');
     const track = document.getElementById('selfUpProgTrack');
     btn.disabled = true;
     recheckBtn.disabled = true;
+    if (uploadBtn) uploadBtn.disabled = true;
     wrap.classList.add('is-open');
     track.classList.add('is-indeterminate');
     document.getElementById('selfUpProgName').textContent = '正在从加速源下载并校验…';
@@ -2862,6 +2930,7 @@ async function runRemoteSelfUpdate() {
       toast(e.message, 'err');
       btn.disabled = false;
       recheckBtn.disabled = false;
+      if (uploadBtn) uploadBtn.disabled = false;
     } finally {
       S.isBusy = false;
       track.classList.remove('is-indeterminate');
@@ -2870,25 +2939,37 @@ async function runRemoteSelfUpdate() {
   });
 }
 
-function waitForSelfRestart() {
+function waitForSelfRestart(prevBootId) {
   stopPolling();
+  const prev = prevBootId || S.status?.bootId || '';
+  let sawDisconnect = false;
   document.getElementById('connDot').classList.add('warn');
   document.getElementById('connText').textContent = '重启中';
   let tries = 0;
   const timer = setInterval(async () => {
     tries++;
-    if (tries > 20) {
+    if (tries > 24) {
       clearInterval(timer);
       toast('重启耗时较长，请稍后手动刷新', 'warn');
       return;
     }
     try {
       const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
-      if (r.ok || r.status === 401) {
+      if (r.status === 401) {
         clearInterval(timer);
         location.reload();
+        return;
       }
-    } catch {}
+      if (r.ok) {
+        const d = await r.json().catch(() => null);
+        if ((prev && d?.bootId && d.bootId !== prev) || (sawDisconnect && (!prev || !d?.bootId)) || (!prev && tries >= 3)) {
+          clearInterval(timer);
+          location.reload();
+        }
+      }
+    } catch {
+      sawDisconnect = true;
+    }
   }, 1500);
 }
 
@@ -2896,6 +2977,8 @@ function handleSelfUpdateFile(file) {
   if (!file || S.isBusy) return;
   openConfirm('本地更新 LegadoBox', `确定使用「${file.name}」更新 LegadoBox 吗？更新后服务会自动重启（约 3~5 秒）。`, '立即更新', false, async () => {
     S.isBusy = true;
+    const uploadBtn = document.getElementById('selfUploadBtn');
+    if (uploadBtn) uploadBtn.disabled = true;
     try {
       const d = await xhrPost('/api/self-update', file, 'selfUpProgWrap', 'selfUpProgName', 'selfUpProgPct', 'selfUpProgBar', {
         trackId: 'selfUpProgTrack',
@@ -2905,6 +2988,7 @@ function handleSelfUpdateFile(file) {
       waitForSelfRestart();
     } catch (e) {
       toast(e.message, 'err');
+      if (uploadBtn) uploadBtn.disabled = false;
     } finally {
       S.isBusy = false;
     }
@@ -3424,9 +3508,22 @@ async function toggleRunMode() {
     refreshStatus();
   }
 }
+function confirmRestart() {
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  openConfirm('重启服务', '重启约需 3~5 秒，将保持当前运行模式并重新加载最新程序。确定重启吗？', '立即重启', false, async () => {
+    const prevBootId = S.status?.bootId || '';
+    const r = await fetch('/api/restart', { method: 'POST' }).catch(() => null);
+    if (!r) { toast('请求重启失败', 'err'); return; }
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) { toast(d.error || '重启失败', 'err'); return; }
+    toast('正在重启服务…', 'ok');
+    waitForSelfRestart(prevBootId);
+  });
+}
 function confirmShutdown() {
   document.getElementById('serviceMenu').classList.remove('is-open');
-  openConfirm('关闭 LegadoBox 服务', '关闭后需重新在 Kindle 书库点击「LegadoBox」开启。确定关闭吗？', '关闭服务', true, async () => {
+  openConfirm('关闭服务', '关闭后需重新在 Kindle 书库点击「LegadoBox」开启。确定关闭吗？', '关闭服务', true, async () => {
     await fetch('/api/shutdown', { method: 'POST' }).catch(() => {});
     stopPolling();
     S.online = false;
@@ -3453,6 +3550,9 @@ function showDropOverlay() {
   } else if (S.tab === 2) {
     titleEl.textContent = '松手导入 Legado 书源';
     subEl.textContent = '默认以「合并去重」导入 sources.json';
+  } else if (S.tab === 3 && S.mgmtTab === 'files') {
+    titleEl.textContent = '松手上传到当前目录';
+    subEl.textContent = S.filesPath ? ('/' + S.filesPath) : '/mnt/us';
   } else if (S.tab === 3) {
     titleEl.textContent = '松手上传更新包、壁纸或字体';
     subEl.textContent = '自动按文件后缀识别（.zip / .png .jpg / .ttf .otf）';
@@ -3547,7 +3647,12 @@ window.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   hideDropOverlay();
-  if (S.authenticated && e.dataTransfer?.files?.length) routeDroppedFiles(e.dataTransfer.files);
+  if (!S.authenticated) return;
+  if (S.tab === 3 && S.mgmtTab === 'files' && typeof handleFilesDrop === 'function') {
+    handleFilesDrop(e.dataTransfer);
+    return;
+  }
+  if (e.dataTransfer?.files?.length) routeDroppedFiles(e.dataTransfer.files);
 });
 
 /* Lightbox Swipe Gesture */
@@ -3583,8 +3688,8 @@ window.addEventListener('keydown', (e) => {
     closeWpCropModal();
     return;
   }
-  for (const id of ['confirmModal', 'qrModal', 'imgModal', 'srcTextModal', 'pairPinModal']) {
-    if (document.getElementById(id).classList.contains('is-open')) {
+  for (const id of ['fileNameModal', 'fileMoveModal', 'filePreviewModal', 'confirmModal', 'qrModal', 'imgModal', 'srcTextModal', 'pairPinModal']) {
+    if (document.getElementById(id)?.classList.contains('is-open')) {
       closeModal(id);
       return;
     }
@@ -3592,8 +3697,12 @@ window.addEventListener('keydown', (e) => {
   const sm = document.getElementById('serviceMenu');
   const sim = document.getElementById('srcImportMenu');
   const sbm = document.getElementById('srcBatchMenu');
+  const fmu = document.getElementById('fmUploadMenu');
+  const fmm = document.getElementById('fmMoreMenu');
+  const frm = document.getElementById('fileRowMenu');
   const anyCsel = !!document.querySelector('.csel.is-open');
-  if (sm.classList.contains('is-open') || sim.classList.contains('is-open') || sbm.classList.contains('is-open') || anyCsel) {
+  if (sm.classList.contains('is-open') || sim.classList.contains('is-open') || sbm.classList.contains('is-open')
+    || fmu?.classList.contains('is-open') || fmm?.classList.contains('is-open') || frm?.classList.contains('is-open') || anyCsel) {
     closePopovers();
     return;
   }
@@ -3676,6 +3785,7 @@ async function bootstrapApp() {
   refreshStatus();
   startPolling();
 }
+syncInitialTabVisual();
 bootstrapApp();
 
 /* LAN Sync & WebDav Config Linkage */
@@ -3810,12 +3920,6 @@ async function toggleLanSync() {
   }
 }
 
-function toggleManualPeerBox() {
-  const box = document.getElementById('syncManualBox');
-  if (!box) return;
-  box.style.display = box.style.display === 'none' ? 'flex' : 'none';
-}
-
 async function loadSyncPeers(showToast) {
   const btn = document.getElementById('syncScanBtn');
   if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
@@ -3867,7 +3971,7 @@ function renderSyncPeers() {
     } else if (p.online) {
       actionHtml = `<button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
     } else {
-      actionHtml = `<span class="chip sm">离线</span><button class="btn btn-soft btn-xs" type="button" onclick="removeManualPeer(${idx})">移除</button>`;
+      actionHtml = `<span class="chip sm">离线</span><button class="btn btn-soft btn-xs" type="button" onclick="removeKnownPeer(${idx})">移除</button>`;
     }
 
     return `<div class="sync-peer-card">
@@ -3884,33 +3988,11 @@ function renderSyncPeers() {
   }).join('');
 }
 
-async function addManualPeer() {
-  const ip = (document.getElementById('syncManualIp')?.value || '').trim();
-  const port = parseInt(document.getElementById('syncManualPort')?.value || '9527', 10) || 9527;
-  if (!ip) { toast('请输入对方 Kindle IP', 'warn'); return; }
-  try {
-    const r = await fetch('/api/sync/peers/manual', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ip, port })
-    });
-    if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || '添加失败');
-    toast(`已添加 ${d.peer?.deviceName || ip}`, 'ok');
-    document.getElementById('syncManualIp').value = '';
-    document.getElementById('syncManualBox').style.display = 'none';
-    await loadSyncPeers(false);
-  } catch (e) {
-    toast(e.message, 'err');
-  }
-}
-
-async function removeManualPeer(idx) {
+async function removeKnownPeer(idx) {
   const p = S.syncPeers?.[idx];
   if (!p?.deviceId) return;
   try {
-    const r = await fetch('/api/sync/peers/manual?deviceId=' + encodeURIComponent(p.deviceId), { method: 'DELETE' });
+    const r = await fetch('/api/sync/peers?deviceId=' + encodeURIComponent(p.deviceId), { method: 'DELETE' });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '移除失败');
@@ -4103,19 +4185,27 @@ async function saveWebdavConfig() {
   }
 }
 
-/* Management Tab 3-Way Sub-Tabs */
+/* Management Tab 4-Way Sub-Tabs */
 function setMgmtTab(name, idx) {
-  const keys = ['sync', 'media', 'system'];
+  const keys = ['sync', 'media', 'files', 'system'];
   const next = keys.includes(name) ? name : 'sync';
   const targetIdx = idx !== undefined ? idx : keys.indexOf(next);
+  if (S.mgmtTab === 'files' && next !== 'files') {
+    if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
+    if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
+  }
   S.mgmtTab = next;
   localStorage.setItem('kd_mgmt_tab', next);
+  syncFilesViewportLock();
   const ind = document.getElementById('mgmtTabInd');
   if (ind) ind.style.transform = `translateX(${targetIdx * 100}%)`;
   document.querySelectorAll('#mgmtTabSeg button').forEach((b, i) => b.classList.toggle('active', i === targetIdx));
   keys.forEach(k => {
     document.getElementById('mgmtPane_' + k)?.classList.toggle('is-active', k === next);
   });
+  if (next === 'files' && typeof loadFilesDir === 'function') {
+    loadFilesDir(S.filesPath || '', false);
+  }
 }
 
 function openMgmtTab(name) {

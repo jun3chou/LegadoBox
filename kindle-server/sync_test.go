@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -450,11 +452,18 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 	isLegadoRunningFn = func() bool { return false }
 	defer func() { isLegadoRunningFn = origRunning }()
 
+	var discoveredPeers []DiscoveredPeer
 	origDiscover := discoverLANPeersFn
 	discoverLANPeersFn = func(_ int, _ string, _ time.Duration) ([]DiscoveredPeer, error) {
-		return nil, nil
+		return append([]DiscoveredPeer(nil), discoveredPeers...), nil
 	}
 	defer func() { discoverLANPeersFn = origDiscover }()
+
+	origSubnet := discoverSubnetPeersFn
+	discoverSubnetPeersFn = func(_ context.Context, _ int, _ string) ([]DiscoveredPeer, error) {
+		return nil, nil
+	}
+	defer func() { discoverSubnetPeersFn = origSubnet }()
 
 	origSerial := deviceSerialFn
 	defer func() { deviceSerialFn = origSerial }()
@@ -491,12 +500,35 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 	pB, _ := strconv.Atoi(uB.Port())
 	appB.port = pB
 
-	addManualB, _ := json.Marshal(map[string]any{"ip": uB.Hostname(), "port": pB})
-	respAddB, err := http.Post(tsA.URL+"/api/sync/peers/manual", "application/json", bytes.NewReader(addManualB))
-	if err != nil || respAddB.StatusCode != http.StatusOK {
-		t.Fatalf("add manual no-PIN peer B failed: err=%v status=%v", err, respAddB)
+	// Manual endpoint must be removed (404).
+	respRemoved, err := http.Post(tsA.URL+"/api/sync/peers/manual", "application/json", strings.NewReader(`{"ip":"127.0.0.1","port":9527}`))
+	if err != nil {
+		t.Fatal(err)
 	}
-	respAddB.Body.Close()
+	respRemoved.Body.Close()
+	if respRemoved.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /api/sync/peers/manual, got %d", respRemoved.StatusCode)
+	}
+
+	// Auto-discovery finds Kindle B via LAN scan.
+	peerB := appB.buildSelfPeerInfo()
+	peerB.IP = uB.Hostname()
+	peerB.Port = pB
+	discoveredPeers = []DiscoveredPeer{peerB}
+
+	respPeers, err := http.Get(tsA.URL + "/api/sync/peers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var peersRes struct {
+		OK    bool       `json:"ok"`
+		Peers []PeerView `json:"peers"`
+	}
+	_ = json.NewDecoder(respPeers.Body).Decode(&peersRes)
+	respPeers.Body.Close()
+	if respPeers.StatusCode != http.StatusOK || !peersRes.OK || len(peersRes.Peers) != 1 || peersRes.Peers[0].DeviceID != appB.getDeviceID() || !peersRes.Peers[0].Online {
+		t.Fatalf("expected auto-discovered online Kindle B, got status=%d %+v", respPeers.StatusCode, peersRes)
+	}
 
 	// Sync A <-> B directly without any PIN or sync key!
 	respSyncB, err := http.Post(tsA.URL+"/api/sync/run", "application/json", strings.NewReader(`{}`))
@@ -574,6 +606,22 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 	}
 	if gotDAV, _, exists, _ := appC.readWebDavLocalFile("kindle-legado/library_v1/book1.json"); !exists || string(gotDAV) != `{"chapter":5,"offset":42}` {
 		t.Fatalf("expected WebDAV synced to Kindle C, exists=%v body=%q", exists, string(gotDAV))
+	}
+
+	// DELETE /api/sync/peers removes a known peer cleanly.
+	delReq, _ := http.NewRequest(http.MethodDelete, tsA.URL+"/api/sync/peers?deviceId="+url.QueryEscape(appC.getDeviceID()), nil)
+	respDel, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respDel.Body.Close()
+	if respDel.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 deleting known peer, got %d", respDel.StatusCode)
+	}
+	for _, kp := range appA.listKnownPeers() {
+		if kp.DeviceID == appC.getDeviceID() {
+			t.Fatalf("expected Kindle C removed from knownPeers, still present: %+v", kp)
+		}
 	}
 }
 
@@ -814,5 +862,230 @@ func TestParseKindleReginfoDeviceNameAndDisplay(t *testing.T) {
 	nativeName = ""
 	if got := app.displayDeviceName(); !strings.HasSuffix(got, " · B09A") || got == " · B09A" {
 		t.Fatalf("expected fallback ending with \" · B09A\", got %q", got)
+	}
+}
+
+func TestUDPDiscoveryViaListenerSocket(t *testing.T) {
+	origSerial := deviceSerialFn
+	defer func() { deviceSerialFn = origSerial }()
+
+	deviceSerialFn = func() string { return "UDP_LISTENER_AAAA" }
+	appA := newTestAppNoPin(t.TempDir(), 9527, "daemon", "KindleA", 0)
+	pcA, err := startDiscoveryListener("127.0.0.1:0", appA)
+	if err != nil {
+		t.Fatalf("startDiscoveryListener A: %v", err)
+	}
+	defer pcA.Close()
+
+	deviceSerialFn = func() string { return "UDP_LISTENER_BBBB" }
+	appB := newTestAppNoPin(t.TempDir(), 9527, "daemon", "KindleB", 0)
+	pcB, err := startDiscoveryListener("127.0.0.1:0", appB)
+	if err != nil {
+		t.Fatalf("startDiscoveryListener B: %v", err)
+	}
+	defer pcB.Close()
+
+	portA := pcA.LocalAddr().(*net.UDPAddr).Port
+	portB := pcB.LocalAddr().(*net.UDPAddr).Port
+
+	peers, err := appA.discoverUDPViaTargets([]net.IP{net.IPv4(127, 0, 0, 1)}, nil, portB, 1200*time.Millisecond)
+	if err != nil {
+		t.Fatalf("discoverUDPViaTargets B: %v", err)
+	}
+	if len(peers) != 1 || peers[0].DeviceID != appB.getDeviceID() || peers[0].IP != "127.0.0.1" {
+		t.Fatalf("expected to discover KindleB via listener socket, got %+v", peers)
+	}
+
+	selfPeers, err := appA.discoverUDPViaTargets([]net.IP{net.IPv4(127, 0, 0, 1)}, nil, portA, 300*time.Millisecond)
+	if err != nil {
+		t.Fatalf("discoverUDPViaTargets self: %v", err)
+	}
+	if len(selfPeers) != 0 {
+		t.Fatalf("expected self probe to be filtered out, got %+v", selfPeers)
+	}
+}
+
+func TestDiscoverSubnetPeersTCP(t *testing.T) {
+	origSerial := deviceSerialFn
+	defer func() { deviceSerialFn = origSerial }()
+
+	deviceSerialFn = func() string { return "SUBNET_SCAN_AAAA" }
+	appA := newTestAppNoPin(t.TempDir(), 0, "daemon", "KindleA", 0)
+
+	deviceSerialFn = func() string { return "SUBNET_SCAN_BBBB" }
+	appB := newTestAppNoPin(t.TempDir(), 0, "daemon", "KindleB", 0)
+	tsB := httptest.NewServer(appB.routes())
+	defer tsB.Close()
+	uB, _ := url.Parse(tsB.URL)
+	pB, _ := strconv.Atoi(uB.Port())
+	appB.port = pB
+
+	origTargetsFn := subnetScanTargetsFn
+	subnetScanTargetsFn = func() []string { return []string{"127.0.0.1"} }
+	defer func() { subnetScanTargetsFn = origTargetsFn }()
+
+	peers, err := DiscoverSubnetPeersTCP(context.Background(), pB, appA.getDeviceID())
+	if err != nil {
+		t.Fatalf("DiscoverSubnetPeersTCP: %v", err)
+	}
+	if len(peers) != 1 || peers[0].DeviceID != appB.getDeviceID() || peers[0].IP != "127.0.0.1" || peers[0].Port != pB {
+		t.Fatalf("expected KindleB from TCP subnet scan, got %+v", peers)
+	}
+
+	selfPeers, err := DiscoverSubnetPeersTCP(context.Background(), pB, appB.getDeviceID())
+	if err != nil {
+		t.Fatalf("DiscoverSubnetPeersTCP self: %v", err)
+	}
+	if len(selfPeers) != 0 {
+		t.Fatalf("expected self filtered from TCP subnet scan, got %+v", selfPeers)
+	}
+}
+
+func TestParseARPNeighborsAndExpandSubnet(t *testing.T) {
+	arpSample := `IP address       HW type     Flags       HW address            Mask     Device
+192.168.0.1      0x1         0x2         aa:bb:cc:dd:ee:01     *        wlan0
+192.168.0.102    0x1         0x2         aa:bb:cc:dd:ee:02     *        wlan0
+192.168.0.103    0x1         0x2         aa:bb:cc:dd:ee:03     *        wlan0
+192.168.0.104    0x1         0x0         00:00:00:00:00:00     *        wlan0
+192.168.0.105    0x1         0x2         00:00:00:00:00:00     *        wlan0
+192.168.15.2     0x1         0x2         aa:bb:cc:dd:ee:04     *        usb0
+8.8.8.8          0x1         0x2         aa:bb:cc:dd:ee:05     *        wlan0
+192.168.0.102    0x1         0x2         aa:bb:cc:dd:ee:02     *        wlan0
+`
+	local := map[string]bool{"192.168.0.103": true}
+	arpGot := parseARPNeighbors([]byte(arpSample), local, "wlan0")
+	wantARP := []string{"192.168.0.1", "192.168.0.102"}
+	if strings.Join(arpGot, ",") != strings.Join(wantARP, ",") {
+		t.Fatalf("parseARPNeighbors = %v, want %v", arpGot, wantARP)
+	}
+
+	_, net24, _ := net.ParseCIDR("192.168.0.103/24")
+	net24.IP = net.ParseIP("192.168.0.103").To4()
+	hosts24 := expandSubnetHosts(net24, local)
+	if len(hosts24) != 253 || hosts24[0] != "192.168.0.1" || hosts24[len(hosts24)-1] != "192.168.0.254" {
+		t.Fatalf("unexpected /24 hosts: len=%d first=%q last=%q", len(hosts24), hosts24[0], hosts24[len(hosts24)-1])
+	}
+
+	_, net29, _ := net.ParseCIDR("192.168.1.10/29")
+	net29.IP = net.ParseIP("192.168.1.10").To4()
+	hosts29 := expandSubnetHosts(net29, map[string]bool{"192.168.1.10": true})
+	want29 := "192.168.1.9,192.168.1.11,192.168.1.12,192.168.1.13,192.168.1.14"
+	if strings.Join(hosts29, ",") != want29 {
+		t.Fatalf("unexpected /29 hosts: %v", hosts29)
+	}
+
+	_, net16, _ := net.ParseCIDR("10.20.30.40/16")
+	net16.IP = net.ParseIP("10.20.30.40").To4()
+	hosts16 := expandSubnetHosts(net16, map[string]bool{"10.20.30.40": true})
+	if len(hosts16) != 253 || hosts16[0] != "10.20.30.1" || hosts16[len(hosts16)-1] != "10.20.30.254" {
+		t.Fatalf("unexpected clamped /16 hosts: len=%d first=%q last=%q", len(hosts16), hosts16[0], hosts16[len(hosts16)-1])
+	}
+}
+
+func TestWebUIRemovedManualPeer(t *testing.T) {
+	idxBytes, err := webAssetsFS.ReadFile("web/index.html")
+	if err != nil {
+		t.Fatalf("read web/index.html: %v", err)
+	}
+	appBytes, err := webAssetsFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read web/app.js: %v", err)
+	}
+	idx := string(idxBytes)
+	js := string(appBytes)
+
+	for _, forbidden := range []string{"syncManualBox", "toggleManualPeerBox", "addManualPeer", "/api/sync/peers/manual", "removeManualPeer"} {
+		if strings.Contains(idx, forbidden) {
+			t.Errorf("web/index.html still contains %q", forbidden)
+		}
+		if strings.Contains(js, forbidden) {
+			t.Errorf("web/app.js still contains %q", forbidden)
+		}
+	}
+	if !strings.Contains(js, "removeKnownPeer") || !strings.Contains(js, "/api/sync/peers?deviceId=") {
+		t.Errorf("web/app.js missing removeKnownPeer / DELETE /api/sync/peers?deviceId=")
+	}
+}
+
+func TestReadingLedgerReclassifyExtraSecOnCommaFix(t *testing.T) {
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "SERIAL_KARA_0001" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	now := time.Date(2026, 12, 7, 12, 16, 0, 0, time.Local)
+	d2 := now.AddDate(0, 0, -2).Format("20060102")
+	d1 := now.AddDate(0, 0, -1).Format("20060102")
+	d0 := now.Format("20060102")
+
+	v2Text := fmt.Sprintf("1 5638\n%s 1800\n%s 1600\n%s 2238\nyears\n2026 5638\nbooks\nb1 5638 \"卡拉马佐夫兄弟（套装上下册）\"\t%s:1800,%s:1600,%s:2238\n",
+		d2, d1, d0, d2, d1, d0)
+	setupKindleData(t, root,
+		`[{"id":"b1","name":"卡拉马佐夫兄弟（套装上下册）","source":"local-book","bookUrl":"local://hash_kara","lastOpened":200}]`,
+		v2Text,
+	)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "KindleA", 0)
+	selfID := app.getDeviceID()
+	const canon = "local://hash_kara"
+
+	// Simulate an older ledger created before comma-separated book daily entries were parsed:
+	// all 5638s lived in ExtraSec with empty Daily.
+	seedLedger := ReadingLedger{
+		Version:  1,
+		Revision: 1,
+		Devices: map[string]*DeviceReadingContrib{
+			selfID: {
+				DeviceID: selfID,
+				Daily:    map[string]int64{d2: 1800, d1: 1600, d0: 2238},
+				Books: map[string]*BookTimeContrib{
+					canon: {
+						Key:        canon,
+						LastBookID: "b1",
+						Name:       "卡拉马佐夫兄弟（套装上下册）",
+						ExtraSec:   5638,
+						Daily:      map[string]int64{},
+					},
+				},
+			},
+		},
+		LastObserved: &ReadingSnapshot{
+			TotalSec: 5638,
+			Daily:    map[string]int64{d2: 1800, d1: 1600, d0: 2238},
+			Books: map[string]*BookTimeContrib{
+				canon: {
+					Key:        canon,
+					LastBookID: "b1",
+					Name:       "卡拉马佐夫兄弟（套装上下册）",
+					ExtraSec:   5638,
+					Daily:      map[string]int64{},
+				},
+			},
+		},
+	}
+	if err := saveReadingLedger(root, seedLedger); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.IngestLocalReadingTime(); err != nil {
+		t.Fatalf("IngestLocalReadingTime: %v", err)
+	}
+
+	ledger := loadReadingLedger(root)
+	bk := ledger.Devices[selfID].Books[canon]
+	if bk == nil || bk.ExtraSec != 0 || sumDailyMap(bk.Daily) != 5638 {
+		t.Fatalf("expected ExtraSec reclassified to 0 and daily=5638, got %+v", bk)
+	}
+
+	mergedDoc := app.buildMergedReadingV2(ledger)
+	stats, ok := parseReadingStatsV2(FormatReadingTimeV2(mergedDoc), ReadLegadoShelf(root), now)
+	if !ok {
+		t.Fatal("parseReadingStatsV2 failed on merged doc")
+	}
+	if stats.TotalSec != 5638 || len(stats.TopBooksRecent) != 1 {
+		t.Fatalf("expected TotalSec=5638 and 1 recent book, got total=%d recent=%+v", stats.TotalSec, stats.TopBooksRecent)
+	}
+	if stats.TopBooksRecent[0].TotalSec != 5638 || stats.TopBooksRecent[0].RecentSec != 5638 {
+		t.Fatalf("expected TotalSec=5638 and RecentSec=5638 without double-counting, got %+v", stats.TopBooksRecent[0])
 	}
 }

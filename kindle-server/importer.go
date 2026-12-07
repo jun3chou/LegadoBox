@@ -28,7 +28,20 @@ type ImportResult struct {
 	Items          []ImportBookOutcome `json:"items,omitempty"`
 }
 
-var runLocalBookImportFn = platformImportLocalBooks
+type SourceImportResult struct {
+	AutoImported   bool   `json:"autoImported"`
+	ImportedCount  int    `json:"importedCount,omitempty"`
+	UpdatedCount   int    `json:"updatedCount,omitempty"`
+	SkippedCount   int    `json:"skippedCount,omitempty"`
+	TotalCount     int    `json:"totalCount,omitempty"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+}
+
+var (
+	runLocalBookImportFn   = platformImportLocalBooks
+	runBookSourcesImportFn = platformImportBookSources
+)
 
 func (a *App) runAutoImport() ImportResult {
 	if !a.opMu.TryLock() {
@@ -43,6 +56,17 @@ func (a *App) runAutoImport() ImportResult {
 		cleanupImportedInboxBooks(a.root)
 	}
 	return res
+}
+
+func (a *App) runAutoImportSources() SourceImportResult {
+	if !a.opMu.TryLock() {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "后台正忙（正在更新或导入），书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入",
+		}
+	}
+	defer a.opMu.Unlock()
+	return runBookSourcesImportFn(a.root)
 }
 
 func sha256FileHex(p string) (string, error) {
@@ -117,10 +141,10 @@ func readStatInt(m map[string]any, keys ...string) int {
 	return 0
 }
 
-func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResult, error) {
+func extractWorkerResponseJSON(rawStdout []byte) (string, map[string]any, map[string]any, error) {
 	trimmed := bytes.TrimSpace(rawStdout)
 	if len(trimmed) == 0 {
-		return ImportResult{}, fmt.Errorf("worker returned empty stdout")
+		return "", nil, nil, fmt.Errorf("worker returned empty stdout")
 	}
 	// Take last non-empty line in case worker prints diagnostics first.
 	lines := strings.Split(string(trimmed), "\n")
@@ -133,30 +157,41 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 		}
 	}
 	if jsonLine == "" {
-		return ImportResult{}, fmt.Errorf("unexpected worker output: %s", truncateStr(string(trimmed), 160))
+		return "", nil, nil, fmt.Errorf("unexpected worker output: %s", truncateStr(string(trimmed), 160))
 	}
 
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(jsonLine), &obj); err != nil {
-		return ImportResult{}, fmt.Errorf("invalid worker JSON: %w", err)
+		return "", nil, nil, fmt.Errorf("invalid worker JSON: %w", err)
 	}
 	if errStr, ok := obj["error"].(string); ok && strings.TrimSpace(errStr) != "" {
-		return ImportResult{Detail: jsonLine}, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
+		return jsonLine, obj, nil, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
 	}
 	if okVal, hasOK := obj["ok"].(bool); hasOK && !okVal {
 		msg, _ := obj["message"].(string)
 		if msg == "" {
 			msg = "worker ok=false"
 		}
-		return ImportResult{Detail: jsonLine}, fmt.Errorf("%s", msg)
+		return jsonLine, obj, nil, fmt.Errorf("%s", msg)
 	}
 
 	stats := obj
 	if resMap, ok := obj["result"].(map[string]any); ok && resMap != nil {
 		if errStr, ok := resMap["error"].(string); ok && strings.TrimSpace(errStr) != "" {
-			return ImportResult{Detail: jsonLine}, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
+			return jsonLine, obj, nil, fmt.Errorf("worker error: %s", strings.TrimSpace(errStr))
 		}
 		stats = resMap
+	}
+	return jsonLine, obj, stats, nil
+}
+
+func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResult, error) {
+	jsonLine, obj, stats, err := extractWorkerResponseJSON(rawStdout)
+	if err != nil {
+		if jsonLine != "" {
+			return ImportResult{Detail: jsonLine}, err
+		}
+		return ImportResult{}, err
 	}
 
 	added := readStatInt(stats, "added", "imported", "importedCount", "count")
@@ -178,7 +213,7 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 			FailedCount:    failed,
 			Detail:         jsonLine,
 			Items:          items,
-		}, fmt.Errorf("自动解析有 %d 本失败，文件已保留在待导入书箱，请在开源阅读手动点击「导入 → USB 导入」", failed)
+		}, fmt.Errorf("自动解析有 %d 本失败（开源阅读未返回具体原因），文件已保留在待导入书箱", failed)
 	}
 	if pendingBefore > 0 && added == 0 && unchanged == 0 {
 		return ImportResult{
@@ -197,67 +232,116 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 	}, nil
 }
 
+func parseWorkerSourcesImportResponse(rawStdout []byte) (SourceImportResult, error) {
+	jsonLine, _, stats, err := extractWorkerResponseJSON(rawStdout)
+	if err != nil {
+		if jsonLine != "" {
+			return SourceImportResult{Detail: jsonLine}, err
+		}
+		return SourceImportResult{}, err
+	}
+	return SourceImportResult{
+		AutoImported:  true,
+		ImportedCount: readStatInt(stats, "imported", "added", "importedCount"),
+		UpdatedCount:  readStatInt(stats, "updated", "updatedCount"),
+		SkippedCount:  readStatInt(stats, "skipped", "skippedCount"),
+		TotalCount:    readStatInt(stats, "total", "count"),
+		Detail:        jsonLine,
+	}, nil
+}
+
 func extractWorkerImportItems(stats, rootObj map[string]any) []ImportBookOutcome {
-	var rawList []any
-	for _, src := range []map[string]any{stats, rootObj} {
-		if src == nil {
-			continue
-		}
-		for _, key := range []string{"items", "results", "books"} {
-			if arr, ok := src[key].([]any); ok && len(arr) > 0 {
-				rawList = arr
-				break
-			}
-		}
-		if len(rawList) > 0 {
-			break
-		}
-	}
-	if len(rawList) == 0 {
-		return nil
-	}
 	var out []ImportBookOutcome
-	for _, el := range rawList {
-		m, ok := el.(map[string]any)
-		if !ok || m == nil {
-			continue
-		}
-		var name string
-		for _, nk := range []string{"name", "fileName", "filename", "file", "title"} {
-			if s, _ := m[nk].(string); strings.TrimSpace(s) != "" {
-				name = strings.TrimSpace(s)
-				break
-			}
-		}
-		var status string
-		for _, sk := range []string{"status", "state", "result"} {
-			if s, _ := m[sk].(string); strings.TrimSpace(s) != "" {
-				status = strings.ToLower(strings.TrimSpace(s))
-				break
-			}
-		}
-		var reason string
-		for _, rk := range []string{"reason", "error", "message"} {
-			if s, _ := m[rk].(string); strings.TrimSpace(s) != "" {
-				reason = strings.TrimSpace(s)
-				break
-			}
-		}
-		if status == "" {
-			if reason != "" {
-				status = "failed"
-			} else {
-				status = "imported"
-			}
-		}
+	seen := make(map[string]bool)
+	sources := []map[string]any{stats}
+	if rootObj != nil {
+		sources = append(sources, rootObj)
+	}
+
+	addOutcome := func(name, status, reason string) {
 		if name == "" && reason == "" {
-			continue
+			return
 		}
+		k := status + "\x00" + name + "\x00" + reason
+		if seen[k] {
+			return
+		}
+		seen[k] = true
 		out = append(out, ImportBookOutcome{
 			Name:   name,
 			Status: status,
 			Reason: reason,
 		})
+	}
+
+	keys := []string{"items", "results", "books", "errors", "failures"}
+	for _, src := range sources {
+		if src == nil {
+			continue
+		}
+		for _, key := range keys {
+			arr, ok := src[key].([]any)
+			if !ok || len(arr) == 0 {
+				continue
+			}
+			isErrList := key == "errors" || key == "failures"
+			for _, el := range arr {
+				if s, ok := el.(string); ok {
+					s = strings.TrimSpace(s)
+					if s == "" {
+						continue
+					}
+					var name, reason string
+					if idx := strings.Index(s, ": "); idx > 0 {
+						prefix := strings.TrimSpace(s[:idx])
+						rest := strings.TrimSpace(s[idx+2:])
+						if rest != "" && strings.Contains(prefix, ".") && !strings.ContainsAny(prefix, "\r\n") {
+							name = prefix
+							reason = rest
+						} else {
+							reason = s
+						}
+					} else {
+						reason = s
+					}
+					addOutcome(name, "failed", reason)
+					continue
+				}
+				m, ok := el.(map[string]any)
+				if !ok || m == nil {
+					continue
+				}
+				var name string
+				for _, nk := range []string{"name", "fileName", "filename", "file", "title", "path"} {
+					if s, _ := m[nk].(string); strings.TrimSpace(s) != "" {
+						name = strings.TrimSpace(s)
+						break
+					}
+				}
+				var status string
+				for _, sk := range []string{"status", "state", "result"} {
+					if s, _ := m[sk].(string); strings.TrimSpace(s) != "" {
+						status = strings.ToLower(strings.TrimSpace(s))
+						break
+					}
+				}
+				var reason string
+				for _, rk := range []string{"reason", "error", "message"} {
+					if s, _ := m[rk].(string); strings.TrimSpace(s) != "" {
+						reason = strings.TrimSpace(s)
+						break
+					}
+				}
+				if status == "" {
+					if isErrList || reason != "" {
+						status = "failed"
+					} else {
+						status = "imported"
+					}
+				}
+				addOutcome(name, status, reason)
+			}
+		}
 	}
 	return out
 }
@@ -268,4 +352,157 @@ func truncateStr(s string, max int) string {
 		return s
 	}
 	return s[:max] + "..."
+}
+
+func isLegadoProcess(comm, cmd, exe string) bool {
+	if strings.Contains(cmd, "legado-box-worker-bin") || strings.Contains(exe, "legado-box-worker-bin") {
+		return false
+	}
+	if comm == "kindle-legado" || comm == "kindle-worker" || comm == "kindle-mobi" || comm == "kindle-pages" {
+		return true
+	}
+	return strings.Contains(cmd, "/kindle-legado/bin/") ||
+		strings.Contains(cmd, "kindle-legado/start.sh") ||
+		strings.Contains(cmd, "kindle-worker") ||
+		strings.Contains(cmd, "kindle-mobi") ||
+		strings.Contains(cmd, "kindle-pages")
+}
+
+func humanizeImportError(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	switch {
+	case strings.Contains(low, "encrypted epub"):
+		return "检测到加密 EPUB（含 DRM 或残留 META-INF/encryption.xml）"
+	case strings.Contains(low, "invalid epub image path"):
+		return "EPUB 图片路径非法（含 : * 等特殊字符）"
+	case strings.Contains(low, "oversized epub"):
+		return "EPUB 体积超出解析上限"
+	case strings.Contains(low, "epub index is too large"):
+		return "EPUB 索引过大"
+	case strings.Contains(low, "unsupported epub image"), strings.Contains(low, "not a supported raster member"):
+		return "EPUB 包含不支持的图片格式"
+	case strings.Contains(low, "invalid epub encoding"):
+		return "EPUB 编码无效"
+	case strings.Contains(low, "signal: killed"):
+		return "解析进程被系统终止（可能因大文件内存不足）"
+	case strings.Contains(low, "context deadline exceeded"):
+		return "解析超时"
+	case strings.Contains(low, "chapter content exceeds"):
+		return "单章正文超出大小限制"
+	case strings.Contains(low, "too many epub members"):
+		return "EPUB 内部文件数超出上限"
+	case strings.Contains(low, "manifest is too large"):
+		return "EPUB 清单超出大小限制"
+	case strings.Contains(low, "dtd"):
+		return "EPUB XML 包含不受支持的 DTD 声明"
+	case strings.Contains(low, "invalid epub xml"):
+		return "EPUB XML 结构异常"
+	case strings.Contains(low, "missing ncx"):
+		return "EPUB 缺少有效的 NCX 目录"
+	default:
+		return truncateStr(s, 140)
+	}
+}
+
+func extractImportErrorText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}") {
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(s), &obj); err == nil && obj != nil {
+			sources := []map[string]any{obj}
+			if resMap, ok := obj["result"].(map[string]any); ok && resMap != nil {
+				sources = append([]map[string]any{resMap}, sources...)
+			}
+			for _, m := range sources {
+				for _, k := range []string{"error", "message", "reason"} {
+					if v, _ := m[k].(string); strings.TrimSpace(v) != "" {
+						return strings.TrimSpace(v)
+					}
+				}
+			}
+			return ""
+		}
+	}
+	s = strings.TrimSpace(strings.TrimPrefix(s, "worker error:"))
+	if s == "worker ok=false" {
+		return ""
+	}
+	return s
+}
+
+func formatImportFailureReason(baseMsg, detail string, items []ImportBookOutcome) string {
+	var itemMsgs []string
+	for _, it := range items {
+		if strings.ToLower(strings.TrimSpace(it.Status)) != "failed" {
+			continue
+		}
+		hr := humanizeImportError(it.Reason)
+		if hr == "" {
+			continue
+		}
+		if name := strings.TrimSpace(it.Name); name != "" {
+			itemMsgs = append(itemMsgs, name+": "+hr)
+		} else {
+			itemMsgs = append(itemMsgs, hr)
+		}
+	}
+	if len(itemMsgs) == 0 {
+		for _, it := range items {
+			hr := humanizeImportError(it.Reason)
+			if hr == "" {
+				continue
+			}
+			if name := strings.TrimSpace(it.Name); name != "" {
+				itemMsgs = append(itemMsgs, name+": "+hr)
+			} else {
+				itemMsgs = append(itemMsgs, hr)
+			}
+		}
+	}
+	if len(itemMsgs) > 0 {
+		summary := itemMsgs[0]
+		if len(itemMsgs) == 2 {
+			summary = strings.Join(itemMsgs, "；")
+		} else if len(itemMsgs) > 2 {
+			summary = fmt.Sprintf("%s；%s 等 %d 本", itemMsgs[0], itemMsgs[1], len(itemMsgs))
+		}
+		return fmt.Sprintf("自动解析失败：%s，文件已保留在待导入书箱", summary)
+	}
+	if extracted := extractImportErrorText(detail); extracted != "" {
+		return fmt.Sprintf("自动解析失败：%s，文件已保留在待导入书箱", humanizeImportError(extracted))
+	}
+	return baseMsg
+}
+
+func formatSourceImportFailureReason(defaultMsg, detail string) string {
+	msg := extractImportErrorText(detail)
+	if msg == "" {
+		msg = strings.TrimSpace(detail)
+	}
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "source_import_too_large"), strings.Contains(low, "exceeds 16 mib"):
+		return "书源超过 16 MiB 上限，自动入库失败，书源已保存到 inbox/sources.json"
+	case strings.Contains(low, "source_import_empty"), strings.Contains(low, "no valid book source"):
+		return "未检测到有效书源条目，书源已保存到 inbox/sources.json，请检查后重试或手动导入"
+	case strings.Contains(low, "source_import_encoding"), strings.Contains(low, "invalid utf-8"), strings.Contains(low, "utf-16"):
+		return "书源编码格式不被支持（需 UTF-8 或 UTF-16），书源已保存到 inbox/sources.json"
+	case strings.Contains(low, "source_import_json"), strings.Contains(low, "source_import_format"), strings.Contains(low, "expected a book source"):
+		return "书源 JSON 结构不被开源阅读识别，已在 inbox/sources.json 保留"
+	case strings.Contains(low, "source_import_missing"), strings.Contains(low, "was not found"):
+		return "未找到 inbox/sources.json，请先保存或上传书源后再试"
+	case strings.Contains(low, "context deadline exceeded"), strings.Contains(low, "timeout"):
+		return "自动入库超时，书源已保存到 inbox/sources.json，请在开源阅读「搜书 → 书源管理 → 导入书源」手动导入"
+	case strings.Contains(low, "signal: killed"):
+		return "解析进程被系统终止（可能因书源过大内存不足），书源已保存到 inbox/sources.json"
+	default:
+		return defaultMsg
+	}
 }

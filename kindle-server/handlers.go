@@ -18,12 +18,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 type StatusResponse struct {
 	OK                  bool       `json:"ok"`
 	Version             string     `json:"version"`
+	BootID              string     `json:"bootId,omitempty"`
 	DeviceName          string     `json:"deviceName"`
 	Port                int        `json:"port"`
 	LegadoVersion       string     `json:"legadoVersion"`
@@ -104,6 +106,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/webdav-config", a.requireAuth(a.handleWebDavConfig))
 	mux.HandleFunc("/api/sources", a.requireAuth(a.handleSources))
 	mux.HandleFunc("/api/sources/batch", a.requireAuth(a.handleSourcesBatch))
+	mux.HandleFunc("/api/sources/import", a.requireAuth(a.handleSourcesImport))
 	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
 	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
 	mux.HandleFunc("/api/backup-data", a.requireAuth(a.handleBackupData))
@@ -111,9 +114,18 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
 	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
+	mux.HandleFunc("/api/files", a.requireAuth(a.handleFilesList))
+	mux.HandleFunc("/api/files/mkdir", a.requireAuth(a.handleFilesMkdir))
+	mux.HandleFunc("/api/files/upload", a.requireAuth(a.handleFilesUpload))
+	mux.HandleFunc("/api/files/download", a.requireAuth(a.handleFilesDownload))
+	mux.HandleFunc("/api/files/preview", a.requireAuth(a.handleFilesPreview))
+	mux.HandleFunc("/api/files/rename", a.requireAuth(a.handleFilesRename))
+	mux.HandleFunc("/api/files/move", a.requireAuth(a.handleFilesMove))
+	mux.HandleFunc("/api/files/delete", a.requireAuth(a.handleFilesDelete))
 	mux.HandleFunc("/api/self-update/check", a.requireAuth(a.handleSelfUpdateCheck))
 	mux.HandleFunc("/api/self-update", a.requireAuth(a.handleSelfUpdateUpload))
 	mux.HandleFunc("/api/self-update/remote", a.requireAuth(a.handleSelfUpdateRemote))
+	mux.HandleFunc("/api/restart", a.requireAuth(a.handleRestart))
 	mux.HandleFunc("/api/shutdown", a.requireAuth(a.handleShutdown))
 
 	mux.HandleFunc("/webdav", a.handleWebDav)
@@ -126,10 +138,38 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/sync/config", a.requireAuth(a.handleSyncConfig))
 	mux.HandleFunc("/api/sync/apply-legado-webdav", a.requireAuth(a.handleApplyLegadoWebDav))
 	mux.HandleFunc("/api/sync/peers", a.requireAuth(a.handleSyncPeers))
-	mux.HandleFunc("/api/sync/peers/manual", a.requireAuth(a.handleSyncManualPeer))
 	mux.HandleFunc("/api/sync/peers/pair", a.requireAuth(a.handleSyncPairPeer))
 	mux.HandleFunc("/api/sync/run", a.requireAuth(a.handleSyncRun))
 	return gzipMiddleware(mux)
+}
+
+var (
+	webAssetMetaOnce  sync.Once
+	webIndexVersioned []byte
+	webAssetHashes    map[string]string
+)
+
+func initWebAssets() {
+	webAssetMetaOnce.Do(func() {
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "files.js"}
+		hashes := make(map[string]string, len(names))
+		for _, name := range names {
+			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
+				sum := sha256.Sum256(b)
+				hashes[name] = fmt.Sprintf("%x", sum[:6])
+			}
+		}
+		webAssetHashes = hashes
+		if idx, err := webAssetsFS.ReadFile("web/index.html"); err == nil {
+			s := string(idx)
+			for _, name := range names {
+				if h := hashes[name]; h != "" {
+					s = strings.ReplaceAll(s, `"/assets/`+name+`"`, `"/assets/`+name+`?v=`+h+`"`)
+				}
+			}
+			webIndexVersioned = []byte(s)
+		}
+	})
 }
 
 func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
@@ -138,14 +178,14 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.touchActivity()
-	data, err := webAssetsFS.ReadFile("web/index.html")
-	if err != nil {
+	initWebAssets()
+	if len(webIndexVersioned) == 0 {
 		http.Error(w, "missing web/index.html", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(data)
+	_, _ = w.Write(webIndexVersioned)
 }
 
 func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
@@ -153,12 +193,13 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	initWebAssets()
 	name := strings.TrimPrefix(r.URL.Path, "/assets/")
 	var ct string
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "files.js":
 		ct = "application/javascript; charset=utf-8"
 	default:
 		http.NotFound(w, r)
@@ -172,7 +213,11 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	sum := sha256.Sum256(data)
 	etag := fmt.Sprintf(`"%s-%x"`, AppVersion, sum[:8])
 	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	if h := webAssetHashes[name]; h != "" && r.URL.Query().Get("v") == h {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 	w.Header().Set("ETag", etag)
 	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm == etag || inm == "W/"+etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -272,14 +317,15 @@ func (a *App) handleShowQR(w http.ResponseWriter, r *http.Request) {
 		ip = strings.Split(r.Host, ":")[0]
 	}
 	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	pngBytes, err := RenderQRCardPNGWithPin(urlStr, "", a.currentPin())
+	pin := a.currentPin()
+	pngBytes, err := RenderQRCardPNGWithPin(urlStr, "", pin)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	qrPath := "/tmp/legado-box-qr.png"
 	if err := os.WriteFile(qrPath, pngBytes, 0o644); err == nil {
-		platformShowQR(qrPath, urlStr)
+		platformShowQR(qrPath, urlStr, pin)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": urlStr})
 }
@@ -1055,20 +1101,24 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.invalidateStatusCache()
+		imp := a.runAutoImportSources()
 		info, _ := os.Stat(sourcesPath)
 		sz := int64(0)
 		if info != nil {
 			sz = info.Size()
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"mode":        mode,
-			"added":       added,
-			"updated":     updated,
-			"skipped":     skipped,
-			"total":       len(finalList),
-			"size":        sz,
-			"sizeWarning": sourceSizeWarning(sz),
+			"ok":             true,
+			"mode":           mode,
+			"added":          added,
+			"updated":        updated,
+			"skipped":        skipped,
+			"total":          len(finalList),
+			"size":           sz,
+			"sizeWarning":    sourceSizeWarning(sz),
+			"autoImported":   imp.AutoImported,
+			"workerImport":   imp,
+			"fallbackReason": imp.FallbackReason,
 		})
 	case http.MethodPatch:
 		a.touchActivity()
@@ -1115,12 +1165,15 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.invalidateStatusCache()
+		imp := a.runAutoImportSources()
 		u, _ := list[pos]["bookSourceUrl"].(string)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"index":   pos,
-			"url":     strings.TrimSpace(u),
-			"enabled": req.Enabled,
+			"ok":             true,
+			"index":          pos,
+			"url":            strings.TrimSpace(u),
+			"enabled":        req.Enabled,
+			"autoImported":   imp.AutoImported,
+			"fallbackReason": imp.FallbackReason,
 		})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -1254,11 +1307,38 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.invalidateStatusCache()
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":       true,
 		"action":   req.Action,
 		"affected": affected,
 		"total":    len(next),
+	}
+	if req.Action == "enable" || req.Action == "disable" {
+		imp := a.runAutoImportSources()
+		resp["autoImported"] = imp.AutoImported
+		resp["fallbackReason"] = imp.FallbackReason
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (a *App) handleSourcesImport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	sourcesPath := filepath.Join(a.root, "kindle-legado", "inbox", "sources.json")
+	if !fileExists(sourcesPath) {
+		writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
+		return
+	}
+	imp := a.runAutoImportSources()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"autoImported":   imp.AutoImported,
+		"workerImport":   imp,
+		"fallbackReason": imp.FallbackReason,
+		"detail":         imp.Detail,
 	})
 }
 
@@ -1278,7 +1358,7 @@ func fetchBookSourcesURL(ctx context.Context, rawURL string) ([]byte, error) {
 		}
 	}
 
-	client := &http.Client{Timeout: 20 * time.Second}
+	client := newOutboundHTTPClient(20*time.Second, 15*time.Second, nil)
 	var lastErr error
 	for _, u := range candidates {
 		reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -1756,6 +1836,26 @@ func (a *App) applySelfUpdateAndRestart(w http.ResponseWriter, zipPath, expected
 	writeJSON(w, http.StatusOK, res)
 	go func() {
 		time.Sleep(400 * time.Millisecond)
+		_ = restartSelfFn(a.root, mode)
+	}()
+}
+
+func (a *App) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.mu.Lock()
+	mode := a.mode
+	a.mu.Unlock()
+	a.touchActivity()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"mode":    mode,
+		"message": "服务即将重启",
+	})
+	go func() {
+		time.Sleep(300 * time.Millisecond)
 		_ = restartSelfFn(a.root, mode)
 	}()
 }

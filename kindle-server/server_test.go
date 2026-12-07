@@ -494,8 +494,8 @@ func TestBookAutoImportAndFallback(t *testing.T) {
 	if _, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":0,"unchanged":0,"failed":0}}`+"\n"), 1); err == nil {
 		t.Fatalf("expected error when pendingBefore=1 but worker added=0 and unchanged=0")
 	}
-	if parsed, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":0,"unchanged":0,"failed":1}}`+"\n"), 1); err == nil || parsed.FailedCount != 1 {
-		t.Fatalf("expected error with FailedCount=1, got %+v err=%v", parsed, err)
+	if parsed, err := parseWorkerImportResponse([]byte(`{"ok":true,"result":{"added":0,"unchanged":0,"failed":1}}`+"\n"), 1); err == nil || parsed.FailedCount != 1 || !strings.Contains(err.Error(), "开源阅读未返回具体原因") {
+		t.Fatalf("expected error with FailedCount=1 and no-detail hint, got %+v err=%v", parsed, err)
 	}
 	if parsed, err := parseWorkerImportResponse([]byte("{\"ok\":true,\"imported\":2}\n"), 2); err != nil || !parsed.AutoImported || parsed.ImportedCount != 2 {
 		t.Fatalf("parseWorkerImportResponse backwards-compat failed: %+v err=%v", parsed, err)
@@ -2551,5 +2551,1109 @@ func TestAllAnnotationsAndShelfBatchAPI(t *testing.T) {
 	}
 	if rem := ReadLegadoShelf(root); len(rem) != 1 || rem[0].ID != "book-2" {
 		t.Fatalf("expected only book-2 remaining, got %+v", rem)
+	}
+}
+
+func TestSelfUpdateSemverAndPoisonedCache(t *testing.T) {
+	validCases := []string{"1.0.3", "v1.0.3", "V2.0", "1.2.3.4", "v1.0.3-beta.1"}
+	for _, tc := range validCases {
+		if !isValidSemver(tc) {
+			t.Fatalf("expected isValidSemver(%q) == true", tc)
+		}
+	}
+	invalidCases := []string{"'", "", "abc", "<html", "1", "v1", "1.a.2"}
+	for _, tc := range invalidCases {
+		if isValidSemver(tc) {
+			t.Fatalf("expected isValidSemver(%q) == false", tc)
+		}
+	}
+
+	jsSnippet := `suffix = '/releases/tag/' + parts.slice(4).join('/');`
+	if got := extractReleaseTag(jsSnippet); got != "" {
+		t.Fatalf("expected JS snippet ignored, got %q", got)
+	}
+	if got := extractReleaseTag("https://github.com/legadobox/releases/releases/tag/v1.0.3"); got != "v1.0.3" {
+		t.Fatalf("extractReleaseTag valid URL = %q, want v1.0.3", got)
+	}
+
+	root := t.TempDir()
+	cachePath := selfUpdateCachePath(root)
+	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	poisoned := `{"lastCheckedUnix":1765000000,"result":{"ok":true,"currentVersion":"1.0.0","latestVersion":"'","hasUpdate":false}}`
+	if err := os.WriteFile(cachePath, []byte(poisoned), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadSelfUpdateCache(root)
+	if loaded.LastCheckedUnix != 0 || loaded.Result != nil {
+		t.Fatalf("expected poisoned disk cache discarded, got %+v", loaded)
+	}
+
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", 0)
+	app.recordSelfUpdateResult(SelfUpdateCheckResult{OK: true, LatestVersion: "'"})
+	if app.getSelfUpdateSnapshot() != nil {
+		t.Fatalf("expected poisoned recordSelfUpdateResult ignored")
+	}
+
+	app.selfUpdateMu.Lock()
+	app.selfUpdateCache = SelfUpdateCache{
+		LastCheckedUnix: 1765000000,
+		Result:          &SelfUpdateCheckResult{OK: true, LatestVersion: "'"},
+	}
+	app.selfUpdateMu.Unlock()
+	if snap := app.getSelfUpdateSnapshot(); snap != nil {
+		t.Fatalf("expected poisoned snapshot discarded, got %+v", snap)
+	}
+}
+
+func TestSelfUpdateProxyAtomAndSkipOrphanTag(t *testing.T) {
+	origAPI := selfUpdateAPIBase
+	origGH := selfUpdateGitHubBase
+	origProxies := selfUpdateProxyPrefixes
+	defer func() {
+		selfUpdateAPIBase = origAPI
+		selfUpdateGitHubBase = origGH
+		selfUpdateProxyPrefixes = origProxies
+	}()
+
+	mockAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+	}))
+	defer mockAPI.Close()
+
+	mockProxy1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html><script>suffix = '/releases/tag/' + parts.slice(4).join('/');</script></html>`))
+	}))
+	defer mockProxy1.Close()
+
+	const expectedDigest = "4d16aa3dae3de56f2ce09af828f2dff78c5fb5a94c110c1a8c6c591ee1b1c88a"
+	const atomXML = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1485276561/v2.1.1</id>
+    <updated>2026-12-06T01:36:18Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/legadobox/releases/releases/tag/v2.1.1"/>
+    <title>v2.1.1</title>
+    <content type="html">&lt;p&gt;Orphan tag&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1485276561/v9.9.9</id>
+    <updated>2026-12-06T13:49:43Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/legadobox/releases/releases/tag/v9.9.9"/>
+    <title>LegadoBox v9.9.9</title>
+    <content type="html">&lt;p&gt;Release v9.9.9&lt;/p&gt;&lt;ul&gt;&lt;li&gt;修复更新问题&lt;/li&gt;&lt;/ul&gt;</content>
+  </entry>
+</feed>`
+
+	mockProxy2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/releases.atom"):
+			w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+			_, _ = w.Write([]byte(atomXML))
+		case strings.HasSuffix(r.URL.Path, "/v2.1.1/legado-box-kindle-v2.1.1.zip"):
+			http.NotFound(w, r)
+		case strings.HasSuffix(r.URL.Path, "/v9.9.9/legado-box-kindle-v9.9.9.zip"):
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Length", "3301260")
+			w.WriteHeader(http.StatusOK)
+		case strings.HasSuffix(r.URL.Path, "/v9.9.9/legado-box-kindle-v9.9.9.zip.sha256"):
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte(expectedDigest + "  legado-box-kindle-v9.9.9.zip\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockProxy2.Close()
+
+	selfUpdateAPIBase = mockAPI.URL
+	selfUpdateGitHubBase = "https://github.com"
+	selfUpdateProxyPrefixes = []string{mockProxy1.URL + "/", mockProxy2.URL + "/"}
+
+	res, err := CheckSelfUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("CheckSelfUpdate failed: %v", err)
+	}
+	if !res.OK || !res.HasUpdate || res.LatestVersion != "9.9.9" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if res.ExpectedSha256 != expectedDigest {
+		t.Fatalf("ExpectedSha256 = %q, want %q", res.ExpectedSha256, expectedDigest)
+	}
+	if res.AssetSize != 3301260 {
+		t.Fatalf("AssetSize = %d, want 3301260", res.AssetSize)
+	}
+	if !strings.Contains(res.ReleaseNotes, "- 修复更新问题") {
+		t.Fatalf("expected parsed ReleaseNotes, got %q", res.ReleaseNotes)
+	}
+	if len(res.AcceleratedURLs) != 2 {
+		t.Fatalf("expected 2 AcceleratedURLs, got %+v", res.AcceleratedURLs)
+	}
+}
+
+func TestSelfUpdateLatestRedirectFallback(t *testing.T) {
+	origAPI := selfUpdateAPIBase
+	origGH := selfUpdateGitHubBase
+	origProxies := selfUpdateProxyPrefixes
+	defer func() {
+		selfUpdateAPIBase = origAPI
+		selfUpdateGitHubBase = origGH
+		selfUpdateProxyPrefixes = origProxies
+	}()
+
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + SelfUpdateRepo + "/releases/latest":
+			http.Error(w, "upstream error", http.StatusInternalServerError)
+		case "/" + SelfUpdateRepo + "/releases/latest":
+			http.Redirect(w, r, "https://github.com/"+SelfUpdateRepo+"/releases/tag/v9.9.8", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockSrv.Close()
+
+	selfUpdateAPIBase = mockSrv.URL
+	selfUpdateGitHubBase = mockSrv.URL
+	selfUpdateProxyPrefixes = nil
+
+	res, err := CheckSelfUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("CheckSelfUpdate redirect fallback failed: %v", err)
+	}
+	if !res.OK || !res.HasUpdate || res.LatestVersion != "9.9.8" {
+		t.Fatalf("unexpected fallback result: %+v", res)
+	}
+}
+
+func TestDownloadSelfUpdateZipSkipsHTMLProxy(t *testing.T) {
+	origProxies := selfUpdateProxyPrefixes
+	defer func() {
+		selfUpdateProxyPrefixes = origProxies
+	}()
+
+	validZip := buildTestSelfUpdateZip(t, true, true)
+
+	proxy1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><body>proxy error</body></html>`))
+	}))
+	defer proxy1.Close()
+
+	proxy2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("not-a-zip-archive-bytes"))
+	}))
+	defer proxy2.Close()
+
+	proxy3 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(validZip)
+	}))
+	defer proxy3.Close()
+
+	selfUpdateProxyPrefixes = []string{proxy1.URL + "/", proxy2.URL + "/", proxy3.URL + "/"}
+	dstPath := filepath.Join(t.TempDir(), "update.zip")
+	rawURL := "https://github.com/" + SelfUpdateRepo + "/releases/download/v9.9.9/legado-box-kindle-v9.9.9.zip"
+
+	if err := DownloadSelfUpdateZip(context.Background(), rawURL, dstPath); err != nil {
+		t.Fatalf("DownloadSelfUpdateZip failed: %v", err)
+	}
+	got, err := os.ReadFile(dstPath)
+	if err != nil {
+		t.Fatalf("read downloaded zip: %v", err)
+	}
+	if !bytes.Equal(got, validZip) {
+		t.Fatalf("downloaded bytes mismatch: len=%d want=%d", len(got), len(validZip))
+	}
+}
+
+func TestEmbeddedRootCAsLoad(t *testing.T) {
+	pemBytes := loadEmbeddedRootCAsPEM()
+	if len(pemBytes) == 0 {
+		t.Fatalf("expected non-empty embedded root CA PEM")
+	}
+	if !bytes.Contains(pemBytes, []byte("BEGIN CERTIFICATE")) {
+		t.Fatalf("expected PEM certificate block in embedded root CAs")
+	}
+	if mergedRootCAs() == nil {
+		t.Fatalf("expected mergedRootCAs() to return non-nil pool")
+	}
+}
+
+func TestSelfUpdateLiveCheck(t *testing.T) {
+	if os.Getenv("LEGADOBOX_LIVE_TEST") != "1" {
+		t.Skip("set LEGADOBOX_LIVE_TEST=1 to run live self-update check")
+	}
+	res, err := CheckSelfUpdate(context.Background())
+	if err != nil {
+		t.Fatalf("live CheckSelfUpdate failed: %v", err)
+	}
+	if !res.OK || !isValidSemver(res.LatestVersion) || res.DownloadURL == "" || res.ExpectedSha256 == "" {
+		t.Fatalf("unexpected live CheckSelfUpdate result: %+v", res)
+	}
+	t.Logf("live result: latest=%s size=%d sha256=%s url=%s", res.LatestVersion, res.AssetSize, res.ExpectedSha256, res.DownloadURL)
+}
+
+func TestHandleRestart(t *testing.T) {
+	root := t.TempDir()
+	origRestart := restartSelfFn
+	defer func() { restartSelfFn = origRestart }()
+
+	type restartCall struct {
+		root string
+		mode string
+	}
+	ch := make(chan restartCall, 1)
+	restartSelfFn = func(r string, mode string) error {
+		ch <- restartCall{root: r, mode: mode}
+		return nil
+	}
+
+	app := newTestAppNoPin(root, 9527, "daemon", "Kindle", 0)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	getResp, err := http.Get(ts.URL + "/api/restart")
+	if err != nil {
+		t.Fatalf("GET /api/restart: %v", err)
+	}
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on GET /api/restart, got %d", getResp.StatusCode)
+	}
+
+	stResp, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	var st StatusResponse
+	if err := json.NewDecoder(stResp.Body).Decode(&st); err != nil {
+		stResp.Body.Close()
+		t.Fatalf("decode /api/status: %v", err)
+	}
+	stResp.Body.Close()
+	if strings.TrimSpace(st.BootID) == "" {
+		t.Fatalf("expected non-empty bootId in /api/status")
+	}
+
+	postResp, err := http.Post(ts.URL+"/api/restart", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/restart: %v", err)
+	}
+	var res map[string]any
+	if err := json.NewDecoder(postResp.Body).Decode(&res); err != nil {
+		postResp.Body.Close()
+		t.Fatalf("decode /api/restart: %v", err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK || res["ok"] != true || res["mode"] != "daemon" {
+		t.Fatalf("unexpected POST /api/restart response: status=%d res=%+v", postResp.StatusCode, res)
+	}
+
+	select {
+	case call := <-ch:
+		if call.root != root || call.mode != "daemon" {
+			t.Fatalf("unexpected restartSelfFn call: %+v", call)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected restartSelfFn to be called")
+	}
+}
+
+func TestRunModePersistence(t *testing.T) {
+	root := t.TempDir()
+
+	// 1. Fresh app defaults to manual with 15m idle timeout
+	app1 := newTestAppNoPin(root, 9527, "manual", "Kindle", 15*time.Minute)
+	st1 := app1.snapshotStatus()
+	if st1.Mode != "manual" || st1.IdleTimeoutSec != 900 {
+		t.Fatalf("expected initial manual 900s, got mode=%q idle=%d", st1.Mode, st1.IdleTimeoutSec)
+	}
+
+	// 2. Switch to daemon via POST /api/mode -> persists runMode=daemon in config.json
+	ts := httptest.NewServer(app1.routes())
+	resp, err := http.Post(ts.URL+"/api/mode?mode=daemon", "application/json", nil)
+	if err != nil {
+		ts.Close()
+		t.Fatalf("POST /api/mode?mode=daemon: %v", err)
+	}
+	resp.Body.Close()
+	ts.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on mode=daemon, got %d", resp.StatusCode)
+	}
+	if cfg := loadBoxConfig(root); cfg.RunMode != "daemon" {
+		t.Fatalf("expected config.json runMode=daemon, got %q", cfg.RunMode)
+	}
+
+	// 3. Reopening with manual flag (e.g. LegadoBox.sh) restores persisted daemon mode
+	app2 := newTestAppNoPin(root, 9527, "manual", "Kindle", 15*time.Minute)
+	st2 := app2.snapshotStatus()
+	if st2.Mode != "daemon" || st2.IdleTimeoutSec != 0 {
+		t.Fatalf("expected restored daemon 0s, got mode=%q idle=%d", st2.Mode, st2.IdleTimeoutSec)
+	}
+
+	// 4. Switch back to manual -> persists runMode=manual and fresh NewApp stays manual 900s
+	ts2 := httptest.NewServer(app2.routes())
+	resp2, err := http.Post(ts2.URL+"/api/mode?mode=manual", "application/json", nil)
+	if err != nil {
+		ts2.Close()
+		t.Fatalf("POST /api/mode?mode=manual: %v", err)
+	}
+	resp2.Body.Close()
+	ts2.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on mode=manual, got %d", resp2.StatusCode)
+	}
+	if cfg := loadBoxConfig(root); cfg.RunMode != "manual" {
+		t.Fatalf("expected config.json runMode=manual, got %q", cfg.RunMode)
+	}
+	app3 := NewApp(root, 9527, "manual", "Kindle", 15*time.Minute)
+	st3 := app3.snapshotStatus()
+	if st3.Mode != "manual" || st3.IdleTimeoutSec != 900 {
+		t.Fatalf("expected persisted manual 900s, got mode=%q idle=%d", st3.Mode, st3.IdleTimeoutSec)
+	}
+
+	// 5. Explicit daemon start (e.g. KUAL daemon) enters daemon and updates config.json
+	app4 := NewApp(root, 9527, "daemon", "Kindle", 0)
+	st4 := app4.snapshotStatus()
+	if st4.Mode != "daemon" || st4.IdleTimeoutSec != 0 {
+		t.Fatalf("expected explicit daemon 0s, got mode=%q idle=%d", st4.Mode, st4.IdleTimeoutSec)
+	}
+	if cfg := loadBoxConfig(root); cfg.RunMode != "daemon" {
+		t.Fatalf("expected explicit daemon to persist runMode=daemon, got %q", cfg.RunMode)
+	}
+}
+
+func TestReadingTimeV2CommaSeparatedBookDaily(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+		{"id":"b1","name":"卡拉马佐夫兄弟（套装上下册）","author":"陀思妥耶夫斯基","source":"local-book","bookUrl":"local://h1","lastOpened":200},
+		{"id":"b2","name":"磨铁经典第4辑：飘（全2册）","author":"玛格丽特·米切尔","source":"local-book","bookUrl":"local://h2","lastOpened":100}
+	]`), 0o644)
+
+	now := time.Date(2026, 12, 7, 12, 16, 0, 0, time.Local)
+	d2 := now.AddDate(0, 0, -2).Format("20060102")
+	d1 := now.AddDate(0, 0, -1).Format("20060102")
+	d0 := now.Format("20060102")
+
+	v2Text := fmt.Sprintf("1 5640\n%s 1800\n%s 1602\n%s 2238\nyears\n2026 5640\nbooks\nb1 5638 \"卡拉马佐夫兄弟（套装上下册）\"\t%s:1800,%s:1600,%s:2238\nb2 2 \"磨铁经典第4辑：飘（全2册）\"\t%s:2\n",
+		d2, d1, d0, d2, d1, d0, d1)
+	if err := os.WriteFile(filepath.Join(stateDir, "reading-time-v2"), []byte(v2Text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := ReadLegadoReadingStats(root, now)
+	if len(st.TopBooksRecent) != 2 {
+		t.Fatalf("expected 2 recent books, got %d (%+v)", len(st.TopBooksRecent), st.TopBooksRecent)
+	}
+	if st.TopBooksRecent[0].ID != "b1" || st.TopBooksRecent[0].RecentSec != 5638 || st.TopBooksRecent[0].ActiveDays != 3 || st.TopBooksRecent[0].LastDate != d0 {
+		t.Fatalf("unexpected TopBooksRecent[0]: %+v", st.TopBooksRecent[0])
+	}
+	if st.TopBooksRecent[1].ID != "b2" || st.TopBooksRecent[1].RecentSec != 2 {
+		t.Fatalf("unexpected TopBooksRecent[1]: %+v", st.TopBooksRecent[1])
+	}
+
+	doc, ok := ParseReadingTimeV2Full([]byte(v2Text))
+	if !ok {
+		t.Fatal("ParseReadingTimeV2Full returned false")
+	}
+	formatted := string(FormatReadingTimeV2(doc))
+	wantLine := fmt.Sprintf("b1 5638 \"卡拉马佐夫兄弟（套装上下册）\"\t%s:1800,%s:1600,%s:2238", d2, d1, d0)
+	if !strings.Contains(formatted, wantLine) {
+		t.Fatalf("expected comma-separated book daily line %q, got:\n%s", wantLine, formatted)
+	}
+	doc2, ok2 := ParseReadingTimeV2Full([]byte(formatted))
+	if !ok2 || len(doc2.Books["b1"].Daily) != 3 || doc2.Books["b1"].Daily[d0] != 2238 {
+		t.Fatalf("round-trip ParseReadingTimeV2Full failed: ok=%v book=%+v", ok2, doc2.Books["b1"])
+	}
+}
+
+func TestIsTouchCapabilities(t *testing.T) {
+	cases := []struct {
+		name string
+		ev   string
+		abs  string
+		want bool
+	}{
+		{"arm32_mt_only", "b", "2600000 00000000", true},
+		{"arm32_mt_and_xy", "b", "26080000 00000003", true},
+		{"arm64_mt_only", "b", "60000000000000", true},
+		{"single_touch_xy", "b", "3", true},
+		{"only_abs_x", "b", "1", false},
+		{"power_button_no_abs", "3", "0", false},
+		{"ev_abs_but_empty_abs", "8", "", false},
+		{"empty", "", "", false},
+		{"malformed", "zzzz", "xxxx", false},
+	}
+	for _, tc := range cases {
+		if got := isTouchCapabilities(tc.ev, tc.abs); got != tc.want {
+			t.Errorf("%s: isTouchCapabilities(%q, %q) = %v, want %v", tc.name, tc.ev, tc.abs, got, tc.want)
+		}
+	}
+}
+
+func TestRunQRGuard(t *testing.T) {
+	// 1. Stability wait delays initial draw until screen stops changing
+	{
+		now := time.Unix(1700000000, 0)
+		fullSeq := []uint64{1, 2, 3, 100, 100, 100}
+		fullIdx := 0
+		var drawnAt time.Time
+		draws := 0
+		opts := defaultQRGuardOpts(2500*time.Millisecond, 0)
+		stats := runQRGuard(opts, qrGuardDeps{
+			Now:   func() time.Time { return now },
+			Sleep: func(d time.Duration) { now = now.Add(d) },
+			HashFull: func() (uint64, bool) {
+				v := fullSeq[len(fullSeq)-1]
+				if fullIdx < len(fullSeq) {
+					v = fullSeq[fullIdx]
+					fullIdx++
+				}
+				return v, true
+			},
+			Draw: func() {
+				draws++
+				drawnAt = now
+			},
+		})
+		if stats.Draws != 1 || draws != 1 {
+			t.Fatalf("expected 1 draw after stability wait, got stats=%+v draws=%d", stats, draws)
+		}
+		if elapsed := drawnAt.Sub(time.Unix(1700000000, 0)); elapsed <= opts.InitialWait || elapsed >= opts.WaitStable {
+			t.Fatalf("expected draw after stability (between %v and %v), got %v", opts.InitialWait, opts.WaitStable, elapsed)
+		}
+	}
+
+	// 2. Partial refresh triggers heal redraw; subsequent unchanged polls do not redraw
+	{
+		now := time.Unix(1700000000, 0)
+		rectHash := uint64(10)
+		polls := 0
+		drained := 0
+		opts := defaultQRGuardOpts(0, 2*time.Second)
+		stats := runQRGuard(opts, qrGuardDeps{
+			Now:   func() time.Time { return now },
+			Sleep: func(d time.Duration) { now = now.Add(d) },
+			HashRect: func() (uint64, bool) {
+				polls++
+				if polls == 3 {
+					rectHash = 999 // simulate partial refresh clobbering QR
+				}
+				return rectHash, true
+			},
+			Draw: func() {
+				rectHash = 20 // freshly painted QR card
+			},
+			DrainTouch: func() { drained++ },
+		})
+		if stats.Draws != 2 || stats.Heals != 1 || drained != 1 || stats.AbortedByTouch || stats.AbortedInactive {
+			t.Fatalf("unexpected heal stats: %+v drained=%d", stats, drained)
+		}
+	}
+
+	// 3a. Touch during normal guard aborts immediately
+	{
+		now := time.Unix(1700000000, 0)
+		polls := 0
+		opts := defaultQRGuardOpts(0, 5*time.Second)
+		stats := runQRGuard(opts, qrGuardDeps{
+			Now:      func() time.Time { return now },
+			Sleep:    func(d time.Duration) { now = now.Add(d) },
+			HashRect: func() (uint64, bool) { return 42, true },
+			Draw:     func() {},
+			HasTouch: func() bool {
+				polls++
+				return polls >= 2
+			},
+		})
+		if !stats.AbortedByTouch || stats.Draws != 1 || stats.Heals != 0 {
+			t.Fatalf("expected abort on touch with 1 draw, got %+v", stats)
+		}
+	}
+
+	// 3b. Touch during heal settle aborts WITHOUT redrawing over user input
+	{
+		now := time.Unix(1700000000, 0)
+		touched := false
+		rectHash := uint64(10)
+		poll := 0
+		opts := defaultQRGuardOpts(0, 5*time.Second)
+		opts.HealSettle = 250 * time.Millisecond
+		stats := runQRGuard(opts, qrGuardDeps{
+			Now: func() time.Time { return now },
+			Sleep: func(d time.Duration) {
+				now = now.Add(d)
+				if d == opts.HealSettle {
+					touched = true
+				}
+			},
+			HashRect: func() (uint64, bool) {
+				poll++
+				if poll == 2 {
+					rectHash = 77
+				}
+				return rectHash, true
+			},
+			Draw:     func() {},
+			HasTouch: func() bool { return touched },
+		})
+		if !stats.AbortedByTouch || stats.Draws != 1 || stats.Heals != 0 {
+			t.Fatalf("expected abort during heal settle without redraw, got %+v", stats)
+		}
+	}
+
+	// 4. StillActive == false aborts during wait or guard
+	{
+		now := time.Unix(1700000000, 0)
+		opts := defaultQRGuardOpts(2*time.Second, 5*time.Second)
+		statsWait := runQRGuard(opts, qrGuardDeps{
+			Now:         func() time.Time { return now },
+			Sleep:       func(d time.Duration) { now = now.Add(d) },
+			Draw:        func() {},
+			StillActive: func() bool { return false },
+		})
+		if !statsWait.AbortedInactive || statsWait.Draws != 0 {
+			t.Fatalf("expected immediate abort when inactive before draw, got %+v", statsWait)
+		}
+
+		activeChecks := 0
+		statsMid := runQRGuard(defaultQRGuardOpts(0, 5*time.Second), qrGuardDeps{
+			Now:      func() time.Time { return now },
+			Sleep:    func(d time.Duration) { now = now.Add(d) },
+			HashRect: func() (uint64, bool) { return 1, true },
+			Draw:     func() {},
+			StillActive: func() bool {
+				activeChecks++
+				return activeChecks < 4
+			},
+		})
+		if !statsMid.AbortedInactive || statsMid.Draws != 1 {
+			t.Fatalf("expected abort mid-guard when inactive, got %+v", statsMid)
+		}
+	}
+
+	// 5. Unreadable framebuffer falls back to timed redraws and respects touch
+	{
+		now := time.Unix(1700000000, 0)
+		stats := runQRGuard(defaultQRGuardOpts(0, 10*time.Second), qrGuardDeps{
+			Now:      func() time.Time { return now },
+			Sleep:    func(d time.Duration) { now = now.Add(d) },
+			HashRect: func() (uint64, bool) { return 0, false },
+			Draw:     func() {},
+		})
+		if !stats.UsedFallback || stats.Draws != 3 || stats.Heals != 2 {
+			t.Fatalf("expected fallback 3 draws / 2 heals, got %+v", stats)
+		}
+
+		start := time.Unix(1700000000, 0)
+		now2 := start
+		statsTouch := runQRGuard(defaultQRGuardOpts(0, 10*time.Second), qrGuardDeps{
+			Now:      func() time.Time { return now2 },
+			Sleep:    func(d time.Duration) { now2 = now2.Add(d) },
+			HashRect: func() (uint64, bool) { return 0, false },
+			Draw:     func() {},
+			HasTouch: func() bool { return now2.Sub(start) >= 2*time.Second },
+		})
+		if !statsTouch.UsedFallback || !statsTouch.AbortedByTouch || statsTouch.Draws != 2 || statsTouch.Heals != 1 {
+			t.Fatalf("expected fallback touch abort after 1st redraw, got %+v", statsTouch)
+		}
+	}
+}
+
+func TestWebAssetCacheBusting(t *testing.T) {
+	app := newTestAppNoPin(t.TempDir(), 9527, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET / failed: status=%d err=%v", resp.StatusCode, err)
+	}
+	html := string(body)
+	for _, prefix := range []string{
+		"/assets/styles.css?v=",
+		"/assets/app.js?v=",
+		"/assets/notes-hub.js?v=",
+		"/assets/reading-report.js?v=",
+		"/assets/files.js?v=",
+	} {
+		if !strings.Contains(html, prefix) {
+			t.Fatalf("index.html missing versioned asset URL %q", prefix)
+		}
+	}
+
+	re := regexp.MustCompile(`/assets/app\.js\?v=[0-9a-f]{12}`)
+	versionedPath := re.FindString(html)
+	if versionedPath == "" {
+		t.Fatalf("could not extract 12-hex-char versioned app.js URL from index.html")
+	}
+
+	for _, unversioned := range []string{"/assets/app.js", "/assets/app.js?v=stale"} {
+		r, err := http.Get(ts.URL + unversioned)
+		if err != nil {
+			t.Fatalf("GET %s: %v", unversioned, err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", unversioned, r.StatusCode)
+		}
+		if cc := r.Header.Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("GET %s Cache-Control = %q, want %q", unversioned, cc, "no-cache")
+		}
+	}
+
+	rv, err := http.Get(ts.URL + versionedPath)
+	if err != nil {
+		t.Fatalf("GET %s: %v", versionedPath, err)
+	}
+	rv.Body.Close()
+	if rv.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s = %d, want 200", versionedPath, rv.StatusCode)
+	}
+	if cc := rv.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Fatalf("GET %s Cache-Control = %q, want immutable", versionedPath, cc)
+	}
+}
+
+func TestIsLegadoProcessExcludesStagedWorker(t *testing.T) {
+	if isLegadoProcess("kindle-worker", "/tmp/legado-box-worker-bin/kindle-worker /mnt/us/kindle-legado/data/source-state", "/tmp/legado-box-worker-bin/kindle-worker") {
+		t.Fatal("staged worker in legado-box-worker-bin must not be treated as running kindle-legado app")
+	}
+	if isLegadoProcess("kindle-pages", "/dev/shm/legado-box-worker-bin/kindle-pages", "/dev/shm/legado-box-worker-bin/kindle-pages") {
+		t.Fatal("staged kindle-pages in legado-box-worker-bin must not trigger lock")
+	}
+	if !isLegadoProcess("kindle-legado", "/var/run/kindle-legado-runtime/bin/kindlehf/kindle-legado", "") {
+		t.Fatal("running kindle-legado must be detected")
+	}
+	if !isLegadoProcess("kindle-worker", "/mnt/us/kindle-legado/bin/kindlehf/kindle-worker", "") {
+		t.Fatal("kindle-legado's own worker must be detected")
+	}
+}
+
+func TestFormatImportFailureReason(t *testing.T) {
+	const fallback = "自动解析未成功（可能因开源阅读版本更新导致接口变化），文件已保留在待导入书箱，请手动在开源阅读点击「导入 → USB 导入」"
+
+	gotItem := formatImportFailureReason(fallback, "", []ImportBookOutcome{
+		{Name: "历史的温度.epub", Status: "failed", Reason: "encrypted EPUB publications are unsupported"},
+	})
+	if !strings.Contains(gotItem, "历史的温度.epub") || !strings.Contains(gotItem, "META-INF/encryption.xml") {
+		t.Fatalf("unexpected item failure reason: %q", gotItem)
+	}
+
+	gotDetail := formatImportFailureReason(fallback, `{"ok":false,"message":"encrypted EPUB publications are unsupported"}`, nil)
+	if !strings.Contains(gotDetail, "检测到加密 EPUB") {
+		t.Fatalf("unexpected detail failure reason: %q", gotDetail)
+	}
+
+	gotKill := formatImportFailureReason(fallback, "signal: killed", nil)
+	if !strings.Contains(gotKill, "内存不足") {
+		t.Fatalf("unexpected killed failure reason: %q", gotKill)
+	}
+
+	gotGeneric := formatImportFailureReason(fallback, `{"ok":true,"result":{"added":0,"unchanged":0,"failed":0}}`, nil)
+	if gotGeneric != fallback {
+		t.Fatalf("expected fallback when JSON has no error text, got %q", gotGeneric)
+	}
+}
+
+func TestParseWorkerImportResponseErrorsArray(t *testing.T) {
+	raw := `{"ok":true,"result":{"added":0,"unchanged":0,"errors":["历史的温度（6本套装）.epub: invalid EPUB image path"]}}`
+	res, err := parseWorkerImportResponse([]byte(raw+"\n"), 1)
+	if err == nil {
+		t.Fatal("expected error when result.errors is non-empty")
+	}
+	if res.FailedCount != 1 || len(res.Items) != 1 {
+		t.Fatalf("expected FailedCount=1 and 1 item, got %+v", res)
+	}
+	it := res.Items[0]
+	if it.Name != "历史的温度（6本套装）.epub" || it.Status != "failed" || it.Reason != "invalid EPUB image path" {
+		t.Fatalf("unexpected parsed error item: %+v", it)
+	}
+	msg := formatImportFailureReason("fallback", res.Detail, res.Items)
+	if !strings.Contains(msg, "历史的温度（6本套装）.epub") || !strings.Contains(msg, "EPUB 图片路径非法") {
+		t.Fatalf("unexpected formatted failure reason: %q", msg)
+	}
+}
+
+func TestHumanizeImportErrorXMLAndToastCSS(t *testing.T) {
+	if got := humanizeImportError("invalid EPUB XML root: Bad DOCTYPE DTD"); !strings.Contains(got, "DTD") {
+		t.Fatalf("expected DTD hint, got %q", got)
+	}
+	if got := humanizeImportError("invalid epub xml"); !strings.Contains(got, "XML 结构异常") {
+		t.Fatalf("expected XML structure hint, got %q", got)
+	}
+	if got := humanizeImportError("missing NCX map"); !strings.Contains(got, "NCX") {
+		t.Fatalf("expected NCX hint, got %q", got)
+	}
+	cssBytes, err := os.ReadFile(filepath.Join("web", "styles.css"))
+	if err != nil {
+		t.Fatalf("read styles.css: %v", err)
+	}
+	css := string(cssBytes)
+	idx := strings.Index(css, ".toast {")
+	if idx < 0 {
+		t.Fatal("missing .toast rule in web/styles.css")
+	}
+	end := strings.Index(css[idx:], "}")
+	block := css[idx : idx+end]
+	if strings.Contains(block, "white-space: nowrap") {
+		t.Fatalf(".toast must wrap instead of nowrap: %s", block)
+	}
+	if !strings.Contains(block, "white-space: normal") || !strings.Contains(block, "overflow-wrap: anywhere") {
+		t.Fatalf(".toast missing multi-line wrapping properties: %s", block)
+	}
+}
+
+func TestInitialTabNoFlashBoot(t *testing.T) {
+	htmlBytes, err := os.ReadFile(filepath.Join("web", "index.html"))
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	htmlStr := string(htmlBytes)
+	headEnd := strings.Index(htmlStr, "</head>")
+	if headEnd < 0 {
+		t.Fatal("missing </head> in web/index.html")
+	}
+	head := htmlStr[:headEnd]
+	for _, want := range []string{"data-init-tab", "data-init-mgmt", "is-booting"} {
+		if !strings.Contains(head, want) {
+			t.Fatalf("web/index.html <head> missing boot marker %q", want)
+		}
+	}
+
+	cssBytes, err := os.ReadFile(filepath.Join("web", "styles.css"))
+	if err != nil {
+		t.Fatalf("read styles.css: %v", err)
+	}
+	cssStr := string(cssBytes)
+	for _, want := range []string{
+		"html.is-booting .nav-indicator",
+		`html.is-booting[data-init-tab="1"] #view1`,
+		`html.is-booting[data-init-tab="1"] .nav-indicator`,
+		`html.is-booting[data-init-mgmt="files"] #mgmtPane_files`,
+	} {
+		if !strings.Contains(cssStr, want) {
+			t.Fatalf("web/styles.css missing pre-paint boot rule %q", want)
+		}
+	}
+
+	jsBytes, err := os.ReadFile(filepath.Join("web", "app.js"))
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	jsStr := string(jsBytes)
+	for _, want := range []string{
+		"function syncInitialTabVisual()",
+		"syncInitialTabVisual();\nbootstrapApp();",
+	} {
+		if !strings.Contains(jsStr, want) {
+			t.Fatalf("web/app.js missing %q", want)
+		}
+	}
+}
+
+func TestReadingReportYearAndBookshelf(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	progDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(progDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.Local)
+	// Build 12 books across 2025 and 2026 to verify full Books list (not capped at 10) + YearSec + Finished
+	var sb strings.Builder
+	sb.WriteString("2 5000\n20261207 600\n20251201 300\nyears\n2025 300\n2026 600\nbooks\n")
+	var shelfEntries []map[string]any
+	for i := 1; i <= 12; i++ {
+		id := fmt.Sprintf("b%02d", i)
+		sec2026 := i * 10
+		sec2025 := 100
+		if i == 12 {
+			// Only read in 2025
+			sb.WriteString(fmt.Sprintf("%s %d \"%s\" 20251201:%d\n", id, sec2025, id, sec2025))
+		} else {
+			sb.WriteString(fmt.Sprintf("%s %d \"%s\" 20251201:%d,20261207:%d\n", id, sec2025+sec2026, id, sec2025, sec2026))
+		}
+		shelfEntries = append(shelfEntries, map[string]any{
+			"id":      id,
+			"bookUrl": "local://" + id,
+			"name":    "Book " + id,
+		})
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "reading-time-v2"), []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shelfBytes, _ := json.Marshal(shelfEntries)
+	if err := os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), shelfBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(progDir, "b11.json"), []byte(`{"durChapterIndex":1,"finishedChapter":"尾声"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st := ReadLegadoReadingStats(root, now)
+	if len(st.Books) != 12 {
+		t.Fatalf("expected all 12 books in Books, got %d", len(st.Books))
+	}
+	if len(st.TopBooksTotal) != 10 {
+		t.Fatalf("expected TopBooksTotal to stay capped at 10, got %d", len(st.TopBooksTotal))
+	}
+	byID := map[string]ReadingBookStat{}
+	for _, b := range st.Books {
+		byID[b.ID] = b
+	}
+	if byID["b11"].YearSec != 110 || byID["b11"].TotalSec != 210 || !byID["b11"].Finished {
+		t.Fatalf("unexpected b11 stat: %+v", byID["b11"])
+	}
+	if byID["b12"].YearSec != 0 || byID["b12"].TotalSec != 100 || byID["b12"].Finished {
+		t.Fatalf("unexpected b12 stat: %+v", byID["b12"])
+	}
+
+	htmlBytes, err := os.ReadFile(filepath.Join("web", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	htmlStr := string(htmlBytes)
+	if !strings.Contains(htmlStr, `id="reportPeriodSeg"`) || !strings.Contains(htmlStr, "setReportPeriod('year', 0)") || !strings.Contains(htmlStr, "setReportPeriod('all', 1)") {
+		t.Fatal("reportPeriodSeg must offer year/all two-way switch")
+	}
+	if strings.Contains(htmlStr, "setReportPeriod('month'") || strings.Contains(htmlStr, "setReportPeriod('halfYear'") {
+		t.Fatal("legacy month/halfYear buttons must be removed from reportPeriodSeg")
+	}
+
+	repBytes, err := os.ReadFile(filepath.Join("web", "reading-report.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repStr := string(repBytes)
+	for _, want := range []string{
+		"READING REPORT",
+		"本年书架",
+		"全部书架",
+		"共读 ",
+		"Kindle Legado × LegadoBox",
+		"layoutReportQuote",
+	} {
+		if !strings.Contains(repStr, want) {
+			t.Fatalf("web/reading-report.js missing %q", want)
+		}
+	}
+	for _, forbid := range []string{"精读排行", "阅读志", "toLocaleDateString"} {
+		if strings.Contains(repStr, forbid) {
+			t.Fatalf("web/reading-report.js still contains %q", forbid)
+		}
+	}
+}
+
+func TestWlanIPFallbackParsers(t *testing.T) {
+	// BusyBox ifconfig format (inet addr:...) with loopback first
+	busyboxOut := `lo        Link encap:Local Loopback
+          inet addr:127.0.0.1  Mask:255.0.0.0
+wlan0     Link encap:Ethernet  HWaddr 00:11:22:33:44:55
+          inet addr:192.168.1.23  Bcast:192.168.1.255  Mask:255.255.255.0`
+	if got := parseIfconfigIPv4(busyboxOut); got != "192.168.1.23" {
+		t.Fatalf("parseIfconfigIPv4 busybox = %q, want 192.168.1.23", got)
+	}
+
+	// net-tools ifconfig format (inet ...) + link-local vs LAN IP preference
+	netToolsOut := `usb0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>
+        inet 169.254.1.2  netmask 255.255.0.0
+wlan0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>
+        inet 192.168.50.108  netmask 255.255.255.0  broadcast 192.168.50.255`
+	if got := parseIfconfigIPv4(netToolsOut); got != "192.168.50.108" {
+		t.Fatalf("parseIfconfigIPv4 net-tools = %q, want 192.168.50.108", got)
+	}
+
+	// Loopback / unspecified only -> empty
+	if got := parseIfconfigIPv4("lo Link encap:Local Loopback\n inet addr:127.0.0.1 Mask:255.0.0.0"); got != "" {
+		t.Fatalf("parseIfconfigIPv4 loopback only = %q, want empty", got)
+	}
+
+	// ip addr show without -4
+	ipAddrOut := `1: lo: <LOOPBACK,UP>
+    inet 127.0.0.1/8 scope host lo
+    inet6 ::1/128 scope host
+2: wlan0: <BROADCAST,MULTICAST,UP>
+    inet 10.0.0.45/24 brd 10.0.0.255 scope global wlan0`
+	if got := parseIPAddrIPv4(ipAddrOut); got != "10.0.0.45" {
+		t.Fatalf("parseIPAddrIPv4 = %q, want 10.0.0.45", got)
+	}
+
+	// wpa_cli status
+	wpaOut := "bssid=aa:bb:cc:dd:ee:ff\nssid=MyWiFi\nip_address=192.168.31.88\nwpa_state=COMPLETED\n"
+	if got := parseWpaCliIPv4(wpaOut); got != "192.168.31.88" {
+		t.Fatalf("parseWpaCliIPv4 = %q, want 192.168.31.88", got)
+	}
+
+	// isUnresolvedQRURL
+	for _, u := range []string{"", "0.0.0.0", "http://0.0.0.0:9527", "http://127.0.0.1:9527", "http://localhost:9527"} {
+		if !isUnresolvedQRURL(u) {
+			t.Fatalf("isUnresolvedQRURL(%q) = false, want true", u)
+		}
+	}
+	if isUnresolvedQRURL("http://192.168.1.50:9527") {
+		t.Fatal("isUnresolvedQRURL(http://192.168.1.50:9527) = true, want false")
+	}
+}
+
+func TestAutoImportBookSources(t *testing.T) {
+	// 1. Parser checks
+	noisyOK := "debug line\n" + `{"ok":true,"result":{"imported":3,"updated":2,"skipped":1,"total":10}}` + "\n"
+	parsed, err := parseWorkerSourcesImportResponse([]byte(noisyOK))
+	if err != nil {
+		t.Fatalf("parseWorkerSourcesImportResponse valid: %v", err)
+	}
+	if !parsed.AutoImported || parsed.ImportedCount != 3 || parsed.UpdatedCount != 2 || parsed.SkippedCount != 1 || parsed.TotalCount != 10 {
+		t.Fatalf("unexpected parsed result: %+v", parsed)
+	}
+
+	for _, bad := range []struct {
+		raw      string
+		wantHint string
+	}{
+		{`{"ok":false,"message":"SOURCE_IMPORT_TOO_LARGE: source file exceeds 16 MiB"}`, "16 MiB"},
+		{`{"ok":false,"message":"SOURCE_IMPORT_EMPTY: no valid book source entries"}`, "未检测到有效书源"},
+		{`{"ok":false,"error":"SOURCE_IMPORT_JSON: invalid syntax"}`, "JSON 结构"},
+	} {
+		if _, pErr := parseWorkerSourcesImportResponse([]byte(bad.raw)); pErr == nil {
+			t.Fatalf("expected parse error for %s", bad.raw)
+		} else {
+			msg := formatSourceImportFailureReason("fallback", pErr.Error())
+			if !strings.Contains(msg, bad.wantHint) {
+				t.Fatalf("formatSourceImportFailureReason(%q) = %q, want substring %q", pErr.Error(), msg, bad.wantHint)
+			}
+		}
+	}
+
+	// 2. HTTP endpoint wiring
+	root := t.TempDir()
+	origImport := runBookSourcesImportFn
+	defer func() { runBookSourcesImportFn = origImport }()
+
+	calls := 0
+	var nextResult SourceImportResult
+	runBookSourcesImportFn = func(_ string) SourceImportResult {
+		calls++
+		return nextResult
+	}
+
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// POST /api/sources/import when sources.json missing -> 404
+	missResp, err := http.Post(ts.URL+"/api/sources/import", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/sources/import missing: %v", err)
+	}
+	missResp.Body.Close()
+	if missResp.StatusCode != http.StatusNotFound || calls != 0 {
+		t.Fatalf("expected 404 and 0 calls when sources.json missing, got status=%d calls=%d", missResp.StatusCode, calls)
+	}
+
+	// POST /api/sources -> triggers auto-import and returns autoImported=true
+	nextResult = SourceImportResult{AutoImported: true, ImportedCount: 2, TotalCount: 2}
+	r1, err := http.Post(ts.URL+"/api/sources", "application/json", bytes.NewBufferString(`{"mode":"replace","rawJson":"[{\"bookSourceUrl\":\"https://s1.example\",\"bookSourceName\":\"S1\",\"enabled\":true},{\"bookSourceUrl\":\"https://s2.example\",\"bookSourceName\":\"S2\",\"enabled\":true}]"}`))
+	if err != nil {
+		t.Fatalf("POST /api/sources: %v", err)
+	}
+	var res1 map[string]any
+	_ = json.NewDecoder(r1.Body).Decode(&res1)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK || res1["autoImported"] != true || calls != 1 {
+		t.Fatalf("expected autoImported=true and calls=1, got status=%d calls=%d res=%+v", r1.StatusCode, calls, res1)
+	}
+	wi, _ := res1["workerImport"].(map[string]any)
+	if wi == nil || wi["importedCount"] != float64(2) {
+		t.Fatalf("expected workerImport counts, got %+v", res1["workerImport"])
+	}
+
+	// Fallback returns 200 with autoImported=false + fallbackReason
+	nextResult = SourceImportResult{AutoImported: false, FallbackReason: "开源阅读运行中，书源已保存到 inbox/sources.json"}
+	r2, err := http.Post(ts.URL+"/api/sources", "application/json", bytes.NewBufferString(`{"mode":"merge","rawJson":"[{\"bookSourceUrl\":\"https://s3.example\",\"bookSourceName\":\"S3\",\"enabled\":true}]"}`))
+	if err != nil {
+		t.Fatalf("POST /api/sources fallback: %v", err)
+	}
+	var res2 map[string]any
+	_ = json.NewDecoder(r2.Body).Decode(&res2)
+	r2.Body.Close()
+	if r2.StatusCode != http.StatusOK || res2["autoImported"] != false || !strings.Contains(fmt.Sprint(res2["fallbackReason"]), "开源阅读运行中") || calls != 2 {
+		t.Fatalf("unexpected fallback response: status=%d calls=%d res=%+v", r2.StatusCode, calls, res2)
+	}
+
+	// PATCH /api/sources -> triggers auto-import
+	nextResult = SourceImportResult{AutoImported: true, UpdatedCount: 1, TotalCount: 3}
+	patchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/sources", bytes.NewBufferString(`{"index":0,"enabled":false}`))
+	patchReq.Header.Set("Content-Type", "application/json")
+	patchResp, err := http.DefaultClient.Do(patchReq)
+	if err != nil {
+		t.Fatalf("PATCH /api/sources: %v", err)
+	}
+	var patchRes map[string]any
+	_ = json.NewDecoder(patchResp.Body).Decode(&patchRes)
+	patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK || patchRes["autoImported"] != true || calls != 3 {
+		t.Fatalf("unexpected PATCH response: status=%d calls=%d res=%+v", patchResp.StatusCode, calls, patchRes)
+	}
+
+	// POST /api/sources/batch enable -> triggers auto-import
+	batchEnResp, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"enable","indices":[0,1]}`))
+	if err != nil {
+		t.Fatalf("POST /api/sources/batch enable: %v", err)
+	}
+	var batchEnRes map[string]any
+	_ = json.NewDecoder(batchEnResp.Body).Decode(&batchEnRes)
+	batchEnResp.Body.Close()
+	if batchEnResp.StatusCode != http.StatusOK || batchEnRes["autoImported"] != true || calls != 4 {
+		t.Fatalf("unexpected batch enable response: status=%d calls=%d res=%+v", batchEnResp.StatusCode, calls, batchEnRes)
+	}
+
+	// POST /api/sources/import -> triggers on-demand import
+	impResp, err := http.Post(ts.URL+"/api/sources/import", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/sources/import: %v", err)
+	}
+	var impRes map[string]any
+	_ = json.NewDecoder(impResp.Body).Decode(&impRes)
+	impResp.Body.Close()
+	if impResp.StatusCode != http.StatusOK || impRes["autoImported"] != true || calls != 5 {
+		t.Fatalf("unexpected /api/sources/import response: status=%d calls=%d res=%+v", impResp.StatusCode, calls, impRes)
+	}
+
+	// DELETE /api/sources and batch delete MUST NOT call runBookSourcesImportFn
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/sources?index=0", nil)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE /api/sources: %v", err)
+	}
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK || calls != 5 {
+		t.Fatalf("DELETE /api/sources should not invoke auto-import: status=%d calls=%d", delResp.StatusCode, calls)
+	}
+
+	batchDelResp, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"delete","indices":[0]}`))
+	if err != nil {
+		t.Fatalf("POST /api/sources/batch delete: %v", err)
+	}
+	batchDelResp.Body.Close()
+	if batchDelResp.StatusCode != http.StatusOK || calls != 5 {
+		t.Fatalf("batch delete should not invoke auto-import: status=%d calls=%d", batchDelResp.StatusCode, calls)
 	}
 }

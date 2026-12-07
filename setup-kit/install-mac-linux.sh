@@ -4,6 +4,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SRC_BIN="$SCRIPT_DIR/legado-box/bin/legado-box"
 SRC_START="$SCRIPT_DIR/legado-box/start.sh"
+SRC_ASSETS="$SCRIPT_DIR/legado-box/assets"
 SRC_EXT="$SCRIPT_DIR/extensions/legado-box"
 SRC_DOC="$SCRIPT_DIR/documents/LegadoBox.sh"
 
@@ -17,7 +18,7 @@ ASSUME_YES="0"
 
 usage() {
     cat <<'EOF'
-LegadoBox v1.0.3 - macOS / Linux 一键安装脚本
+LegadoBox v1.1.0 - macOS / Linux 一键安装脚本
 
 用法:
   sh ./install-mac-linux.sh [选项]
@@ -56,7 +57,7 @@ for f in "$SRC_BIN" "$SRC_START" "$SRC_EXT/menu.json" "$SRC_DOC"; do
 done
 
 echo "=========================================="
-echo "  LegadoBox v1.0.3 - macOS / Linux 安装工具"
+echo "  LegadoBox v1.1.0 - macOS / Linux 安装工具"
 echo "  默认端口: 9527 | 默认开启 4 位验证码保护"
 echo "=========================================="
 
@@ -113,6 +114,10 @@ install_usb_mount() {
     cp -f "$SRC_BIN" "$target/legado-box/bin/legado-box"
     cp -f "$SRC_START" "$target/legado-box/start.sh"
     chmod 0755 "$target/legado-box/bin/legado-box" "$target/legado-box/start.sh" 2>/dev/null || :
+    if [ -d "$SRC_ASSETS" ]; then
+        mkdir -p "$target/legado-box/assets"
+        cp -f "$SRC_ASSETS"/* "$target/legado-box/assets/"
+    fi
 
     echo "正在复制 KUAL 扩展入口 (extensions/legado-box)..."
     cp -f "$SRC_EXT"/* "$target/extensions/legado-box/"
@@ -171,11 +176,16 @@ install_ssh() {
     fi
 
     echo "[SSH 模式] 正在连接 $SSH_USER@$HOST_IP..."
-    run_ssh "mkdir -p /mnt/us/legado-box/bin /mnt/us/extensions/legado-box /mnt/us/documents"
+    run_ssh "mkdir -p /mnt/us/legado-box/bin /mnt/us/legado-box/assets /mnt/us/extensions/legado-box /mnt/us/documents"
 
     echo "正在上传 legado-box..."
     run_scp "$SRC_BIN" "/mnt/us/legado-box/bin/legado-box"
     run_scp "$SRC_START" "/mnt/us/legado-box/start.sh"
+    if [ -d "$SRC_ASSETS" ]; then
+        for f in "$SRC_ASSETS"/*; do
+            [ -f "$f" ] && run_scp "$f" "/mnt/us/legado-box/assets/$(basename "$f")"
+        done
+    fi
 
     echo "正在上传 extensions/legado-box..."
     for f in "$SRC_EXT"/*; do

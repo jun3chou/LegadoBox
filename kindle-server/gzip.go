@@ -31,7 +31,7 @@ func shouldSkipGzipPath(r *http.Request) bool {
 		return true
 	case p == "/api/backup-data" || p == "/api/shelf/download" || p == "/api/books/download":
 		return true
-	case p == "/api/shelf/cover" || p == "/api/wallpapers/file" || p == "/api/fonts/file":
+	case p == "/api/shelf/cover" || p == "/api/wallpapers/file" || p == "/api/fonts/file" || p == "/api/files/download":
 		return true
 	case p == "/api/qr.png" || p == "/api/screenshot" || p == "/api/sync/peer/webdav-file":
 		return true

@@ -413,6 +413,7 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 			}
 		}
 		bkChanged := false
+		var addedDaily int64
 		for d, sec := range curBk.Daily {
 			var pSec int64
 			if prevBkDaily != nil {
@@ -420,12 +421,26 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 			}
 			if delta := sec - pSec; delta > 0 {
 				targetBk.Daily[d] += delta
+				addedDaily += delta
 				bkChanged = true
 			}
 		}
 		if deltaBkExtra := curBk.ExtraSec - prevBkExtra; deltaBkExtra > 0 {
 			targetBk.ExtraSec += deltaBkExtra
 			bkChanged = true
+		}
+		if prevBkExtra > curBk.ExtraSec && addedDaily > 0 {
+			reclassified := prevBkExtra - curBk.ExtraSec
+			if reclassified > addedDaily {
+				reclassified = addedDaily
+			}
+			if reclassified > targetBk.ExtraSec {
+				reclassified = targetBk.ExtraSec
+			}
+			if reclassified > 0 {
+				targetBk.ExtraSec -= reclassified
+				bkChanged = true
+			}
 		}
 		if curBk.Name != "" && targetBk.Name != curBk.Name {
 			targetBk.Name = curBk.Name

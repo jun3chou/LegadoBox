@@ -11,6 +11,26 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <title>LegadoBox</title>
 <link rel="stylesheet" href="/assets/styles.css">
+<script>
+(function(){
+  try{
+    var tabs=['status','shelf','sources','manage'];
+    var h=(location.hash||'').replace(/^#/,'').toLowerCase();
+    var t=tabs.indexOf(h);
+    if(t<0){
+      var s=parseInt(localStorage.getItem('kd_tab')||'0',10);
+      t=(s>=0&&s<tabs.length)?s:0;
+    }
+    var m=localStorage.getItem('kd_mgmt_tab');
+    if(['sync','media','files','system'].indexOf(m)<0)m='sync';
+    var de=document.documentElement;
+    de.setAttribute('data-init-tab',String(t));
+    de.setAttribute('data-init-mgmt',m);
+    de.classList.add('is-booting');
+    if(t===3&&m==='files')de.classList.add('fm-viewport-lock');
+  }catch(_){}
+})();
+</script>
 </head>
 <body>
 <div class="toast-wrap" id="toastWrap"></div>
@@ -66,7 +86,7 @@
       <div class="popover" id="serviceMenu">
         <button class="popover-addr" onclick="copyLanUrl()">
           <span style="min-width:0">
-            <span class="popover-addr-label">局域网地址（点击复制）</span>
+            <span class="popover-addr-label">局域网地址</span>
             <span class="popover-addr-val" id="menuLanAddr">-</span>
           </span>
           <svg class="ic ic-sm" style="color:var(--muted)" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -74,21 +94,27 @@
         <button class="popover-item" onclick="openQrModal()">
           <span class="popover-item-l">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM17 17h4v4h-4zM14 21h1M21 14v1"/></svg>
-            <span>扫码访问二维码</span>
+            <span>访问二维码</span>
           </span>
         </button>
         <button class="popover-item" id="modeMenuItem" onclick="toggleRunMode()">
           <span class="popover-item-l">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-            <span id="modeMenuLabel">切换常驻模式</span>
+            <span id="modeMenuLabel">后台常驻</span>
           </span>
           <span class="chip sm" id="modeMenuBadge">-</span>
         </button>
         <div class="popover-sep"></div>
+        <button class="popover-item" onclick="confirmRestart()">
+          <span class="popover-item-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>重启服务</span>
+          </span>
+        </button>
         <button class="popover-item danger" onclick="confirmShutdown()">
           <span class="popover-item-l">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
-            <span>关闭 LegadoBox 服务</span>
+            <span>关闭服务</span>
           </span>
         </button>
       </div>
@@ -208,38 +234,8 @@
           </div>
         </div>
 
-        <!-- Card 2: Reading Hub (Reading Time + Recent Book) -->
+        <!-- Card 2: Recent Book -->
         <div class="card reading-hub" id="readingHubCard">
-          <div class="reading-stats" id="readingTimeCard">
-            <div class="reading-col">
-              <div class="reading-label">
-                <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
-                <span>今日阅读</span>
-              </div>
-              <div class="reading-val" id="mReadToday">-</div>
-            </div>
-            <div class="reading-sep"></div>
-            <div class="reading-col">
-              <div class="reading-label">
-                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-                <span>累计阅读</span>
-              </div>
-              <div class="reading-val" id="mReadTotal">-</div>
-            </div>
-            <div class="reading-sep"></div>
-            <div class="reading-col is-clickable" onclick="openFinishedInShelf()" title="查看已读完书籍">
-              <div class="reading-label">
-                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-                <span>已读完</span>
-              </div>
-              <div class="reading-val" id="mReadFinished">-</div>
-            </div>
-          </div>
-          <div class="sync-pending-strip" id="readingSyncPendingStrip">
-            <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-            <span>多台 Kindle 阅读时长已合并，退出开源阅读后自动写入本机</span>
-          </div>
-
           <div class="recent-row" id="recentBookCard" style="display:none" onclick="openRecentInShelf()">
             <div class="recent-thumb" id="recentThumb"></div>
             <div class="recent-info">
@@ -264,13 +260,12 @@
           </div>
         </div>
 
-        <!-- Card 3: Reading Stats (Heatmap, Trend Bar Chart, Top 10 Books) -->
-        <div class="card stats-card" id="readingStatsCard" style="display:none">
+        <!-- Card 3: Reading Stats (KPIs, Trend Bar Chart, Reading Rank) -->
+        <div class="card stats-card" id="readingStatsCard">
           <div class="card-head" style="margin-bottom:0">
             <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
               <div class="stats-badges" id="statsBadges"></div>
-              <button class="chip sm is-clickable" id="statsAnnBadge" type="button" style="display:none" onclick="openShelfNotesHub()" title="查看全书架笔记汇总">0 条笔记</button>
               <button class="btn btn-soft btn-xs" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
                 <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 14l3-3 4 4 3-3"/><circle cx="8.5" cy="8.5" r="1.5"/></svg>
                 <span>生成报告</span>
@@ -280,12 +275,16 @@
 
           <div class="stats-kpis" id="statsKpis">
             <div class="stats-kpi">
+              <div class="stats-kpi-l">今日阅读</div>
+              <div class="stats-kpi-v" id="mReadToday">-</div>
+            </div>
+            <div class="stats-kpi">
               <div class="stats-kpi-l">本周阅读</div>
               <div class="stats-kpi-v" id="stWeek">-</div>
             </div>
             <div class="stats-kpi">
-              <div class="stats-kpi-l">近 30 天</div>
-              <div class="stats-kpi-v" id="stMonth">-</div>
+              <div class="stats-kpi-l">全部阅读</div>
+              <div class="stats-kpi-v" id="mReadTotal">-</div>
             </div>
             <div class="stats-kpi">
               <div class="stats-kpi-l">日均阅读</div>
@@ -295,40 +294,20 @@
               <div class="stats-kpi-l">最长连续</div>
               <div class="stats-kpi-v" id="stStreak">-</div>
             </div>
+            <div class="stats-kpi is-clickable" onclick="openFinishedInShelf()" title="查看已读完书籍">
+              <div class="stats-kpi-l">已读完</div>
+              <div class="stats-kpi-v" id="mReadFinished">-</div>
+            </div>
+          </div>
+
+          <div class="sync-pending-strip" id="readingSyncPendingStrip">
+            <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <span>多台 Kindle 时长已合并，退出开源阅读后写入本机</span>
           </div>
 
           <div class="stats-notice" id="statsNotice" style="display:none"></div>
 
           <div id="statsRichBody" style="display:none;flex-direction:column;gap:14px">
-            <div class="stats-block">
-              <div class="stats-block-head">
-                <span class="stats-block-title">近半年热力图</span>
-                <span class="stats-readout" id="hmReadout">点击或悬停方格查看当日时长</span>
-              </div>
-              <div class="hm-wrap">
-                <div class="hm-weekdays" aria-hidden="true">
-                  <div class="hm-wd"></div>
-                  <div class="hm-wd">一</div>
-                  <div class="hm-wd"></div>
-                  <div class="hm-wd">三</div>
-                  <div class="hm-wd"></div>
-                  <div class="hm-wd">五</div>
-                  <div class="hm-wd"></div>
-                  <div class="hm-wd">日</div>
-                </div>
-                <div class="hm-scroll" id="hmScroll">
-                  <div class="hm-inner">
-                    <div class="hm-months" id="hmMonths"></div>
-                    <div class="hm-cols" id="hmCols"></div>
-                  </div>
-                </div>
-              </div>
-              <div class="hm-foot">
-                <span id="hmSummary">最近 26 周记录</span>
-                <span class="hm-legend">少 <i class="hm-leg-sq" data-lv="0"></i><i class="hm-leg-sq" data-lv="1"></i><i class="hm-leg-sq" data-lv="2"></i><i class="hm-leg-sq" data-lv="3"></i><i class="hm-leg-sq" data-lv="4"></i> 多</span>
-              </div>
-            </div>
-
             <div class="stats-block">
               <div class="stats-block-head">
                 <span class="stats-block-title">阅读时长趋势</span>
@@ -337,7 +316,7 @@
                   <button type="button" class="active" onclick="switchStatsChartMode('week', 0)">周</button>
                   <button type="button" onclick="switchStatsChartMode('month', 1)">月</button>
                   <button type="button" onclick="switchStatsChartMode('year', 2)">年</button>
-                  <button type="button" onclick="switchStatsChartMode('total', 3)">累计</button>
+                  <button type="button" onclick="switchStatsChartMode('total', 3)">全部</button>
                 </div>
               </div>
               <div class="chart-panel">
@@ -348,11 +327,11 @@
 
             <div class="stats-block">
               <div class="stats-block-head">
-                <span class="stats-block-title">单本阅读排行 · Top 10</span>
+                <span class="stats-block-title">阅读排行</span>
                 <div class="seg seg-2" id="statsRankSeg">
                   <div class="seg-ind" id="statsRankInd"></div>
                   <button type="button" class="active" onclick="switchStatsRankMode('recent', 0)">近期</button>
-                  <button type="button" onclick="switchStatsRankMode('total', 1)">累计</button>
+                  <button type="button" onclick="switchStatsRankMode('total', 1)">全部</button>
                 </div>
               </div>
               <div class="rank-list" id="statsRankList"></div>
@@ -536,6 +515,10 @@
                   <button class="popover-item" onclick="openSrcTextModal()">
                     <span>粘贴文本 / 链接导入</span>
                   </button>
+                  <div class="popover-sep"></div>
+                  <button class="popover-item" onclick="syncSourcesToLegado()">
+                    <span>同步书源到开源阅读</span>
+                  </button>
                 </div>
               </div>
               <div class="rel-wrap" id="srcBatchWrap" style="display:none">
@@ -614,11 +597,12 @@
     <section class="view" id="view3">
       <div class="stack">
         <div class="mgmt-toolbar">
-          <div class="seg seg-3" id="mgmtTabSeg">
+          <div class="seg seg-4" id="mgmtTabSeg">
             <div class="seg-ind" id="mgmtTabInd"></div>
             <button type="button" class="active" onclick="setMgmtTab('sync', 0)">同步</button>
             <button type="button" onclick="setMgmtTab('media', 1)">外观</button>
-            <button type="button" onclick="setMgmtTab('system', 2)">系统</button>
+            <button type="button" onclick="setMgmtTab('files', 2)">文件</button>
+            <button type="button" onclick="setMgmtTab('system', 3)">系统</button>
           </div>
         </div>
 
@@ -635,19 +619,8 @@
 
             <div class="sync-body-panel" id="lanSyncBody">
               <div class="sync-row">
-                <div style="display:flex;align-items:center;gap:6px">
-                  <button class="btn btn-soft btn-xs" id="syncScanBtn" type="button" onclick="loadSyncPeers(true)">扫描</button>
-                  <button class="btn btn-soft btn-xs" type="button" onclick="toggleManualPeerBox()">+ 手动 IP</button>
-                </div>
+                <button class="btn btn-soft btn-xs" id="syncScanBtn" type="button" onclick="loadSyncPeers(true)">扫描</button>
                 <button class="btn btn-xs" id="syncAllPeersBtn" type="button" onclick="runSyncAllPeers()">全部同步</button>
-              </div>
-
-              <div class="sync-box" id="syncManualBox" style="display:none">
-                <div class="sync-input-row">
-                  <input class="sync-input" id="syncManualIp" type="text" placeholder="输入另一台 Kindle IP（如 192.168.1.88）">
-                  <input class="sync-input" id="syncManualPort" type="number" value="9527" style="max-width:78px">
-                  <button class="btn btn-sm" type="button" onclick="addManualPeer()">添加</button>
-                </div>
               </div>
 
               <div class="sync-peer-list" id="syncPeersList">
@@ -792,7 +765,73 @@
           </div>
         </div>
 
-        <!-- Pane 3: System -->
+        <!-- Pane 3: Files -->
+        <div class="mgmt-pane stack" id="mgmtPane_files">
+          <div class="card fm-card">
+            <div class="fm-head">
+              <div class="fm-crumb" id="fmCrumb"></div>
+              <div class="fm-head-actions">
+                <button type="button" class="mini-btn primary" id="fmUploadBtn" title="上传" onclick="toggleFmUploadMenu(event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                </button>
+                <button type="button" class="mini-btn" id="fmMkdirBtn" title="新建文件夹" onclick="openFileMkdirModal()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+                </button>
+                <button type="button" class="mini-btn" id="fmMoreBtn" title="更多操作" onclick="toggleFmMoreMenu(event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="fm-nav-row">
+              <button type="button" class="mini-btn" id="fmUpBtn" title="上一级" onclick="goFilesUp()">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+              </button>
+              <div class="clearable-wrap fm-search-wrap" id="fmSearchWrap">
+                <input class="input" id="fmSearch" placeholder="筛选…" oninput="onFilesSearchInput()">
+                <button type="button" class="input-clear" id="fmSearchClear" title="清空" onclick="clearFilesSearch()">
+                  <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+              <span class="chip warn sm" id="fmLockChip" style="display:none">只读</span>
+              <span class="chip sm" id="fmCount">0 项</span>
+            </div>
+
+            <input type="file" id="fmFileInput" class="hidden" multiple onchange="handleFilesInput(this.files, false); this.value=''">
+            <input type="file" id="fmDirInput" class="hidden" webkitdirectory directory multiple onchange="handleFilesInput(this.files, true); this.value=''">
+
+            <div class="prog-wrap" id="fmProgWrap" style="margin-bottom:8px">
+              <div class="prog-meta"><span id="fmProgName">上传中…</span><span id="fmProgPct">0%</span></div>
+              <div class="bar" style="margin-top:0"><i id="fmProgBar"></i></div>
+            </div>
+
+            <div class="list fm-list" id="fmList">
+              <div class="fm-list-inner" id="fmListInner"></div>
+            </div>
+
+            <div class="fm-batch-bar" id="fmBatchBar" style="display:none">
+              <div class="fm-batch-l">
+                <button type="button" class="mini-btn" title="全选" onclick="filesSelectAllFiltered()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                </button>
+                <span class="fm-batch-cnt" id="fmBatchCount">已选 0</span>
+              </div>
+              <div class="fm-batch-r">
+                <button type="button" class="mini-btn" id="fmBatchMoveBtn" title="移动" onclick="batchMoveSelectedFiles()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><polyline points="12 11 16 15 12 19"/><line x1="8" y1="15" x2="16" y2="15"/></svg>
+                </button>
+                <button type="button" class="mini-btn del" id="fmBatchDelBtn" title="删除" onclick="batchDeleteSelectedFiles()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                </button>
+                <button type="button" class="mini-btn" title="退出多选" onclick="toggleFilesMultiMode()">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pane 4: System -->
         <div class="mgmt-pane stack" id="mgmtPane_system">
           <!-- LegadoBox Self-Update Card -->
           <div class="card stack">
@@ -804,7 +843,8 @@
                   <span class="chip ok sm" id="selfUpLatestChip" style="display:none">已是最新</span>
                 </div>
               </div>
-              <div style="display:flex;gap:8px;align-items:center">
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <button class="btn btn-soft btn-sm" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">本地更新</button>
                 <button class="btn btn-sm" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">检查更新</button>
                 <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
@@ -812,6 +852,7 @@
                 <button class="btn btn-sm" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">立即更新</button>
               </div>
             </div>
+            <input type="file" id="selfUpInput" class="hidden" accept=".zip" onchange="handleSelfUpdateFile(this.files[0]); this.value=''">
 
             <div class="prog-wrap" id="selfUpProgWrap" style="margin-top:0">
               <div class="prog-meta"><span id="selfUpProgName">正在从加速源下载并校验…</span><span id="selfUpProgPct">进行中</span></div>
@@ -1041,12 +1082,10 @@
       </button>
     </div>
     <div class="report-controls">
-      <div class="seg seg-4" id="reportPeriodSeg" style="width:100%">
+      <div class="seg seg-2" id="reportPeriodSeg" style="width:100%">
         <div class="seg-ind" id="reportPeriodInd"></div>
-        <button type="button" onclick="setReportPeriod('month', 0)">本月</button>
-        <button type="button" class="active" onclick="setReportPeriod('halfYear', 1)">近半年</button>
-        <button type="button" onclick="setReportPeriod('year', 2)">本年</button>
-        <button type="button" onclick="setReportPeriod('all', 3)">累计</button>
+        <button type="button" class="active" onclick="setReportPeriod('year', 0)">年度</button>
+        <button type="button" onclick="setReportPeriod('all', 1)">全部</button>
       </div>
       <div class="report-quote-ctrl">
         <span class="report-quote-hint" id="reportQuoteStatus">书摘金句：自动抽取</span>
@@ -1066,8 +1105,114 @@
   </div>
 </div>
 
+<!-- File Manager Backdrop & Fixed Popovers -->
+<div class="fm-menu-backdrop" id="fmMenuBackdrop"></div>
+<div class="popover menu-sm fm-fixed-popover" id="fmUploadMenu">
+  <button type="button" class="popover-item" onclick="pickUploadFiles()">
+    <span class="popover-item-l">
+      <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      <span>上传文件</span>
+    </span>
+  </button>
+  <button type="button" class="popover-item" onclick="pickUploadDir()">
+    <span class="popover-item-l">
+      <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+      <span>上传文件夹</span>
+    </span>
+  </button>
+</div>
+<div class="popover menu-sm fm-fixed-popover" id="fmMoreMenu">
+  <button type="button" class="popover-item" onclick="setFilesSort('name')">
+    <span class="popover-item-l"><span>按名称</span></span>
+    <svg class="ic ic-xs" id="fmSortChk_name" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+  </button>
+  <button type="button" class="popover-item" onclick="setFilesSort('time')">
+    <span class="popover-item-l"><span>按时间</span></span>
+    <svg class="ic ic-xs" id="fmSortChk_time" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+  </button>
+  <button type="button" class="popover-item" onclick="setFilesSort('size')">
+    <span class="popover-item-l"><span>按大小</span></span>
+    <svg class="ic ic-xs" id="fmSortChk_size" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+  </button>
+  <div class="popover-sep"></div>
+  <button type="button" class="popover-item" onclick="toggleFilesMultiMode()">
+    <span class="popover-item-l"><span>多选</span></span>
+    <svg class="ic ic-xs" id="fmMultiChk" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+  </button>
+  <button type="button" class="popover-item" onclick="toggleFilesHidden()">
+    <span class="popover-item-l"><span>隐藏文件</span></span>
+    <svg class="ic ic-xs" id="fmHiddenChk" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+  </button>
+  <button type="button" class="popover-item" onclick="closeFilesPopovers();loadFilesDir(null,true)">
+    <span class="popover-item-l"><span>刷新</span></span>
+  </button>
+</div>
+<div class="popover fm-row-popover fm-fixed-popover" id="fileRowMenu"></div>
+
+<!-- File Text/Log Preview Modal -->
+<div class="modal-backdrop" id="filePreviewModal" onclick="if(event.target===this)closeModal('filePreviewModal')">
+  <div class="modal-card fm-preview-card">
+    <div class="fm-preview-head">
+      <h3 class="modal-title fm-preview-title" id="fmPrevTitle">-</h3>
+      <div class="fm-preview-tools">
+        <button type="button" class="mini-btn" id="fmPrevWrapBtn" title="自动换行" onclick="toggleFilePreviewWrap()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/></svg>
+        </button>
+        <button type="button" class="mini-btn" id="fmPrevCopyBtn" title="复制内容" onclick="copyFilePreviewContent()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        </button>
+        <a class="mini-btn" id="fmPrevDlBtn" title="下载" href="#">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        </a>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('filePreviewModal')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="fm-preview-meta-row">
+      <span class="fm-preview-meta" id="fmPrevMeta">-</span>
+      <button type="button" class="chip sm is-clickable" id="fmPrevModeBtn" style="display:none" onclick="toggleFilePreviewMode()">看开头</button>
+    </div>
+    <pre class="fm-preview-pre" id="fmPrevBody"></pre>
+  </div>
+</div>
+
+<!-- Move Target Directory Modal -->
+<div class="modal-backdrop" id="fileMoveModal" onclick="if(event.target===this)closeModal('fileMoveModal')">
+  <div class="modal-card fm-move-card">
+    <h3 class="modal-title" style="margin-bottom:10px">移动到</h3>
+    <div class="fm-move-bar">
+      <button type="button" class="mini-btn" id="fmMoveUpBtn" title="上一级" onclick="goMoveDirUp()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+      </button>
+      <div class="fm-move-path" id="fmMovePath">/mnt/us</div>
+      <button type="button" class="mini-btn" id="fmMoveMkdirBtn" title="新建文件夹" onclick="openMoveMkdirModal()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
+      </button>
+    </div>
+    <div class="fm-move-list" id="fmMoveList"></div>
+    <div class="modal-actions">
+      <button class="btn btn-soft" type="button" onclick="closeModal('fileMoveModal')">取消</button>
+      <button class="btn" id="fmMoveOkBtn" type="button" onclick="submitFileMove()">移到此处</button>
+    </div>
+  </div>
+</div>
+
+<!-- New Folder / Rename Modal -->
+<div class="modal-backdrop" id="fileNameModal" onclick="if(event.target===this)closeModal('fileNameModal')">
+  <div class="modal-card">
+    <h3 class="modal-title" id="fmNameTitle">新建文件夹</h3>
+    <input class="input" id="fmNameInput" type="text" placeholder="输入名称" onkeydown="if(event.key==='Enter')submitFileNameModal()" style="margin-top:4px">
+    <div class="modal-actions">
+      <button class="btn btn-soft" type="button" onclick="closeModal('fileNameModal')">取消</button>
+      <button class="btn" id="fmNameOkBtn" type="button" onclick="submitFileNameModal()">确定</button>
+    </div>
+  </div>
+</div>
+
 <script src="/assets/app.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
+<script src="/assets/files.js"></script>
 </body>
 </html>

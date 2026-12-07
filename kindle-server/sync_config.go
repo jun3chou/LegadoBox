@@ -48,6 +48,7 @@ type SavedWebDavSnapshot struct {
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
 	RequirePin          *bool                `json:"requirePin,omitempty"`
+	RunMode             string               `json:"runMode,omitempty"`
 	LanSyncEnabled      bool                 `json:"lanSyncEnabled,omitempty"`
 	DeviceID            string               `json:"deviceId,omitempty"`
 	DeviceAlias         string               `json:"deviceAlias,omitempty"`

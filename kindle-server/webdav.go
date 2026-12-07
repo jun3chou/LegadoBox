@@ -324,7 +324,7 @@ func (a *App) resolveWebDavProxyTarget(ctx context.Context) (string, string, str
 	selfRev := a.getWebDavRev()
 
 	candidates := make(map[string]DiscoveredPeer)
-	if discovered, err := discoverLANPeersFn(18950, selfID, 400*time.Millisecond); err == nil {
+	if discovered, err := discoverAppUDPPeersFn(a, a.getDiscoverPort(), 400*time.Millisecond); err == nil {
 		for _, p := range discovered {
 			if p.DeviceID != "" && p.DeviceID != selfID {
 				candidates[p.DeviceID] = p

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // ReadingTime holds daily and cumulative reading durations read from kindle-legado.
@@ -165,8 +166,10 @@ type ReadingBookStat struct {
 	CoverFile  string `json:"coverFile,omitempty"`
 	HasCover   bool   `json:"hasCover"`
 	InShelf    bool   `json:"inShelf"`
+	Finished   bool   `json:"finished,omitempty"`
 	TotalSec   int64  `json:"totalSec"`
 	RecentSec  int64  `json:"recentSec"`
+	YearSec    int64  `json:"yearSec"`
 	LastDate   string `json:"lastDate,omitempty"`
 	ActiveDays int    `json:"activeDays"`
 }
@@ -186,6 +189,7 @@ type ReadingStatsResponse struct {
 	AvgDailySec    int64             `json:"avgDailySec"`
 	Daily          []ReadingDayStat  `json:"daily"`
 	Years          []ReadingYearStat `json:"years"`
+	Books          []ReadingBookStat `json:"books"`
 	TopBooksTotal  []ReadingBookStat `json:"topBooksTotal"`
 	TopBooksRecent []ReadingBookStat `json:"topBooksRecent"`
 }
@@ -198,6 +202,7 @@ func emptyReadingStatsResponse(format string, now time.Time) ReadingStatsRespons
 		Today:          now.Format("20060102"),
 		Daily:          []ReadingDayStat{},
 		Years:          []ReadingYearStat{},
+		Books:          []ReadingBookStat{},
 		TopBooksTotal:  []ReadingBookStat{},
 		TopBooksRecent: []ReadingBookStat{},
 	}
@@ -253,6 +258,7 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	bookMap := map[string]*ReadingBookStat{}
 
 	todayStr := now.Format("20060102")
+	yearPrefix := now.Format("2006")
 	weekCutoff := now.AddDate(0, 0, -6).Format("20060102")
 	monthCutoff := now.AddDate(0, 0, -29).Format("20060102")
 
@@ -303,13 +309,14 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 				}
 			}
 		case "books":
-			bs, ok := parseReadingV2BookLine(line, monthCutoff)
+			bs, ok := parseReadingV2BookLine(line, monthCutoff, yearPrefix)
 			if !ok {
 				continue
 			}
 			if prev, exists := bookMap[bs.ID]; exists {
 				prev.TotalSec += bs.TotalSec
 				prev.RecentSec += bs.RecentSec
+				prev.YearSec += bs.YearSec
 				prev.ActiveDays += bs.ActiveDays
 				if bs.LastDate > prev.LastDate {
 					prev.LastDate = bs.LastDate
@@ -395,6 +402,7 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 		bs := *bookMap[id]
 		if sb, ok := shelfByID[id]; ok {
 			bs.InShelf = true
+			bs.Finished = sb.Finished
 			if sb.Name != "" {
 				bs.Name = sb.Name
 			}
@@ -415,6 +423,13 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 		}
 		return totalSorted[i].LastDate > totalSorted[j].LastDate
 	})
+	fullBooks := make([]ReadingBookStat, 0, len(totalSorted))
+	for _, b := range totalSorted {
+		if b.TotalSec > 0 || b.YearSec > 0 {
+			fullBooks = append(fullBooks, b)
+		}
+	}
+	res.Books = fullBooks
 	if len(totalSorted) > 10 {
 		totalSorted = totalSorted[:10]
 	}
@@ -440,7 +455,13 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	return res, true
 }
 
-func parseReadingV2BookLine(line, monthCutoff string) (ReadingBookStat, bool) {
+func splitReadingV2DailyTokens(tail string) []string {
+	return strings.FieldsFunc(tail, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+}
+
+func parseReadingV2BookLine(line, monthCutoff, yearPrefix string) (ReadingBookStat, bool) {
 	firstQuote := strings.IndexByte(line, '"')
 	if firstQuote <= 0 {
 		return ReadingBookStat{}, false
@@ -475,7 +496,7 @@ func parseReadingV2BookLine(line, monthCutoff string) (ReadingBookStat, bool) {
 		Name:     name,
 		TotalSec: totalSec,
 	}
-	for _, tok := range strings.Fields(tail) {
+	for _, tok := range splitReadingV2DailyTokens(tail) {
 		colon := strings.IndexByte(tok, ':')
 		if colon <= 0 {
 			continue
@@ -495,6 +516,9 @@ func parseReadingV2BookLine(line, monthCutoff string) (ReadingBookStat, bool) {
 		}
 		if d >= monthCutoff {
 			bs.RecentSec += sec
+		}
+		if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
+			bs.YearSec += sec
 		}
 	}
 	return bs, true
@@ -712,7 +736,7 @@ func parseRawReadingV2BookLine(line string) (*RawReadingV2Book, bool) {
 		TotalSec: totalSec,
 		Daily:    make(map[string]int64),
 	}
-	for _, tok := range strings.Fields(tail) {
+	for _, tok := range splitReadingV2DailyTokens(tail) {
 		colon := strings.IndexByte(tok, ':')
 		if colon <= 0 {
 			continue
@@ -835,7 +859,7 @@ func FormatReadingTimeV2(doc RawReadingV2) []byte {
 				buf.WriteByte('\t')
 				for i, d := range bDates {
 					if i > 0 {
-						buf.WriteByte(' ')
+						buf.WriteByte(',')
 					}
 					buf.WriteString(d)
 					buf.WriteByte(':')

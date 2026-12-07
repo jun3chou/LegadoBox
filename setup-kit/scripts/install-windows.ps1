@@ -16,6 +16,7 @@ $pkgRoot = Split-Path -Parent $PSScriptRoot
 $srcLegadoBox = Join-Path $pkgRoot "legado-box"
 $srcBin       = Join-Path $srcLegadoBox "bin\legado-box"
 $srcStart     = Join-Path $srcLegadoBox "start.sh"
+$srcAssetsDir = Join-Path $srcLegadoBox "assets"
 $srcExtDir    = Join-Path $pkgRoot "extensions\legado-box"
 $srcDocSh     = Join-Path $pkgRoot "documents\LegadoBox.sh"
 
@@ -26,7 +27,7 @@ foreach ($req in @($srcBin, $srcStart, $srcExtDir, $srcDocSh)) {
 }
 
 Write-Host "=========================================="
-Write-Host "  LegadoBox v1.0.3 - Kindle 一键安装工具"
+Write-Host "  LegadoBox v1.1.0 - Kindle 一键安装工具"
 Write-Host "  默认端口: 9527 | 默认开启 4 位验证码保护"
 Write-Host "=========================================="
 Write-Host ""
@@ -72,6 +73,11 @@ function Install-ViaUsbDrive {
     Write-Host "正在复制 legado-box 主程序与脚本..."
     Copy-Item $srcBin   (Join-Path $dstBinDir "legado-box") -Force
     Copy-Item $srcStart (Join-Path $dstLegadoBox "start.sh") -Force
+    if (Test-Path $srcAssetsDir) {
+        $dstAssetsDir = Join-Path $dstLegadoBox "assets"
+        New-Item -ItemType Directory -Force -Path $dstAssetsDir | Out-Null
+        Copy-Item (Join-Path $srcAssetsDir "*") $dstAssetsDir -Force
+    }
 
     Write-Host "正在复制 KUAL 扩展入口 (extensions/legado-box)..."
     Copy-Item (Join-Path $srcExtDir "*") $dstExt -Recurse -Force

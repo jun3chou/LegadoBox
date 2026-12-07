@@ -460,15 +460,6 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 	selfID := a.getDeviceID()
 	now := time.Now().Unix()
 
-	discovered, _ := discoverLANPeersFn(18950, selfID, 1000*time.Millisecond)
-	onlineMap := make(map[string]DiscoveredPeer, len(discovered))
-	for _, p := range discovered {
-		if p.DeviceID == "" || p.DeviceID == selfID {
-			continue
-		}
-		onlineMap[p.DeviceID] = p
-	}
-
 	known := a.listKnownPeers()
 	knownMap := make(map[string]KnownPeer, len(known))
 	var toProbe []KnownPeer
@@ -477,29 +468,65 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 			continue
 		}
 		knownMap[kp.DeviceID] = kp
-		if _, ok := onlineMap[kp.DeviceID]; !ok && kp.IP != "" && kp.Port > 0 {
+		if kp.IP != "" && kp.Port > 0 {
 			toProbe = append(toProbe, kp)
 		}
 	}
 
-	if len(toProbe) > 0 {
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		for _, kp := range toProbe {
-			wg.Add(1)
-			go func(target KnownPeer) {
-				defer wg.Done()
-				pCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
-				defer cancel()
-				if probed, err := probePeerInfo(pCtx, target.IP, target.Port); err == nil && probed.DeviceID != selfID {
-					mu.Lock()
-					onlineMap[probed.DeviceID] = probed
-					mu.Unlock()
-				}
-			}(kp)
+	onlineMap := make(map[string]DiscoveredPeer)
+	var mu sync.Mutex
+	addPeers := func(peers []DiscoveredPeer) {
+		if len(peers) == 0 {
+			return
 		}
-		wg.Wait()
+		mu.Lock()
+		for _, p := range peers {
+			if p.DeviceID == "" || p.DeviceID == selfID {
+				continue
+			}
+			onlineMap[p.DeviceID] = p
+		}
+		mu.Unlock()
 	}
+
+	var wg sync.WaitGroup
+
+	// 1. UDP broadcast / listener discovery
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if discovered, err := discoverAppUDPPeersFn(a, a.getDiscoverPort(), 1000*time.Millisecond); err == nil {
+			addPeers(discovered)
+		}
+	}()
+
+	// 2. Unicast TCP ARP + /24 subnet discovery (handles routers blocking UDP broadcast)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		scanCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		defer cancel()
+		if scanned, err := discoverSubnetPeersFn(scanCtx, a.port, selfID); err == nil {
+			addPeers(scanned)
+		}
+	}()
+
+	// 3. Direct HTTP probe for previously paired/seen peers
+	for _, kp := range toProbe {
+		wg.Add(1)
+		go func(target KnownPeer) {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+			defer cancel()
+			if probed, err := probePeerInfo(pCtx, target.IP, target.Port); err == nil && probed.DeviceID != "" && probed.DeviceID != selfID {
+				mu.Lock()
+				onlineMap[probed.DeviceID] = probed
+				mu.Unlock()
+			}
+		}(kp)
+	}
+
+	wg.Wait()
 
 	for id, on := range onlineMap {
 		if kp, exists := knownMap[id]; exists {
@@ -599,74 +626,14 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 }
 
 func (a *App) handleSyncPeers(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
-		return
-	}
-	a.touchActivity()
-	peers := a.gatherPeerViews(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":    true,
-		"self":  a.buildSelfPeerInfo(),
-		"peers": peers,
-	})
-}
-
-func (a *App) handleSyncManualPeer(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
-	case http.MethodPost:
+	case http.MethodGet:
 		a.touchActivity()
-		var req struct {
-			IP   string `json:"ip"`
-			Port int    `json:"port"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
-			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
-			return
-		}
-		ip := strings.TrimSpace(req.IP)
-		port := req.Port
-		if strings.Contains(ip, ":") && port <= 0 {
-			if h, pStr, err := net.SplitHostPort(ip); err == nil {
-				ip = h
-				port, _ = strconv.Atoi(pStr)
-			}
-		}
-		if port <= 0 {
-			port = 9527
-		}
-		if net.ParseIP(ip) == nil {
-			writeJSONError(w, http.StatusBadRequest, "请输入有效的 IPv4 地址")
-			return
-		}
-		pCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		probed, err := probePeerInfo(pCtx, ip, port)
-		if err != nil {
-			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("连接 %s:%d 失败: %v", ip, port, err))
-			return
-		}
-		if probed.DeviceID == a.getDeviceID() {
-			writeJSONError(w, http.StatusBadRequest, "不能添加本机")
-			return
-		}
-		_ = a.upsertKnownPeer(KnownPeer{
-			DeviceID:     probed.DeviceID,
-			DeviceAlias:  probed.DeviceAlias,
-			DeviceName:   probed.DeviceName,
-			Model:        probed.Model,
-			ModelCode:    probed.ModelCode,
-			ModelFamily:  probed.ModelFamily,
-			SerialTail:   probed.SerialTail,
-			IP:           probed.IP,
-			Port:         probed.Port,
-			RequirePin:   probed.RequirePin,
-			Manual:       true,
-			LastSeenUnix: time.Now().Unix(),
-		})
+		peers := a.gatherPeerViews(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":   true,
-			"peer": probed,
+			"ok":    true,
+			"self":  a.buildSelfPeerInfo(),
+			"peers": peers,
 		})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -682,7 +649,7 @@ func (a *App) handleSyncManualPeer(w http.ResponseWriter, r *http.Request) {
 		a.clearProxyHubCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST 或 DELETE")
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 DELETE")
 	}
 }
 

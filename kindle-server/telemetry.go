@@ -2,6 +2,7 @@ package main
 
 import (
 	"net"
+	"net/url"
 	"strings"
 )
 
@@ -137,4 +138,101 @@ func pickPreferredWlanIP(wlanAddrs []string, runFileIP, ipAddrOut, routeOut stri
 		return routeSrc
 	}
 	return addrs[0]
+}
+
+func isUsableLANIPv4(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	ip := net.ParseIP(s).To4()
+	if ip == nil || ip.IsLoopback() || ip.IsUnspecified() {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+func isUnresolvedQRURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "0.0.0.0" {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "" || host == "0.0.0.0" || host == "127.0.0.1" || host == "localhost"
+}
+
+func preferNonLinkLocalIPv4(cands []string) string {
+	var linkLocal string
+	for _, cand := range cands {
+		s, ok := isUsableLANIPv4(cand)
+		if !ok {
+			continue
+		}
+		if ip := net.ParseIP(s).To4(); ip != nil && !ip.IsLinkLocalUnicast() {
+			return s
+		}
+		if linkLocal == "" {
+			linkLocal = s
+		}
+	}
+	return linkLocal
+}
+
+func parseIfconfigIPv4(out string) string {
+	var cands []string
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		for i := 0; i+1 < len(fields); i++ {
+			if !strings.EqualFold(fields[i], "inet") {
+				continue
+			}
+			tok := fields[i+1]
+			if len(tok) >= 5 && strings.EqualFold(tok[:5], "addr:") {
+				tok = tok[5:]
+			}
+			if idx := strings.IndexByte(tok, '/'); idx >= 0 {
+				tok = tok[:idx]
+			}
+			tok = strings.TrimRight(tok, ",;")
+			if s, ok := isUsableLANIPv4(tok); ok {
+				cands = append(cands, s)
+			}
+		}
+	}
+	return preferNonLinkLocalIPv4(cands)
+}
+
+func parseIPAddrIPv4(out string) string {
+	var cands []string
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "inet" {
+			continue
+		}
+		tok := fields[1]
+		if idx := strings.IndexByte(tok, '/'); idx >= 0 {
+			tok = tok[:idx]
+		}
+		if s, ok := isUsableLANIPv4(tok); ok {
+			cands = append(cands, s)
+		}
+	}
+	return preferNonLinkLocalIPv4(cands)
+}
+
+func parseWpaCliIPv4(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "ip_address=") {
+			continue
+		}
+		if s, ok := isUsableLANIPv4(strings.TrimPrefix(trimmed, "ip_address=")); ok {
+			return s
+		}
+	}
+	return ""
 }

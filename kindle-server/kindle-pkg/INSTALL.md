@@ -1,6 +1,6 @@
 # LegadoBox v1.0（Kindle 开源阅读管家）
 
-单二进制 ARM32 静态编译，同时兼容 `kindlehf` 与 `kindlepw2` 设备。
+单二进制 ARM32 静态编译，需已越狱 Kindle；同时兼容 `kindlehf` 与 `kindlepw2` 架构固件（含 KPW1 / KPW2 / KPW3 / Voyage / KPW5 / KPW6 / KT6 等）。
 
 ## 安装到 Kindle
 
@@ -11,6 +11,8 @@
 ## 使用方式
 
 - 在 Kindle 书库点击 **「LegadoBox」**（或在 KUAL → `LegadoBox 开源阅读管家` 里开启）：
+  - 点击书库中的 **「LegadoBox」** 会启动服务并展示访问二维码；若服务已在运行，再次点击仅重新展示二维码（关闭服务可在网页右上角菜单或 KUAL 中操作）。
+  - KPW1 等老设备若未安装 Scriptlets，请直接从 KUAL → `LegadoBox 开源阅读管家` 启动。
   - 服务启动后，Kindle 屏幕中央会自动弹出访问**二维码**、`http://<Kindle_IP>:9527` 访问地址及默认 **4 位数字验证码**（可在管理页「访问安全」开关）。
   - 手机扫码或电脑浏览器打开即可：
     - 查看**设备状态与今日/累计阅读时长**、快速直达最近在读；
