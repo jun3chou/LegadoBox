@@ -663,17 +663,80 @@
     font-variant-numeric: tabular-nums;
   }
   .chart-col.is-selected .chart-lbl { color: var(--ink); font-weight: 650; }
+  .chart-books {
+    margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--border);
+    display: none; flex-direction: column; gap: 5px;
+  }
+  .chart-books.is-open { display: flex; }
+  .chart-book-row {
+    display: flex; align-items: center; gap: 8px; font-size: 12px;
+  }
+  .chart-book-dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--hm-3); flex-shrink: 0;
+  }
+  .chart-book-name {
+    flex: 1; min-width: 0; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chart-book-dur {
+    color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; flex-shrink: 0;
+  }
+  .chart-book-more {
+    font-size: 11px; color: var(--muted); display: flex; justify-content: space-between;
+    padding-left: 14px; font-variant-numeric: tabular-nums;
+  }
 
   /* Book Reading Rank Top 10 */
   .rank-list { display: flex; flex-direction: column; gap: 7px; }
   .rank-item {
-    display: flex; align-items: center; gap: 11px; padding: 8px 10px;
-    border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
-    transition: border-color 0.18s var(--ease), transform 0.14s var(--ease);
+    display: flex; flex-direction: column; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border); overflow: hidden;
+    transition: border-color 0.18s var(--ease);
   }
-  .rank-item.is-clickable { cursor: pointer; }
-  .rank-item.is-clickable:hover { border-color: var(--border-strong); }
-  .rank-item.is-clickable:active { transform: scale(0.992); }
+  .rank-item.is-expanded { border-color: var(--border-strong); }
+  .rank-row {
+    display: flex; align-items: center; gap: 11px; padding: 8px 10px;
+    cursor: pointer; transition: background-color 0.15s var(--ease);
+  }
+  .rank-row:hover { background: var(--pill-bg); }
+  .rank-chev {
+    color: var(--muted); flex-shrink: 0; transition: transform 0.2s var(--ease), color 0.16s var(--ease);
+  }
+  .rank-item.is-expanded .rank-chev { transform: rotate(180deg); color: var(--ink); }
+  .rank-detail {
+    border-top: 1px solid var(--border); padding: 9px 11px 10px; background: var(--card);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .rank-detail-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 11.5px; color: var(--muted); flex-wrap: wrap;
+  }
+  .rank-shelf-link {
+    display: inline-flex; align-items: center; gap: 2px; border: none; background: transparent;
+    color: var(--accent); font-size: 11.5px; font-weight: 600; cursor: pointer;
+    padding: 2px 4px; border-radius: 6px;
+  }
+  .rank-shelf-link:hover { text-decoration: underline; background: var(--pill-bg); }
+  .rank-days { display: flex; flex-direction: column; gap: 5px; }
+  .rank-day-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+  .rank-day-date {
+    width: 76px; flex-shrink: 0; color: var(--muted);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .rank-day-bar {
+    flex: 1; height: 5px; border-radius: 99px; background: var(--hm-0); overflow: hidden;
+  }
+  .rank-day-bar i { display: block; height: 100%; border-radius: 99px; background: var(--hm-3); }
+  .rank-day-dur {
+    min-width: 58px; text-align: right; color: var(--ink); font-weight: 600;
+    font-variant-numeric: tabular-nums; flex-shrink: 0;
+  }
+  .rank-days-toggle {
+    border: none; background: transparent; color: var(--muted); font-size: 11.5px;
+    cursor: pointer; padding: 3px 0; align-self: flex-start;
+  }
+  .rank-days-toggle:hover { color: var(--ink); }
+  .rank-detail-empty { font-size: 11.5px; color: var(--muted); padding: 2px 0; }
   .rank-no {
     width: 22px; height: 22px; border-radius: 7px; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center;
@@ -1814,25 +1877,6 @@
     width: 100%; max-width: 360px; height: auto; border-radius: 10px;
     box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14); display: block;
   }
-
-  /* Reading Receipt Wallpaper Modal */
-  .wp-receipt-btn { width: 100%; justify-content: center; }
-  .receipt-modal-card { max-width: 480px; width: min(480px, 95vw); text-align: left; padding: 16px; }
-  .receipt-preview-stage {
-    border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
-    padding: 10px; max-height: 62vh; overflow-y: auto; display: flex; justify-content: center; align-items: flex-start;
-  }
-  #receiptWpCanvas {
-    width: 100%; max-width: 330px; height: auto; border-radius: 10px;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16); display: block;
-  }
-  .receipt-switch-row {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    margin-top: 10px; padding: 9px 12px; border-radius: 11px;
-    background: var(--surface); border: 1px solid var(--border);
-  }
-  .receipt-actions { grid-template-columns: 1fr; margin-top: 10px; }
-  .receipt-apply-btn { width: 100%; }
 
   /* File Manager Pane (Management -> Files) */
   html.fm-viewport-lock,

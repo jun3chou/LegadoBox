@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/image/font/sfnt"
 )
 
 var AppVersion = "1.1.0"
@@ -74,6 +76,18 @@ type App struct {
 	selfUpdateChecking    bool
 	selfUpdateLastAttempt time.Time
 	selfUpdateCache       SelfUpdateCache
+
+	receiptAutoMu        sync.Mutex
+	receiptRenderMu      sync.Mutex
+	receiptFontMu        sync.Mutex
+	receiptSerifPath     string
+	receiptSerifSig      fileSig
+	receiptSerifFont     *sfnt.Font
+	receiptSerifUsedAt   time.Time
+	receiptTmplKey       string
+	receiptBaseKey       string
+	receiptWatchSig      string
+	receiptPendingRender bool
 
 	udpMu      sync.Mutex
 	udpConn    net.PacketConn
@@ -431,7 +445,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	docsBooks := c.docsBooksCount
 
 	if c.wpAt.IsZero() || now.Sub(c.wpAt) >= dirTTL || c.wpDirSig != wpDirSig {
-		wallpapers := listFilesWithExt(wpDir, map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil)
+		wallpapers := listUserWallpapers(a.root)
 		c.wallpapersCount = len(wallpapers)
 		c.wpDirSig = wpDirSig
 		c.wpAt = now
@@ -572,6 +586,7 @@ func main() {
 
 	go app.watchIdle()
 	go app.watchSyncLifecycle()
+	go app.watchReceiptAuto()
 	app.startAutoSelfUpdate()
 
 	sigCh := make(chan os.Signal, 2)

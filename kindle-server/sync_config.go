@@ -45,6 +45,25 @@ type SavedWebDavSnapshot struct {
 	AllowHttp bool   `json:"allowHttp"`
 }
 
+// ReceiptAutoConfig persists Kindle-side automatic reading receipt wallpaper settings and state.
+type ReceiptAutoConfig struct {
+	Enabled          bool               `json:"enabled"`
+	ShowNote         *bool              `json:"showNote,omitempty"`
+	CooldownSec      int                `json:"cooldownSec,omitempty"`
+	PrevRunMode      string             `json:"prevRunMode,omitempty"`
+	PrevWallpaper    *WallpaperSettings `json:"prevWallpaper,omitempty"`
+	TemplateWidth    int                `json:"templateWidth,omitempty"`
+	TemplateHeight   int                `json:"templateHeight,omitempty"`
+	TemplateFont     string             `json:"templateFont,omitempty"`
+	LastRenderedAt   int64              `json:"lastRenderedAt,omitempty"`
+	LastRenderedBook string             `json:"lastRenderedBook,omitempty"`
+	LastRenderedDate string             `json:"lastRenderedDate,omitempty"`
+	LastSignature    string             `json:"lastSignature,omitempty"`
+	LastNoteQuote    string             `json:"lastNoteQuote,omitempty"`
+	LastNoteText     string             `json:"lastNoteText,omitempty"`
+	LastError        string             `json:"lastError,omitempty"`
+}
+
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
 	RequirePin          *bool                `json:"requirePin,omitempty"`
@@ -55,6 +74,7 @@ type BoxConfig struct {
 	SavedExternalWebDav *SavedWebDavSnapshot `json:"savedExternalWebDav,omitempty"`
 	TrustedPeers        map[string]string    `json:"trustedPeers,omitempty"`
 	KnownPeers          []KnownPeer          `json:"knownPeers,omitempty"`
+	ReceiptAuto         *ReceiptAutoConfig   `json:"receiptAuto,omitempty"`
 }
 
 var (
@@ -84,6 +104,18 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 	}
 	if len(cfg.KnownPeers) > 0 {
 		cp.KnownPeers = append([]KnownPeer(nil), cfg.KnownPeers...)
+	}
+	if cfg.ReceiptAuto != nil {
+		ra := *cfg.ReceiptAuto
+		if cfg.ReceiptAuto.ShowNote != nil {
+			v := *cfg.ReceiptAuto.ShowNote
+			ra.ShowNote = &v
+		}
+		if cfg.ReceiptAuto.PrevWallpaper != nil {
+			wp := *cfg.ReceiptAuto.PrevWallpaper
+			ra.PrevWallpaper = &wp
+		}
+		cp.ReceiptAuto = &ra
 	}
 	return cp
 }

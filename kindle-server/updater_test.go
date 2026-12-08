@@ -233,3 +233,149 @@ func TestApplyLegadoUpdateRapidSuccessiveUniqueBackups(t *testing.T) {
 		t.Fatalf("expected unique backup names on collision, got %q and %q", nameA, nameB)
 	}
 }
+
+func TestApplyLegadoUpdateUnknownTopDirSyncAndRollback(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "data"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "inbox"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "documents"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "extensions", "kindle-legado"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "resources", "custom"), 0o755)
+
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.4.0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "start.sh"), []byte("#!/bin/sh\necho 0.4.0\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "documents", "开源阅读.sh"), []byte("doc-040"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "documents", "UserBook.epub"), []byte("my-book"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "extensions", "kindle-legado", "config.xml"), []byte("<ext-040/>"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "resources", "user-note.txt"), []byte("keep-user-note"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "resources", "shared.cfg"), []byte("old-cfg"), 0o644)
+
+	zipPath := buildTestLegadoZip(t, "0.5.0", map[string][]byte{
+		"CHANGELOG.md":                          []byte("# changelog"),
+		"themes/dark.json":                      []byte(`{"theme":"dark"}`),
+		"themes/.DS_Store":                      []byte("junk"),
+		"resources/shared.cfg":                  []byte("new-cfg"),
+		"resources/custom/icon.png":             []byte("png"),
+		"documents/开源阅读.sh":                    []byte("doc-050"),
+		"documents/开源阅读工具.sh":                  []byte("tool-050"),
+		"extensions/kindle-legado/config.xml":   []byte("<ext-050/>"),
+		"extensions/kindle-helper/menu.json":    []byte(`{"helper":true}`),
+	}, false)
+
+	res, err := ApplyLegadoUpdate(root, zipPath)
+	if err != nil {
+		t.Fatalf("ApplyLegadoUpdate 0.5.0 failed: %v", err)
+	}
+	if !res.OK || res.NewVersion != "0.5.0" {
+		t.Fatalf("unexpected UpdateResult: %+v", res)
+	}
+	if strings.Join(res.NewTopDirs, ",") != "resources,themes" {
+		t.Fatalf("expected NewTopDirs=[resources themes], got %v", res.NewTopDirs)
+	}
+	if !strings.Contains(res.Message, "resources、themes") {
+		t.Fatalf("expected Message to list new dirs, got %q", res.Message)
+	}
+	if fileExists(filepath.Join(root, "CHANGELOG.md")) {
+		t.Fatalf("expected root CHANGELOG.md not copied to Kindle root")
+	}
+	if fileExists(filepath.Join(root, "themes", ".DS_Store")) {
+		t.Fatalf("expected .DS_Store skipped in themes/")
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "themes", "dark.json")); err != nil || string(b) != `{"theme":"dark"}` {
+		t.Fatalf("expected themes/dark.json synced, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "resources", "shared.cfg")); err != nil || string(b) != "new-cfg" {
+		t.Fatalf("expected resources/shared.cfg updated, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "resources", "user-note.txt")); err != nil || string(b) != "keep-user-note" {
+		t.Fatalf("expected non-destructive merge to preserve user-note.txt, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "documents", "开源阅读工具.sh")); err != nil || string(b) != "tool-050" {
+		t.Fatalf("expected new documents script synced, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "extensions", "kindle-helper", "menu.json")); err != nil || string(b) != `{"helper":true}` {
+		t.Fatalf("expected extra extension dir synced, got %q err=%v", string(b), err)
+	}
+
+	if _, err := RollbackLegado(root, res.BackupName); err != nil {
+		t.Fatalf("RollbackLegado failed: %v", err)
+	}
+	if got := ReadLegadoVersion(root); got != "0.4.0" {
+		t.Fatalf("expected VERSION restored to 0.4.0, got %q", got)
+	}
+	if fileExists(filepath.Join(root, "themes", "dark.json")) || dirExists(filepath.Join(root, "themes")) {
+		t.Fatalf("expected added themes/ removed on rollback")
+	}
+	if fileExists(filepath.Join(root, "documents", "开源阅读工具.sh")) {
+		t.Fatalf("expected added document script removed on rollback")
+	}
+	if dirExists(filepath.Join(root, "extensions", "kindle-helper")) {
+		t.Fatalf("expected added extension dir removed on rollback")
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "documents", "开源阅读.sh")); err != nil || string(b) != "doc-040" {
+		t.Fatalf("expected documents/开源阅读.sh restored, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "documents", "UserBook.epub")); err != nil || string(b) != "my-book" {
+		t.Fatalf("expected user book preserved on rollback, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "resources", "shared.cfg")); err != nil || string(b) != "old-cfg" {
+		t.Fatalf("expected resources/shared.cfg restored, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "resources", "user-note.txt")); err != nil || string(b) != "keep-user-note" {
+		t.Fatalf("expected user-note.txt preserved on rollback, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "extensions", "kindle-legado", "config.xml")); err != nil || string(b) != "<ext-040/>" {
+		t.Fatalf("expected extensions/kindle-legado restored, got %q err=%v", string(b), err)
+	}
+}
+
+func TestApplyLegadoUpdateBlockedTopDirRejected(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	for _, blockedEntry := range []string{
+		"system/patch.bin",
+		"legado-box/start.sh",
+		"extensions/legado-box/menu.json",
+	} {
+		root := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "data"), 0o755)
+		_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.4.0\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(root, "kindle-legado", "start.sh"), []byte("0.4.0"), 0o755)
+
+		zipPath := buildTestLegadoZip(t, "0.5.0", map[string][]byte{
+			blockedEntry: []byte("blocked"),
+		}, false)
+		if _, err := ApplyLegadoUpdate(root, zipPath); err == nil {
+			t.Fatalf("expected blocked entry %s rejected", blockedEntry)
+		}
+		if got := ReadLegadoVersion(root); got != "0.4.0" {
+			t.Fatalf("expected existing VERSION untouched for %s, got %q", blockedEntry, got)
+		}
+		if bks := ListBackups(root); len(bks) != 0 {
+			t.Fatalf("expected no backup created when rejected (%s), got %v", blockedEntry, bks)
+		}
+	}
+}
+
+func TestVerifyInstalledPayloadDetectsMissingFile(t *testing.T) {
+	root := t.TempDir()
+	staging := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(staging, "kindle-legado"), 0o755)
+	_ = os.MkdirAll(filepath.Join(staging, "themes"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado"), 0o755)
+	_ = os.WriteFile(filepath.Join(staging, "kindle-legado", "start.sh"), []byte("s"), 0o755)
+	_ = os.WriteFile(filepath.Join(staging, "themes", "dark.json"), []byte("{}"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "start.sh"), []byte("s"), 0o755)
+
+	synced := map[string]bool{"kindle-legado": true, "themes": true}
+	err := verifyInstalledPayload(root, staging, nil, synced)
+	if err == nil || !strings.Contains(err.Error(), "themes/dark.json") {
+		t.Fatalf("expected missing themes/dark.json error, got %v", err)
+	}
+}

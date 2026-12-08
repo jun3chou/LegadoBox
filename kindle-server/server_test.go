@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -2077,6 +2078,18 @@ func TestReadingStatsAPI(t *testing.T) {
 	if len(st.TopBooksRecent) != 2 || st.TopBooksRecent[0].ID != "b1" || st.TopBooksRecent[1].ID != "b2" {
 		t.Fatalf("unexpected TopBooksRecent: %+v", st.TopBooksRecent)
 	}
+	wantB1Daily := []ReadingDayStat{
+		{Date: dOld, Sec: 1500},
+		{Date: d1, Sec: 1200},
+		{Date: d0, Sec: 1200},
+	}
+	if !reflect.DeepEqual(st.TopBooksTotal[0].Daily, wantB1Daily) {
+		t.Fatalf("expected b1 Daily=%+v, got %+v", wantB1Daily, st.TopBooksTotal[0].Daily)
+	}
+	wantB2Daily := []ReadingDayStat{{Date: d2, Sec: 1800}}
+	if !reflect.DeepEqual(st.TopBooksTotal[2].Daily, wantB2Daily) {
+		t.Fatalf("expected b2 Daily=%+v, got %+v", wantB2Daily, st.TopBooksTotal[2].Daily)
+	}
 
 	// Auth check + HTTP endpoint
 	app := NewApp(root, 9527, "manual", "Kindle", time.Hour)
@@ -2117,6 +2130,9 @@ func TestReadingStatsAPI(t *testing.T) {
 	}
 	if !httpStats.OK || httpStats.Format != "v2" || httpStats.TotalSec != 7500 {
 		t.Fatalf("unexpected HTTP reading stats: %+v", httpStats)
+	}
+	if len(httpStats.TopBooksTotal) == 0 || !reflect.DeepEqual(httpStats.TopBooksTotal[0].Daily, wantB1Daily) {
+		t.Fatalf("expected HTTP b1 Daily=%+v, got %+v", wantB1Daily, httpStats.TopBooksTotal)
 	}
 }
 

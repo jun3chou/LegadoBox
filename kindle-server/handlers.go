@@ -135,6 +135,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
+	mux.HandleFunc("/api/wallpapers/receipt-auto", a.requireAuth(a.handleWallpaperReceiptAuto))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
 	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
 	mux.HandleFunc("/api/files", a.requireAuth(a.handleFilesList))
@@ -1836,7 +1837,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 	wpExts := map[string]bool{".png": true, ".jpg": true, ".jpeg": true}
 	switch r.Method {
 	case http.MethodGet:
-		items := listFilesWithExt(dir, wpExts, nil)
+		items := listUserWallpapers(a.root)
 		cfg := readWallpaperSettings(a.root)
 		activeName := ""
 		if cfg.Mode == 2 {
@@ -1850,10 +1851,11 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"activeName": activeName,
-			"settings":   cfg,
-			"items":      items,
+			"ok":          true,
+			"activeName":  activeName,
+			"settings":    cfg,
+			"receiptAuto": a.getReceiptAutoStatus(),
+			"items":       items,
 		})
 	case http.MethodPost:
 		a.touchActivity()
@@ -1918,9 +1920,13 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 				cfg.Name = safe
 			}
 		}
+		if cfg.Mode == 2 && cfg.Rotate {
+			// Ensure hidden receipt artifact never participates in rotation scans.
+			_ = os.Remove(receiptWallpaperPath(a.root))
+		}
 		if cfg.Mode == 2 && !cfg.Rotate {
 			if cfg.Name == "" || !fileExists(filepath.Join(dir, cfg.Name)) {
-				items := listFilesWithExt(dir, wpExts, nil)
+				items := listUserWallpapers(a.root)
 				if len(items) > 0 {
 					cfg.Name = items[0].Name
 				} else {
@@ -1938,9 +1944,10 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			activeName = cfg.Name
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"settings":   cfg,
-			"activeName": activeName,
+			"ok":          true,
+			"settings":    cfg,
+			"activeName":  activeName,
+			"receiptAuto": a.getReceiptAutoStatus(),
 		})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -1957,7 +1964,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		if fileExists(wallpaperSettingsPath(a.root)) {
 			cfg := readWallpaperSettings(a.root)
 			if cfg.Name != "" && strings.EqualFold(cfg.Name, name) {
-				items := listFilesWithExt(dir, wpExts, nil)
+				items := listUserWallpapers(a.root)
 				if len(items) > 0 {
 					cfg.Name = items[0].Name
 				} else {
@@ -1967,7 +1974,11 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.invalidateStatusCache()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"name":        name,
+			"receiptAuto": a.getReceiptAutoStatus(),
+		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 	}
@@ -1986,6 +1997,214 @@ func (a *App) handleWallpaperFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, p)
+}
+
+func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, struct {
+			OK bool `json:"ok"`
+			ReceiptAutoStatus
+		}{
+			OK:                true,
+			ReceiptAutoStatus: a.getReceiptAutoStatus(),
+		})
+	case http.MethodPost:
+		a.touchActivity()
+		req, err := readReceiptAutoRequest(r)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !req.HasEnabled {
+			writeJSONError(w, http.StatusBadRequest, "缺少 enabled 参数")
+			return
+		}
+
+		if !req.Enabled {
+			var restoredMode string
+			cfg := a.getBoxConfig()
+			prevMode := ""
+			var prevWP *WallpaperSettings
+			if cfg.ReceiptAuto != nil {
+				prevMode = cfg.ReceiptAuto.PrevRunMode
+				if cfg.ReceiptAuto.PrevWallpaper != nil {
+					cp := *cfg.ReceiptAuto.PrevWallpaper
+					prevWP = &cp
+				}
+			}
+			wasReceiptActive := isReceiptWallpaperActive(a.root)
+			_ = os.Remove(receiptWallpaperPath(a.root))
+			if wasReceiptActive {
+				restoredWP := resolveRestoredWallpaperSettings(a.root, prevWP)
+				if wErr := writeWallpaperSettings(a.root, restoredWP); wErr != nil {
+					writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("恢复壁纸配置失败: %v", wErr))
+					return
+				}
+			}
+			_, err := a.updateBoxConfig(func(c *BoxConfig) error {
+				if c.ReceiptAuto == nil {
+					c.ReceiptAuto = &ReceiptAutoConfig{}
+				}
+				c.ReceiptAuto.Enabled = false
+				c.ReceiptAuto.PrevRunMode = ""
+				c.ReceiptAuto.PrevWallpaper = nil
+				c.ReceiptAuto.LastError = ""
+				if req.ShowNote != nil {
+					c.ReceiptAuto.ShowNote = req.ShowNote
+				}
+				return nil
+			})
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("保存配置失败: %v", err))
+				return
+			}
+			if prevMode == "manual" {
+				a.setMode("manual")
+				restoredMode = "manual"
+			} else {
+				a.mu.Lock()
+				restoredMode = a.mode
+				a.mu.Unlock()
+			}
+			a.invalidateStatusCache()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"restoredMode": restoredMode,
+				"settings":     readWallpaperSettings(a.root),
+				"receiptAuto":  a.getReceiptAutoStatus(),
+				"status":       a.snapshotStatus(),
+			})
+			return
+		}
+
+		// Enabling automatic receipt wallpaper updates.
+		prevCfg := a.getBoxConfig()
+		tmplW, tmplH := 0, 0
+		if len(req.TemplateData) > 0 {
+			w0, h0, err := validateAndSaveReceiptTemplate(a.root, req.TemplateData)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			tmplW, tmplH = w0, h0
+		} else {
+			tmplPath := receiptTemplatePath(a.root)
+			if !fileExists(tmplPath) {
+				writeJSONError(w, http.StatusBadRequest, "请先生成并上传小票模板")
+				return
+			}
+			if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.TemplateWidth > 0 && prevCfg.ReceiptAuto.TemplateHeight > 0 {
+				tmplW = prevCfg.ReceiptAuto.TemplateWidth
+				tmplH = prevCfg.ReceiptAuto.TemplateHeight
+			} else if w0, h0, decErr := readImageFileDimensions(tmplPath); decErr == nil {
+				tmplW, tmplH = w0, h0
+			}
+		}
+
+		a.mu.Lock()
+		curRunMode := a.mode
+		a.mu.Unlock()
+		prevRunMode := curRunMode
+		if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevRunMode != "" {
+			prevRunMode = prevCfg.ReceiptAuto.PrevRunMode
+		}
+
+		curWP := readWallpaperSettings(a.root)
+		var prevWP *WallpaperSettings
+		if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevWallpaper != nil {
+			cp := *prevCfg.ReceiptAuto.PrevWallpaper
+			prevWP = &cp
+		} else if !(curWP.Mode == 2 && !curWP.Rotate && strings.EqualFold(curWP.Name, receiptWallpaperFileName)) {
+			cp := curWP
+			prevWP = &cp
+		} else if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.PrevWallpaper != nil {
+			cp := *prevCfg.ReceiptAuto.PrevWallpaper
+			prevWP = &cp
+		}
+
+		// Invalidate cached template and base image only when uploading a fresh template.
+		a.receiptAutoMu.Lock()
+		if len(req.TemplateData) > 0 {
+			a.receiptTmplKey = ""
+			a.receiptBaseKey = ""
+		}
+		a.receiptWatchSig = ""
+		a.receiptPendingRender = false
+		a.receiptAutoMu.Unlock()
+
+		_, err = a.updateBoxConfig(func(c *BoxConfig) error {
+			nextShow := boolPtr(true)
+			if req.ShowNote != nil {
+				nextShow = req.ShowNote
+			} else if c.ReceiptAuto != nil && c.ReceiptAuto.ShowNote != nil {
+				nextShow = boolPtr(*c.ReceiptAuto.ShowNote)
+			}
+			var existing ReceiptAutoConfig
+			if c.ReceiptAuto != nil {
+				existing = *c.ReceiptAuto
+			}
+			existing.Enabled = true
+			existing.ShowNote = nextShow
+			existing.CooldownSec = receiptDefaultCooldown
+			existing.PrevRunMode = prevRunMode
+			existing.PrevWallpaper = prevWP
+			if tmplW > 0 && tmplH > 0 {
+				existing.TemplateWidth = tmplW
+				existing.TemplateHeight = tmplH
+			}
+			if len(req.TemplateData) > 0 {
+				existing.TemplateFont = req.TemplateFont
+			}
+			existing.LastError = ""
+			c.ReceiptAuto = &existing
+			return nil
+		})
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("保存配置失败: %v", err))
+			return
+		}
+
+		if err := a.renderReceiptWallpaperNow(time.Now(), true, "manual"); err != nil {
+			// Roll back enabled state cleanly if initial wallpaper render fails.
+			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
+				if prevCfg.ReceiptAuto != nil {
+					cp := *prevCfg.ReceiptAuto
+					if prevCfg.ReceiptAuto.ShowNote != nil {
+						v := *prevCfg.ReceiptAuto.ShowNote
+						cp.ShowNote = &v
+					}
+					c.ReceiptAuto = &cp
+				} else {
+					c.ReceiptAuto = nil
+				}
+				return nil
+			})
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+
+		wpCfg := WallpaperSettings{
+			Mode:   2,
+			Rotate: false,
+			Name:   receiptWallpaperFileName,
+		}
+		if err := writeWallpaperSettings(a.root, wpCfg); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("应用壁纸配置失败: %v", err))
+			return
+		}
+
+		a.setMode("daemon")
+		a.invalidateStatusCache()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":          true,
+			"receiptAuto": a.getReceiptAutoStatus(),
+			"settings":    readWallpaperSettings(a.root),
+			"status":      a.snapshotStatus(),
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
+	}
 }
 
 var supportedFontExts = map[string]bool{

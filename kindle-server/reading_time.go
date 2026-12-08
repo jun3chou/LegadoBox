@@ -170,8 +170,9 @@ type ReadingBookStat struct {
 	TotalSec   int64  `json:"totalSec"`
 	RecentSec  int64  `json:"recentSec"`
 	YearSec    int64  `json:"yearSec"`
-	LastDate   string `json:"lastDate,omitempty"`
-	ActiveDays int    `json:"activeDays"`
+	LastDate   string           `json:"lastDate,omitempty"`
+	ActiveDays int              `json:"activeDays"`
+	Daily      []ReadingDayStat `json:"daily,omitempty"`
 }
 
 type ReadingStatsResponse struct {
@@ -256,6 +257,7 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	yearMap := map[int]int64{}
 	bookOrder := []string{}
 	bookMap := map[string]*ReadingBookStat{}
+	bookDailyMap := map[string]map[string]int64{}
 
 	todayStr := now.Format("20060102")
 	yearPrefix := now.Format("2006")
@@ -309,18 +311,12 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 				}
 			}
 		case "books":
-			bs, ok := parseReadingV2BookLine(line, monthCutoff, yearPrefix)
+			bs, dayMap, ok := parseReadingV2BookLine(line)
 			if !ok {
 				continue
 			}
 			if prev, exists := bookMap[bs.ID]; exists {
 				prev.TotalSec += bs.TotalSec
-				prev.RecentSec += bs.RecentSec
-				prev.YearSec += bs.YearSec
-				prev.ActiveDays += bs.ActiveDays
-				if bs.LastDate > prev.LastDate {
-					prev.LastDate = bs.LastDate
-				}
 				if prev.Name == "" {
 					prev.Name = bs.Name
 				}
@@ -328,6 +324,16 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 				cp := bs
 				bookMap[bs.ID] = &cp
 				bookOrder = append(bookOrder, bs.ID)
+			}
+			if len(dayMap) > 0 {
+				dm := bookDailyMap[bs.ID]
+				if dm == nil {
+					dm = make(map[string]int64, len(dayMap))
+					bookDailyMap[bs.ID] = dm
+				}
+				for d, sec := range dayMap {
+					dm[d] += sec
+				}
 			}
 		}
 	}
@@ -400,6 +406,29 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	allBooks := make([]ReadingBookStat, 0, len(bookOrder))
 	for _, id := range bookOrder {
 		bs := *bookMap[id]
+		if dm := bookDailyMap[id]; len(dm) > 0 {
+			ds := make([]string, 0, len(dm))
+			for d := range dm {
+				ds = append(ds, d)
+			}
+			sort.Strings(ds)
+			daily := make([]ReadingDayStat, 0, len(ds))
+			for _, d := range ds {
+				sec := dm[d]
+				daily = append(daily, ReadingDayStat{Date: d, Sec: sec})
+				if d > bs.LastDate {
+					bs.LastDate = d
+				}
+				if d >= monthCutoff {
+					bs.RecentSec += sec
+				}
+				if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
+					bs.YearSec += sec
+				}
+			}
+			bs.Daily = daily
+			bs.ActiveDays = len(daily)
+		}
 		if sb, ok := shelfByID[id]; ok {
 			bs.InShelf = true
 			bs.Finished = sb.Finished
@@ -461,19 +490,19 @@ func splitReadingV2DailyTokens(tail string) []string {
 	})
 }
 
-func parseReadingV2BookLine(line, monthCutoff, yearPrefix string) (ReadingBookStat, bool) {
+func parseReadingV2BookLine(line string) (ReadingBookStat, map[string]int64, bool) {
 	firstQuote := strings.IndexByte(line, '"')
 	if firstQuote <= 0 {
-		return ReadingBookStat{}, false
+		return ReadingBookStat{}, nil, false
 	}
 	prefixFields := strings.Fields(line[:firstQuote])
 	if len(prefixFields) < 2 {
-		return ReadingBookStat{}, false
+		return ReadingBookStat{}, nil, false
 	}
 	id := strings.TrimSpace(prefixFields[0])
 	totalSec, err := strconv.ParseInt(prefixFields[1], 10, 64)
 	if id == "" || err != nil || totalSec < 0 {
-		return ReadingBookStat{}, false
+		return ReadingBookStat{}, nil, false
 	}
 
 	rest := line[firstQuote:]
@@ -496,6 +525,7 @@ func parseReadingV2BookLine(line, monthCutoff, yearPrefix string) (ReadingBookSt
 		Name:     name,
 		TotalSec: totalSec,
 	}
+	var dayMap map[string]int64
 	for _, tok := range splitReadingV2DailyTokens(tail) {
 		colon := strings.IndexByte(tok, ':')
 		if colon <= 0 {
@@ -510,18 +540,12 @@ func parseReadingV2BookLine(line, monthCutoff, yearPrefix string) (ReadingBookSt
 		if err != nil || sec <= 0 {
 			continue
 		}
-		bs.ActiveDays++
-		if d > bs.LastDate {
-			bs.LastDate = d
+		if dayMap == nil {
+			dayMap = make(map[string]int64)
 		}
-		if d >= monthCutoff {
-			bs.RecentSec += sec
-		}
-		if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
-			bs.YearSec += sec
-		}
+		dayMap[d] += sec
 	}
-	return bs, true
+	return bs, dayMap, true
 }
 
 func findClosingQuote(s string) int {

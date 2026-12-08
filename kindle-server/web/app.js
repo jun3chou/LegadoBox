@@ -32,6 +32,8 @@ const S = {
   statsChartMode: 'week',
   statsRankMode: 'recent',
   chartSelectedIdx: -1,
+  statsExpandedBookId: null,
+  statsExpandedBookShowAll: false,
   shelf: [],
   shelfGroups: [],
   shelfGroupId: '',
@@ -87,6 +89,7 @@ const S = {
   syncCfg: null,
   syncPeers: [],
   pairTarget: null,
+  wpReceiptAuto: null,
   shelfAnnBookId: null,
   shelfAnnCache: {},
   webdavCfg: null,
@@ -102,6 +105,7 @@ const S = {
   ctrlBusy: false,
   isBusy: false,
   legadoUpdating: false,
+  legadoRollingBack: false,
   inboxImporting: false,
   pollTimer: null,
   toastTimer: null
@@ -583,21 +587,27 @@ function syncRunningLockUI(running) {
       retryBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '重试解析';
     }
   }
+  const legadoBusy = !!(S.legadoUpdating || S.legadoRollingBack);
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
     if (S.legadoUpdating) {
       upBtn.disabled = true;
       upBtn.innerHTML = '<span>更新中…</span>';
     } else {
-      upBtn.disabled = running;
+      upBtn.disabled = running || legadoBusy;
       upBtn.innerHTML = running ? `${ICON_LOCK_SM}<span>已锁定</span>` : `${ICON_UPLOAD_SM}<span>上传更新包</span>`;
     }
   }
-  setCSelectDisabled('backupSelect', running || S.legadoUpdating);
+  setCSelectDisabled('backupSelect', running || legadoBusy);
   const rbBtn = document.getElementById('rollbackBtn');
   if (rbBtn) {
-    rbBtn.disabled = running || S.legadoUpdating || !(CSEL.backupSelect?.options?.length);
-    rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
+    if (S.legadoRollingBack) {
+      rbBtn.disabled = true;
+      rbBtn.innerHTML = '回退中…';
+    } else {
+      rbBtn.disabled = running || legadoBusy || !(CSEL.backupSelect?.options?.length);
+      rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
+    }
   }
   ['davCfgSaveApBtn', 'davCfgSaveAllBtn', 'davCfgApplyBoxBtn'].forEach(id => {
     const el = document.getElementById(id);
@@ -1609,11 +1619,34 @@ function switchStatsChartMode(mode, idx) {
   if (S.readingStats) renderStatsBarChart(S.readingStats);
 }
 
+function computeBucketBooks(books, matchKey, exact) {
+  const out = [];
+  if (!Array.isArray(books) || !matchKey) return out;
+  for (const bk of books) {
+    const daily = bk && bk.daily;
+    if (!Array.isArray(daily) || !daily.length) continue;
+    let sec = 0;
+    for (const it of daily) {
+      const dt = it && it.date ? String(it.date) : '';
+      if (!dt) continue;
+      if (exact ? dt === matchKey : dt.startsWith(matchKey)) {
+        sec += it.sec || 0;
+      }
+    }
+    if (sec > 0) {
+      out.push({ id: bk.id, name: bk.name || bk.id, sec, totalSec: bk.totalSec || 0 });
+    }
+  }
+  out.sort((a, b) => (b.sec - a.sec) || (b.totalSec - a.totalSec));
+  return out;
+}
+
 function buildChartBuckets(d, mode) {
   const dailyMap = {};
   (d.daily || []).forEach(it => { dailyMap[it.date] = it.sec || 0; });
   const todayStr = d.today || fmtYmdDate(new Date());
   const today = parseYmdLocal(todayStr) || new Date();
+  const allBooks = (d.books && d.books.length) ? d.books : (d.topBooksTotal || []);
   const buckets = [];
 
   if (mode === 'week') {
@@ -1622,7 +1655,12 @@ function buildChartBuckets(d, mode) {
       dt.setDate(today.getDate() - i);
       const ymd = fmtYmdDate(dt);
       const lbl = i === 0 ? '今日' : `${dt.getMonth() + 1}/${dt.getDate()}`;
-      buckets.push({ label: lbl, title: fmtYmdHuman(ymd), sec: dailyMap[ymd] || 0 });
+      buckets.push({
+        label: lbl,
+        title: fmtYmdHuman(ymd),
+        sec: dailyMap[ymd] || 0,
+        books: computeBucketBooks(allBooks, ymd, true)
+      });
     }
   } else if (mode === 'month') {
     for (let i = 29; i >= 0; i--) {
@@ -1634,7 +1672,8 @@ function buildChartBuckets(d, mode) {
       buckets.push({
         label: showLbl ? `${dt.getMonth() + 1}/${dt.getDate()}` : '',
         title: fmtYmdHuman(ymd),
-        sec: dailyMap[ymd] || 0
+        sec: dailyMap[ymd] || 0,
+        books: computeBucketBooks(allBooks, ymd, true)
       });
     }
   } else if (mode === 'year') {
@@ -1651,16 +1690,29 @@ function buildChartBuckets(d, mode) {
       buckets.push({
         label: `${dt.getMonth() + 1}月`,
         title: `${dt.getFullYear()}年${dt.getMonth() + 1}月`,
-        sec: monthTotals[ym] || 0
+        sec: monthTotals[ym] || 0,
+        books: computeBucketBooks(allBooks, ym, false)
       });
     }
   } else {
     const ys = (d.years || []).slice(-10);
     if (!ys.length) {
-      buckets.push({ label: String(today.getFullYear()), title: `${today.getFullYear()}年`, sec: d.totalSec || 0 });
+      const yrKey = String(today.getFullYear());
+      buckets.push({
+        label: yrKey,
+        title: `${yrKey}年`,
+        sec: d.totalSec || 0,
+        books: computeBucketBooks(allBooks, yrKey, false)
+      });
     } else {
       ys.forEach(y => {
-        buckets.push({ label: `${y.year}`, title: `${y.year}年`, sec: y.sec || 0 });
+        const yrKey = String(y.year);
+        buckets.push({
+          label: yrKey,
+          title: `${y.year}年`,
+          sec: y.sec || 0,
+          books: computeBucketBooks(allBooks, yrKey, false)
+        });
       });
     }
   }
@@ -1687,6 +1739,7 @@ function renderStatsBarChart(d) {
   }).join('');
 
   updateChartReadout(defIdx);
+  renderChartBooks(defIdx);
 }
 
 function updateChartReadout(idx) {
@@ -1696,7 +1749,41 @@ function updateChartReadout(idx) {
   ro.innerHTML = `<span><strong>${esc(b.title)}</strong></span><span class="chart-readout-val">${b.sec > 0 ? fmtReadingTime(b.sec) : '0 分钟'}</span>`;
 }
 
+function renderChartBooks(idx) {
+  const el = document.getElementById('chartBooks');
+  const b = _lastChartBuckets[idx];
+  if (!el) return;
+  const books = b && Array.isArray(b.books) ? b.books : [];
+  if (!books.length) {
+    el.innerHTML = '';
+    el.classList.remove('is-open');
+    return;
+  }
+  const limit = books.length > 6 ? 5 : 6;
+  const shown = books.slice(0, limit);
+  let html = shown.map(bk => `<div class="chart-book-row">
+    <span class="chart-book-dot"></span>
+    <span class="chart-book-name">${esc(bk.name)}</span>
+    <span class="chart-book-dur">${fmtReadingTime(bk.sec)}</span>
+  </div>`).join('');
+  if (books.length > limit) {
+    const rest = books.slice(limit);
+    const restSec = rest.reduce((acc, it) => acc + (it.sec || 0), 0);
+    html += `<div class="chart-book-more"><span>其余 ${rest.length} 本</span><span>${fmtReadingTime(restSec)}</span></div>`;
+  }
+  el.innerHTML = html;
+  el.classList.add('is-open');
+}
+
 function previewStatsBar(idx) {
+  updateChartReadout(idx);
+}
+
+function restoreStatsBarReadout() {
+  if (!_lastChartBuckets.length) return;
+  const idx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < _lastChartBuckets.length
+    ? S.chartSelectedIdx
+    : _lastChartBuckets.length - 1;
   updateChartReadout(idx);
 }
 
@@ -1706,6 +1793,43 @@ function selectStatsBar(idx) {
   const target = document.querySelector(`#chartBars .chart-col[data-idx="${idx}"]`);
   if (target) target.classList.add('is-selected');
   updateChartReadout(idx);
+  renderChartBooks(idx);
+}
+
+function fmtRankDayLabel(ymd, todayStr) {
+  if (!ymd || ymd.length !== 8) return '-';
+  if (todayStr && ymd === todayStr) return '今日';
+  const todayDt = parseYmdLocal(todayStr || fmtYmdDate(new Date()));
+  if (todayDt) {
+    const yest = new Date(todayDt);
+    yest.setDate(todayDt.getDate() - 1);
+    if (ymd === fmtYmdDate(yest)) return '昨天';
+  }
+  if (todayStr && ymd.slice(0, 4) === todayStr.slice(0, 4)) {
+    const dt = parseYmdLocal(ymd);
+    const wds = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const wd = dt ? wds[dt.getDay()] : '';
+    return `${ymd.slice(4, 6)}-${ymd.slice(6, 8)}${wd ? ' ' + wd : ''}`;
+  }
+  return `${ymd.slice(0, 4)}-${ymd.slice(4, 6)}-${ymd.slice(6, 8)}`;
+}
+
+function toggleRankBookDetail(bookId) {
+  if (!bookId) return;
+  if (S.statsExpandedBookId === bookId) {
+    S.statsExpandedBookId = null;
+    S.statsExpandedBookShowAll = false;
+  } else {
+    S.statsExpandedBookId = bookId;
+    S.statsExpandedBookShowAll = false;
+  }
+  if (S.readingStats) renderStatsRank(S.readingStats);
+}
+
+function toggleRankBookShowAll(event) {
+  if (event) event.stopPropagation();
+  S.statsExpandedBookShowAll = !S.statsExpandedBookShowAll;
+  if (S.readingStats) renderStatsRank(S.readingStats);
 }
 
 function switchStatsRankMode(mode, idx) {
@@ -1724,6 +1848,11 @@ function renderStatsRank(d) {
     listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近期暂无阅读记录' : '暂无阅读记录'}</div>`;
     return;
   }
+  if (S.statsExpandedBookId && !items.some(it => it.id === S.statsExpandedBookId)) {
+    S.statsExpandedBookId = null;
+    S.statsExpandedBookShowAll = false;
+  }
+  const todayStr = d.today || fmtYmdDate(new Date());
   const maxSec = Math.max(1, ...items.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
   listEl.innerHTML = items.map((b, idx) => {
     const val = isRecent ? (b.recentSec || 0) : (b.totalSec || 0);
@@ -1733,18 +1862,65 @@ function renderStatsRank(d) {
       : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
     const subText = b.author || (b.activeDays > 0 ? `读过 ${b.activeDays} 天` : '');
     const subHtml = subText ? `<div class="rank-sub">${esc(subText)}</div>` : '';
-    const clickAttr = b.inShelf ? ` data-book-id="${esc(b.id)}" onclick="openBookInShelfById(this.dataset.bookId)" title="在书架中定位此书"` : '';
-    const arrowHtml = b.inShelf ? '<svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>' : '';
-    return `<div class="rank-item${b.inShelf ? ' is-clickable' : ''}"${clickAttr}>
-      <span class="rank-no${idx < 3 ? ' is-top' : ''}">${idx + 1}</span>
-      <div class="rank-cover">${coverHtml}</div>
-      <div class="rank-meta">
-        <div class="rank-name">${esc(b.name || b.id)}</div>
-        ${subHtml}
-        <div class="rank-bar"><i style="width:${pct}%"></i></div>
+    const expanded = S.statsExpandedBookId === b.id;
+
+    let detailHtml = '';
+    if (expanded) {
+      const days = Array.isArray(b.daily)
+        ? [...b.daily].filter(it => it && (it.sec || 0) > 0).sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')))
+        : [];
+      const todayEntry = days.find(it => it.date === todayStr);
+      let headSummary = '暂无按日明细';
+      if (days.length > 0) {
+        if (todayEntry) {
+          headSummary = `今日 ${fmtReadingTime(todayEntry.sec)} · 共读 ${days.length} 天`;
+        } else {
+          const recent = days[0].date || '';
+          const recentFmt = recent.length === 8
+            ? (recent.slice(0, 4) === todayStr.slice(0, 4) ? `${recent.slice(4, 6)}-${recent.slice(6, 8)}` : `${recent.slice(0, 4)}-${recent.slice(4, 6)}-${recent.slice(6, 8)}`)
+            : '-';
+          headSummary = `共读 ${days.length} 天 · 最近 ${recentFmt}`;
+        }
+      }
+      const shelfBtn = b.inShelf
+        ? `<button type="button" class="rank-shelf-link" data-book-id="${esc(b.id)}" onclick="event.stopPropagation(); openBookInShelfById(this.dataset.bookId)">在书架查看 ›</button>`
+        : '';
+      let daysBodyHtml = '';
+      if (days.length > 0) {
+        const maxDaySec = Math.max(1, ...days.map(it => it.sec || 0));
+        const shownDays = S.statsExpandedBookShowAll ? days : days.slice(0, 7);
+        const dayRows = shownDays.map(it => {
+          const dpct = (it.sec || 0) > 0 ? Math.max(4, Math.round((it.sec / maxDaySec) * 100)) : 0;
+          return `<div class="rank-day-row">
+            <span class="rank-day-date">${esc(fmtRankDayLabel(it.date, todayStr))}</span>
+            <div class="rank-day-bar"><i style="width:${dpct}%"></i></div>
+            <span class="rank-day-dur">${fmtReadingTime(it.sec)}</span>
+          </div>`;
+        }).join('');
+        const moreBtn = days.length > 7
+          ? `<button type="button" class="rank-days-toggle" onclick="toggleRankBookShowAll(event)">${S.statsExpandedBookShowAll ? '收起' : `展开全部 ${days.length} 天`}</button>`
+          : '';
+        daysBodyHtml = `<div class="rank-days">${dayRows}</div>${moreBtn}`;
+      }
+      detailHtml = `<div class="rank-detail">
+        <div class="rank-detail-head"><span>${esc(headSummary)}</span>${shelfBtn}</div>
+        ${daysBodyHtml}
+      </div>`;
+    }
+
+    return `<div class="rank-item${expanded ? ' is-expanded' : ''}">
+      <div class="rank-row" role="button" tabindex="0" aria-expanded="${expanded ? 'true' : 'false'}" data-book-id="${esc(b.id)}" onclick="toggleRankBookDetail(this.dataset.bookId)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleRankBookDetail(this.dataset.bookId)}" title="${expanded ? '收起每日明细' : '查看每日阅读时长'}">
+        <span class="rank-no${idx < 3 ? ' is-top' : ''}">${idx + 1}</span>
+        <div class="rank-cover">${coverHtml}</div>
+        <div class="rank-meta">
+          <div class="rank-name">${esc(b.name || b.id)}</div>
+          ${subHtml}
+          <div class="rank-bar"><i style="width:${pct}%"></i></div>
+        </div>
+        <span class="rank-dur">${fmtReadingTime(val)}</span>
+        <svg class="ic ic-xs rank-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
       </div>
-      <span class="rank-dur">${fmtReadingTime(val)}</span>
-      ${arrowHtml}
+      ${detailHtml}
     </div>`;
   }).join('');
 }
@@ -3516,9 +3692,12 @@ async function handleUpdateFile(files) {
       parsingText: '正在解压校验并替换安装…',
       parsingLabel: '安装中…'
     });
-    const msg = (d.oldVersion && d.oldVersion !== 'none')
+    const extraNote = Array.isArray(d.newTopDirs) && d.newTopDirs.length
+      ? `（含自动同步新增目录：${d.newTopDirs.join('、')}）`
+      : '';
+    const msg = ((d.oldVersion && d.oldVersion !== 'none')
       ? `更新完成：${fmtVer(d.oldVersion)} → ${fmtVer(d.newVersion)}（旧程序已轻量备份）`
-      : `安装完成：${fmtVer(d.newVersion)}`;
+      : `安装完成：${fmtVer(d.newVersion)}`) + extraNote;
     toast(msg, 'ok', 4200);
     setLegadoUpdateNote(msg, 'ok');
     await refreshStatus();
@@ -3546,27 +3725,67 @@ async function handleUpdateFile(files) {
   }
 }
 function confirmRollback() {
+  if (S.isBusy) return;
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请退出后再回退', 'warn');
+    return;
+  }
   const bk = getCSelectValue('backupSelect');
   if (!bk) return;
   openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。`, '确认回退', false, async () => {
-    const r = await fetch('/api/rollback?backup=' + encodeURIComponent(bk), { method: 'POST' });
-    const d = await r.json();
-    if (d.ok) {
-      toast(d.message, 'ok', 4200);
-      setLegadoUpdateNote(d.message, 'ok');
-      refreshStatus();
-    } else toast(d.error || '回退失败', 'err');
+    if (S.isBusy) return;
+    setLegadoUpdateNote('');
+    S.isBusy = true;
+    S.legadoRollingBack = true;
+    syncRunningLockUI(isLegadoLocked());
+
+    const wrap = document.getElementById('upProgWrap');
+    const nameEl = document.getElementById('upProgName');
+    const pctEl = document.getElementById('upProgPct');
+    const barEl = document.getElementById('upProgBar');
+    const trackEl = document.getElementById('upProgTrack');
+    if (wrap) wrap.classList.add('is-open');
+    if (nameEl) nameEl.textContent = `正在回退到备份 ${bk}…`;
+    if (pctEl) pctEl.textContent = '回退中…';
+    if (barEl) barEl.style.width = '100%';
+    if (trackEl) trackEl.classList.add('is-indeterminate');
+    toast('正在回退版本，请稍候…');
+
+    try {
+      const r = await fetch('/api/rollback?backup=' + encodeURIComponent(bk), { method: 'POST' });
+      if (r.status === 401) { showAuthGate(); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || '回退失败');
+      const msg = d.message || `已回退到备份 ${bk}`;
+      toast(msg, 'ok', 4200);
+      setLegadoUpdateNote(msg, 'ok');
+      await refreshStatus();
+    } catch (e) {
+      const errMsg = e?.message || '回退失败';
+      toast(errMsg, 'err');
+      setLegadoUpdateNote('回退失败：' + errMsg, 'err');
+    } finally {
+      if (trackEl) trackEl.classList.remove('is-indeterminate');
+      if (wrap) setTimeout(() => {
+        if (!S.legadoUpdating && !S.legadoRollingBack) wrap.classList.remove('is-open');
+      }, 350);
+      S.legadoRollingBack = false;
+      S.isBusy = false;
+      syncRunningLockUI(isLegadoLocked());
+    }
   });
 }
 
 function renderWallpaperSettingsUI() {
   const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
+  const receiptActive = !!(S.wpReceiptAuto && S.wpReceiptAuto.enabled && S.wpReceiptAuto.active);
   const modeChip = document.getElementById('wpModeChip');
   if (modeChip) {
-    if (cfg.mode === 0) modeChip.textContent = '系统壁纸';
+    if (receiptActive) modeChip.textContent = '阅读小票';
+    else if (cfg.mode === 0) modeChip.textContent = '系统壁纸';
     else if (cfg.mode === 1) modeChip.textContent = '书籍封面';
     else modeChip.textContent = cfg.rotate ? '自定义 · 轮换' : '自定义 · 固定';
-    modeChip.style.display = (S.wallpapers.length > 0 || cfg.mode !== 0 || cfg.rotate) ? 'inline-flex' : 'none';
+    modeChip.style.display = (receiptActive || S.wallpapers.length > 0 || cfg.mode !== 0 || cfg.rotate) ? 'inline-flex' : 'none';
   }
 
   const order = [2, 0, 1];
@@ -3583,10 +3802,9 @@ function renderWallpaperSettingsUI() {
     if (cfg.mode === 2) {
       const on = !!cfg.rotate;
       ctx.innerHTML = `<div style="min-width:0">
-          <span class="wp-ctx-title">每次休眠自动轮换</span>
-          <span class="wp-ctx-sub">${on ? '已开启' : '固定单张'}</span>
+          <span class="wp-ctx-title">自动轮换</span>
         </div>
-        <button type="button" class="switch${on ? ' is-on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" ${S.wpSaving ? 'disabled' : ''} title="${on ? '关闭轮换，改为固定单张' : '开启每次休眠轮换'}" onclick="toggleWallpaperRotate()"></button>`;
+        <button type="button" class="switch${on ? ' is-on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" ${S.wpSaving ? 'disabled' : ''} title="${on ? '关闭自动轮换' : '开启自动轮换'}" onclick="toggleWallpaperRotate()"></button>`;
     } else if (cfg.mode === 0) {
       ctx.innerHTML = `<span class="wp-ctx-note">休眠时显示 Kindle 系统原厂壁纸。</span>`;
     } else {
@@ -3606,6 +3824,7 @@ function renderWallpaperSettingsUI() {
       foot.textContent = '点图片预览，点「选用」切回自定义并应用，点右上角图标直接删除。';
     }
   }
+  if (typeof renderReceiptAutoRowUI === 'function') renderReceiptAutoRowUI();
 }
 
 function renderWallpapersGrid() {
@@ -3621,7 +3840,7 @@ function renderWallpapersGrid() {
   const dimmedCls = cfg.mode !== 2 ? ' is-dimmed' : '';
 
   grid.innerHTML = S.wallpapers.map((it, idx) => {
-    const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
+    const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name) + '&v=' + encodeURIComponent(it.modTime || it.size || '');
     const isCurrent = isCustomFixed && (it.active || (cfg.name && it.name.toLowerCase() === cfg.name.toLowerCase()));
     let badgeHtml = '';
     if (isCurrent) {
@@ -3651,6 +3870,7 @@ async function loadWallpapers() {
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.wallpapers = d.items || [];
+  S.wpReceiptAuto = d.receiptAuto || null;
   if (d.settings && typeof d.settings.mode === 'number') {
     S.wpSettings = {
       mode: d.settings.mode,
@@ -3665,7 +3885,7 @@ async function loadWallpapers() {
     };
   }
   document.getElementById('wpCount').textContent = S.wallpapers.length + ' 张';
-  restoreAccState('accWp', S.wallpapers.length > 0 || S.wpSettings.mode !== 0);
+  restoreAccState('accWp', S.wallpapers.length > 0 || S.wpSettings.mode !== 0 || !!(S.wpReceiptAuto && S.wpReceiptAuto.enabled));
   renderWallpaperSettingsUI();
   renderWallpapersGrid();
 }
@@ -3683,6 +3903,9 @@ async function patchWallpaperSettings(payload, okMsg) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) throw new Error(d.error || '更新壁纸设置失败');
+    if (d.receiptAuto) {
+      S.wpReceiptAuto = d.receiptAuto;
+    }
     if (d.settings) {
       S.wpSettings = {
         mode: d.settings.mode,
@@ -3753,7 +3976,7 @@ function updateLightboxContent(idx) {
   const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
   const isCurrent = cfg.mode === 2 && !cfg.rotate && (it.active || (cfg.name && it.name.toLowerCase() === cfg.name.toLowerCase()));
   const img = document.getElementById('imgModalEl');
-  img.src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
+  img.src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name) + '&v=' + encodeURIComponent(it.modTime || it.size || '');
   img.classList.toggle('is-eink', S.imgEink);
   document.getElementById('imgEinkBtn').className = 'btn btn-xs ' + (S.imgEink ? '' : 'btn-soft');
   document.getElementById('imgMetaName').textContent = it.name;

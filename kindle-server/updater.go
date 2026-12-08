@@ -33,7 +33,22 @@ type UpdateResult struct {
 	BackupName   string   `json:"backupName"`
 	FilesUpdated int      `json:"filesUpdated"`
 	Preserved    []string `json:"preserved"`
+	SyncedDirs   []string `json:"syncedDirs,omitempty"`
+	NewTopDirs   []string `json:"newTopDirs,omitempty"`
 	Message      string   `json:"message"`
+}
+
+const extraManifestFilename = "extra-files.json"
+
+type backupExtraManifest struct {
+	Added        []string `json:"added,omitempty"`
+	Overwritten  []string `json:"overwritten,omitempty"`
+	ReplacedDirs []string `json:"replacedDirs,omitempty"`
+	AddedDirs    []string `json:"addedDirs,omitempty"`
+}
+
+func (m *backupExtraManifest) isEmpty() bool {
+	return m == nil || (len(m.Added) == 0 && len(m.Overwritten) == 0 && len(m.ReplacedDirs) == 0 && len(m.AddedDirs) == 0)
 }
 
 type RollbackResult struct {
@@ -97,7 +112,12 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 	}
 	defer os.RemoveAll(staging)
 
-	filesUpdated, err := unpackAndVerifyUpdateZip(zipPath, staging)
+	filesUpdated, manifest, err := unpackAndVerifyUpdateZip(zipPath, staging)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+
+	topDirs, err := validateStagingTopEntries(staging)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -117,6 +137,10 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 
 	// Preserve/migrate fonts before moving any directory out of oldKL.
 	var preserved []string
+	var syncedDirs []string
+	var newTopDirs []string
+	syncedSet := make(map[string]bool)
+
 	hadOld := dirExists(oldKL)
 	hasOldData := hadOld && dirExists(filepath.Join(oldKL, "data"))
 	hasOldInbox := hadOld && dirExists(filepath.Join(oldKL, "inbox"))
@@ -144,22 +168,20 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		if err != nil {
 			return UpdateResult{}, fmt.Errorf("同步内置字体到 /fonts 失败: %w", err)
 		}
+		syncedDirs = append(syncedDirs, "fonts")
+		syncedSet["fonts"] = true
 		if len(mergedFonts) > 0 {
 			preserved = append(preserved, "shared-fonts:"+strings.Join(mergedFonts, ","))
 		}
 	}
 
-	// Prepare lightweight backup directory (launchers + program-only kindle-legado).
+	// Prepare lightweight backup directory (old program-only kindle-legado + extra-files manifest).
 	var backupName, backupDir string
 	if hadOld || dirExists(filepath.Join(root, "extensions", "kindle-legado")) {
 		var err error
 		backupName, backupDir, err = uniqueBackupDir(root, oldVersion)
 		if err != nil {
 			return UpdateResult{}, fmt.Errorf("创建备份目录失败: %w", err)
-		}
-		if err := backupLegadoLaunchers(root, backupDir); err != nil {
-			_ = os.RemoveAll(backupDir)
-			return UpdateResult{}, fmt.Errorf("备份启动入口失败: %w", err)
 		}
 	}
 
@@ -180,14 +202,24 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		}
 	}
 
-	// Move data/ and inbox/ via same-filesystem os.Rename, then move remaining program-only oldKL to backup.
+	extraBackupRoot := backupDir
+	if extraBackupRoot == "" {
+		extraBackupRoot = filepath.Join(staging, ".rollback-preimage")
+	}
+	var extraManifest backupExtraManifest
+
+	// Move data/ and inbox/ via same-filesystem os.Rename, then swap oldKL and newKL.
 	// Always undo moves before deferred staging cleanup runs on error.
-	var movedData, movedInbox, movedOldToBackup bool
+	var movedData, movedInbox, movedOldToBackup, movedNewToOld bool
 	var backupKL string
 	if backupDir != "" {
 		backupKL = filepath.Join(backupDir, "kindle-legado")
 	}
 	rollbackSwap := func() {
+		_ = restoreExtraChanges(root, extraBackupRoot, &extraManifest)
+		if movedNewToOld {
+			_ = os.Rename(oldKL, newKL)
+		}
 		if movedOldToBackup && backupKL != "" {
 			_ = os.Rename(backupKL, oldKL)
 		}
@@ -235,34 +267,79 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		rollbackSwap()
 		return UpdateResult{}, fmt.Errorf("写入新目录失败: %w", err)
 	}
+	movedNewToOld = true
+	syncedDirs = append(syncedDirs, "kindle-legado")
+	syncedSet["kindle-legado"] = true
+
+	// Sync remaining top-level directories (launchers + any newly introduced directories).
+	for _, topDir := range topDirs {
+		topLower := strings.ToLower(topDir)
+		if topLower == "kindle-legado" || topLower == "fonts" {
+			continue
+		}
+		srcTop := filepath.Join(staging, topDir)
+		switch topLower {
+		case "extensions":
+			if !dirExists(filepath.Join(root, "extensions")) {
+				continue
+			}
+			if err := syncSubdirsWithBackup(srcTop, filepath.Join(root, "extensions"), "extensions", extraBackupRoot, &extraManifest); err != nil {
+				rollbackSwap()
+				return UpdateResult{}, fmt.Errorf("更新 KUAL 入口失败: %w", err)
+			}
+			syncedDirs = append(syncedDirs, topDir)
+			syncedSet["extensions"] = true
+		case "apps":
+			if !dirExists(filepath.Join(root, "apps")) {
+				continue
+			}
+			if err := syncSubdirsWithBackup(srcTop, filepath.Join(root, "apps"), "apps", extraBackupRoot, &extraManifest); err != nil {
+				rollbackSwap()
+				return UpdateResult{}, fmt.Errorf("更新商店卡片失败: %w", err)
+			}
+			syncedDirs = append(syncedDirs, topDir)
+			syncedSet["apps"] = true
+		case "documents":
+			if !dirExists(filepath.Join(root, "documents")) {
+				continue
+			}
+			if err := syncDirMergeWithBackup(srcTop, filepath.Join(root, "documents"), "documents", extraBackupRoot, &extraManifest, true); err != nil {
+				rollbackSwap()
+				return UpdateResult{}, fmt.Errorf("更新文档入口失败: %w", err)
+			}
+			syncedDirs = append(syncedDirs, topDir)
+			syncedSet["documents"] = true
+		default:
+			if err := syncDirMergeWithBackup(srcTop, filepath.Join(root, topDir), topDir, extraBackupRoot, &extraManifest, false); err != nil {
+				rollbackSwap()
+				return UpdateResult{}, fmt.Errorf("同步新增目录 %s 失败: %w", topDir, err)
+			}
+			syncedDirs = append(syncedDirs, topDir)
+			syncedSet[topLower] = true
+			newTopDirs = append(newTopDirs, topDir)
+		}
+	}
+
+	if err := verifyInstalledPayload(root, staging, manifest, syncedSet); err != nil {
+		rollbackSwap()
+		return UpdateResult{}, err
+	}
+
+	if backupDir != "" && !extraManifest.isEmpty() {
+		if err := saveExtraManifest(backupDir, &extraManifest); err != nil {
+			rollbackSwap()
+			return UpdateResult{}, fmt.Errorf("记录备份清单失败: %w", err)
+		}
+	}
 	if backupDir != "" {
 		pruneOldBackups(root, 2)
 	}
 
-	// Sync launchers.
-	if dirExists(filepath.Join(root, "extensions")) && dirExists(filepath.Join(staging, "extensions", "kindle-legado")) {
-		dstExt := filepath.Join(root, "extensions", "kindle-legado")
-		_ = os.RemoveAll(dstExt)
-		if err := copyDir(filepath.Join(staging, "extensions", "kindle-legado"), dstExt); err != nil {
-			return UpdateResult{}, fmt.Errorf("更新 KUAL 入口失败: %w", err)
-		}
-	}
-	if dirExists(filepath.Join(root, "documents")) && dirExists(filepath.Join(staging, "documents")) {
-		for _, name := range []string{"开源阅读.sh", "开源阅读恢复.sh"} {
-			srcDoc := filepath.Join(staging, "documents", name)
-			if fileExists(srcDoc) {
-				if err := copyFile(srcDoc, filepath.Join(root, "documents", name), 0o755); err != nil {
-					return UpdateResult{}, fmt.Errorf("更新文档入口 %s 失败: %w", name, err)
-				}
-			}
-		}
-	}
-	if dirExists(filepath.Join(root, "apps")) && dirExists(filepath.Join(staging, "apps", "tech.isword.legado")) {
-		dstApp := filepath.Join(root, "apps", "tech.isword.legado")
-		_ = os.RemoveAll(dstApp)
-		if err := copyDir(filepath.Join(staging, "apps", "tech.isword.legado"), dstApp); err != nil {
-			return UpdateResult{}, fmt.Errorf("更新商店卡片失败: %w", err)
-		}
+	sort.Strings(syncedDirs)
+	sort.Strings(newTopDirs)
+	msg := fmt.Sprintf("已更新到 %s", newVersion)
+	if len(newTopDirs) > 0 {
+		msg = fmt.Sprintf("已更新到 %s（已自动合并同步新增目录：%s）", newVersion, strings.Join(newTopDirs, "、"))
 	}
 
 	return UpdateResult{
@@ -272,7 +349,9 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		BackupName:   backupName,
 		FilesUpdated: filesUpdated,
 		Preserved:    preserved,
-		Message:      fmt.Sprintf("已更新到 %s", newVersion),
+		SyncedDirs:   syncedDirs,
+		NewTopDirs:   newTopDirs,
+		Message:      msg,
 	}, nil
 }
 
@@ -377,23 +456,29 @@ func RollbackLegado(root, backupName string) (RollbackResult, error) {
 	}
 	_ = os.RemoveAll(oldTmp)
 
-	if dirExists(filepath.Join(root, "extensions")) && dirExists(filepath.Join(backupDir, "extensions", "kindle-legado")) {
-		dstExt := filepath.Join(root, "extensions", "kindle-legado")
-		_ = os.RemoveAll(dstExt)
-		_ = copyDir(filepath.Join(backupDir, "extensions", "kindle-legado"), dstExt)
-	}
-	if dirExists(filepath.Join(root, "documents")) && dirExists(filepath.Join(backupDir, "documents")) {
-		for _, name := range []string{"开源阅读.sh", "开源阅读恢复.sh"} {
-			srcDoc := filepath.Join(backupDir, "documents", name)
-			if fileExists(srcDoc) {
-				_ = copyFile(srcDoc, filepath.Join(root, "documents", name), 0o755)
+	if em, ok, err := loadExtraManifest(backupDir); err == nil && ok {
+		if err := restoreExtraChanges(root, backupDir, em); err != nil {
+			return RollbackResult{}, fmt.Errorf("恢复附带目录失败: %w", err)
+		}
+	} else {
+		if dirExists(filepath.Join(root, "extensions")) && dirExists(filepath.Join(backupDir, "extensions", "kindle-legado")) {
+			dstExt := filepath.Join(root, "extensions", "kindle-legado")
+			_ = os.RemoveAll(dstExt)
+			_ = copyDir(filepath.Join(backupDir, "extensions", "kindle-legado"), dstExt)
+		}
+		if dirExists(filepath.Join(root, "documents")) && dirExists(filepath.Join(backupDir, "documents")) {
+			for _, name := range []string{"开源阅读.sh", "开源阅读恢复.sh"} {
+				srcDoc := filepath.Join(backupDir, "documents", name)
+				if fileExists(srcDoc) {
+					_ = copyFile(srcDoc, filepath.Join(root, "documents", name), 0o755)
+				}
 			}
 		}
-	}
-	if dirExists(filepath.Join(root, "apps")) && dirExists(filepath.Join(backupDir, "apps", "tech.isword.legado")) {
-		dstApp := filepath.Join(root, "apps", "tech.isword.legado")
-		_ = os.RemoveAll(dstApp)
-		_ = copyDir(filepath.Join(backupDir, "apps", "tech.isword.legado"), dstApp)
+		if dirExists(filepath.Join(root, "apps")) && dirExists(filepath.Join(backupDir, "apps", "tech.isword.legado")) {
+			dstApp := filepath.Join(root, "apps", "tech.isword.legado")
+			_ = os.RemoveAll(dstApp)
+			_ = copyDir(filepath.Join(backupDir, "apps", "tech.isword.legado"), dstApp)
+		}
 	}
 
 	ver := ReadLegadoVersion(root)
@@ -434,14 +519,14 @@ func cleanDir(dir string) error {
 	return nil
 }
 
-func unpackAndVerifyUpdateZip(zipPath, staging string) (int, error) {
+func unpackAndVerifyUpdateZip(zipPath, staging string) (int, *manifestDoc, error) {
 	return unpackAndVerifyUpdateZipDepth(zipPath, staging, 0)
 }
 
-func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, error) {
+func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, *manifestDoc, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
-		return 0, fmt.Errorf("无法打开更新压缩包: %w", err)
+		return 0, nil, fmt.Errorf("无法打开更新压缩包: %w", err)
 	}
 
 	var stripPrefix string
@@ -470,9 +555,9 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, err
 	}
 
 	if foundStart {
-		n, err := extractAndVerifyReader(&zr.Reader, staging, stripPrefix)
+		n, manifest, err := extractAndVerifyReader(&zr.Reader, staging, stripPrefix)
 		_ = zr.Close()
-		return n, err
+		return n, manifest, err
 	}
 
 	if len(nestedZips) > 0 {
@@ -492,7 +577,7 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, err
 			tmpFile, err := os.CreateTemp(filepath.Dir(staging), ".legado-inner-*.zip")
 			if err != nil {
 				_ = zr.Close()
-				return 0, fmt.Errorf("创建临时内层包失败: %w", err)
+				return 0, nil, fmt.Errorf("创建临时内层包失败: %w", err)
 			}
 			innerPath := tmpFile.Name()
 			_ = tmpFile.Close()
@@ -506,14 +591,14 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, err
 			if err := cleanDir(staging); err != nil {
 				_ = os.Remove(innerPath)
 				_ = zr.Close()
-				return 0, fmt.Errorf("清理临时目录失败: %w", err)
+				return 0, nil, fmt.Errorf("清理临时目录失败: %w", err)
 			}
 
-			n, err := unpackAndVerifyUpdateZipDepth(innerPath, staging, depth+1)
+			n, manifest, err := unpackAndVerifyUpdateZipDepth(innerPath, staging, depth+1)
 			_ = os.Remove(innerPath)
 			if err == nil {
 				_ = zr.Close()
-				return n, nil
+				return n, manifest, nil
 			}
 			if lastErr == nil || !strings.Contains(err.Error(), "缺少 kindle-legado/start.sh") {
 				lastErr = err
@@ -521,16 +606,16 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, err
 		}
 		_ = zr.Close()
 		if lastErr != nil {
-			return 0, lastErr
+			return 0, nil, lastErr
 		}
 	} else {
 		_ = zr.Close()
 	}
 
-	return 0, errors.New("压缩包中缺少 kindle-legado/start.sh，请确认选择了正确的 Kindle-Legado 安装包")
+	return 0, nil, errors.New("压缩包中缺少 kindle-legado/start.sh，请确认选择了正确的 Kindle-Legado 安装包")
 }
 
-func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, error) {
+func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, *manifestDoc, error) {
 	var manifest *manifestDoc
 	extracted := 0
 	hasStart := false
@@ -552,26 +637,26 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, er
 		}
 		cleanRel := filepath.Clean(filepath.FromSlash(rel))
 		if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
-			return 0, fmt.Errorf("压缩包包含非法路径: %s", rel)
+			return 0, nil, fmt.Errorf("压缩包包含非法路径: %s", rel)
 		}
 		dstPath := filepath.Join(staging, cleanRel)
 
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(dstPath, 0o755); err != nil {
-				return 0, err
+				return 0, nil, err
 			}
 			continue
 		}
 
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		mode := f.Mode().Perm()
 		if mode == 0 {
 			mode = 0o644
 		}
 		if err := extractZipEntryWithMode(f, dstPath, mode); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if rel == "kindle-legado/start.sh" {
 			hasStart = true
@@ -589,7 +674,7 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, er
 	}
 
 	if !hasStart {
-		return 0, errors.New("压缩包中缺少 kindle-legado/start.sh，请确认选择了正确的 Kindle-Legado 安装包")
+		return 0, nil, errors.New("压缩包中缺少 kindle-legado/start.sh，请确认选择了正确的 Kindle-Legado 安装包")
 	}
 
 	if manifest != nil {
@@ -601,21 +686,21 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, er
 			p := filepath.Join(staging, cleanRel)
 			info, err := os.Stat(p)
 			if err != nil {
-				return 0, fmt.Errorf("安装包校验失败，缺少文件: %s", rel)
+				return 0, nil, fmt.Errorf("安装包校验失败，缺少文件: %s", rel)
 			}
 			if info.IsDir() {
 				continue
 			}
 			if spec.Bytes >= 0 && info.Size() != spec.Bytes {
-				return 0, fmt.Errorf("文件大小校验失败 %s: 期望 %d 实际 %d", rel, spec.Bytes, info.Size())
+				return 0, nil, fmt.Errorf("文件大小校验失败 %s: 期望 %d 实际 %d", rel, spec.Bytes, info.Size())
 			}
 			if spec.Sha256 != "" {
 				actualHash, err := fileSha256(p)
 				if err != nil {
-					return 0, err
+					return 0, nil, err
 				}
 				if !strings.EqualFold(actualHash, spec.Sha256) {
-					return 0, fmt.Errorf("文件 SHA-256 校验失败: %s", rel)
+					return 0, nil, fmt.Errorf("文件 SHA-256 校验失败: %s", rel)
 				}
 			}
 			if spec.Mode != "" {
@@ -626,7 +711,7 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, er
 		}
 	}
 
-	return extracted, nil
+	return extracted, manifest, nil
 }
 
 func extractZipEntryToFile(f *zip.File, dst string) error {
@@ -922,6 +1007,424 @@ func dirExists(p string) bool {
 func fileExists(p string) bool {
 	info, err := os.Stat(p)
 	return err == nil && !info.IsDir()
+}
+
+var blockedTopDirs = map[string]bool{
+	"system":               true,
+	"koreader":             true,
+	"legado-box":           true,
+	"kindle-legado-backup": true,
+	"usbnet":               true,
+	"linkss":               true,
+	"linkfonts":            true,
+	"python3":              true,
+	"mrpackages":           true,
+	"dk_documents":         true,
+	"dk_system":            true,
+	"audible":              true,
+	"voice":                true,
+}
+
+var blockedExtensionDirs = map[string]bool{
+	"legado-box":  true,
+	"koreader":    true,
+	"mrinstaller": true,
+	"kual":        true,
+}
+
+var blockedAppDirs = map[string]bool{
+	"legado-box": true,
+	"koreader":   true,
+}
+
+var protectedPublicDirs = map[string]bool{
+	"extensions":    true,
+	"apps":          true,
+	"documents":     true,
+	"fonts":         true,
+	"kindle-legado": true,
+}
+
+func isJunkSyncName(base string) bool {
+	if base == "" {
+		return false
+	}
+	return base == ".DS_Store" || strings.HasPrefix(base, "._") || strings.EqualFold(base, "Thumbs.db") || base == "__MACOSX"
+}
+
+func isJunkSyncPath(relSlash string) bool {
+	for _, seg := range strings.Split(relSlash, "/") {
+		if isJunkSyncName(seg) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateStagingTopEntries(staging string) ([]string, error) {
+	entries, err := os.ReadDir(staging)
+	if err != nil {
+		return nil, fmt.Errorf("检查安装包目录失败: %w", err)
+	}
+	var topDirs []string
+	for _, ent := range entries {
+		name := ent.Name()
+		if !ent.IsDir() || strings.HasPrefix(name, ".") || isJunkSyncName(name) {
+			continue
+		}
+		low := strings.ToLower(name)
+		if blockedTopDirs[low] {
+			return nil, fmt.Errorf("安装包包含受保护的系统或第三方目录 %s/，已中止更新", name)
+		}
+		if low == "extensions" {
+			subs, err := os.ReadDir(filepath.Join(staging, name))
+			if err != nil {
+				return nil, fmt.Errorf("检查 extensions 目录失败: %w", err)
+			}
+			for _, sub := range subs {
+				subName := sub.Name()
+				if !sub.IsDir() || strings.HasPrefix(subName, ".") || isJunkSyncName(subName) {
+					continue
+				}
+				if blockedExtensionDirs[strings.ToLower(subName)] {
+					return nil, fmt.Errorf("安装包包含受保护的扩展目录 extensions/%s/，已中止更新", subName)
+				}
+			}
+		}
+		if low == "apps" {
+			subs, err := os.ReadDir(filepath.Join(staging, name))
+			if err != nil {
+				return nil, fmt.Errorf("检查 apps 目录失败: %w", err)
+			}
+			for _, sub := range subs {
+				subName := sub.Name()
+				if !sub.IsDir() || strings.HasPrefix(subName, ".") || isJunkSyncName(subName) {
+					continue
+				}
+				if blockedAppDirs[strings.ToLower(subName)] {
+					return nil, fmt.Errorf("安装包包含受保护的应用目录 apps/%s/，已中止更新", subName)
+				}
+			}
+		}
+		topDirs = append(topDirs, name)
+	}
+	sort.Strings(topDirs)
+	return topDirs, nil
+}
+
+func saveExtraManifest(backupDir string, em *backupExtraManifest) error {
+	data, err := json.MarshalIndent(em, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(backupDir, extraManifestFilename), data, 0o644)
+}
+
+func loadExtraManifest(backupDir string) (*backupExtraManifest, bool, error) {
+	p := filepath.Join(backupDir, extraManifestFilename)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	var em backupExtraManifest
+	if err := json.Unmarshal(data, &em); err != nil {
+		return nil, false, err
+	}
+	return &em, true, nil
+}
+
+func copyDirFiltered(src, dst string) error {
+	return filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return os.MkdirAll(dst, 0o755)
+		}
+		base := info.Name()
+		if isJunkSyncName(base) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		target := filepath.Join(dst, rel)
+		if info.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		mode := info.Mode().Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		if strings.HasSuffix(strings.ToLower(base), ".sh") {
+			mode |= 0o755
+		}
+		return copyFile(path, target, mode)
+	})
+}
+
+func syncFilteredFileWithBackup(src, dst, relSlash, preBackupRoot string, em *backupExtraManifest, mode os.FileMode) error {
+	if dirExists(dst) {
+		return fmt.Errorf("目标路径已是目录，无法写入文件: %s", relSlash)
+	}
+	if fileExists(dst) {
+		if preBackupRoot != "" {
+			origMode := os.FileMode(0o644)
+			if st, err := os.Stat(dst); err == nil && st.Mode().Perm() != 0 {
+				origMode = st.Mode().Perm()
+			}
+			if err := copyFile(dst, filepath.Join(preBackupRoot, filepath.FromSlash(relSlash)), origMode); err != nil {
+				return err
+			}
+		}
+		em.Overwritten = append(em.Overwritten, relSlash)
+	} else {
+		em.Added = append(em.Added, relSlash)
+	}
+	return copyFile(src, dst, mode)
+}
+
+func syncDirMergeWithBackup(srcDir, dstDir, relPrefix, preBackupRoot string, em *backupExtraManifest, forceShellExec bool) error {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return err
+	}
+	return filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		base := info.Name()
+		if isJunkSyncName(base) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		dst := filepath.Join(dstDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		mode := info.Mode().Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		if (forceShellExec || strings.HasSuffix(strings.ToLower(base), ".sh")) && strings.HasSuffix(strings.ToLower(base), ".sh") {
+			mode = 0o755
+		}
+		relSlash := filepath.ToSlash(filepath.Join(relPrefix, rel))
+		return syncFilteredFileWithBackup(path, dst, relSlash, preBackupRoot, em, mode)
+	})
+}
+
+func syncSubdirsWithBackup(srcParent, dstParent, relParent, preBackupRoot string, em *backupExtraManifest) error {
+	entries, err := os.ReadDir(srcParent)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		subName := ent.Name()
+		if !ent.IsDir() || strings.HasPrefix(subName, ".") || isJunkSyncName(subName) {
+			continue
+		}
+		subSrc := filepath.Join(srcParent, subName)
+		subDst := filepath.Join(dstParent, subName)
+		relSub := relParent + "/" + subName
+		if dirExists(subDst) {
+			if preBackupRoot != "" {
+				if err := copyDir(subDst, filepath.Join(preBackupRoot, filepath.FromSlash(relSub))); err != nil {
+					return err
+				}
+			}
+			em.ReplacedDirs = append(em.ReplacedDirs, relSub)
+			if err := os.RemoveAll(subDst); err != nil {
+				return err
+			}
+		} else {
+			em.AddedDirs = append(em.AddedDirs, relSub)
+		}
+		if err := copyDirFiltered(subSrc, subDst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeEmptyParentDirs(root, dir string) {
+	cleanRoot := filepath.Clean(root)
+	cur := filepath.Clean(dir)
+	for cur != cleanRoot && strings.HasPrefix(cur, cleanRoot+string(filepath.Separator)) {
+		rel, err := filepath.Rel(cleanRoot, cur)
+		if err != nil || rel == "." {
+			break
+		}
+		if protectedPublicDirs[strings.ToLower(filepath.ToSlash(rel))] {
+			break
+		}
+		entries, err := os.ReadDir(cur)
+		if err != nil || len(entries) > 0 {
+			break
+		}
+		if err := os.Remove(cur); err != nil {
+			break
+		}
+		cur = filepath.Dir(cur)
+	}
+}
+
+func restoreExtraChanges(root, backupRoot string, em *backupExtraManifest) error {
+	if em.isEmpty() {
+		return nil
+	}
+	for _, relSlash := range em.Added {
+		dst := filepath.Join(root, filepath.FromSlash(relSlash))
+		_ = os.Remove(dst)
+		removeEmptyParentDirs(root, filepath.Dir(dst))
+	}
+	for _, relSlash := range em.AddedDirs {
+		dst := filepath.Join(root, filepath.FromSlash(relSlash))
+		_ = os.RemoveAll(dst)
+		removeEmptyParentDirs(root, filepath.Dir(dst))
+	}
+	for _, relSlash := range em.Overwritten {
+		if backupRoot == "" {
+			continue
+		}
+		bak := filepath.Join(backupRoot, filepath.FromSlash(relSlash))
+		if !fileExists(bak) {
+			continue
+		}
+		mode := os.FileMode(0o644)
+		if st, err := os.Stat(bak); err == nil && st.Mode().Perm() != 0 {
+			mode = st.Mode().Perm()
+		}
+		if err := copyFile(bak, filepath.Join(root, filepath.FromSlash(relSlash)), mode); err != nil {
+			return err
+		}
+	}
+	for _, relSlash := range em.ReplacedDirs {
+		if backupRoot == "" {
+			continue
+		}
+		bak := filepath.Join(backupRoot, filepath.FromSlash(relSlash))
+		if !dirExists(bak) {
+			continue
+		}
+		dst := filepath.Join(root, filepath.FromSlash(relSlash))
+		_ = os.RemoveAll(dst)
+		if err := copyDir(bak, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyInstalledPayload(root, staging string, manifest *manifestDoc, syncedSet map[string]bool) error {
+	topEntries, err := os.ReadDir(staging)
+	if err != nil {
+		return fmt.Errorf("更新后落地校验读取临时目录失败: %w", err)
+	}
+	sort.Slice(topEntries, func(i, j int) bool {
+		return topEntries[i].Name() < topEntries[j].Name()
+	})
+	for _, ent := range topEntries {
+		topName := ent.Name()
+		if !ent.IsDir() || strings.HasPrefix(topName, ".") || isJunkSyncName(topName) {
+			continue
+		}
+		topLower := strings.ToLower(topName)
+		if !syncedSet[topLower] {
+			continue
+		}
+		srcTop := filepath.Join(staging, topName)
+		err := filepath.Walk(srcTop, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(srcTop, path)
+			if err != nil {
+				return err
+			}
+			if rel == "." {
+				return nil
+			}
+			base := info.Name()
+			if isJunkSyncName(base) {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			if topLower == "extensions" || topLower == "apps" {
+				if info.IsDir() && !strings.Contains(relSlash, "/") && strings.HasPrefix(base, ".") {
+					return filepath.SkipDir
+				}
+				if !info.IsDir() && !strings.Contains(relSlash, "/") {
+					return nil
+				}
+			}
+			if info.IsDir() {
+				return nil
+			}
+			fullRel := topName + "/" + relSlash
+			if !fileExists(filepath.Join(root, filepath.FromSlash(fullRel))) {
+				return fmt.Errorf("更新后落地校验失败，缺少文件: %s", fullRel)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+
+	if manifest != nil {
+		keys := make([]string, 0, len(manifest.Files))
+		for rel := range manifest.Files {
+			keys = append(keys, rel)
+		}
+		sort.Strings(keys)
+		for _, rawRel := range keys {
+			relSlash := filepath.ToSlash(strings.TrimLeft(strings.TrimPrefix(rawRel, "./"), "/"))
+			cleanRel := filepath.Clean(filepath.FromSlash(relSlash))
+			if relSlash == "" || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+				continue
+			}
+			parts := strings.SplitN(relSlash, "/", 2)
+			if len(parts) < 2 {
+				continue
+			}
+			topLower := strings.ToLower(parts[0])
+			if !syncedSet[topLower] || isJunkSyncPath(relSlash) {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(root, cleanRel)); err != nil {
+				return fmt.Errorf("更新后落地校验失败，缺少文件: %s", relSlash)
+			}
+		}
+	}
+	return nil
 }
 
 func sanitizeName(s string) string {
