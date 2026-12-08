@@ -8,6 +8,11 @@ function normalizeShelfPageSize(v) {
   const n = Number(v);
   return [12, 18, 24, 0].includes(n) ? n : 12;
 }
+function normalizeMgmtTab(name) {
+  if (name === 'files') return 'files';
+  if (name === 'sync' || name === 'system' || name === 'settings') return 'settings';
+  return 'wallpaper';
+}
 function resolveInitialTab() {
   const h = (location.hash || '').replace(/^#/, '').toLowerCase();
   const hi = TAB_KEYS.indexOf(h);
@@ -51,7 +56,7 @@ const S = {
   shelfEditingId: null,
   winWidth: window.innerWidth,
   shelfCols: 0,
-  mgmtTab: ['sync', 'media', 'files', 'system'].includes(localStorage.getItem('kd_mgmt_tab')) ? localStorage.getItem('kd_mgmt_tab') : 'sync',
+  mgmtTab: normalizeMgmtTab(localStorage.getItem('kd_mgmt_tab')),
   notesHub: null,
   notesKind: 'all',
   notesBookId: '',
@@ -254,7 +259,8 @@ function loadTabData(idx) {
   }
   if (idx === 3) {
     setMgmtTab(S.mgmtTab);
-    loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
+    loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
+    if (typeof loadDictionary === 'function') loadDictionary(false);
   }
 }
 let _bootRaf1 = 0;
@@ -264,8 +270,10 @@ function syncInitialTabVisual() {
   if (_bootRaf2) { cancelAnimationFrame(_bootRaf2); _bootRaf2 = 0; }
   const de = document.documentElement;
   const idx = S.tab;
-  const mgmtKeys = ['sync', 'media', 'files', 'system'];
-  const mgmtIdx = Math.max(0, mgmtKeys.indexOf(S.mgmtTab));
+  const mgmtKeys = ['wallpaper', 'files', 'settings'];
+  const normMgmt = normalizeMgmtTab(S.mgmtTab);
+  S.mgmtTab = normMgmt;
+  const mgmtIdx = Math.max(0, mgmtKeys.indexOf(normMgmt));
   de.setAttribute('data-init-tab', String(idx));
   de.setAttribute('data-init-mgmt', mgmtKeys[mgmtIdx]);
   de.classList.add('is-booting');
@@ -505,17 +513,52 @@ document.addEventListener('click', (e) => {
   }
 });
 
-/* Modals with Open/Close Animation */
+/* Modals with Open/Close Animation & Background Scroll Lock */
+const _openModals = new Set();
+function syncModalScrollLock() {
+  document.documentElement.classList.toggle('is-modal-open', _openModals.size > 0);
+}
 function openModal(id) {
   const el = document.getElementById(id);
+  if (!el) return;
+  _openModals.add(id);
+  syncModalScrollLock();
   el.classList.add('is-visible');
   requestAnimationFrame(() => el.classList.add('is-open'));
 }
 function closeModal(id) {
   const el = document.getElementById(id);
+  _openModals.delete(id);
+  syncModalScrollLock();
+  if (!el) return;
   el.classList.remove('is-open');
   setTimeout(() => el.classList.remove('is-visible'), 250);
 }
+document.addEventListener('touchmove', (e) => {
+  if (!document.documentElement.classList.contains('is-modal-open')) return;
+  const target = e.target;
+  if (!(target instanceof Element)) {
+    e.preventDefault();
+    return;
+  }
+  if (target.closest('input[type="range"], canvas')) return;
+  const card = target.closest('.modal-backdrop.is-visible .modal-card');
+  if (!card) {
+    e.preventDefault();
+    return;
+  }
+  let cur = target;
+  while (cur && cur !== card) {
+    const st = getComputedStyle(cur);
+    const oy = st.overflowY;
+    const ox = st.overflowX;
+    const canY = (oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight + 1;
+    const canX = (ox === 'auto' || ox === 'scroll') && cur.scrollWidth > cur.clientWidth + 1;
+    if (canY || canX) return;
+    cur = cur.parentElement;
+  }
+  e.preventDefault();
+}, { passive: false });
 function openConfirm(title, desc, btnText, isDanger, fn, opt) {
   document.getElementById('confirmTitle').textContent = title;
   document.getElementById('confirmDesc').textContent = desc;
@@ -568,6 +611,7 @@ async function openQrModal() {
 const ICON_LOCK_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 const ICON_LOCK_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 const ICON_UPLOAD_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
+const ICON_UPLOAD_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
 const ICON_OPEN_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
 const ICON_EXIT_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
 
@@ -603,7 +647,7 @@ function syncRunningLockUI(running) {
       upBtn.innerHTML = '<span>更新中…</span>';
     } else {
       upBtn.disabled = running || legadoBusy;
-      upBtn.innerHTML = running ? `${ICON_LOCK_SM}<span>已锁定</span>` : `${ICON_UPLOAD_SM}<span>上传更新包</span>`;
+      upBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : `${ICON_UPLOAD_XS}<span>上传更新</span>`;
     }
   }
   setCSelectDisabled('backupSelect', running || legadoBusy);
@@ -617,10 +661,11 @@ function syncRunningLockUI(running) {
       rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
     }
   }
-  ['davCfgSaveApBtn', 'davCfgSaveAllBtn', 'davCfgApplyBoxBtn'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.disabled = running;
-  });
+  const saveAllBtn = document.getElementById('davCfgSaveAllBtn');
+  if (saveAllBtn) {
+    saveAllBtn.disabled = isLanSyncEnabled();
+    saveAllBtn.textContent = '保存';
+  }
   const mezz = document.getElementById('shelfMezz');
   if (mezz) {
     mezz.querySelectorAll('[data-lock-title]').forEach(btn => {
@@ -639,6 +684,7 @@ function syncRunningLockUI(running) {
   syncSourcesRunningUI(running);
   if (typeof syncBookSearchRunningState === 'function') syncBookSearchRunningState(running);
   if (typeof sync040RunningUI === 'function') sync040RunningUI(running);
+  if (typeof syncDictRunningUI === 'function') syncDictRunningUI(running);
 }
 
 function syncSourcesRunningUI(running) {
@@ -1149,7 +1195,10 @@ async function submitPinAuth() {
     applyInitialTab();
     await refreshStatus();
     startPolling();
-    if (S.tab === 3) { loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); }
+    if (S.tab === 3) {
+      loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
+      if (typeof loadDictionary === 'function') loadDictionary(false);
+    }
   } catch {
     errEl.textContent = '无法连接 Kindle，请确认在同一局域网';
   } finally {
@@ -1171,6 +1220,10 @@ function renderSecurityCard() {
   sw.setAttribute('aria-checked', S.requirePin ? 'true' : 'false');
   panel.classList.toggle('is-open', !!S.requirePin);
   valEl.textContent = S.securityPin || '----';
+  const sumEl = document.getElementById('secSummary');
+  if (sumEl) {
+    sumEl.textContent = S.requirePin ? ('验证码 ' + (S.securityPin || '----')) : '未开启';
+  }
 }
 async function loadSecuritySettings() {
   try {
@@ -1293,6 +1346,10 @@ async function refreshStatus() {
     if (d.version) document.getElementById('selfCurVer').textContent = 'v' + d.version.replace(/^v/i, '');
     document.getElementById('upCurVer').textContent = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
     document.getElementById('upRunningChip').style.display = d.legadoRunning ? 'inline-flex' : 'none';
+    const frs = document.getElementById('fontsRowSummary');
+    if (frs && typeof d.customFontsCount === 'number' && !S.fonts.length) {
+      frs.textContent = d.customFontsCount > 0 ? (d.customFontsCount + ' 套') : '暂无';
+    }
 
     // 1. Battery
     const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
@@ -1451,6 +1508,10 @@ async function refreshStatus() {
       } else {
         const dot = document.getElementById('navUpdateDot');
         if (dot) dot.classList.remove('is-on');
+        const setDot = document.getElementById('settingsTabDot');
+        if (setDot) setDot.classList.remove('is-on');
+        const banner = document.getElementById('settingsUpdateBanner');
+        if (banner) banner.style.display = 'none';
       }
     }
   } catch {
@@ -1960,6 +2021,7 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
     const barEl = document.getElementById(barId);
     const trackEl = opts.trackId ? document.getElementById(opts.trackId) : null;
     if (trackEl) trackEl.classList.remove('is-indeterminate');
+    if (wrap._hideTimer) { clearTimeout(wrap._hideTimer); wrap._hideTimer = null; }
 
     wrap.classList.add('is-open');
     nameEl.textContent = opts.displayName || file.name;
@@ -1997,7 +2059,9 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
     x.upload.onload = () => enterParsing();
     x.onload = () => {
       if (trackEl) trackEl.classList.remove('is-indeterminate');
-      setTimeout(() => wrap.classList.remove('is-open'), 350);
+      if (!opts.keepOpen) {
+        wrap._hideTimer = setTimeout(() => { wrap.classList.remove('is-open'); wrap._hideTimer = null; }, 350);
+      }
       try {
         const d = JSON.parse(x.responseText || '{}');
         if (x.status >= 200 && x.status < 300 && d.ok) resolve(d);
@@ -2006,6 +2070,7 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
     };
     x.onerror = () => {
       if (trackEl) trackEl.classList.remove('is-indeterminate');
+      if (wrap._hideTimer) { clearTimeout(wrap._hideTimer); wrap._hideTimer = null; }
       wrap.classList.remove('is-open');
       reject(new Error('网络连接中断'));
     };
@@ -3503,10 +3568,16 @@ function applySelfUpdateResult(d, showToast) {
   const metaEl = document.getElementById('selfUpMeta');
   const notesEl = document.getElementById('selfUpNotes');
   const navDot = document.getElementById('navUpdateDot');
+  const setDot = document.getElementById('settingsTabDot');
+  const setBanner = document.getElementById('settingsUpdateBanner');
+  const setBannerText = document.getElementById('settingsUpdateBannerText');
 
   S.selfUpdateInfo = d || null;
   const hasRemoteUpdate = !!(d && d.hasUpdate && d.downloadUrl);
   if (navDot) navDot.classList.toggle('is-on', hasRemoteUpdate);
+  if (setDot) setDot.classList.toggle('is-on', hasRemoteUpdate);
+  if (setBanner) setBanner.style.display = hasRemoteUpdate ? 'flex' : 'none';
+  if (setBannerText && hasRemoteUpdate) setBannerText.textContent = `LegadoBox 有新版本 v${d.latestVersion}`;
 
   if (hasRemoteUpdate) {
     latestChip.style.display = 'none';
@@ -3617,18 +3688,26 @@ function waitForSelfRestart(prevBootId) {
   stopPolling();
   const prev = prevBootId || S.status?.bootId || '';
   let sawDisconnect = false;
+  let inFlight = false;
   document.getElementById('connDot').classList.add('warn');
   document.getElementById('connText').textContent = '重启中';
   let tries = 0;
   const timer = setInterval(async () => {
+    if (inFlight) return;
     tries++;
-    if (tries > 24) {
+    if (tries > 30) {
       clearInterval(timer);
       toast('重启耗时较长，请稍后手动刷新', 'warn');
       return;
     }
+    inFlight = true;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
     try {
-      const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
+      const r = await fetch('/api/status?passive=1', {
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined
+      });
       if (r.status === 401) {
         clearInterval(timer);
         location.reload();
@@ -3643,6 +3722,9 @@ function waitForSelfRestart(prevBootId) {
       }
     } catch {
       sawDisconnect = true;
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      inFlight = false;
     }
   }, 1500);
 }
@@ -4157,16 +4239,21 @@ function renderFontsList() {
         </div>`;
       }
     }
-    const roleChip = it.roleHint ? `<span class="chip sm">${esc(it.roleHint)}</span>` : '';
+    const roleLabel = it.roleHint === '正文优先字体'
+      ? '正文优先'
+      : (it.roleHint === '菜单优先字体' ? '菜单优先' : it.roleHint);
+    const roleChip = roleLabel ? `<span class="chip sm">${esc(roleLabel)}</span>` : '';
     const protChip = (it.protected || it.name === 'LXGWWenKai-Regular.ttf') ? '<span class="chip sm warn">启动必需</span>' : '';
     return `<div class="font-row-wrap">
-      <div class="list-row">
-        <div class="list-main">
+      <div class="list-row font-list-row">
+        <div class="font-info">
           <div class="list-name" title="${esc(it.name)}">${esc(label)}</div>
-          ${roleChip}${protChip}
+          <div class="font-sub">
+            <span class="list-meta">${fmtBytes(it.size)}</span>
+            ${roleChip}${protChip}
+          </div>
         </div>
         <div class="row-actions">
-          <span class="list-meta">${fmtBytes(it.size)}</span>
           <button class="mini-btn" title="样字预览" onclick="previewFont(${idx})">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
@@ -4214,17 +4301,18 @@ async function loadFonts() {
   S.fonts = d.items || [];
   const fc = document.getElementById('fontCount');
   if (fc) fc.textContent = S.fonts.length + ' 个';
-  if (document.getElementById('accFont')) {
-    restoreAccState('accFont', S.fonts.length > 0);
-  }
+  const frs = document.getElementById('fontsRowSummary');
+  if (frs) frs.textContent = S.fonts.length ? (S.fonts.length + ' 套') : '暂无';
   renderFontsList();
+}
+function openFontsModal() {
+  openModal('fontsModal');
+  loadFonts();
 }
 async function handleFontFile(files) {
   if (!files?.length || S.isBusy) return;
   const arr = Array.from(files);
   S.isBusy = true;
-  document.getElementById('accFont')?.classList.add('is-open');
-  localStorage.setItem('kd_acc_accFont', '1');
   let okCount = 0;
   let errMsg = '';
   try {
@@ -4476,11 +4564,11 @@ function showDropOverlay() {
     titleEl.textContent = '松手上传到当前目录';
     subEl.textContent = S.filesPath ? ('/' + S.filesPath) : '/mnt/us';
   } else if (S.tab === 3) {
-    titleEl.textContent = '松手上传更新包、壁纸或字体';
-    subEl.textContent = '自动按文件后缀识别（.zip / .png .jpg / .ttf .otf）';
+    titleEl.textContent = '松手上传更新包、壁纸、字体或词典';
+    subEl.textContent = '自动按文件后缀识别（.zip / .png .jpg / .ttf .otf .ttc / .tsv）';
   } else {
     titleEl.textContent = '松手智能识别并上传';
-    subEl.textContent = '支持电子书、书源 JSON、更新包 ZIP、壁纸与字体';
+    subEl.textContent = '支持电子书、书源 JSON、更新包 ZIP、壁纸、字体与词典';
   }
   ov.classList.add('is-visible');
   requestAnimationFrame(() => ov.classList.add('is-open'));
@@ -4499,13 +4587,14 @@ function routeDroppedFiles(files) {
   const arr = Array.from(files || []);
   if (!arr.length) return;
 
-  const buckets = { books: [], sources: [], fonts: [], wallpapers: [], selfZips: [], legadoZips: [], unknown: [] };
+  const buckets = { books: [], sources: [], fonts: [], dicts: [], wallpapers: [], selfZips: [], legadoZips: [], unknown: [] };
   for (const f of arr) {
     const ext = extOf(f.name);
     const low = (f.name || '').toLowerCase();
     if (low.endsWith('.fb2.zip') || ['.txt', '.epub', '.azw3', '.mobi', '.pdf', '.fb2', '.fbz', '.html', '.htm', '.docx', '.rtf', '.cbz'].includes(ext)) buckets.books.push(f);
     else if (ext === '.json') buckets.sources.push(f);
-    else if (ext === '.ttf' || ext === '.otf') buckets.fonts.push(f);
+    else if (ext === '.tsv') buckets.dicts.push(f);
+    else if (ext === '.ttf' || ext === '.otf' || ext === '.ttc') buckets.fonts.push(f);
     else if (ext === '.png' || ext === '.jpg' || ext === '.jpeg') buckets.wallpapers.push(f);
     else if (ext === '.zip') {
       if (low.includes('legado-box') || low.includes('legadobox')) buckets.selfZips.push(f);
@@ -4531,23 +4620,30 @@ function routeDroppedFiles(files) {
     handleSourceFile(buckets.sources);
     return;
   }
+  if (buckets.dicts.length) {
+    openMgmtTab('settings');
+    if (typeof openDictModal === 'function') openDictModal();
+    if (typeof handleDictFile === 'function') handleDictFile(buckets.dicts);
+    return;
+  }
   if (buckets.fonts.length) {
-    openMgmtTab('media');
+    openMgmtTab('settings');
+    openFontsModal();
     handleFontFile(buckets.fonts);
     return;
   }
   if (buckets.wallpapers.length) {
-    openMgmtTab('media');
+    openMgmtTab('wallpaper');
     handleWallpaperFiles(buckets.wallpapers);
     return;
   }
   if (buckets.selfZips.length) {
-    openMgmtTab('system');
+    openMgmtTab('settings');
     handleSelfUpdateFile(buckets.selfZips[0]);
     return;
   }
   if (buckets.legadoZips.length) {
-    openMgmtTab('system');
+    openMgmtTab('settings');
     handleUpdateFile(buckets.legadoZips);
   }
 }
@@ -4714,21 +4810,19 @@ function syncWebdavReadonlyState() {
   const on = isLanSyncEnabled();
   const sw = document.getElementById('lanSyncSwitch');
   const body = document.getElementById('lanSyncBody');
+  const sum = document.getElementById('lanSyncSummary');
   if (sw) {
     sw.classList.toggle('is-on', on);
     sw.setAttribute('aria-checked', on ? 'true' : 'false');
   }
   if (body) body.classList.toggle('is-open', on);
+  if (sum) sum.textContent = on ? '已开启' : '已关闭';
 
-  const acc = document.getElementById('accWebdavCfg');
-  if (acc) {
-    if (on) {
-      acc.classList.remove('is-open');
-      acc.classList.add('is-readonly');
-    } else {
-      acc.classList.remove('is-readonly');
-    }
-    acc.querySelectorAll('.acc-body input, .acc-body button').forEach(el => {
+  const row = document.getElementById('webdavSettingRow');
+  if (row) row.classList.toggle('is-readonly', on);
+  const modal = document.getElementById('webdavModal');
+  if (modal) {
+    modal.querySelectorAll('.settings-modal-body input, .settings-modal-body button, #davCfgSaveAllBtn').forEach(el => {
       el.disabled = on;
     });
   }
@@ -4748,12 +4842,19 @@ function syncWebdavReadonlyState() {
   }
 }
 
-function toggleWebdavAcc() {
+function openWebdavModal() {
   if (isLanSyncEnabled()) {
-    toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDav配置', 'warn');
+    toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDAV 配置', 'warn');
     return;
   }
-  toggleAcc('accWebdavCfg');
+  syncRunningLockUI(isLegadoLocked());
+  loadWebdavConfig();
+  openModal('webdavModal');
+}
+
+function openExchangeModal() {
+  if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
+  openModal('exchangeModal');
 }
 
 async function loadSyncPanel() {
@@ -5096,16 +5197,17 @@ async function saveWebdavConfig() {
     S.webdavCfg = d.config;
     renderWebdavConfig();
     loadSyncConfig();
-    toast('WebDav配置已保存', 'ok');
+    closeModal('webdavModal');
+    toast(isLegadoLocked() ? 'WebDAV 配置已保存，开源阅读下次同步即生效' : 'WebDAV 配置已保存', 'ok');
   } catch (e) {
     toast(e.message, 'err');
   }
 }
 
-/* Management Tab 4-Way Sub-Tabs */
+/* Management Tab 3-Way Sub-Tabs */
 function setMgmtTab(name, idx) {
-  const keys = ['sync', 'media', 'files', 'system'];
-  const next = keys.includes(name) ? name : 'sync';
+  const keys = ['wallpaper', 'files', 'settings'];
+  const next = normalizeMgmtTab(name);
   const targetIdx = idx !== undefined ? idx : keys.indexOf(next);
   if (S.mgmtTab === 'files' && next !== 'files') {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
@@ -5122,6 +5224,10 @@ function setMgmtTab(name, idx) {
   });
   if (next === 'files' && typeof loadFilesDir === 'function') {
     loadFilesDir(S.filesPath || '', false);
+  }
+  if (next === 'settings') {
+    loadFonts();
+    if (typeof loadDictionary === 'function') loadDictionary(false);
   }
 }
 

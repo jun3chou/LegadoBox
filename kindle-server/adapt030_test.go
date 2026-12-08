@@ -337,12 +337,15 @@ func TestWebDavConfigAndSyncCoexistenceP1(t *testing.T) {
 		t.Fatalf("expected 400 when http without allowHttp, got %d", badResp.StatusCode)
 	}
 
-	// 5. Running lock returns 409
+	// 5. Updating WebDAV config succeeds even when kindle-legado is running
 	running = true
-	lockResp, _ := http.Post(ts.URL+"/api/webdav-config", "application/json", strings.NewReader(onlyApBody))
-	lockResp.Body.Close()
-	if lockResp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 when running, got %d", lockResp.StatusCode)
+	runningResp, err := http.Post(ts.URL+"/api/webdav-config", "application/json", strings.NewReader(onlyApBody))
+	if err != nil {
+		t.Fatalf("POST /api/webdav-config while running: %v", err)
+	}
+	runningResp.Body.Close()
+	if runningResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 when running, got %d", runningResp.StatusCode)
 	}
 	running = false
 

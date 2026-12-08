@@ -139,6 +139,12 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/wallpapers/calendar-auto", a.requireAuth(a.handleWallpaperCalendarAuto))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
 	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
+	mux.HandleFunc("/api/dictionary", a.requireAuth(a.handleDictionary))
+	mux.HandleFunc("/api/dictionary/lookup", a.requireAuth(a.handleDictionaryLookup))
+	mux.HandleFunc("/api/dictionary/import", a.requireAuth(a.handleDictionaryImport))
+	mux.HandleFunc("/api/dictionary/online", a.requireAuth(a.handleDictionaryOnline))
+	mux.HandleFunc("/api/dictionary/activate", a.requireAuth(a.handleDictionaryActivate))
+	mux.HandleFunc("/api/dictionary/restore", a.requireAuth(a.handleDictionaryRestore))
 	mux.HandleFunc("/api/files", a.requireAuth(a.handleFilesList))
 	mux.HandleFunc("/api/files/mkdir", a.requireAuth(a.handleFilesMkdir))
 	mux.HandleFunc("/api/files/upload", a.requireAuth(a.handleFilesUpload))
@@ -176,7 +182,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js", "dictionary.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -224,7 +230,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "legado040.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "legado040.js", "dictionary.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"

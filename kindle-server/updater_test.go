@@ -379,3 +379,49 @@ func TestVerifyInstalledPayloadDetectsMissingFile(t *testing.T) {
 		t.Fatalf("expected missing themes/dark.json error, got %v", err)
 	}
 }
+
+func TestApplyLegadoUpdatePreservesCustomDictionary(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	root := setupTestLegado040Root(t, "旧词\tbuiltin-v040\n")
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "data"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "inbox"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "start.sh"), []byte("#!/bin/sh\necho 0.4.0\n"), 0o755)
+
+	customSrc := filepath.Join(t.TempDir(), "custom.tsv")
+	if err := os.WriteFile(customSrc, []byte("词典\t我的自定义释义\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportDictionaryFromFile(root, customSrc, "custom.tsv", "汉语词典", "upload", "custom.tsv", "", "", "replace"); err != nil {
+		t.Fatalf("ImportDictionaryFromFile: %v", err)
+	}
+
+	zipPath := buildTestLegadoZip(t, "0.4.1", map[string][]byte{
+		"kindle-legado/assets/cedict.tsv": []byte("新词\tbuiltin-v041\n"),
+	}, false)
+
+	res, err := ApplyLegadoUpdate(root, zipPath)
+	if err != nil {
+		t.Fatalf("ApplyLegadoUpdate failed: %v", err)
+	}
+	activeBytes, err := os.ReadFile(activeDictPath(root))
+	if err != nil || string(activeBytes) != "词典\t我的自定义释义\n" {
+		t.Fatalf("expected custom cedict.tsv preserved after upgrade, got %q err=%v", string(activeBytes), err)
+	}
+	backupBytes, err := os.ReadFile(dictBuiltinBackupPath(root))
+	if err != nil || string(backupBytes) != "新词\tbuiltin-v041\n" {
+		t.Fatalf("expected builtin-backup.tsv updated from 0.4.1 package, got %q err=%v", string(backupBytes), err)
+	}
+	foundPreserved := false
+	for _, p := range res.Preserved {
+		if p == "assets/cedict.tsv" {
+			foundPreserved = true
+			break
+		}
+	}
+	if !foundPreserved {
+		t.Fatalf("expected assets/cedict.tsv in Preserved, got %v", res.Preserved)
+	}
+}

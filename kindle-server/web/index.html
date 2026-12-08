@@ -34,8 +34,8 @@
       var s=parseInt(localStorage.getItem('kd_tab')||'0',10);
       t=(s>=0&&s<tabs.length)?s:0;
     }
-    var m=localStorage.getItem('kd_mgmt_tab');
-    if(['sync','media','files','system'].indexOf(m)<0)m='sync';
+    var rawMgmt=localStorage.getItem('kd_mgmt_tab');
+    var m=rawMgmt==='files'?'files':((rawMgmt==='sync'||rawMgmt==='system'||rawMgmt==='settings')?'settings':'wallpaper');
     de.setAttribute('data-init-tab',String(t));
     de.setAttribute('data-init-mgmt',m);
     de.classList.add('is-booting');
@@ -242,7 +242,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
           <div class="hero-versions">
             <span class="ver-pill is-fw" id="chipFw">-</span>
-            <button class="ver-pill is-legado" id="chipLegado" type="button" onclick="openMgmtTab('system')">开源阅读 -</button>
+            <button class="ver-pill is-legado" id="chipLegado" type="button" onclick="openMgmtTab('settings')">开源阅读 -</button>
             <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="startLegadoApp()"></button>
           </div>
 
@@ -739,155 +739,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <section class="view" id="view3">
       <div class="stack">
         <div class="mgmt-toolbar">
-          <div class="seg seg-4" id="mgmtTabSeg">
+          <div class="seg seg-3" id="mgmtTabSeg">
             <div class="seg-ind" id="mgmtTabInd"></div>
-            <button type="button" class="active" onclick="setMgmtTab('sync', 0)">同步</button>
-            <button type="button" onclick="setMgmtTab('media', 1)">壁纸</button>
-            <button type="button" onclick="setMgmtTab('files', 2)">文件</button>
-            <button type="button" onclick="setMgmtTab('system', 3)">系统</button>
+            <button type="button" class="active" onclick="setMgmtTab('wallpaper', 0)">壁纸</button>
+            <button type="button" onclick="setMgmtTab('files', 1)">文件</button>
+            <button type="button" onclick="setMgmtTab('settings', 2)">设置<span class="seg-dot" id="settingsTabDot"></span></button>
           </div>
         </div>
 
-        <!-- Pane 1: Sync -->
-        <div class="mgmt-pane stack is-active" id="mgmtPane_sync">
-          <!-- LAN Sync Card -->
-          <div class="card stack" id="lanSyncCard">
-            <div class="sec-row">
-              <div style="min-width:0">
-                <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>局域网同步</div>
-              </div>
-              <button class="switch" id="lanSyncSwitch" type="button" role="switch" aria-checked="false" title="开启或关闭局域网同步" onclick="toggleLanSync()"></button>
-            </div>
-
-            <div class="sync-body-panel" id="lanSyncBody">
-              <div class="sync-row">
-                <button class="btn btn-soft btn-xs" id="syncScanBtn" type="button" onclick="loadSyncPeers(true)">扫描</button>
-                <button class="btn btn-xs" id="syncAllPeersBtn" type="button" onclick="runSyncAllPeers()">全部同步</button>
-              </div>
-
-              <div class="sync-peer-list" id="syncPeersList">
-                <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
-              </div>
-
-              <div class="sync-tip">开源阅读 0.4.0 手动 WebDAV 同步同时合并书架分组、置顶与书源。</div>
-
-              <div class="stack" id="syncReadingContribWrap" style="gap:6px;display:none">
-                <div class="sync-row">
-                  <span class="sync-label">各设备阅读时长</span>
-                  <span class="chip sm" id="syncReadingPendingBadge" style="display:none">待退出写入</span>
-                </div>
-                <div class="sync-dev-list" id="syncReadingDevList"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- WebDAV Config Accordion -->
-          <div class="card acc" id="accWebdavCfg">
-            <div class="acc-head-bar">
-              <button class="acc-head" onclick="toggleWebdavAcc()">
-                <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-                  <span>WebDav配置</span>
-                  <span class="chip sm" id="webdavCfgChip">未配置</span>
-                </span>
-                <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-            </div>
-            <div class="acc-body">
-              <div class="acc-inner stack" style="gap:10px">
-                <div class="sync-box">
-                  <div class="dav-sub-title">WebDAV 服务器参数</div>
-                  <div class="dav-field">
-                    <label for="davCfgUrl">服务器地址</label>
-                    <input class="sync-input" id="davCfgUrl" type="text" placeholder="https://dav.example.com/dav/">
-                  </div>
-                  <div class="dav-grid">
-                    <div class="dav-field">
-                      <label for="davCfgUser">账号</label>
-                      <input class="sync-input" id="davCfgUser" type="text" placeholder="username">
-                    </div>
-                    <div class="dav-field">
-                      <label for="davCfgPass">密码</label>
-                      <input class="sync-input" id="davCfgPass" type="password" placeholder="留空则保持原密码">
-                    </div>
-                  </div>
-                  <div class="dav-toggle-row">
-                    <span>关闭书籍退回书架时自动同步</span>
-                    <button class="switch" id="davCfgAutoSync" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgAutoSync')"></button>
-                  </div>
-                  <div class="dav-toggle-row">
-                    <span>允许 HTTP 明文地址</span>
-                    <button class="switch" id="davCfgAllowHttp" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgAllowHttp')"></button>
-                  </div>
-                </div>
-
-                <div class="sync-box">
-                  <div class="dav-sub-title">Android 手机进度互通</div>
-                  <div class="dav-grid">
-                    <div class="dav-field">
-                      <label for="davCfgApDir">进度子目录</label>
-                      <input class="sync-input" id="davCfgApDir" type="text" placeholder="legado">
-                    </div>
-                    <div class="dav-field">
-                      <label for="davCfgApIndent">段首缩进</label>
-                      <input class="sync-input" id="davCfgApIndent" type="text" placeholder="　　">
-                    </div>
-                  </div>
-                  <div class="dav-toggle-row">
-                    <span>同步正文位置时显示章名</span>
-                    <button class="switch" id="davCfgApTitle" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgApTitle')"></button>
-                  </div>
-                  <div class="dav-toggle-row">
-                    <span>图片嵌入文字</span>
-                    <button class="switch" id="davCfgApImages" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgApImages')"></button>
-                  </div>
-                </div>
-
-                <div class="sync-tip">开源阅读 0.4.0 手动 WebDAV 同步同时合并书架分组、置顶与书源。</div>
-
-                <div style="display:flex;justify-content:flex-end">
-                  <button class="btn btn-sm" id="davCfgSaveAllBtn" type="button" onclick="saveWebdavConfig()">保存</button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Android Shelf Exchange Accordion -->
-          <div class="card acc" id="accExchange">
-            <div class="acc-head-bar">
-              <button class="acc-head" onclick="toggleAcc('accExchange')">
-                <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
-                  <span>Android 书架互通</span>
-                  <span class="chip sm" id="exchangeStatusChip">0.4.0+</span>
-                </span>
-                <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-            </div>
-            <div class="acc-body">
-              <div class="acc-inner stack" style="gap:10px">
-                <input type="file" id="exchangeFileInput" class="hidden" accept=".json,.zip,application/json,application/zip" onchange="handleExchangeFile(this.files); this.value=''">
-                <div class="sync-box">
-                  <div class="dav-sub-title">导入 Android 阅读书单 / 备份</div>
-                  <div class="ex-row">
-                    <button class="btn btn-sm" id="exchangeUploadBtn" type="button" onclick="document.getElementById('exchangeFileInput').click()">选择 books.json / legado-backup.zip</button>
-                  </div>
-                  <div class="ex-preview-box" id="exchangePreviewBox" style="display:none"></div>
-                </div>
-                <div class="sync-box">
-                  <div class="dav-sub-title">导出 Kindle 在线书架给 Android</div>
-                  <div class="ex-row">
-                    <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport()">生成导出文件</button>
-                    <div class="ex-dl-links" id="exchangeExportLinks"></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Pane 2: Appearance -->
-        <div class="mgmt-pane stack" id="mgmtPane_media">
+        <!-- Pane 1: Wallpaper Showcase (Default) -->
+        <div class="mgmt-pane stack is-active" id="mgmtPane_wallpaper">
           <!-- Dedicated Kindle-Shell Lockscreen Wallpaper Showcase -->
           <div class="card wp-showcase-card" id="wpShowcaseCard" data-font-url="/assets/receipt-typewriter.woff2" data-logo-url="/assets/legado-logo.png">
             <input type="file" id="wpInput" class="hidden" multiple accept=".png,.jpg,.jpeg,image/png,image/jpeg" onchange="handleWallpaperFiles(this.files)">
@@ -928,7 +789,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
         </div>
 
-        <!-- Pane 3: Files -->
+        <!-- Pane 2: Files -->
         <div class="mgmt-pane stack" id="mgmtPane_files">
           <div class="card fm-card">
             <div class="fm-head">
@@ -994,99 +855,208 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
         </div>
 
-        <!-- Pane 4: System -->
-        <div class="mgmt-pane stack" id="mgmtPane_system">
-          <!-- LegadoBox Self-Update Card -->
-          <div class="card stack">
-            <div class="ver-hero">
-              <div>
-                <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg>LegadoBox 版本</div>
-                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                  <div class="ver-big" id="selfCurVer">v1.0.0</div>
-                  <span class="chip ok sm" id="selfUpLatestChip" style="display:none">已是最新</span>
-                </div>
-              </div>
-              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-                <button class="btn btn-soft btn-sm" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">本地更新</button>
-                <button class="btn btn-sm" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">检查更新</button>
-                <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                </button>
-                <button class="btn btn-sm" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">立即更新</button>
-              </div>
+        <!-- Pane 3: Settings (Priority & Frequency Grouped List) -->
+        <div class="mgmt-pane stack" id="mgmtPane_settings">
+          <div class="alert-strip settings-update-strip" id="settingsUpdateBanner" style="display:none">
+            <div class="alert-strip-l">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span id="settingsUpdateBannerText">LegadoBox 有新版本可用</span>
             </div>
-            <input type="file" id="selfUpInput" class="hidden" accept=".zip" onchange="handleSelfUpdateFile(this.files[0]); this.value=''">
+            <button class="btn btn-xs" type="button" onclick="runRemoteSelfUpdate()">立即更新</button>
+          </div>
 
-            <div class="prog-wrap" id="selfUpProgWrap" style="margin-top:0">
-              <div class="prog-meta"><span id="selfUpProgName">正在从加速源下载并校验…</span><span id="selfUpProgPct">进行中</span></div>
-              <div class="bar" id="selfUpProgTrack" style="margin-top:0"><i id="selfUpProgBar"></i></div>
-            </div>
+          <!-- Group 1: Reading Configuration -->
+          <div class="settings-section">
+            <div class="settings-sec-title">阅读配置</div>
+            <div class="card settings-group">
+              <button type="button" class="settings-row is-clickable" id="dictSettingRow" onclick="openDictModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg></span>
+                  <span class="settings-label">离线字典</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="settings-val" id="dictRowSummary">-</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
 
-            <div class="self-up-box" id="selfUpdateBox">
-              <div class="self-up-head">
-                <span class="self-up-title" id="selfUpTitle">-</span>
-                <span class="self-up-meta" id="selfUpMeta" style="display:none"></span>
-              </div>
-              <div class="self-up-notes" id="selfUpNotes" style="display:none"></div>
+              <button type="button" class="settings-row is-clickable" id="fontsSettingRow" onclick="openFontsModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg></span>
+                  <span class="settings-label">自定义字体</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="settings-val" id="fontsRowSummary">-</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
             </div>
           </div>
 
-          <!-- Legado Version Card -->
-          <div class="card stack">
-            <div class="ver-hero legado-ver-hero">
-              <div>
-                <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>开源阅读版本</div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <div class="ver-big" id="upCurVer">-</div>
-                  <span class="chip warn sm" id="upRunningChip" style="display:none">运行中</span>
+          <!-- Group 2: Data Sync & Exchange -->
+          <div class="settings-section">
+            <div class="settings-sec-title">数据同步</div>
+            <div class="card settings-group">
+              <div class="settings-item" id="lanSyncCard">
+                <div class="settings-row">
+                  <span class="settings-row-l">
+                    <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg></span>
+                    <span class="settings-label">局域网同步</span>
+                  </span>
+                  <span class="settings-row-r">
+                    <span class="settings-val" id="lanSyncSummary">已关闭</span>
+                    <button class="switch" id="lanSyncSwitch" type="button" role="switch" aria-checked="false" title="开启或关闭局域网同步" onclick="toggleLanSync()"></button>
+                  </span>
+                </div>
+                <div class="sync-body-panel settings-inline-body" id="lanSyncBody">
+                  <div class="sync-row">
+                    <button class="btn btn-soft btn-xs" id="syncScanBtn" type="button" onclick="loadSyncPeers(true)">扫描</button>
+                    <button class="btn btn-xs" id="syncAllPeersBtn" type="button" onclick="runSyncAllPeers()">全部同步</button>
+                  </div>
+                  <div class="sync-peer-list" id="syncPeersList">
+                    <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
+                  </div>
+                  <div class="sync-tip">开源阅读 0.4.0 手动 WebDAV 同步同时合并书架分组、置顶与书源。</div>
+                  <div class="stack" id="syncReadingContribWrap" style="gap:6px;display:none">
+                    <div class="sync-row">
+                      <span class="sync-label">各设备阅读时长</span>
+                      <span class="chip sm" id="syncReadingPendingBadge" style="display:none">待退出写入</span>
+                    </div>
+                    <div class="sync-dev-list" id="syncReadingDevList"></div>
+                  </div>
                 </div>
               </div>
-              <div class="ver-hero-actions">
-                <button class="btn btn-soft btn-sm" id="sysLegadoStopBtn" type="button" style="display:none" onclick="stopLegadoApp()"></button>
-                <button class="btn btn-sm" id="upUploadBtn" onclick="document.getElementById('upInput').click()">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                  <span>上传更新包</span>
-                </button>
-              </div>
-            </div>
-            <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
 
-            <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
-              <div class="prog-meta"><span id="upProgName">正在上传…</span><span id="upProgPct">0%</span></div>
-              <div class="bar" id="upProgTrack" style="margin-top:0"><i id="upProgBar"></i></div>
-            </div>
-            <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
+              <button type="button" class="settings-row is-clickable" id="webdavSettingRow" onclick="openWebdavModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg></span>
+                  <span class="settings-label">WebDAV 同步</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="chip sm" id="webdavCfgChip">未配置</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
 
-            <div id="rollbackRow" style="display:none;gap:8px;align-items:center">
-              <div class="csel is-full align-left drop-up" id="backupSelect">
-                <button type="button" class="csel-btn" id="backupSelectBtn" title="选择历史备份版本" onclick="toggleCSelect('backupSelect', event)">
-                  <span class="csel-label" id="backupSelectLabel">-</span>
-                  <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                </button>
-                <div class="csel-menu" id="backupSelectMenu"></div>
-              </div>
-              <button class="btn btn-soft btn-sm" id="rollbackBtn" onclick="confirmRollback()">回退</button>
+              <button type="button" class="settings-row is-clickable" id="exchangeSettingRow" onclick="openExchangeModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg></span>
+                  <span class="settings-label">Android 书架互通</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="settings-val">导入 / 导出</span>
+                  <span class="chip sm" id="exchangeStatusChip" style="display:none">0.4.0+</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
             </div>
           </div>
 
-          <!-- Access Security Card -->
-          <div class="card stack" id="securityCard">
-            <div class="sec-row">
-              <div style="min-width:0">
-                <div class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>访问安全</div>
-                <div class="sec-desc">开启后，Kindle 屏幕二维码将显示 4 位数字验证码，浏览器需输入验证码后才能进入。</div>
+          <!-- Group 3: System & Security -->
+          <div class="settings-section">
+            <div class="settings-sec-title">系统与安全</div>
+            <div class="card settings-group">
+              <div class="settings-item">
+                <div class="settings-row">
+                  <span class="settings-row-l">
+                    <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
+                    <span class="settings-title-stack">
+                      <span class="settings-label">开源阅读</span>
+                      <span class="settings-meta-line">
+                        <span class="settings-ver-tag" id="upCurVer">-</span>
+                        <span class="chip warn sm" id="upRunningChip" style="display:none">运行中</span>
+                      </span>
+                    </span>
+                  </span>
+                  <span class="settings-row-r">
+                    <button class="btn btn-soft btn-xs" id="sysLegadoStopBtn" type="button" style="display:none" onclick="stopLegadoApp()"></button>
+                    <button class="btn btn-soft btn-xs" id="upUploadBtn" type="button" onclick="document.getElementById('upInput').click()">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      <span>上传更新</span>
+                    </button>
+                  </span>
+                </div>
+                <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
+                <div class="settings-sub-area">
+                  <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
+                    <div class="prog-meta"><span id="upProgName">正在上传…</span><span id="upProgPct">0%</span></div>
+                    <div class="bar" id="upProgTrack" style="margin-top:0"><i id="upProgBar"></i></div>
+                  </div>
+                  <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
+                  <div id="rollbackRow" style="display:none;gap:8px;align-items:center">
+                    <div class="csel is-full align-left drop-up" id="backupSelect">
+                      <button type="button" class="csel-btn" id="backupSelectBtn" title="选择历史备份版本" onclick="toggleCSelect('backupSelect', event)">
+                        <span class="csel-label" id="backupSelectLabel">-</span>
+                        <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                      </button>
+                      <div class="csel-menu" id="backupSelectMenu"></div>
+                    </div>
+                    <button class="btn btn-soft btn-xs" id="rollbackBtn" onclick="confirmRollback()">回退</button>
+                  </div>
+                </div>
               </div>
-              <button class="switch" id="secPinSwitch" type="button" role="switch" aria-checked="false" title="切换验证码保护" onclick="togglePinSetting()"></button>
-            </div>
-            <div class="sec-pin-panel" id="secPinPanel">
-              <div>
-                <div style="font-size:11.5px;color:var(--muted);margin-bottom:2px">当前访问验证码</div>
-                <div class="sec-pin-digits" id="secPinValue">----</div>
+
+              <div class="settings-item">
+                <div class="settings-row">
+                  <span class="settings-row-l">
+                    <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg></span>
+                    <span class="settings-title-stack">
+                      <span class="settings-label">LegadoBox</span>
+                      <span class="settings-meta-line">
+                        <span class="settings-ver-tag" id="selfCurVer">v1.2.0</span>
+                        <span class="chip ok sm" id="selfUpLatestChip" style="display:none">最新</span>
+                      </span>
+                    </span>
+                  </span>
+                  <span class="settings-row-r">
+                    <button class="btn btn-soft btn-xs" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">本地更新</button>
+                    <button class="btn btn-soft btn-xs" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">检查更新</button>
+                    <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    </button>
+                    <button class="btn btn-xs" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">立即更新</button>
+                  </span>
+                </div>
+                <input type="file" id="selfUpInput" class="hidden" accept=".zip" onchange="handleSelfUpdateFile(this.files[0]); this.value=''">
+                <div class="settings-sub-area">
+                  <div class="prog-wrap" id="selfUpProgWrap" style="margin-top:0">
+                    <div class="prog-meta"><span id="selfUpProgName">正在从加速源下载并校验…</span><span id="selfUpProgPct">进行中</span></div>
+                    <div class="bar" id="selfUpProgTrack" style="margin-top:0"><i id="selfUpProgBar"></i></div>
+                  </div>
+                  <div class="self-up-box" id="selfUpdateBox">
+                    <div class="self-up-head">
+                      <span class="self-up-title" id="selfUpTitle">-</span>
+                      <span class="self-up-meta" id="selfUpMeta" style="display:none"></span>
+                    </div>
+                    <div class="self-up-notes" id="selfUpNotes" style="display:none"></div>
+                  </div>
+                </div>
               </div>
-              <div class="sec-pin-actions">
-                <button class="btn btn-soft btn-xs" id="secRotateBtn" type="button" onclick="rotateSecurityPin()">换一个</button>
-                <button class="btn btn-soft btn-xs" type="button" onclick="showQrOnKindle()">屏幕显示二维码</button>
-                <button class="btn btn-danger btn-xs" type="button" onclick="logoutPinSession()">锁定退出</button>
+
+              <div class="settings-item" id="securityCard">
+                <div class="settings-row">
+                  <span class="settings-row-l">
+                    <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></span>
+                    <span class="settings-label">访问安全</span>
+                  </span>
+                  <span class="settings-row-r">
+                    <span class="settings-val" id="secSummary">未开启</span>
+                    <button class="switch" id="secPinSwitch" type="button" role="switch" aria-checked="false" title="切换验证码保护" onclick="togglePinSetting()"></button>
+                  </span>
+                </div>
+                <div class="settings-sub-area">
+                  <div class="sec-pin-panel" id="secPinPanel">
+                    <div>
+                      <div style="font-size:11.5px;color:var(--muted);margin-bottom:2px">当前访问验证码</div>
+                      <div class="sec-pin-digits" id="secPinValue">----</div>
+                    </div>
+                    <div class="sec-pin-actions">
+                      <button class="btn btn-soft btn-xs" id="secRotateBtn" type="button" onclick="rotateSecurityPin()">换一个</button>
+                      <button class="btn btn-soft btn-xs" type="button" onclick="showQrOnKindle()">屏幕显示二维码</button>
+                      <button class="btn btn-danger btn-xs" type="button" onclick="logoutPinSession()">锁定退出</button>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -1500,6 +1470,179 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="fm-menu-backdrop" id="shelfBookMoreBackdrop" onclick="closeShelfBookMoreMenu()"></div>
 <div class="popover shelf-book-popover" id="shelfBookMoreMenu" role="menu" aria-label="书籍更多操作"></div>
 
+<!-- Offline Dictionary Modal -->
+<div class="modal-backdrop" id="dictModal" onclick="if(event.target===this)closeModal('dictModal')">
+  <div class="modal-card settings-modal-card dict-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <h3 class="modal-title fm-preview-title">离线字典</h3>
+        <span class="chip sm" id="dictUsageChip">-</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <button type="button" class="btn btn-xs" id="dictUploadBtn" onclick="document.getElementById('dictFileInput').click()">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>导入</span>
+        </button>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('dictModal')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <input type="file" id="dictFileInput" class="hidden" accept=".tsv,.txt,.json,.zip,.gz" multiple onchange="handleDictFile(this.files); this.value=''">
+    <div class="prog-wrap" id="dictProgWrap" style="margin-bottom:8px">
+      <div class="prog-meta"><span id="dictProgName">正在处理词库…</span><span id="dictProgPct">0%</span></div>
+      <div class="bar" id="dictProgTrack" style="margin-top:0"><i id="dictProgBar"></i></div>
+    </div>
+    <div class="settings-modal-body stack" style="gap:10px">
+      <div class="inbox-warn" id="dictUnsupportedAlert" style="display:none;margin-bottom:0">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>当前未检测到开源阅读 0.4.0+ 词库目录，导入后可在「设置 → 开源阅读」升级后再启用</span>
+      </div>
+
+      <div class="sync-box">
+        <div class="dict-sec-head">
+          <span class="dav-sub-title">我的词库</span>
+          <button type="button" class="btn btn-soft btn-xs" id="dictRestoreBtn" style="display:none" onclick="restoreBuiltinDict()">恢复原版</button>
+        </div>
+        <div class="dict-packs-list" id="dictPacksList"></div>
+      </div>
+
+      <div class="sync-box" id="dictPresetsSection">
+        <div class="dict-sec-head">
+          <span class="dav-sub-title">推荐中文词库</span>
+        </div>
+        <div class="dict-presets-list" id="dictPresetsList"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Custom Fonts Modal -->
+<div class="modal-backdrop" id="fontsModal" onclick="if(event.target===this)closeModal('fontsModal')">
+  <div class="modal-card settings-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <h3 class="modal-title fm-preview-title">自定义字体</h3>
+        <span class="chip sm" id="fontCount">0 个</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <button type="button" class="btn btn-xs" onclick="document.getElementById('fontInput').click()">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>上传</span>
+        </button>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('fontsModal')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <input type="file" id="fontInput" class="hidden" multiple accept=".ttf,.otf,.ttc" onchange="handleFontFile(this.files)">
+    <div class="prog-wrap" id="fontProgWrap" style="margin-bottom:8px">
+      <div class="prog-meta"><span id="fontProgName">上传中…</span><span id="fontProgPct">0%</span></div>
+      <div class="bar" style="margin-top:0"><i id="fontProgBar"></i></div>
+    </div>
+    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/，支持 TTF / OTF / TTC。</div>
+    <div class="settings-modal-body">
+      <div class="list" id="fontsList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- WebDAV Config Modal -->
+<div class="modal-backdrop" id="webdavModal" onclick="if(event.target===this)closeModal('webdavModal')">
+  <div class="modal-card settings-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <h3 class="modal-title fm-preview-title">WebDAV 同步配置</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('webdavModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="settings-modal-body stack" style="gap:10px">
+      <div class="sync-box">
+        <div class="dav-sub-title">WebDAV 服务器参数</div>
+        <div class="dav-field">
+          <label for="davCfgUrl">服务器地址</label>
+          <input class="sync-input" id="davCfgUrl" type="text" placeholder="https://dav.example.com/dav/">
+        </div>
+        <div class="dav-grid">
+          <div class="dav-field">
+            <label for="davCfgUser">账号</label>
+            <input class="sync-input" id="davCfgUser" type="text" placeholder="username">
+          </div>
+          <div class="dav-field">
+            <label for="davCfgPass">密码</label>
+            <input class="sync-input" id="davCfgPass" type="password" placeholder="留空则保持原密码">
+          </div>
+        </div>
+        <div class="dav-toggle-row">
+          <span>关闭书籍退回书架时自动同步</span>
+          <button class="switch" id="davCfgAutoSync" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgAutoSync')"></button>
+        </div>
+        <div class="dav-toggle-row">
+          <span>允许 HTTP 明文地址</span>
+          <button class="switch" id="davCfgAllowHttp" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgAllowHttp')"></button>
+        </div>
+      </div>
+
+      <div class="sync-box">
+        <div class="dav-sub-title">Android 手机进度互通</div>
+        <div class="dav-grid">
+          <div class="dav-field">
+            <label for="davCfgApDir">进度子目录</label>
+            <input class="sync-input" id="davCfgApDir" type="text" placeholder="legado">
+          </div>
+          <div class="dav-field">
+            <label for="davCfgApIndent">段首缩进</label>
+            <input class="sync-input" id="davCfgApIndent" type="text" placeholder="默认两格全角缩进">
+          </div>
+        </div>
+        <div class="dav-toggle-row">
+          <span>同步正文位置时显示章名</span>
+          <button class="switch" id="davCfgApTitle" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgApTitle')"></button>
+        </div>
+        <div class="dav-toggle-row">
+          <span>图片嵌入文字</span>
+          <button class="switch" id="davCfgApImages" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgApImages')"></button>
+        </div>
+      </div>
+
+      <div class="sync-tip">手动 WebDAV 同步会同时合并书架分组、置顶与书源。</div>
+    </div>
+    <div class="modal-actions" style="margin-top:12px">
+      <button class="btn btn-soft" type="button" onclick="closeModal('webdavModal')">取消</button>
+      <button class="btn" id="davCfgSaveAllBtn" type="button" onclick="saveWebdavConfig()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Android Shelf Exchange Modal -->
+<div class="modal-backdrop" id="exchangeModal" onclick="if(event.target===this)closeModal('exchangeModal')">
+  <div class="modal-card settings-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <h3 class="modal-title fm-preview-title">Android 书架互通</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('exchangeModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="settings-modal-body stack" style="gap:10px">
+      <input type="file" id="exchangeFileInput" class="hidden" accept=".json,.zip,application/json,application/zip" onchange="handleExchangeFile(this.files); this.value=''">
+      <div class="sync-box">
+        <div class="dav-sub-title">导入 Android 阅读书单 / 备份</div>
+        <div class="ex-row">
+          <button class="btn btn-sm" id="exchangeUploadBtn" type="button" onclick="document.getElementById('exchangeFileInput').click()">选择 books.json / legado-backup.zip</button>
+        </div>
+        <div class="ex-preview-box" id="exchangePreviewBox" style="display:none"></div>
+      </div>
+      <div class="sync-box">
+        <div class="dav-sub-title">导出 Kindle 在线书架给 Android</div>
+        <div class="ex-row">
+          <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport()">生成导出文件</button>
+          <div class="ex-dl-links" id="exchangeExportLinks"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="/assets/app.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
@@ -1508,5 +1651,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <script src="/assets/files.js"></script>
 <script src="/assets/book-search.js"></script>
 <script src="/assets/legado040.js"></script>
+<script src="/assets/dictionary.js"></script>
 </body>
 </html>

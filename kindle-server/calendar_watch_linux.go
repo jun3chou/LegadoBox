@@ -7,6 +7,7 @@ import (
 	"context"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -51,6 +52,7 @@ func platformStartCalendarWakeWatcher(shutdownCh <-chan struct{}) <-chan struct{
 
 			startedAt := time.Now()
 			cmd := exec.CommandContext(ctx, "lipc-wait-event", "-m", "com.lab126.powerd", "outOfScreenSaver")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 			stdout, err := cmd.StdoutPipe()
 			emitted := false
 			if err == nil {

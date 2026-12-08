@@ -8,6 +8,7 @@ QR_PNG="/tmp/legado-box-qr.png"
 PID_FILE="/tmp/legado-box.pid"
 QR_GUARD_PID_FILE="/tmp/legado-box-qr-guard.pid"
 LOG_FILE="/tmp/legado-box.log"
+RESTART_LOG="/tmp/legado-box-restart.log"
 CHAIN="LEGADO_BOX"
 HTTP_PORT=9527
 UDP_PORT=18950
@@ -32,10 +33,7 @@ show_qr() {
     fi
     stop_qr_guard
     if [ ! -x "$TMP_BIN" ] && [ -f "$SRC_BIN" ]; then
-        rm -f "$TMP_BIN.new"
-        cp -f "$SRC_BIN" "$TMP_BIN.new"
-        chmod 0755 "$TMP_BIN.new"
-        mv -f "$TMP_BIN.new" "$TMP_BIN"
+        stage_tmp_bin || :
     fi
     if [ -x "$TMP_BIN" ]; then
         wait_arg="0s"
@@ -157,6 +155,7 @@ is_running() {
 }
 
 is_reader_active() {
+    [ -d /var/local/kindle-legado/runs/active ] && return 0
     [ -e /var/local/kindle-legado/runs/active/session ] && return 0
     [ -e /var/run/weread-session/pending ] && return 0
     if command -v pidof >/dev/null 2>&1; then
@@ -165,6 +164,53 @@ is_reader_active() {
         pidof reader.lua >/dev/null 2>&1 && return 0
     fi
     return 1
+}
+
+find_server_pids() {
+    for f in /proc/[0-9]*/cmdline; do
+        [ -r "$f" ] || continue
+        p="${f#/proc/}"
+        p="${p%/cmdline}"
+        case "$p" in
+            *[!0-9]*|"") continue ;;
+        esac
+        [ "$p" = "$$" ] && continue
+        cmd=$(tr '\000' ' ' <"$f" 2>/dev/null) || continue
+        case " $cmd " in
+            *" /tmp/legado-box "*) ;;
+            *) continue ;;
+        esac
+        case " $cmd " in
+            *" --port"*) ;;
+            *) continue ;;
+        esac
+        case " $cmd " in
+            *"--render-qr"*) continue ;;
+        esac
+        echo "$p"
+    done
+}
+
+stage_tmp_bin() {
+    if [ ! -f "$SRC_BIN" ]; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') stage_tmp_bin: missing $SRC_BIN" >>"$LOG_FILE" 2>/dev/null || :
+        cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
+        return 1
+    fi
+    if [ -x "$TMP_BIN" ] && command -v cmp >/dev/null 2>&1 && cmp -s "$SRC_BIN" "$TMP_BIN" 2>/dev/null; then
+        return 0
+    fi
+    rm -f "$TMP_BIN" "$TMP_BIN.new"
+    if ! cp -f "$SRC_BIN" "$TMP_BIN.new" 2>>"$LOG_FILE" || ! chmod 0755 "$TMP_BIN.new" 2>>"$LOG_FILE" || ! mv -f "$TMP_BIN.new" "$TMP_BIN" 2>>"$LOG_FILE"; then
+        rm -f "$TMP_BIN.new"
+        {
+            echo "$(date '+%Y-%m-%d %H:%M:%S') stage_tmp_bin failed: src=$SRC_BIN tmp=$TMP_BIN"
+            df -h /tmp 2>/dev/null || df /tmp 2>/dev/null || :
+        } >>"$LOG_FILE" 2>/dev/null || :
+        cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
+        return 1
+    fi
+    return 0
 }
 
 is_xorg_stopped() {
@@ -194,22 +240,76 @@ safe_xrefresh() {
 
 stop_svc() {
     quiet="${1:-0}"
+    keep_fw="${2:-0}"
     stop_qr_guard
+    pids=""
     if [ -f "$PID_FILE" ]; then
         pid=$(cat "$PID_FILE" 2>/dev/null)
         rm -f "$PID_FILE"
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            kill "$pid" 2>/dev/null || :
-            i=0
-            while [ "$i" -lt 20 ] && kill -0 "$pid" 2>/dev/null; do
-                sleep 1
-                i=$((i + 1))
+        case "$pid" in
+            *[!0-9]*|"") ;;
+            *) pids="$pid" ;;
+        esac
+    fi
+    for spid in $(find_server_pids); do
+        case " $pids " in
+            *" $spid "*) ;;
+            *) pids="${pids:+$pids }$spid" ;;
+        esac
+    done
+
+    live_pids=""
+    for p in $pids; do
+        if kill -0 "$p" 2>/dev/null; then
+            kill "$p" 2>/dev/null || :
+            live_pids="${live_pids:+$live_pids }$p"
+        fi
+    done
+
+    if [ -n "$live_pids" ]; then
+        if usleep 1000 2>/dev/null; then
+            max_ticks=40
+            use_usleep=1
+        else
+            max_ticks=8
+            use_usleep=0
+        fi
+        i=0
+        while [ "$i" -lt "$max_ticks" ]; do
+            still=""
+            for p in $live_pids; do
+                if kill -0 "$p" 2>/dev/null; then
+                    still="${still:+$still }$p"
+                fi
             done
-            kill -9 "$pid" 2>/dev/null || :
+            [ -z "$still" ] && break
+            if [ "$use_usleep" = "1" ]; then
+                usleep 200000 2>/dev/null || sleep 1
+            else
+                sleep 1
+            fi
+            i=$((i + 1))
+        done
+        rem=""
+        for p in $live_pids; do
+            if kill -0 "$p" 2>/dev/null; then
+                kill -9 "$p" 2>/dev/null || :
+                rem="${rem:+$rem }$p"
+            fi
+        done
+        if [ -n "$rem" ]; then
+            if [ "$use_usleep" = "1" ]; then
+                usleep 200000 2>/dev/null || sleep 1
+            else
+                sleep 1
+            fi
         fi
     fi
+
     rm -f "$QR_PNG"
-    close_fw
+    if [ "$keep_fw" != "1" ]; then
+        close_fw
+    fi
     if [ "$quiet" != "1" ]; then
         safe_xrefresh
     fi
@@ -226,16 +326,11 @@ start_svc() {
         fi
         return 0
     fi
-    if [ ! -f "$SRC_BIN" ]; then
-        return 1
-    fi
-    rm -f "$TMP_BIN.new"
-    cp -f "$SRC_BIN" "$TMP_BIN.new"
-    chmod 0755 "$TMP_BIN.new"
-    mv -f "$TMP_BIN.new" "$TMP_BIN"
+    stage_tmp_bin || return 1
     open_fw
 
     (
+        trap '' HUP
         "$TMP_BIN" --root /mnt/us --port "$HTTP_PORT" --discover-port "$UDP_PORT" --mode "$mode" --idle-timeout "$idle" >"$LOG_FILE" 2>&1 &
         srv_pid=$!
         echo "$srv_pid" >"$PID_FILE"
@@ -246,12 +341,21 @@ start_svc() {
         fi
     ) </dev/null >/dev/null 2>&1 &
 
-    sleep 1
+    usleep 500000 2>/dev/null || sleep 1
     if [ ! -f /tmp/legado-box.pin ]; then
         if [ ! -f "$ROOT_DIR/config.json" ] || ! grep -qE '"requirePin"[[:space:]]*:[[:space:]]*false' "$ROOT_DIR/config.json" 2>/dev/null; then
-            sleep 1
+            usleep 500000 2>/dev/null || sleep 1
         fi
     fi
+    start_ticks=0
+    while [ "$start_ticks" -lt 12 ] && ! is_running; do
+        if usleep 250000 2>/dev/null; then
+            start_ticks=$((start_ticks + 1))
+        else
+            sleep 1
+            start_ticks=$((start_ticks + 4))
+        fi
+    done
     if ! is_running; then
         cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
         if [ "$quiet" != "1" ] && ! is_reader_active && command -v eips >/dev/null 2>&1; then
@@ -283,14 +387,24 @@ case "$cmd" in
     restart)
         rmode="${2:-manual}"
         (
+            trap '' HUP
+            echo "$(date '+%Y-%m-%d %H:%M:%S') restart begin mode=$rmode reader_active=$(is_reader_active && echo 1 || echo 0)"
             sleep 1
-            stop_svc 1
+            echo "$(date '+%Y-%m-%d %H:%M:%S') stop_svc begin"
+            stop_svc 1 1
+            echo "$(date '+%Y-%m-%d %H:%M:%S') stop_svc done; start_svc begin"
             if [ "$rmode" = "daemon" ]; then
                 start_svc "daemon" "0s" 1
             else
                 start_svc "manual" "15m" 1
             fi
-        ) </dev/null >/dev/null 2>&1 &
+            rc=$?
+            echo "$(date '+%Y-%m-%d %H:%M:%S') start_svc rc=$rc"
+            if [ "$rc" -ne 0 ]; then
+                cat "$RESTART_LOG" >>"$ROOT_DIR/last-error.log" 2>/dev/null || :
+            fi
+            exit "$rc"
+        ) </dev/null >"$RESTART_LOG" 2>&1 &
         ;;
     toggle)
         if is_running; then

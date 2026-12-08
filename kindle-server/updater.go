@@ -325,6 +325,10 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		return UpdateResult{}, err
 	}
 
+	if preserveCustomDictionaryAfterUpdate(root, oldKL, backupKL) {
+		preserved = append(preserved, "assets/cedict.tsv")
+	}
+
 	if backupDir != "" && !extraManifest.isEmpty() {
 		if err := saveExtraManifest(backupDir, &extraManifest); err != nil {
 			rollbackSwap()

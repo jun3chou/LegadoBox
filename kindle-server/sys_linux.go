@@ -201,12 +201,18 @@ func readKindleSerial() string {
 			}
 		}
 	}
-	if out, err := exec.Command("idme", "--print", "serial").Output(); err == nil {
+	if out, err := execOutputTimeout(2*time.Second, "idme", "--print", "serial"); err == nil {
 		if s := strings.TrimSpace(string(out)); s != "" {
 			return s
 		}
 	}
 	return ""
+}
+
+func execOutputTimeout(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, name, args...).Output()
 }
 
 // platformDeviceSerial returns a stable hardware serial (or wlan0 MAC fallback) for multi-Kindle identity.
@@ -237,15 +243,11 @@ func platformNativeDeviceName() string {
 }
 
 func readFrontlightTelemetry(t *SystemTelemetry) {
-	if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "flIntensity").Output(); err == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && v >= 0 {
-			t.Frontlight = v
-		}
+	if v, ok := readLipcInt("com.lab126.powerd", "flIntensity"); ok {
+		t.Frontlight = v
 	}
-	if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "schedAmberLevel").Output(); err == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && v >= 0 {
-			t.FrontlightWarmth = v
-		}
+	if v, ok := readLipcInt("com.lab126.powerd", "schedAmberLevel"); ok {
+		t.FrontlightWarmth = v
 	}
 }
 
@@ -290,15 +292,13 @@ func readBatteryTelemetry(t *SystemTelemetry) {
 		}
 	}
 	if t.BatteryLevel < 0 {
-		if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "battLevel").Output(); err == nil {
-			if v, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil {
-				t.BatteryLevel = v
-			}
+		if v, ok := readLipcInt("com.lab126.powerd", "battLevel"); ok {
+			t.BatteryLevel = v
 		}
 	}
 	if t.BatteryStatus == "" {
-		if out, err := exec.Command("lipc-get-prop", "com.lab126.powerd", "isCharging").Output(); err == nil {
-			if strings.TrimSpace(string(out)) == "1" {
+		if s, err := readLipcProp("com.lab126.powerd", "isCharging"); err == nil {
+			if s == "1" {
 				t.BatteryStatus = "Charging"
 			} else {
 				t.BatteryStatus = "Discharging"
@@ -317,11 +317,11 @@ func cachedWifiSsid() string {
 	wifiSsidMu.Unlock()
 
 	var ssid string
-	if out, err := exec.Command("iwgetid", "-r").Output(); err == nil {
+	if out, err := execOutputTimeout(2*time.Second, "iwgetid", "-r"); err == nil {
 		ssid = strings.TrimSpace(string(out))
 	}
 	if ssid == "" {
-		if out, err := exec.Command("wpa_cli", "status").Output(); err == nil {
+		if out, err := execOutputTimeout(2*time.Second, "wpa_cli", "status"); err == nil {
 			for _, line := range strings.Split(string(out), "\n") {
 				if strings.HasPrefix(line, "ssid=") {
 					ssid = strings.TrimSpace(strings.TrimPrefix(line, "ssid="))
@@ -543,7 +543,7 @@ func detectFramebufferScreenSize() (int, int, bool) {
 			}
 		}
 	}
-	if out, err := exec.Command("eips", "-i").Output(); err == nil {
+	if out, err := execOutputTimeout(2*time.Second, "eips", "-i"); err == nil {
 		if w, h, ok := parseEipsInfoResolution(string(out)); ok {
 			return w, h, true
 		}
@@ -1351,7 +1351,13 @@ func platformRestartSelf(root, mode string) error {
 	startSh := filepath.Join(root, "legado-box", "start.sh")
 	cmd := exec.Command("/bin/sh", startSh, "restart", mode)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
 }
 
 const (

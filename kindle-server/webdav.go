@@ -1089,10 +1089,6 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 
 // SaveLegadoWebDavFullConfig validates and persists WebDAV and/or androidProgress settings to inbox/webdav.json.
 func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error {
-	if isLegadoRunningFn() {
-		return fmt.Errorf("%w: 检测到开源阅读正在运行，请先退出后再修改 WebDAV 配置", ErrShelfConflict)
-	}
-
 	apDir := strings.TrimSpace(req.AndroidProgress.Directory)
 	if apDir == "" {
 		apDir = "legado"
