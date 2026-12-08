@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -114,6 +115,16 @@ func platformImportBookSources(_ string) SourceImportResult {
 		FallbackReason: "本地预览不支持调用 Kindle 原生解析器，书源已保存到 inbox/sources.json",
 	}
 }
+
+func platformRunWorkerOp(_ context.Context, _ string, _ any, _ time.Duration) ([]byte, []byte, error) {
+	return nil, nil, &workerOpError{
+		Status: http.StatusNotImplemented,
+		Code:   "preview_unsupported",
+		Msg:    "本地预览不支持调用 Kindle 原生搜书引擎，请在 Kindle 设备上使用",
+	}
+}
+
+func platformCleanupWorkerCache() {}
 
 func platformRestartSelf(_, mode string) error {
 	log.Printf("Local preview: skipping self-restart (mode=%s)", mode)

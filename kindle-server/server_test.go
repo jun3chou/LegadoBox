@@ -197,15 +197,18 @@ func TestSourcesUploadListDelete(t *testing.T) {
 		t.Fatalf("expected 3 source summaries, got %+v", srcList)
 	}
 
-	// Delete index 1
+	// Delete is disabled because kindle-legado 0.4.0 does not delete DB book sources.
 	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/sources?index=1", nil)
-	delResp, _ := http.DefaultClient.Do(delReq)
-	delResp.Body.Close()
-	if delResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 deleting source, got %d", delResp.StatusCode)
+	delResp, err := http.DefaultClient.Do(delReq)
+	if err != nil {
+		t.Fatalf("DELETE /api/sources: %v", err)
 	}
-	if countSourcesFile(root) != 2 {
-		t.Fatalf("expected 2 sources remaining")
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 deleting source, got %d", delResp.StatusCode)
+	}
+	if countSourcesFile(root) != 3 {
+		t.Fatalf("expected 3 sources remaining untouched after rejected delete")
 	}
 }
 
@@ -1246,7 +1249,7 @@ func TestShelfCoverUploadAndDelete(t *testing.T) {
 		t.Fatalf("expected 409 on shelf delete while running, got %d", lockDelResp.StatusCode)
 	}
 
-	// 3. Delete book and verify cleanup + [] serialization
+	// 3. Default delete removes from shelf while preserving progress/bookDir/cover; purge=1 removes all
 	running = false
 	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/shelf?id=b1", nil)
 	delResp, err := http.DefaultClient.Do(delReq)
@@ -1261,8 +1264,23 @@ func TestShelfCoverUploadAndDelete(t *testing.T) {
 	if string(bytes.TrimSpace(afterShelf)) != "[]" {
 		t.Fatalf("expected empty JSON array [], got %q", string(afterShelf))
 	}
+	if !fileExists(filepath.Join(progDir, "b1.json")) || !dirExists(bookDir) || !fileExists(coverPath) {
+		t.Fatalf("expected default shelf removal to preserve progress, bookDir, and cover")
+	}
+
+	// Re-add b1 and test purge=1 cleanup
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[{"id":"b1","name":"测试书","author":"作者A","source":"local-book","bookUrl":"local://hash1","coverFile":"`+pngCoverName+`","lastOpened":10}]`), 0o644)
+	purgeReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/shelf?id=b1&purge=1", nil)
+	purgeResp, err := http.DefaultClient.Do(purgeReq)
+	if err != nil {
+		t.Fatalf("DELETE /api/shelf?purge=1: %v", err)
+	}
+	purgeResp.Body.Close()
+	if purgeResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 purging shelf book, got %d", purgeResp.StatusCode)
+	}
 	if fileExists(filepath.Join(progDir, "b1.json")) || dirExists(bookDir) || fileExists(coverPath) {
-		t.Fatalf("expected orphaned progress, bookDir, and custom cover to be cleaned up")
+		t.Fatalf("expected orphaned progress, bookDir, and custom cover to be cleaned up with purge=1")
 	}
 }
 
@@ -1333,7 +1351,7 @@ func TestSourcesJSONURLAndBatch(t *testing.T) {
 		t.Fatalf("expected item 1 re-enabled and item 2 still disabled: %+v", items)
 	}
 
-	// 5. Batch delete [0, 2]
+	// 5. Batch delete is disabled (400) and preserves inbox/sources.json
 	b3, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"delete","indices":[0,2]}`))
 	if err != nil {
 		t.Fatalf("POST batch delete: %v", err)
@@ -1341,12 +1359,12 @@ func TestSourcesJSONURLAndBatch(t *testing.T) {
 	var bres3 map[string]any
 	_ = json.NewDecoder(b3.Body).Decode(&bres3)
 	b3.Body.Close()
-	if bres3["affected"] != float64(2) || bres3["total"] != float64(1) {
-		t.Fatalf("unexpected batch delete: %+v", bres3)
+	if b3.StatusCode != http.StatusBadRequest || bres3["ok"] != false {
+		t.Fatalf("expected 400 on batch delete, got status=%d res=%+v", b3.StatusCode, bres3)
 	}
 	items = listSourceSummaries(filepath.Join(root, "kindle-legado", "inbox", "sources.json"))
-	if len(items) != 1 || items[0].Name != "R1" {
-		t.Fatalf("expected only R1 left, got %+v", items)
+	if len(items) != 3 {
+		t.Fatalf("expected all 3 sources preserved, got %+v", items)
 	}
 }
 
@@ -2504,8 +2522,8 @@ func TestAllAnnotationsAndShelfBatchAPI(t *testing.T) {
 		t.Fatalf("expected 1 annotation file in zip, err=%v len=%d", err, len(nzr.File))
 	}
 
-	// 6. Batch delete book-1
-	delResp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"delete","ids":["book-1"]}`))
+	// 6. Batch delete book-1 with purge=true
+	delResp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"delete","ids":["book-1"],"purge":true}`))
 	if err != nil {
 		t.Fatalf("POST batch delete: %v", err)
 	}
@@ -3612,15 +3630,15 @@ func TestAutoImportBookSources(t *testing.T) {
 		t.Fatalf("unexpected /api/sources/import response: status=%d calls=%d res=%+v", impResp.StatusCode, calls, impRes)
 	}
 
-	// DELETE /api/sources and batch delete MUST NOT call runBookSourcesImportFn
+	// DELETE /api/sources (405) and batch delete (400) MUST NOT call runBookSourcesImportFn
 	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/sources?index=0", nil)
 	delResp, err := http.DefaultClient.Do(delReq)
 	if err != nil {
 		t.Fatalf("DELETE /api/sources: %v", err)
 	}
 	delResp.Body.Close()
-	if delResp.StatusCode != http.StatusOK || calls != 5 {
-		t.Fatalf("DELETE /api/sources should not invoke auto-import: status=%d calls=%d", delResp.StatusCode, calls)
+	if delResp.StatusCode != http.StatusMethodNotAllowed || calls != 5 {
+		t.Fatalf("DELETE /api/sources should return 405 without auto-import: status=%d calls=%d", delResp.StatusCode, calls)
 	}
 
 	batchDelResp, err := http.Post(ts.URL+"/api/sources/batch", "application/json", bytes.NewBufferString(`{"action":"delete","indices":[0]}`))
@@ -3628,8 +3646,8 @@ func TestAutoImportBookSources(t *testing.T) {
 		t.Fatalf("POST /api/sources/batch delete: %v", err)
 	}
 	batchDelResp.Body.Close()
-	if batchDelResp.StatusCode != http.StatusOK || calls != 5 {
-		t.Fatalf("batch delete should not invoke auto-import: status=%d calls=%d", batchDelResp.StatusCode, calls)
+	if batchDelResp.StatusCode != http.StatusBadRequest || calls != 5 {
+		t.Fatalf("batch delete should return 400 without auto-import: status=%d calls=%d", batchDelResp.StatusCode, calls)
 	}
 }
 

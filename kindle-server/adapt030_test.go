@@ -178,10 +178,10 @@ func TestShelfMultiFormatOriginalDownloadAndAnnotationCleanupP0(t *testing.T) {
 		t.Fatalf("expected original.pdf download, got path=%q name=%q ok=%v", p, dlName, ok)
 	}
 
-	// DeleteShelfBook cleans up .json.annotations.json and .annotations.json too
+	// DeleteShelfBookWithOptions(..., purge=true) cleans up .json.annotations.json and .annotations.json too
 	_ = os.WriteFile(filepath.Join(progDir, "pdf1.annotations.json"), []byte(`{"version":1,"items":[]}`), 0o644)
-	if err := DeleteShelfBook(root, "pdf1"); err != nil {
-		t.Fatalf("DeleteShelfBook: %v", err)
+	if err := DeleteShelfBookWithOptions(root, "pdf1", true); err != nil {
+		t.Fatalf("DeleteShelfBookWithOptions: %v", err)
 	}
 	if fileExists(filepath.Join(progDir, "pdf1.json.annotations.json")) || fileExists(filepath.Join(progDir, "pdf1.annotations.json")) {
 		t.Fatalf("expected orphaned annotation files to be removed")

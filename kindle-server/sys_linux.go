@@ -959,31 +959,223 @@ func resolveKindleWorkerBinDir(root string) (string, string, bool) {
 }
 
 func execKindleWorker(binDir string, binNames []string, stateDir, booksDir, progressDir, inboxDir string, req map[string]string, timeout time.Duration) ([]byte, []byte, error) {
+	return execKindleWorkerContext(context.Background(), binDir, binNames, stateDir, booksDir, progressDir, inboxDir, req, timeout, false)
+}
+
+type stagedBinSig struct {
+	srcPath     string
+	size        int64
+	modUnixNano int64
+}
+
+var (
+	stagedWorkerMu     sync.Mutex
+	stagedWorkerDir    string
+	stagedWorkerRtDir  string
+	stagedWorkerSigs   map[string]stagedBinSig
+	stagedWorkerGen    uint64
+	stagedWorkerActive int
+	stagedWorkerTimer  *time.Timer
+)
+
+const stagedWorkerIdleTTL = 5 * time.Minute
+
+func ensureWorkerRuntimeDirLocked() (string, error) {
+	if stagedWorkerRtDir != "" && dirExists(stagedWorkerRtDir) {
+		for _, sub := range []string{"source-cookies", "script-cache"} {
+			if err := os.MkdirAll(filepath.Join(stagedWorkerRtDir, sub), 0o700); err != nil {
+				return "", err
+			}
+		}
+		return stagedWorkerRtDir, nil
+	}
+	candidates := []string{
+		"/tmp/legado-box-worker-rt",
+		"/dev/shm/legado-box-worker-rt",
+	}
+	var lastErr error
+	for _, rtDir := range candidates {
+		ok := true
+		for _, sub := range []string{"source-cookies", "script-cache"} {
+			if err := os.MkdirAll(filepath.Join(rtDir, sub), 0o700); err != nil {
+				lastErr = err
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return rtDir, nil
+		}
+		_ = os.RemoveAll(rtDir)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("failed to create worker runtime dir")
+	}
+	return "", lastErr
+}
+
+func cleanupStagedWorkerBinariesLocked() {
+	stagedWorkerGen++
+	if stagedWorkerTimer != nil {
+		stagedWorkerTimer.Stop()
+		stagedWorkerTimer = nil
+	}
+	for _, dir := range []string{
+		stagedWorkerDir,
+		"/tmp/legado-box-worker-bin",
+		"/dev/shm/legado-box-worker-bin",
+		stagedWorkerRtDir,
+		"/tmp/legado-box-worker-rt",
+		"/dev/shm/legado-box-worker-rt",
+	} {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+	}
+	stagedWorkerDir = ""
+	stagedWorkerRtDir = ""
+	stagedWorkerSigs = nil
+}
+
+func platformCleanupWorkerCache() {
+	stagedWorkerMu.Lock()
+	defer stagedWorkerMu.Unlock()
+	if stagedWorkerActive > 0 {
+		return
+	}
+	cleanupStagedWorkerBinariesLocked()
+}
+
+func ensureStagedWorkerBinaries(binDir string, binNames []string) (string, string, error) {
+	stagedWorkerMu.Lock()
+	defer stagedWorkerMu.Unlock()
+
+	if stagedWorkerTimer != nil {
+		stagedWorkerTimer.Stop()
+		stagedWorkerTimer = nil
+	}
+
 	var totalBinBytes uint64
+	wantSigs := make(map[string]stagedBinSig, len(binNames))
+	allMatched := stagedWorkerDir != "" && dirExists(stagedWorkerDir) && len(stagedWorkerSigs) == len(binNames)
+
 	for _, bn := range binNames {
-		if info, err := os.Stat(filepath.Join(binDir, bn)); err == nil && info.Size() > 0 {
+		srcPath := filepath.Join(binDir, bn)
+		info, err := os.Stat(srcPath)
+		if err != nil {
+			return "", "", err
+		}
+		if info.Size() > 0 {
 			totalBinBytes += uint64(info.Size())
+		}
+		sig := stagedBinSig{
+			srcPath:     srcPath,
+			size:        info.Size(),
+			modUnixNano: info.ModTime().UnixNano(),
+		}
+		wantSigs[bn] = sig
+		if allMatched {
+			prev, ok := stagedWorkerSigs[bn]
+			if !ok || prev != sig {
+				allMatched = false
+				continue
+			}
+			dstInfo, dstErr := os.Stat(filepath.Join(stagedWorkerDir, bn))
+			if dstErr != nil || dstInfo.Size() != sig.size {
+				allMatched = false
+			}
 		}
 	}
 
+	if allMatched {
+		rtDir, err := ensureWorkerRuntimeDirLocked()
+		if err == nil {
+			stagedWorkerRtDir = rtDir
+			stagedWorkerActive++
+			return stagedWorkerDir, stagedWorkerRtDir, nil
+		}
+	}
+
+	cleanupStagedWorkerBinariesLocked()
 	tmpBinDir, err := stageWorkerBinaries(binDir, binNames, totalBinBytes)
+	if err != nil {
+		return "", "", err
+	}
+	rtDir, err := ensureWorkerRuntimeDirLocked()
+	if err != nil {
+		_ = os.RemoveAll(tmpBinDir)
+		return "", "", err
+	}
+	stagedWorkerDir = tmpBinDir
+	stagedWorkerRtDir = rtDir
+	stagedWorkerSigs = wantSigs
+	stagedWorkerActive++
+	return tmpBinDir, rtDir, nil
+}
+
+func releaseStagedWorkerBinaries(keepStaged bool) {
+	stagedWorkerMu.Lock()
+	defer stagedWorkerMu.Unlock()
+	if stagedWorkerActive > 0 {
+		stagedWorkerActive--
+	}
+	if !keepStaged {
+		if stagedWorkerActive == 0 {
+			cleanupStagedWorkerBinariesLocked()
+		}
+		return
+	}
+	if stagedWorkerActive == 0 {
+		gen := stagedWorkerGen
+		if stagedWorkerTimer != nil {
+			stagedWorkerTimer.Stop()
+		}
+		stagedWorkerTimer = time.AfterFunc(stagedWorkerIdleTTL, func() {
+			stagedWorkerMu.Lock()
+			defer stagedWorkerMu.Unlock()
+			if stagedWorkerActive == 0 && stagedWorkerGen == gen {
+				cleanupStagedWorkerBinariesLocked()
+			}
+		})
+	}
+}
+
+func execKindleWorkerContext(ctx context.Context, binDir string, binNames []string, stateDir, booksDir, progressDir, inboxDir string, req any, timeout time.Duration, keepStaged bool) ([]byte, []byte, error) {
+	tmpBinDir, rtDir, err := ensureStagedWorkerBinaries(binDir, binNames)
 	if err != nil {
 		return nil, nil, err
 	}
-	defer os.RemoveAll(tmpBinDir)
+	defer releaseStagedWorkerBinaries(keepStaged)
 
 	tmpWorker := filepath.Join(tmpBinDir, "kindle-worker")
-	reqBytes, _ := json.Marshal(req)
+	reqBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, nil, err
+	}
 	reqBytes = append(reqBytes, '\n')
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, tmpWorker, stateDir)
+	cmd := exec.CommandContext(runCtx, tmpWorker, stateDir)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Env = append(os.Environ(),
 		"KL_LOCAL_BOOKS="+booksDir,
 		"KL_PROGRESS="+progressDir,
 		"KL_INBOX="+inboxDir,
+		"KL_SOURCE_SESSION="+filepath.Join(rtDir, "source-cookies"),
+		"KL_SOURCE_CACHE="+filepath.Join(rtDir, "script-cache"),
+		"KL_SOURCE_MEMORY="+filepath.Join(rtDir, "script-cache"),
 	)
 	cmd.Stdin = bytes.NewReader(reqBytes)
 
@@ -993,6 +1185,43 @@ func execKindleWorker(binDir string, binNames []string, stateDir, booksDir, prog
 
 	runErr := cmd.Run()
 	return stdout.Bytes(), stderr.Bytes(), runErr
+}
+
+func platformRunWorkerOp(ctx context.Context, root string, req any, timeout time.Duration) ([]byte, []byte, error) {
+	if isLegadoRunningFn() {
+		return nil, nil, &workerOpError{
+			Status: http.StatusConflict,
+			Code:   "legado_running",
+			Msg:    "开源阅读运行中，请先退出开源阅读后再使用搜书功能",
+		}
+	}
+
+	binDir, srcWorker, hasWorker := resolveKindleWorkerBinDir(root)
+	if !hasWorker {
+		return nil, nil, &workerOpError{
+			Status: http.StatusNotFound,
+			Code:   "missing_worker",
+			Msg:    "未找到开源阅读搜书引擎（kindle-worker），请确认已安装 kindle-legado 0.3.0+",
+			Detail: "missing " + srcWorker,
+		}
+	}
+
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	booksDir := filepath.Join(root, "kindle-legado", "data", "books")
+	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	for _, d := range []string{stateDir, booksDir, progressDir, inboxDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, nil, &workerOpError{
+				Status: http.StatusInternalServerError,
+				Code:   "prepare_dir_failed",
+				Msg:    "准备开源阅读数据目录失败",
+				Detail: err.Error(),
+			}
+		}
+	}
+
+	return execKindleWorkerContext(ctx, binDir, []string{"kindle-worker"}, stateDir, booksDir, progressDir, inboxDir, req, timeout, true)
 }
 
 func platformImportBookSources(root string) SourceImportResult {
@@ -1348,6 +1577,7 @@ func platformStartLegado(root string) (string, error) {
 	}
 
 	stopQRGuardProcess()
+	platformCleanupWorkerCache()
 
 	var outBuf bytes.Buffer
 	cmd := exec.Command("/bin/sh", startSh)
@@ -1437,7 +1667,7 @@ const maxKindleLightLevel = 24
 
 func modelSupportsWarmth(code string) bool {
 	switch code {
-	case "KOA3", "PW5", "PW5SE", "PW6", "KS", "KS2", "KCS":
+	case "KOA3", "PW5", "PW5SE", "PW6", "KS", "KS2", "KS3", "KSCS", "KCS":
 		return true
 	case "":
 		return true

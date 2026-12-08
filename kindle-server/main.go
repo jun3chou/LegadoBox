@@ -47,6 +47,10 @@ type App struct {
 	statusCacheMu sync.Mutex
 	statusCache   appStatusCache
 
+	sourcesCacheMu      sync.RWMutex
+	workerSourcesLoaded bool
+	workerSourcesCache  []SourceSummary
+
 	configMu   sync.Mutex
 	boxCfg     BoxConfig
 	serialTail string
@@ -58,9 +62,12 @@ type App struct {
 	activeProxyHubURL   string
 	activeProxyHubUntil time.Time
 
-	readingMu    sync.Mutex
-	legadoCtrlMu sync.Mutex
-	deviceCtrlMu sync.Mutex
+	readingMu          sync.Mutex
+	legadoCtrlMu       sync.Mutex
+	deviceCtrlMu       sync.Mutex
+	searchCancelMu     sync.Mutex
+	activeSearchCancel context.CancelFunc
+	activeSearchGen    uint64
 
 	selfUpdateMu          sync.Mutex
 	autoUpdateEnabled     bool
@@ -321,6 +328,8 @@ func (a *App) snapshotStatus() StatusResponse {
 
 	const dirTTL = 15 * time.Second
 
+	cachedWorkerSources, hasWorkerSources := a.getCachedWorkerSources()
+
 	a.statusCacheMu.Lock()
 	c := &a.statusCache
 
@@ -337,6 +346,9 @@ func (a *App) snapshotStatus() StatusResponse {
 		c.sourcesReady = true
 	}
 	sourcesCount := c.sourcesCount
+	if hasWorkerSources {
+		sourcesCount = len(cachedWorkerSources)
+	}
 
 	if !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr {
 		c.readingTime = a.getMergedReadingTime(now)
@@ -524,6 +536,7 @@ func main() {
 	app := NewApp(*root, *port, *mode, *deviceName, *idleTimeout)
 	app.discoverPort = *discoverPort
 	defer app.cleanupAuthFiles()
+	defer platformCleanupWorkerCache()
 
 	httpLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", *port))
 	if err != nil {

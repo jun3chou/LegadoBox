@@ -1,0 +1,1581 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+func shelfGroupsPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf-groups.json")
+}
+
+func shelfRemovedPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf-removed.json")
+}
+
+func catalogUpdatesPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "data", "source-state", "catalog-updates")
+}
+
+func parseGroupEntry(raw any, fallbackID string) (ShelfGroup, bool) {
+	m, ok := raw.(map[string]any)
+	if !ok || m == nil {
+		return ShelfGroup{}, false
+	}
+	if del, hasDel := m["deleted"].(bool); hasDel && del {
+		return ShelfGroup{}, false
+	}
+	if pres, hasPres := m["present"].(bool); hasPres && !pres {
+		return ShelfGroup{}, false
+	}
+	id := strings.TrimSpace(firstNonEmptyStr(m, "id", "groupId", "key"))
+	if id == "" {
+		id = strings.TrimSpace(fallbackID)
+	}
+	name := ""
+	if val, hasVal := m["value"]; hasVal {
+		if val == nil {
+			return ShelfGroup{}, false
+		}
+		switch v := val.(type) {
+		case string:
+			name = strings.TrimSpace(v)
+			if name == "" {
+				return ShelfGroup{}, false
+			}
+		case map[string]any:
+			return parseGroupEntry(v, id)
+		default:
+			return ShelfGroup{}, false
+		}
+	} else {
+		name = strings.TrimSpace(firstNonEmptyStr(m, "name", "groupName", "title"))
+	}
+	if id == "" && name == "" {
+		return ShelfGroup{}, false
+	}
+	if id == "" {
+		id = name
+	}
+	if name == "" {
+		name = id
+	}
+	return ShelfGroup{ID: id, Name: name}, true
+}
+
+func extractMembershipKeys(raw any) []string {
+	isMapActive := func(flag map[string]any) bool {
+		if flag == nil {
+			return false
+		}
+		if pres, hasPres := flag["present"].(bool); hasPres && !pres {
+			return false
+		}
+		if del, hasDel := flag["deleted"].(bool); hasDel && del {
+			return false
+		}
+		if pin, hasPin := flag["pinned"].(bool); hasPin && !pin {
+			return false
+		}
+		if v, hasVal := flag["value"]; hasVal {
+			if v == nil {
+				return false
+			}
+			switch b := v.(type) {
+			case bool:
+				return b
+			case string:
+				return strings.TrimSpace(b) != ""
+			}
+		}
+		return true
+	}
+	switch v := raw.(type) {
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, el := range v {
+			switch item := el.(type) {
+			case string:
+				if s := strings.TrimSpace(item); s != "" {
+					out = append(out, s)
+				}
+			case map[string]any:
+				if !isMapActive(item) {
+					continue
+				}
+				if s := strings.TrimSpace(firstNonEmptyStr(item, "id", "bookId", "groupId", "group")); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for k, val := range v {
+			id := strings.TrimSpace(k)
+			if id == "" {
+				continue
+			}
+			active := true
+			switch flag := val.(type) {
+			case nil:
+				active = false
+			case bool:
+				active = flag
+			case map[string]any:
+				active = isMapActive(flag)
+			}
+			if active {
+				keys = append(keys, id)
+			}
+		}
+		sort.Strings(keys)
+		return keys
+	}
+	return nil
+}
+
+func firstNonEmptyStr(m map[string]any, keys ...string) string {
+	for _, k := range keys {
+		if s, ok := m[k].(string); ok {
+			if t := strings.TrimSpace(s); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+func readIntField(m map[string]any, keys ...string) int {
+	for _, k := range keys {
+		switch v := m[k].(type) {
+		case float64:
+			return int(v)
+		case int:
+			return v
+		case int64:
+			return int(v)
+		case []any:
+			return len(v)
+		}
+	}
+	return 0
+}
+
+func appendUniqueStr(slice []string, val string) []string {
+	for _, s := range slice {
+		if s == val {
+			return slice
+		}
+	}
+	return append(slice, val)
+}
+
+func readShelfGroupsDisk(root string, knownBookIDs map[string]bool) ([]ShelfGroup, map[string][]string, map[string]bool) {
+	groups := make([]ShelfGroup, 0)
+	bookGroups := make(map[string][]string)
+	pinned := make(map[string]bool)
+
+	b, err := os.ReadFile(shelfGroupsPath(root))
+	if err != nil {
+		return groups, bookGroups, pinned
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return groups, bookGroups, pinned
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(trimmed, &doc); err != nil || doc == nil {
+		return groups, bookGroups, pinned
+	}
+
+	knownGroupIDs := make(map[string]bool)
+	switch rawGroups := doc["groups"].(type) {
+	case []any:
+		for _, el := range rawGroups {
+			if g, ok := parseGroupEntry(el, ""); ok && !knownGroupIDs[g.ID] {
+				knownGroupIDs[g.ID] = true
+				groups = append(groups, g)
+			}
+		}
+	case map[string]any:
+		keys := make([]string, 0, len(rawGroups))
+		for k := range rawGroups {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if g, ok := parseGroupEntry(rawGroups[k], k); ok && !knownGroupIDs[g.ID] {
+				knownGroupIDs[g.ID] = true
+				groups = append(groups, g)
+			}
+		}
+	}
+
+	if members, ok := doc["members"].(map[string]any); ok && members != nil {
+		for k, val := range members {
+			key := strings.TrimSpace(k)
+			if key == "" {
+				continue
+			}
+			refs := extractMembershipKeys(val)
+			if len(refs) == 0 {
+				continue
+			}
+			if knownGroupIDs[key] {
+				for _, bookID := range refs {
+					bookGroups[bookID] = appendUniqueStr(bookGroups[bookID], key)
+				}
+			} else if knownBookIDs[key] {
+				for _, groupID := range refs {
+					if knownGroupIDs[groupID] {
+						bookGroups[key] = appendUniqueStr(bookGroups[key], groupID)
+					}
+				}
+			}
+		}
+	}
+
+	rawPins := doc["pins"]
+	if rawPins == nil {
+		rawPins = doc["pinned"]
+	}
+	for _, id := range extractMembershipKeys(rawPins) {
+		pinned[id] = true
+	}
+
+	return groups, bookGroups, pinned
+}
+
+func readCatalogUpdatesDisk(root string) map[string]int {
+	unread := make(map[string]int)
+	p := catalogUpdatesPath(root)
+	info, err := os.Stat(p)
+	if err != nil {
+		return unread
+	}
+	parseOne := func(fallbackID string, b []byte) {
+		trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+		if len(trimmed) == 0 {
+			return
+		}
+		if trimmed[0] == '[' {
+			var arr []map[string]any
+			if json.Unmarshal(trimmed, &arr) == nil {
+				for _, item := range arr {
+					if item == nil {
+						continue
+					}
+					id := firstNonEmptyStr(item, "id", "bookId")
+					if id == "" {
+						continue
+					}
+					if n := readIntField(item, "unreadChapters", "unread", "unreadCount"); n > 0 {
+						unread[id] = n
+					}
+				}
+			}
+			return
+		}
+		var obj map[string]any
+		if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+			return
+		}
+		if fallbackID != "" {
+			id := firstNonEmptyStr(obj, "id", "bookId")
+			if id == "" {
+				id = fallbackID
+			}
+			if n := readIntField(obj, "unreadChapters", "unread", "unreadCount"); n > 0 {
+				unread[id] = n
+			}
+			return
+		}
+		for k, v := range obj {
+			id := strings.TrimSpace(k)
+			if id == "" {
+				continue
+			}
+			switch val := v.(type) {
+			case float64:
+				if int(val) > 0 {
+					unread[id] = int(val)
+				}
+			case map[string]any:
+				if n := readIntField(val, "unreadChapters", "unread", "unreadCount"); n > 0 {
+					unread[id] = n
+				}
+			}
+		}
+	}
+
+	if !info.IsDir() {
+		if b, err := os.ReadFile(p); err == nil {
+			parseOne("", b)
+		}
+		return unread
+	}
+
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return unread
+	}
+	for _, ent := range entries {
+		if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".json") {
+			continue
+		}
+		stem := strings.TrimSuffix(ent.Name(), filepath.Ext(ent.Name()))
+		if b, err := os.ReadFile(filepath.Join(p, ent.Name())); err == nil {
+			parseOne(stem, b)
+		}
+	}
+	return unread
+}
+
+func appendShelfRemovedTombstones(root string, removedEntries []map[string]any) error {
+	if len(removedEntries) == 0 {
+		return nil
+	}
+	p := shelfRemovedPath(root)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+
+	nowMs := time.Now().UnixMilli()
+	var list []map[string]any
+	if b, err := os.ReadFile(p); err == nil {
+		trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+		if len(trimmed) > 0 && trimmed[0] == '[' {
+			_ = json.Unmarshal(trimmed, &list)
+		} else if len(trimmed) > 0 && trimmed[0] == '{' {
+			// Preserve object-shaped file safely if already written by worker in another layout.
+			var obj map[string]any
+			if json.Unmarshal(trimmed, &obj) == nil && obj != nil {
+				if arr, ok := obj["items"].([]any); ok {
+					for _, el := range arr {
+						if m, ok := el.(map[string]any); ok && m != nil {
+							list = append(list, m)
+						}
+					}
+					list = mergeRemovedRecords(list, removedEntries, nowMs)
+					obj["items"] = list
+					return writeJSONAtomic(p, obj)
+				}
+			}
+		}
+	}
+	list = mergeRemovedRecords(list, removedEntries, nowMs)
+	return writeJSONAtomic(p, list)
+}
+
+func mergeRemovedRecords(existing, removedEntries []map[string]any, nowMs int64) []map[string]any {
+	byID := make(map[string]int, len(existing))
+	out := make([]map[string]any, 0, len(existing)+len(removedEntries))
+	for _, item := range existing {
+		if item == nil {
+			continue
+		}
+		id, _ := item["id"].(string)
+		id = strings.TrimSpace(id)
+		if id != "" {
+			byID[id] = len(out)
+		}
+		out = append(out, item)
+	}
+	for _, entry := range removedEntries {
+		if entry == nil {
+			continue
+		}
+		id, _ := entry["id"].(string)
+		id = strings.TrimSpace(id)
+		rec := map[string]any{
+			"id":        id,
+			"source":    firstNonEmptyStr(entry, "source"),
+			"bookUrl":   firstNonEmptyStr(entry, "bookUrl"),
+			"name":      firstNonEmptyStr(entry, "name"),
+			"author":    firstNonEmptyStr(entry, "author"),
+			"removedAt": nowMs,
+		}
+		if toc := firstNonEmptyStr(entry, "tocUrl"); toc != "" {
+			rec["tocUrl"] = toc
+		}
+		if id != "" {
+			if idx, ok := byID[id]; ok {
+				out[idx] = rec
+				continue
+			}
+			byID[id] = len(out)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
+func pruneRemovedFromShelfGroupsDisk(root string, removedIDs map[string]bool) error {
+	if len(removedIDs) == 0 {
+		return nil
+	}
+	p := shelfGroupsPath(root)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(trimmed, &doc); err != nil || doc == nil {
+		return nil
+	}
+
+	changed := false
+	pruneSlice := func(arr []any) ([]any, bool) {
+		kept := make([]any, 0, len(arr))
+		did := false
+		for _, el := range arr {
+			if s, ok := el.(string); ok && removedIDs[strings.TrimSpace(s)] {
+				did = true
+				continue
+			}
+			if m, ok := el.(map[string]any); ok && m != nil {
+				if id := firstNonEmptyStr(m, "id", "bookId"); id != "" && removedIDs[id] {
+					did = true
+					continue
+				}
+			}
+			kept = append(kept, el)
+		}
+		return kept, did
+	}
+	pruneMap := func(m map[string]any) bool {
+		did := false
+		for k := range removedIDs {
+			if _, ok := m[k]; ok {
+				delete(m, k)
+				did = true
+			}
+		}
+		return did
+	}
+
+	if members, ok := doc["members"].(map[string]any); ok && members != nil {
+		for k, val := range members {
+			if removedIDs[strings.TrimSpace(k)] {
+				delete(members, k)
+				changed = true
+				continue
+			}
+			switch v := val.(type) {
+			case []any:
+				if next, did := pruneSlice(v); did {
+					members[k] = next
+					changed = true
+				}
+			case map[string]any:
+				if pruneMap(v) {
+					changed = true
+				}
+			}
+		}
+	}
+
+	for _, pinKey := range []string{"pins", "pinned"} {
+		switch pv := doc[pinKey].(type) {
+		case []any:
+			if next, did := pruneSlice(pv); did {
+				doc[pinKey] = next
+				changed = true
+			}
+		case map[string]any:
+			if pruneMap(pv) {
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		return nil
+	}
+	return writeJSONAtomic(p, doc)
+}
+
+func writeJSONAtomic(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+type workerShelfBookItem struct {
+	ID         string   `json:"id"`
+	Binding    string   `json:"binding"`
+	BindingID  string   `json:"bindingId"`
+	Pinned     bool     `json:"pinned"`
+	GroupMask  uint64   `json:"groupMask"`
+	Groups     []string `json:"groups"`
+	GroupIDs   []string `json:"groupIds"`
+	Unread     int      `json:"unread"`
+	UnreadChap int      `json:"unreadChapters"`
+}
+
+func fetchWorkerShelfView(ctx context.Context, root string) ([]ShelfGroup, map[string]workerShelfBookItem, error) {
+	raw, err := runAndDecodeWorkerOp(ctx, root, map[string]any{"op": "shelf_view"}, 15*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	var res struct {
+		Groups []any                 `json:"groups"`
+		Books  []workerShelfBookItem `json:"books"`
+		Items  []workerShelfBookItem `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, nil, fmt.Errorf("解析书架视图失败: %w", err)
+	}
+	if len(res.Books) == 0 && len(res.Items) > 0 {
+		res.Books = res.Items
+	}
+
+	groups := make([]ShelfGroup, 0, len(res.Groups))
+	groupMasks := make([]uint64, 0, len(res.Groups))
+	for idx, rawG := range res.Groups {
+		g, ok := parseGroupEntry(rawG, "")
+		if !ok {
+			continue
+		}
+		var mask uint64
+		if m, ok := rawG.(map[string]any); ok && m != nil {
+			if bm, ok := m["mask"].(float64); ok && bm > 0 {
+				mask = uint64(bm)
+			} else if bit, ok := m["bit"].(float64); ok && bit >= 0 && bit < 64 {
+				mask = uint64(1) << uint(bit)
+			} else if gi, ok := m["index"].(float64); ok && gi >= 0 && gi < 64 {
+				mask = uint64(1) << uint(gi)
+			}
+		}
+		if mask == 0 && idx < 64 {
+			mask = uint64(1) << uint(idx)
+		}
+		groups = append(groups, g)
+		groupMasks = append(groupMasks, mask)
+	}
+
+	bookMap := make(map[string]workerShelfBookItem, len(res.Books))
+	groupCounts := make(map[string]int, len(groups))
+	for _, wb := range res.Books {
+		id := strings.TrimSpace(wb.ID)
+		if id == "" {
+			continue
+		}
+		if wb.Binding == "" {
+			wb.Binding = wb.BindingID
+		}
+		if wb.Unread == 0 && wb.UnreadChap > 0 {
+			wb.Unread = wb.UnreadChap
+		}
+		gids := make([]string, 0, len(wb.GroupIDs)+len(wb.Groups))
+		for _, g := range wb.GroupIDs {
+			gids = appendUniqueStr(gids, g)
+		}
+		for _, g := range wb.Groups {
+			gids = appendUniqueStr(gids, g)
+		}
+		if wb.GroupMask != 0 {
+			for idx, g := range groups {
+				if groupMasks[idx] != 0 && (wb.GroupMask&groupMasks[idx]) != 0 {
+					gids = appendUniqueStr(gids, g.ID)
+				}
+			}
+		}
+		wb.GroupIDs = gids
+		for _, gid := range gids {
+			groupCounts[gid]++
+		}
+		bookMap[id] = wb
+	}
+	for i := range groups {
+		groups[i].Count = groupCounts[groups[i].ID]
+	}
+	return groups, bookMap, nil
+}
+
+func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []ShelfGroup) {
+	books, groups := ReadLegadoShelfWithMeta(root)
+	if isLegadoRunningFn() {
+		return books, groups
+	}
+	wGroups, wBooks, err := fetchWorkerShelfView(ctx, root)
+	if err != nil {
+		return books, groups
+	}
+	groups = wGroups
+	for i := range books {
+		if wb, ok := wBooks[books[i].ID]; ok {
+			if wb.Binding != "" {
+				books[i].Binding = wb.Binding
+			}
+			books[i].Pinned = wb.Pinned
+			if wb.GroupIDs != nil {
+				books[i].GroupIDs = wb.GroupIDs
+			}
+			if wb.Unread > 0 {
+				books[i].UnreadChapters = wb.Unread
+			}
+		}
+	}
+	sort.Slice(books, func(i, j int) bool {
+		if books[i].Pinned != books[j].Pinned {
+			return books[i].Pinned
+		}
+		if books[i].LastOpened != books[j].LastOpened {
+			return books[i].LastOpened > books[j].LastOpened
+		}
+		return books[i].Name < books[j].Name
+	})
+	return books, groups
+}
+
+func shouldFallbackWorkerToLocal(err error) bool {
+	if err == nil {
+		return false
+	}
+	var wErr *workerOpError
+	if errors.As(err, &wErr) {
+		switch wErr.Code {
+		case "missing_worker", "preview_unsupported", "unsupported_worker_op", "worker_exec_failed":
+			return true
+		}
+	}
+	return false
+}
+
+func snapshotRawShelfEntries(root string) ([]map[string]any, error) {
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	rawBytes, err := os.ReadFile(shelfPath)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF}))
+	var entries []map[string]any
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// removeShelfBooks removes books via 0.4.0 kindle-worker when available (writing native tombstones and groups, preserving data),
+// falling back cleanly to DeleteShelfBooksBatchWithOptions on older versions/non-Kindle environments.
+func removeShelfBooks(ctx context.Context, root string, ids []string, purge bool) (int, error) {
+	want := make(map[string]bool, len(ids))
+	cleanIDs := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" && !want[id] {
+			want[id] = true
+			cleanIDs = append(cleanIDs, id)
+		}
+	}
+	if len(cleanIDs) == 0 {
+		return 0, fmt.Errorf("%w: 缺少书籍 ID", ErrShelfBadInput)
+	}
+	if isLegadoRunningFn() {
+		return 0, fmt.Errorf("%w: 检测到开源阅读正在运行，为防止书架数据被覆盖，请先退出开源阅读后再删除", ErrShelfConflict)
+	}
+
+	preEntries, err := snapshotRawShelfEntries(root)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, fmt.Errorf("%w: 尚未找到书架数据", ErrShelfNotFound)
+		}
+		return 0, fmt.Errorf("读取书架数据失败: %w", err)
+	}
+	removedSnapshot := make([]map[string]any, 0, len(cleanIDs))
+	for _, entry := range preEntries {
+		if entry == nil {
+			continue
+		}
+		if id, _ := entry["id"].(string); want[strings.TrimSpace(id)] {
+			removedSnapshot = append(removedSnapshot, entry)
+		}
+	}
+	if len(removedSnapshot) == 0 {
+		return 0, fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
+	}
+
+	_, bookMap, viewErr := fetchWorkerShelfView(ctx, root)
+	if viewErr == nil {
+		bookRefs := make([]map[string]string, 0, len(cleanIDs))
+		allResolved := true
+		for _, id := range cleanIDs {
+			wb, ok := bookMap[id]
+			if !ok || wb.Binding == "" {
+				allResolved = false
+				break
+			}
+			bookRefs = append(bookRefs, map[string]string{
+				"id":      id,
+				"binding": wb.Binding,
+			})
+		}
+		if allResolved {
+			editReq := map[string]any{
+				"op": "shelf_edit",
+				"edit": map[string]any{
+					"action": "remove",
+					"books":  bookRefs,
+				},
+			}
+			_, opErr := runAndDecodeWorkerOp(ctx, root, editReq, 20*time.Second)
+			if opErr != nil && len(bookRefs) == 1 && shouldFallbackWorkerToLocal(opErr) {
+				_, opErr = runAndDecodeWorkerOp(ctx, root, map[string]any{
+					"op":      "remove_book",
+					"id":      bookRefs[0]["id"],
+					"binding": bookRefs[0]["binding"],
+				}, 20*time.Second)
+			}
+			if opErr == nil {
+				if purge {
+					remaining, _ := snapshotRawShelfEntries(root)
+					for _, rem := range removedSnapshot {
+						cleanupRemovedShelfEntry(root, rem, remaining)
+					}
+				}
+				return len(removedSnapshot), nil
+			}
+			if !shouldFallbackWorkerToLocal(opErr) {
+				return 0, opErr
+			}
+		}
+	} else if !shouldFallbackWorkerToLocal(viewErr) {
+		return 0, viewErr
+	}
+
+	return DeleteShelfBooksBatchWithOptions(root, cleanIDs, purge)
+}
+
+func resolveWorkerBookRefs(ctx context.Context, root string, ids []string) ([]map[string]string, error) {
+	_, bookMap, err := fetchWorkerShelfView(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]map[string]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		wb, ok := bookMap[id]
+		if !ok || wb.Binding == "" {
+			return nil, &workerOpError{
+				Status: http.StatusNotFound,
+				Code:   "book_binding_missing",
+				Msg:    "未找到对应书籍的书架绑定信息，请刷新书架后重试",
+			}
+		}
+		refs = append(refs, map[string]string{
+			"id":      id,
+			"binding": wb.Binding,
+		})
+	}
+	return refs, nil
+}
+
+func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		Action  string   `json:"action"`
+		Name    string   `json:"name"`
+		Group   string   `json:"group"`
+		Present bool     `json:"present"`
+		Pinned  bool     `json:"pinned"`
+		IDs     []string `json:"ids"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少操作类型 action")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再管理书架分组或置顶",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	editPayload := map[string]any{"action": action}
+	switch action {
+	case "create":
+		name := cleanShelfText(req.Name)
+		if name == "" {
+			writeJSONError(w, http.StatusBadRequest, "分组名称不能为空")
+			return
+		}
+		editPayload["name"] = name
+	case "rename":
+		group := strings.TrimSpace(req.Group)
+		name := cleanShelfText(req.Name)
+		if group == "" || name == "" {
+			writeJSONError(w, http.StatusBadRequest, "缺少分组 ID 或新名称")
+			return
+		}
+		editPayload["group"] = group
+		editPayload["name"] = name
+	case "delete":
+		group := strings.TrimSpace(req.Group)
+		if group == "" {
+			writeJSONError(w, http.StatusBadRequest, "缺少分组 ID")
+			return
+		}
+		editPayload["group"] = group
+	case "set_membership":
+		group := strings.TrimSpace(req.Group)
+		if group == "" || len(req.IDs) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "缺少分组或书籍列表")
+			return
+		}
+		refs, err := resolveWorkerBookRefs(r.Context(), a.root, req.IDs)
+		if err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		editPayload["group"] = group
+		editPayload["present"] = req.Present
+		editPayload["books"] = refs
+	case "set_pinned":
+		if len(req.IDs) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "请选择要置顶或取消置顶的书籍")
+			return
+		}
+		refs, err := resolveWorkerBookRefs(r.Context(), a.root, req.IDs)
+		if err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		editPayload["pinned"] = req.Pinned
+		editPayload["books"] = refs
+	default:
+		writeJSONError(w, http.StatusBadRequest, "不支持的书架编辑操作: "+action)
+		return
+	}
+
+	if _, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":   "shelf_edit",
+		"edit": editPayload,
+	}, 20*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	a.invalidateStatusCache()
+	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"items":  items,
+		"groups": groups,
+	})
+}
+
+func (a *App) handleShelfCoverReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" && r.Body != nil {
+		var req struct {
+			ID string `json:"id"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req) == nil {
+			id = strings.TrimSpace(req.ID)
+		}
+	}
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再恢复封面",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	refs, err := resolveWorkerBookRefs(r.Context(), a.root, []string{id})
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
+	_, err = runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":      "set_shelf_cover",
+		"id":      refs[0]["id"],
+		"binding": refs[0]["binding"],
+		"inbox":   inboxDir,
+		"edit":    map[string]any{"action": "reset"},
+	}, 20*time.Second)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	a.invalidateStatusCache()
+	items, _ := ReadLegadoShelfLive(r.Context(), a.root)
+	var updated *ShelfBook
+	for i := range items {
+		if items[i].ID == id {
+			updated = &items[i]
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":   true,
+		"book": updated,
+	})
+}
+
+func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		ID        string   `json:"id"`
+		IDs       []string `json:"ids"`
+		AllOnline bool     `json:"allOnline"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再刷新目录",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	shelf := ReadLegadoShelf(a.root)
+	shelfMap := make(map[string]ShelfBook, len(shelf))
+	for _, b := range shelf {
+		shelfMap[b.ID] = b
+	}
+
+	var targets []ShelfBook
+	if strings.TrimSpace(req.ID) != "" {
+		if b, ok := shelfMap[strings.TrimSpace(req.ID)]; ok && !b.IsLocal {
+			targets = append(targets, b)
+		}
+	} else if len(req.IDs) > 0 {
+		seen := make(map[string]bool)
+		for _, raw := range req.IDs {
+			id := strings.TrimSpace(raw)
+			if b, ok := shelfMap[id]; ok && !b.IsLocal && !seen[id] {
+				seen[id] = true
+				targets = append(targets, b)
+			}
+		}
+	} else if req.AllOnline {
+		for _, b := range shelf {
+			if !b.IsLocal {
+				targets = append(targets, b)
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "没有可刷新目录的在线书籍")
+		return
+	}
+	if len(targets) > 30 {
+		targets = targets[:30]
+	}
+
+	_, bookMap, err := fetchWorkerShelfView(r.Context(), a.root)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	type catalogResult struct {
+		ID             string `json:"id"`
+		Name           string `json:"name"`
+		Status         string `json:"status"`
+		UnreadChapters int    `json:"unreadChapters"`
+		Error          string `json:"error,omitempty"`
+	}
+	results := make([]catalogResult, 0, len(targets))
+	checked, updated, failed := 0, 0, 0
+
+	for _, b := range targets {
+		if r.Context().Err() != nil {
+			break
+		}
+		wb, ok := bookMap[b.ID]
+		if !ok || wb.Binding == "" {
+			failed++
+			results = append(results, catalogResult{ID: b.ID, Name: b.Name, Status: "failed", Error: "缺少绑定信息"})
+			continue
+		}
+		rawRes, opErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+			"op":      "refresh_shelf_catalog",
+			"id":      b.ID,
+			"binding": wb.Binding,
+		}, 20*time.Second)
+		if opErr != nil {
+			if shouldFallbackWorkerToLocal(opErr) {
+				writeWorkerOpError(w, opErr)
+				return
+			}
+			failed++
+			results = append(results, catalogResult{ID: b.ID, Name: b.Name, Status: "failed", Error: opErr.Error()})
+			continue
+		}
+		checked++
+		var parsed map[string]any
+		_ = json.Unmarshal(rawRes, &parsed)
+		unread := readIntField(parsed, "unreadChapters", "unread", "added")
+		status := firstNonEmptyStr(parsed, "status")
+		if unread > 0 || status == "updated" || status == "refreshed" {
+			if unread > 0 {
+				updated++
+			}
+		}
+		if status == "" {
+			status = "ok"
+		}
+		results = append(results, catalogResult{
+			ID:             b.ID,
+			Name:           b.Name,
+			Status:         status,
+			UnreadChapters: unread,
+		})
+	}
+
+	a.invalidateStatusCache()
+	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"checked": checked,
+		"updated": updated,
+		"failed":  failed,
+		"results": results,
+		"items":   items,
+		"groups":  groups,
+	})
+}
+
+func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		ID           string `json:"id"`
+		SourceOffset int    `json:"sourceOffset"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再搜索换源",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	workerReq := map[string]any{
+		"op": "switch_sources",
+		"id": id,
+	}
+	if req.SourceOffset > 0 {
+		workerReq["sourceOffset"] = req.SourceOffset
+	}
+	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, workerReq, 30*time.Second)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	var parsed struct {
+		Choices          []json.RawMessage `json:"choices"`
+		Items            []json.RawMessage `json:"items"`
+		Sources          []json.RawMessage `json:"sources"`
+		NextSourceOffset int               `json:"nextSourceOffset"`
+		Total            int               `json:"total"`
+	}
+	if err := json.Unmarshal(rawRes, &parsed); err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("解析换源列表失败: %v", err))
+		return
+	}
+	rawList := parsed.Choices
+	if len(rawList) == 0 {
+		rawList = parsed.Items
+	}
+	if len(rawList) == 0 {
+		rawList = parsed.Sources
+	}
+
+	type switchSourceChoice struct {
+		Source      string `json:"source"`
+		SourceName  string `json:"sourceName"`
+		BookURL     string `json:"bookUrl"`
+		TocURL      string `json:"tocUrl,omitempty"`
+		Name        string `json:"name,omitempty"`
+		Author      string `json:"author,omitempty"`
+		LastChapter string `json:"lastChapter,omitempty"`
+		WordCount   string `json:"wordCount,omitempty"`
+	}
+	choices := make([]switchSourceChoice, 0, len(rawList))
+	for _, rc := range rawList {
+		var m map[string]any
+		if json.Unmarshal(rc, &m) != nil || m == nil {
+			continue
+		}
+		src := firstNonEmptyStr(m, "source", "bookSourceUrl", "url")
+		if src == "" {
+			continue
+		}
+		srcName := firstNonEmptyStr(m, "sourceName", "bookSourceName")
+		if srcName == "" {
+			srcName = src
+		}
+		choices = append(choices, switchSourceChoice{
+			Source:      src,
+			SourceName:  srcName,
+			BookURL:     firstNonEmptyStr(m, "bookUrl", "url"),
+			TocURL:      firstNonEmptyStr(m, "tocUrl"),
+			Name:        firstNonEmptyStr(m, "name"),
+			Author:      firstNonEmptyStr(m, "author"),
+			LastChapter: firstNonEmptyStr(m, "lastChapter", "latestChapter"),
+			WordCount:   firstNonEmptyStr(m, "wordCount"),
+		})
+	}
+
+	hasMore := parsed.NextSourceOffset > 0 && parsed.NextSourceOffset > req.SourceOffset
+	nextOffset := 0
+	if hasMore {
+		nextOffset = parsed.NextSourceOffset
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"items":            choices,
+		"total":            parsed.Total,
+		"nextSourceOffset": nextOffset,
+		"hasMore":          hasMore,
+	})
+}
+
+func (a *App) handleShelfBatchSwitch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		IDs    []string `json:"ids"`
+		Source string   `json:"source"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	source := strings.TrimSpace(req.Source)
+	if source == "" || len(req.IDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "请选择目标书源与待换源书籍")
+		return
+	}
+	if len(req.IDs) > 30 {
+		writeJSONError(w, http.StatusBadRequest, "单次批量换源最多支持 30 本书籍")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再批量换源",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	shelf := ReadLegadoShelf(a.root)
+	shelfMap := make(map[string]ShelfBook, len(shelf))
+	for _, b := range shelf {
+		shelfMap[b.ID] = b
+	}
+	_, bookMap, err := fetchWorkerShelfView(r.Context(), a.root)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
+	type switchResult struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+		Error  string `json:"error,omitempty"`
+	}
+	results := make([]switchResult, 0, len(req.IDs))
+	switched, skipped, failed := 0, 0, 0
+
+	for _, rawID := range req.IDs {
+		id := strings.TrimSpace(rawID)
+		b, ok := shelfMap[id]
+		if !ok {
+			failed++
+			results = append(results, switchResult{ID: id, Status: "failed", Error: "未找到书籍"})
+			continue
+		}
+		if b.IsLocal {
+			skipped++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "skipped", Error: "本地书籍不支持换源"})
+			continue
+		}
+		wb, ok := bookMap[id]
+		if !ok || wb.Binding == "" {
+			failed++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: "缺少绑定信息"})
+			continue
+		}
+		safeID := sanitizeUploadFilename(id)
+		var progField any = nil
+		if safeID != "" {
+			p := filepath.Join(progressDir, safeID+".json")
+			if fileExists(p) {
+				progField = p
+			}
+		}
+		rawRes, opErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+			"op":       "batch_switch_book",
+			"id":       id,
+			"binding":  wb.Binding,
+			"source":   source,
+			"progress": progField,
+		}, 25*time.Second)
+		if opErr != nil {
+			if shouldFallbackWorkerToLocal(opErr) {
+				writeWorkerOpError(w, opErr)
+				return
+			}
+			failed++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: opErr.Error()})
+			continue
+		}
+		var parsed map[string]any
+		_ = json.Unmarshal(rawRes, &parsed)
+		st := strings.ToLower(firstNonEmptyStr(parsed, "status"))
+		if sw, hasSw := parsed["switched"].(bool); hasSw && !sw && st == "" {
+			st = "skipped"
+		}
+		if st == "skipped" || st == "unchanged" {
+			skipped++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: st})
+		} else {
+			switched++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "switched"})
+		}
+	}
+
+	a.invalidateStatusCache()
+	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"switched": switched,
+		"skipped":  skipped,
+		"failed":   failed,
+		"results":  results,
+		"items":    items,
+		"groups":   groups,
+	})
+}
+
+func (a *App) handleShelfExchangePreview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+	tmp := filepath.Join(inboxDir, fmt.Sprintf(".exchange-%d.tmp", time.Now().UnixNano()))
+	origName, _, err := streamUploadToFile(r, tmp)
+	if err != nil {
+		_ = os.Remove(tmp)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	safeName := sanitizeUploadFilename(origName)
+	ext := strings.ToLower(filepath.Ext(safeName))
+	if safeName == "" || (ext != ".json" && ext != ".zip") {
+		_ = os.Remove(tmp)
+		writeJSONError(w, http.StatusBadRequest, "仅支持 Android 导出的 .json（books.json）或 .zip（legado-backup.zip）")
+		return
+	}
+	dst := filepath.Join(inboxDir, safeName)
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "文件已上传到 inbox/" + safeName + "，请先退出开源阅读后再解析预览",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":    "shelf_exchange",
+		"inbox": inboxDir,
+		"exchange": map[string]any{
+			"action": "preview",
+			"file":   safeName,
+		},
+	}, 45*time.Second)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	var preview map[string]any
+	if err := json.Unmarshal(rawRes, &preview); err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("解析互通预览结果失败: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"file":    safeName,
+		"preview": preview,
+	})
+}
+
+func (a *App) handleShelfExchangeApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		File  string `json:"file"`
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	safeFile := sanitizeUploadFilename(req.File)
+	token := strings.TrimSpace(req.Token)
+	if safeFile == "" || token == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少 file 或预览确认 token")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再导入书架备份",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
+	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":    "shelf_exchange",
+		"inbox": inboxDir,
+		"exchange": map[string]any{
+			"action": "apply",
+			"file":   safeFile,
+			"token":  token,
+		},
+	}, 60*time.Second)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	var applyRes map[string]any
+	_ = json.Unmarshal(rawRes, &applyRes)
+	a.invalidateStatusCache()
+	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"result": applyRes,
+		"items":  items,
+		"groups": groups,
+	})
+}
+
+func (a *App) handleShelfExchangeExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再导出互通文件",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":    "shelf_exchange",
+		"inbox": inboxDir,
+		"exchange": map[string]any{
+			"action": "export",
+		},
+	}, 45*time.Second)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	var exportRes map[string]any
+	_ = json.Unmarshal(rawRes, &exportRes)
+
+	type exportedFile struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	}
+	var files []exportedFile
+	for _, fname := range []string{"kindle-legado-backup.zip", "kindle-books.json"} {
+		if info, statErr := os.Stat(filepath.Join(inboxDir, fname)); statErr == nil && !info.IsDir() {
+			files = append(files, exportedFile{Name: fname, Size: info.Size()})
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"files":  files,
+		"result": exportRes,
+	})
+}
+
+func (a *App) handleShelfExchangeDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	a.touchActivity()
+
+	name := sanitizeUploadFilename(r.URL.Query().Get("file"))
+	if name != "kindle-legado-backup.zip" && name != "kindle-books.json" {
+		writeJSONError(w, http.StatusBadRequest, "不支持下载该文件")
+		return
+	}
+	p := filepath.Join(a.root, "kindle-legado", "inbox", name)
+	if !fileExists(p) {
+		writeJSONError(w, http.StatusNotFound, "导出文件不存在，请先点击导出")
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, p)
+}

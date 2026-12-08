@@ -78,6 +78,12 @@ func ResolveKindleModel(serial, rawModel, screen string) KindleModelInfo {
 	w := parseScreenWidth(screen)
 
 	switch {
+	case strings.Contains(low, "scribe") && strings.Contains(low, "colorsoft"):
+		return KindleModelInfo{Name: "Kindle Scribe Colorsoft", Family: "scribe", Code: "KSCS"}
+	case strings.Contains(low, "scribe2025") || strings.Contains(low, "scribe 2025"):
+		return KindleModelInfo{Name: "Kindle Scribe (2025)", Family: "scribe", Code: "KS3"}
+	case strings.Contains(low, "basic2026") || strings.Contains(low, "basic 2026"):
+		return KindleModelInfo{Name: "Kindle 青春版 (2026)", Family: "basic", Code: "KT7"}
 	case strings.Contains(low, "colorsoft"):
 		return KindleModelInfo{Name: "Kindle Colorsoft", Family: "colorsoft", Code: "KCS"}
 	case strings.Contains(low, "scribe") || strings.Contains(low, "rossini"):

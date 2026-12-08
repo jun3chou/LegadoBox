@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -7,12 +7,25 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default" id="metaStatusBar">
 <meta name="color-scheme" content="light dark" id="metaColorScheme">
 <meta name="theme-color" content="#ffffff" id="metaTheme">
-<link rel="manifest" href="/manifest.json">
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
-<title>LegadoBox</title>
-<link rel="stylesheet" href="/assets/styles.css">
 <script>
 (function(){
+  var de=document.documentElement;
+  try{
+    var pref='auto';
+    try{pref=localStorage.getItem('kd_theme')||'auto';}catch(_){}
+    if(pref!=='light'&&pref!=='dark'&&pref!=='auto')pref='auto';
+    var sysDark=false;
+    try{sysDark=!!(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches);}catch(_){}
+    var theme=pref==='auto'?(sysDark?'dark':'light'):pref;
+    de.setAttribute('data-theme',theme);
+    de.style.colorScheme=theme;
+    var mt=document.getElementById('metaTheme');
+    if(mt)mt.setAttribute('content',theme==='dark'?'#0b0c0e':'#ffffff');
+    var mc=document.getElementById('metaColorScheme');
+    if(mc)mc.setAttribute('content',theme==='dark'?'dark':'only light');
+    var ms=document.getElementById('metaStatusBar');
+    if(ms)ms.setAttribute('content',theme==='dark'?'black-translucent':'default');
+  }catch(_){}
   try{
     var tabs=['status','shelf','sources','manage'];
     var h=(location.hash||'').replace(/^#/,'').toLowerCase();
@@ -23,7 +36,6 @@
     }
     var m=localStorage.getItem('kd_mgmt_tab');
     if(['sync','media','files','system'].indexOf(m)<0)m='sync';
-    var de=document.documentElement;
     de.setAttribute('data-init-tab',String(t));
     de.setAttribute('data-init-mgmt',m);
     de.classList.add('is-booting');
@@ -31,6 +43,14 @@
   }catch(_){}
 })();
 </script>
+<style>
+html[data-theme="dark"],html[data-theme="dark"] body{background-color:#0b0c0e;color:#f3f4f6}
+html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;color:#111827}
+</style>
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>LegadoBox</title>
+<link rel="stylesheet" href="/assets/styles.css">
 </head>
 <body>
 <div class="toast-wrap" id="toastWrap"></div>
@@ -391,6 +411,22 @@
               <button type="button" onclick="switchShelfMode('notes', 1)">笔记<span class="seg-cnt" id="notesTabCount">0</span></button>
             </div>
             <div class="shelf-head-actions">
+              <div class="rel-wrap" id="shelfMoreWrap">
+                <button type="button" class="mini-btn" id="shelfHeadMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfHeadMoreMenu(event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div class="popover menu-sm" id="shelfHeadMoreMenu" role="menu">
+                  <button type="button" class="popover-item" id="shelfMoreMultiItem" role="menuitem" onclick="closeShelfHeadMoreMenu();toggleShelfMultiMode()">
+                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span id="shelfMoreMultiLbl">多选管理</span></span>
+                  </button>
+                  <button type="button" class="popover-item" id="shelfMoreGroupsItem" role="menuitem" onclick="closeShelfHeadMoreMenu();openShelfGroupsModal()">
+                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>管理书架分组</span></span>
+                  </button>
+                  <button type="button" class="popover-item" id="shelfMoreRefreshItem" role="menuitem" onclick="closeShelfHeadMoreMenu();refreshAllShelfCatalog()">
+                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span id="shelfMoreRefreshLbl">刷新在线书目录</span></span>
+                  </button>
+                </div>
+              </div>
               <button class="btn btn-sm" id="shelfUploadBtn" onclick="document.getElementById('bookInput').click()">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>传书</span>
@@ -417,16 +453,12 @@
                 <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
             </div>
-            <div class="shelf-bar-tools">
-              <div class="csel" id="shelfSort">
-                <button type="button" class="csel-btn" id="shelfSortBtn" title="排序方式" onclick="toggleCSelect('shelfSort', event)">
-                  <span class="csel-label" id="shelfSortLabel">最近阅读</span>
-                  <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                </button>
-                <div class="csel-menu" id="shelfSortMenu"></div>
-              </div>
-              <button type="button" class="btn btn-soft btn-xs" id="shelfMultiBtn" title="批量管理书架" onclick="toggleShelfMultiMode()">多选</button>
-              <button type="button" class="mini-btn shelf-view-btn" id="shelfViewBtn" title="切换为列表视图" onclick="toggleShelfView()"></button>
+            <div class="csel" id="shelfGroupFilter" style="display:none;min-width:84px;max-width:160px">
+              <button type="button" class="csel-btn" id="shelfGroupFilterBtn" title="筛选书架分组" onclick="toggleCSelect('shelfGroupFilter', event)">
+                <span class="csel-label" id="shelfGroupFilterLabel">全部</span>
+                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+              <div class="csel-menu" id="shelfGroupFilterMenu"></div>
             </div>
           </div>
 
@@ -435,8 +467,13 @@
               <span class="shelf-batch-cnt" id="shelfBatchCount">已选 0 本</span>
               <button type="button" class="btn btn-soft btn-xs" onclick="shelfSelectPageAll()">本页全选</button>
               <button type="button" class="btn btn-soft btn-xs" onclick="shelfClearSelection()">清空</button>
+              <button type="button" class="btn btn-xs" id="shelfBatchDoneBtn" style="margin-left:auto" onclick="toggleShelfMultiMode(true)">完成</button>
             </div>
             <div class="shelf-batch-actions">
+              <button type="button" class="btn btn-soft btn-xs" id="batchPinBooksBtn" onclick="batchSetShelfPinned(true)">置顶</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchUnpinBooksBtn" onclick="batchSetShelfPinned(false)">取消置顶</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchGroupBooksBtn" onclick="openBookGroupsModal(S.shelfSelectedIds)">分组</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchSwitchBooksBtn" onclick="openBookSwitchModal(S.shelfSelectedIds)">换源</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchExportBooksBtn" onclick="batchExportShelfBooks()">打包传出图书</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchExportNotesBtn" onclick="batchExportShelfNotes()">导出笔记 ZIP</button>
               <button type="button" class="btn btn-danger btn-xs" id="batchDeleteBooksBtn" onclick="batchDeleteShelfBooks()">批量移除</button>
@@ -528,61 +565,74 @@
       </div>
     </section>
 
-    <!-- View 2: Sources -->
+    <!-- View 2: Sources & Book Search -->
     <section class="view" id="view2">
       <div class="stack">
         <div class="card">
-          <div class="card-head">
-            <span class="card-title">
-              <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-              <span>书源管理</span>
-              <span class="title-count" id="srcListCount"></span>
-            </span>
-            <div style="display:flex;gap:8px;align-items:center">
-              <div class="rel-wrap">
-                <button class="mini-btn primary" id="srcImportBtn" title="导入书源" onclick="toggleSrcImportMenu(event)">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                </button>
-                <div class="popover menu-sm" id="srcImportMenu">
-                  <button class="popover-item" onclick="pickSourceFile('merge')">
-                    <span>导入 JSON 文件（合并）</span>
+          <div class="card-head shelf-card-head">
+            <div class="seg seg-2" id="sourcesModeSeg">
+              <div class="seg-ind" id="sourcesModeInd"></div>
+              <button type="button" class="active" onclick="switchSourcesMode('sources', 0)">书源<span class="seg-cnt" id="srcTabCount">0</span></button>
+              <button type="button" onclick="switchSourcesMode('search', 1)">搜书<span class="seg-cnt" id="searchTabCount"></span></button>
+            </div>
+            <div class="shelf-head-actions">
+              <div id="srcManageActions" style="display:flex;gap:8px;align-items:center">
+                <div class="rel-wrap">
+                  <button class="mini-btn primary" id="srcImportBtn" title="导入书源" onclick="toggleSrcImportMenu(event)">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                   </button>
-                  <button class="popover-item danger" onclick="pickSourceFile('replace')">
-                    <span>导入 JSON 文件（覆盖）</span>
-                  </button>
-                  <div class="popover-sep"></div>
-                  <button class="popover-item" onclick="openSrcTextModal()">
-                    <span>粘贴文本 / 链接导入</span>
-                  </button>
-                  <div class="popover-sep"></div>
-                  <button class="popover-item" onclick="syncSourcesToLegado()">
-                    <span>同步书源到开源阅读</span>
-                  </button>
+                  <div class="popover menu-sm" id="srcImportMenu">
+                    <button class="popover-item" onclick="pickSourceFile()">
+                      <span>导入 JSON 文件（合并入库）</span>
+                    </button>
+                    <button class="popover-item" onclick="openSrcTextModal()">
+                      <span>粘贴文本 / 链接导入</span>
+                    </button>
+                    <div class="popover-sep"></div>
+                    <button class="popover-item" onclick="syncSourcesToLegado()">
+                      <span>同步暂存书源到开源阅读</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div class="rel-wrap" id="srcBatchWrap" style="display:none">
-                <button class="mini-btn" id="srcBatchBtn" title="批量操作当前筛选" onclick="toggleSrcBatchMenu(event)">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
-                </button>
-                <div class="popover menu-sm" id="srcBatchMenu">
-                  <button class="popover-item" onclick="runSourceBatch('enable')">
-                    <span id="srcBatchEnLbl">全部启用当前筛选</span>
+                <div class="rel-wrap" id="srcBatchWrap" style="display:none">
+                  <button class="mini-btn" id="srcBatchBtn" title="批量操作当前筛选" onclick="toggleSrcBatchMenu(event)">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
                   </button>
-                  <button class="popover-item" onclick="runSourceBatch('disable')">
-                    <span id="srcBatchDisLbl">全部禁用当前筛选</span>
-                  </button>
-                  <div class="popover-sep"></div>
-                  <button class="popover-item danger" onclick="confirmSourceBatchDelete()">
-                    <span id="srcBatchDelLbl">删除当前筛选</span>
-                  </button>
+                  <div class="popover menu-sm" id="srcBatchMenu">
+                    <button class="popover-item" onclick="runSourceBatch('enable')">
+                      <span id="srcBatchEnLbl">全部启用当前筛选</span>
+                    </button>
+                    <button class="popover-item" onclick="runSourceBatch('disable')">
+                      <span id="srcBatchDisLbl">全部禁用当前筛选</span>
+                    </button>
+                  </div>
                 </div>
+                <a class="mini-btn" id="srcExportBtn" href="/api/sources?download=1" title="导出已保存的 sources.json">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </a>
+                <button type="button" class="mini-btn" id="srcRefreshBtn" title="刷新开源阅读书源列表" onclick="loadSources(true)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
               </div>
-              <a class="mini-btn" href="/api/sources?download=1" title="导出书源">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-              </a>
+              <div id="bookSearchActions" style="display:none;gap:8px;align-items:center">
+                <button type="button" class="btn btn-soft btn-xs" id="bsPreviewLinkBtn" title="粘贴书籍链接加入书架" onclick="openBookLinkModal()">链接加书</button>
+                <button type="button" class="mini-btn" id="searchSourcesRefreshBtn" title="刷新开源阅读书源列表" onclick="loadSearchSources(true)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+              </div>
             </div>
           </div>
+
+          <div id="sourcesManagePane">
           <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
+
+          <div class="alert-strip" id="srcRunningAlert" style="display:none;margin-bottom:10px">
+            <div class="alert-strip-l">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span>开源阅读运行中，请先退出后再刷新或启停书源</span>
+            </div>
+            <button type="button" class="btn btn-soft btn-xs" id="srcAlertStopBtn" onclick="stopLegadoApp()">退出</button>
+          </div>
 
           <div class="filter-bar src-filter-bar" style="margin-bottom:10px">
             <div class="seg" id="srcFilterSeg">
@@ -609,6 +659,7 @@
             <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
             <span id="srcSizeWarnText"></span>
           </div>
+          <div class="sync-tip" id="srcBackingNote" style="display:none;margin-bottom:8px"></div>
           <div class="list" id="sourcesList"></div>
           <div class="pager" id="srcPager" style="display:none">
             <div class="csel is-sm align-left drop-up" id="srcPageSize">
@@ -626,6 +677,57 @@
               <button class="mini-btn" id="srcNextBtn" title="下一页" onclick="setSourcePage(1)">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
               </button>
+            </div>
+          </div>
+          </div>
+
+          <div id="sourcesSearchPane" style="display:none">
+            <div class="alert-strip" id="searchRunningAlert" style="display:none;margin-bottom:10px">
+              <div class="alert-strip-l">
+                <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                <span>开源阅读运行中，退出后即可搜书并加入书架</span>
+              </div>
+              <button type="button" class="btn btn-soft btn-xs" id="searchAlertStopBtn" onclick="stopLegadoApp()">退出</button>
+            </div>
+
+            <div class="bs-search-bar">
+              <div class="clearable-wrap bs-input-wrap" id="bookSearchInputWrap">
+                <input class="input" id="bookSearchInput" placeholder="输入书名或作者搜索…" oninput="onBookSearchInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();startBookSearch();}">
+                <button type="button" class="input-clear" id="bookSearchInputClear" title="清空关键词" onclick="clearBookSearchInput()">
+                  <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+              <div class="bs-controls-row">
+                <div class="csel bs-scope-sel" id="bookSearchScope">
+                  <button type="button" class="csel-btn" id="bookSearchScopeBtn" title="选择搜索书源范围" onclick="toggleCSelect('bookSearchScope', event)">
+                    <span class="csel-label" id="bookSearchScopeLabel">全部启用书源</span>
+                    <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="csel-menu" id="bookSearchScopeMenu"></div>
+                </div>
+                <button type="button" class="btn btn-sm bs-go-btn" id="bookSearchGoBtn" onclick="onBookSearchBtnClick()">
+                  <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <span>搜书</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="bs-status-box" id="bookSearchStatus" style="display:none">
+              <div class="bs-status-top">
+                <span class="bs-status-text" id="bookSearchStatusText">-</span>
+              </div>
+              <div class="bar is-indeterminate" id="bookSearchProgBar" style="display:none;margin-top:7px"><i></i></div>
+              <div class="bs-diag-chips" id="bookSearchDiagChips" style="display:none"></div>
+            </div>
+
+            <div class="bs-meta-row" id="bookSearchMetaRow" style="display:none">
+              <span class="bs-meta-cnt" id="bookSearchMetaText"></span>
+            </div>
+
+            <div class="bs-result-list" id="bookSearchList"></div>
+
+            <div class="bs-more-wrap" id="bookSearchMoreWrap" style="display:none">
+              <button type="button" class="btn btn-soft btn-sm" id="bookSearchMoreBtn" onclick="loadNextSearchPage()">加载下一页</button>
             </div>
           </div>
         </div>
@@ -665,6 +767,8 @@
               <div class="sync-peer-list" id="syncPeersList">
                 <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
               </div>
+
+              <div class="sync-tip">开源阅读 0.4.0 手动 WebDAV 同步同时合并书架分组、置顶与书源。</div>
 
               <div class="stack" id="syncReadingContribWrap" style="gap:6px;display:none">
                 <div class="sync-row">
@@ -738,8 +842,43 @@
                   </div>
                 </div>
 
+                <div class="sync-tip">开源阅读 0.4.0 手动 WebDAV 同步同时合并书架分组、置顶与书源。</div>
+
                 <div style="display:flex;justify-content:flex-end">
                   <button class="btn btn-sm" id="davCfgSaveAllBtn" type="button" onclick="saveWebdavConfig()">保存</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Android Shelf Exchange Accordion -->
+          <div class="card acc" id="accExchange">
+            <div class="acc-head-bar">
+              <button class="acc-head" onclick="toggleAcc('accExchange')">
+                <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><line x1="11" y1="18" x2="13" y2="18"/></svg>
+                  <span>Android 书架互通</span>
+                  <span class="chip sm" id="exchangeStatusChip">0.4.0+</span>
+                </span>
+                <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+            </div>
+            <div class="acc-body">
+              <div class="acc-inner stack" style="gap:10px">
+                <input type="file" id="exchangeFileInput" class="hidden" accept=".json,.zip,application/json,application/zip" onchange="handleExchangeFile(this.files); this.value=''">
+                <div class="sync-box">
+                  <div class="dav-sub-title">导入 Android 阅读书单 / 备份</div>
+                  <div class="ex-row">
+                    <button class="btn btn-sm" id="exchangeUploadBtn" type="button" onclick="document.getElementById('exchangeFileInput').click()">选择 books.json / legado-backup.zip</button>
+                  </div>
+                  <div class="ex-preview-box" id="exchangePreviewBox" style="display:none"></div>
+                </div>
+                <div class="sync-box">
+                  <div class="dav-sub-title">导出 Kindle 在线书架给 Android</div>
+                  <div class="ex-row">
+                    <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport()">生成导出文件</button>
+                    <div class="ex-dl-links" id="exchangeExportLinks"></div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -752,9 +891,10 @@
           <div class="card acc" id="accWp">
             <div class="acc-head-bar">
               <button class="acc-head" onclick="toggleAcc('accWp')">
-                <span style="display:flex;align-items:center;gap:8px">
+                <span style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-                  <span>自定义壁纸</span>
+                  <span>休眠壁纸</span>
+                  <span class="chip sm" id="wpModeChip" style="display:none"></span>
                   <span class="chip" id="wpCount">0 张</span>
                 </span>
                 <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
@@ -770,7 +910,17 @@
             </div>
             <div class="acc-body">
               <div class="acc-inner">
+                <div class="wp-controls">
+                  <div class="seg seg-3 wp-mode-seg" id="wpModeSeg" role="tablist" aria-label="休眠壁纸模式">
+                    <div class="seg-ind" id="wpModeInd"></div>
+                    <button type="button" data-wp-mode="2" onclick="setWallpaperMode(2)">自定义壁纸</button>
+                    <button type="button" data-wp-mode="0" onclick="setWallpaperMode(0)">系统壁纸</button>
+                    <button type="button" data-wp-mode="1" onclick="setWallpaperMode(1)">书籍封面</button>
+                  </div>
+                  <div class="wp-ctx-row" id="wpContextRow"></div>
+                </div>
                 <div class="wp-grid" id="wpGrid"></div>
+                <div class="wp-foot-note" id="wpFootNote"></div>
               </div>
             </div>
           </div>
@@ -790,14 +940,14 @@
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
             </div>
-            <input type="file" id="fontInput" class="hidden" multiple accept=".ttf,.otf" onchange="handleFontFile(this.files)">
+            <input type="file" id="fontInput" class="hidden" multiple accept=".ttf,.otf,.ttc" onchange="handleFontFile(this.files)">
             <div class="prog-wrap" id="fontProgWrap">
               <div class="prog-meta"><span id="fontProgName">上传中…</span><span id="fontProgPct">0%</span></div>
               <div class="bar" style="margin-top:0"><i id="fontProgBar"></i></div>
             </div>
             <div class="acc-body">
               <div class="acc-inner">
-                <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/。</div>
+                <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/，支持 TTF / OTF / TTC。</div>
                 <div class="list" id="fontsList"></div>
               </div>
             </div>
@@ -929,8 +1079,9 @@
 
             <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
               <div class="prog-meta"><span id="upProgName">正在上传…</span><span id="upProgPct">0%</span></div>
-              <div class="bar" style="margin-top:0"><i id="upProgBar"></i></div>
+              <div class="bar" id="upProgTrack" style="margin-top:0"><i id="upProgBar"></i></div>
             </div>
+            <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
 
             <div id="rollbackRow" style="display:none;gap:8px;align-items:center">
               <div class="csel is-full align-left drop-up" id="backupSelect">
@@ -1059,7 +1210,10 @@
       </div>
     </div>
     <div class="lightbox-actions">
-      <button class="btn btn-soft btn-xs" id="imgEinkBtn" onclick="toggleImgEink()">墨水屏预览</button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-soft btn-xs" id="imgEinkBtn" onclick="toggleImgEink()">墨水屏预览</button>
+        <button class="btn btn-soft btn-xs" id="imgSetActiveBtn" style="display:none" onclick="setPreviewImgAsActive()">设为当前壁纸</button>
+      </div>
       <div style="display:flex;gap:8px">
         <button class="btn btn-danger btn-xs" onclick="deletePreviewImg()">删除</button>
         <button class="btn btn-xs" onclick="closeModal('imgModal')">关闭</button>
@@ -1098,16 +1252,8 @@
 <div class="modal-backdrop" id="srcTextModal" onclick="if(event.target===this)closeModal('srcTextModal')">
   <div class="modal-card" style="max-width:440px;text-align:left">
     <h3 class="modal-title" style="text-align:center">粘贴或链接导入书源</h3>
-    <p class="modal-desc" style="text-align:center;margin-bottom:10px">支持粘贴 Legado JSON 文本，或填写 http/https 订阅链接</p>
+    <p class="modal-desc" style="text-align:center;margin-bottom:10px">支持粘贴 Legado JSON 文本或 http/https 订阅链接，将自动合并去重并入库开源阅读</p>
     <textarea class="input src-text-area" id="srcTextInput" placeholder="https://example.com/sources.json&#10;或直接粘贴 [{&quot;bookSourceUrl&quot;:...}]"></textarea>
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;gap:10px">
-      <span style="font-size:12.5px;color:var(--muted)">导入方式</span>
-      <div class="seg" style="grid-template-columns:repeat(2,1fr)" id="srcTextModeSeg">
-        <div class="seg-ind" id="srcTextSegInd" style="width:calc(50% - 2px)"></div>
-        <button class="active" type="button" onclick="setSrcTextMode('merge', 0)">合并去重</button>
-        <button type="button" onclick="setSrcTextMode('replace', 1)">覆盖原有</button>
-      </div>
-    </div>
     <div class="modal-actions">
       <button class="btn btn-soft" type="button" onclick="closeModal('srcTextModal')">取消</button>
       <button class="btn" type="button" id="srcTextOkBtn" onclick="submitSrcTextImport()">导入</button>
@@ -1253,9 +1399,121 @@
   </div>
 </div>
 
+<!-- Book Search Detail Modal -->
+<div class="modal-backdrop" id="bookSearchDetailModal" onclick="if(event.target===this)closeModal('bookSearchDetailModal')">
+  <div class="modal-card bs-detail-card">
+    <div class="fm-preview-head" style="margin-bottom:12px">
+      <h3 class="modal-title fm-preview-title" id="bsModalHeaderTitle">书籍详情</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('bookSearchDetailModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="bs-detail-top">
+      <div class="bs-detail-cover" id="bsDetailCover"></div>
+      <div class="bs-detail-info">
+        <div class="bs-detail-name" id="bsDetailName">-</div>
+        <div class="bs-detail-author" id="bsDetailAuthor">-</div>
+        <div class="bs-detail-badges" id="bsDetailBadges"></div>
+        <div class="bs-detail-last" id="bsDetailLast"></div>
+      </div>
+    </div>
+    <div class="bs-detail-intro-wrap">
+      <div class="bs-detail-sec-head">
+        <span>内容简介</span>
+        <span class="bs-detail-loading" id="bsDetailLoading" style="display:none">正在获取详情与封面…</span>
+      </div>
+      <div class="bs-detail-intro" id="bsDetailIntro">暂无简介</div>
+    </div>
+    <div class="bs-detail-toc-wrap">
+      <div class="bs-detail-sec-head">
+        <span>目录预览 <span id="bsDetailTocCount" style="font-weight:500;color:var(--muted)"></span></span>
+        <button type="button" class="btn btn-soft btn-xs" id="bsDetailTocBtn" onclick="loadBookDetailToc()">获取目录</button>
+      </div>
+      <div class="bs-toc-list" id="bsDetailTocList" style="display:none"></div>
+    </div>
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="btn btn-soft" type="button" onclick="closeModal('bookSearchDetailModal')">关闭</button>
+      <button class="btn" id="bsDetailAddBtn" type="button" onclick="submitBookDetailAdd()">加入书架</button>
+    </div>
+  </div>
+</div>
+
+<!-- Shelf Groups Manager Modal -->
+<div class="modal-backdrop" id="shelfGroupsModal" onclick="if(event.target===this)closeModal('shelfGroupsModal')">
+  <div class="modal-card" style="max-width:420px;text-align:left">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <h3 class="modal-title fm-preview-title">书架分组管理</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('shelfGroupsModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="grp-create-row">
+      <input class="input" id="newGroupNameInput" maxlength="40" placeholder="输入新分组名称…" onkeydown="if(event.key==='Enter'){event.preventDefault();createShelfGroup();}">
+      <button class="btn btn-sm" id="createGroupBtn" type="button" onclick="createShelfGroup()">新建</button>
+    </div>
+    <div class="grp-list" id="shelfGroupsManageList"></div>
+  </div>
+</div>
+
+<!-- Book Group Membership Modal -->
+<div class="modal-backdrop" id="bookGroupsModal" onclick="if(event.target===this)closeModal('bookGroupsModal')">
+  <div class="modal-card" style="max-width:380px;text-align:left">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <h3 class="modal-title fm-preview-title" id="bookGroupsModalTitle">调整所属分组</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('bookGroupsModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="grp-check-list" id="bookGroupsCheckList"></div>
+    <div class="modal-actions" style="margin-top:12px">
+      <button class="btn btn-soft" type="button" onclick="closeModal('bookGroupsModal');openShelfGroupsModal()">管理/新建分组</button>
+      <button class="btn" type="button" onclick="closeModal('bookGroupsModal')">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- Switch Book Source Modal -->
+<div class="modal-backdrop" id="bookSwitchModal" onclick="if(event.target===this)closeModal('bookSwitchModal')">
+  <div class="modal-card" style="max-width:460px;text-align:left">
+    <div class="fm-preview-head" style="margin-bottom:8px">
+      <h3 class="modal-title fm-preview-title" id="bookSwitchModalTitle">更换书源</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('bookSwitchModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="modal-desc" id="bookSwitchModalDesc" style="text-align:left;margin-bottom:10px"></p>
+    <div class="clearable-wrap" style="margin-bottom:8px">
+      <input class="input" id="bookSwitchFilterInput" placeholder="筛选书源名称…" oninput="renderBookSwitchList()">
+    </div>
+    <div class="switch-list" id="bookSwitchList"></div>
+    <div class="modal-actions" style="margin-top:10px">
+      <button class="btn btn-soft" id="bookSwitchMoreBtn" type="button" style="display:none" onclick="loadMoreSwitchSources()">继续搜索</button>
+      <button class="btn btn-soft" type="button" onclick="closeModal('bookSwitchModal')">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- Preview Book Link Modal -->
+<div class="modal-backdrop" id="bookLinkModal" onclick="if(event.target===this)closeModal('bookLinkModal')">
+  <div class="modal-card" style="max-width:440px;text-align:left">
+    <h3 class="modal-title" style="text-align:center">链接添加书籍</h3>
+    <p class="modal-desc" style="text-align:center;margin-bottom:10px">粘贴书籍详情页链接或分享文本，自动匹配已启用书源并预览</p>
+    <textarea class="input src-text-area" id="bookLinkInput" placeholder="https://example.com/book/12345" style="min-height:90px"></textarea>
+    <div class="modal-actions">
+      <button class="btn btn-soft" type="button" onclick="closeModal('bookLinkModal')">取消</button>
+      <button class="btn" type="button" id="bookLinkSubmitBtn" onclick="submitBookLinkPreview()">解析预览</button>
+    </div>
+  </div>
+</div>
+
+<div class="fm-menu-backdrop" id="shelfBookMoreBackdrop" onclick="closeShelfBookMoreMenu()"></div>
+<div class="popover shelf-book-popover" id="shelfBookMoreMenu" role="menu" aria-label="书籍更多操作"></div>
+
 <script src="/assets/app.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
 <script src="/assets/files.js"></script>
+<script src="/assets/book-search.js"></script>
+<script src="/assets/legado040.js"></script>
 </body>
 </html>

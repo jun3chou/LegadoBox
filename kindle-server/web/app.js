@@ -33,12 +33,13 @@ const S = {
   statsRankMode: 'recent',
   chartSelectedIdx: -1,
   shelf: [],
+  shelfGroups: [],
+  shelfGroupId: '',
+  shelfSupports040: false,
   shelfMode: 'books',
   shelfMultiMode: false,
   shelfSelectedIds: [],
   shelfFilter: 'all',
-  shelfSort: localStorage.getItem('kd_shelf_sort') || 'recent',
-  shelfView: localStorage.getItem('kd_shelf_view') === 'list' ? 'list' : 'grid',
   shelfPage: 1,
   shelfPageSize: normalizeShelfPageSize(localStorage.getItem('kd_shelf_page_size')),
   shelfJumpToSelected: false,
@@ -58,10 +59,17 @@ const S = {
   reportQuotes: [],
   reportQuoteIdx: 0,
   inboxItems: [],
+  sourcesMode: 'sources',
+  sourcesBacking: '',
+  sourcesHasInboxFile: false,
+  sourcesLocked: false,
+  sourcesLoading: false,
   sources: [],
   srcPage: 1,
   srcPageSize: normalizePageSize(localStorage.getItem('kd_src_page_size')),
   wallpapers: [],
+  wpSettings: { mode: 0, rotate: false, name: '' },
+  wpSaving: false,
   imgIdx: -1,
   imgEink: false,
   wpPendingFiles: [],
@@ -93,6 +101,7 @@ const S = {
   warmthGen: 0,
   ctrlBusy: false,
   isBusy: false,
+  legadoUpdating: false,
   inboxImporting: false,
   pollTimer: null,
   toastTimer: null
@@ -101,8 +110,6 @@ const S = {
 const ICON_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
 const ICON_MOON = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
 const ICON_AUTO = '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>';
-const ICON_VIEW_LIST = '<svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
-const ICON_VIEW_GRID = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>';
 
 function getKindleFamilySvg(family) {
   switch (family) {
@@ -175,7 +182,7 @@ function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-function toast(text, type = '') {
+function toast(text, type = '', durationMs = 0) {
   const wrap = document.getElementById('toastWrap');
   if (S.toastTimer) {
     clearTimeout(S.toastTimer);
@@ -187,7 +194,7 @@ function toast(text, type = '') {
   el.textContent = text;
   wrap.appendChild(el);
   requestAnimationFrame(() => el.classList.add('is-open'));
-  const dur = (type === 'err' || type === 'warn') ? 3800 : 1800;
+  const dur = durationMs > 0 ? durationMs : ((type === 'err' || type === 'warn') ? 3800 : 1800);
   S.toastTimer = setTimeout(() => {
     el.classList.remove('is-open');
     setTimeout(() => { if (el.parentNode === wrap) el.remove(); }, 240);
@@ -229,7 +236,10 @@ function loadTabData(idx) {
     loadBooks();
     if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') loadAllNotesHub(false);
   }
-  if (idx === 2) loadSources();
+  if (idx === 2) {
+    loadSources();
+    if (S.sourcesMode === 'search' && typeof loadSearchSources === 'function') loadSearchSources(false);
+  }
   if (idx === 3) {
     setMgmtTab(S.mgmtTab);
     loadWallpapers(); loadFonts(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
@@ -394,11 +404,33 @@ function pickCSelect(id, idx) {
   if (changed && typeof st.onChange === 'function') st.onChange(nextVal);
 }
 
+function closeShelfHeadMoreMenu() {
+  document.getElementById('shelfHeadMoreMenu')?.classList.remove('is-open');
+  document.getElementById('shelfHeadMoreBtn')?.setAttribute('aria-expanded', 'false');
+}
+
+function toggleShelfHeadMoreMenu(e) {
+  e.stopPropagation();
+  closeAllCSelects();
+  document.getElementById('serviceMenu')?.classList.remove('is-open');
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
+  document.getElementById('srcImportMenu')?.classList.remove('is-open');
+  document.getElementById('srcBatchMenu')?.classList.remove('is-open');
+  if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
+  const lbl = document.getElementById('shelfMoreMultiLbl');
+  if (lbl) lbl.textContent = S.shelfMultiMode ? '退出多选' : '多选管理';
+  const menu = document.getElementById('shelfHeadMoreMenu');
+  if (!menu) return;
+  const open = menu.classList.toggle('is-open');
+  document.getElementById('shelfHeadMoreBtn')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
 function closePopovers() {
   document.getElementById('serviceMenu').classList.remove('is-open');
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.remove('is-open');
+  closeShelfHeadMoreMenu();
   if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   closeAllCSelects();
 }
@@ -445,6 +477,9 @@ document.addEventListener('click', (e) => {
   }
   if (!e.target.closest('#srcBatchBtn') && !e.target.closest('#srcBatchMenu')) {
     document.getElementById('srcBatchMenu').classList.remove('is-open');
+  }
+  if (!e.target.closest('#shelfHeadMoreBtn') && !e.target.closest('#shelfHeadMoreMenu')) {
+    closeShelfHeadMoreMenu();
   }
   if (!e.target.closest('#fmUploadBtn') && !e.target.closest('#fmUploadMenu')
     && !e.target.closest('#fmMoreBtn') && !e.target.closest('#fmMoreMenu')
@@ -550,13 +585,18 @@ function syncRunningLockUI(running) {
   }
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
-    upBtn.disabled = running;
-    upBtn.innerHTML = running ? `${ICON_LOCK_SM}<span>已锁定</span>` : `${ICON_UPLOAD_SM}<span>上传更新包</span>`;
+    if (S.legadoUpdating) {
+      upBtn.disabled = true;
+      upBtn.innerHTML = '<span>更新中…</span>';
+    } else {
+      upBtn.disabled = running;
+      upBtn.innerHTML = running ? `${ICON_LOCK_SM}<span>已锁定</span>` : `${ICON_UPLOAD_SM}<span>上传更新包</span>`;
+    }
   }
-  setCSelectDisabled('backupSelect', running);
+  setCSelectDisabled('backupSelect', running || S.legadoUpdating);
   const rbBtn = document.getElementById('rollbackBtn');
   if (rbBtn) {
-    rbBtn.disabled = running || !(CSEL.backupSelect?.options?.length);
+    rbBtn.disabled = running || S.legadoUpdating || !(CSEL.backupSelect?.options?.length);
     rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
   }
   ['davCfgSaveApBtn', 'davCfgSaveAllBtn', 'davCfgApplyBoxBtn'].forEach(id => {
@@ -578,6 +618,31 @@ function syncRunningLockUI(running) {
   updateShelfBatchBar();
   syncLegadoControlUI();
   syncDeviceCtrlActions();
+  syncSourcesRunningUI(running);
+  if (typeof syncBookSearchRunningState === 'function') syncBookSearchRunningState(running);
+  if (typeof sync040RunningUI === 'function') sync040RunningUI(running);
+}
+
+function syncSourcesRunningUI(running) {
+  const alertEl = document.getElementById('srcRunningAlert');
+  if (alertEl) alertEl.style.display = running ? 'flex' : 'none';
+  const refBtn = document.getElementById('srcRefreshBtn');
+  if (refBtn) refBtn.disabled = running || !!S.sourcesLoading;
+  const batchBtn = document.getElementById('srcBatchBtn');
+  if (batchBtn) {
+    batchBtn.disabled = running;
+    batchBtn.title = running ? '开源阅读运行中，已锁定' : '批量操作当前筛选';
+  }
+  if (running) document.getElementById('srcBatchMenu')?.classList.remove('is-open');
+  document.querySelectorAll('#sourcesList .switch').forEach(sw => {
+    sw.disabled = running;
+    if (running) {
+      sw.title = '开源阅读运行中，已锁定';
+    } else {
+      const isOn = sw.classList.contains('is-on');
+      sw.title = isOn ? '已启用，点击禁用' : '已禁用，点击启用';
+    }
+  });
 }
 
 function syncLegadoControlUI() {
@@ -610,6 +675,18 @@ function syncLegadoControlUI() {
   if (stopAlertBtn) {
     stopAlertBtn.disabled = busy;
     stopAlertBtn.textContent = state === 'stopping' ? '退出中…' : '退出';
+  }
+
+  const srcStopBtn = document.getElementById('srcAlertStopBtn');
+  if (srcStopBtn) {
+    srcStopBtn.disabled = busy;
+    srcStopBtn.textContent = state === 'stopping' ? '退出中…' : '退出';
+  }
+
+  const searchStopBtn = document.getElementById('searchAlertStopBtn');
+  if (searchStopBtn) {
+    searchStopBtn.disabled = busy;
+    searchStopBtn.textContent = state === 'stopping' ? '退出中…' : '退出';
   }
 }
 
@@ -1409,10 +1486,13 @@ function switchShelfMode(mode, idx) {
   const notesPane = document.getElementById('shelfNotesPane');
   const inboxCard = document.getElementById('inboxCard');
   const upBtn = document.getElementById('shelfUploadBtn');
+  const moreWrap = document.getElementById('shelfMoreWrap');
   const expBtn = document.getElementById('notesExportBtn');
   if (booksPane) booksPane.style.display = next === 'books' ? 'block' : 'none';
   if (notesPane) notesPane.style.display = next === 'notes' ? 'block' : 'none';
   if (upBtn) upBtn.style.display = next === 'books' ? 'inline-flex' : 'none';
+  if (moreWrap) moreWrap.style.display = next === 'books' ? 'inline-flex' : 'none';
+  if (next !== 'books') closeShelfHeadMoreMenu();
   if (expBtn) expBtn.style.display = next === 'notes' ? 'inline-flex' : 'none';
   if (inboxCard && next === 'notes') inboxCard.style.display = 'none';
   else if (inboxCard && next === 'books') inboxCard.style.display = S.inboxItems.length ? 'block' : 'none';
@@ -1709,6 +1789,15 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
         if (v !== undefined && v !== null) x.setRequestHeader(k, String(v));
       });
     }
+    let enteredParsing = false;
+    const enterParsing = () => {
+      if (enteredParsing || !opts.parsingText) return;
+      enteredParsing = true;
+      nameEl.textContent = opts.parsingText;
+      pctEl.textContent = opts.parsingLabel || '解析中…';
+      barEl.style.width = '100%';
+      if (trackEl) trackEl.classList.add('is-indeterminate');
+    };
     x.upload.onprogress = (e) => {
       if (!e.lengthComputable) return;
       const p = Math.round(e.loaded * 100 / e.total);
@@ -1716,12 +1805,9 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
       const spd = fmtBytes(e.loaded / sec) + '/s';
       barEl.style.width = p + '%';
       pctEl.textContent = `${p}% · ${spd}`;
-      if (p >= 100 && opts.parsingText) {
-        nameEl.textContent = opts.parsingText;
-        pctEl.textContent = '解析中…';
-        if (trackEl) trackEl.classList.add('is-indeterminate');
-      }
+      if (p >= 100) enterParsing();
     };
+    x.upload.onload = () => enterParsing();
     x.onload = () => {
       if (trackEl) trackEl.classList.remove('is-indeterminate');
       setTimeout(() => wrap.classList.remove('is-open'), 350);
@@ -1763,27 +1849,6 @@ function clearShelfSearch() {
   inp.focus();
 }
 
-function onShelfSortChange(val) {
-  S.shelfSort = val || getCSelectValue('shelfSort') || 'recent';
-  localStorage.setItem('kd_shelf_sort', S.shelfSort);
-  S.shelfPage = 1;
-  renderShelf();
-}
-
-function syncShelfViewBtn() {
-  const btn = document.getElementById('shelfViewBtn');
-  if (!btn) return;
-  const isList = S.shelfView === 'list';
-  btn.innerHTML = isList ? ICON_VIEW_GRID : ICON_VIEW_LIST;
-  btn.title = isList ? '切换为网格视图' : '切换为列表视图';
-}
-function toggleShelfView() {
-  S.shelfView = S.shelfView === 'list' ? 'grid' : 'list';
-  localStorage.setItem('kd_shelf_view', S.shelfView);
-  syncShelfViewBtn();
-  renderShelf();
-}
-
 function onShelfPageSizeChange(val) {
   const raw = (val !== undefined && val !== null) ? val : getCSelectValue('shelfPageSize');
   S.shelfPageSize = normalizeShelfPageSize(raw);
@@ -1809,14 +1874,11 @@ function getFilteredShelf() {
     if (S.shelfFilter === 'local' && !b.isLocal) return false;
     if (S.shelfFilter === 'online' && b.isLocal) return false;
     if (S.shelfFilter === 'finished' && !b.finished) return false;
+    if (S.shelfGroupId && (!Array.isArray(b.groupIds) || !b.groupIds.includes(S.shelfGroupId))) return false;
     if (!q) return true;
     return (b.name || '').toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q);
   });
-  if (S.shelfSort === 'name') {
-    arr.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'zh-CN'));
-  } else if (S.shelfSort === 'progress') {
-    arr.sort((a, b) => (b.progressPct - a.progressPct) || (b.lastOpened - a.lastOpened));
-  }
+  arr.sort((a, b) => (!!a.pinned !== !!b.pinned ? (a.pinned ? -1 : 1) : ((b.lastOpened - a.lastOpened) || (a.name || '').localeCompare(b.name || '', 'zh-CN'))));
   return arr;
 }
 
@@ -1851,14 +1913,16 @@ function getShelfGridCols() {
 }
 
 function renderShelf() {
+  if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
+  if (typeof renderShelfGroupBar === 'function') renderShelfGroupBar();
   const { list, totalPages, pageItems } = getShelfPageState();
   const grid = document.getElementById('shelfGrid');
   const pager = document.getElementById('shelfPager');
   const q = (document.getElementById('shelfSearch').value || '').trim();
-  const isFiltered = S.shelfFilter !== 'all' || q.length > 0;
+  const isFiltered = S.shelfFilter !== 'all' || !!S.shelfGroupId || q.length > 0;
   const tabCntEl = document.getElementById('shelfTabCount');
   if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${S.shelf.length}`;
-  grid.classList.toggle('is-list', S.shelfView === 'list');
+  grid.classList.remove('is-list');
   grid.classList.toggle('is-multi-mode', !!S.shelfMultiMode);
 
   if (!S.shelf.length) {
@@ -1893,59 +1957,31 @@ function renderShelf() {
   const checkSvg = '<span class="book-check" aria-hidden="true"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>';
   const selSet = new Set(S.shelfSelectedIds);
 
-  if (S.shelfView === 'list') {
-    S.shelfCols = 1;
-    grid.innerHTML = pageItems.map(b => {
-      const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
-      const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
-      const thumbHtml = b.hasCover
-        ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
-        : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
-      const metaParts = [b.author || (b.isLocal ? '本地书籍' : '在线书源')];
-      if (b.chapterIndex > 0 && b.chapterTotal > 0) metaParts.push(`第 ${b.chapterIndex}/${b.chapterTotal} ${b.pageMode ? '页' : '章'}`);
-      else if (b.chapterTitle) metaParts.push(b.chapterTitle);
-      if (b.annotationsCount > 0) metaParts.push(`${b.annotationsCount} 标注`);
-      const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}" style="flex-shrink:0">${b.isLocal ? '本地' : '在线'}</span>`;
-      const finBadgeHtml = b.finished ? `<span class="src-badge is-finished" style="flex-shrink:0">已读完</span>` : '';
-      const rowBarHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-row-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
-      const pctHtml = (!b.finished && b.progressPct > 0) ? `<span class="book-row-pct">${b.progressPct}%</span>` : '';
-      const chevHtml = S.shelfMultiMode ? '' : '<svg class="ic ic-xs book-row-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>';
-      return `<div class="book-row shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}${isMultiSel ? ' is-multi-sel' : ''}" data-book-id="${esc(b.id)}" onclick="toggleShelfBook(this.dataset.bookId, event)">
+  S.shelfCols = getShelfGridCols();
+  grid.innerHTML = pageItems.map(b => {
+    const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
+    const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
+    const coverHtml = b.hasCover
+      ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
+      : `<div class="book-typo"><div class="book-typo-title">${esc(b.name)}</div><div class="book-typo-author">${esc(b.author || '')}</div></div>`;
+    const sealHtml = b.finished ? '<span class="book-seal">已读完</span>' : '';
+    const pills = [];
+    if (b.pinned) pills.push('<span class="book-pill is-pin">置顶</span>');
+    if (b.unreadChapters > 0) pills.push(`<span class="book-pill is-unread">+${b.unreadChapters}新章</span>`);
+    const pillsHtml = pills.length ? `<div class="book-cover-pills">${pills.join('')}</div>` : '';
+    const progHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
+    return `<div class="book-card shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}${isMultiSel ? ' is-multi-sel' : ''}" data-book-id="${esc(b.id)}" onclick="toggleShelfBook(this.dataset.bookId, event)">
+      <div class="book-cover">
         ${checkSvg}
-        <div class="book-row-thumb">${thumbHtml}</div>
-        <div class="book-row-main">
-          <div class="book-row-top">
-            <div class="book-row-title">${esc(b.name)}</div>
-            ${badgeHtml}${finBadgeHtml}
-          </div>
-          <div class="book-row-meta">${esc(metaParts.join(' · '))}</div>
-          ${rowBarHtml}
-        </div>
-        <div class="book-row-right">${pctHtml}${chevHtml}</div>
-      </div>`;
-    }).join('');
-  } else {
-    S.shelfCols = getShelfGridCols();
-    grid.innerHTML = pageItems.map(b => {
-      const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
-      const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
-      const coverHtml = b.hasCover
-        ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
-        : `<div class="book-typo"><div class="book-typo-title">${esc(b.name)}</div><div class="book-typo-author">${esc(b.author || '')}</div></div>`;
-      const sealHtml = b.finished ? '<span class="book-seal">已读完</span>' : '';
-      const progHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
-      return `<div class="book-card shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}${isMultiSel ? ' is-multi-sel' : ''}" data-book-id="${esc(b.id)}" onclick="toggleShelfBook(this.dataset.bookId, event)">
-        <div class="book-cover">
-          ${checkSvg}
-          ${coverHtml}
-          ${sealHtml}
-          ${progHtml}
-        </div>
-        <div class="book-title">${esc(b.name)}</div>
-        <div class="book-author">${esc(b.author || (b.isLocal ? '本地书籍' : '在线书源'))}</div>
-      </div>`;
-    }).join('');
-  }
+        ${coverHtml}
+        ${sealHtml}
+        ${pillsHtml}
+        ${progHtml}
+      </div>
+      <div class="book-title">${esc(b.name)}</div>
+      <div class="book-author">${esc(b.author || (b.isLocal ? '本地书籍' : '在线书源'))}</div>
+    </div>`;
+  }).join('');
 
   updateShelfBatchBar();
 
@@ -1968,11 +2004,8 @@ function toggleShelfMultiMode(forceOff) {
   } else {
     S.shelfSelectedIds = [];
   }
-  const btn = document.getElementById('shelfMultiBtn');
-  if (btn) {
-    btn.classList.toggle('is-active', next);
-    btn.textContent = next ? '完成' : '多选';
-  }
+  const lbl = document.getElementById('shelfMoreMultiLbl');
+  if (lbl) lbl.textContent = next ? '退出多选' : '多选管理';
   renderShelf();
 }
 
@@ -2020,11 +2053,21 @@ function updateShelfBatchBar() {
   const cntEl = document.getElementById('shelfBatchCount');
   if (cntEl) cntEl.textContent = `已选 ${count} 本`;
   const running = isLegadoLocked();
+  const selSet = new Set(S.shelfSelectedIds);
+  const hasOnline = S.shelf.some(b => selSet.has(b.id) && !b.isLocal);
   const delBtn = document.getElementById('batchDeleteBooksBtn');
   const expBookBtn = document.getElementById('batchExportBooksBtn');
   const expNoteBtn = document.getElementById('batchExportNotesBtn');
+  const pinBtn = document.getElementById('batchPinBooksBtn');
+  const unpinBtn = document.getElementById('batchUnpinBooksBtn');
+  const grpBtn = document.getElementById('batchGroupBooksBtn');
+  const swBtn = document.getElementById('batchSwitchBooksBtn');
   if (expBookBtn) expBookBtn.disabled = count === 0;
   if (expNoteBtn) expNoteBtn.disabled = count === 0;
+  if (pinBtn) pinBtn.disabled = count === 0 || running;
+  if (unpinBtn) unpinBtn.disabled = count === 0 || running;
+  if (grpBtn) grpBtn.disabled = count === 0 || running;
+  if (swBtn) swBtn.disabled = !hasOnline || running;
   if (delBtn) {
     delBtn.disabled = count === 0 || running;
     delBtn.title = running ? '开源阅读运行中，已锁定批量移除' : '从书架批量移除所选书籍';
@@ -2072,12 +2115,12 @@ function batchExportShelfNotes() {
 function batchDeleteShelfBooks() {
   const ids = S.shelfSelectedIds.slice();
   if (!ids.length || isLegadoLocked()) return;
-  openConfirm('批量移除书籍', `确定从书架移除所选 ${ids.length} 本书籍吗？将同时清理对应阅读进度、标注和本地文件。`, `移除 (${ids.length})`, true, async () => {
+  openConfirm('从书架移除书籍', `确定将所选 ${ids.length} 本书籍移出书架吗？默认与开源阅读一致，保留本地原书、阅读进度与笔记。`, `移出 (${ids.length})`, true, async (purge) => {
     try {
       const r = await fetch('/api/shelf/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'delete', ids })
+        body: JSON.stringify({ action: 'delete', ids, purge: !!purge })
       });
       if (r.status === 401) { showAuthGate(); return; }
       const d = await r.json().catch(() => ({}));
@@ -2086,15 +2129,15 @@ function batchDeleteShelfBooks() {
       S.shelf = S.shelf.filter(b => !removedSet.has(b.id));
       S.shelfSelectedIds = [];
       S.shelfMultiMode = false;
-      const btn = document.getElementById('shelfMultiBtn');
-      if (btn) { btn.classList.remove('is-active'); btn.textContent = '多选'; }
-      renderShelf();
+      const lbl = document.getElementById('shelfMoreMultiLbl');
+      if (lbl) lbl.textContent = '多选管理';
+      loadBooks();
       refreshStatus();
-      toast(`已移除 ${d.deleted || ids.length} 本书籍`, 'ok');
+      toast(purge ? `已移出并彻底清理 ${d.deleted || ids.length} 本书籍` : `已从书架移出 ${d.deleted || ids.length} 本书籍（进度与原书已保留）`, 'ok');
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, { label: '同时彻底删除本地原书、阅读进度与笔记', checked: false });
 }
 
 function toggleShelfBook(bookId, ev) {
@@ -2113,10 +2156,9 @@ function toggleShelfBook(bookId, ev) {
     return;
   }
 
-  const isList = S.shelfView === 'list';
   const prevIdx = S.shelfSelectedId ? pageItems.findIndex(x => x.id === S.shelfSelectedId) : -1;
-  const cols = isList ? 1 : getShelfGridCols();
-  const sameRow = !isList && prevIdx >= 0 && Math.floor(prevIdx / cols) === Math.floor(selIdx / cols);
+  const cols = getShelfGridCols();
+  const sameRow = prevIdx >= 0 && Math.floor(prevIdx / cols) === Math.floor(selIdx / cols);
 
   S.shelfSelectedId = b.id;
   S.shelfEditingId = null;
@@ -2143,24 +2185,21 @@ function insertShelfMezzanine(pageItems, selIdx, smoothScroll) {
   const oldMezz = grid.querySelector('.shelf-mezz');
   if (oldMezz) oldMezz.remove();
 
-  const isList = S.shelfView === 'list';
-  const cols = isList ? 1 : getShelfGridCols();
-  const rowEndIdx = isList
-    ? selIdx
-    : Math.min(pageItems.length - 1, (Math.floor(selIdx / cols) + 1) * cols - 1);
+  const cols = getShelfGridCols();
+  const rowEndIdx = Math.min(pageItems.length - 1, (Math.floor(selIdx / cols) + 1) * cols - 1);
   const items = grid.querySelectorAll('.shelf-item');
   const anchor = items[rowEndIdx];
   if (!anchor) return;
 
   const mezz = document.createElement('div');
-  mezz.className = 'shelf-mezz' + (isList ? ' is-list-mezz' : '');
+  mezz.className = 'shelf-mezz';
   mezz.id = 'shelfMezz';
   mezz.addEventListener('click', (e) => e.stopPropagation());
   mezz.innerHTML = buildShelfMezzHtml(pageItems[selIdx]);
   anchor.insertAdjacentElement('afterend', mezz);
 
   requestAnimationFrame(() => {
-    if (!isList) updateShelfMezzArrow();
+    updateShelfMezzArrow();
     if (smoothScroll) {
       const rect = mezz.getBoundingClientRect();
       if (rect.bottom > window.innerHeight - 64 || rect.top < 16) {
@@ -2171,7 +2210,6 @@ function insertShelfMezzanine(pageItems, selIdx, smoothScroll) {
 }
 
 function updateShelfMezzArrow() {
-  if (S.shelfView === 'list') return;
   const grid = document.getElementById('shelfGrid');
   const mezz = document.getElementById('shelfMezz');
   if (!grid || !mezz || !S.shelfSelectedId) return;
@@ -2185,6 +2223,7 @@ function updateShelfMezzArrow() {
 }
 
 function closeShelfMezzanine() {
+  if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   S.shelfSelectedId = null;
   S.shelfEditingId = null;
   S.shelfAnnBookId = null;
@@ -2218,6 +2257,7 @@ function buildShelfMezzHtml(b) {
 
   if (isEditing) {
     const clearSvg = '<svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    const canResetCover = b.hasCover || !b.isLocal;
     return `<div class="mezz-edit-form">
       <div class="mezz-edit-field">
         <label for="renameInput">书名</label>
@@ -2233,6 +2273,13 @@ function buildShelfMezzHtml(b) {
           <button type="button" class="input-clear${b.author ? ' is-visible' : ''}" id="authorClearBtn" title="清空作者" onclick="clearField('authorInput','authorClearBtn')">${clearSvg}</button>
         </div>
       </div>
+      <div class="mezz-edit-field">
+        <label>封面</label>
+        <div class="mezz-edit-cover-acts">
+          <button type="button" class="btn btn-soft btn-xs" data-lock-title="更换封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()">更换封面</button>
+          ${canResetCover ? `<button type="button" class="btn btn-soft btn-xs" data-lock-title="恢复原封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="恢复原封面"'} onclick="resetShelfBookCover('${esc(b.id)}')">恢复原封面</button>` : ''}
+        </div>
+      </div>
       <div class="mezz-edit-btns">
         <button class="btn btn-soft btn-xs" onclick="cancelBookRename()">取消</button>
         <button class="btn btn-xs" id="renameSaveBtn" ${locked ? 'disabled' : ''} onclick="saveBookRename()">${locked ? `${ICON_LOCK_XS}<span>已锁定</span>` : '保存'}</button>
@@ -2242,20 +2289,24 @@ function buildShelfMezzHtml(b) {
     ${quoteHtml}`;
   }
 
+  const pinBadge = b.pinned ? '<span class="src-badge is-pinned">置顶</span>' : '';
+  const unreadBadge = b.unreadChapters > 0 ? `<span class="src-badge is-unread">+${b.unreadChapters} 新章</span>` : '';
   const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}">${b.isLocal ? '本地' : '在线'}</span>`;
   const finMezzBadge = b.finished ? '<span class="src-badge is-finished">已读完</span>' : '';
+  const groupChips = (Array.isArray(b.groupIds) ? b.groupIds : []).map(gid => {
+    const g = (S.shelfGroups || []).find(x => x.id === gid);
+    return g ? `<button type="button" class="chip sm mezz-group-chip" title="点击调整分组" onclick="openBookGroupsModal(['${esc(b.id)}'])">${esc(g.name)}</button>` : '';
+  }).join('');
   const annBadge = b.annotationsCount > 0 ? `<span class="chip sm" style="cursor:pointer" onclick="toggleShelfAnnotations('${esc(b.id)}')">${b.annotationsCount} 条标注</span>` : '';
-  const dlHtml = b.hasLocalFile
-    ? `<a class="mezz-ic-btn" href="/api/shelf/download?id=${encodeURIComponent(b.id)}" title="下载原书"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></a>`
-    : '';
   const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看划线与笔记" onclick="toggleShelfAnnotations('${esc(b.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg></button>`;
-  const coverBtnHtml = `<button class="mezz-ic-btn" data-lock-title="更换封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()"><svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></button>`;
-  const editBtnHtml = `<button class="mezz-ic-btn" data-lock-title="编辑书名与作者" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="编辑书名与作者"'} onclick="startBookRename()"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>`;
-  const delBtnHtml = `<button class="mezz-ic-btn del" data-lock-title="从书架移除" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="从书架移除"'} onclick="confirmDeleteShelfBook()"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>`;
+  const pinBtnTitle = b.pinned ? '取消置顶' : '置顶书籍';
+  const pinBtnHtml = `<button class="mezz-ic-btn${b.pinned ? ' is-on' : ''}" data-lock-title="${pinBtnTitle}" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : `title="${pinBtnTitle}"`} onclick="toggleBookPinned('${esc(b.id)}', ${!b.pinned})"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button>`;
+  const grpBtnHtml = `<button class="mezz-ic-btn" data-lock-title="调整分组" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="调整分组"'} onclick="openBookGroupsModal(['${esc(b.id)}'])"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></button>`;
+  const moreBtnHtml = `<button type="button" class="mezz-ic-btn" id="shelfMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfBookMoreMenu(event, '${esc(b.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg></button>`;
 
   return `<div class="mezz-eyebrow">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${badgeHtml}${finMezzBadge}${annBadge}</div>
-      <div class="mezz-actions">${annBtnHtml}${dlHtml}${coverBtnHtml}${editBtnHtml}${delBtnHtml}</div>
+      <div class="mezz-badges">${pinBadge}${unreadBadge}${badgeHtml}${finMezzBadge}${groupChips}${annBadge}</div>
+      <div class="mezz-actions">${annBtnHtml}${pinBtnHtml}${grpBtnHtml}${moreBtnHtml}</div>
     </div>
     <div class="mezz-title">${esc(b.name || '-')}</div>
     <div class="mezz-author">${esc(b.author || '未知作者')}</div>
@@ -2389,6 +2440,7 @@ function clearField(inputId, btnId) {
 
 function startBookRename() {
   if (!S.shelfSelectedId || isLegadoLocked()) return;
+  if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   S.shelfEditingId = S.shelfSelectedId;
   const mezz = document.getElementById('shelfMezz');
   const b = S.shelf.find(x => x.id === S.shelfSelectedId);
@@ -2551,21 +2603,20 @@ function confirmDeleteShelfBook() {
   const b = S.shelf.find(x => x.id === S.shelfSelectedId);
   if (!b) return;
   const bookId = b.id;
-  const hint = b.isLocal ? '将同时清理本地电子书文件与阅读进度。' : '将从书架及阅读进度中移除。';
-  openConfirm('从书架移除', `确定移除「${b.name || '此书'}」吗？${hint}`, '移除', true, async () => {
+  openConfirm('从书架移除', `确定将「${b.name || '此书'}」移出书架吗？默认与开源阅读一致，保留本地原书、阅读进度与笔记。`, '移出', true, async (purge) => {
     try {
-      const r = await fetch('/api/shelf?id=' + encodeURIComponent(bookId), { method: 'DELETE' });
+      const r = await fetch('/api/shelf?id=' + encodeURIComponent(bookId) + (purge ? '&purge=1' : ''), { method: 'DELETE' });
       const d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || '移除失败');
       closeShelfMezzanine();
       S.shelf = S.shelf.filter(x => x.id !== bookId);
-      toast('已从书架移除', 'ok');
-      renderShelf();
+      toast(purge ? '已移出书架并彻底清理相关文件' : '已移出书架（进度与原书已保留）', 'ok');
+      loadBooks();
       refreshStatus();
     } catch (e) {
       toast(e.message, 'err');
     }
-  });
+  }, { label: '同时彻底删除本地原书、阅读进度与笔记', checked: false });
 }
 
 async function loadBooks() {
@@ -2578,6 +2629,11 @@ async function loadBooks() {
     if (shelfResp.status === 401) { showAuthGate(); return; }
     const sd = await shelfResp.json();
     S.shelf = sd.items || [];
+    S.shelfGroups = Array.isArray(sd.groups) ? sd.groups : [];
+    S.shelfSupports040 = !!sd.supports040;
+    if (S.shelfGroupId && !S.shelfGroups.some(g => g.id === S.shelfGroupId)) {
+      S.shelfGroupId = '';
+    }
     if (S.shelfSelectedIds.length) {
       const existingIds = new Set(S.shelf.map(b => b.id));
       S.shelfSelectedIds = S.shelfSelectedIds.filter(id => existingIds.has(id));
@@ -2816,10 +2872,10 @@ function deleteBook(idx) {
 }
 
 /* Sources & Pagination */
-function pickSourceFile(mode) {
-  S.srcMode = mode;
-  document.getElementById('srcImportMenu').classList.remove('is-open');
-  document.getElementById('srcInput').click();
+function pickSourceFile() {
+  S.srcMode = 'merge';
+  document.getElementById('srcImportMenu')?.classList.remove('is-open');
+  document.getElementById('srcInput')?.click();
 }
 function syncSourceGroupSelect() {
   const wrap = document.getElementById('srcGroupFilter');
@@ -2873,14 +2929,11 @@ function onSourcePageSizeChange(val) {
 }
 
 function updateSourceCountText() {
-  const el = document.getElementById('srcListCount');
-  if (!el) return;
-  if (!S.sources.length) {
-    el.textContent = '';
-    return;
-  }
   const en = S.sources.filter(x => x.enabled).length;
-  el.textContent = `(${en}/${S.sources.length})`;
+  const tabEl = document.getElementById('srcTabCount');
+  if (tabEl) tabEl.textContent = S.sources.length ? `${en}/${S.sources.length}` : '0';
+  const el = document.getElementById('srcListCount');
+  if (el) el.textContent = S.sources.length ? `(${en}/${S.sources.length})` : '';
 }
 
 function updateSourceSizeWarning(msg) {
@@ -2895,17 +2948,69 @@ function updateSourceSizeWarning(msg) {
   }
 }
 
-async function loadSources() {
-  const r = await fetch('/api/sources', { cache: 'no-store' }).catch(() => null);
-  if (!r) return;
-  if (r.status === 401) { showAuthGate(); return; }
-  const d = await r.json();
-  S.sources = d.items || [];
-  updateSourceSizeWarning(d.sizeWarning || '');
-  updateSourceCountText();
-  setCSelectValue('srcPageSize', String(S.srcPageSize));
-  syncSourceGroupSelect();
-  renderSources();
+async function loadSources(showToast) {
+  if (S.sourcesLoading) return;
+  S.sourcesLoading = true;
+  const refBtn = document.getElementById('srcRefreshBtn');
+  if (refBtn) {
+    refBtn.disabled = true;
+    refBtn.classList.add('is-spinning');
+  }
+  try {
+    const r = await fetch('/api/sources', { cache: 'no-store' }).catch(() => null);
+    if (!r) return;
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      if (showToast) toast(d.error || '读取书源失败', 'err');
+      return;
+    }
+    S.sources = Array.isArray(d.items) ? d.items : [];
+    S.sourcesBacking = d.backing || '';
+    S.sourcesHasInboxFile = !!d.hasInboxFile;
+    S.sourcesLocked = !!d.locked;
+
+    const noteEl = document.getElementById('srcBackingNote');
+    if (noteEl) {
+      if (d.backing === 'worker' || d.backing === 'cache') {
+        noteEl.textContent = '已同步开源阅读真实书源库：支持新增合并与启停，开源阅读暂不支持删除已入库书源。';
+        noteEl.style.display = 'block';
+      } else if (d.backing === 'inbox' && S.sources.length > 0) {
+        noteEl.textContent = '当前读取 inbox/sources.json 暂存文件；导入或启停将同步入库开源阅读。';
+        noteEl.style.display = 'block';
+      } else {
+        noteEl.textContent = '';
+        noteEl.style.display = 'none';
+      }
+    }
+    const expBtn = document.getElementById('srcExportBtn');
+    if (expBtn) {
+      const canExport = !!d.hasInboxFile || (d.backing === 'inbox' && S.sources.length > 0);
+      expBtn.style.display = canExport ? 'inline-flex' : 'none';
+    }
+
+    updateSourceSizeWarning(d.sizeWarning || '');
+    updateSourceCountText();
+    setCSelectValue('srcPageSize', String(S.srcPageSize));
+    syncSourceGroupSelect();
+    renderSources();
+    syncSourcesRunningUI(isLegadoLocked());
+
+    if (d.backing === 'worker' && typeof bsSyncFromManageSources === 'function') {
+      bsSyncFromManageSources(S.sources);
+    }
+    if (showToast) {
+      const en = S.sources.filter(x => x.enabled).length;
+      toast(`已刷新书源（${en}/${S.sources.length} 条启用）`, 'ok');
+    }
+  } finally {
+    S.sourcesLoading = false;
+    if (refBtn) {
+      refBtn.disabled = isLegadoLocked();
+      refBtn.classList.remove('is-spinning');
+    }
+  }
 }
 
 function getFilteredSources() {
@@ -2927,12 +3032,12 @@ function renderSources() {
   const box = document.getElementById('sourcesList');
   const pager = document.getElementById('srcPager');
   const batchWrap = document.getElementById('srcBatchWrap');
+  const locked = isLegadoLocked();
   if (batchWrap) {
     if (list.length > 0) {
       batchWrap.style.display = 'block';
       document.getElementById('srcBatchEnLbl').textContent = `全部启用 (${list.length} 条)`;
       document.getElementById('srcBatchDisLbl').textContent = `全部禁用 (${list.length} 条)`;
-      document.getElementById('srcBatchDelLbl').textContent = `删除当前筛选 (${list.length} 条)`;
     } else {
       batchWrap.style.display = 'none';
       document.getElementById('srcBatchMenu').classList.remove('is-open');
@@ -2940,7 +3045,7 @@ function renderSources() {
   }
 
   if (!list.length) {
-    box.innerHTML = `<div class="empty">${S.sources.length ? '没有符合筛选条件的书源' : '暂无书源'}</div>`;
+    box.innerHTML = `<div class="empty">${S.sources.length ? '没有符合筛选条件的书源' : '暂无已入库书源，可点击右上角「+」导入'}</div>`;
     pager.style.display = 'none';
     return;
   }
@@ -2957,23 +3062,22 @@ function renderSources() {
 
   box.innerHTML = slice.map(it => {
     const subParts = [];
-    if (it.url) subParts.push(it.url);
+    const linkTxt = it.url || it.source || '';
+    if (linkTxt) subParts.push(linkTxt);
     if (it.comment) subParts.push(it.comment);
     const subText = subParts.join(' · ') || '无链接';
+    const swTitle = locked ? '开源阅读运行中，已锁定' : (it.enabled ? '已启用，点击禁用' : '已禁用，点击启用');
     return `<div class="src-row">
       <div class="src-main">
         <div class="src-top">
-          <div class="list-name">${esc(it.name || it.url)}</div>
+          <div class="list-name">${esc(it.name || linkTxt)}</div>
           ${it.group ? `<span class="chip sm">${esc(it.group)}</span>` : ''}
           ${it.hasReview ? '<span class="chip sm">章评</span>' : ''}
         </div>
         <div class="src-sub" onclick="copySourceUrl(${it.index})" title="${esc(subText)}">${esc(subText)}</div>
       </div>
       <div class="row-actions">
-        <button class="switch${it.enabled ? ' is-on' : ''}" role="switch" aria-checked="${it.enabled ? 'true' : 'false'}" title="${it.enabled ? '已启用，点击禁用' : '已禁用，点击启用'}" onclick="toggleSourceEnabled(${it.index})"></button>
-        <button class="mini-btn del" title="删除书源" onclick="deleteSource(${it.index})">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-        </button>
+        <button class="switch${it.enabled ? ' is-on' : ''}" role="switch" aria-checked="${it.enabled ? 'true' : 'false'}" ${locked ? 'disabled' : ''} title="${swTitle}" onclick="toggleSourceEnabled(${it.index})"></button>
       </div>
     </div>`;
   }).join('');
@@ -2981,27 +3085,22 @@ function renderSources() {
 
 function copySourceUrl(index) {
   const it = S.sources.find(x => x.index === index);
-  if (!it || !it.url) return;
-  copyText(it.url, '已复制书源链接');
+  const linkTxt = it && (it.url || it.source);
+  if (!linkTxt) return;
+  copyText(linkTxt, '已复制书源链接');
 }
 
-function formatSourceImportToast(d, mode) {
+function formatSourceImportToast(d) {
   const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
   if (d.autoImported) {
-    if (mode === 'replace') {
-      return {
-        msg: `已覆盖保存并入库开源阅读（${d.total} 条；开源阅读原有旧书源不会被自动删除）`,
-        kind: d.sizeWarning ? 'warn' : 'ok',
-      };
-    }
     return {
-      msg: `已保存并自动入库开源阅读（共 ${d.total} 条，新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`,
+      msg: `已合并保存并入库开源阅读（新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`,
       kind: d.sizeWarning ? 'warn' : 'ok',
     };
   }
   const reason = d.fallbackReason || '请在开源阅读「搜书 → 书源管理 → 导入书源」手动导入';
   return {
-    msg: `已保存 ${d.total} 条${skipTxt}，${reason}`,
+    msg: `已暂存 ${d.total} 条${skipTxt}，${reason}`,
     kind: 'warn',
   };
 }
@@ -3016,6 +3115,7 @@ async function syncSourcesToLegado() {
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '同步失败');
     if (d.autoImported) {
+      if (typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
       const wi = d.workerImport || {};
       const stats = [];
       if (wi.importedCount > 0) stats.push(`新增 ${wi.importedCount}`);
@@ -3034,6 +3134,10 @@ async function syncSourcesToLegado() {
 }
 
 async function toggleSourceEnabled(index) {
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再启停书源', 'warn');
+    return;
+  }
   const it = S.sources.find(x => x.index === index);
   if (!it) return;
   const nextEnabled = !it.enabled;
@@ -3041,21 +3145,35 @@ async function toggleSourceEnabled(index) {
     const r = await fetch('/api/sources', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ index: it.index, url: it.url, enabled: nextEnabled })
+      body: JSON.stringify({
+        source: it.source || '',
+        index: it.index,
+        url: it.url || '',
+        enabled: nextEnabled,
+      })
     });
     if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '切换失败');
+    }
     it.enabled = nextEnabled;
-    if (d.autoImported) {
-      toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用') + '，已同步到开源阅读', 'ok');
+    if (d.backing === 'worker' || d.autoImported) {
+      if ((d.backing === 'worker' || S.sourcesBacking === 'worker') && typeof bsSyncFromManageSources === 'function') {
+        bsSyncFromManageSources(S.sources);
+      } else if (typeof bsInvalidateSearchSources === 'function') {
+        bsInvalidateSearchSources();
+      }
+      toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用'), 'ok');
     } else if (d.fallbackReason) {
-      toast((it.name || '书源') + (nextEnabled ? ' 已启用（仅写入 sources.json）：' : ' 已禁用（仅写入 sources.json）：') + d.fallbackReason, 'warn');
+      toast((it.name || '书源') + (nextEnabled ? ' 已启用（仅写入暂存文件）：' : ' 已禁用（仅写入暂存文件）：') + d.fallbackReason, 'warn');
     } else {
       toast((it.name || '书源') + (nextEnabled ? ' 已启用' : ' 已禁用'), 'ok');
     }
     updateSourceCountText();
     renderSources();
+    refreshStatus();
   } catch (e) {
     toast(e.message, 'err');
   }
@@ -3066,12 +3184,13 @@ async function handleSourceFile(files) {
   S.isBusy = true;
   try {
     const fd = new FormData(); fd.append('file', files[0]);
-    const r = await fetch('/api/sources?mode=' + S.srcMode, { method: 'POST', body: fd });
+    const r = await fetch('/api/sources?mode=merge', { method: 'POST', body: fd });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
-    const fb = formatSourceImportToast(d, d.mode || S.srcMode);
+    const fb = formatSourceImportToast(d);
     toast(fb.msg, fb.kind);
+    if (d.autoImported && typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
     updateSourceSizeWarning(d.sizeWarning || '');
     S.srcPage = 1;
     loadSources(); refreshStatus();
@@ -3079,32 +3198,10 @@ async function handleSourceFile(files) {
   finally { S.isBusy = false; document.getElementById('srcInput').value = ''; }
 }
 
-function deleteSource(index) {
-  const it = S.sources.find(x => x.index === index);
-  if (!it) return;
-  const label = it.name || it.url || ('#' + index);
-  openConfirm('删除书源', `确定从 sources.json 中移除「${label}」吗？（不会自动删除开源阅读内部已导入的旧书源）`, '删除', true, async () => {
-    const qs = it.url ? ('url=' + encodeURIComponent(it.url)) : ('index=' + it.index);
-    const r = await fetch('/api/sources?' + qs, { method: 'DELETE' });
-    if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json();
-    if (d.ok) {
-      toast('已从 sources.json 移除（开源阅读内已导入书源需手动清理）');
-      loadSources(); refreshStatus();
-    } else toast(d.error || '删除失败', 'err');
-  });
-}
-
 function openSrcTextModal() {
-  document.getElementById('srcImportMenu').classList.remove('is-open');
-  setSrcTextMode('merge', 0);
+  document.getElementById('srcImportMenu')?.classList.remove('is-open');
   openModal('srcTextModal');
   setTimeout(() => document.getElementById('srcTextInput')?.focus(), 80);
-}
-function setSrcTextMode(mode, idx) {
-  S.srcTextMode = mode;
-  document.getElementById('srcTextSegInd').style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('#srcTextModeSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
 }
 async function submitSrcTextImport() {
   if (S.isBusy) return;
@@ -3116,7 +3213,7 @@ async function submitSrcTextImport() {
   S.isBusy = true;
   try {
     const isUrl = /^https?:\/\/\S+$/i.test(val);
-    const payload = isUrl ? { url: val, mode: S.srcTextMode } : { rawJson: val, mode: S.srcTextMode };
+    const payload = isUrl ? { url: val, mode: 'merge' } : { rawJson: val, mode: 'merge' };
     const r = await fetch('/api/sources', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3127,8 +3224,9 @@ async function submitSrcTextImport() {
     if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
     closeModal('srcTextModal');
     document.getElementById('srcTextInput').value = '';
-    const fb = formatSourceImportToast(d, d.mode || S.srcTextMode);
+    const fb = formatSourceImportToast(d);
     toast(fb.msg, fb.kind);
+    if (d.autoImported && typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
     updateSourceSizeWarning(d.sizeWarning || '');
     S.srcPage = 1;
     loadSources(); refreshStatus();
@@ -3142,31 +3240,44 @@ async function submitSrcTextImport() {
 }
 
 async function runSourceBatch(action) {
-  document.getElementById('srcBatchMenu').classList.remove('is-open');
+  document.getElementById('srcBatchMenu')?.classList.remove('is-open');
+  if (action !== 'enable' && action !== 'disable') return;
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再启停书源', 'warn');
+    return;
+  }
   const list = getFilteredSources();
   if (!list.length || S.isBusy) return;
-  const indices = list.map(x => x.index);
+  const wantEnabled = action === 'enable';
+  const targets = list.filter(x => !!x.enabled !== wantEnabled);
+  if (!targets.length) {
+    toast(wantEnabled ? '当前筛选的书源均已启用' : '当前筛选的书源均已禁用', 'ok');
+    return;
+  }
+  const sources = targets.map(x => x.source || x.url || '').filter(Boolean);
+  const indices = targets.map(x => x.index);
   S.isBusy = true;
   try {
     const r = await fetch('/api/sources/batch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action, indices })
+      body: JSON.stringify({ action, sources, indices })
     });
     if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || '批量操作失败');
-    if (action === 'delete') {
-      toast(`已从 sources.json 移除 ${d.affected} 条书源（开源阅读内已导入书源需手动清理）`, 'ok');
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '批量操作失败');
+    }
+    const verb = wantEnabled ? '启用' : '禁用';
+    if (d.backing === 'worker' || d.autoImported) {
+      if (typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
+      const failNote = d.failed > 0 ? `，${d.failed} 条失败` : '';
+      toast(`已批量${verb} ${d.affected} 条书源${failNote}`, d.failed > 0 ? 'warn' : 'ok');
+    } else if (d.fallbackReason) {
+      toast(`已批量${verb} ${d.affected} 条（仅写入暂存文件）：${d.fallbackReason}`, 'warn');
     } else {
-      const verb = action === 'enable' ? '启用' : '禁用';
-      if (d.autoImported) {
-        toast(`已批量${verb} ${d.affected} 条书源，并同步到开源阅读`, 'ok');
-      } else if (d.fallbackReason) {
-        toast(`已批量${verb} ${d.affected} 条（仅写入 sources.json）：${d.fallbackReason}`, 'warn');
-      } else {
-        toast(`已批量${verb} ${d.affected} 条书源`, 'ok');
-      }
+      toast(`已批量${verb} ${d.affected} 条书源`, 'ok');
     }
     loadSources(); refreshStatus();
   } catch (e) {
@@ -3174,15 +3285,6 @@ async function runSourceBatch(action) {
   } finally {
     S.isBusy = false;
   }
-}
-
-function confirmSourceBatchDelete() {
-  document.getElementById('srcBatchMenu').classList.remove('is-open');
-  const list = getFilteredSources();
-  if (!list.length) return;
-  openConfirm('批量删除书源', `确定从 sources.json 中删除当前筛选出的 ${list.length} 条书源吗？此操作不可撤销，且不会自动删除开源阅读内部已导入的旧书源。`, '确认删除', true, () => {
-    runSourceBatch('delete');
-  });
 }
 
 /* LegadoBox Self-Update */
@@ -3381,6 +3483,19 @@ function handleSelfUpdateFile(file) {
 }
 
 /* Legado Update, Rollback, Wallpapers, Fonts */
+function setLegadoUpdateNote(text, kind = '') {
+  const el = document.getElementById('upResultNote');
+  if (!el) return;
+  el.className = 'up-result-note';
+  if (!text) {
+    el.textContent = '';
+    return;
+  }
+  el.textContent = text;
+  el.classList.add('is-open');
+  if (kind === 'ok') el.classList.add('is-ok');
+  else if (kind === 'err') el.classList.add('is-err');
+}
 async function handleUpdateFile(files) {
   if (!files?.length || S.isBusy) return;
   if (isLegadoLocked()) {
@@ -3388,14 +3503,47 @@ async function handleUpdateFile(files) {
     document.getElementById('upInput').value = '';
     return;
   }
+  const fmtVer = (v) => (v && v !== 'none' && v !== 'unknown') ? ('v' + String(v).replace(/^v/i, '')) : v;
+  const prevVer = (S.status?.legadoVersion || '').trim();
+  setLegadoUpdateNote('');
   S.isBusy = true;
+  S.legadoUpdating = true;
+  syncRunningLockUI(isLegadoLocked());
   try {
-    toast('开始上传并校验安装包…');
-    const d = await xhrPost('/api/update', files[0], 'upProgWrap', 'upProgName', 'upProgPct', 'upProgBar');
-    toast(`更新成功：${d.oldVersion} → ${d.newVersion}`, 'ok');
-    refreshStatus();
-  } catch (e) { toast(e.message, 'err'); }
-  finally { S.isBusy = false; document.getElementById('upInput').value = ''; }
+    toast('正在上传安装包…');
+    const d = await xhrPost('/api/update', files[0], 'upProgWrap', 'upProgName', 'upProgPct', 'upProgBar', {
+      trackId: 'upProgTrack',
+      parsingText: '正在解压校验并替换安装…',
+      parsingLabel: '安装中…'
+    });
+    const msg = (d.oldVersion && d.oldVersion !== 'none')
+      ? `更新完成：${fmtVer(d.oldVersion)} → ${fmtVer(d.newVersion)}（旧程序已轻量备份）`
+      : `安装完成：${fmtVer(d.newVersion)}`;
+    toast(msg, 'ok', 4200);
+    setLegadoUpdateNote(msg, 'ok');
+    await refreshStatus();
+  } catch (e) {
+    if (e?.message === '网络连接中断') {
+      await refreshStatus();
+      const curVer = (S.status?.legadoVersion || '').trim();
+      if (curVer && curVer !== prevVer) {
+        const msg = (prevVer && prevVer !== 'none')
+          ? `更新完成：${fmtVer(prevVer)} → ${fmtVer(curVer)}（旧程序已轻量备份）`
+          : `安装完成：${fmtVer(curVer)}`;
+        toast(msg, 'ok', 4200);
+        setLegadoUpdateNote(msg, 'ok');
+        return;
+      }
+    }
+    const errMsg = e?.message || '更新失败';
+    toast(errMsg, 'err');
+    setLegadoUpdateNote('更新失败：' + errMsg, 'err');
+  } finally {
+    S.legadoUpdating = false;
+    S.isBusy = false;
+    document.getElementById('upInput').value = '';
+    syncRunningLockUI(isLegadoLocked());
+  }
 }
 function confirmRollback() {
   const bk = getCSelectValue('backupSelect');
@@ -3403,9 +3551,98 @@ function confirmRollback() {
   openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。`, '确认回退', false, async () => {
     const r = await fetch('/api/rollback?backup=' + encodeURIComponent(bk), { method: 'POST' });
     const d = await r.json();
-    if (d.ok) { toast(d.message, 'ok'); refreshStatus(); }
-    else toast(d.error || '回退失败', 'err');
+    if (d.ok) {
+      toast(d.message, 'ok', 4200);
+      setLegadoUpdateNote(d.message, 'ok');
+      refreshStatus();
+    } else toast(d.error || '回退失败', 'err');
   });
+}
+
+function renderWallpaperSettingsUI() {
+  const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
+  const modeChip = document.getElementById('wpModeChip');
+  if (modeChip) {
+    if (cfg.mode === 0) modeChip.textContent = '系统壁纸';
+    else if (cfg.mode === 1) modeChip.textContent = '书籍封面';
+    else modeChip.textContent = cfg.rotate ? '自定义 · 轮换' : '自定义 · 固定';
+    modeChip.style.display = (S.wallpapers.length > 0 || cfg.mode !== 0 || cfg.rotate) ? 'inline-flex' : 'none';
+  }
+
+  const order = [2, 0, 1];
+  const idx = Math.max(0, order.indexOf(cfg.mode));
+  const ind = document.getElementById('wpModeInd');
+  if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#wpModeSeg button').forEach(btn => {
+    btn.classList.toggle('active', Number(btn.dataset.wpMode) === cfg.mode);
+    btn.disabled = !!S.wpSaving;
+  });
+
+  const ctx = document.getElementById('wpContextRow');
+  if (ctx) {
+    if (cfg.mode === 2) {
+      const on = !!cfg.rotate;
+      ctx.innerHTML = `<div style="min-width:0">
+          <span class="wp-ctx-title">每次休眠自动轮换</span>
+          <span class="wp-ctx-sub">${on ? '已开启' : '固定单张'}</span>
+        </div>
+        <button type="button" class="switch${on ? ' is-on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" ${S.wpSaving ? 'disabled' : ''} title="${on ? '关闭轮换，改为固定单张' : '开启每次休眠轮换'}" onclick="toggleWallpaperRotate()"></button>`;
+    } else if (cfg.mode === 0) {
+      ctx.innerHTML = `<span class="wp-ctx-note">休眠时显示 Kindle 系统原厂壁纸。</span>`;
+    } else {
+      ctx.innerHTML = `<span class="wp-ctx-note">休眠时自动使用当前在读书籍封面。</span>`;
+    }
+  }
+
+  const foot = document.getElementById('wpFootNote');
+  if (foot) {
+    if (!S.wallpapers.length) {
+      foot.textContent = '点击右上角「+」上传图片后，即可用作自定义休眠壁纸。';
+    } else if (cfg.mode === 2 && cfg.rotate) {
+      foot.textContent = '点图片预览，点右上角图标直接删除；锁屏即生效。';
+    } else if (cfg.mode === 2) {
+      foot.textContent = '点图片预览，点「选用」切换壁纸，点右上角图标直接删除；锁屏即生效。';
+    } else {
+      foot.textContent = '点图片预览，点「选用」切回自定义并应用，点右上角图标直接删除。';
+    }
+  }
+}
+
+function renderWallpapersGrid() {
+  const grid = document.getElementById('wpGrid');
+  if (!grid) return;
+  if (!S.wallpapers.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无自定义壁纸</div>';
+    return;
+  }
+  const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
+  const isCustomFixed = cfg.mode === 2 && !cfg.rotate;
+  const isCustomRotate = cfg.mode === 2 && !!cfg.rotate;
+  const dimmedCls = cfg.mode !== 2 ? ' is-dimmed' : '';
+
+  grid.innerHTML = S.wallpapers.map((it, idx) => {
+    const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
+    const isCurrent = isCustomFixed && (it.active || (cfg.name && it.name.toLowerCase() === cfg.name.toLowerCase()));
+    let badgeHtml = '';
+    if (isCurrent) {
+      badgeHtml = '<span class="wp-active-badge">使用中</span>';
+    } else if (isCustomRotate) {
+      badgeHtml = '<span class="wp-rotate-badge">轮换</span>';
+    }
+    const shortName = it.name.replace(/\.[^.]+$/, '');
+    const pickHtml = (!isCustomRotate && !isCurrent)
+      ? `<button type="button" class="wp-item-pick" onclick="event.stopPropagation();selectWallpaper(${idx})">选用</button>`
+      : '';
+    return `<div class="wp-item${isCurrent ? ' is-active' : ''}${dimmedCls}" onclick="previewImg(${idx})" title="${esc(it.name)}">
+      ${badgeHtml}
+      <button type="button" class="wp-del-btn" title="删除壁纸" aria-label="删除壁纸" onclick="event.stopPropagation();deleteWallpaper(${idx})"><svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
+      <img src="${src}" loading="lazy" alt="${esc(it.name)}">
+      <div class="wp-item-bar">
+        <span class="wp-item-name">${esc(shortName)}</span>
+        ${pickHtml}
+      </div>
+    </div>`;
+  }).join('');
 }
 
 async function loadWallpapers() {
@@ -3414,33 +3651,119 @@ async function loadWallpapers() {
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.wallpapers = d.items || [];
-  document.getElementById('wpCount').textContent = S.wallpapers.length + ' 张';
-  restoreAccState('accWp', S.wallpapers.length > 0);
-  const grid = document.getElementById('wpGrid');
-  if (!S.wallpapers.length) {
-    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无自定义壁纸</div>';
-    return;
+  if (d.settings && typeof d.settings.mode === 'number') {
+    S.wpSettings = {
+      mode: d.settings.mode,
+      rotate: !!d.settings.rotate,
+      name: d.settings.name || '',
+    };
+  } else {
+    S.wpSettings = {
+      mode: d.activeName ? 2 : 0,
+      rotate: false,
+      name: d.activeName || '',
+    };
   }
-  grid.innerHTML = S.wallpapers.map((it, idx) => {
-    const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
-    const activeBadge = it.active ? '<span class="wp-active-badge">使用中</span>' : '';
-    return `<div class="wp-item${it.active ? ' is-active' : ''}" onclick="previewImg(${idx})">
-      ${activeBadge}
-      <img src="${src}" loading="lazy" alt="${esc(it.name)}">
-    </div>`;
-  }).join('');
+  document.getElementById('wpCount').textContent = S.wallpapers.length + ' 张';
+  restoreAccState('accWp', S.wallpapers.length > 0 || S.wpSettings.mode !== 0);
+  renderWallpaperSettingsUI();
+  renderWallpapersGrid();
 }
+
+async function patchWallpaperSettings(payload, okMsg) {
+  if (S.wpSaving) return;
+  S.wpSaving = true;
+  renderWallpaperSettingsUI();
+  try {
+    const r = await fetch('/api/wallpapers', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '更新壁纸设置失败');
+    if (d.settings) {
+      S.wpSettings = {
+        mode: d.settings.mode,
+        rotate: !!d.settings.rotate,
+        name: d.settings.name || '',
+      };
+    }
+    const activeName = (S.wpSettings.mode === 2 ? S.wpSettings.name : '') || d.activeName || '';
+    S.wallpapers.forEach(w => {
+      w.active = !!activeName && w.name.toLowerCase() === activeName.toLowerCase();
+    });
+    renderWallpaperSettingsUI();
+    renderWallpapersGrid();
+    if (S.imgIdx >= 0 && document.getElementById('imgModal')?.classList.contains('is-open')) {
+      updateLightboxContent(S.imgIdx);
+    }
+    if (okMsg) toast(okMsg, 'ok');
+  } catch (e) {
+    toast(e.message || '更新壁纸设置失败', 'err');
+  } finally {
+    S.wpSaving = false;
+    renderWallpaperSettingsUI();
+  }
+}
+
+function setWallpaperMode(mode) {
+  const cur = S.wpSettings || { mode: 0, rotate: false, name: '' };
+  if (cur.mode === mode) return;
+  if (mode === 2 && !S.wallpapers.length) {
+    toast('请先上传至少一张自定义壁纸', 'warn');
+  }
+  const labels = { 0: '已切到系统壁纸，锁屏即生效', 1: '已切到书籍封面，锁屏即生效', 2: '已切到自定义壁纸，锁屏即生效' };
+  patchWallpaperSettings({ mode }, labels[mode] || '已更新壁纸模式');
+}
+
+function toggleWallpaperRotate() {
+  const next = !(S.wpSettings && S.wpSettings.rotate);
+  patchWallpaperSettings(
+    { mode: 2, rotate: next },
+    next ? '已开启每次休眠轮换壁纸' : '已关闭轮换，固定使用当前壁纸'
+  );
+}
+
+function selectWallpaper(idx) {
+  const it = S.wallpapers[idx];
+  if (!it) return;
+  patchWallpaperSettings(
+    { mode: 2, rotate: false, name: it.name },
+    '已设为当前休眠壁纸：' + it.name.replace(/\.[^.]+$/, '')
+  );
+}
+
+function setPreviewImgAsActive() {
+  const it = S.wallpapers[S.imgIdx];
+  if (!it) return;
+  const wasRotate = !!(S.wpSettings && S.wpSettings.mode === 2 && S.wpSettings.rotate);
+  const shortName = it.name.replace(/\.[^.]+$/, '');
+  patchWallpaperSettings(
+    { mode: 2, rotate: false, name: it.name },
+    wasRotate ? `已关闭轮换并固定为：${shortName}` : `已设为当前休眠壁纸：${shortName}`
+  );
+}
+
 function updateLightboxContent(idx) {
   const it = S.wallpapers[idx];
   if (!it) return;
   S.imgIdx = idx;
+  const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
+  const isCurrent = cfg.mode === 2 && !cfg.rotate && (it.active || (cfg.name && it.name.toLowerCase() === cfg.name.toLowerCase()));
   const img = document.getElementById('imgModalEl');
   img.src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name);
   img.classList.toggle('is-eink', S.imgEink);
   document.getElementById('imgEinkBtn').className = 'btn btn-xs ' + (S.imgEink ? '' : 'btn-soft');
   document.getElementById('imgMetaName').textContent = it.name;
   document.getElementById('imgMetaSize').textContent = fmtBytes(it.size);
-  document.getElementById('imgActiveChip').style.display = it.active ? 'inline-flex' : 'none';
+  document.getElementById('imgActiveChip').style.display = isCurrent ? 'inline-flex' : 'none';
+  const setBtn = document.getElementById('imgSetActiveBtn');
+  if (setBtn) {
+    setBtn.style.display = isCurrent ? 'none' : 'inline-flex';
+    setBtn.textContent = (cfg.mode === 2 && cfg.rotate) ? '固定为此壁纸' : '设为当前壁纸';
+  }
   const total = S.wallpapers.length;
   const prevBtn = document.getElementById('imgPrevBtn');
   const nextBtn = document.getElementById('imgNextBtn');
@@ -3627,11 +3950,12 @@ function renderFontsList() {
       }
     }
     const roleChip = it.roleHint ? `<span class="chip sm">${esc(it.roleHint)}</span>` : '';
+    const protChip = (it.protected || it.name === 'LXGWWenKai-Regular.ttf') ? '<span class="chip sm warn">启动必需</span>' : '';
     return `<div class="font-row-wrap">
       <div class="list-row">
         <div class="list-main">
           <div class="list-name" title="${esc(it.name)}">${esc(label)}</div>
-          ${roleChip}
+          ${roleChip}${protChip}
         </div>
         <div class="row-actions">
           <span class="list-meta">${fmtBytes(it.size)}</span>
@@ -3716,15 +4040,36 @@ async function handleFontFile(files) {
     document.getElementById('fontInput').value = '';
   }
 }
+function isLegadoVersion040Plus() {
+  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
+  const p = v.split('.').map(n => parseInt(n, 10));
+  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
+  if (p[0] !== 0) return p[0] > 0;
+  return p[1] >= 4;
+}
+
 function deleteFont(idx) {
   const it = S.fonts[idx];
   if (!it) return;
-  openConfirm('删除字体', `删除自装字体「${it.displayName || it.name}」？`, '删除', true, async () => {
-    const r = await fetch('/api/fonts?name=' + encodeURIComponent(it.name), { method: 'DELETE' });
+  const isProtected = !!(it.protected || it.name === 'LXGWWenKai-Regular.ttf');
+  const requireForce = isProtected && isLegadoVersion040Plus();
+  const opt = requireForce
+    ? { label: '我已知晓删除后开源阅读 0.4.0 将无法启动，仍要强制删除', checked: false }
+    : undefined;
+  const desc = requireForce
+    ? `「${it.displayName || it.name}」是开源阅读 0.4.0 启动必需的默认正文字体，确定要删除吗？`
+    : `删除自装字体「${it.displayName || it.name}」？`;
+  openConfirm('删除字体', desc, '删除', true, async (forceChecked) => {
+    if (requireForce && !forceChecked) {
+      toast('请先勾选确认风险后再删除默认正文字体', 'warn');
+      return;
+    }
+    const q = '/api/fonts?name=' + encodeURIComponent(it.name) + (forceChecked ? '&force=1' : '');
+    const r = await fetch(q, { method: 'DELETE' });
     const d = await r.json();
     if (d.ok) { toast('已删除'); loadFonts(); refreshStatus(); }
     else toast(d.error || '删除失败', 'err');
-  });
+  }, opt);
 }
 
 /* Kindle Remote Screenshot (Topbar Trigger + Modal) */
@@ -3970,6 +4315,7 @@ function routeDroppedFiles(files) {
   }
   if (buckets.sources.length) {
     if (S.tab !== 2) switchTab(2);
+    if (S.sourcesMode !== 'sources' && typeof switchSourcesMode === 'function') switchSourcesMode('sources', 0);
     S.srcMode = 'merge';
     handleSourceFile(buckets.sources);
     return;
@@ -4063,11 +4409,13 @@ window.addEventListener('keydown', (e) => {
   const sm = document.getElementById('serviceMenu');
   const sim = document.getElementById('srcImportMenu');
   const sbm = document.getElementById('srcBatchMenu');
+  const shmm = document.getElementById('shelfHeadMoreMenu');
   const fmu = document.getElementById('fmUploadMenu');
   const fmm = document.getElementById('fmMoreMenu');
   const frm = document.getElementById('fileRowMenu');
   const anyCsel = !!document.querySelector('.csel.is-open');
   if (sm.classList.contains('is-open') || sim.classList.contains('is-open') || sbm.classList.contains('is-open')
+    || shmm?.classList.contains('is-open')
     || fmu?.classList.contains('is-open') || fmm?.classList.contains('is-open') || frm?.classList.contains('is-open') || anyCsel) {
     closePopovers();
     return;
@@ -4079,7 +4427,7 @@ window.addEventListener('resize', () => {
   const w = window.innerWidth;
   if (w === S.winWidth) return;
   S.winWidth = w;
-  if (S.tab === 1 && S.shelfSelectedId && !S.shelfEditingId && S.shelfView !== 'list') {
+  if (S.tab === 1 && S.shelfSelectedId && !S.shelfEditingId) {
     const nextCols = getShelfGridCols();
     if (nextCols !== S.shelfCols) {
       renderShelf();
@@ -4112,20 +4460,12 @@ window.addEventListener('online', () => {
   if (S.authenticated) refreshStatus();
 });
 
-const initSort = ['recent', 'name', 'progress'].includes(S.shelfSort) ? S.shelfSort : 'recent';
-S.shelfSort = initSort;
-setCSelectOptions('shelfSort', [
-  { value: 'recent', label: '最近阅读' },
-  { value: 'name', label: '按书名' },
-  { value: 'progress', label: '阅读进度' }
-], initSort, onShelfSortChange);
 setCSelectOptions('shelfPageSize', [
   { value: '12', label: '12 本/页' },
   { value: '18', label: '18 本/页' },
   { value: '24', label: '24 本/页' },
   { value: '0', label: '全部' }
 ], String(S.shelfPageSize), onShelfPageSizeChange);
-syncShelfViewBtn();
 setCSelectOptions('srcPageSize', [
   { value: '10', label: '10 条/页' },
   { value: '20', label: '20 条/页' },

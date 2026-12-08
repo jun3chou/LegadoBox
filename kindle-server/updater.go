@@ -115,22 +115,13 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		oldVersion = "none"
 	}
 
-	// Preserve existing user data into staging before swapping.
+	// Preserve/migrate fonts before moving any directory out of oldKL.
 	var preserved []string
-	if dirExists(oldKL) {
-		if dirExists(filepath.Join(oldKL, "data")) {
-			if err := copyDir(filepath.Join(oldKL, "data"), filepath.Join(newKL, "data")); err != nil {
-				return UpdateResult{}, fmt.Errorf("迁移 data 目录失败: %w", err)
-			}
-			preserved = append(preserved, "data/")
-		}
-		if dirExists(filepath.Join(oldKL, "inbox")) {
-			if err := copyDir(filepath.Join(oldKL, "inbox"), filepath.Join(newKL, "inbox")); err != nil {
-				return UpdateResult{}, fmt.Errorf("迁移 inbox 目录失败: %w", err)
-			}
-			preserved = append(preserved, "inbox/")
-		}
-		if dirExists(filepath.Join(oldKL, "fonts")) {
+	hadOld := dirExists(oldKL)
+	hasOldData := hadOld && dirExists(filepath.Join(oldKL, "data"))
+	hasOldInbox := hadOld && dirExists(filepath.Join(oldKL, "inbox"))
+	if hadOld && dirExists(filepath.Join(oldKL, "fonts")) {
+		if dirExists(filepath.Join(newKL, "fonts")) {
 			customFonts, err := preserveCustomFonts(filepath.Join(oldKL, "fonts"), filepath.Join(newKL, "fonts"))
 			if err != nil {
 				return UpdateResult{}, fmt.Errorf("迁移自定义字体失败: %w", err)
@@ -138,43 +129,115 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 			if len(customFonts) > 0 {
 				preserved = append(preserved, "fonts/"+strings.Join(customFonts, ","))
 			}
+		} else {
+			migratedFonts, err := migrateLegacyFontsToShared(filepath.Join(oldKL, "fonts"), filepath.Join(root, "fonts"))
+			if err != nil {
+				return UpdateResult{}, fmt.Errorf("迁移旧版自定义字体失败: %w", err)
+			}
+			if len(migratedFonts) > 0 {
+				preserved = append(preserved, "fonts/"+strings.Join(migratedFonts, ","))
+			}
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(newKL, "inbox", "books"), 0o755); err != nil {
-		return UpdateResult{}, fmt.Errorf("创建 inbox/books 失败: %w", err)
+	if stagingFonts := filepath.Join(staging, "fonts"); dirExists(stagingFonts) {
+		mergedFonts, err := mergeDirPreserveExisting(stagingFonts, filepath.Join(root, "fonts"))
+		if err != nil {
+			return UpdateResult{}, fmt.Errorf("同步内置字体到 /fonts 失败: %w", err)
+		}
+		if len(mergedFonts) > 0 {
+			preserved = append(preserved, "shared-fonts:"+strings.Join(mergedFonts, ","))
+		}
 	}
 
-	// Back up existing installation before replacing.
-	var backupName string
-	if dirExists(oldKL) || dirExists(filepath.Join(root, "extensions", "kindle-legado")) {
-		backupRoot := filepath.Join(root, "kindle-legado-backup")
-		if err := os.MkdirAll(backupRoot, 0o755); err != nil {
+	// Prepare lightweight backup directory (launchers + program-only kindle-legado).
+	var backupName, backupDir string
+	if hadOld || dirExists(filepath.Join(root, "extensions", "kindle-legado")) {
+		var err error
+		backupName, backupDir, err = uniqueBackupDir(root, oldVersion)
+		if err != nil {
 			return UpdateResult{}, fmt.Errorf("创建备份目录失败: %w", err)
 		}
-		backupName = fmt.Sprintf("%s-%s", sanitizeName(oldVersion), time.Now().Format("20060102-150405"))
-		backupDir := filepath.Join(backupRoot, backupName)
-		if err := backupCurrentLegado(root, backupDir); err != nil {
-			return UpdateResult{}, fmt.Errorf("备份当前版本失败: %w", err)
+		if err := backupLegadoLaunchers(root, backupDir); err != nil {
+			_ = os.RemoveAll(backupDir)
+			return UpdateResult{}, fmt.Errorf("备份启动入口失败: %w", err)
 		}
-		pruneOldBackups(root, 2)
 	}
 
-	// Swap kindle-legado atomically via temp backup path on same filesystem.
-	oldTmp := filepath.Join(root, ".kindle-legado-old-tmp")
-	_ = os.RemoveAll(oldTmp)
-	hadOld := dirExists(oldKL)
-	if hadOld {
-		if err := os.Rename(oldKL, oldTmp); err != nil {
-			return UpdateResult{}, fmt.Errorf("切换旧目录失败: %w", err)
+	if hasOldData {
+		if err := prepareRenameTargetDir(filepath.Join(oldKL, "data"), filepath.Join(newKL, "data")); err != nil {
+			if backupDir != "" {
+				_ = os.RemoveAll(backupDir)
+			}
+			return UpdateResult{}, fmt.Errorf("准备 data 目录失败: %w", err)
 		}
+	}
+	if hasOldInbox {
+		if err := prepareRenameTargetDir(filepath.Join(oldKL, "inbox"), filepath.Join(newKL, "inbox")); err != nil {
+			if backupDir != "" {
+				_ = os.RemoveAll(backupDir)
+			}
+			return UpdateResult{}, fmt.Errorf("准备 inbox 目录失败: %w", err)
+		}
+	}
+
+	// Move data/ and inbox/ via same-filesystem os.Rename, then move remaining program-only oldKL to backup.
+	// Always undo moves before deferred staging cleanup runs on error.
+	var movedData, movedInbox, movedOldToBackup bool
+	var backupKL string
+	if backupDir != "" {
+		backupKL = filepath.Join(backupDir, "kindle-legado")
+	}
+	rollbackSwap := func() {
+		if movedOldToBackup && backupKL != "" {
+			_ = os.Rename(backupKL, oldKL)
+		}
+		if movedInbox {
+			_ = os.Rename(filepath.Join(newKL, "inbox"), filepath.Join(oldKL, "inbox"))
+		}
+		if movedData {
+			_ = os.Rename(filepath.Join(newKL, "data"), filepath.Join(oldKL, "data"))
+		}
+		if backupDir != "" {
+			_ = os.RemoveAll(backupDir)
+		}
+	}
+
+	if hasOldData {
+		if err := os.Rename(filepath.Join(oldKL, "data"), filepath.Join(newKL, "data")); err != nil {
+			rollbackSwap()
+			return UpdateResult{}, fmt.Errorf("迁移 data 目录失败: %w", err)
+		}
+		movedData = true
+		preserved = append(preserved, "data/")
+	}
+	if hasOldInbox {
+		if err := os.Rename(filepath.Join(oldKL, "inbox"), filepath.Join(newKL, "inbox")); err != nil {
+			rollbackSwap()
+			return UpdateResult{}, fmt.Errorf("迁移 inbox 目录失败: %w", err)
+		}
+		movedInbox = true
+		preserved = append(preserved, "inbox/")
+	}
+	if err := os.MkdirAll(filepath.Join(newKL, "inbox", "books"), 0o755); err != nil {
+		rollbackSwap()
+		return UpdateResult{}, fmt.Errorf("创建 inbox/books 失败: %w", err)
+	}
+	_ = os.MkdirAll(filepath.Join(newKL, "inbox", "covers"), 0o755)
+
+	if hadOld {
+		if err := os.Rename(oldKL, backupKL); err != nil {
+			rollbackSwap()
+			return UpdateResult{}, fmt.Errorf("备份当前程序目录失败: %w", err)
+		}
+		movedOldToBackup = true
 	}
 	if err := os.Rename(newKL, oldKL); err != nil {
-		if hadOld {
-			_ = os.Rename(oldTmp, oldKL)
-		}
+		rollbackSwap()
 		return UpdateResult{}, fmt.Errorf("写入新目录失败: %w", err)
 	}
-	_ = os.RemoveAll(oldTmp)
+	if backupDir != "" {
+		pruneOldBackups(root, 2)
+	}
 
 	// Sync launchers.
 	if dirExists(filepath.Join(root, "extensions")) && dirExists(filepath.Join(staging, "extensions", "kindle-legado")) {
@@ -242,40 +305,74 @@ func RollbackLegado(root, backupName string) (RollbackResult, error) {
 		return RollbackResult{}, errors.New("备份目录缺少 kindle-legado 主程序")
 	}
 
+	curKL := filepath.Join(root, "kindle-legado")
+	hadCur := dirExists(curKL)
+	hasCurData := hadCur && dirExists(filepath.Join(curKL, "data"))
+	hasCurInbox := hadCur && dirExists(filepath.Join(curKL, "inbox"))
+
 	stagingKL := filepath.Join(root, ".kindle-legado-rollback-staging")
 	_ = os.RemoveAll(stagingKL)
-	if err := copyDir(backupKL, stagingKL); err != nil {
+	if err := copyDirSkipTop(backupKL, stagingKL, map[string]bool{
+		"data":  hasCurData,
+		"inbox": hasCurInbox,
+	}); err != nil {
 		return RollbackResult{}, fmt.Errorf("准备回退目录失败: %w", err)
 	}
 	defer os.RemoveAll(stagingKL)
 
-	// Keep current user data if present, falling back to backup's data if missing.
-	curKL := filepath.Join(root, "kindle-legado")
-	if dirExists(filepath.Join(curKL, "data")) {
-		_ = os.RemoveAll(filepath.Join(stagingKL, "data"))
-		if err := copyDir(filepath.Join(curKL, "data"), filepath.Join(stagingKL, "data")); err != nil {
-			return RollbackResult{}, fmt.Errorf("保留当前 data 失败: %w", err)
+	oldTmp := filepath.Join(root, ".kindle-legado-old-tmp")
+	_ = os.RemoveAll(oldTmp)
+
+	var movedData, movedInbox, movedCurToTmp bool
+	rollbackUndo := func() {
+		if movedCurToTmp {
+			_ = os.Rename(oldTmp, curKL)
 		}
-	}
-	if dirExists(filepath.Join(curKL, "inbox")) {
-		_ = os.RemoveAll(filepath.Join(stagingKL, "inbox"))
-		if err := copyDir(filepath.Join(curKL, "inbox"), filepath.Join(stagingKL, "inbox")); err != nil {
-			return RollbackResult{}, fmt.Errorf("保留当前 inbox 失败: %w", err)
+		if movedInbox {
+			_ = os.Rename(filepath.Join(stagingKL, "inbox"), filepath.Join(curKL, "inbox"))
+		}
+		if movedData {
+			_ = os.Rename(filepath.Join(stagingKL, "data"), filepath.Join(curKL, "data"))
 		}
 	}
 
-	oldTmp := filepath.Join(root, ".kindle-legado-old-tmp")
-	_ = os.RemoveAll(oldTmp)
-	hadCur := dirExists(curKL)
+	// Keep current user data via zero-copy rename, falling back to backup's data if missing.
+	if hasCurData {
+		if err := prepareRenameTargetDir(filepath.Join(curKL, "data"), filepath.Join(stagingKL, "data")); err != nil {
+			return RollbackResult{}, fmt.Errorf("准备回退 data 失败: %w", err)
+		}
+		if err := os.Rename(filepath.Join(curKL, "data"), filepath.Join(stagingKL, "data")); err != nil {
+			rollbackUndo()
+			return RollbackResult{}, fmt.Errorf("保留当前 data 失败: %w", err)
+		}
+		movedData = true
+	}
+	if hasCurInbox {
+		if err := prepareRenameTargetDir(filepath.Join(curKL, "inbox"), filepath.Join(stagingKL, "inbox")); err != nil {
+			rollbackUndo()
+			return RollbackResult{}, fmt.Errorf("准备回退 inbox 失败: %w", err)
+		}
+		if err := os.Rename(filepath.Join(curKL, "inbox"), filepath.Join(stagingKL, "inbox")); err != nil {
+			rollbackUndo()
+			return RollbackResult{}, fmt.Errorf("保留当前 inbox 失败: %w", err)
+		}
+		movedInbox = true
+	}
+	if err := os.MkdirAll(filepath.Join(stagingKL, "inbox", "books"), 0o755); err != nil {
+		rollbackUndo()
+		return RollbackResult{}, fmt.Errorf("创建 inbox/books 失败: %w", err)
+	}
+	_ = os.MkdirAll(filepath.Join(stagingKL, "inbox", "covers"), 0o755)
+
 	if hadCur {
 		if err := os.Rename(curKL, oldTmp); err != nil {
+			rollbackUndo()
 			return RollbackResult{}, fmt.Errorf("切换当前目录失败: %w", err)
 		}
+		movedCurToTmp = true
 	}
 	if err := os.Rename(stagingKL, curKL); err != nil {
-		if hadCur {
-			_ = os.Rename(oldTmp, curKL)
-		}
+		rollbackUndo()
 		return RollbackResult{}, fmt.Errorf("恢复备份失败: %w", err)
 	}
 	_ = os.RemoveAll(oldTmp)
@@ -592,15 +689,127 @@ func preserveCustomFonts(oldFontsDir, newFontsDir string) ([]string, error) {
 	return kept, nil
 }
 
-func backupCurrentLegado(root, backupDir string) error {
-	if err := os.MkdirAll(backupDir, 0o755); err != nil {
-		return err
+// mergeDirPreserveExisting recursively copies files from srcDir to dstDir, preserving any existing destination file.
+func mergeDirPreserveExisting(srcDir, dstDir string) ([]string, error) {
+	if err := os.MkdirAll(dstDir, 0o755); err != nil {
+		return nil, err
 	}
-	kl := filepath.Join(root, "kindle-legado")
-	if dirExists(kl) {
-		if err := copyDir(kl, filepath.Join(backupDir, "kindle-legado")); err != nil {
+	var added []string
+	err := filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(srcDir, path)
+		if err != nil {
 			return err
 		}
+		if rel == "." {
+			return nil
+		}
+		base := info.Name()
+		if base == ".DS_Store" || strings.HasPrefix(base, "._") {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		dst := filepath.Join(dstDir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		if fileExists(dst) {
+			return nil
+		}
+		if err := copyFile(path, dst, 0o644); err != nil {
+			return err
+		}
+		added = append(added, filepath.ToSlash(rel))
+		return nil
+	})
+	return added, err
+}
+
+// migrateLegacyFontsToShared copies custom font files (.ttf/.otf/.ttc) from legacy kindle-legado/fonts into shared /fonts without overwriting existing files.
+func migrateLegacyFontsToShared(oldFontsDir, sharedFontsDir string) ([]string, error) {
+	if err := os.MkdirAll(sharedFontsDir, 0o755); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(oldFontsDir)
+	if err != nil {
+		return nil, err
+	}
+	var migrated []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if name == ".DS_Store" || strings.HasPrefix(name, "._") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(name))
+		if ext != ".ttf" && ext != ".otf" && ext != ".ttc" {
+			continue
+		}
+		dst := filepath.Join(sharedFontsDir, name)
+		if fileExists(dst) {
+			continue
+		}
+		if err := copyFile(filepath.Join(oldFontsDir, name), dst, 0o644); err != nil {
+			return nil, err
+		}
+		migrated = append(migrated, name)
+	}
+	return migrated, nil
+}
+
+func uniqueBackupDir(root, oldVersion string) (string, string, error) {
+	backupRoot := filepath.Join(root, "kindle-legado-backup")
+	if err := os.MkdirAll(backupRoot, 0o755); err != nil {
+		return "", "", err
+	}
+	base := fmt.Sprintf("%s-%s", sanitizeName(oldVersion), time.Now().Format("20060102-150405"))
+	name := base
+	dir := filepath.Join(backupRoot, name)
+	if _, err := os.Lstat(dir); err == nil {
+		found := false
+		for i := 1; i <= 99; i++ {
+			candName := fmt.Sprintf("%s-%d", base, i)
+			candDir := filepath.Join(backupRoot, candName)
+			if _, lerr := os.Lstat(candDir); os.IsNotExist(lerr) {
+				name = candName
+				dir = candDir
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "", "", errors.New("无法生成唯一备份目录")
+		}
+	} else if !os.IsNotExist(err) {
+		return "", "", err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", "", err
+	}
+	return name, dir, nil
+}
+
+func prepareRenameTargetDir(srcDir, dstDir string) error {
+	if dirExists(dstDir) {
+		if _, err := mergeDirPreserveExisting(dstDir, srcDir); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Lstat(dstDir); err == nil {
+		return os.RemoveAll(dstDir)
+	}
+	return nil
+}
+
+func backupLegadoLaunchers(root, backupDir string) error {
+	if err := os.MkdirAll(backupDir, 0o755); err != nil {
+		return err
 	}
 	extKL := filepath.Join(root, "extensions", "kindle-legado")
 	if dirExists(extKL) {
@@ -628,6 +837,19 @@ func backupCurrentLegado(root, backupDir string) error {
 	return nil
 }
 
+func backupCurrentLegado(root, backupDir string) error {
+	if err := backupLegadoLaunchers(root, backupDir); err != nil {
+		return err
+	}
+	kl := filepath.Join(root, "kindle-legado")
+	if dirExists(kl) {
+		if err := copyDir(kl, filepath.Join(backupDir, "kindle-legado")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func pruneOldBackups(root string, keep int) {
 	backups := ListBackups(root)
 	if len(backups) <= keep {
@@ -639,6 +861,10 @@ func pruneOldBackups(root string, keep int) {
 }
 
 func copyDir(src, dst string) error {
+	return copyDirSkipTop(src, dst, nil)
+}
+
+func copyDirSkipTop(src, dst string, skip map[string]bool) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -646,6 +872,15 @@ func copyDir(src, dst string) error {
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
+		}
+		if rel != "." && len(skip) > 0 {
+			top := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
+			if skip[top] {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 		}
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {

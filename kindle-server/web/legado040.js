@@ -1,0 +1,796 @@
+/* Kindle-Legado 0.4.0 Adaptation Helpers (Groups, Pins, Catalog, Switch, Cover Reset, Android Exchange) */
+const L040 = {
+  groupTargetIds: [],
+  groupEditingId: '',
+  switchTargetIds: [],
+  switchIsSingle: false,
+  switchItems: [],
+  switchOffset: 0,
+  switchHasMore: false,
+  switchLoading: false,
+  exchangeFile: '',
+  exchangeToken: '',
+  exchangeBusy: false,
+  catalogBusy: false,
+};
+
+function apply040ShelfPayload(d) {
+  if (!d) return;
+  if (Array.isArray(d.items)) {
+    S.shelf = d.items;
+  }
+  if (Array.isArray(d.groups)) {
+    S.shelfGroups = d.groups;
+    if (S.shelfGroupId && !S.shelfGroups.some(g => g.id === S.shelfGroupId)) {
+      S.shelfGroupId = '';
+    }
+  }
+  if (S.shelfSelectedIds && S.shelfSelectedIds.length) {
+    const existing = new Set(S.shelf.map(b => b.id));
+    S.shelfSelectedIds = S.shelfSelectedIds.filter(id => existing.has(id));
+  }
+}
+
+function renderShelfGroupBar() {
+  const wrap = document.getElementById('shelfGroupFilter');
+  const groups = S.shelfGroups || [];
+  if (wrap) {
+    if (!groups.length) {
+      wrap.style.display = 'none';
+      if (typeof setCSelectOptions === 'function') {
+        setCSelectOptions('shelfGroupFilter', [{ value: '', label: '全部' }], '', onShelfGroupFilterSelect);
+      }
+    } else {
+      wrap.style.display = 'inline-flex';
+      const opts = [{ value: '', label: '全部' }];
+      for (const g of groups) {
+        opts.push({
+          value: g.id,
+          label: g.count > 0 ? `${g.name} (${g.count})` : g.name,
+        });
+      }
+      if (!isLegadoLocked()) {
+        opts.push({ value: '__manage__', label: '管理分组…' });
+      }
+      if (typeof setCSelectOptions === 'function') {
+        setCSelectOptions('shelfGroupFilter', opts, S.shelfGroupId || '', onShelfGroupFilterSelect);
+      }
+    }
+  }
+  sync040RunningUI(isLegadoLocked());
+}
+
+function onShelfGroupFilterSelect(val) {
+  if (val === '__manage__') {
+    if (typeof setCSelectValue === 'function') setCSelectValue('shelfGroupFilter', S.shelfGroupId || '');
+    openShelfGroupsModal();
+    return;
+  }
+  setShelfGroupFilter(val);
+}
+
+function setShelfGroupFilter(gid) {
+  S.shelfGroupId = gid || '';
+  S.shelfPage = 1;
+  renderShelf();
+}
+
+function sync040RunningUI(running) {
+  if (running) closeShelfBookMoreMenu();
+  const can040 = !!(S.shelfSupports040 || (S.shelfGroups || []).length > 0 || (typeof isLegadoVersion040Plus === 'function' && isLegadoVersion040Plus()));
+  const grpItem = document.getElementById('shelfMoreGroupsItem');
+  if (grpItem) {
+    grpItem.style.display = can040 ? 'flex' : 'none';
+    grpItem.disabled = running;
+    grpItem.title = running ? '开源阅读运行中，已锁定' : '管理书架分组';
+  }
+  const refItem = document.getElementById('shelfMoreRefreshItem');
+  const refLbl = document.getElementById('shelfMoreRefreshLbl');
+  if (refItem) {
+    const hasOnline = (S.shelf || []).some(b => !b.isLocal);
+    refItem.style.display = can040 ? 'flex' : 'none';
+    refItem.disabled = running || L040.catalogBusy || !hasOnline;
+    if (refLbl) refLbl.textContent = L040.catalogBusy ? '正在刷新目录…' : '刷新在线书目录';
+    refItem.title = running ? '开源阅读运行中，已锁定' : (hasOnline ? '刷新在线书目录' : '书架暂无在线书籍');
+  }
+  const exUp = document.getElementById('exchangeUploadBtn');
+  const exExp = document.getElementById('exchangeExportBtn');
+  if (exUp) exUp.disabled = running || L040.exchangeBusy;
+  if (exExp) exExp.disabled = running || L040.exchangeBusy;
+}
+
+async function postShelfEdit(payload) {
+  const r = await fetch('/api/shelf/edit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (r.status === 401) { showAuthGate(); return null; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok) {
+    if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+    throw new Error(d.error || '操作失败');
+  }
+  apply040ShelfPayload(d);
+  renderShelf();
+  refreshStatus();
+  return d;
+}
+
+async function toggleBookPinned(bookId, pinned) {
+  if (!bookId || isLegadoLocked()) return;
+  try {
+    await postShelfEdit({ action: 'set_pinned', pinned: !!pinned, ids: [bookId] });
+    toast(pinned ? '已置顶书籍' : '已取消置顶', 'ok');
+  } catch (e) {
+    toast(e.message || '置顶操作失败', 'err');
+  }
+}
+
+async function batchSetShelfPinned(pinned) {
+  const ids = (S.shelfSelectedIds || []).slice();
+  if (!ids.length || isLegadoLocked()) return;
+  try {
+    await postShelfEdit({ action: 'set_pinned', pinned: !!pinned, ids });
+    toast(pinned ? `已置顶 ${ids.length} 本书籍` : `已取消 ${ids.length} 本书籍置顶`, 'ok');
+  } catch (e) {
+    toast(e.message || '批量置顶失败', 'err');
+  }
+}
+
+function openShelfGroupsModal() {
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再管理分组', 'warn');
+    return;
+  }
+  L040.groupEditingId = '';
+  const inp = document.getElementById('newGroupNameInput');
+  if (inp) inp.value = '';
+  renderShelfGroupsManageList();
+  openModal('shelfGroupsModal');
+}
+
+function renderShelfGroupsManageList() {
+  const box = document.getElementById('shelfGroupsManageList');
+  if (!box) return;
+  const groups = S.shelfGroups || [];
+  if (!groups.length) {
+    box.innerHTML = '<div class="empty" style="padding:16px 8px">暂无书架分组，上方输入名称即可新建</div>';
+    return;
+  }
+  box.innerHTML = groups.map(g => {
+    if (L040.groupEditingId === g.id) {
+      return `<div class="grp-row">
+        <input class="input grp-edit-inp" id="grpRenameInput" value="${esc(g.name)}" maxlength="40" onkeydown="if(event.key==='Enter'){event.preventDefault();saveRenameShelfGroup('${esc(g.id)}');}if(event.key==='Escape'){cancelRenameShelfGroup();}">
+        <div class="row-actions">
+          <button type="button" class="btn btn-soft btn-xs" onclick="cancelRenameShelfGroup()">取消</button>
+          <button type="button" class="btn btn-xs" onclick="saveRenameShelfGroup('${esc(g.id)}')">保存</button>
+        </div>
+      </div>`;
+    }
+    return `<div class="grp-row">
+      <div class="grp-row-main">
+        <span class="grp-row-name">${esc(g.name)}</span>
+        <span class="chip sm">${g.count || 0} 本</span>
+      </div>
+      <div class="row-actions">
+        <button type="button" class="mini-btn" title="重命名" onclick="startRenameShelfGroup('${esc(g.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>
+        <button type="button" class="mini-btn del" title="删除分组" onclick="deleteShelfGroup('${esc(g.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function createShelfGroup() {
+  const inp = document.getElementById('newGroupNameInput');
+  const name = (inp ? inp.value : '').trim();
+  if (!name) { toast('请输入分组名称', 'warn'); inp?.focus(); return; }
+  const btn = document.getElementById('createGroupBtn');
+  if (btn) btn.disabled = true;
+  try {
+    await postShelfEdit({ action: 'create', name });
+    if (inp) inp.value = '';
+    renderShelfGroupsManageList();
+    toast(`已新建分组「${name}」`, 'ok');
+  } catch (e) {
+    toast(e.message || '新建分组失败', 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function startRenameShelfGroup(gid) {
+  L040.groupEditingId = gid;
+  renderShelfGroupsManageList();
+  const inp = document.getElementById('grpRenameInput');
+  if (inp) { inp.focus(); inp.select(); }
+}
+
+function cancelRenameShelfGroup() {
+  L040.groupEditingId = '';
+  renderShelfGroupsManageList();
+}
+
+async function saveRenameShelfGroup(gid) {
+  const inp = document.getElementById('grpRenameInput');
+  const name = (inp ? inp.value : '').trim();
+  if (!name) { toast('分组名称不能为空', 'warn'); inp?.focus(); return; }
+  try {
+    await postShelfEdit({ action: 'rename', group: gid, name });
+    L040.groupEditingId = '';
+    renderShelfGroupsManageList();
+    toast('分组已重命名', 'ok');
+  } catch (e) {
+    toast(e.message || '重命名失败', 'err');
+  }
+}
+
+function deleteShelfGroup(gid) {
+  const g = (S.shelfGroups || []).find(x => x.id === gid);
+  if (!g) return;
+  openConfirm('删除书架分组', `确定删除分组「${g.name}」吗？分组内的书籍仍保留在书架中。`, '删除分组', true, async () => {
+    try {
+      await postShelfEdit({ action: 'delete', group: gid });
+      renderShelfGroupsManageList();
+      toast('分组已删除', 'ok');
+    } catch (e) {
+      toast(e.message || '删除分组失败', 'err');
+    }
+  });
+}
+
+function openBookGroupsModal(bookIds) {
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再调整分组', 'warn');
+    return;
+  }
+  const ids = (Array.isArray(bookIds) ? bookIds : []).filter(Boolean);
+  if (!ids.length) return;
+  if (!(S.shelfGroups || []).length) {
+    openShelfGroupsModal();
+    toast('请先新建一个分组', 'warn');
+    return;
+  }
+  L040.groupTargetIds = ids.slice();
+  const titleEl = document.getElementById('bookGroupsModalTitle');
+  if (titleEl) {
+    if (ids.length === 1) {
+      const b = S.shelf.find(x => x.id === ids[0]);
+      titleEl.textContent = `调整分组 · ${b ? b.name : ''}`;
+    } else {
+      titleEl.textContent = `批量调整分组（${ids.length} 本）`;
+    }
+  }
+  renderBookGroupsCheckList();
+  openModal('bookGroupsModal');
+}
+
+function renderBookGroupsCheckList() {
+  const box = document.getElementById('bookGroupsCheckList');
+  if (!box) return;
+  const targets = L040.groupTargetIds.map(id => S.shelf.find(b => b.id === id)).filter(Boolean);
+  const groups = S.shelfGroups || [];
+  if (!groups.length) {
+    box.innerHTML = '<div class="empty" style="padding:14px 8px">暂无分组</div>';
+    return;
+  }
+  box.innerHTML = groups.map(g => {
+    const inCount = targets.filter(b => Array.isArray(b.groupIds) && b.groupIds.includes(g.id)).length;
+    const allIn = targets.length > 0 && inCount === targets.length;
+    const partial = inCount > 0 && inCount < targets.length;
+    return `<label class="grp-check-row">
+      <input type="checkbox" ${allIn ? 'checked' : ''} onchange="toggleBookGroupMembership('${esc(g.id)}', this.checked)">
+      <span class="grp-check-name">${esc(g.name)}</span>
+      <span class="chip sm">${partial ? `${inCount}/${targets.length} 已在` : `${g.count || 0} 本`}</span>
+    </label>`;
+  }).join('');
+}
+
+async function toggleBookGroupMembership(gid, present) {
+  if (!L040.groupTargetIds.length || isLegadoLocked()) return;
+  try {
+    await postShelfEdit({
+      action: 'set_membership',
+      group: gid,
+      present: !!present,
+      ids: L040.groupTargetIds,
+    });
+    renderBookGroupsCheckList();
+    toast(present ? '已加入分组' : '已移出分组', 'ok');
+  } catch (e) {
+    toast(e.message || '调整分组失败', 'err');
+    renderBookGroupsCheckList();
+  }
+}
+
+async function resetShelfBookCover(bookId) {
+  if (!bookId || isLegadoLocked()) return;
+  try {
+    toast('正在恢复原封面…');
+    const r = await fetch('/api/shelf/cover/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: bookId }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '恢复原封面失败');
+    if (d.book) {
+      const idx = S.shelf.findIndex(x => x.id === bookId);
+      if (idx >= 0) S.shelf[idx] = d.book;
+    } else {
+      await loadBooks();
+    }
+    renderShelf();
+    refreshStatus();
+    toast('已恢复原封面', 'ok');
+  } catch (e) {
+    toast(e.message || '恢复原封面失败', 'err');
+  }
+}
+
+async function refreshSingleBookCatalog(bookId) {
+  if (!bookId || isLegadoLocked() || L040.catalogBusy) return;
+  await runCatalogRefresh({ id: bookId });
+}
+
+async function refreshAllShelfCatalog() {
+  if (isLegadoLocked() || L040.catalogBusy) return;
+  const onlineCount = (S.shelf || []).filter(b => !b.isLocal).length;
+  if (!onlineCount) { toast('书架暂无在线书籍', 'warn'); return; }
+  await runCatalogRefresh({ allOnline: true });
+}
+
+async function runCatalogRefresh(payload) {
+  L040.catalogBusy = true;
+  sync040RunningUI(isLegadoLocked());
+  toast(payload.id ? '正在刷新目录…' : '正在检查在线书籍更新…');
+  try {
+    const r = await fetch('/api/shelf/refresh-catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '刷新目录失败');
+    }
+    apply040ShelfPayload(d);
+    renderShelf();
+    refreshStatus();
+    if (payload.id) {
+      const one = (d.results || [])[0];
+      if (one && one.status === 'failed') {
+        toast(`刷新失败：${one.error || '未知错误'}`, 'warn');
+      } else if (one && one.unreadChapters > 0) {
+        toast(`发现 ${one.unreadChapters} 个未读新章`, 'ok');
+      } else {
+        toast('目录已刷新，暂无新章节', 'ok');
+      }
+    } else {
+      const msg = `已检查 ${d.checked || 0} 本：${d.updated || 0} 本有新章` + (d.failed ? `，${d.failed} 本失败` : '');
+      toast(msg, d.failed ? 'warn' : 'ok');
+    }
+  } catch (e) {
+    toast(e.message || '刷新目录失败', 'err');
+  } finally {
+    L040.catalogBusy = false;
+    sync040RunningUI(isLegadoLocked());
+  }
+}
+
+async function openBookSwitchModal(bookIds) {
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再换源', 'warn');
+    return;
+  }
+  const ids = (Array.isArray(bookIds) ? bookIds : []).filter(id => {
+    const b = S.shelf.find(x => x.id === id);
+    return b && !b.isLocal;
+  });
+  if (!ids.length) {
+    toast('仅在线书源书籍支持换源', 'warn');
+    return;
+  }
+  L040.switchTargetIds = ids;
+  L040.switchIsSingle = ids.length === 1;
+  L040.switchItems = [];
+  L040.switchOffset = 0;
+  L040.switchHasMore = false;
+  L040.switchLoading = true;
+
+  const filterInp = document.getElementById('bookSwitchFilterInput');
+  if (filterInp) filterInp.value = '';
+  const titleEl = document.getElementById('bookSwitchModalTitle');
+  const descEl = document.getElementById('bookSwitchModalDesc');
+  if (L040.switchIsSingle) {
+    const b = S.shelf.find(x => x.id === ids[0]);
+    if (titleEl) titleEl.textContent = `换源 · ${b ? b.name : ''}`;
+    if (descEl) descEl.textContent = '正在搜索同一本书的可用替代书源…';
+  } else {
+    if (titleEl) titleEl.textContent = `批量换源（${ids.length} 本在线书籍）`;
+    if (descEl) descEl.textContent = '选择一个目标书源，系统将按书名和作者自动匹配并尽量接续原阅读位置。';
+  }
+  renderBookSwitchList();
+  openModal('bookSwitchModal');
+
+  if (L040.switchIsSingle) {
+    await fetchSingleSwitchSources(0, false);
+  } else {
+    await fetchBatchSwitchAllSources();
+  }
+}
+
+async function fetchSingleSwitchSources(offset, append) {
+  L040.switchLoading = true;
+  renderBookSwitchList();
+  try {
+    const r = await fetch('/api/shelf/switch-sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: L040.switchTargetIds[0], sourceOffset: offset || 0 }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '搜索替代书源失败');
+    const items = Array.isArray(d.items) ? d.items : [];
+    L040.switchItems = append ? L040.switchItems.concat(items) : items;
+    L040.switchOffset = d.nextSourceOffset || 0;
+    L040.switchHasMore = !!d.hasMore;
+    const descEl = document.getElementById('bookSwitchModalDesc');
+    if (descEl) {
+      descEl.textContent = L040.switchItems.length
+        ? `找到 ${L040.switchItems.length} 个候选书源，点击即可切换。`
+        : '暂未找到替代书源，可点击下方「继续搜索」或检查书源启用状态。';
+    }
+  } catch (e) {
+    toast(e.message || '搜索替代书源失败', 'err');
+  } finally {
+    L040.switchLoading = false;
+    renderBookSwitchList();
+  }
+}
+
+async function loadMoreSwitchSources() {
+  if (!L040.switchIsSingle || !L040.switchHasMore || L040.switchLoading) return;
+  await fetchSingleSwitchSources(L040.switchOffset, true);
+}
+
+async function fetchBatchSwitchAllSources() {
+  L040.switchLoading = true;
+  renderBookSwitchList();
+  try {
+    const r = await fetch('/api/search/sources', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '读取书源列表失败');
+    const enabled = (d.items || []).filter(it => it.enabled);
+    L040.switchItems = enabled.map(it => ({
+      source: it.source,
+      sourceName: it.name || it.source,
+    }));
+  } catch (e) {
+    toast(e.message || '读取书源列表失败', 'err');
+  } finally {
+    L040.switchLoading = false;
+    renderBookSwitchList();
+  }
+}
+
+function renderBookSwitchList() {
+  const box = document.getElementById('bookSwitchList');
+  const moreBtn = document.getElementById('bookSwitchMoreBtn');
+  if (moreBtn) {
+    moreBtn.style.display = (L040.switchIsSingle && L040.switchHasMore) ? 'inline-flex' : 'none';
+    moreBtn.disabled = L040.switchLoading;
+  }
+  if (!box) return;
+  if (L040.switchLoading && !L040.switchItems.length) {
+    box.innerHTML = '<div class="empty" style="padding:20px 8px">正在检索可用书源…</div>';
+    return;
+  }
+  const q = (document.getElementById('bookSwitchFilterInput')?.value || '').trim().toLowerCase();
+  const filtered = L040.switchItems.filter(it => {
+    if (!q) return true;
+    return (it.sourceName || '').toLowerCase().includes(q)
+      || (it.source || '').toLowerCase().includes(q)
+      || (it.lastChapter || '').toLowerCase().includes(q);
+  });
+  if (!filtered.length) {
+    box.innerHTML = '<div class="empty" style="padding:18px 8px">暂无匹配书源</div>';
+    return;
+  }
+  box.innerHTML = filtered.map(it => {
+    const meta = [it.lastChapter, it.wordCount].filter(Boolean).join(' · ') || it.source;
+    return `<div class="switch-row">
+      <div class="switch-row-main">
+        <div class="switch-row-name">${esc(it.sourceName || it.source)}</div>
+        <div class="switch-row-meta">${esc(meta)}</div>
+      </div>
+      <button type="button" class="btn btn-xs" onclick="applyBookSourceSwitch('${esc(it.source)}')">切换</button>
+    </div>`;
+  }).join('');
+}
+
+async function applyBookSourceSwitch(source) {
+  if (!source || !L040.switchTargetIds.length || isLegadoLocked()) return;
+  closeModal('bookSwitchModal');
+  toast(`正在换源（${L040.switchTargetIds.length} 本）…`);
+  try {
+    const r = await fetch('/api/shelf/batch-switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: L040.switchTargetIds, source }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '换源失败');
+    apply040ShelfPayload(d);
+    renderShelf();
+    refreshStatus();
+    const parts = [];
+    if (d.switched) parts.push(`已换源 ${d.switched} 本`);
+    if (d.skipped) parts.push(`跳过 ${d.skipped} 本`);
+    if (d.failed) parts.push(`失败 ${d.failed} 本`);
+    toast(parts.join(' · ') || '换源完成', d.failed ? 'warn' : 'ok');
+  } catch (e) {
+    toast(e.message || '换源失败', 'err');
+  }
+}
+
+/* Android Shelf Exchange */
+async function handleExchangeFile(files) {
+  if (!files?.length || L040.exchangeBusy) return;
+  const f = files[0];
+  L040.exchangeBusy = true;
+  sync040RunningUI(isLegadoLocked());
+  const box = document.getElementById('exchangePreviewBox');
+  if (box) {
+    box.style.display = 'flex';
+    box.innerHTML = `<div style="font-size:12.5px;color:var(--muted)">正在上传并解析 ${esc(f.name)}…</div>`;
+  }
+  try {
+    const fd = new FormData();
+    fd.append('file', f);
+    const r = await fetch('/api/exchange/preview', { method: 'POST', body: fd });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '解析 Android 书架文件失败');
+    }
+    const pv = d.preview || {};
+    L040.exchangeFile = d.file || f.name;
+    L040.exchangeToken = pv.token || '';
+    renderExchangePreview(pv);
+  } catch (e) {
+    if (box) box.innerHTML = `<div style="font-size:12.5px;color:var(--err)">${esc(e.message || '解析失败')}</div>`;
+    toast(e.message || '解析失败', 'err');
+  } finally {
+    L040.exchangeBusy = false;
+    sync040RunningUI(isLegadoLocked());
+  }
+}
+
+function countField(obj, ...keys) {
+  if (!obj) return 0;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'number') return v;
+    if (Array.isArray(v)) return v.length;
+  }
+  return 0;
+}
+
+function renderExchangePreview(pv) {
+  const box = document.getElementById('exchangePreviewBox');
+  if (!box) return;
+  const matched = countField(pv, 'matched', 'ready');
+  const missing = countField(pv, 'missing', 'missingLocal');
+  const groups = countField(pv, 'groups');
+  const sources = countField(pv, 'sources');
+  const conflicts = countField(pv, 'conflicts');
+
+  const chips = [
+    `<span class="chip sm ok">可导入 ${matched} 本</span>`,
+    groups ? `<span class="chip sm">分组 ${groups} 个</span>` : '',
+    sources ? `<span class="chip sm">书源 ${sources} 条</span>` : '',
+    missing ? `<span class="chip sm warn">未匹配 ${missing} 本</span>` : '',
+    conflicts ? `<span class="chip sm warn">书源冲突 ${conflicts}</span>` : '',
+  ].filter(Boolean).join('');
+
+  const canApply = !!L040.exchangeToken;
+  box.style.display = 'flex';
+  box.innerHTML = `<div class="ex-preview-meta">文件：<strong>${esc(L040.exchangeFile)}</strong></div>
+    <div class="ex-preview-chips">${chips || '<span class="chip sm">已解析完成</span>'}</div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+      <button type="button" class="btn btn-soft btn-xs" onclick="clearExchangePreview()">取消</button>
+      <button type="button" class="btn btn-xs" id="exchangeApplyBtn" ${canApply ? '' : 'disabled'} onclick="confirmExchangeApply()">确认导入</button>
+    </div>`;
+}
+
+function clearExchangePreview() {
+  L040.exchangeFile = '';
+  L040.exchangeToken = '';
+  const box = document.getElementById('exchangePreviewBox');
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+}
+
+async function confirmExchangeApply() {
+  if (!L040.exchangeFile || !L040.exchangeToken || L040.exchangeBusy || isLegadoLocked()) return;
+  L040.exchangeBusy = true;
+  const btn = document.getElementById('exchangeApplyBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '导入中…'; }
+  try {
+    const r = await fetch('/api/exchange/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file: L040.exchangeFile, token: L040.exchangeToken }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '导入失败');
+    apply040ShelfPayload(d);
+    clearExchangePreview();
+    renderShelf();
+    loadSources();
+    refreshStatus();
+    toast('Android 书架数据已导入', 'ok');
+  } catch (e) {
+    toast(e.message || '导入失败', 'err');
+    if (btn) { btn.disabled = false; btn.textContent = '确认导入'; }
+  } finally {
+    L040.exchangeBusy = false;
+    sync040RunningUI(isLegadoLocked());
+  }
+}
+
+async function runExchangeExport() {
+  if (L040.exchangeBusy || isLegadoLocked()) return;
+  L040.exchangeBusy = true;
+  const btn = document.getElementById('exchangeExportBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '导出中…'; }
+  try {
+    const r = await fetch('/api/exchange/export', { method: 'POST' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '导出失败');
+    const linksEl = document.getElementById('exchangeExportLinks');
+    const files = Array.isArray(d.files) ? d.files : [];
+    if (linksEl) {
+      linksEl.innerHTML = files.map(f => `<a class="btn btn-soft btn-xs" href="/api/exchange/download?file=${encodeURIComponent(f.name)}" download>${esc(f.name)} (${fmtBytes(f.size)})</a>`).join('');
+    }
+    toast(files.length ? '已生成 Android 互通导出文件' : '导出完成', 'ok');
+  } catch (e) {
+    toast(e.message || '导出失败', 'err');
+  } finally {
+    L040.exchangeBusy = false;
+    if (btn) { btn.textContent = '生成导出文件'; }
+    sync040RunningUI(isLegadoLocked());
+  }
+}
+
+function closeShelfBookMoreMenu() {
+  const menu = document.getElementById('shelfBookMoreMenu');
+  const backdrop = document.getElementById('shelfBookMoreBackdrop');
+  if (menu) menu.classList.remove('is-open');
+  if (backdrop) backdrop.classList.remove('is-open');
+  const btn = document.getElementById('shelfMoreBtn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleShelfBookMoreMenu(e, bookId) {
+  if (e) e.stopPropagation();
+  const menu = document.getElementById('shelfBookMoreMenu');
+  const backdrop = document.getElementById('shelfBookMoreBackdrop');
+  const anchor = e?.currentTarget || document.getElementById('shelfMoreBtn');
+  if (!menu || !anchor) return;
+
+  if (menu.classList.contains('is-open')) {
+    closeShelfBookMoreMenu();
+    return;
+  }
+
+  const b = (S.shelf || []).find(x => x.id === bookId);
+  if (!b) return;
+
+  if (typeof closeAllCSelects === 'function') closeAllCSelects();
+  document.getElementById('serviceMenu')?.classList.remove('is-open');
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
+
+  const locked = isLegadoLocked();
+  const disAttr = locked ? 'disabled aria-disabled="true"' : '';
+  const bid = esc(b.id);
+  const parts = [];
+  const topActs = [];
+
+  if (b.hasLocalFile) {
+    topActs.push(
+      `<a class="popover-item" role="menuitem" href="/api/shelf/download?id=${encodeURIComponent(b.id)}" onclick="closeShelfBookMoreMenu()">` +
+        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载原书</span></span>` +
+      `</a>`
+    );
+  }
+  if (!b.isLocal) {
+    topActs.push(
+      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();refreshSingleBookCatalog('${bid}')">` +
+        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span>刷新目录</span></span>` +
+      `</button>`,
+      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();openBookSwitchModal(['${bid}'])">` +
+        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span>更换书源</span></span>` +
+      `</button>`
+    );
+  }
+  if (topActs.length) {
+    parts.push(...topActs, '<div class="popover-sep"></div>');
+  }
+
+  parts.push(
+    `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();startBookRename()">` +
+      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书名与作者</span></span>` +
+    `</button>`,
+    `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();triggerShelfCoverUpload()">` +
+      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><span>更换封面</span></span>` +
+    `</button>`
+  );
+  if (b.hasCover || !b.isLocal) {
+    parts.push(
+      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();resetShelfBookCover('${bid}')">` +
+        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg><span>恢复原封面</span></span>` +
+      `</button>`
+    );
+  }
+
+  parts.push(
+    '<div class="popover-sep"></div>',
+    `<button type="button" class="popover-item danger" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();confirmDeleteShelfBook()">` +
+      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg><span>从书架移除</span></span>` +
+    `</button>`
+  );
+
+  if (locked) {
+    parts.push(
+      '<div class="popover-note">' +
+        '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' +
+        '<span>开源阅读运行中，编辑与移除已锁定</span>' +
+      '</div>'
+    );
+  }
+
+  menu.innerHTML = parts.join('');
+
+  const rect = anchor.getBoundingClientRect();
+  const menuW = 196;
+  const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, rect.right - menuW));
+  menu.style.left = left + 'px';
+  menu.style.right = 'auto';
+  menu.style.width = menuW + 'px';
+
+  const menuH = Math.max(menu.offsetHeight || 0, 140);
+  const spaceBelow = window.innerHeight - rect.bottom - 90;
+  if (spaceBelow < menuH && rect.top > menuH + 12) {
+    menu.style.top = 'auto';
+    menu.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
+    menu.style.transformOrigin = 'bottom right';
+  } else {
+    menu.style.bottom = 'auto';
+    menu.style.top = (rect.bottom + 6) + 'px';
+    menu.style.transformOrigin = 'top right';
+  }
+
+  menu.classList.add('is-open');
+  if (backdrop) backdrop.classList.add('is-open');
+  anchor.setAttribute('aria-expanded', 'true');
+}
+
+if (!window._shelfMoreMenuListenersBound) {
+  window._shelfMoreMenuListenersBound = true;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeShelfBookMoreMenu();
+  });
+  window.addEventListener('resize', () => {
+    closeShelfBookMoreMenu();
+  });
+}

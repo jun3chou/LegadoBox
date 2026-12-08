@@ -67,16 +67,19 @@ type FileEntry struct {
 	Active      bool   `json:"active,omitempty"`
 	Scope       string `json:"scope,omitempty"`
 	RoleHint    string `json:"roleHint,omitempty"`
+	Protected   bool   `json:"protected,omitempty"`
 }
 
 type SourceSummary struct {
-	Index     int    `json:"index"`
-	Name      string `json:"name"`
-	URL       string `json:"url"`
-	Group     string `json:"group"`
-	Comment   string `json:"comment,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	HasReview bool   `json:"hasReview,omitempty"`
+	Index        int      `json:"index"`
+	Source       string   `json:"source,omitempty"`
+	Name         string   `json:"name"`
+	URL          string   `json:"url"`
+	Group        string   `json:"group"`
+	Comment      string   `json:"comment,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	HasReview    bool     `json:"hasReview,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 func (a *App) routes() http.Handler {
@@ -100,14 +103,29 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/books/download", a.requireAuth(a.handleBookDownload))
 	mux.HandleFunc("/api/shelf", a.requireAuth(a.handleShelf))
 	mux.HandleFunc("/api/shelf/batch", a.requireAuth(a.handleShelfBatch))
+	mux.HandleFunc("/api/shelf/edit", a.requireAuth(a.handleShelfEdit))
 	mux.HandleFunc("/api/shelf/cover", a.requireAuth(a.handleShelfCover))
+	mux.HandleFunc("/api/shelf/cover/reset", a.requireAuth(a.handleShelfCoverReset))
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
+	mux.HandleFunc("/api/shelf/refresh-catalog", a.requireAuth(a.handleShelfRefreshCatalog))
+	mux.HandleFunc("/api/shelf/switch-sources", a.requireAuth(a.handleShelfSwitchSources))
+	mux.HandleFunc("/api/shelf/batch-switch", a.requireAuth(a.handleShelfBatchSwitch))
 	mux.HandleFunc("/api/annotations", a.requireAuth(a.handleAllAnnotations))
+	mux.HandleFunc("/api/exchange/preview", a.requireAuth(a.handleShelfExchangePreview))
+	mux.HandleFunc("/api/exchange/apply", a.requireAuth(a.handleShelfExchangeApply))
+	mux.HandleFunc("/api/exchange/export", a.requireAuth(a.handleShelfExchangeExport))
+	mux.HandleFunc("/api/exchange/download", a.requireAuth(a.handleShelfExchangeDownload))
 	mux.HandleFunc("/api/webdav-config", a.requireAuth(a.handleWebDavConfig))
 	mux.HandleFunc("/api/sources", a.requireAuth(a.handleSources))
 	mux.HandleFunc("/api/sources/batch", a.requireAuth(a.handleSourcesBatch))
 	mux.HandleFunc("/api/sources/import", a.requireAuth(a.handleSourcesImport))
+	mux.HandleFunc("/api/search/sources", a.requireAuth(a.handleSearchSources))
+	mux.HandleFunc("/api/search", a.requireAuth(a.handleBookSearch))
+	mux.HandleFunc("/api/search/preview-link", a.requireAuth(a.handleBookSearchPreviewLink))
+	mux.HandleFunc("/api/search/detail", a.requireAuth(a.handleBookSearchDetail))
+	mux.HandleFunc("/api/search/toc", a.requireAuth(a.handleBookSearchToc))
+	mux.HandleFunc("/api/search/add", a.requireAuth(a.handleBookSearchAdd))
 	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
 	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
 	mux.HandleFunc("/api/legado/start", a.requireAuth(a.handleLegadoStart))
@@ -156,7 +174,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "files.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "files.js", "book-search.js", "legado040.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -204,7 +222,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "files.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "files.js", "book-search.js", "legado040.js":
 		ct = "application/javascript; charset=utf-8"
 	default:
 		http.NotFound(w, r)
@@ -574,11 +592,19 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		items := ReadLegadoShelf(a.root)
+		var items []ShelfBook
+		var groups []ShelfGroup
+		if r.URL.Query().Get("live") == "1" {
+			items, groups = ReadLegadoShelfLive(r.Context(), a.root)
+		} else {
+			items, groups = ReadLegadoShelfWithMeta(a.root)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"total": len(items),
-			"items": items,
+			"ok":          true,
+			"total":       len(items),
+			"items":       items,
+			"groups":      groups,
+			"supports040": isLegadoAtLeast(a.root, 0, 4, 0) || len(groups) > 0,
 		})
 	case http.MethodPatch:
 		a.touchActivity()
@@ -625,7 +651,14 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		defer a.opMu.Unlock()
 
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
-		if err := DeleteShelfBook(a.root, id); err != nil {
+		purgeParam := strings.TrimSpace(r.URL.Query().Get("purge"))
+		purge := purgeParam == "1" || strings.EqualFold(purgeParam, "true")
+		if _, err := removeShelfBooks(r.Context(), a.root, []string{id}, purge); err != nil {
+			var wErr *workerOpError
+			if errors.As(err, &wErr) {
+				writeWorkerOpError(w, err)
+				return
+			}
 			status := http.StatusInternalServerError
 			switch {
 			case errors.Is(err, ErrShelfConflict):
@@ -640,8 +673,9 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok": true,
-			"id": id,
+			"ok":     true,
+			"id":     id,
+			"purged": purge,
 		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET、PATCH 或 DELETE")
@@ -840,6 +874,7 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 		Action string   `json:"action"`
 		IDs    []string `json:"ids"`
 		Style  string   `json:"style"`
+		Purge  bool     `json:"purge"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -871,8 +906,13 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		defer a.opMu.Unlock()
 
-		deleted, err := DeleteShelfBooksBatch(a.root, cleanIDs)
+		deleted, err := removeShelfBooks(r.Context(), a.root, cleanIDs, req.Purge)
 		if err != nil {
+			var wErr *workerOpError
+			if errors.As(err, &wErr) {
+				writeWorkerOpError(w, err)
+				return
+			}
 			status := http.StatusInternalServerError
 			switch {
 			case errors.Is(err, ErrShelfConflict):
@@ -889,6 +929,7 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"deleted": deleted,
+			"purged":  req.Purge,
 		})
 	case "exportannotations":
 		obsidian := strings.EqualFold(strings.TrimSpace(req.Style), "obsidian")
@@ -1019,17 +1060,81 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, sourcesPath)
 			return
 		}
-		items := listSourceSummaries(sourcesPath)
+
+		hasInboxFile := fileExists(sourcesPath)
 		var fileSize int64
 		if info, err := os.Stat(sourcesPath); err == nil {
 			fileSize = info.Size()
 		}
+		sizeWarn := sourceSizeWarning(fileSize)
+
+		if isLegadoRunningFn() {
+			items, hasCached := a.getCachedWorkerSources()
+			backing := "cache"
+			if !hasCached {
+				items = listSourceSummaries(sourcesPath)
+				backing = "inbox"
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"backing":      backing,
+				"locked":       true,
+				"lockNotice":   "开源阅读运行中，请先退出后再刷新或启停书源",
+				"total":        len(items),
+				"enabledCount": countEnabledSummaries(items),
+				"items":        items,
+				"hasInboxFile": hasInboxFile,
+				"size":         fileSize,
+				"sizeWarning":  sizeWarn,
+			})
+			return
+		}
+
+		if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{"op": "sources"}, 15*time.Second)
+		a.opMu.Unlock()
+
+		if err == nil {
+			workerItems, parseErr := parseWorkerSourcesList(rawRes)
+			if parseErr != nil {
+				writeJSONError(w, http.StatusBadGateway, parseErr.Error())
+				return
+			}
+			items := enrichWorkerSourcesWithInbox(workerItems, sourcesPath)
+			a.setCachedWorkerSources(items)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"backing":      "worker",
+				"locked":       false,
+				"total":        len(items),
+				"enabledCount": countEnabledSummaries(items),
+				"items":        items,
+				"hasInboxFile": hasInboxFile,
+				"size":         fileSize,
+				"sizeWarning":  sizeWarn,
+			})
+			return
+		}
+
+		if !isWorkerSourceFallbackErr(err) {
+			writeWorkerOpError(w, err)
+			return
+		}
+
+		items := listSourceSummaries(sourcesPath)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"total":       len(items),
-			"items":       items,
-			"size":        fileSize,
-			"sizeWarning": sourceSizeWarning(fileSize),
+			"ok":           true,
+			"backing":      "inbox",
+			"locked":       false,
+			"total":        len(items),
+			"enabledCount": countEnabledSummaries(items),
+			"items":        items,
+			"hasInboxFile": hasInboxFile,
+			"size":         fileSize,
+			"sizeWarning":  sizeWarn,
 		})
 	case http.MethodPost:
 		a.touchActivity()
@@ -1105,6 +1210,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.clearCachedWorkerSources()
 		a.invalidateStatusCache()
 		imp := a.runAutoImportSources()
 		info, _ := os.Stat(sourcesPath)
@@ -1127,7 +1233,17 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPatch:
 		a.touchActivity()
+		if isLegadoRunningFn() {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"code":  "legado_running",
+				"error": "开源阅读运行中，请先退出开源阅读后再启停书源",
+			})
+			return
+		}
+
 		var req struct {
+			Source  string `json:"source"`
 			Index   *int   `json:"index"`
 			URL     string `json:"url"`
 			Enabled bool   `json:"enabled"`
@@ -1136,6 +1252,57 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 			return
 		}
+
+		targetSource := strings.TrimSpace(req.Source)
+		targetURL := strings.TrimSpace(req.URL)
+		if targetSource == "" {
+			targetSource = targetURL
+		}
+		if targetSource == "" && req.Index != nil {
+			if cached, ok := a.getCachedWorkerSources(); ok && *req.Index >= 0 && *req.Index < len(cached) {
+				targetSource = strings.TrimSpace(cached[*req.Index].Source)
+				if targetURL == "" {
+					targetURL = strings.TrimSpace(cached[*req.Index].URL)
+				}
+			}
+		}
+
+		if targetSource != "" {
+			if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+				writeWorkerOpError(w, err)
+				return
+			}
+			_, wErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+				"op":      "set_source",
+				"source":  targetSource,
+				"enabled": req.Enabled,
+			}, 15*time.Second)
+			a.opMu.Unlock()
+
+			if wErr == nil {
+				updates := map[string]bool{targetSource: req.Enabled}
+				if targetURL != "" {
+					updates[targetURL] = req.Enabled
+				}
+				a.updateCachedWorkerSourcesEnabled(updates)
+				syncInboxSourceEnabled(sourcesPath, updates)
+				a.invalidateStatusCache()
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":           true,
+					"backing":      "worker",
+					"source":       targetSource,
+					"url":          targetURL,
+					"enabled":      req.Enabled,
+					"autoImported": true,
+				})
+				return
+			}
+			if !isWorkerSourceFallbackErr(wErr) {
+				writeWorkerOpError(w, wErr)
+				return
+			}
+		}
+
 		b, err := os.ReadFile(sourcesPath)
 		if err != nil {
 			writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
@@ -1147,7 +1314,6 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pos := -1
-		targetURL := strings.TrimSpace(req.URL)
 		if targetURL != "" {
 			for i, item := range list {
 				u, _ := item["bookSourceUrl"].(string)
@@ -1174,6 +1340,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		u, _ := list[pos]["bookSourceUrl"].(string)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             true,
+			"backing":        "inbox",
 			"index":          pos,
 			"url":            strings.TrimSpace(u),
 			"enabled":        req.Enabled,
@@ -1181,51 +1348,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			"fallbackReason": imp.FallbackReason,
 		})
 	case http.MethodDelete:
-		a.touchActivity()
-		b, err := os.ReadFile(sourcesPath)
-		if err != nil {
-			writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
-			return
-		}
-		list, err := parseBookSourcesJSON(b)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		targetURL := r.URL.Query().Get("url")
-		idxStr := r.URL.Query().Get("index")
-		var next []map[string]any
-		if targetURL != "" {
-			for _, item := range list {
-				u, _ := item["bookSourceUrl"].(string)
-				if u != targetURL {
-					next = append(next, item)
-				}
-			}
-		} else if idxStr != "" {
-			idx, convErr := strconv.Atoi(idxStr)
-			if convErr != nil || idx < 0 || idx >= len(list) {
-				writeJSONError(w, http.StatusBadRequest, "无效的书源索引")
-				return
-			}
-			next = append(next, list[:idx]...)
-			next = append(next, list[idx+1:]...)
-		} else {
-			writeJSONError(w, http.StatusBadRequest, "请提供 url 或 index 参数")
-			return
-		}
-		if len(next) == 0 {
-			_ = os.Remove(sourcesPath)
-			a.invalidateStatusCache()
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": 0})
-			return
-		}
-		if err := writeSourcesAtomic(sourcesPath, next); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		a.invalidateStatusCache()
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "total": len(next)})
+		writeJSONError(w, http.StatusMethodNotAllowed, "开源阅读暂不支持删除已入库书源，请使用启用/禁用开关")
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 	}
@@ -1239,23 +1362,111 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 	a.touchActivity()
 
 	var req struct {
-		Action  string `json:"action"`
-		Indices []int  `json:"indices"`
+		Action  string   `json:"action"`
+		Sources []string `json:"sources"`
+		Indices []int    `json:"indices"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 		return
 	}
-	if req.Action != "enable" && req.Action != "disable" && req.Action != "delete" {
+	if req.Action == "delete" {
+		writeJSONError(w, http.StatusBadRequest, "开源阅读暂不支持删除已入库书源，请使用启用/禁用开关")
+		return
+	}
+	if req.Action != "enable" && req.Action != "disable" {
 		writeJSONError(w, http.StatusBadRequest, "无效的批量操作类型")
 		return
 	}
-	if len(req.Indices) == 0 {
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出开源阅读后再启停书源",
+		})
+		return
+	}
+
+	targetSources := make([]string, 0, len(req.Sources))
+	seenSrc := make(map[string]bool, len(req.Sources))
+	for _, s := range req.Sources {
+		s = strings.TrimSpace(s)
+		if s == "" || seenSrc[s] {
+			continue
+		}
+		seenSrc[s] = true
+		targetSources = append(targetSources, s)
+	}
+	if len(targetSources) == 0 && len(req.Indices) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "未指定要操作的书源")
 		return
 	}
 
 	sourcesPath := filepath.Join(a.root, "kindle-legado", "inbox", "sources.json")
+	enableVal := req.Action == "enable"
+
+	if len(targetSources) > 0 {
+		if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		batchCtx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		affected := 0
+		failed := 0
+		fallback := false
+		var firstErr error
+		updates := make(map[string]bool, len(targetSources))
+
+		for i, src := range targetSources {
+			_, wErr := runAndDecodeWorkerOp(batchCtx, a.root, map[string]any{
+				"op":      "set_source",
+				"source":  src,
+				"enabled": enableVal,
+			}, 15*time.Second)
+			if wErr != nil {
+				if i == 0 && isWorkerSourceFallbackErr(wErr) {
+					fallback = true
+					firstErr = wErr
+					break
+				}
+				failed++
+				if firstErr == nil {
+					firstErr = wErr
+				}
+				continue
+			}
+			affected++
+			updates[src] = enableVal
+		}
+		cancel()
+		a.opMu.Unlock()
+
+		if !fallback {
+			if len(updates) > 0 {
+				a.updateCachedWorkerSourcesEnabled(updates)
+				syncInboxSourceEnabled(sourcesPath, updates)
+				a.invalidateStatusCache()
+			}
+			if affected == 0 && firstErr != nil {
+				writeWorkerOpError(w, firstErr)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"backing":      "worker",
+				"action":       req.Action,
+				"affected":     affected,
+				"failed":       failed,
+				"autoImported": true,
+			})
+			return
+		}
+		if len(req.Indices) == 0 {
+			writeWorkerOpError(w, firstErr)
+			return
+		}
+	}
+
 	b, err := os.ReadFile(sourcesPath)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
@@ -1275,55 +1486,28 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	affected := 0
-	var next []map[string]any
-	if req.Action == "delete" {
-		next = make([]map[string]any, 0, len(list))
-		for i, item := range list {
-			if idxSet[i] {
-				affected++
-				continue
-			}
-			next = append(next, item)
+	for i, item := range list {
+		if idxSet[i] {
+			item["enabled"] = enableVal
+			affected++
 		}
-		if len(next) == 0 {
-			_ = os.Remove(sourcesPath)
-			a.invalidateStatusCache()
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok":       true,
-				"action":   req.Action,
-				"affected": affected,
-				"total":    0,
-			})
-			return
-		}
-	} else {
-		enableVal := req.Action == "enable"
-		for i, item := range list {
-			if idxSet[i] {
-				item["enabled"] = enableVal
-				affected++
-			}
-		}
-		next = list
 	}
 
-	if err := writeSourcesAtomic(sourcesPath, next); err != nil {
+	if err := writeSourcesAtomic(sourcesPath, list); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	a.invalidateStatusCache()
-	resp := map[string]any{
-		"ok":       true,
-		"action":   req.Action,
-		"affected": affected,
-		"total":    len(next),
-	}
-	if req.Action == "enable" || req.Action == "disable" {
-		imp := a.runAutoImportSources()
-		resp["autoImported"] = imp.AutoImported
-		resp["fallbackReason"] = imp.FallbackReason
-	}
-	writeJSON(w, http.StatusOK, resp)
+	imp := a.runAutoImportSources()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"backing":        "inbox",
+		"action":         req.Action,
+		"affected":       affected,
+		"total":          len(list),
+		"autoImported":   imp.AutoImported,
+		"fallbackReason": imp.FallbackReason,
+	})
 }
 
 func (a *App) handleSourcesImport(w http.ResponseWriter, r *http.Request) {
@@ -1337,6 +1521,7 @@ func (a *App) handleSourcesImport(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "尚未导入 sources.json")
 		return
 	}
+	a.clearCachedWorkerSources()
 	imp := a.runAutoImportSources()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             true,
@@ -1433,6 +1618,7 @@ func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	platformCleanupWorkerCache()
 	a.invalidateStatusCache()
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
@@ -1461,6 +1647,7 @@ func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	platformCleanupWorkerCache()
 	a.invalidateStatusCache()
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
@@ -1634,12 +1821,23 @@ func (a *App) handleDeviceLock(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type WallpaperSettings struct {
+	Mode   int    `json:"mode"`
+	Rotate bool   `json:"rotate"`
+	Name   string `json:"name"`
+}
+
 func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 	dir := filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers")
+	wpExts := map[string]bool{".png": true, ".jpg": true, ".jpeg": true}
 	switch r.Method {
 	case http.MethodGet:
-		items := listFilesWithExt(dir, map[string]bool{".png": true, ".jpg": true, ".jpeg": true}, nil)
-		activeName := readActiveWallpaperName(a.root)
+		items := listFilesWithExt(dir, wpExts, nil)
+		cfg := readWallpaperSettings(a.root)
+		activeName := ""
+		if cfg.Mode == 2 {
+			activeName = cfg.Name
+		}
 		if activeName != "" {
 			for i := range items {
 				if strings.EqualFold(items[i].Name, activeName) {
@@ -1650,6 +1848,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
 			"activeName": activeName,
+			"settings":   cfg,
 			"items":      items,
 		})
 	case http.MethodPost:
@@ -1679,6 +1878,66 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
+	case http.MethodPatch:
+		a.touchActivity()
+		var req struct {
+			Mode   *int    `json:"mode"`
+			Rotate *bool   `json:"rotate"`
+			Name   *string `json:"name"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		cfg := readWallpaperSettings(a.root)
+		if req.Mode != nil {
+			if *req.Mode < 0 || *req.Mode > 2 {
+				writeJSONError(w, http.StatusBadRequest, "无效的壁纸模式（仅支持 0=系统、1=封面、2=自定义）")
+				return
+			}
+			cfg.Mode = *req.Mode
+		}
+		if req.Rotate != nil {
+			cfg.Rotate = *req.Rotate
+		}
+		if req.Name != nil {
+			rawName := strings.TrimSpace(*req.Name)
+			if rawName == "" {
+				cfg.Name = ""
+			} else {
+				safe := sanitizeUploadFilename(rawName)
+				ext := strings.ToLower(filepath.Ext(safe))
+				if safe == "" || !wpExts[ext] || !fileExists(filepath.Join(dir, safe)) {
+					writeJSONError(w, http.StatusNotFound, "指定的壁纸文件不存在")
+					return
+				}
+				cfg.Name = safe
+			}
+		}
+		if cfg.Mode == 2 && !cfg.Rotate {
+			if cfg.Name == "" || !fileExists(filepath.Join(dir, cfg.Name)) {
+				items := listFilesWithExt(dir, wpExts, nil)
+				if len(items) > 0 {
+					cfg.Name = items[0].Name
+				} else {
+					cfg.Name = ""
+				}
+			}
+		}
+		if err := writeWallpaperSettings(a.root, cfg); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("写入壁纸配置失败: %v", err))
+			return
+		}
+		a.invalidateStatusCache()
+		activeName := ""
+		if cfg.Mode == 2 {
+			activeName = cfg.Name
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"settings":   cfg,
+			"activeName": activeName,
+		})
 	case http.MethodDelete:
 		a.touchActivity()
 		name := sanitizeUploadFilename(r.URL.Query().Get("name"))
@@ -1690,6 +1949,18 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		if err := os.Remove(p); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+		if fileExists(wallpaperSettingsPath(a.root)) {
+			cfg := readWallpaperSettings(a.root)
+			if cfg.Name != "" && strings.EqualFold(cfg.Name, name) {
+				items := listFilesWithExt(dir, wpExts, nil)
+				if len(items) > 0 {
+					cfg.Name = items[0].Name
+				} else {
+					cfg.Name = ""
+				}
+				_ = writeWallpaperSettings(a.root, cfg)
+			}
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
@@ -1713,6 +1984,46 @@ func (a *App) handleWallpaperFile(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, p)
 }
 
+var supportedFontExts = map[string]bool{
+	".ttf": true,
+	".otf": true,
+	".ttc": true,
+}
+
+func isLegadoAtLeast(root string, wantMajor, wantMinor, wantPatch int) bool {
+	ver := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(ReadLegadoVersion(root)), "v"))
+	if ver == "" {
+		return false
+	}
+	if idx := strings.IndexAny(ver, "-+ "); idx >= 0 {
+		ver = ver[:idx]
+	}
+	parts := strings.Split(ver, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	parsePart := func(i int) (int, bool) {
+		if i >= len(parts) {
+			return 0, true
+		}
+		n, err := strconv.Atoi(parts[i])
+		return n, err == nil
+	}
+	maj, ok0 := parsePart(0)
+	min, ok1 := parsePart(1)
+	pat, ok2 := parsePart(2)
+	if !ok0 || !ok1 || !ok2 {
+		return false
+	}
+	if maj != wantMajor {
+		return maj > wantMajor
+	}
+	if min != wantMinor {
+		return min > wantMinor
+	}
+	return pat >= wantPatch
+}
+
 func fontRoleHint(name string) string {
 	switch name {
 	case "AlibabaPuHuiTi-3-55-Regular.ttf":
@@ -1725,14 +2036,14 @@ func fontRoleHint(name string) string {
 }
 
 func listAllFonts(root string) []FileEntry {
-	exts := map[string]bool{".ttf": true, ".otf": true}
 	sharedDir := filepath.Join(root, "fonts")
 
-	items := listFilesWithExt(sharedDir, exts, nil)
+	items := listFilesWithExt(sharedDir, supportedFontExts, nil)
 	for i := range items {
 		items[i].Scope = "shared"
 		items[i].Builtin = false
 		items[i].RoleHint = fontRoleHint(items[i].Name)
+		items[i].Protected = items[i].Name == "LXGWWenKai-Regular.ttf"
 		items[i].DisplayName = ReadFontDisplayName(filepath.Join(sharedDir, items[i].Name), items[i].Name, items[i].Size, items[i].ModTime)
 	}
 	return items
@@ -1763,9 +2074,9 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 		}
 		safe := sanitizeUploadFilename(origName)
 		ext := strings.ToLower(filepath.Ext(safe))
-		if safe == "" || (ext != ".ttf" && ext != ".otf") {
+		if safe == "" || !supportedFontExts[ext] {
 			_ = os.Remove(tmp)
-			writeJSONError(w, http.StatusBadRequest, "字体仅支持 TTF / OTF 格式")
+			writeJSONError(w, http.StatusBadRequest, "字体仅支持 TTF / OTF / TTC 格式")
 			return
 		}
 		if err := os.Rename(tmp, filepath.Join(sharedDir, safe)); err != nil {
@@ -1792,6 +2103,11 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "字体文件不存在")
 			return
 		}
+		force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
+		if name == "LXGWWenKai-Regular.ttf" && isLegadoAtLeast(a.root, 0, 4, 0) && !force {
+			writeJSONError(w, http.StatusConflict, "LXGWWenKai-Regular.ttf 是开源阅读 0.4.0 启动必需的默认正文字体，删除将导致无法启动；如确认删除请勾选强制删除")
+			return
+		}
 		if err := os.Remove(targetPath); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1810,7 +2126,7 @@ func (a *App) handleFontFile(w http.ResponseWriter, r *http.Request) {
 	}
 	name := sanitizeUploadFilename(r.URL.Query().Get("name"))
 	ext := strings.ToLower(filepath.Ext(name))
-	if name == "" || (ext != ".ttf" && ext != ".otf") {
+	if name == "" || !supportedFontExts[ext] {
 		http.NotFound(w, r)
 		return
 	}
@@ -1819,9 +2135,12 @@ func (a *App) handleFontFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if ext == ".otf" {
+	switch ext {
+	case ".otf":
 		w.Header().Set("Content-Type", "font/otf")
-	} else {
+	case ".ttc":
+		w.Header().Set("Content-Type", "font/collection")
+	default:
 		w.Header().Set("Content-Type", "font/ttf")
 	}
 	w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -2026,7 +2345,7 @@ func validateBookUploadBudget(root, filename string, size int64) (int, string) {
 		return 0, ""
 	}
 	if size > maxBytes {
-		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读 0.3.0 单文件上限（当前 %s，上限 %s）", filename, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))
+		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读 0.3.0+ 单文件上限（当前 %s，上限 %s）", filename, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))
 	}
 	if free, _, err := platformDiskUsage(root); err == nil && free > 0 {
 		required := uint64(size)*uint64(spaceMult) + (16 << 20)
@@ -2113,16 +2432,15 @@ func listFilesWithExt(dir string, allowedExt map[string]bool, builtins map[strin
 }
 
 func countCustomFonts(root string) int {
-	exts := map[string]bool{".ttf": true, ".otf": true}
-	return len(listFilesWithExt(filepath.Join(root, "fonts"), exts, nil))
+	return len(listFilesWithExt(filepath.Join(root, "fonts"), supportedFontExts, nil))
 }
 
 func sourceSizeWarning(sz int64) string {
 	if sz > 16<<20 {
-		return fmt.Sprintf("当前 sources.json 大小为 %s，已超出开源阅读 0.3.0 的 16 MiB 上限，导入可能被截断或失败", formatBytes(uint64(sz)))
+		return fmt.Sprintf("当前 sources.json 大小为 %s，已超出开源阅读 0.3.0+ 的 16 MiB 上限，导入可能被截断或失败", formatBytes(uint64(sz)))
 	}
 	if sz > 12<<20 {
-		return fmt.Sprintf("当前 sources.json 大小为 %s，接近开源阅读 0.3.0 的 16 MiB 上限", formatBytes(uint64(sz)))
+		return fmt.Sprintf("当前 sources.json 大小为 %s，接近开源阅读 0.3.0+ 的 16 MiB 上限", formatBytes(uint64(sz)))
 	}
 	return ""
 }
@@ -2179,6 +2497,168 @@ func listSourceSummaries(sourcesPath string) []SourceSummary {
 		})
 	}
 	return out
+}
+
+func (a *App) getCachedWorkerSources() ([]SourceSummary, bool) {
+	a.sourcesCacheMu.RLock()
+	defer a.sourcesCacheMu.RUnlock()
+	if !a.workerSourcesLoaded {
+		return nil, false
+	}
+	out := make([]SourceSummary, len(a.workerSourcesCache))
+	copy(out, a.workerSourcesCache)
+	return out, true
+}
+
+func (a *App) setCachedWorkerSources(items []SourceSummary) {
+	cp := make([]SourceSummary, len(items))
+	copy(cp, items)
+	a.sourcesCacheMu.Lock()
+	a.workerSourcesCache = cp
+	a.workerSourcesLoaded = true
+	a.sourcesCacheMu.Unlock()
+}
+
+func (a *App) clearCachedWorkerSources() {
+	a.sourcesCacheMu.Lock()
+	a.workerSourcesCache = nil
+	a.workerSourcesLoaded = false
+	a.sourcesCacheMu.Unlock()
+}
+
+func (a *App) updateCachedWorkerSourcesEnabled(updates map[string]bool) {
+	if len(updates) == 0 {
+		return
+	}
+	a.sourcesCacheMu.Lock()
+	defer a.sourcesCacheMu.Unlock()
+	if !a.workerSourcesLoaded {
+		return
+	}
+	for i := range a.workerSourcesCache {
+		src := strings.TrimSpace(a.workerSourcesCache[i].Source)
+		u := strings.TrimSpace(a.workerSourcesCache[i].URL)
+		if val, ok := updates[src]; ok {
+			a.workerSourcesCache[i].Enabled = val
+		} else if val, ok := updates[u]; ok {
+			a.workerSourcesCache[i].Enabled = val
+		}
+	}
+}
+
+func countEnabledSummaries(items []SourceSummary) int {
+	n := 0
+	for _, it := range items {
+		if it.Enabled {
+			n++
+		}
+	}
+	return n
+}
+
+func isWorkerSourceFallbackErr(err error) bool {
+	var wErr *workerOpError
+	if !errors.As(err, &wErr) {
+		return false
+	}
+	switch wErr.Code {
+	case "preview_unsupported", "missing_worker", "unsupported_worker_op":
+		return true
+	default:
+		return false
+	}
+}
+
+func enrichWorkerSourcesWithInbox(workerItems []WorkerSourceItem, sourcesPath string) []SourceSummary {
+	inbox := listSourceSummaries(sourcesPath)
+	byURL := make(map[string]SourceSummary, len(inbox))
+	byName := make(map[string]SourceSummary, len(inbox))
+	for _, meta := range inbox {
+		if u := strings.TrimSpace(meta.URL); u != "" {
+			if _, exists := byURL[u]; !exists {
+				byURL[u] = meta
+			}
+		}
+		if n := strings.TrimSpace(meta.Name); n != "" {
+			if _, exists := byName[n]; !exists {
+				byName[n] = meta
+			}
+		}
+	}
+
+	out := make([]SourceSummary, 0, len(workerItems))
+	for i, wi := range workerItems {
+		src := strings.TrimSpace(wi.Source)
+		u := strings.TrimSpace(wi.URL)
+		if u == "" && (strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")) {
+			u = src
+		}
+		name := strings.TrimSpace(wi.Name)
+		meta, hasMeta := byURL[u]
+		if !hasMeta && src != "" && src != u {
+			meta, hasMeta = byURL[src]
+		}
+		if !hasMeta && name != "" {
+			meta, hasMeta = byName[name]
+		}
+
+		group := ""
+		comment := ""
+		hasReview := false
+		if hasMeta {
+			group = meta.Group
+			comment = meta.Comment
+			hasReview = meta.HasReview
+			if u == "" {
+				u = meta.URL
+			}
+		}
+
+		out = append(out, SourceSummary{
+			Index:        i,
+			Source:       src,
+			Name:         name,
+			URL:          u,
+			Group:        group,
+			Comment:      comment,
+			Enabled:      wi.Enabled,
+			HasReview:    hasReview,
+			Capabilities: wi.Capabilities,
+		})
+	}
+	return out
+}
+
+func syncInboxSourceEnabled(sourcesPath string, updates map[string]bool) {
+	if len(updates) == 0 {
+		return
+	}
+	b, err := os.ReadFile(sourcesPath)
+	if err != nil || len(bytes.TrimSpace(b)) == 0 {
+		return
+	}
+	list, err := parseBookSourcesJSON(b)
+	if err != nil {
+		return
+	}
+	changed := false
+	for _, item := range list {
+		u, _ := item["bookSourceUrl"].(string)
+		u = strings.TrimSpace(u)
+		if u == "" {
+			continue
+		}
+		if val, ok := updates[u]; ok {
+			cur, hasCur := item["enabled"].(bool)
+			if !hasCur || cur != val {
+				item["enabled"] = val
+				changed = true
+			}
+		}
+	}
+	if changed {
+		_ = writeSourcesAtomic(sourcesPath, list)
+	}
 }
 
 func writeSourcesAtomic(sourcesPath string, list []map[string]any) error {
@@ -2262,42 +2742,116 @@ func copyStreamToFile(src io.Reader, dstPath string) (int64, error) {
 	return n, nil
 }
 
-func readActiveWallpaperName(root string) string {
-	p := filepath.Join(root, "kindle-legado", "data", "source-state", "sleep-wallpaper")
-	b, err := os.ReadFile(p)
+func wallpaperSettingsPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "data", "source-state", "sleep-wallpaper")
+}
+
+func readWallpaperSettings(root string) WallpaperSettings {
+	b, err := os.ReadFile(wallpaperSettingsPath(root))
 	if err != nil {
-		return ""
+		return WallpaperSettings{}
 	}
-	raw := strings.TrimSpace(string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})))
-	if raw == "" {
-		return ""
-	}
-	var lines []string
-	for _, ln := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
-		ln = strings.TrimSpace(ln)
-		if ln != "" {
-			lines = append(lines, ln)
+	raw := strings.ReplaceAll(string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})), "\r\n", "\n")
+	lines := strings.Split(raw, "\n")
+	start := -1
+	for i, ln := range lines {
+		if strings.TrimSpace(ln) != "" {
+			start = i
+			break
 		}
 	}
-	if len(lines) == 0 {
-		return ""
+	if start < 0 {
+		return WallpaperSettings{}
 	}
-	low0 := strings.ToLower(lines[0])
+	line0 := strings.TrimSpace(lines[start])
+	line1 := ""
+	if start+1 < len(lines) {
+		line1 = sanitizeUploadFilename(lines[start+1])
+	}
+	low0 := strings.ToLower(line0)
+
 	if strings.HasPrefix(low0, "v2 ") {
-		fields := strings.Fields(lines[0])
-		if len(fields) >= 2 && fields[1] == "2" && len(lines) >= 2 {
-			return sanitizeUploadFilename(lines[1])
+		fields := strings.Fields(line0)
+		cfg := WallpaperSettings{Name: line1}
+		if len(fields) >= 2 {
+			if m, err := strconv.Atoi(fields[1]); err == nil && m >= 0 && m <= 2 {
+				cfg.Mode = m
+			}
 		}
-		return ""
+		if len(fields) >= 3 {
+			if r, err := strconv.Atoi(fields[2]); err == nil && r != 0 {
+				cfg.Rotate = true
+			}
+		}
+		return cfg
 	}
-	if strings.HasPrefix(low0, "system") || low0 == "default" || low0 == "none" || low0 == "cover" {
-		return ""
+	if strings.HasPrefix(low0, "v1 ") {
+		fields := strings.Fields(line0)
+		cfg := WallpaperSettings{Name: line1}
+		if len(fields) >= 2 {
+			if m, err := strconv.Atoi(fields[1]); err == nil && m >= 0 && m <= 2 {
+				cfg.Mode = m
+			}
+		}
+		if len(fields) >= 4 && (fields[2] != "0" || fields[3] != "0") {
+			cfg.Rotate = true
+		}
+		return cfg
 	}
-	val := lines[0]
+	if line0 == "2" {
+		return WallpaperSettings{Mode: 2, Rotate: false, Name: line1}
+	}
+	if low0 == "cover" {
+		return WallpaperSettings{Mode: 1, Rotate: false, Name: line1}
+	}
+	if strings.HasPrefix(low0, "system") || low0 == "default" || low0 == "none" {
+		return WallpaperSettings{Mode: 0, Rotate: false, Name: line1}
+	}
+	val := line0
 	if strings.HasPrefix(low0, "custom:") {
 		val = strings.TrimSpace(val[len("custom:"):])
+		return WallpaperSettings{Mode: 2, Rotate: false, Name: sanitizeUploadFilename(val)}
 	}
-	return sanitizeUploadFilename(val)
+	safe := sanitizeUploadFilename(val)
+	ext := strings.ToLower(filepath.Ext(safe))
+	if safe != "" && (ext == ".png" || ext == ".jpg" || ext == ".jpeg") {
+		return WallpaperSettings{Mode: 2, Rotate: false, Name: safe}
+	}
+	return WallpaperSettings{}
+}
+
+func writeWallpaperSettings(root string, cfg WallpaperSettings) error {
+	p := wallpaperSettingsPath(root)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	if cfg.Mode < 0 || cfg.Mode > 2 {
+		cfg.Mode = 0
+	}
+	rot := 0
+	if cfg.Rotate {
+		rot = 1
+	}
+	name := sanitizeUploadFilename(cfg.Name)
+	content := fmt.Sprintf("v2 %d %d\n%s\n", cfg.Mode, rot, name)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func readActiveWallpaperName(root string) string {
+	cfg := readWallpaperSettings(root)
+	if cfg.Mode == 2 {
+		return cfg.Name
+	}
+	return ""
 }
 
 func readUploadBytes(r *http.Request, maxBytes int64) ([]byte, error) {

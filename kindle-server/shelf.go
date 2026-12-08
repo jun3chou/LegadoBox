@@ -56,41 +56,66 @@ type rawPdfOutlineItem struct {
 	Title string `json:"title"`
 }
 
+type ShelfGroup struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
 type ShelfBook struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Author           string `json:"author"`
-	Source           string `json:"source"`
-	IsLocal          bool   `json:"isLocal"`
-	BookURL          string `json:"bookUrl"`
-	CoverFile        string `json:"coverFile"`
-	HasCover         bool   `json:"hasCover"`
-	LastOpened       int64  `json:"lastOpened"`
-	ChapterTitle     string `json:"chapterTitle"`
-	ChapterIndex     int    `json:"chapterIndex"`
-	ChapterTotal     int    `json:"chapterTotal"`
-	ProgressPct      int    `json:"progressPct"`
-	Finished         bool   `json:"finished"`
-	Context          string `json:"context"`
-	HasLocalFile     bool   `json:"hasLocalFile"`
-	PageMode         bool   `json:"pageMode,omitempty"`
-	AnnotationsCount int    `json:"annotationsCount,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Author           string   `json:"author"`
+	Source           string   `json:"source"`
+	IsLocal          bool     `json:"isLocal"`
+	BookURL          string   `json:"bookUrl"`
+	CoverFile        string   `json:"coverFile"`
+	HasCover         bool     `json:"hasCover"`
+	LastOpened       int64    `json:"lastOpened"`
+	ChapterTitle     string   `json:"chapterTitle"`
+	ChapterIndex     int      `json:"chapterIndex"`
+	ChapterTotal     int      `json:"chapterTotal"`
+	ProgressPct      int      `json:"progressPct"`
+	Finished         bool     `json:"finished"`
+	Context          string   `json:"context"`
+	HasLocalFile     bool     `json:"hasLocalFile"`
+	PageMode         bool     `json:"pageMode,omitempty"`
+	AnnotationsCount int      `json:"annotationsCount,omitempty"`
+	Binding          string   `json:"binding,omitempty"`
+	Pinned           bool     `json:"pinned,omitempty"`
+	GroupIDs         []string `json:"groupIds,omitempty"`
+	UnreadChapters   int      `json:"unreadChapters,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
+	books, _ := ReadLegadoShelfWithMeta(root)
+	return books
+}
+
+func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
 	b, err := os.ReadFile(shelfPath)
 	if err != nil {
-		return []ShelfBook{}
+		return []ShelfBook{}, []ShelfGroup{}
 	}
 	var raw []rawShelfEntry
 	if err := json.Unmarshal(b, &raw); err != nil {
-		return []ShelfBook{}
+		return []ShelfBook{}, []ShelfGroup{}
 	}
 
 	coversDir := filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers")
 	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
 	booksDir := filepath.Join(root, "kindle-legado", "data", "books")
+
+	knownBookIDs := make(map[string]bool, len(raw))
+	for _, entry := range raw {
+		if id := strings.TrimSpace(entry.ID); id != "" {
+			knownBookIDs[id] = true
+		}
+	}
+	groupsMeta, bookGroupsMap, pinnedMap := readShelfGroupsDisk(root, knownBookIDs)
+	unreadMap := readCatalogUpdatesDisk(root)
+	groupCounts := make(map[string]int, len(groupsMeta))
 
 	out := make([]ShelfBook, 0, len(raw))
 	for _, entry := range raw {
@@ -98,16 +123,25 @@ func ReadLegadoShelf(root string) []ShelfBook {
 		safeCover := sanitizeUploadFilename(entry.CoverFile)
 		hasCover := safeCover != "" && fileExists(filepath.Join(coversDir, safeCover))
 
+		trimID := strings.TrimSpace(entry.ID)
+		gids := bookGroupsMap[trimID]
+		for _, gid := range gids {
+			groupCounts[gid]++
+		}
+
 		book := ShelfBook{
-			ID:         entry.ID,
-			Name:       strings.TrimSpace(entry.Name),
-			Author:     strings.TrimSpace(entry.Author),
-			Source:     entry.Source,
-			IsLocal:    isLocal,
-			BookURL:    entry.BookURL,
-			CoverFile:  safeCover,
-			HasCover:   hasCover,
-			LastOpened: entry.LastOpened,
+			ID:             entry.ID,
+			Name:           strings.TrimSpace(entry.Name),
+			Author:         strings.TrimSpace(entry.Author),
+			Source:         entry.Source,
+			IsLocal:        isLocal,
+			BookURL:        entry.BookURL,
+			CoverFile:      safeCover,
+			HasCover:       hasCover,
+			LastOpened:     entry.LastOpened,
+			Pinned:         pinnedMap[trimID],
+			GroupIDs:       gids,
+			UnreadChapters: unreadMap[trimID],
 		}
 
 		// Read progress JSON and annotation count if present.
@@ -145,13 +179,20 @@ func ReadLegadoShelf(root string) []ShelfBook {
 		out = append(out, book)
 	}
 
+	for i := range groupsMeta {
+		groupsMeta[i].Count = groupCounts[groupsMeta[i].ID]
+	}
+
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].Pinned != out[j].Pinned {
+			return out[i].Pinned
+		}
 		if out[i].LastOpened != out[j].LastOpened {
 			return out[i].LastOpened > out[j].LastOpened
 		}
 		return out[i].Name < out[j].Name
 	})
-	return out
+	return out, groupsMeta
 }
 
 func parseLocalChapterIndex(chapter string) (int, bool) {
@@ -709,9 +750,14 @@ func cleanupRemovedShelfEntry(root string, removed map[string]any, remaining []m
 	}
 }
 
-// DeleteShelfBook removes a book from kindle-shelf.json and cleans up orphaned progress, local book directory, and custom cover.
+// DeleteShelfBook removes a book from kindle-shelf.json while preserving reading progress, annotations, and local book files (matching native kindle-legado).
 func DeleteShelfBook(root, id string) error {
-	n, err := DeleteShelfBooksBatch(root, []string{id})
+	return DeleteShelfBookWithOptions(root, id, false)
+}
+
+// DeleteShelfBookWithOptions removes a book from kindle-shelf.json and optionally purges reading progress, annotations, local book files, and custom cover.
+func DeleteShelfBookWithOptions(root, id string, purge bool) error {
+	n, err := DeleteShelfBooksBatchWithOptions(root, []string{id}, purge)
 	if err != nil {
 		return err
 	}
@@ -721,8 +767,13 @@ func DeleteShelfBook(root, id string) error {
 	return nil
 }
 
-// DeleteShelfBooksBatch removes multiple books from kindle-shelf.json atomically and cleans up orphaned files.
+// DeleteShelfBooksBatch removes multiple books from kindle-shelf.json atomically while preserving reading progress, annotations, and local book files.
 func DeleteShelfBooksBatch(root string, ids []string) (int, error) {
+	return DeleteShelfBooksBatchWithOptions(root, ids, false)
+}
+
+// DeleteShelfBooksBatchWithOptions removes multiple books from kindle-shelf.json atomically, updates 0.4.0 tombstones/groups, and optionally purges associated files.
+func DeleteShelfBooksBatchWithOptions(root string, ids []string, purge bool) (int, error) {
 	want := make(map[string]bool, len(ids))
 	for _, rawID := range ids {
 		if id := strings.TrimSpace(rawID); id != "" {
@@ -781,8 +832,13 @@ func DeleteShelfBooksBatch(root string, ids []string) (int, error) {
 		return 0, fmt.Errorf("更新 kindle-shelf.json 失败: %w", err)
 	}
 
-	for _, removed := range removedList {
-		cleanupRemovedShelfEntry(root, removed, remaining)
+	_ = appendShelfRemovedTombstones(root, removedList)
+	_ = pruneRemovedFromShelfGroupsDisk(root, want)
+
+	if purge {
+		for _, removed := range removedList {
+			cleanupRemovedShelfEntry(root, removed, remaining)
+		}
 	}
 	return len(removedList), nil
 }
