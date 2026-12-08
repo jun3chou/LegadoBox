@@ -918,6 +918,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <button type="button" data-wp-mode="1" onclick="setWallpaperMode(1)">书籍封面</button>
                   </div>
                   <div class="wp-ctx-row" id="wpContextRow"></div>
+                  <button type="button" class="btn btn-soft btn-sm wp-receipt-btn" onclick="openReceiptWallpaperModal()">
+                    <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 3v18l2.5-1.6L10 21l2-1.6L14 21l2.5-1.6L19 21V3l-2.5 1.6L14 3l-2 1.6L10 3 7.5 4.6z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+                    <span>生成阅读小票壁纸</span>
+                  </button>
                 </div>
                 <div class="wp-grid" id="wpGrid"></div>
                 <div class="wp-foot-note" id="wpFootNote"></div>
@@ -1248,6 +1252,31 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
+<!-- Reading Receipt Wallpaper Generator Modal -->
+<div class="modal-backdrop" id="receiptWpModal" data-font-url="/assets/receipt-typewriter.woff2" data-logo-url="/assets/legado-logo.png" onclick="if(event.target===this)closeModal('receiptWpModal')">
+  <div class="modal-card receipt-modal-card">
+    <div class="report-modal-head">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <h3 class="modal-title" style="margin:0">阅读小票壁纸</h3>
+        <span class="chip sm" id="receiptWpRes">1072×1448</span>
+      </div>
+      <button type="button" class="mini-btn" onclick="closeModal('receiptWpModal')" title="关闭">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="receipt-preview-stage">
+      <canvas id="receiptWpCanvas"></canvas>
+    </div>
+    <div class="receipt-switch-row">
+      <span class="wp-ctx-title">显示随机笔记</span>
+      <button type="button" class="switch is-on" id="receiptNoteSwitch" role="switch" aria-checked="true" aria-label="显示随机笔记" onclick="toggleReceiptNote()"></button>
+    </div>
+    <div class="modal-actions receipt-actions">
+      <button class="btn receipt-apply-btn" type="button" id="receiptApplyBtn" onclick="applyReceiptWallpaper()">设为壁纸</button>
+    </div>
+  </div>
+</div>
+
 <!-- Paste / URL Source Import Modal -->
 <div class="modal-backdrop" id="srcTextModal" onclick="if(event.target===this)closeModal('srcTextModal')">
   <div class="modal-card" style="max-width:440px;text-align:left">
@@ -1512,6 +1541,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <script src="/assets/app.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
+<script src="/assets/receipt-wallpaper.js"></script>
 <script src="/assets/files.js"></script>
 <script src="/assets/book-search.js"></script>
 <script src="/assets/legado040.js"></script>

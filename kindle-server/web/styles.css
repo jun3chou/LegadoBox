@@ -1815,6 +1815,25 @@
     box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14); display: block;
   }
 
+  /* Reading Receipt Wallpaper Modal */
+  .wp-receipt-btn { width: 100%; justify-content: center; }
+  .receipt-modal-card { max-width: 480px; width: min(480px, 95vw); text-align: left; padding: 16px; }
+  .receipt-preview-stage {
+    border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
+    padding: 10px; max-height: 62vh; overflow-y: auto; display: flex; justify-content: center; align-items: flex-start;
+  }
+  #receiptWpCanvas {
+    width: 100%; max-width: 330px; height: auto; border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16); display: block;
+  }
+  .receipt-switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 10px; padding: 9px 12px; border-radius: 11px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .receipt-actions { grid-template-columns: 1fr; margin-top: 10px; }
+  .receipt-apply-btn { width: 100%; }
+
   /* File Manager Pane (Management -> Files) */
   html.fm-viewport-lock,
   html.fm-viewport-lock body {

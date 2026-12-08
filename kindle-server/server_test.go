@@ -2338,6 +2338,7 @@ func TestGzipAndStaticAssets(t *testing.T) {
 		{"/assets/app.js", "application/javascript"},
 		{"/assets/notes-hub.js", "application/javascript"},
 		{"/assets/reading-report.js", "application/javascript"},
+		{"/assets/receipt-wallpaper.js", "application/javascript"},
 	}
 
 	for _, tc := range assets {
@@ -2405,6 +2406,38 @@ func TestGzipAndStaticAssets(t *testing.T) {
 	rQR.Body.Close()
 	if ce := rQR.Header.Get("Content-Encoding"); ce != "" {
 		t.Fatalf("expected binary /api/qr.png not gzipped, got Content-Encoding=%q", ce)
+	}
+
+	// Binary embedded receipt assets must skip gzip and carry valid file headers.
+	binAssets := []struct {
+		path  string
+		ct    string
+		magic string
+	}{
+		{"/assets/receipt-typewriter.woff2", "font/woff2", "wOF2"},
+		{"/assets/legado-logo.png", "image/png", "\x89PNG\r\n\x1a\n"},
+	}
+	for _, tc := range binAssets {
+		reqBin, _ := http.NewRequest(http.MethodGet, ts.URL+tc.path, nil)
+		reqBin.Header.Set("Accept-Encoding", "gzip")
+		respBin, err := client.Do(reqBin)
+		if err != nil {
+			t.Fatalf("GET %s: %v", tc.path, err)
+		}
+		binBody, readErr := io.ReadAll(respBin.Body)
+		respBin.Body.Close()
+		if readErr != nil || respBin.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: status=%d err=%v", tc.path, respBin.StatusCode, readErr)
+		}
+		if ct := respBin.Header.Get("Content-Type"); !strings.Contains(ct, tc.ct) {
+			t.Fatalf("GET %s Content-Type = %q, want %q", tc.path, ct, tc.ct)
+		}
+		if ce := respBin.Header.Get("Content-Encoding"); ce != "" {
+			t.Fatalf("expected binary %s not gzipped, got Content-Encoding=%q", tc.path, ce)
+		}
+		if !strings.HasPrefix(string(binBody), tc.magic) {
+			t.Fatalf("GET %s invalid magic header", tc.path)
+		}
 	}
 }
 
@@ -3181,6 +3214,9 @@ func TestWebAssetCacheBusting(t *testing.T) {
 		"/assets/app.js?v=",
 		"/assets/notes-hub.js?v=",
 		"/assets/reading-report.js?v=",
+		"/assets/receipt-wallpaper.js?v=",
+		"/assets/receipt-typewriter.woff2?v=",
+		"/assets/legado-logo.png?v=",
 		"/assets/files.js?v=",
 	} {
 		if !strings.Contains(html, prefix) {

@@ -174,7 +174,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "files.js", "book-search.js", "legado040.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -222,8 +222,12 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "files.js", "book-search.js", "legado040.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "files.js", "book-search.js", "legado040.js":
 		ct = "application/javascript; charset=utf-8"
+	case "receipt-typewriter.woff2":
+		ct = "font/woff2"
+	case "legado-logo.png":
+		ct = "image/png"
 	default:
 		http.NotFound(w, r)
 		return
