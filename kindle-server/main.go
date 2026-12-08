@@ -89,6 +89,9 @@ type App struct {
 	receiptWatchSig      string
 	receiptPendingRender bool
 
+	calendarAutoMu   sync.Mutex
+	calendarRenderMu sync.Mutex
+
 	udpMu      sync.Mutex
 	udpConn    net.PacketConn
 	udpWaiters map[string]chan discoveredUDPReply
@@ -587,6 +590,7 @@ func main() {
 	go app.watchIdle()
 	go app.watchSyncLifecycle()
 	go app.watchReceiptAuto()
+	go app.watchCalendarAuto()
 	app.startAutoSelfUpdate()
 
 	sigCh := make(chan os.Signal, 2)
@@ -595,6 +599,7 @@ func main() {
 	select {
 	case sig := <-sigCh:
 		log.Printf("received signal %v, shutting down", sig)
+		app.triggerShutdown()
 	case <-app.shutdownCh:
 		log.Printf("shutting down cleanly")
 	}

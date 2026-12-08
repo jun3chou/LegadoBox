@@ -742,7 +742,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <div class="seg seg-4" id="mgmtTabSeg">
             <div class="seg-ind" id="mgmtTabInd"></div>
             <button type="button" class="active" onclick="setMgmtTab('sync', 0)">同步</button>
-            <button type="button" onclick="setMgmtTab('media', 1)">外观</button>
+            <button type="button" onclick="setMgmtTab('media', 1)">壁纸</button>
             <button type="button" onclick="setMgmtTab('files', 2)">文件</button>
             <button type="button" onclick="setMgmtTab('system', 3)">系统</button>
           </div>
@@ -888,75 +888,41 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
         <!-- Pane 2: Appearance -->
         <div class="mgmt-pane stack" id="mgmtPane_media">
-          <!-- Wallpapers Accordion -->
-          <div class="card acc" id="accWp">
-            <div class="acc-head-bar">
-              <button class="acc-head" onclick="toggleAcc('accWp')">
-                <span style="display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-                  <span>休眠壁纸</span>
-                  <span class="chip sm" id="wpModeChip" style="display:none"></span>
-                  <span class="chip" id="wpCount">0 张</span>
-                </span>
-                <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <button class="mini-btn" title="上传自定义壁纸" onclick="document.getElementById('wpInput').click()">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              </button>
-            </div>
+          <!-- Dedicated Kindle-Shell Lockscreen Wallpaper Showcase -->
+          <div class="card wp-showcase-card" id="wpShowcaseCard" data-font-url="/assets/receipt-typewriter.woff2" data-logo-url="/assets/legado-logo.png">
             <input type="file" id="wpInput" class="hidden" multiple accept=".png,.jpg,.jpeg,image/png,image/jpeg" onchange="handleWallpaperFiles(this.files)">
-            <div class="prog-wrap" id="wpProgWrap">
+            <div class="prog-wrap" id="wpProgWrap" style="margin-bottom:10px">
               <div class="prog-meta"><span id="wpProgName">上传中…</span><span id="wpProgPct">0%</span></div>
               <div class="bar" style="margin-top:0"><i id="wpProgBar"></i></div>
             </div>
-            <div class="acc-body">
-              <div class="acc-inner">
-                <div class="wp-controls">
-                  <div class="seg seg-3 wp-mode-seg" id="wpModeSeg" role="tablist" aria-label="休眠壁纸模式">
-                    <div class="seg-ind" id="wpModeInd"></div>
-                    <button type="button" data-wp-mode="2" onclick="setWallpaperMode(2)">自定义壁纸</button>
-                    <button type="button" data-wp-mode="0" onclick="setWallpaperMode(0)">系统壁纸</button>
-                    <button type="button" data-wp-mode="1" onclick="setWallpaperMode(1)">书籍封面</button>
+
+            <div class="wp-pill-bar" id="wpModePillBar" role="tablist" aria-label="休眠壁纸模式">
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="system" onclick="selectShowcaseWallpaperMode('system')">系统</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="cover" onclick="selectShowcaseWallpaperMode('cover')">封面</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="receipt" onclick="selectShowcaseWallpaperMode('receipt')">小票</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="calendar" onclick="selectShowcaseWallpaperMode('calendar')">日历</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="custom" onclick="selectShowcaseWallpaperMode('custom')">图库</button>
+            </div>
+
+            <div class="wp-stage-wrap">
+              <div class="wp-stage" id="wpDeviceStage"></div>
+              <div class="wp-device-caption" id="wpDeviceCaption">Kindle</div>
+            </div>
+
+            <div class="wp-custom-dock" id="wpCustomDock">
+              <div class="wp-custom-dock-inner">
+                <div class="wp-filmstrip" id="wpFilmstrip"></div>
+                <div class="wp-dock-bar">
+                  <div class="wp-dock-meta">
+                    <span class="wp-dock-count" id="wpDockCount">共 0 张</span>
+                    <button type="button" class="wp-manage-link" id="wpManageAllBtn" style="display:none" onclick="openWallpaperManageModal()">管理全部 ›</button>
                   </div>
-                  <div class="wp-ctx-row" id="wpContextRow"></div>
-                  <div class="wp-ctx-row" id="wpReceiptAutoRow" data-font-url="/assets/receipt-typewriter.woff2" data-logo-url="/assets/legado-logo.png">
-                    <div style="min-width:0">
-                      <span class="wp-ctx-title">阅读小票自动更新</span>
-                      <span class="wp-ctx-sub" id="wpReceiptAutoSub" style="display:none"></span>
-                    </div>
-                    <button type="button" class="switch" id="wpReceiptAutoSwitch" role="switch" aria-checked="false" aria-label="阅读小票自动更新" onclick="toggleReceiptAutoWallpaper()"></button>
+                  <div class="wp-dock-rotate">
+                    <span class="wp-rotate-hint" id="wpRotateHint" style="display:none">(需 ≥ 2 张)</span>
+                    <span class="wp-ctx-title">自动轮换</span>
+                    <button type="button" class="switch" id="wpRotateSwitch" role="switch" aria-checked="false" aria-label="自动轮换" onclick="toggleShowcaseWallpaperRotate()"></button>
                   </div>
                 </div>
-                <div class="wp-grid" id="wpGrid"></div>
-                <div class="wp-foot-note" id="wpFootNote"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Fonts Accordion -->
-          <div class="card acc" id="accFont">
-            <div class="acc-head-bar">
-              <button class="acc-head" onclick="toggleAcc('accFont')">
-                <span style="display:flex;align-items:center;gap:8px">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-                  <span>自定义字体</span>
-                  <span class="chip" id="fontCount">0 个</span>
-                </span>
-                <svg class="ic ic-sm acc-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <button class="mini-btn" title="上传自定义字体" onclick="document.getElementById('fontInput').click()">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-              </button>
-            </div>
-            <input type="file" id="fontInput" class="hidden" multiple accept=".ttf,.otf,.ttc" onchange="handleFontFile(this.files)">
-            <div class="prog-wrap" id="fontProgWrap">
-              <div class="prog-meta"><span id="fontProgName">上传中…</span><span id="fontProgPct">0%</span></div>
-              <div class="bar" style="margin-top:0"><i id="fontProgBar"></i></div>
-            </div>
-            <div class="acc-body">
-              <div class="acc-inner">
-                <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/，支持 TTF / OTF / TTC。</div>
-                <div class="list" id="fontsList"></div>
               </div>
             </div>
           </div>
@@ -1226,6 +1192,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <button class="btn btn-danger btn-xs" onclick="deletePreviewImg()">删除</button>
         <button class="btn btn-xs" onclick="closeModal('imgModal')">关闭</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Custom Wallpapers Manage All Modal -->
+<div class="modal-backdrop" id="wpManageModal" onclick="if(event.target===this)closeModal('wpManageModal')">
+  <div class="modal-card wp-manage-card">
+    <div class="wp-manage-head">
+      <h3 class="modal-title" id="wpManageTitle" style="margin:0">全部自定义壁纸</h3>
+      <button type="button" class="mini-btn" onclick="closeModal('wpManageModal')" title="关闭">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="wp-manage-grid" id="wpManageGrid"></div>
+    <div class="wp-manage-foot">
+      <span class="wp-ctx-note">点击图片立即设为当前壁纸</span>
+      <button type="button" class="btn btn-xs" onclick="document.getElementById('wpInput').click()">+ 上传新壁纸</button>
     </div>
   </div>
 </div>
@@ -1521,6 +1504,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
 <script src="/assets/receipt-wallpaper.js"></script>
+<script src="/assets/wallpaper-showcase.js"></script>
 <script src="/assets/files.js"></script>
 <script src="/assets/book-search.js"></script>
 <script src="/assets/legado040.js"></script>

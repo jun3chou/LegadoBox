@@ -136,6 +136,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
 	mux.HandleFunc("/api/wallpapers/receipt-auto", a.requireAuth(a.handleWallpaperReceiptAuto))
+	mux.HandleFunc("/api/wallpapers/calendar-auto", a.requireAuth(a.handleWallpaperCalendarAuto))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
 	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
 	mux.HandleFunc("/api/files", a.requireAuth(a.handleFilesList))
@@ -175,7 +176,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -223,7 +224,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "files.js", "book-search.js", "legado040.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "legado040.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"
@@ -1851,11 +1852,12 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"activeName":  activeName,
-			"settings":    cfg,
-			"receiptAuto": a.getReceiptAutoStatus(),
-			"items":       items,
+			"ok":           true,
+			"activeName":   activeName,
+			"settings":     cfg,
+			"receiptAuto":  a.getReceiptAutoStatus(),
+			"calendarAuto": a.getCalendarAutoStatus(),
+			"items":        items,
 		})
 	case http.MethodPost:
 		a.touchActivity()
@@ -1887,20 +1889,50 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPatch:
 		a.touchActivity()
 		var req struct {
-			Mode   *int    `json:"mode"`
-			Rotate *bool   `json:"rotate"`
-			Name   *string `json:"name"`
+			Mode        *int    `json:"mode"`
+			Rotate      *bool   `json:"rotate"`
+			Name        *string `json:"name"`
+			DisableAuto bool    `json:"disableAuto"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 			return
 		}
+		if req.Mode != nil && (*req.Mode < 0 || *req.Mode > 2) {
+			writeJSONError(w, http.StatusBadRequest, "无效的壁纸模式（仅支持 0=系统、1=封面、2=自定义）")
+			return
+		}
+		if req.DisableAuto {
+			prevCfg := a.getBoxConfig()
+			prevRunMode := ""
+			if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevRunMode == "manual" {
+				prevRunMode = "manual"
+			} else if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.Enabled && prevCfg.CalendarAuto.PrevRunMode == "manual" {
+				prevRunMode = "manual"
+			}
+			_ = os.Remove(receiptWallpaperPath(a.root))
+			_ = os.Remove(calendarWallpaperPath(a.root))
+			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
+				if c.ReceiptAuto != nil {
+					c.ReceiptAuto.Enabled = false
+					c.ReceiptAuto.PrevRunMode = ""
+					c.ReceiptAuto.PrevWallpaper = nil
+					c.ReceiptAuto.LastError = ""
+				}
+				if c.CalendarAuto != nil {
+					c.CalendarAuto.Enabled = false
+					c.CalendarAuto.PrevRunMode = ""
+					c.CalendarAuto.PrevWallpaper = nil
+					c.CalendarAuto.LastError = ""
+				}
+				return nil
+			})
+			if prevRunMode == "manual" {
+				a.setMode("manual")
+			}
+		}
 		cfg := readWallpaperSettings(a.root)
 		if req.Mode != nil {
-			if *req.Mode < 0 || *req.Mode > 2 {
-				writeJSONError(w, http.StatusBadRequest, "无效的壁纸模式（仅支持 0=系统、1=封面、2=自定义）")
-				return
-			}
 			cfg.Mode = *req.Mode
 		}
 		if req.Rotate != nil {
@@ -1921,8 +1953,9 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if cfg.Mode == 2 && cfg.Rotate {
-			// Ensure hidden receipt artifact never participates in rotation scans.
+			// Ensure hidden dynamic artifacts never participate in rotation scans.
 			_ = os.Remove(receiptWallpaperPath(a.root))
+			_ = os.Remove(calendarWallpaperPath(a.root))
 		}
 		if cfg.Mode == 2 && !cfg.Rotate {
 			if cfg.Name == "" || !fileExists(filepath.Join(dir, cfg.Name)) {
@@ -1944,10 +1977,12 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			activeName = cfg.Name
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"settings":    cfg,
-			"activeName":  activeName,
-			"receiptAuto": a.getReceiptAutoStatus(),
+			"ok":           true,
+			"settings":     cfg,
+			"activeName":   activeName,
+			"receiptAuto":  a.getReceiptAutoStatus(),
+			"calendarAuto": a.getCalendarAutoStatus(),
+			"status":       a.snapshotStatus(),
 		})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -1975,9 +2010,10 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"name":        name,
-			"receiptAuto": a.getReceiptAutoStatus(),
+			"ok":           true,
+			"name":         name,
+			"receiptAuto":  a.getReceiptAutoStatus(),
+			"calendarAuto": a.getCalendarAutoStatus(),
 		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
@@ -1995,6 +2031,9 @@ func (a *App) handleWallpaperFile(w http.ResponseWriter, r *http.Request) {
 	if name == "" || !fileExists(p) {
 		http.NotFound(w, r)
 		return
+	}
+	if strings.EqualFold(name, receiptWallpaperFileName) || strings.EqualFold(name, calendarWallpaperFileName) {
+		w.Header().Set("Cache-Control", "no-store")
 	}
 	http.ServeFile(w, r, p)
 }
@@ -2073,6 +2112,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				"restoredMode": restoredMode,
 				"settings":     readWallpaperSettings(a.root),
 				"receiptAuto":  a.getReceiptAutoStatus(),
+				"calendarAuto": a.getCalendarAutoStatus(),
 				"status":       a.snapshotStatus(),
 			})
 			return
@@ -2108,18 +2148,28 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 		prevRunMode := curRunMode
 		if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevRunMode != "" {
 			prevRunMode = prevCfg.ReceiptAuto.PrevRunMode
+		} else if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.Enabled && prevCfg.CalendarAuto.PrevRunMode != "" {
+			prevRunMode = prevCfg.CalendarAuto.PrevRunMode
 		}
 
 		curWP := readWallpaperSettings(a.root)
+		isDynamicNamed := curWP.Mode == 2 && !curWP.Rotate &&
+			(strings.EqualFold(curWP.Name, receiptWallpaperFileName) || strings.EqualFold(curWP.Name, calendarWallpaperFileName))
 		var prevWP *WallpaperSettings
 		if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevWallpaper != nil {
 			cp := *prevCfg.ReceiptAuto.PrevWallpaper
 			prevWP = &cp
-		} else if !(curWP.Mode == 2 && !curWP.Rotate && strings.EqualFold(curWP.Name, receiptWallpaperFileName)) {
+		} else if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.Enabled && prevCfg.CalendarAuto.PrevWallpaper != nil {
+			cp := *prevCfg.CalendarAuto.PrevWallpaper
+			prevWP = &cp
+		} else if !isDynamicNamed {
 			cp := curWP
 			prevWP = &cp
 		} else if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.PrevWallpaper != nil {
 			cp := *prevCfg.ReceiptAuto.PrevWallpaper
+			prevWP = &cp
+		} else if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.PrevWallpaper != nil {
+			cp := *prevCfg.CalendarAuto.PrevWallpaper
 			prevWP = &cp
 		}
 
@@ -2158,6 +2208,12 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			}
 			existing.LastError = ""
 			c.ReceiptAuto = &existing
+			if c.CalendarAuto != nil {
+				c.CalendarAuto.Enabled = false
+				c.CalendarAuto.PrevRunMode = ""
+				c.CalendarAuto.PrevWallpaper = nil
+				c.CalendarAuto.LastError = ""
+			}
 			return nil
 		})
 		if err != nil {
@@ -2178,12 +2234,23 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				} else {
 					c.ReceiptAuto = nil
 				}
+				if prevCfg.CalendarAuto != nil {
+					cp := *prevCfg.CalendarAuto
+					if prevCfg.CalendarAuto.PrevWallpaper != nil {
+						wp := *prevCfg.CalendarAuto.PrevWallpaper
+						cp.PrevWallpaper = &wp
+					}
+					c.CalendarAuto = &cp
+				} else {
+					c.CalendarAuto = nil
+				}
 				return nil
 			})
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 
+		_ = os.Remove(calendarWallpaperPath(a.root))
 		wpCfg := WallpaperSettings{
 			Mode:   2,
 			Rotate: false,
@@ -2197,10 +2264,218 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 		a.setMode("daemon")
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":          true,
-			"receiptAuto": a.getReceiptAutoStatus(),
-			"settings":    readWallpaperSettings(a.root),
-			"status":      a.snapshotStatus(),
+			"ok":           true,
+			"receiptAuto":  a.getReceiptAutoStatus(),
+			"calendarAuto": a.getCalendarAutoStatus(),
+			"settings":     readWallpaperSettings(a.root),
+			"status":       a.snapshotStatus(),
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
+	}
+}
+
+func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, struct {
+			OK bool `json:"ok"`
+			CalendarAutoStatus
+		}{
+			OK:                 true,
+			CalendarAutoStatus: a.getCalendarAutoStatus(),
+		})
+	case http.MethodPost:
+		a.touchActivity()
+		var req struct {
+			Enabled *bool `json:"enabled"`
+			Refresh bool  `json:"refresh"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		if req.Enabled == nil {
+			if req.Refresh {
+				if err := a.renderCalendarWallpaperNow(time.Now(), true, "manual"); err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":           true,
+					"calendarAuto": a.getCalendarAutoStatus(),
+					"receiptAuto":  a.getReceiptAutoStatus(),
+					"settings":     readWallpaperSettings(a.root),
+					"status":       a.snapshotStatus(),
+				})
+				return
+			}
+			writeJSONError(w, http.StatusBadRequest, "缺少 enabled 参数")
+			return
+		}
+
+		if !*req.Enabled {
+			var restoredMode string
+			cfg := a.getBoxConfig()
+			prevMode := ""
+			var prevWP *WallpaperSettings
+			if cfg.CalendarAuto != nil {
+				prevMode = cfg.CalendarAuto.PrevRunMode
+				if cfg.CalendarAuto.PrevWallpaper != nil {
+					cp := *cfg.CalendarAuto.PrevWallpaper
+					prevWP = &cp
+				}
+			}
+			wasActive := isCalendarWallpaperActive(a.root)
+			_ = os.Remove(calendarWallpaperPath(a.root))
+			if wasActive {
+				restoredWP := resolveRestoredWallpaperSettings(a.root, prevWP)
+				if wErr := writeWallpaperSettings(a.root, restoredWP); wErr != nil {
+					writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("恢复壁纸配置失败: %v", wErr))
+					return
+				}
+			}
+			_, err := a.updateBoxConfig(func(c *BoxConfig) error {
+				if c.CalendarAuto == nil {
+					c.CalendarAuto = &CalendarAutoConfig{}
+				}
+				c.CalendarAuto.Enabled = false
+				c.CalendarAuto.PrevRunMode = ""
+				c.CalendarAuto.PrevWallpaper = nil
+				c.CalendarAuto.LastError = ""
+				return nil
+			})
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("保存配置失败: %v", err))
+				return
+			}
+			if prevMode == "manual" {
+				a.setMode("manual")
+				restoredMode = "manual"
+			} else {
+				a.mu.Lock()
+				restoredMode = a.mode
+				a.mu.Unlock()
+			}
+			a.invalidateStatusCache()
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":           true,
+				"restoredMode": restoredMode,
+				"settings":     readWallpaperSettings(a.root),
+				"calendarAuto": a.getCalendarAutoStatus(),
+				"receiptAuto":  a.getReceiptAutoStatus(),
+				"status":       a.snapshotStatus(),
+			})
+			return
+		}
+
+		// Enabling daily OWSPACE-style calendar updates.
+		prevCfg := a.getBoxConfig()
+		a.mu.Lock()
+		curRunMode := a.mode
+		a.mu.Unlock()
+		prevRunMode := curRunMode
+		if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.Enabled && prevCfg.CalendarAuto.PrevRunMode != "" {
+			prevRunMode = prevCfg.CalendarAuto.PrevRunMode
+		} else if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevRunMode != "" {
+			prevRunMode = prevCfg.ReceiptAuto.PrevRunMode
+		}
+
+		curWP := readWallpaperSettings(a.root)
+		isDynamicNamed := curWP.Mode == 2 && !curWP.Rotate &&
+			(strings.EqualFold(curWP.Name, receiptWallpaperFileName) || strings.EqualFold(curWP.Name, calendarWallpaperFileName))
+		var prevWP *WallpaperSettings
+		if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.Enabled && prevCfg.CalendarAuto.PrevWallpaper != nil {
+			cp := *prevCfg.CalendarAuto.PrevWallpaper
+			prevWP = &cp
+		} else if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && prevCfg.ReceiptAuto.PrevWallpaper != nil {
+			cp := *prevCfg.ReceiptAuto.PrevWallpaper
+			prevWP = &cp
+		} else if !isDynamicNamed {
+			cp := curWP
+			prevWP = &cp
+		} else if prevCfg.CalendarAuto != nil && prevCfg.CalendarAuto.PrevWallpaper != nil {
+			cp := *prevCfg.CalendarAuto.PrevWallpaper
+			prevWP = &cp
+		} else if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.PrevWallpaper != nil {
+			cp := *prevCfg.ReceiptAuto.PrevWallpaper
+			prevWP = &cp
+		}
+
+		_, err := a.updateBoxConfig(func(c *BoxConfig) error {
+			var existing CalendarAutoConfig
+			if c.CalendarAuto != nil {
+				existing = *c.CalendarAuto
+			}
+			existing.Enabled = true
+			existing.PrevRunMode = prevRunMode
+			existing.PrevWallpaper = prevWP
+			existing.LastError = ""
+			c.CalendarAuto = &existing
+			if c.ReceiptAuto != nil {
+				c.ReceiptAuto.Enabled = false
+				c.ReceiptAuto.PrevRunMode = ""
+				c.ReceiptAuto.PrevWallpaper = nil
+				c.ReceiptAuto.LastError = ""
+			}
+			return nil
+		})
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("保存配置失败: %v", err))
+			return
+		}
+
+		if err := a.renderCalendarWallpaperNow(time.Now(), true, "manual"); err != nil {
+			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
+				if prevCfg.CalendarAuto != nil {
+					cp := *prevCfg.CalendarAuto
+					if prevCfg.CalendarAuto.PrevWallpaper != nil {
+						wp := *prevCfg.CalendarAuto.PrevWallpaper
+						cp.PrevWallpaper = &wp
+					}
+					c.CalendarAuto = &cp
+				} else {
+					c.CalendarAuto = nil
+				}
+				if prevCfg.ReceiptAuto != nil {
+					cp := *prevCfg.ReceiptAuto
+					if prevCfg.ReceiptAuto.ShowNote != nil {
+						v := *prevCfg.ReceiptAuto.ShowNote
+						cp.ShowNote = &v
+					}
+					if prevCfg.ReceiptAuto.PrevWallpaper != nil {
+						wp := *prevCfg.ReceiptAuto.PrevWallpaper
+						cp.PrevWallpaper = &wp
+					}
+					c.ReceiptAuto = &cp
+				} else {
+					c.ReceiptAuto = nil
+				}
+				return nil
+			})
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+
+		_ = os.Remove(receiptWallpaperPath(a.root))
+		wpCfg := WallpaperSettings{
+			Mode:   2,
+			Rotate: false,
+			Name:   calendarWallpaperFileName,
+		}
+		if err := writeWallpaperSettings(a.root, wpCfg); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("应用壁纸配置失败: %v", err))
+			return
+		}
+
+		a.setMode("daemon")
+		a.invalidateStatusCache()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"calendarAuto": a.getCalendarAutoStatus(),
+			"receiptAuto":  a.getReceiptAutoStatus(),
+			"settings":     readWallpaperSettings(a.root),
+			"status":       a.snapshotStatus(),
 		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")

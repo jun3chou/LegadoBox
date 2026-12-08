@@ -90,6 +90,14 @@ const S = {
   syncPeers: [],
   pairTarget: null,
   wpReceiptAuto: null,
+  wpCalendarAuto: null,
+  wpUiTabOverride: '',
+  wpOptimisticTab: '',
+  wpOptimisticCustomName: '',
+  wpOptimisticRotate: null,
+  wpLoadingLabel: '',
+  _wpShellKey: '',
+  _wpScreenKey: '',
   shelfAnnBookId: null,
   shelfAnnCache: {},
   webdavCfg: null,
@@ -246,7 +254,7 @@ function loadTabData(idx) {
   }
   if (idx === 3) {
     setMgmtTab(S.mgmtTab);
-    loadWallpapers(); loadFonts(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
+    loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
   }
 }
 let _bootRaf1 = 0;
@@ -1434,6 +1442,9 @@ async function refreshStatus() {
       setCSelectOptions('backupSelect', [], '', null);
     }
     syncRunningLockUI(!!d.legadoRunning);
+    if (typeof renderWallpaperShowcase === 'function') {
+      renderWallpaperShowcase(false);
+    }
     if (!S.selfUpdateManualChecking) {
       if (d.selfUpdate?.result) {
         applySelfUpdateResult(d.selfUpdate.result, false);
@@ -3777,91 +3788,15 @@ function confirmRollback() {
 }
 
 function renderWallpaperSettingsUI() {
-  const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
-  const receiptActive = !!(S.wpReceiptAuto && S.wpReceiptAuto.enabled && S.wpReceiptAuto.active);
-  const modeChip = document.getElementById('wpModeChip');
-  if (modeChip) {
-    if (receiptActive) modeChip.textContent = '阅读小票';
-    else if (cfg.mode === 0) modeChip.textContent = '系统壁纸';
-    else if (cfg.mode === 1) modeChip.textContent = '书籍封面';
-    else modeChip.textContent = cfg.rotate ? '自定义 · 轮换' : '自定义 · 固定';
-    modeChip.style.display = (receiptActive || S.wallpapers.length > 0 || cfg.mode !== 0 || cfg.rotate) ? 'inline-flex' : 'none';
+  if (typeof renderWallpaperShowcase === 'function') {
+    renderWallpaperShowcase(false);
   }
-
-  const order = [2, 0, 1];
-  const idx = Math.max(0, order.indexOf(cfg.mode));
-  const ind = document.getElementById('wpModeInd');
-  if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('#wpModeSeg button').forEach(btn => {
-    btn.classList.toggle('active', Number(btn.dataset.wpMode) === cfg.mode);
-    btn.disabled = !!S.wpSaving;
-  });
-
-  const ctx = document.getElementById('wpContextRow');
-  if (ctx) {
-    if (cfg.mode === 2) {
-      const on = !!cfg.rotate;
-      ctx.innerHTML = `<div style="min-width:0">
-          <span class="wp-ctx-title">自动轮换</span>
-        </div>
-        <button type="button" class="switch${on ? ' is-on' : ''}" role="switch" aria-checked="${on ? 'true' : 'false'}" ${S.wpSaving ? 'disabled' : ''} title="${on ? '关闭自动轮换' : '开启自动轮换'}" onclick="toggleWallpaperRotate()"></button>`;
-    } else if (cfg.mode === 0) {
-      ctx.innerHTML = `<span class="wp-ctx-note">休眠时显示 Kindle 系统原厂壁纸。</span>`;
-    } else {
-      ctx.innerHTML = `<span class="wp-ctx-note">休眠时自动使用当前在读书籍封面。</span>`;
-    }
-  }
-
-  const foot = document.getElementById('wpFootNote');
-  if (foot) {
-    if (!S.wallpapers.length) {
-      foot.textContent = '点击右上角「+」上传图片后，即可用作自定义休眠壁纸。';
-    } else if (cfg.mode === 2 && cfg.rotate) {
-      foot.textContent = '点图片预览，点右上角图标直接删除；锁屏即生效。';
-    } else if (cfg.mode === 2) {
-      foot.textContent = '点图片预览，点「选用」切换壁纸，点右上角图标直接删除；锁屏即生效。';
-    } else {
-      foot.textContent = '点图片预览，点「选用」切回自定义并应用，点右上角图标直接删除。';
-    }
-  }
-  if (typeof renderReceiptAutoRowUI === 'function') renderReceiptAutoRowUI();
 }
 
 function renderWallpapersGrid() {
-  const grid = document.getElementById('wpGrid');
-  if (!grid) return;
-  if (!S.wallpapers.length) {
-    grid.innerHTML = '<div class="empty" style="grid-column:1/-1">暂无自定义壁纸</div>';
-    return;
+  if (typeof renderWallpaperShowcase === 'function') {
+    renderWallpaperShowcase(false);
   }
-  const cfg = S.wpSettings || { mode: 0, rotate: false, name: '' };
-  const isCustomFixed = cfg.mode === 2 && !cfg.rotate;
-  const isCustomRotate = cfg.mode === 2 && !!cfg.rotate;
-  const dimmedCls = cfg.mode !== 2 ? ' is-dimmed' : '';
-
-  grid.innerHTML = S.wallpapers.map((it, idx) => {
-    const src = '/api/wallpapers/file?name=' + encodeURIComponent(it.name) + '&v=' + encodeURIComponent(it.modTime || it.size || '');
-    const isCurrent = isCustomFixed && (it.active || (cfg.name && it.name.toLowerCase() === cfg.name.toLowerCase()));
-    let badgeHtml = '';
-    if (isCurrent) {
-      badgeHtml = '<span class="wp-active-badge">使用中</span>';
-    } else if (isCustomRotate) {
-      badgeHtml = '<span class="wp-rotate-badge">轮换</span>';
-    }
-    const shortName = it.name.replace(/\.[^.]+$/, '');
-    const pickHtml = (!isCustomRotate && !isCurrent)
-      ? `<button type="button" class="wp-item-pick" onclick="event.stopPropagation();selectWallpaper(${idx})">选用</button>`
-      : '';
-    return `<div class="wp-item${isCurrent ? ' is-active' : ''}${dimmedCls}" onclick="previewImg(${idx})" title="${esc(it.name)}">
-      ${badgeHtml}
-      <button type="button" class="wp-del-btn" title="删除壁纸" aria-label="删除壁纸" onclick="event.stopPropagation();deleteWallpaper(${idx})"><svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
-      <img src="${src}" loading="lazy" alt="${esc(it.name)}">
-      <div class="wp-item-bar">
-        <span class="wp-item-name">${esc(shortName)}</span>
-        ${pickHtml}
-      </div>
-    </div>`;
-  }).join('');
 }
 
 async function loadWallpapers() {
@@ -3871,6 +3806,7 @@ async function loadWallpapers() {
   const d = await r.json();
   S.wallpapers = d.items || [];
   S.wpReceiptAuto = d.receiptAuto || null;
+  S.wpCalendarAuto = d.calendarAuto || null;
   if (d.settings && typeof d.settings.mode === 'number') {
     S.wpSettings = {
       mode: d.settings.mode,
@@ -3884,27 +3820,54 @@ async function loadWallpapers() {
       name: d.activeName || '',
     };
   }
-  document.getElementById('wpCount').textContent = S.wallpapers.length + ' 张';
-  restoreAccState('accWp', S.wallpapers.length > 0 || S.wpSettings.mode !== 0 || !!(S.wpReceiptAuto && S.wpReceiptAuto.enabled));
-  renderWallpaperSettingsUI();
-  renderWallpapersGrid();
+  if (S.wallpapers.length > 0 && S.wpUiTabOverride === 'custom' && S.wpSettings.mode === 2) {
+    S.wpUiTabOverride = '';
+  }
+  if (typeof renderWallpaperShowcase === 'function') {
+    renderWallpaperShowcase(false);
+  }
 }
 
-async function patchWallpaperSettings(payload, okMsg) {
-  if (S.wpSaving) return;
-  S.wpSaving = true;
-  renderWallpaperSettingsUI();
+function syncRunModePillFromStatus(d) {
+  if (!d || typeof d.mode !== 'string') return;
+  if (S.status) {
+    S.status.mode = d.mode;
+    if (typeof d.idleTimeoutSec === 'number') S.status.idleTimeoutSec = d.idleTimeoutSec;
+    if (typeof d.idleRemainingSec === 'number') S.status.idleRemainingSec = d.idleRemainingSec;
+  }
+  const connText = document.getElementById('connText');
+  if (connText) {
+    connText.textContent = d.mode === 'daemon' ? '常驻在线' : `${Math.max(1, Math.ceil((d.idleRemainingSec || 0) / 60))}m`;
+  }
+  const badge = document.getElementById('modeMenuBadge');
+  if (badge) {
+    badge.textContent = d.mode === 'daemon' ? '已开' : '15分关';
+  }
+}
+
+async function patchWallpaperSettings(payload, okMsg, opts = {}) {
+  const silent = !!opts.silent;
+  const isStale = () => typeof opts.isCurrentGen === 'function' && !opts.isCurrentGen();
+  if (!silent && S.wpSaving) return null;
+  if (!silent) {
+    S.wpSaving = true;
+    if (typeof renderWallpaperShowcase === 'function') renderWallpaperShowcase(false);
+  }
   try {
     const r = await fetch('/api/wallpapers', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (r.status === 401) { showAuthGate(); return; }
+    if (r.status === 401) { showAuthGate(); return { ok: false, aborted: true }; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) throw new Error(d.error || '更新壁纸设置失败');
+    if (isStale()) return { ok: false, aborted: true };
     if (d.receiptAuto) {
       S.wpReceiptAuto = d.receiptAuto;
+    }
+    if (d.calendarAuto) {
+      S.wpCalendarAuto = d.calendarAuto;
     }
     if (d.settings) {
       S.wpSettings = {
@@ -3913,21 +3876,31 @@ async function patchWallpaperSettings(payload, okMsg) {
         name: d.settings.name || '',
       };
     }
+    S.wpUiTabOverride = '';
     const activeName = (S.wpSettings.mode === 2 ? S.wpSettings.name : '') || d.activeName || '';
     S.wallpapers.forEach(w => {
       w.active = !!activeName && w.name.toLowerCase() === activeName.toLowerCase();
     });
-    renderWallpaperSettingsUI();
-    renderWallpapersGrid();
-    if (S.imgIdx >= 0 && document.getElementById('imgModal')?.classList.contains('is-open')) {
-      updateLightboxContent(S.imgIdx);
+    if (d.status) {
+      syncRunModePillFromStatus(d.status);
     }
-    if (okMsg) toast(okMsg, 'ok');
+    if (!silent) {
+      if (typeof renderWallpaperShowcase === 'function') renderWallpaperShowcase(true);
+      if (S.imgIdx >= 0 && document.getElementById('imgModal')?.classList.contains('is-open')) {
+        updateLightboxContent(S.imgIdx);
+      }
+      if (okMsg) toast(okMsg, 'ok');
+    }
+    return { ok: true, data: d };
   } catch (e) {
+    if (silent) throw e;
     toast(e.message || '更新壁纸设置失败', 'err');
+    return { ok: false, error: e };
   } finally {
-    S.wpSaving = false;
-    renderWallpaperSettingsUI();
+    if (!silent) {
+      S.wpSaving = false;
+      if (typeof renderWallpaperShowcase === 'function') renderWallpaperShowcase(false);
+    }
   }
 }
 
@@ -4084,11 +4057,10 @@ async function confirmWallpaperUpload() {
   S.wpPendingFiles = [];
 
   S.isBusy = true;
-  document.getElementById('accWp').classList.add('is-open');
-  localStorage.setItem('kd_acc_accWp', '1');
   const { w, h } = parseKindleScreenSize();
   let okCount = 0;
   let errCount = 0;
+  let lastUploadedName = '';
   try {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
@@ -4100,16 +4072,22 @@ async function confirmWallpaperUpload() {
           const base = (f.name || 'wallpaper').replace(/\.[^.]+$/, '');
           uploadFile = new File([blob], base + '.jpg', { type: 'image/jpeg' });
         }
-        await xhrPost('/api/wallpapers', uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar', { displayName: disp });
+        const upRes = await xhrPost('/api/wallpapers', uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar', { displayName: disp });
+        if (upRes && upRes.fileName) lastUploadedName = upRes.fileName;
         okCount++;
       } catch {
         errCount++;
       }
     }
-    if (okCount > 0 && errCount === 0) toast(`壁纸已适配并上传 (${okCount} 张)`, 'ok');
+    if (lastUploadedName) {
+      S.wpUiTabOverride = '';
+      await patchWallpaperSettings({ mode: 2, rotate: false, name: lastUploadedName, disableAuto: true }, '');
+    }
+    if (okCount > 0 && errCount === 0) toast(`壁纸已适配并设为当前休眠壁纸 (${okCount} 张)`, 'ok');
     else if (okCount > 0) toast(`已上传 ${okCount} 张，${errCount} 张失败`, 'warn');
     else toast('壁纸上传失败', 'err');
-    loadWallpapers(); refreshStatus();
+    await loadWallpapers();
+    refreshStatus();
   } finally {
     S.isBusy = false;
     document.getElementById('wpInput').value = '';
@@ -4121,8 +4099,14 @@ function deleteWallpaper(idx) {
   openConfirm('删除壁纸', `删除自定义壁纸「${it.name}」？`, '删除', true, async () => {
     const r = await fetch('/api/wallpapers?name=' + encodeURIComponent(it.name), { method: 'DELETE' });
     const d = await r.json();
-    if (d.ok) { toast('已删除'); loadWallpapers(); refreshStatus(); }
-    else toast(d.error || '删除失败', 'err');
+    if (d.ok) {
+      if (S.wallpapers.length <= 1) {
+        S.wpUiTabOverride = 'custom';
+      }
+      toast('已删除');
+      await loadWallpapers();
+      refreshStatus();
+    } else toast(d.error || '删除失败', 'err');
   });
 }
 
@@ -4149,6 +4133,7 @@ function resetFontSample() {
 }
 function renderFontsList() {
   const box = document.getElementById('fontsList');
+  if (!box) return;
   if (!S.fonts.length) { box.innerHTML = '<div class="empty">暂无自定义字体</div>'; return; }
   box.innerHTML = S.fonts.map((it, idx) => {
     const label = it.displayName || fontDisplayInfo(it.name).base;
@@ -4227,15 +4212,18 @@ async function loadFonts() {
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
   S.fonts = d.items || [];
-  document.getElementById('fontCount').textContent = S.fonts.length + ' 个';
-  restoreAccState('accFont', S.fonts.length > 0);
+  const fc = document.getElementById('fontCount');
+  if (fc) fc.textContent = S.fonts.length + ' 个';
+  if (document.getElementById('accFont')) {
+    restoreAccState('accFont', S.fonts.length > 0);
+  }
   renderFontsList();
 }
 async function handleFontFile(files) {
   if (!files?.length || S.isBusy) return;
   const arr = Array.from(files);
   S.isBusy = true;
-  document.getElementById('accFont').classList.add('is-open');
+  document.getElementById('accFont')?.classList.add('is-open');
   localStorage.setItem('kd_acc_accFont', '1');
   let okCount = 0;
   let errMsg = '';
@@ -4623,7 +4611,7 @@ window.addEventListener('keydown', (e) => {
     closeWpCropModal();
     return;
   }
-  for (const id of ['fileNameModal', 'fileMoveModal', 'filePreviewModal', 'confirmModal', 'qrModal', 'imgModal', 'srcTextModal', 'pairPinModal']) {
+  for (const id of ['fileNameModal', 'fileMoveModal', 'filePreviewModal', 'confirmModal', 'qrModal', 'imgModal', 'wpManageModal', 'srcTextModal', 'pairPinModal']) {
     if (document.getElementById(id)?.classList.contains('is-open')) {
       closeModal(id);
       return;

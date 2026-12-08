@@ -64,6 +64,19 @@ type ReceiptAutoConfig struct {
 	LastError        string             `json:"lastError,omitempty"`
 }
 
+// CalendarAutoConfig persists Kindle-side automatic daily calendar wallpaper settings and state.
+type CalendarAutoConfig struct {
+	Enabled        bool               `json:"enabled"`
+	PrevRunMode    string             `json:"prevRunMode,omitempty"`
+	PrevWallpaper  *WallpaperSettings `json:"prevWallpaper,omitempty"`
+	LastRenderedAt int64              `json:"lastRenderedAt,omitempty"`
+	LastDate       string             `json:"lastDate,omitempty"`
+	LastQuoteHash  string             `json:"lastQuoteHash,omitempty"`
+	LastBookName   string             `json:"lastBookName,omitempty"`
+	LastYiJi       string             `json:"lastYiJi,omitempty"`
+	LastError      string             `json:"lastError,omitempty"`
+}
+
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
 	RequirePin          *bool                `json:"requirePin,omitempty"`
@@ -75,6 +88,7 @@ type BoxConfig struct {
 	TrustedPeers        map[string]string    `json:"trustedPeers,omitempty"`
 	KnownPeers          []KnownPeer          `json:"knownPeers,omitempty"`
 	ReceiptAuto         *ReceiptAutoConfig   `json:"receiptAuto,omitempty"`
+	CalendarAuto        *CalendarAutoConfig  `json:"calendarAuto,omitempty"`
 }
 
 var (
@@ -116,6 +130,14 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 			ra.PrevWallpaper = &wp
 		}
 		cp.ReceiptAuto = &ra
+	}
+	if cfg.CalendarAuto != nil {
+		ca := *cfg.CalendarAuto
+		if cfg.CalendarAuto.PrevWallpaper != nil {
+			wp := *cfg.CalendarAuto.PrevWallpaper
+			ca.PrevWallpaper = &wp
+		}
+		cp.CalendarAuto = &ca
 	}
 	return cp
 }

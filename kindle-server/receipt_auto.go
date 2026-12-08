@@ -103,15 +103,14 @@ func receiptLogPath(root string) string {
 	return filepath.Join(root, "legado-box", "receipt-auto.log")
 }
 
-func appendReceiptAutoLog(root, msg string) {
-	if strings.TrimSpace(root) == "" || strings.TrimSpace(msg) == "" {
+func appendRollingLogLine(mu *sync.Mutex, path, msg string) {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(msg) == "" {
 		return
 	}
 	line := fmt.Sprintf("%s %s\n", time.Now().Format("2006-01-02 15:04:05"), strings.TrimSpace(msg))
-	path := receiptLogPath(root)
 
-	receiptLogMu.Lock()
-	defer receiptLogMu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
@@ -141,6 +140,13 @@ func appendReceiptAutoLog(root, msg string) {
 	}
 	_, _ = f.WriteString(line)
 	_ = f.Close()
+}
+
+func appendReceiptAutoLog(root, msg string) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	appendRollingLogLine(&receiptLogMu, receiptLogPath(root), msg)
 }
 
 func receiptCacheSuffix(root string) string {
@@ -173,26 +179,34 @@ func normalizePortraitSize(w, h int) (int, int) {
 	return w, h
 }
 
-func isReceiptWallpaperActive(root string) bool {
+func isNamedCustomWallpaperActive(root, fileName string) bool {
 	wpCfg := readWallpaperSettings(root)
-	return wpCfg.Mode == 2 && !wpCfg.Rotate && strings.EqualFold(wpCfg.Name, receiptWallpaperFileName)
+	return wpCfg.Mode == 2 && !wpCfg.Rotate && strings.EqualFold(wpCfg.Name, fileName)
 }
 
-func receiptPausedReason(root string, hasTmpl bool) string {
-	if !hasTmpl {
-		return "missing_template"
-	}
+func namedCustomWallpaperPausedReason(root, fileName string) string {
 	wpCfg := readWallpaperSettings(root)
 	switch {
 	case wpCfg.Mode != 2:
 		return "wallpaper_mode"
 	case wpCfg.Rotate:
 		return "wallpaper_rotate"
-	case !strings.EqualFold(wpCfg.Name, receiptWallpaperFileName):
+	case !strings.EqualFold(wpCfg.Name, fileName):
 		return "wallpaper_other"
 	default:
 		return ""
 	}
+}
+
+func isReceiptWallpaperActive(root string) bool {
+	return isNamedCustomWallpaperActive(root, receiptWallpaperFileName)
+}
+
+func receiptPausedReason(root string, hasTmpl bool) string {
+	if !hasTmpl {
+		return "missing_template"
+	}
+	return namedCustomWallpaperPausedReason(root, receiptWallpaperFileName)
 }
 
 func receiptShowNoteEnabled(rc *ReceiptAutoConfig) bool {
@@ -216,7 +230,7 @@ func listUserWallpapers(root string) []FileEntry {
 	items := listFilesWithExt(dir, receiptWallpaperExts, nil)
 	out := make([]FileEntry, 0, len(items))
 	for _, it := range items {
-		if strings.EqualFold(it.Name, receiptWallpaperFileName) {
+		if strings.EqualFold(it.Name, receiptWallpaperFileName) || strings.EqualFold(it.Name, calendarWallpaperFileName) {
 			continue
 		}
 		out = append(out, it)
@@ -235,7 +249,7 @@ func resolveRestoredWallpaperSettings(root string, prev *WallpaperSettings) Wall
 	if cand.Mode == 2 && !cand.Rotate {
 		dir := filepath.Join(root, "kindle-legado", "inbox", "wallpapers")
 		safe := sanitizeUploadFilename(cand.Name)
-		if safe != "" && !strings.EqualFold(safe, receiptWallpaperFileName) && fileExists(filepath.Join(dir, safe)) {
+		if safe != "" && !strings.EqualFold(safe, receiptWallpaperFileName) && !strings.EqualFold(safe, calendarWallpaperFileName) && fileExists(filepath.Join(dir, safe)) {
 			cand.Name = safe
 			return cand
 		}

@@ -32,8 +32,10 @@ show_qr() {
     fi
     stop_qr_guard
     if [ ! -x "$TMP_BIN" ] && [ -f "$SRC_BIN" ]; then
-        cp -f "$SRC_BIN" "$TMP_BIN"
-        chmod 0755 "$TMP_BIN"
+        rm -f "$TMP_BIN.new"
+        cp -f "$SRC_BIN" "$TMP_BIN.new"
+        chmod 0755 "$TMP_BIN.new"
+        mv -f "$TMP_BIN.new" "$TMP_BIN"
     fi
     if [ -x "$TMP_BIN" ]; then
         wait_arg="0s"
@@ -154,10 +156,48 @@ is_running() {
     return 1
 }
 
+is_reader_active() {
+    [ -e /var/local/kindle-legado/runs/active/session ] && return 0
+    [ -e /var/run/weread-session/pending ] && return 0
+    if command -v pidof >/dev/null 2>&1; then
+        pidof kindle-legado >/dev/null 2>&1 && return 0
+        pidof weread_ui >/dev/null 2>&1 && return 0
+        pidof reader.lua >/dev/null 2>&1 && return 0
+    fi
+    return 1
+}
+
+is_xorg_stopped() {
+    command -v pidof >/dev/null 2>&1 || return 1
+    for xpid in $(pidof Xorg 2>/dev/null); do
+        if [ -r "/proc/$xpid/stat" ]; then
+            xstate=$(awk -F')' '{print $2}' "/proc/$xpid/stat" 2>/dev/null | awk '{print $1}')
+            case "$xstate" in
+                T|t) return 0 ;;
+            esac
+        fi
+    done
+    return 1
+}
+
+safe_xrefresh() {
+    command -v xrefresh >/dev/null 2>&1 || return 0
+    is_reader_active && return 0
+    is_xorg_stopped && return 0
+    (
+        xrefresh 2>/dev/null &
+        xp=$!
+        sleep 2
+        kill "$xp" 2>/dev/null || :
+    ) </dev/null >/dev/null 2>&1 &
+}
+
 stop_svc() {
+    quiet="${1:-0}"
     stop_qr_guard
     if [ -f "$PID_FILE" ]; then
         pid=$(cat "$PID_FILE" 2>/dev/null)
+        rm -f "$PID_FILE"
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
             kill "$pid" 2>/dev/null || :
             i=0
@@ -167,26 +207,32 @@ stop_svc() {
             done
             kill -9 "$pid" 2>/dev/null || :
         fi
-        rm -f "$PID_FILE"
     fi
     rm -f "$QR_PNG"
     close_fw
-    command -v xrefresh >/dev/null 2>&1 && xrefresh 2>/dev/null || :
+    if [ "$quiet" != "1" ]; then
+        safe_xrefresh
+    fi
 }
 
 start_svc() {
     mode="$1"
     idle="$2"
+    quiet="${3:-0}"
     if is_running; then
-        ip_addr=$(get_wlan_ip)
-        show_qr "$ip_addr"
+        if [ "$quiet" != "1" ] && ! is_reader_active; then
+            ip_addr=$(get_wlan_ip)
+            show_qr "$ip_addr"
+        fi
         return 0
     fi
     if [ ! -f "$SRC_BIN" ]; then
         return 1
     fi
-    cp -f "$SRC_BIN" "$TMP_BIN"
-    chmod 0755 "$TMP_BIN"
+    rm -f "$TMP_BIN.new"
+    cp -f "$SRC_BIN" "$TMP_BIN.new"
+    chmod 0755 "$TMP_BIN.new"
+    mv -f "$TMP_BIN.new" "$TMP_BIN"
     open_fw
 
     (
@@ -208,14 +254,16 @@ start_svc() {
     fi
     if ! is_running; then
         cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
-        if command -v eips >/dev/null 2>&1; then
+        if [ "$quiet" != "1" ] && ! is_reader_active && command -v eips >/dev/null 2>&1; then
             eips 2 2 " LegadoBox start failed " 2>/dev/null || :
             eips 2 4 " Log: legado-box/last-error.log " 2>/dev/null || :
         fi
         return 1
     fi
-    ip_addr=$(get_wlan_ip)
-    show_qr "$ip_addr"
+    if [ "$quiet" != "1" ] && ! is_reader_active; then
+        ip_addr=$(get_wlan_ip)
+        show_qr "$ip_addr"
+    fi
 }
 
 cmd="${1:-toggle}"
@@ -236,11 +284,11 @@ case "$cmd" in
         rmode="${2:-manual}"
         (
             sleep 1
-            stop_svc
+            stop_svc 1
             if [ "$rmode" = "daemon" ]; then
-                start_svc "daemon" "0s"
+                start_svc "daemon" "0s" 1
             else
-                start_svc "manual" "15m"
+                start_svc "manual" "15m" 1
             fi
         ) </dev/null >/dev/null 2>&1 &
         ;;
