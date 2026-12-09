@@ -487,6 +487,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <div class="shelf-batch-actions">
               <button type="button" class="btn btn-soft btn-xs" id="batchPinBooksBtn" onclick="batchSetShelfPinned(true)">置顶</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchUnpinBooksBtn" onclick="batchSetShelfPinned(false)">取消置顶</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchFinishBooksBtn" onclick="batchSetShelfFinished(true)">标为已读完</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchUnfinishBooksBtn" onclick="batchSetShelfFinished(false)">取消已读完</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchGroupBooksBtn" onclick="openBookGroupsModal(S.shelfSelectedIds)">分组</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchSwitchBooksBtn" onclick="openBookSwitchModal(S.shelfSelectedIds)">换源</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchExportBooksBtn" onclick="batchExportShelfBooks()">打包传出图书</button>

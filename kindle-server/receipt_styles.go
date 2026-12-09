@@ -304,6 +304,24 @@ func periodRangeBounds(now time.Time, period string) (startStr, endStr, titleLab
 	}
 }
 
+func computePeriodBillTotals(stats ReadingStatsResponse, allBooksSec int64, startStr, endStr string) (periodTotalSec int64, activeDays int, avgSec int64) {
+	var periodDailySec int64
+	for _, d := range stats.Daily {
+		if d.Date >= startStr && d.Date <= endStr && d.Sec > 0 {
+			periodDailySec += d.Sec
+			activeDays++
+		}
+	}
+	periodTotalSec = periodDailySec
+	if allBooksSec > periodTotalSec {
+		periodTotalSec = allBooksSec
+	}
+	if activeDays > 0 {
+		avgSec = periodTotalSec / int64(activeDays)
+	}
+	return periodTotalSec, activeDays, avgSec
+}
+
 func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontSet, stats ReadingStatsResponse, rc *ReceiptAutoConfig) *image.Gray {
 	canvas, g := drawPerforatedPaperCardGray(W, H)
 	s := g.s
@@ -395,20 +413,16 @@ func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontS
 		}
 		return items[i].Name < items[j].Name
 	})
+	totalBookCount := len(items)
+	var allBooksSec int64
+	for _, it := range items {
+		allBooksSec += it.Sec
+	}
 	if len(items) > limit {
 		items = items[:limit]
 	}
 
-	activeDays := 0
-	for _, d := range stats.Daily {
-		if d.Date >= startStr && d.Date <= endStr && d.Sec > 0 {
-			activeDays++
-		}
-	}
-	var totalBillSec int64
-	for _, it := range items {
-		totalBillSec += it.Sec
-	}
+	totalBillSec, activeDays, avgSec := computePeriodBillTotals(stats, allBooksSec, startStr, endStr)
 
 	// Header
 	topY := g.cardTop + int(math.Round(44.0*s))
@@ -417,7 +431,11 @@ func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontS
 	fs.drawText(canvas, "KINDLE LEGADO", g.innerL+drawnW+int(math.Round(12.0*s)), topY+int(math.Round(29.0*s)), int(math.Round(20.0*s)), 0x1E, true, false, "left")
 
 	fs.drawText(canvas, "统计周期："+subLabel, g.innerL, topY+int(math.Round(86.0*s)), int(math.Round(21.0*s)), 0x44, true, false, "left")
-	fs.drawText(canvas, fmt.Sprintf("阅读活跃：%d 天  ·  书目 %d 本", activeDays, len(items)), g.innerL, topY+int(math.Round(120.0*s)), int(math.Round(21.0*s)), 0x44, true, false, "left")
+	activeBookMeta := fmt.Sprintf("阅读活跃：%d 天  ·  书目 %d 本", activeDays, totalBookCount)
+	if totalBookCount == 0 && totalBillSec > 0 {
+		activeBookMeta = fmt.Sprintf("阅读活跃：%d 天  ·  未分书统计", activeDays)
+	}
+	fs.drawText(canvas, activeBookMeta, g.innerL, topY+int(math.Round(120.0*s)), int(math.Round(21.0*s)), 0x44, true, false, "left")
 
 	fs.drawText(canvas, "阅读账单", g.innerR, topY+int(math.Round(62.0*s)), int(math.Round(60.0*s)), 0x0D, false, true, "right")
 	fs.drawText(canvas, "READING BILL · "+titleLabel, g.innerR, topY+int(math.Round(102.0*s)), int(math.Round(23.0*s)), 0x33, true, true, "right")
@@ -444,7 +462,11 @@ func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontS
 
 	if len(items) == 0 {
 		midY := (listTop + listBot) / 2
-		fs.drawText(canvas, titleLabel+"暂无阅读记录", g.cardX+g.cardW/2, midY, int(math.Round(28.0*s)), 0x55, false, true, "center")
+		emptyBillText := titleLabel + "暂无阅读记录"
+		if totalBillSec > 0 {
+			emptyBillText = "本周期记录均来自未分书外部导入"
+		}
+		fs.drawText(canvas, emptyBillText, g.cardX+g.cardW/2, midY, int(math.Round(28.0*s)), 0x55, false, true, "center")
 	} else {
 		slotH := maxInt(int(math.Round(110.0*s)), (listBot-listTop)/len(items))
 		quoteMaxLines := 1
@@ -525,10 +547,6 @@ func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontS
 	sumBoxW := g.innerR - sumBoxX
 	fs.drawText(canvas, "账单合计", sumBoxX, botAreaTop+int(math.Round(48.0*s)), int(math.Round(22.0*s)), 0x44, false, true, "left")
 	drawReceiptDurationValueGo(canvas, fs, totalBillSec, sumBoxX, botAreaTop+int(math.Round(108.0*s)), sumBoxW, s)
-	var avgSec int64
-	if activeDays > 0 {
-		avgSec = totalBillSec / int64(activeDays)
-	}
 	fs.drawText(canvas, "活跃日均 "+fmtCompactDurationGo(avgSec), sumBoxX, footY, int(math.Round(19.0*s)), 0x66, false, false, "left")
 
 	return canvas
@@ -552,6 +570,77 @@ func drawCalendarContArrowGray(dst *image.Gray, x, y, h int, shade uint8, s floa
 	return armW + int(math.Round(4.0*s))
 }
 
+type calMonthBook struct {
+	ID       string
+	Name     string
+	MonthSec int64
+	Daily    []int64
+}
+
+func collectCalendarMonthData(now time.Time, stats ReadingStatsResponse, shelfNameByID map[string]string) (daySums []int64, monthBooks []calMonthBook, monthTotalSec int64, monthActiveDays int) {
+	yr, mon, _ := now.Date()
+	monthPrefix := now.Format("200601")
+	daysInMonth := time.Date(yr, mon+1, 0, 0, 0, 0, 0, now.Location()).Day()
+
+	daySums = make([]int64, daysInMonth+1)
+	hasGlobalDay := make([]bool, daysInMonth+1)
+	for _, d := range stats.Daily {
+		if strings.HasPrefix(d.Date, monthPrefix) && len(d.Date) == 8 && d.Sec > 0 {
+			dayNum := 0
+			_, _ = fmt.Sscanf(d.Date[6:8], "%d", &dayNum)
+			if dayNum >= 1 && dayNum <= daysInMonth {
+				daySums[dayNum] += d.Sec
+				hasGlobalDay[dayNum] = true
+			}
+		}
+	}
+
+	for _, bs := range stats.Books {
+		daily := make([]int64, daysInMonth+1)
+		var mSec int64
+		for _, d := range bs.Daily {
+			if strings.HasPrefix(d.Date, monthPrefix) && len(d.Date) == 8 && d.Sec > 0 {
+				dayNum := 0
+				_, _ = fmt.Sscanf(d.Date[6:8], "%d", &dayNum)
+				if dayNum >= 1 && dayNum <= daysInMonth {
+					daily[dayNum] += d.Sec
+					mSec += d.Sec
+					if !hasGlobalDay[dayNum] {
+						daySums[dayNum] += d.Sec
+					}
+				}
+			}
+		}
+		if mSec <= 0 {
+			continue
+		}
+		name := bs.Name
+		if sn := shelfNameByID[bs.ID]; sn != "" {
+			name = sn
+		}
+		monthBooks = append(monthBooks, calMonthBook{
+			ID:       bs.ID,
+			Name:     name,
+			MonthSec: mSec,
+			Daily:    daily,
+		})
+	}
+	sort.Slice(monthBooks, func(i, j int) bool {
+		if monthBooks[i].MonthSec != monthBooks[j].MonthSec {
+			return monthBooks[i].MonthSec > monthBooks[j].MonthSec
+		}
+		return monthBooks[i].Name < monthBooks[j].Name
+	})
+
+	for d := 1; d <= daysInMonth; d++ {
+		if daySums[d] > 0 {
+			monthTotalSec += daySums[d]
+			monthActiveDays++
+		}
+	}
+	return daySums, monthBooks, monthTotalSec, monthActiveDays
+}
+
 func renderReadingCalendarGray(root string, now time.Time, W, H int, fs *receiptFontSet, stats ReadingStatsResponse, rc *ReceiptAutoConfig) *image.Gray {
 	canvas := image.NewGray(image.Rect(0, 0, W, H))
 	for i := range canvas.Pix {
@@ -569,21 +658,8 @@ func renderReadingCalendarGray(root string, now time.Time, W, H int, fs *receipt
 	}
 
 	yr, mon, todayDay := now.Date()
-	monthPrefix := now.Format("200601")
 	daysInMonth := time.Date(yr, mon+1, 0, 0, 0, 0, 0, now.Location()).Day()
 	firstWeekdaySun0 := int(time.Date(yr, mon, 1, 0, 0, 0, 0, now.Location()).Weekday())
-
-	// Collect daily totals & per-book daily durations for the current month.
-	daySums := make([]int64, daysInMonth+1)
-	for _, d := range stats.Daily {
-		if strings.HasPrefix(d.Date, monthPrefix) && len(d.Date) == 8 && d.Sec > 0 {
-			dayNum := 0
-			_, _ = fmt.Sscanf(d.Date[6:8], "%d", &dayNum)
-			if dayNum >= 1 && dayNum <= daysInMonth {
-				daySums[dayNum] += d.Sec
-			}
-		}
-	}
 
 	shelf := ReadLegadoShelf(root)
 	shelfNameByID := make(map[string]string, len(shelf))
@@ -593,58 +669,7 @@ func renderReadingCalendarGray(root string, now time.Time, W, H int, fs *receipt
 		}
 	}
 
-	type calBook struct {
-		ID       string
-		Name     string
-		MonthSec int64
-		Daily    []int64
-	}
-	var monthBooks []calBook
-	for _, bs := range stats.Books {
-		daily := make([]int64, daysInMonth+1)
-		var mSec int64
-		for _, d := range bs.Daily {
-			if strings.HasPrefix(d.Date, monthPrefix) && len(d.Date) == 8 && d.Sec > 0 {
-				dayNum := 0
-				_, _ = fmt.Sscanf(d.Date[6:8], "%d", &dayNum)
-				if dayNum >= 1 && dayNum <= daysInMonth {
-					daily[dayNum] += d.Sec
-					mSec += d.Sec
-					if daySums[dayNum] == 0 {
-						daySums[dayNum] += d.Sec
-					}
-				}
-			}
-		}
-		if mSec <= 0 {
-			continue
-		}
-		name := bs.Name
-		if sn := shelfNameByID[bs.ID]; sn != "" {
-			name = sn
-		}
-		monthBooks = append(monthBooks, calBook{
-			ID:       bs.ID,
-			Name:     name,
-			MonthSec: mSec,
-			Daily:    daily,
-		})
-	}
-	sort.Slice(monthBooks, func(i, j int) bool {
-		if monthBooks[i].MonthSec != monthBooks[j].MonthSec {
-			return monthBooks[i].MonthSec > monthBooks[j].MonthSec
-		}
-		return monthBooks[i].Name < monthBooks[j].Name
-	})
-
-	var monthTotalSec int64
-	monthActiveDays := 0
-	for d := 1; d <= daysInMonth; d++ {
-		if daySums[d] > 0 {
-			monthTotalSec += daySums[d]
-			monthActiveDays++
-		}
-	}
+	daySums, monthBooks, monthTotalSec, monthActiveDays := collectCalendarMonthData(now, stats, shelfNameByID)
 
 	padX := int(math.Round(54.0 * s))
 	innerL := padX
@@ -893,6 +918,10 @@ func renderReadingCalendarGray(root string, now time.Time, W, H int, fs *receipt
 	}
 	footSummary := fmt.Sprintf("本月阅读 %d 天  ·  %s  ·  %d 本书  ·  日均 %d 分钟",
 		monthActiveDays, fmtCompactDurationGo(monthTotalSec), len(monthBooks), avgMin)
+	if len(monthBooks) == 0 && monthTotalSec > 0 {
+		footSummary = fmt.Sprintf("本月阅读 %d 天  ·  %s  ·  未分书导入  ·  日均 %d 分钟",
+			monthActiveDays, fmtCompactDurationGo(monthTotalSec), avgMin)
+	}
 	fs.drawText(canvas, footSummary, innerL, footRuleY+int(math.Round(46.0*s)), int(math.Round(22.0*s)), 0x11, false, false, "left")
 	fs.drawText(canvas, fmt.Sprintf("%04d.%02d", yr, int(mon)), innerR, footRuleY+int(math.Round(46.0*s)), int(math.Round(20.0*s)), 0x55, true, false, "right")
 
@@ -903,6 +932,55 @@ func renderReadingCalendarGray(root string, now time.Time, W, H int, fs *receipt
 // Style 4: Reading Pulse (阅读脉搏)
 // =========================================================================
 
+type pulseTopBookEntry struct {
+	name string
+	sec  int64
+}
+
+func selectPulseTopBooks(books []ReadingBookStat, topMode string, limit int) []pulseTopBookEntry {
+	mode := normalizePulseTopMode(topMode)
+	type rankedEntry struct {
+		name         string
+		primarySec   int64
+		secondarySec int64
+	}
+	var list []rankedEntry
+	for _, bs := range books {
+		var primary, secondary int64
+		if mode == "total" {
+			primary = bs.TotalSec
+			secondary = bs.YearSec
+		} else {
+			primary = bs.YearSec
+			secondary = bs.TotalSec
+		}
+		if primary > 0 {
+			list = append(list, rankedEntry{
+				name:         bs.Name,
+				primarySec:   primary,
+				secondarySec: secondary,
+			})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].primarySec != list[j].primarySec {
+			return list[i].primarySec > list[j].primarySec
+		}
+		if list[i].secondarySec != list[j].secondarySec {
+			return list[i].secondarySec > list[j].secondarySec
+		}
+		return list[i].name < list[j].name
+	})
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	out := make([]pulseTopBookEntry, len(list))
+	for i, it := range list {
+		out[i] = pulseTopBookEntry{name: it.name, sec: it.primarySec}
+	}
+	return out
+}
+
 func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFontSet, book ShelfBook, pct int, stats ReadingStatsResponse, rc *ReceiptAutoConfig) *image.Gray {
 	canvas, g := drawPerforatedPaperCardGray(W, H)
 	s := g.s
@@ -910,10 +988,12 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 	pulseRange := "16w"
 	showCurrent := true
 	showTop := true
+	pulseTopMode := "year"
 	if rc != nil {
 		pulseRange = normalizePulseRange(rc.PulseRange)
 		showCurrent = receiptPulseShowCurrentEnabled(rc)
 		showTop = receiptPulseShowTopEnabled(rc)
+		pulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
 	}
 
 	yr := now.Year()
@@ -1160,36 +1240,20 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 	if showTop && curY+int(math.Round(130.0*s)) < maxContentBot {
 		drawReceiptDashedHLineGray(canvas, g.innerL, curY, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
 		curY += int(math.Round(32.0 * s))
-		fs.drawText(canvas, "年度书目排行", g.innerL, curY, int(math.Round(23.0*s)), 0x0D, false, true, "left")
-		zw := fs.measureWidth("年度书目排行", int(math.Round(23.0*s)), false)
+		topHeading := "年度书目排行"
+		emptyText := "暂无年度阅读书目记录"
+		if pulseTopMode == "total" {
+			topHeading = "累计书目排行"
+			emptyText = "暂无阅读书目记录"
+		}
+		fs.drawText(canvas, topHeading, g.innerL, curY, int(math.Round(23.0*s)), 0x0D, false, true, "left")
+		zw := fs.measureWidth(topHeading, int(math.Round(23.0*s)), false)
 		fs.drawText(canvas, "TOP 3 BOOKS", g.innerL+int(math.Round(zw))+int(math.Round(12.0*s)), curY, int(math.Round(19.0*s)), 0x55, true, false, "left")
 		curY += int(math.Round(22.0 * s))
 
-		type topEntry struct {
-			name string
-			sec  int64
-		}
-		var topList []topEntry
-		for _, bs := range stats.Books {
-			sec := bs.YearSec
-			if sec <= 0 {
-				sec = bs.TotalSec
-			}
-			if sec > 0 {
-				topList = append(topList, topEntry{name: bs.Name, sec: sec})
-			}
-		}
-		sort.Slice(topList, func(i, j int) bool {
-			if topList[i].sec != topList[j].sec {
-				return topList[i].sec > topList[j].sec
-			}
-			return topList[i].name < topList[j].name
-		})
-		if len(topList) > 3 {
-			topList = topList[:3]
-		}
+		topList := selectPulseTopBooks(stats.Books, pulseTopMode, 3)
 		if len(topList) == 0 {
-			fs.drawText(canvas, "暂无年度阅读书目记录", g.innerL, curY+int(math.Round(24.0*s)), int(math.Round(19.0*s)), 0x66, false, false, "left")
+			fs.drawText(canvas, emptyText, g.innerL, curY+int(math.Round(24.0*s)), int(math.Round(19.0*s)), 0x66, false, false, "left")
 		} else {
 			maxTopSec := topList[0].sec
 			if maxTopSec < 1 {

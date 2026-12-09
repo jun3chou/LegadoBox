@@ -19,6 +19,7 @@ type BookTimeContrib struct {
 	Name       string           `json:"name,omitempty"`
 	ExtraSec   int64            `json:"extraSec,omitempty"`
 	Daily      map[string]int64 `json:"daily,omitempty"`
+	Yearly     map[string]int64 `json:"yearly,omitempty"`
 }
 
 type DeviceReadingContrib struct {
@@ -298,6 +299,12 @@ func cloneReadingSnapshot(src *ReadingSnapshot) *ReadingSnapshot {
 		for d, sec := range bk.Daily {
 			bcp.Daily[d] = sec
 		}
+		if len(bk.Yearly) > 0 {
+			bcp.Yearly = make(map[string]int64, len(bk.Yearly))
+			for yr, sec := range bk.Yearly {
+				bcp.Yearly[yr] = sec
+			}
+		}
 		cp.Books[k] = bcp
 	}
 	return cp
@@ -317,11 +324,16 @@ func snapshotsEqual(a, b *ReadingSnapshot) bool {
 	}
 	for k, bk := range a.Books {
 		ob, ok := b.Books[k]
-		if !ok || bk.ExtraSec != ob.ExtraSec || len(bk.Daily) != len(ob.Daily) {
+		if !ok || bk.ExtraSec != ob.ExtraSec || len(bk.Daily) != len(ob.Daily) || len(bk.Yearly) != len(ob.Yearly) {
 			return false
 		}
 		for d, sec := range bk.Daily {
 			if ob.Daily[d] != sec {
+				return false
+			}
+		}
+		for yr, sec := range bk.Yearly {
+			if ob.Yearly[yr] != sec {
 				return false
 			}
 		}
@@ -487,7 +499,31 @@ func (a *App) getReadingRev() int64 {
 	return ledger.Revision
 }
 
+func ledgerHasBookYearly(ledger ReadingLedger) bool {
+	for _, dev := range ledger.Devices {
+		if dev == nil {
+			continue
+		}
+		for _, bk := range dev.Books {
+			if bk == nil {
+				continue
+			}
+			for yr, sec := range bk.Yearly {
+				if sec > 0 && isFourDigitYear(yr) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
+	doc, _ := a.buildMergedReadingV2WithYearExtras(ledger)
+	return doc
+}
+
+func (a *App) buildMergedReadingV2WithYearExtras(ledger ReadingLedger) (RawReadingV2, map[string]map[string]int64) {
 	_, canonToID, idToName := buildShelfBookKeyMaps(a.root)
 	doc := RawReadingV2{
 		Version: 1,
@@ -502,6 +538,7 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 		name       string
 		extraSec   int64
 		daily      map[string]int64
+		yearly     map[string]int64
 	}
 	bookAggs := make(map[string]*mergedBookAgg)
 
@@ -542,6 +579,14 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 					agg.daily[d] += sec
 				}
 			}
+			for yr, sec := range bk.Yearly {
+				if sec > 0 && isFourDigitYear(yr) {
+					if agg.yearly == nil {
+						agg.yearly = make(map[string]int64)
+					}
+					agg.yearly[yr] += sec
+				}
+			}
 		}
 	}
 
@@ -570,6 +615,7 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 		}
 	}
 
+	bookYearExtraByID := make(map[string]map[string]int64)
 	usedIDs := make(map[string]bool)
 	for _, canon := range canonKeys {
 		agg := bookAggs[canon]
@@ -604,6 +650,18 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 		if idToName[targetID] != "" {
 			name = idToName[targetID]
 		}
+		if len(agg.yearly) > 0 {
+			ym := bookYearExtraByID[targetID]
+			if ym == nil {
+				ym = make(map[string]int64, len(agg.yearly))
+				bookYearExtraByID[targetID] = ym
+			}
+			for yr, sec := range agg.yearly {
+				if sec > 0 {
+					ym[yr] += sec
+				}
+			}
+		}
 		if existing := doc.Books[targetID]; existing != nil {
 			existing.TotalSec += sumBkDaily + agg.extraSec
 			for d, sec := range agg.daily {
@@ -618,7 +676,7 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 			}
 		}
 	}
-	return doc
+	return doc, bookYearExtraByID
 }
 
 func (a *App) writeMergedReadingTimeV2Locked(mergedDoc RawReadingV2, ledger *ReadingLedger) error {
@@ -745,6 +803,14 @@ func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
 						bcp.Daily[d] = sec
 					}
 				}
+				if len(rBk.Yearly) > 0 {
+					bcp.Yearly = make(map[string]int64, len(rBk.Yearly))
+					for yr, sec := range rBk.Yearly {
+						if sec > 0 && isFourDigitYear(yr) {
+							bcp.Yearly[yr] = sec
+						}
+					}
+				}
 				cp.Books[canon] = bcp
 			}
 			dst.Devices[devID] = cp
@@ -798,6 +864,14 @@ func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
 						bcp.Daily[d] = sec
 					}
 				}
+				if len(rBk.Yearly) > 0 {
+					bcp.Yearly = make(map[string]int64, len(rBk.Yearly))
+					for yr, sec := range rBk.Yearly {
+						if sec > 0 && isFourDigitYear(yr) {
+							bcp.Yearly[yr] = sec
+						}
+					}
+				}
 				lDev.Books[canon] = bcp
 				changed = true
 				continue
@@ -819,6 +893,17 @@ func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
 				if sec > lBk.Daily[d] {
 					lBk.Daily[d] = sec
 					changed = true
+				}
+			}
+			for yr, sec := range rBk.Yearly {
+				if sec > 0 && isFourDigitYear(yr) {
+					if lBk.Yearly == nil {
+						lBk.Yearly = make(map[string]int64)
+					}
+					if sec > lBk.Yearly[yr] {
+						lBk.Yearly[yr] = sec
+						changed = true
+					}
 				}
 			}
 		}
@@ -963,12 +1048,19 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 		return summaries[i].DeviceID < summaries[j].DeviceID
 	})
 
-	if len(ledger.Devices) <= 1 && !ledger.PendingFlush {
+	if len(ledger.Devices) <= 1 && !ledger.PendingFlush && !ledgerHasBookYearly(ledger) {
 		return ReadLegadoReadingStats(a.root, now), summaries, false
 	}
-	doc := a.buildMergedReadingV2(ledger)
+	doc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ledger)
+	curYear := now.Format("2006")
+	curYearExtras := make(map[string]int64)
+	for id, ym := range bookYearExtraByID {
+		if sec := ym[curYear]; sec > 0 {
+			curYearExtras[id] = sec
+		}
+	}
 	b := formatReadingTimeV2(doc, false)
-	if stats, ok := parseReadingStatsV2(b, ReadLegadoShelf(a.root), now); ok {
+	if stats, ok := parseReadingStatsV2WithYearExtras(b, ReadLegadoShelf(a.root), now, curYearExtras); ok {
 		return stats, summaries, ledger.PendingFlush
 	}
 	return ReadLegadoReadingStats(a.root, now), summaries, ledger.PendingFlush

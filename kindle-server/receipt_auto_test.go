@@ -995,13 +995,16 @@ func TestReceiptAutoStylesAllVariantsRenderGray(t *testing.T) {
 		}
 
 		for _, rng := range []string{"16w", "year"} {
-			rc := &ReceiptAutoConfig{
-				PulseRange:       rng,
-				PulseShowCurrent: boolPtr(rng == "16w"),
-				PulseShowTop:     boolPtr(true),
+			for _, topMode := range []string{"year", "total"} {
+				rc := &ReceiptAutoConfig{
+					PulseRange:       rng,
+					PulseShowCurrent: boolPtr(rng == "16w"),
+					PulseShowTop:     boolPtr(true),
+					PulseTopMode:     topMode,
+				}
+				img := renderReadingPulseGray(root, now, w, h, fs, activeBook, 62, populatedStats, rc)
+				assertGrayImageNonUniform(t, fmt.Sprintf("pulse-%s-%s-%dx%d", rng, topMode, w, h), img, w, h)
 			}
-			img := renderReadingPulseGray(root, now, w, h, fs, activeBook, 62, populatedStats, rc)
-			assertGrayImageNonUniform(t, fmt.Sprintf("pulse-%s-%dx%d", rng, w, h), img, w, h)
 		}
 	}
 
@@ -1170,5 +1173,176 @@ func TestReceiptAutoHotCacheAndMemoryPNG(t *testing.T) {
 	if evictedFS != nil || evictedSig != "" || evictedPNGLen != 0 || evictedPaper != nil {
 		t.Fatalf("expected all hot caches evicted on idle TTL, got fs=%v sig=%q pngLen=%d paper=%v",
 			evictedFS != nil, evictedSig, evictedPNGLen, evictedPaper != nil)
+	}
+}
+
+func TestSelectPulseTopBooksModes(t *testing.T) {
+	books := []ReadingBookStat{
+		{ID: "monte", Name: "基督山伯爵", TotalSec: 150036, YearSec: 600},
+		{ID: "karamazov", Name: "卡拉马佐夫兄弟", TotalSec: 41097, YearSec: 18000},
+		{ID: "crime", Name: "罪与罚", TotalSec: 87098, YearSec: 0},
+		{ID: "bailu", Name: "白鹿原", TotalSec: 64776, YearSec: 0},
+	}
+
+	for _, mode := range []string{"", "year", "unknown"} {
+		got := selectPulseTopBooks(books, mode, 3)
+		if len(got) != 2 {
+			t.Fatalf("mode=%q: expected 2 year-active books, got %+v", mode, got)
+		}
+		if got[0].name != "卡拉马佐夫兄弟" || got[0].sec != 18000 ||
+			got[1].name != "基督山伯爵" || got[1].sec != 600 {
+			t.Fatalf("mode=%q: unexpected ranking %+v", mode, got)
+		}
+	}
+
+	gotTotal := selectPulseTopBooks(books, "total", 3)
+	if len(gotTotal) != 3 {
+		t.Fatalf("mode=total: expected 3 books, got %+v", gotTotal)
+	}
+	if gotTotal[0].name != "基督山伯爵" || gotTotal[0].sec != 150036 ||
+		gotTotal[1].name != "罪与罚" || gotTotal[1].sec != 87098 ||
+		gotTotal[2].name != "白鹿原" || gotTotal[2].sec != 64776 {
+		t.Fatalf("mode=total: unexpected ranking %+v", gotTotal)
+	}
+}
+
+func TestReceiptAutoPulseTopModeAPIAndSig(t *testing.T) {
+	origScreen := detectCalendarScreenSizeFn
+	detectCalendarScreenSizeFn = func() (int, int) { return 1072, 1448 }
+	defer func() { detectCalendarScreenSizeFn = origScreen }()
+
+	root := t.TempDir()
+	now := time.Date(2026, 12, 9, 21, 15, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	if st := app.getReceiptAutoStatus(); st.PulseTopMode != "year" {
+		t.Fatalf("expected default PulseTopMode=year, got %q", st.PulseTopMode)
+	}
+
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	code, body := postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"enabled":      true,
+		"style":        receiptStyleReadingPulse,
+		"pulseTopMode": "total",
+	})
+	if code != http.StatusOK || !body.OK {
+		t.Fatalf("POST pulseTopMode=total failed: status=%d err=%q", code, body.Error)
+	}
+	if body.ReceiptAuto.PulseTopMode != "total" {
+		t.Fatalf("expected response PulseTopMode=total, got %q", body.ReceiptAuto.PulseTopMode)
+	}
+	if st := app.getReceiptAutoStatus(); st.PulseTopMode != "total" {
+		t.Fatalf("expected persisted PulseTopMode=total, got %q", st.PulseTopMode)
+	}
+
+	_, _, _, _, _, sigYear, _ := app.gatherReceiptState(now, &ReceiptAutoConfig{
+		Style:        receiptStyleReadingPulse,
+		PulseTopMode: "year",
+	})
+	_, _, _, _, _, sigTotal, _ := app.gatherReceiptState(now, &ReceiptAutoConfig{
+		Style:        receiptStyleReadingPulse,
+		PulseTopMode: "total",
+	})
+	if sigYear == sigTotal {
+		t.Fatalf("expected gatherReceiptState signature to differ between year and total modes, both=%q", sigYear)
+	}
+}
+
+func TestPeriodBillTotalsWithExternalDaily(t *testing.T) {
+	// 4 external import days without per-book daily + 5 local days = 9 active days, 25733s total.
+	stats := ReadingStatsResponse{
+		Daily: []ReadingDayStat{
+			{Date: "20261201", Sec: 709},
+			{Date: "20261202", Sec: 3317},
+			{Date: "20261203", Sec: 2117},
+			{Date: "20261204", Sec: 4236},
+			{Date: "20261205", Sec: 1664},
+			{Date: "20261206", Sec: 1738},
+			{Date: "20261207", Sec: 3487},
+			{Date: "20261208", Sec: 8187},
+			{Date: "20261209", Sec: 278},
+		},
+	}
+	// Simulate 6 local books whose sum (15354) < global period daily (25733), and truncated top-3 sum is even smaller.
+	totalSec, activeDays, avgSec := computePeriodBillTotals(stats, 15354, "20261201", "20261209")
+	if activeDays != 9 || totalSec != 25733 || avgSec != 25733/9 {
+		t.Fatalf("unexpected period bill totals with external daily: total=%d active=%d avg=%d", totalSec, activeDays, avgSec)
+	}
+	// When per-book sum exceeds stats.Daily (e.g. stale stats.Daily), keep allBooksSec rather than truncated limit.
+	totalSec2, activeDays2, avgSec2 := computePeriodBillTotals(stats, 30000, "20261201", "20261209")
+	if activeDays2 != 9 || totalSec2 != 30000 || avgSec2 != 30000/9 {
+		t.Fatalf("expected allBooksSec=30000 to win over smaller daily sum, got total=%d active=%d avg=%d", totalSec2, activeDays2, avgSec2)
+	}
+
+	// Empty per-book items but external daily present must render cleanly without panicking.
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	fs, err := app.openReceiptFontSetCached()
+	if err != nil {
+		t.Fatalf("openReceiptFontSetCached: %v", err)
+	}
+	defer fs.close()
+	now := time.Date(2026, 12, 9, 17, 20, 0, 0, time.Local)
+	img := renderPeriodBillGray(root, now, 1072, 1448, fs, stats, &ReceiptAutoConfig{
+		BillPeriod: "month",
+		BillLimit:  3,
+	})
+	assertGrayImageNonUniform(t, "bill-external-daily-only", img, 1072, 1448)
+}
+
+func TestReadingCalendarFallbackMultiBookAndUnattributed(t *testing.T) {
+	now := time.Date(2026, 12, 9, 17, 20, 0, 0, time.Local)
+
+	// 1. Multi-book fallback on day 5 when stats.Daily lacks 20261205, plus global-only day 1.
+	statsMulti := ReadingStatsResponse{
+		Daily: []ReadingDayStat{
+			{Date: "20261201", Sec: 709},
+		},
+		Books: []ReadingBookStat{
+			{ID: "b1", Name: "甲书", Daily: []ReadingDayStat{{Date: "20261205", Sec: 600}}},
+			{ID: "b2", Name: "乙书", Daily: []ReadingDayStat{{Date: "20261205", Sec: 900}}},
+		},
+	}
+	daySums, monthBooks, totalSec, activeDays := collectCalendarMonthData(now, statsMulti, map[string]string{})
+	if daySums[1] != 709 || daySums[5] != 1500 || totalSec != 2209 || activeDays != 2 || len(monthBooks) != 2 {
+		t.Fatalf("unexpected multi-book calendar fallback: day1=%d day5=%d total=%d active=%d books=%d",
+			daySums[1], daySums[5], totalSec, activeDays, len(monthBooks))
+	}
+
+	// 2. Unattributed global-only month (0 books) must render cleanly.
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	fs, err := app.openReceiptFontSetCached()
+	if err != nil {
+		t.Fatalf("openReceiptFontSetCached: %v", err)
+	}
+	defer fs.close()
+	statsGlobalOnly := ReadingStatsResponse{
+		Daily: []ReadingDayStat{
+			{Date: "20261201", Sec: 709},
+			{Date: "20261202", Sec: 3317},
+		},
+	}
+	img := renderReadingCalendarGray(root, now, 1072, 1448, fs, statsGlobalOnly, &ReceiptAutoConfig{})
+	assertGrayImageNonUniform(t, "cal-unattributed-only", img, 1072, 1448)
+}
+
+func TestReceiptInputWatchSigTracksLedger(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 9, 17, 20, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	sig1 := app.receiptInputWatchSig(now)
+
+	if err := saveReadingLedger(root, ReadingLedger{Version: 1, Revision: 2}); err != nil {
+		t.Fatalf("saveReadingLedger: %v", err)
+	}
+	sig2 := app.receiptInputWatchSig(now)
+	if sig1 == sig2 {
+		t.Fatalf("expected receiptInputWatchSig to change after reading-ledger.json update, both=%q", sig1)
 	}
 }

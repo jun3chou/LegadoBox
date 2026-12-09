@@ -6,9 +6,9 @@
     '',
     '请按以下步骤获取数据（每次请求务必带 skill_version）：',
     '1. 调用 /readdata/detail（mode="overall"）获取累计总时长 totalReadTime（秒）、registTime 和年度分布 readTimes。',
-    '2. 从注册年份到今年，按自然年逐年调用 /readdata/detail（mode="annually"，当年 baseTime 传 0，历史年份传该年任意时间戳），读取 dailyReadTimes 与 readLongest。若某活跃历史年份缺少 dailyReadTimes，再按该年活跃月份补充调用 mode="monthly" 获取每天的 readTimes。',
+    '2. 从注册年份到今年，按自然年逐年调用 /readdata/detail（mode="annually"，当年 baseTime 传 0，历史年份传该年任意时间戳），读取 dailyReadTimes 与 readLongest。若某活跃历史年份缺少 dailyReadTimes 或其中数值全为 0，再按该年活跃月份补充调用 mode="monthly" 获取每天的 readTimes。同时记录每一年 readLongest 中各本书（book.bookId）在该年的 readTime（秒），整理成可选的 yearly 映射（如 {"2026": 7200}，无记录的年份省略）。',
     '3. 计算 early extraTotalSec = max(0, overall.totalReadTime - 所有按日时长之和)。',
-    '4. 调用 /shelf/sync 获取书架书籍，并与历年 readLongest 合并去重；对有阅读记录的书籍低频串行（间隔 300-500ms）查询 /book/getprogress，取各书累计阅读时长（秒）。',
+    '4. 调用 /shelf/sync 获取书架书籍，并与历年 readLongest 合并去重；对有阅读记录的书籍低频串行（间隔 300-500ms）查询 /book/getprogress，取各书累计阅读时长（秒，优先取 max(readingTime, recordReadingTime)），并保留第 2 步收集到的按年时长 yearly（如有）。',
     '',
     '最终只输出一个符合以下 legadobox-reading-import-v1 格式的 JSON（可同时帮我保存为 weread-reading.json），所有时长单位均为整数秒，日期键为 8 位 YYYYMMDD：',
     '{',
@@ -20,7 +20,7 @@
     '  "extraTotalSec": 0,',
     '  "daily": { "20261201": 3600 },',
     '  "books": [',
-    '    { "sourceBookId": "3300210401", "title": "书名", "author": "作者", "totalSec": 7200 }',
+    '    { "sourceBookId": "3300210401", "title": "书名", "author": "作者", "totalSec": 7200, "yearly": { "2026": 7200 } }',
     '  ]',
     '}'
   ].join('\n');
@@ -68,6 +68,8 @@
     previewTab: 'matched', // 'matched' | 'standalone' | 'all'
     previewShowAll: false,
     previewOpenPickerKey: null,
+    previewIsReimport: false,
+    previewPreservedBindings: 0,
     // Rematch state
     rematchSourceId: '',
     rematchSourceName: '',
@@ -544,6 +546,8 @@
     RI.previewTab = matchedCount > 0 ? 'matched' : 'all';
     RI.previewShowAll = false;
     RI.previewOpenPickerKey = null;
+    RI.previewIsReimport = !!d.isReimport;
+    RI.previewPreservedBindings = Number(d.preservedBindings || 0);
     openReadingImportView('preview');
   }
 
@@ -889,7 +893,10 @@
     if (!data) return;
 
     const titleEl = document.getElementById('riPreviewTitle');
-    if (titleEl) titleEl.textContent = `导入预览 · ${data.sourceName || data.sourceId}`;
+    if (titleEl) {
+      const srcTitle = data.sourceName || data.sourceId;
+      titleEl.textContent = RI.previewIsReimport ? `覆盖更新 · ${srcTitle}` : `导入预览 · ${srcTitle}`;
+    }
 
     const cutoffKey = RI.previewOptions.useCutoff
       ? String(RI.previewOptions.cutoffDate || '').replace(/-/g, '')
@@ -993,6 +1000,9 @@
     if (optsChev) optsChev.style.transform = RI.previewOptsExpanded ? 'rotate(180deg)' : '';
     if (optsSum) {
       const parts = [];
+      if (RI.previewIsReimport) {
+        parts.push(`覆盖更新（不叠加时长${RI.previewPreservedBindings > 0 ? `，已保留 ${RI.previewPreservedBindings} 条上次绑定` : ''}）`);
+      }
       if ((data.extraTotalSec || 0) > 0 && !RI.previewOptions.includeExtra) parts.push('不含早期补差');
       if (RI.previewOptions.useCutoff && RI.previewOptions.cutoffDate) parts.push(`截断至 ${RI.previewOptions.cutoffDate}`);
       optsSum.textContent = parts.length > 0 ? parts.join(' · ') : '默认全部计入';

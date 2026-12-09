@@ -866,3 +866,183 @@ func TestReadingImportExportRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip preview failed: %d %+v", code, pv2)
 	}
 }
+
+func TestReadingImportYearlyAndReimportBindings(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001YEARLY001" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	shelfJSON := `[
+		{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1","name":"卡拉马佐夫兄弟","author":"陀思妥耶夫斯基","source":"local-book","bookUrl":"local://k.epub","lastOpened":200},
+		{"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2","name":"罪与罚 (名著名译丛书)","author":"陀思妥耶夫斯基","source":"local-book","bookUrl":"local://z.epub","lastOpened":100}
+	]`
+	v2Initial := "1 3600\n20261208 3600\nyears\n2026 3600\nbooks\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1 3600 \"卡拉马佐夫兄弟\"\t20261208:3600\n"
+	setupKindleData(t, root, shelfJSON, v2Initial)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "KindleKT6", 0)
+	h := app.routes()
+
+	// 1. First import: includes multi-edition merge summing yearly, yearly > totalSec clamping, bound shelf book, standalone, and skip.
+	raw1 := `{
+		"schema": "legadobox-reading-import-v1",
+		"sourceId": "weread",
+		"sourceName": "微信读书",
+		"totalSec": 20000,
+		"extraTotalSec": 16400,
+		"daily": {"20261201": 3600},
+		"books": [
+			{"sourceBookId": "wr_k", "title": "卡拉马佐夫兄弟", "author": "陀思妥耶夫斯基", "totalSec": 5000, "yearly": {"2026": 5200}},
+			{"sourceBookId": "wr_z1", "title": "罪与罚", "author": "陀思妥耶夫斯基", "totalSec": 4000, "yearly": {"2026": 3000}},
+			{"sourceBookId": "wr_z2", "title": "罪与罚（新版）", "author": "陀思妥耶夫斯基", "totalSec": 1000, "yearly": {"2026": 1000}},
+			{"sourceBookId": "wr_solo", "title": "基督山伯爵", "author": "大仲马", "totalSec": 9000, "yearly": {"2026": 8000, "2025": 1000}},
+			{"sourceBookId": "wr_skip", "title": "跳过测试书", "author": "甲", "totalSec": 1200, "yearly": {"2026": 1200}}
+		]
+	}`
+	code, pv1 := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/preview", map[string]any{"rawText": raw1})
+	if code != 200 || pv1["ok"] != true {
+		t.Fatalf("first preview failed: %d %+v", code, pv1)
+	}
+	if pv1["isReimport"] != false {
+		t.Fatalf("expected isReimport=false on first preview, got %+v", pv1["isReimport"])
+	}
+	var pvData1 ReadingImportPayload
+	bData1, _ := json.Marshal(pv1["data"])
+	if err := json.Unmarshal(bData1, &pvData1); err != nil {
+		t.Fatalf("decode pv1 data: %v", err)
+	}
+
+	code, ap1 := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/apply", map[string]any{
+		"data":         pvData1,
+		"includeExtra": true,
+		"bindings": []map[string]string{
+			{"sourceBookId": "wr_k", "target": "shelf:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"},
+			{"sourceBookId": "wr_z1", "target": "shelf:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"},
+			{"sourceBookId": "wr_solo", "target": "standalone"},
+			{"sourceBookId": "wr_skip", "target": "skip"},
+		},
+	})
+	if code != 200 || ap1["ok"] != true {
+		t.Fatalf("first apply failed: %d %+v", code, ap1)
+	}
+
+	now := time.Date(2026, 12, 9, 17, 30, 0, 0, time.Local)
+	stats, _, _ := app.getMergedReadingStats(now)
+	if len(stats.Daily) != 2 {
+		t.Fatalf("expected strictly 2 dated days (no fake dates added), got %+v", stats.Daily)
+	}
+	v2Disk, err := os.ReadFile(filepath.Join(root, "kindle-legado", "data", "source-state", "reading-time-v2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateKindleLegadoReadingTimeV2(v2Disk); err != nil {
+		t.Fatalf("reading-time-v2 validation failed: %v", err)
+	}
+
+	byName := map[string]ReadingBookStat{}
+	for _, b := range stats.Books {
+		byName[b.Name] = b
+	}
+	if bk := byName["卡拉马佐夫兄弟"]; bk.YearSec != 8800 || bk.TotalSec != 8800 {
+		t.Fatalf("expected 卡拉马佐夫兄弟 YearSec=8800 TotalSec=8800 (3600 local + 5200 clamped), got %+v", bk)
+	}
+	if bk := byName["罪与罚 (名著名译丛书)"]; bk.YearSec != 4000 || bk.TotalSec != 5000 {
+		t.Fatalf("expected 罪与罚 merged YearSec=4000 TotalSec=5000, got %+v", bk)
+	}
+	if bk := byName["基督山伯爵"]; bk.YearSec != 8000 || bk.TotalSec != 9000 {
+		t.Fatalf("expected 基督山伯爵 standalone YearSec=8000 TotalSec=9000, got %+v", bk)
+	}
+	if _, hasSkipped := byName["跳过测试书"]; hasSkipped {
+		t.Fatalf("expected skipped book excluded from stats")
+	}
+
+	topYear := selectPulseTopBooks(stats.Books, "year", 3)
+	if len(topYear) != 3 || topYear[0].name != "卡拉马佐夫兄弟" || topYear[0].sec != 8800 ||
+		topYear[1].name != "基督山伯爵" || topYear[1].sec != 8000 ||
+		topYear[2].name != "罪与罚 (名著名译丛书)" || topYear[2].sec != 4000 {
+		t.Fatalf("unexpected year top 3 ranking: %+v", topYear)
+	}
+
+	// 2. Re-import same sourceId: preview preserves manual binding + skip, apply replaces without doubling.
+	raw2 := `{
+		"schema": "legadobox-reading-import-v1",
+		"sourceId": "weread",
+		"sourceName": "微信读书",
+		"totalSec": 21000,
+		"extraTotalSec": 17400,
+		"daily": {"20261201": 3600},
+		"books": [
+			{"sourceBookId": "wr_k", "title": "卡拉马佐夫兄弟", "author": "陀思妥耶夫斯基", "totalSec": 6000, "yearly": {"2026": 6000}},
+			{"sourceBookId": "wr_z1", "title": "罪与罚", "author": "陀思妥耶夫斯基", "totalSec": 4000, "yearly": {"2026": 3000}},
+			{"sourceBookId": "wr_skip", "title": "跳过测试书", "author": "甲", "totalSec": 1200, "yearly": {"2026": 1200}}
+		]
+	}`
+	code, pv2 := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/preview", map[string]any{"rawText": raw2})
+	if code != 200 || pv2["ok"] != true {
+		t.Fatalf("reimport preview failed: %d %+v", code, pv2)
+	}
+	if pv2["isReimport"] != true {
+		t.Fatalf("expected isReimport=true on second preview, got %+v", pv2["isReimport"])
+	}
+	if preserved, _ := pv2["preservedBindings"].(float64); preserved < 3 {
+		t.Fatalf("expected >=3 preservedBindings, got %v", pv2["preservedBindings"])
+	}
+	pvBooks2 := pv2["books"].([]any)
+	pvByID := map[string]map[string]any{}
+	var bindings2 []map[string]string
+	for _, it := range pvBooks2 {
+		m := it.(map[string]any)
+		sid := m["sourceBookId"].(string)
+		pvByID[sid] = m
+		bindings2 = append(bindings2, map[string]string{
+			"sourceBookId": sid,
+			"target":       m["target"].(string),
+		})
+	}
+	if pvByID["wr_z1"]["target"] != "shelf:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2" || pvByID["wr_skip"]["target"] != "skip" {
+		t.Fatalf("expected manual shelf binding & skip preserved in preview, got z1=%+v skip=%+v", pvByID["wr_z1"], pvByID["wr_skip"])
+	}
+
+	var pvData2 ReadingImportPayload
+	bData2, _ := json.Marshal(pv2["data"])
+	_ = json.Unmarshal(bData2, &pvData2)
+	code, ap2 := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/apply", map[string]any{
+		"data":         pvData2,
+		"includeExtra": true,
+		"bindings":     bindings2,
+	})
+	if code != 200 || ap2["ok"] != true {
+		t.Fatalf("reimport apply failed: %d %+v", code, ap2)
+	}
+
+	stats2, _, _ := app.getMergedReadingStats(now)
+	byName2 := map[string]ReadingBookStat{}
+	for _, b := range stats2.Books {
+		byName2[b.Name] = b
+	}
+	if bk := byName2["卡拉马佐夫兄弟"]; bk.YearSec != 9600 || bk.TotalSec != 9600 {
+		t.Fatalf("expected non-additive overwrite YearSec=9600 TotalSec=9600 (3600 local + 6000 new), got %+v", bk)
+	}
+	if _, stillStandalone := byName2["基督山伯爵"]; stillStandalone {
+		t.Fatalf("expected removed book from second import to disappear after overwrite")
+	}
+
+	// 3. Export round-trip preserves Yearly.
+	app.readingMu.Lock()
+	exported, err := app.buildReadingExportPayloadLocked(now)
+	app.readingMu.Unlock()
+	if err != nil {
+		t.Fatalf("buildReadingExportPayloadLocked: %v", err)
+	}
+	expByTitle := map[string]ReadingImportBookInput{}
+	for _, b := range exported.Books {
+		expByTitle[b.Title] = b
+	}
+	if expByTitle["卡拉马佐夫兄弟"].Yearly["2026"] != 9600 {
+		t.Fatalf("expected exported 卡拉马佐夫兄弟 yearly[2026]=9600, got %+v", expByTitle["卡拉马佐夫兄弟"])
+	}
+}

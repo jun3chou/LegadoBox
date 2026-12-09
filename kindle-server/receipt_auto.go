@@ -89,6 +89,7 @@ type ReceiptAutoStatus struct {
 	PulseRange       string `json:"pulseRange"`
 	PulseShowCurrent bool   `json:"pulseShowCurrent"`
 	PulseShowTop     bool   `json:"pulseShowTop"`
+	PulseTopMode     string `json:"pulseTopMode"`
 	NoteCount        int    `json:"noteCount"`
 	PrevRunMode      string `json:"prevRunMode,omitempty"`
 	RunMode          string `json:"runMode,omitempty"`
@@ -303,6 +304,13 @@ func normalizePulseRange(s string) string {
 	return "16w"
 }
 
+func normalizePulseTopMode(s string) string {
+	if strings.ToLower(strings.TrimSpace(s)) == "total" {
+		return "total"
+	}
+	return "year"
+}
+
 func receiptShowNoteEnabled(rc *ReceiptAutoConfig) bool {
 	if rc == nil {
 		return true
@@ -428,6 +436,7 @@ func (a *App) getReceiptAutoStatus() ReceiptAutoStatus {
 		PulseRange:       "16w",
 		PulseShowCurrent: true,
 		PulseShowTop:     true,
+		PulseTopMode:     "year",
 		NoteCount:        noteCount,
 		RunMode:          runMode,
 	}
@@ -452,6 +461,7 @@ func (a *App) getReceiptAutoStatus() ReceiptAutoStatus {
 	st.PulseRange = normalizePulseRange(rc.PulseRange)
 	st.PulseShowCurrent = receiptPulseShowCurrentEnabled(rc)
 	st.PulseShowTop = receiptPulseShowTopEnabled(rc)
+	st.PulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
 	st.PrevRunMode = rc.PrevRunMode
 	st.TemplateWidth = rc.TemplateWidth
 	st.TemplateHeight = rc.TemplateHeight
@@ -1874,6 +1884,7 @@ type receiptAutoPostReq struct {
 	PulseRange       *string
 	PulseShowCurrent *bool
 	PulseShowTop     *bool
+	PulseTopMode     *string
 	CycleNote        bool
 	Refresh          bool
 	TemplateData     []byte
@@ -1896,7 +1907,8 @@ func (req receiptAutoPostReq) hasOptionPatch() bool {
 		req.CalMaxBars != nil ||
 		req.PulseRange != nil ||
 		req.PulseShowCurrent != nil ||
-		req.PulseShowTop != nil
+		req.PulseShowTop != nil ||
+		req.PulseTopMode != nil
 }
 
 func applyReceiptAutoReqOptions(dst *ReceiptAutoConfig, req receiptAutoPostReq) {
@@ -1949,6 +1961,9 @@ func applyReceiptAutoReqOptions(dst *ReceiptAutoConfig, req receiptAutoPostReq) 
 	}
 	if req.PulseShowTop != nil {
 		dst.PulseShowTop = boolPtr(*req.PulseShowTop)
+	}
+	if req.PulseTopMode != nil {
+		dst.PulseTopMode = normalizePulseTopMode(*req.PulseTopMode)
 	}
 	if len(req.TemplateData) > 0 {
 		dst.TemplateFont = req.TemplateFont
@@ -2066,6 +2081,9 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 				if b, ok := parseReceiptAutoBoolField(val); ok {
 					out.PulseShowTop = boolPtr(b)
 				}
+			case "pulseTopMode":
+				v := strings.TrimSpace(val)
+				out.PulseTopMode = &v
 			case "cycleNote":
 				if b, ok := parseReceiptAutoBoolField(val); ok {
 					out.CycleNote = b
@@ -2103,6 +2121,7 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 		PulseRange       *string `json:"pulseRange"`
 		PulseShowCurrent *bool   `json:"pulseShowCurrent"`
 		PulseShowTop     *bool   `json:"pulseShowTop"`
+		PulseTopMode     *string `json:"pulseTopMode"`
 		CycleNote        bool    `json:"cycleNote"`
 		Refresh          bool    `json:"refresh"`
 	}
@@ -2129,6 +2148,7 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 	out.PulseRange = req.PulseRange
 	out.PulseShowCurrent = req.PulseShowCurrent
 	out.PulseShowTop = req.PulseShowTop
+	out.PulseTopMode = req.PulseTopMode
 	out.CycleNote = req.CycleNote
 	out.Refresh = req.Refresh
 	return out, nil
@@ -2295,7 +2315,7 @@ func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBoo
 	leftM, rightM := "today", "book"
 	billP, billL, billEx, billPr := "week", 5, true, true
 	calStart, calDailyMin, calBars := "mon", true, 2
-	pulseR, pulseCur, pulseTop := "16w", true, true
+	pulseR, pulseCur, pulseTop, pulseTopMode := "16w", true, true, "year"
 	if rc != nil {
 		style = normalizeReceiptStyle(rc.Style)
 		showNote = receiptShowNoteEnabled(rc)
@@ -2312,12 +2332,13 @@ func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBoo
 		pulseR = normalizePulseRange(rc.PulseRange)
 		pulseCur = receiptPulseShowCurrentEnabled(rc)
 		pulseTop = receiptPulseShowTopEnabled(rc)
+		pulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
 	}
 
 	// Signature tracks display fields (durations counted in whole minutes so minor second ticks do not churn).
-	sig := fmt.Sprintf("%s|%s|%d|%d|%d|%v|%d|%d|%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%d|%d|%d|%d",
+	sig := fmt.Sprintf("%s|%s|%d|%d|%d|%v|%d|%d|%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%s|%d|%d|%d|%d",
 		todayStr, book.ID, book.ChapterIndex, book.ChapterTotal, pct, book.Finished, todaySec/60, bookTotalSec/60,
-		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseCur, pulseTop,
+		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseCur, pulseTop, pulseTopMode,
 		stats.WeekSec/60, stats.TotalSec/60, stats.CurrentStreak, len(stats.Books))
 
 	return book, stats, todayStr, todaySec, bookTotalSec, sig, pct
@@ -2722,6 +2743,7 @@ func (a *App) receiptInputWatchSig(now time.Time) string {
 	shelfSig := fileStatSig(filepath.Join(stateDir, "kindle-shelf.json"))
 	rtSig := fileStatSig(filepath.Join(stateDir, "reading-time"))
 	rtV2Sig := fileStatSig(filepath.Join(stateDir, "reading-time-v2"))
+	ledgerSig := fileStatSig(readingLedgerPath(a.root))
 	progDirSig := fileStatSig(progressDir)
 	wpSig := fileStatSig(wallpaperSettingsPath(a.root))
 	tmplSig := fileStatSig(receiptTemplatePath(a.root))
@@ -2736,11 +2758,12 @@ func (a *App) receiptInputWatchSig(now time.Time) string {
 		}
 	}
 
-	return fmt.Sprintf("%s|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%s",
+	return fmt.Sprintf("%s|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%d:%d|%s",
 		now.Format("20060102"),
 		shelfSig.size, shelfSig.modUnixNano,
 		rtSig.size, rtSig.modUnixNano,
 		rtV2Sig.size, rtV2Sig.modUnixNano,
+		ledgerSig.size, ledgerSig.modUnixNano,
 		progDirSig.size, progDirSig.modUnixNano,
 		wpSig.size, wpSig.modUnixNano,
 		tmplSig.size, tmplSig.modUnixNano,

@@ -303,7 +303,7 @@ const RECEIPT_STYLE_META = [
   { key: 'current_book', name: '在读小票', sub: '当前在读、进度与双栏摘要' },
   { key: 'period_receipt', name: '周期账单', sub: '本周 / 近7天 / 本月书目明细' },
   { key: 'reading_calendar', name: '月度书历', sub: '全月真实分书连续轨迹' },
-  { key: 'reading_pulse', name: '阅读脉搏', sub: '连续打卡、热力图与年度排行' }
+  { key: 'reading_pulse', name: '阅读脉搏', sub: '连续打卡、热力图与书目排行' }
 ];
 
 const RECEIPT_LEFT_METRICS = [
@@ -552,6 +552,7 @@ function buildShowcaseScreenState(tab) {
       ra.pulseRange || '16w',
       ra.pulseShowCurrent === false ? 0 : 1,
       ra.pulseShowTop === false ? 0 : 1,
+      ra.pulseTopMode || 'year',
       ra.lastNoteQuote || ''
     ].join('-');
     if (ra.enabled && ra.active) {
@@ -843,6 +844,7 @@ function getEffectiveReceiptConfig() {
     pulseRange: merged.pulseRange === 'year' ? 'year' : '16w',
     pulseShowCurrent: merged.pulseShowCurrent !== false,
     pulseShowTop: merged.pulseShowTop !== false,
+    pulseTopMode: merged.pulseTopMode === 'total' ? 'total' : 'year',
     noteCount: Number(ra.noteCount || 0)
   };
 }
@@ -1116,7 +1118,8 @@ function renderReceiptDock(visible) {
       listEl.innerHTML = [
         makeReceiptPillRow('节奏图表', [{ val: '16w', label: '近 16 周热力' }, { val: 'year', label: '全年 12 月柱图' }], cfg.pulseRange, 'pulseRange'),
         makeReceiptSwitchRow('当前在读进度', cfg.pulseShowCurrent, 'pulseShowCurrent'),
-        makeReceiptSwitchRow('年度书目排行', cfg.pulseShowTop, 'pulseShowTop')
+        makeReceiptSwitchRow('书目排行', cfg.pulseShowTop, 'pulseShowTop'),
+        makeReceiptPillRow('排行口径', [{ val: 'year', label: '年度排行' }, { val: 'total', label: '累计排行' }], cfg.pulseTopMode, 'pulseTopMode')
       ].join('');
     }
   } else {
@@ -1130,6 +1133,8 @@ function renderReceiptDock(visible) {
       btn.classList.toggle('active', on);
     });
   }
+  const topModeRow = listEl.querySelector('[data-rs-pill="pulseTopMode"]')?.closest('.wp-rs-row');
+  if (topModeRow) topModeRow.style.display = cfg.pulseShowTop ? '' : 'none';
 }
 
 function applyReceiptOptionPatch(patch, opts = {}) {

@@ -1558,6 +1558,227 @@ func TestShelfFinishedDetection(t *testing.T) {
 	}
 }
 
+func TestShelfSetFinishedAPI(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	running := false
+	isLegadoRunningFn = func() bool { return running }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "kindle-legado", "data", "source-state")
+	progDir := filepath.Join(tmp, "kindle-legado", "data", "progress")
+	book1Dir := filepath.Join(tmp, "kindle-legado", "data", "books", "hloc1")
+	book2Dir := filepath.Join(tmp, "kindle-legado", "data", "books", "hloc2")
+	for _, d := range []string{stateDir, progDir, book1Dir, book2Dir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	shelfJSON := `[
+  {"id":"b1","source":"local-book","bookUrl":"local://hloc1","tocUrl":"local://hloc1","name":"未翻本地书","author":"作者A","lastOpened":0},
+  {"id":"b2","source":"local-book","bookUrl":"local://hloc2","tocUrl":"local://hloc2","name":"在读本地书","author":"作者B","lastOpened":30},
+  {"id":"b3","source":"https://src.example","bookUrl":"https://src.example/b3","tocUrl":"https://src.example/b3/toc","name":"在线书","author":"作者C","lastOpened":0}
+]`
+	shelfPath := filepath.Join(stateDir, "kindle-shelf.json")
+	if err := os.WriteFile(shelfPath, []byte(shelfJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baseTime := time.Now().Add(-2 * time.Minute)
+	_ = os.Chtimes(shelfPath, baseTime, baseTime)
+
+	var chapters []map[string]string
+	for i := 0; i < 10; i++ {
+		n := strconv.Itoa(i + 1)
+		chapters = append(chapters, map[string]string{"title": "第" + n + "章", "path": "c" + n + ".xhtml"})
+	}
+	epubBytes, _ := json.Marshal(map[string]any{"chapters": chapters})
+	if err := os.WriteFile(filepath.Join(book1Dir, "epub.json"), epubBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(book2Dir, "epub.json"), epubBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// b2 has existing progress at chapter index 4 (5/10 = 50%), offset 123, context "片段"
+	b2ProgPath := filepath.Join(progDir, "b2.json")
+	if err := os.WriteFile(b2ProgPath, []byte(`{"version":1,"source":"local-book","toc":"local://hloc2","chapter":"local://hloc2/4","document":"1234567890abcdef","offset":123,"px":38,"context":"片段"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b2OrigMtime := baseTime.Add(-10 * time.Second).Truncate(time.Second)
+	_ = os.Chtimes(b2ProgPath, b2OrigMtime, b2OrigMtime)
+
+	app := newTestAppNoPin(tmp, 0, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	postFinished := func(payload string) (int, map[string]any) {
+		t.Helper()
+		resp, err := http.Post(ts.URL+"/api/shelf/finished", "application/json", strings.NewReader(payload))
+		if err != nil {
+			t.Fatalf("POST /api/shelf/finished: %v", err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Mark never-opened b1 as finished; verify finishedChapter and mtime preservation.
+	code, res := postFinished(`{"id":"b1","finished":true}`)
+	if code != http.StatusOK || res["ok"] != true {
+		t.Fatalf("mark b1 finished failed: status=%d res=%+v", code, res)
+	}
+	b1ProgRaw, err := os.ReadFile(filepath.Join(progDir, "b1.json"))
+	if err != nil {
+		t.Fatalf("read b1.json: %v", err)
+	}
+	var b1Prog map[string]any
+	if err := json.Unmarshal(b1ProgRaw, &b1Prog); err != nil {
+		t.Fatalf("unmarshal b1.json: %v", err)
+	}
+	if b1Prog["finishedChapter"] != "local://hloc1/9" ||
+		fmt.Sprintf("%v", b1Prog["version"]) != "1" ||
+		b1Prog["source"] != "local-book" ||
+		b1Prog["toc"] != "local://hloc1" ||
+		b1Prog["chapter"] != "local://hloc1/9" ||
+		b1Prog["document"] != "0000000000000000" ||
+		fmt.Sprintf("%v", b1Prog["offset"]) != "0" ||
+		fmt.Sprintf("%v", b1Prog["px"]) != "42" ||
+		b1Prog["context"] != "" {
+		t.Fatalf("expected b1 full kl_book_read_position-valid finished progress, got %+v", b1Prog)
+	}
+	b1Info, _ := os.Stat(filepath.Join(progDir, "b1.json"))
+	shelfInfo, _ := os.Stat(shelfPath)
+	if b1Info.ModTime().After(shelfInfo.ModTime()) {
+		t.Fatalf("expected b1.json mtime <= shelf mtime, got b1=%v shelf=%v", b1Info.ModTime(), shelfInfo.ModTime())
+	}
+	if cur := pickCurrentReceiptBookWithProgress(tmp, ReadLegadoShelf(tmp)); cur.ID != "b2" {
+		t.Fatalf("expected current receipt book to remain b2, got %q", cur.ID)
+	}
+
+	// Verify /api/shelf and /api/status reflect b1 finished.
+	shelfAfter1 := ReadLegadoShelf(tmp)
+	byID := map[string]ShelfBook{}
+	for _, b := range shelfAfter1 {
+		byID[b.ID] = b
+	}
+	if b1 := byID["b1"]; !b1.Finished || b1.ProgressPct != 100 || b1.ChapterIndex != 10 || b1.ChapterTotal != 10 {
+		t.Fatalf("unexpected b1 shelf state after finish: %+v", b1)
+	}
+	stR, err := http.Get(ts.URL + "/api/status")
+	if err != nil {
+		t.Fatalf("GET /api/status: %v", err)
+	}
+	var statusRes StatusResponse
+	_ = json.NewDecoder(stR.Body).Decode(&statusRes)
+	stR.Body.Close()
+	if statusRes.FinishedCount != 1 {
+		t.Fatalf("expected finishedCount=1, got %d", statusRes.FinishedCount)
+	}
+
+	// 2. Mark in-progress b2 and online b3 finished in a batch; verify existing progress and mtime preserved on b2.
+	code, res = postFinished(`{"ids":["b2","b3"],"finished":true}`)
+	if code != http.StatusOK || res["ok"] != true {
+		t.Fatalf("batch finish b2/b3 failed: status=%d res=%+v", code, res)
+	}
+	b2ProgRaw, err := os.ReadFile(b2ProgPath)
+	if err != nil {
+		t.Fatalf("read b2.json: %v", err)
+	}
+	var b2Prog map[string]any
+	_ = json.Unmarshal(b2ProgRaw, &b2Prog)
+	if b2Prog["chapter"] != "local://hloc2/4" || b2Prog["document"] != "1234567890abcdef" || fmt.Sprintf("%v", b2Prog["px"]) != "38" || b2Prog["context"] != "片段" || fmt.Sprintf("%v", b2Prog["offset"]) != "123" || b2Prog["finishedChapter"] != "local://hloc2/9" {
+		t.Fatalf("expected b2 existing progress preserved with finishedChapter, got %+v", b2Prog)
+	}
+	b2Info, _ := os.Stat(b2ProgPath)
+	if !b2Info.ModTime().Equal(b2OrigMtime) {
+		t.Fatalf("expected b2.json mtime preserved (%v), got %v", b2OrigMtime, b2Info.ModTime())
+	}
+	b3ProgRaw, err := os.ReadFile(filepath.Join(progDir, "b3.json"))
+	if err != nil {
+		t.Fatalf("read b3.json: %v", err)
+	}
+	var b3Prog map[string]any
+	_ = json.Unmarshal(b3ProgRaw, &b3Prog)
+	if b3Prog["finishedChapter"] != "https://src.example/b3/toc" ||
+		b3Prog["chapter"] != "https://src.example/b3/toc" ||
+		b3Prog["toc"] != "https://src.example/b3/toc" ||
+		b3Prog["document"] != "0000000000000000" ||
+		fmt.Sprintf("%v", b3Prog["px"]) != "42" {
+		t.Fatalf("expected b3 full kl_book_read_position-valid finished progress, got %+v", b3Prog)
+	}
+
+	// 3. Cancel finished on synthetic never-opened b1 removes file cleanly; cancel in batch on b2 and b3 restores b2 and removes b3.
+	code, res = postFinished(`{"ids":["b1","b2","b3"],"finished":false}`)
+	if code != http.StatusOK || res["ok"] != true {
+		t.Fatalf("batch unfinish b1/b2/b3 failed: status=%d res=%+v", code, res)
+	}
+	if _, err := os.Stat(filepath.Join(progDir, "b1.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected synthetic b1.json removed on unfinish, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(progDir, "b3.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected synthetic b3.json removed on unfinish, err=%v", err)
+	}
+	b2ProgRaw, _ = os.ReadFile(b2ProgPath)
+	b2Prog = map[string]any{}
+	_ = json.Unmarshal(b2ProgRaw, &b2Prog)
+	if _, hasFin := b2Prog["finishedChapter"]; hasFin || b2Prog["chapter"] != "local://hloc2/4" || b2Prog["document"] != "1234567890abcdef" || fmt.Sprintf("%v", b2Prog["px"]) != "38" || b2Prog["context"] != "片段" || fmt.Sprintf("%v", b2Prog["offset"]) != "123" {
+		t.Fatalf("expected b2 finishedChapter removed with progress intact, got %+v", b2Prog)
+	}
+	shelfAfter2 := ReadLegadoShelf(tmp)
+	byID = map[string]ShelfBook{}
+	for _, b := range shelfAfter2 {
+		byID[b.ID] = b
+	}
+	if b1 := byID["b1"]; b1.Finished || b1.ProgressPct != 0 {
+		t.Fatalf("expected b1 restored to unread after unfinish, got %+v", b1)
+	}
+	if b2 := byID["b2"]; b2.Finished || b2.ChapterIndex != 5 || b2.ProgressPct != 50 {
+		t.Fatalf("unexpected b2 state after unfinish: %+v", b2)
+	}
+	if b3 := byID["b3"]; b3.Finished {
+		t.Fatalf("expected b3 unfinished after cancel, got %+v", b3)
+	}
+
+	// 4. Repair broken r3-style progress file on finish=true, and delete cleanly on finish=false.
+	b1Path := filepath.Join(progDir, "b1.json")
+	brokenR3 := `{"version":1,"source":"local-book","toc":"local://hloc1","chapter":"","offset":0,"finishedChapter":"local://hloc1/9"}`
+	if err := os.WriteFile(b1Path, []byte(brokenR3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, res = postFinished(`{"id":"b1","finished":true}`)
+	if code != http.StatusOK || res["ok"] != true {
+		t.Fatalf("repair b1 failed: status=%d res=%+v", code, res)
+	}
+	b1ProgRaw, err = os.ReadFile(b1Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1Prog = map[string]any{}
+	_ = json.Unmarshal(b1ProgRaw, &b1Prog)
+	if b1Prog["chapter"] != "local://hloc1/9" || b1Prog["document"] != "0000000000000000" || fmt.Sprintf("%v", b1Prog["px"]) != "42" || b1Prog["context"] != "" || b1Prog["finishedChapter"] != "local://hloc1/9" {
+		t.Fatalf("expected broken r3 b1.json repaired in place, got %+v", b1Prog)
+	}
+	if err := os.WriteFile(b1Path, []byte(brokenR3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, res = postFinished(`{"id":"b1","finished":false}`)
+	if code != http.StatusOK || res["ok"] != true {
+		t.Fatalf("cleanup broken r3 b1 failed: status=%d res=%+v", code, res)
+	}
+	if _, err := os.Stat(b1Path); !os.IsNotExist(err) {
+		t.Fatalf("expected broken r3 b1.json deleted on unfinish, err=%v", err)
+	}
+
+	// 5. Reject when kindle-legado is running.
+	running = true
+	code, res = postFinished(`{"ids":["b2"],"finished":true}`)
+	if code != http.StatusConflict || res["code"] != "legado_running" {
+		t.Fatalf("expected 409 legado_running when running, got status=%d res=%+v", code, res)
+	}
+}
+
 func stubTestScreenshot(t *testing.T) {
 	t.Helper()
 	var buf bytes.Buffer

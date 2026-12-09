@@ -219,15 +219,16 @@ function computeReportData(period) {
   const subLabel = isYear ? `${yr} 全年` : '全部阅读历程';
   const filtered = isYear ? daily.filter(it => (it.date || '').startsWith(yr)) : daily;
 
-  let periodSec = 0;
+  let datedSec = 0;
   let activeDays = 0;
   filtered.forEach(it => {
     const s = it.sec || 0;
     if (s > 0) {
-      periodSec += s;
+      datedSec += s;
       activeDays++;
     }
   });
+  let periodSec = datedSec;
   if (isYear) {
     const yrStat = (rs.years || []).find(y => String(y.year) === yr);
     if (yrStat && yrStat.sec > periodSec) periodSec = yrStat.sec;
@@ -235,7 +236,9 @@ function computeReportData(period) {
     const totalAllSec = Math.max(rs.totalSec || 0, st.readingTime?.totalSec || 0);
     if (totalAllSec > periodSec) periodSec = totalAllSec;
   }
-  const avgSec = activeDays > 0 ? Math.round(periodSec / activeDays) : 0;
+  const avgSec = isYear
+    ? (activeDays > 0 ? Math.round(periodSec / activeDays) : 0)
+    : (activeDays > 0 ? Math.round(datedSec / activeDays) : (rs.avgDailySec || 0));
   const longestStreak = isYear
     ? computeStreakFromDaily(filtered)
     : (rs.longestStreak || computeStreakFromDaily(daily));

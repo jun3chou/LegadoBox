@@ -46,6 +46,7 @@ type ReadingImportBookInput struct {
 	Author              string           `json:"author,omitempty"`
 	TotalSec            int64            `json:"totalSec"`
 	Daily               map[string]int64 `json:"daily,omitempty"`
+	Yearly              map[string]int64 `json:"yearly,omitempty"`
 	EditionCount        int              `json:"editionCount,omitempty"`
 	MergedSourceBookIDs []string         `json:"mergedSourceBookIds,omitempty"`
 }
@@ -79,6 +80,7 @@ type ExternalReadingBook struct {
 	Author              string                   `json:"author,omitempty"`
 	TotalSec            int64                    `json:"totalSec"`
 	Daily               map[string]int64         `json:"daily,omitempty"`
+	Yearly              map[string]int64         `json:"yearly,omitempty"`
 	Target              string                   `json:"target"` // "shelf:<id>" | "standalone" | "skip"
 	CanonKey            string                   `json:"canonKey,omitempty"`
 	MatchType           string                   `json:"matchType,omitempty"` // "exact" | "fuzzy" | "manual" | "standalone"
@@ -181,6 +183,7 @@ type ReadingImportPreviewBook struct {
 	Author              string                   `json:"author,omitempty"`
 	TotalSec            int64                    `json:"totalSec"`
 	Daily               map[string]int64         `json:"daily,omitempty"`
+	Yearly              map[string]int64         `json:"yearly,omitempty"`
 	MatchType           string                   `json:"matchType"` // "exact" | "fuzzy" | "standalone"
 	Target              string                   `json:"target"`    // "shelf:<id>" | "standalone"
 	MatchedShelfID      string                   `json:"matchedShelfId,omitempty"`
@@ -306,6 +309,29 @@ func stableBookHash12(parts ...string) string {
 		_, _ = h.Write([]byte(p))
 	}
 	return hex.EncodeToString(h.Sum(nil))[:12]
+}
+
+func isFourDigitYear(s string) bool {
+	if len(s) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	yr := int(s[0]-'0')*1000 + int(s[1]-'0')*100 + int(s[2]-'0')*10 + int(s[3]-'0')
+	return yr >= 1990 && yr <= 2100
+}
+
+func sumYearlyMap(m map[string]int64) int64 {
+	var sum int64
+	for yr, sec := range m {
+		if sec > 0 && isFourDigitYear(yr) {
+			sum += sec
+		}
+	}
+	return sum
 }
 
 func extDeviceID(sourceID string) string {
@@ -441,6 +467,36 @@ func ValidateReadingImportPayload(in ReadingImportPayload) (*ReadingImportPayloa
 		if bkTotal == 0 && sumBookDaily > 0 {
 			bkTotal = sumBookDaily
 		}
+		var cleanBookYearly map[string]int64
+		var sumBookYearly int64
+		if len(b.Yearly) > 0 {
+			cleanBookYearly = make(map[string]int64, len(b.Yearly))
+			for k, sec := range b.Yearly {
+				key := strings.TrimSpace(k)
+				if !isFourDigitYear(key) {
+					return nil, fmt.Errorf("《%s》yearly 中包含无效年份键 %q（须为 4 位年份）", title, k)
+				}
+				if sec < 0 {
+					return nil, fmt.Errorf("《%s》yearly[%s] 时长不能为负数（%d）", title, key, sec)
+				}
+				if sec > maxBookTotalSecLimit {
+					return nil, fmt.Errorf("《%s》yearly[%s] 时长 %d 超出上限，疑似单位错误", title, key, sec)
+				}
+				if sec > 0 {
+					cleanBookYearly[key] = sec
+					sumBookYearly += sec
+				}
+			}
+			if len(cleanBookYearly) == 0 {
+				cleanBookYearly = nil
+			}
+		}
+		if sumBookYearly > maxBookTotalSecLimit {
+			return nil, fmt.Errorf("《%s》各年时长之和 (%d) 超出上限，疑似单位错误", title, sumBookYearly)
+		}
+		if bkTotal < sumBookYearly {
+			bkTotal = sumBookYearly
+		}
 		if sumBookDaily > maxBookTotalSecLimit || bkTotal > maxBookTotalSecLimit {
 			return nil, fmt.Errorf("《%s》的 totalSec (%d) 超出上限，疑似单位错误，请核对为整数秒", title, bkTotal)
 		}
@@ -463,12 +519,26 @@ func ValidateReadingImportPayload(in ReadingImportPayload) (*ReadingImportPayloa
 					}
 				}
 			}
+			if len(cleanBookYearly) > 0 {
+				if prev.Yearly == nil {
+					prev.Yearly = make(map[string]int64, len(cleanBookYearly))
+				}
+				for yr, sec := range cleanBookYearly {
+					if sec > prev.Yearly[yr] {
+						prev.Yearly[yr] = sec
+					}
+				}
+			}
 			mergedDailySum := sumDailyMap(prev.Daily)
+			mergedYearlySum := sumYearlyMap(prev.Yearly)
 			if bkTotal > prev.TotalSec {
 				prev.TotalSec = bkTotal
 			}
 			if mergedDailySum > prev.TotalSec {
 				prev.TotalSec = mergedDailySum
+			}
+			if mergedYearlySum > prev.TotalSec {
+				prev.TotalSec = mergedYearlySum
 			}
 			if prev.Title == "" {
 				prev.Title = title
@@ -492,6 +562,7 @@ func ValidateReadingImportPayload(in ReadingImportPayload) (*ReadingImportPayloa
 				Author:              author,
 				TotalSec:            bkTotal,
 				Daily:               cleanBookDaily,
+				Yearly:              cleanBookYearly,
 				EditionCount:        edCnt,
 				MergedSourceBookIDs: appendUniqueStrings(nil, b.MergedSourceBookIDs),
 			}
@@ -542,6 +613,26 @@ func ValidateReadingImportPayload(in ReadingImportPayload) (*ReadingImportPayloa
 					grp.Daily[d] = maxDailySecLimit
 				}
 			}
+		}
+		if len(entry.Yearly) > 0 {
+			if grp.Yearly == nil {
+				grp.Yearly = make(map[string]int64, len(entry.Yearly))
+			}
+			for yr, sec := range entry.Yearly {
+				if sec <= 0 {
+					continue
+				}
+				grp.Yearly[yr] += sec
+				if grp.Yearly[yr] > maxBookTotalSecLimit {
+					grp.Yearly[yr] = maxBookTotalSecLimit
+				}
+			}
+		}
+		if ys := sumYearlyMap(grp.Yearly); ys > combinedSec {
+			if ys > maxBookTotalSecLimit {
+				return nil, fmt.Errorf("《%s》多版本各年时长之和 (%d) 超出上限，请核对单位", grp.Title, ys)
+			}
+			combinedSec = ys
 		}
 		grpEd := grp.EditionCount
 		if grpEd <= 0 {
@@ -896,6 +987,25 @@ func buildExternalDeviceContrib(src *ExternalReadingSource, shelfByID map[string
 		if bookExtra < 0 {
 			bookExtra = 0
 		}
+		dailyByYear := make(map[string]int64)
+		for d, sec := range bk.Daily {
+			if sec > 0 && isEightDigits(d) {
+				dailyByYear[d[:4]] += sec
+			}
+		}
+		var bookYearlyExtra map[string]int64
+		for yr, ySec := range bk.Yearly {
+			if ySec <= 0 || !isFourDigitYear(yr) {
+				continue
+			}
+			extraY := ySec - dailyByYear[yr]
+			if extraY > 0 {
+				if bookYearlyExtra == nil {
+					bookYearlyExtra = make(map[string]int64)
+				}
+				bookYearlyExtra[yr] = extraY
+			}
+		}
 		if prev, exists := dev.Books[canon]; exists {
 			prev.ExtraSec += bookExtra
 			if len(bk.Daily) > 0 {
@@ -906,6 +1016,14 @@ func buildExternalDeviceContrib(src *ExternalReadingSource, shelfByID map[string
 					if sec > 0 && isEightDigits(d) {
 						prev.Daily[d] += sec
 					}
+				}
+			}
+			if len(bookYearlyExtra) > 0 {
+				if prev.Yearly == nil {
+					prev.Yearly = make(map[string]int64, len(bookYearlyExtra))
+				}
+				for yr, sec := range bookYearlyExtra {
+					prev.Yearly[yr] += sec
 				}
 			}
 		} else {
@@ -921,6 +1039,7 @@ func buildExternalDeviceContrib(src *ExternalReadingSource, shelfByID map[string
 				Name:       name,
 				ExtraSec:   bookExtra,
 				Daily:      dailyCopy,
+				Yearly:     bookYearlyExtra,
 			}
 		}
 	}
@@ -1280,38 +1399,107 @@ func (a *App) buildReadingImportPreviewResponse(payload *ReadingImportPayload) m
 		shelfViewByID[sv.ID] = sv
 	}
 
+	shelfByID := make(map[string]ShelfBook, len(shelf))
+	for _, sb := range shelf {
+		shelfByID[sb.ID] = sb
+	}
+	store := loadExternalReadingStore(a.root)
+	prevSrc := store.Sources[payload.SourceID]
+	prevByBookID := make(map[string]ExternalReadingBook)
+	if prevSrc != nil {
+		for _, prevBk := range prevSrc.Books {
+			if prevBk.SourceBookID != "" {
+				prevByBookID[prevBk.SourceBookID] = prevBk
+			}
+			for _, mid := range prevBk.MergedSourceBookIDs {
+				if mid != "" {
+					if _, exists := prevByBookID[mid]; !exists {
+						prevByBookID[mid] = prevBk
+					}
+				}
+			}
+		}
+	}
+
+	preservedBindings := 0
 	previewBooks := make([]ReadingImportPreviewBook, 0, len(payload.Books))
 	for _, bk := range payload.Books {
-		mt, matched := autoMatchShelfBookForImport(bk.Title, bk.Author, shelf)
 		pb := ReadingImportPreviewBook{
 			SourceBookID:        bk.SourceBookID,
 			Title:               bk.Title,
 			Author:              bk.Author,
 			TotalSec:            bk.TotalSec,
 			Daily:               bk.Daily,
-			MatchType:           mt,
+			Yearly:              bk.Yearly,
+			MatchType:           "standalone",
 			Target:              "standalone",
 			EditionCount:        bk.EditionCount,
 			MergedSourceBookIDs: bk.MergedSourceBookIDs,
 			Candidates:          findFuzzyShelfCandidates(bk.Title, bk.Author, shelf, shelfViewByID),
 		}
-		if matched != nil {
-			pb.Target = "shelf:" + matched.ID
-			pb.MatchedShelfID = matched.ID
-			pb.MatchedName = matched.Name
-			if sv, ok := shelfViewByID[matched.ID]; ok {
-				pb.MatchedBaseSec = sv.MergedSec
+		var prevBk *ExternalReadingBook
+		if p, ok := prevByBookID[bk.SourceBookID]; ok {
+			cp := p
+			prevBk = &cp
+		} else {
+			for _, mid := range bk.MergedSourceBookIDs {
+				if p, ok := prevByBookID[mid]; ok {
+					cp := p
+					prevBk = &cp
+					break
+				}
+			}
+		}
+		appliedPrev := false
+		if prevBk != nil {
+			switch {
+			case prevBk.Target == "skip":
+				pb.Target = "skip"
+				pb.MatchType = "skip"
+				appliedPrev = true
+				preservedBindings++
+			case strings.HasPrefix(prevBk.Target, "shelf:"):
+				sid := strings.TrimPrefix(prevBk.Target, "shelf:")
+				if sb, ok := shelfByID[sid]; ok {
+					pb.Target = prevBk.Target
+					pb.MatchedShelfID = sb.ID
+					pb.MatchedName = sb.Name
+					if prevBk.MatchType != "" && prevBk.MatchType != "standalone" {
+						pb.MatchType = prevBk.MatchType
+					} else {
+						pb.MatchType = "manual"
+					}
+					if sv, ok := shelfViewByID[sb.ID]; ok {
+						pb.MatchedBaseSec = sv.MergedSec
+					}
+					appliedPrev = true
+					preservedBindings++
+				}
+			}
+		}
+		if !appliedPrev {
+			mt, matched := autoMatchShelfBookForImport(bk.Title, bk.Author, shelf)
+			pb.MatchType = mt
+			if matched != nil {
+				pb.Target = "shelf:" + matched.ID
+				pb.MatchedShelfID = matched.ID
+				pb.MatchedName = matched.Name
+				if sv, ok := shelfViewByID[matched.ID]; ok {
+					pb.MatchedBaseSec = sv.MergedSec
+				}
 			}
 		}
 		previewBooks = append(previewBooks, pb)
 	}
 
 	return map[string]any{
-		"ok":         true,
-		"data":       payload,
-		"books":      previewBooks,
-		"shelfBooks": shelfViews,
-		"activeDays": countPositiveDays(payload.Daily),
+		"ok":                true,
+		"data":              payload,
+		"books":             previewBooks,
+		"shelfBooks":        shelfViews,
+		"activeDays":        countPositiveDays(payload.Daily),
+		"isReimport":        prevSrc != nil,
+		"preservedBindings": preservedBindings,
 	}
 }
 
@@ -1475,12 +1663,33 @@ func (a *App) handleReadingImportApply(w http.ResponseWriter, r *http.Request) {
 				bookTotalSec += origExtra
 			}
 		}
+		var bookYearly map[string]int64
+		if len(bk.Yearly) > 0 {
+			cutoffYear := ""
+			if len(cutoffYMD) >= 4 {
+				cutoffYear = cutoffYMD[:4]
+			}
+			bookYearly = make(map[string]int64, len(bk.Yearly))
+			for yr, sec := range bk.Yearly {
+				if sec <= 0 || !isFourDigitYear(yr) {
+					continue
+				}
+				if cutoffYear != "" && yr > cutoffYear {
+					continue
+				}
+				bookYearly[yr] = sec
+			}
+			if len(bookYearly) == 0 {
+				bookYearly = nil
+			}
+		}
 		extBooks = append(extBooks, ExternalReadingBook{
 			SourceBookID:        bk.SourceBookID,
 			Title:               bk.Title,
 			Author:              bk.Author,
 			TotalSec:            bookTotalSec,
 			Daily:               bookDaily,
+			Yearly:              bookYearly,
 			Target:              target,
 			CanonKey:            canon,
 			MatchType:           matchType,
@@ -1915,7 +2124,7 @@ func (a *App) buildReadingExportPayloadLocked(now time.Time) (*ReadingImportPayl
 	if err != nil {
 		return nil, fmt.Errorf("读取当前阅读记录失败: %w", err)
 	}
-	mergedDoc := a.buildMergedReadingV2(ledger)
+	mergedDoc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ledger)
 
 	shelf := ReadLegadoShelf(a.root)
 	shelfByID := make(map[string]ShelfBook, len(shelf))
@@ -2018,12 +2227,34 @@ func (a *App) buildReadingExportPayloadLocked(now time.Time) (*ReadingImportPayl
 			sbID = "lb_" + stableBookHash12(id, title)
 		}
 
+		var bkYearly map[string]int64
+		if extraByYr := bookYearExtraByID[id]; len(extraByYr) > 0 {
+			bkYearly = make(map[string]int64, len(extraByYr))
+			for d, sec := range bkDaily {
+				if sec > 0 && isEightDigits(d) {
+					bkYearly[d[:4]] += sec
+				}
+			}
+			for yr, sec := range extraByYr {
+				if sec > 0 && isFourDigitYear(yr) {
+					bkYearly[yr] += sec
+				}
+			}
+			if len(bkYearly) == 0 {
+				bkYearly = nil
+			}
+		}
+		if bkYearlySum := sumYearlyMap(bkYearly); bkTotal < bkYearlySum {
+			bkTotal = bkYearlySum
+		}
+
 		books = append(books, ReadingImportBookInput{
 			SourceBookID: sbID,
 			Title:        title,
 			Author:       author,
 			TotalSec:     bkTotal,
 			Daily:        bkDaily,
+			Yearly:       bkYearly,
 		})
 	}
 

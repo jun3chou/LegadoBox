@@ -1324,3 +1324,55 @@ func TestReadingTimeV2AutoRepairOnStartupAndSync(t *testing.T) {
 		t.Fatalf("expected preserved total=1500 and 3 books after merge repair, got total=%d books=%+v", st2.TotalSec, st2.TopBooksTotal)
 	}
 }
+
+func TestMergeReadingLedgerDevicesMergesYearly(t *testing.T) {
+	dst := ReadingLedger{
+		Version: 1,
+		Devices: map[string]*DeviceReadingContrib{
+			"ext:weread": {
+				DeviceID: "ext:weread",
+				Books: map[string]*BookTimeContrib{
+					"title:三体": {
+						Key:      "title:三体",
+						Name:     "三体",
+						ExtraSec: 5000,
+						Yearly:   map[string]int64{"2026": 3000},
+					},
+				},
+			},
+		},
+	}
+	remote := ReadingLedger{
+		Version: 1,
+		Devices: map[string]*DeviceReadingContrib{
+			"ext:weread": {
+				DeviceID: "ext:weread",
+				Books: map[string]*BookTimeContrib{
+					"title:三体": {
+						Key:      "title:三体",
+						Name:     "三体",
+						ExtraSec: 7000,
+						Yearly:   map[string]int64{"2026": 4500, "2025": 2500},
+					},
+					"title:白鹿原": {
+						Key:      "title:白鹿原",
+						Name:     "白鹿原",
+						ExtraSec: 2000,
+						Yearly:   map[string]int64{"2026": 2000},
+					},
+				},
+			},
+		},
+	}
+	if changed := mergeReadingLedgerDevices(dst, remote); !changed {
+		t.Fatalf("expected mergeReadingLedgerDevices to report changed=true")
+	}
+	santi := dst.Devices["ext:weread"].Books["title:三体"]
+	if santi.ExtraSec != 7000 || santi.Yearly["2026"] != 4500 || santi.Yearly["2025"] != 2500 {
+		t.Fatalf("unexpected merged santi yearly: %+v", santi)
+	}
+	bailu := dst.Devices["ext:weread"].Books["title:白鹿原"]
+	if bailu == nil || bailu.Yearly["2026"] != 2000 {
+		t.Fatalf("unexpected copied bailu yearly: %+v", bailu)
+	}
+}

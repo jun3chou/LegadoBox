@@ -64,6 +64,7 @@ type ReceiptAutoConfig struct {
 	PulseRange       string             `json:"pulseRange,omitempty"`
 	PulseShowCurrent *bool              `json:"pulseShowCurrent,omitempty"`
 	PulseShowTop     *bool              `json:"pulseShowTop,omitempty"`
+	PulseTopMode     string             `json:"pulseTopMode,omitempty"`
 	CooldownSec      int                `json:"cooldownSec,omitempty"`
 	PrevRunMode      string             `json:"prevRunMode,omitempty"`
 	PrevWallpaper    *WallpaperSettings `json:"prevWallpaper,omitempty"`

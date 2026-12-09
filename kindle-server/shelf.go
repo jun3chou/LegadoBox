@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -841,4 +842,278 @@ func DeleteShelfBooksBatchWithOptions(root string, ids []string, purge bool) (in
 		}
 	}
 	return len(removedList), nil
+}
+
+func resolveLocalBookTotalUnits(bDir string) int {
+	for _, fixedName := range []string{"fixed.json", "epub-fixed.json"} {
+		if fb, err := os.ReadFile(filepath.Join(bDir, fixedName)); err == nil {
+			if total := parseFixedTotalPages(fb); total > 0 {
+				return total
+			}
+		}
+	}
+	if eb, err := os.ReadFile(filepath.Join(bDir, "epub.json")); err == nil {
+		var meta rawEpubMeta
+		if json.Unmarshal(eb, &meta) == nil && len(meta.Chapters) > 0 {
+			return len(meta.Chapters)
+		}
+	}
+	if ib, err := os.ReadFile(filepath.Join(bDir, "index.json")); err == nil {
+		var idxMeta struct {
+			Chapters     []json.RawMessage `json:"chapters"`
+			Pages        []json.RawMessage `json:"pages"`
+			ChapterCount int               `json:"chapterCount"`
+			PageCount    int               `json:"pageCount"`
+			Count        int               `json:"count"`
+		}
+		if json.Unmarshal(ib, &idxMeta) == nil {
+			switch {
+			case len(idxMeta.Chapters) > 0:
+				return len(idxMeta.Chapters)
+			case len(idxMeta.Pages) > 0:
+				return len(idxMeta.Pages)
+			case idxMeta.PageCount > 0:
+				return idxMeta.PageCount
+			case idxMeta.ChapterCount > 0:
+				return idxMeta.ChapterCount
+			case idxMeta.Count > 0:
+				return idxMeta.Count
+			}
+		}
+	}
+	return 0
+}
+
+func resolveFinishedChapterValue(root string, entry rawShelfEntry, prog map[string]any) string {
+	if existing, _ := prog["finishedChapter"].(string); strings.TrimSpace(existing) != "" {
+		return strings.TrimSpace(existing)
+	}
+	if strings.HasPrefix(entry.BookURL, "local://") {
+		hash := sanitizeUploadFilename(strings.TrimPrefix(entry.BookURL, "local://"))
+		if hash != "" {
+			if total := resolveLocalBookTotalUnits(filepath.Join(root, "kindle-legado", "data", "books", hash)); total > 0 {
+				return fmt.Sprintf("local://%s/%d", hash, total-1)
+			}
+			if ch, _ := prog["chapter"].(string); strings.TrimSpace(ch) != "" {
+				return strings.TrimSpace(ch)
+			}
+			return fmt.Sprintf("local://%s/0", hash)
+		}
+	}
+	if ch, _ := prog["chapter"].(string); strings.TrimSpace(ch) != "" {
+		return strings.TrimSpace(ch)
+	}
+	if toc := strings.TrimSpace(entry.TocURL); toc != "" {
+		return toc
+	}
+	if bu := strings.TrimSpace(entry.BookURL); bu != "" {
+		return bu
+	}
+	return "manual"
+}
+
+func jsonInt64Val(v any) (int64, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		iv, err := n.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return iv, true
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		if n < -9223372036854775808 || n >= 9223372036854775808 {
+			return 0, false
+		}
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func isSyntheticManualProgress(obj map[string]any, entry rawShelfEntry) bool {
+	if obj == nil || entry.LastOpened != 0 {
+		return false
+	}
+	if obj["fixedPage"] != nil || obj["page"] != nil {
+		return false
+	}
+	if offRaw, hasOff := obj["offset"]; hasOff && offRaw != nil {
+		off, ok := jsonInt64Val(offRaw)
+		if !ok || off != 0 {
+			return false
+		}
+	}
+	if ctxRaw, hasCtx := obj["context"]; hasCtx && ctxRaw != nil {
+		ctx, ok := ctxRaw.(string)
+		if !ok || strings.TrimSpace(ctx) != "" {
+			return false
+		}
+	}
+	doc, _ := obj["document"].(string)
+	ch, _ := obj["chapter"].(string)
+	return doc == "0000000000000000" || (doc == "" && strings.TrimSpace(ch) == "")
+}
+
+// SetShelfBooksFinished marks or unmarks shelf books as finished in native kindle-legado progress files.
+func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error) {
+	if isLegadoRunningFn() {
+		return 0, fmt.Errorf("%w: 开源阅读运行中，请先退出后再修改已读完状态", ErrShelfConflict)
+	}
+	want := make(map[string]bool, len(ids))
+	order := make([]string, 0, len(ids))
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id != "" && !want[id] {
+			want[id] = true
+			order = append(order, id)
+		}
+	}
+	if len(order) == 0 {
+		return 0, fmt.Errorf("%w: 请先选择至少一本书籍", ErrShelfBadInput)
+	}
+	if len(order) > 200 {
+		return 0, fmt.Errorf("%w: 单次最多操作 200 本书籍", ErrShelfBadInput)
+	}
+
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	shelfInfo, shelfStatErr := os.Stat(shelfPath)
+	rawBytes, err := os.ReadFile(shelfPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, fmt.Errorf("%w: 尚未找到书架数据", ErrShelfNotFound)
+		}
+		return 0, fmt.Errorf("读取书架数据失败: %w", err)
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF}))
+	var entries []rawShelfEntry
+	if err := json.Unmarshal(trimmed, &entries); err != nil {
+		return 0, fmt.Errorf("解析书架数据失败: %w", err)
+	}
+
+	byID := make(map[string]rawShelfEntry, len(entries))
+	for _, entry := range entries {
+		if tid := strings.TrimSpace(entry.ID); tid != "" {
+			byID[tid] = entry
+		}
+	}
+	matched := make([]rawShelfEntry, 0, len(order))
+	for _, id := range order {
+		if entry, ok := byID[id]; ok {
+			matched = append(matched, entry)
+		}
+	}
+	if len(matched) == 0 {
+		return 0, fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
+	}
+
+	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	if err := os.MkdirAll(progressDir, 0o755); err != nil {
+		return 0, fmt.Errorf("创建进度目录失败: %w", err)
+	}
+
+	updated := 0
+	for _, entry := range matched {
+		safeID := sanitizeUploadFilename(entry.ID)
+		if safeID == "" {
+			continue
+		}
+		progPath := filepath.Join(progressDir, safeID+".json")
+		origInfo, origErr := os.Stat(progPath)
+		if !finished && os.IsNotExist(origErr) {
+			updated++
+			continue
+		}
+		if origErr != nil && !os.IsNotExist(origErr) {
+			return updated, fmt.Errorf("读取进度状态失败: %w", origErr)
+		}
+
+		var obj map[string]any
+		if origErr == nil {
+			if pb, readErr := os.ReadFile(progPath); readErr == nil {
+				dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(bytes.TrimPrefix(pb, []byte{0xEF, 0xBB, 0xBF}))))
+				dec.UseNumber()
+				_ = dec.Decode(&obj)
+			}
+		}
+		if !finished && obj != nil && isSyntheticManualProgress(obj, entry) {
+			if err := os.Remove(progPath); err != nil && !os.IsNotExist(err) {
+				return updated, fmt.Errorf("移除临时进度文件失败: %w", err)
+			}
+			updated++
+			continue
+		}
+		if obj == nil {
+			obj = map[string]any{
+				"version": 1,
+				"source":  entry.Source,
+				"chapter": "",
+				"offset":  0,
+			}
+			if toc := strings.TrimSpace(entry.TocURL); toc != "" {
+				obj["toc"] = toc
+			}
+		}
+
+		if finished {
+			finCh := resolveFinishedChapterValue(root, entry, obj)
+			if v, ok := jsonInt64Val(obj["version"]); !ok || v != 1 {
+				obj["version"] = 1
+			}
+			if s, ok := obj["source"].(string); !ok || strings.TrimSpace(s) == "" {
+				obj["source"] = entry.Source
+			}
+			if _, ok := obj["toc"].(string); !ok {
+				obj["toc"] = entry.TocURL
+			}
+			if ch, _ := obj["chapter"].(string); strings.TrimSpace(ch) == "" {
+				obj["chapter"] = finCh
+			}
+			if doc, ok := obj["document"].(string); !ok || len(doc) > 16 {
+				obj["document"] = "0000000000000000"
+			}
+			if off, ok := jsonInt64Val(obj["offset"]); !ok || off < 0 || off > 2097152 {
+				obj["offset"] = 0
+			}
+			if px, ok := jsonInt64Val(obj["px"]); !ok || px < 26 || px > 76 {
+				obj["px"] = 42
+			}
+			if _, ok := obj["context"].(string); !ok {
+				obj["context"] = ""
+			}
+			obj["finishedChapter"] = finCh
+		} else {
+			delete(obj, "finishedChapter")
+		}
+
+		outBytes, err := json.Marshal(obj)
+		if err != nil {
+			return updated, fmt.Errorf("序列化进度数据失败: %w", err)
+		}
+		tmpPath := progPath + ".tmp"
+		if err := os.WriteFile(tmpPath, outBytes, 0o644); err != nil {
+			_ = os.Remove(tmpPath)
+			return updated, fmt.Errorf("写入进度数据失败: %w", err)
+		}
+		if err := os.Rename(tmpPath, progPath); err != nil {
+			_ = os.Remove(tmpPath)
+			return updated, fmt.Errorf("更新进度文件失败: %w", err)
+		}
+
+		// Preserve mtime so pickCurrentReceiptBookWithProgress is not hijacked by manual finished toggles.
+		if origErr == nil {
+			_ = os.Chtimes(progPath, origInfo.ModTime(), origInfo.ModTime())
+		} else if shelfStatErr == nil {
+			t := shelfInfo.ModTime().Add(-time.Second)
+			_ = os.Chtimes(progPath, t, t)
+		}
+		updated++
+	}
+	return updated, nil
 }

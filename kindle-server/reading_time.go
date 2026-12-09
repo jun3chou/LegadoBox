@@ -335,6 +335,10 @@ func ReadLegadoReadingStats(root string, now time.Time) ReadingStatsResponse {
 }
 
 func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingStatsResponse, bool) {
+	return parseReadingStatsV2WithYearExtras(b, shelf, now, nil)
+}
+
+func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Time, extraYearByID map[string]int64) (ReadingStatsResponse, bool) {
 	trimmed := bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 	rawLines := strings.Split(strings.ReplaceAll(string(trimmed), "\r\n", "\n"), "\n")
 
@@ -518,6 +522,12 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 			bs.Daily = daily
 			bs.ActiveDays = len(daily)
 		}
+		if ey := extraYearByID[id]; ey > 0 {
+			bs.YearSec += ey
+			if bs.TotalSec > 0 && bs.YearSec > bs.TotalSec {
+				bs.YearSec = bs.TotalSec
+			}
+		}
 		if sb, ok := shelfByID[id]; ok {
 			bs.InShelf = true
 			bs.Finished = sb.Finished
@@ -575,16 +585,34 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	return res, true
 }
 
+func sumBookDailyYearSec(daily []ReadingDayStat, yearPrefix string) int64 {
+	if yearPrefix == "" || len(daily) == 0 {
+		return 0
+	}
+	var sum int64
+	for _, it := range daily {
+		if it.Sec > 0 && strings.HasPrefix(it.Date, yearPrefix) {
+			sum += it.Sec
+		}
+	}
+	return sum
+}
+
 func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefix string) []ReadingBookStat {
 	type mergedGroup struct {
-		stat    ReadingBookStat
-		bestSec int64
-		daily   map[string]int64
+		stat         ReadingBookStat
+		bestSec      int64
+		extraYearSec int64
+		daily        map[string]int64
 	}
 	groups := make([]mergedGroup, 0, len(books))
 	byName := make(map[string][]int, len(books))
 
 	for _, b := range books {
+		bExtraYear := b.YearSec - sumBookDailyYearSec(b.Daily, yearPrefix)
+		if bExtraYear < 0 {
+			bExtraYear = 0
+		}
 		nameKey := strings.TrimSpace(b.Name)
 		matchIdx := -1
 		if nameKey != "" && nameKey != b.ID {
@@ -609,9 +637,10 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefi
 			}
 			gi := len(groups)
 			groups = append(groups, mergedGroup{
-				stat:    b,
-				bestSec: b.TotalSec,
-				daily:   dm,
+				stat:         b,
+				bestSec:      b.TotalSec,
+				extraYearSec: bExtraYear,
+				daily:        dm,
 			})
 			if nameKey != "" && nameKey != b.ID {
 				byName[nameKey] = append(byName[nameKey], gi)
@@ -653,6 +682,7 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefi
 		dst.InShelf = dst.InShelf || b.InShelf
 		dst.Finished = dst.Finished || b.Finished
 		dst.TotalSec += b.TotalSec
+		g.extraYearSec += bExtraYear
 
 		if len(b.Daily) > 0 {
 			if g.daily == nil {
@@ -690,8 +720,14 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefi
 					dst.YearSec += sec
 				}
 			}
+			dst.YearSec += g.extraYearSec
 			dst.Daily = daily
 			dst.ActiveDays = len(daily)
+		} else {
+			dst.YearSec += bExtraYear
+		}
+		if dst.TotalSec > 0 && dst.YearSec > dst.TotalSec {
+			dst.YearSec = dst.TotalSec
 		}
 	}
 

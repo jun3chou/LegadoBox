@@ -145,6 +145,48 @@ async function batchSetShelfPinned(pinned) {
   }
 }
 
+async function postShelfFinished(ids, finished) {
+  const r = await fetch('/api/shelf/finished', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ids, finished: !!finished }),
+  });
+  if (r.status === 401) { showAuthGate(); return null; }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok) {
+    if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+    throw new Error(d.error || '更新已读完状态失败');
+  }
+  apply040ShelfPayload(d);
+  renderShelf();
+  refreshStatus();
+  if (S.readingStats && typeof loadReadingStats === 'function') loadReadingStats(true);
+  return d;
+}
+
+async function toggleBookFinished(bookId, finished) {
+  if (!bookId || isLegadoLocked()) return;
+  try {
+    await postShelfFinished([bookId], !!finished);
+    toast(finished ? '已标记为已读完' : '已取消已读完标记', 'ok');
+  } catch (e) {
+    toast(e.message || '更新已读完状态失败', 'err');
+  }
+}
+
+async function batchSetShelfFinished(finished) {
+  const ids = (S.shelfSelectedIds || []).slice();
+  if (!ids.length || isLegadoLocked()) return;
+  try {
+    const d = await postShelfFinished(ids, !!finished);
+    if (!d) return;
+    const cnt = d.updated || ids.length;
+    toast(finished ? `已将 ${cnt} 本书籍标为已读完` : `已取消 ${cnt} 本书籍的已读完标记`, 'ok');
+  } catch (e) {
+    toast(e.message || '批量更新已读完状态失败', 'err');
+  }
+}
+
 function openShelfGroupsModal() {
   if (isLegadoLocked()) {
     toast('开源阅读运行中，请先退出后再管理分组', 'warn');
@@ -980,7 +1022,11 @@ function toggleShelfBookMoreMenu(e, bookId) {
     parts.push(...topActs, '<div class="popover-sep"></div>');
   }
 
+  const finishLabel = b.finished ? '取消已读完' : '标记为已读完';
   parts.push(
+    `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();toggleBookFinished('${bid}', ${!b.finished})">` +
+      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>${finishLabel}</span></span>` +
+    `</button>`,
     `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();startBookRename()">` +
       `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书名与作者</span></span>` +
     `</button>`,

@@ -115,6 +115,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf", a.requireAuth(a.handleShelf))
 	mux.HandleFunc("/api/shelf/batch", a.requireAuth(a.handleShelfBatch))
 	mux.HandleFunc("/api/shelf/edit", a.requireAuth(a.handleShelfEdit))
+	mux.HandleFunc("/api/shelf/finished", a.requireAuth(a.handleShelfFinished))
 	mux.HandleFunc("/api/shelf/cover", a.requireAuth(a.handleShelfCover))
 	mux.HandleFunc("/api/shelf/cover/reset", a.requireAuth(a.handleShelfCoverReset))
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
@@ -1019,6 +1020,99 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONError(w, http.StatusBadRequest, "不支持的批量操作")
 	}
+}
+
+func (a *App) handleShelfFinished(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		ID       string   `json:"id"`
+		IDs      []string `json:"ids"`
+		Finished bool     `json:"finished"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	rawIDs := req.IDs
+	if len(rawIDs) == 0 && strings.TrimSpace(req.ID) != "" {
+		rawIDs = []string{req.ID}
+	}
+	cleanIDs := make([]string, 0, len(rawIDs))
+	seen := make(map[string]bool, len(rawIDs))
+	for _, raw := range rawIDs {
+		id := strings.TrimSpace(raw)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			cleanIDs = append(cleanIDs, id)
+		}
+	}
+	if len(cleanIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "请先选择至少一本书籍")
+		return
+	}
+	if len(cleanIDs) > 200 {
+		writeJSONError(w, http.StatusBadRequest, "单次最多操作 200 本书籍")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再修改已读完状态",
+		})
+		return
+	}
+	if !a.opMu.TryLock() {
+		writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
+		return
+	}
+	defer a.opMu.Unlock()
+
+	updated, err := SetShelfBooksFinished(a.root, cleanIDs, req.Finished)
+	if err != nil {
+		status := http.StatusInternalServerError
+		code := ""
+		switch {
+		case errors.Is(err, ErrShelfConflict):
+			status = http.StatusConflict
+			if isLegadoRunningFn() {
+				code = "legado_running"
+			}
+		case errors.Is(err, ErrShelfBadInput):
+			status = http.StatusBadRequest
+		case errors.Is(err, ErrShelfNotFound):
+			status = http.StatusNotFound
+		}
+		if code != "" {
+			writeJSON(w, status, map[string]any{
+				"ok":    false,
+				"code":  code,
+				"error": err.Error(),
+			})
+			return
+		}
+		writeJSONError(w, status, err.Error())
+		return
+	}
+
+	a.invalidateStatusCache()
+	a.receiptAutoMu.Lock()
+	a.receiptStateSig = ""
+	a.receiptAutoMu.Unlock()
+
+	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"updated":  updated,
+		"finished": req.Finished,
+		"items":    items,
+		"groups":   groups,
+	})
 }
 
 func (a *App) handleWebDavConfig(w http.ResponseWriter, r *http.Request) {

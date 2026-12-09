@@ -1981,8 +1981,10 @@ function renderStatsRank(d) {
       const days = Array.isArray(b.daily)
         ? [...b.daily].filter(it => it && (it.sec || 0) > 0).sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')))
         : [];
+      const dailySum = days.reduce((acc, it) => acc + (it.sec || 0), 0);
+      const extraSec = isRecent ? 0 : Math.max(0, (b.totalSec || 0) - dailySum);
       const todayEntry = days.find(it => it.date === todayStr);
-      let headSummary = '暂无按日明细';
+      let headSummary = extraSec > 0 ? '外部导入历史时长（无按日明细）' : '暂无按日明细';
       if (days.length > 0) {
         if (todayEntry) {
           headSummary = `今日 ${fmtReadingTime(todayEntry.sec)} · 共读 ${days.length} 天`;
@@ -2013,6 +2015,9 @@ function renderStatsRank(d) {
           ? `<button type="button" class="rank-days-toggle" onclick="toggleRankBookShowAll(event)">${S.statsExpandedBookShowAll ? '收起' : `展开全部 ${days.length} 天`}</button>`
           : '';
         daysBodyHtml = `<div class="rank-days">${dayRows}</div>${moreBtn}`;
+      }
+      if (days.length > 0 && extraSec >= 60) {
+        daysBodyHtml += `<div class="chart-book-more" style="margin-top:6px;padding-left:0"><span>另含外部导入 / 无日期历史时长</span><span>${fmtReadingTime(extraSec)}</span></div>`;
       }
       detailHtml = `<div class="rank-detail">
         <div class="rank-detail-head"><span>${esc(headSummary)}</span>${shelfBtn}</div>
@@ -2347,17 +2352,29 @@ function updateShelfBatchBar() {
   const running = isLegadoLocked();
   const selSet = new Set(S.shelfSelectedIds);
   const hasOnline = S.shelf.some(b => selSet.has(b.id) && !b.isLocal);
+  const hasUnfinished = S.shelf.some(b => selSet.has(b.id) && !b.finished);
+  const hasFinished = S.shelf.some(b => selSet.has(b.id) && b.finished);
   const delBtn = document.getElementById('batchDeleteBooksBtn');
   const expBookBtn = document.getElementById('batchExportBooksBtn');
   const expNoteBtn = document.getElementById('batchExportNotesBtn');
   const pinBtn = document.getElementById('batchPinBooksBtn');
   const unpinBtn = document.getElementById('batchUnpinBooksBtn');
+  const finBtn = document.getElementById('batchFinishBooksBtn');
+  const unfinBtn = document.getElementById('batchUnfinishBooksBtn');
   const grpBtn = document.getElementById('batchGroupBooksBtn');
   const swBtn = document.getElementById('batchSwitchBooksBtn');
   if (expBookBtn) expBookBtn.disabled = count === 0;
   if (expNoteBtn) expNoteBtn.disabled = count === 0;
   if (pinBtn) pinBtn.disabled = count === 0 || running;
   if (unpinBtn) unpinBtn.disabled = count === 0 || running;
+  if (finBtn) {
+    finBtn.disabled = !hasUnfinished || running;
+    finBtn.title = running ? '开源阅读运行中，已锁定修改已读完状态' : '将所选未读完书籍标为已读完';
+  }
+  if (unfinBtn) {
+    unfinBtn.disabled = !hasFinished || running;
+    unfinBtn.title = running ? '开源阅读运行中，已锁定修改已读完状态' : '取消所选书籍的已读完标记';
+  }
   if (grpBtn) grpBtn.disabled = count === 0 || running;
   if (swBtn) swBtn.disabled = !hasOnline || running;
   if (delBtn) {
