@@ -8,6 +8,13 @@ const L040 = {
   switchOffset: 0,
   switchHasMore: false,
   switchLoading: false,
+  switchStep: 'sources',
+  switchBusy: false,
+  switchSelectedSourceName: '',
+  switchTarget: null,
+  switchChapters: [],
+  switchShowAllChapters: false,
+  switchDescBackup: '',
   exchangeFile: '',
   exchangeToken: '',
   exchangeBusy: false,
@@ -400,9 +407,19 @@ async function openBookSwitchModal(bookIds) {
   L040.switchOffset = 0;
   L040.switchHasMore = false;
   L040.switchLoading = true;
+  L040.switchStep = 'sources';
+  L040.switchBusy = false;
+  L040.switchSelectedSourceName = '';
+  L040.switchTarget = null;
+  L040.switchChapters = [];
+  L040.switchShowAllChapters = false;
+  L040.switchDescBackup = '';
 
   const filterInp = document.getElementById('bookSwitchFilterInput');
-  if (filterInp) filterInp.value = '';
+  if (filterInp) {
+    filterInp.value = '';
+    filterInp.placeholder = '筛选书源名称…';
+  }
   const titleEl = document.getElementById('bookSwitchModalTitle');
   const descEl = document.getElementById('bookSwitchModalDesc');
   if (L040.switchIsSingle) {
@@ -413,6 +430,7 @@ async function openBookSwitchModal(bookIds) {
     if (titleEl) titleEl.textContent = `批量换源（${ids.length} 本在线书籍）`;
     if (descEl) descEl.textContent = '选择一个目标书源，系统将按书名和作者自动匹配并尽量接续原阅读位置。';
   }
+  L040.switchDescBackup = descEl ? descEl.textContent : '';
   renderBookSwitchList();
   openModal('bookSwitchModal');
 
@@ -436,14 +454,39 @@ async function fetchSingleSwitchSources(offset, append) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) throw new Error(d.error || '搜索替代书源失败');
     const items = Array.isArray(d.items) ? d.items : [];
-    L040.switchItems = append ? L040.switchItems.concat(items) : items;
+    if (append) {
+      const seen = new Set(L040.switchItems.map(it => `${it.source || ''}\0${it.bookUrl || ''}`));
+      for (const it of items) {
+        const key = `${it.source || ''}\0${it.bookUrl || ''}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          L040.switchItems.push(it);
+        }
+      }
+    } else {
+      L040.switchItems = items;
+    }
     L040.switchOffset = d.nextSourceOffset || 0;
     L040.switchHasMore = !!d.hasMore;
+    const st = d.stats || {};
     const descEl = document.getElementById('bookSwitchModalDesc');
     if (descEl) {
-      descEl.textContent = L040.switchItems.length
-        ? `找到 ${L040.switchItems.length} 个候选书源，点击即可切换。`
-        : '暂未找到替代书源，可点击下方「继续搜索」或检查书源启用状态。';
+      if (L040.switchItems.length) {
+        const extraParts = [];
+        if (st.unfinished > 0) extraParts.push(`另有 ${st.unfinished} 源未完成`);
+        if (st.webViewRequired > 0) extraParts.push(`${st.webViewRequired} 需 WebView`);
+        const extra = extraParts.length ? `（${extraParts.join(' / ')}）` : '';
+        descEl.textContent = `找到 ${L040.switchItems.length} 个候选书源，点击即可切换${extra}。`;
+      } else {
+        const emptyParts = [];
+        if (st.unfinished > 0) emptyParts.push(`还有 ${st.unfinished} 源未完成`);
+        if (st.webViewRequired > 0) emptyParts.push(`${st.webViewRequired} 需 WebView`);
+        const emptyExtra = emptyParts.length ? `（${emptyParts.join(' / ')}）` : '';
+        descEl.textContent = L040.switchHasMore
+          ? `暂未找到替代书源${emptyExtra}，可点击下方「继续搜索」。`
+          : `暂未找到替代书源${emptyExtra}，请检查书源启用状态。`;
+      }
+      L040.switchDescBackup = descEl.textContent;
     }
   } catch (e) {
     toast(e.message || '搜索替代书源失败', 'err');
@@ -482,16 +525,84 @@ async function fetchBatchSwitchAllSources() {
 function renderBookSwitchList() {
   const box = document.getElementById('bookSwitchList');
   const moreBtn = document.getElementById('bookSwitchMoreBtn');
+  const backBtn = document.getElementById('bookSwitchBackBtn');
+  const filterInp = document.getElementById('bookSwitchFilterInput');
+  const isChapters = L040.switchStep === 'chapters';
+
   if (moreBtn) {
-    moreBtn.style.display = (L040.switchIsSingle && L040.switchHasMore) ? 'inline-flex' : 'none';
-    moreBtn.disabled = L040.switchLoading;
+    moreBtn.style.display = (!isChapters && L040.switchIsSingle && L040.switchHasMore) ? 'inline-flex' : 'none';
+    moreBtn.disabled = L040.switchLoading || L040.switchBusy;
+  }
+  if (backBtn) {
+    backBtn.style.display = isChapters ? 'inline-flex' : 'none';
+    backBtn.disabled = L040.switchBusy;
+  }
+  if (filterInp) {
+    filterInp.placeholder = isChapters ? '搜索章节名称或序号…' : '筛选书源名称…';
   }
   if (!box) return;
+
+  if (isChapters) {
+    const allChaps = Array.isArray(L040.switchChapters) ? L040.switchChapters : [];
+    const q = (filterInp?.value || '').trim().toLowerCase();
+    let list = allChaps;
+    let truncatedNote = '';
+    let showExpandAll = false;
+    if (q) {
+      const matched = allChaps.filter(ch =>
+        (ch.title || '').toLowerCase().includes(q) || String((ch.index ?? 0) + 1).includes(q)
+      );
+      if (matched.length > 150) {
+        list = matched.slice(0, 150);
+        truncatedNote = `仅显示前 150 条匹配章节（共 ${matched.length} 条）`;
+      } else {
+        list = matched;
+      }
+    } else if (!L040.switchShowAllChapters && allChaps.length > 120) {
+      const b = S.shelf.find(x => x.id === L040.switchTargetIds[0]);
+      const curIdx = (b && b.chapterIndex > 0) ? Math.min(allChaps.length - 1, b.chapterIndex - 1) : -1;
+      if (curIdx >= 0) {
+        const start = Math.max(0, curIdx - 40);
+        const end = Math.min(allChaps.length, curIdx + 41);
+        list = allChaps.slice(start, end);
+        truncatedNote = `当前显示第 ${start + 1}–${end} 章（共 ${allChaps.length} 章）`;
+      } else {
+        list = allChaps.slice(0, 80).concat(allChaps.slice(-20));
+        truncatedNote = `当前显示前 80 章与末尾 20 章（共 ${allChaps.length} 章）`;
+      }
+      showExpandAll = true;
+    }
+
+    if (!list.length) {
+      box.innerHTML = '<div class="empty" style="padding:18px 8px">暂无匹配章节</div>';
+      return;
+    }
+    const disAttr = L040.switchBusy ? ' disabled' : '';
+    const rowsHtml = list.map(ch => {
+      const num = (ch.index ?? 0) + 1;
+      return `<div class="switch-row">
+        <div class="switch-row-main">
+          <div class="switch-row-name">${esc(ch.title || `第 ${num} 章`)}</div>
+          <div class="switch-row-meta">第 ${num} 章</div>
+        </div>
+        <button type="button" class="btn btn-xs" data-chap-idx="${ch.index}"${disAttr} onclick="applyManualChapterSwitch(Number(this.dataset.chapIdx))">选定</button>
+      </div>`;
+    }).join('');
+    const footHtml = (truncatedNote || showExpandAll)
+      ? `<div class="switch-row" style="justify-content:space-between;background:transparent;border-style:dashed">
+          <span class="switch-row-meta">${esc(truncatedNote)}</span>
+          ${showExpandAll ? `<button type="button" class="btn btn-soft btn-xs"${disAttr} onclick="expandAllSwitchChapters()">展开全部 ${allChaps.length} 章</button>` : ''}
+        </div>`
+      : '';
+    box.innerHTML = rowsHtml + footHtml;
+    return;
+  }
+
   if (L040.switchLoading && !L040.switchItems.length) {
     box.innerHTML = '<div class="empty" style="padding:20px 8px">正在检索可用书源…</div>';
     return;
   }
-  const q = (document.getElementById('bookSwitchFilterInput')?.value || '').trim().toLowerCase();
+  const q = (filterInp?.value || '').trim().toLowerCase();
   const filtered = L040.switchItems.filter(it => {
     if (!q) return true;
     return (it.sourceName || '').toLowerCase().includes(q)
@@ -502,20 +613,116 @@ function renderBookSwitchList() {
     box.innerHTML = '<div class="empty" style="padding:18px 8px">暂无匹配书源</div>';
     return;
   }
+  const disAttr = L040.switchBusy ? ' disabled' : '';
   box.innerHTML = filtered.map(it => {
-    const meta = [it.lastChapter, it.wordCount].filter(Boolean).join(' · ') || it.source;
+    const meta = [it.lastChapter, it.wordCount].filter(Boolean).join(' · ') || it.author || it.source;
+    const origIdx = L040.switchItems.indexOf(it);
+    const clickAttr = L040.switchIsSingle
+      ? `data-idx="${origIdx}" onclick="applyBookSourceSwitchByIdx(Number(this.dataset.idx))"`
+      : `data-source="${esc(it.source)}" onclick="applyBookSourceSwitch(this.dataset.source)"`;
     return `<div class="switch-row">
       <div class="switch-row-main">
         <div class="switch-row-name">${esc(it.sourceName || it.source)}</div>
         <div class="switch-row-meta">${esc(meta)}</div>
       </div>
-      <button type="button" class="btn btn-xs" onclick="applyBookSourceSwitch('${esc(it.source)}')">切换</button>
+      <button type="button" class="btn btn-xs"${disAttr} ${clickAttr}>切换</button>
     </div>`;
   }).join('');
 }
 
-async function applyBookSourceSwitch(source) {
-  if (!source || !L040.switchTargetIds.length || isLegadoLocked()) return;
+function expandAllSwitchChapters() {
+  L040.switchShowAllChapters = true;
+  renderBookSwitchList();
+}
+
+function backToSwitchSourceList() {
+  if (L040.switchBusy) return;
+  L040.switchStep = 'sources';
+  L040.switchTarget = null;
+  L040.switchChapters = [];
+  L040.switchShowAllChapters = false;
+  const filterInp = document.getElementById('bookSwitchFilterInput');
+  if (filterInp) filterInp.value = '';
+  const descEl = document.getElementById('bookSwitchModalDesc');
+  if (descEl && L040.switchDescBackup) {
+    descEl.textContent = L040.switchDescBackup;
+  }
+  renderBookSwitchList();
+}
+
+function applyBookSourceSwitchByIdx(idx) {
+  const item = L040.switchItems[idx];
+  if (!item) return;
+  applyBookSourceSwitch(item);
+}
+
+async function applyBookSourceSwitch(sourceOrItem) {
+  if (L040.switchBusy || !L040.switchTargetIds.length || isLegadoLocked()) return;
+  const isObj = sourceOrItem && typeof sourceOrItem === 'object';
+  const source = isObj ? (sourceOrItem.source || '') : String(sourceOrItem || '');
+  const sourceName = isObj ? (sourceOrItem.sourceName || source) : source;
+  const bookUrl = isObj ? (sourceOrItem.bookUrl || '') : '';
+  if (!source) return;
+
+  if (L040.switchIsSingle && L040.switchTargetIds.length === 1 && bookUrl) {
+    const descEl = document.getElementById('bookSwitchModalDesc');
+    if (descEl && L040.switchStep === 'sources' && !L040.switchDescBackup) {
+      L040.switchDescBackup = descEl.textContent;
+    }
+    L040.switchBusy = true;
+    L040.switchSelectedSourceName = sourceName;
+    if (descEl) descEl.textContent = `正在向「${sourceName}」获取目录并对齐阅读进度…`;
+    renderBookSwitchList();
+    toast(`正在获取「${sourceName}」目录…`);
+    try {
+      const r = await fetch('/api/shelf/switch-prepare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: L040.switchTargetIds[0], source, bookUrl, autoApply: true }),
+      });
+      if (r.status === 401) { closeModal('bookSwitchModal'); showAuthGate(); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || '换源失败');
+      if (d.switched) {
+        apply040ShelfPayload(d);
+        renderShelf();
+        refreshStatus();
+        closeModal('bookSwitchModal');
+        const msg = d.chapterTitle
+          ? `已切换至「${sourceName}」 · 定位到「${d.chapterTitle}」`
+          : `已切换至「${sourceName}」`;
+        toast(msg, 'ok');
+        return;
+      }
+      if (d.needsChapter) {
+        L040.switchStep = 'chapters';
+        L040.switchTarget = d.target || { source, bookUrl, tocUrl: (isObj ? sourceOrItem.tocUrl : '') || '' };
+        L040.switchChapters = Array.isArray(d.chapters) ? d.chapters : [];
+        L040.switchShowAllChapters = false;
+        const filterInp = document.getElementById('bookSwitchFilterInput');
+        if (filterInp) filterInp.value = '';
+        const b = S.shelf.find(x => x.id === L040.switchTargetIds[0]);
+        if (descEl) {
+          descEl.textContent = b && b.chapterTitle
+            ? `当前进度：${b.chapterTitle}；未能自动对齐，请从「${sourceName}」选择对应章节（共 ${L040.switchChapters.length} 章）。`
+            : `未能自动对齐当前进度，请从「${sourceName}」选择章节（共 ${L040.switchChapters.length} 章）。`;
+        }
+        toast('未自动对齐章节，请在列表中手动选择', 'warn');
+        return;
+      }
+      throw new Error('换源返回异常');
+    } catch (e) {
+      if (descEl && L040.switchStep === 'sources' && L040.switchDescBackup) {
+        descEl.textContent = L040.switchDescBackup;
+      }
+      toast(e.message || '换源失败', 'err');
+    } finally {
+      L040.switchBusy = false;
+      renderBookSwitchList();
+    }
+    return;
+  }
+
   closeModal('bookSwitchModal');
   toast(`正在换源（${L040.switchTargetIds.length} 本）…`);
   try {
@@ -530,13 +737,59 @@ async function applyBookSourceSwitch(source) {
     apply040ShelfPayload(d);
     renderShelf();
     refreshStatus();
-    const parts = [];
-    if (d.switched) parts.push(`已换源 ${d.switched} 本`);
-    if (d.skipped) parts.push(`跳过 ${d.skipped} 本`);
-    if (d.failed) parts.push(`失败 ${d.failed} 本`);
-    toast(parts.join(' · ') || '换源完成', d.failed ? 'warn' : 'ok');
+    const results = Array.isArray(d.results) ? d.results : [];
+    const firstFailErr = results.find(x => x && x.status === 'failed' && x.error)?.error || '';
+    const firstSkipErr = results.find(x => x && (x.status === 'skipped' || x.status === 'unchanged') && x.error)?.error || '';
+    if (L040.switchTargetIds.length === 1 && d.failed === 1 && !d.switched) {
+      toast(firstFailErr ? `换源失败：${firstFailErr}` : '换源失败', 'err');
+    } else if (L040.switchTargetIds.length === 1 && d.skipped === 1 && !d.switched && !d.failed) {
+      toast(firstSkipErr || '跳过 1 本');
+    } else {
+      const parts = [];
+      if (d.switched) parts.push(`已换源 ${d.switched} 本`);
+      if (d.skipped) parts.push(`跳过 ${d.skipped} 本`);
+      if (d.failed) parts.push(`失败 ${d.failed} 本`);
+      let msg = parts.join(' · ') || '换源完成';
+      if (d.failed > 0 && firstFailErr) msg += `（${firstFailErr}）`;
+      toast(msg, d.failed ? 'warn' : 'ok');
+    }
   } catch (e) {
     toast(e.message || '换源失败', 'err');
+  }
+}
+
+async function applyManualChapterSwitch(chapIdx) {
+  if (L040.switchBusy || !L040.switchTarget || !L040.switchTargetIds.length || isLegadoLocked()) return;
+  const ch = L040.switchChapters.find(c => c && c.index === chapIdx);
+  if (!ch || !ch.url) return;
+  L040.switchBusy = true;
+  renderBookSwitchList();
+  toast(`正在切换至「${ch.title}」…`);
+  try {
+    const r = await fetch('/api/shelf/switch-apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: L040.switchTargetIds[0],
+        target: L040.switchTarget,
+        chapter: ch.url,
+        chapterTitle: ch.title,
+        manual: true,
+      }),
+    });
+    if (r.status === 401) { closeModal('bookSwitchModal'); showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '换源失败');
+    apply040ShelfPayload(d);
+    renderShelf();
+    refreshStatus();
+    closeModal('bookSwitchModal');
+    toast(`已切换至「${L040.switchSelectedSourceName || L040.switchTarget.source}」 · ${ch.title}`, 'ok');
+  } catch (e) {
+    toast(e.message || '换源失败', 'err');
+  } finally {
+    L040.switchBusy = false;
+    renderBookSwitchList();
   }
 }
 

@@ -1165,17 +1165,30 @@ func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var parsed struct {
-		Choices          []json.RawMessage `json:"choices"`
-		Items            []json.RawMessage `json:"items"`
-		Sources          []json.RawMessage `json:"sources"`
-		NextSourceOffset int               `json:"nextSourceOffset"`
-		Total            int               `json:"total"`
+		Books              []json.RawMessage `json:"books"`
+		Choices            []json.RawMessage `json:"choices"`
+		Items              []json.RawMessage `json:"items"`
+		Sources            []json.RawMessage `json:"sources"`
+		Total              int               `json:"total"`
+		Successful         int               `json:"successful"`
+		Failed             int               `json:"failed"`
+		Unfinished         int               `json:"unfinished"`
+		Truncated          bool              `json:"truncated"`
+		WebViewRequired    int               `json:"webViewRequired"`
+		JSTimedOut         int               `json:"jsTimedOut"`
+		LoginRequired      int               `json:"loginRequired"`
+		OversizedResponses int               `json:"oversizedResponses"`
+		RateLimited        int               `json:"rateLimited"`
+		NextSourceOffset   int               `json:"nextSourceOffset"`
 	}
 	if err := json.Unmarshal(rawRes, &parsed); err != nil {
 		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("解析换源列表失败: %v", err))
 		return
 	}
-	rawList := parsed.Choices
+	rawList := parsed.Books
+	if len(rawList) == 0 {
+		rawList = parsed.Choices
+	}
 	if len(rawList) == 0 {
 		rawList = parsed.Items
 	}
@@ -1219,6 +1232,19 @@ func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	stats := SearchBatchStats{
+		Total:              parsed.Total,
+		Successful:         parsed.Successful,
+		Failed:             parsed.Failed,
+		Unfinished:         parsed.Unfinished,
+		Truncated:          parsed.Truncated,
+		WebViewRequired:    parsed.WebViewRequired,
+		JSTimedOut:         parsed.JSTimedOut,
+		LoginRequired:      parsed.LoginRequired,
+		OversizedResponses: parsed.OversizedResponses,
+		RateLimited:        parsed.RateLimited,
+	}
+
 	hasMore := parsed.NextSourceOffset > 0 && parsed.NextSourceOffset > req.SourceOffset
 	nextOffset := 0
 	if hasMore {
@@ -1228,6 +1254,7 @@ func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
 		"ok":               true,
 		"items":            choices,
 		"total":            parsed.Total,
+		"stats":            stats,
 		"nextSourceOffset": nextOffset,
 		"hasMore":          hasMore,
 	})
@@ -1283,6 +1310,7 @@ func (a *App) handleShelfBatchSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
+	_ = os.MkdirAll(progressDir, 0o755)
 	type switchResult struct {
 		ID     string `json:"id"`
 		Name   string `json:"name"`
@@ -1311,21 +1339,13 @@ func (a *App) handleShelfBatchSwitch(w http.ResponseWriter, r *http.Request) {
 			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: "缺少绑定信息"})
 			continue
 		}
-		safeID := sanitizeUploadFilename(id)
-		var progField any = nil
-		if safeID != "" {
-			p := filepath.Join(progressDir, safeID+".json")
-			if fileExists(p) {
-				progField = p
-			}
-		}
 		rawRes, opErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 			"op":       "batch_switch_book",
 			"id":       id,
 			"binding":  wb.Binding,
 			"source":   source,
-			"progress": progField,
-		}, 25*time.Second)
+			"progress": progressDir,
+		}, 35*time.Second)
 		if opErr != nil {
 			if shouldFallbackWorkerToLocal(opErr) {
 				writeWorkerOpError(w, opErr)
@@ -1341,12 +1361,38 @@ func (a *App) handleShelfBatchSwitch(w http.ResponseWriter, r *http.Request) {
 		if sw, hasSw := parsed["switched"].(bool); hasSw && !sw && st == "" {
 			st = "skipped"
 		}
-		if st == "skipped" || st == "unchanged" {
-			skipped++
-			results = append(results, switchResult{ID: id, Name: b.Name, Status: st})
-		} else {
+		switch st {
+		case "", "switched", "unread":
 			switched++
 			results = append(results, switchResult{ID: id, Name: b.Name, Status: "switched"})
+		case "same":
+			skipped++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "skipped", Error: "已在目标书源"})
+		case "local":
+			skipped++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "skipped", Error: "本地书籍不支持换源"})
+		case "skipped", "unchanged":
+			skipped++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: st, Error: firstNonEmptyStr(parsed, "message", "error")})
+		case "unmatched":
+			failed++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: "目标书源未找到匹配书籍"})
+		case "multiple":
+			failed++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: "目标书源存在多个候选，需在 Kindle 端手动选择"})
+		case "position":
+			failed++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: "无法自动对齐当前章节，需在 Kindle 端手动选择"})
+		case "changed":
+			failed++
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: "书架条目已变化，请刷新后重试"})
+		default:
+			failed++
+			errMsg := firstNonEmptyStr(parsed, "message", "error")
+			if errMsg == "" {
+				errMsg = "换源失败 (" + st + ")"
+			}
+			results = append(results, switchResult{ID: id, Name: b.Name, Status: "failed", Error: errMsg})
 		}
 	}
 
@@ -1360,6 +1406,276 @@ func (a *App) handleShelfBatchSwitch(w http.ResponseWriter, r *http.Request) {
 		"results":  results,
 		"items":    items,
 		"groups":   groups,
+	})
+}
+
+type switchTarget struct {
+	Source  string `json:"source"`
+	BookURL string `json:"bookUrl"`
+	TocURL  string `json:"tocUrl,omitempty"`
+}
+
+type switchChapterItem struct {
+	Index int    `json:"index"`
+	Title string `json:"title"`
+	URL   string `json:"url"`
+}
+
+func (a *App) handleShelfSwitchPrepare(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		ID        string `json:"id"`
+		Source    string `json:"source"`
+		BookURL   string `json:"bookUrl"`
+		AutoApply *bool  `json:"autoApply"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	source := strings.TrimSpace(req.Source)
+	bookURL := strings.TrimSpace(req.BookURL)
+	if id == "" || source == "" || bookURL == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID、目标书源或书籍地址")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再换源",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
+	_ = os.MkdirAll(progressDir, 0o755)
+
+	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":       "prepare_switch",
+		"id":       id,
+		"source":   source,
+		"url":      bookURL,
+		"progress": progressDir,
+	}, 35*time.Second)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	var parsed struct {
+		Target struct {
+			Source  string `json:"source"`
+			BookURL string `json:"bookUrl"`
+			TocURL  string `json:"tocUrl"`
+		} `json:"target"`
+		Chapters []struct {
+			Title string `json:"title"`
+			Name  string `json:"name"`
+			URL   string `json:"url"`
+			Href  string `json:"href"`
+		} `json:"chapters"`
+		Suggested *int `json:"suggested"`
+	}
+	if err := json.Unmarshal(rawRes, &parsed); err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("解析目标书源目录失败: %v", err))
+		return
+	}
+
+	target := switchTarget{
+		Source:  strings.TrimSpace(parsed.Target.Source),
+		BookURL: strings.TrimSpace(parsed.Target.BookURL),
+		TocURL:  strings.TrimSpace(parsed.Target.TocURL),
+	}
+	if target.Source == "" {
+		target.Source = source
+	}
+	if target.BookURL == "" {
+		target.BookURL = bookURL
+	}
+
+	chapters := make([]switchChapterItem, 0, len(parsed.Chapters))
+	for _, rc := range parsed.Chapters {
+		u := strings.TrimSpace(rc.URL)
+		if u == "" {
+			u = strings.TrimSpace(rc.Href)
+		}
+		if u == "" {
+			continue
+		}
+		title := strings.TrimSpace(rc.Title)
+		if title == "" {
+			title = strings.TrimSpace(rc.Name)
+		}
+		if title == "" {
+			title = fmt.Sprintf("第 %d 章", len(chapters)+1)
+		}
+		chapters = append(chapters, switchChapterItem{
+			Index: len(chapters),
+			Title: title,
+			URL:   u,
+		})
+	}
+	if len(chapters) == 0 {
+		writeJSONError(w, http.StatusBadGateway, "目标书源目录为空（书源可能已失效或被反爬）")
+		return
+	}
+
+	autoApply := true
+	if req.AutoApply != nil {
+		autoApply = *req.AutoApply
+	}
+	hasSuggested := parsed.Suggested != nil && *parsed.Suggested >= 0 && *parsed.Suggested < len(chapters)
+	if autoApply && hasSuggested {
+		_, bookMap, err := fetchWorkerShelfView(r.Context(), a.root)
+		if err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		wb, ok := bookMap[id]
+		if !ok || wb.Binding == "" {
+			writeJSONError(w, http.StatusBadRequest, "缺少绑定信息")
+			return
+		}
+		idx := *parsed.Suggested
+		if _, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+			"op":      "read_switch",
+			"id":      id,
+			"binding": wb.Binding,
+			"target": map[string]any{
+				"source":  target.Source,
+				"bookUrl": target.BookURL,
+				"tocUrl":  target.TocURL,
+			},
+			"chapter":  chapters[idx].URL,
+			"progress": progressDir,
+			"manual":   false,
+		}, 35*time.Second); err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		a.invalidateStatusCache()
+		items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"switched":     true,
+			"chapterIndex": idx,
+			"chapterTitle": chapters[idx].Title,
+			"items":        items,
+			"groups":       groups,
+		})
+		return
+	}
+
+	suggestedIdx := -1
+	if hasSuggested {
+		suggestedIdx = *parsed.Suggested
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"switched":     false,
+		"needsChapter": true,
+		"target":       target,
+		"chapters":     chapters,
+		"suggested":    suggestedIdx,
+	})
+}
+
+func (a *App) handleShelfSwitchApply(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+
+	var req struct {
+		ID           string       `json:"id"`
+		Target       switchTarget `json:"target"`
+		Chapter      string       `json:"chapter"`
+		ChapterTitle string       `json:"chapterTitle"`
+		Manual       *bool        `json:"manual"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	req.Target.Source = strings.TrimSpace(req.Target.Source)
+	req.Target.BookURL = strings.TrimSpace(req.Target.BookURL)
+	req.Target.TocURL = strings.TrimSpace(req.Target.TocURL)
+	chapter := strings.TrimSpace(req.Chapter)
+	if id == "" || req.Target.Source == "" || req.Target.BookURL == "" || chapter == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID、目标书源或章节信息")
+		return
+	}
+	if isLegadoRunningFn() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":    false,
+			"code":  "legado_running",
+			"error": "开源阅读运行中，请先退出后再换源",
+		})
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+
+	_, bookMap, err := fetchWorkerShelfView(r.Context(), a.root)
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	wb, ok := bookMap[id]
+	if !ok || wb.Binding == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少绑定信息")
+		return
+	}
+
+	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
+	_ = os.MkdirAll(progressDir, 0o755)
+
+	manual := true
+	if req.Manual != nil {
+		manual = *req.Manual
+	}
+	if _, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		"op":      "read_switch",
+		"id":      id,
+		"binding": wb.Binding,
+		"target": map[string]any{
+			"source":  req.Target.Source,
+			"bookUrl": req.Target.BookURL,
+			"tocUrl":  req.Target.TocURL,
+		},
+		"chapter":  chapter,
+		"progress": progressDir,
+		"manual":   manual,
+	}, 35*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+
+	a.invalidateStatusCache()
+	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"switched":     true,
+		"chapterTitle": strings.TrimSpace(req.ChapterTitle),
+		"items":        items,
+		"groups":       groups,
 	})
 }
 

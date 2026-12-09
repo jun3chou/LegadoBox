@@ -110,6 +110,8 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
 	mux.HandleFunc("/api/shelf/refresh-catalog", a.requireAuth(a.handleShelfRefreshCatalog))
 	mux.HandleFunc("/api/shelf/switch-sources", a.requireAuth(a.handleShelfSwitchSources))
+	mux.HandleFunc("/api/shelf/switch-prepare", a.requireAuth(a.handleShelfSwitchPrepare))
+	mux.HandleFunc("/api/shelf/switch-apply", a.requireAuth(a.handleShelfSwitchApply))
 	mux.HandleFunc("/api/shelf/batch-switch", a.requireAuth(a.handleShelfBatchSwitch))
 	mux.HandleFunc("/api/annotations", a.requireAuth(a.handleAllAnnotations))
 	mux.HandleFunc("/api/exchange/preview", a.requireAuth(a.handleShelfExchangePreview))

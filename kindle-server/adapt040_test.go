@@ -372,9 +372,21 @@ func TestShelf040GroupsPinsUnreadCoverResetCatalogAndSwitchP1(t *testing.T) {
 		case "refresh_shelf_catalog":
 			return []byte(`{"ok":true,"result":{"status":"updated","unreadChapters":5}}`), nil, nil
 		case "switch_sources":
-			return []byte(`{"ok":true,"result":{"choices":[{"source":"https://src2.example","sourceName":"书源二","bookUrl":"https://src2.example/b/1","lastChapter":"第100章"}],"nextSourceOffset":10}}`), nil, nil
+			if off, ok := m["sourceOffset"].(float64); ok && off >= 10 {
+				return []byte(`{"ok":true,"result":{"choices":[{"source":"https://src3.example","sourceName":"书源三","bookUrl":"https://src3.example/b/1","lastChapter":"第101章"}],"unfinished":0,"nextSourceOffset":0}}`), nil, nil
+			}
+			return []byte(`{"ok":true,"result":{"books":[{"source":"https://src2.example","sourceName":"书源二","bookUrl":"https://src2.example/b/1","lastChapter":"第100章"}],"total":12,"successful":1,"unfinished":417,"webViewRequired":2,"nextSourceOffset":10}}`), nil, nil
 		case "batch_switch_book":
-			return []byte(`{"ok":true,"result":{"status":"switched","switched":true}}`), nil, nil
+			switch m["source"] {
+			case "https://src-unread.example":
+				return []byte(`{"ok":true,"result":{"status":"unread"}}`), nil, nil
+			case "https://src-same.example":
+				return []byte(`{"ok":true,"result":{"status":"same"}}`), nil, nil
+			case "https://src-unmatched.example":
+				return []byte(`{"ok":true,"result":{"status":"unmatched"}}`), nil, nil
+			default:
+				return []byte(`{"ok":true,"result":{"status":"switched","switched":true}}`), nil, nil
+			}
 		default:
 			return []byte(`{"ok":true,"result":{}}`), nil, nil
 		}
@@ -412,30 +424,93 @@ func TestShelf040GroupsPinsUnreadCoverResetCatalogAndSwitchP1(t *testing.T) {
 		t.Fatalf("unexpected catalog refresh result: %+v", catOut)
 	}
 
-	// switch-sources
+	// switch-sources (real 0.4.0 result.books + stats + pagination, plus fallback choices)
 	rSwList, _ := http.Post(ts.URL+"/api/shelf/switch-sources", "application/json", strings.NewReader(`{"id":"on1"}`))
 	var swListOut struct {
+		OK               bool             `json:"ok"`
+		HasMore          bool             `json:"hasMore"`
+		NextSourceOffset int              `json:"nextSourceOffset"`
+		Items            []map[string]any `json:"items"`
+		Stats            SearchBatchStats `json:"stats"`
+	}
+	_ = json.NewDecoder(rSwList.Body).Decode(&swListOut)
+	rSwList.Body.Close()
+	if !swListOut.OK || !swListOut.HasMore || swListOut.NextSourceOffset != 10 || len(swListOut.Items) != 1 || swListOut.Items[0]["sourceName"] != "书源二" || swListOut.Stats.Unfinished != 417 || swListOut.Stats.WebViewRequired != 2 {
+		t.Fatalf("unexpected switch-sources output: %+v", swListOut)
+	}
+
+	rSwPage2, _ := http.Post(ts.URL+"/api/shelf/switch-sources", "application/json", strings.NewReader(`{"id":"on1","sourceOffset":10}`))
+	var swPage2Out struct {
 		OK      bool             `json:"ok"`
 		HasMore bool             `json:"hasMore"`
 		Items   []map[string]any `json:"items"`
 	}
-	_ = json.NewDecoder(rSwList.Body).Decode(&swListOut)
-	rSwList.Body.Close()
-	if !swListOut.OK || !swListOut.HasMore || len(swListOut.Items) != 1 || swListOut.Items[0]["sourceName"] != "书源二" {
-		t.Fatalf("unexpected switch-sources output: %+v", swListOut)
+	_ = json.NewDecoder(rSwPage2.Body).Decode(&swPage2Out)
+	rSwPage2.Body.Close()
+	if !swPage2Out.OK || swPage2Out.HasMore || len(swPage2Out.Items) != 1 || swPage2Out.Items[0]["sourceName"] != "书源三" {
+		t.Fatalf("unexpected switch-sources page 2 output: %+v", swPage2Out)
 	}
 
-	// batch-switch (on1 switched, loc1 skipped)
+	// batch-switch (on1 switched, loc1 skipped) and verify progress dir payload + status mappings
 	rBSw, _ := http.Post(ts.URL+"/api/shelf/batch-switch", "application/json", strings.NewReader(`{"ids":["on1","loc1"],"source":"https://src2.example"}`))
 	var bswOut struct {
 		OK       bool `json:"ok"`
 		Switched int  `json:"switched"`
 		Skipped  int  `json:"skipped"`
+		Failed   int  `json:"failed"`
 	}
 	_ = json.NewDecoder(rBSw.Body).Decode(&bswOut)
 	rBSw.Body.Close()
-	if !bswOut.OK || bswOut.Switched != 1 || bswOut.Skipped != 1 {
+	if !bswOut.OK || bswOut.Switched != 1 || bswOut.Skipped != 1 || bswOut.Failed != 0 {
 		t.Fatalf("unexpected batch-switch output: %+v", bswOut)
+	}
+
+	wantProgressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+	var foundBatchSwitch bool
+	for _, op := range captured {
+		if op["op"] == "batch_switch_book" {
+			foundBatchSwitch = true
+			if op["progress"] != wantProgressDir {
+				t.Fatalf("expected batch_switch_book progress dir %q, got %#v", wantProgressDir, op["progress"])
+			}
+		}
+	}
+	if !foundBatchSwitch {
+		t.Fatalf("expected batch_switch_book op to be captured")
+	}
+
+	type batchSwitchRes struct {
+		OK       bool `json:"ok"`
+		Switched int  `json:"switched"`
+		Skipped  int  `json:"skipped"`
+		Failed   int  `json:"failed"`
+		Results  []struct {
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		} `json:"results"`
+	}
+	rUnread, _ := http.Post(ts.URL+"/api/shelf/batch-switch", "application/json", strings.NewReader(`{"ids":["on1"],"source":"https://src-unread.example"}`))
+	var outUnread batchSwitchRes
+	_ = json.NewDecoder(rUnread.Body).Decode(&outUnread)
+	rUnread.Body.Close()
+	if !outUnread.OK || outUnread.Switched != 1 || len(outUnread.Results) != 1 || outUnread.Results[0].Status != "switched" {
+		t.Fatalf("expected unread status to count as switched, got %+v", outUnread)
+	}
+
+	rSame, _ := http.Post(ts.URL+"/api/shelf/batch-switch", "application/json", strings.NewReader(`{"ids":["on1"],"source":"https://src-same.example"}`))
+	var outSame batchSwitchRes
+	_ = json.NewDecoder(rSame.Body).Decode(&outSame)
+	rSame.Body.Close()
+	if !outSame.OK || outSame.Skipped != 1 || len(outSame.Results) != 1 || outSame.Results[0].Error != "已在目标书源" {
+		t.Fatalf("expected same status to skip with reason, got %+v", outSame)
+	}
+
+	rUnmatched, _ := http.Post(ts.URL+"/api/shelf/batch-switch", "application/json", strings.NewReader(`{"ids":["on1"],"source":"https://src-unmatched.example"}`))
+	var outUnmatched batchSwitchRes
+	_ = json.NewDecoder(rUnmatched.Body).Decode(&outUnmatched)
+	rUnmatched.Body.Close()
+	if !outUnmatched.OK || outUnmatched.Failed != 1 || len(outUnmatched.Results) != 1 || outUnmatched.Results[0].Error != "目标书源未找到匹配书籍" {
+		t.Fatalf("expected unmatched status to fail with reason, got %+v", outUnmatched)
 	}
 
 	// Verify cover reset op payload explicitly
@@ -895,5 +970,143 @@ func TestWallpaperSettings040(t *testing.T) {
 	cfgAfter := readWallpaperSettings(root)
 	if cfgAfter.Name != "first.jpg" {
 		t.Fatalf("expected sleep-wallpaper name fallback to first.jpg, got %+v", cfgAfter)
+	}
+}
+
+func TestShelfSwitchPrepareAndApply040(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.4.0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+		{"id":"on1","name":"玄鉴仙族","author":"季越人","source":"https://src1.example","bookUrl":"https://src1.example/b/1","lastOpened":100}
+	]`), 0o644)
+
+	origLockFn := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origLockFn }()
+
+	origWorker := runWorkerOpFn
+	defer func() { runWorkerOpFn = origWorker }()
+
+	var captured []map[string]any
+	runWorkerOpFn = func(_ context.Context, _ string, req any, _ time.Duration) ([]byte, []byte, error) {
+		b, _ := json.Marshal(req)
+		var m map[string]any
+		_ = json.Unmarshal(b, &m)
+		captured = append(captured, m)
+		switch m["op"] {
+		case "shelf_view":
+			return []byte(`{"ok":true,"result":{"groups":[],"books":[{"id":"on1","binding":"bind-on1","pinned":false,"groupMask":0}]}}`), nil, nil
+		case "prepare_switch":
+			if m["url"] == "https://src2.example/b/auto" {
+				return []byte(`{"ok":true,"result":{"target":{"source":"https://src2.example","bookUrl":"https://src2.example/b/auto","tocUrl":"https://src2.example/b/auto/toc"},"chapters":[{"title":"第 1 章","url":"c1"},{"name":"第 2 章","href":"c2"}],"suggested":1}}`), nil, nil
+			}
+			if m["url"] == "https://src3.example/b/empty" {
+				return []byte(`{"ok":true,"result":{"target":{"source":"https://src3.example","bookUrl":"https://src3.example/b/empty"},"chapters":[],"suggested":null}}`), nil, nil
+			}
+			return []byte(`{"ok":true,"result":{"target":{"source":"https://src3.example","bookUrl":"https://src3.example/b/manual","tocUrl":"https://src3.example/b/manual/toc"},"chapters":[{"title":"第一章 楔子","url":"m1"},{"title":"第二章 入门","url":"m2"}],"suggested":null}}`), nil, nil
+		case "read_switch":
+			return []byte(`{"ok":true,"result":{"status":"switched"}}`), nil, nil
+		default:
+			return []byte(`{"ok":true,"result":{}}`), nil, nil
+		}
+	}
+
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	wantProgressDir := filepath.Join(root, "kindle-legado", "data", "progress")
+
+	// 1. auto-suggested chapter triggers read_switch(manual=false) directly
+	rAuto, err := http.Post(ts.URL+"/api/shelf/switch-prepare", "application/json", strings.NewReader(`{"id":"on1","source":"https://src2.example","bookUrl":"https://src2.example/b/auto"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var autoOut struct {
+		OK           bool   `json:"ok"`
+		Switched     bool   `json:"switched"`
+		ChapterIndex int    `json:"chapterIndex"`
+		ChapterTitle string `json:"chapterTitle"`
+	}
+	_ = json.NewDecoder(rAuto.Body).Decode(&autoOut)
+	rAuto.Body.Close()
+	if !autoOut.OK || !autoOut.Switched || autoOut.ChapterIndex != 1 || autoOut.ChapterTitle != "第 2 章" {
+		t.Fatalf("unexpected auto switch-prepare output: %+v", autoOut)
+	}
+
+	// 2. unaligned chapter returns needsChapter=true and full chapters, then switch-apply triggers read_switch(manual=true)
+	rNeed, err := http.Post(ts.URL+"/api/shelf/switch-prepare", "application/json", strings.NewReader(`{"id":"on1","source":"https://src3.example","bookUrl":"https://src3.example/b/manual"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var needOut struct {
+		OK           bool                `json:"ok"`
+		Switched     bool                `json:"switched"`
+		NeedsChapter bool                `json:"needsChapter"`
+		Suggested    int                 `json:"suggested"`
+		Target       switchTarget        `json:"target"`
+		Chapters     []switchChapterItem `json:"chapters"`
+	}
+	_ = json.NewDecoder(rNeed.Body).Decode(&needOut)
+	rNeed.Body.Close()
+	if !needOut.OK || needOut.Switched || !needOut.NeedsChapter || needOut.Suggested != -1 || len(needOut.Chapters) != 2 || needOut.Target.TocURL != "https://src3.example/b/manual/toc" {
+		t.Fatalf("unexpected manual switch-prepare output: %+v", needOut)
+	}
+
+	rApply, err := http.Post(ts.URL+"/api/shelf/switch-apply", "application/json", strings.NewReader(`{"id":"on1","target":{"source":"https://src3.example","bookUrl":"https://src3.example/b/manual","tocUrl":"https://src3.example/b/manual/toc"},"chapter":"m2","chapterTitle":"第二章 入门","manual":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var applyOut struct {
+		OK           bool   `json:"ok"`
+		Switched     bool   `json:"switched"`
+		ChapterTitle string `json:"chapterTitle"`
+	}
+	_ = json.NewDecoder(rApply.Body).Decode(&applyOut)
+	rApply.Body.Close()
+	if !applyOut.OK || !applyOut.Switched || applyOut.ChapterTitle != "第二章 入门" {
+		t.Fatalf("unexpected switch-apply output: %+v", applyOut)
+	}
+
+	var readSwitches []map[string]any
+	for _, op := range captured {
+		if op["op"] == "prepare_switch" && op["progress"] != wantProgressDir {
+			t.Fatalf("expected prepare_switch progress dir %q, got %#v", wantProgressDir, op["progress"])
+		}
+		if op["op"] == "read_switch" {
+			if op["progress"] != wantProgressDir {
+				t.Fatalf("expected read_switch progress dir %q, got %#v", wantProgressDir, op["progress"])
+			}
+			readSwitches = append(readSwitches, op)
+		}
+	}
+	if len(readSwitches) != 2 {
+		t.Fatalf("expected 2 read_switch ops, got %d (%+v)", len(readSwitches), captured)
+	}
+	if readSwitches[0]["manual"] != false || readSwitches[0]["chapter"] != "c2" {
+		t.Fatalf("unexpected first read_switch payload: %+v", readSwitches[0])
+	}
+	if readSwitches[1]["manual"] != true || readSwitches[1]["chapter"] != "m2" {
+		t.Fatalf("unexpected second read_switch payload: %+v", readSwitches[1])
+	}
+
+	// 3. empty chapter list from prepare_switch returns localized error
+	rEmpty, err := http.Post(ts.URL+"/api/shelf/switch-prepare", "application/json", strings.NewReader(`{"id":"on1","source":"https://src3.example","bookUrl":"https://src3.example/b/empty"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rEmpty.Body.Close()
+	if rEmpty.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 on empty chapters, got %d", rEmpty.StatusCode)
+	}
+
+	// 4. humanizeWorkerError translations
+	if got := humanizeWorkerError("book title or author did not match").Msg; got != "目标书源的书名或作者与当前书籍不一致" {
+		t.Fatalf("unexpected mismatch error translation: %q", got)
+	}
+	if got := humanizeWorkerError("bad request: empty chapter list page").Msg; got != "目标书源目录为空（书源可能已失效或被反爬）" {
+		t.Fatalf("unexpected empty toc error translation: %q", got)
 	}
 }

@@ -210,6 +210,62 @@ func humanizeWorkerError(raw string) *workerOpError {
 			Msg:    "该书源依赖 WebView 浏览器环境，暂不支持直接抓取",
 			Detail: msg,
 		}
+	case strings.Contains(low, "book title or author did not match"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "book_mismatch",
+			Msg:    "目标书源的书名或作者与当前书籍不一致",
+			Detail: msg,
+		}
+	case strings.Contains(low, "empty chapter list page"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "empty_chapter_list",
+			Msg:    "目标书源目录为空（书源可能已失效或被反爬）",
+			Detail: msg,
+		}
+	case strings.Contains(low, "empty chapter content page") || strings.Contains(low, "invalid chapter content"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "empty_chapter_content",
+			Msg:    "目标书源章节正文抓取失败（书源可能已失效）",
+			Detail: msg,
+		}
+	case strings.Contains(low, "the target already belongs to a different shelf book"):
+		return &workerOpError{
+			Status: http.StatusConflict,
+			Code:   "target_already_on_shelf",
+			Msg:    "该书源下的这本书已在书架中",
+			Detail: msg,
+		}
+	case strings.Contains(low, "choose a different book source"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "same_book_source",
+			Msg:    "已在当前书源，请选择其他书源",
+			Detail: msg,
+		}
+	case strings.Contains(low, "local books have no alternate source"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "local_book_unsupported",
+			Msg:    "本地书籍不支持换源",
+			Detail: msg,
+		}
+	case strings.Contains(low, "book source changed before"):
+		return &workerOpError{
+			Status: http.StatusConflict,
+			Code:   "shelf_changed",
+			Msg:    "书架条目已变化，请刷新后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "invalid bookmark location"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "invalid_bookmark",
+			Msg:    "原书签位置无效，请手动选择章节",
+			Detail: msg,
+		}
 	case strings.Contains(low, "timeout") || strings.Contains(low, "timed out"):
 		return &workerOpError{
 			Status: http.StatusGatewayTimeout,
