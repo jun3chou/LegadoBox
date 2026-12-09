@@ -2336,13 +2336,17 @@ func pickReceiptNoteForRender(root, bookID, todayStr string, rc *ReceiptAutoConf
 		return nil
 	}
 	if len(notes) > 1 && rc != nil && rc.LastRenderedBook == bookID {
-		// When user forces refresh or cross-day refresh picks a note, prefer a different item if possible.
-		rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-		for attempt := 0; attempt < 4; attempt++ {
-			cand := notes[rng.Intn(len(notes))]
+		// When user forces refresh or cross-day refresh picks a note, pick a different item if possible.
+		others := make([]receiptNotePair, 0, len(notes))
+		for _, cand := range notes {
 			if cand.Quote != rc.LastNoteQuote || cand.Note != rc.LastNoteText {
-				return &cand
+				others = append(others, cand)
 			}
+		}
+		if len(others) > 0 {
+			rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+			cand := others[rng.Intn(len(others))]
+			return &cand
 		}
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))

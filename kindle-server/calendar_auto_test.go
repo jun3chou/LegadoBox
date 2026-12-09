@@ -140,6 +140,10 @@ func TestCalendarYiJiUnsigned32BitSafe(t *testing.T) {
 }
 
 func TestCalendarRenderWithAndWithoutHighlights(t *testing.T) {
+	origScreen := detectCalendarScreenSizeFn
+	detectCalendarScreenSizeFn = func() (int, int) { return 1072, 1448 }
+	defer func() { detectCalendarScreenSizeFn = origScreen }()
+
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, beijingLocation())
 
 	// 1. With highlights: verify valid PNG, pixel contrast, and non-repeating consecutive quote hashes.

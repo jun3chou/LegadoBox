@@ -800,6 +800,10 @@ func assertGrayImageNonUniform(t *testing.T, label string, img *image.Gray, want
 }
 
 func TestReceiptAutoMultiStyleNoTemplateHTTP(t *testing.T) {
+	origScreen := detectCalendarScreenSizeFn
+	detectCalendarScreenSizeFn = func() (int, int) { return 1072, 1448 }
+	defer func() { detectCalendarScreenSizeFn = origScreen }()
+
 	root := t.TempDir()
 	now := time.Date(2026, 12, 9, 20, 30, 0, 0, time.Local)
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 2400, 7200)
@@ -1044,6 +1048,10 @@ func TestReceiptAutoConfigCloneIsolation(t *testing.T) {
 }
 
 func TestReceiptAutoHotCacheAndMemoryPNG(t *testing.T) {
+	origScreen := detectCalendarScreenSizeFn
+	detectCalendarScreenSizeFn = func() (int, int) { return 1072, 1448 }
+	defer func() { detectCalendarScreenSizeFn = origScreen }()
+
 	root := t.TempDir()
 	now := time.Date(2026, 12, 9, 21, 15, 0, 0, time.Local)
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
