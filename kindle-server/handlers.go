@@ -94,6 +94,17 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/settings/security", a.requireAuth(a.handleSecuritySettings))
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
+	mux.HandleFunc("/api/reading-import/status", a.requireAuth(a.handleReadingImportStatus))
+	mux.HandleFunc("/api/reading-import/preview", a.requireAuth(a.handleReadingImportPreview))
+	mux.HandleFunc("/api/reading-import/apply", a.requireAuth(a.handleReadingImportApply))
+	mux.HandleFunc("/api/reading-import/rematch", a.requireAuth(a.handleReadingImportRematch))
+	mux.HandleFunc("/api/reading-import/remove", a.requireAuth(a.handleReadingImportRemove))
+	mux.HandleFunc("/api/reading-import/rollback", a.requireAuth(a.handleReadingImportRollback))
+	mux.HandleFunc("/api/reading-import/delete-backup", a.requireAuth(a.handleReadingImportDeleteBackup))
+	mux.HandleFunc("/api/reading-import/koreader/local", a.requireAuth(a.handleReadingImportKOReaderLocal))
+	mux.HandleFunc("/api/reading-import/koreader/preview", a.requireAuth(a.handleReadingImportKOReaderPreview))
+	mux.HandleFunc("/api/reading-import/kindle/preview", a.requireAuth(a.handleReadingImportKindlePreview))
+	mux.HandleFunc("/api/reading-import/export", a.requireAuth(a.handleReadingImportExport))
 	mux.HandleFunc("/api/qr.png", a.requireAuth(a.handleQRPng))
 	mux.HandleFunc("/api/show-qr", a.requireAuth(a.handleShowQR))
 	mux.HandleFunc("/api/screenshot", a.requireAuth(a.handleScreenshot))
@@ -184,7 +195,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js", "dictionary.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js", "dictionary.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -232,7 +243,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "legado040.js", "dictionary.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "legado040.js", "dictionary.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"

@@ -34,6 +34,8 @@ const S = {
   status: null,
   readingStats: null,
   readingStatsSig: '',
+  readingImportStatus: null,
+  readingImportSig: '',
   statsChartMode: 'week',
   statsRankMode: 'recent',
   chartSelectedIdx: -1,
@@ -194,6 +196,16 @@ function fmtReadingTime(sec) {
   const m = totalMin % 60;
   if (h > 0) return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
   return `${m} 分钟`;
+}
+function fmtKpiReadingTimeHtml(sec) {
+  if (!sec || sec <= 0) return '0<span class="kpi-u">分钟</span>';
+  if (sec < 60) return `${sec}<span class="kpi-u">秒</span>`;
+  const totalMin = Math.floor(sec / 60);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  if (h >= 1000) return m > 0 ? `${h}<span class="kpi-u">时</span>${m}<span class="kpi-u">分</span>` : `${h}<span class="kpi-u">小时</span>`;
+  if (h > 0) return m > 0 ? `${h}<span class="kpi-u">小时</span>${m}<span class="kpi-u">分</span>` : `${h}<span class="kpi-u">小时</span>`;
+  return `${m}<span class="kpi-u">分钟</span>`;
 }
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -507,7 +519,7 @@ document.addEventListener('click', (e) => {
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   }
   if (S.tab === 1 && S.shelfSelectedId) {
-    if (!e.target.closest('#shelfMezz') && !e.target.closest('.shelf-item') && !e.target.closest('.modal-backdrop') && !e.target.closest('#recentBookCard') && !e.target.closest('#statsRankList') && !e.target.closest('#shelfCoverInput')) {
+    if (!e.target.closest('#shelfMezz') && !e.target.closest('.shelf-item') && !e.target.closest('.modal-backdrop') && !e.target.closest('#recentBookCard') && !e.target.closest('#statsRankList') && !e.target.closest('#shelfCoverInput') && !e.target.closest('#shelfBookMoreMenu') && !e.target.closest('#shelfBookMoreBackdrop')) {
       closeShelfMezzanine();
     }
   }
@@ -1398,18 +1410,18 @@ async function refreshStatus() {
     const rt = d.readingTime || {};
     const readTodayEl = document.getElementById('mReadToday');
     if (readTodayEl) {
-      readTodayEl.textContent = fmtReadingTime(rt.todaySec);
+      readTodayEl.innerHTML = fmtKpiReadingTimeHtml(rt.todaySec);
       readTodayEl.classList.toggle('is-zero', !(rt.todaySec > 0));
     }
     const readTotalEl = document.getElementById('mReadTotal');
     if (readTotalEl) {
-      readTotalEl.textContent = fmtReadingTime(rt.totalSec);
+      readTotalEl.innerHTML = fmtKpiReadingTimeHtml(rt.totalSec);
       readTotalEl.classList.toggle('is-zero', !(rt.totalSec > 0));
     }
     const finEl = document.getElementById('mReadFinished');
     const finCnt = d.finishedCount || 0;
     if (finEl) {
-      finEl.textContent = finCnt + ' 本';
+      finEl.innerHTML = `${finCnt}<span class="kpi-u">本</span>`;
       finEl.classList.toggle('is-zero', finCnt === 0);
     }
 
@@ -1426,6 +1438,11 @@ async function refreshStatus() {
     if (!S.readingStats || S.readingStatsSig !== rtSig) {
       S.readingStatsSig = rtSig;
       loadReadingStats(false);
+    }
+    const riSig = `${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}|${d.legadoRunning ? 1 : 0}`;
+    if (!S.readingImportStatus || S.readingImportSig !== riSig) {
+      S.readingImportSig = riSig;
+      if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
     }
 
     // Recent Book Strip
@@ -1646,19 +1663,19 @@ function renderReadingStatsCard() {
   if (d.currentStreak > 0) badges.push(`<span class="chip ok sm">连续 ${d.currentStreak} 天</span>`);
   document.getElementById('statsBadges').innerHTML = badges.join('');
 
-  const setKpi = (id, text, zero) => {
+  const setKpi = (id, html, zero) => {
     const el = document.getElementById(id);
     if (!el) return;
-    el.textContent = text;
+    el.innerHTML = html;
     el.classList.toggle('is-zero', !!zero);
   };
   if (d.hasData) {
-    setKpi('mReadToday', fmtReadingTime(d.todaySec), !(d.todaySec > 0));
-    setKpi('mReadTotal', fmtReadingTime(d.totalSec), !(d.totalSec > 0));
+    setKpi('mReadToday', fmtKpiReadingTimeHtml(d.todaySec), !(d.todaySec > 0));
+    setKpi('mReadTotal', fmtKpiReadingTimeHtml(d.totalSec), !(d.totalSec > 0));
   }
-  setKpi('stWeek', fmtReadingTime(d.weekSec), !(d.weekSec > 0));
-  setKpi('stAvg', fmtReadingTime(d.avgDailySec), !(d.avgDailySec > 0));
-  setKpi('stStreak', (d.longestStreak || 0) + ' 天', !(d.longestStreak > 0));
+  setKpi('stWeek', fmtKpiReadingTimeHtml(d.weekSec), !(d.weekSec > 0));
+  setKpi('stAvg', fmtKpiReadingTimeHtml(d.avgDailySec), !(d.avgDailySec > 0));
+  setKpi('stStreak', `${d.longestStreak || 0}<span class="kpi-u">天</span>`, !(d.longestStreak > 0));
 
   const noticeEl = document.getElementById('statsNotice');
   const richBody = document.getElementById('statsRichBody');
@@ -1692,8 +1709,8 @@ function switchStatsChartMode(mode, idx) {
 }
 
 function computeBucketBooks(books, matchKey, exact) {
-  const out = [];
-  if (!Array.isArray(books) || !matchKey) return out;
+  const byName = new Map();
+  if (!Array.isArray(books) || !matchKey) return [];
   for (const bk of books) {
     const daily = bk && bk.daily;
     if (!Array.isArray(daily) || !daily.length) continue;
@@ -1705,10 +1722,23 @@ function computeBucketBooks(books, matchKey, exact) {
         sec += it.sec || 0;
       }
     }
-    if (sec > 0) {
-      out.push({ id: bk.id, name: bk.name || bk.id, sec, totalSec: bk.totalSec || 0 });
+    if (sec <= 0) continue;
+    const dispName = String(bk.name || bk.id || '').trim();
+    const key = dispName || String(bk.id || '');
+    const prev = byName.get(key);
+    if (prev) {
+      prev.sec += sec;
+      prev.totalSec += (bk.totalSec || 0);
+    } else {
+      byName.set(key, {
+        id: bk.id,
+        name: dispName || bk.id,
+        sec,
+        totalSec: bk.totalSec || 0
+      });
     }
   }
+  const out = Array.from(byName.values());
   out.sort((a, b) => (b.sec - a.sec) || (b.totalSec - a.totalSec));
   return out;
 }
@@ -1826,12 +1856,19 @@ function renderChartBooks(idx) {
   const b = _lastChartBuckets[idx];
   if (!el) return;
   const books = b && Array.isArray(b.books) ? b.books : [];
+  const booksTotal = books.reduce((acc, it) => acc + (it.sec || 0), 0);
+  const unattributed = Math.max(0, (b?.sec || 0) - booksTotal);
   if (!books.length) {
-    el.innerHTML = '';
-    el.classList.remove('is-open');
+    if ((b?.sec || 0) > 0) {
+      el.innerHTML = `<div class="chart-book-more" style="padding-left:0"><span>未分书时长（外部导入仅含按日总计）</span><span>${fmtReadingTime(b.sec)}</span></div>`;
+      el.classList.add('is-open');
+    } else {
+      el.innerHTML = '';
+      el.classList.remove('is-open');
+    }
     return;
   }
-  const limit = books.length > 6 ? 5 : 6;
+  const limit = 5;
   const shown = books.slice(0, limit);
   let html = shown.map(bk => `<div class="chart-book-row">
     <span class="chart-book-dot"></span>
@@ -1842,6 +1879,9 @@ function renderChartBooks(idx) {
     const rest = books.slice(limit);
     const restSec = rest.reduce((acc, it) => acc + (it.sec || 0), 0);
     html += `<div class="chart-book-more"><span>其余 ${rest.length} 本</span><span>${fmtReadingTime(restSec)}</span></div>`;
+  }
+  if (unattributed >= 60) {
+    html += `<div class="chart-book-more"><span>未分书时长（含外部导入）</span><span>${fmtReadingTime(unattributed)}</span></div>`;
   }
   el.innerHTML = html;
   el.classList.add('is-open');
@@ -2891,6 +2931,7 @@ async function loadBooks() {
       S.shelfSelectedIds = S.shelfSelectedIds.filter(id => existingIds.has(id));
     }
     renderShelf();
+    if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
   }
 
   if (inboxResp) {
@@ -4883,7 +4924,7 @@ function renderSyncConfig() {
   const wrap = document.getElementById('syncReadingContribWrap');
   const listEl = document.getElementById('syncReadingDevList');
   const pendBadge = document.getElementById('syncReadingPendingBadge');
-  const devs = c.readingDevices || [];
+  const devs = (c.readingDevices || []).filter(dv => !dv.isExternal);
   if (wrap && listEl) {
     if (devs.length > 1) {
       wrap.style.display = 'flex';
@@ -5228,6 +5269,7 @@ function setMgmtTab(name, idx) {
   if (next === 'settings') {
     loadFonts();
     if (typeof loadDictionary === 'function') loadDictionary(false);
+    if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
   }
 }
 

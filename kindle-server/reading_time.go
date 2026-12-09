@@ -2,6 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,7 +13,92 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
+
+const (
+	legadoV2MaxDailyEntries     = 930
+	legadoV2MaxYearEntries      = 5
+	legadoV2MaxBookDailyEntries = 930
+	legadoV2MaxBookNameBytes    = 255
+)
+
+func isValidLegadoBookID(id string) bool {
+	if len(id) != 32 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		c := id[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func syntheticLegadoBookID(seed string, used map[string]bool) string {
+	for i := 0; ; i++ {
+		input := "legadobox:book:" + seed
+		if i > 0 {
+			input = input + "#" + strconv.Itoa(i)
+		}
+		sum := sha256.Sum256([]byte(input))
+		cand := hex.EncodeToString(sum[:16])
+		if used == nil || !used[cand] {
+			return cand
+		}
+	}
+}
+
+func sanitizeAndTruncateBookNameUTF8(name string, maxBytes int) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range strings.ToValidUTF8(name, "\uFFFD") {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.TrimSpace(b.String())
+	if cleaned == "" {
+		cleaned = "未命名书籍"
+	}
+	if maxBytes <= 0 || len(cleaned) <= maxBytes {
+		return cleaned
+	}
+	out := cleaned[:maxBytes]
+	for len(out) > 0 && !utf8.ValidString(out) {
+		out = out[:len(out)-1]
+	}
+	out = strings.TrimSpace(out)
+	if out == "" {
+		return "未命名书籍"
+	}
+	return out
+}
+
+func jsonQuoteBookName(name string) string {
+	safe := sanitizeAndTruncateBookNameUTF8(name, legadoV2MaxBookNameBytes)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(safe); err != nil {
+		return `"未命名书籍"`
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
+}
+
+func decodeQuotedBookName(quoted string) string {
+	var unquoted string
+	if err := json.Unmarshal([]byte(quoted), &unquoted); err == nil {
+		return strings.TrimSpace(unquoted)
+	}
+	if s, err := strconv.Unquote(quoted); err == nil {
+		return strings.TrimSpace(s)
+	}
+	return strings.TrimSpace(strings.Trim(quoted, `"`))
+}
 
 // ReadingTime holds daily and cumulative reading durations read from kindle-legado.
 type ReadingTime struct {
@@ -445,6 +534,8 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 		allBooks = append(allBooks, bs)
 	}
 
+	allBooks = mergeReadingBookStatsByName(allBooks, monthCutoff, yearPrefix)
+
 	totalSorted := append([]ReadingBookStat(nil), allBooks...)
 	sort.Slice(totalSorted, func(i, j int) bool {
 		if totalSorted[i].TotalSec != totalSorted[j].TotalSec {
@@ -484,6 +575,133 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	return res, true
 }
 
+func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefix string) []ReadingBookStat {
+	type mergedGroup struct {
+		stat    ReadingBookStat
+		bestSec int64
+		daily   map[string]int64
+	}
+	groups := make([]mergedGroup, 0, len(books))
+	byName := make(map[string][]int, len(books))
+
+	for _, b := range books {
+		nameKey := strings.TrimSpace(b.Name)
+		matchIdx := -1
+		if nameKey != "" && nameKey != b.ID {
+			for _, gi := range byName[nameKey] {
+				gAuthor := groups[gi].stat.Author
+				if gAuthor != "" && b.Author != "" && !authorsCompatible(gAuthor, b.Author) {
+					continue
+				}
+				matchIdx = gi
+				break
+			}
+		}
+		if matchIdx < 0 {
+			var dm map[string]int64
+			if len(b.Daily) > 0 {
+				dm = make(map[string]int64, len(b.Daily))
+				for _, it := range b.Daily {
+					if it.Date != "" && it.Sec > 0 {
+						dm[it.Date] += it.Sec
+					}
+				}
+			}
+			gi := len(groups)
+			groups = append(groups, mergedGroup{
+				stat:    b,
+				bestSec: b.TotalSec,
+				daily:   dm,
+			})
+			if nameKey != "" && nameKey != b.ID {
+				byName[nameKey] = append(byName[nameKey], gi)
+			}
+			continue
+		}
+
+		g := &groups[matchIdx]
+		dst := &g.stat
+		preferB := (b.InShelf && !dst.InShelf) || (b.InShelf == dst.InShelf && b.TotalSec > g.bestSec)
+		if preferB {
+			if dst.Author != "" && b.Author == "" {
+				// Keep existing non-empty author
+			} else if b.Author != "" {
+				dst.Author = b.Author
+			}
+			if b.HasCover {
+				dst.CoverFile = b.CoverFile
+				dst.HasCover = true
+			} else if !dst.HasCover && b.CoverFile != "" {
+				dst.CoverFile = b.CoverFile
+			}
+			dst.ID = b.ID
+			if strings.TrimSpace(b.Name) != "" {
+				dst.Name = b.Name
+			}
+			g.bestSec = b.TotalSec
+		} else {
+			if dst.Author == "" && b.Author != "" {
+				dst.Author = b.Author
+			}
+			if b.HasCover && !dst.HasCover {
+				dst.CoverFile = b.CoverFile
+				dst.HasCover = true
+			} else if dst.CoverFile == "" && b.CoverFile != "" {
+				dst.CoverFile = b.CoverFile
+			}
+		}
+		dst.InShelf = dst.InShelf || b.InShelf
+		dst.Finished = dst.Finished || b.Finished
+		dst.TotalSec += b.TotalSec
+
+		if len(b.Daily) > 0 {
+			if g.daily == nil {
+				g.daily = make(map[string]int64, len(b.Daily))
+				for _, it := range dst.Daily {
+					if it.Date != "" && it.Sec > 0 {
+						g.daily[it.Date] += it.Sec
+					}
+				}
+			}
+			for _, it := range b.Daily {
+				if it.Date != "" && it.Sec > 0 {
+					g.daily[it.Date] += it.Sec
+				}
+			}
+			ds := make([]string, 0, len(g.daily))
+			for d := range g.daily {
+				ds = append(ds, d)
+			}
+			sort.Strings(ds)
+			daily := make([]ReadingDayStat, 0, len(ds))
+			dst.LastDate = ""
+			dst.RecentSec = 0
+			dst.YearSec = 0
+			for _, d := range ds {
+				sec := g.daily[d]
+				daily = append(daily, ReadingDayStat{Date: d, Sec: sec})
+				if d > dst.LastDate {
+					dst.LastDate = d
+				}
+				if d >= monthCutoff {
+					dst.RecentSec += sec
+				}
+				if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
+					dst.YearSec += sec
+				}
+			}
+			dst.Daily = daily
+			dst.ActiveDays = len(daily)
+		}
+	}
+
+	out := make([]ReadingBookStat, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, g.stat)
+	}
+	return out
+}
+
 func splitReadingV2DailyTokens(tail string) []string {
 	return strings.FieldsFunc(tail, func(r rune) bool {
 		return r == ',' || unicode.IsSpace(r)
@@ -510,11 +728,7 @@ func parseReadingV2BookLine(line string) (ReadingBookStat, map[string]int64, boo
 	var name, tail string
 	if endQuote > 0 {
 		quoted := rest[:endQuote+1]
-		if unquoted, err := strconv.Unquote(quoted); err == nil {
-			name = strings.TrimSpace(unquoted)
-		} else {
-			name = strings.TrimSpace(strings.Trim(quoted, `"`))
-		}
+		name = decodeQuotedBookName(quoted)
 		tail = rest[endQuote+1:]
 	} else {
 		name = strings.TrimSpace(strings.TrimPrefix(rest, `"`))
@@ -744,11 +958,7 @@ func parseRawReadingV2BookLine(line string) (*RawReadingV2Book, bool) {
 	var name, tail string
 	if endQuote > 0 {
 		quoted := rest[:endQuote+1]
-		if unquoted, err := strconv.Unquote(quoted); err == nil {
-			name = strings.TrimSpace(unquoted)
-		} else {
-			name = strings.TrimSpace(strings.Trim(quoted, `"`))
-		}
+		name = decodeQuotedBookName(quoted)
 		tail = rest[endQuote+1:]
 	} else {
 		name = strings.TrimSpace(strings.TrimPrefix(rest, `"`))
@@ -779,22 +989,27 @@ func parseRawReadingV2BookLine(line string) (*RawReadingV2Book, bool) {
 	return bk, true
 }
 
-// FormatReadingTimeV2 serializes RawReadingV2 back into kindle-legado's reading-time-v2 format.
+// FormatReadingTimeV2 serializes RawReadingV2 back into kindle-legado's reading-time-v2 format,
+// enforcing kindle-legado 0.4.0 parser limits for on-disk compatibility.
 func FormatReadingTimeV2(doc RawReadingV2) []byte {
+	return formatReadingTimeV2(doc, true)
+}
+
+func formatReadingTimeV2(doc RawReadingV2, enforceKindleLimits bool) []byte {
 	ver := doc.Version
-	if ver <= 0 {
+	if enforceKindleLimits || ver <= 0 {
 		ver = 1
 	}
 
 	dates := make([]string, 0, len(doc.Daily))
-	var sumDaily int64
+	var sumAllDaily int64
 	yearMap := make(map[int]int64)
 	for d, sec := range doc.Daily {
 		if sec <= 0 || !isEightDigits(d) {
 			continue
 		}
 		dates = append(dates, d)
-		sumDaily += sec
+		sumAllDaily += sec
 		if yr, err := strconv.Atoi(d[:4]); err == nil {
 			yearMap[yr] += sec
 		}
@@ -807,9 +1022,32 @@ func FormatReadingTimeV2(doc RawReadingV2) []byte {
 		}
 	}
 
+	if enforceKindleLimits && len(dates) > legadoV2MaxDailyEntries {
+		dates = dates[len(dates)-legadoV2MaxDailyEntries:]
+	}
+
+	years := make([]int, 0, len(yearMap))
+	for yr, sec := range yearMap {
+		if yr > 0 && sec > 0 {
+			years = append(years, yr)
+		}
+	}
+	sort.Ints(years)
+	if enforceKindleLimits && len(years) > legadoV2MaxYearEntries {
+		years = years[len(years)-legadoV2MaxYearEntries:]
+	}
+
+	var sumEmittedYears int64
+	for _, yr := range years {
+		sumEmittedYears += yearMap[yr]
+	}
+
 	totalSec := doc.TotalSec
-	if totalSec < sumDaily {
-		totalSec = sumDaily
+	if totalSec < sumAllDaily {
+		totalSec = sumAllDaily
+	}
+	if totalSec < sumEmittedYears {
+		totalSec = sumEmittedYears
 	}
 
 	var buf bytes.Buffer
@@ -825,13 +1063,6 @@ func FormatReadingTimeV2(doc RawReadingV2) []byte {
 		buf.WriteByte('\n')
 	}
 
-	years := make([]int, 0, len(yearMap))
-	for yr, sec := range yearMap {
-		if sec > 0 {
-			years = append(years, yr)
-		}
-	}
-	sort.Ints(years)
 	if len(years) > 0 {
 		buf.WriteString("years\n")
 		for _, yr := range years {
@@ -842,56 +1073,278 @@ func FormatReadingTimeV2(doc RawReadingV2) []byte {
 		}
 	}
 
-	books := make([]*RawReadingV2Book, 0, len(doc.Books))
+	type formattedBook struct {
+		id       string
+		name     string
+		totalSec int64
+		daily    map[string]int64
+		dates    []string
+	}
+	books := make([]formattedBook, 0, len(doc.Books))
 	for _, bk := range doc.Books {
-		if bk != nil && bk.ID != "" {
-			books = append(books, bk)
+		if bk == nil {
+			continue
 		}
+		id := strings.TrimSpace(bk.ID)
+		if id == "" {
+			continue
+		}
+		var sumBkDaily int64
+		bDates := make([]string, 0, len(bk.Daily))
+		for d, sec := range bk.Daily {
+			if sec > 0 && isEightDigits(d) {
+				bDates = append(bDates, d)
+				sumBkDaily += sec
+			}
+		}
+		sort.Strings(bDates)
+		btot := bk.TotalSec
+		if btot < sumBkDaily {
+			btot = sumBkDaily
+		}
+		if enforceKindleLimits && btot <= 0 {
+			continue
+		}
+		if enforceKindleLimits && len(bDates) > legadoV2MaxBookDailyEntries {
+			bDates = bDates[len(bDates)-legadoV2MaxBookDailyEntries:]
+		}
+		name := bk.Name
+		if strings.TrimSpace(name) == "" {
+			name = id
+		}
+		books = append(books, formattedBook{
+			id:       id,
+			name:     name,
+			totalSec: btot,
+			daily:    bk.Daily,
+			dates:    bDates,
+		})
 	}
 	sort.Slice(books, func(i, j int) bool {
-		if books[i].TotalSec != books[j].TotalSec {
-			return books[i].TotalSec > books[j].TotalSec
+		if books[i].totalSec != books[j].totalSec {
+			return books[i].totalSec > books[j].totalSec
 		}
-		return books[i].ID < books[j].ID
+		return books[i].id < books[j].id
 	})
 	if len(books) > 0 {
 		buf.WriteString("books\n")
 		for _, bk := range books {
-			var sumBkDaily int64
-			bDates := make([]string, 0, len(bk.Daily))
-			for d, sec := range bk.Daily {
-				if sec > 0 && isEightDigits(d) {
-					bDates = append(bDates, d)
-					sumBkDaily += sec
-				}
-			}
-			sort.Strings(bDates)
-			btot := bk.TotalSec
-			if btot < sumBkDaily {
-				btot = sumBkDaily
-			}
-			name := bk.Name
-			if name == "" {
-				name = bk.ID
-			}
-			buf.WriteString(bk.ID)
+			buf.WriteString(bk.id)
 			buf.WriteByte(' ')
-			buf.WriteString(strconv.FormatInt(btot, 10))
+			buf.WriteString(strconv.FormatInt(bk.totalSec, 10))
 			buf.WriteByte(' ')
-			buf.WriteString(strconv.Quote(name))
-			if len(bDates) > 0 {
+			buf.WriteString(jsonQuoteBookName(bk.name))
+			if len(bk.dates) > 0 {
 				buf.WriteByte('\t')
-				for i, d := range bDates {
+				for i, d := range bk.dates {
 					if i > 0 {
 						buf.WriteByte(',')
 					}
 					buf.WriteString(d)
 					buf.WriteByte(':')
-					buf.WriteString(strconv.FormatInt(bk.Daily[d], 10))
+					buf.WriteString(strconv.FormatInt(bk.daily[d], 10))
 				}
 			}
 			buf.WriteByte('\n')
 		}
 	}
 	return buf.Bytes()
+}
+
+// ValidateKindleLegadoReadingTimeV2 strictly validates reading-time-v2 bytes against
+// kindle-legado 0.4.0's time_load + kl_read_ranking + parse_rank invariants.
+func ValidateKindleLegadoReadingTimeV2(b []byte) error {
+	return validateKindleLegadoReadingTimeV2(b, nil)
+}
+
+func validateKindleLegadoReadingTimeV2(b []byte, allowedShelfIDs map[string]bool) error {
+	if len(b) == 0 {
+		return fmt.Errorf("reading-time-v2 为空")
+	}
+	if bytes.HasPrefix(b, []byte{0xEF, 0xBB, 0xBF}) {
+		return fmt.Errorf("reading-time-v2 包含 UTF-8 BOM")
+	}
+	if bytes.IndexByte(b, '\r') >= 0 {
+		return fmt.Errorf("reading-time-v2 包含 CR 回车符")
+	}
+	if b[len(b)-1] != '\n' {
+		return fmt.Errorf("reading-time-v2 末尾缺少换行符")
+	}
+
+	lines := strings.Split(string(b[:len(b)-1]), "\n")
+	if len(lines) == 0 {
+		return fmt.Errorf("reading-time-v2 缺少头行")
+	}
+
+	// Header: exact "1 <uint64>"
+	if !strings.HasPrefix(lines[0], "1 ") {
+		return fmt.Errorf("reading-time-v2 头行版本不是 1: %q", lines[0])
+	}
+	totalSec, err := strconv.ParseUint(lines[0][2:], 10, 64)
+	if err != nil {
+		return fmt.Errorf("reading-time-v2 头行总时长非法: %w", err)
+	}
+
+	section := "daily"
+	dailyCount := 0
+	prevDate := 0
+	var sumDaily uint64
+
+	yearCount := 0
+	prevYear := 0
+	var sumYears uint64
+
+	for idx := 1; idx < len(lines); idx++ {
+		line := lines[idx]
+		switch section {
+		case "daily":
+			if line == "years" {
+				section = "years"
+				continue
+			}
+			if line == "books" {
+				section = "books"
+				continue
+			}
+			parts := strings.Split(line, " ")
+			if len(parts) != 2 || !isEightDigits(parts[0]) {
+				return fmt.Errorf("daily 第 %d 行格式非法: %q", idx+1, line)
+			}
+			dInt, err := strconv.Atoi(parts[0])
+			if err != nil || dInt <= prevDate {
+				return fmt.Errorf("daily 第 %d 行日期未严格递增: %q", idx+1, line)
+			}
+			sec, err := strconv.ParseUint(parts[1], 10, 64)
+			if err != nil {
+				return fmt.Errorf("daily 第 %d 行时长非法: %q", idx+1, line)
+			}
+			if sumDaily+sec < sumDaily || sumDaily+sec > totalSec {
+				return fmt.Errorf("daily 第 %d 行累计时长超过总时长", idx+1)
+			}
+			dailyCount++
+			if dailyCount > legadoV2MaxDailyEntries {
+				return fmt.Errorf("daily 条数超过 %d 上限", legadoV2MaxDailyEntries)
+			}
+			prevDate = dInt
+			sumDaily += sec
+
+		case "years":
+			if line == "books" {
+				section = "books"
+				continue
+			}
+			parts := strings.Split(line, " ")
+			if len(parts) != 2 {
+				return fmt.Errorf("years 第 %d 行格式非法: %q", idx+1, line)
+			}
+			yr, err := strconv.Atoi(parts[0])
+			if err != nil || yr <= prevYear {
+				return fmt.Errorf("years 第 %d 行年份未严格递增: %q", idx+1, line)
+			}
+			sec, err := strconv.ParseUint(parts[1], 10, 64)
+			if err != nil {
+				return fmt.Errorf("years 第 %d 行时长非法: %q", idx+1, line)
+			}
+			if sumYears+sec < sumYears || sumYears+sec > totalSec {
+				return fmt.Errorf("years 第 %d 行累计时长超过总时长", idx+1)
+			}
+			yearCount++
+			if yearCount > legadoV2MaxYearEntries {
+				return fmt.Errorf("years 条数超过 %d 上限", legadoV2MaxYearEntries)
+			}
+			prevYear = yr
+			sumYears += sec
+
+		case "books":
+			if err := validateKindleLegadoBookLine(line, allowedShelfIDs); err != nil {
+				return fmt.Errorf("books 第 %d 行非法: %w", idx+1, err)
+			}
+		}
+	}
+	return nil
+}
+
+func validateKindleLegadoBookLine(line string, allowedShelfIDs map[string]bool) error {
+	sp1 := strings.IndexByte(line, ' ')
+	if sp1 <= 0 {
+		return fmt.Errorf("缺少书目 ID")
+	}
+	id := line[:sp1]
+	if !isValidLegadoBookID(id) && !(allowedShelfIDs != nil && allowedShelfIDs[id]) {
+		return fmt.Errorf("书目 ID %q 不是 32 位小写十六进制", id)
+	}
+
+	rest := line[sp1+1:]
+	sp2 := strings.IndexByte(rest, ' ')
+	if sp2 <= 0 {
+		return fmt.Errorf("缺少书目时长")
+	}
+	bkTotal, err := strconv.ParseUint(rest[:sp2], 10, 64)
+	if err != nil || bkTotal == 0 {
+		return fmt.Errorf("书目时长 %q 必须为正整数", rest[:sp2])
+	}
+
+	nameAndTail := rest[sp2+1:]
+	nameToken := nameAndTail
+	tail := ""
+	hasTab := false
+	if tabIdx := strings.IndexByte(nameAndTail, '\t'); tabIdx >= 0 {
+		hasTab = true
+		nameToken = nameAndTail[:tabIdx]
+		tail = nameAndTail[tabIdx+1:]
+	}
+
+	if len(nameToken) < 2 || nameToken[0] != '"' || nameToken[len(nameToken)-1] != '"' {
+		return fmt.Errorf("书名 JSON 字符串边界非法: %q", nameToken)
+	}
+	for i := 0; i < len(nameToken); i++ {
+		if nameToken[i] < 0x20 {
+			return fmt.Errorf("书名包含控制字符 0x%02x", nameToken[i])
+		}
+	}
+	var decodedName string
+	if err := json.Unmarshal([]byte(nameToken), &decodedName); err != nil {
+		return fmt.Errorf("书名不是合法 JSON 字符串: %w", err)
+	}
+	if len(decodedName) > legadoV2MaxBookNameBytes {
+		return fmt.Errorf("书名 UTF-8 字节数 %d 超过 %d", len(decodedName), legadoV2MaxBookNameBytes)
+	}
+
+	if !hasTab {
+		return nil
+	}
+	if tail == "" {
+		return fmt.Errorf("制表符后缺少每日记录")
+	}
+	tokens := strings.Split(tail, ",")
+	if len(tokens) > legadoV2MaxBookDailyEntries {
+		return fmt.Errorf("单书每日记录条数 %d 超过 %d 上限", len(tokens), legadoV2MaxBookDailyEntries)
+	}
+	prevDate := 0
+	var sumBkDaily uint64
+	for _, tok := range tokens {
+		colon := strings.IndexByte(tok, ':')
+		if colon <= 0 {
+			return fmt.Errorf("单书每日记录缺少冒号: %q", tok)
+		}
+		dStr := tok[:colon]
+		secStr := tok[colon+1:]
+		if !isEightDigits(dStr) {
+			return fmt.Errorf("单书每日日期非法: %q", tok)
+		}
+		dInt, err := strconv.Atoi(dStr)
+		if err != nil || dInt <= prevDate {
+			return fmt.Errorf("单书每日日期未严格递增: %q", tok)
+		}
+		sec, err := strconv.ParseUint(secStr, 10, 64)
+		if err != nil || sec == 0 {
+			return fmt.Errorf("单书每日时长非法: %q", tok)
+		}
+		if sumBkDaily+sec < sumBkDaily || sumBkDaily+sec > bkTotal {
+			return fmt.Errorf("单书每日累计时长超过书籍总时长")
+		}
+		prevDate = dInt
+		sumBkDaily += sec
+	}
+	return nil
 }

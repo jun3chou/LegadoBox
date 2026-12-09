@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -54,6 +55,7 @@ type DeviceReadingSummary struct {
 	TotalSec      int64  `json:"totalSec"`
 	UpdatedAtUnix int64  `json:"updatedAtUnix,omitempty"`
 	IsSelf        bool   `json:"isSelf,omitempty"`
+	IsExternal    bool   `json:"isExternal,omitempty"`
 }
 
 func readingLedgerPath(root string) string {
@@ -561,24 +563,36 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 	}
 	sort.Strings(canonKeys)
 
+	reservedShelfIDs := make(map[string]bool)
+	for _, canon := range canonKeys {
+		if sid := canonToID[canon]; sid != "" {
+			reservedShelfIDs[sid] = true
+		}
+	}
+
 	usedIDs := make(map[string]bool)
 	for _, canon := range canonKeys {
 		agg := bookAggs[canon]
+		var sumBkDaily int64
+		for _, sec := range agg.daily {
+			sumBkDaily += sec
+		}
+		if sumBkDaily+agg.extraSec <= 0 {
+			continue
+		}
+
 		targetID := canonToID[canon]
 		if targetID == "" {
+			var cand string
 			if strings.HasPrefix(canon, "id:") {
-				targetID = strings.TrimPrefix(canon, "id:")
+				cand = strings.TrimSpace(strings.TrimPrefix(canon, "id:"))
 			} else if agg.lastBookID != "" {
-				targetID = agg.lastBookID
+				cand = strings.TrimSpace(agg.lastBookID)
 			}
-		}
-		if targetID == "" || (canonToID[canon] == "" && usedIDs[targetID]) {
-			targetID = strings.TrimPrefix(canon, "local://")
-			targetID = strings.ReplaceAll(targetID, ":", "_")
-			targetID = strings.ReplaceAll(targetID, "|", "_")
-			targetID = strings.ReplaceAll(targetID, "/", "_")
-			if len(targetID) > 24 {
-				targetID = targetID[:24]
+			if isValidLegadoBookID(cand) && !usedIDs[cand] && !reservedShelfIDs[cand] {
+				targetID = cand
+			} else {
+				targetID = syntheticLegadoBookID(canon, usedIDs)
 			}
 		}
 		if targetID == "" {
@@ -586,10 +600,6 @@ func (a *App) buildMergedReadingV2(ledger ReadingLedger) RawReadingV2 {
 		}
 		usedIDs[targetID] = true
 
-		var sumBkDaily int64
-		for _, sec := range agg.daily {
-			sumBkDaily += sec
-		}
 		name := agg.name
 		if idToName[targetID] != "" {
 			name = idToName[targetID]
@@ -634,10 +644,66 @@ func (a *App) writeMergedReadingTimeV2Locked(mergedDoc RawReadingV2, ledger *Rea
 	}
 
 	idToCanon, _, idToName := buildShelfBookKeyMaps(a.root)
-	snap := snapshotFromRawReadingV2(mergedDoc, idToCanon, idToName)
+	writtenDoc := mergedDoc
+	if parsedDoc, ok := ParseReadingTimeV2Full(payload); ok {
+		writtenDoc = parsedDoc
+	}
+	snap := snapshotFromRawReadingV2(writtenDoc, idToCanon, idToName)
 	ledger.LastObserved = &snap
 	ledger.PendingFlush = false
 	return saveReadingLedger(a.root, *ledger)
+}
+
+func (a *App) shelfIDSet() map[string]bool {
+	shelf := ReadLegadoShelf(a.root)
+	allowed := make(map[string]bool, len(shelf))
+	for _, b := range shelf {
+		if id := strings.TrimSpace(b.ID); id != "" {
+			allowed[id] = true
+		}
+	}
+	return allowed
+}
+
+func (a *App) diskReadingV2NeedsRepair() bool {
+	v2Path := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-v2")
+	b, err := os.ReadFile(v2Path)
+	if err != nil {
+		return false
+	}
+	return validateKindleLegadoReadingTimeV2(b, a.shelfIDSet()) != nil
+}
+
+// RepairReadingTimeV2IfNeeded rewrites an invalid on-disk reading-time-v2 (or defers if running)
+// while preserving all durations in the per-device ledger.
+func (a *App) RepairReadingTimeV2IfNeeded() (bool, error) {
+	a.readingMu.Lock()
+	defer a.readingMu.Unlock()
+
+	if !a.diskReadingV2NeedsRepair() {
+		return false, nil
+	}
+
+	now := time.Now()
+	ledger, _, err := a.ingestLocalReadingTimeLocked(now)
+	if err != nil {
+		return false, err
+	}
+	mergedDoc := a.buildMergedReadingV2(ledger)
+	if isLegadoRunningFn() {
+		ledger.PendingFlush = true
+		if err := saveReadingLedger(a.root, ledger); err != nil {
+			return false, err
+		}
+		a.invalidateStatusCache()
+		return false, nil
+	}
+	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
+		return false, err
+	}
+	a.invalidateStatusCache()
+	log.Printf("repaired reading-time-v2 for kindle-legado compatibility")
+	return true, nil
 }
 
 func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
@@ -782,7 +848,7 @@ func (a *App) MergeReadingLedger(remote ReadingLedger) (merged ReadingLedger, ch
 	mergedSnap := snapshotFromRawReadingV2(mergedDoc, idToCanon, idToName)
 	diskSnap := snapshotFromRawReadingV2(diskDoc, idToCanon, idToName)
 
-	needsDiskWrite := !hasDisk || !snapshotsEqual(&mergedSnap, &diskSnap)
+	needsDiskWrite := !hasDisk || !snapshotsEqual(&mergedSnap, &diskSnap) || a.diskReadingV2NeedsRepair()
 	if !needsDiskWrite {
 		ledger.PendingFlush = false
 		if changed {
@@ -884,6 +950,7 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 			TotalSec:      tot,
 			UpdatedAtUnix: dev.UpdatedAtUnix,
 			IsSelf:        id == selfID,
+			IsExternal:    strings.HasPrefix(id, "ext:"),
 		})
 	}
 	sort.Slice(summaries, func(i, j int) bool {
@@ -900,7 +967,7 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 		return ReadLegadoReadingStats(a.root, now), summaries, false
 	}
 	doc := a.buildMergedReadingV2(ledger)
-	b := FormatReadingTimeV2(doc)
+	b := formatReadingTimeV2(doc, false)
 	if stats, ok := parseReadingStatsV2(b, ReadLegadoShelf(a.root), now); ok {
 		return stats, summaries, ledger.PendingFlush
 	}

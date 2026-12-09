@@ -1082,6 +1082,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) watchSyncLifecycle() {
+	_, _ = a.RepairReadingTimeV2IfNeeded()
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	prevRunning := isLegadoRunningFn()
@@ -1094,6 +1095,7 @@ func (a *App) watchSyncLifecycle() {
 			if prevRunning && !curRunning {
 				_ = a.IngestLocalReadingTime()
 				_, _ = a.FlushPendingReadingTime()
+				_, _ = a.RepairReadingTimeV2IfNeeded()
 				a.invalidateStatusCache()
 			} else if !curRunning && a.isPendingReadingFlush() {
 				_, _ = a.FlushPendingReadingTime()

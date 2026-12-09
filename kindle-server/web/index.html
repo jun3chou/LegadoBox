@@ -321,10 +321,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
         <!-- Card 3: Reading Stats (KPIs, Trend Bar Chart, Reading Rank) -->
         <div class="card stats-card" id="readingStatsCard">
-          <div class="card-head" style="margin-bottom:0">
-            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <div class="card-head stats-card-head">
+            <div class="stats-head-left">
+              <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
               <div class="stats-badges" id="statsBadges"></div>
+            </div>
+            <div class="stats-head-actions">
+              <button class="btn btn-soft btn-xs" id="openReadingImportBtn" type="button" onclick="openReadingImportModal('platforms')" title="从微信读书等外部平台导入阅读记录">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>导入数据</span>
+              </button>
               <button class="btn btn-soft btn-xs" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
                 <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 14l3-3 4 4 3-3"/><circle cx="8.5" cy="8.5" r="1.5"/></svg>
                 <span>生成报告</span>
@@ -361,7 +367,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
           <div class="sync-pending-strip" id="readingSyncPendingStrip">
             <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-            <span>多台 Kindle 时长已合并，退出开源阅读后写入本机</span>
+            <span>阅读时长已合并，退出开源阅读后写入本机</span>
+          </div>
+
+          <div class="ri-match-strip" id="readingImportMatchStrip">
+            <span class="ri-match-strip-l">
+              <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+              <span id="readingImportMatchText"></span>
+            </span>
+            <button type="button" class="btn btn-xs" onclick="openPrimaryRematchModal()">立即匹配</button>
           </div>
 
           <div class="stats-notice" id="statsNotice" style="display:none"></div>
@@ -973,6 +987,18 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
               </button>
+
+              <button type="button" class="settings-row is-clickable" id="readingImportSettingRow" onclick="openReadingImportModal('platforms')">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></span>
+                  <span class="settings-label">阅读数据导入</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="chip warn sm" id="readingImportMatchChip" style="display:none"></span>
+                  <span class="settings-val" id="readingImportRowSummary">未导入</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
             </div>
           </div>
 
@@ -1505,7 +1531,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
-<div class="fm-menu-backdrop" id="shelfBookMoreBackdrop" onclick="closeShelfBookMoreMenu()"></div>
+<div class="fm-menu-backdrop" id="shelfBookMoreBackdrop" onclick="event.stopPropagation();closeShelfBookMoreMenu()"></div>
 <div class="popover shelf-book-popover" id="shelfBookMoreMenu" role="menu" aria-label="书籍更多操作"></div>
 
 <!-- Offline Dictionary Modal -->
@@ -1681,9 +1707,429 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
+<!-- External Reading Data Import Modal -->
+<div class="modal-backdrop" id="readingImportModal" onclick="if(event.target===this)closeReadingImportModal()">
+  <div class="modal-card settings-modal-card ri-modal-card">
+
+    <!-- View 1: Platforms & Source Management -->
+    <div class="ri-view" id="riView_platforms">
+      <div class="ri-head">
+        <h3 class="modal-title fm-preview-title">导入阅读数据</h3>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+          <button type="button" class="btn btn-soft btn-xs" id="riExportJsonBtn" onclick="exportReadingImportJSON()">导出 JSON</button>
+          <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="settings-modal-body stack" style="gap:12px">
+        <div class="ri-platform-list">
+          <button type="button" class="ri-platform-card" onclick="openReadingImportView('weread')">
+            <div class="ri-platform-ic is-ok">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            </div>
+            <div class="ri-platform-info">
+              <div class="ri-platform-title">
+                <span>微信读书</span>
+              </div>
+              <div class="ri-platform-sub">AI 助手导出 JSON</div>
+            </div>
+            <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+
+          <button type="button" class="ri-platform-card" onclick="openReadingImportView('koreader')">
+            <div class="ri-platform-ic is-ok">
+              <svg class="ic" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2.5"/><line x1="8" y1="7" x2="16" y2="7"/><line x1="8" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="12" y2="15"/></svg>
+            </div>
+            <div class="ri-platform-info">
+              <div class="ri-platform-title">
+                <span>KOReader</span>
+                <span class="chip ok sm" id="riKoLocalChip" style="display:none">本机可用</span>
+              </div>
+              <div class="ri-platform-sub">本机直读或上传 statistics.sqlite3</div>
+            </div>
+            <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+
+          <button type="button" class="ri-platform-card" onclick="openReadingImportView('kindle')">
+            <div class="ri-platform-ic is-ok">
+              <svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><rect x="7.5" y="5" width="9" height="12" rx="1"/><circle cx="12" cy="19.5" r="0.8"/></svg>
+            </div>
+            <div class="ri-platform-info">
+              <div class="ri-platform-title">
+                <span>Kindle 原生</span>
+              </div>
+              <div class="ri-platform-sub">上传亚马逊导出 CSV</div>
+            </div>
+            <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+
+          <button type="button" class="ri-platform-card" onclick="openReadingImportView('generic')">
+            <div class="ri-platform-ic is-info">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M10 13l-2 2 2 2"/><path d="M14 13l2 2-2 2"/></svg>
+            </div>
+            <div class="ri-platform-info">
+              <div class="ri-platform-title">
+                <span>通用 JSON</span>
+              </div>
+              <div class="ri-platform-sub">标准格式 JSON 文件</div>
+            </div>
+            <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
+
+        <div class="ri-sec" id="riSourcesSection" style="display:none">
+          <div class="ri-sec-head">
+            <span>已导入来源</span>
+            <span id="riSourcesCount">0 个</span>
+          </div>
+          <div id="riSourcesList" class="stack" style="gap:8px"></div>
+        </div>
+
+        <div class="ri-sec" id="riBackupsSection" style="display:none">
+          <button type="button" class="ri-collapse-toggle" onclick="toggleReadingImportBackups()">
+            <span id="riBackupsCount">历史快照（0）</span>
+            <svg class="ic ic-xs" id="riBackupsChev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="riBackupsBody" class="stack" style="display:none;gap:6px"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- View 2: WeRead Prompt Guide & JSON Input -->
+    <div class="ri-view" id="riView_weread" style="display:none">
+      <div class="ri-head">
+        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回</span>
+        </button>
+        <h3 class="modal-title fm-preview-title">微信读书导入</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="settings-modal-body stack" style="gap:12px">
+        <div class="ri-step-title">
+          <span class="ri-step-badge">1</span>
+          <span>让 AI 助手生成导出文件</span>
+        </div>
+
+        <div class="ri-code-box">
+          <div class="ri-code-head">
+            <span>导出提示词（官方只读 Skill）</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <button type="button" class="btn btn-soft btn-xs" id="riWereadPromptToggleBtn" onclick="toggleReadingPromptExpand()">展开全文</button>
+              <button type="button" class="btn btn-xs" onclick="copyReadingWereadPrompt()">复制</button>
+            </div>
+          </div>
+          <pre class="ri-code-pre" id="riWereadPromptPre"></pre>
+        </div>
+
+        <div class="sync-box" style="padding:8px 11px">
+          <button type="button" class="ri-collapse-toggle" onclick="toggleReadingSkillHint()">
+            <span>还没配置微信读书 Skill？</span>
+            <svg class="ic ic-xs" id="riSkillHintChev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="riSkillHintBody" class="stack" style="display:none;gap:4px;font-size:12px;color:var(--muted);line-height:1.5;padding-top:6px;border-top:1px solid var(--border)">
+            <div>1. 在微信读书官方 Skill 引导页（weread.qq.com/r/weread-skills）扫码获取个人 wrk- Key，仅保留在本机环境。</div>
+            <div>2. 在 WorkBuddy / Claude Code / Codex 中启用微信读书 Skill 后，直接把上方提示词发给它即可生成导出文件。</div>
+          </div>
+        </div>
+
+        <div class="ri-sec">
+          <div class="ri-step-head">
+            <div class="ri-step-title">
+              <span class="ri-step-badge">2</span>
+              <span>导入生成的 JSON</span>
+            </div>
+            <div class="seg seg-2" id="ri_wereadTabSeg">
+              <div class="seg-ind" id="ri_wereadTabInd"></div>
+              <button type="button" class="active" onclick="setReadingInputTab('weread', 'upload', 0)">上传文件</button>
+              <button type="button" onclick="setReadingInputTab('weread', 'paste', 1)">粘贴 JSON</button>
+            </div>
+          </div>
+
+          <div id="ri_wereadUploadPane">
+            <input type="file" id="riWereadFileInput" class="hidden" onchange="handleReadingJsonFile('weread', this.files); this.value=''">
+            <label for="riWereadFileInput" class="ri-drop-label">
+              <svg class="ic" style="color:var(--muted)" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span id="ri_wereadFileLabel" style="font-size:12.5px;font-weight:600">点击选择 .json 文件</span>
+            </label>
+          </div>
+
+          <div id="ri_wereadPastePane" style="display:none">
+            <textarea id="ri_wereadPasteText" class="ri-textarea" placeholder="粘贴 AI 回复的 JSON（支持带 ```json ... ``` 代码块）"></textarea>
+          </div>
+
+          <div class="ri-inline-err" id="ri_wereadError"></div>
+
+          <div style="display:flex;justify-content:flex-end">
+            <button type="button" class="btn btn-sm" id="ri_wereadPreviewBtn" onclick="submitReadingImportPreview('weread')">解析并预览</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- View 2b: KOReader Direct / Upload Import -->
+    <div class="ri-view" id="riView_koreader" style="display:none">
+      <div class="ri-head">
+        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回</span>
+        </button>
+        <h3 class="modal-title fm-preview-title">KOReader 导入</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="settings-modal-body stack" style="gap:12px">
+        <div class="ri-source-card" id="riKoLocalCard" style="display:none">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+            <div style="min-width:0">
+              <div class="ri-source-title">本机 KOReader 数据</div>
+              <div class="ri-source-meta" id="riKoLocalMeta">-</div>
+            </div>
+            <button type="button" class="btn btn-sm" id="riKoLocalBtn" onclick="submitKOReaderLocalPreview()">一键读取并预览</button>
+          </div>
+        </div>
+
+        <div class="stack" style="gap:8px">
+          <div class="ri-sec-head" id="riKoUploadHeading" style="display:none">
+            <span>上传其他设备的 statistics.sqlite3</span>
+          </div>
+          <input type="file" id="riKoreaderFileInput" class="hidden" onchange="handleKOReaderFile(this.files); this.value=''">
+          <label for="riKoreaderFileInput" class="ri-drop-label">
+            <svg class="ic" style="color:var(--muted)" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span id="ri_koreaderFileLabel" style="font-size:12.5px;font-weight:600">点击选择 statistics.sqlite3</span>
+            <span id="ri_koreaderFileHint" style="font-size:12px;color:var(--muted)">位于 koreader/settings/statistics.sqlite3</span>
+          </label>
+          <div class="ri-inline-err" id="ri_koreaderError"></div>
+          <div style="display:flex;justify-content:flex-end">
+            <button type="button" class="btn btn-sm" id="ri_koreaderPreviewBtn" onclick="submitKOReaderFilePreview()">解析并预览</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- View 2c: Kindle Native CSV Upload -->
+    <div class="ri-view" id="riView_kindle" style="display:none">
+      <div class="ri-head">
+        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回</span>
+        </button>
+        <h3 class="modal-title fm-preview-title">Kindle 原生导入</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="settings-modal-body stack" style="gap:12px">
+        <input type="file" id="riKindleFileInput" class="hidden" onchange="handleKindleCsvFile(this.files); this.value=''">
+        <label for="riKindleFileInput" class="ri-drop-label">
+          <svg class="ic" style="color:var(--muted)" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span id="ri_kindleFileLabel" style="font-size:12.5px;font-weight:600">点击选择 .csv 文件</span>
+          <span style="font-size:12px;color:var(--muted)">如 Kindle.Devices.ReadingSession.csv</span>
+        </label>
+
+        <div class="sync-box" style="padding:8px 11px">
+          <button type="button" class="ri-collapse-toggle" onclick="toggleKindleCsvHint()">
+            <span>如何获取导出 CSV？</span>
+            <svg class="ic ic-xs" id="riKindleHintChev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div id="riKindleHintBody" class="stack" style="display:none;gap:4px;font-size:12px;color:var(--muted);line-height:1.5;padding-top:6px;border-top:1px solid var(--border)">
+            <div>1. 前往 <a href="https://www.amazon.com/hz/privacy-central/data-requests/preview.html" target="_blank" rel="noopener noreferrer" style="color:var(--info);text-decoration:underline;font-weight:600">亚马逊「请求我的数据」入口</a>，登录后勾选 Kindle 数据并提交。</div>
+            <div>2. 收到邮件下载解压后，上传其中的 Kindle.Devices.ReadingSession.csv。</div>
+          </div>
+        </div>
+
+        <div class="ri-inline-err" id="ri_kindleError"></div>
+        <div style="display:flex;justify-content:flex-end">
+          <button type="button" class="btn btn-sm" id="ri_kindlePreviewBtn" onclick="submitKindleCsvPreview()">解析并预览</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- View 3: Generic JSON Import -->
+    <div class="ri-view" id="riView_generic" style="display:none">
+      <div class="ri-head">
+        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回</span>
+        </button>
+        <h3 class="modal-title fm-preview-title">通用 JSON</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="settings-modal-body stack" style="gap:12px">
+        <div class="sync-box" style="padding:9px 11px">
+          <div class="ri-step-head">
+            <button type="button" class="ri-collapse-toggle" style="width:auto" onclick="toggleReadingGenericSchema()">
+              <svg class="ic ic-xs" id="riGenericSchemaChev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+              <span>查看标准格式（legadobox-reading-import-v1）</span>
+            </button>
+            <button type="button" class="btn btn-soft btn-xs" onclick="copyReadingGenericTemplate()">复制模板</button>
+          </div>
+          <pre class="ri-code-pre" id="riGenericSchemaPre" style="display:none;background:var(--card);border:1px solid var(--border);border-radius:9px"></pre>
+        </div>
+
+        <div class="ri-step-head">
+          <span class="dav-sub-title">导入方式</span>
+          <div class="seg seg-2" id="ri_genericTabSeg">
+            <div class="seg-ind" id="ri_genericTabInd"></div>
+            <button type="button" class="active" onclick="setReadingInputTab('generic', 'upload', 0)">上传文件</button>
+            <button type="button" onclick="setReadingInputTab('generic', 'paste', 1)">粘贴 JSON</button>
+          </div>
+        </div>
+
+        <div id="ri_genericUploadPane">
+          <input type="file" id="riGenericFileInput" class="hidden" onchange="handleReadingJsonFile('generic', this.files); this.value=''">
+          <label for="riGenericFileInput" class="ri-drop-label">
+            <svg class="ic" style="color:var(--muted)" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+            <span id="ri_genericFileLabel" style="font-size:12.5px;font-weight:600">点击选择 .json 文件</span>
+          </label>
+        </div>
+
+        <div id="ri_genericPastePane" style="display:none">
+          <textarea id="ri_genericPasteText" class="ri-textarea" placeholder="粘贴符合 legadobox-reading-import-v1 规范的 JSON"></textarea>
+        </div>
+
+        <div class="ri-inline-err" id="ri_genericError"></div>
+
+        <div style="display:flex;justify-content:flex-end">
+          <button type="button" class="btn btn-sm" id="ri_genericPreviewBtn" onclick="submitReadingImportPreview('generic')">解析并预览</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- View 4: Merge Preview & Fuzzy Book Matching -->
+    <div class="ri-view" id="riView_preview" style="display:none">
+      <div class="ri-head">
+        <button type="button" class="ri-back-btn" onclick="backFromReadingImportPreview()">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回</span>
+        </button>
+        <h3 class="modal-title fm-preview-title" id="riPreviewTitle">导入预览</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="settings-modal-body stack" style="gap:12px">
+        <div class="ri-kpis">
+          <div class="ri-kpi"><div class="ri-kpi-l">总时长</div><div class="ri-kpi-v" id="riPvTotalDur">-</div></div>
+          <div class="ri-kpi"><div class="ri-kpi-l">阅读天数</div><div class="ri-kpi-v" id="riPvDays">-</div></div>
+          <div class="ri-kpi"><div class="ri-kpi-l">书籍数</div><div class="ri-kpi-v" id="riPvBooksCount">-</div></div>
+        </div>
+
+        <div class="ri-opt-card">
+          <button type="button" class="ri-collapse-toggle ri-opts-bar" id="riPvOptsToggle" onclick="togglePreviewOptions()">
+            <span>导入选项</span>
+            <span class="ri-opts-summary">
+              <span id="riPvOptsSummary">默认全部计入</span>
+              <svg class="ic ic-xs" id="riPvOptsChev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            </span>
+          </button>
+          <div id="riPvOptsBody" style="display:none">
+            <div class="ri-opt-row" id="riPvExtraRow">
+              <div style="min-width:0;flex:1">
+                <div class="ri-opt-title">计入早期补差</div>
+                <div class="ri-opt-sub" id="riPvExtraDesc">-</div>
+              </div>
+              <button type="button" class="switch is-on" id="riPvExtraSwitch" role="switch" aria-checked="true" aria-label="计入早期补差" onclick="togglePreviewIncludeExtra()"></button>
+            </div>
+            <div class="ri-opt-wrap">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+                <div style="min-width:0;flex:1">
+                  <div class="ri-opt-title">按日期截断</div>
+                  <div class="ri-opt-sub">仅导入该日期前的记录，避免与本机重叠</div>
+                </div>
+                <button type="button" class="switch" id="riPvCutoffSwitch" role="switch" aria-checked="false" aria-label="按日期截断" onclick="togglePreviewUseCutoff()"></button>
+              </div>
+              <div id="riPvCutoffDateWrap" style="display:none;align-items:center;gap:8px;flex-wrap:wrap">
+                <label for="riPvCutoffDate" style="font-size:12px;color:var(--muted);font-weight:600">截断日期（不含当天）：</label>
+                <input id="riPvCutoffDate" type="date" class="input" style="width:auto;padding:5px 9px;font-size:12px" onchange="onPreviewCutoffChange(this.value)">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stack" style="gap:8px">
+          <div class="ri-step-head">
+            <span class="dav-sub-title">书籍关联</span>
+          </div>
+          <div class="ri-filter-bar">
+            <div class="seg seg-3" id="riPvTabSeg">
+              <div class="seg-ind" id="riPvTabInd"></div>
+              <button type="button" class="active" id="riPvTabMatched" onclick="setPreviewBookTab('matched', 0)">已匹配 (0)</button>
+              <button type="button" id="riPvTabStandalone" onclick="setPreviewBookTab('standalone', 1)">独立历史 (0)</button>
+              <button type="button" id="riPvTabAll" onclick="setPreviewBookTab('all', 2)">全部 (0)</button>
+            </div>
+          </div>
+          <div id="riPvBooksList" class="stack" style="gap:7px"></div>
+          <div id="riPvBooksMoreWrap" style="display:none;justify-content:center">
+            <button type="button" class="btn btn-soft btn-xs" id="riPvBooksMoreBtn" onclick="expandPreviewBooks()"></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ri-foot-actions">
+        <button type="button" class="btn btn-soft" onclick="closeReadingImportModal()">取消</button>
+        <button type="button" class="btn" id="riPvConfirmBtn" onclick="confirmReadingImportApply()">确认合并导入</button>
+      </div>
+    </div>
+
+    <!-- View 5: Rematch Standalone History to Newly Added Shelf Books -->
+    <div class="ri-view" id="riView_rematch" style="display:none">
+      <div class="ri-head">
+        <h3 class="modal-title fm-preview-title" id="riRematchTitle">关联新书阅读历史</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="settings-modal-body stack" style="gap:8px">
+        <div id="riRmBooksList" class="stack" style="gap:7px"></div>
+      </div>
+
+      <div class="ri-foot-actions">
+        <button type="button" class="btn btn-soft" onclick="closeReadingImportModal()">取消</button>
+        <button type="button" class="btn" id="riRmSaveBtn" onclick="saveReadingImportRematch()">一键关联</button>
+      </div>
+    </div>
+
+    <!-- View 6: Imported Source Book List (Missing from Shelf / Bound) -->
+    <div class="ri-view" id="riView_books" style="display:none">
+      <div class="ri-head">
+        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回</span>
+        </button>
+        <h3 class="modal-title fm-preview-title" id="riBooksTitle">来源书单</h3>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="settings-modal-body stack" style="gap:10px">
+        <div class="ri-filter-bar">
+          <div class="seg seg-2" id="riBkTabSeg">
+            <div class="seg-ind" id="riBkTabInd"></div>
+            <button type="button" class="active" id="riBkTabMissing" onclick="setReadingSourceBooksTab('missing', 0)">未在书架 (0)</button>
+            <button type="button" id="riBkTabBound" onclick="setReadingSourceBooksTab('bound', 1)">已绑定 (0)</button>
+          </div>
+        </div>
+        <div id="riBkList" class="stack" style="gap:7px"></div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
 <script src="/assets/app.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
+<script src="/assets/reading-import.js"></script>
 <script src="/assets/receipt-wallpaper.js"></script>
 <script src="/assets/wallpaper-showcase.js"></script>
 <script src="/assets/files.js"></script>

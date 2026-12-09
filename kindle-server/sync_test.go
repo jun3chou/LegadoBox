@@ -1089,3 +1089,238 @@ func TestReadingLedgerReclassifyExtraSecOnCommaFix(t *testing.T) {
 		t.Fatalf("expected TotalSec=5638 and RecentSec=5638 without double-counting, got %+v", stats.TopBooksRecent[0])
 	}
 }
+
+func TestKindleLegadoReadingTimeV2StrictCompatibilityAndCaps(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001STRICTCOMPAT01" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	const shelfHexID = "0123456789abcdef0123456789abcdef"
+	setupKindleData(t, root,
+		fmt.Sprintf(`[{"id":%q,"name":"三体","source":"local-book","bookUrl":"local://hash_santi","lastOpened":200}]`, shelfHexID),
+		"",
+	)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "KindleA", 0)
+	selfID := app.getDeviceID()
+
+	// Build 950 days spanning 7 years (2020..2026)
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	daily950 := make(map[string]int64, 950)
+	bookDaily950 := make(map[string]int64, 950)
+	var sum950 int64
+	// Ensure 7 distinct years plus 950 daily points
+	baseDate := time.Date(2024, 5, 1, 0, 0, 0, 0, time.Local)
+	for i := 0; i < 944; i++ {
+		d := baseDate.AddDate(0, 0, i).Format("20060102")
+		daily950[d] = 60
+		bookDaily950[d] = 60
+		sum950 += 60
+	}
+	for _, oldDate := range []string{"20200101", "20210101", "20220101", "20230101", "20230601", "20231201"} {
+		daily950[oldDate] = 60
+		bookDaily950[oldDate] = 60
+		sum950 += 60
+	}
+	if len(daily950) != 950 {
+		t.Fatalf("expected 950 unique days, got %d", len(daily950))
+	}
+
+	longTitle := strings.Repeat("超长书名测试", 30) + "\t\n\"\\📚"
+	ledger := ReadingLedger{
+		Version:  1,
+		Revision: 1,
+		Devices: map[string]*DeviceReadingContrib{
+			selfID: {
+				DeviceID: selfID,
+				Daily:    daily950,
+				Books: map[string]*BookTimeContrib{
+					"local://hash_santi": {
+						Key:        "local://hash_santi",
+						LastBookID: shelfHexID,
+						Name:       "三体",
+						Daily:      bookDaily950,
+					},
+					"local://zero_book": {
+						Key:        "local://zero_book",
+						LastBookID: "ffffffffffffffffffffffffffffffff",
+						Name:       "零时长书",
+						ExtraSec:   0,
+						Daily:      map[string]int64{},
+					},
+				},
+			},
+			"ext:weread": {
+				DeviceID: "ext:weread",
+				Daily:    map[string]int64{"20261208": 300},
+				Books: map[string]*BookTimeContrib{
+					"ext:weread:abc123456789": {
+						Key:        "ext:weread:abc123456789",
+						LastBookID: "ext_weread_abc123456789", // legacy non-32-hex
+						Name:       longTitle,
+						ExtraSec:   300,
+						Daily:      map[string]int64{"20261208": 300},
+					},
+				},
+			},
+			"kl-peer-2": {
+				DeviceID: "kl-peer-2",
+				Daily:    map[string]int64{"20261209": 120},
+				Books: map[string]*BookTimeContrib{
+					"local://other_kindle_only": {
+						Key:        "local://other_kindle_only",
+						LastBookID: shelfHexID, // collides with local shelf book ID
+						Name:       "另一台设备的书",
+						Daily:      map[string]int64{"20261209": 120},
+					},
+				},
+			},
+		},
+	}
+	if err := saveReadingLedger(root, ledger); err != nil {
+		t.Fatal(err)
+	}
+
+	mergedDoc := app.buildMergedReadingV2(ledger)
+	diskBytes := FormatReadingTimeV2(mergedDoc)
+
+	if err := ValidateKindleLegadoReadingTimeV2(diskBytes); err != nil {
+		t.Fatalf("FormatReadingTimeV2 failed strict kindle-legado 0.4.0 validation: %v\npayload:\n%s", err, string(diskBytes))
+	}
+
+	parsed, ok := ParseReadingTimeV2Full(diskBytes)
+	if !ok {
+		t.Fatal("ParseReadingTimeV2Full failed on generated payload")
+	}
+	wantTotal := sum950 + 300 + 120
+	if parsed.TotalSec != wantTotal {
+		t.Fatalf("expected lifetime TotalSec=%d preserved on disk, got %d", wantTotal, parsed.TotalSec)
+	}
+	if len(parsed.Daily) != legadoV2MaxDailyEntries {
+		t.Fatalf("expected disk daily entries capped at %d, got %d", legadoV2MaxDailyEntries, len(parsed.Daily))
+	}
+	if len(parsed.Years) != legadoV2MaxYearEntries {
+		t.Fatalf("expected disk years entries capped at %d, got %d", legadoV2MaxYearEntries, len(parsed.Years))
+	}
+	// Only 3 non-zero books should remain (zero_book omitted), and all IDs must be 32 lowercase hex and distinct
+	if len(parsed.Books) != 3 {
+		t.Fatalf("expected 3 non-zero books (zero_book omitted), got %d: %+v", len(parsed.Books), parsed.Books)
+	}
+	for id, bk := range parsed.Books {
+		if !isValidLegadoBookID(id) {
+			t.Fatalf("expected 32-hex ID, got %q", id)
+		}
+		if len(bk.Name) > legadoV2MaxBookNameBytes {
+			t.Fatalf("expected book name <= %d bytes, got %d", legadoV2MaxBookNameBytes, len(bk.Name))
+		}
+		if len(bk.Daily) > legadoV2MaxBookDailyEntries {
+			t.Fatalf("expected book daily capped at %d, got %d", legadoV2MaxBookDailyEntries, len(bk.Daily))
+		}
+	}
+	if parsed.Books[shelfHexID] == nil || parsed.Books[shelfHexID].Name != "三体" {
+		t.Fatalf("expected local shelf book preserved under %s, got %+v", shelfHexID, parsed.Books[shelfHexID])
+	}
+
+	// Verify LegadoBox Web UI stats remain lossless (>930 days, >5 years)
+	stats, _, _ := app.getMergedReadingStats(now)
+	if stats.TotalSec != wantTotal || len(stats.Daily) != 952 || len(stats.Years) != 7 {
+		t.Fatalf("expected lossless Web UI stats (total=%d, days=952, years=7), got total=%d days=%d years=%d",
+			wantTotal, stats.TotalSec, len(stats.Daily), len(stats.Years))
+	}
+}
+
+func TestReadingTimeV2AutoRepairOnStartupAndSync(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	running := false
+	isLegadoRunningFn = func() bool { return running }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001AUTOREPAIR01" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	const shelfHexID = "abcdef0123456789abcdef0123456789"
+	brokenV2 := "1 1500\n20261209 1500\nyears\n2026 1500\nbooks\n" +
+		shelfHexID + " 600 \"本地书\"\t20261209:600\n" +
+		"ext_weread_a1b2c3d4e5f6 500 \"微信读书外部书\"\t20261209:500\n" +
+		"local_hash_1234567890abc 400 \"另一台Kindle的书\"\t20261209:400\n"
+
+	if err := ValidateKindleLegadoReadingTimeV2([]byte(brokenV2)); err == nil {
+		t.Fatal("expected ValidateKindleLegadoReadingTimeV2 to reject broken reading-time-v2")
+	}
+
+	// Case 1: Startup repair deferred while kindle-legado is running, then flushed on exit
+	root1 := t.TempDir()
+	setupKindleData(t, root1,
+		fmt.Sprintf(`[{"id":%q,"name":"本地书","source":"local-book","bookUrl":"local://hash_local","lastOpened":100}]`, shelfHexID),
+		brokenV2,
+	)
+	app1 := newTestAppNoPin(root1, 9527, "daemon", "Kindle1", 0)
+	running = true
+	repaired, err := app1.RepairReadingTimeV2IfNeeded()
+	if err != nil {
+		t.Fatalf("RepairReadingTimeV2IfNeeded while running failed: %v", err)
+	}
+	if repaired || !app1.isPendingReadingFlush() {
+		t.Fatalf("expected deferred repair (repaired=false, pendingFlush=true), got repaired=%v pending=%v", repaired, app1.isPendingReadingFlush())
+	}
+	v2Path1 := filepath.Join(root1, "kindle-legado", "data", "source-state", "reading-time-v2")
+	raw1, _ := os.ReadFile(v2Path1)
+	if string(raw1) != brokenV2 {
+		t.Fatalf("expected disk untouched while kindle-legado running")
+	}
+
+	running = false
+	flushed, err := app1.FlushPendingReadingTime()
+	if err != nil || !flushed {
+		t.Fatalf("FlushPendingReadingTime failed: flushed=%v err=%v", flushed, err)
+	}
+	repairedBytes1, err := os.ReadFile(v2Path1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateKindleLegadoReadingTimeV2(repairedBytes1); err != nil {
+		t.Fatalf("repaired reading-time-v2 failed strict validation: %v\n%s", err, string(repairedBytes1))
+	}
+	// Verify no double counting and no spurious diff on subsequent ingest
+	if err := app1.IngestLocalReadingTime(); err != nil {
+		t.Fatal(err)
+	}
+	st1 := ReadLegadoReadingStats(root1, time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local))
+	if st1.TotalSec != 1500 || len(st1.TopBooksTotal) != 3 {
+		t.Fatalf("expected preserved total=1500 and 3 books after repair, got total=%d books=%+v", st1.TotalSec, st1.TopBooksTotal)
+	}
+
+	// Case 2: MergeReadingLedger repairs disk even when remote ledger adds zero new seconds
+	root2 := t.TempDir()
+	setupKindleData(t, root2,
+		fmt.Sprintf(`[{"id":%q,"name":"本地书","source":"local-book","bookUrl":"local://hash_local","lastOpened":100}]`, shelfHexID),
+		brokenV2,
+	)
+	app2 := newTestAppNoPin(root2, 9527, "daemon", "Kindle2", 0)
+	if err := app2.IngestLocalReadingTime(); err != nil {
+		t.Fatal(err)
+	}
+	emptyRemote := ReadingLedger{Version: 1, Devices: map[string]*DeviceReadingContrib{}}
+	_, _, flushed2, err := app2.MergeReadingLedger(emptyRemote)
+	if err != nil || !flushed2 {
+		t.Fatalf("expected MergeReadingLedger to repair broken disk file (flushed=%v err=%v)", flushed2, err)
+	}
+	v2Path2 := filepath.Join(root2, "kindle-legado", "data", "source-state", "reading-time-v2")
+	repairedBytes2, err := os.ReadFile(v2Path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateKindleLegadoReadingTimeV2(repairedBytes2); err != nil {
+		t.Fatalf("MergeReadingLedger repaired reading-time-v2 failed strict validation: %v\n%s", err, string(repairedBytes2))
+	}
+	st2 := ReadLegadoReadingStats(root2, time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local))
+	if st2.TotalSec != 1500 || len(st2.TopBooksTotal) != 3 {
+		t.Fatalf("expected preserved total=1500 and 3 books after merge repair, got total=%d books=%+v", st2.TotalSec, st2.TopBooksTotal)
+	}
+}
