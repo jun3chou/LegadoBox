@@ -1,4 +1,6 @@
 /* Kindle-side Automatic Reading Receipt Wallpaper Switch & Template Generator */
+const RECEIPT_TEMPLATE_VERSION = 2;
+
 const RECEIPT_AUTO_STATE = {
   busy: false,
   busyDir: '', // 'enable' | 'disable' | ''
@@ -260,13 +262,6 @@ function renderReceiptTemplatePngBlob() {
   tctx.lineWidth = Math.max(1, 1.5 * s);
   tctx.stroke();
 
-  const labelY = colTop + Math.round(24 * s);
-  const rightColX = midX + Math.round(34 * s);
-  tctx.fillStyle = '#333333';
-  tctx.font = `500 ${Math.round(21 * s)}px ${bodySerif}`;
-  tctx.fillText('今日阅读时长', innerL, labelY);
-  tctx.fillText('本书阅读时长', rightColX, labelY);
-
   // --- F. Bottom Dashed Separator ---
   const footTextY = cardBottom - Math.round(42 * s);
   const barcodeH = Math.round(76 * s);
@@ -352,7 +347,7 @@ function renderReceiptAutoRowUI() {
   }
 }
 
-function applyReceiptEnableSuccess(d) {
+function applyReceiptEnableSuccess(d, opts = {}) {
   S.wpReceiptAuto = d.receiptAuto || { enabled: true, active: true };
   if (d.calendarAuto) S.wpCalendarAuto = d.calendarAuto;
   else S.wpCalendarAuto = { enabled: false, active: false };
@@ -363,7 +358,29 @@ function applyReceiptEnableSuccess(d) {
   if (Array.isArray(S.wallpapers)) S.wallpapers.forEach(w => { w.active = false; });
   if (d.status && typeof syncRunModePillFromStatus === 'function') syncRunModePillFromStatus(d.status);
   if (typeof renderWallpaperShowcase === 'function') renderWallpaperShowcase(true);
-  toast('已切换为阅读小票，已切为常驻后台', 'ok');
+  if (!opts.silent) {
+    toast('已切换为阅读小票，已切为常驻后台', 'ok');
+  }
+}
+
+function hasUsableCurrentBookTemplate(st) {
+  if (!st || !st.hasTemplate) return false;
+  if (Number(st.templateVersion || 0) < RECEIPT_TEMPLATE_VERSION) return false;
+  const screenRaw = typeof parseKindleScreenSize === 'function' ? parseKindleScreenSize() : { w: 1072, h: 1448 };
+  const wantW = Math.min(screenRaw.w, screenRaw.h);
+  const wantH = Math.max(screenRaw.w, screenRaw.h);
+  return !st.templateWidth || !st.templateHeight || (st.templateWidth === wantW && st.templateHeight === wantH);
+}
+
+function appendReceiptPatchToFormData(fd, patch) {
+  if (!patch || typeof patch !== 'object') return;
+  const skip = { enabled: true, style: true, templateVersion: true };
+  Object.keys(patch).forEach(k => {
+    if (skip[k]) return;
+    const v = patch[k];
+    if (v === undefined || v === null) return;
+    fd.append(k, String(v));
+  });
 }
 
 async function enableReceiptAutoWallpaper(opts = {}) {
@@ -391,35 +408,33 @@ async function enableReceiptAutoWallpaper(opts = {}) {
     if (isStale()) return { ok: false, aborted: true };
 
     const st = S.wpReceiptAuto || {};
-    const screenRaw = typeof parseKindleScreenSize === 'function' ? parseKindleScreenSize() : { w: 1072, h: 1448 };
-    const wantW = Math.min(screenRaw.w, screenRaw.h);
-    const wantH = Math.max(screenRaw.w, screenRaw.h);
-    const hasUsableTemplate = !!st.hasTemplate && (
-      !st.templateWidth || !st.templateHeight || (st.templateWidth === wantW && st.templateHeight === wantH)
-    );
+    const patch = opts.patch && typeof opts.patch === 'object' ? opts.patch : {};
+    const targetStyle = String(opts.style || patch.style || st.style || 'current_book').trim() || 'current_book';
+    const needsTemplate = targetStyle === 'current_book';
+    const hasUsableTemplate = hasUsableCurrentBookTemplate(st);
     const savedFont = (st.templateFont || '').trim();
 
     let needGenerate = false;
     let candidateFont = null;
 
-    if (hasUsableTemplate && savedFont) {
-      const fontsArr = Array.isArray(S.fonts) ? S.fonts : [];
-      const savedItem = fontsArr.find(it => it && it.name === savedFont) || null;
-      const savedIsPrimary = RECEIPT_SERIF_PRIMARY_RE.test(savedFont) || isReceiptPrimarySerifFont(savedItem);
-      if (!savedIsPrimary) {
+    if (needsTemplate) {
+      if (hasUsableTemplate && savedFont) {
+        const fontsArr = Array.isArray(S.fonts) ? S.fonts : [];
+        const savedItem = fontsArr.find(it => it && it.name === savedFont) || null;
+        const savedIsPrimary = RECEIPT_SERIF_PRIMARY_RE.test(savedFont) || isReceiptPrimarySerifFont(savedItem);
+        if (!savedIsPrimary) {
+          await scanReceiptKindleFonts();
+          candidateFont = pickReceiptKindleSerifFont();
+          if (candidateFont && candidateFont.name !== savedFont && isReceiptPrimarySerifFont(candidateFont)) {
+            needGenerate = true;
+          }
+        }
+      } else {
         await scanReceiptKindleFonts();
         candidateFont = pickReceiptKindleSerifFont();
-        if (candidateFont && candidateFont.name !== savedFont && isReceiptPrimarySerifFont(candidateFont)) {
+        if (candidateFont || !hasUsableTemplate) {
           needGenerate = true;
         }
-      }
-    } else {
-      await scanReceiptKindleFonts();
-      candidateFont = pickReceiptKindleSerifFont();
-      if (candidateFont) {
-        needGenerate = true;
-      } else if (!hasUsableTemplate) {
-        needGenerate = true;
       }
     }
     if (isStale()) return { ok: false, aborted: true };
@@ -457,7 +472,10 @@ async function enableReceiptAutoWallpaper(opts = {}) {
         reportStage('正在生成阅读小票…');
         const fd = new FormData();
         fd.append('enabled', 'true');
+        fd.append('style', targetStyle);
+        fd.append('templateVersion', String(RECEIPT_TEMPLATE_VERSION));
         fd.append('templateFont', loadedSerifName);
+        appendReceiptPatchToFormData(fd, patch);
         fd.append('template', blob, 'receipt-template.png');
         const r = await fetch('/api/wallpapers/receipt-auto', { method: 'POST', body: fd });
         if (r.status === 401) { showAuthGate(); return { ok: false, aborted: true }; }
@@ -465,7 +483,7 @@ async function enableReceiptAutoWallpaper(opts = {}) {
         if (!r.ok || !d.ok) throw new Error(d.error || '开启小票自动更新失败');
         resultData = d;
         uploaded = true;
-        if (!fromShowcase) applyReceiptEnableSuccess(d);
+        if (!fromShowcase) applyReceiptEnableSuccess(d, opts);
       }
     }
 
@@ -473,16 +491,17 @@ async function enableReceiptAutoWallpaper(opts = {}) {
       RECEIPT_AUTO_STATE.busyDir = 'enable';
       reportStage('正在生成阅读小票…');
       if (!fromShowcase) renderReceiptAutoRowUI();
+      const body = Object.assign({ enabled: true, style: targetStyle }, patch);
       const r = await fetch('/api/wallpapers/receipt-auto', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ enabled: true })
+        body: JSON.stringify(body)
       });
       if (r.status === 401) { showAuthGate(); return { ok: false, aborted: true }; }
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.error || '开启小票自动更新失败');
       resultData = d;
-      if (!fromShowcase) applyReceiptEnableSuccess(d);
+      if (!fromShowcase) applyReceiptEnableSuccess(d, opts);
     }
     return { ok: true, data: resultData };
   } catch (e) {
@@ -494,6 +513,39 @@ async function enableReceiptAutoWallpaper(opts = {}) {
     RECEIPT_AUTO_STATE.busyDir = '';
     if (!fromShowcase) renderReceiptAutoRowUI();
   }
+}
+
+async function updateReceiptAutoOptions(patch = {}, opts = {}) {
+  const isStale = () => typeof opts.isCurrentGen === 'function' && !opts.isCurrentGen();
+  const st = S.wpReceiptAuto || {};
+  const targetStyle = String((patch && patch.style) || st.style || 'current_book').trim() || 'current_book';
+  if (targetStyle === 'current_book' && !hasUsableCurrentBookTemplate(st)) {
+    return enableReceiptAutoWallpaper({
+      fromShowcase: true,
+      silent: true,
+      style: 'current_book',
+      patch,
+      isCurrentGen: opts.isCurrentGen,
+      onStage: opts.onStage
+    });
+  }
+  const payload = Object.assign({}, patch || {});
+  if (!st.enabled) {
+    payload.enabled = true;
+  }
+  if (typeof opts.onStage === 'function') {
+    opts.onStage('正在更新小票…');
+  }
+  const r = await fetch('/api/wallpapers/receipt-auto', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (r.status === 401) { showAuthGate(); return { ok: false, aborted: true }; }
+  if (isStale()) return { ok: false, aborted: true };
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok) throw new Error(d.error || '更新阅读小票设置失败');
+  return { ok: true, data: d };
 }
 
 async function toggleReceiptAutoWallpaper() {

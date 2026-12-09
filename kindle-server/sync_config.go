@@ -48,7 +48,22 @@ type SavedWebDavSnapshot struct {
 // ReceiptAutoConfig persists Kindle-side automatic reading receipt wallpaper settings and state.
 type ReceiptAutoConfig struct {
 	Enabled          bool               `json:"enabled"`
+	Style            string             `json:"style,omitempty"`
+	TemplateVersion  int                `json:"templateVersion,omitempty"`
 	ShowNote         *bool              `json:"showNote,omitempty"`
+	ShowEstRemain    *bool              `json:"showEstRemain,omitempty"`
+	LeftMetric       string             `json:"leftMetric,omitempty"`
+	RightMetric      string             `json:"rightMetric,omitempty"`
+	BillPeriod       string             `json:"billPeriod,omitempty"`
+	BillLimit        int                `json:"billLimit,omitempty"`
+	BillShowExcerpt  *bool              `json:"billShowExcerpt,omitempty"`
+	BillShowProgress *bool              `json:"billShowProgress,omitempty"`
+	CalWeekStart     string             `json:"calWeekStart,omitempty"`
+	CalShowDailyMin  *bool              `json:"calShowDailyMin,omitempty"`
+	CalMaxBars       int                `json:"calMaxBars,omitempty"`
+	PulseRange       string             `json:"pulseRange,omitempty"`
+	PulseShowCurrent *bool              `json:"pulseShowCurrent,omitempty"`
+	PulseShowTop     *bool              `json:"pulseShowTop,omitempty"`
 	CooldownSec      int                `json:"cooldownSec,omitempty"`
 	PrevRunMode      string             `json:"prevRunMode,omitempty"`
 	PrevWallpaper    *WallpaperSettings `json:"prevWallpaper,omitempty"`
@@ -100,12 +115,17 @@ func boolPtr(v bool) *bool {
 	return &v
 }
 
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 	cp := cfg
-	if cfg.RequirePin != nil {
-		v := *cfg.RequirePin
-		cp.RequirePin = &v
-	}
+	cp.RequirePin = cloneBoolPtr(cfg.RequirePin)
 	if cfg.SavedExternalWebDav != nil {
 		snap := *cfg.SavedExternalWebDav
 		cp.SavedExternalWebDav = &snap
@@ -121,10 +141,13 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 	}
 	if cfg.ReceiptAuto != nil {
 		ra := *cfg.ReceiptAuto
-		if cfg.ReceiptAuto.ShowNote != nil {
-			v := *cfg.ReceiptAuto.ShowNote
-			ra.ShowNote = &v
-		}
+		ra.ShowNote = cloneBoolPtr(cfg.ReceiptAuto.ShowNote)
+		ra.ShowEstRemain = cloneBoolPtr(cfg.ReceiptAuto.ShowEstRemain)
+		ra.BillShowExcerpt = cloneBoolPtr(cfg.ReceiptAuto.BillShowExcerpt)
+		ra.BillShowProgress = cloneBoolPtr(cfg.ReceiptAuto.BillShowProgress)
+		ra.CalShowDailyMin = cloneBoolPtr(cfg.ReceiptAuto.CalShowDailyMin)
+		ra.PulseShowCurrent = cloneBoolPtr(cfg.ReceiptAuto.PulseShowCurrent)
+		ra.PulseShowTop = cloneBoolPtr(cfg.ReceiptAuto.PulseShowTop)
 		if cfg.ReceiptAuto.PrevWallpaper != nil {
 			wp := *cfg.ReceiptAuto.PrevWallpaper
 			ra.PrevWallpaper = &wp

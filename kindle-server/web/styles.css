@@ -2406,43 +2406,114 @@
   .wp-stage {
     width: 100%; display: flex; justify-content: center;
   }
-  .wp-device-caption {
-    margin-top: 11px; font-size: 12px; color: var(--muted); text-align: center;
-    font-weight: 500;
+  .wp-appearance-bar {
+    margin-top: 12px;
+    display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+    padding: 5px 12px; border-radius: 999px;
+    background: var(--surface); border: 1px solid var(--border);
+    max-width: 100%;
+  }
+  .wp-swatch-list { display: flex; align-items: center; gap: 7px; }
+  .wp-swatch {
+    width: 19px; height: 19px; padding: 0; border-radius: 999px; cursor: pointer;
+    border: 1.5px solid rgba(128, 128, 128, 0.34);
+    position: relative; flex-shrink: 0;
+    box-shadow: inset 0 1.5px 2px rgba(255, 255, 255, 0.35), inset 0 -1.5px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.16s var(--ease), box-shadow 0.16s var(--ease), border-color 0.16s var(--ease);
+  }
+  .wp-swatch:hover { transform: scale(1.1); }
+  .wp-swatch.is-active {
+    border-color: var(--ink);
+    box-shadow:
+      0 0 0 2px var(--card),
+      0 0 0 3.5px var(--ink),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.35);
+    transform: scale(1.04);
+  }
+  .wp-app-sep { width: 1px; height: 14px; background: var(--border-strong); flex-shrink: 0; }
+  .wp-sheen-ctrl { display: flex; align-items: center; gap: 7px; }
+  .wp-sheen-lbl { font-size: 11.5px; font-weight: 550; color: var(--muted); white-space: nowrap; }
+  .wp-sheen-range {
+    -webkit-appearance: none; appearance: none;
+    width: 74px; height: 4px; border-radius: 999px;
+    background: var(--border-strong); outline: none; cursor: pointer;
+  }
+  .wp-sheen-range::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--ink); border: 2px solid var(--card);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28); cursor: pointer;
+  }
+  .wp-sheen-val {
+    font-size: 11px; font-weight: 600; color: var(--ink);
+    font-variant-numeric: tabular-nums; min-width: 28px; text-align: right;
   }
 
-  /* Model-accurate Kindle hardware bezels */
+  /* Photorealistic multi-layer Kindle hardware bezels */
   .kindle-shell {
-    position: relative; max-width: 100%;
-    box-shadow: var(--shadow-lg);
+    position: relative; max-width: 100%; overflow: hidden;
+    background: linear-gradient(148deg, var(--bezel-hi, #282a2f) 0%, var(--bezel-mid, #1e1f23) 48%, var(--bezel-lo, #141518) 100%);
+    border: 1px solid var(--shell-border, rgba(255, 255, 255, 0.12));
+    box-shadow:
+      0 22px 48px -12px rgba(0, 0, 0, 0.34),
+      0 6px 16px rgba(0, 0, 0, 0.14),
+      inset 0 1.5px 1px rgba(255, 255, 255, calc(0.14 + var(--shell-sheen, 0.26) * 0.45)),
+      inset 0 -1.5px 2px rgba(0, 0, 0, 0.30),
+      inset 1.5px 0 1px rgba(255, 255, 255, calc(0.05 + var(--shell-sheen, 0.26) * 0.18));
+    transition: background 0.28s var(--ease), box-shadow 0.16s ease, transform 0.2s var(--ease);
   }
+  .kindle-shell.is-zoomable { cursor: zoom-in; }
+  .kindle-grain-layer {
+    position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 4;
+    opacity: var(--grain-op, 0.055);
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  .kindle-sheen-layer {
+    position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 5;
+    background:
+      radial-gradient(ellipse 88% 42% at 24% 0%, rgba(255, 255, 255, calc(var(--shell-sheen, 0.26) * 0.34)) 0%, transparent 72%),
+      linear-gradient(
+        124deg,
+        rgba(255, 255, 255, calc(var(--shell-sheen, 0.26) * 0.28)) 0%,
+        rgba(255, 255, 255, calc(var(--shell-sheen, 0.26) * 0.08)) 26%,
+        rgba(255, 255, 255, 0) 46%,
+        rgba(0, 0, 0, calc(var(--shell-sheen, 0.26) * 0.08)) 64%,
+        rgba(255, 255, 255, calc(var(--shell-sheen, 0.26) * 0.14)) 88%,
+        rgba(255, 255, 255, 0) 100%
+      );
+  }
+  .kindle-inner-content { position: relative; z-index: 2; }
   .kindle-brand-chin {
     padding: 8px 0 3px; text-align: center;
     font-size: 11px; font-weight: 600; letter-spacing: 0.22em;
-    color: rgba(255, 255, 255, 0.48); text-transform: lowercase; user-select: none;
+    color: var(--chin-color, rgba(255, 255, 255, 0.48)); text-transform: lowercase; user-select: none;
+    text-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
   }
   .kindle-shell-kt6 {
-    width: 280px; border-radius: 18px; background: #1e1f22;
-    padding: 13px 13px 7px; border: 1px solid rgba(255, 255, 255, 0.1);
+    width: 280px; border-radius: 18px;
+    padding: 13px 13px 7px;
+  }
+  .kindle-shell-kt7 {
+    width: 280px; border-radius: 18px;
+    padding: 13px 13px 7px;
   }
   .kindle-recess-well {
-    padding: 2px; border-radius: 6px; background: #101113;
-    box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.85);
+    padding: 2.5px; border-radius: 6px; background: var(--well-bg, #101113);
+    box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.65), inset 0 -1px 1px rgba(255, 255, 255, 0.10);
   }
   .kindle-shell-pw5 {
-    width: 286px; border-radius: 18px; background: #131416;
-    padding: 12px 12px 7px; border: 1px solid rgba(255, 255, 255, 0.1);
-    overflow: hidden;
+    width: 286px; border-radius: 18px;
+    padding: 12px 12px 7px;
   }
   .kindle-glass-sheen {
-    position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(128deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 34%, transparent 52%);
+    position: absolute; inset: 0; pointer-events: none; z-index: 2;
+    opacity: calc(0.18 + var(--shell-sheen, 0.5) * 0.55);
+    background: linear-gradient(126deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.03) 34%, transparent 52%);
   }
   .kindle-shell-oasis {
-    width: 316px; border-radius: 18px; background: #242629;
+    width: 316px; border-radius: 18px;
     padding: 12px 8px 8px 12px;
-    border: 1px solid rgba(118, 122, 130, 0.55);
-    box-shadow: var(--shadow-lg), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
   }
   .kindle-oasis-grid {
     display: grid; grid-template-columns: 1fr 38px; gap: 6px; align-items: stretch;
@@ -2454,13 +2525,13 @@
   }
   .kindle-oasis-btn {
     width: 10px; height: 38px; border-radius: 999px;
-    background: linear-gradient(90deg, #35383e, #2b2d32 55%, #1c1e22);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.16), 0 1px 3px rgba(0, 0, 0, 0.65);
+    background: linear-gradient(90deg, var(--btn-hi, #5d616b), var(--bezel-mid, #2b2d32) 55%, var(--btn-lo, #1c1e22));
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.28), 0 1px 3px rgba(0, 0, 0, 0.45);
   }
   .kindle-shell-voyage {
-    width: 292px; border-radius: 14px; background: #151619;
-    padding: 14px 20px 7px; border: 1px solid rgba(255, 255, 255, 0.1);
+    width: 292px; border-radius: 14px;
+    padding: 14px 20px 7px;
   }
   .kindle-voyage-stage { position: relative; display: flex; align-items: center; }
   .kindle-voyage-press {
@@ -2472,15 +2543,23 @@
   .kindle-voyage-press i { width: 4px; height: 4px; border-radius: 999px; background: #777b82; display: block; }
   .kindle-voyage-press span { width: 1.5px; height: 24px; border-radius: 999px; background: rgba(109, 113, 120, 0.85); display: block; }
   .kindle-shell-scribe {
-    width: 312px; border-radius: 16px; background: #202226;
-    padding: 12px 12px 7px; border: 1px solid rgba(255, 255, 255, 0.1);
+    width: 312px; border-radius: 16px;
+    padding: 12px 12px 7px;
   }
   .kindle-scribe-grid {
     display: grid; grid-template-columns: 20px 1fr; gap: 8px; align-items: stretch;
   }
   .kindle-scribe-spine {
-    border-radius: 3px; background: rgba(255, 255, 255, 0.03);
-    border-right: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 3px; background: var(--spine-bg, rgba(255, 255, 255, 0.03));
+    border-right: 1px solid var(--spine-border, rgba(255, 255, 255, 0.08));
+  }
+  .kindle-scribe-mat {
+    border-radius: 10px; padding: 10px 10px 4px;
+    background: linear-gradient(148deg, #faf9f5 0%, #efeee8 100%);
+    box-shadow: inset 0 1px 2px rgba(255, 255, 255, 0.8), 0 1px 4px rgba(0, 0, 0, 0.24);
+  }
+  .kindle-scribe-mat .kindle-brand-chin {
+    color: rgba(42, 54, 48, 0.56); padding-top: 7px;
   }
 
   .kindle-eink {
@@ -2528,6 +2607,29 @@
   .wp-eink-img.is-mono {
     filter: grayscale(100%) contrast(1.06);
   }
+  .wp-eink-img-fade {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: cover; display: block;
+    opacity: 0; transition: opacity 0.2s var(--ease);
+    pointer-events: none;
+  }
+  .wp-eink-img-fade.is-ready { opacity: 1; }
+  .wp-eink-bar {
+    position: absolute; top: 0; left: 0; right: 0; height: 2.5px; z-index: 4;
+    overflow: hidden; pointer-events: none;
+    opacity: 0; transition: opacity 0.16s var(--ease);
+    background: rgba(26, 27, 29, 0.08);
+  }
+  .wp-eink-bar.is-visible { opacity: 1; }
+  .wp-eink-bar::after {
+    content: ""; position: absolute; top: 0; bottom: 0; left: -45%; width: 45%;
+    background: linear-gradient(90deg, transparent, rgba(26, 27, 29, 0.62), transparent);
+    animation: wpEinkSlide 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+  @keyframes wpEinkSlide {
+    0% { left: -45%; }
+    100% { left: 100%; }
+  }
   .wp-eink-placeholder, .wp-eink-system, .wp-eink-cover-typo {
     width: 100%; height: 100%; display: flex; flex-direction: column;
     align-items: center; justify-content: center; text-align: center; padding: 20px;
@@ -2552,22 +2654,85 @@
   .wp-eink-sys-svg { width: 72%; max-width: 168px; height: auto; }
   .wp-eink-sys-label { margin-top: 6px; font-size: 9px; letter-spacing: 0.2em; color: #7a7c80; }
 
-  /* Custom Wallpaper Bottom Filmstrip Dock */
+  /* Receipt Style Filmstrip & Compact Reading-Data Dock */
+  .wp-receipt-dock,
   .wp-custom-dock {
     display: grid; grid-template-rows: 0fr; opacity: 0;
     margin-top: 0; padding-top: 0; border-top: 1px solid transparent;
     transition: grid-template-rows 0.28s var(--ease), opacity 0.22s var(--ease), margin-top 0.28s var(--ease), padding-top 0.28s var(--ease), border-color 0.22s var(--ease);
   }
+  .wp-receipt-dock.is-open,
   .wp-custom-dock.is-open {
     grid-template-rows: 1fr; opacity: 1;
     margin-top: 16px; padding-top: 14px; border-top-color: var(--border);
   }
+  .wp-receipt-dock-inner,
   .wp-custom-dock-inner {
     overflow: hidden; min-height: 0;
   }
+  .wp-style-chip-card {
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+    flex-shrink: 0; border: 0; background: transparent; padding: 0; cursor: pointer;
+    scroll-snap-align: start;
+  }
+  .wp-style-chip-card .wp-film-thumb { opacity: 0.78; }
+  .wp-style-chip-card:hover .wp-film-thumb { opacity: 1; }
+  .wp-style-chip-card.is-active .wp-film-thumb {
+    opacity: 1; border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .wp-style-chip-card .wp-film-check { display: none; }
+  .wp-style-chip-card.is-active .wp-film-check { display: inline-grid; }
+  .wp-film-thumb canvas { width: 100%; height: 100%; display: block; }
+  .wp-style-label {
+    font-size: 11.5px; font-weight: 550; color: var(--muted); line-height: 1.2;
+    transition: color 0.18s var(--ease);
+  }
+  .wp-style-chip-card.is-active .wp-style-label { color: var(--ink); font-weight: 650; }
+  .wp-receipt-settings {
+    margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+  }
+  .wp-rs-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 8px;
+  }
+  .wp-rs-title {
+    font-size: 12px; font-weight: 650; color: var(--ink);
+    display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap;
+  }
+  .wp-rs-sub { font-size: 11.5px; color: var(--muted); font-weight: 450; }
+  .wp-rs-list { display: flex; flex-direction: column; gap: 6px; }
+  .wp-rs-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 11px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--border);
+    min-height: 40px; flex-wrap: wrap;
+  }
+  .wp-rs-lbl { font-size: 12.5px; font-weight: 550; color: var(--ink); }
+  .pill-mini-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .pill-mini {
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--muted);
+    padding: 3px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    cursor: pointer; transition: background-color 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
+  }
+  .pill-mini.active { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+
+  .wp-zoom-card {
+    max-width: 460px; width: min(460px, 95vw); padding: 14px; text-align: left;
+  }
+  .wp-zoom-stage {
+    border-radius: 10px; overflow: hidden; border: 1px solid var(--border-strong);
+    background: #ecebe6; display: flex; align-items: center; justify-content: center;
+  }
+  .wp-zoom-stage img { width: 100%; height: auto; display: block; }
+  .wp-zoom-stage .wp-eink-cover-typo,
+  .wp-zoom-stage .wp-eink-system,
+  .wp-zoom-stage .wp-eink-placeholder {
+    aspect-ratio: 1072 / 1448; min-height: 360px;
+  }
   .wp-filmstrip {
     display: flex; align-items: center; gap: 10px;
-    overflow-x: auto; padding-bottom: 6px;
+    overflow-x: auto; padding: 4px 4px 8px;
     scroll-snap-type: x proximity;
   }
   .wp-filmstrip::-webkit-scrollbar { height: 5px; }

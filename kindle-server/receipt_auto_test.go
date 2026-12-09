@@ -747,3 +747,420 @@ func TestReceiptAutoRollingLog(t *testing.T) {
 		t.Fatalf("expected rolling log to end with newline")
 	}
 }
+
+func postReceiptAutoJSON(t *testing.T, baseURL string, payload map[string]any) (int, struct {
+	OK          bool              `json:"ok"`
+	Error       string            `json:"error"`
+	ReceiptAuto ReceiptAutoStatus `json:"receiptAuto"`
+}) {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	resp, err := http.Post(baseURL+"/api/wallpapers/receipt-auto", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("POST /api/wallpapers/receipt-auto: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	var out struct {
+		OK          bool              `json:"ok"`
+		Error       string            `json:"error"`
+		ReceiptAuto ReceiptAutoStatus `json:"receiptAuto"`
+	}
+	_ = json.Unmarshal(body, &out)
+	return resp.StatusCode, out
+}
+
+func assertGrayImageNonUniform(t *testing.T, label string, img *image.Gray, wantW, wantH int) {
+	t.Helper()
+	if img == nil {
+		t.Fatalf("%s: expected non-nil gray image", label)
+	}
+	b := img.Bounds()
+	if b.Dx() != wantW || b.Dy() != wantH {
+		t.Fatalf("%s: dimensions=%dx%d want %dx%d", label, b.Dx(), b.Dy(), wantW, wantH)
+	}
+	var minP, maxP uint8 = 255, 0
+	for _, px := range img.Pix {
+		if px < minP {
+			minP = px
+		}
+		if px > maxP {
+			maxP = px
+		}
+	}
+	if minP >= maxP {
+		t.Fatalf("%s: expected non-uniform gray image, got min=%d max=%d", label, minP, maxP)
+	}
+}
+
+func TestReceiptAutoMultiStyleNoTemplateHTTP(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 9, 20, 30, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 5000, 3000, 2400, 7200)
+	writeTestReadingTimeV2(t, root, now.Format("20060102"), 2400, map[string]int64{
+		"bookA": 7200,
+		"bookB": 3600,
+	}, map[string]int64{
+		"20261202": 1800,
+		"20261203": 2100,
+		"20261207": 1500,
+		"20261208": 3000,
+	})
+
+	app := newTestAppNoPin(root, 0, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// All three native Go styles must enable and render cleanly even without receipt-template.png.
+	for _, st := range []string{receiptStylePeriodReceipt, receiptStyleReadingCalendar, receiptStyleReadingPulse} {
+		code, body := postReceiptAutoJSON(t, ts.URL, map[string]any{
+			"enabled": true,
+			"style":   st,
+		})
+		if code != http.StatusOK || !body.OK {
+			t.Fatalf("enable style %s failed: status=%d err=%q", st, code, body.Error)
+		}
+		if !body.ReceiptAuto.Enabled || !body.ReceiptAuto.Active || body.ReceiptAuto.Style != st {
+			t.Fatalf("style %s status mismatch: %+v", st, body.ReceiptAuto)
+		}
+		if body.ReceiptAuto.HasTemplate {
+			t.Fatalf("style %s should not require template PNG", st)
+		}
+		img := decodeTestGrayPNG(t, receiptWallpaperPath(root))
+		assertGrayImageNonUniform(t, "http-style-"+st, img, 1072, 1448)
+	}
+
+	// Patch options without specifying "enabled" while already enabled.
+	code, body := postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"style":            receiptStylePeriodReceipt,
+		"billPeriod":       "month",
+		"billLimit":        3,
+		"billShowExcerpt":  false,
+		"billShowProgress": false,
+	})
+	if code != http.StatusOK || !body.OK {
+		t.Fatalf("option patch failed: status=%d err=%q", code, body.Error)
+	}
+	ra := body.ReceiptAuto
+	if ra.Style != receiptStylePeriodReceipt || ra.BillPeriod != "month" || ra.BillLimit != 3 ||
+		ra.BillShowExcerpt || ra.BillShowProgress || !ra.Active {
+		t.Fatalf("unexpected patched receiptAuto status: %+v", ra)
+	}
+
+	// Switching to current_book when no template exists is rejected cleanly with 400 without corrupting active style.
+	code, body = postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"style": receiptStyleCurrentBook,
+	})
+	if code != http.StatusBadRequest || body.OK || !strings.Contains(body.Error, "模板") {
+		t.Fatalf("expected 400 template required for current_book without template, got status=%d body=%+v", code, body)
+	}
+	if cfgAfter := app.getBoxConfig().ReceiptAuto; cfgAfter == nil || cfgAfter.Style != receiptStylePeriodReceipt || !cfgAfter.Enabled {
+		t.Fatalf("expected previous enabled style preserved after 400 rejection, got %+v", cfgAfter)
+	}
+}
+
+func TestReceiptAutoCurrentBookOptionsAndCycleNoteHTTP(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 9, 21, 0, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 6000, 2000, 1800, 5400)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// Upload v2 template with custom metrics and showEstRemain=false.
+	var form bytes.Buffer
+	mw := multipart.NewWriter(&form)
+	_ = mw.WriteField("enabled", "true")
+	_ = mw.WriteField("style", receiptStyleCurrentBook)
+	_ = mw.WriteField("templateVersion", "2")
+	_ = mw.WriteField("templateFont", "")
+	_ = mw.WriteField("leftMetric", "week")
+	_ = mw.WriteField("rightMetric", "streak")
+	_ = mw.WriteField("showEstRemain", "false")
+	fw, err := mw.CreateFormFile("template", "receipt-template.png")
+	if err != nil {
+		t.Fatalf("CreateFormFile: %v", err)
+	}
+	_, _ = fw.Write(makeTestReceiptTemplatePNG(t, 1072, 1448))
+	_ = mw.Close()
+
+	resp, err := http.Post(ts.URL+"/api/wallpapers/receipt-auto", mw.FormDataContentType(), &form)
+	if err != nil {
+		t.Fatalf("multipart POST failed: %v", err)
+	}
+	var upBody struct {
+		OK          bool              `json:"ok"`
+		ReceiptAuto ReceiptAutoStatus `json:"receiptAuto"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&upBody)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !upBody.OK {
+		t.Fatalf("multipart upload failed: status=%d body=%+v", resp.StatusCode, upBody)
+	}
+	if upBody.ReceiptAuto.TemplateVersion != 2 || upBody.ReceiptAuto.LeftMetric != "week" ||
+		upBody.ReceiptAuto.RightMetric != "streak" || upBody.ReceiptAuto.ShowEstRemain ||
+		upBody.ReceiptAuto.NoteCount < 2 {
+		t.Fatalf("unexpected v2 receiptAuto status: %+v", upBody.ReceiptAuto)
+	}
+	firstQuote := upBody.ReceiptAuto.LastNoteQuote
+	firstPNG, err := os.ReadFile(receiptWallpaperPath(root))
+	if err != nil {
+		t.Fatalf("read rendered png: %v", err)
+	}
+
+	// Cycle note via option-only JSON POST and confirm quote and output bytes update.
+	code, cyBody := postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"cycleNote": true,
+	})
+	if code != http.StatusOK || !cyBody.OK {
+		t.Fatalf("cycleNote failed: status=%d err=%q", code, cyBody.Error)
+	}
+	if cyBody.ReceiptAuto.LastNoteQuote == "" || cyBody.ReceiptAuto.LastNoteQuote == firstQuote {
+		t.Fatalf("expected quote to cycle from %q, got %q", firstQuote, cyBody.ReceiptAuto.LastNoteQuote)
+	}
+	secondPNG, err := os.ReadFile(receiptWallpaperPath(root))
+	if err != nil {
+		t.Fatalf("read second png: %v", err)
+	}
+	if bytes.Equal(firstPNG, secondPNG) {
+		t.Fatalf("expected cycleNote to produce updated PNG bytes")
+	}
+}
+
+func TestReceiptAutoStylesAllVariantsRenderGray(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 9, 19, 15, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 5000, 3000, 2400, 7200)
+	writeTestReadingTimeV2(t, root, now.Format("20060102"), 2400, map[string]int64{
+		"bookA": 9000,
+		"bookB": 4200,
+	}, map[string]int64{
+		"20261130": 1200,
+		"20261201": 1800,
+		"20261204": 2400,
+		"20261208": 3600,
+	})
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	fs, err := app.openReceiptFontSetCached()
+	if err != nil {
+		t.Fatalf("openReceiptFontSetCached: %v", err)
+	}
+	defer fs.close()
+
+	populatedStats := ReadLegadoReadingStats(root, now)
+	shelf := ReadLegadoShelf(root)
+	var activeBook ShelfBook
+	if len(shelf) > 0 {
+		activeBook = shelf[0]
+	}
+
+	sizes := [][2]int{{1072, 1448}, {1236, 1648}}
+	for _, sz := range sizes {
+		w, h := sz[0], sz[1]
+		for _, period := range []string{"week", "7d", "month"} {
+			for _, limit := range []int{3, 5} {
+				rc := &ReceiptAutoConfig{
+					BillPeriod:       period,
+					BillLimit:        limit,
+					BillShowExcerpt:  boolPtr(limit == 5),
+					BillShowProgress: boolPtr(limit == 3),
+				}
+				img := renderPeriodBillGray(root, now, w, h, fs, populatedStats, rc)
+				assertGrayImageNonUniform(t, fmt.Sprintf("bill-%s-%d-%dx%d", period, limit, w, h), img, w, h)
+			}
+		}
+
+		for _, ws := range []string{"mon", "sun"} {
+			for _, maxBars := range []int{2, 3} {
+				rc := &ReceiptAutoConfig{
+					CalWeekStart:    ws,
+					CalShowDailyMin: boolPtr(maxBars == 2),
+					CalMaxBars:      maxBars,
+				}
+				img := renderReadingCalendarGray(root, now, w, h, fs, populatedStats, rc)
+				assertGrayImageNonUniform(t, fmt.Sprintf("cal-%s-%d-%dx%d", ws, maxBars, w, h), img, w, h)
+			}
+		}
+
+		for _, rng := range []string{"16w", "year"} {
+			rc := &ReceiptAutoConfig{
+				PulseRange:       rng,
+				PulseShowCurrent: boolPtr(rng == "16w"),
+				PulseShowTop:     boolPtr(true),
+			}
+			img := renderReadingPulseGray(root, now, w, h, fs, activeBook, 62, populatedStats, rc)
+			assertGrayImageNonUniform(t, fmt.Sprintf("pulse-%s-%dx%d", rng, w, h), img, w, h)
+		}
+	}
+
+	// Empty reading stats and empty book must still render cleanly without panicking.
+	emptyStats := ReadingStatsResponse{}
+	assertGrayImageNonUniform(t, "bill-empty", renderPeriodBillGray(root, now, 1072, 1448, fs, emptyStats, &ReceiptAutoConfig{}), 1072, 1448)
+	assertGrayImageNonUniform(t, "cal-empty", renderReadingCalendarGray(root, now, 1072, 1448, fs, emptyStats, &ReceiptAutoConfig{}), 1072, 1448)
+	assertGrayImageNonUniform(t, "pulse-empty", renderReadingPulseGray(root, now, 1072, 1448, fs, ShelfBook{}, 0, emptyStats, &ReceiptAutoConfig{}), 1072, 1448)
+}
+
+func TestReceiptAutoConfigCloneIsolation(t *testing.T) {
+	orig := BoxConfig{
+		ReceiptAuto: &ReceiptAutoConfig{
+			Enabled:          true,
+			Style:            receiptStylePeriodReceipt,
+			ShowNote:         boolPtr(true),
+			ShowEstRemain:    boolPtr(false),
+			BillShowExcerpt:  boolPtr(true),
+			BillShowProgress: boolPtr(false),
+			CalShowDailyMin:  boolPtr(true),
+			PulseShowCurrent: boolPtr(false),
+			PulseShowTop:     boolPtr(true),
+		},
+	}
+	cloned := cloneBoxConfig(orig)
+	if cloned.ReceiptAuto == nil || cloned.ReceiptAuto == orig.ReceiptAuto {
+		t.Fatalf("cloneBoxConfig did not deep-copy ReceiptAuto pointer")
+	}
+
+	*cloned.ReceiptAuto.ShowNote = false
+	*cloned.ReceiptAuto.ShowEstRemain = true
+	*cloned.ReceiptAuto.BillShowExcerpt = false
+	*cloned.ReceiptAuto.BillShowProgress = true
+	*cloned.ReceiptAuto.CalShowDailyMin = false
+	*cloned.ReceiptAuto.PulseShowCurrent = true
+	*cloned.ReceiptAuto.PulseShowTop = false
+
+	if !*orig.ReceiptAuto.ShowNote || *orig.ReceiptAuto.ShowEstRemain ||
+		!*orig.ReceiptAuto.BillShowExcerpt || *orig.ReceiptAuto.BillShowProgress ||
+		!*orig.ReceiptAuto.CalShowDailyMin || *orig.ReceiptAuto.PulseShowCurrent ||
+		!*orig.ReceiptAuto.PulseShowTop {
+		t.Fatalf("mutating cloned bool pointers leaked to original ReceiptAutoConfig: %+v", orig.ReceiptAuto)
+	}
+}
+
+func TestReceiptAutoHotCacheAndMemoryPNG(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 9, 21, 15, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. Initial render warms fontSet faces, paper card, state signature, and RAM PNG buffer.
+	code, body := postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"enabled": true,
+		"style":   receiptStylePeriodReceipt,
+	})
+	if code != http.StatusOK || !body.OK {
+		t.Fatalf("initial enable failed: status=%d err=%q", code, body.Error)
+	}
+
+	app.receiptFontMu.Lock()
+	fs1 := app.receiptFontSet
+	faceCount1 := 0
+	if fs1 != nil {
+		faceCount1 = len(fs1.faces)
+	}
+	app.receiptFontMu.Unlock()
+	if fs1 == nil || !fs1.shared || faceCount1 == 0 {
+		t.Fatalf("expected warm shared receiptFontSet with faces, got %+v (faces=%d)", fs1, faceCount1)
+	}
+
+	app.receiptAutoMu.Lock()
+	sig1 := app.receiptStateSig
+	png1 := app.receiptPNGData
+	app.receiptAutoMu.Unlock()
+	if sig1 == "" || len(png1) == 0 {
+		t.Fatalf("expected warm receiptStateSig and receiptPNGData, got sig=%q len=%d", sig1, len(png1))
+	}
+
+	receiptPaperCacheMu.Lock()
+	cachedPaperW, cachedPaperH := receiptPaperW, receiptPaperH
+	hasPaper := receiptPaperImg != nil
+	receiptPaperCacheMu.Unlock()
+	if !hasPaper || cachedPaperW != 1072 || cachedPaperH != 1448 {
+		t.Fatalf("expected cached perforated paper card 1072x1448, got has=%v %dx%d", hasPaper, cachedPaperW, cachedPaperH)
+	}
+
+	// 2. Option update reuses shared fontSet and state signature, and updates RAM PNG buffer.
+	code, body = postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"billLimit":        3,
+		"billShowProgress": false,
+	})
+	if code != http.StatusOK || !body.OK {
+		t.Fatalf("option patch failed: status=%d err=%q", code, body.Error)
+	}
+
+	app.receiptFontMu.Lock()
+	fs2 := app.receiptFontSet
+	app.receiptFontMu.Unlock()
+	if fs2 != fs1 {
+		t.Fatalf("expected shared receiptFontSet pointer reused across renders")
+	}
+
+	app.receiptAutoMu.Lock()
+	sig2 := app.receiptStateSig
+	png2 := app.receiptPNGData
+	app.receiptAutoMu.Unlock()
+	if sig2 != sig1 || bytes.Equal(png1, png2) {
+		t.Fatalf("expected state sig reused and PNG updated (sig1=%q sig2=%q samePNG=%v)", sig1, sig2, bytes.Equal(png1, png2))
+	}
+
+	// 3. HTTP wallpaper fetch matches the RAM PNG bytes and sets no-store + image/png.
+	resp, err := http.Get(ts.URL + "/api/wallpapers/file?name=" + receiptWallpaperFileName)
+	if err != nil {
+		t.Fatalf("GET wallpaper file: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "image/png" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected headers: status=%d ct=%q cc=%q", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Cache-Control"))
+	}
+	if !bytes.Equal(gotBytes, png2) {
+		t.Fatalf("HTTP wallpaper bytes mismatch with RAM cache (%d vs %d)", len(gotBytes), len(png2))
+	}
+
+	// 4. Disabling clears RAM PNG cache cleanly.
+	code, _ = postReceiptAutoJSON(t, ts.URL, map[string]any{"enabled": false})
+	if code != http.StatusOK {
+		t.Fatalf("disable failed: status=%d", code)
+	}
+	app.receiptAutoMu.Lock()
+	clearedLen := len(app.receiptPNGData)
+	app.receiptAutoMu.Unlock()
+	if clearedLen != 0 {
+		t.Fatalf("expected receiptPNGData cleared on disable, got len=%d", clearedLen)
+	}
+
+	// 5. Idle eviction clears shared fontSet, paper cache, state sig, and RAM PNG.
+	code, _ = postReceiptAutoJSON(t, ts.URL, map[string]any{
+		"enabled": true,
+		"style":   receiptStyleReadingPulse,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("re-enable failed: status=%d", code)
+	}
+	app.maybeEvictReceiptFontCache(time.Now().Add(receiptFontIdleEvictTTL + time.Second))
+
+	app.receiptFontMu.Lock()
+	evictedFS := app.receiptFontSet
+	app.receiptFontMu.Unlock()
+	app.receiptAutoMu.Lock()
+	evictedSig := app.receiptStateSig
+	evictedPNGLen := len(app.receiptPNGData)
+	app.receiptAutoMu.Unlock()
+	receiptPaperCacheMu.Lock()
+	evictedPaper := receiptPaperImg
+	receiptPaperCacheMu.Unlock()
+
+	if evictedFS != nil || evictedSig != "" || evictedPNGLen != 0 || evictedPaper != nil {
+		t.Fatalf("expected all hot caches evicted on idle TTL, got fs=%v sig=%q pngLen=%d paper=%v",
+			evictedFS != nil, evictedSig, evictedPNGLen, evictedPaper != nil)
+	}
+}

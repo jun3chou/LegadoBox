@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,11 @@ const (
 	receiptFontIdleEvictTTL  = 3 * time.Minute
 	receiptLogMaxBytes       = 64 * 1024
 	receiptLogKeepBytes      = 32 * 1024
+
+	receiptStyleCurrentBook     = "current_book"
+	receiptStylePeriodReceipt   = "period_receipt"
+	receiptStyleReadingCalendar = "reading_calendar"
+	receiptStyleReadingPulse    = "reading_pulse"
 )
 
 var (
@@ -59,19 +65,36 @@ var (
 
 // ReceiptAutoStatus describes the live status of Kindle-side automatic receipt wallpaper updates.
 type ReceiptAutoStatus struct {
-	Enabled        bool   `json:"enabled"`
-	Active         bool   `json:"active"`
-	PausedReason   string `json:"pausedReason,omitempty"`
-	HasTemplate    bool   `json:"hasTemplate"`
-	TemplateWidth  int    `json:"templateWidth,omitempty"`
-	TemplateHeight int    `json:"templateHeight,omitempty"`
-	TemplateFont   string `json:"templateFont,omitempty"`
-	CooldownSec    int    `json:"cooldownSec"`
-	ShowNote       bool   `json:"showNote"`
-	PrevRunMode    string `json:"prevRunMode,omitempty"`
-	RunMode        string `json:"runMode,omitempty"`
-	LastRenderedAt int64  `json:"lastRenderedAt,omitempty"`
-	LastError      string `json:"lastError,omitempty"`
+	Enabled          bool   `json:"enabled"`
+	Active           bool   `json:"active"`
+	PausedReason     string `json:"pausedReason,omitempty"`
+	Style            string `json:"style"`
+	TemplateVersion  int    `json:"templateVersion,omitempty"`
+	HasTemplate      bool   `json:"hasTemplate"`
+	TemplateWidth    int    `json:"templateWidth,omitempty"`
+	TemplateHeight   int    `json:"templateHeight,omitempty"`
+	TemplateFont     string `json:"templateFont,omitempty"`
+	CooldownSec      int    `json:"cooldownSec"`
+	ShowNote         bool   `json:"showNote"`
+	ShowEstRemain    bool   `json:"showEstRemain"`
+	LeftMetric       string `json:"leftMetric"`
+	RightMetric      string `json:"rightMetric"`
+	BillPeriod       string `json:"billPeriod"`
+	BillLimit        int    `json:"billLimit"`
+	BillShowExcerpt  bool   `json:"billShowExcerpt"`
+	BillShowProgress bool   `json:"billShowProgress"`
+	CalWeekStart     string `json:"calWeekStart"`
+	CalShowDailyMin  bool   `json:"calShowDailyMin"`
+	CalMaxBars       int    `json:"calMaxBars"`
+	PulseRange       string `json:"pulseRange"`
+	PulseShowCurrent bool   `json:"pulseShowCurrent"`
+	PulseShowTop     bool   `json:"pulseShowTop"`
+	NoteCount        int    `json:"noteCount"`
+	PrevRunMode      string `json:"prevRunMode,omitempty"`
+	RunMode          string `json:"runMode,omitempty"`
+	LastRenderedAt   int64  `json:"lastRenderedAt,omitempty"`
+	LastNoteQuote    string `json:"lastNoteQuote,omitempty"`
+	LastError        string `json:"lastError,omitempty"`
 }
 
 type receiptNotePair struct {
@@ -89,6 +112,7 @@ type receiptFontSet struct {
 	serif      *sfnt.Font
 	sfntBuf    sfnt.Buffer
 	faces      map[receiptFontKey]font.Face
+	shared     bool
 }
 
 func receiptTemplatePath(root string) string {
@@ -202,18 +226,130 @@ func isReceiptWallpaperActive(root string) bool {
 	return isNamedCustomWallpaperActive(root, receiptWallpaperFileName)
 }
 
-func receiptPausedReason(root string, hasTmpl bool) string {
-	if !hasTmpl {
+func receiptPausedReasonForStyle(root, style string, hasTmpl bool) string {
+	if normalizeReceiptStyle(style) == receiptStyleCurrentBook && !hasTmpl {
 		return "missing_template"
 	}
 	return namedCustomWallpaperPausedReason(root, receiptWallpaperFileName)
 }
 
+func receiptPausedReason(root string, hasTmpl bool) string {
+	return receiptPausedReasonForStyle(root, receiptStyleCurrentBook, hasTmpl)
+}
+
+func receiptBoolOr(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+func normalizeReceiptStyle(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case receiptStylePeriodReceipt:
+		return receiptStylePeriodReceipt
+	case receiptStyleReadingCalendar:
+		return receiptStyleReadingCalendar
+	case receiptStyleReadingPulse:
+		return receiptStyleReadingPulse
+	default:
+		return receiptStyleCurrentBook
+	}
+}
+
+func normalizeReceiptMetric(s, def string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "today", "book", "week", "total", "streak":
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return def
+	}
+}
+
+func normalizeBillPeriod(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "7d", "month", "week":
+		return strings.ToLower(strings.TrimSpace(s))
+	default:
+		return "week"
+	}
+}
+
+func normalizeBillLimit(n int) int {
+	if n == 3 {
+		return 3
+	}
+	return 5
+}
+
+func normalizeCalWeekStart(s string) string {
+	if strings.ToLower(strings.TrimSpace(s)) == "sun" {
+		return "sun"
+	}
+	return "mon"
+}
+
+func normalizeCalMaxBars(n int) int {
+	if n == 3 {
+		return 3
+	}
+	return 2
+}
+
+func normalizePulseRange(s string) string {
+	if strings.ToLower(strings.TrimSpace(s)) == "year" {
+		return "year"
+	}
+	return "16w"
+}
+
 func receiptShowNoteEnabled(rc *ReceiptAutoConfig) bool {
-	if rc == nil || rc.ShowNote == nil {
+	if rc == nil {
 		return true
 	}
-	return *rc.ShowNote
+	return receiptBoolOr(rc.ShowNote, true)
+}
+
+func receiptShowEstRemainEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.ShowEstRemain, true)
+}
+
+func receiptBillShowExcerptEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.BillShowExcerpt, true)
+}
+
+func receiptBillShowProgressEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.BillShowProgress, true)
+}
+
+func receiptCalShowDailyMinEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.CalShowDailyMin, true)
+}
+
+func receiptPulseShowCurrentEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.PulseShowCurrent, true)
+}
+
+func receiptPulseShowTopEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.PulseShowTop, true)
 }
 
 func receiptCooldownSec(rc *ReceiptAutoConfig) int {
@@ -271,26 +407,60 @@ func (a *App) getReceiptAutoStatus() ReceiptAutoStatus {
 
 	hasTmpl := fileExists(receiptTemplatePath(a.root))
 	rc := cfg.ReceiptAuto
+	curBook := pickCurrentReceiptBookWithProgress(a.root, ReadLegadoShelf(a.root))
+	noteCount := len(extractReceiptNotesForBook(a.root, curBook.ID))
+
 	st := ReceiptAutoStatus{
-		HasTemplate: hasTmpl,
-		CooldownSec: receiptDefaultCooldown,
-		ShowNote:    true,
-		RunMode:     runMode,
+		Style:            receiptStyleCurrentBook,
+		HasTemplate:      hasTmpl,
+		CooldownSec:      receiptDefaultCooldown,
+		ShowNote:         true,
+		ShowEstRemain:    true,
+		LeftMetric:       "today",
+		RightMetric:      "book",
+		BillPeriod:       "week",
+		BillLimit:        5,
+		BillShowExcerpt:  true,
+		BillShowProgress: true,
+		CalWeekStart:     "mon",
+		CalShowDailyMin:  true,
+		CalMaxBars:       2,
+		PulseRange:       "16w",
+		PulseShowCurrent: true,
+		PulseShowTop:     true,
+		NoteCount:        noteCount,
+		RunMode:          runMode,
 	}
 	if rc == nil {
 		return st
 	}
 	st.Enabled = rc.Enabled
+	st.Style = normalizeReceiptStyle(rc.Style)
+	st.TemplateVersion = rc.TemplateVersion
 	st.CooldownSec = receiptCooldownSec(rc)
 	st.ShowNote = receiptShowNoteEnabled(rc)
+	st.ShowEstRemain = receiptShowEstRemainEnabled(rc)
+	st.LeftMetric = normalizeReceiptMetric(rc.LeftMetric, "today")
+	st.RightMetric = normalizeReceiptMetric(rc.RightMetric, "book")
+	st.BillPeriod = normalizeBillPeriod(rc.BillPeriod)
+	st.BillLimit = normalizeBillLimit(rc.BillLimit)
+	st.BillShowExcerpt = receiptBillShowExcerptEnabled(rc)
+	st.BillShowProgress = receiptBillShowProgressEnabled(rc)
+	st.CalWeekStart = normalizeCalWeekStart(rc.CalWeekStart)
+	st.CalShowDailyMin = receiptCalShowDailyMinEnabled(rc)
+	st.CalMaxBars = normalizeCalMaxBars(rc.CalMaxBars)
+	st.PulseRange = normalizePulseRange(rc.PulseRange)
+	st.PulseShowCurrent = receiptPulseShowCurrentEnabled(rc)
+	st.PulseShowTop = receiptPulseShowTopEnabled(rc)
 	st.PrevRunMode = rc.PrevRunMode
 	st.TemplateWidth = rc.TemplateWidth
 	st.TemplateHeight = rc.TemplateHeight
 	st.TemplateFont = rc.TemplateFont
 	st.LastRenderedAt = rc.LastRenderedAt
+	st.LastNoteQuote = rc.LastNoteQuote
 	st.LastError = rc.LastError
 	if rc.Enabled {
-		if reason := receiptPausedReason(a.root, hasTmpl); reason != "" {
+		if reason := receiptPausedReasonForStyle(a.root, st.Style, hasTmpl); reason != "" {
 			st.PausedReason = reason
 		} else {
 			st.Active = true
@@ -356,36 +526,42 @@ func getReceiptTypewriterFont() (*sfnt.Font, error) {
 	return receiptTypewriterFont, receiptTypewriterErr
 }
 
+func (a *App) loadReceiptSerifFontCached() *sfnt.Font {
+	p := pickReceiptKindleSerifFontPath(a.root)
+	if p == "" {
+		return nil
+	}
+	sig := fileStatSig(p)
+	if !sig.exists {
+		return nil
+	}
+	a.receiptFontMu.Lock()
+	if a.receiptSerifFont != nil && a.receiptSerifPath == p && a.receiptSerifSig == sig {
+		serifFont := a.receiptSerifFont
+		a.receiptSerifUsedAt = time.Now()
+		a.receiptFontMu.Unlock()
+		return serifFont
+	}
+	a.receiptFontMu.Unlock()
+
+	if f, err := parseSFNTFile(p); err == nil {
+		a.receiptFontMu.Lock()
+		a.receiptSerifPath = p
+		a.receiptSerifSig = sig
+		a.receiptSerifFont = f
+		a.receiptSerifUsedAt = time.Now()
+		a.receiptFontMu.Unlock()
+		return f
+	}
+	return nil
+}
+
 func (a *App) openReceiptFontSetCached() (*receiptFontSet, error) {
 	twFont, err := getReceiptTypewriterFont()
 	if err != nil {
 		return nil, fmt.Errorf("解析内置打字机字体失败: %w", err)
 	}
-
-	var serifFont *sfnt.Font
-	if p := pickReceiptKindleSerifFontPath(a.root); p != "" {
-		sig := fileStatSig(p)
-		if sig.exists {
-			a.receiptFontMu.Lock()
-			if a.receiptSerifFont != nil && a.receiptSerifPath == p && a.receiptSerifSig == sig {
-				serifFont = a.receiptSerifFont
-				a.receiptSerifUsedAt = time.Now()
-				a.receiptFontMu.Unlock()
-			} else {
-				a.receiptFontMu.Unlock()
-				if f, pErr := parseSFNTFile(p); pErr == nil {
-					a.receiptFontMu.Lock()
-					a.receiptSerifPath = p
-					a.receiptSerifSig = sig
-					a.receiptSerifFont = f
-					a.receiptSerifUsedAt = time.Now()
-					a.receiptFontMu.Unlock()
-					serifFont = f
-				}
-			}
-		}
-	}
-
+	serifFont := a.loadReceiptSerifFontCached()
 	return &receiptFontSet{
 		typewriter: twFont,
 		serif:      serifFont,
@@ -393,28 +569,89 @@ func (a *App) openReceiptFontSetCached() (*receiptFontSet, error) {
 	}, nil
 }
 
-func (a *App) maybeEvictReceiptFontCache(now time.Time) {
+// openReceiptFontSetShared returns the shared font set with cached rasterizer faces.
+// Callers must hold a.receiptRenderMu exclusively.
+func (a *App) openReceiptFontSetShared() (*receiptFontSet, error) {
+	twFont, err := getReceiptTypewriterFont()
+	if err != nil {
+		return nil, fmt.Errorf("解析内置打字机字体失败: %w", err)
+	}
+	serifFont := a.loadReceiptSerifFontCached()
+
 	a.receiptFontMu.Lock()
-	evict := a.receiptSerifFont != nil && !a.receiptSerifUsedAt.IsZero() && now.Sub(a.receiptSerifUsedAt) >= receiptFontIdleEvictTTL
-	if evict {
+	defer a.receiptFontMu.Unlock()
+	if a.receiptFontSet != nil && a.receiptFontSet.typewriter == twFont && a.receiptFontSet.serif == serifFont {
+		a.receiptSerifUsedAt = time.Now()
+		return a.receiptFontSet, nil
+	}
+	if a.receiptFontSet != nil {
+		a.receiptFontSet.destroy()
+	}
+	a.receiptFontSet = &receiptFontSet{
+		typewriter: twFont,
+		serif:      serifFont,
+		faces:      make(map[receiptFontKey]font.Face),
+		shared:     true,
+	}
+	a.receiptSerifUsedAt = time.Now()
+	return a.receiptFontSet, nil
+}
+
+func (a *App) maybeEvictReceiptFontCache(now time.Time) {
+	if !a.receiptRenderMu.TryLock() {
+		return
+	}
+	defer a.receiptRenderMu.Unlock()
+
+	var evict bool
+	var staleFS *receiptFontSet
+	a.receiptFontMu.Lock()
+	hasFontCache := a.receiptSerifFont != nil || a.receiptFontSet != nil
+	if hasFontCache && !a.receiptSerifUsedAt.IsZero() && now.Sub(a.receiptSerifUsedAt) >= receiptFontIdleEvictTTL {
+		evict = true
 		a.receiptSerifFont = nil
 		a.receiptSerifPath = ""
 		a.receiptSerifSig = fileSig{}
 		a.receiptSerifUsedAt = time.Time{}
+		staleFS = a.receiptFontSet
+		a.receiptFontSet = nil
 	}
 	a.receiptFontMu.Unlock()
+
+	if staleFS != nil {
+		staleFS.destroy()
+	}
 	if evict {
+		evictReceiptPaperCardCache()
+		a.receiptAutoMu.Lock()
+		a.receiptStateSig = ""
+		a.receiptStateBook = ShelfBook{}
+		a.receiptStateStats = ReadingStatsResponse{}
+		a.receiptPNGData = nil
+		a.receiptPNGSig = fileSig{}
+		a.receiptAutoMu.Unlock()
 		debug.FreeOSMemory()
 	}
 }
 
 func (fs *receiptFontSet) close() {
+	if fs == nil || fs.shared {
+		return
+	}
+	fs.destroy()
+}
+
+func (fs *receiptFontSet) destroy() {
+	if fs == nil {
+		return
+	}
 	for _, f := range fs.faces {
 		_ = f.Close()
 	}
 	fs.faces = nil
 	fs.typewriter = nil
 	fs.serif = nil
+	fs.shared = false
 }
 
 func (fs *receiptFontSet) face(useTypewriter bool, px int) font.Face {
@@ -1530,31 +1767,44 @@ func cloneGrayImage(src *image.Gray) *image.Gray {
 	return cp
 }
 
-func writeGrayPNGAtomic(path string, img *image.Gray) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+func encodeGrayPNGBytes(img *image.Gray) ([]byte, error) {
+	if img == nil {
+		return nil, errors.New("空图像")
 	}
-	tmp := filepath.Join(dir, fmt.Sprintf(".wp-receipt-%d.tmp", time.Now().UnixNano()))
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	var buf bytes.Buffer
+	buf.Grow(128 * 1024)
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := enc.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeGrayPNGAtomic(path string, img *image.Gray) error {
+	pngBytes, err := encodeGrayPNGBytes(img)
 	if err != nil {
 		return err
 	}
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	if err := enc.Encode(f, img); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
+	return writeBytesAtomic(path, pngBytes, 0o644)
+}
+
+func (a *App) getCachedReceiptPNG(diskSig fileSig) []byte {
+	if !diskSig.exists {
+		return nil
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
+	a.receiptAutoMu.Lock()
+	defer a.receiptAutoMu.Unlock()
+	if len(a.receiptPNGData) == 0 || a.receiptPNGSig != diskSig {
+		return nil
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return a.receiptPNGData
+}
+
+func (a *App) clearCachedReceiptPNG() {
+	a.receiptAutoMu.Lock()
+	a.receiptPNGData = nil
+	a.receiptPNGSig = fileSig{}
+	a.receiptAutoMu.Unlock()
 }
 
 func writeBytesAtomic(path string, data []byte, perm os.FileMode) error {
@@ -1606,11 +1856,110 @@ func parseReceiptAutoBoolField(v string) (bool, bool) {
 }
 
 type receiptAutoPostReq struct {
-	Enabled      bool
-	HasEnabled   bool
-	ShowNote     *bool
-	TemplateData []byte
-	TemplateFont string
+	Enabled          bool
+	HasEnabled       bool
+	Style            *string
+	TemplateVersion  *int
+	ShowNote         *bool
+	ShowEstRemain    *bool
+	LeftMetric       *string
+	RightMetric      *string
+	BillPeriod       *string
+	BillLimit        *int
+	BillShowExcerpt  *bool
+	BillShowProgress *bool
+	CalWeekStart     *string
+	CalShowDailyMin  *bool
+	CalMaxBars       *int
+	PulseRange       *string
+	PulseShowCurrent *bool
+	PulseShowTop     *bool
+	CycleNote        bool
+	Refresh          bool
+	TemplateData     []byte
+	TemplateFont     string
+}
+
+func (req receiptAutoPostReq) hasOptionPatch() bool {
+	return req.Style != nil ||
+		req.TemplateVersion != nil ||
+		req.ShowNote != nil ||
+		req.ShowEstRemain != nil ||
+		req.LeftMetric != nil ||
+		req.RightMetric != nil ||
+		req.BillPeriod != nil ||
+		req.BillLimit != nil ||
+		req.BillShowExcerpt != nil ||
+		req.BillShowProgress != nil ||
+		req.CalWeekStart != nil ||
+		req.CalShowDailyMin != nil ||
+		req.CalMaxBars != nil ||
+		req.PulseRange != nil ||
+		req.PulseShowCurrent != nil ||
+		req.PulseShowTop != nil
+}
+
+func applyReceiptAutoReqOptions(dst *ReceiptAutoConfig, req receiptAutoPostReq) {
+	if dst == nil {
+		return
+	}
+	if req.Style != nil {
+		dst.Style = normalizeReceiptStyle(*req.Style)
+	} else {
+		dst.Style = normalizeReceiptStyle(dst.Style)
+	}
+	if req.ShowNote != nil {
+		dst.ShowNote = boolPtr(*req.ShowNote)
+	}
+	if req.ShowEstRemain != nil {
+		dst.ShowEstRemain = boolPtr(*req.ShowEstRemain)
+	}
+	if req.LeftMetric != nil {
+		dst.LeftMetric = normalizeReceiptMetric(*req.LeftMetric, "today")
+	}
+	if req.RightMetric != nil {
+		dst.RightMetric = normalizeReceiptMetric(*req.RightMetric, "book")
+	}
+	if req.BillPeriod != nil {
+		dst.BillPeriod = normalizeBillPeriod(*req.BillPeriod)
+	}
+	if req.BillLimit != nil {
+		dst.BillLimit = normalizeBillLimit(*req.BillLimit)
+	}
+	if req.BillShowExcerpt != nil {
+		dst.BillShowExcerpt = boolPtr(*req.BillShowExcerpt)
+	}
+	if req.BillShowProgress != nil {
+		dst.BillShowProgress = boolPtr(*req.BillShowProgress)
+	}
+	if req.CalWeekStart != nil {
+		dst.CalWeekStart = normalizeCalWeekStart(*req.CalWeekStart)
+	}
+	if req.CalShowDailyMin != nil {
+		dst.CalShowDailyMin = boolPtr(*req.CalShowDailyMin)
+	}
+	if req.CalMaxBars != nil {
+		dst.CalMaxBars = normalizeCalMaxBars(*req.CalMaxBars)
+	}
+	if req.PulseRange != nil {
+		dst.PulseRange = normalizePulseRange(*req.PulseRange)
+	}
+	if req.PulseShowCurrent != nil {
+		dst.PulseShowCurrent = boolPtr(*req.PulseShowCurrent)
+	}
+	if req.PulseShowTop != nil {
+		dst.PulseShowTop = boolPtr(*req.PulseShowTop)
+	}
+	if len(req.TemplateData) > 0 {
+		dst.TemplateFont = req.TemplateFont
+		if req.TemplateVersion != nil && *req.TemplateVersion > 0 {
+			dst.TemplateVersion = *req.TemplateVersion
+		} else {
+			dst.TemplateVersion = 1
+		}
+	} else if req.TemplateVersion != nil && *req.TemplateVersion > 0 {
+		dst.TemplateVersion = *req.TemplateVersion
+	}
 }
 
 func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
@@ -1659,9 +2008,71 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 					out.Enabled = b
 					out.HasEnabled = true
 				}
+			case "style":
+				v := strings.TrimSpace(val)
+				out.Style = &v
+			case "templateVersion":
+				if n, nErr := strconv.Atoi(strings.TrimSpace(val)); nErr == nil {
+					out.TemplateVersion = &n
+				}
 			case "showNote":
 				if b, ok := parseReceiptAutoBoolField(val); ok {
 					out.ShowNote = boolPtr(b)
+				}
+			case "showEstRemain":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.ShowEstRemain = boolPtr(b)
+				}
+			case "leftMetric":
+				v := strings.TrimSpace(val)
+				out.LeftMetric = &v
+			case "rightMetric":
+				v := strings.TrimSpace(val)
+				out.RightMetric = &v
+			case "billPeriod":
+				v := strings.TrimSpace(val)
+				out.BillPeriod = &v
+			case "billLimit":
+				if n, nErr := strconv.Atoi(strings.TrimSpace(val)); nErr == nil {
+					out.BillLimit = &n
+				}
+			case "billShowExcerpt":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.BillShowExcerpt = boolPtr(b)
+				}
+			case "billShowProgress":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.BillShowProgress = boolPtr(b)
+				}
+			case "calWeekStart":
+				v := strings.TrimSpace(val)
+				out.CalWeekStart = &v
+			case "calShowDailyMin":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.CalShowDailyMin = boolPtr(b)
+				}
+			case "calMaxBars":
+				if n, nErr := strconv.Atoi(strings.TrimSpace(val)); nErr == nil {
+					out.CalMaxBars = &n
+				}
+			case "pulseRange":
+				v := strings.TrimSpace(val)
+				out.PulseRange = &v
+			case "pulseShowCurrent":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.PulseShowCurrent = boolPtr(b)
+				}
+			case "pulseShowTop":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.PulseShowTop = boolPtr(b)
+				}
+			case "cycleNote":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.CycleNote = b
+				}
+			case "refresh":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.Refresh = b
 				}
 			case "templateFont":
 				out.TemplateFont = strings.TrimSpace(val)
@@ -1675,8 +2086,25 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 	}
 
 	var req struct {
-		Enabled  *bool `json:"enabled"`
-		ShowNote *bool `json:"showNote"`
+		Enabled          *bool   `json:"enabled"`
+		Style            *string `json:"style"`
+		TemplateVersion  *int    `json:"templateVersion"`
+		ShowNote         *bool   `json:"showNote"`
+		ShowEstRemain    *bool   `json:"showEstRemain"`
+		LeftMetric       *string `json:"leftMetric"`
+		RightMetric      *string `json:"rightMetric"`
+		BillPeriod       *string `json:"billPeriod"`
+		BillLimit        *int    `json:"billLimit"`
+		BillShowExcerpt  *bool   `json:"billShowExcerpt"`
+		BillShowProgress *bool   `json:"billShowProgress"`
+		CalWeekStart     *string `json:"calWeekStart"`
+		CalShowDailyMin  *bool   `json:"calShowDailyMin"`
+		CalMaxBars       *int    `json:"calMaxBars"`
+		PulseRange       *string `json:"pulseRange"`
+		PulseShowCurrent *bool   `json:"pulseShowCurrent"`
+		PulseShowTop     *bool   `json:"pulseShowTop"`
+		CycleNote        bool    `json:"cycleNote"`
+		Refresh          bool    `json:"refresh"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
 		return out, errors.New("无效的 JSON 请求体")
@@ -1685,7 +2113,24 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 		out.Enabled = *req.Enabled
 		out.HasEnabled = true
 	}
+	out.Style = req.Style
+	out.TemplateVersion = req.TemplateVersion
 	out.ShowNote = req.ShowNote
+	out.ShowEstRemain = req.ShowEstRemain
+	out.LeftMetric = req.LeftMetric
+	out.RightMetric = req.RightMetric
+	out.BillPeriod = req.BillPeriod
+	out.BillLimit = req.BillLimit
+	out.BillShowExcerpt = req.BillShowExcerpt
+	out.BillShowProgress = req.BillShowProgress
+	out.CalWeekStart = req.CalWeekStart
+	out.CalShowDailyMin = req.CalShowDailyMin
+	out.CalMaxBars = req.CalMaxBars
+	out.PulseRange = req.PulseRange
+	out.PulseShowCurrent = req.PulseShowCurrent
+	out.PulseShowTop = req.PulseShowTop
+	out.CycleNote = req.CycleNote
+	out.Refresh = req.Refresh
 	return out, nil
 }
 
@@ -1776,11 +2221,46 @@ func (a *App) buildOrLoadReceiptBase(tmplPath string, tmplSig fileSig, book Shel
 	return cloneGrayImage(base), W, H, nil
 }
 
-func (a *App) gatherReceiptState(now time.Time) (ShelfBook, string, int64, int64, string, int) {
-	shelf := ReadLegadoShelf(a.root)
-	book := pickCurrentReceiptBookWithProgress(a.root, shelf)
+func (a *App) computeReceiptDataSig(now time.Time) string {
+	stateDir := filepath.Join(a.root, "kindle-legado", "data", "source-state")
+	shelfSig := fileStatSig(filepath.Join(stateDir, "kindle-shelf.json"))
+	rt2Sig := fileStatSig(filepath.Join(stateDir, "reading-time-v2"))
+	rt1Sig := fileStatSig(filepath.Join(stateDir, "reading-time"))
+	ledgerSig := fileStatSig(readingLedgerPath(a.root))
+	_, _, progSig := findNewestProgressBook(a.root)
+	return fmt.Sprintf("%s|%d:%d|%d:%d|%d:%d|%d:%d|%s",
+		now.Format("20060102"),
+		shelfSig.size, shelfSig.modUnixNano,
+		rt2Sig.size, rt2Sig.modUnixNano,
+		rt1Sig.size, rt1Sig.modUnixNano,
+		ledgerSig.size, ledgerSig.modUnixNano,
+		progSig)
+}
 
-	stats, _, _ := a.getMergedReadingStats(now)
+func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBook, ReadingStatsResponse, string, int64, int64, string, int) {
+	dataSig := a.computeReceiptDataSig(now)
+
+	var book ShelfBook
+	var stats ReadingStatsResponse
+	a.receiptAutoMu.Lock()
+	cacheHit := a.receiptStateSig == dataSig && a.receiptStateSig != ""
+	if cacheHit {
+		book = a.receiptStateBook
+		stats = a.receiptStateStats
+	}
+	a.receiptAutoMu.Unlock()
+
+	if !cacheHit {
+		shelf := ReadLegadoShelf(a.root)
+		book = pickCurrentReceiptBookWithProgress(a.root, shelf)
+		stats, _, _ = a.getMergedReadingStats(now)
+
+		a.receiptAutoMu.Lock()
+		a.receiptStateSig = dataSig
+		a.receiptStateBook = book
+		a.receiptStateStats = stats
+		a.receiptAutoMu.Unlock()
+	}
 	todayStr := stats.Today
 	if len(todayStr) != 8 {
 		todayStr = now.Format("20060102")
@@ -1809,11 +2289,38 @@ func (a *App) gatherReceiptState(now time.Time) (ShelfBook, string, int64, int64
 		}
 	}
 
-	// Signature tracks display fields (durations counted in whole minutes so minor second ticks do not churn).
-	sig := fmt.Sprintf("%s|%s|%d|%d|%d|%v|%d|%d",
-		todayStr, book.ID, book.ChapterIndex, book.ChapterTotal, pct, book.Finished, todaySec/60, bookTotalSec/60)
+	style := receiptStyleCurrentBook
+	showNote := true
+	showEst := true
+	leftM, rightM := "today", "book"
+	billP, billL, billEx, billPr := "week", 5, true, true
+	calStart, calDailyMin, calBars := "mon", true, 2
+	pulseR, pulseCur, pulseTop := "16w", true, true
+	if rc != nil {
+		style = normalizeReceiptStyle(rc.Style)
+		showNote = receiptShowNoteEnabled(rc)
+		showEst = receiptShowEstRemainEnabled(rc)
+		leftM = normalizeReceiptMetric(rc.LeftMetric, "today")
+		rightM = normalizeReceiptMetric(rc.RightMetric, "book")
+		billP = normalizeBillPeriod(rc.BillPeriod)
+		billL = normalizeBillLimit(rc.BillLimit)
+		billEx = receiptBillShowExcerptEnabled(rc)
+		billPr = receiptBillShowProgressEnabled(rc)
+		calStart = normalizeCalWeekStart(rc.CalWeekStart)
+		calDailyMin = receiptCalShowDailyMinEnabled(rc)
+		calBars = normalizeCalMaxBars(rc.CalMaxBars)
+		pulseR = normalizePulseRange(rc.PulseRange)
+		pulseCur = receiptPulseShowCurrentEnabled(rc)
+		pulseTop = receiptPulseShowTopEnabled(rc)
+	}
 
-	return book, todayStr, todaySec, bookTotalSec, sig, pct
+	// Signature tracks display fields (durations counted in whole minutes so minor second ticks do not churn).
+	sig := fmt.Sprintf("%s|%s|%d|%d|%d|%v|%d|%d|%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%d|%d|%d|%d",
+		todayStr, book.ID, book.ChapterIndex, book.ChapterTotal, pct, book.Finished, todaySec/60, bookTotalSec/60,
+		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseCur, pulseTop,
+		stats.WeekSec/60, stats.TotalSec/60, stats.CurrentStreak, len(stats.Books))
+
+	return book, stats, todayStr, todaySec, bookTotalSec, sig, pct
 }
 
 func pickReceiptNoteForRender(root, bookID, todayStr string, rc *ReceiptAutoConfig, force, showNote bool) *receiptNotePair {
@@ -1848,188 +2355,248 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 	defer a.receiptRenderMu.Unlock()
 
 	tTotal := time.Now()
-	tmplPath := receiptTemplatePath(a.root)
-	tmplSig := fileStatSig(tmplPath)
-	if !tmplSig.exists {
-		return errors.New("缺少小票模板")
-	}
-
 	cfg := a.getBoxConfig()
 	rc := cfg.ReceiptAuto
+	style := receiptStyleCurrentBook
+	if rc != nil {
+		style = normalizeReceiptStyle(rc.Style)
+	}
 	showNote := receiptShowNoteEnabled(rc)
 
-	book, todayStr, todaySec, bookTotalSec, sig, pct := a.gatherReceiptState(now)
+	book, stats, todayStr, todaySec, bookTotalSec, sig, pct := a.gatherReceiptState(now, rc)
 
 	tFontStart := time.Now()
-	fs, err := a.openReceiptFontSetCached()
+	fs, err := a.openReceiptFontSetShared()
 	if err != nil {
 		return err
 	}
 	defer fs.close()
 	fontMs := time.Since(tFontStart).Milliseconds()
 
-	tBaseStart := time.Now()
-	canvas, W, H, err := a.buildOrLoadReceiptBase(tmplPath, tmplSig, book, fs)
-	if err != nil {
-		return err
-	}
-	baseMs := time.Since(tBaseStart).Milliseconds()
+	var canvas *image.Gray
+	var W, H int
+	var baseMs int64
+	var drawMs int64
+	var noteObj *receiptNotePair
 
-	tDrawStart := time.Now()
-	noteObj := pickReceiptNoteForRender(a.root, book.ID, todayStr, rc, force, showNote)
-
-	s := float64(W) / 1072.0
-	cardX := int(math.Round(float64(W) * 0.016))
-	cardW := W - cardX*2
-	cardTop := int(math.Round(float64(H) * 0.024))
-	cardBottom := int(math.Round(float64(H) * 0.976))
-	cardH := cardBottom - cardTop
-	notchY := int(math.Round(float64(cardTop) + float64(cardH)*0.625))
-	padX := int(math.Round(float64(cardW) * 0.052))
-	innerL := cardX + padX
-	innerR := cardX + cardW - padX
-	innerW := innerR - innerL
-
-	// --- A. Header Dynamic Text ---
-	dateDot := todayStr
-	if len(todayStr) == 8 {
-		dateDot = todayStr[:4] + "." + todayStr[4:6] + "." + todayStr[6:8]
-	}
-	logoY := cardTop + int(math.Round(38.0*s))
-	logoSize := int(math.Round(46.0 * s))
-	fs.drawText(canvas, "NO."+todayStr, innerR, logoY+int(math.Round(31.0*s)), int(math.Round(21.0*s)), 0x1E, true, false, "right")
-
-	titleY := logoY + logoSize + int(math.Round(58.0*s))
-	subY := titleY + int(math.Round(40.0*s))
-	fs.drawText(canvas, "今日阅读轨迹  ·  "+dateDot, innerL, subY, int(math.Round(22.0*s)), 0x2B, true, false, "left")
-
-	headRuleY := subY + int(math.Round(28.0*s))
-
-	// --- B. Progress Zone ---
-	progSubY := notchY - int(math.Round(36.0*s))
-	progBarY := notchY - int(math.Round(66.0*s))
-	progHeadY := notchY - int(math.Round(92.0*s))
-
-	fs.drawText(canvas, fmt.Sprintf("%d%%", pct), innerR, progHeadY, int(math.Round(36.0*s)), 0x0D, true, false, "right")
-
-	fillH := maxInt(6, int(math.Round(9.0*s)))
-	if pct > 0 {
-		fillW := int(math.Round(float64(innerW*pct) / 100.0))
-		if fillW > 0 {
-			fillGrayRect(canvas, innerL, progBarY, fillW, fillH, 0x0D)
+	if style == receiptStyleCurrentBook {
+		tmplPath := receiptTemplatePath(a.root)
+		tmplSig := fileStatSig(tmplPath)
+		if !tmplSig.exists {
+			return errors.New("缺少小票模板")
 		}
-	}
 
-	leftMeta := ""
-	if book.PageMode && book.ChapterTotal > 0 && book.ChapterIndex > 0 {
-		leftMeta = fmt.Sprintf("%d / %d 页", book.ChapterIndex, book.ChapterTotal)
-	} else if book.ChapterTotal > 0 && book.ChapterIndex > 0 {
-		leftMeta = fmt.Sprintf("第 %d / %d 章", book.ChapterIndex, book.ChapterTotal)
-	}
-
-	rightMeta := ""
-	if book.Finished {
-		rightMeta = "已读完"
-	} else if bookTotalSec >= 300 && pct >= 5 && pct < 100 {
-		estRemain := int64(math.Round(float64(bookTotalSec*int64(100-pct)) / float64(pct)))
-		if estRemain > 0 && estRemain < 1000*3600 {
-			rightMeta = "预计剩余 " + fmtCompactDurationGo(estRemain)
+		tBaseStart := time.Now()
+		var baseErr error
+		canvas, W, H, baseErr = a.buildOrLoadReceiptBase(tmplPath, tmplSig, book, fs)
+		if baseErr != nil {
+			return baseErr
 		}
-	}
+		baseMs = time.Since(tBaseStart).Milliseconds()
 
-	metaSize := int(math.Round(19.0 * s))
-	if leftMeta != "" {
-		fs.drawText(canvas, leftMeta, innerL, progSubY, metaSize, 0x4A, true, false, "left")
-	}
-	if rightMeta != "" {
-		fs.drawText(canvas, rightMeta, innerR, progSubY, metaSize, 0x4A, true, false, "right")
-	}
+		tDrawStart := time.Now()
+		noteObj = pickReceiptNoteForRender(a.root, book.ID, todayStr, rc, force, showNote)
 
-	// --- C. Middle Book Block (Right Side Dynamic Details) ---
-	midTop := headRuleY + int(math.Round(30.0*s))
-	midBottom := progHeadY - int(math.Round(52.0*s))
-	availMidH := maxInt(int(math.Round(240.0*s)), midBottom-midTop)
+		s := float64(W) / 1072.0
+		cardX := int(math.Round(float64(W) * 0.016))
+		cardW := W - cardX*2
+		cardTop := int(math.Round(float64(H) * 0.024))
+		cardBottom := int(math.Round(float64(H) * 0.976))
+		cardH := cardBottom - cardTop
+		notchY := int(math.Round(float64(cardTop) + float64(cardH)*0.625))
+		padX := int(math.Round(float64(cardW) * 0.052))
+		innerL := cardX + padX
+		innerR := cardX + cardW - padX
+		innerW := innerR - innerL
 
-	covW := int(math.Round(float64(innerW) * 0.32))
-	covH := int(math.Round(float64(covW) * 1.36))
-	if covH > availMidH {
-		covH = availMidH
-		covW = int(math.Round(float64(covH) / 1.36))
-	}
-	covX := innerL
-	covY := midTop + maxInt(0, int(math.Round(float64(availMidH-covH)/2.0)))
-
-	rightX := covX + covW + int(math.Round(34.0*s))
-	rightW := innerR - rightX
-	rightMaxH := minInt(covH+int(math.Round(10.0*s)), midBottom-covY)
-	rl := layoutRightBookBlockGo(fs, book, noteObj, showNote, rightW, rightMaxH, s)
-
-	rightStartTop := covY + maxInt(0, int(math.Round(float64(covH-rl.totalH)*0.42)))
-	curY := rightStartTop + rl.eyeFontSize
-	fs.drawText(canvas, "当前阅读", rightX, curY, rl.eyeFontSize, 0x33, false, true, "left")
-	curY += int(math.Round(14.0*s)) + rl.titleSize
-
-	for idx, ln := range rl.titleLines {
-		fs.drawText(canvas, ln, rightX, curY+idx*rl.titleLH, rl.titleSize, 0x0D, false, true, "left")
-	}
-	curY += (len(rl.titleLines) - 1) * rl.titleLH
-
-	if rl.authorLine != "" {
-		curY += int(math.Round(34.0 * s))
-		fs.drawText(canvas, rl.authorLine, rightX, curY, rl.authorSize, 0x55, true, false, "left")
-	}
-
-	if len(rl.noteLines) > 0 {
-		curY += int(math.Round(18.0 * s))
-		fillGrayRect(canvas, rightX, curY, int(math.Round(32.0*s)), maxInt(2, int(math.Round(2.5*s))), 0x22)
-		curY += int(math.Round(26.0*s)) + int(math.Round(float64(rl.noteSize)*0.25))
-		for idx, ln := range rl.noteLines {
-			fs.drawText(canvas, ln, rightX, curY+idx*rl.noteLH, rl.noteSize, 0x22, false, false, "left")
+		// --- A. Header Dynamic Text ---
+		dateDot := todayStr
+		if len(todayStr) == 8 {
+			dateDot = todayStr[:4] + "." + todayStr[4:6] + "." + todayStr[6:8]
 		}
-		curY += (len(rl.noteLines) - 1) * rl.noteLH
-		if len(rl.noteExtraLines) > 0 {
-			curY += int(math.Round(8.0 * s))
-			extraSize := int(math.Round(float64(rl.noteSize) * 0.9))
-			for idx, ln := range rl.noteExtraLines {
-				fs.drawText(canvas, ln, rightX, curY+(idx+1)*rl.noteExtraLH-int(math.Round(6.0*s)), extraSize, 0x4A, false, false, "left")
+		logoY := cardTop + int(math.Round(38.0*s))
+		logoSize := int(math.Round(46.0 * s))
+		fs.drawText(canvas, "NO."+todayStr, innerR, logoY+int(math.Round(31.0*s)), int(math.Round(21.0*s)), 0x1E, true, false, "right")
+
+		titleY := logoY + logoSize + int(math.Round(58.0*s))
+		subY := titleY + int(math.Round(40.0*s))
+		fs.drawText(canvas, "今日阅读轨迹  ·  "+dateDot, innerL, subY, int(math.Round(22.0*s)), 0x2B, true, false, "left")
+
+		headRuleY := subY + int(math.Round(28.0*s))
+
+		// --- B. Progress Zone ---
+		progSubY := notchY - int(math.Round(36.0*s))
+		progBarY := notchY - int(math.Round(66.0*s))
+		progHeadY := notchY - int(math.Round(92.0*s))
+
+		fs.drawText(canvas, fmt.Sprintf("%d%%", pct), innerR, progHeadY, int(math.Round(36.0*s)), 0x0D, true, false, "right")
+
+		fillH := maxInt(6, int(math.Round(9.0*s)))
+		if pct > 0 {
+			fillW := int(math.Round(float64(innerW*pct) / 100.0))
+			if fillW > 0 {
+				fillGrayRect(canvas, innerL, progBarY, fillW, fillH, 0x0D)
 			}
 		}
+
+		leftMeta := ""
+		if book.PageMode && book.ChapterTotal > 0 && book.ChapterIndex > 0 {
+			leftMeta = fmt.Sprintf("%d / %d 页", book.ChapterIndex, book.ChapterTotal)
+		} else if book.ChapterTotal > 0 && book.ChapterIndex > 0 {
+			leftMeta = fmt.Sprintf("第 %d / %d 章", book.ChapterIndex, book.ChapterTotal)
+		}
+
+		rightMeta := ""
+		if book.Finished {
+			rightMeta = "已读完"
+		} else if receiptShowEstRemainEnabled(rc) && bookTotalSec >= 300 && pct >= 5 && pct < 100 {
+			estRemain := int64(math.Round(float64(bookTotalSec*int64(100-pct)) / float64(pct)))
+			if estRemain > 0 && estRemain < 1000*3600 {
+				rightMeta = "预计剩余 " + fmtCompactDurationGo(estRemain)
+			}
+		}
+
+		metaSize := int(math.Round(19.0 * s))
+		if leftMeta != "" {
+			fs.drawText(canvas, leftMeta, innerL, progSubY, metaSize, 0x4A, true, false, "left")
+		}
+		if rightMeta != "" {
+			fs.drawText(canvas, rightMeta, innerR, progSubY, metaSize, 0x4A, true, false, "right")
+		}
+
+		// --- C. Middle Book Block (Right Side Dynamic Details) ---
+		midTop := headRuleY + int(math.Round(30.0*s))
+		midBottom := progHeadY - int(math.Round(52.0*s))
+		availMidH := maxInt(int(math.Round(240.0*s)), midBottom-midTop)
+
+		covW := int(math.Round(float64(innerW) * 0.32))
+		covH := int(math.Round(float64(covW) * 1.36))
+		if covH > availMidH {
+			covH = availMidH
+			covW = int(math.Round(float64(covH) / 1.36))
+		}
+		covX := innerL
+		covY := midTop + maxInt(0, int(math.Round(float64(availMidH-covH)/2.0)))
+
+		rightX := covX + covW + int(math.Round(34.0*s))
+		rightW := innerR - rightX
+		rightMaxH := minInt(covH+int(math.Round(10.0*s)), midBottom-covY)
+		rl := layoutRightBookBlockGo(fs, book, noteObj, showNote, rightW, rightMaxH, s)
+
+		rightStartTop := covY + maxInt(0, int(math.Round(float64(covH-rl.totalH)*0.42)))
+		curY := rightStartTop + rl.eyeFontSize
+		fs.drawText(canvas, "当前阅读", rightX, curY, rl.eyeFontSize, 0x33, false, true, "left")
+		curY += int(math.Round(14.0*s)) + rl.titleSize
+
+		for idx, ln := range rl.titleLines {
+			fs.drawText(canvas, ln, rightX, curY+idx*rl.titleLH, rl.titleSize, 0x0D, false, true, "left")
+		}
+		curY += (len(rl.titleLines) - 1) * rl.titleLH
+
+		if rl.authorLine != "" {
+			curY += int(math.Round(34.0 * s))
+			fs.drawText(canvas, rl.authorLine, rightX, curY, rl.authorSize, 0x55, true, false, "left")
+		}
+
+		if len(rl.noteLines) > 0 {
+			curY += int(math.Round(18.0 * s))
+			fillGrayRect(canvas, rightX, curY, int(math.Round(32.0*s)), maxInt(2, int(math.Round(2.5*s))), 0x22)
+			curY += int(math.Round(26.0*s)) + int(math.Round(float64(rl.noteSize)*0.25))
+			for idx, ln := range rl.noteLines {
+				fs.drawText(canvas, ln, rightX, curY+idx*rl.noteLH, rl.noteSize, 0x22, false, false, "left")
+			}
+			curY += (len(rl.noteLines) - 1) * rl.noteLH
+			if len(rl.noteExtraLines) > 0 {
+				curY += int(math.Round(8.0 * s))
+				extraSize := int(math.Round(float64(rl.noteSize) * 0.9))
+				for idx, ln := range rl.noteExtraLines {
+					fs.drawText(canvas, ln, rightX, curY+(idx+1)*rl.noteExtraLH-int(math.Round(6.0*s)), extraSize, 0x4A, false, false, "left")
+				}
+			}
+		}
+
+		// --- E. Today Summary Durations (configurable metrics) ---
+		sumHeadY := notchY + int(math.Round(58.0*s))
+		sumRuleY := sumHeadY + int(math.Round(20.0*s))
+		midX := int(math.Round(float64(cardX) + float64(cardW)/2.0))
+		colTop := sumRuleY + int(math.Round(30.0*s))
+		labelY := colTop + int(math.Round(24.0*s))
+		valY := colTop + int(math.Round(104.0*s))
+		leftMaxW := midX - innerL - int(math.Round(24.0*s))
+		rightColX := midX + int(math.Round(34.0*s))
+		rightMaxW := innerR - rightColX
+
+		leftMetric := "today"
+		rightMetric := "book"
+		if rc != nil {
+			leftMetric = normalizeReceiptMetric(rc.LeftMetric, "today")
+			rightMetric = normalizeReceiptMetric(rc.RightMetric, "book")
+		}
+
+		// Erase legacy v1 baked column labels cleanly before drawing configured labels.
+		if rc == nil || rc.TemplateVersion < 2 {
+			eraseH := int(math.Round(38.0 * s))
+			fillGrayRect(canvas, innerL, colTop, maxInt(10, midX-innerL-int(math.Round(10.0*s))), eraseH, 0xFF)
+			fillGrayRect(canvas, rightColX, colTop, maxInt(10, innerR-rightColX), eraseH, 0xFF)
+		}
+
+		labelPx := int(math.Round(21.0 * s))
+		fs.drawText(canvas, receiptMetricLabel(leftMetric), innerL, labelY, labelPx, 0x33, false, false, "left")
+		fs.drawText(canvas, receiptMetricLabel(rightMetric), rightColX, labelY, labelPx, 0x33, false, false, "left")
+
+		drawReceiptMetricValueGo(canvas, fs, leftMetric, innerL, valY, leftMaxW, s, todaySec, bookTotalSec, stats)
+		drawReceiptMetricValueGo(canvas, fs, rightMetric, rightColX, valY, rightMaxW, s, todaySec, bookTotalSec, stats)
+
+		// --- F. Barcode & Footer ---
+		footTextY := cardBottom - int(math.Round(42.0*s))
+		barcodeH := int(math.Round(76.0 * s))
+		barcodeY := footTextY - int(math.Round(40.0*s)) - barcodeH
+		seed := book.ID
+		if seed == "" {
+			seed = book.Name
+		}
+		if seed == "" {
+			seed = "legado"
+		}
+		drawReceiptBarcodeGo(canvas, innerL, barcodeY, innerW, barcodeH, todayStr+"|"+seed)
+		fs.drawText(canvas, fmt.Sprintf("阅读记录  ·  READING LOG  ·  %s", todayStr), cardX+cardW/2, footTextY, int(math.Round(19.0*s)), 0x33, true, false, "center")
+		drawMs = time.Since(tDrawStart).Milliseconds()
+	} else {
+		if rc != nil && rc.TemplateWidth > 0 && rc.TemplateHeight > 0 {
+			W, H = normalizePortraitSize(rc.TemplateWidth, rc.TemplateHeight)
+		} else {
+			W, H = normalizePortraitSize(detectCalendarScreenSizeFn())
+		}
+		if W < 400 || H < 400 {
+			W, H = 1072, 1448
+		}
+		tDrawStart := time.Now()
+		switch style {
+		case receiptStylePeriodReceipt:
+			canvas = renderPeriodBillGray(a.root, now, W, H, fs, stats, rc)
+		case receiptStyleReadingCalendar:
+			canvas = renderReadingCalendarGray(a.root, now, W, H, fs, stats, rc)
+		default:
+			canvas = renderReadingPulseGray(a.root, now, W, H, fs, book, pct, stats, rc)
+		}
+		drawMs = time.Since(tDrawStart).Milliseconds()
 	}
 
-	// --- E. Today Summary Durations ---
-	sumHeadY := notchY + int(math.Round(58.0*s))
-	sumRuleY := sumHeadY + int(math.Round(20.0*s))
-	midX := int(math.Round(float64(cardX) + float64(cardW)/2.0))
-	colTop := sumRuleY + int(math.Round(30.0*s))
-	valY := colTop + int(math.Round(104.0*s))
-	leftMaxW := midX - innerL - int(math.Round(24.0*s))
-	rightColX := midX + int(math.Round(34.0*s))
-	rightMaxW := innerR - rightColX
-
-	drawReceiptDurationValueGo(canvas, fs, todaySec, innerL, valY, leftMaxW, s)
-	drawReceiptDurationValueGo(canvas, fs, bookTotalSec, rightColX, valY, rightMaxW, s)
-
-	// --- F. Barcode & Footer ---
-	footTextY := cardBottom - int(math.Round(42.0*s))
-	barcodeH := int(math.Round(76.0 * s))
-	barcodeY := footTextY - int(math.Round(40.0*s)) - barcodeH
-	seed := book.ID
-	if seed == "" {
-		seed = book.Name
-	}
-	if seed == "" {
-		seed = "legado"
-	}
-	drawReceiptBarcodeGo(canvas, innerL, barcodeY, innerW, barcodeH, todayStr+"|"+seed)
-	fs.drawText(canvas, fmt.Sprintf("阅读记录  ·  READING LOG  ·  %s", todayStr), cardX+cardW/2, footTextY, int(math.Round(19.0*s)), 0x33, true, false, "center")
-	drawMs := time.Since(tDrawStart).Milliseconds()
-
-	// Atomic write to <root>/kindle-legado/inbox/wallpapers/reading-receipt.png
+	// Encode once in RAM, write atomically, and keep PNG bytes warm for instant preview fetches.
 	tEncodeStart := time.Now()
 	outPath := receiptWallpaperPath(a.root)
-	if err := writeGrayPNGAtomic(outPath, canvas); err != nil {
+	pngBytes, encErr := encodeGrayPNGBytes(canvas)
+	if encErr != nil {
+		return fmt.Errorf("编码阅读小票壁纸失败: %w", encErr)
+	}
+	if err := writeBytesAtomic(outPath, pngBytes, 0o644); err != nil {
 		return fmt.Errorf("写入阅读小票壁纸失败: %w", err)
 	}
+	diskSig := fileStatSig(outPath)
+	a.receiptAutoMu.Lock()
+	a.receiptPNGData = pngBytes
+	a.receiptPNGSig = diskSig
+	a.receiptAutoMu.Unlock()
 	encodeMs := time.Since(tEncodeStart).Milliseconds()
 
 	_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
@@ -2042,12 +2609,14 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 		c.ReceiptAuto.LastRenderedBook = book.ID
 		c.ReceiptAuto.LastRenderedDate = todayStr
 		c.ReceiptAuto.LastSignature = sig
-		if noteObj != nil {
-			c.ReceiptAuto.LastNoteQuote = noteObj.Quote
-			c.ReceiptAuto.LastNoteText = noteObj.Note
-		} else {
-			c.ReceiptAuto.LastNoteQuote = ""
-			c.ReceiptAuto.LastNoteText = ""
+		if style == receiptStyleCurrentBook {
+			if noteObj != nil {
+				c.ReceiptAuto.LastNoteQuote = noteObj.Quote
+				c.ReceiptAuto.LastNoteText = noteObj.Note
+			} else {
+				c.ReceiptAuto.LastNoteQuote = ""
+				c.ReceiptAuto.LastNoteText = ""
+			}
 		}
 		c.ReceiptAuto.LastError = ""
 		return nil
@@ -2056,8 +2625,8 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 	if trigger == "" {
 		trigger = "manual"
 	}
-	msg := fmt.Sprintf("rendered book=%s trigger=%s total=%dms (font=%dms base=%dms draw=%dms encode=%dms)",
-		book.ID, trigger, time.Since(tTotal).Milliseconds(), fontMs, baseMs, drawMs, encodeMs)
+	msg := fmt.Sprintf("rendered style=%s book=%s trigger=%s total=%dms (font=%dms base=%dms draw=%dms encode=%dms)",
+		style, book.ID, trigger, time.Since(tTotal).Milliseconds(), fontMs, baseMs, drawMs, encodeMs)
 	log.Printf("receipt-auto %s", msg)
 	appendReceiptAutoLog(a.root, msg)
 	return nil
@@ -2073,14 +2642,15 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 	if rc == nil || !rc.Enabled {
 		return false, 0, nil
 	}
-	if !fileExists(receiptTemplatePath(a.root)) {
+	style := normalizeReceiptStyle(rc.Style)
+	if style == receiptStyleCurrentBook && !fileExists(receiptTemplatePath(a.root)) {
 		return false, 0, nil
 	}
 	if !isReceiptWallpaperActive(a.root) {
 		return false, 0, nil
 	}
 
-	book, todayStr, todaySec, _, sig, _ := a.gatherReceiptState(now)
+	book, _, todayStr, todaySec, _, sig, _ := a.gatherReceiptState(now, rc)
 	if !force && sig == rc.LastSignature {
 		a.receiptAutoMu.Lock()
 		a.receiptPendingRender = false
@@ -2088,8 +2658,8 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		return false, 0, nil
 	}
 
-	// Midnight 0-min guard: preserve last night's receipt until reading begins or book changes.
-	if !force && rc.LastRenderedDate != "" && todayStr != rc.LastRenderedDate && todaySec < 60 && book.ID == rc.LastRenderedBook {
+	// Midnight 0-min guard for current-book mode: preserve last night's receipt until reading begins or book changes.
+	if style == receiptStyleCurrentBook && !force && rc.LastRenderedDate != "" && todayStr != rc.LastRenderedDate && todaySec < 60 && book.ID == rc.LastRenderedBook {
 		return false, 0, nil
 	}
 

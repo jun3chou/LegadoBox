@@ -84,10 +84,16 @@ type App struct {
 	receiptSerifSig      fileSig
 	receiptSerifFont     *sfnt.Font
 	receiptSerifUsedAt   time.Time
+	receiptFontSet       *receiptFontSet
 	receiptTmplKey       string
 	receiptBaseKey       string
 	receiptWatchSig      string
 	receiptPendingRender bool
+	receiptStateSig      string
+	receiptStateBook     ShelfBook
+	receiptStateStats    ReadingStatsResponse
+	receiptPNGData       []byte
+	receiptPNGSig        fileSig
 
 	calendarAutoMu   sync.Mutex
 	calendarRenderMu sync.Mutex

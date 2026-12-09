@@ -767,7 +767,31 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
             <div class="wp-stage-wrap">
               <div class="wp-stage" id="wpDeviceStage"></div>
-              <div class="wp-device-caption" id="wpDeviceCaption">Kindle</div>
+              <div class="wp-appearance-bar" id="wpAppearanceBar" style="display:none">
+                <div class="wp-swatch-list" id="wpSwatchList" role="radiogroup" aria-label="外壳颜色"></div>
+                <div class="wp-app-sep" id="wpAppearanceSep"></div>
+                <label class="wp-sheen-ctrl" for="wpSheenSlider">
+                  <span class="wp-sheen-lbl">光泽</span>
+                  <input type="range" id="wpSheenSlider" class="wp-sheen-range" min="0" max="100" value="26" oninput="onShowcaseSheenInput(this.value)" onchange="onShowcaseSheenCommit(this.value)">
+                  <span class="wp-sheen-val" id="wpSheenVal">26%</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="wp-receipt-dock" id="wpReceiptDock">
+              <div class="wp-receipt-dock-inner">
+                <div class="wp-filmstrip" id="wpReceiptStyleStrip"></div>
+                <div class="wp-receipt-settings" id="wpReceiptSettingsWrap">
+                  <div class="wp-rs-head">
+                    <div class="wp-rs-title">
+                      <span id="rsCurStyleName">在读小票</span>
+                      <span class="wp-rs-sub" id="rsCurStyleSub"></span>
+                    </div>
+                    <button type="button" class="btn btn-soft btn-xs" id="rsActionBtn" onclick="onReceiptDockQuickAction()">立即刷新</button>
+                  </div>
+                  <div class="wp-rs-list" id="wpReceiptSettingsList"></div>
+                </div>
+              </div>
             </div>
 
             <div class="wp-custom-dock" id="wpCustomDock">
@@ -1163,6 +1187,19 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <button class="btn btn-xs" onclick="closeModal('imgModal')">关闭</button>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- Showcase Screen Zoom Modal -->
+<div class="modal-backdrop" id="wpZoomModal" onclick="if(event.target===this)closeModal('wpZoomModal')">
+  <div class="modal-card wp-zoom-card">
+    <div class="wp-manage-head" style="margin-bottom:10px">
+      <h3 class="modal-title" id="wpZoomTitle" style="margin:0">锁屏高清预览</h3>
+      <button type="button" class="mini-btn" onclick="closeModal('wpZoomModal')" title="关闭">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="wp-zoom-stage" id="wpZoomBody"></div>
   </div>
 </div>
 

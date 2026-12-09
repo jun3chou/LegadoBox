@@ -1917,6 +1917,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 				prevRunMode = "manual"
 			}
 			_ = os.Remove(receiptWallpaperPath(a.root))
+			a.clearCachedReceiptPNG()
 			_ = os.Remove(calendarWallpaperPath(a.root))
 			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
 				if c.ReceiptAuto != nil {
@@ -1961,6 +1962,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		if cfg.Mode == 2 && cfg.Rotate {
 			// Ensure hidden dynamic artifacts never participate in rotation scans.
 			_ = os.Remove(receiptWallpaperPath(a.root))
+			a.clearCachedReceiptPNG()
 			_ = os.Remove(calendarWallpaperPath(a.root))
 		}
 		if cfg.Mode == 2 && !cfg.Rotate {
@@ -2002,6 +2004,9 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if strings.EqualFold(name, receiptWallpaperFileName) {
+			a.clearCachedReceiptPNG()
+		}
 		if fileExists(wallpaperSettingsPath(a.root)) {
 			cfg := readWallpaperSettings(a.root)
 			if cfg.Name != "" && strings.EqualFold(cfg.Name, name) {
@@ -2034,11 +2039,27 @@ func (a *App) handleWallpaperFile(w http.ResponseWriter, r *http.Request) {
 	dir := filepath.Join(a.root, "kindle-legado", "inbox", "wallpapers")
 	name := sanitizeUploadFilename(r.URL.Query().Get("name"))
 	p := filepath.Join(dir, name)
-	if name == "" || !fileExists(p) {
+	if name == "" {
 		http.NotFound(w, r)
 		return
 	}
-	if strings.EqualFold(name, receiptWallpaperFileName) || strings.EqualFold(name, calendarWallpaperFileName) {
+	sig := fileStatSig(p)
+	if !sig.exists {
+		if strings.EqualFold(name, receiptWallpaperFileName) {
+			a.clearCachedReceiptPNG()
+		}
+		http.NotFound(w, r)
+		return
+	}
+	if strings.EqualFold(name, receiptWallpaperFileName) {
+		w.Header().Set("Cache-Control", "no-store")
+		if pngBytes := a.getCachedReceiptPNG(sig); len(pngBytes) > 0 {
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Content-Length", strconv.Itoa(len(pngBytes)))
+			_, _ = w.Write(pngBytes)
+			return
+		}
+	} else if strings.EqualFold(name, calendarWallpaperFileName) {
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	http.ServeFile(w, r, p)
@@ -2062,8 +2083,14 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if !req.HasEnabled {
-			writeJSONError(w, http.StatusBadRequest, "缺少 enabled 参数")
-			return
+			prevCfg := a.getBoxConfig()
+			if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.Enabled && (req.Refresh || req.CycleNote || req.hasOptionPatch()) {
+				req.Enabled = true
+				req.HasEnabled = true
+			} else {
+				writeJSONError(w, http.StatusBadRequest, "缺少 enabled 参数")
+				return
+			}
 		}
 
 		if !req.Enabled {
@@ -2080,6 +2107,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			}
 			wasReceiptActive := isReceiptWallpaperActive(a.root)
 			_ = os.Remove(receiptWallpaperPath(a.root))
+			a.clearCachedReceiptPNG()
 			if wasReceiptActive {
 				restoredWP := resolveRestoredWallpaperSettings(a.root, prevWP)
 				if wErr := writeWallpaperSettings(a.root, restoredWP); wErr != nil {
@@ -2095,9 +2123,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				c.ReceiptAuto.PrevRunMode = ""
 				c.ReceiptAuto.PrevWallpaper = nil
 				c.ReceiptAuto.LastError = ""
-				if req.ShowNote != nil {
-					c.ReceiptAuto.ShowNote = req.ShowNote
-				}
+				applyReceiptAutoReqOptions(c.ReceiptAuto, req)
 				return nil
 			})
 			if err != nil {
@@ -2124,8 +2150,16 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		// Enabling automatic receipt wallpaper updates.
-		prevCfg := a.getBoxConfig()
+		// Enabling or updating automatic receipt wallpaper updates.
+		prevCfg := cloneBoxConfig(a.getBoxConfig())
+		targetStyle := receiptStyleCurrentBook
+		if prevCfg.ReceiptAuto != nil {
+			targetStyle = normalizeReceiptStyle(prevCfg.ReceiptAuto.Style)
+		}
+		if req.Style != nil {
+			targetStyle = normalizeReceiptStyle(*req.Style)
+		}
+
 		tmplW, tmplH := 0, 0
 		if len(req.TemplateData) > 0 {
 			w0, h0, err := validateAndSaveReceiptTemplate(a.root, req.TemplateData)
@@ -2134,7 +2168,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				return
 			}
 			tmplW, tmplH = w0, h0
-		} else {
+		} else if targetStyle == receiptStyleCurrentBook {
 			tmplPath := receiptTemplatePath(a.root)
 			if !fileExists(tmplPath) {
 				writeJSONError(w, http.StatusBadRequest, "请先生成并上传小票模板")
@@ -2145,6 +2179,15 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				tmplH = prevCfg.ReceiptAuto.TemplateHeight
 			} else if w0, h0, decErr := readImageFileDimensions(tmplPath); decErr == nil {
 				tmplW, tmplH = w0, h0
+			}
+		} else {
+			if prevCfg.ReceiptAuto != nil && prevCfg.ReceiptAuto.TemplateWidth > 0 && prevCfg.ReceiptAuto.TemplateHeight > 0 {
+				tmplW = prevCfg.ReceiptAuto.TemplateWidth
+				tmplH = prevCfg.ReceiptAuto.TemplateHeight
+			} else if w0, h0, decErr := readImageFileDimensions(receiptTemplatePath(a.root)); decErr == nil {
+				tmplW, tmplH = w0, h0
+			} else {
+				tmplW, tmplH = normalizePortraitSize(detectCalendarScreenSizeFn())
 			}
 		}
 
@@ -2190,18 +2233,14 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 		a.receiptAutoMu.Unlock()
 
 		_, err = a.updateBoxConfig(func(c *BoxConfig) error {
-			nextShow := boolPtr(true)
-			if req.ShowNote != nil {
-				nextShow = req.ShowNote
-			} else if c.ReceiptAuto != nil && c.ReceiptAuto.ShowNote != nil {
-				nextShow = boolPtr(*c.ReceiptAuto.ShowNote)
-			}
 			var existing ReceiptAutoConfig
 			if c.ReceiptAuto != nil {
 				existing = *c.ReceiptAuto
 			}
+			if existing.ShowNote == nil {
+				existing.ShowNote = boolPtr(true)
+			}
 			existing.Enabled = true
-			existing.ShowNote = nextShow
 			existing.CooldownSec = receiptDefaultCooldown
 			existing.PrevRunMode = prevRunMode
 			existing.PrevWallpaper = prevWP
@@ -2209,9 +2248,8 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				existing.TemplateWidth = tmplW
 				existing.TemplateHeight = tmplH
 			}
-			if len(req.TemplateData) > 0 {
-				existing.TemplateFont = req.TemplateFont
-			}
+			applyReceiptAutoReqOptions(&existing, req)
+			existing.LastSignature = ""
 			existing.LastError = ""
 			c.ReceiptAuto = &existing
 			if c.CalendarAuto != nil {
@@ -2227,29 +2265,12 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
-		if err := a.renderReceiptWallpaperNow(time.Now(), true, "manual"); err != nil {
+		forceRender := req.CycleNote || req.Refresh || len(req.TemplateData) > 0
+		if err := a.renderReceiptWallpaperNow(time.Now(), forceRender, "manual"); err != nil {
 			// Roll back enabled state cleanly if initial wallpaper render fails.
 			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
-				if prevCfg.ReceiptAuto != nil {
-					cp := *prevCfg.ReceiptAuto
-					if prevCfg.ReceiptAuto.ShowNote != nil {
-						v := *prevCfg.ReceiptAuto.ShowNote
-						cp.ShowNote = &v
-					}
-					c.ReceiptAuto = &cp
-				} else {
-					c.ReceiptAuto = nil
-				}
-				if prevCfg.CalendarAuto != nil {
-					cp := *prevCfg.CalendarAuto
-					if prevCfg.CalendarAuto.PrevWallpaper != nil {
-						wp := *prevCfg.CalendarAuto.PrevWallpaper
-						cp.PrevWallpaper = &wp
-					}
-					c.CalendarAuto = &cp
-				} else {
-					c.CalendarAuto = nil
-				}
+				c.ReceiptAuto = prevCfg.ReceiptAuto
+				c.CalendarAuto = prevCfg.CalendarAuto
 				return nil
 			})
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -2464,6 +2485,7 @@ func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request
 		}
 
 		_ = os.Remove(receiptWallpaperPath(a.root))
+		a.clearCachedReceiptPNG()
 		wpCfg := WallpaperSettings{
 			Mode:   2,
 			Rotate: false,
