@@ -1015,6 +1015,73 @@ func TestReceiptAutoStylesAllVariantsRenderGray(t *testing.T) {
 	assertGrayImageNonUniform(t, "pulse-empty", renderReadingPulseGray(root, now, 1072, 1448, fs, ShelfBook{}, 0, emptyStats, &ReceiptAutoConfig{}), 1072, 1448)
 }
 
+func TestPulseHeatmapColumnMonth(t *testing.T) {
+	today := time.Date(2026, 12, 10, 0, 0, 0, 0, time.Local)
+	startMon := time.Date(2026, 8, 24, 0, 0, 0, 0, time.Local)
+	wantTransitions := map[int]time.Month{
+		0:  time.August,
+		1:  time.September,
+		5:  time.October,
+		10: time.November,
+		14: time.December,
+	}
+	var lastMonth time.Month
+	gotTransitions := make(map[int]time.Month)
+	for col := 0; col < 16; col++ {
+		colMon := startMon.AddDate(0, 0, col*7)
+		m := pulseHeatmapColumnMonth(colMon, today)
+		if col == 0 || m != lastMonth {
+			gotTransitions[col] = m
+			lastMonth = m
+		}
+	}
+	if len(gotTransitions) != len(wantTransitions) {
+		t.Fatalf("unexpected transition count: got %v, want %v", gotTransitions, wantTransitions)
+	}
+	for col, wantM := range wantTransitions {
+		if gotTransitions[col] != wantM {
+			t.Fatalf("col %d month transition: got %v, want %v (all=%v)", col, gotTransitions[col], wantM, gotTransitions)
+		}
+	}
+
+	clampCases := []struct {
+		name   string
+		colMon time.Time
+		today  time.Time
+		want   time.Month
+	}{
+		{
+			name:   "month-end Monday does not leak next month",
+			colMon: time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local),
+			today:  time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local),
+			want:   time.November,
+		},
+		{
+			name:   "Dec 1 Tuesday clamps to December",
+			colMon: time.Date(2026, 11, 30, 0, 0, 0, 0, time.Local),
+			today:  time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local),
+			want:   time.December,
+		},
+		{
+			name:   "year-end Wednesday does not leak January",
+			colMon: time.Date(2025, 12, 29, 0, 0, 0, 0, time.Local),
+			today:  time.Date(2025, 12, 31, 0, 0, 0, 0, time.Local),
+			want:   time.December,
+		},
+		{
+			name:   "Jan 1 Thursday reaches January",
+			colMon: time.Date(2025, 12, 29, 0, 0, 0, 0, time.Local),
+			today:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.Local),
+			want:   time.January,
+		},
+	}
+	for _, tc := range clampCases {
+		if got := pulseHeatmapColumnMonth(tc.colMon, tc.today); got != tc.want {
+			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestReceiptAutoConfigCloneIsolation(t *testing.T) {
 	orig := BoxConfig{
 		ReceiptAuto: &ReceiptAutoConfig{

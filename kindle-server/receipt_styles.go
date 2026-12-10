@@ -981,6 +981,17 @@ func selectPulseTopBooks(books []ReadingBookStat, topMode string, limit int) []p
 	return out
 }
 
+// pulseHeatmapColumnMonth returns the calendar month a Mon-Sun heatmap column
+// belongs to by its majority-of-week day (Thursday = Monday + 3 days), clamped
+// to today so future dashed cells in the last column never leak next month early.
+func pulseHeatmapColumnMonth(colMon, today time.Time) time.Month {
+	ref := colMon.AddDate(0, 0, 3)
+	if ref.After(today) {
+		ref = today
+	}
+	return ref.Month()
+}
+
 func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFontSet, book ShelfBook, pct int, stats ReadingStatsResponse, rc *ReceiptAutoConfig) *image.Gray {
 	canvas, g := drawPerforatedPaperCardGray(W, H)
 	s := g.s
@@ -1150,19 +1161,21 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		if wd == 0 {
 			wd = 7
 		}
-		curMon := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -(wd - 1))
+		today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+		curMon := today.AddDate(0, 0, -(wd - 1))
 		startMon := curMon.AddDate(0, 0, -(colsCount-1)*7)
 
 		lastLabelX := -1000
 		lastMonth := time.Month(0)
 		for col := 0; col < colsCount; col++ {
-			colDay := startMon.AddDate(0, 0, col*7)
-			if col == 0 || colDay.Month() != lastMonth {
+			colMon := startMon.AddDate(0, 0, col*7)
+			colMonth := pulseHeatmapColumnMonth(colMon, today)
+			if col == 0 || colMonth != lastMonth {
 				px := gridLeft + col*(cellSize+cellGap)
 				if px-lastLabelX >= int(math.Round(44.0*s)) {
-					fs.drawText(canvas, fmt.Sprintf("%d月", int(colDay.Month())), px, curY, int(math.Round(17.0*s)), 0x66, false, false, "left")
+					fs.drawText(canvas, fmt.Sprintf("%d月", int(colMonth)), px, curY, int(math.Round(17.0*s)), 0x66, false, false, "left")
 					lastLabelX = px
-					lastMonth = colDay.Month()
+					lastMonth = colMonth
 				}
 			}
 		}
