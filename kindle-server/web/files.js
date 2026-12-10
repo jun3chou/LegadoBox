@@ -200,6 +200,10 @@
     loadFilesDir(FM_STATE.path, true);
   }
 
+  function invalidateFilesCache() {
+    FM_STATE.loaded = false;
+  }
+
   async function loadFilesDir(relPath, force) {
     if (typeof S === 'object' && S && !S.authenticated) return;
     const target = relPath === undefined || relPath === null ? FM_STATE.path : String(relPath);
@@ -1029,6 +1033,7 @@
     }
   }
 
+  window.invalidateFilesCache = invalidateFilesCache;
   window.loadFilesDir = loadFilesDir;
   window.saveFilesViewMemory = saveFilesViewMemory;
   window.closeFilesPopovers = closeFilesPopovers;

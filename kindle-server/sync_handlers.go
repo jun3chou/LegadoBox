@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -276,7 +277,7 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
-		data, mtime, exists, err := a.readWebDavLocalFile(relPath)
+		f, info, exists, err := a.openWebDavLocalFile(relPath)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
@@ -285,33 +286,30 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "文件不存在")
 			return
 		}
-		if mtime > 0 {
+		defer f.Close()
+		if mtime := info.ModTime().Unix(); mtime > 0 {
 			w.Header().Set("X-LegadoBox-MTime", strconv.FormatInt(mtime, 10))
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(data)
+		_, _ = io.Copy(w, f)
 	case http.MethodPut:
-		const maxFileBytes = 512 << 20
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxFileBytes+1))
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if len(body) > maxFileBytes {
-			writeJSONError(w, http.StatusRequestEntityTooLarge, "文件过大")
-			return
-		}
 		var mtime int64
 		if ms := strings.TrimSpace(r.URL.Query().Get("mtime")); ms != "" {
 			mtime, _ = strconv.ParseInt(ms, 10, 64)
 		}
-		if err := a.writeWebDavLocalFile(relPath, body, mtime); err != nil {
+		ifNewer := r.URL.Query().Get("ifNewer") == "1"
+		written, err := a.writeWebDavLocalFileFromReader(relPath, r.Body, mtime, ifNewer)
+		if err != nil {
+			if errors.Is(err, errWebDavPayloadTooLarge) {
+				writeJSONError(w, http.StatusRequestEntityTooLarge, "文件过大")
+				return
+			}
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "skipped": !written})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 PUT")
 	}
@@ -856,7 +854,7 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 func (a *App) syncWebDavStoreWithPeer(ctx context.Context, baseURL, peerToken, direction string) (WebDavSyncResult, error) {
 	var res WebDavSyncResult
 	metaClient := &http.Client{Timeout: 15 * time.Second}
-	fileClient := &http.Client{Timeout: 60 * time.Second}
+	fileClient := newWebDavStreamClient(45 * time.Second)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/sync/peer/webdav-manifest", nil)
 	if err != nil {
@@ -961,9 +959,9 @@ func (a *App) syncWebDavStoreWithPeer(ctx context.Context, baseURL, peerToken, d
 			if err != nil {
 				return res, err
 			}
-			data, readErr := io.ReadAll(io.LimitReader(fResp.Body, 512<<20))
-			fResp.Body.Close()
-			if fResp.StatusCode != http.StatusOK || readErr != nil {
+			if fResp.StatusCode != http.StatusOK {
+				_, _ = io.Copy(io.Discard, io.LimitReader(fResp.Body, 4096))
+				fResp.Body.Close()
 				return res, fmt.Errorf("下载 %s 失败 (HTTP %d)", rel, fResp.StatusCode)
 			}
 			mtime := rItem.ModTimeUnix
@@ -972,28 +970,38 @@ func (a *App) syncWebDavStoreWithPeer(ctx context.Context, baseURL, peerToken, d
 					mtime = parsed
 				}
 			}
-			if err := a.writeWebDavLocalFile(rel, data, mtime); err != nil {
-				return res, err
+			_, writeErr := a.writeWebDavLocalFileFromReader(rel, fResp.Body, mtime, false)
+			fResp.Body.Close()
+			if writeErr != nil {
+				return res, writeErr
 			}
 			res.PulledFiles++
 		case "push":
-			data, mtime, exists, err := a.readWebDavLocalFile(rel)
+			f, info, exists, err := a.openWebDavLocalFile(rel)
 			if err != nil {
 				return res, err
 			}
 			if !exists {
 				continue
 			}
+			mtime := info.ModTime().Unix()
 			fURL := baseURL + "/api/sync/peer/webdav-file?path=" + url.QueryEscape(rel)
 			if mtime > 0 {
 				fURL += "&mtime=" + strconv.FormatInt(mtime, 10)
 			}
-			fReq, err := http.NewRequestWithContext(ctx, http.MethodPut, fURL, bytes.NewReader(data))
+			var body io.Reader = f
+			if info.Size() == 0 {
+				body = http.NoBody
+			}
+			fReq, err := http.NewRequestWithContext(ctx, http.MethodPut, fURL, body)
 			if err != nil {
+				_ = f.Close()
 				return res, err
 			}
+			fReq.ContentLength = info.Size()
 			a.setPeerAuthHeaders(fReq, peerToken)
 			fResp, err := fileClient.Do(fReq)
+			_ = f.Close()
 			if err != nil {
 				return res, err
 			}

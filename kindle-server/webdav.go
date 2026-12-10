@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -26,7 +28,27 @@ const (
 	webdavProxyHopHeader = "X-LegadoBox-Proxy-Hop"
 	syncPeerTokenHeader  = "X-LegadoBox-Peer-Token"
 	syncPeerPinHeader    = "X-LegadoBox-Pin"
+	maxWebDavFileBytes   = 512 << 20
 )
+
+var errWebDavPayloadTooLarge = errors.New("payload too large")
+
+func newWebDavStreamClient(responseHeaderTimeout time.Duration) *http.Client {
+	if responseHeaderTimeout <= 0 {
+		responseHeaderTimeout = 45 * time.Second
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   8 * time.Second,
+				KeepAlive: 30 * time.Second,
+			}).DialContext,
+			ResponseHeaderTimeout: responseHeaderTimeout,
+			IdleConnTimeout:       30 * time.Second,
+			MaxIdleConnsPerHost:   4,
+		},
+	}
+}
 
 type webdavETagEntry struct {
 	size        int64
@@ -300,6 +322,50 @@ func matchIfNoneMatch(header, currentETag string, exists bool, strongOnly bool) 
 	return false
 }
 
+func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID string) []DiscoveredPeer {
+	selfID := a.getDeviceID()
+	candidates := make(map[string]DiscoveredPeer)
+	if discovered, err := discoverAppUDPPeersFn(a, a.getDiscoverPort(), 400*time.Millisecond); err == nil {
+		for _, p := range discovered {
+			if p.DeviceID != "" && p.DeviceID != selfID && p.DeviceID != excludeDeviceID {
+				candidates[p.DeviceID] = p
+			}
+		}
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+	for _, kp := range a.listKnownPeers() {
+		if kp.DeviceID == "" || kp.DeviceID == selfID || kp.DeviceID == excludeDeviceID || kp.IP == "" || kp.Port <= 0 {
+			continue
+		}
+		if _, already := candidates[kp.DeviceID]; already {
+			continue
+		}
+		if probed, err := probePeerInfo(probeCtx, kp.IP, kp.Port); err == nil && probed.DeviceID != "" && probed.DeviceID != selfID && probed.DeviceID != excludeDeviceID {
+			candidates[probed.DeviceID] = probed
+		}
+	}
+
+	peers := make([]DiscoveredPeer, 0, len(candidates))
+	for _, p := range candidates {
+		if p.IP == "" || p.Port <= 0 {
+			continue
+		}
+		if p.RequirePin && a.getPeerToken(p.DeviceID) == "" {
+			continue
+		}
+		peers = append(peers, p)
+	}
+	sort.Slice(peers, func(i, j int) bool {
+		if peers[i].WebDavRev != peers[j].WebDavRev {
+			return peers[i].WebDavRev > peers[j].WebDavRev
+		}
+		return peers[i].DeviceID < peers[j].DeviceID
+	})
+	return peers
+}
+
 func (a *App) resolveWebDavProxyTarget(ctx context.Context) (string, string, string) {
 	if !a.isLanSyncEnabled() {
 		return "", "", ""
@@ -322,43 +388,14 @@ func (a *App) resolveWebDavProxyTarget(ctx context.Context) (string, string, str
 
 	selfID := a.getDeviceID()
 	selfRev := a.getWebDavRev()
-
-	candidates := make(map[string]DiscoveredPeer)
-	if discovered, err := discoverAppUDPPeersFn(a, a.getDiscoverPort(), 400*time.Millisecond); err == nil {
-		for _, p := range discovered {
-			if p.DeviceID != "" && p.DeviceID != selfID {
-				candidates[p.DeviceID] = p
-			}
-		}
-	}
-
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	defer cancel()
-	for _, kp := range a.listKnownPeers() {
-		if kp.DeviceID == "" || kp.DeviceID == selfID || kp.IP == "" || kp.Port <= 0 {
-			continue
-		}
-		if _, already := candidates[kp.DeviceID]; already {
-			continue
-		}
-		if probed, err := probePeerInfo(probeCtx, kp.IP, kp.Port); err == nil && probed.DeviceID != selfID {
-			candidates[probed.DeviceID] = probed
-		}
-	}
+	peers := a.discoverOnlineWebDavPeers(ctx, "")
 
 	var chosen *DiscoveredPeer
-	for _, p := range candidates {
-		tok := a.getPeerToken(p.DeviceID)
-		if p.RequirePin && tok == "" {
-			continue
-		}
-		beatsSelf := p.WebDavRev > selfRev || (p.WebDavRev == selfRev && p.DeviceID < selfID)
-		if !beatsSelf {
-			continue
-		}
-		cand := p
-		if chosen == nil || cand.WebDavRev > chosen.WebDavRev || (cand.WebDavRev == chosen.WebDavRev && cand.DeviceID < chosen.DeviceID) {
-			chosen = &cand
+	for i := range peers {
+		p := peers[i]
+		if p.WebDavRev > selfRev || (p.WebDavRev == selfRev && p.DeviceID < selfID) {
+			chosen = &p
+			break
 		}
 	}
 
@@ -403,7 +440,7 @@ func (a *App) proxyWebDavRequest(w http.ResponseWriter, r *http.Request, targetB
 		}
 	}
 
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := newWebDavStreamClient(45 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("webdav proxy to %s failed, falling back to local store: %v", targetBase, err)
@@ -415,6 +452,10 @@ func (a *App) proxyWebDavRequest(w http.ResponseWriter, r *http.Request, targetB
 	if resp.StatusCode == http.StatusUnauthorized {
 		a.clearPeerToken(peerID)
 		a.clearProxyHubCache()
+		return false
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && resp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return false
 	}
 
@@ -448,11 +489,13 @@ func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	triedPeerID := ""
 	if r.Header.Get(webdavProxyHopHeader) == "" {
 		if targetBase, peerToken, peerID := a.resolveWebDavProxyTarget(r.Context()); targetBase != "" {
 			if a.proxyWebDavRequest(w, r, targetBase, peerToken, peerID) {
 				return
 			}
+			triedPeerID = peerID
 		}
 	}
 
@@ -477,7 +520,7 @@ func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
 	case "MKCOL":
 		a.handleWebDavMkcol(w, relPath, absPath)
 	case http.MethodGet, http.MethodHead:
-		a.handleWebDavGet(w, r, relPath, absPath)
+		a.handleWebDavGet(w, r, relPath, absPath, triedPeerID)
 	case http.MethodPut:
 		a.handleWebDavPut(w, r, relPath, absPath)
 	case http.MethodDelete:
@@ -669,9 +712,71 @@ func (a *App) handleWebDavMkcol(w http.ResponseWriter, relPath, absPath string) 
 	w.WriteHeader(http.StatusCreated)
 }
 
-func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, absPath string) {
+func (a *App) fetchWebDavFileFromOnlinePeers(ctx context.Context, relPath, excludePeerID string) bool {
+	peers := a.discoverOnlineWebDavPeers(ctx, excludePeerID)
+	if len(peers) == 0 {
+		return false
+	}
+	client := newWebDavStreamClient(20 * time.Second)
+	for _, p := range peers {
+		if ctx.Err() != nil {
+			return false
+		}
+		targetURL := fmt.Sprintf(
+			"http://%s/api/sync/peer/webdav-file?path=%s",
+			net.JoinHostPort(p.IP, strconv.Itoa(p.Port)),
+			url.QueryEscape(relPath),
+		)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set(webdavProxyHopHeader, "1")
+		a.setPeerAuthHeaders(req, a.getPeerToken(p.DeviceID))
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			a.clearPeerToken(p.DeviceID)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			continue
+		}
+		var mtime int64
+		if mh := strings.TrimSpace(resp.Header.Get("X-LegadoBox-MTime")); mh != "" {
+			if parsed, perr := strconv.ParseInt(mh, 10, 64); perr == nil && parsed > 0 {
+				mtime = parsed
+			}
+		}
+		_, writeErr := a.writeWebDavLocalFileFromReader(relPath, resp.Body, mtime, false)
+		resp.Body.Close()
+		if writeErr == nil {
+			return true
+		}
+		log.Printf("webdav fallback heal %s from %s failed: %v", relPath, p.IP, writeErr)
+	}
+	return false
+}
+
+func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, absPath, excludePeerID string) {
 	a.webdavMu.Lock()
 	info, err := os.Stat(absPath)
+	if err != nil && os.IsNotExist(err) && r.Header.Get(webdavProxyHopHeader) == "" && a.isLanSyncEnabled() && relPath != "" {
+		a.webdavMu.Unlock()
+		if a.fetchWebDavFileFromOnlinePeers(r.Context(), relPath, excludePeerID) {
+			a.webdavMu.Lock()
+			info, err = os.Stat(absPath)
+		} else {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
+	}
 	if err != nil {
 		a.webdavMu.Unlock()
 		if os.IsNotExist(err) {
@@ -726,8 +831,16 @@ func (a *App) handleWebDavPut(w http.ResponseWriter, r *http.Request, relPath, a
 	a.webdavMu.Lock()
 	defer a.webdavMu.Unlock()
 
-	pInfo, err := os.Stat(parent)
-	if err != nil || !pInfo.IsDir() {
+	if pInfo, err := os.Stat(parent); err != nil {
+		if !os.IsNotExist(err) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if mkErr := os.MkdirAll(parent, 0o755); mkErr != nil {
+			http.Error(w, mkErr.Error(), http.StatusInternalServerError)
+			return
+		}
+	} else if !pInfo.IsDir() {
 		http.Error(w, "Parent collection missing", http.StatusConflict)
 		return
 	}
@@ -777,15 +890,14 @@ func (a *App) handleWebDavPut(w http.ResponseWriter, r *http.Request, relPath, a
 		return
 	}
 	h := sha256.New()
-	const maxPutBytes = 512 << 20
-	written, copyErr := io.Copy(io.MultiWriter(tmpFile, h), io.LimitReader(r.Body, maxPutBytes+1))
+	written, copyErr := io.Copy(io.MultiWriter(tmpFile, h), io.LimitReader(r.Body, maxWebDavFileBytes+1))
 	closeErr := tmpFile.Close()
 	if copyErr != nil || closeErr != nil {
 		_ = os.Remove(tmpPath)
 		http.Error(w, "Write failed", http.StatusInternalServerError)
 		return
 	}
-	if written > maxPutBytes {
+	if written > maxWebDavFileBytes {
 		_ = os.Remove(tmpPath)
 		http.Error(w, "Payload too large", http.StatusRequestEntityTooLarge)
 		return
@@ -815,6 +927,144 @@ func (a *App) handleWebDavPut(w http.ResponseWriter, r *http.Request, relPath, a
 		w.WriteHeader(http.StatusNoContent)
 	} else {
 		w.WriteHeader(http.StatusCreated)
+	}
+	if a.isLanSyncEnabled() && relPath != "" {
+		a.scheduleWebDavFileMirror(relPath)
+	}
+}
+
+func (a *App) scheduleWebDavFileMirror(relPath string) {
+	if relPath == "" {
+		return
+	}
+	select {
+	case <-a.shutdownCh:
+		return
+	default:
+	}
+	a.webdavMirrorMu.Lock()
+	if a.webdavMirrorPending == nil {
+		a.webdavMirrorPending = make(map[string]bool)
+	}
+	a.webdavMirrorPending[relPath] = true
+	shouldStart := !a.webdavMirrorRunning
+	if shouldStart {
+		a.webdavMirrorRunning = true
+	}
+	a.webdavMirrorMu.Unlock()
+	if shouldStart {
+		go a.runWebDavMirrorLoop()
+	}
+}
+
+func (a *App) runWebDavMirrorLoop() {
+	for {
+		select {
+		case <-a.shutdownCh:
+			a.webdavMirrorMu.Lock()
+			a.webdavMirrorRunning = false
+			a.webdavMirrorPending = nil
+			a.webdavMirrorMu.Unlock()
+			return
+		default:
+		}
+
+		a.webdavMirrorMu.Lock()
+		var batch []string
+		for p := range a.webdavMirrorPending {
+			batch = append(batch, p)
+		}
+		a.webdavMirrorPending = make(map[string]bool)
+		if len(batch) == 0 {
+			a.webdavMirrorRunning = false
+			a.webdavMirrorMu.Unlock()
+			return
+		}
+		a.webdavMirrorMu.Unlock()
+
+		sort.Strings(batch)
+		for _, relPath := range batch {
+			select {
+			case <-a.shutdownCh:
+				a.webdavMirrorMu.Lock()
+				a.webdavMirrorRunning = false
+				a.webdavMirrorPending = nil
+				a.webdavMirrorMu.Unlock()
+				return
+			default:
+			}
+			a.mirrorWebDavFileToPeers(relPath)
+		}
+	}
+}
+
+func (a *App) mirrorWebDavFileToPeers(relPath string) {
+	if !a.isLanSyncEnabled() || relPath == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-a.shutdownCh:
+			cancel()
+		case <-done:
+		}
+	}()
+	defer close(done)
+
+	peers := a.discoverOnlineWebDavPeers(ctx, "")
+	if len(peers) == 0 {
+		return
+	}
+
+	client := newWebDavStreamClient(30 * time.Second)
+	for _, p := range peers {
+		if ctx.Err() != nil {
+			return
+		}
+		f, info, exists, err := a.openWebDavLocalFile(relPath)
+		if err != nil || !exists {
+			if f != nil {
+				_ = f.Close()
+			}
+			return
+		}
+		targetURL := fmt.Sprintf(
+			"http://%s/api/sync/peer/webdav-file?path=%s&mtime=%d&ifNewer=1",
+			net.JoinHostPort(p.IP, strconv.Itoa(p.Port)),
+			url.QueryEscape(relPath),
+			info.ModTime().Unix(),
+		)
+		var body io.Reader = f
+		if info.Size() == 0 {
+			body = http.NoBody
+		}
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPut, targetURL, body)
+		if reqErr != nil {
+			_ = f.Close()
+			continue
+		}
+		req.ContentLength = info.Size()
+		req.Header.Set(webdavProxyHopHeader, "1")
+		a.setPeerAuthHeaders(req, a.getPeerToken(p.DeviceID))
+
+		resp, doErr := client.Do(req)
+		_ = f.Close()
+		if doErr != nil {
+			log.Printf("webdav mirror %s to %s failed: %v", relPath, p.IP, doErr)
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			a.clearPeerToken(p.DeviceID)
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			log.Printf("webdav mirror %s to %s returned HTTP %d", relPath, p.IP, resp.StatusCode)
+		}
 	}
 }
 
@@ -1172,6 +1422,7 @@ func (a *App) listWebDavManifest() ([]WebDavManifestItem, error) {
 		relSlash := filepath.ToSlash(rel)
 		_, sumHex, err := a.computeStrongETagLocked(relSlash, p, info)
 		if err != nil {
+			log.Printf("webdav manifest skipped %s: %v", relSlash, err)
 			return nil
 		}
 		items = append(items, WebDavManifestItem{
@@ -1191,35 +1442,67 @@ func (a *App) listWebDavManifest() ([]WebDavManifestItem, error) {
 	return items, nil
 }
 
-func (a *App) writeWebDavLocalFile(relPath string, data []byte, modTimeUnix int64) error {
+func (a *App) writeWebDavLocalFileFromReader(relPath string, r io.Reader, modTimeUnix int64, onlyIfNewer bool) (bool, error) {
 	cleanRel, ok := cleanWebDavRelPath("/webdav/" + strings.TrimLeft(relPath, "/"))
 	if !ok || cleanRel == "" {
-		return fmt.Errorf("非法 WebDAV 文件路径: %s", relPath)
+		return false, fmt.Errorf("非法 WebDAV 文件路径: %s", relPath)
 	}
 	store := webdavStoreDir(a.root)
 	absPath := filepath.Join(store, filepath.FromSlash(cleanRel))
+	parent := filepath.Dir(absPath)
 
-	a.webdavMu.Lock()
-	defer a.webdavMu.Unlock()
-
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		return err
+	if onlyIfNewer && modTimeUnix > 0 {
+		a.webdavMu.RLock()
+		if st, err := os.Stat(absPath); err == nil && !st.IsDir() && st.Size() > 0 && st.ModTime().Unix() >= modTimeUnix {
+			a.webdavMu.RUnlock()
+			_, _ = io.Copy(io.Discard, io.LimitReader(r, 64<<10))
+			return false, nil
+		}
+		a.webdavMu.RUnlock()
 	}
-	tmp := absPath + fmt.Sprintf(".lb-put-%d.tmp", time.Now().UnixNano())
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return false, err
+	}
+	tmp := filepath.Join(parent, fmt.Sprintf(".lb-put-%d.tmp", time.Now().UnixNano()))
+	tmpFile, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return false, err
+	}
+	h := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(tmpFile, h), io.LimitReader(r, maxWebDavFileBytes+1))
+	closeErr := tmpFile.Close()
+	if copyErr != nil {
 		_ = os.Remove(tmp)
-		return err
+		return false, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmp)
+		return false, closeErr
+	}
+	if written > maxWebDavFileBytes {
+		_ = os.Remove(tmp)
+		return false, errWebDavPayloadTooLarge
 	}
 	if modTimeUnix > 0 {
 		t := time.Unix(modTimeUnix, 0)
 		_ = os.Chtimes(tmp, t, t)
 	}
+
+	a.webdavMu.Lock()
+	defer a.webdavMu.Unlock()
+
+	if onlyIfNewer && modTimeUnix > 0 {
+		if st, err := os.Stat(absPath); err == nil && !st.IsDir() && st.Size() > 0 && st.ModTime().Unix() >= modTimeUnix {
+			_ = os.Remove(tmp)
+			return false, nil
+		}
+	}
 	if err := os.Rename(tmp, absPath); err != nil {
 		_ = os.Remove(tmp)
-		return err
+		return false, err
 	}
-	sum := sha256.Sum256(data)
-	etag := `"` + hex.EncodeToString(sum[:]) + `"`
+	etag := `"` + hex.EncodeToString(h.Sum(nil)) + `"`
 	if st, err := os.Stat(absPath); err == nil {
 		if a.webdavETagCache == nil {
 			a.webdavETagCache = make(map[string]webdavETagEntry)
@@ -1231,7 +1514,41 @@ func (a *App) writeWebDavLocalFile(relPath string, data []byte, modTimeUnix int6
 		}
 	}
 	a.bumpWebDavRev()
-	return nil
+	return true, nil
+}
+
+func (a *App) writeWebDavLocalFile(relPath string, data []byte, modTimeUnix int64) error {
+	_, err := a.writeWebDavLocalFileFromReader(relPath, bytes.NewReader(data), modTimeUnix, false)
+	return err
+}
+
+func (a *App) openWebDavLocalFile(relPath string) (*os.File, os.FileInfo, bool, error) {
+	cleanRel, ok := cleanWebDavRelPath("/webdav/" + strings.TrimLeft(relPath, "/"))
+	if !ok || cleanRel == "" {
+		return nil, nil, false, fmt.Errorf("非法 WebDAV 文件路径: %s", relPath)
+	}
+	absPath := filepath.Join(webdavStoreDir(a.root), filepath.FromSlash(cleanRel))
+	a.webdavMu.RLock()
+	defer a.webdavMu.RUnlock()
+
+	st, err := os.Stat(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
+	}
+	if st.IsDir() {
+		return nil, nil, false, nil
+	}
+	f, err := os.Open(absPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil, false, nil
+		}
+		return nil, nil, false, err
+	}
+	return f, st, true, nil
 }
 
 func (a *App) readWebDavLocalFile(relPath string) ([]byte, int64, bool, error) {

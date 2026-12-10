@@ -142,6 +142,35 @@ func saveReadingLedger(root string, ledger ReadingLedger) error {
 	return nil
 }
 
+func migrateSelfReadingLedgerDeviceID(root, oldID, newID, serialTail string) {
+	oldID = strings.TrimSpace(oldID)
+	newID = strings.TrimSpace(newID)
+	serialTail = strings.TrimSpace(serialTail)
+	if oldID == "" || newID == "" || oldID == newID || serialTail == "" {
+		return
+	}
+	if _, err := os.Stat(readingLedgerPath(root)); err != nil {
+		return
+	}
+	ledger := loadReadingLedger(root)
+	oldDev, ok := ledger.Devices[oldID]
+	if !ok || oldDev == nil || ledger.Devices[newID] != nil {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(oldDev.SerialTail), serialTail) {
+		return
+	}
+	oldDev.DeviceID = newID
+	ledger.Devices[newID] = oldDev
+	delete(ledger.Devices, oldID)
+	ledger.Revision++
+	if err := saveReadingLedger(root, ledger); err != nil {
+		log.Printf("[sync] 迁移本机阅读账本 deviceId (%s -> %s) 失败: %v", oldID, newID, err)
+		return
+	}
+	log.Printf("[sync] 已将本机阅读账本记录从 %s 迁移至 %s (尾号 %s)", oldID, newID, serialTail)
+}
+
 func buildShelfBookKeyMaps(root string) (idToCanon map[string]string, canonToID map[string]string, idToName map[string]string) {
 	idToCanon = make(map[string]string)
 	canonToID = make(map[string]string)

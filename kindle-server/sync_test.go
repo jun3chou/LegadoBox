@@ -265,6 +265,7 @@ func TestWebDavLANProxyAndLoopPrevention(t *testing.T) {
 	_ = hubApp.writeWebDavLocalFile("seed.txt", []byte("seed"), time.Now().Unix())
 	hubTS := httptest.NewServer(hubApp.routes())
 	defer hubTS.Close()
+	defer hubApp.triggerShutdown()
 
 	hubURL, _ := url.Parse(hubTS.URL)
 	hubPort, _ := strconv.Atoi(hubURL.Port())
@@ -282,6 +283,7 @@ func TestWebDavLANProxyAndLoopPrevention(t *testing.T) {
 	})
 	nodeTS := httptest.NewServer(nodeApp.routes())
 	defer nodeTS.Close()
+	defer nodeApp.triggerShutdown()
 
 	// Normal PUT to Node auto-proxies to Hub (since Hub has higher WebDavRev).
 	req, _ := http.NewRequest(http.MethodPut, nodeTS.URL+"/webdav/test.txt", strings.NewReader("hello-hub"))
@@ -1375,4 +1377,344 @@ func TestMergeReadingLedgerDevicesMergesYearly(t *testing.T) {
 	if bailu == nil || bailu.Yearly["2026"] != 2000 {
 		t.Fatalf("unexpected copied bailu yearly: %+v", bailu)
 	}
+}
+
+func TestWebDavGet404CrossPeerFallbackAndLocalHeal(t *testing.T) {
+	origDiscover := discoverLANPeersFn
+	discoverLANPeersFn = func(_ int, _ string, _ time.Duration) ([]DiscoveredPeer, error) {
+		return nil, nil
+	}
+	defer func() { discoverLANPeersFn = origDiscover }()
+
+	origSerial := deviceSerialFn
+	defer func() { deviceSerialFn = origSerial }()
+
+	rootA := t.TempDir()
+	deviceSerialFn = func() string { return "WEBDAV_HEAL_AAAA" }
+	appA := newTestAppNoPin(rootA, 0, "daemon", "KindleA", 0)
+	t.Cleanup(appA.triggerShutdown)
+	_ = appA.writeWebDavLocalFile("kindle-legado/legado/files_v1/book4.mobi", []byte("mobi-book-4-payload"), time.Now().Unix()-120)
+	_ = appA.writeWebDavLocalFile("kindle-legado/legado/files_v1/book5.mobi", []byte("mobi-book-5-payload"), time.Now().Unix()-120)
+	tsA := httptest.NewServer(appA.routes())
+	defer tsA.Close()
+	uA, _ := url.Parse(tsA.URL)
+	pA, _ := strconv.Atoi(uA.Port())
+	appA.port = pA
+
+	rootB := t.TempDir()
+	deviceSerialFn = func() string { return "WEBDAV_HEAL_BBBB" }
+	appB := newTestAppNoPin(rootB, 0, "daemon", "KindleB", 0)
+	t.Cleanup(appB.triggerShutdown)
+	// Give Kindle B a higher WebDavRev without book4.mobi or book5.mobi (split-brain Hub scenario).
+	_ = appB.writeWebDavLocalFile("kindle-legado/legado/shelf_data_v1.json", []byte(`{"rev":98}`), time.Now().Unix())
+	_ = appB.writeWebDavLocalFile("kindle-legado/legado/library_v1.json", []byte(`{"rev":99}`), time.Now().Unix()+60)
+	_ = appB.writeWebDavLocalFile("kindle-legado/legado/rev_bump.txt", []byte("bump"), time.Now().Unix())
+	if appB.getWebDavRev() <= appA.getWebDavRev() {
+		t.Fatalf("expected appB WebDavRev (%d) > appA WebDavRev (%d)", appB.getWebDavRev(), appA.getWebDavRev())
+	}
+	tsB := httptest.NewServer(appB.routes())
+	defer tsB.Close()
+	uB, _ := url.Parse(tsB.URL)
+	pB, _ := strconv.Atoi(uB.Port())
+	appB.port = pB
+
+	_, _ = appA.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.LanSyncEnabled = true
+		cfg.KnownPeers = []KnownPeer{{DeviceID: appB.getDeviceID(), IP: uB.Hostname(), Port: pB}}
+		return nil
+	})
+	_, _ = appB.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.LanSyncEnabled = true
+		cfg.KnownPeers = []KnownPeer{{DeviceID: appA.getDeviceID(), IP: uA.Hostname(), Port: pA}}
+		return nil
+	})
+
+	// 1. Kindle B lacks book4.mobi locally -> fetches from online Kindle A, returns 200 with ETag, and heals locally.
+	respB, err := http.Get(tsB.URL + "/webdav/kindle-legado/legado/files_v1/book4.mobi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyB, _ := io.ReadAll(respB.Body)
+	respB.Body.Close()
+	if respB.StatusCode != http.StatusOK || string(bodyB) != "mobi-book-4-payload" || respB.Header.Get("ETag") == "" {
+		t.Fatalf("expected 200 healed book4.mobi from Kindle A, got status=%d etag=%q body=%q", respB.StatusCode, respB.Header.Get("ETag"), string(bodyB))
+	}
+	if healed, _, exists, _ := appB.readWebDavLocalFile("kindle-legado/legado/files_v1/book4.mobi"); !exists || string(healed) != "mobi-book-4-payload" {
+		t.Fatalf("expected book4.mobi cached locally on Kindle B, exists=%v body=%q", exists, string(healed))
+	}
+
+	// 2. Kindle A proxies GET book5.mobi to Hub Kindle B (which 404s) -> falls back to Kindle A's local copy.
+	respA, err := http.Get(tsA.URL + "/webdav/kindle-legado/legado/files_v1/book5.mobi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyA, _ := io.ReadAll(respA.Body)
+	respA.Body.Close()
+	if respA.StatusCode != http.StatusOK || string(bodyA) != "mobi-book-5-payload" {
+		t.Fatalf("expected 200 local fallback for book5.mobi on Kindle A after Hub 404, got status=%d body=%q", respA.StatusCode, string(bodyA))
+	}
+}
+
+func TestWebDavPutAutoMirrorsToOnlinePeerAndIfNewerGuard(t *testing.T) {
+	origDiscover := discoverLANPeersFn
+	discoverLANPeersFn = func(_ int, _ string, _ time.Duration) ([]DiscoveredPeer, error) {
+		return nil, nil
+	}
+	defer func() { discoverLANPeersFn = origDiscover }()
+
+	origSerial := deviceSerialFn
+	defer func() { deviceSerialFn = origSerial }()
+
+	rootA := t.TempDir()
+	deviceSerialFn = func() string { return "WEBDAV_MIRROR_AAAA" }
+	appA := newTestAppNoPin(rootA, 0, "daemon", "KindleA", 0)
+	t.Cleanup(appA.triggerShutdown)
+	tsA := httptest.NewServer(appA.routes())
+	defer tsA.Close()
+	uA, _ := url.Parse(tsA.URL)
+	pA, _ := strconv.Atoi(uA.Port())
+	appA.port = pA
+
+	rootB := t.TempDir()
+	deviceSerialFn = func() string { return "WEBDAV_MIRROR_BBBB" }
+	appB := newTestAppNoPin(rootB, 0, "daemon", "KindleB", 0)
+	t.Cleanup(appB.triggerShutdown)
+	tsB := httptest.NewServer(appB.routes())
+	defer tsB.Close()
+	uB, _ := url.Parse(tsB.URL)
+	pB, _ := strconv.Atoi(uB.Port())
+	appB.port = pB
+
+	_, _ = appA.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.LanSyncEnabled = true
+		cfg.KnownPeers = []KnownPeer{{DeviceID: appB.getDeviceID(), IP: uB.Hostname(), Port: pB}}
+		return nil
+	})
+	_, _ = appB.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.LanSyncEnabled = true
+		cfg.KnownPeers = []KnownPeer{{DeviceID: appA.getDeviceID(), IP: uA.Hostname(), Port: pA}}
+		return nil
+	})
+
+	// Make Kindle A have slightly higher WebDavRev so PUT goes to A and mirrors to B.
+	_ = appA.writeWebDavLocalFile("kindle-legado/legado/seed.txt", []byte("seed"), time.Now().Unix()+10)
+
+	putReq, _ := http.NewRequest(http.MethodPut, tsA.URL+"/webdav/kindle-legado/legado/files_v1/auto.mobi", strings.NewReader("auto-mirrored-mobi"))
+	putResp, err := http.DefaultClient.Do(putReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 on PUT auto.mobi, got %d", putResp.StatusCode)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	var mirrored []byte
+	var exists bool
+	for time.Now().Before(deadline) {
+		mirrored, _, exists, _ = appB.readWebDavLocalFile("kindle-legado/legado/files_v1/auto.mobi")
+		if exists {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !exists || string(mirrored) != "auto-mirrored-mobi" {
+		t.Fatalf("expected auto.mobi asynchronously mirrored to Kindle B, exists=%v body=%q", exists, string(mirrored))
+	}
+
+	// ifNewer=1 guard must not overwrite newer local file with older payload.
+	newerTime := time.Now().Unix() + 100
+	_ = appB.writeWebDavLocalFile("kindle-legado/legado/library_v1.json", []byte(`{"version":"newer"}`), newerTime)
+
+	staleURL := fmt.Sprintf("%s/api/sync/peer/webdav-file?path=%s&mtime=%d&ifNewer=1",
+		tsB.URL, url.QueryEscape("kindle-legado/legado/library_v1.json"), newerTime-50)
+	staleReq, _ := http.NewRequest(http.MethodPut, staleURL, strings.NewReader(`{"version":"stale"}`))
+	staleResp, err := http.DefaultClient.Do(staleReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var staleRes struct {
+		OK      bool `json:"ok"`
+		Skipped bool `json:"skipped"`
+	}
+	_ = json.NewDecoder(staleResp.Body).Decode(&staleRes)
+	staleResp.Body.Close()
+	if staleResp.StatusCode != http.StatusOK || !staleRes.OK || !staleRes.Skipped {
+		t.Fatalf("expected 200 ok skipped=true on stale ifNewer=1 PUT, got status=%d %+v", staleResp.StatusCode, staleRes)
+	}
+	cur, _, _, _ := appB.readWebDavLocalFile("kindle-legado/legado/library_v1.json")
+	if string(cur) != `{"version":"newer"}` {
+		t.Fatalf("expected newer library_v1.json preserved, got %q", string(cur))
+	}
+}
+
+func TestWebDavPutAutoCreatesMissingParentDir(t *testing.T) {
+	origDiscover := discoverLANPeersFn
+	discoverLANPeersFn = func(_ int, _ string, _ time.Duration) ([]DiscoveredPeer, error) {
+		return nil, nil
+	}
+	defer func() { discoverLANPeersFn = origDiscover }()
+
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", time.Hour)
+	t.Cleanup(app.triggerShutdown)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodPut, ts.URL+"/webdav/kindle-legado/legado/files_v1/direct.azw3", strings.NewReader("direct-azw3"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 when PUT creates missing parent dirs, got %d", resp.StatusCode)
+	}
+	got, _, exists, _ := app.readWebDavLocalFile("kindle-legado/legado/files_v1/direct.azw3")
+	if !exists || string(got) != "direct-azw3" {
+		t.Fatalf("expected direct.azw3 written, exists=%v body=%q", exists, string(got))
+	}
+}
+
+func TestEnsureBoxIdentitySelfHealsCopiedConfigAndMigratesOwnLedger(t *testing.T) {
+	t.Run("heals mismatched deviceId, cleans self peer entries, and migrates own ledger", func(t *testing.T) {
+		root := t.TempDir()
+		serial := "G090TEST000008PQ"
+		expectedID := generateDeviceID(serial)
+
+		origSerial := deviceSerialFn
+		deviceSerialFn = func() string { return serial }
+		defer func() { deviceSerialFn = origSerial }()
+
+		cfg := BoxConfig{
+			RequirePin:     boolPtr(false),
+			LanSyncEnabled: true,
+			DeviceID:       "kl-copied-from-a",
+			TrustedPeers: map[string]string{
+				expectedID:      "self-stale-tok",
+				"kl-peer-other": "other-tok",
+			},
+			KnownPeers: []KnownPeer{
+				{DeviceID: expectedID, IP: "192.168.0.105", Port: 9527},
+				{DeviceID: "kl-peer-other", IP: "192.168.0.200", Port: 9527, PeerToken: "p-tok"},
+			},
+		}
+		if err := saveBoxConfig(root, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		ledger := ReadingLedger{
+			Version:  1,
+			Revision: 5,
+			Devices: map[string]*DeviceReadingContrib{
+				"kl-copied-from-a": {
+					DeviceID:   "kl-copied-from-a",
+					SerialTail: "08PQ",
+					Daily:      map[string]int64{"20261210": 1800},
+					Books:      make(map[string]*BookTimeContrib),
+				},
+			},
+		}
+		if err := saveReadingLedger(root, ledger); err != nil {
+			t.Fatal(err)
+		}
+
+		app := NewApp(root, 9527, "manual", "Kindle", time.Hour)
+		t.Cleanup(app.triggerShutdown)
+
+		if app.getDeviceID() != expectedID {
+			t.Fatalf("expected self-healed deviceId %q, got %q", expectedID, app.getDeviceID())
+		}
+		saved := loadBoxConfig(root)
+		if saved.DeviceID != expectedID {
+			t.Fatalf("expected persisted deviceId %q, got %q", expectedID, saved.DeviceID)
+		}
+		if len(saved.KnownPeers) != 1 || saved.KnownPeers[0].DeviceID != "kl-peer-other" {
+			t.Fatalf("expected self peer removed and kl-peer-other kept, got %+v", saved.KnownPeers)
+		}
+		if _, hasSelf := saved.TrustedPeers[expectedID]; hasSelf {
+			t.Fatalf("expected self TrustedPeers entry cleaned, got %+v", saved.TrustedPeers)
+		}
+		if saved.TrustedPeers["kl-peer-other"] != "other-tok" {
+			t.Fatalf("expected kl-peer-other token preserved, got %+v", saved.TrustedPeers)
+		}
+
+		migrated := loadReadingLedger(root)
+		if _, oldExists := migrated.Devices["kl-copied-from-a"]; oldExists {
+			t.Fatalf("expected old self deviceId removed from ledger, got %+v", migrated.Devices)
+		}
+		own := migrated.Devices[expectedID]
+		if own == nil || own.DeviceID != expectedID || own.Daily["20261210"] != 1800 {
+			t.Fatalf("expected migrated own ledger entry under %q with 1800s, got %+v", expectedID, own)
+		}
+	})
+
+	t.Run("does not rename copied remote ledger entry with different serialTail", func(t *testing.T) {
+		root := t.TempDir()
+		serial := "G090TEST00009999"
+		expectedID := generateDeviceID(serial)
+
+		origSerial := deviceSerialFn
+		deviceSerialFn = func() string { return serial }
+		defer func() { deviceSerialFn = origSerial }()
+
+		if err := saveBoxConfig(root, BoxConfig{
+			RequirePin: boolPtr(false),
+			DeviceID:   "kl-copied-from-a",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveReadingLedger(root, ReadingLedger{
+			Version:  1,
+			Revision: 3,
+			Devices: map[string]*DeviceReadingContrib{
+				"kl-copied-from-a": {
+					DeviceID:   "kl-copied-from-a",
+					SerialTail: "0C0C",
+					Daily:      map[string]int64{"20261210": 600},
+					Books:      make(map[string]*BookTimeContrib),
+				},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		app := NewApp(root, 9527, "manual", "Kindle", time.Hour)
+		t.Cleanup(app.triggerShutdown)
+
+		if app.getDeviceID() != expectedID {
+			t.Fatalf("expected deviceId %q, got %q", expectedID, app.getDeviceID())
+		}
+		gotLedger := loadReadingLedger(root)
+		remote := gotLedger.Devices["kl-copied-from-a"]
+		if remote == nil || remote.SerialTail != "0C0C" || remote.Daily["20261210"] != 600 {
+			t.Fatalf("expected remote device ledger kl-copied-from-a preserved, got %+v", gotLedger.Devices)
+		}
+	})
+
+	t.Run("preserves existing deviceId when hardware serial is unavailable", func(t *testing.T) {
+		root := t.TempDir()
+		origSerial := deviceSerialFn
+		deviceSerialFn = func() string { return "" }
+		defer func() { deviceSerialFn = origSerial }()
+
+		if err := saveBoxConfig(root, BoxConfig{
+			RequirePin: boolPtr(false),
+			DeviceID:   "kl-keep-manual-1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		app := NewApp(root, 9527, "manual", "Kindle", time.Hour)
+		t.Cleanup(app.triggerShutdown)
+
+		if app.getDeviceID() != "kl-keep-manual-1" {
+			t.Fatalf("expected manual deviceId preserved, got %q", app.getDeviceID())
+		}
+		saved := loadBoxConfig(root)
+		if saved.DeviceID != "kl-keep-manual-1" {
+			t.Fatalf("expected persisted deviceId kl-keep-manual-1, got %q", saved.DeviceID)
+		}
+	})
 }

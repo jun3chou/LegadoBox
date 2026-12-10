@@ -373,7 +373,7 @@ func platformDeviceSerial() string {
 	}
 	if b, err := os.ReadFile("/sys/class/net/wlan0/address"); err == nil {
 		mac := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(string(b)), ":", ""))
-		if mac != "" {
+		if mac != "" && mac != "000000000000" {
 			return "MAC" + mac
 		}
 	}

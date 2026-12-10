@@ -63,6 +63,9 @@ type App struct {
 	activeProxyHubMu    sync.Mutex
 	activeProxyHubURL   string
 	activeProxyHubUntil time.Time
+	webdavMirrorMu      sync.Mutex
+	webdavMirrorPending map[string]bool
+	webdavMirrorRunning bool
 
 	readingMu          sync.Mutex
 	legadoCtrlMu       sync.Mutex

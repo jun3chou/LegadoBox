@@ -5293,6 +5293,7 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
       ? `${okList[0].deviceName}：${okList[0].summary}`
       : `已同步 ${d.syncedPeers} 台 Kindle`;
     toast(msg, 'ok');
+    if (typeof invalidateFilesCache === 'function') invalidateFilesCache();
     await Promise.all([refreshStatus(), loadReadingStats(true), loadSyncPanel()]);
   } catch (e) {
     toast(e.message, 'err');

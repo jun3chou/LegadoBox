@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -263,18 +264,53 @@ func generateDeviceID(serial string) string {
 func ensureBoxIdentity(root string) (BoxConfig, string, error) {
 	cfg := loadBoxConfig(root)
 	serial := strings.TrimSpace(deviceSerialFn())
+	oldID := strings.TrimSpace(cfg.DeviceID)
 	dirty := false
 
-	if strings.TrimSpace(cfg.DeviceID) == "" {
-		cfg.DeviceID = generateDeviceID(serial)
+	if serial != "" {
+		expected := generateDeviceID(serial)
+		if oldID != expected {
+			if oldID != "" {
+				log.Printf("[sync] 检测到本机 deviceId(%s) 与当前硬件序列号不匹配，已自动修正为 %s (尾号 %s)", oldID, expected, deviceSerialTail(serial, expected))
+			}
+			cfg.DeviceID = expected
+			dirty = true
+		}
+	} else if oldID == "" {
+		cfg.DeviceID = generateDeviceID("")
 		dirty = true
 	}
-	if dirty {
-		if err := saveBoxConfig(root, cfg); err != nil {
-			return cfg, deviceSerialTail(serial, cfg.DeviceID), err
+
+	if cfg.DeviceID != "" {
+		if len(cfg.KnownPeers) > 0 {
+			kept := make([]KnownPeer, 0, len(cfg.KnownPeers))
+			for _, p := range cfg.KnownPeers {
+				if strings.TrimSpace(p.DeviceID) == cfg.DeviceID {
+					dirty = true
+					continue
+				}
+				kept = append(kept, p)
+			}
+			if len(kept) != len(cfg.KnownPeers) {
+				cfg.KnownPeers = kept
+			}
+		}
+		if _, ok := cfg.TrustedPeers[cfg.DeviceID]; ok {
+			delete(cfg.TrustedPeers, cfg.DeviceID)
+			dirty = true
 		}
 	}
-	return cfg, deviceSerialTail(serial, cfg.DeviceID), nil
+
+	tail := deviceSerialTail(serial, cfg.DeviceID)
+	if dirty {
+		if err := saveBoxConfig(root, cfg); err != nil {
+			return cfg, tail, err
+		}
+	}
+	if oldID != "" && oldID != cfg.DeviceID {
+		migrateSelfReadingLedgerDeviceID(root, oldID, cfg.DeviceID, tail)
+	}
+	return cfg, tail, nil
 }
 
 func (a *App) initSyncState() {
