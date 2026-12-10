@@ -1097,6 +1097,7 @@ func (a *App) watchSyncLifecycle() {
 				_, _ = a.FlushPendingReadingTime()
 				_, _ = a.RepairReadingTimeV2IfNeeded()
 				a.invalidateStatusCache()
+				go a.autoImportInboxOnLegadoExit()
 			} else if !curRunning && a.isPendingReadingFlush() {
 				_, _ = a.FlushPendingReadingTime()
 			}

@@ -41,9 +41,13 @@ func postSearchJSON(t *testing.T, url string, body any) (int, map[string]any) {
 func TestSearchSourcesEndpoint(t *testing.T) {
 	origWorker := runWorkerOpFn
 	origRunning := isLegadoRunningFn
+	origMem := liveMemAvailableBytesFn
+	origBusy := liveLegadoImportBusyFn
 	defer func() {
 		runWorkerOpFn = origWorker
 		isLegadoRunningFn = origRunning
+		liveMemAvailableBytesFn = origMem
+		liveLegadoImportBusyFn = origBusy
 	}()
 
 	root := t.TempDir()
@@ -51,20 +55,58 @@ func TestSearchSourcesEndpoint(t *testing.T) {
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
-	// 1. Locked when kindle-legado is running
+	// 1a. Blocked by Guardrail 1 (low_memory) when kindle-legado is running
 	isLegadoRunningFn = func() bool { return true }
+	liveLegadoImportBusyFn = func(string) (bool, string) { return false, "" }
+	liveMemAvailableBytesFn = func() (uint64, bool) { return 32 << 20, true }
 	resp, err := http.Get(ts.URL + "/api/search/sources")
 	if err != nil {
-		t.Fatalf("GET /api/search/sources: %v", err)
+		t.Fatalf("GET /api/search/sources (low_memory): %v", err)
 	}
 	var lockedBody map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&lockedBody)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusConflict || lockedBody["code"] != "legado_running" {
-		t.Fatalf("expected 409 legado_running, got status=%d body=%v", resp.StatusCode, lockedBody)
+	if resp.StatusCode != http.StatusConflict || lockedBody["code"] != "low_memory" {
+		t.Fatalf("expected 409 low_memory, got status=%d body=%v", resp.StatusCode, lockedBody)
 	}
 
-	// 2. Array response + enabled-first sorting
+	// 1b. Blocked by Guardrail 2 (legado_import_busy) when kindle-legado is running
+	liveMemAvailableBytesFn = func() (uint64, bool) { return 256 << 20, true }
+	liveLegadoImportBusyFn = func(string) (bool, string) { return true, "开源阅读正在进行内置 Wi-Fi 传书" }
+	respBusy, err := http.Get(ts.URL + "/api/search/sources")
+	if err != nil {
+		t.Fatalf("GET /api/search/sources (busy): %v", err)
+	}
+	var busyBody map[string]any
+	_ = json.NewDecoder(respBusy.Body).Decode(&busyBody)
+	respBusy.Body.Close()
+	if respBusy.StatusCode != http.StatusConflict || busyBody["code"] != "legado_import_busy" {
+		t.Fatalf("expected 409 legado_import_busy, got status=%d body=%v", respBusy.StatusCode, busyBody)
+	}
+
+	// 1c. Allowed when kindle-legado is running and guardrails pass
+	liveLegadoImportBusyFn = func(string) (bool, string) { return false, "" }
+	liveMemAvailableBytesFn = func() (uint64, bool) { return 128 << 20, true }
+	runWorkerOpFn = func(_ context.Context, gotRoot string, req any, _ time.Duration) ([]byte, []byte, error) {
+		if gotRoot != root {
+			t.Fatalf("unexpected root %q", gotRoot)
+		}
+		m, _ := req.(map[string]any)
+		if m["op"] != "sources" {
+			t.Fatalf("expected op=sources, got %v", m)
+		}
+		return []byte("diag log line\n" + `{"ok":true,"result":[{"source":"s2","name":"Beta","enabled":false,"url":"https://b.test"},{"source":"s3","name":"Zeta","enabled":true,"url":"https://z.test"},{"source":"s1","name":"Alpha","enabled":true,"url":"https://a.test"}]}` + "\n"), nil, nil
+	}
+	respLive, err := http.Get(ts.URL + "/api/search/sources")
+	if err != nil {
+		t.Fatalf("GET /api/search/sources (live): %v", err)
+	}
+	respLive.Body.Close()
+	if respLive.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK when running with clear guardrails, got %d", respLive.StatusCode)
+	}
+
+	// 2. Array response + enabled-first sorting (not running)
 	isLegadoRunningFn = func() bool { return false }
 	runWorkerOpFn = func(_ context.Context, gotRoot string, req any, _ time.Duration) ([]byte, []byte, error) {
 		if gotRoot != root {
@@ -389,7 +431,7 @@ func TestBookSearchAssetsAndUIWiring(t *testing.T) {
 	if versionedPath == "" {
 		t.Fatalf("index.html missing 12-hex-char versioned /assets/book-search.js URL")
 	}
-	for _, marker := range []string{`id="sourcesModeSeg"`, `id="sourcesSearchPane"`, `id="bookSearchDetailModal"`} {
+	for _, marker := range []string{`id="searchEngineSel"`, `id="unifiedSearchBar"`, `id="sourcesSearchPane"`, `id="sourcesSettingRow"`, `id="sourcesManageModal"`, `class="csel discover-engine-sel align-left"`, `id="bookSearchDetailModal"`} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index.html missing %s", marker)
 		}

@@ -140,6 +140,18 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/search/detail", a.requireAuth(a.handleBookSearchDetail))
 	mux.HandleFunc("/api/search/toc", a.requireAuth(a.handleBookSearchToc))
 	mux.HandleFunc("/api/search/add", a.requireAuth(a.handleBookSearchAdd))
+	mux.HandleFunc("/api/zlib/status", a.requireAuth(a.handleZLibStatus))
+	mux.HandleFunc("/api/zlib/probe", a.requireAuth(a.handleZLibProbe))
+	mux.HandleFunc("/api/zlib/login", a.requireAuth(a.handleZLibLogin))
+	mux.HandleFunc("/api/zlib/config", a.requireAuth(a.handleZLibConfig))
+	mux.HandleFunc("/api/zlib/logout", a.requireAuth(a.handleZLibLogout))
+	mux.HandleFunc("/api/zlib/search", a.requireAuth(a.handleZLibSearch))
+	mux.HandleFunc("/api/zlib/detail", a.requireAuth(a.handleZLibDetail))
+	mux.HandleFunc("/api/zlib/downloaded", a.requireAuth(a.handleZLibDownloaded))
+	mux.HandleFunc("/api/zlib/download", a.requireAuth(a.handleZLibDownload))
+	mux.HandleFunc("/api/zlib/download/status", a.requireAuth(a.handleZLibDownloadStatus))
+	mux.HandleFunc("/api/zlib/download/cancel", a.requireAuth(a.handleZLibDownloadCancel))
+	mux.HandleFunc("/api/zlib/cover", a.requireAuth(a.handleZLibCover))
 	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
 	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
 	mux.HandleFunc("/api/legado/start", a.requireAuth(a.handleLegadoStart))
@@ -151,6 +163,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
 	mux.HandleFunc("/api/wallpapers/receipt-auto", a.requireAuth(a.handleWallpaperReceiptAuto))
 	mux.HandleFunc("/api/wallpapers/calendar-auto", a.requireAuth(a.handleWallpaperCalendarAuto))
+	mux.HandleFunc("/api/wallpapers/system-screensaver", a.requireAuth(a.handleWallpaperSystemScreensaver))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
 	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
 	mux.HandleFunc("/api/dictionary", a.requireAuth(a.handleDictionary))
@@ -196,7 +209,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "legado040.js", "dictionary.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "legado040.js", "dictionary.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -244,7 +257,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "legado040.js", "dictionary.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "legado040.js", "dictionary.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"
@@ -438,6 +451,9 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if target == "legado" {
+			a.maybeCleanupImportedInboxBooks()
+		}
 		items := listBooksInDir(dir, target == "documents")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":     true,
@@ -518,6 +534,9 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			resp["importedCount"] = imp.ImportedCount
 			resp["unchangedCount"] = imp.UnchangedCount
 			resp["failedCount"] = imp.FailedCount
+			if imp.FallbackCode != "" {
+				resp["fallbackCode"] = imp.FallbackCode
+			}
 			if imp.FallbackReason != "" {
 				resp["fallbackReason"] = imp.FallbackReason
 			}
@@ -607,6 +626,7 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 		"importedCount":   imp.ImportedCount,
 		"unchangedCount":  imp.UnchangedCount,
 		"failedCount":     imp.FailedCount,
+		"fallbackCode":    imp.FallbackCode,
 		"fallbackReason":  imp.FallbackReason,
 		"detail":          imp.Detail,
 		"items":           imp.Items,
@@ -618,6 +638,7 @@ func (a *App) handleBooksImport(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		a.maybeCleanupImportedInboxBooks()
 		var items []ShelfBook
 		var groups []ShelfGroup
 		if r.URL.Query().Get("live") == "1" {
@@ -1187,7 +1208,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		}
 		sizeWarn := sourceSizeWarning(fileSize)
 
-		if isLegadoRunningFn() {
+		if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 			items, hasCached := a.getCachedWorkerSources()
 			backing := "cache"
 			if !hasCached {
@@ -1197,8 +1218,9 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":           true,
 				"backing":      backing,
-				"locked":       true,
-				"lockNotice":   "开源阅读运行中，请先退出后再刷新或启停书源",
+				"locked":       false,
+				"guardCode":    guard.Code,
+				"guardNotice":  guard.Reason,
 				"total":        len(items),
 				"enabledCount": countEnabledSummaries(items),
 				"items":        items,
@@ -1352,11 +1374,11 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		})
 	case http.MethodPatch:
 		a.touchActivity()
-		if isLegadoRunningFn() {
+		if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"ok":    false,
-				"code":  "legado_running",
-				"error": "开源阅读运行中，请先退出开源阅读后再启停书源",
+				"code":  guard.Code,
+				"error": guard.Reason,
 			})
 			return
 		}
@@ -1497,11 +1519,11 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "无效的批量操作类型")
 		return
 	}
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再启停书源",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}
@@ -1537,6 +1559,17 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 		updates := make(map[string]bool, len(targetSources))
 
 		for i, src := range targetSources {
+			if i > 0 {
+				if guard := checkLiveSearchGuard(a.root); guard.Blocked {
+					firstErr = &workerOpError{
+						Status: http.StatusConflict,
+						Code:   guard.Code,
+						Msg:    guard.Reason,
+					}
+					failed += len(targetSources) - i
+					break
+				}
+			}
 			_, wErr := runAndDecodeWorkerOp(batchCtx, a.root, map[string]any{
 				"op":      "set_source",
 				"source":  src,
@@ -1965,12 +1998,13 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":           true,
-			"activeName":   activeName,
-			"settings":     cfg,
-			"receiptAuto":  a.getReceiptAutoStatus(),
-			"calendarAuto": a.getCalendarAutoStatus(),
-			"items":        items,
+			"ok":                true,
+			"activeName":        activeName,
+			"settings":          cfg,
+			"receiptAuto":       a.getReceiptAutoStatus(),
+			"calendarAuto":      a.getCalendarAutoStatus(),
+			"systemScreensaver": a.getSystemScreensaverStatus(),
+			"items":             items,
 		})
 	case http.MethodPost:
 		a.touchActivity()
@@ -1998,6 +2032,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.invalidateStatusCache()
+		a.syncSystemScreensaverBestEffort()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
 	case http.MethodPatch:
 		a.touchActivity()
@@ -2087,6 +2122,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.invalidateStatusCache()
+		a.syncSystemScreensaverBestEffort()
 		activeName := ""
 		if cfg.Mode == 2 {
 			activeName = cfg.Name
@@ -2127,6 +2163,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.invalidateStatusCache()
+		a.syncSystemScreensaverBestEffort()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"name":         name,
@@ -2246,6 +2283,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 				a.mu.Unlock()
 			}
 			a.invalidateStatusCache()
+			a.syncSystemScreensaverBestEffort()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":           true,
 				"restoredMode": restoredMode,
@@ -2397,6 +2435,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 
 		a.setMode("daemon")
 		a.invalidateStatusCache()
+		a.syncSystemScreensaverBestEffort()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"receiptAuto":  a.getReceiptAutoStatus(),
@@ -2492,6 +2531,7 @@ func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request
 				a.mu.Unlock()
 			}
 			a.invalidateStatusCache()
+			a.syncSystemScreensaverBestEffort()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":           true,
 				"restoredMode": restoredMode,
@@ -2605,6 +2645,7 @@ func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request
 
 		a.setMode("daemon")
 		a.invalidateStatusCache()
+		a.syncSystemScreensaverBestEffort()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"calendarAuto": a.getCalendarAutoStatus(),
@@ -2975,7 +3016,7 @@ func legadoBookLimits(filename string) (maxBytes int64, spaceMultiplier int64, k
 func validateBookUploadBudget(root, filename string, size int64) (int, string) {
 	maxBytes, spaceMult, known := legadoBookLimits(filename)
 	if !known {
-		return 0, ""
+		return http.StatusBadRequest, fmt.Sprintf("「%s」格式暂不被开源阅读支持", filename)
 	}
 	if size > maxBytes {
 		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读 0.3.0+ 单文件上限（当前 %s，上限 %s）", filename, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))

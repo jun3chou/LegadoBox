@@ -777,31 +777,102 @@ func TestSourcesLiveWorkerSyncAndNoDelete040(t *testing.T) {
 		t.Fatalf("expected 400 on batch delete, got %d", bDelResp.StatusCode)
 	}
 
-	// 5. While Legado is running: GET serves locked cache, PATCH/batch return 409 legado_running
+	// 5. While Legado is running with healthy memory & idle importer: GET/PATCH/batch all succeed via worker
+	origMemFn := liveMemAvailableBytesFn
+	origBusyFn := liveLegadoImportBusyFn
+	origImportFn := runBookSourcesImportFn
+	defer func() {
+		liveMemAvailableBytesFn = origMemFn
+		liveLegadoImportBusyFn = origBusyFn
+		runBookSourcesImportFn = origImportFn
+	}()
+	liveMemAvailableBytesFn = func() (uint64, bool) { return 128 << 20, true }
+	liveLegadoImportBusyFn = func(string) (bool, string) { return false, "" }
 	running = true
-	lockedGet, _ := http.Get(ts.URL + "/api/sources")
-	var lockedOut struct {
+
+	liveGet, err := http.Get(ts.URL + "/api/sources")
+	if err != nil {
+		t.Fatalf("live GET /api/sources: %v", err)
+	}
+	var liveOut struct {
 		Backing      string `json:"backing"`
 		Locked       bool   `json:"locked"`
+		GuardCode    string `json:"guardCode"`
 		Total        int    `json:"total"`
 		EnabledCount int    `json:"enabledCount"`
 	}
-	_ = json.NewDecoder(lockedGet.Body).Decode(&lockedOut)
-	lockedGet.Body.Close()
-	if lockedGet.StatusCode != http.StatusOK || lockedOut.Backing != "cache" || !lockedOut.Locked || lockedOut.Total != 3 || lockedOut.EnabledCount != 1 {
-		t.Fatalf("unexpected locked GET /api/sources: status=%d out=%+v", lockedGet.StatusCode, lockedOut)
+	_ = json.NewDecoder(liveGet.Body).Decode(&liveOut)
+	liveGet.Body.Close()
+	if liveGet.StatusCode != http.StatusOK || liveOut.Backing != "worker" || liveOut.Locked || liveOut.GuardCode != "" || liveOut.Total != 3 || liveOut.EnabledCount != 1 {
+		t.Fatalf("unexpected live GET /api/sources: status=%d out=%+v", liveGet.StatusCode, liveOut)
 	}
-	lockedPatchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/sources", strings.NewReader(`{"source":"https://old.example","enabled":true}`))
-	lockedPatchReq.Header.Set("Content-Type", "application/json")
-	lockedPatch, _ := http.DefaultClient.Do(lockedPatchReq)
-	lockedPatch.Body.Close()
-	if lockedPatch.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 on locked PATCH /api/sources, got %d", lockedPatch.StatusCode)
+
+	livePatchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/sources", strings.NewReader(`{"source":"https://old.example","enabled":true}`))
+	livePatchReq.Header.Set("Content-Type", "application/json")
+	livePatch, err := http.DefaultClient.Do(livePatchReq)
+	if err != nil {
+		t.Fatalf("live PATCH /api/sources: %v", err)
 	}
-	lockedBatch, _ := http.Post(ts.URL+"/api/sources/batch", "application/json", strings.NewReader(`{"action":"enable","sources":["https://old.example"]}`))
-	lockedBatch.Body.Close()
-	if lockedBatch.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 on locked POST /api/sources/batch, got %d", lockedBatch.StatusCode)
+	var livePatchOut map[string]any
+	_ = json.NewDecoder(livePatch.Body).Decode(&livePatchOut)
+	livePatch.Body.Close()
+	if livePatch.StatusCode != http.StatusOK || livePatchOut["backing"] != "worker" || !dbSources[2].Enabled {
+		t.Fatalf("unexpected live PATCH /api/sources: status=%d out=%+v db=%+v", livePatch.StatusCode, livePatchOut, dbSources)
+	}
+
+	liveBatch, err := http.Post(ts.URL+"/api/sources/batch", "application/json", strings.NewReader(`{"action":"disable","sources":["https://old.example"]}`))
+	if err != nil {
+		t.Fatalf("live POST /api/sources/batch: %v", err)
+	}
+	var liveBatchOut map[string]any
+	_ = json.NewDecoder(liveBatch.Body).Decode(&liveBatchOut)
+	liveBatch.Body.Close()
+	if liveBatch.StatusCode != http.StatusOK || liveBatchOut["backing"] != "worker" || liveBatchOut["affected"] != float64(1) || dbSources[2].Enabled {
+		t.Fatalf("unexpected live POST /api/sources/batch: status=%d out=%+v db=%+v", liveBatch.StatusCode, liveBatchOut, dbSources)
+	}
+
+	// 6. Low memory guardrail while Legado is running: GET falls back to cache, PATCH/batch return 409 low_memory, import skips worker
+	liveMemAvailableBytesFn = func() (uint64, bool) { return 32 << 20, true }
+	runBookSourcesImportFn = func(string) SourceImportResult {
+		t.Fatalf("runBookSourcesImportFn should not be called when low_memory guard triggers")
+		return SourceImportResult{}
+	}
+
+	guardGet, _ := http.Get(ts.URL + "/api/sources")
+	var guardOut struct {
+		Backing      string `json:"backing"`
+		Locked       bool   `json:"locked"`
+		GuardCode    string `json:"guardCode"`
+		Total        int    `json:"total"`
+		EnabledCount int    `json:"enabledCount"`
+	}
+	_ = json.NewDecoder(guardGet.Body).Decode(&guardOut)
+	guardGet.Body.Close()
+	if guardGet.StatusCode != http.StatusOK || guardOut.Backing != "cache" || guardOut.Locked || guardOut.GuardCode != "low_memory" || guardOut.Total != 3 {
+		t.Fatalf("unexpected guarded GET /api/sources: status=%d out=%+v", guardGet.StatusCode, guardOut)
+	}
+
+	guardPatchReq, _ := http.NewRequest(http.MethodPatch, ts.URL+"/api/sources", strings.NewReader(`{"source":"https://old.example","enabled":true}`))
+	guardPatchReq.Header.Set("Content-Type", "application/json")
+	guardPatch, _ := http.DefaultClient.Do(guardPatchReq)
+	var guardPatchOut map[string]any
+	_ = json.NewDecoder(guardPatch.Body).Decode(&guardPatchOut)
+	guardPatch.Body.Close()
+	if guardPatch.StatusCode != http.StatusConflict || guardPatchOut["code"] != "low_memory" {
+		t.Fatalf("expected 409 low_memory on PATCH /api/sources, got status=%d out=%+v", guardPatch.StatusCode, guardPatchOut)
+	}
+
+	guardBatch, _ := http.Post(ts.URL+"/api/sources/batch", "application/json", strings.NewReader(`{"action":"enable","sources":["https://old.example"]}`))
+	var guardBatchOut map[string]any
+	_ = json.NewDecoder(guardBatch.Body).Decode(&guardBatchOut)
+	guardBatch.Body.Close()
+	if guardBatch.StatusCode != http.StatusConflict || guardBatchOut["code"] != "low_memory" {
+		t.Fatalf("expected 409 low_memory on POST /api/sources/batch, got status=%d out=%+v", guardBatch.StatusCode, guardBatchOut)
+	}
+
+	impGuard := app.runAutoImportSources()
+	if impGuard.AutoImported || !strings.Contains(impGuard.FallbackReason, "可用内存偏低") {
+		t.Fatalf("expected runAutoImportSources blocked by low_memory, got %+v", impGuard)
 	}
 }
 

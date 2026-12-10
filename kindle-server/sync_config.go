@@ -93,18 +93,26 @@ type CalendarAutoConfig struct {
 	LastError      string             `json:"lastError,omitempty"`
 }
 
+// SystemScreensaverConfig persists Kindle-side system lockscreen wallpaper sync settings and state.
+type SystemScreensaverConfig struct {
+	Enabled       bool   `json:"enabled"`
+	LastSyncedAt  int64  `json:"lastSyncedAt,omitempty"`
+	LastSyncedTip string `json:"lastSyncedTip,omitempty"`
+}
+
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
-	RequirePin          *bool                `json:"requirePin,omitempty"`
-	RunMode             string               `json:"runMode,omitempty"`
-	LanSyncEnabled      bool                 `json:"lanSyncEnabled,omitempty"`
-	DeviceID            string               `json:"deviceId,omitempty"`
-	DeviceAlias         string               `json:"deviceAlias,omitempty"`
-	SavedExternalWebDav *SavedWebDavSnapshot `json:"savedExternalWebDav,omitempty"`
-	TrustedPeers        map[string]string    `json:"trustedPeers,omitempty"`
-	KnownPeers          []KnownPeer          `json:"knownPeers,omitempty"`
-	ReceiptAuto         *ReceiptAutoConfig   `json:"receiptAuto,omitempty"`
-	CalendarAuto        *CalendarAutoConfig  `json:"calendarAuto,omitempty"`
+	RequirePin          *bool                    `json:"requirePin,omitempty"`
+	RunMode             string                   `json:"runMode,omitempty"`
+	LanSyncEnabled      bool                     `json:"lanSyncEnabled,omitempty"`
+	DeviceID            string                   `json:"deviceId,omitempty"`
+	DeviceAlias         string                   `json:"deviceAlias,omitempty"`
+	SavedExternalWebDav *SavedWebDavSnapshot     `json:"savedExternalWebDav,omitempty"`
+	TrustedPeers        map[string]string        `json:"trustedPeers,omitempty"`
+	KnownPeers          []KnownPeer              `json:"knownPeers,omitempty"`
+	ReceiptAuto         *ReceiptAutoConfig       `json:"receiptAuto,omitempty"`
+	CalendarAuto        *CalendarAutoConfig      `json:"calendarAuto,omitempty"`
+	SystemScreensaver   *SystemScreensaverConfig `json:"systemScreensaver,omitempty"`
 }
 
 var (
@@ -162,6 +170,10 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 			ca.PrevWallpaper = &wp
 		}
 		cp.CalendarAuto = &ca
+	}
+	if cfg.SystemScreensaver != nil {
+		ss := *cfg.SystemScreensaver
+		cp.SystemScreensaver = &ss
 	}
 	return cp
 }

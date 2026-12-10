@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type ImportBookOutcome struct {
@@ -23,6 +25,7 @@ type ImportResult struct {
 	ImportedCount  int                 `json:"importedCount,omitempty"`
 	UnchangedCount int                 `json:"unchangedCount,omitempty"`
 	FailedCount    int                 `json:"failedCount,omitempty"`
+	FallbackCode   string              `json:"fallbackCode,omitempty"`
 	FallbackReason string              `json:"fallbackReason,omitempty"`
 	Detail         string              `json:"detail,omitempty"`
 	Items          []ImportBookOutcome `json:"items,omitempty"`
@@ -38,10 +41,110 @@ type SourceImportResult struct {
 	Detail         string `json:"detail,omitempty"`
 }
 
-var (
-	runLocalBookImportFn   = platformImportLocalBooks
-	runBookSourcesImportFn = platformImportBookSources
+const (
+	minLiveImportMemAvailBytes uint64 = 64 << 20
+	minLiveSearchMemAvailBytes uint64 = 48 << 20
 )
+
+type liveWorkerGuard struct {
+	Blocked bool
+	Code    string
+	Reason  string
+}
+
+var (
+	runLocalBookImportFn    = platformImportLocalBooks
+	runBookSourcesImportFn  = platformImportBookSources
+	liveMemAvailableBytesFn = platformMemAvailableBytes
+	liveLegadoImportBusyFn  = platformIsLegadoImportBusy
+)
+
+func workerReqOp(req any) string {
+	switch m := req.(type) {
+	case map[string]any:
+		s, _ := m["op"].(string)
+		return strings.TrimSpace(s)
+	case map[string]string:
+		return strings.TrimSpace(m["op"])
+	default:
+		return ""
+	}
+}
+
+func isLiveAllowedWorkerOp(op string) bool {
+	switch op {
+	case "sources", "set_source", "search_sources", "detail", "toc", "add_book", "preview_book_link":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkLiveBookImportGuard(root string) liveWorkerGuard {
+	if !isLegadoRunningFn() {
+		return liveWorkerGuard{}
+	}
+	if busy, detail := liveLegadoImportBusyFn(root); busy {
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "legado_import_busy",
+			Reason:  detail + "，已放入待导入书箱，退出开源阅读后将自动入库",
+		}
+	}
+	if avail, ok := liveMemAvailableBytesFn(); ok && avail < minLiveImportMemAvailBytes {
+		mb := avail / (1024 * 1024)
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "low_memory",
+			Reason:  fmt.Sprintf("Kindle 可用内存偏低（约 %d MB），已暂存待导入书箱，退出开源阅读后将自动入库", mb),
+		}
+	}
+	return liveWorkerGuard{}
+}
+
+func checkLiveSearchGuard(root string) liveWorkerGuard {
+	if !isLegadoRunningFn() {
+		return liveWorkerGuard{}
+	}
+	if busy, detail := liveLegadoImportBusyFn(root); busy {
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "legado_import_busy",
+			Reason:  detail + "，请稍后再试",
+		}
+	}
+	if avail, ok := liveMemAvailableBytesFn(); ok && avail < minLiveSearchMemAvailBytes {
+		mb := avail / (1024 * 1024)
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "low_memory",
+			Reason:  fmt.Sprintf("Kindle 可用内存偏低（约 %d MB），为防闪退暂缓操作，请稍后再试", mb),
+		}
+	}
+	return liveWorkerGuard{}
+}
+
+func checkLiveSourceImportGuard(root string) liveWorkerGuard {
+	if !isLegadoRunningFn() {
+		return liveWorkerGuard{}
+	}
+	if busy, detail := liveLegadoImportBusyFn(root); busy {
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "legado_import_busy",
+			Reason:  detail + "，书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入",
+		}
+	}
+	if avail, ok := liveMemAvailableBytesFn(); ok && avail < minLiveImportMemAvailBytes {
+		mb := avail / (1024 * 1024)
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "low_memory",
+			Reason:  fmt.Sprintf("Kindle 可用内存偏低（约 %d MB），书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入", mb),
+		}
+	}
+	return liveWorkerGuard{}
+}
 
 func (a *App) runAutoImport() ImportResult {
 	if !a.opMu.TryLock() {
@@ -51,11 +154,127 @@ func (a *App) runAutoImport() ImportResult {
 		}
 	}
 	defer a.opMu.Unlock()
-	res := runLocalBookImportFn(a.root)
-	if res.AutoImported {
-		cleanupImportedInboxBooks(a.root)
+
+	if guard := checkLiveBookImportGuard(a.root); guard.Blocked {
+		return ImportResult{
+			AutoImported:   false,
+			FallbackCode:   guard.Code,
+			FallbackReason: guard.Reason,
+		}
 	}
+
+	preCleaned := cleanupImportedInboxBooks(a.root)
+	if preCleaned > 0 {
+		a.refreshInboxCleanSigs(true)
+		inboxBooksDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
+		if len(listBooksInDir(inboxBooksDir, false)) == 0 {
+			return ImportResult{
+				AutoImported:   true,
+				UnchangedCount: preCleaned,
+			}
+		}
+	}
+
+	res := runLocalBookImportFn(a.root)
+	cleaned := cleanupImportedInboxBooks(a.root)
+	a.refreshInboxCleanSigs(cleaned > 0)
 	return res
+}
+
+func (a *App) autoImportInboxOnLegadoExit() {
+	if isLegadoRunningFn() {
+		return
+	}
+	inboxBooksDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
+	if !hasInboxBookFiles(inboxBooksDir) {
+		return
+	}
+	imp := a.runAutoImport()
+	a.invalidateStatusCache()
+	log.Printf("auto-import on legado exit: autoImported=%v imported=%d unchanged=%d failed=%d code=%s reason=%s",
+		imp.AutoImported, imp.ImportedCount, imp.UnchangedCount, imp.FailedCount, imp.FallbackCode, imp.FallbackReason)
+}
+
+func hasInboxBookFiles(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() && !strings.HasPrefix(ent.Name(), ".") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) refreshInboxCleanSigs(invalidateStatus bool) {
+	shelfPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
+	shelfSig := fileStatSig(shelfPath)
+	dirSig := fileStatSig(inboxDir)
+
+	a.inboxCleanMu.Lock()
+	a.inboxCleanShelfSig = shelfSig
+	a.inboxCleanDirSig = dirSig
+	a.inboxCleanMu.Unlock()
+
+	if invalidateStatus {
+		a.statusCacheMu.Lock()
+		a.statusCache.inboxAt = time.Time{}
+		a.statusCacheMu.Unlock()
+	}
+}
+
+func (a *App) maybeCleanupImportedInboxBooks() int {
+	if isLegadoRunningFn() {
+		return 0
+	}
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
+	if !hasInboxBookFiles(inboxDir) {
+		return 0
+	}
+	shelfPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	shelfSig := fileStatSig(shelfPath)
+	dirSig := fileStatSig(inboxDir)
+
+	a.inboxCleanMu.Lock()
+	unchanged := shelfSig == a.inboxCleanShelfSig && dirSig == a.inboxCleanDirSig
+	a.inboxCleanMu.Unlock()
+	if unchanged {
+		return 0
+	}
+
+	if !a.opMu.TryLock() {
+		return 0
+	}
+	defer a.opMu.Unlock()
+
+	if isLegadoRunningFn() {
+		return 0
+	}
+	removed := cleanupImportedInboxBooks(a.root)
+	a.refreshInboxCleanSigs(removed > 0)
+	return removed
+}
+
+func (a *App) watchInboxAutoCleanup() {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-a.shutdownCh:
+			return
+		case <-ticker.C:
+			a.mu.Lock()
+			daemon := a.mode == "daemon"
+			a.mu.Unlock()
+			if !daemon {
+				continue
+			}
+			a.maybeCleanupImportedInboxBooks()
+		}
+	}
 }
 
 func (a *App) runAutoImportSources() SourceImportResult {
@@ -66,6 +285,12 @@ func (a *App) runAutoImportSources() SourceImportResult {
 		}
 	}
 	defer a.opMu.Unlock()
+	if guard := checkLiveSourceImportGuard(a.root); guard.Blocked {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: guard.Reason,
+		}
+	}
 	return runBookSourcesImportFn(a.root)
 }
 
@@ -206,6 +431,10 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 	items := extractWorkerImportItems(stats, obj)
 
 	if failed > 0 {
+		errMsg := fmt.Errorf("自动解析有 %d 本失败（开源阅读未返回具体原因），文件已保留在待导入书箱", failed)
+		if added+unchanged > 0 {
+			errMsg = fmt.Errorf("已入架 %d 本，另有 %d 本解析失败并留在待导入书箱", added+unchanged, failed)
+		}
 		return ImportResult{
 			AutoImported:   false,
 			ImportedCount:  added,
@@ -213,7 +442,7 @@ func parseWorkerImportResponse(rawStdout []byte, pendingBefore int) (ImportResul
 			FailedCount:    failed,
 			Detail:         jsonLine,
 			Items:          items,
-		}, fmt.Errorf("自动解析有 %d 本失败（开源阅读未返回具体原因），文件已保留在待导入书箱", failed)
+		}, errMsg
 	}
 	if pendingBefore > 0 && added == 0 && unchanged == 0 {
 		return ImportResult{

@@ -681,6 +681,7 @@ func (a *App) renderCalendarWallpaperNow(now time.Time, force bool, trigger stri
 	if err := writeGrayPNGAtomic(outPath, grayImg); err != nil {
 		return fmt.Errorf("写入日历壁纸失败: %w", err)
 	}
+	a.syncSystemScreensaverBestEffort()
 
 	quoteHash := ""
 	bookName := ""

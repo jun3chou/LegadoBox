@@ -735,6 +735,12 @@ func (a *App) diskReadingV2NeedsRepair() bool {
 // RepairReadingTimeV2IfNeeded rewrites an invalid on-disk reading-time-v2 (or defers if running)
 // while preserving all durations in the per-device ledger.
 func (a *App) RepairReadingTimeV2IfNeeded() (bool, error) {
+	needInvalidate := false
+	defer func() {
+		if needInvalidate {
+			a.invalidateStatusCache()
+		}
+	}()
 	a.readingMu.Lock()
 	defer a.readingMu.Unlock()
 
@@ -753,13 +759,13 @@ func (a *App) RepairReadingTimeV2IfNeeded() (bool, error) {
 		if err := saveReadingLedger(a.root, ledger); err != nil {
 			return false, err
 		}
-		a.invalidateStatusCache()
+		needInvalidate = true
 		return false, nil
 	}
 	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
 		return false, err
 	}
-	a.invalidateStatusCache()
+	needInvalidate = true
 	log.Printf("repaired reading-time-v2 for kindle-legado compatibility")
 	return true, nil
 }
@@ -913,6 +919,12 @@ func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
 
 // MergeReadingLedger merges a remote device's CRDT ledger into local state and writes back when safe.
 func (a *App) MergeReadingLedger(remote ReadingLedger) (merged ReadingLedger, changed bool, flushed bool, err error) {
+	needInvalidate := false
+	defer func() {
+		if needInvalidate {
+			a.invalidateStatusCache()
+		}
+	}()
 	a.readingMu.Lock()
 	defer a.readingMu.Unlock()
 
@@ -945,19 +957,25 @@ func (a *App) MergeReadingLedger(remote ReadingLedger) (merged ReadingLedger, ch
 	if isLegadoRunningFn() {
 		ledger.PendingFlush = true
 		err = saveReadingLedger(a.root, ledger)
-		a.invalidateStatusCache()
+		needInvalidate = true
 		return ledger, changed, false, err
 	}
 
 	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
 		return ledger, changed, false, err
 	}
-	a.invalidateStatusCache()
+	needInvalidate = true
 	return ledger, changed, true, nil
 }
 
 // FlushPendingReadingTime writes merged reading time back to reading-time-v2 once kindle-legado is not running.
 func (a *App) FlushPendingReadingTime() (bool, error) {
+	needInvalidate := false
+	defer func() {
+		if needInvalidate {
+			a.invalidateStatusCache()
+		}
+	}()
 	a.readingMu.Lock()
 	defer a.readingMu.Unlock()
 
@@ -974,7 +992,7 @@ func (a *App) FlushPendingReadingTime() (bool, error) {
 	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
 		return false, err
 	}
-	a.invalidateStatusCache()
+	needInvalidate = true
 	return true, nil
 }
 

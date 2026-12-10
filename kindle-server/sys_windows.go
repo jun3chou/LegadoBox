@@ -45,6 +45,14 @@ func platformIsLegadoRunning() bool {
 	return false
 }
 
+func platformMemAvailableBytes() (uint64, bool) {
+	return 512 << 20, true
+}
+
+func platformIsLegadoImportBusy(_ string) (bool, string) {
+	return false, ""
+}
+
 func platformDeviceSerial() string {
 	return ""
 }

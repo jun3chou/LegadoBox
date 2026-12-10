@@ -51,7 +51,7 @@ sh ./install-mac-linux.sh
 ## 二、首次启动与使用
 
 1. 安全弹出 USB 数据线后，在 Kindle 上任选一种方式启动：
-   - **KUAL（推荐）**：打开 `KUAL` → `LegadoBox 开源阅读管家` → `开启/关闭 LegadoBox (15分钟自动关)`。
+   - **KUAL（推荐）**：打开 `KUAL` → `LegadoBox` → `开启/关闭 LegadoBox (15分钟自动关)`。
    - **书库入口**：在 Kindle 书库找到并点击 `LegadoBox` 文档。
 2. 等待约 1~2 秒，Kindle 屏幕中央会自动弹出 **访问二维码**、访问地址 `http://<Kindle_IP>:9527` 以及 **4 位数字验证码（`PIN: X X X X`）**。
 3. 用手机相机扫码或在电脑浏览器访问 `http://<Kindle_IP>:9527`，输入 Kindle 屏幕上的 4 位数字验证码即可进入管理界面：
@@ -118,10 +118,10 @@ sh ./install-mac-linux.sh
 ## 四、常见问题与卸载
 
 - **忘记验证码怎么办？**
-  - 方法 1：在 Kindle 打开 `KUAL` → `LegadoBox 开源阅读管家` → `显示扫码二维码`（或 `查看运行状态与二维码`），屏幕会重新显示当前 `PIN`。
+  - 方法 1：在 Kindle 打开 `KUAL` → `LegadoBox` → `显示扫码二维码`（或 `查看运行状态与二维码`），屏幕会重新显示当前 `PIN`。
   - 方法 2：连接电脑删除 `/mnt/us/legado-box/config.json`（或将其中的 `"requirePin"` 改为 `false`），重启 LegadoBox 即可免密进入。
 - **书库点击 `LegadoBox` 没反应？**
-  - 部分新版固件未开启书库 Scriptlet 支持，请改用 `KUAL` → `LegadoBox 开源阅读管家` 启动。
+  - 部分新版固件未开启书库 Scriptlet 支持，请改用 `KUAL` → `LegadoBox` 启动。
 - **浏览器打不开 `http://<Kindle_IP>:9527`？**
   - 确认手机/电脑与 Kindle 处于同一局域网（非访客 Wi-Fi AP 隔离），且 Kindle 未进入休眠。
 - **如何安全卸载？**

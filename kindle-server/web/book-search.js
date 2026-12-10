@@ -1,6 +1,26 @@
 /* Legado Book Search Sub-Pane (Integrated in View 2: Sources / Search) */
+const BS_SCOPES_STORAGE_KEY = 'kd_bs_scopes';
+const BS_CHECK_SVG = '<svg class="ic ic-xs csel-check" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+
+function loadSavedBookSearchScopes() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BS_SCOPES_STORAGE_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return Array.from(new Set(raw.map(x => String(x || '').trim()).filter(Boolean)));
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveBookSearchScopes(scopes) {
+  try {
+    localStorage.setItem(BS_SCOPES_STORAGE_KEY, JSON.stringify(scopes || []));
+  } catch (_) {}
+}
+
 const BS = {
   sources: [],
+  enabledList: [],
   sourcesLoaded: false,
   sourcesLoading: false,
   sourcesError: '',
@@ -8,7 +28,8 @@ const BS = {
   abortCtrl: null,
   searchGen: 0,
   query: '',
-  scope: '',
+  scopes: loadSavedBookSearchScopes(),
+  activeScopes: [],
   page: 1,
   lastPageAdded: 0,
   searched: false,
@@ -25,8 +46,73 @@ const BS = {
   modalTocExpanded: false,
 };
 
-const BS_ICON_SEARCH = '<svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
-const BS_ICON_STOP = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+const BS_ICON_SEARCH = '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
+const BS_ICON_STOP = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>';
+const DISCOVER_HISTORY_KEY = 'kd_zlib_history';
+const DISCOVER_HISTORY_MAX = 6;
+
+function loadDiscoverSearchHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISCOVER_HISTORY_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    return raw.map(x => String(x || '').trim()).filter(Boolean).slice(0, DISCOVER_HISTORY_MAX);
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveDiscoverSearchHistory(arr) {
+  try {
+    localStorage.setItem(DISCOVER_HISTORY_KEY, JSON.stringify((arr || []).slice(0, DISCOVER_HISTORY_MAX)));
+  } catch (_) {}
+}
+
+function pushDiscoverSearchHistory(q) {
+  const clean = String(q || '').trim();
+  if (!clean) return;
+  const low = clean.toLowerCase();
+  const next = [clean].concat(loadDiscoverSearchHistory().filter(x => x.toLowerCase() !== low)).slice(0, DISCOVER_HISTORY_MAX);
+  saveDiscoverSearchHistory(next);
+  if (typeof ZL !== 'undefined') ZL.history = next;
+}
+
+function clearDiscoverSearchHistory() {
+  saveDiscoverSearchHistory([]);
+  if (typeof ZL !== 'undefined') {
+    ZL.history = [];
+    if (!ZL.searched && typeof renderZlibEmptyHome === 'function') renderZlibEmptyHome();
+  }
+  if (!BS.searched) renderBookSearchIdle();
+}
+
+function pickDiscoverHistory(idx) {
+  const q = loadDiscoverSearchHistory()[idx];
+  const inp = document.getElementById('discoverQueryInput');
+  if (!q || !inp) return;
+  inp.value = q;
+  onDiscoverQueryInput();
+  if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
+    if (typeof startZlibSearch === 'function') startZlibSearch(1, false);
+  } else {
+    startBookSearch({ appendNextPage: false });
+  }
+}
+
+function buildDiscoverHistorySectionHtml() {
+  const hist = loadDiscoverSearchHistory();
+  if (!hist.length) return '';
+  const chips = hist.map((q, idx) =>
+    `<button type="button" class="zlib-hist-chip" onclick="pickDiscoverHistory(${idx})">${esc(q)}</button>`
+  ).join('');
+  return `
+    <div class="zlib-home-sec">
+      <div class="zlib-home-head">
+        <span>最近搜索</span>
+        <button type="button" class="zlib-text-btn" onclick="clearDiscoverSearchHistory()">清空</button>
+      </div>
+      <div class="zlib-hist-chips">${chips}</div>
+    </div>`;
+}
 
 function bsEmptyStats() {
   return {
@@ -71,70 +157,140 @@ function bsSyncFromManageSources(items) {
   renderBookSearchIdle();
 }
 
+function updateBookSearchScopeLabel() {
+  const lbl = document.getElementById('bookSearchScopeLabel');
+  if (!lbl) return;
+  const enabled = BS.enabledList || [];
+  if (!BS.scopes.length) {
+    lbl.textContent = BS.sourcesLoaded
+      ? (enabled.length > 0 ? `全部 (${enabled.length})` : '全部 (0)')
+      : '全部书源';
+    return;
+  }
+  if (BS.scopes.length === 1) {
+    const found = enabled.find(it => it.source === BS.scopes[0]) || BS.sources.find(it => it.source === BS.scopes[0]);
+    lbl.textContent = found ? (found.name || found.source) : BS.scopes[0];
+    return;
+  }
+  lbl.textContent = `已选 ${BS.scopes.length} 源`;
+}
+
+function renderBookSearchScopeMenu() {
+  const menu = document.getElementById('bookSearchScopeMenu');
+  if (!menu) return;
+  const enabled = BS.enabledList || [];
+  const allLabel = BS.sourcesLoaded
+    ? (enabled.length > 0 ? `全部 (${enabled.length})` : '全部 (0)')
+    : '全部书源';
+  const selSet = new Set(BS.scopes);
+  let html = `<button type="button" class="csel-opt${BS.scopes.length === 0 ? ' is-active' : ''}" data-bs-all="1" onclick="selectAllBookSearchScopes(event)"><span class="csel-opt-t">${esc(allLabel)}</span>${BS_CHECK_SVG}</button>`;
+  if (enabled.length > 0) {
+    html += '<div class="csel-sep"></div>';
+    html += enabled.map((it, idx) =>
+      `<button type="button" class="csel-opt${selSet.has(it.source) ? ' is-active' : ''}" data-bs-idx="${idx}" onclick="toggleBookSearchScope(${idx}, event)"><span class="csel-opt-t">${esc(it.name || it.source)}</span>${BS_CHECK_SVG}</button>`
+    ).join('');
+  }
+  menu.innerHTML = html;
+}
+
+function syncBookSearchScopeActiveClasses() {
+  const menu = document.getElementById('bookSearchScopeMenu');
+  if (!menu) return;
+  const selSet = new Set(BS.scopes);
+  const allBtn = menu.querySelector('[data-bs-all]');
+  if (allBtn) allBtn.classList.toggle('is-active', BS.scopes.length === 0);
+  const enabled = BS.enabledList || [];
+  menu.querySelectorAll('[data-bs-idx]').forEach((el) => {
+    const idx = Number(el.getAttribute('data-bs-idx'));
+    const it = enabled[idx];
+    el.classList.toggle('is-active', !!(it && selSet.has(it.source)));
+  });
+}
+
+function selectAllBookSearchScopes(e) {
+  if (e) e.stopPropagation();
+  BS.scopes = [];
+  saveBookSearchScopes(BS.scopes);
+  syncBookSearchScopeActiveClasses();
+  updateBookSearchScopeLabel();
+  document.getElementById('bookSearchScope')?.classList.remove('is-open');
+}
+
+function toggleBookSearchScope(idx, e) {
+  if (e) e.stopPropagation();
+  const it = (BS.enabledList || [])[idx];
+  if (!it || !it.source) return;
+  const pos = BS.scopes.indexOf(it.source);
+  if (pos >= 0) {
+    BS.scopes.splice(pos, 1);
+  } else {
+    BS.scopes.push(it.source);
+  }
+  saveBookSearchScopes(BS.scopes);
+  syncBookSearchScopeActiveClasses();
+  updateBookSearchScopeLabel();
+}
+
 function initBookSearchScope() {
-  if (typeof setCSelectOptions !== 'function') return;
-  const opts = [{ value: '', label: '全部启用书源' }];
+  if (typeof CSEL !== 'undefined') {
+    CSEL['bookSearchScope'] = { multi: true };
+  }
   const enabled = BS.sources.filter(it => it.enabled);
+  BS.enabledList = enabled;
   if (BS.sourcesLoaded) {
-    opts[0].label = enabled.length > 0 ? `全部启用书源 (${enabled.length})` : '全部启用书源 (0)';
-    for (const it of enabled) {
-      opts.push({
-        value: it.source,
-        label: it.name || it.source,
-      });
+    const enabledSet = new Set(enabled.map(it => it.source));
+    const pruned = BS.scopes.filter(s => enabledSet.has(s));
+    if (pruned.length !== BS.scopes.length) {
+      BS.scopes = pruned;
+      saveBookSearchScopes(BS.scopes);
     }
   }
-  const prev = typeof getCSelectValue === 'function' ? getCSelectValue('bookSearchScope') : BS.scope;
-  setCSelectOptions('bookSearchScope', opts, prev, (val) => {
-    BS.scope = val || '';
-  });
-  BS.scope = getCSelectValue('bookSearchScope') || '';
+  renderBookSearchScopeMenu();
+  updateBookSearchScopeLabel();
 }
 
 initBookSearchScope();
 
-function switchSourcesMode(mode, idx) {
-  const next = mode === 'search' ? 'search' : 'sources';
-  S.sourcesMode = next;
+function syncDiscoverUnifiedBar() {
+  const bar = document.getElementById('unifiedSearchBar');
+  const inp = document.getElementById('discoverQueryInput');
+  const scopeEl = document.getElementById('bookSearchScope');
+  const extEl = document.getElementById('zlibExtSel');
+  const isZlib = typeof ZL !== 'undefined' && ZL.engine === 'zlib';
+  if (bar) {
+    bar.style.display = (!isZlib || (typeof ZL !== 'undefined' && ZL.configured)) ? 'flex' : 'none';
+  }
+  if (scopeEl) scopeEl.style.display = isZlib ? 'none' : '';
+  if (extEl) extEl.style.display = isZlib ? '' : 'none';
+  if (inp) {
+    inp.placeholder = isZlib ? '书名、作者、ISBN' : '书名、作者或书籍链接';
+  }
+  if (isZlib) {
+    if (typeof syncZlibSearchButton === 'function') syncZlibSearchButton();
+  } else {
+    syncBookSearchButton();
+  }
+}
+
+function enterDiscoverSearchView() {
   if (typeof closePopovers === 'function') closePopovers();
-
-  const ind = document.getElementById('sourcesModeInd');
-  const activeIdx = idx !== undefined ? idx : (next === 'search' ? 1 : 0);
-  if (ind) ind.style.transform = `translateX(${activeIdx * 100}%)`;
-  document.querySelectorAll('#sourcesModeSeg button').forEach((b, i) => {
-    b.classList.toggle('active', (next === 'sources' && i === 0) || (next === 'search' && i === 1));
-  });
-
-  const managePane = document.getElementById('sourcesManagePane');
-  const searchPane = document.getElementById('sourcesSearchPane');
-  const manageActs = document.getElementById('srcManageActions');
-  const searchActs = document.getElementById('bookSearchActions');
-  if (managePane) managePane.style.display = next === 'sources' ? 'block' : 'none';
-  if (searchPane) searchPane.style.display = next === 'search' ? 'block' : 'none';
-  if (manageActs) manageActs.style.display = next === 'sources' ? 'flex' : 'none';
-  if (searchActs) searchActs.style.display = next === 'search' ? 'flex' : 'none';
-
-  if (next === 'search') {
-    syncBookSearchRunningState(isLegadoLocked());
+  syncBookSearchRunningState();
+  if (typeof syncSearchEngineUI === 'function') syncSearchEngineUI();
+  if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
+  if (typeof ZL === 'undefined' || ZL.engine !== 'zlib') {
     loadSearchSources(false);
   }
 }
 
-function syncBookSearchRunningState(running) {
+enterDiscoverSearchView();
+
+function syncBookSearchRunningState() {
   const alertEl = document.getElementById('searchRunningAlert');
-  if (alertEl) alertEl.style.display = running ? 'flex' : 'none';
+  if (alertEl) alertEl.style.display = 'none';
 
-  if (running && BS.running) {
-    stopBookSearch(true);
-  }
-
-  const refBtn = document.getElementById('searchSourcesRefreshBtn');
-  if (refBtn) {
-    refBtn.disabled = running || BS.sourcesLoading;
-  }
   const linkBtn = document.getElementById('bsPreviewLinkBtn');
   if (linkBtn) {
-    linkBtn.disabled = running;
+    linkBtn.disabled = false;
   }
 
   syncBookSearchButton();
@@ -142,29 +298,67 @@ function syncBookSearchRunningState(running) {
 }
 
 function syncBookSearchButton() {
-  const btn = document.getElementById('bookSearchGoBtn');
+  if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') return;
+  const btn = document.getElementById('discoverSearchGoBtn');
   if (!btn) return;
   if (BS.running) {
     btn.disabled = false;
     btn.classList.add('is-stop');
-    btn.innerHTML = `${BS_ICON_STOP}<span>停止</span>`;
+    btn.title = '停止搜索';
+    btn.setAttribute('aria-label', '停止搜索');
+    btn.innerHTML = BS_ICON_STOP;
     return;
   }
   btn.classList.remove('is-stop');
-  btn.disabled = isLegadoLocked();
-  btn.innerHTML = `${BS_ICON_SEARCH}<span>搜书</span>`;
+  btn.disabled = false;
+  btn.title = '搜索';
+  btn.setAttribute('aria-label', '搜索');
+  btn.innerHTML = BS_ICON_SEARCH;
 }
 
-function onBookSearchInput() {
-  syncClearBtn('bookSearchInput', 'bookSearchInputClear');
+function onDiscoverQueryInput() {
+  syncClearBtn('discoverQueryInput', 'discoverQueryClear');
 }
 
-function clearBookSearchInput() {
-  const inp = document.getElementById('bookSearchInput');
+function clearDiscoverQueryInput() {
+  const inp = document.getElementById('discoverQueryInput');
   if (!inp) return;
   inp.value = '';
-  syncClearBtn('bookSearchInput', 'bookSearchInputClear');
+  onDiscoverQueryInput();
+  if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
+    if (ZL.searched) {
+      ZL.searched = false;
+      ZL.books = [];
+      if (typeof setZlibStatusBanner === 'function') setZlibStatusBanner('', false);
+      if (typeof renderZlibResults === 'function') renderZlibResults();
+    }
+  } else if (BS.searched) {
+    BS.searched = false;
+    BS.results = [];
+    BS.errorMsg = '';
+    renderBookSearchResults();
+    renderBookSearchStatus('');
+    renderBookSearchMore();
+  }
   inp.focus();
+}
+
+function onDiscoverSearchGo() {
+  if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
+    if (typeof startZlibSearch === 'function') startZlibSearch(1, false);
+  } else {
+    onBookSearchBtnClick();
+  }
+}
+
+function isSearchGuardCode(code) {
+  return code === 'low_memory' || code === 'legado_import_busy';
+}
+
+function makeSearchError(msg, tone) {
+  const err = new Error(msg || '请求失败');
+  err.toastTone = tone || 'err';
+  return err;
 }
 
 function onBookSearchBtnClick() {
@@ -177,10 +371,6 @@ function onBookSearchBtnClick() {
 
 async function loadSearchSources(force) {
   if (!S.authenticated) return;
-  if (isLegadoLocked()) {
-    renderBookSearchIdle();
-    return;
-  }
   if (BS.sourcesLoading) return;
   if (BS.sourcesLoaded && !force) {
     initBookSearchScope();
@@ -201,10 +391,13 @@ async function loadSearchSources(force) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) {
+      if (r.status === 409 && isSearchGuardCode(d.code)) {
+        throw makeSearchError(d.error || '当前暂不可读取书源，请稍后再试', 'warn');
+      }
       if (r.status === 409 && d.code === 'legado_running') {
         refreshStatus();
       }
-      throw new Error(d.error || '读取开源阅读书源失败');
+      throw makeSearchError(d.error || '读取开源阅读书源失败', 'err');
     }
     BS.sources = Array.isArray(d.items) ? d.items : [];
     BS.sourcesLoaded = true;
@@ -216,11 +409,11 @@ async function loadSearchSources(force) {
     }
   } catch (e) {
     BS.sourcesError = e.message || '读取开源阅读书源失败';
-    if (force) toast(BS.sourcesError, 'err');
+    if (force || e.toastTone === 'warn') toast(BS.sourcesError, e.toastTone || 'err');
   } finally {
     BS.sourcesLoading = false;
     if (refBtn) {
-      refBtn.disabled = isLegadoLocked();
+      refBtn.disabled = false;
       refBtn.classList.remove('is-spinning');
     }
     renderBookSearchIdle();
@@ -242,7 +435,7 @@ function stopBookSearch(silent) {
 
 async function startBookSearch(opts) {
   const appendNextPage = !!(opts && opts.appendNextPage);
-  const inp = document.getElementById('bookSearchInput');
+  const inp = document.getElementById('discoverQueryInput');
   const key = (inp ? inp.value : BS.query).trim();
   if (!appendNextPage && /^https?:\/\/\S+$/i.test(key)) {
     previewBookLinkText(key);
@@ -253,10 +446,8 @@ async function startBookSearch(opts) {
     if (inp) inp.focus();
     return;
   }
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再搜书', 'warn');
-    return;
-  }
+  if (inp && !appendNextPage) inp.blur();
+  if (!appendNextPage) pushDiscoverSearchHistory(key);
 
   if (BS.abortCtrl) {
     try { BS.abortCtrl.abort(); } catch {}
@@ -265,11 +456,11 @@ async function startBookSearch(opts) {
 
   BS.searchGen++;
   const myGen = BS.searchGen;
-  const scope = (typeof getCSelectValue === 'function' ? getCSelectValue('bookSearchScope') : BS.scope) || '';
+  const scopeList = BS.scopes.slice();
 
   if (!appendNextPage) {
     BS.query = key;
-    BS.scope = scope;
+    BS.activeScopes = scopeList;
     BS.page = 1;
     BS.results = [];
     BS.resultKeys = new Set();
@@ -293,86 +484,164 @@ async function startBookSearch(opts) {
   const maxBatches = 60;
   let aborted = false;
 
+  const mergeSearchStats = (st) => {
+    BS.stats.batches += 1;
+    if (!BS.activeScopes.length && st.total > 0) {
+      BS.stats.total = Math.max(BS.stats.total, st.total);
+    }
+    BS.stats.successful += st.successful || 0;
+    BS.stats.failed += st.failed || 0;
+    BS.stats.unfinished += st.unfinished || 0;
+    BS.stats.scanned += (st.successful || 0) + (st.failed || 0) + (st.unfinished || 0);
+    if (st.truncated) BS.stats.truncated = true;
+    BS.stats.webViewRequired += st.webViewRequired || 0;
+    BS.stats.jsTimedOut += st.jsTimedOut || 0;
+    BS.stats.loginRequired += st.loginRequired || 0;
+    BS.stats.oversizedResponses += st.oversizedResponses || 0;
+    BS.stats.rateLimited += st.rateLimited || 0;
+  };
+
   try {
-    while (batches < maxBatches) {
-      if (BS.searchGen !== myGen || !BS.abortCtrl || BS.abortCtrl.signal.aborted) {
-        aborted = true;
-        break;
-      }
-
-      const r = await fetch('/api/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: BS.abortCtrl.signal,
-        body: JSON.stringify({
-          key: BS.query,
-          source: BS.scope,
-          page: BS.page,
-          sourceOffset: offset,
-        }),
-      });
-
-      if (BS.searchGen !== myGen) {
-        aborted = true;
-        break;
-      }
-      if (r.status === 401) {
-        showAuthGate();
-        aborted = true;
-        break;
-      }
-
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok || !d.ok) {
-        if (r.status === 409 && d.code === 'legado_running') {
-          refreshStatus();
+    if (BS.activeScopes.length > 0) {
+      BS.stats.total = BS.activeScopes.length;
+      let lastSrcErr = null;
+      for (let i = 0; i < BS.activeScopes.length; i++) {
+        if (BS.searchGen !== myGen || !BS.abortCtrl || BS.abortCtrl.signal.aborted) {
+          aborted = true;
+          break;
         }
-        if (d.code === 'source_unavailable') {
-          BS.sourcesLoaded = false;
+        const src = BS.activeScopes[i];
+        const r = await fetch('/api/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: BS.abortCtrl.signal,
+          body: JSON.stringify({
+            key: BS.query,
+            source: src,
+            page: BS.page,
+            sourceOffset: 0,
+          }),
+        });
+
+        if (BS.searchGen !== myGen) {
+          aborted = true;
+          break;
         }
-        throw new Error(d.error || '搜书请求失败');
-      }
+        if (r.status === 401) {
+          showAuthGate();
+          aborted = true;
+          break;
+        }
 
-      const incoming = Array.isArray(d.books) ? d.books : [];
-      for (const b of incoming) {
-        const k = bsBookKey(b);
-        if (!k || BS.resultKeys.has(k)) continue;
-        BS.resultKeys.add(k);
-        BS.results.push(b);
-        BS.lastPageAdded += 1;
-      }
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          if (r.status === 409 && isSearchGuardCode(d.code)) {
+            throw makeSearchError(d.error || '当前暂不可搜书，请稍后再试', 'warn');
+          }
+          if (r.status === 409 && d.code === 'legado_running') {
+            refreshStatus();
+            throw makeSearchError(d.error || '开源阅读运行中，请先退出后再搜书', 'warn');
+          }
+          if (d.code === 'source_unavailable') {
+            BS.sourcesLoaded = false;
+          }
+          const errObj = makeSearchError(d.error || '搜书请求失败', 'err');
+          if (BS.activeScopes.length > 1) {
+            lastSrcErr = errObj;
+            BS.stats.batches += 1;
+            BS.stats.failed += 1;
+            BS.stats.scanned += 1;
+            renderBookSearchStatus();
+            continue;
+          }
+          throw errObj;
+        }
 
-      const st = d.stats || {};
-      batches += 1;
-      BS.stats.batches += 1;
-      if (st.total > 0) {
-        BS.stats.total = Math.max(BS.stats.total, st.total);
+        const incoming = Array.isArray(d.books) ? d.books : [];
+        for (const b of incoming) {
+          const k = bsBookKey(b);
+          if (!k || BS.resultKeys.has(k)) continue;
+          BS.resultKeys.add(k);
+          BS.results.push(b);
+          BS.lastPageAdded += 1;
+        }
+        mergeSearchStats(d.stats || {});
+        renderBookSearchStatus();
+        renderBookSearchResults();
       }
-      BS.stats.successful += st.successful || 0;
-      BS.stats.failed += st.failed || 0;
-      BS.stats.unfinished += st.unfinished || 0;
-      BS.stats.scanned += (st.successful || 0) + (st.failed || 0) + (st.unfinished || 0);
-      if (st.truncated) BS.stats.truncated = true;
-      BS.stats.webViewRequired += st.webViewRequired || 0;
-      BS.stats.jsTimedOut += st.jsTimedOut || 0;
-      BS.stats.loginRequired += st.loginRequired || 0;
-      BS.stats.oversizedResponses += st.oversizedResponses || 0;
-      BS.stats.rateLimited += st.rateLimited || 0;
-
-      renderBookSearchStatus();
-      renderBookSearchResults();
-
-      if (!d.hasMore || !(d.nextSourceOffset > offset)) {
-        break;
+      if (!aborted && BS.activeScopes.length > 1 && BS.results.length === 0 && BS.stats.successful === 0 && lastSrcErr) {
+        throw lastSrcErr;
       }
-      offset = d.nextSourceOffset;
+    } else {
+      while (batches < maxBatches) {
+        if (BS.searchGen !== myGen || !BS.abortCtrl || BS.abortCtrl.signal.aborted) {
+          aborted = true;
+          break;
+        }
+
+        const r = await fetch('/api/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: BS.abortCtrl.signal,
+          body: JSON.stringify({
+            key: BS.query,
+            source: '',
+            page: BS.page,
+            sourceOffset: offset,
+          }),
+        });
+
+        if (BS.searchGen !== myGen) {
+          aborted = true;
+          break;
+        }
+        if (r.status === 401) {
+          showAuthGate();
+          aborted = true;
+          break;
+        }
+
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          if (r.status === 409 && isSearchGuardCode(d.code)) {
+            throw makeSearchError(d.error || '当前暂不可搜书，请稍后再试', 'warn');
+          }
+          if (r.status === 409 && d.code === 'legado_running') {
+            refreshStatus();
+          }
+          if (d.code === 'source_unavailable') {
+            BS.sourcesLoaded = false;
+          }
+          throw makeSearchError(d.error || '搜书请求失败', 'err');
+        }
+
+        const incoming = Array.isArray(d.books) ? d.books : [];
+        for (const b of incoming) {
+          const k = bsBookKey(b);
+          if (!k || BS.resultKeys.has(k)) continue;
+          BS.resultKeys.add(k);
+          BS.results.push(b);
+          BS.lastPageAdded += 1;
+        }
+
+        batches += 1;
+        mergeSearchStats(d.stats || {});
+
+        renderBookSearchStatus();
+        renderBookSearchResults();
+
+        if (!d.hasMore || !(d.nextSourceOffset > offset)) {
+          break;
+        }
+        offset = d.nextSourceOffset;
+      }
     }
   } catch (e) {
     if (e && e.name === 'AbortError') {
       aborted = true;
     } else if (BS.searchGen === myGen) {
       BS.errorMsg = e.message || '搜书失败';
-      toast(BS.errorMsg, 'err');
+      toast(BS.errorMsg, e.toastTone || 'err');
     }
   } finally {
     if (BS.searchGen === myGen) {
@@ -390,7 +659,7 @@ async function startBookSearch(opts) {
 }
 
 function loadNextSearchPage() {
-  if (BS.running || !BS.scope || !BS.query) return;
+  if (BS.running || !BS.activeScopes.length || !BS.query) return;
   startBookSearch({ appendNextPage: true });
 }
 
@@ -415,9 +684,11 @@ function renderBookSearchStatus(stoppedReason) {
     bar.style.display = 'none';
   } else if (BS.running) {
     bar.style.display = 'block';
-    const enabledTotal = BS.scope ? 1 : (BS.sourcesLoaded ? BS.sources.filter(x => x.enabled).length : st.total);
+    const enabledTotal = BS.activeScopes.length > 0 ? BS.activeScopes.length : (BS.sourcesLoaded ? BS.sources.filter(x => x.enabled).length : st.total);
     if (st.batches === 0) {
-      txt.textContent = BS.scope ? '正在搜索所选书源…' : '正在调用开源阅读书源分批搜索…';
+      txt.textContent = BS.activeScopes.length === 1
+        ? '正在搜索所选书源…'
+        : (BS.activeScopes.length > 1 ? `正在搜索所选 ${BS.activeScopes.length} 个书源…` : '正在调用开源阅读书源分批搜索…');
     } else if (enabledTotal > 0) {
       txt.textContent = `正在搜索（已扫描 ${Math.min(st.scanned, enabledTotal)}/${enabledTotal} 源 · 命中 ${BS.results.length} 条）…`;
     } else {
@@ -459,47 +730,47 @@ function renderBookSearchIdle() {
   if (moreWrap) moreWrap.style.display = 'none';
   if (!listEl) return;
 
-  if (isLegadoLocked()) {
-    listEl.innerHTML = '<div class="bs-empty-box"><div>请先退出 Kindle 上的开源阅读，即可直接使用书源搜书并加入书架</div></div>';
-    return;
-  }
+  let topHtml = '';
   if (BS.sourcesError) {
-    listEl.innerHTML = `<div class="bs-empty-box">
+    topHtml = `<div class="bs-empty-box" style="padding:18px 12px">
       <div>${esc(BS.sourcesError)}</div>
       <div class="bs-empty-actions">
         <button type="button" class="btn btn-soft btn-xs" onclick="loadSearchSources(true)">重新检测</button>
       </div>
     </div>`;
-    return;
-  }
-  if (BS.sourcesLoaded) {
+  } else if (BS.sourcesLoaded) {
     const enabledCount = BS.sources.filter(x => x.enabled).length;
     if (enabledCount === 0) {
-      listEl.innerHTML = `<div class="bs-empty-box">
-        <div>开源阅读库内暂无已启用的书源</div>
-        <div class="bs-empty-actions">
-          <button type="button" class="btn btn-xs" onclick="switchSourcesMode('sources', 0)">去书源管理同步</button>
-          <button type="button" class="btn btn-soft btn-xs" onclick="loadSearchSources(true)">刷新</button>
-        </div>
-      </div>`;
-      return;
+      topHtml = `<div class="zlib-home-note">开源阅读库内暂无已启用的书源</div>`;
     }
-    listEl.innerHTML = `<div class="bs-empty-box">
-      <div>已就绪 ${enabledCount} 条启用书源（共 ${BS.sources.length} 条），输入书名或作者即可开始搜索</div>
-    </div>`;
-    return;
   }
-  listEl.innerHTML = '<div class="bs-empty-box">正在读取开源阅读书源列表…</div>';
+
+  const histHtml = !BS.sourcesError ? buildDiscoverHistorySectionHtml() : '';
+  const emptyPrompt = (!histHtml && !topHtml && !BS.sourcesLoaded)
+    ? `<div class="zlib-home-note">正在读取开源阅读书源列表…</div>`
+    : '';
+
+  listEl.innerHTML = `<div class="zlib-empty-home">
+    ${topHtml}
+    ${histHtml}
+    ${emptyPrompt}
+    <div class="zlib-dl-link-wrap">
+      <button type="button" class="zlib-dl-link" id="bsManageSourcesLink" onclick="openSourcesManageModal()">
+        <span>管理书源</span>
+        <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>
+      </button>
+    </div>
+  </div>`;
 }
 
 function renderBookSearchMore() {
   const wrap = document.getElementById('bookSearchMoreWrap');
   const btn = document.getElementById('bookSearchMoreBtn');
   if (!wrap || !btn) return;
-  const show = !BS.running && BS.searched && !BS.errorMsg && !!BS.scope && BS.results.length > 0 && BS.lastPageAdded > 0;
+  const show = !BS.running && BS.searched && !BS.errorMsg && BS.activeScopes.length > 0 && BS.results.length > 0 && BS.lastPageAdded > 0;
   wrap.style.display = show ? 'flex' : 'none';
   if (show) {
-    btn.disabled = isLegadoLocked();
+    btn.disabled = false;
     btn.textContent = `加载第 ${BS.page + 1} 页`;
   }
 }
@@ -537,7 +808,12 @@ function renderBookSearchResults() {
 
   if (metaRow && metaTxt) {
     metaRow.style.display = 'flex';
-    const scopeLbl = BS.scope ? (BS.sources.find(s => s.source === BS.scope)?.name || BS.scope) : '全部启用书源';
+    let scopeLbl = '全部启用书源';
+    if (BS.activeScopes.length === 1) {
+      scopeLbl = BS.sources.find(s => s.source === BS.activeScopes[0])?.name || BS.activeScopes[0];
+    } else if (BS.activeScopes.length > 1) {
+      scopeLbl = `已选 ${BS.activeScopes.length} 个书源`;
+    }
     metaTxt.textContent = `“${BS.query}” · ${scopeLbl} · ${BS.results.length} 条`;
   }
 
@@ -554,7 +830,7 @@ function renderBookSearchResults() {
     if (b.onShelf) {
       actHtml = `<button type="button" class="btn btn-soft btn-xs" onclick="event.stopPropagation();jumpToShelfFromSearch(${idx})">去书架</button>`;
     } else {
-      actHtml = `<button type="button" class="btn btn-xs" ${adding || isLegadoLocked() ? 'disabled' : ''} onclick="event.stopPropagation();quickAddSearchBook(${idx})">${adding ? '加入中…' : '+ 书架'}</button>`;
+      actHtml = `<button type="button" class="btn btn-xs" ${adding ? 'disabled' : ''} onclick="event.stopPropagation();quickAddSearchBook(${idx})">${adding ? '加入中…' : '+ 书架'}</button>`;
     }
 
     return `<div class="bs-res-row" onclick="openBookSearchDetail(${idx})">
@@ -606,10 +882,6 @@ function jumpToShelfFromSearch(idx) {
 async function quickAddSearchBook(idx) {
   const item = BS.results[idx];
   if (!item || item.onShelf) return;
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再加入书架', 'warn');
-    return;
-  }
   const k = bsBookKey(item);
   if (BS.addingKeys.has(k)) return;
   const cached = BS.detailCache[k];
@@ -635,8 +907,11 @@ async function quickAddSearchBook(idx) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) {
+      if (r.status === 409 && isSearchGuardCode(d.code)) {
+        throw makeSearchError(d.error || '当前暂不可加入书架，请稍后再试', 'warn');
+      }
       if (r.status === 409 && d.code === 'legado_running') refreshStatus();
-      throw new Error(d.error || '加入书架失败');
+      throw makeSearchError(d.error || '加入书架失败', 'err');
     }
 
     const patch = {
@@ -651,11 +926,15 @@ async function quickAddSearchBook(idx) {
     bsMergeBookData(item, patch);
     if (BS.detailCache[k]) bsMergeBookData(BS.detailCache[k], patch);
 
-    toast(d.added === false ? `《${item.name}》已在书架中` : `已加入书架：《${item.name}》`, 'ok');
+    let addMsg = d.added === false ? `《${item.name}》已在书架中` : `已加入书架：《${item.name}》`;
+    if (d.added !== false && d.legadoRunning) {
+      addMsg = `已加入书架：《${item.name}》（进退任意书籍即可刷新书架）`;
+    }
+    toast(addMsg, 'ok');
     loadBooks();
     refreshStatus();
   } catch (e) {
-    toast(e.message || '加入书架失败', 'err');
+    toast(e.message || '加入书架失败', e.toastTone || 'err');
   } finally {
     BS.addingKeys.delete(k);
     renderBookSearchResults();
@@ -679,7 +958,6 @@ function renderBookDetailModalButtons() {
   const item = BS.results[idx];
   const k = bsBookKey(item);
   const adding = BS.addingKeys.has(k);
-  const locked = isLegadoLocked();
 
   const addBtn = document.getElementById('bsDetailAddBtn');
   if (addBtn) {
@@ -690,8 +968,8 @@ function renderBookDetailModalButtons() {
       addBtn.disabled = true;
       addBtn.textContent = '加入中…';
     } else {
-      addBtn.disabled = locked;
-      addBtn.textContent = locked ? '请先退出阅读' : '加入书架';
+      addBtn.disabled = false;
+      addBtn.textContent = '加入书架';
     }
   }
 
@@ -699,7 +977,7 @@ function renderBookDetailModalButtons() {
   if (tocBtn) {
     const tocKey = `${item.source || ''}\x00${item.tocUrl || item.bookUrl || ''}`;
     const hasToc = !!BS.tocCache[tocKey];
-    tocBtn.disabled = locked || BS.modalTocLoading;
+    tocBtn.disabled = BS.modalTocLoading;
     tocBtn.textContent = BS.modalTocLoading ? '获取中…' : (hasToc ? '刷新目录' : '获取目录');
   }
 }
@@ -815,11 +1093,11 @@ async function openBookSearchDetail(idx) {
 
   const k = bsBookKey(item);
   const hasCached = !!BS.detailCache[k];
-  BS.modalDetailLoading = !hasCached && !isLegadoLocked();
+  BS.modalDetailLoading = !hasCached;
   renderBookDetailModal();
   openModal('bookSearchDetailModal');
 
-  if (hasCached || isLegadoLocked()) return;
+  if (hasCached) return;
 
   try {
     const r = await fetch('/api/search/detail', {
@@ -855,10 +1133,6 @@ async function openBookSearchDetail(idx) {
 async function loadBookDetailToc() {
   const idx = BS.modalIdx;
   if (idx < 0 || idx >= BS.results.length) return;
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再获取目录', 'warn');
-    return;
-  }
   if (BS.modalTocLoading) return;
 
   const item = BS.results[idx];
@@ -886,8 +1160,11 @@ async function loadBookDetailToc() {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) {
+      if (r.status === 409 && isSearchGuardCode(d.code)) {
+        throw makeSearchError(d.error || '当前暂不可获取目录，请稍后再试', 'warn');
+      }
       if (r.status === 409 && d.code === 'legado_running') refreshStatus();
-      throw new Error(d.error || '获取目录失败');
+      throw makeSearchError(d.error || '获取目录失败', 'err');
     }
     BS.tocCache[tocKey] = {
       total: d.total || 0,
@@ -895,7 +1172,7 @@ async function loadBookDetailToc() {
     };
     renderBookDetailToc();
   } catch (e) {
-    toast(e.message || '获取目录失败', 'err');
+    toast(e.message || '获取目录失败', e.toastTone || 'err');
   } finally {
     BS.modalTocLoading = false;
     renderBookDetailModalButtons();
@@ -903,10 +1180,6 @@ async function loadBookDetailToc() {
 }
 
 function openBookLinkModal() {
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再解析书籍链接', 'warn');
-    return;
-  }
   const inp = document.getElementById('bookLinkInput');
   if (inp) inp.value = '';
   const btn = document.getElementById('bookLinkSubmitBtn');
@@ -927,10 +1200,6 @@ async function submitBookLinkPreview() {
 }
 
 async function previewBookLinkText(text, fromModal) {
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再解析书籍链接', 'warn');
-    return;
-  }
   const btn = document.getElementById('bookLinkSubmitBtn');
   if (fromModal && btn) {
     btn.disabled = true;
@@ -946,8 +1215,11 @@ async function previewBookLinkText(text, fromModal) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok || !d.book) {
+      if (r.status === 409 && isSearchGuardCode(d.code)) {
+        throw makeSearchError(d.error || '当前暂不可解析链接，请稍后再试', 'warn');
+      }
       if (r.status === 409 && d.code === 'legado_running') refreshStatus();
-      throw new Error(d.error || '未能从链接匹配到书籍');
+      throw makeSearchError(d.error || '未能从链接匹配到书籍', 'err');
     }
     if (fromModal) closeModal('bookLinkModal');
     const book = d.book;
@@ -970,7 +1242,7 @@ async function previewBookLinkText(text, fromModal) {
     renderBookDetailModal();
     openModal('bookSearchDetailModal');
   } catch (e) {
-    toast(e.message || '链接解析失败', 'err');
+    toast(e.message || '链接解析失败', e.toastTone || 'err');
   } finally {
     if (btn) {
       btn.disabled = false;

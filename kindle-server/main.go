@@ -98,6 +98,17 @@ type App struct {
 	calendarAutoMu   sync.Mutex
 	calendarRenderMu sync.Mutex
 
+	zlibMu         sync.Mutex
+	zlibTaskMu     sync.Mutex
+	zlibTask       *ZLibDownloadTask
+	zlibTaskCancel context.CancelFunc
+
+	sysScreensaverMu sync.Mutex
+
+	inboxCleanMu       sync.Mutex
+	inboxCleanShelfSig fileSig
+	inboxCleanDirSig   fileSig
+
 	udpMu      sync.Mutex
 	udpConn    net.PacketConn
 	udpWaiters map[string]chan discoveredUDPReply
@@ -355,6 +366,25 @@ func (a *App) snapshotStatus() StatusResponse {
 
 	a.statusCacheMu.Lock()
 	c := &a.statusCache
+	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr
+	readingTime := c.readingTime
+	a.statusCacheMu.Unlock()
+
+	if needReadingTime {
+		rt := a.getMergedReadingTime(now)
+		a.statusCacheMu.Lock()
+		c = &a.statusCache
+		c.readingTime = rt
+		c.readingTimeSig = rtSig
+		c.readingTimeV2Sig = rtV2Sig
+		c.readingTimeDate = todayStr
+		c.readingTimeReady = true
+		readingTime = rt
+		a.statusCacheMu.Unlock()
+	}
+
+	a.statusCacheMu.Lock()
+	c = &a.statusCache
 
 	if !c.legadoVerReady || c.legadoVerSig != legadoVerSig {
 		c.legadoVersion = ReadLegadoVersion(a.root)
@@ -372,15 +402,6 @@ func (a *App) snapshotStatus() StatusResponse {
 	if hasWorkerSources {
 		sourcesCount = len(cachedWorkerSources)
 	}
-
-	if !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr {
-		c.readingTime = a.getMergedReadingTime(now)
-		c.readingTimeSig = rtSig
-		c.readingTimeV2Sig = rtV2Sig
-		c.readingTimeDate = todayStr
-		c.readingTimeReady = true
-	}
-	readingTime := c.readingTime
 
 	var recentProgSig fileSig
 	var recentAnnSig fileSig
@@ -597,6 +618,8 @@ func main() {
 	go app.watchSyncLifecycle()
 	go app.watchReceiptAuto()
 	go app.watchCalendarAuto()
+	go app.syncSystemScreensaverBestEffort()
+	go app.watchInboxAutoCleanup()
 	app.startAutoSelfUpdate()
 
 	sigCh := make(chan os.Signal, 2)

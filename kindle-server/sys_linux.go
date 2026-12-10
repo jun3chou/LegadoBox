@@ -66,6 +66,101 @@ func platformIsLegadoRunning() bool {
 	return false
 }
 
+func platformMemAvailableBytes() (uint64, bool) {
+	b, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0, false
+	}
+	var memAvail, memFree, buffers, cached uint64
+	var hasAvail, hasFallback bool
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		kb, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		switch fields[0] {
+		case "MemAvailable:":
+			memAvail = kb * 1024
+			hasAvail = true
+		case "MemFree:":
+			memFree = kb * 1024
+			hasFallback = true
+		case "Buffers:":
+			buffers = kb * 1024
+			hasFallback = true
+		case "Cached:":
+			cached = kb * 1024
+			hasFallback = true
+		}
+	}
+	if hasAvail && memAvail > 0 {
+		return memAvail, true
+	}
+	if hasFallback {
+		sum := memFree + buffers + cached
+		if sum > 0 {
+			return sum, true
+		}
+	}
+	return 0, false
+}
+
+func isFlockHeld(lockPath string) bool {
+	f, err := os.OpenFile(lockPath, os.O_RDONLY, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+func platformIsLegadoImportBusy(root string) (bool, string) {
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if isFlockHeld(filepath.Join(stateDir, "wifi-upload.lock")) {
+		return true, "开源阅读正在进行内置 Wi-Fi 传书"
+	}
+	if isFlockHeld(filepath.Join(stateDir, "local-books.lock")) {
+		return true, "开源阅读正在导入本地书籍"
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, ""
+	}
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		var comm, cmd string
+		if commB, err := os.ReadFile(filepath.Join("/proc", name, "comm")); err == nil {
+			comm = strings.TrimSpace(string(commB))
+		}
+		if cmdB, err := os.ReadFile(filepath.Join("/proc", name, "cmdline")); err == nil && len(cmdB) > 0 {
+			cmd = strings.ReplaceAll(string(cmdB), "\x00", " ")
+		}
+		exe, _ := os.Readlink(filepath.Join("/proc", name, "exe"))
+		if strings.Contains(cmd, "legado-box-worker-bin") || strings.Contains(exe, "legado-box-worker-bin") {
+			continue
+		}
+		if comm == "kindle-mobi" || comm == "kindle-pages" ||
+			strings.Contains(cmd, "kindle-mobi") || strings.Contains(cmd, "kindle-pages") {
+			return true, "开源阅读正在解析本地书籍"
+		}
+	}
+	return false, ""
+}
+
 type staticTelemetryInfo struct {
 	Model       string
 	ModelFamily string
@@ -850,10 +945,11 @@ func platformShowQRGuarded(pngPath, urlStr, pin string, waitStable, guardDur tim
 
 func platformImportLocalBooks(root string) ImportResult {
 	const fallbackMsg = "自动解析未成功（可能因开源阅读版本更新导致接口变化），文件已保留在待导入书箱，请手动在开源阅读点击「导入 → USB 导入」"
-	if isLegadoRunningFn() {
+	if guard := checkLiveBookImportGuard(root); guard.Blocked {
 		return ImportResult{
 			AutoImported:   false,
-			FallbackReason: "开源阅读正在运行，已放入待导入书箱，请在开源阅读点击「导入 → USB 导入」",
+			FallbackCode:   guard.Code,
+			FallbackReason: guard.Reason,
 		}
 	}
 
@@ -1161,6 +1257,7 @@ func execKindleWorkerContext(ctx context.Context, binDir string, binNames []stri
 	defer cancel()
 
 	cmd := exec.CommandContext(runCtx, tmpWorker, stateDir)
+	cmd.Dir = tmpBinDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
@@ -1169,7 +1266,20 @@ func execKindleWorkerContext(ctx context.Context, binDir string, binNames []stri
 		return nil
 	}
 	cmd.WaitDelay = 2 * time.Second
-	cmd.Env = append(os.Environ(),
+	baseEnv := os.Environ()
+	env := make([]string, 0, len(baseEnv)+7)
+	pathVal := tmpBinDir
+	for _, entry := range baseEnv {
+		if len(entry) >= 5 && entry[:5] == "PATH=" {
+			if rest := entry[5:]; rest != "" {
+				pathVal = tmpBinDir + string(os.PathListSeparator) + rest
+			}
+			continue
+		}
+		env = append(env, entry)
+	}
+	cmd.Env = append(env,
+		"PATH="+pathVal,
 		"KL_LOCAL_BOOKS="+booksDir,
 		"KL_PROGRESS="+progressDir,
 		"KL_INBOX="+inboxDir,
@@ -1188,11 +1298,19 @@ func execKindleWorkerContext(ctx context.Context, binDir string, binNames []stri
 }
 
 func platformRunWorkerOp(ctx context.Context, root string, req any, timeout time.Duration) ([]byte, []byte, error) {
-	if isLegadoRunningFn() {
+	if isLiveAllowedWorkerOp(workerReqOp(req)) {
+		if guard := checkLiveSearchGuard(root); guard.Blocked {
+			return nil, nil, &workerOpError{
+				Status: http.StatusConflict,
+				Code:   guard.Code,
+				Msg:    guard.Reason,
+			}
+		}
+	} else if isLegadoRunningFn() {
 		return nil, nil, &workerOpError{
 			Status: http.StatusConflict,
 			Code:   "legado_running",
-			Msg:    "开源阅读运行中，请先退出开源阅读后再使用搜书功能",
+			Msg:    "开源阅读运行中，请先退出开源阅读后再使用该功能",
 		}
 	}
 
@@ -1226,10 +1344,10 @@ func platformRunWorkerOp(ctx context.Context, root string, req any, timeout time
 
 func platformImportBookSources(root string) SourceImportResult {
 	const fallbackMsg = "自动入库未成功，书源已保存到 inbox/sources.json，请在开源阅读「搜书 → 书源管理 → 导入书源」手动导入"
-	if isLegadoRunningFn() {
+	if guard := checkLiveSourceImportGuard(root); guard.Blocked {
 		return SourceImportResult{
 			AutoImported:   false,
-			FallbackReason: "开源阅读运行中，书源已保存到 inbox/sources.json，请退出开源阅读后重试或在开源阅读手动导入",
+			FallbackReason: guard.Reason,
 		}
 	}
 

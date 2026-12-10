@@ -648,11 +648,11 @@ func (a *App) handleSearchSources(w http.ResponseWriter, r *http.Request) {
 	}
 	a.touchActivity()
 
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再使用搜书功能",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}
@@ -723,11 +723,11 @@ func (a *App) handleBookSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再使用搜书功能",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}
@@ -808,11 +808,11 @@ func (a *App) handleBookSearchDetail(w http.ResponseWriter, r *http.Request) {
 		fetchCover = *req.FetchCover
 	}
 
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再查看书籍详情",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}
@@ -878,11 +878,11 @@ func (a *App) handleBookSearchToc(w http.ResponseWriter, r *http.Request) {
 		bookURL = tocURL
 	}
 
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再获取目录",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}
@@ -949,11 +949,11 @@ func (a *App) handleBookSearchAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再加入书架",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}
@@ -1054,14 +1054,15 @@ func (a *App) handleBookSearchAdd(w http.ResponseWriter, r *http.Request) {
 
 	a.invalidateStatusCache()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"id":        strings.TrimSpace(addRes.ID),
-		"added":     added,
-		"source":    finalSource,
-		"bookUrl":   finalBookURL,
-		"tocUrl":    finalToc,
-		"coverFile": finalCover,
-		"hasCover":  coverFileExists(a.root, finalCover),
+		"ok":            true,
+		"id":            strings.TrimSpace(addRes.ID),
+		"added":         added,
+		"source":        finalSource,
+		"bookUrl":       finalBookURL,
+		"tocUrl":        finalToc,
+		"coverFile":     finalCover,
+		"hasCover":      coverFileExists(a.root, finalCover),
+		"legadoRunning": isLegadoRunningFn(),
 	})
 }
 
@@ -1089,11 +1090,11 @@ func (a *App) handleBookSearchPreviewLink(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if isLegadoRunningFn() {
+	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出开源阅读后再解析书籍链接",
+			"code":  guard.Code,
+			"error": guard.Reason,
 		})
 		return
 	}

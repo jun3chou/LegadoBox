@@ -1276,7 +1276,77 @@ function renderWallpaperShowcase(animateFade) {
 
   renderReceiptDock(activeTab === 'receipt');
   renderCustomFilmstripDock(activeTab === 'custom');
+  renderSystemScreensaverBar(activeTab);
   renderWallpaperManageModal();
+}
+
+const SYS_SS_TIP_DISMISSED_KEY = 'kd_sys_ss_cover_tip_dismissed';
+
+function renderSystemScreensaverBar(activeTab) {
+  const bar = document.getElementById('wpSysSsBar');
+  const sw = document.getElementById('wpSysSsSwitch');
+  if (!bar || !sw) return;
+  const visible = activeTab === 'receipt' || activeTab === 'calendar' || activeTab === 'custom';
+  bar.classList.toggle('is-open', visible);
+  const enabled = !!(S.wpSystemScreensaver && S.wpSystemScreensaver.enabled);
+  sw.classList.toggle('is-on', enabled);
+  sw.setAttribute('aria-checked', enabled ? 'true' : 'false');
+}
+
+function toggleSystemScreensaver() {
+  const cur = !!(S.wpSystemScreensaver && S.wpSystemScreensaver.enabled);
+  if (cur) {
+    applySystemScreensaverToggle(false);
+    return;
+  }
+  let dismissed = false;
+  try {
+    dismissed = localStorage.getItem(SYS_SS_TIP_DISMISSED_KEY) === '1';
+  } catch (_) {}
+  if (dismissed || typeof openConfirm !== 'function') {
+    applySystemScreensaverToggle(true);
+    return;
+  }
+  openConfirm(
+    '开启系统锁屏同步',
+    '请在 Kindle「设置 → 屏幕和亮度」中关闭「显示封面」，否则原生书封会优先显示。开启后退出开源阅读锁屏即可直接显示当前壁纸。',
+    '知道了，开启',
+    false,
+    (dontRemind) => {
+      if (dontRemind) {
+        try { localStorage.setItem(SYS_SS_TIP_DISMISSED_KEY, '1'); } catch (_) {}
+      }
+      applySystemScreensaverToggle(true);
+    },
+    { label: '下次不再提醒', checked: false }
+  );
+}
+
+async function applySystemScreensaverToggle(next) {
+  const prev = !!(S.wpSystemScreensaver && S.wpSystemScreensaver.enabled);
+  S.wpSystemScreensaver = Object.assign({}, S.wpSystemScreensaver || {}, { enabled: next });
+  renderSystemScreensaverBar(getShowcaseWallpaperMode());
+
+  try {
+    const r = await fetch('/api/wallpapers/system-screensaver', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      throw new Error(d.error || '切换系统锁屏同步失败');
+    }
+    if (d.systemScreensaver) S.wpSystemScreensaver = d.systemScreensaver;
+    if (d.status && typeof syncRunModePillFromStatus === 'function') syncRunModePillFromStatus(d.status);
+    renderSystemScreensaverBar(getShowcaseWallpaperMode());
+    toast(next ? '已开启系统锁屏同步' : '已关闭系统锁屏同步，原厂壁纸已恢复', 'ok');
+  } catch (e) {
+    S.wpSystemScreensaver = Object.assign({}, S.wpSystemScreensaver || {}, { enabled: prev });
+    renderSystemScreensaverBar(getShowcaseWallpaperMode());
+    toast(e.message || '设置失败', 'err');
+  }
 }
 
 function renderCustomFilmstripDock(visible) {

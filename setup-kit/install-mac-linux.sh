@@ -137,7 +137,7 @@ install_usb_mount() {
 
     echo ""
     echo "[成功] USB 安装与校验完成！"
-    echo "下一步：请先在系统里安全推出 Kindle，再拔掉数据线，打开 KUAL ->「LegadoBox 开源阅读管家」或书库「LegadoBox」启动。"
+    echo "下一步：请先在系统里安全推出 Kindle，再拔掉数据线，打开 KUAL ->「LegadoBox」或书库「LegadoBox」启动。"
 }
 
 run_ssh() {

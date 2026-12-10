@@ -2617,6 +2617,7 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 	if err := writeBytesAtomic(outPath, pngBytes, 0o644); err != nil {
 		return fmt.Errorf("写入阅读小票壁纸失败: %w", err)
 	}
+	a.syncSystemScreensaverBestEffort()
 	diskSig := fileStatSig(outPath)
 	a.receiptAutoMu.Lock()
 	a.receiptPNGData = pngBytes

@@ -68,7 +68,6 @@ const S = {
   reportQuotes: [],
   reportQuoteIdx: 0,
   inboxItems: [],
-  sourcesMode: 'sources',
   sourcesBacking: '',
   sourcesHasInboxFile: false,
   sourcesLocked: false,
@@ -267,12 +266,18 @@ function loadTabData(idx) {
   }
   if (idx === 2) {
     loadSources();
-    if (S.sourcesMode === 'search' && typeof loadSearchSources === 'function') loadSearchSources(false);
+    if (typeof enterDiscoverSearchView === 'function') {
+      enterDiscoverSearchView();
+    } else if (typeof loadSearchSources === 'function') {
+      loadSearchSources(false);
+    }
   }
   if (idx === 3) {
     setMgmtTab(S.mgmtTab);
     loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
+    if (!S.sources.length && !S.sourcesLoading) loadSources(false);
     if (typeof loadDictionary === 'function') loadDictionary(false);
+    if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
   }
 }
 let _bootRaf1 = 0;
@@ -527,6 +532,7 @@ document.addEventListener('click', (e) => {
 
 /* Modals with Open/Close Animation & Background Scroll Lock */
 const _openModals = new Set();
+let _modalTouchStartY = 0;
 function syncModalScrollLock() {
   document.documentElement.classList.toggle('is-modal-open', _openModals.size > 0);
 }
@@ -546,6 +552,25 @@ function closeModal(id) {
   el.classList.remove('is-open');
   setTimeout(() => el.classList.remove('is-visible'), 250);
 }
+function findModalScrollableTarget(target, card) {
+  let cur = target;
+  while (cur && cur !== card) {
+    const st = getComputedStyle(cur);
+    const oy = st.overflowY;
+    const ox = st.overflowX;
+    const canY = (oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight + 1;
+    const canX = (ox === 'auto' || ox === 'scroll') && cur.scrollWidth > cur.clientWidth + 1;
+    if (canY || canX) return { el: cur, canY, canX };
+    cur = cur.parentElement;
+  }
+  return null;
+}
+document.addEventListener('touchstart', (e) => {
+  if (!document.documentElement.classList.contains('is-modal-open')) return;
+  if (e.touches && e.touches.length > 0) {
+    _modalTouchStartY = e.touches[0].clientY;
+  }
+}, { passive: true });
 document.addEventListener('touchmove', (e) => {
   if (!document.documentElement.classList.contains('is-modal-open')) return;
   const target = e.target;
@@ -559,17 +584,42 @@ document.addEventListener('touchmove', (e) => {
     e.preventDefault();
     return;
   }
-  let cur = target;
-  while (cur && cur !== card) {
-    const st = getComputedStyle(cur);
-    const oy = st.overflowY;
-    const ox = st.overflowX;
-    const canY = (oy === 'auto' || oy === 'scroll') && cur.scrollHeight > cur.clientHeight + 1;
-    const canX = (ox === 'auto' || ox === 'scroll') && cur.scrollWidth > cur.clientWidth + 1;
-    if (canY || canX) return;
-    cur = cur.parentElement;
+  const hit = findModalScrollableTarget(target, card);
+  if (!hit) {
+    e.preventDefault();
+    return;
   }
-  e.preventDefault();
+  if (hit.canY && e.touches && e.touches.length > 0) {
+    const dy = e.touches[0].clientY - _modalTouchStartY;
+    const el = hit.el;
+    if ((el.scrollTop <= 0 && dy > 0) || (el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && dy < 0)) {
+      e.preventDefault();
+    }
+  }
+}, { passive: false });
+document.addEventListener('wheel', (e) => {
+  if (!document.documentElement.classList.contains('is-modal-open')) return;
+  const target = e.target;
+  if (!(target instanceof Element)) {
+    e.preventDefault();
+    return;
+  }
+  const card = target.closest('.modal-backdrop.is-visible .modal-card');
+  if (!card) {
+    e.preventDefault();
+    return;
+  }
+  const hit = findModalScrollableTarget(target, card);
+  if (!hit) {
+    e.preventDefault();
+    return;
+  }
+  if (hit.canY) {
+    const el = hit.el;
+    if ((el.scrollTop <= 0 && e.deltaY < 0) || (el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && e.deltaY > 0)) {
+      e.preventDefault();
+    }
+  }
 }, { passive: false });
 function openConfirm(title, desc, btnText, isDanger, fn, opt) {
   document.getElementById('confirmTitle').textContent = title;
@@ -647,8 +697,8 @@ function syncRunningLockUI(running) {
       retryBtn.disabled = true;
       retryBtn.innerHTML = '解析中…';
     } else {
-      retryBtn.disabled = running || S.isBusy;
-      retryBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '重试解析';
+      retryBtn.disabled = S.isBusy;
+      retryBtn.innerHTML = '重试解析';
     }
   }
   const legadoBusy = !!(S.legadoUpdating || S.legadoRollingBack);
@@ -701,23 +751,18 @@ function syncRunningLockUI(running) {
 
 function syncSourcesRunningUI(running) {
   const alertEl = document.getElementById('srcRunningAlert');
-  if (alertEl) alertEl.style.display = running ? 'flex' : 'none';
+  if (alertEl) alertEl.style.display = 'none';
   const refBtn = document.getElementById('srcRefreshBtn');
-  if (refBtn) refBtn.disabled = running || !!S.sourcesLoading;
+  if (refBtn) refBtn.disabled = !!S.sourcesLoading;
   const batchBtn = document.getElementById('srcBatchBtn');
   if (batchBtn) {
-    batchBtn.disabled = running;
-    batchBtn.title = running ? '开源阅读运行中，已锁定' : '批量操作当前筛选';
+    batchBtn.disabled = false;
+    batchBtn.title = '批量操作当前筛选';
   }
-  if (running) document.getElementById('srcBatchMenu')?.classList.remove('is-open');
   document.querySelectorAll('#sourcesList .switch').forEach(sw => {
-    sw.disabled = running;
-    if (running) {
-      sw.title = '开源阅读运行中，已锁定';
-    } else {
-      const isOn = sw.classList.contains('is-on');
-      sw.title = isOn ? '已启用，点击禁用' : '已禁用，点击启用';
-    }
+    sw.disabled = false;
+    const isOn = sw.classList.contains('is-on');
+    sw.title = isOn ? '已启用，点击禁用' : '已禁用，点击启用';
   });
 }
 
@@ -1300,17 +1345,26 @@ async function rotateSecurityPin() {
 }
 
 /* Status Telemetry */
-async function refreshStatus() {
-  try {
-    const r = await fetch('/api/status?passive=1', { cache: 'no-store' });
-    if (r.status === 401) {
-      showAuthGate(S.status?.model || S.status?.deviceName || '');
-      return;
-    }
-    if (!r.ok) throw new Error('status error');
-    const d = await r.json();
+let _statusReqInFlight = null;
+function refreshStatus() {
+  if (_statusReqInFlight) return _statusReqInFlight;
+  _statusReqInFlight = (async () => {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+    try {
+      const r = await fetch('/api/status?passive=1', {
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (r.status === 401) {
+        showAuthGate(S.status?.model || S.status?.deviceName || '');
+        return;
+      }
+      if (!r.ok) throw new Error('status error');
+      const d = await r.json();
     const wasOffline = !S.online;
     const prevRunning = isLegadoLocked();
+    S.statusFailStreak = 0;
     S.online = true;
     S.status = d;
     S.requirePin = !!d.requirePin;
@@ -1532,6 +1586,10 @@ async function refreshStatus() {
       }
     }
   } catch {
+    S.statusFailStreak = (S.statusFailStreak || 0) + 1;
+    if (S.online && S.statusFailStreak < 2) {
+      return;
+    }
     S.online = false;
     document.getElementById('connDot').classList.add('offline');
     document.getElementById('connText').textContent = '离线';
@@ -1540,7 +1598,12 @@ async function refreshStatus() {
       document.getElementById('offlineBannerText').textContent = '与 Kindle 连接已断开，设备可能已休眠或服务已自动关闭';
       banner.classList.add('is-open');
     }
+  } finally {
+    if (abortTimer) clearTimeout(abortTimer);
+    _statusReqInFlight = null;
   }
+  })();
+  return _statusReqInFlight;
 }
 
 async function retryConnection() {
@@ -3036,18 +3099,21 @@ async function handleBookFiles(files) {
     for (let i = 0; i < arr.length; i++) {
       const f = arr[i];
       const lim = getLegadoBookLimit(f.name);
-      if (lim) {
-        if (f.size > lim.maxBytes) {
-          failedNames.push(f.name);
-          outcomes.push({ name: f.name, status: 'failed', reason: `超过单文件上限 (${fmtBytes(lim.maxBytes)})` });
-          continue;
-        }
-        const need = f.size * lim.mult + 16 * 1024 * 1024;
-        if (freeBytes > 0 && freeBytes < need) {
-          failedNames.push(f.name);
-          outcomes.push({ name: f.name, status: 'failed', reason: `空间不足（需 ${fmtBytes(need)}，剩余 ${fmtBytes(freeBytes)}）` });
-          continue;
-        }
+      if (!lim) {
+        failedNames.push(f.name);
+        outcomes.push({ name: f.name, status: 'failed', reason: '开源阅读暂不支持此格式' });
+        continue;
+      }
+      if (f.size > lim.maxBytes) {
+        failedNames.push(f.name);
+        outcomes.push({ name: f.name, status: 'failed', reason: `超过单文件上限 (${fmtBytes(lim.maxBytes)})` });
+        continue;
+      }
+      const need = f.size * lim.mult + 16 * 1024 * 1024;
+      if (freeBytes > 0 && freeBytes < need) {
+        failedNames.push(f.name);
+        outcomes.push({ name: f.name, status: 'failed', reason: `空间不足（需 ${fmtBytes(need)}，剩余 ${fmtBytes(freeBytes)}）` });
+        continue;
       }
       const label = arr.length > 1 ? `(${i + 1}/${arr.length}) ${f.name}` : f.name;
       try {
@@ -3110,7 +3176,13 @@ async function handleBookFiles(files) {
         const reason = importRes?.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
         document.getElementById('inboxWarnText').textContent = reason;
         warnEl.classList.add('is-open');
-        toast(failedNames.length ? `部分上传失败 (${failedNames.length} 本)，其余已放入书箱` : reason, 'warn');
+        let msg = reason;
+        if (failedNames.length) {
+          msg = (importRes?.importedCount || 0) > 0
+            ? `${reason}（另 ${failedNames.length} 本未上传）`
+            : `部分上传失败 (${failedNames.length} 本)，其余已放入书箱`;
+        }
+        toast(msg, 'warn');
       }
       if (arr.length > 1 || failedNames.length > 0 || importRes?.items?.length) {
         renderBookImportSummary(outcomes);
@@ -3153,6 +3225,9 @@ async function retryInboxImport() {
     } else {
       if (d.items?.length) renderBookImportSummary(d.items);
       let reason = d.fallbackReason || '自动解析失败，请在开源阅读手动点击「导入 → USB 导入」';
+      if (!d.fallbackReason && ((d.importedCount || 0) > 0 || (d.unchangedCount || 0) > 0)) {
+        reason = `已入架 ${(d.importedCount || 0) + (d.unchangedCount || 0)} 本，另有 ${d.failedCount || '部分'} 本解析失败并留在待导入书箱`;
+      }
       const detailText = String(d.detail || '').trim();
       if (detailText && !detailText.startsWith('{') && !reason.includes(detailText) && reason.includes('可能因开源阅读版本更新')) {
         reason += `（${detailText}）`;
@@ -3229,7 +3304,7 @@ function setSourcePage(delta) {
   if (next === S.srcPage) return;
   S.srcPage = next;
   renderSources();
-  document.getElementById('view2')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  document.querySelector('.sources-modal-body')?.scrollTo({ top: 0, behavior: 'smooth' });
 }
 function onSourcePageSizeChange(val) {
   S.srcPageSize = normalizePageSize(val || getCSelectValue('srcPageSize'));
@@ -3241,9 +3316,27 @@ function onSourcePageSizeChange(val) {
 function updateSourceCountText() {
   const en = S.sources.filter(x => x.enabled).length;
   const tabEl = document.getElementById('srcTabCount');
-  if (tabEl) tabEl.textContent = S.sources.length ? `${en}/${S.sources.length}` : '0';
+  if (tabEl) tabEl.textContent = S.sources.length ? `(${en}/${S.sources.length})` : '';
   const el = document.getElementById('srcListCount');
   if (el) el.textContent = S.sources.length ? `(${en}/${S.sources.length})` : '';
+  const rowEl = document.getElementById('sourcesRowSummary');
+  if (rowEl) rowEl.textContent = S.sources.length ? `${en}/${S.sources.length} 启用` : '未导入';
+}
+
+function openSourcesManageModal() {
+  closePopovers();
+  openModal('sourcesManageModal');
+  loadSources(false);
+}
+
+function closeSourcesManageModal() {
+  document.getElementById('srcImportMenu')?.classList.remove('is-open');
+  document.getElementById('srcBatchMenu')?.classList.remove('is-open');
+  closeAllCSelects();
+  closeModal('sourcesManageModal');
+  if (typeof BS !== 'undefined' && !BS.sourcesLoaded && typeof loadSearchSources === 'function') {
+    loadSearchSources(false);
+  }
 }
 
 function updateSourceSizeWarning(msg) {
@@ -3283,21 +3376,13 @@ async function loadSources(showToast) {
 
     const noteEl = document.getElementById('srcBackingNote');
     if (noteEl) {
-      if (d.backing === 'worker' || d.backing === 'cache') {
-        noteEl.textContent = '已同步开源阅读真实书源库：支持新增合并与启停，开源阅读暂不支持删除已入库书源。';
-        noteEl.style.display = 'block';
-      } else if (d.backing === 'inbox' && S.sources.length > 0) {
-        noteEl.textContent = '当前读取 inbox/sources.json 暂存文件；导入或启停将同步入库开源阅读。';
+      if (d.backing === 'inbox' && S.sources.length > 0) {
+        noteEl.textContent = '暂存书源，点右上角「+」可同步至开源阅读';
         noteEl.style.display = 'block';
       } else {
         noteEl.textContent = '';
         noteEl.style.display = 'none';
       }
-    }
-    const expBtn = document.getElementById('srcExportBtn');
-    if (expBtn) {
-      const canExport = !!d.hasInboxFile || (d.backing === 'inbox' && S.sources.length > 0);
-      expBtn.style.display = canExport ? 'inline-flex' : 'none';
     }
 
     updateSourceSizeWarning(d.sizeWarning || '');
@@ -3310,14 +3395,16 @@ async function loadSources(showToast) {
     if (d.backing === 'worker' && typeof bsSyncFromManageSources === 'function') {
       bsSyncFromManageSources(S.sources);
     }
-    if (showToast) {
+    if (d.guardNotice && showToast) {
+      toast(d.guardNotice, 'warn');
+    } else if (showToast) {
       const en = S.sources.filter(x => x.enabled).length;
       toast(`已刷新书源（${en}/${S.sources.length} 条启用）`, 'ok');
     }
   } finally {
     S.sourcesLoading = false;
     if (refBtn) {
-      refBtn.disabled = isLegadoLocked();
+      refBtn.disabled = false;
       refBtn.classList.remove('is-spinning');
     }
   }
@@ -3342,12 +3429,23 @@ function renderSources() {
   const box = document.getElementById('sourcesList');
   const pager = document.getElementById('srcPager');
   const batchWrap = document.getElementById('srcBatchWrap');
-  const locked = isLegadoLocked();
+  const enBtn = document.getElementById('srcBatchEnBtn');
+  const disBtn = document.getElementById('srcBatchDisBtn');
+  const expSep = document.getElementById('srcExportSep');
+  const expBtn = document.getElementById('srcExportBtn');
+  const locked = false;
+  const canExport = !!S.sourcesHasInboxFile || (S.sourcesBacking === 'inbox' && S.sources.length > 0);
   if (batchWrap) {
-    if (list.length > 0) {
+    if (list.length > 0 || canExport) {
       batchWrap.style.display = 'block';
-      document.getElementById('srcBatchEnLbl').textContent = `全部启用 (${list.length} 条)`;
-      document.getElementById('srcBatchDisLbl').textContent = `全部禁用 (${list.length} 条)`;
+      if (enBtn) enBtn.style.display = list.length > 0 ? 'flex' : 'none';
+      if (disBtn) disBtn.style.display = list.length > 0 ? 'flex' : 'none';
+      if (list.length > 0) {
+        document.getElementById('srcBatchEnLbl').textContent = `全部启用 (${list.length} 条)`;
+        document.getElementById('srcBatchDisLbl').textContent = `全部禁用 (${list.length} 条)`;
+      }
+      if (expSep) expSep.style.display = (list.length > 0 && canExport) ? 'block' : 'none';
+      if (expBtn) expBtn.style.display = canExport ? 'flex' : 'none';
     } else {
       batchWrap.style.display = 'none';
       document.getElementById('srcBatchMenu').classList.remove('is-open');
@@ -3433,6 +3531,8 @@ async function syncSourcesToLegado() {
       if (wi.totalCount > 0) stats.push(`库内共 ${wi.totalCount} 条`);
       const suffix = stats.length ? `（${stats.join('，')}）` : '';
       toast(`已同步入库到开源阅读${suffix}`, 'ok');
+      loadSources(false);
+      refreshStatus();
     } else {
       toast(d.fallbackReason || '未能自动同步，请在开源阅读手动导入', 'warn');
     }
@@ -3444,10 +3544,6 @@ async function syncSourcesToLegado() {
 }
 
 async function toggleSourceEnabled(index) {
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再启停书源', 'warn');
-    return;
-  }
   const it = S.sources.find(x => x.index === index);
   if (!it) return;
   const nextEnabled = !it.enabled;
@@ -3465,6 +3561,10 @@ async function toggleSourceEnabled(index) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) {
+      if (r.status === 409 && (d.code === 'low_memory' || d.code === 'legado_import_busy')) {
+        toast(d.error || '当前暂不可操作，请稍后再试', 'warn');
+        return;
+      }
       if (r.status === 409 && d.code === 'legado_running') refreshStatus();
       throw new Error(d.error || '切换失败');
     }
@@ -3552,10 +3652,6 @@ async function submitSrcTextImport() {
 async function runSourceBatch(action) {
   document.getElementById('srcBatchMenu')?.classList.remove('is-open');
   if (action !== 'enable' && action !== 'disable') return;
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再启停书源', 'warn');
-    return;
-  }
   const list = getFilteredSources();
   if (!list.length || S.isBusy) return;
   const wantEnabled = action === 'enable';
@@ -3576,6 +3672,10 @@ async function runSourceBatch(action) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) {
+      if (r.status === 409 && (d.code === 'low_memory' || d.code === 'legado_import_busy')) {
+        toast(d.error || '当前暂不可操作，请稍后再试', 'warn');
+        return;
+      }
       if (r.status === 409 && d.code === 'legado_running') refreshStatus();
       throw new Error(d.error || '批量操作失败');
     }
@@ -3947,6 +4047,7 @@ async function loadWallpapers() {
   S.wallpapers = d.items || [];
   S.wpReceiptAuto = d.receiptAuto || null;
   S.wpCalendarAuto = d.calendarAuto || null;
+  S.wpSystemScreensaver = d.systemScreensaver || null;
   if (d.settings && typeof d.settings.mode === 'number') {
     S.wpSettings = {
       mode: d.settings.mode,
@@ -4672,8 +4773,7 @@ function routeDroppedFiles(files) {
     return;
   }
   if (buckets.sources.length) {
-    if (S.tab !== 2) switchTab(2);
-    if (S.sourcesMode !== 'sources' && typeof switchSourcesMode === 'function') switchSourcesMode('sources', 0);
+    openSourcesManageModal();
     S.srcMode = 'merge';
     handleSourceFile(buckets.sources);
     return;
@@ -4771,6 +4871,10 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
+  if (document.getElementById('sourcesManageModal')?.classList.contains('is-open')) {
+    closeSourcesManageModal();
+    return;
+  }
   const sm = document.getElementById('serviceMenu');
   const sim = document.getElementById('srcImportMenu');
   const sbm = document.getElementById('srcBatchMenu');
@@ -4841,8 +4945,13 @@ setCSelectOptions('srcPageSize', [
 initPinInputs();
 
 async function bootstrapApp() {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
   try {
-    const r = await fetch('/api/auth/status', { cache: 'no-store' });
+    const r = await fetch('/api/auth/status', {
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined
+    });
     const d = await r.json();
     S.requirePin = !!d.requirePin;
     S.authenticated = !!d.authenticated;
@@ -4850,7 +4959,9 @@ async function bootstrapApp() {
       showAuthGate(d.deviceName || '');
       return;
     }
-  } catch {}
+  } catch {} finally {
+    if (abortTimer) clearTimeout(abortTimer);
+  }
   hideAuthGate();
   applyInitialTab();
   refreshStatus();
@@ -5287,6 +5398,7 @@ function setMgmtTab(name, idx) {
     loadFonts();
     if (typeof loadDictionary === 'function') loadDictionary(false);
     if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
+    if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
   }
 }
 
