@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -345,5 +346,101 @@ func TestCalendarAutoAPIAndMutualExclusion(t *testing.T) {
 	if disResp.StatusCode != http.StatusOK || !disBody.OK || disBody.RestoredMode != "manual" ||
 		disBody.Settings.Mode != 0 || disBody.CalendarAuto.Enabled || disBody.Status.Mode != "manual" {
 		t.Fatalf("unexpected direct disable result: status=%d body=%+v", disResp.StatusCode, disBody)
+	}
+}
+
+func TestCalendarWatcherOnDemandLifecycle(t *testing.T) {
+	root := t.TempDir()
+	origWake := startCalendarWakeWatcherFn
+	origPoll := pollPowerdStateFn
+	origSize := detectCalendarScreenSizeFn
+	defer func() {
+		startCalendarWakeWatcherFn = origWake
+		pollPowerdStateFn = origPoll
+		detectCalendarScreenSizeFn = origSize
+	}()
+
+	var starts int
+	var mu sync.Mutex
+	var stopChs []<-chan struct{}
+	startCalendarWakeWatcherFn = func(stopCh <-chan struct{}) <-chan struct{} {
+		mu.Lock()
+		starts++
+		stopChs = append(stopChs, stopCh)
+		mu.Unlock()
+		return make(chan struct{})
+	}
+	pollPowerdStateFn = func() string { return "Active" }
+	detectCalendarScreenSizeFn = func() (int, int) { return 1072, 1448 }
+
+	app := newTestAppNoPin(root, 0, "manual", "Kindle", time.Minute)
+	done := make(chan struct{})
+	go func() {
+		app.watchCalendarAuto()
+		close(done)
+	}()
+
+	time.Sleep(80 * time.Millisecond)
+	mu.Lock()
+	if starts != 0 {
+		mu.Unlock()
+		app.triggerShutdown()
+		<-done
+		t.Fatalf("expected 0 wake-watcher starts while calendar is disabled, got %d", starts)
+	}
+	mu.Unlock()
+
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Name: calendarWallpaperFileName}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
+		c.CalendarAuto = &CalendarAutoConfig{Enabled: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.notifyCalendarWatch()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := starts
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	if starts != 1 || len(stopChs) != 1 {
+		mu.Unlock()
+		app.triggerShutdown()
+		<-done
+		t.Fatalf("expected 1 wake-watcher start after enabling calendar, got %d", starts)
+	}
+	firstStop := stopChs[0]
+	mu.Unlock()
+
+	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
+		c.CalendarAuto.Enabled = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.notifyCalendarWatch()
+
+	select {
+	case <-firstStop:
+	case <-time.After(2 * time.Second):
+		app.triggerShutdown()
+		<-done
+		t.Fatalf("expected wake-watcher stopCh closed after disabling calendar")
+	}
+
+	app.triggerShutdown()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected watchCalendarAuto to exit on shutdown")
 	}
 }

@@ -64,6 +64,15 @@ func (w *receiptFSWatcher) chanEvents() <-chan struct{} {
 	return w.events
 }
 
+func (w *receiptFSWatcher) hasActiveWatches() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.watchedDirs) > 0
+}
+
 func (w *receiptFSWatcher) watchedSummary() string {
 	if w == nil {
 		return "inotify=false dirs=[]"

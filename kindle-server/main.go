@@ -113,8 +113,12 @@ type App struct {
 	udpConn    net.PacketConn
 	udpWaiters map[string]chan discoveredUDPReply
 
-	shutdownOnce sync.Once
-	shutdownCh   chan struct{}
+	shutdownOnce  sync.Once
+	shutdownCh    chan struct{}
+	modeCh        chan struct{}
+	receiptWakeCh chan struct{}
+	calendarCfgCh chan struct{}
+	syncWakeCh    chan struct{}
 }
 
 var (
@@ -203,8 +207,12 @@ func NewApp(root string, port int, mode, deviceName string, idleTimeout time.Dur
 		lastActive:   time.Now(),
 		sessions:     make(map[string]time.Time),
 		authFails:    make(map[string][]time.Time),
-		udpWaiters:   make(map[string]chan discoveredUDPReply),
-		shutdownCh:   make(chan struct{}),
+		udpWaiters:    make(map[string]chan discoveredUDPReply),
+		shutdownCh:    make(chan struct{}),
+		modeCh:        make(chan struct{}, 1),
+		receiptWakeCh: make(chan struct{}, 1),
+		calendarCfgCh: make(chan struct{}, 1),
+		syncWakeCh:    make(chan struct{}, 1),
 	}
 	app.initAuth()
 	app.initSyncState()
@@ -264,7 +272,23 @@ func (a *App) setMode(mode string) {
 		cfg.RunMode = mode
 		return nil
 	})
+	a.notifyModeChange()
 }
+
+func notifyChan(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) notifyModeChange()    { notifyChan(a.modeCh) }
+func (a *App) notifyReceiptWatch()  { notifyChan(a.receiptWakeCh) }
+func (a *App) notifyCalendarWatch() { notifyChan(a.calendarCfgCh) }
+func (a *App) notifySyncLifecycle() { notifyChan(a.syncWakeCh) }
 
 func (a *App) triggerShutdown() {
 	a.shutdownOnce.Do(func() {
@@ -640,22 +664,45 @@ func main() {
 }
 
 func (a *App) watchIdle() {
-	interval := 10 * time.Second
-	a.mu.Lock()
-	if a.idleTimeout > 0 && a.idleTimeout < interval {
-		interval = a.idleTimeout / 2
-		if interval < 20*time.Millisecond {
-			interval = 20 * time.Millisecond
+	var ticker *time.Ticker
+	var tickerCh <-chan time.Time
+	stopTicker := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
 		}
+		tickerCh = nil
 	}
-	a.mu.Unlock()
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+	defer stopTicker()
+
+	syncTicker := func() {
+		a.mu.Lock()
+		timeout := a.idleTimeout
+		a.mu.Unlock()
+		if timeout <= 0 {
+			stopTicker()
+			return
+		}
+		interval := 10 * time.Second
+		if timeout < interval {
+			interval = timeout / 2
+			if interval < 20*time.Millisecond {
+				interval = 20 * time.Millisecond
+			}
+		}
+		stopTicker()
+		ticker = time.NewTicker(interval)
+		tickerCh = ticker.C
+	}
+	syncTicker()
+
 	for {
 		select {
 		case <-a.shutdownCh:
 			return
-		case <-ticker.C:
+		case <-a.modeCh:
+			syncTicker()
+		case <-tickerCh:
 			a.mu.Lock()
 			timeout := a.idleTimeout
 			idle := time.Since(a.lastActive)

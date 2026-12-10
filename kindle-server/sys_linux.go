@@ -38,7 +38,44 @@ func platformDiskUsage(path string) (uint64, uint64, error) {
 	return free, total, nil
 }
 
+var (
+	legadoPIDMu     sync.Mutex
+	legadoCachedPID int
+)
+
+func checkProcPIDIsLegado(pidStr string) bool {
+	var comm string
+	if commBytes, err := os.ReadFile(filepath.Join("/proc", pidStr, "comm")); err == nil {
+		comm = strings.TrimSpace(string(commBytes))
+	}
+	var cmd string
+	if cmdBytes, err := os.ReadFile(filepath.Join("/proc", pidStr, "cmdline")); err == nil && len(cmdBytes) > 0 {
+		cmd = strings.ReplaceAll(string(cmdBytes), "\x00", " ")
+	}
+	if !isLegadoProcess(comm, cmd, "") {
+		return false
+	}
+	exe, _ := os.Readlink(filepath.Join("/proc", pidStr, "exe"))
+	return isLegadoProcess(comm, cmd, exe)
+}
+
+func maybeLegadoComm(comm string) bool {
+	switch comm {
+	case "kindle-legado", "kindle-worker", "kindle-mobi", "kindle-pages", "sh", "ash", "dash", "busybox":
+		return true
+	default:
+		return false
+	}
+}
+
 func platformIsLegadoRunning() bool {
+	legadoPIDMu.Lock()
+	cached := legadoCachedPID
+	legadoPIDMu.Unlock()
+	if cached > 0 && checkProcPIDIsLegado(strconv.Itoa(cached)) {
+		return true
+	}
+
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return false
@@ -51,17 +88,36 @@ func platformIsLegadoRunning() bool {
 		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
 			continue
 		}
-		var comm, cmd string
+		var comm string
 		if commBytes, err := os.ReadFile(filepath.Join("/proc", name, "comm")); err == nil {
 			comm = strings.TrimSpace(string(commBytes))
 		}
+		if comm != "" && !maybeLegadoComm(comm) {
+			continue
+		}
+		var cmd string
 		if cmdBytes, err := os.ReadFile(filepath.Join("/proc", name, "cmdline")); err == nil && len(cmdBytes) > 0 {
 			cmd = strings.ReplaceAll(string(cmdBytes), "\x00", " ")
 		}
+		if !isLegadoProcess(comm, cmd, "") {
+			continue
+		}
 		exe, _ := os.Readlink(filepath.Join("/proc", name, "exe"))
 		if isLegadoProcess(comm, cmd, exe) {
+			if pid, convErr := strconv.Atoi(name); convErr == nil && pid > 0 {
+				legadoPIDMu.Lock()
+				legadoCachedPID = pid
+				legadoPIDMu.Unlock()
+			}
 			return true
 		}
+	}
+	if cached > 0 {
+		legadoPIDMu.Lock()
+		if legadoCachedPID == cached {
+			legadoCachedPID = 0
+		}
+		legadoPIDMu.Unlock()
 	}
 	return false
 }

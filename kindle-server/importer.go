@@ -227,11 +227,11 @@ func (a *App) refreshInboxCleanSigs(invalidateStatus bool) {
 }
 
 func (a *App) maybeCleanupImportedInboxBooks() int {
-	if isLegadoRunningFn() {
-		return 0
-	}
 	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
 	if !hasInboxBookFiles(inboxDir) {
+		return 0
+	}
+	if isLegadoRunningFn() {
 		return 0
 	}
 	shelfPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json")

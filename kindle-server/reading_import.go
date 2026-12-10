@@ -1734,6 +1734,8 @@ func (a *App) handleReadingImportApply(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	a.notifyReceiptWatch()
+	a.notifySyncLifecycle()
 
 	status := a.buildReadingImportStatusLocked(ledger)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1939,6 +1941,7 @@ func (a *App) handleReadingImportRemove(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	a.notifyReceiptWatch()
 
 	status := a.buildReadingImportStatusLocked(ledger)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -2069,6 +2072,7 @@ func (a *App) handleReadingImportRollback(w http.ResponseWriter, r *http.Request
 	}
 
 	a.invalidateStatusCache()
+	a.notifyReceiptWatch()
 	restoredLedger := loadReadingLedger(a.root)
 	status := a.buildReadingImportStatusLocked(restoredLedger)
 	writeJSON(w, http.StatusOK, map[string]any{

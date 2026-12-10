@@ -91,6 +91,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/auth/status", a.handleAuthStatus)
 	mux.HandleFunc("/api/auth/verify", a.handleAuthVerify)
 	mux.HandleFunc("/api/auth/logout", a.handleAuthLogout)
+	mux.HandleFunc("/api/health", a.handleHealth)
 	mux.HandleFunc("/api/settings/security", a.requireAuth(a.handleSecuritySettings))
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
@@ -315,6 +316,23 @@ func (a *App) handleManifest(w http.ResponseWriter, _ *http.Request) {
 func (a *App) handleIconSVG(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
 	_, _ = w.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#111827"/><rect x="34" y="22" width="60" height="84" rx="8" fill="none" stroke="#ffffff" stroke-width="6"/><rect x="44" y="34" width="40" height="52" rx="3" fill="none" stroke="#ffffff" stroke-width="4"/><path d="M64 46v24m-9-11 9 11 9-11" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="64" cy="96" r="3" fill="#ffffff"/></svg>`))
+}
+
+func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	a.mu.Lock()
+	mode := a.mode
+	a.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"bootId":  a.bootID,
+		"version": AppVersion,
+		"mode":    mode,
+	})
 }
 
 func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -548,6 +566,7 @@ func (a *App) handleBooks(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		a.invalidateStatusCache()
+		a.notifySyncLifecycle()
 		writeJSON(w, http.StatusOK, resp)
 	case http.MethodDelete:
 		a.touchActivity()
@@ -1125,6 +1144,7 @@ func (a *App) handleShelfFinished(w http.ResponseWriter, r *http.Request) {
 	a.receiptAutoMu.Lock()
 	a.receiptStateSig = ""
 	a.receiptAutoMu.Unlock()
+	a.notifyReceiptWatch()
 
 	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1838,6 +1858,7 @@ func (a *App) handleLegadoStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.invalidateStatusCache()
+	a.notifySyncLifecycle()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"legadoRunning": true,
@@ -1862,6 +1883,8 @@ func (a *App) handleLegadoStop(w http.ResponseWriter, r *http.Request) {
 	_ = a.IngestLocalReadingTime()
 	_, _ = a.FlushPendingReadingTime()
 	a.invalidateStatusCache()
+	a.notifySyncLifecycle()
+	a.notifyReceiptWatch()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
 		"legadoRunning": false,
@@ -2123,6 +2146,8 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		a.syncSystemScreensaverBestEffort()
+		a.notifyReceiptWatch()
+		a.notifyCalendarWatch()
 		activeName := ""
 		if cfg.Mode == 2 {
 			activeName = cfg.Name
@@ -2164,6 +2189,8 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		a.syncSystemScreensaverBestEffort()
+		a.notifyReceiptWatch()
+		a.notifyCalendarWatch()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"name":         name,
@@ -2284,6 +2311,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			}
 			a.invalidateStatusCache()
 			a.syncSystemScreensaverBestEffort()
+			a.notifyReceiptWatch()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":           true,
 				"restoredMode": restoredMode,
@@ -2436,6 +2464,8 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 		a.setMode("daemon")
 		a.invalidateStatusCache()
 		a.syncSystemScreensaverBestEffort()
+		a.notifyReceiptWatch()
+		a.notifyCalendarWatch()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"receiptAuto":  a.getReceiptAutoStatus(),
@@ -2532,6 +2562,7 @@ func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request
 			}
 			a.invalidateStatusCache()
 			a.syncSystemScreensaverBestEffort()
+			a.notifyCalendarWatch()
 			writeJSON(w, http.StatusOK, map[string]any{
 				"ok":           true,
 				"restoredMode": restoredMode,
@@ -2646,6 +2677,8 @@ func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request
 		a.setMode("daemon")
 		a.invalidateStatusCache()
 		a.syncSystemScreensaverBestEffort()
+		a.notifyReceiptWatch()
+		a.notifyCalendarWatch()
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
 			"calendarAuto": a.getCalendarAutoStatus(),
@@ -2929,7 +2962,7 @@ func (a *App) applySelfUpdateAndRestart(w http.ResponseWriter, zipPath, expected
 	a.touchActivity()
 	writeJSON(w, http.StatusOK, res)
 	go func() {
-		time.Sleep(400 * time.Millisecond)
+		time.Sleep(120 * time.Millisecond)
 		_ = restartSelfFn(a.root, mode)
 	}()
 }
@@ -2949,7 +2982,7 @@ func (a *App) handleRestart(w http.ResponseWriter, r *http.Request) {
 		"message": "服务即将重启",
 	})
 	go func() {
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(80 * time.Millisecond)
 		_ = restartSelfFn(a.root, mode)
 	}()
 }

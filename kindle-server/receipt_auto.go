@@ -42,10 +42,11 @@ import (
 var embeddedReceiptTypewriterTTF []byte
 
 const (
-	receiptWallpaperFileName = "reading-receipt.png"
-	receiptDefaultCooldown   = 60
-	receiptWatchInterval     = 3 * time.Second
-	receiptFontIdleEvictTTL  = 3 * time.Minute
+	receiptWallpaperFileName    = "reading-receipt.png"
+	receiptDefaultCooldown      = 60
+	receiptWatchInterval        = 3 * time.Second
+	receiptWatchInotifyInterval = 30 * time.Second
+	receiptFontIdleEvictTTL     = 3 * time.Minute
 	receiptLogMaxBytes       = 64 * 1024
 	receiptLogKeepBytes      = 32 * 1024
 
@@ -2775,14 +2776,11 @@ func (a *App) receiptInputWatchSig(now time.Time) string {
 }
 
 func (a *App) watchReceiptAuto() {
-	fsw := startReceiptFSWatcher(a.root)
-	if fsw != nil {
-		defer fsw.close()
-	}
-	fsCh := fsw.chanEvents()
-
-	ticker := time.NewTicker(receiptWatchInterval)
-	defer ticker.Stop()
+	var fsw *receiptFSWatcher
+	var fsCh <-chan struct{}
+	var ticker *time.Ticker
+	var tickerCh <-chan time.Time
+	var tickerInterval time.Duration
 
 	var cooldownTimer *time.Timer
 	var cooldownCh <-chan time.Time
@@ -2803,6 +2801,22 @@ func (a *App) watchReceiptAuto() {
 		}
 	}
 
+	stopWatcher := func() {
+		if fsw != nil {
+			fsw.close()
+			fsw = nil
+		}
+		fsCh = nil
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+		}
+		tickerCh = nil
+		tickerInterval = 0
+		clearCooldown()
+	}
+	defer stopWatcher()
+
 	loggedWatcher := false
 	logWatcherOnce := func() {
 		if loggedWatcher {
@@ -2813,18 +2827,43 @@ func (a *App) watchReceiptAuto() {
 		log.Printf("receipt-auto %s", msg)
 		appendReceiptAutoLog(a.root, msg)
 	}
-	if rc := a.getBoxConfig().ReceiptAuto; rc != nil && rc.Enabled {
+
+	syncWatcher := func() bool {
+		rc := a.getBoxConfig().ReceiptAuto
+		enabled := rc != nil && rc.Enabled
+		if !enabled {
+			if fsw != nil || ticker != nil {
+				stopWatcher()
+				loggedWatcher = false
+			}
+			return false
+		}
+		if fsw == nil {
+			fsw = startReceiptFSWatcher(a.root)
+			fsCh = fsw.chanEvents()
+		} else {
+			fsw.ensureWatches()
+		}
+		wantInterval := receiptWatchInterval
+		if fsw.hasActiveWatches() {
+			wantInterval = receiptWatchInotifyInterval
+		}
+		if ticker == nil || tickerInterval != wantInterval {
+			if ticker != nil {
+				ticker.Stop()
+			}
+			ticker = time.NewTicker(wantInterval)
+			tickerCh = ticker.C
+			tickerInterval = wantInterval
+		}
 		logWatcherOnce()
+		return true
 	}
 
 	checkNow := func(now time.Time, bypassWatchSig bool, trigger string) {
-		cfg := a.getBoxConfig()
-		rc := cfg.ReceiptAuto
-		if rc == nil || !rc.Enabled {
-			clearCooldown()
+		if !syncWatcher() {
 			return
 		}
-		logWatcherOnce()
 		watchSig := a.receiptInputWatchSig(now)
 		a.receiptAutoMu.Lock()
 		sameSig := watchSig == a.receiptWatchSig
@@ -2851,18 +2890,21 @@ func (a *App) watchReceiptAuto() {
 		}
 	}
 
+	syncWatcher()
+
 	for {
 		select {
 		case <-a.shutdownCh:
 			return
+		case <-a.receiptWakeCh:
+			checkNow(time.Now(), false, "notify")
 		case <-fsCh:
 			checkNow(time.Now(), true, "inotify")
 		case <-cooldownCh:
 			cooldownTimer = nil
 			cooldownCh = nil
 			checkNow(time.Now(), true, "cooldown")
-		case now := <-ticker.C:
-			fsw.ensureWatches()
+		case now := <-tickerCh:
 			a.maybeEvictReceiptFontCache(now)
 			checkNow(now, false, "poll")
 		}

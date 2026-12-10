@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -431,6 +432,7 @@ func (a *App) handleApplyLegadoWebDav(w http.ResponseWriter, r *http.Request) {
 
 	a.clearProxyHubCache()
 	a.invalidateStatusCache()
+	a.notifySyncLifecycle()
 	st := ReadLegadoWebDavStatus(a.root, a.port)
 
 	var msg string
@@ -1067,6 +1069,8 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 	}
 	a.clearProxyHubCache()
 	a.invalidateStatusCache()
+	a.notifyReceiptWatch()
+	a.notifySyncLifecycle()
 
 	status := http.StatusOK
 	if okCount == 0 && len(outcomes) == 1 && outcomes[0].NeedsPin {
@@ -1083,25 +1087,55 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) watchSyncLifecycle() {
 	_, _ = a.RepairReadingTimeV2IfNeeded()
-	ticker := time.NewTicker(5 * time.Second)
-	defer ticker.Stop()
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
 	prevRunning := isLegadoRunningFn()
+
+	computeInterval := func(running bool) time.Duration {
+		if running || a.isPendingReadingFlush() || hasInboxBookFiles(inboxDir) || a.isLanSyncEnabled() {
+			return 5 * time.Second
+		}
+		return 30 * time.Second
+	}
+
+	curInterval := computeInterval(prevRunning)
+	ticker := time.NewTicker(curInterval)
+	defer ticker.Stop()
+
+	runStep := func() {
+		curRunning := isLegadoRunningFn()
+		if prevRunning && !curRunning {
+			_ = a.IngestLocalReadingTime()
+			flushed, _ := a.FlushPendingReadingTime()
+			repaired, _ := a.RepairReadingTimeV2IfNeeded()
+			a.invalidateStatusCache()
+			if flushed || repaired {
+				a.notifyReceiptWatch()
+			}
+			go func() {
+				a.autoImportInboxOnLegadoExit()
+				a.notifyReceiptWatch()
+			}()
+		} else if !curRunning && a.isPendingReadingFlush() {
+			if flushed, _ := a.FlushPendingReadingTime(); flushed {
+				a.notifyReceiptWatch()
+			}
+		}
+		prevRunning = curRunning
+		nextInterval := computeInterval(curRunning)
+		if nextInterval != curInterval {
+			ticker.Reset(nextInterval)
+			curInterval = nextInterval
+		}
+	}
+
 	for {
 		select {
 		case <-a.shutdownCh:
 			return
+		case <-a.syncWakeCh:
+			runStep()
 		case <-ticker.C:
-			curRunning := isLegadoRunningFn()
-			if prevRunning && !curRunning {
-				_ = a.IngestLocalReadingTime()
-				_, _ = a.FlushPendingReadingTime()
-				_, _ = a.RepairReadingTimeV2IfNeeded()
-				a.invalidateStatusCache()
-				go a.autoImportInboxOnLegadoExit()
-			} else if !curRunning && a.isPendingReadingFlush() {
-				_, _ = a.FlushPendingReadingTime()
-			}
-			prevRunning = curRunning
+			runStep()
 		}
 	}
 }

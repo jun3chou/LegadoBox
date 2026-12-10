@@ -4184,3 +4184,61 @@ func TestDeviceControlAndShutdownAirplaneEndpoints(t *testing.T) {
 		t.Fatalf("expected airplaneMode called once, got %d", airplaneCalls.Load())
 	}
 }
+
+func TestHealthEndpointAndWatchIdleModeSwitch(t *testing.T) {
+	root := t.TempDir()
+	app := newTestAppNoPin(root, 9527, "daemon", "Kindle", 0)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// POST /api/health -> 405
+	postResp, err := http.Post(ts.URL+"/api/health", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /api/health: %v", err)
+	}
+	postResp.Body.Close()
+	if postResp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on POST /api/health, got %d", postResp.StatusCode)
+	}
+
+	// GET /api/health -> 200 with bootId/version/mode
+	getResp, err := http.Get(ts.URL + "/api/health")
+	if err != nil {
+		t.Fatalf("GET /api/health: %v", err)
+	}
+	var hb struct {
+		OK      bool   `json:"ok"`
+		BootID  string `json:"bootId"`
+		Version string `json:"version"`
+		Mode    string `json:"mode"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&hb); err != nil {
+		getResp.Body.Close()
+		t.Fatalf("decode /api/health: %v", err)
+	}
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK || !hb.OK || hb.BootID != app.bootID || hb.Version != AppVersion || hb.Mode != "daemon" {
+		t.Fatalf("unexpected /api/health payload: status=%d body=%+v", getResp.StatusCode, hb)
+	}
+
+	// watchIdle stays alive in daemon mode, then wakes up on mode switch to manual and triggers shutdown.
+	go app.watchIdle()
+	select {
+	case <-app.shutdownCh:
+		t.Fatalf("did not expect shutdown while in daemon mode")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	app.mu.Lock()
+	app.mode = "manual"
+	app.idleTimeout = 80 * time.Millisecond
+	app.lastActive = time.Now().Add(-time.Second)
+	app.mu.Unlock()
+	app.notifyModeChange()
+
+	select {
+	case <-app.shutdownCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected watchIdle to shut down after switching to manual mode")
+	}
+}

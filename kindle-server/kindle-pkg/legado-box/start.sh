@@ -4,6 +4,7 @@ PATH="/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:$PATH"
 ROOT_DIR="/mnt/us/legado-box"
 SRC_BIN="$ROOT_DIR/bin/legado-box"
 TMP_BIN="/tmp/legado-box"
+BIN_SIG_FILE="/tmp/legado-box.bin.sig"
 QR_PNG="/tmp/legado-box-qr.png"
 PID_FILE="/tmp/legado-box.pid"
 QR_GUARD_PID_FILE="/tmp/legado-box-qr-guard.pid"
@@ -126,6 +127,25 @@ get_wlan_ip() {
 }
 
 open_fw() {
+    chain_rules=$(iptables -L "$CHAIN" -n 2>/dev/null || :)
+    case "$chain_rules" in
+        *"dpt:$HTTP_PORT"*|*"dpt:${HTTP_PORT} "*) ;;
+        *) chain_rules="" ;;
+    esac
+    if [ -n "$chain_rules" ]; then
+        case "$chain_rules" in
+            *"dpt:$UDP_PORT"*)
+                case "$chain_rules" in
+                    *"spt:$UDP_PORT"*)
+                        input_rules=$(iptables -L INPUT -n 2>/dev/null || :)
+                        case "$input_rules" in
+                            *"$CHAIN"*) return 0 ;;
+                        esac
+                        ;;
+                esac
+                ;;
+        esac
+    fi
     close_fw
     iptables -N "$CHAIN" 2>/dev/null || :
     iptables -F "$CHAIN" 2>/dev/null || :
@@ -167,6 +187,33 @@ is_reader_active() {
 }
 
 find_server_pids() {
+    if command -v pidof >/dev/null 2>&1; then
+        cand_pids=$(pidof legado-box 2>/dev/null || :)
+        if [ -n "$cand_pids" ]; then
+            for p in $cand_pids; do
+                case "$p" in
+                    *[!0-9]*|"") continue ;;
+                esac
+                [ "$p" = "$$" ] && continue
+                f="/proc/$p/cmdline"
+                [ -r "$f" ] || continue
+                cmd=$(tr '\000' ' ' <"$f" 2>/dev/null) || continue
+                case " $cmd " in
+                    *" /tmp/legado-box "*) ;;
+                    *) continue ;;
+                esac
+                case " $cmd " in
+                    *" --port"*) ;;
+                    *) continue ;;
+                esac
+                case " $cmd " in
+                    *"--render-qr"*) continue ;;
+                esac
+                echo "$p"
+            done
+            return 0
+        fi
+    fi
     for f in /proc/[0-9]*/cmdline; do
         [ -r "$f" ] || continue
         p="${f#/proc/}"
@@ -191,18 +238,27 @@ find_server_pids() {
     done
 }
 
+bin_meta_sig() {
+    stat -c '%s:%Y' "$1" 2>/dev/null || ls -l "$1" 2>/dev/null || :
+}
+
 stage_tmp_bin() {
     if [ ! -f "$SRC_BIN" ]; then
         echo "$(date '+%Y-%m-%d %H:%M:%S') stage_tmp_bin: missing $SRC_BIN" >>"$LOG_FILE" 2>/dev/null || :
         cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
         return 1
     fi
-    if [ -x "$TMP_BIN" ] && command -v cmp >/dev/null 2>&1 && cmp -s "$SRC_BIN" "$TMP_BIN" 2>/dev/null; then
+    src_sig=$(bin_meta_sig "$SRC_BIN")
+    if [ -x "$TMP_BIN" ] && [ -n "$src_sig" ] && [ -f "$BIN_SIG_FILE" ] && [ "$(cat "$BIN_SIG_FILE" 2>/dev/null)" = "$src_sig" ]; then
         return 0
     fi
-    rm -f "$TMP_BIN" "$TMP_BIN.new"
+    if [ -x "$TMP_BIN" ] && command -v cmp >/dev/null 2>&1 && cmp -s "$SRC_BIN" "$TMP_BIN" 2>/dev/null; then
+        [ -n "$src_sig" ] && printf '%s\n' "$src_sig" >"$BIN_SIG_FILE" 2>/dev/null || :
+        return 0
+    fi
+    rm -f "$TMP_BIN" "$TMP_BIN.new" "$BIN_SIG_FILE"
     if ! cp -f "$SRC_BIN" "$TMP_BIN.new" 2>>"$LOG_FILE" || ! chmod 0755 "$TMP_BIN.new" 2>>"$LOG_FILE" || ! mv -f "$TMP_BIN.new" "$TMP_BIN" 2>>"$LOG_FILE"; then
-        rm -f "$TMP_BIN.new"
+        rm -f "$TMP_BIN.new" "$BIN_SIG_FILE"
         {
             echo "$(date '+%Y-%m-%d %H:%M:%S') stage_tmp_bin failed: src=$SRC_BIN tmp=$TMP_BIN"
             df -h /tmp 2>/dev/null || df /tmp 2>/dev/null || :
@@ -210,6 +266,7 @@ stage_tmp_bin() {
         cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
         return 1
     fi
+    [ -n "$src_sig" ] && printf '%s\n' "$src_sig" >"$BIN_SIG_FILE" 2>/dev/null || :
     return 0
 }
 
@@ -268,7 +325,7 @@ stop_svc() {
 
     if [ -n "$live_pids" ]; then
         if usleep 1000 2>/dev/null; then
-            max_ticks=40
+            max_ticks=60
             use_usleep=1
         else
             max_ticks=8
@@ -284,7 +341,7 @@ stop_svc() {
             done
             [ -z "$still" ] && break
             if [ "$use_usleep" = "1" ]; then
-                usleep 200000 2>/dev/null || sleep 1
+                usleep 100000 2>/dev/null || sleep 1
             else
                 sleep 1
             fi
@@ -299,7 +356,7 @@ stop_svc() {
         done
         if [ -n "$rem" ]; then
             if [ "$use_usleep" = "1" ]; then
-                usleep 200000 2>/dev/null || sleep 1
+                usleep 100000 2>/dev/null || sleep 1
             else
                 sleep 1
             fi
@@ -341,21 +398,33 @@ start_svc() {
         fi
     ) </dev/null >/dev/null 2>&1 &
 
-    usleep 500000 2>/dev/null || sleep 1
-    if [ ! -f /tmp/legado-box.pin ]; then
-        if [ ! -f "$ROOT_DIR/config.json" ] || ! grep -qE '"requirePin"[[:space:]]*:[[:space:]]*false' "$ROOT_DIR/config.json" 2>/dev/null; then
-            usleep 500000 2>/dev/null || sleep 1
+    if [ "$quiet" = "1" ]; then
+        start_ticks=0
+        while [ "$start_ticks" -lt 30 ] && ! is_running; do
+            if usleep 100000 2>/dev/null; then
+                start_ticks=$((start_ticks + 1))
+            else
+                sleep 1
+                start_ticks=$((start_ticks + 10))
+            fi
+        done
+    else
+        usleep 500000 2>/dev/null || sleep 1
+        if [ ! -f /tmp/legado-box.pin ]; then
+            if [ ! -f "$ROOT_DIR/config.json" ] || ! grep -qE '"requirePin"[[:space:]]*:[[:space:]]*false' "$ROOT_DIR/config.json" 2>/dev/null; then
+                usleep 500000 2>/dev/null || sleep 1
+            fi
         fi
+        start_ticks=0
+        while [ "$start_ticks" -lt 12 ] && ! is_running; do
+            if usleep 250000 2>/dev/null; then
+                start_ticks=$((start_ticks + 1))
+            else
+                sleep 1
+                start_ticks=$((start_ticks + 4))
+            fi
+        done
     fi
-    start_ticks=0
-    while [ "$start_ticks" -lt 12 ] && ! is_running; do
-        if usleep 250000 2>/dev/null; then
-            start_ticks=$((start_ticks + 1))
-        else
-            sleep 1
-            start_ticks=$((start_ticks + 4))
-        fi
-    done
     if ! is_running; then
         cp -f "$LOG_FILE" "$ROOT_DIR/last-error.log" 2>/dev/null || :
         if [ "$quiet" != "1" ] && ! is_reader_active && command -v eips >/dev/null 2>&1; then
@@ -389,7 +458,7 @@ case "$cmd" in
         (
             trap '' HUP
             echo "$(date '+%Y-%m-%d %H:%M:%S') restart begin mode=$rmode reader_active=$(is_reader_active && echo 1 || echo 0)"
-            sleep 1
+            usleep 100000 2>/dev/null || :
             echo "$(date '+%Y-%m-%d %H:%M:%S') stop_svc begin"
             stop_svc 1 1
             echo "$(date '+%Y-%m-%d %H:%M:%S') stop_svc done; start_svc begin"

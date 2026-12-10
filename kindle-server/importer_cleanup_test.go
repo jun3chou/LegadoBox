@@ -270,3 +270,23 @@ func TestLiveAutoImportAndGuardrails(t *testing.T) {
 		t.Fatalf("unexpected live worker op allowlist evaluation")
 	}
 }
+
+func TestInboxCleanupEmptySkipsProcessScan(t *testing.T) {
+	root := setupInboxCleanupFixture(t)
+	origRunning := isLegadoRunningFn
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	called := false
+	isLegadoRunningFn = func() bool {
+		called = true
+		return false
+	}
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	if n := app.maybeCleanupImportedInboxBooks(); n != 0 {
+		t.Fatalf("expected 0 removed when inbox is empty, got %d", n)
+	}
+	if called {
+		t.Fatalf("expected isLegadoRunningFn not called when inbox is empty")
+	}
+}

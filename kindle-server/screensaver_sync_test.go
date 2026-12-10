@@ -253,3 +253,77 @@ func TestSystemScreensaverBindMountLifecycleAndConflictGuard(t *testing.T) {
 		t.Fatal("expected ok=false on conflict")
 	}
 }
+
+func TestSystemScreensaverSkipsRerenderWhenUnchanged(t *testing.T) {
+	root := t.TempDir()
+	targetDir := filepath.Join(t.TempDir(), "blanket-screensaver")
+	workRoot := filepath.Join(t.TempDir(), "work-ss")
+	for _, name := range []string{"bg_ss00.png", "bg_ss01.png"} {
+		writeTestPNG(t, filepath.Join(targetDir, name), 1072, 1448)
+	}
+	writeTestPNG(t, receiptWallpaperPath(root), 1072, 1448)
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Name: receiptWallpaperFileName}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevTarget := screensaverTargetDir
+	prevWork := screensaverWorkRoot
+	prevSup := screensaverSupportedFn
+	prevMounted := screensaverIsMountedFn
+	prevBind := screensaverBindMountFn
+	prevUnmount := screensaverUnmountFn
+	prevSize := screensaverScreenSizeFn
+	t.Cleanup(func() {
+		screensaverTargetDir = prevTarget
+		screensaverWorkRoot = prevWork
+		screensaverSupportedFn = prevSup
+		screensaverIsMountedFn = prevMounted
+		screensaverBindMountFn = prevBind
+		screensaverUnmountFn = prevUnmount
+		screensaverScreenSizeFn = prevSize
+	})
+
+	mounted := false
+	screensaverTargetDir = targetDir
+	screensaverWorkRoot = workRoot
+	screensaverSupportedFn = func() bool { return true }
+	screensaverScreenSizeFn = func() (int, int) { return 1072, 1448 }
+	screensaverIsMountedFn = func(_ string) bool { return mounted }
+	screensaverBindMountFn = func(_, _ string) error {
+		mounted = true
+		return nil
+	}
+	screensaverUnmountFn = func(_ string) error {
+		mounted = false
+		return nil
+	}
+
+	app := NewApp(root, 0, "manual", "KT6", time.Minute)
+	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
+		c.SystemScreensaver = &SystemScreensaverConfig{Enabled: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.syncSystemScreensaverMount(); err != nil {
+		t.Fatalf("initial sync failed: %v", err)
+	}
+	imgsDir := filepath.Join(workRoot, "imgs")
+	firstEntries, err := os.ReadDir(imgsDir)
+	if err != nil || len(firstEntries) != 1 {
+		t.Fatalf("expected 1 generated image after first sync, got len=%d err=%v", len(firstEntries), err)
+	}
+	firstGenName := firstEntries[0].Name()
+
+	// Second sync with identical source & mount must skip re-encoding.
+	if err := app.syncSystemScreensaverMount(); err != nil {
+		t.Fatalf("second sync failed: %v", err)
+	}
+	secondEntries, err := os.ReadDir(imgsDir)
+	if err != nil || len(secondEntries) != 1 {
+		t.Fatalf("expected 1 generated image after second sync, got len=%d err=%v", len(secondEntries), err)
+	}
+	if secondEntries[0].Name() != firstGenName {
+		t.Fatalf("expected unchanged gen file %s, got %s", firstGenName, secondEntries[0].Name())
+	}
+}

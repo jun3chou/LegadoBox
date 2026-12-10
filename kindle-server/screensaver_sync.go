@@ -27,6 +27,7 @@ type SystemScreensaverStatus struct {
 const (
 	screensaverMarkerName     = ".legado-box-ss-marker"
 	screensaverManifestName   = "manifest.json"
+	screensaverSourceSigName  = "source-sig.txt"
 	screensaverMaxRotateSlots = 12
 )
 
@@ -381,6 +382,16 @@ func (a *App) syncSystemScreensaverMount() error {
 	}
 
 	w, h := screensaverScreenSizeFn()
+	sourceSig := buildScreensaverSourceSig(w, h, tip, sources)
+	sourceSigPath := filepath.Join(workRoot, screensaverSourceSigName)
+	if isMounted && hasOurMarker && len(pngNames) > 0 {
+		if prevSig, err := os.ReadFile(sourceSigPath); err == nil && strings.TrimSpace(string(prevSig)) == sourceSig {
+			if allScreensaverSlotsPresent(mntDir, pngNames) {
+				return nil
+			}
+		}
+	}
+
 	batchStamp := time.Now().UnixNano()
 	genFiles := make([]string, 0, len(sources))
 	for i, srcPath := range sources {
@@ -422,6 +433,7 @@ func (a *App) syncSystemScreensaverMount() error {
 			return err
 		}
 	}
+	_ = writeBytesAtomic(sourceSigPath, []byte(sourceSig+"\n"), 0o644)
 
 	_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
 		if c.SystemScreensaver == nil {
@@ -432,4 +444,26 @@ func (a *App) syncSystemScreensaverMount() error {
 		return nil
 	})
 	return nil
+}
+
+func buildScreensaverSourceSig(w, h int, tip string, sources []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%dx%d|%s", w, h, tip)
+	for _, src := range sources {
+		sig := fileStatSig(src)
+		fmt.Fprintf(&b, "|%s:%d:%d", src, sig.size, sig.modUnixNano)
+	}
+	return b.String()
+}
+
+func allScreensaverSlotsPresent(mntDir string, pngNames []string) bool {
+	if len(pngNames) == 0 {
+		return false
+	}
+	for _, name := range pngNames {
+		if !fileExists(filepath.Join(mntDir, name)) {
+			return false
+		}
+	}
+	return true
 }

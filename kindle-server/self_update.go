@@ -929,6 +929,7 @@ func ApplySelfUpdate(root, zipPath string) (SelfUpdateResult, error) {
 		_ = os.Remove(tmpBin)
 		return SelfUpdateResult{}, fmt.Errorf("替换主程序失败: %w", err)
 	}
+	_ = os.Remove("/tmp/legado-box.bin.sig")
 
 	tmpStart := dstStart + ".new"
 	if err := copyFile(newStart, tmpStart, 0o755); err != nil {

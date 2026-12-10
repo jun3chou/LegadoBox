@@ -3828,7 +3828,7 @@ async function runRemoteSelfUpdate() {
       const d = await r.json();
       if (!r.ok || !d.ok) throw new Error(d.error || '更新失败');
       toast(d.message || '更新成功，正在重启服务…', 'ok');
-      waitForSelfRestart();
+      waitForSelfRestart(S.status?.bootId || '', { forceReload: true, prevVersion: S.status?.version || '' });
     } catch (e) {
       toast(e.message, 'err');
       btn.disabled = false;
@@ -3842,54 +3842,79 @@ async function runRemoteSelfUpdate() {
   });
 }
 
-function waitForSelfRestart(prevBootId) {
+function waitForSelfRestart(prevBootId, opts = {}) {
   stopPolling();
   const prev = prevBootId || S.status?.bootId || '';
+  const forceReload = !!opts.forceReload;
+  const prevVersion = opts.prevVersion || S.status?.version || '';
   let sawDisconnect = false;
-  let inFlight = false;
+  let tries = 0;
+  let cancelled = false;
   document.getElementById('connDot').classList.add('warn');
   document.getElementById('connText').textContent = '重启中';
-  let tries = 0;
-  const timer = setInterval(async () => {
-    if (inFlight) return;
+
+  const scheduleNext = (delayMs) => {
+    if (cancelled) return;
+    setTimeout(probeOnce, delayMs);
+  };
+
+  const probeOnce = async () => {
+    if (cancelled) return;
     tries++;
-    if (tries > 30) {
-      clearInterval(timer);
+    if (tries > 60) {
+      cancelled = true;
       toast('重启耗时较长，请稍后手动刷新', 'warn');
       return;
     }
-    inFlight = true;
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
+    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 1000) : null;
     try {
-      const r = await fetch('/api/status?passive=1', {
+      let r = await fetch('/api/health', {
         cache: 'no-store',
         signal: ctrl ? ctrl.signal : undefined
       });
+      if (r.status === 404) {
+        r = await fetch('/api/status?passive=1', {
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+      }
       if (r.status === 401) {
-        clearInterval(timer);
+        cancelled = true;
         location.reload();
         return;
       }
       if (r.ok) {
         const d = await r.json().catch(() => null);
-        if ((prev && d?.bootId && d.bootId !== prev) || (sawDisconnect && (!prev || !d?.bootId)) || (!prev && tries >= 3)) {
-          clearInterval(timer);
-          location.reload();
+        const booted = (prev && d?.bootId && d.bootId !== prev) || (sawDisconnect && (!prev || !d?.bootId)) || (!prev && tries >= 3);
+        if (booted) {
+          cancelled = true;
+          const versionChanged = !!(prevVersion && d?.version && d.version !== prevVersion);
+          if (forceReload || versionChanged) {
+            location.reload();
+            return;
+          }
+          S.online = true;
+          await refreshStatus();
+          startPolling();
+          toast('服务已重启', 'ok');
+          return;
         }
       }
     } catch {
       sawDisconnect = true;
     } finally {
       if (abortTimer) clearTimeout(abortTimer);
-      inFlight = false;
     }
-  }, 1500);
+    scheduleNext(350);
+  };
+
+  scheduleNext(350);
 }
 
 function handleSelfUpdateFile(file) {
   if (!file || S.isBusy) return;
-  openConfirm('本地更新 LegadoBox', `确定使用「${file.name}」更新 LegadoBox 吗？更新后服务会自动重启（约 3~5 秒）。`, '立即更新', false, async () => {
+  openConfirm('本地更新 LegadoBox', `确定使用「${file.name}」更新 LegadoBox 吗？更新后服务会自动重启（约 2~3 秒）。`, '立即更新', false, async () => {
     S.isBusy = true;
     const uploadBtn = document.getElementById('selfUploadBtn');
     if (uploadBtn) uploadBtn.disabled = true;
@@ -3899,7 +3924,7 @@ function handleSelfUpdateFile(file) {
         parsingText: '正在校验并安装更新…'
       });
       toast(d.message || '更新成功，正在重启服务…', 'ok');
-      waitForSelfRestart();
+      waitForSelfRestart(S.status?.bootId || '', { forceReload: true, prevVersion: S.status?.version || '' });
     } catch (e) {
       toast(e.message, 'err');
       if (uploadBtn) uploadBtn.disabled = false;
@@ -4663,15 +4688,16 @@ async function toggleRunMode() {
 }
 function confirmRestart() {
   document.getElementById('serviceMenu').classList.remove('is-open');
-  openConfirm('重启服务', '重启约需 3~5 秒，将保持当前运行模式并重新加载最新程序。确定重启吗？', '立即重启', false, async () => {
+  openConfirm('重启服务', '重启约需 2~3 秒，将保持当前运行模式并重新加载最新程序。确定重启吗？', '立即重启', false, async () => {
     const prevBootId = S.status?.bootId || '';
+    const prevVersion = S.status?.version || '';
     const r = await fetch('/api/restart', { method: 'POST' }).catch(() => null);
     if (!r) { toast('请求重启失败', 'err'); return; }
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || d.ok === false) { toast(d.error || '重启失败', 'err'); return; }
     toast('正在重启服务…', 'ok');
-    waitForSelfRestart(prevBootId);
+    waitForSelfRestart(prevBootId, { forceReload: false, prevVersion });
   });
 }
 function confirmShutdown() {

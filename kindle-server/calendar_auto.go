@@ -715,9 +715,24 @@ func (a *App) renderCalendarWallpaperNow(now time.Time, force bool, trigger stri
 }
 
 func (a *App) watchCalendarAuto() {
-	wakeCh := startCalendarWakeWatcherFn(a.shutdownCh)
-	ticker := time.NewTicker(calendarWatchInterval)
-	defer ticker.Stop()
+	var wakeStopCh chan struct{}
+	var wakeCh <-chan struct{}
+	var ticker *time.Ticker
+	var tickerCh <-chan time.Time
+
+	stopWake := func() {
+		if wakeStopCh != nil {
+			close(wakeStopCh)
+			wakeStopCh = nil
+		}
+		wakeCh = nil
+		if ticker != nil {
+			ticker.Stop()
+			ticker = nil
+		}
+		tickerCh = nil
+	}
+	defer stopWake()
 
 	lastPowerdState := ""
 	loggedReady := false
@@ -731,13 +746,34 @@ func (a *App) watchCalendarAuto() {
 		appendCalendarAutoLog(a.root, msg)
 	}
 
-	handleTrigger := func(now time.Time, force bool, trigger string) {
+	syncActive := func() bool {
 		cfg := a.getBoxConfig()
 		ca := cfg.CalendarAuto
-		if ca == nil || !ca.Enabled || !isCalendarWallpaperActive(a.root) {
-			return
+		active := ca != nil && ca.Enabled && isCalendarWallpaperActive(a.root)
+		if !active {
+			if wakeStopCh != nil || ticker != nil {
+				stopWake()
+				lastPowerdState = ""
+				loggedReady = false
+			}
+			return false
+		}
+		if wakeStopCh == nil {
+			wakeStopCh = make(chan struct{})
+			wakeCh = startCalendarWakeWatcherFn(wakeStopCh)
+		}
+		if ticker == nil {
+			ticker = time.NewTicker(calendarWatchInterval)
+			tickerCh = ticker.C
 		}
 		logReadyOnce()
+		return true
+	}
+
+	handleTrigger := func(now time.Time, force bool, trigger string) {
+		if !syncActive() {
+			return
+		}
 		if err := a.renderCalendarWallpaperNow(now, force, trigger); err != nil {
 			errMsg := err.Error()
 			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
@@ -750,23 +786,29 @@ func (a *App) watchCalendarAuto() {
 		}
 	}
 
-	if ca := a.getBoxConfig().CalendarAuto; ca != nil && ca.Enabled {
-		logReadyOnce()
-	}
+	syncActive()
 
 	for {
 		select {
 		case <-a.shutdownCh:
 			return
+		case <-a.calendarCfgCh:
+			if syncActive() {
+				now := time.Now()
+				todayStr := now.In(beijingLocation()).Format("20060102")
+				ca := a.getBoxConfig().CalendarAuto
+				if ca != nil && (ca.LastDate != todayStr || !fileExists(calendarWallpaperPath(a.root))) {
+					handleTrigger(now, true, "notify")
+				}
+			}
 		case <-wakeCh:
 			handleTrigger(time.Now(), true, "wake")
-		case now := <-ticker.C:
+		case now := <-tickerCh:
 			a.maybeEvictReceiptFontCache(now)
-			cfg := a.getBoxConfig()
-			ca := cfg.CalendarAuto
-			if ca == nil || !ca.Enabled || !isCalendarWallpaperActive(a.root) {
+			if !syncActive() {
 				continue
 			}
+			ca := a.getBoxConfig().CalendarAuto
 
 			// Fallback wake detection via powerd state polling.
 			curPowerd := pollPowerdStateFn()
