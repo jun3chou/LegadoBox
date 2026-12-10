@@ -1413,3 +1413,22 @@ func TestReceiptInputWatchSigTracksLedger(t *testing.T) {
 		t.Fatalf("expected receiptInputWatchSig to change after reading-ledger.json update, both=%q", sig1)
 	}
 }
+
+func TestChooseReceiptWatchInterval(t *testing.T) {
+	cases := []struct {
+		name          string
+		hasRunWatch   bool
+		legadoRunning bool
+		want          time.Duration
+	}{
+		{name: "running with run watch keeps 3s", hasRunWatch: true, legadoRunning: true, want: receiptWatchInterval},
+		{name: "running without run watch keeps 3s", hasRunWatch: false, legadoRunning: true, want: receiptWatchInterval},
+		{name: "idle without run watch keeps 3s", hasRunWatch: false, legadoRunning: false, want: receiptWatchInterval},
+		{name: "idle with run watch relaxes to 30s", hasRunWatch: true, legadoRunning: false, want: receiptWatchIdleInterval},
+	}
+	for _, tc := range cases {
+		if got := chooseReceiptWatchInterval(tc.hasRunWatch, tc.legadoRunning); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}

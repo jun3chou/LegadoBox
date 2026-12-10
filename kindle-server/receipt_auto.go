@@ -42,11 +42,11 @@ import (
 var embeddedReceiptTypewriterTTF []byte
 
 const (
-	receiptWallpaperFileName    = "reading-receipt.png"
-	receiptDefaultCooldown      = 60
-	receiptWatchInterval        = 3 * time.Second
-	receiptWatchInotifyInterval = 30 * time.Second
-	receiptFontIdleEvictTTL     = 3 * time.Minute
+	receiptWallpaperFileName = "reading-receipt.png"
+	receiptDefaultCooldown   = 60
+	receiptWatchInterval     = 3 * time.Second
+	receiptWatchIdleInterval = 30 * time.Second
+	receiptFontIdleEvictTTL  = 3 * time.Minute
 	receiptLogMaxBytes       = 64 * 1024
 	receiptLogKeepBytes      = 32 * 1024
 
@@ -2775,6 +2775,13 @@ func (a *App) receiptInputWatchSig(now time.Time) string {
 	)
 }
 
+func chooseReceiptWatchInterval(hasRunWatch, legadoRunning bool) time.Duration {
+	if hasRunWatch && !legadoRunning {
+		return receiptWatchIdleInterval
+	}
+	return receiptWatchInterval
+}
+
 func (a *App) watchReceiptAuto() {
 	var fsw *receiptFSWatcher
 	var fsCh <-chan struct{}
@@ -2844,10 +2851,7 @@ func (a *App) watchReceiptAuto() {
 		} else {
 			fsw.ensureWatches()
 		}
-		wantInterval := receiptWatchInterval
-		if fsw.hasActiveWatches() {
-			wantInterval = receiptWatchInotifyInterval
-		}
+		wantInterval := chooseReceiptWatchInterval(fsw.hasRunWatch(), isLegadoRunningFn())
 		if ticker == nil || tickerInterval != wantInterval {
 			if ticker != nil {
 				ticker.Stop()
@@ -2899,6 +2903,7 @@ func (a *App) watchReceiptAuto() {
 		case <-a.receiptWakeCh:
 			checkNow(time.Now(), false, "notify")
 		case <-fsCh:
+			a.notifySyncLifecycle()
 			checkNow(time.Now(), true, "inotify")
 		case <-cooldownCh:
 			cooldownTimer = nil

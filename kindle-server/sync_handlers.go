@@ -1115,6 +1115,8 @@ func (a *App) watchSyncLifecycle() {
 				a.autoImportInboxOnLegadoExit()
 				a.notifyReceiptWatch()
 			}()
+		} else if !prevRunning && curRunning {
+			a.notifyReceiptWatch()
 		} else if !curRunning && a.isPendingReadingFlush() {
 			if flushed, _ := a.FlushPendingReadingTime(); flushed {
 				a.notifyReceiptWatch()

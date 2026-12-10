@@ -24,6 +24,7 @@ type receiptFSWatcher struct {
 	watchedDirs    map[string]bool
 	sourceStateWDs map[int]bool
 	progressWDs    map[int]bool
+	runWDs         map[int]bool
 }
 
 func startReceiptFSWatcher(root string) *receiptFSWatcher {
@@ -51,6 +52,7 @@ func startReceiptFSWatcher(root string) *receiptFSWatcher {
 		watchedDirs:    make(map[string]bool),
 		sourceStateWDs: make(map[int]bool),
 		progressWDs:    make(map[int]bool),
+		runWDs:         make(map[int]bool),
 	}
 	w.ensureWatches()
 	go w.loop()
@@ -64,13 +66,13 @@ func (w *receiptFSWatcher) chanEvents() <-chan struct{} {
 	return w.events
 }
 
-func (w *receiptFSWatcher) hasActiveWatches() bool {
+func (w *receiptFSWatcher) hasRunWatch() bool {
 	if w == nil {
 		return false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return len(w.watchedDirs) > 0
+	return len(w.runWDs) > 0
 }
 
 func (w *receiptFSWatcher) watchedSummary() string {
@@ -130,6 +132,19 @@ func (w *receiptFSWatcher) ensureWatches() {
 			}
 		}
 	}
+
+	if filepath.Clean(w.root) == "/mnt/us" {
+		const runsDir = "/var/local/kindle-legado/runs"
+		const runMask = syscall.IN_CREATE | syscall.IN_DELETE | syscall.IN_MOVED_TO | syscall.IN_MOVED_FROM
+		if !w.watchedDirs[runsDir] {
+			if info, err := os.Stat(runsDir); err == nil && info.IsDir() {
+				if wd, err := syscall.InotifyAddWatch(w.fd, runsDir, runMask); err == nil {
+					w.watchedDirs[runsDir] = true
+					w.runWDs[wd] = true
+				}
+			}
+		}
+	}
 }
 
 func (w *receiptFSWatcher) matchesEvent(wd int32, name string) bool {
@@ -139,7 +154,12 @@ func (w *receiptFSWatcher) matchesEvent(wd int32, name string) bool {
 	w.mu.Lock()
 	isSS := w.sourceStateWDs[int(wd)]
 	isPR := w.progressWDs[int(wd)]
+	isRun := w.runWDs[int(wd)]
 	w.mu.Unlock()
+
+	if isRun {
+		return name == "active"
+	}
 
 	if isSS {
 		switch name {
