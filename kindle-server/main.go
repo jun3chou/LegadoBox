@@ -845,7 +845,7 @@ func main() {
 		altURL := fmt.Sprintf("%s:%d", mdnsHost, *port)
 		qrData := u
 		if pin != "" && !isUnresolvedQRURL(u) {
-			if pairCode := readActivePairForQR(*root); pairCode != "" {
+			if pairCode := ensureActivePairForQR(*root); pairCode != "" {
 				qrData = u + "/?pair=" + pairCode
 			}
 		}

@@ -507,3 +507,51 @@ func TestTrustedClientMetaSelfHealsOnAuthStatusAndSecurity(t *testing.T) {
 		t.Fatalf("expected extracted Android model 23127PN0CC, got %q", got)
 	}
 }
+
+func TestEnsureActivePairForQRReissuesExpiredOrConsumedCode(t *testing.T) {
+	root := t.TempDir()
+	app := NewApp(root, 0, "manual", "KindleQR", time.Hour)
+	pairPath := activePairFilePath(root)
+
+	// 1. Consumed pair file -> ensureActivePairForQR reissues a fresh code accepted once by consumePairCode.
+	_ = os.Remove(pairPath)
+	code1 := ensureActivePairForQR(root)
+	if code1 == "" {
+		t.Fatal("expected non-empty pair code when pair file was consumed")
+	}
+	if !app.consumePairCode(code1) {
+		t.Fatalf("expected running app to accept reissued pair code %q", code1)
+	}
+	if app.consumePairCode(code1) {
+		t.Fatalf("expected reissued pair code %q to be single-use", code1)
+	}
+
+	// 2. Expired pair file -> ensureActivePairForQR replaces it with a fresh code.
+	if err := writeActivePairFile(pairPath, "expired1", time.Now().Unix()-10); err != nil {
+		t.Fatal(err)
+	}
+	code2 := ensureActivePairForQR(root)
+	if code2 == "" || code2 == "expired1" {
+		t.Fatalf("expected expired pair code to be replaced, got %q", code2)
+	}
+	if !app.consumePairCode(code2) {
+		t.Fatalf("expected running app to accept refreshed pair code %q", code2)
+	}
+
+	// 3. Nearly-expired pair file (<=120s left) -> ensureActivePairForQR refreshes it.
+	if err := writeActivePairFile(pairPath, "nearexp2", time.Now().Unix()+30); err != nil {
+		t.Fatal(err)
+	}
+	code3 := ensureActivePairForQR(root)
+	if code3 == "" || code3 == "nearexp2" {
+		t.Fatalf("expected nearly-expired pair code to be refreshed, got %q", code3)
+	}
+
+	// 4. RequirePin == false -> ensureActivePairForQR returns empty string.
+	if _, err := app.setRequirePin(false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := ensureActivePairForQR(root); got != "" {
+		t.Fatalf("expected empty pair code when PIN is disabled, got %q", got)
+	}
+}

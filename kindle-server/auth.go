@@ -176,6 +176,22 @@ func readActivePairForQR(root string) string {
 	return code
 }
 
+func ensureActivePairForQR(root string) string {
+	if !loadSecurityConfig(root).RequirePin {
+		return ""
+	}
+	pairPath := activePairFilePath(root)
+	if code, expUnix := readActivePairFile(pairPath); code != "" && expUnix-time.Now().Unix() > 120 {
+		return code
+	}
+	code := generateHexToken(6)
+	exp := time.Now().Add(defaultPairCodeTTL)
+	if err := writeActivePairFile(pairPath, code, exp.Unix()); err != nil {
+		return ""
+	}
+	return code
+}
+
 func (a *App) initAuth() {
 	cfg := loadSecurityConfig(a.root)
 	pinPath := activePinFilePath(a.root)
@@ -197,12 +213,12 @@ func (a *App) initAuth() {
 	}
 	a.requirePin = cfg.RequirePin
 	if cfg.RequirePin {
-		a.activePin = generateFourDigitPin()
-		_ = writeActivePinFile(pinPath, a.activePin)
 		code := generateHexToken(6)
 		exp := time.Now().Add(defaultPairCodeTTL)
 		a.pairCodes[code] = exp
 		_ = writeActivePairFile(pairPath, code, exp.Unix())
+		a.activePin = generateFourDigitPin()
+		_ = writeActivePinFile(pinPath, a.activePin)
 	} else {
 		a.activePin = ""
 		a.pairCodes = make(map[string]time.Time)
