@@ -3,6 +3,7 @@ android-app/.gradle/
 android-app/app/build/
 android-app/build/
 android-app/local.properties
+android-app/.signing/
 *.jks
 *.keystore
 dist/*.apk
@@ -10,3 +11,4 @@ dist/*.zip
 dist/*.sha256
 kindle-server/kindle-pkg/legado-box/bin/legado-box
 *.tmp
+.DS_Store
