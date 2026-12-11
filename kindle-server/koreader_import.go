@@ -927,7 +927,6 @@ func (a *App) handleReadingImportKOReaderLocal(w http.ResponseWriter, r *http.Re
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	w.Header().Set("Cache-Control", "no-store")
 
 	_, relPath, info, hasWal := detectLocalKOReaderStats(a.root)

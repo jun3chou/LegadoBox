@@ -92,7 +92,7 @@ function Install-ViaUsbDrive {
     }
     Write-Host ""
     Write-Host "[成功] USB 安装与文件校验完成！" -ForegroundColor Green
-    Write-Host "下一步：请安全弹出 Kindle，然后打开 KUAL ->「LegadoBox」或书库「LegadoBox」启动。"
+    Write-Host "下一步：请安全弹出 Kindle，然后打开 KUAL ->「LegadoBox」或书库「开源阅读工具箱」启动。"
 }
 
 function Get-KindleMtpInternal {
@@ -160,7 +160,7 @@ function Install-ViaMtp {
 
     Write-Host ""
     Write-Host "[成功] MTP 安装与大小校验完成！" -ForegroundColor Green
-    Write-Host "下一步：请拔掉数据线，打开 KUAL ->「LegadoBox」或书库「LegadoBox」启动。"
+    Write-Host "下一步：请拔掉数据线，打开 KUAL ->「LegadoBox」或书库「开源阅读工具箱」启动。"
     return $true
 }
 

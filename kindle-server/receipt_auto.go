@@ -43,7 +43,7 @@ var embeddedReceiptTypewriterTTF []byte
 
 const (
 	receiptWallpaperFileName = "reading-receipt.png"
-	receiptDefaultCooldown   = 60
+	receiptDefaultCooldown   = 600
 	receiptWatchInterval     = 3 * time.Second
 	receiptWatchIdleInterval = 30 * time.Second
 	receiptFontIdleEvictTTL  = 3 * time.Minute
@@ -57,7 +57,8 @@ const (
 )
 
 var (
-	receiptBookDebounce time.Duration = 0
+	receiptBookDebounce time.Duration = 20 * time.Second
+	receiptExitDebounce time.Duration = 8 * time.Second
 	receiptLogMu        sync.Mutex
 
 	receiptSerifPrimaryRe   = regexp.MustCompile(`(?i)(汇文|huiwen|明朝|mincho|古籍)`)
@@ -362,7 +363,7 @@ func receiptPulseShowTopEnabled(rc *ReceiptAutoConfig) bool {
 }
 
 func receiptCooldownSec(rc *ReceiptAutoConfig) int {
-	if rc == nil || rc.CooldownSec <= 0 || rc.CooldownSec == 300 {
+	if rc == nil || rc.CooldownSec <= 0 || rc.CooldownSec == 60 || rc.CooldownSec == 300 {
 		return receiptDefaultCooldown
 	}
 	return rc.CooldownSec
@@ -613,12 +614,24 @@ func (a *App) maybeEvictReceiptFontCache(now time.Time) {
 		return
 	}
 	defer a.receiptRenderMu.Unlock()
+	a.evictReceiptFontCacheLocked(now, false)
+}
 
+func (a *App) evictReceiptCachesOnSleep() {
+	a.receiptRenderMu.Lock()
+	defer a.receiptRenderMu.Unlock()
+	if !a.isDeviceSleeping() {
+		return
+	}
+	a.evictReceiptFontCacheLocked(time.Now(), true)
+}
+
+func (a *App) evictReceiptFontCacheLocked(now time.Time, force bool) {
 	var evict bool
 	var staleFS *receiptFontSet
 	a.receiptFontMu.Lock()
 	hasFontCache := a.receiptSerifFont != nil || a.receiptFontSet != nil
-	if hasFontCache && !a.receiptSerifUsedAt.IsZero() && now.Sub(a.receiptSerifUsedAt) >= receiptFontIdleEvictTTL {
+	if hasFontCache && (force || (!a.receiptSerifUsedAt.IsZero() && now.Sub(a.receiptSerifUsedAt) >= receiptFontIdleEvictTTL)) {
 		evict = true
 		a.receiptSerifFont = nil
 		a.receiptSerifPath = ""
@@ -632,17 +645,40 @@ func (a *App) maybeEvictReceiptFontCache(now time.Time) {
 	if staleFS != nil {
 		staleFS.destroy()
 	}
-	if evict {
-		evictReceiptPaperCardCache()
+
+	var hadAutoCache bool
+	if evict || force {
 		a.receiptAutoMu.Lock()
-		a.receiptStateSig = ""
-		a.receiptStateBook = ShelfBook{}
-		a.receiptStateStats = ReadingStatsResponse{}
-		a.receiptPNGData = nil
-		a.receiptPNGSig = fileSig{}
+		hadAutoCache = a.receiptStateSig != "" || a.receiptStateBook.ID != "" || len(a.receiptPNGData) > 0 || a.receiptPNGSig.exists
+		if evict || (force && hadAutoCache) {
+			a.receiptStateSig = ""
+			a.receiptStateBook = ShelfBook{}
+			a.receiptStateStats = ReadingStatsResponse{}
+			a.receiptPNGData = nil
+			a.receiptPNGSig = fileSig{}
+		}
 		a.receiptAutoMu.Unlock()
+	}
+
+	if evict || (force && hadAutoCache) {
+		evictReceiptPaperCardCache()
 		debug.FreeOSMemory()
 	}
+}
+
+func (a *App) cleanupReceiptRawCache() {
+	a.receiptRenderMu.Lock()
+	defer a.receiptRenderMu.Unlock()
+	a.cleanupReceiptRawCacheLocked()
+}
+
+func (a *App) cleanupReceiptRawCacheLocked() {
+	_ = os.Remove(receiptBaseCachePath(a.root))
+	_ = os.Remove(receiptTmplCachePath(a.root))
+	a.receiptAutoMu.Lock()
+	a.receiptTmplKey = ""
+	a.receiptBaseKey = ""
+	a.receiptAutoMu.Unlock()
 }
 
 func (fs *receiptFontSet) close() {
@@ -2648,7 +2684,14 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 		c.ReceiptAuto.LastError = ""
 		return nil
 	})
-	a.invalidateStatusCache()
+	if style != receiptStyleCurrentBook {
+		a.cleanupReceiptRawCacheLocked()
+	}
+	a.invalidateWallpaperStatusCache()
+	watchSig := a.receiptInputWatchSig(now)
+	a.receiptAutoMu.Lock()
+	a.receiptWatchSig = watchSig
+	a.receiptAutoMu.Unlock()
 	if trigger == "" {
 		trigger = "manual"
 	}
@@ -2657,6 +2700,41 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 	log.Printf("receipt-auto %s", msg)
 	appendReceiptAutoLog(a.root, msg)
 	return nil
+}
+
+func (a *App) notifyReceiptLegadoExitAt(now time.Time) {
+	if a == nil {
+		return
+	}
+	a.receiptAutoMu.Lock()
+	a.receiptExitPending = true
+	a.receiptExitAt = now
+	a.receiptPendingRender = true
+	a.receiptAutoMu.Unlock()
+	a.notifyReceiptWatch()
+}
+
+func (a *App) notifyReceiptLegadoExit() {
+	a.notifyReceiptLegadoExitAt(time.Now())
+}
+
+func (a *App) notifyReceiptLegadoStart() {
+	if a == nil {
+		return
+	}
+	a.receiptAutoMu.Lock()
+	a.receiptExitPending = false
+	a.receiptExitAt = time.Time{}
+	a.receiptAutoMu.Unlock()
+	a.notifyReceiptWatch()
+}
+
+func (a *App) clearReceiptPendingStateLocked() {
+	a.receiptPendingRender = false
+	a.receiptBookPendingID = ""
+	a.receiptBookPendingSince = time.Time{}
+	a.receiptExitPending = false
+	a.receiptExitAt = time.Time{}
 }
 
 func (a *App) maybeRenderReceiptAuto(now time.Time, force bool) (bool, time.Duration, error) {
@@ -2680,7 +2758,7 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 	book, _, todayStr, todaySec, _, sig, _ := a.gatherReceiptState(now, rc)
 	if !force && sig == rc.LastSignature {
 		a.receiptAutoMu.Lock()
-		a.receiptPendingRender = false
+		a.clearReceiptPendingStateLocked()
 		a.receiptAutoMu.Unlock()
 		return false, 0, nil
 	}
@@ -2690,36 +2768,79 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		return false, 0, nil
 	}
 
-	bookChanged := book.ID != rc.LastRenderedBook
-	cooldownSec := int64(receiptCooldownSec(rc))
-	if !force && !bookChanged && rc.LastRenderedAt > 0 {
-		elapsed := now.Unix() - rc.LastRenderedAt
-		if elapsed < cooldownSec {
-			a.receiptAutoMu.Lock()
-			a.receiptPendingRender = true
-			a.receiptAutoMu.Unlock()
-			rem := cooldownSec - elapsed
-			if rem < 1 {
-				rem = 1
+	if !force {
+		exitReady := false
+		a.receiptAutoMu.Lock()
+		if a.receiptExitPending {
+			if isLegadoRunningFn() {
+				a.receiptExitPending = false
+				a.receiptExitAt = time.Time{}
+			} else if receiptExitDebounce > 0 {
+				elapsed := now.Sub(a.receiptExitAt)
+				if elapsed < 0 {
+					elapsed = 0
+				}
+				if elapsed < receiptExitDebounce {
+					a.receiptPendingRender = true
+					a.receiptAutoMu.Unlock()
+					return false, receiptExitDebounce - elapsed, nil
+				}
+				exitReady = true
+				a.receiptExitPending = false
+				a.receiptExitAt = time.Time{}
+			} else {
+				exitReady = true
+				a.receiptExitPending = false
+				a.receiptExitAt = time.Time{}
 			}
-			return false, time.Duration(rem) * time.Second, nil
 		}
-	}
+		a.receiptAutoMu.Unlock()
 
-	if bookChanged && !force && receiptBookDebounce > 0 {
-		timer := time.NewTimer(receiptBookDebounce)
-		select {
-		case <-a.shutdownCh:
-			timer.Stop()
-			return false, 0, nil
-		case <-timer.C:
+		if !exitReady {
+			bookChanged := book.ID != rc.LastRenderedBook
+			if bookChanged && rc.LastRenderedBook != "" {
+				if receiptBookDebounce > 0 {
+					a.receiptAutoMu.Lock()
+					if a.receiptBookPendingID != book.ID {
+						a.receiptBookPendingID = book.ID
+						a.receiptBookPendingSince = now
+						a.receiptPendingRender = true
+						a.receiptAutoMu.Unlock()
+						return false, receiptBookDebounce, nil
+					}
+					elapsed := now.Sub(a.receiptBookPendingSince)
+					if elapsed < 0 {
+						elapsed = 0
+					}
+					if elapsed < receiptBookDebounce {
+						a.receiptPendingRender = true
+						a.receiptAutoMu.Unlock()
+						return false, receiptBookDebounce - elapsed, nil
+					}
+					a.receiptAutoMu.Unlock()
+				}
+			} else {
+				a.receiptAutoMu.Lock()
+				a.receiptBookPendingID = ""
+				a.receiptBookPendingSince = time.Time{}
+				a.receiptAutoMu.Unlock()
+
+				cooldownSec := int64(receiptCooldownSec(rc))
+				if rc.LastRenderedAt > 0 {
+					elapsed := now.Unix() - rc.LastRenderedAt
+					if elapsed < cooldownSec {
+						a.receiptAutoMu.Lock()
+						a.receiptPendingRender = true
+						a.receiptAutoMu.Unlock()
+						rem := cooldownSec - elapsed
+						if rem < 1 {
+							rem = 1
+						}
+						return false, time.Duration(rem) * time.Second, nil
+					}
+				}
+			}
 		}
-		// Re-check enabled/active state after brief book-switch debounce.
-		cfgAfter := a.getBoxConfig()
-		if cfgAfter.ReceiptAuto == nil || !cfgAfter.ReceiptAuto.Enabled || !isReceiptWallpaperActive(a.root) {
-			return false, 0, nil
-		}
-		now = time.Now()
 	}
 
 	if err := a.renderReceiptWallpaperNow(now, force, trigger); err != nil {
@@ -2733,7 +2854,7 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		return false, 0, err
 	}
 	a.receiptAutoMu.Lock()
-	a.receiptPendingRender = false
+	a.clearReceiptPendingStateLocked()
 	a.receiptAutoMu.Unlock()
 	return true, 0, nil
 }
@@ -2852,6 +2973,9 @@ func (a *App) watchReceiptAuto() {
 			fsw.ensureWatches()
 		}
 		wantInterval := chooseReceiptWatchInterval(fsw.hasRunWatch(), isLegadoRunningFn())
+		if a.isDeviceSleeping() && wantInterval < receiptWatchIdleInterval {
+			wantInterval = receiptWatchIdleInterval
+		}
 		if ticker == nil || tickerInterval != wantInterval {
 			if ticker != nil {
 				ticker.Stop()
@@ -2911,6 +3035,9 @@ func (a *App) watchReceiptAuto() {
 			checkNow(time.Now(), true, "cooldown")
 		case now := <-tickerCh:
 			a.maybeEvictReceiptFontCache(now)
+			if a.isDeviceSleeping() {
+				continue
+			}
 			checkNow(now, false, "poll")
 		}
 	}

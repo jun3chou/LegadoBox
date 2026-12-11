@@ -176,10 +176,16 @@ func (w *receiptFSWatcher) matchesEvent(wd int32, name string) bool {
 }
 
 func (w *receiptFSWatcher) loop() {
+	w.mu.Lock()
+	f := w.file
+	w.mu.Unlock()
+	if f == nil {
+		return
+	}
 	buf := make([]byte, 4096)
 	const evSize = int(unsafe.Sizeof(syscall.InotifyEvent{}))
 	for {
-		n, err := w.file.Read(buf)
+		n, err := f.Read(buf)
 		if err != nil {
 			return
 		}

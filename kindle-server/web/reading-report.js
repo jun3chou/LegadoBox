@@ -13,6 +13,7 @@ const REPORT_PALETTE = {
 const _reportCoverCache = {};
 
 async function openReportModal() {
+  if (!S.online) return;
   openModal('reportModal');
   const pMap = { year: 0, all: 1 };
   if (!(S.reportPeriod in pMap)) S.reportPeriod = 'year';

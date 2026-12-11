@@ -25,7 +25,9 @@ type PeerView struct {
 	Model          string `json:"model,omitempty"`
 	ModelCode      string `json:"modelCode,omitempty"`
 	ModelFamily    string `json:"modelFamily,omitempty"`
+	Firmware       string `json:"firmware,omitempty"`
 	SerialTail     string `json:"serialTail,omitempty"`
+	MdnsHost       string `json:"mdnsHost,omitempty"`
 	IP             string `json:"ip"`
 	Port           int    `json:"port"`
 	Version        string `json:"version,omitempty"`
@@ -65,31 +67,35 @@ type SyncPeerOutcome struct {
 }
 
 func (a *App) buildSelfPeerInfo() DiscoveredPeer {
-	st := a.snapshotStatus()
+	st := a.snapshotPeerSummary(false)
 	var recentName string
 	if st.RecentBook != nil {
 		recentName = st.RecentBook.Name
 	}
 	return DiscoveredPeer{
-		DeviceID:       a.getDeviceID(),
-		DeviceAlias:    a.getDeviceAlias(),
-		DeviceName:     a.displayDeviceName(),
-		Model:          st.Model,
-		ModelCode:      st.ModelCode,
-		ModelFamily:    st.ModelFamily,
-		SerialTail:     a.getSerialTail(),
-		IP:             st.IP,
-		Port:           st.Port,
-		Version:        AppVersion,
-		LegadoVersion:  st.LegadoVersion,
-		LegadoRunning:  st.LegadoRunning,
-		RequirePin:     a.isPinRequired(),
-		WebDavRev:      a.getWebDavRev(),
-		ReadingRev:     a.getReadingRev(),
-		ShelfCount:     st.ShelfCount,
-		TodaySec:       st.ReadingTime.TodaySec,
-		TotalSec:       st.ReadingTime.TotalSec,
-		RecentBookName: recentName,
+		DeviceID:        a.getDeviceID(),
+		DeviceAlias:     a.getDeviceAlias(),
+		DeviceName:      a.displayDeviceName(),
+		Model:           st.Model,
+		ModelCode:       st.ModelCode,
+		ModelFamily:     st.ModelFamily,
+		Firmware:        st.Firmware,
+		SerialTail:      a.getSerialTail(),
+		MdnsHost:        a.mdnsHostName(),
+		IP:              st.IP,
+		Port:            st.Port,
+		Version:         AppVersion,
+		LegadoVersion:   st.LegadoVersion,
+		LegadoRunning:   st.LegadoRunning,
+		RequirePin:      a.isPinRequired(),
+		WebDavRev:       a.getWebDavRev(),
+		ReadingRev:      a.getReadingRev(),
+		ShelfCount:      st.ShelfCount,
+		TodaySec:        st.ReadingTime.TodaySec,
+		TotalSec:        st.ReadingTime.TotalSec,
+		RecentBookName:  recentName,
+		BatteryLevel:    st.BatteryLevel,
+		BatteryCharging: strings.EqualFold(strings.TrimSpace(st.BatteryStatus), "charging"),
 	}
 }
 
@@ -339,7 +345,6 @@ func (a *App) buildSyncConfigPayload() map[string]any {
 func (a *App) handleSyncConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		a.touchActivity()
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, a.buildSyncConfigPayload())
 	case http.MethodPost:
@@ -536,6 +541,7 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 			kp.ModelCode = on.ModelCode
 			kp.ModelFamily = on.ModelFamily
 			kp.SerialTail = on.SerialTail
+			kp.MdnsHost = on.MdnsHost
 			kp.IP = on.IP
 			kp.Port = on.Port
 			kp.RequirePin = on.RequirePin
@@ -572,7 +578,9 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 			pv.Model = on.Model
 			pv.ModelCode = on.ModelCode
 			pv.ModelFamily = on.ModelFamily
+			pv.Firmware = on.Firmware
 			pv.SerialTail = on.SerialTail
+			pv.MdnsHost = on.MdnsHost
 			pv.IP = on.IP
 			pv.Port = on.Port
 			pv.Version = on.Version
@@ -593,6 +601,7 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 			pv.ModelCode = kp.ModelCode
 			pv.ModelFamily = kp.ModelFamily
 			pv.SerialTail = kp.SerialTail
+			pv.MdnsHost = kp.MdnsHost
 			pv.IP = kp.IP
 			pv.Port = kp.Port
 			pv.RequirePin = kp.RequirePin
@@ -628,7 +637,6 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 func (a *App) handleSyncPeers(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		a.touchActivity()
 		peers := a.gatherPeerViews(r.Context())
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":    true,
@@ -725,6 +733,7 @@ func (a *App) handleSyncPairPeer(w http.ResponseWriter, r *http.Request) {
 			ModelCode:    peerInfo.ModelCode,
 			ModelFamily:  peerInfo.ModelFamily,
 			SerialTail:   peerInfo.SerialTail,
+			MdnsHost:     peerInfo.MdnsHost,
 			IP:           ip,
 			Port:         port,
 			RequirePin:   peerInfo.RequirePin,
@@ -1099,7 +1108,10 @@ func (a *App) watchSyncLifecycle() {
 	prevRunning := isLegadoRunningFn()
 
 	computeInterval := func(running bool) time.Duration {
-		if running || a.isPendingReadingFlush() || hasInboxBookFiles(inboxDir) || a.isLanSyncEnabled() {
+		if a.isDeviceSleeping() && !a.isPendingReadingFlush() {
+			return 60 * time.Second
+		}
+		if running || a.isPendingReadingFlush() || hasInboxBookFiles(inboxDir) {
 			return 5 * time.Second
 		}
 		return 30 * time.Second
@@ -1110,21 +1122,29 @@ func (a *App) watchSyncLifecycle() {
 	defer ticker.Stop()
 
 	runStep := func() {
+		if a.isDeviceSleeping() && !a.isPendingReadingFlush() && !prevRunning {
+			nextInterval := computeInterval(false)
+			if nextInterval != curInterval {
+				ticker.Reset(nextInterval)
+				curInterval = nextInterval
+			}
+			return
+		}
 		curRunning := isLegadoRunningFn()
 		if prevRunning && !curRunning {
 			_ = a.IngestLocalReadingTime()
 			flushed, _ := a.FlushPendingReadingTime()
 			repaired, _ := a.RepairReadingTimeV2IfNeeded()
 			a.invalidateStatusCache()
-			if flushed || repaired {
-				a.notifyReceiptWatch()
-			}
+			_ = flushed
+			_ = repaired
+			a.notifyReceiptLegadoExit()
 			go func() {
 				a.autoImportInboxOnLegadoExit()
 				a.notifyReceiptWatch()
 			}()
 		} else if !prevRunning && curRunning {
-			a.notifyReceiptWatch()
+			a.notifyReceiptLegadoStart()
 		} else if !curRunning && a.isPendingReadingFlush() {
 			if flushed, _ := a.FlushPendingReadingTime(); flushed {
 				a.notifyReceiptWatch()
@@ -1148,4 +1168,164 @@ func (a *App) watchSyncLifecycle() {
 			runStep()
 		}
 	}
+}
+
+func (a *App) handlePeerHandoff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	ticket := a.issueHandoffTicket(defaultHandoffTicketTTL)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"ticket":    ticket,
+		"expiresIn": int(defaultHandoffTicketTTL.Seconds()),
+		"mdnsHost":  a.mdnsHostName(),
+		"port":      a.port,
+	})
+}
+
+func (a *App) handleSyncPeerHandoff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	a.touchActivity()
+	var req struct {
+		DeviceID string `json:"deviceId"`
+		IP       string `json:"ip"`
+		Port     int    `json:"port"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+
+	devID := strings.TrimSpace(req.DeviceID)
+	ip := strings.TrimSpace(req.IP)
+	port := req.Port
+	mdnsHost := ""
+	requirePin := true
+	hasRequirePinInfo := false
+	peerToken := ""
+
+	for _, kp := range a.listKnownPeers() {
+		if (devID != "" && kp.DeviceID == devID) || (devID == "" && ip != "" && kp.IP == ip) {
+			if devID == "" {
+				devID = kp.DeviceID
+			}
+			if ip == "" {
+				ip = kp.IP
+			}
+			if port <= 0 {
+				port = kp.Port
+			}
+			mdnsHost = strings.TrimSpace(kp.MdnsHost)
+			requirePin = kp.RequirePin
+			hasRequirePinInfo = true
+			peerToken = strings.TrimSpace(kp.PeerToken)
+			break
+		}
+	}
+	if port <= 0 {
+		port = 9527
+	}
+	if ip == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少目标设备地址")
+		return
+	}
+
+	ipBase := fmt.Sprintf("http://%s", net.JoinHostPort(ip, strconv.Itoa(port)))
+	mdnsBase := ""
+	if mdnsHost != "" {
+		mdnsBase = fmt.Sprintf("http://%s", net.JoinHostPort(mdnsHost, strconv.Itoa(port)))
+	}
+
+	if hasRequirePinInfo && !requirePin {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"ipUrl":   ipBase,
+			"mdnsUrl": mdnsBase,
+		})
+		return
+	}
+
+	handoffURL := ipBase + "/api/sync/peer/handoff"
+	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, handoffURL, nil)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.setPeerAuthHeaders(httpReq, peerToken)
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("无法连接目标 Kindle (%s:%d): %v", ip, port, err))
+		return
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+
+	if resp.StatusCode == http.StatusUnauthorized {
+		if devID != "" {
+			a.clearPeerToken(devID)
+		}
+		writeJSON(w, http.StatusUnauthorized, map[string]any{
+			"ok":       false,
+			"needsPin": true,
+			"error":    "需要输入目标 Kindle 屏幕上的 4 位验证码",
+		})
+		return
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		// Older LegadoBox peer without handoff endpoint: still return direct URLs.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"ipUrl":   ipBase,
+			"mdnsUrl": mdnsBase,
+			"legacy":  true,
+		})
+		return
+	}
+
+	var hr struct {
+		OK       bool   `json:"ok"`
+		Error    string `json:"error"`
+		Ticket   string `json:"ticket"`
+		MdnsHost string `json:"mdnsHost"`
+		Port     int    `json:"port"`
+	}
+	if err := json.Unmarshal(body, &hr); err != nil || resp.StatusCode != http.StatusOK || !hr.OK {
+		msg := hr.Error
+		if msg == "" {
+			msg = fmt.Sprintf("获取跨设备跳转票据失败 (HTTP %d)", resp.StatusCode)
+		}
+		writeJSONError(w, http.StatusBadGateway, msg)
+		return
+	}
+
+	if strings.TrimSpace(hr.MdnsHost) != "" {
+		p := port
+		if hr.Port > 0 {
+			p = hr.Port
+		}
+		mdnsBase = fmt.Sprintf("http://%s", net.JoinHostPort(strings.TrimSpace(hr.MdnsHost), strconv.Itoa(p)))
+	}
+
+	ipTarget := ipBase
+	mdnsTarget := mdnsBase
+	if hr.Ticket != "" {
+		q := "/?ticket=" + url.QueryEscape(hr.Ticket)
+		ipTarget += q
+		if mdnsTarget != "" {
+			mdnsTarget += q
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"ipUrl":   ipTarget,
+		"mdnsUrl": mdnsTarget,
+	})
 }

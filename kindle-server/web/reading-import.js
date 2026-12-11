@@ -243,6 +243,9 @@
       if (!st) rowSum.textContent = '-';
       else if (srcs.length === 0) rowSum.textContent = '未导入';
       else rowSum.textContent = `${srcs.length} 个来源`;
+      if (st && typeof window.saveUiSnapshotSummary === 'function') {
+        window.saveUiSnapshotSummary('readingImport', rowSum.textContent);
+      }
     }
     if (rowChip) {
       const cnt = st?.totalRematchable || 0;
@@ -251,6 +254,9 @@
         rowChip.style.display = 'inline-flex';
       } else {
         rowChip.style.display = 'none';
+      }
+      if (st && typeof window.saveUiSnapshotSummary === 'function') {
+        window.saveUiSnapshotSummary('readingImportWarn', cnt > 0 ? `${cnt} 本可匹配` : '');
       }
     }
   }
@@ -317,6 +323,7 @@
   }
 
   function openReadingImportModal(view) {
+    if (!S.online) return;
     RI.promptExpanded = false;
     openModal('readingImportModal');
     renderPromptBox();

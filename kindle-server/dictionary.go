@@ -2409,7 +2409,6 @@ func (a *App) handleDictionaryLookup(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	q := r.URL.Query().Get("q")
 	res, err := LookupActiveDictionary(a.root, q)
 	if err != nil {

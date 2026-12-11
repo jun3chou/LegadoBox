@@ -19,6 +19,8 @@ const L040 = {
   exchangeToken: '',
   exchangeBusy: false,
   catalogBusy: false,
+  androidBooksFolder: '',
+  androidBooksBusy: false,
 };
 
 function apply040ShelfPayload(d) {
@@ -102,8 +104,19 @@ function sync040RunningUI(running) {
   }
   const exUp = document.getElementById('exchangeUploadBtn');
   const exExp = document.getElementById('exchangeExportBtn');
+  const exExpAnn = document.getElementById('exchangeExportAnnBtn');
+  const can050 = typeof isLegadoVersion050Plus === 'function' && isLegadoVersion050Plus();
   if (exUp) exUp.disabled = running || L040.exchangeBusy;
   if (exExp) exExp.disabled = running || L040.exchangeBusy;
+  if (exExpAnn) {
+    exExpAnn.style.display = can050 ? 'inline-flex' : 'none';
+    exExpAnn.disabled = running || L040.exchangeBusy;
+  }
+  const abItem = document.getElementById('shelfMoreAndroidBooksItem');
+  if (abItem) {
+    abItem.style.display = can050 ? 'flex' : 'none';
+    abItem.disabled = false;
+  }
 }
 
 async function postShelfEdit(payload) {
@@ -419,7 +432,8 @@ async function runCatalogRefresh(payload) {
         toast('目录已刷新，暂无新章节', 'ok');
       }
     } else {
-      const msg = `已检查 ${d.checked || 0} 本：${d.updated || 0} 本有新章` + (d.failed ? `，${d.failed} 本失败` : '');
+      const skipPart = d.skipped ? `，跳过 ${d.skipped} 本` : '';
+      const msg = `已检查 ${d.checked || 0} 本：${d.updated || 0} 本有新章` + (d.failed ? `，${d.failed} 本失败` : '') + skipPart;
       toast(msg, d.failed ? 'warn' : 'ok');
     }
   } catch (e) {
@@ -886,12 +900,16 @@ function renderExchangePreview(pv) {
   const missing = countField(pv, 'missing', 'missingLocal');
   const groups = countField(pv, 'groups');
   const sources = countField(pv, 'sources');
+  const bookmarks = countField(pv, 'bookmarks');
+  const highlights = countField(pv, 'highlights', 'annotations');
   const conflicts = countField(pv, 'conflicts');
 
   const chips = [
     `<span class="chip sm ok">可导入 ${matched} 本</span>`,
     groups ? `<span class="chip sm">分组 ${groups} 个</span>` : '',
     sources ? `<span class="chip sm">书源 ${sources} 条</span>` : '',
+    bookmarks ? `<span class="chip sm">书签 ${bookmarks} 条</span>` : '',
+    highlights ? `<span class="chip sm">划线笔记 ${highlights} 条</span>` : '',
     missing ? `<span class="chip sm warn">未匹配 ${missing} 本</span>` : '',
     conflicts ? `<span class="chip sm warn">书源冲突 ${conflicts}</span>` : '',
   ].filter(Boolean).join('');
@@ -932,7 +950,12 @@ async function confirmExchangeApply() {
     renderShelf();
     loadSources();
     refreshStatus();
-    toast('Android 书架数据已导入', 'ok');
+    const mk = d.result && d.result.marks ? d.result.marks : null;
+    if (mk && (mk.imported || mk.matched || mk.pending)) {
+      toast(`Android 数据已导入（标注匹配 ${mk.matched || mk.imported || 0} · 待核对 ${mk.pending || 0}）`, 'ok', 4200);
+    } else {
+      toast('Android 书架数据已导入', 'ok');
+    }
   } catch (e) {
     toast(e.message || '导入失败', 'err');
     if (btn) { btn.disabled = false; btn.textContent = '确认导入'; }
@@ -942,13 +965,17 @@ async function confirmExchangeApply() {
   }
 }
 
-async function runExchangeExport() {
+async function runExchangeExport(annotationsOnly = false) {
   if (L040.exchangeBusy || isLegadoLocked()) return;
   L040.exchangeBusy = true;
-  const btn = document.getElementById('exchangeExportBtn');
+  const btn = document.getElementById(annotationsOnly ? 'exchangeExportAnnBtn' : 'exchangeExportBtn');
   if (btn) { btn.disabled = true; btn.textContent = '导出中…'; }
   try {
-    const r = await fetch('/api/exchange/export', { method: 'POST' });
+    const r = await fetch('/api/exchange/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ annotationsOnly: !!annotationsOnly }),
+    });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) throw new Error(d.error || '导出失败');
@@ -962,7 +989,7 @@ async function runExchangeExport() {
     toast(e.message || '导出失败', 'err');
   } finally {
     L040.exchangeBusy = false;
-    if (btn) { btn.textContent = '生成导出文件'; }
+    if (btn) { btn.textContent = annotationsOnly ? '导出书签和笔记' : '生成导出文件'; }
     sync040RunningUI(isLegadoLocked());
   }
 }
@@ -1001,12 +1028,20 @@ function toggleShelfBookMoreMenu(e, bookId) {
   const parts = [];
   const topActs = [];
 
+  const is050 = typeof isLegadoVersion050Plus === 'function' && isLegadoVersion050Plus();
   if (b.hasLocalFile) {
     topActs.push(
       `<a class="popover-item" role="menuitem" href="/api/shelf/download?id=${encodeURIComponent(b.id)}" onclick="closeShelfBookMoreMenu()">` +
         `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载原书</span></span>` +
       `</a>`
     );
+    if (is050) {
+      topActs.push(
+        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();uploadBookToAndroidWebDav('${bid}')">` +
+          `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>上传到手机书库</span></span>` +
+        `</button>`
+      );
+    }
   }
   if (!b.isLocal) {
     topActs.push(
@@ -1017,6 +1052,20 @@ function toggleShelfBookMoreMenu(e, bookId) {
         `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span>更换书源</span></span>` +
       `</button>`
     );
+    if (is050) {
+      const skipLabel = b.skipShelfRefresh ? '参与整架刷新' : '跳过整架刷新';
+      topActs.push(
+        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();toggleBookSkipShelfRefresh('${bid}', ${!b.skipShelfRefresh})">` +
+          `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span>${skipLabel}</span></span>` +
+        `</button>`,
+        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'epub')">` +
+          `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>导出缓存 EPUB</span></span>` +
+        `</button>`,
+        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'txt')">` +
+          `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>导出缓存 TXT</span></span>` +
+        `</button>`
+      );
+    }
   }
   if (topActs.length) {
     parts.push(...topActs, '<div class="popover-sep"></div>');
@@ -1092,4 +1141,164 @@ if (!window._shelfMoreMenuListenersBound) {
   window.addEventListener('resize', () => {
     closeShelfBookMoreMenu();
   });
+}
+
+async function toggleBookSkipShelfRefresh(bookId, skip) {
+  if (!bookId || isLegadoLocked()) return;
+  try {
+    const r = await fetch('/api/shelf/refresh-skip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: bookId, skip: !!skip }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '设置失败');
+    }
+    apply040ShelfPayload(d);
+    renderShelf();
+    toast(skip ? '已设为跳过整架刷新' : '已恢复参与整架刷新', 'ok');
+  } catch (e) {
+    toast(e.message || '设置失败', 'err');
+  }
+}
+
+async function exportCachedBook(bookId, format) {
+  if (!bookId || isLegadoLocked()) return;
+  toast(`正在导出 ${String(format).toUpperCase()}…`);
+  try {
+    const r = await fetch('/api/shelf/export-cached', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: bookId, format }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '导出失败');
+    }
+    if (d.fileName) {
+      toast(`已导出 ${d.fileName}`, 'ok');
+      const a = document.createElement('a');
+      a.href = '/api/shelf/export-cached/download?file=' + encodeURIComponent(d.fileName);
+      a.download = d.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } else {
+      toast('导出完成', 'ok');
+    }
+  } catch (e) {
+    toast(e.message || '导出失败', 'err');
+  }
+}
+
+async function uploadBookToAndroidWebDav(bookId) {
+  if (!bookId || isLegadoLocked()) return;
+  toast('正在上传到手机 WebDAV 书库…');
+  try {
+    const r = await fetch('/api/android-books/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: bookId }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '上传失败');
+    }
+    toast('已上传到手机书库', 'ok');
+  } catch (e) {
+    toast(e.message || '上传失败', 'err');
+  }
+}
+
+function openAndroidBooksModal() {
+  openModal('androidBooksModal');
+  loadAndroidBooks('');
+}
+
+function androidBooksGoUp() {
+  const cur = String(L040.androidBooksFolder || '').replace(/\/+$/, '');
+  if (!cur) return;
+  const idx = cur.lastIndexOf('/');
+  loadAndroidBooks(idx > 0 ? cur.slice(0, idx) : '');
+}
+
+async function loadAndroidBooks(folder = '') {
+  if (L040.androidBooksBusy) return;
+  L040.androidBooksBusy = true;
+  L040.androidBooksFolder = folder || '';
+  const pathBar = document.getElementById('androidBooksPathBar');
+  const upBtn = document.getElementById('androidBooksUpBtn');
+  const listEl = document.getElementById('androidBooksList');
+  if (pathBar) pathBar.textContent = '/' + (L040.androidBooksFolder || '');
+  if (upBtn) upBtn.style.display = L040.androidBooksFolder ? 'inline-flex' : 'none';
+  if (listEl) listEl.innerHTML = '<div class="empty">正在读取手机 WebDAV 书库…</div>';
+
+  try {
+    const q = new URLSearchParams({ folder: L040.androidBooksFolder, offset: '0' });
+    const r = await fetch('/api/android-books?' + q.toString(), { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '读取失败');
+    const res = d.result || {};
+    const entries = Array.isArray(res.entries) ? res.entries : (Array.isArray(res.items) ? res.items : []);
+    if (!entries.length) {
+      if (listEl) listEl.innerHTML = '<div class="empty">当前目录没有书籍文件</div>';
+      return;
+    }
+    if (listEl) {
+      listEl.innerHTML = entries.map(it => {
+        const isDir = !!(it.isDir || it.dir || it.type === 'dir');
+        const name = it.name || it.fileName || (it.path ? it.path.split('/').pop() : '-');
+        const targetPath = it.path || (L040.androidBooksFolder ? `${L040.androidBooksFolder}/${name}` : name);
+        if (isDir) {
+          return `<div class="sync-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px">
+            <span style="font-size:13px;font-weight:500">📁 ${esc(name)}</span>
+            <button type="button" class="btn btn-soft btn-xs" onclick="loadAndroidBooks('${esc(targetPath)}')">打开</button>
+          </div>`;
+        }
+        const sz = it.size ? ` (${fmtBytes(it.size)})` : '';
+        return `<div class="sync-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px">
+          <span style="font-size:13px;word-break:break-all">${esc(name)}${sz}</span>
+          <button type="button" class="btn btn-xs" ${isLegadoLocked() ? 'disabled' : ''} onclick="importAndroidBook('${esc(targetPath)}', this)">下载入架</button>
+        </div>`;
+      }).join('');
+    }
+  } catch (e) {
+    if (listEl) listEl.innerHTML = `<div class="empty">${esc(e.message || '读取手机书库失败')}</div>`;
+  } finally {
+    L040.androidBooksBusy = false;
+  }
+}
+
+async function importAndroidBook(path, btn) {
+  if (!path || isLegadoLocked()) return;
+  if (btn) { btn.disabled = true; btn.textContent = '下载中…'; }
+  try {
+    const r = await fetch('/api/android-books/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '导入失败');
+    }
+    apply040ShelfPayload(d);
+    renderShelf();
+    refreshStatus();
+    if (btn) btn.textContent = '已入架';
+    toast('已从手机书库导入书架', 'ok');
+  } catch (e) {
+    toast(e.message || '导入失败', 'err');
+    if (btn) { btn.disabled = false; btn.textContent = '下载入架'; }
+  }
 }

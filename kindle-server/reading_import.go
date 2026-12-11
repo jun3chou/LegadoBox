@@ -1333,7 +1333,6 @@ func (a *App) handleReadingImportStatus(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	w.Header().Set("Cache-Control", "no-store")
 
 	a.readingMu.Lock()

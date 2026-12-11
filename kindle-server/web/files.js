@@ -14,6 +14,7 @@
 
   const FM_STATE = {
     loaded: false,
+    hydrated: false,
     loading: false,
     path: '',
     readOnly: false,
@@ -229,8 +230,8 @@
     FM_STATE.loading = true;
     closeFilesPopovers();
     const renderEl = getFmListRenderTarget();
-    if (renderEl && !FM_STATE.loaded) {
-      renderEl.innerHTML = '<div class="empty">加载中…</div>';
+    if (renderEl && !FM_STATE.loaded && !FM_STATE.hydrated) {
+      renderEl.innerHTML = renderFilesSkeleton();
     }
     try {
       const url = `/api/files?path=${encodeURIComponent(target)}&showHidden=${FM_STATE.showHidden ? '1' : '0'}`;
@@ -269,6 +270,13 @@
       FM_STATE.selectedPaths = FM_STATE.selectedPaths.filter(p => validSet.has(p));
 
       renderFilesView(navDir, desiredScrollTop);
+      if (FM_STATE.path === '' && typeof window.saveUiSnapshotPatch === 'function') {
+        window.saveUiSnapshotPatch('files', {
+          path: '',
+          readOnly: FM_STATE.readOnly,
+          items: FM_STATE.items.slice(0, 40)
+        });
+      }
     } catch (e) {
       const targetEl = getFmListRenderTarget();
       if (targetEl) targetEl.innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
@@ -1033,6 +1041,25 @@
     }
   }
 
+  function renderFilesSkeleton() {
+    let html = '';
+    const widths = [52, 66, 44, 58, 48, 62];
+    for (let i = 0; i < widths.length; i++) {
+      html += `<div class="fm-skel-row"><span class="fm-skel-ico"></span><div class="fm-skel-body"><span class="skel-line" style="width:${widths[i]}%"></span><span class="skel-line" style="width:28%;height:9px"></span></div></div>`;
+    }
+    return html;
+  }
+
+  function hydrateFilesSnapshot(snapFiles) {
+    if (FM_STATE.loaded || !snapFiles || !Array.isArray(snapFiles.items)) return;
+    FM_STATE.hydrated = true;
+    FM_STATE.path = '';
+    FM_STATE.readOnly = !!snapFiles.readOnly;
+    FM_STATE.items = snapFiles.items;
+    renderFilesView('none');
+  }
+
+  window.hydrateFilesSnapshot = hydrateFilesSnapshot;
   window.invalidateFilesCache = invalidateFilesCache;
   window.loadFilesDir = loadFilesDir;
   window.saveFilesViewMemory = saveFilesViewMemory;

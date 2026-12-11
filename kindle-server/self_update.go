@@ -957,7 +957,8 @@ func ApplySelfUpdate(root, zipPath string) (SelfUpdateResult, error) {
 		}
 	}
 	docSrc := filepath.Join(staging, "documents", "LegadoBox.sh")
-	if dirExists(filepath.Join(root, "documents")) && fileExists(docSrc) {
+	if !isKT7VeraPatchInstalled(root) && dirExists(filepath.Join(root, "documents")) && fileExists(docSrc) {
+		_ = os.Remove(filepath.Join(root, "documents", "LegadoBox.sh.txt"))
 		if err := copyFile(docSrc, filepath.Join(root, "documents", "LegadoBox.sh"), 0o755); err != nil {
 			return SelfUpdateResult{}, fmt.Errorf("更新书库入口失败: %w", err)
 		}
@@ -1167,6 +1168,24 @@ func (a *App) startAutoSelfUpdate() {
 	go a.watchAutoSelfUpdate()
 }
 
+func (a *App) needsAutoSelfUpdateCheck(now time.Time) bool {
+	a.selfUpdateMu.Lock()
+	defer a.selfUpdateMu.Unlock()
+	if !a.autoUpdateEnabled || a.selfUpdateChecking {
+		return false
+	}
+	if a.selfUpdateCache.LastCheckedUnix > 0 {
+		elapsed := now.Sub(time.Unix(a.selfUpdateCache.LastCheckedUnix, 0))
+		if elapsed >= 0 && elapsed < autoSelfUpdateInterval {
+			return false
+		}
+	}
+	if !a.selfUpdateLastAttempt.IsZero() && now.Sub(a.selfUpdateLastAttempt) < autoSelfUpdateRetryCooldown {
+		return false
+	}
+	return true
+}
+
 func (a *App) watchAutoSelfUpdate() {
 	hasWifi := func() bool {
 		ip := strings.TrimSpace(platformWlanIP())
@@ -1180,17 +1199,20 @@ func (a *App) watchAutoSelfUpdate() {
 		return
 	case <-initTimer.C:
 	}
-	if hasWifi() {
+	if !a.isDeviceSleeping() && a.needsAutoSelfUpdateCheck(selfUpdateNowFn()) && hasWifi() {
 		a.maybeTriggerAutoSelfUpdate()
 	}
 
-	ticker := time.NewTicker(30 * time.Minute)
+	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-a.shutdownCh:
 			return
 		case <-ticker.C:
+			if a.isDeviceSleeping() || !a.needsAutoSelfUpdateCheck(selfUpdateNowFn()) {
+				continue
+			}
 			if hasWifi() {
 				a.maybeTriggerAutoSelfUpdate()
 			}

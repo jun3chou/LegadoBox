@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,20 +32,24 @@ type App struct {
 	deviceName   string
 	bootID       string
 
-	mu          sync.Mutex
-	mode        string
-	idleTimeout time.Duration
-	lastActive  time.Time
-	opMu        sync.Mutex
+	mu                  sync.Mutex
+	mode                string
+	idleTimeout         time.Duration
+	lastActive          time.Time
+	lastUserActive      time.Time
+	launchedByLegado    bool
+	legadoSeenRunning   bool
+	legadoExitedAt      time.Time
+	legadoGraceDuration time.Duration
+	legadoPollInterval  time.Duration
+	opMu                sync.Mutex
 
-	requirePin bool
-	activePin  string
-	sessions   map[string]time.Time
-	authFails  map[string][]time.Time
-
-	usageMu    sync.Mutex
-	usageBytes uint64
-	usageAt    time.Time
+	requirePin     bool
+	activePin      string
+	sessions       map[string]time.Time
+	authFails      map[string][]time.Time
+	pairCodes      map[string]time.Time
+	handoffTickets map[string]time.Time
 
 	statusCacheMu sync.Mutex
 	statusCache   appStatusCache
@@ -90,9 +95,13 @@ type App struct {
 	receiptFontSet       *receiptFontSet
 	receiptTmplKey       string
 	receiptBaseKey       string
-	receiptWatchSig      string
-	receiptPendingRender bool
-	receiptStateSig      string
+	receiptWatchSig         string
+	receiptPendingRender    bool
+	receiptBookPendingID    string
+	receiptBookPendingSince time.Time
+	receiptExitPending      bool
+	receiptExitAt           time.Time
+	receiptStateSig         string
 	receiptStateBook     ShelfBook
 	receiptStateStats    ReadingStatsResponse
 	receiptPNGData       []byte
@@ -106,7 +115,18 @@ type App struct {
 	zlibTask       *ZLibDownloadTask
 	zlibTaskCancel context.CancelFunc
 
-	sysScreensaverMu sync.Mutex
+	sysScreensaverMu      sync.Mutex
+	sysScreensaverTimerMu sync.Mutex
+	sysScreensaverTimer   *time.Timer
+
+	updateJobMu sync.Mutex
+	updateJob   *LegadoUpdateJob
+
+	batteryMu        sync.Mutex
+	batterySamples   []BatterySample
+	batteryLoaded    bool
+	batteryDirty     bool
+	batteryLastFlush time.Time
 
 	inboxCleanMu       sync.Mutex
 	inboxCleanShelfSig fileSig
@@ -122,6 +142,18 @@ type App struct {
 	receiptWakeCh chan struct{}
 	calendarCfgCh chan struct{}
 	syncWakeCh    chan struct{}
+	batteryWakeCh chan struct{}
+
+	sleeping atomic.Bool
+	mdnsMu   sync.Mutex
+	mdnsSrv  *mdnsResponder
+
+	batchStageMu   sync.Mutex
+	batchStageID   string
+	batchStagePath string
+	batchStageName string
+	batchStageSize int64
+	batchStageAt   time.Time
 }
 
 var (
@@ -132,6 +164,7 @@ var (
 	refreshScreenFn      = platformRefreshScreen
 	lockKindleFn         = platformLockKindle
 	enableAirplaneModeFn = platformEnableAirplaneMode
+	cleanupWorkerCacheFn = platformCleanupWorkerCache
 )
 
 type fileSig struct {
@@ -155,15 +188,20 @@ type appStatusCache struct {
 	readingTimeDate  string
 	readingTime      ReadingTime
 
-	shelfAt        time.Time
-	shelfFileSig   fileSig
-	progressDirSig fileSig
-	recentProgSig  fileSig
-	recentAnnSig   fileSig
+	shelfAt               time.Time
+	shelfFileSig          fileSig
+	progressDirSig        fileSig
+	recentProgSig         fileSig
+	recentAnnSig          fileSig
 	shelfCount            int
 	finishedCount         int
 	totalAnnotationsCount int
 	recentBook            *ShelfBook
+
+	peerShelfAt      time.Time
+	peerShelfFileSig fileSig
+	peerShelfCount   int
+	peerRecentBook   *ShelfBook
 
 	backupsAt     time.Time
 	backupsDirSig fileSig
@@ -206,16 +244,21 @@ func NewApp(root string, port int, mode, deviceName string, idleTimeout time.Dur
 		mode:         mode,
 		deviceName:   deviceName,
 		bootID:       fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()),
-		idleTimeout:  idleTimeout,
-		lastActive:   time.Now(),
-		sessions:     make(map[string]time.Time),
-		authFails:    make(map[string][]time.Time),
-		udpWaiters:    make(map[string]chan discoveredUDPReply),
+		idleTimeout:         idleTimeout,
+		lastActive:          time.Now(),
+		legadoGraceDuration: 2 * time.Minute,
+		legadoPollInterval:  10 * time.Second,
+		sessions:       make(map[string]time.Time),
+		authFails:      make(map[string][]time.Time),
+		pairCodes:      make(map[string]time.Time),
+		handoffTickets: make(map[string]time.Time),
+		udpWaiters:     make(map[string]chan discoveredUDPReply),
 		shutdownCh:    make(chan struct{}),
 		modeCh:        make(chan struct{}, 1),
 		receiptWakeCh: make(chan struct{}, 1),
 		calendarCfgCh: make(chan struct{}, 1),
 		syncWakeCh:    make(chan struct{}, 1),
+		batteryWakeCh: make(chan struct{}, 1),
 	}
 	app.initAuth()
 	app.initSyncState()
@@ -256,9 +299,83 @@ func (a *App) initRunMode() {
 }
 
 func (a *App) touchActivity() {
+	if a.isDeviceSleeping() {
+		a.setDeviceSleeping(false)
+	}
+	now := time.Now()
 	a.mu.Lock()
-	a.lastActive = time.Now()
+	a.lastActive = now
+	a.lastUserActive = now
+	a.legadoExitedAt = time.Time{}
 	a.mu.Unlock()
+}
+
+func (a *App) isDeviceSleeping() bool {
+	if a == nil {
+		return false
+	}
+	return a.sleeping.Load()
+}
+
+func (a *App) setMDNSResponder(r *mdnsResponder) {
+	if a == nil {
+		return
+	}
+	a.mdnsMu.Lock()
+	a.mdnsSrv = r
+	a.mdnsMu.Unlock()
+}
+
+func (a *App) setDeviceSleeping(sleeping bool) {
+	if a == nil {
+		return
+	}
+	prev := a.sleeping.Swap(sleeping)
+	if prev == sleeping {
+		return
+	}
+	a.mdnsMu.Lock()
+	mdnsSrv := a.mdnsSrv
+	a.mdnsMu.Unlock()
+
+	if sleeping {
+		if mdnsSrv != nil {
+			mdnsSrv.Suspend()
+		}
+		cleanupWorkerCacheFn()
+		go a.evictReceiptCachesOnSleep()
+		a.notifySyncLifecycle()
+	} else {
+		if mdnsSrv != nil {
+			go mdnsSrv.Resume()
+		}
+		a.notifySyncLifecycle()
+		a.notifyReceiptWatch()
+		notifyChan(a.batteryWakeCh)
+	}
+}
+
+func (a *App) watchPowerEvents() {
+	evCh := startPowerEventWatcherFn(a.shutdownCh)
+	if evCh == nil {
+		return
+	}
+	for {
+		select {
+		case <-a.shutdownCh:
+			return
+		case ev, ok := <-evCh:
+			if !ok {
+				return
+			}
+			switch ev {
+			case powerEventSleep:
+				a.setDeviceSleeping(true)
+			case powerEventWake:
+				a.setDeviceSleeping(false)
+			}
+		}
+	}
 }
 
 func (a *App) setMode(mode string) {
@@ -270,6 +387,7 @@ func (a *App) setMode(mode string) {
 		a.idleTimeout = 15 * time.Minute
 	}
 	a.lastActive = time.Now()
+	a.legadoExitedAt = time.Time{}
 	a.mu.Unlock()
 	_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
 		cfg.RunMode = mode
@@ -299,47 +417,158 @@ func (a *App) triggerShutdown() {
 	})
 }
 
-func (a *App) invalidateUsageCache() {
-	a.usageMu.Lock()
-	a.usageAt = time.Time{}
-	a.usageMu.Unlock()
-}
-
 func (a *App) invalidateStatusCache() {
-	a.invalidateUsageCache()
 	a.statusCacheMu.Lock()
 	a.statusCache = appStatusCache{}
 	a.statusCacheMu.Unlock()
 }
 
-func (a *App) cachedLegadoUsageBytes() uint64 {
-	a.usageMu.Lock()
-	if !a.usageAt.IsZero() && time.Since(a.usageAt) < 30*time.Second {
-		val := a.usageBytes
-		a.usageMu.Unlock()
-		return val
-	}
-	a.usageMu.Unlock()
+func (a *App) invalidateWallpaperStatusCache() {
+	a.statusCacheMu.Lock()
+	a.statusCache.wpAt = time.Time{}
+	a.statusCache.wpDirSig = fileSig{}
+	a.statusCacheMu.Unlock()
+}
 
-	var total uint64
-	klDir := filepath.Join(a.root, "kindle-legado")
-	if dirExists(klDir) {
-		_ = filepath.Walk(klDir, func(_ string, info os.FileInfo, err error) error {
-			if err != nil || info.IsDir() {
-				return nil
+type peerSummary struct {
+	Port             int
+	Mode             string
+	IdleTimeoutSec   int64
+	IdleRemainingSec int64
+	FreeBytes        uint64
+	TotalBytes       uint64
+	LegadoVersion    string
+	LegadoRunning    bool
+	ShelfCount       int
+	RecentBook       *ShelfBook
+	ReadingTime      ReadingTime
+	Model            string
+	ModelCode        string
+	ModelFamily      string
+	Firmware         string
+	IP               string
+	BatteryLevel     int
+	BatteryStatus    string
+}
+
+func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
+	a.mu.Lock()
+	last := a.lastActive
+	mode := a.mode
+	idleTimeout := a.idleTimeout
+	exitedAt := a.legadoExitedAt
+	grace := a.legadoGraceDuration
+	a.mu.Unlock()
+
+	var idleTimeoutSec int64
+	var idleRemainingSec int64
+	if idleTimeout > 0 {
+		if !exitedAt.IsZero() && grace > 0 {
+			idleTimeoutSec = int64(grace.Seconds())
+			rem := grace - time.Since(exitedAt)
+			if rem > 0 {
+				idleRemainingSec = int64(rem.Seconds())
 			}
-			if sz := info.Size(); sz > 0 {
-				total += uint64(sz)
+		} else {
+			idleTimeoutSec = int64(idleTimeout.Seconds())
+			rem := idleTimeout - time.Since(last)
+			if rem > 0 {
+				idleRemainingSec = int64(rem.Seconds())
 			}
-			return nil
-		})
+		}
 	}
 
-	a.usageMu.Lock()
-	a.usageBytes = total
-	a.usageAt = time.Now()
-	a.usageMu.Unlock()
-	return total
+	var freeBytes, totalBytes uint64
+	if includeDisk {
+		freeBytes, totalBytes, _ = platformDiskUsage(a.root)
+	}
+	tel := platformTelemetry()
+	now := time.Now()
+	todayStr := now.Format("20060102")
+
+	legadoVerSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "VERSION"))
+	rtSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time"))
+	rtV2Sig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-v2"))
+	shelfSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json"))
+
+	const peerShelfTTL = 60 * time.Second
+
+	a.statusCacheMu.Lock()
+	c := &a.statusCache
+	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr
+	readingTime := c.readingTime
+	if !c.legadoVerReady || c.legadoVerSig != legadoVerSig {
+		c.legadoVersion = ReadLegadoVersion(a.root)
+		c.legadoVerSig = legadoVerSig
+		c.legadoVerReady = true
+	}
+	legadoVersion := c.legadoVersion
+
+	needPeerShelf := c.peerShelfAt.IsZero() || now.Sub(c.peerShelfAt) >= peerShelfTTL || c.peerShelfFileSig != shelfSig
+	shelfCount := c.peerShelfCount
+	var recent *ShelfBook
+	if c.peerRecentBook != nil {
+		b := *c.peerRecentBook
+		recent = &b
+	}
+	a.statusCacheMu.Unlock()
+
+	if needReadingTime {
+		rt := a.getMergedReadingTime(now)
+		a.statusCacheMu.Lock()
+		c = &a.statusCache
+		c.readingTime = rt
+		c.readingTimeSig = rtSig
+		c.readingTimeV2Sig = rtV2Sig
+		c.readingTimeDate = todayStr
+		c.readingTimeReady = true
+		readingTime = rt
+		a.statusCacheMu.Unlock()
+	}
+
+	if needPeerShelf {
+		shelf := ReadLegadoShelf(a.root)
+		var recentCopy *ShelfBook
+		if len(shelf) > 0 {
+			b := shelf[0]
+			recentCopy = &b
+		}
+		a.statusCacheMu.Lock()
+		c = &a.statusCache
+		c.peerShelfCount = len(shelf)
+		c.peerRecentBook = recentCopy
+		c.peerShelfFileSig = shelfSig
+		c.peerShelfAt = now
+		shelfCount = c.peerShelfCount
+		if c.peerRecentBook != nil {
+			b := *c.peerRecentBook
+			recent = &b
+		} else {
+			recent = nil
+		}
+		a.statusCacheMu.Unlock()
+	}
+
+	return peerSummary{
+		Port:             a.port,
+		Mode:             mode,
+		IdleTimeoutSec:   idleTimeoutSec,
+		IdleRemainingSec: idleRemainingSec,
+		FreeBytes:        freeBytes,
+		TotalBytes:       totalBytes,
+		LegadoVersion:    legadoVersion,
+		LegadoRunning:    isLegadoRunningFn(),
+		ShelfCount:       shelfCount,
+		RecentBook:       recent,
+		ReadingTime:      readingTime,
+		Model:            tel.Model,
+		ModelCode:        tel.ModelCode,
+		ModelFamily:      tel.ModelFamily,
+		Firmware:         tel.Firmware,
+		IP:               tel.IP,
+		BatteryLevel:     tel.BatteryLevel,
+		BatteryStatus:    tel.BatteryStatus,
+	}
 }
 
 func (a *App) snapshotStatus() StatusResponse {
@@ -347,20 +576,31 @@ func (a *App) snapshotStatus() StatusResponse {
 	last := a.lastActive
 	mode := a.mode
 	idleTimeout := a.idleTimeout
+	exitedAt := a.legadoExitedAt
+	grace := a.legadoGraceDuration
 	a.mu.Unlock()
 
 	var idleTimeoutSec int64
 	var idleRemainingSec int64
 	if idleTimeout > 0 {
-		idleTimeoutSec = int64(idleTimeout.Seconds())
-		rem := idleTimeout - time.Since(last)
-		if rem > 0 {
-			idleRemainingSec = int64(rem.Seconds())
+		if !exitedAt.IsZero() && grace > 0 {
+			idleTimeoutSec = int64(grace.Seconds())
+			rem := grace - time.Since(exitedAt)
+			if rem > 0 {
+				idleRemainingSec = int64(rem.Seconds())
+			}
+		} else {
+			idleTimeoutSec = int64(idleTimeout.Seconds())
+			rem := idleTimeout - time.Since(last)
+			if rem > 0 {
+				idleRemainingSec = int64(rem.Seconds())
+			}
 		}
 	}
 
 	freeBytes, totalBytes, _ := platformDiskUsage(a.root)
 	tel := platformTelemetry()
+	tel.MdnsHost = a.mdnsHostName()
 	now := time.Now()
 	todayStr := now.Format("20060102")
 
@@ -387,7 +627,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	sharedFontsDir := filepath.Join(a.root, "fonts")
 	sharedFontsDirSig := fileStatSig(sharedFontsDir)
 
-	const dirTTL = 15 * time.Second
+	const dirTTL = 60 * time.Second
 
 	cachedWorkerSources, hasWorkerSources := a.getCachedWorkerSources()
 
@@ -518,6 +758,17 @@ func (a *App) snapshotStatus() StatusResponse {
 
 	a.statusCacheMu.Unlock()
 
+	selfID := a.getDeviceID()
+	knownPeersCount := 0
+	for _, kp := range a.listKnownPeers() {
+		if kp.DeviceID != "" && kp.DeviceID != selfID {
+			knownPeersCount++
+		}
+	}
+
+	legadoRunning := isLegadoRunningFn()
+	a.recordBatterySampleAt(tel, legadoRunning, now)
+
 	return StatusResponse{
 		OK:                  true,
 		Version:             AppVersion,
@@ -525,10 +776,9 @@ func (a *App) snapshotStatus() StatusResponse {
 		DeviceName:          a.deviceName,
 		Port:                a.port,
 		LegadoVersion:       legadoVersion,
-		LegadoRunning:       isLegadoRunningFn(),
+		LegadoRunning:       legadoRunning,
 		FreeBytes:           freeBytes,
 		TotalBytes:          totalBytes,
-		LegadoUsageBytes:    a.cachedLegadoUsageBytes(),
 		Mode:                mode,
 		IdleTimeoutSec:      idleTimeoutSec,
 		IdleRemainingSec:    idleRemainingSec,
@@ -545,9 +795,11 @@ func (a *App) snapshotStatus() StatusResponse {
 		DocumentsBooksCount: docsBooks,
 		WallpapersCount:     wallpapersCount,
 		CustomFontsCount:    customFontsCount,
-		DeviceID:            a.getDeviceID(),
+		DeviceID:            selfID,
 		DeviceAlias:         a.getDeviceAlias(),
 		SerialTail:          a.getSerialTail(),
+		KnownPeersCount:     knownPeersCount,
+		LanSyncEnabled:      a.isLanSyncEnabled(),
 		PendingReadingFlush: a.isPendingReadingFlush(),
 		SelfUpdate:          a.getSelfUpdateSnapshot(),
 		SystemTelemetry:     tel,
@@ -567,6 +819,7 @@ func main() {
 	showQR := flag.Bool("show-qr", false, "Display rendered QR PNG on Kindle screen via eips")
 	qrGuard := flag.Duration("qr-guard", 0, "Guard displayed QR card against partial refreshes for this duration")
 	qrWaitStable := flag.Duration("qr-wait-stable", 0, "Wait for framebuffer stability before displaying QR card")
+	launchedByLegado := flag.Bool("launched-by-legado", false, "Started automatically alongside Kindle-Legado")
 	flag.Parse()
 
 	if *renderQR != "" {
@@ -587,7 +840,16 @@ func main() {
 		if pin == "" {
 			pin = readActivePinForQR(*root)
 		}
-		pngBytes, err := RenderQRCardPNGWithPin(u, "", pin)
+		cfg, tail, _ := ensureBoxIdentity(*root)
+		mdnsHost := formatMdnsHost(tail, cfg.DeviceID)
+		altURL := fmt.Sprintf("%s:%d", mdnsHost, *port)
+		qrData := u
+		if pin != "" && !isUnresolvedQRURL(u) {
+			if pairCode := readActivePairForQR(*root); pairCode != "" {
+				qrData = u + "/?pair=" + pairCode
+			}
+		}
+		pngBytes, err := RenderQRCardPNGWithOptions(qrData, u, altURL, pin)
 		if err != nil {
 			log.Fatalf("render qr failed: %v", err)
 		}
@@ -604,23 +866,31 @@ func main() {
 		return
 	}
 
-	app := NewApp(*root, *port, *mode, *deviceName, *idleTimeout)
-	app.discoverPort = *discoverPort
-	defer app.cleanupAuthFiles()
-	defer platformCleanupWorkerCache()
-
 	httpLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", *port))
 	if err != nil {
 		log.Fatalf("listen http :%d failed: %v", *port, err)
 	}
 	actualPort := httpLn.Addr().(*net.TCPAddr).Port
-	app.port = actualPort
 
-	udpConn, err := startDiscoveryListener(fmt.Sprintf(":%d", *discoverPort), app)
+	udpPC, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", *discoverPort))
 	if err != nil {
 		_ = httpLn.Close()
 		log.Fatalf("listen udp :%d failed: %v", *discoverPort, err)
 	}
+
+	app := NewApp(*root, actualPort, *mode, *deviceName, *idleTimeout)
+	app.discoverPort = *discoverPort
+	app.launchedByLegado = *launchedByLegado
+	app.reconcileLegadoAutoStartHook()
+	reconcileDocumentLauncher(app.root)
+	defer app.cleanupAuthFiles()
+	defer platformCleanupWorkerCache()
+	defer app.cleanupReceiptRawCache()
+
+	udpConn := serveDiscoveryListener(udpPC, app)
+	mdnsSrv := startMDNSResponder(app)
+	app.setMDNSResponder(mdnsSrv)
+	go app.watchPowerEvents()
 
 	srv := &http.Server{
 		Handler:           app.routes(),
@@ -647,6 +917,7 @@ func main() {
 	go app.watchCalendarAuto()
 	go app.syncSystemScreensaverBestEffort()
 	go app.watchInboxAutoCleanup()
+	go app.watchBatteryHistory()
 	app.startAutoSelfUpdate()
 
 	sigCh := make(chan os.Signal, 2)
@@ -660,6 +931,8 @@ func main() {
 		log.Printf("shutting down cleanly")
 	}
 
+	app.flushBatteryHistory()
+	mdnsSrv.Close()
 	_ = udpConn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -681,6 +954,9 @@ func (a *App) watchIdle() {
 	syncTicker := func() {
 		a.mu.Lock()
 		timeout := a.idleTimeout
+		launchedByLegado := a.launchedByLegado
+		grace := a.legadoGraceDuration
+		poll := a.legadoPollInterval
 		a.mu.Unlock()
 		if timeout <= 0 {
 			stopTicker()
@@ -689,9 +965,17 @@ func (a *App) watchIdle() {
 		interval := 10 * time.Second
 		if timeout < interval {
 			interval = timeout / 2
-			if interval < 20*time.Millisecond {
-				interval = 20 * time.Millisecond
+		}
+		if launchedByLegado {
+			if poll > 0 && poll < interval {
+				interval = poll
 			}
+			if grace > 0 && grace/2 < interval {
+				interval = grace / 2
+			}
+		}
+		if interval < 20*time.Millisecond {
+			interval = 20 * time.Millisecond
 		}
 		stopTicker()
 		ticker = time.NewTicker(interval)
@@ -699,6 +983,7 @@ func (a *App) watchIdle() {
 	}
 	syncTicker()
 
+	var lastLegadoCheck time.Time
 	for {
 		select {
 		case <-a.shutdownCh:
@@ -706,11 +991,86 @@ func (a *App) watchIdle() {
 		case <-a.modeCh:
 			syncTicker()
 		case <-tickerCh:
+			sleeping := a.isDeviceSleeping()
 			a.mu.Lock()
 			timeout := a.idleTimeout
-			idle := time.Since(a.lastActive)
+			lastActive := a.lastActive
+			idle := time.Since(lastActive)
+			if sleeping {
+				if wall := time.Now().Round(0).Sub(lastActive.Round(0)); wall > idle {
+					idle = wall
+				}
+			}
+			launchedByLegado := a.launchedByLegado
+			seenRunning := a.legadoSeenRunning
+			exitedAt := a.legadoExitedAt
+			grace := a.legadoGraceDuration
+			lastUserActive := a.lastUserActive
+			pollInterval := a.legadoPollInterval
 			a.mu.Unlock()
-			if timeout > 0 && idle >= timeout {
+
+			if timeout <= 0 {
+				continue
+			}
+
+			if launchedByLegado && !sleeping {
+				effectivePoll := pollInterval
+				if effectivePoll <= 0 {
+					effectivePoll = 10 * time.Second
+				}
+				if timeout < effectivePoll {
+					effectivePoll = timeout / 2
+				}
+				if lastLegadoCheck.IsZero() || time.Since(lastLegadoCheck) >= effectivePoll {
+					now := time.Now()
+					lastLegadoCheck = now
+					if isLegadoRunningFn() {
+						a.mu.Lock()
+						a.legadoSeenRunning = true
+						a.legadoExitedAt = time.Time{}
+						a.lastActive = now
+						a.mu.Unlock()
+						continue
+					}
+					if seenRunning && exitedAt.IsZero() {
+						if !lastUserActive.IsZero() && grace > 0 && now.Sub(lastUserActive) < grace {
+							a.mu.Lock()
+							a.legadoSeenRunning = false
+							a.mu.Unlock()
+						} else {
+							a.mu.Lock()
+							a.legadoExitedAt = now
+							a.mu.Unlock()
+							exitedAt = now
+						}
+					}
+				}
+				if !exitedAt.IsZero() && grace > 0 && time.Since(exitedAt) >= grace {
+					log.Printf("legado exited grace (%v) reached, auto shutting down", grace)
+					a.triggerShutdown()
+					return
+				}
+			} else if launchedByLegado && !exitedAt.IsZero() && grace > 0 {
+				graceElapsed := time.Since(exitedAt)
+				if sleeping {
+					if wall := time.Now().Round(0).Sub(exitedAt.Round(0)); wall > graceElapsed {
+						graceElapsed = wall
+					}
+				}
+				if graceElapsed >= grace {
+					log.Printf("legado exited grace (%v) reached while sleeping, auto shutting down", grace)
+					a.triggerShutdown()
+					return
+				}
+			}
+
+			if idle >= timeout {
+				if !sleeping && a.getBoxConfig().AutoStartWithLegado && isLegadoRunningFn() {
+					a.mu.Lock()
+					a.lastActive = time.Now()
+					a.mu.Unlock()
+					continue
+				}
 				log.Printf("idle timeout (%v) reached, auto shutting down", timeout)
 				a.triggerShutdown()
 				return

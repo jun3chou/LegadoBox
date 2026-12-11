@@ -38,6 +38,18 @@ type UpdateResult struct {
 	Message      string   `json:"message"`
 }
 
+type LegadoUpdateJob struct {
+	ID        string        `json:"id"`
+	Status    string        `json:"status"` // "running", "done", "error"
+	Stage     string        `json:"stage"`
+	Detail    string        `json:"detail,omitempty"`
+	Progress  int           `json:"progress"`
+	Result    *UpdateResult `json:"result,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	StartedAt int64         `json:"startedAt"`
+	UpdatedAt int64         `json:"updatedAt"`
+}
+
 const extraManifestFilename = "extra-files.json"
 
 type backupExtraManifest struct {
@@ -101,6 +113,15 @@ func ListBackups(root string) []string {
 }
 
 func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
+	return ApplyLegadoUpdateWithProgress(root, zipPath, nil)
+}
+
+func ApplyLegadoUpdateWithProgress(root, zipPath string, onProgress func(stage, detail string, pct int)) (UpdateResult, error) {
+	report := func(stage, detail string, pct int) {
+		if onProgress != nil {
+			onProgress(stage, detail, pct)
+		}
+	}
 	if isLegadoRunningFn() {
 		return UpdateResult{}, errors.New("检测到开源阅读正在运行，请先在 Kindle 顶部「设置」→「退出开源阅读」后再更新")
 	}
@@ -112,10 +133,12 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 	}
 	defer os.RemoveAll(staging)
 
-	filesUpdated, manifest, err := unpackAndVerifyUpdateZip(zipPath, staging)
+	report("unpacking", "正在解压安装包…", 10)
+	filesUpdated, manifest, err := unpackAndVerifyUpdateZipWithProgress(root, zipPath, staging, onProgress)
 	if err != nil {
 		return UpdateResult{}, err
 	}
+	report("verifying", "正在校验文件与迁移数据…", 80)
 
 	topDirs, err := validateStagingTopEntries(staging)
 	if err != nil {
@@ -173,6 +196,8 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		if len(mergedFonts) > 0 {
 			preserved = append(preserved, "shared-fonts:"+strings.Join(mergedFonts, ","))
 		}
+	} else if dirExists(filepath.Join(root, "fonts")) {
+		syncedSet["fonts"] = true
 	}
 
 	// Prepare lightweight backup directory (old program-only kindle-legado + extra-files manifest).
@@ -257,6 +282,7 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 	_ = os.MkdirAll(filepath.Join(newKL, "inbox", "covers"), 0o755)
 
 	if hadOld {
+		report("swapping", "正在备份旧程序并替换新版本…", 88)
 		if err := os.Rename(oldKL, backupKL); err != nil {
 			rollbackSwap()
 			return UpdateResult{}, fmt.Errorf("备份当前程序目录失败: %w", err)
@@ -324,9 +350,13 @@ func ApplyLegadoUpdate(root, zipPath string) (UpdateResult, error) {
 		rollbackSwap()
 		return UpdateResult{}, err
 	}
+	report("done", "更新完成", 100)
 
 	if preserveCustomDictionaryAfterUpdate(root, oldKL, backupKL) {
 		preserved = append(preserved, "assets/cedict.tsv")
+	}
+	if readAutoStartEnabledFromDisk(root) {
+		_ = syncLegadoAutoStartHook(root, true)
 	}
 
 	if backupDir != "" && !extraManifest.isEmpty() {
@@ -485,6 +515,10 @@ func RollbackLegado(root, backupName string) (RollbackResult, error) {
 		}
 	}
 
+	if readAutoStartEnabledFromDisk(root) {
+		_ = syncLegadoAutoStartHook(root, true)
+	}
+
 	ver := ReadLegadoVersion(root)
 	return RollbackResult{
 		OK:              true,
@@ -523,11 +557,15 @@ func cleanDir(dir string) error {
 	return nil
 }
 
-func unpackAndVerifyUpdateZip(zipPath, staging string) (int, *manifestDoc, error) {
-	return unpackAndVerifyUpdateZipDepth(zipPath, staging, 0)
+func unpackAndVerifyUpdateZip(root, zipPath, staging string) (int, *manifestDoc, error) {
+	return unpackAndVerifyUpdateZipDepth(root, zipPath, staging, 0, nil)
 }
 
-func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, *manifestDoc, error) {
+func unpackAndVerifyUpdateZipWithProgress(root, zipPath, staging string, onProgress func(stage, detail string, pct int)) (int, *manifestDoc, error) {
+	return unpackAndVerifyUpdateZipDepth(root, zipPath, staging, 0, onProgress)
+}
+
+func unpackAndVerifyUpdateZipDepth(root, zipPath, staging string, depth int, onProgress func(stage, detail string, pct int)) (int, *manifestDoc, error) {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		return 0, nil, fmt.Errorf("无法打开更新压缩包: %w", err)
@@ -559,7 +597,7 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, *ma
 	}
 
 	if foundStart {
-		n, manifest, err := extractAndVerifyReader(&zr.Reader, staging, stripPrefix)
+		n, manifest, err := extractAndVerifyReader(root, &zr.Reader, staging, stripPrefix, onProgress)
 		_ = zr.Close()
 		return n, manifest, err
 	}
@@ -598,7 +636,7 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, *ma
 				return 0, nil, fmt.Errorf("清理临时目录失败: %w", err)
 			}
 
-			n, manifest, err := unpackAndVerifyUpdateZipDepth(innerPath, staging, depth+1)
+			n, manifest, err := unpackAndVerifyUpdateZipDepth(root, innerPath, staging, depth+1, onProgress)
 			_ = os.Remove(innerPath)
 			if err == nil {
 				_ = zr.Close()
@@ -619,10 +657,16 @@ func unpackAndVerifyUpdateZipDepth(zipPath, staging string, depth int) (int, *ma
 	return 0, nil, errors.New("压缩包中缺少 kindle-legado/start.sh，请确认选择了正确的 Kindle-Legado 安装包")
 }
 
-func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, *manifestDoc, error) {
+func extractAndVerifyReader(root string, r *zip.Reader, staging, stripPrefix string, onProgress func(stage, detail string, pct int)) (int, *manifestDoc, error) {
 	var manifest *manifestDoc
 	extracted := 0
 	hasStart := false
+	totalEntries := len(r.File)
+	processed := 0
+	buf := make([]byte, 256*1024)
+	extractedHashes := make(map[string]string, len(r.File))
+	extractedSizes := make(map[string]int64, len(r.File))
+	skippedFonts := make(map[string]bool)
 
 	for _, f := range r.File {
 		rel := strings.TrimPrefix(filepath.ToSlash(f.Name), "./")
@@ -652,6 +696,14 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, *m
 			continue
 		}
 
+		// Skip extracting shared /fonts/* files that already exist on the device.
+		if root != "" && strings.HasPrefix(strings.ToLower(rel), "fonts/") && !isJunkSyncPath(rel) {
+			if fileExists(filepath.Join(root, cleanRel)) {
+				skippedFonts[rel] = true
+				continue
+			}
+		}
+
 		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			return 0, nil, err
 		}
@@ -659,9 +711,12 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, *m
 		if mode == 0 {
 			mode = 0o644
 		}
-		if err := extractZipEntryWithMode(f, dstPath, mode); err != nil {
+		written, hash, err := extractZipEntryWithHash(f, dstPath, mode, buf)
+		if err != nil {
 			return 0, nil, err
 		}
+		extractedSizes[rel] = written
+		extractedHashes[rel] = hash
 		if rel == "kindle-legado/start.sh" {
 			hasStart = true
 		}
@@ -675,6 +730,14 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, *m
 			}
 		}
 		extracted++
+		processed++
+		if onProgress != nil && totalEntries > 0 && (processed%4 == 0 || processed == totalEntries) {
+			pct := 10 + (processed*65)/totalEntries
+			if pct > 75 {
+				pct = 75
+			}
+			onProgress("unpacking", fmt.Sprintf("正在解压校验 %d/%d…", processed, totalEntries), pct)
+		}
 	}
 
 	if !hasStart {
@@ -683,11 +746,34 @@ func extractAndVerifyReader(r *zip.Reader, staging, stripPrefix string) (int, *m
 
 	if manifest != nil {
 		for rel, spec := range manifest.Files {
-			cleanRel := filepath.Clean(filepath.FromSlash(rel))
+			normRel := strings.TrimLeft(strings.TrimPrefix(filepath.ToSlash(rel), "./"), "/")
+			cleanRel := filepath.Clean(filepath.FromSlash(normRel))
 			if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
 				continue
 			}
+			if skippedFonts[normRel] {
+				if !fileExists(filepath.Join(root, cleanRel)) {
+					return 0, nil, fmt.Errorf("安装包校验失败，缺少文件: %s", rel)
+				}
+				continue
+			}
 			p := filepath.Join(staging, cleanRel)
+			if actualHash, ok := extractedHashes[normRel]; ok {
+				actualSize := extractedSizes[normRel]
+				if spec.Bytes >= 0 && actualSize != spec.Bytes {
+					return 0, nil, fmt.Errorf("文件大小校验失败 %s: 期望 %d 实际 %d", rel, spec.Bytes, actualSize)
+				}
+				if spec.Sha256 != "" && !strings.EqualFold(actualHash, spec.Sha256) {
+					return 0, nil, fmt.Errorf("文件 SHA-256 校验失败: %s", rel)
+				}
+				if spec.Mode != "" {
+					if parsed, err := strconv.ParseUint(spec.Mode, 8, 32); err == nil {
+						_ = os.Chmod(p, os.FileMode(parsed))
+					}
+				}
+				continue
+			}
+
 			info, err := os.Stat(p)
 			if err != nil {
 				return 0, nil, fmt.Errorf("安装包校验失败，缺少文件: %s", rel)
@@ -723,21 +809,36 @@ func extractZipEntryToFile(f *zip.File, dst string) error {
 }
 
 func extractZipEntryWithMode(f *zip.File, dst string, mode os.FileMode) error {
+	_, _, err := extractZipEntryWithHash(f, dst, mode, nil)
+	return err
+}
+
+func extractZipEntryWithHash(f *zip.File, dst string, mode os.FileMode, buf []byte) (int64, string, error) {
 	rc, err := f.Open()
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	defer rc.Close()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
-	if _, err := io.Copy(out, rc); err != nil {
-		out.Close()
-		return err
+	h := sha256.New()
+	mw := io.MultiWriter(out, h)
+	var n int64
+	if len(buf) > 0 {
+		n, err = io.CopyBuffer(mw, rc, buf)
+	} else {
+		n, err = io.Copy(mw, rc)
 	}
-	return out.Close()
+	if closeErr := out.Close(); err == nil && closeErr != nil {
+		err = closeErr
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func fileSha256(path string) (string, error) {

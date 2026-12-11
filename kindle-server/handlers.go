@@ -12,6 +12,7 @@ import (
 	"log"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,7 +34,6 @@ type StatusResponse struct {
 	LegadoRunning       bool       `json:"legadoRunning"`
 	FreeBytes           uint64     `json:"freeBytes"`
 	TotalBytes          uint64     `json:"totalBytes"`
-	LegadoUsageBytes    uint64     `json:"legadoUsageBytes"`
 	Mode                string     `json:"mode"`
 	IdleTimeoutSec      int64      `json:"idleTimeoutSec"`
 	IdleRemainingSec    int64      `json:"idleRemainingSec"`
@@ -53,6 +53,8 @@ type StatusResponse struct {
 	DeviceID            string     `json:"deviceId,omitempty"`
 	DeviceAlias         string     `json:"deviceAlias,omitempty"`
 	SerialTail          string     `json:"serialTail,omitempty"`
+	KnownPeersCount     int        `json:"knownPeersCount,omitempty"`
+	LanSyncEnabled      bool       `json:"lanSyncEnabled,omitempty"`
 	PendingReadingFlush bool              `json:"pendingReadingFlush,omitempty"`
 	SelfUpdate          *SelfUpdateStatus `json:"selfUpdate,omitempty"`
 	SystemTelemetry
@@ -90,9 +92,13 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/icon.svg", a.handleIconSVG)
 	mux.HandleFunc("/api/auth/status", a.handleAuthStatus)
 	mux.HandleFunc("/api/auth/verify", a.handleAuthVerify)
+	mux.HandleFunc("/api/auth/pair", a.handleAuthPair)
+	mux.HandleFunc("/api/auth/pair-code", a.requireAuth(a.handleAuthPairCode))
+	mux.HandleFunc("/api/auth/ticket", a.handleAuthTicket)
 	mux.HandleFunc("/api/auth/logout", a.handleAuthLogout)
 	mux.HandleFunc("/api/health", a.handleHealth)
 	mux.HandleFunc("/api/settings/security", a.requireAuth(a.handleSecuritySettings))
+	mux.HandleFunc("/api/settings/security/clients", a.requireAuth(a.handleSecurityClients))
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
 	mux.HandleFunc("/api/reading-import/status", a.requireAuth(a.handleReadingImportStatus))
@@ -122,11 +128,17 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
 	mux.HandleFunc("/api/shelf/refresh-catalog", a.requireAuth(a.handleShelfRefreshCatalog))
+	mux.HandleFunc("/api/shelf/refresh-skip", a.requireAuth(a.handleShelfSetRefreshSkip))
+	mux.HandleFunc("/api/shelf/export-cached", a.requireAuth(a.handleShelfExportCached))
+	mux.HandleFunc("/api/shelf/export-cached/download", a.requireAuth(a.handleShelfExportCachedDownload))
 	mux.HandleFunc("/api/shelf/switch-sources", a.requireAuth(a.handleShelfSwitchSources))
 	mux.HandleFunc("/api/shelf/switch-prepare", a.requireAuth(a.handleShelfSwitchPrepare))
 	mux.HandleFunc("/api/shelf/switch-apply", a.requireAuth(a.handleShelfSwitchApply))
 	mux.HandleFunc("/api/shelf/batch-switch", a.requireAuth(a.handleShelfBatchSwitch))
 	mux.HandleFunc("/api/annotations", a.requireAuth(a.handleAllAnnotations))
+	mux.HandleFunc("/api/android-books", a.requireAuth(a.handleAndroidBooksList))
+	mux.HandleFunc("/api/android-books/import", a.requireAuth(a.handleAndroidBooksImport))
+	mux.HandleFunc("/api/android-books/upload", a.requireAuth(a.handleAndroidBooksUpload))
 	mux.HandleFunc("/api/exchange/preview", a.requireAuth(a.handleShelfExchangePreview))
 	mux.HandleFunc("/api/exchange/apply", a.requireAuth(a.handleShelfExchangeApply))
 	mux.HandleFunc("/api/exchange/export", a.requireAuth(a.handleShelfExchangeExport))
@@ -154,12 +166,15 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/zlib/download/cancel", a.requireAuth(a.handleZLibDownloadCancel))
 	mux.HandleFunc("/api/zlib/cover", a.requireAuth(a.handleZLibCover))
 	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
+	mux.HandleFunc("/api/update/status", a.requireAuth(a.handleUpdateStatus))
 	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
 	mux.HandleFunc("/api/legado/start", a.requireAuth(a.handleLegadoStart))
 	mux.HandleFunc("/api/legado/stop", a.requireAuth(a.handleLegadoStop))
+	mux.HandleFunc("/api/legado/autostart", a.requireAuth(a.handleLegadoAutoStart))
 	mux.HandleFunc("/api/device/light", a.requireAuth(a.handleDeviceLight))
 	mux.HandleFunc("/api/device/refresh", a.requireAuth(a.handleDeviceRefresh))
 	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
+	mux.HandleFunc("/api/battery/history", a.requireAuth(a.handleBatteryHistory))
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
 	mux.HandleFunc("/api/wallpapers/receipt-auto", a.requireAuth(a.handleWallpaperReceiptAuto))
@@ -191,13 +206,21 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/webdav/", a.handleWebDav)
 	mux.HandleFunc("/api/sync/info", a.handleSyncInfo)
 	mux.HandleFunc("/api/sync/peer/pair", a.handlePeerPair)
+	mux.HandleFunc("/api/sync/peer/handoff", a.requireSyncPeerAuth(a.handlePeerHandoff))
 	mux.HandleFunc("/api/sync/peer/reading-merge", a.requireSyncPeerAuth(a.handlePeerReadingMerge))
 	mux.HandleFunc("/api/sync/peer/webdav-manifest", a.requireSyncPeerAuth(a.handlePeerWebDavManifest))
 	mux.HandleFunc("/api/sync/peer/webdav-file", a.requireSyncPeerAuth(a.handlePeerWebDavFile))
+	mux.HandleFunc("/api/sync/peer/legado/stop", a.requireSyncPeerAuth(a.handlePeerLegadoStop))
+	mux.HandleFunc("/api/sync/peer/self-update", a.requireSyncPeerAuth(a.handleSelfUpdateUpload))
+	mux.HandleFunc("/api/sync/peer/self-update/remote", a.requireSyncPeerAuth(a.handleSelfUpdateRemote))
+	mux.HandleFunc("/api/sync/peer/legado/update", a.requireSyncPeerAuth(a.handleUpdate))
+	mux.HandleFunc("/api/batch-update/stage", a.requireAuth(a.handleBatchUpdateStage))
+	mux.HandleFunc("/api/batch-update/run", a.requireAuth(a.handleBatchUpdateRun))
 	mux.HandleFunc("/api/sync/config", a.requireAuth(a.handleSyncConfig))
 	mux.HandleFunc("/api/sync/apply-legado-webdav", a.requireAuth(a.handleApplyLegadoWebDav))
 	mux.HandleFunc("/api/sync/peers", a.requireAuth(a.handleSyncPeers))
 	mux.HandleFunc("/api/sync/peers/pair", a.requireAuth(a.handleSyncPairPeer))
+	mux.HandleFunc("/api/sync/peers/handoff", a.requireAuth(a.handleSyncPeerHandoff))
 	mux.HandleFunc("/api/sync/run", a.requireAuth(a.handleSyncRun))
 	return gzipMiddleware(mux)
 }
@@ -236,7 +259,6 @@ func (a *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	a.touchActivity()
 	initWebAssets()
 	if len(webIndexVersioned) == 0 {
 		http.Error(w, "missing web/index.html", http.StatusInternalServerError)
@@ -340,9 +362,6 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	if r.URL.Query().Get("passive") != "1" {
-		a.touchActivity()
-	}
 	a.maybeTriggerAutoSelfUpdate()
 	writeJSON(w, http.StatusOK, a.snapshotStatus())
 }
@@ -352,7 +371,6 @@ func (a *App) handleReadingStats(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	w.Header().Set("Cache-Control", "no-store")
 	stats, devices, pendingFlush := a.getMergedReadingStats(time.Now())
 	writeJSON(w, http.StatusOK, struct {
@@ -366,17 +384,42 @@ func (a *App) handleReadingStats(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (a *App) resolveAccessIP(r *http.Request) string {
+	ip := strings.TrimSpace(platformWlanIP())
+	if ip != "" {
+		return ip
+	}
+	if r != nil && strings.TrimSpace(r.Host) != "" {
+		if host, _, err := net.SplitHostPort(r.Host); err == nil && host != "" {
+			return host
+		}
+		return strings.TrimSpace(r.Host)
+	}
+	return "0.0.0.0"
+}
+
+func (a *App) buildQRCard(r *http.Request, forceNewPair bool) (urlStr, altURL, pin string, pngBytes []byte, err error) {
+	ip := a.resolveAccessIP(r)
+	urlStr = fmt.Sprintf("http://%s:%d", ip, a.port)
+	altURL = fmt.Sprintf("%s:%d", a.mdnsHostName(), a.port)
+	pin = a.currentPin()
+	qrData := urlStr
+	if pin != "" && !isUnresolvedQRURL(urlStr) {
+		if code, _ := a.getOrIssueActivePairCode(defaultPairCodeTTL, forceNewPair); code != "" {
+			qrData = urlStr + "/?pair=" + code
+		}
+	}
+	pngBytes, err = RenderQRCardPNGWithOptions(qrData, urlStr, altURL, pin)
+	return
+}
+
 func (a *App) handleQRPng(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	ip := platformWlanIP()
-	if ip == "" {
-		ip = strings.Split(r.Host, ":")[0]
-	}
-	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	pngBytes, err := RenderQRCardPNGWithPin(urlStr, "", a.currentPin())
+	forceNew := r.URL.Query().Get("refresh") == "1"
+	_, _, _, pngBytes, err := a.buildQRCard(r, forceNew)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -392,13 +435,7 @@ func (a *App) handleShowQR(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.touchActivity()
-	ip := platformWlanIP()
-	if ip == "" {
-		ip = strings.Split(r.Host, ":")[0]
-	}
-	urlStr := fmt.Sprintf("http://%s:%d", ip, a.port)
-	pin := a.currentPin()
-	pngBytes, err := RenderQRCardPNGWithPin(urlStr, "", pin)
+	urlStr, altURL, pin, pngBytes, err := a.buildQRCard(r, false)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -407,7 +444,11 @@ func (a *App) handleShowQR(w http.ResponseWriter, r *http.Request) {
 	if err := os.WriteFile(qrPath, pngBytes, 0o644); err == nil {
 		platformShowQR(qrPath, urlStr, pin)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "url": urlStr})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"url":     urlStr,
+		"mdnsUrl": "http://" + altURL,
+	})
 }
 
 var captureScreenshotFn = platformCaptureScreenshot
@@ -826,7 +867,6 @@ func (a *App) handleShelfAnnotations(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	res, err := ReadBookAnnotations(a.root, id)
 	if err != nil {
@@ -878,7 +918,9 @@ func (a *App) handleAllAnnotations(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
+	if strings.TrimSpace(r.URL.Query().Get("format")) != "" {
+		a.touchActivity()
+	}
 
 	var bookIDs []string
 	if rawIDs := strings.TrimSpace(r.URL.Query().Get("ids")); rawIDs != "" {
@@ -1159,7 +1201,6 @@ func (a *App) handleShelfFinished(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleWebDavConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		a.touchActivity()
 		cfg := ReadLegadoWebDavFullConfig(a.root, a.port)
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -1758,6 +1799,100 @@ func fetchBookSourcesURL(ctx context.Context, rawURL string) ([]byte, error) {
 	return nil, fmt.Errorf("拉取远程书源失败: %v", lastErr)
 }
 
+type idleDeadlineReader struct {
+	r       io.Reader
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func (ir *idleDeadlineReader) Read(p []byte) (int, error) {
+	if ir.rc != nil && ir.timeout > 0 {
+		_ = ir.rc.SetReadDeadline(time.Now().Add(ir.timeout))
+	}
+	return ir.r.Read(p)
+}
+
+func startSuspendKeepAlive(stopCh <-chan struct{}) {
+	platformDeferSuspend(60000)
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				platformDeferSuspend(60000)
+			}
+		}
+	}()
+}
+
+func (a *App) setUpdateJob(job *LegadoUpdateJob) {
+	a.updateJobMu.Lock()
+	a.updateJob = job
+	a.updateJobMu.Unlock()
+}
+
+func (a *App) updateJobProgress(jobID, stage, detail string, pct int) {
+	a.updateJobMu.Lock()
+	defer a.updateJobMu.Unlock()
+	if a.updateJob == nil || a.updateJob.ID != jobID {
+		return
+	}
+	a.updateJob.Stage = stage
+	a.updateJob.Detail = detail
+	a.updateJob.Progress = pct
+	a.updateJob.UpdatedAt = time.Now().Unix()
+}
+
+func (a *App) finishUpdateJob(jobID string, res *UpdateResult, err error) {
+	a.updateJobMu.Lock()
+	defer a.updateJobMu.Unlock()
+	if a.updateJob == nil || a.updateJob.ID != jobID {
+		return
+	}
+	now := time.Now().Unix()
+	a.updateJob.UpdatedAt = now
+	if err != nil {
+		a.updateJob.Status = "error"
+		a.updateJob.Stage = "error"
+		a.updateJob.Error = err.Error()
+		a.updateJob.Detail = err.Error()
+		return
+	}
+	a.updateJob.Status = "done"
+	a.updateJob.Stage = "done"
+	a.updateJob.Detail = "更新完成"
+	a.updateJob.Progress = 100
+	a.updateJob.Result = res
+}
+
+func (a *App) snapshotUpdateJob() *LegadoUpdateJob {
+	a.updateJobMu.Lock()
+	defer a.updateJobMu.Unlock()
+	if a.updateJob == nil {
+		return nil
+	}
+	cp := *a.updateJob
+	if a.updateJob.Result != nil {
+		resCp := *a.updateJob.Result
+		cp.Result = &resCp
+	}
+	return &cp
+}
+
+func (a *App) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"job": a.snapshotUpdateJob(),
+	})
+}
+
 func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
@@ -1769,31 +1904,98 @@ func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
 		return
 	}
-	defer a.opMu.Unlock()
+
+	asyncMode := r.URL.Query().Get("async") == "1"
+	keepAliveStop := make(chan struct{})
+	startSuspendKeepAlive(keepAliveStop)
+
+	cleanupSync := func() {
+		close(keepAliveStop)
+		a.opMu.Unlock()
+	}
 
 	tmpZip := filepath.Join(a.root, ".kindle-drop-upload.zip")
 	_ = os.Remove(tmpZip)
+
+	rc := http.NewResponseController(w)
+	origBody := r.Body
+	r.Body = io.NopCloser(&idleDeadlineReader{
+		r:       origBody,
+		rc:      rc,
+		timeout: 30 * time.Second,
+	})
 	_, _, err := streamUploadToFile(r, tmpZip)
+	r.Body = origBody
+	_ = rc.SetReadDeadline(time.Time{})
 	if err != nil {
 		_ = os.Remove(tmpZip)
+		cleanupSync()
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	defer os.Remove(tmpZip)
 
-	res, err := ApplyLegadoUpdate(a.root, tmpZip)
-	if err != nil {
-		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "正在运行") {
-			status = http.StatusConflict
+	if !asyncMode {
+		defer cleanupSync()
+		defer os.Remove(tmpZip)
+
+		res, err := ApplyLegadoUpdate(a.root, tmpZip)
+		if err != nil {
+			status := http.StatusBadRequest
+			if strings.Contains(err.Error(), "正在运行") {
+				status = http.StatusConflict
+			}
+			writeJSONError(w, status, err.Error())
+			return
 		}
-		writeJSONError(w, status, err.Error())
+		platformCleanupWorkerCache()
+		a.invalidateStatusCache()
+		a.touchActivity()
+		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	platformCleanupWorkerCache()
-	a.invalidateStatusCache()
-	a.touchActivity()
-	writeJSON(w, http.StatusOK, res)
+
+	if isLegadoRunningFn() {
+		_ = os.Remove(tmpZip)
+		cleanupSync()
+		writeJSONError(w, http.StatusConflict, "检测到开源阅读正在运行，请先在 Kindle 顶部「设置」→「退出开源阅读」后再更新")
+		return
+	}
+
+	now := time.Now()
+	job := &LegadoUpdateJob{
+		ID:        fmt.Sprintf("upd-%d", now.UnixNano()),
+		Status:    "running",
+		Stage:     "unpacking",
+		Detail:    "正在准备解压安装包…",
+		Progress:  5,
+		StartedAt: now.Unix(),
+		UpdatedAt: now.Unix(),
+	}
+	a.setUpdateJob(job)
+	snap := a.snapshotUpdateJob()
+
+	go func(jobID, zipPath string) {
+		defer cleanupSync()
+		defer os.Remove(zipPath)
+
+		res, err := ApplyLegadoUpdateWithProgress(a.root, zipPath, func(stage, detail string, pct int) {
+			a.updateJobProgress(jobID, stage, detail, pct)
+		})
+		if err != nil {
+			a.finishUpdateJob(jobID, nil, err)
+			return
+		}
+		platformCleanupWorkerCache()
+		a.invalidateStatusCache()
+		a.touchActivity()
+		a.finishUpdateJob(jobID, &res, nil)
+	}(job.ID, tmpZip)
+
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":    true,
+		"async": true,
+		"job":   snap,
+	})
 }
 
 func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
@@ -1904,7 +2106,6 @@ type DeviceLightState struct {
 func (a *App) handleDeviceLight(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		a.touchActivity()
 		light, err := getDeviceLightFn()
 		if err != nil {
 			writeLegadoControlError(w, err)
@@ -2054,8 +2255,10 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.invalidateStatusCache()
-		a.syncSystemScreensaverBestEffort()
+		a.invalidateWallpaperStatusCache()
+		if r.URL.Query().Get("batch") != "1" {
+			a.scheduleSystemScreensaverSync(1500 * time.Millisecond)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "fileName": safe, "size": written})
 	case http.MethodPatch:
 		a.touchActivity()
@@ -2083,6 +2286,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = os.Remove(receiptWallpaperPath(a.root))
 			a.clearCachedReceiptPNG()
+			a.cleanupReceiptRawCache()
 			_ = os.Remove(calendarWallpaperPath(a.root))
 			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
 				if c.ReceiptAuto != nil {
@@ -2144,7 +2348,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("写入壁纸配置失败: %v", err))
 			return
 		}
-		a.invalidateStatusCache()
+		a.invalidateWallpaperStatusCache()
 		a.syncSystemScreensaverBestEffort()
 		a.notifyReceiptWatch()
 		a.notifyCalendarWatch()
@@ -2187,7 +2391,7 @@ func (a *App) handleWallpapers(w http.ResponseWriter, r *http.Request) {
 				_ = writeWallpaperSettings(a.root, cfg)
 			}
 		}
-		a.invalidateStatusCache()
+		a.invalidateWallpaperStatusCache()
 		a.syncSystemScreensaverBestEffort()
 		a.notifyReceiptWatch()
 		a.notifyCalendarWatch()
@@ -2232,6 +2436,8 @@ func (a *App) handleWallpaperFile(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if strings.EqualFold(name, calendarWallpaperFileName) {
 		w.Header().Set("Cache-Control", "no-store")
+	} else if r.URL.Query().Get("v") != "" {
+		w.Header().Set("Cache-Control", "private, max-age=86400")
 	}
 	http.ServeFile(w, r, p)
 }
@@ -2279,6 +2485,7 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 			wasReceiptActive := isReceiptWallpaperActive(a.root)
 			_ = os.Remove(receiptWallpaperPath(a.root))
 			a.clearCachedReceiptPNG()
+			a.cleanupReceiptRawCache()
 			if wasReceiptActive {
 				restoredWP := resolveRestoredWallpaperSettings(a.root, prevWP)
 				if wErr := writeWallpaperSettings(a.root, restoredWP); wErr != nil {
@@ -2464,6 +2671,10 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 		a.setMode("daemon")
 		a.invalidateStatusCache()
 		a.syncSystemScreensaverBestEffort()
+		watchSig := a.receiptInputWatchSig(time.Now())
+		a.receiptAutoMu.Lock()
+		a.receiptWatchSig = watchSig
+		a.receiptAutoMu.Unlock()
 		a.notifyReceiptWatch()
 		a.notifyCalendarWatch()
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -2664,6 +2875,7 @@ func (a *App) handleWallpaperCalendarAuto(w http.ResponseWriter, r *http.Request
 
 		_ = os.Remove(receiptWallpaperPath(a.root))
 		a.clearCachedReceiptPNG()
+		a.cleanupReceiptRawCache()
 		wpCfg := WallpaperSettings{
 			Mode:   2,
 			Rotate: false,
@@ -2859,7 +3071,6 @@ func (a *App) handleSelfUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	res, err := checkSelfUpdateFn(r.Context())
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
@@ -3436,7 +3647,8 @@ func copyStreamToFile(src io.Reader, dstPath string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("创建临时文件失败: %w", err)
 	}
-	n, err := io.Copy(out, src)
+	buf := make([]byte, 256*1024)
+	n, err := io.CopyBuffer(out, src, buf)
 	if closeErr := out.Close(); err == nil && closeErr != nil {
 		err = closeErr
 	}

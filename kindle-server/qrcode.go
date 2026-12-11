@@ -473,7 +473,18 @@ func RenderQRCardPNG(urlStr, altURL string) ([]byte, error) {
 
 // RenderQRCardPNGWithPin renders a high-contrast 8-bit grayscale PNG card with an optional 4-digit PIN box.
 func RenderQRCardPNGWithPin(urlStr, altURL, pin string) ([]byte, error) {
-	matrix, err := EncodeQRMatrix(urlStr)
+	return RenderQRCardPNGWithOptions(urlStr, urlStr, altURL, pin)
+}
+
+// RenderQRCardPNGWithOptions renders a 420x520 grayscale QR card where qrData can carry a one-time pair parameter while displayURL stays concise.
+func RenderQRCardPNGWithOptions(qrData, displayURL, altURL, pin string) ([]byte, error) {
+	if strings.TrimSpace(qrData) == "" {
+		qrData = displayURL
+	}
+	if strings.TrimSpace(displayURL) == "" {
+		displayURL = qrData
+	}
+	matrix, err := EncodeQRMatrix(qrData)
 	if err != nil {
 		return nil, err
 	}
@@ -504,19 +515,29 @@ func RenderQRCardPNGWithPin(urlStr, altURL, pin string) ([]byte, error) {
 	}
 
 	pin = strings.TrimSpace(pin)
+	altURL = strings.TrimSpace(altURL)
 	if pin != "" {
-		drawCenteredText(img, 20, "LEGADOBOX", 3, black)
+		drawCenteredText(img, 16, "LEGADOBOX", 3, black)
+
+		maxBox := 340
+		qrTop := 54
+		displayY := 406
+		if altURL != "" {
+			maxBox = 312
+			qrTop = 48
+			displayY = 374
+		}
 
 		n := len(matrix)
 		quiet := 4
 		totalModules := n + quiet*2
-		cell := 340 / totalModules
+		cell := maxBox / totalModules
 		if cell < 5 {
 			cell = 5
 		}
 		qrPx := n * cell
 		startX := (cardW - qrPx) / 2
-		startY := 56 + (340-qrPx)/2
+		startY := qrTop + (maxBox-qrPx)/2
 
 		for my := 0; my < n; my++ {
 			for mx := 0; mx < n; mx++ {
@@ -533,11 +554,14 @@ func RenderQRCardPNGWithPin(urlStr, altURL, pin string) ([]byte, error) {
 			}
 		}
 
-		drawCenteredText(img, 408, urlStr, 2, black)
+		drawCenteredText(img, displayY, displayURL, 2, black)
+		if altURL != "" {
+			drawCenteredText(img, 400, altURL, 2, muted)
+		}
 
-		// Bordered high-contrast PIN box at x=64..356, y=442..498
+		// Bordered high-contrast PIN box at x=64..356, y=438..494
 		const boxX0, boxX1 = 64, 356
-		const boxY0, boxY1 = 442, 498
+		const boxY0, boxY1 = 438, 494
 		for y := boxY0; y <= boxY1; y++ {
 			for x := boxX0; x <= boxX1; x++ {
 				if x < boxX0+2 || x > boxX1-2 || y < boxY0+2 || y > boxY1-2 {
@@ -548,7 +572,7 @@ func RenderQRCardPNGWithPin(urlStr, altURL, pin string) ([]byte, error) {
 			}
 		}
 		spacedPin := strings.Join(strings.Split(pin, ""), " ")
-		drawCenteredText(img, 460, "PIN: "+spacedPin, 3, black)
+		drawCenteredText(img, 456, "PIN: "+spacedPin, 3, black)
 	} else {
 		drawCenteredText(img, 24, "LEGADOBOX", 3, black)
 
@@ -579,7 +603,7 @@ func RenderQRCardPNGWithPin(urlStr, altURL, pin string) ([]byte, error) {
 			}
 		}
 
-		drawCenteredText(img, 444, urlStr, 2, black)
+		drawCenteredText(img, 444, displayURL, 2, black)
 		if altURL != "" {
 			drawCenteredText(img, 474, altURL, 2, muted)
 		}

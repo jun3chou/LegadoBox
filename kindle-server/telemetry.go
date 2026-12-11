@@ -1,8 +1,10 @@
 package main
 
 import (
+	"math"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -235,4 +237,99 @@ func parseWpaCliIPv4(out string) string {
 		}
 	}
 	return ""
+}
+
+// parseProcMeminfo parses /proc/meminfo for MemTotal and available memory.
+// Legacy Kindle kernels (e.g. Linux 3.0.35 on KPW3/KV) lack MemAvailable:,
+// so it falls back to MemFree + Buffers + Cached + SReclaimable.
+func parseProcMeminfo(raw []byte) (totalBytes, availBytes uint64, hasAvail bool) {
+	var memAvail, memFree, buffers, cached, sReclaimable uint64
+	var hasMemAvail, hasFallback bool
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		kb, err := strconv.ParseUint(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			totalBytes = kb * 1024
+		case "MemAvailable:":
+			memAvail = kb * 1024
+			hasMemAvail = true
+		case "MemFree:":
+			memFree = kb * 1024
+			hasFallback = true
+		case "Buffers:":
+			buffers = kb * 1024
+			hasFallback = true
+		case "Cached:":
+			cached = kb * 1024
+			hasFallback = true
+		case "SReclaimable:":
+			sReclaimable = kb * 1024
+			hasFallback = true
+		}
+	}
+	if hasMemAvail && memAvail > 0 {
+		availBytes = memAvail
+		hasAvail = true
+	} else if hasFallback {
+		sum := memFree + buffers + cached + sReclaimable
+		if totalBytes > 0 && sum > totalBytes {
+			sum = totalBytes
+		}
+		if sum > 0 {
+			availBytes = sum
+			hasAvail = true
+		}
+	}
+	return totalBytes, availBytes, hasAvail
+}
+
+func isKindleFahrenheitBatterySupply(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	for _, needle := range []string{"max77696", "max77796", "wario", "yoshi", "mc13892"} {
+		if strings.Contains(low, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseBatteryTempC converts sysfs /sys/class/power_supply/*/temp values to Celsius.
+// Legacy Kindle PMIC drivers (e.g. max77696-battery on KPW3/KV) report Fahrenheit
+// (either whole °F like 65 or tenths of °F like 650), whereas modern kernels report 0.1°C or m°C.
+func parseBatteryTempC(supplyName string, raw int) float64 {
+	if raw > 2000 || raw < -2000 {
+		return math.Round((float64(raw)/1000.0)*10) / 10
+	}
+	if isKindleFahrenheitBatterySupply(supplyName) {
+		var f float64
+		if raw > 150 || raw < -50 {
+			f = float64(raw) / 10.0
+		} else {
+			f = float64(raw)
+		}
+		c := (f - 32.0) * 5.0 / 9.0
+		return math.Round(c*10) / 10
+	}
+	var deg float64
+	if raw > 150 || raw < -100 {
+		deg = float64(raw) / 10.0
+	} else {
+		deg = float64(raw)
+	}
+	// Safety fallback for any other legacy Kindle battery driver reporting °F.
+	if deg >= 55.0 && deg <= 140.0 {
+		c := (deg - 32.0) * 5.0 / 9.0
+		return math.Round(c*10) / 10
+	}
+	return math.Round(deg*10) / 10
 }

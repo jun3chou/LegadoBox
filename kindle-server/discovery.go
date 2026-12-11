@@ -48,14 +48,18 @@ type DiscoveryResponse struct {
 	Model          string `json:"model,omitempty"`
 	ModelCode      string `json:"modelCode,omitempty"`
 	ModelFamily    string `json:"modelFamily,omitempty"`
+	Firmware       string `json:"firmware,omitempty"`
 	SerialTail     string `json:"serialTail,omitempty"`
+	MdnsHost       string `json:"mdnsHost,omitempty"`
 	RequirePin     bool   `json:"requirePin,omitempty"`
 	WebDavRev      int64  `json:"webdavRev,omitempty"`
 	ReadingRev     int64  `json:"readingRev,omitempty"`
 	ShelfCount     int    `json:"shelfCount,omitempty"`
-	TodaySec       int64  `json:"todaySec,omitempty"`
-	TotalSec       int64  `json:"totalSec,omitempty"`
-	RecentBookName string `json:"recentBookName,omitempty"`
+	TodaySec        int64  `json:"todaySec,omitempty"`
+	TotalSec        int64  `json:"totalSec,omitempty"`
+	RecentBookName  string `json:"recentBookName,omitempty"`
+	BatteryLevel    int    `json:"batteryLevel"`
+	BatteryCharging bool   `json:"batteryCharging,omitempty"`
 }
 
 type DiscoveredPeer struct {
@@ -65,7 +69,9 @@ type DiscoveredPeer struct {
 	Model          string `json:"model,omitempty"`
 	ModelCode      string `json:"modelCode,omitempty"`
 	ModelFamily    string `json:"modelFamily,omitempty"`
+	Firmware       string `json:"firmware,omitempty"`
 	SerialTail     string `json:"serialTail,omitempty"`
+	MdnsHost       string `json:"mdnsHost,omitempty"`
 	IP             string `json:"ip"`
 	Port           int    `json:"port"`
 	Version        string `json:"version,omitempty"`
@@ -75,9 +81,11 @@ type DiscoveredPeer struct {
 	WebDavRev      int64  `json:"webdavRev,omitempty"`
 	ReadingRev     int64  `json:"readingRev,omitempty"`
 	ShelfCount     int    `json:"shelfCount,omitempty"`
-	TodaySec       int64  `json:"todaySec,omitempty"`
-	TotalSec       int64  `json:"totalSec,omitempty"`
-	RecentBookName string `json:"recentBookName,omitempty"`
+	TodaySec        int64  `json:"todaySec,omitempty"`
+	TotalSec        int64  `json:"totalSec,omitempty"`
+	RecentBookName  string `json:"recentBookName,omitempty"`
+	BatteryLevel    int    `json:"batteryLevel"`
+	BatteryCharging bool   `json:"batteryCharging,omitempty"`
 }
 
 var (
@@ -197,6 +205,10 @@ func startDiscoveryListener(addr string, app *App) (net.PacketConn, error) {
 	if err != nil {
 		return nil, err
 	}
+	return serveDiscoveryListener(pc, app), nil
+}
+
+func serveDiscoveryListener(pc net.PacketConn, app *App) net.PacketConn {
 	app.setDiscoveryConn(pc)
 	go func() {
 		defer app.clearDiscoveryConn(pc)
@@ -230,7 +242,7 @@ func startDiscoveryListener(addr string, app *App) (net.PacketConn, error) {
 			}
 		}
 	}()
-	return pc, nil
+	return pc
 }
 
 func parseDiscoverProbe(payload []byte) (string, bool) {
@@ -249,7 +261,7 @@ func parseDiscoverProbe(payload []byte) (string, bool) {
 }
 
 func (a *App) buildDiscoveryResponse(nonce string) DiscoveryResponse {
-	st := a.snapshotStatus()
+	st := a.snapshotPeerSummary(true)
 	var recentBookName string
 	if st.RecentBook != nil {
 		recentBookName = st.RecentBook.Name
@@ -273,14 +285,18 @@ func (a *App) buildDiscoveryResponse(nonce string) DiscoveryResponse {
 		Model:          st.Model,
 		ModelCode:      st.ModelCode,
 		ModelFamily:    st.ModelFamily,
+		Firmware:       st.Firmware,
 		SerialTail:     a.getSerialTail(),
+		MdnsHost:       a.mdnsHostName(),
 		RequirePin:     a.isPinRequired(),
 		WebDavRev:      a.getWebDavRev(),
 		ReadingRev:     a.getReadingRev(),
 		ShelfCount:     st.ShelfCount,
-		TodaySec:       st.ReadingTime.TodaySec,
-		TotalSec:       st.ReadingTime.TotalSec,
-		RecentBookName: recentBookName,
+		TodaySec:        st.ReadingTime.TodaySec,
+		TotalSec:        st.ReadingTime.TotalSec,
+		RecentBookName:  recentBookName,
+		BatteryLevel:    st.BatteryLevel,
+		BatteryCharging: strings.EqualFold(strings.TrimSpace(st.BatteryStatus), "charging"),
 	}
 }
 
@@ -371,7 +387,9 @@ func addDiscoveryReplyPeer(peersByKey map[string]DiscoveredPeer, resp DiscoveryR
 		Model:          resp.Model,
 		ModelCode:      resp.ModelCode,
 		ModelFamily:    resp.ModelFamily,
+		Firmware:       resp.Firmware,
 		SerialTail:     resp.SerialTail,
+		MdnsHost:       resp.MdnsHost,
 		IP:             ipStr,
 		Port:           port,
 		Version:        resp.Version,
@@ -381,9 +399,11 @@ func addDiscoveryReplyPeer(peersByKey map[string]DiscoveredPeer, resp DiscoveryR
 		WebDavRev:      resp.WebDavRev,
 		ReadingRev:     resp.ReadingRev,
 		ShelfCount:     resp.ShelfCount,
-		TodaySec:       resp.TodaySec,
-		TotalSec:       resp.TotalSec,
-		RecentBookName: resp.RecentBookName,
+		TodaySec:        resp.TodaySec,
+		TotalSec:        resp.TotalSec,
+		RecentBookName:  resp.RecentBookName,
+		BatteryLevel:    resp.BatteryLevel,
+		BatteryCharging: resp.BatteryCharging,
 	}
 }
 

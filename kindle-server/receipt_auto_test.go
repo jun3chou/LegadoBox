@@ -258,8 +258,8 @@ func TestReceiptAutoToggleAndModeRestore(t *testing.T) {
 	if !enableRes.OK || !enableRes.ReceiptAuto.Enabled || !enableRes.ReceiptAuto.Active {
 		t.Fatalf("unexpected receiptAuto status after enable: %+v", enableRes.ReceiptAuto)
 	}
-	if enableRes.ReceiptAuto.PrevRunMode != "manual" || enableRes.ReceiptAuto.RunMode != "daemon" || enableRes.ReceiptAuto.CooldownSec != 60 {
-		t.Fatalf("expected prevRunMode=manual runMode=daemon cooldown=60, got %+v", enableRes.ReceiptAuto)
+	if enableRes.ReceiptAuto.PrevRunMode != "manual" || enableRes.ReceiptAuto.RunMode != "daemon" || enableRes.ReceiptAuto.CooldownSec != 600 {
+		t.Fatalf("expected prevRunMode=manual runMode=daemon cooldown=600, got %+v", enableRes.ReceiptAuto)
 	}
 	if enableRes.Status.Mode != "daemon" || enableRes.Status.IdleTimeoutSec != 0 {
 		t.Fatalf("expected status daemon 0s, got mode=%q idle=%d", enableRes.Status.Mode, enableRes.Status.IdleTimeoutSec)
@@ -399,7 +399,7 @@ func TestReceiptAutoCooldownBookSwitchAndMidnightGuard(t *testing.T) {
 		c.ReceiptAuto = &ReceiptAutoConfig{
 			Enabled:     true,
 			ShowNote:    boolPtr(true),
-			CooldownSec: 60,
+			CooldownSec: 600,
 			PrevRunMode: "manual",
 		}
 		return nil
@@ -426,13 +426,13 @@ func TestReceiptAutoCooldownBookSwitchAndMidnightGuard(t *testing.T) {
 		t.Fatalf("expected skip on unchanged data, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
 	}
 
-	// 2. Same book data change inside 60s cooldown (+30s) -> skip with retryAfter ~30s and mark pending
+	// 2. Same book data change inside 600s cooldown (+30s) -> skip with retryAfter ~570s and mark pending
 	todayStr := baseNow.Format("20060102")
 	writeTestReadingTimeV2(t, root, todayStr, 1980, map[string]int64{"bookA": 3780}, nil)
 
 	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(30*time.Second), false)
-	if err != nil || rendered || retryAfter != 30*time.Second {
-		t.Fatalf("expected cooldown skip at +30s with retryAfter=30s, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	if err != nil || rendered || retryAfter != 570*time.Second {
+		t.Fatalf("expected cooldown skip at +30s with retryAfter=570s, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
 	}
 	app.receiptAutoMu.Lock()
 	pending := app.receiptPendingRender
@@ -441,10 +441,10 @@ func TestReceiptAutoCooldownBookSwitchAndMidnightGuard(t *testing.T) {
 		t.Fatalf("expected receiptPendingRender=true during cooldown")
 	}
 
-	// 3. After cooldown (+61s) -> renders and preserves existing note for same book & same day
-	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(61*time.Second), false)
+	// 3. After cooldown (+601s) -> renders and preserves existing note for same book & same day
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(601*time.Second), false)
 	if err != nil || !rendered || retryAfter != 0 {
-		t.Fatalf("expected render after cooldown at +61s, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+		t.Fatalf("expected render after cooldown at +601s, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
 	}
 	cfg2 := app.getBoxConfig().ReceiptAuto
 	if cfg2.LastNoteQuote != firstNoteQuote || cfg2.LastNoteText != firstNoteText {
@@ -452,9 +452,9 @@ func TestReceiptAutoCooldownBookSwitchAndMidnightGuard(t *testing.T) {
 			cfg2.LastNoteQuote, cfg2.LastNoteText, firstNoteQuote, firstNoteText)
 	}
 
-	// 4. Switching book inside 60s cooldown (+75s) -> renders immediately (0s debounce) and switches note to bookB
+	// 4. Switching book inside 600s cooldown (+615s) -> renders immediately (0s debounce) and switches note to bookB
 	setupTestReceiptFixture(t, root, baseNow, 2000, 3000, 2100, 3900)
-	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(75*time.Second), false)
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(615*time.Second), false)
 	if err != nil || !rendered || retryAfter != 0 {
 		t.Fatalf("expected immediate render on book switch, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
 	}
@@ -1430,5 +1430,158 @@ func TestChooseReceiptWatchInterval(t *testing.T) {
 		if got := chooseReceiptWatchInterval(tc.hasRunWatch, tc.legadoRunning); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestReceiptAutoLegacyCooldownMigration(t *testing.T) {
+	if got := receiptCooldownSec(nil); got != 600 {
+		t.Fatalf("nil config cooldown = %d, want 600", got)
+	}
+	for _, legacy := range []int{0, 60, 300} {
+		if got := receiptCooldownSec(&ReceiptAutoConfig{CooldownSec: legacy}); got != 600 {
+			t.Fatalf("legacy cooldown %d = %d, want 600", legacy, got)
+		}
+	}
+	if got := receiptCooldownSec(&ReceiptAutoConfig{CooldownSec: 900}); got != 900 {
+		t.Fatalf("custom cooldown 900 = %d, want 900", got)
+	}
+}
+
+func TestReceiptAutoBookSwitchDebounceCoalesces(t *testing.T) {
+	oldBookDeb := receiptBookDebounce
+	oldExitDeb := receiptExitDebounce
+	receiptBookDebounce = 20 * time.Second
+	receiptExitDebounce = 8 * time.Second
+	defer func() {
+		receiptBookDebounce = oldBookDeb
+		receiptExitDebounce = oldExitDeb
+	}()
+
+	root := t.TempDir()
+	baseNow := time.Date(2026, 12, 11, 18, 0, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: false, Name: receiptWallpaperFileName}); err != nil {
+		t.Fatalf("write wallpaper settings: %v", err)
+	}
+	_, _ = app.updateBoxConfig(func(c *BoxConfig) error {
+		c.ReceiptAuto = &ReceiptAutoConfig{
+			Enabled:     true,
+			ShowNote:    boolPtr(true),
+			CooldownSec: 600,
+		}
+		return nil
+	})
+
+	// Initial render -> bookA
+	if rendered, _, err := app.maybeRenderReceiptAuto(baseNow, false); err != nil || !rendered {
+		t.Fatalf("initial render: rendered=%v err=%v", rendered, err)
+	}
+
+	// Switch to bookB at +10s -> deferred 20s
+	setupTestReceiptFixture(t, root, baseNow, 1000, 6000, 1900, 3700)
+	rendered, retryAfter, err := app.maybeRenderReceiptAuto(baseNow.Add(10*time.Second), false)
+	if err != nil || rendered || retryAfter != 20*time.Second {
+		t.Fatalf("bookB switch at +10s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+
+	// Switch again to bookC at +20s -> resets debounce to 20s for bookC
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	_ = os.WriteFile(shelfPath, []byte(`[
+		{"id":"bookA","name":"A","lastOpened":1000,"progress":10},
+		{"id":"bookB","name":"B","lastOpened":6000,"progress":20},
+		{"id":"bookC","name":"C","lastOpened":9000,"progress":30}
+	]`), 0o644)
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(20*time.Second), false)
+	if err != nil || rendered || retryAfter != 20*time.Second {
+		t.Fatalf("bookC switch at +20s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+
+	// At +35s (only 15s on bookC) -> still deferred 5s
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(35*time.Second), false)
+	if err != nil || rendered || retryAfter != 5*time.Second {
+		t.Fatalf("bookC at +35s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+
+	// At +40s (20s settled on bookC) -> renders bookC once
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(40*time.Second), false)
+	if err != nil || !rendered || retryAfter != 0 {
+		t.Fatalf("bookC at +40s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := app.getBoxConfig().ReceiptAuto.LastRenderedBook; got != "bookC" {
+		t.Fatalf("expected bookC rendered, got %q", got)
+	}
+}
+
+func TestReceiptAutoExitDebounceAndReenterCancel(t *testing.T) {
+	oldBookDeb := receiptBookDebounce
+	oldExitDeb := receiptExitDebounce
+	oldLegadoRunning := isLegadoRunningFn
+	receiptBookDebounce = 20 * time.Second
+	receiptExitDebounce = 8 * time.Second
+	defer func() {
+		receiptBookDebounce = oldBookDeb
+		receiptExitDebounce = oldExitDeb
+		isLegadoRunningFn = oldLegadoRunning
+	}()
+
+	root := t.TempDir()
+	baseNow := time.Date(2026, 12, 11, 18, 0, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: false, Name: receiptWallpaperFileName}); err != nil {
+		t.Fatalf("write wallpaper settings: %v", err)
+	}
+	_, _ = app.updateBoxConfig(func(c *BoxConfig) error {
+		c.ReceiptAuto = &ReceiptAutoConfig{
+			Enabled:     true,
+			ShowNote:    boolPtr(true),
+			CooldownSec: 600,
+		}
+		return nil
+	})
+
+	running := true
+	isLegadoRunningFn = func() bool { return running }
+
+	// Initial render at t0
+	if rendered, _, err := app.maybeRenderReceiptAuto(baseNow, false); err != nil || !rendered {
+		t.Fatalf("initial render: rendered=%v err=%v", rendered, err)
+	}
+
+	// Reading progresses on same book inside 10m cooldown, then Legado exits at +30s
+	todayStr := baseNow.Format("20060102")
+	writeTestReadingTimeV2(t, root, todayStr, 1980, map[string]int64{"bookA": 3780}, nil)
+	running = false
+	app.notifyReceiptLegadoExitAt(baseNow.Add(30 * time.Second))
+
+	// At +33s (3s after exit) -> deferred 5s
+	rendered, retryAfter, err := app.maybeRenderReceiptAuto(baseNow.Add(33*time.Second), false)
+	if err != nil || rendered || retryAfter != 5*time.Second {
+		t.Fatalf("exit debounce at +33s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+
+	// User re-opens Legado at +35s -> cancels exit debounce and returns to 10m reading cooldown
+	running = true
+	app.notifyReceiptLegadoStart()
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(35*time.Second), false)
+	if err != nil || rendered || retryAfter != 565*time.Second {
+		t.Fatalf("reenter at +35s should cancel exit debounce and return 565s cooldown, got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+
+	// Exit again at +40s, wait 8s -> renders final state at +48s
+	running = false
+	app.notifyReceiptLegadoExitAt(baseNow.Add(40 * time.Second))
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(48*time.Second), false)
+	if err != nil || !rendered || retryAfter != 0 {
+		t.Fatalf("exit settled at +48s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
 	}
 }

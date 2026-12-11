@@ -1,4 +1,36 @@
 const TAB_KEYS = ['status', 'shelf', 'sources', 'manage'];
+const IS_COMPANION_APP = /LegadoBoxCompanion\b/i.test(navigator.userAgent || '');
+function getCompanionBridge() {
+  return (typeof window !== 'undefined' && window.LegadoCompanion) ? window.LegadoCompanion : null;
+}
+function getCompanionClientMeta() {
+  try {
+    const bridge = getCompanionBridge();
+    if (!bridge) return { clientName: '', clientKey: '' };
+    const clientName = typeof bridge.getClientName === 'function' ? String(bridge.getClientName() || '').trim() : '';
+    const clientKey = typeof bridge.getClientKey === 'function' ? String(bridge.getClientKey() || '').trim() : '';
+    return { clientName, clientKey };
+  } catch {
+    return { clientName: '', clientKey: '' };
+  }
+}
+function getCompanionMetaHeaders() {
+  const meta = getCompanionClientMeta();
+  const headers = {};
+  if (meta.clientName) headers['X-LegadoBox-Client-Name'] = encodeURIComponent(meta.clientName);
+  if (meta.clientKey) headers['X-LegadoBox-Client-Key'] = meta.clientKey;
+  return headers;
+}
+function notifyCompanionClientTokenBound(token) {
+  const tok = typeof token === 'string' ? token.trim() : '';
+  if (!tok) return;
+  try {
+    const bridge = getCompanionBridge();
+    if (bridge && typeof bridge.onClientTokenBound === 'function') {
+      bridge.onClientTokenBound(tok);
+    }
+  } catch {}
+}
 function normalizePageSize(v) {
   const n = Number(v);
   return [10, 20, 50, 100].includes(n) ? n : 20;
@@ -28,9 +60,12 @@ const S = {
   srcTextMode: 'merge',
   srcFilter: 'all',
   online: true,
-  authenticated: true,
+  authenticated: false,
   requirePin: true,
   securityPin: '',
+  legadoAutoStartLoaded: false,
+  legadoAutoStartEnabled: false,
+  legadoAutoStartInstalled: false,
   status: null,
   readingStats: null,
   readingStatsSig: '',
@@ -58,6 +93,7 @@ const S = {
   shelfEditingId: null,
   winWidth: window.innerWidth,
   shelfCols: 0,
+  shelfSnapshotTotal: null,
   mgmtTab: normalizeMgmtTab(localStorage.getItem('kd_mgmt_tab')),
   notesHub: null,
   notesKind: 'all',
@@ -94,7 +130,22 @@ const S = {
   selfUpdateManualChecking: false,
   syncCfg: null,
   syncPeers: [],
+  syncPeersLoadedAt: 0,
+  syncPeersScanning: false,
+  syncPeersScannedOnce: false,
+  trustedClients: [],
   pairTarget: null,
+  pairModalMode: 'sync',
+  batchUpdate: {
+    running: false,
+    autoStopLegado: false,
+    boxSelected: {},
+    legSelected: {},
+    rowStatus: {},
+    release: null,
+    checking: false,
+    changelogOpen: false
+  },
   wpReceiptAuto: null,
   wpCalendarAuto: null,
   wpUiTabOverride: '',
@@ -125,9 +176,311 @@ const S = {
   toastTimer: null
 };
 
+/* Per-Host UI Snapshot (Stale-While-Revalidate) */
+const UI_SNAP_KEY = 'kd_ui_snap_v1:' + (location.host || 'local');
+const UI_SNAP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+let _uiSnapMem = null;
+let _uiSnapSaveTimer = null;
+let _uiSnapHydrated = false;
+
+function readUiSnapshot() {
+  try {
+    const raw = localStorage.getItem(UI_SNAP_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object') return null;
+    if (obj.savedAt && (Date.now() - obj.savedAt) > UI_SNAP_TTL_MS) {
+      localStorage.removeItem(UI_SNAP_KEY);
+      return null;
+    }
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+function flushUiSnapshot() {
+  if (!_uiSnapMem) return;
+  try {
+    const copy = Object.assign({}, _uiSnapMem, { savedAt: Date.now() });
+    let raw = JSON.stringify(copy);
+    if (raw.length > 120000 && copy.files) {
+      delete copy.files;
+      raw = JSON.stringify(copy);
+    }
+    if (raw.length > 120000 && copy.shelf) {
+      delete copy.shelf;
+      raw = JSON.stringify(copy);
+    }
+    if (raw.length <= 160000) {
+      localStorage.setItem(UI_SNAP_KEY, raw);
+    }
+  } catch {}
+}
+
+function saveUiSnapshotPatch(section, value) {
+  if (!section) return;
+  if (!_uiSnapMem) _uiSnapMem = readUiSnapshot() || {};
+  _uiSnapMem[section] = value;
+  if (_uiSnapSaveTimer) clearTimeout(_uiSnapSaveTimer);
+  _uiSnapSaveTimer = setTimeout(() => {
+    _uiSnapSaveTimer = null;
+    flushUiSnapshot();
+  }, 120);
+}
+window.saveUiSnapshotPatch = saveUiSnapshotPatch;
+
+function saveUiSnapshotSummary(key, value) {
+  if (!key) return;
+  if (!_uiSnapMem) _uiSnapMem = readUiSnapshot() || {};
+  const next = Object.assign({}, _uiSnapMem.summaries || {});
+  next[key] = value;
+  saveUiSnapshotPatch('summaries', next);
+}
+window.saveUiSnapshotSummary = saveUiSnapshotSummary;
+
+function clearUiSnapshot() {
+  _uiSnapMem = null;
+  if (_uiSnapSaveTimer) {
+    clearTimeout(_uiSnapSaveTimer);
+    _uiSnapSaveTimer = null;
+  }
+  try { localStorage.removeItem(UI_SNAP_KEY); } catch {}
+}
+
+function compactStatusForSnap(d) {
+  if (!d || typeof d !== 'object') return null;
+  const keys = [
+    'deviceName', 'deviceAlias', 'model', 'modelCode', 'modelFamily', 'serialTail',
+    'firmware', 'legadoVersion', 'legadoRunning', 'uptimeSec', 'batteryLevel',
+    'batteryStatus', 'batteryTempC', 'wifiSsid', 'wifiSignalDbm', 'ip', 'mdnsHost',
+    'memTotalBytes', 'memAvailBytes', 'loadAvg', 'totalBytes', 'freeBytes',
+    'recentBook', 'readingTime', 'finishedCount', 'shelfCount',
+    'totalAnnotationsCount', 'inboxBooksCount', 'customFontsCount', 'backups',
+    'selfUpdate', 'version', 'mode', 'idleTimeoutSec', 'idleRemainingSec',
+    'knownPeersCount', 'lanSyncEnabled', 'pendingReadingFlush', 'requirePin',
+    'kindleScreenSize', 'screenWidth', 'screenHeight', 'legadoFrontlight', 'legadoWarmth'
+  ];
+  const out = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (d[k] !== undefined) out[k] = d[k];
+  }
+  return out;
+}
+
+function compactBookForSnap(b) {
+  if (!b) return null;
+  return {
+    id: b.id,
+    name: b.name,
+    author: b.author || '',
+    hasCover: !!b.hasCover,
+    coverFile: b.coverFile || '',
+    finished: !!b.finished,
+    pinned: !!b.pinned,
+    unreadChapters: b.unreadChapters || 0,
+    progressPct: b.progressPct || 0,
+    isLocal: !!b.isLocal,
+    groups: Array.isArray(b.groups) ? b.groups : undefined
+  };
+}
+
+function compactReadingBookForSnap(bk, keepDays) {
+  if (!bk) return null;
+  const out = {
+    id: bk.id,
+    name: bk.name,
+    author: bk.author || '',
+    totalSec: bk.totalSec || 0,
+    recentSec: bk.recentSec || 0,
+    hasCover: !!bk.hasCover,
+    coverFile: bk.coverFile || '',
+    activeDays: bk.activeDays || 0,
+    inShelf: !!bk.inShelf
+  };
+  if (Array.isArray(bk.daily) && keepDays > 0) {
+    out.daily = bk.daily.slice(-keepDays);
+  }
+  return out;
+}
+
+function compactReadingStatsForSnap(d) {
+  if (!d) return null;
+  return {
+    ok: true,
+    hasData: !!d.hasData,
+    format: d.format || 'v2',
+    today: d.today || '',
+    todaySec: d.todaySec || 0,
+    weekSec: d.weekSec || 0,
+    totalSec: d.totalSec || 0,
+    avgDailySec: d.avgDailySec || 0,
+    currentStreak: d.currentStreak || 0,
+    longestStreak: d.longestStreak || 0,
+    totalDays: d.totalDays || 0,
+    daily: Array.isArray(d.daily) ? d.daily.slice(-400) : [],
+    years: Array.isArray(d.years) ? d.years.slice(-10) : [],
+    books: Array.isArray(d.books) ? d.books.slice(0, 20).map(b => compactReadingBookForSnap(b, 45)).filter(Boolean) : [],
+    topBooksRecent: Array.isArray(d.topBooksRecent) ? d.topBooksRecent.slice(0, 10).map(b => compactReadingBookForSnap(b, 0)).filter(Boolean) : [],
+    topBooksTotal: Array.isArray(d.topBooksTotal) ? d.topBooksTotal.slice(0, 10).map(b => compactReadingBookForSnap(b, 0)).filter(Boolean) : []
+  };
+}
+
+function renderShelfPlaceholders() {
+  const grid = document.getElementById('shelfGrid');
+  if (!grid || S.shelf.length > 0 || grid.children.length > 0) return;
+  const cols = getShelfGridCols();
+  const count = cols * 2;
+  let html = '';
+  for (let i = 0; i < count; i++) {
+    html += '<div class="book-card is-placeholder"><div class="book-cover"></div><div class="book-title"></div><div class="book-author"></div></div>';
+  }
+  grid.innerHTML = html;
+}
+
+function hydrateUiSnapshot() {
+  if (_uiSnapHydrated) return true;
+  const snap = readUiSnapshot();
+  if (!snap) return false;
+  _uiSnapHydrated = true;
+  const de = document.documentElement;
+  de.classList.add('is-hydrating');
+
+  try {
+    if (snap.status) {
+      applyStatusData(snap.status, true);
+    }
+    if (snap.readingStats && snap.readingStats.ok) {
+      S.readingStats = snap.readingStats;
+      renderReadingStatsCard();
+    }
+    if (snap.shelf && Array.isArray(snap.shelf.items)) {
+      S.shelf = snap.shelf.items;
+      S.shelfGroups = Array.isArray(snap.shelf.groups) ? snap.shelf.groups : [];
+      S.shelfSupports040 = !!snap.shelf.supports040;
+      S.shelfSnapshotTotal = typeof snap.shelf.totalCount === 'number' ? snap.shelf.totalCount : snap.shelf.items.length;
+      renderShelf();
+    } else {
+      renderShelfPlaceholders();
+    }
+    if (snap.wallpapers && typeof snap.wallpapers === 'object') {
+      S.wallpapers = Array.isArray(snap.wallpapers.items) ? snap.wallpapers.items : [];
+      if (snap.wallpapers.settings) S.wpSettings = snap.wallpapers.settings;
+      if (snap.wallpapers.receiptAuto !== undefined) S.wpReceiptAuto = snap.wallpapers.receiptAuto;
+      if (snap.wallpapers.calendarAuto !== undefined) S.wpCalendarAuto = snap.wallpapers.calendarAuto;
+      if (snap.wallpapers.systemScreensaver !== undefined) S.wpSystemScreensaver = snap.wallpapers.systemScreensaver;
+      if (typeof renderWallpaperShowcase === 'function') renderWallpaperShowcase(false);
+    }
+    if (snap.sync && typeof snap.sync === 'object') {
+      S.syncCfg = { lanSyncEnabled: !!snap.sync.lanSyncEnabled, readingDevices: [] };
+      S.syncPeers = Array.isArray(snap.sync.peers) ? snap.sync.peers : [];
+      renderSyncConfig();
+      if (S.syncPeers.length) renderSyncPeers();
+    }
+    if (snap.webdav && typeof snap.webdav === 'object') {
+      S.webdavCfg = { configured: !!snap.webdav.configured };
+      syncWebdavReadonlyState();
+    }
+    if (snap.security && typeof snap.security === 'object') {
+      S.requirePin = !!snap.security.requirePin;
+      S.trustedClients = Array.isArray(snap.security.trustedClients) ? snap.security.trustedClients : [];
+      renderSecurityCard();
+    }
+    if (snap.summaries && typeof snap.summaries === 'object') {
+      const sum = snap.summaries;
+      const setSum = (id, key) => {
+        const el = document.getElementById(id);
+        if (el && sum[key]) el.textContent = sum[key];
+      };
+      setSum('dictRowSummary', 'dict');
+      setSum('fontsRowSummary', 'fonts');
+      setSum('zlibRowSummary', 'zlib');
+      setSum('sourcesRowSummary', 'sources');
+      setSum('readingImportRowSummary', 'readingImport');
+      const riChip = document.getElementById('readingImportMatchChip');
+      if (riChip && sum.readingImportWarn) {
+        riChip.textContent = sum.readingImportWarn;
+        riChip.style.display = 'inline-flex';
+      }
+    }
+    if (snap.files && typeof window.hydrateFilesSnapshot === 'function') {
+      window.hydrateFilesSnapshot(snap.files);
+    }
+  } finally {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      de.classList.remove('is-hydrating');
+    }));
+  }
+  return true;
+}
+
 const ICON_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>';
 const ICON_MOON = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
 const ICON_AUTO = '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>';
+
+const HERO_WP_SRC_CACHE_KEY = 'kd_hero_wp_src_v1';
+
+function resolveHeroWallpaperSrc() {
+  try {
+    if (typeof S !== 'undefined' && S && S.wpSettings
+        && typeof getShowcaseWallpaperMode === 'function'
+        && typeof buildShowcaseScreenState === 'function') {
+      const mode = getShowcaseWallpaperMode();
+      let src = '';
+      if (mode === 'calendar' || mode === 'receipt' || mode === 'custom') {
+        const scr = buildShowcaseScreenState(mode);
+        if (scr && scr.preloadSrc) src = scr.preloadSrc;
+      }
+      try { localStorage.setItem(HERO_WP_SRC_CACHE_KEY, src); } catch {}
+      return src;
+    }
+    return localStorage.getItem(HERO_WP_SRC_CACHE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function renderHeroKindleIcon(d) {
+  const wrap = document.getElementById('devIconWrap');
+  if (!wrap) return;
+  let profile = { id: 'kt6', shellKind: 'kt6', recessed: true };
+  let color = {
+    id: 'matcha', hi: '#AEC69F', mid: '#96B186', lo: '#7E996D',
+    well: '#5B724E', chin: 'rgba(34,48,28,0.58)', whiteMat: false
+  };
+  if (typeof resolveKindleShellProfile === 'function' && typeof resolveShowcaseAppearance === 'function') {
+    try {
+      const app = resolveShowcaseAppearance(resolveKindleShellProfile());
+      if (app && app.profile) profile = app.profile;
+      if (app && app.color) color = app.color;
+    } catch {
+      // Fallback to default profile/color
+    }
+  }
+  const wpSrc = resolveHeroWallpaperSrc();
+  const kind = profile.shellKind || 'kt6';
+  const sig = `${profile.id}:${color.id}:${wpSrc}`;
+  if (wrap._heroKindleSig === sig && wrap.firstElementChild) return;
+  wrap._heroKindleSig = sig;
+
+  const extraCls = kind === 'oasis' ? ' is-oasis' : (kind === 'scribe' ? (color.whiteMat ? ' is-scribe is-scribe-mat' : ' is-scribe') : '');
+  const vars = [
+    `--bezel-hi:${color.hi}`,
+    `--bezel-mid:${color.mid}`,
+    `--bezel-lo:${color.lo}`,
+    `--well-bg:${color.well || color.lo}`,
+    `--chin-color:${color.chin || 'rgba(255,255,255,0.48)'}`
+  ];
+  if (color.btnLo) vars.push(`--btn-lo:${color.btnLo}`);
+  const screenHtml = `<div class="hmk-screen">
+    <div class="hmk-lines"><i></i><i></i><i></i><i></i></div>
+    ${wpSrc ? `<img class="hmk-cover" src="${esc(wpSrc)}" alt="" onerror="this.remove()">` : ''}
+  </div>`;
+  const innerHtml = profile.recessed ? `<div class="hmk-well">${screenHtml}</div>` : screenHtml;
+  const oasisBtns = kind === 'oasis' ? '<div class="hmk-oasis-btns" aria-hidden="true"><i></i><i></i></div>' : '';
+  wrap.innerHTML = `<div class="hero-mini-kindle${extraCls}" style="${vars.join(';')}">${innerHtml}${oasisBtns}<div class="hmk-chin">kindle</div></div>`;
+}
 
 function getKindleFamilySvg(family) {
   switch (family) {
@@ -159,6 +512,10 @@ function applyTheme() {
   const icon = S.themePref === 'auto' ? ICON_AUTO : (S.themePref === 'dark' ? ICON_MOON : ICON_SUN);
   document.getElementById('themeIcon').innerHTML = icon;
   document.getElementById('themeBtn').title = S.themePref === 'auto' ? '主题：自动' : (S.themePref === 'dark' ? '主题：深色模式' : '主题：浅色模式');
+  const cb = getCompanionBridge();
+  if (cb && typeof cb.syncTheme === 'function') {
+    try { cb.syncTheme(resolved); } catch {}
+  }
 }
 function cycleTheme() {
   const order = ['auto', 'light', 'dark'];
@@ -173,6 +530,13 @@ if (window.matchMedia) {
   });
 }
 applyTheme();
+{
+  const _cb = getCompanionBridge();
+  if (_cb && typeof _cb.notifyBridgeReady === 'function') {
+    try { _cb.notifyBridgeReady(); } catch {}
+  }
+  if (_cb) renderMenuPeers();
+}
 
 function fmtBytes(b) {
   if (!b || b <= 0) return '0 B';
@@ -259,7 +623,10 @@ function persistTab(idx) {
 }
 function loadTabData(idx) {
   if (!S.authenticated) return;
-  if (idx === 0) loadReadingStats(false);
+  if (idx === 0) {
+    loadReadingStats(false);
+    if (!S.wpSettings) loadWallpapers();
+  }
   if (idx === 1) {
     loadBooks();
     if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') loadAllNotesHub(false);
@@ -473,15 +840,23 @@ function closePopovers() {
 }
 function toggleMenu(e) {
   e.stopPropagation();
-  if (!S.online) {
-    toast('正在尝试重连…');
-    refreshStatus();
-  }
   closeAllCSelects();
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   document.getElementById('srcImportMenu').classList.remove('is-open');
   document.getElementById('srcBatchMenu').classList.remove('is-open');
-  document.getElementById('serviceMenu').classList.toggle('is-open');
+  const menu = document.getElementById('serviceMenu');
+  const open = menu.classList.toggle('is-open');
+  if (open) {
+    renderMenuPeers();
+    syncLegadoAutoStartUI();
+    if (S.online) loadLegadoAutoStart();
+    const hasMultiHistory = (S.syncPeers && S.syncPeers.length > 0)
+      || ((S.status?.knownPeersCount || 0) > 0)
+      || !!(S.status?.lanSyncEnabled || S.syncCfg?.lanSyncEnabled);
+    if (!IS_COMPANION_APP && hasMultiHistory && S.online && !S.syncPeersScanning && (Date.now() - (S.syncPeersLoadedAt || 0) > 60000)) {
+      loadSyncPeers(false);
+    }
+  }
 }
 function toggleSrcImportMenu(e) {
   e.stopPropagation();
@@ -652,9 +1027,19 @@ function runConfirm() {
 
 async function openQrModal() {
   document.getElementById('serviceMenu')?.classList.remove('is-open');
-  const ipUrl = getAccessUrls().ipUrl;
-  document.getElementById('qrUrlText').textContent = ipUrl;
-  document.getElementById('qrModalImg').src = '/api/qr.png?t=' + Date.now();
+  const urls = getAccessUrls();
+  document.getElementById('qrUrlText').textContent = urls.ipUrl;
+  const mdnsRow = document.getElementById('qrMdnsRow');
+  const mdnsText = document.getElementById('qrMdnsText');
+  if (mdnsRow && mdnsText) {
+    if (urls.mdnsUrl) {
+      mdnsText.textContent = urls.mdnsUrl;
+      mdnsRow.style.display = 'flex';
+    } else {
+      mdnsRow.style.display = 'none';
+    }
+  }
+  document.getElementById('qrModalImg').src = '/api/qr.png?pair=1&t=' + Date.now();
   if (S.status?.requirePin && !S.securityPin) {
     await loadSecuritySettings();
   }
@@ -663,12 +1048,19 @@ async function openQrModal() {
   if (pinChip && pinVal) {
     if (S.requirePin && S.securityPin) {
       pinVal.textContent = S.securityPin;
-      pinChip.style.display = 'block';
+      pinChip.style.display = 'flex';
     } else {
       pinChip.style.display = 'none';
     }
   }
   openModal('qrModal');
+}
+function refreshQrPairCode() {
+  const img = document.getElementById('qrModalImg');
+  if (img) {
+    img.src = '/api/qr.png?pair=1&refresh=1&t=' + Date.now();
+  }
+  toast('已刷新一次性绑定码', 'ok');
 }
 const ICON_LOCK_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 const ICON_LOCK_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
@@ -747,6 +1139,7 @@ function syncRunningLockUI(running) {
   if (typeof syncBookSearchRunningState === 'function') syncBookSearchRunningState(running);
   if (typeof sync040RunningUI === 'function') sync040RunningUI(running);
   if (typeof syncDictRunningUI === 'function') syncDictRunningUI(running);
+  syncLegadoAutoStartUI();
 }
 
 function syncSourcesRunningUI(running) {
@@ -766,6 +1159,14 @@ function syncSourcesRunningUI(running) {
   });
 }
 
+function onHeroLegadoAction() {
+  if (isLegadoLocked()) {
+    stopLegadoApp();
+  } else {
+    startLegadoApp();
+  }
+}
+
 function syncLegadoControlUI() {
   const running = isLegadoLocked();
   const installed = !!(S.status && S.status.legadoVersion);
@@ -774,12 +1175,20 @@ function syncLegadoControlUI() {
 
   const openBtn = document.getElementById('heroLegadoOpenBtn');
   if (openBtn) {
-    const showOpen = (installed && !running) || state === 'starting';
-    openBtn.style.display = showOpen ? 'inline-flex' : 'none';
+    const showHeroBtn = installed || running || state === 'starting' || state === 'stopping';
+    openBtn.style.display = showHeroBtn ? 'inline-flex' : 'none';
     openBtn.disabled = busy;
-    openBtn.innerHTML = state === 'starting'
-      ? `${ICON_OPEN_XS}<span>打开中…</span>`
-      : `${ICON_OPEN_XS}<span>打开阅读</span>`;
+    const isStopMode = running || state === 'stopping';
+    openBtn.classList.toggle('is-running', isStopMode);
+    if (state === 'starting') {
+      openBtn.innerHTML = `${ICON_OPEN_XS}<span>打开中…</span>`;
+    } else if (state === 'stopping') {
+      openBtn.innerHTML = `${ICON_EXIT_XS}<span>退出中…</span>`;
+    } else if (running) {
+      openBtn.innerHTML = `${ICON_EXIT_XS}<span>退出阅读</span>`;
+    } else {
+      openBtn.innerHTML = `${ICON_OPEN_XS}<span>打开阅读</span>`;
+    }
   }
 
   const sysStopBtn = document.getElementById('sysLegadoStopBtn');
@@ -988,6 +1397,7 @@ async function loadDeviceLight() {
 }
 
 function toggleDeviceCtrlMenu(e) {
+  if (!S.online) return;
   e.stopPropagation();
   closeAllCSelects();
   document.getElementById('serviceMenu')?.classList.remove('is-open');
@@ -1129,17 +1539,465 @@ function confirmKindleLock() {
 }
 
 function getAccessUrls() {
-  const st = S.status;
-  const port = st?.port || location.port || 9527;
-  const ip = st?.ip || location.hostname;
+  const ip = (S.status && S.status.ip) || location.hostname || '127.0.0.1';
+  const port = (S.status && S.status.port) || location.port || 9527;
+  const mdnsHost = (S.status && S.status.mdnsHost) || '';
   return {
     ipPort: `${ip}:${port}`,
-    ipUrl: `http://${ip}:${port}`
+    ipUrl: `http://${ip}:${port}`,
+    mdnsHost,
+    mdnsPort: mdnsHost ? `${mdnsHost}:${port}` : '',
+    mdnsUrl: mdnsHost ? `http://${mdnsHost}:${port}` : ''
   };
 }
 function copyLanUrl() {
   document.getElementById('serviceMenu').classList.remove('is-open');
   copyText(getAccessUrls().ipUrl, '已复制访问地址');
+}
+function copyMdnsUrl() {
+  const mdnsUrl = getAccessUrls().mdnsUrl;
+  if (!mdnsUrl) return;
+  document.getElementById('serviceMenu').classList.remove('is-open');
+  copyText(mdnsUrl, '已复制固定域名');
+}
+function getTopbarDeviceLabel(d) {
+  if (!d) return '在线';
+  if (d.mode === 'daemon') return '常驻';
+  const mins = Math.max(1, Math.ceil((d.idleRemainingSec || 0) / 60));
+  return `${mins}m`;
+}
+function syncOfflineLockUI(online) {
+  document.documentElement.classList.toggle('is-offline', !online);
+  if (!online) {
+    document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
+  }
+  syncLegadoAutoStartUI();
+}
+
+/* Status Metric Cards & Battery Trend */
+function copyWifiLanUrl() {
+  if (!S.online) return;
+  const tel = S.status?.telemetry || {};
+  const ip = (tel.ip || '').trim();
+  const port = S.status?.port || 9527;
+  const url = ip ? `http://${ip}:${port}` : location.origin;
+  copyText(url, '已复制局域网访问地址');
+}
+
+function openStorageFiles() {
+  if (!S.online) return;
+  openMgmtTab('files');
+}
+
+function openBatteryTrendModal() {
+  if (!S.online) return;
+  openModal('batteryTrendModal');
+  loadBatteryHistory('since_charge', 0);
+}
+
+let _batHistoryReqSeq = 0;
+async function loadBatteryHistory(range = 'since_charge', idx = 0) {
+  const reqSeq = ++_batHistoryReqSeq;
+  const ind = document.getElementById('batRangeInd');
+  if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
+  document.querySelectorAll('#batRangeSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  const wrap = document.getElementById('batChartWrap');
+  if (wrap) {
+    if (wrap.querySelector('#batChartSvg')) {
+      wrap.classList.add('is-loading');
+    } else {
+      wrap.innerHTML = '<div class="empty" style="padding:36px 0">正在加载耗电记录…</div>';
+    }
+  }
+  try {
+    const r = await fetch('/api/battery/history?range=' + encodeURIComponent(range), { cache: 'no-store' });
+    if (reqSeq !== _batHistoryReqSeq) return;
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (reqSeq !== _batHistoryReqSeq) return;
+    if (!r.ok || !d.ok) throw new Error(d.error || '加载耗电记录失败');
+    wrap?.classList.remove('is-loading');
+    renderBatteryTrendChart(d);
+  } catch (e) {
+    if (reqSeq !== _batHistoryReqSeq) return;
+    wrap?.classList.remove('is-loading');
+    if (wrap) wrap.innerHTML = `<div class="empty" style="padding:36px 0">${esc(e.message || '加载失败')}</div>`;
+  }
+}
+
+function formatDurationShort(sec) {
+  if (typeof sec !== 'number' || sec < 0) return '-';
+  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} 分钟`;
+  const h = sec / 3600;
+  if (h < 24) return `${h.toFixed(1)} 小时`;
+  return `${(h / 24).toFixed(1)} 天`;
+}
+
+function downsampleBatterySamples(samples, maxPts = 96) {
+  if (!Array.isArray(samples) || samples.length <= maxPts || maxPts < 4) return samples || [];
+  const lastIdx = samples.length - 1;
+  const keep = new Set([0, lastIdx]);
+  for (let i = 1; i < samples.length; i++) {
+    if (samples[i].charging !== samples[i - 1].charging) {
+      keep.add(i - 1);
+      keep.add(i);
+    }
+  }
+  const innerCount = Math.max(1, maxPts - keep.size);
+  const bucketSize = Math.max(1, Math.ceil((samples.length - 2) / Math.max(1, Math.floor(innerCount / 2))));
+  for (let start = 1; start < lastIdx; start += bucketSize) {
+    const end = Math.min(lastIdx - 1, start + bucketSize - 1);
+    let minI = start, maxI = start;
+    for (let j = start + 1; j <= end; j++) {
+      if (samples[j].pct < samples[minI].pct) minI = j;
+      if (samples[j].pct > samples[maxI].pct) maxI = j;
+    }
+    keep.add(minI);
+    if (keep.size < maxPts) keep.add(maxI);
+    if (keep.size >= maxPts) break;
+  }
+  let idxs = Array.from(keep).sort((a, b) => a - b);
+  if (idxs.length > maxPts) {
+    const interior = idxs.filter(i => i !== 0 && i !== lastIdx);
+    const keepInteriorCount = Math.max(0, maxPts - 2);
+    const picked = [0];
+    if (keepInteriorCount > 0 && interior.length > 0) {
+      const step = interior.length / keepInteriorCount;
+      for (let k = 0; k < keepInteriorCount; k++) {
+        picked.push(interior[Math.min(interior.length - 1, Math.floor(k * step))]);
+      }
+    }
+    picked.push(lastIdx);
+    idxs = Array.from(new Set(picked)).sort((a, b) => a - b);
+  }
+  return idxs.map(i => samples[i]);
+}
+
+function renderBatteryTrendChart(d) {
+  const wrap = document.getElementById('batChartWrap');
+  const drainEl = document.getElementById('batStatDrain');
+  const midLabelEl = document.getElementById('batStatMidLabel');
+  const fullEl = document.getElementById('batStatFull');
+  const estEl = document.getElementById('batStatEst');
+  const heroPct = document.getElementById('batHeroPct');
+  const heroBadge = document.getElementById('batHeroBadge');
+  const heroSummary = document.getElementById('batHeroSummary');
+
+  const isSinceCharge = d.range !== '24h' && d.range !== '7d';
+  const samples = Array.isArray(d.samples) ? d.samples : [];
+
+  if (heroPct) heroPct.textContent = d.currentLevel >= 0 ? `${d.currentLevel}%` : '-';
+  if (heroBadge) {
+    heroBadge.textContent = d.currentCharging ? '充电中' : '使用电池';
+    heroBadge.className = d.currentCharging ? 'chip sm ok' : 'chip sm';
+  }
+  if (heroSummary) {
+    if (isSinceCharge) {
+      if (d.currentCharging) {
+        heroSummary.textContent = `充电中 · 当前 ${d.currentLevel}%`;
+      } else if (d.hasChargeRecord) {
+        heroSummary.textContent = `充至 ${d.lastChargeLevel}% · 已耗 ${d.periodDropPct || 0}%`;
+      } else {
+        heroSummary.textContent = '暂无充电记录，展示全部样本';
+      }
+    } else {
+      if ((d.periodDeltaPct || 0) > 0 && (d.periodDropPct || 0) === 0) {
+        heroSummary.textContent = `近 24h 充入 +${d.periodDeltaPct}%`;
+      } else {
+        heroSummary.textContent = `近 24h 耗电 ${d.periodDropPct || 0}%`;
+      }
+    }
+  }
+
+  if (drainEl) {
+    drainEl.textContent = d.avgDrainPerDay > 0
+      ? `${d.avgDrainPerDay}%/天`
+      : (d.avgDrainPerHour > 0 ? `${d.avgDrainPerHour}%/时` : '样本不足');
+  }
+  if (midLabelEl && fullEl) {
+    if (isSinceCharge) {
+      midLabelEl.textContent = '距上次充电';
+      fullEl.textContent = d.sinceLastChargeSec >= 0 ? `${formatDurationShort(d.sinceLastChargeSec)}前` : '暂无记录';
+    } else {
+      midLabelEl.textContent = '24h 净变化';
+      const delta = d.periodDeltaPct || 0;
+      fullEl.textContent = samples.length >= 2 ? `${delta > 0 ? '+' : ''}${delta}%` : '-';
+    }
+  }
+  if (estEl) {
+    estEl.textContent = d.currentCharging
+      ? '充电中'
+      : (d.estRemainingHours > 0 ? `约 ${formatDurationShort(d.estRemainingHours * 3600)}` : '-');
+  }
+
+  if (!wrap) return;
+  if (samples.length < 2) {
+    wrap.innerHTML = `<div class="empty" style="padding:40px 12px">暂无足够采样点（当前 ${samples.length} 条），后台每 15 分钟监测并在电量变化时自动记录。</div>`;
+    return;
+  }
+
+  const displaySamples = downsampleBatterySamples(samples, 100);
+  const W = 420, H = 162, PL = 30, PR = 12, PT = 10, PB = 26;
+  const gw = W - PL - PR, gh = H - PT - PB;
+  const minT = d.windowStart > 0 ? d.windowStart : displaySamples[0].t;
+  const maxT = Math.max(minT + 60, d.windowEnd > 0 ? d.windowEnd : displaySamples[displaySamples.length - 1].t);
+  const spanT = maxT - minT;
+
+  const pts = displaySamples.map((s) => {
+    const ratio = Math.max(0, Math.min(1, (s.t - minT) / spanT));
+    const x = PL + ratio * gw;
+    const y = PT + (1 - Math.max(0, Math.min(100, s.pct)) / 100) * gh;
+    return { x, y, s };
+  });
+
+  const GAP_THRESHOLD_SEC = 9000;
+  let hasChargingSeg = false;
+  let hasReadingSeg = false;
+  let hasGapSeg = false;
+  const bgBands = [];
+  const areaPaths = [];
+  const linePaths = [];
+  const readingBars = [];
+  const baseBottomY = (PT + gh).toFixed(1);
+
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const dt = b.s.t - a.s.t;
+    const isGap = dt > GAP_THRESHOLD_SEC;
+    const isCharge = !isGap && ((a.s.charging && b.s.charging) || (b.s.charging && b.s.pct > a.s.pct));
+
+    if (isGap) {
+      hasGapSeg = true;
+      linePaths.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4,4" opacity="0.65"/>`);
+    } else if (isCharge) {
+      hasChargingSeg = true;
+      const bw = Math.max(2, b.x - a.x);
+      bgBands.push(`<rect x="${a.x.toFixed(1)}" y="${PT}" width="${bw.toFixed(1)}" height="${gh}" fill="var(--ok)" opacity="0.09"/>`);
+      areaPaths.push(`<path d="M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)} L ${b.x.toFixed(1)} ${baseBottomY} L ${a.x.toFixed(1)} ${baseBottomY} Z" fill="url(#batChargeGrad)"/>`);
+      linePaths.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round"/>`);
+    } else {
+      areaPaths.push(`<path d="M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)} L ${b.x.toFixed(1)} ${baseBottomY} L ${a.x.toFixed(1)} ${baseBottomY} Z" fill="url(#batDrainGrad)"/>`);
+      linePaths.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--info)" stroke-width="2.2" stroke-linecap="round"/>`);
+    }
+
+    if (!isGap && (a.s.reading || b.s.reading)) {
+      hasReadingSeg = true;
+      const rw = Math.max(3, b.x - a.x);
+      readingBars.push(`<rect x="${a.x.toFixed(1)}" y="${(PT + gh - 3.5).toFixed(1)}" width="${rw.toFixed(1)}" height="3.5" rx="1.7" fill="var(--warn)" opacity="0.82"/>`);
+    }
+  }
+
+  const fmtAxis = (ts, isLast) => {
+    if (isLast) return '现在';
+    const dt = new Date(ts * 1000);
+    if (!isSinceCharge || spanT < 86400) {
+      return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+    }
+    return `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')}`;
+  };
+  const tickCount = 5;
+  const xTicksHtml = [];
+  for (let k = 0; k < tickCount; k++) {
+    const ratio = k / (tickCount - 1);
+    const tx = PL + ratio * gw;
+    const tVal = minT + ratio * spanT;
+    const anchor = k === 0 ? 'start' : (k === tickCount - 1 ? 'end' : 'middle');
+    xTicksHtml.push(`<text x="${tx.toFixed(1)}" y="${H - 6}" font-size="9.5" fill="var(--muted)" text-anchor="${anchor}">${fmtAxis(tVal, k === tickCount - 1)}</text>`);
+  }
+
+  const legendItems = [`<span class="bat-legend-item"><i class="bat-legend-dot" style="background:var(--info)"></i>电量</span>`];
+  if (hasChargingSeg) legendItems.push(`<span class="bat-legend-item"><i class="bat-legend-dot" style="background:var(--ok)"></i>充电</span>`);
+  if (hasReadingSeg) legendItems.push(`<span class="bat-legend-item"><i class="bat-legend-bar" style="background:var(--warn)"></i>阅读</span>`);
+  if (hasGapSeg) legendItems.push(`<span class="bat-legend-item"><i class="bat-legend-dash"></i>休眠</span>`);
+
+  window._batChartPts = pts;
+  wrap.innerHTML = `<div class="bat-chart-head">
+      <div class="bat-chart-tip" id="batChartTip">-</div>
+      <div class="bat-legend">${legendItems.join('')}</div>
+    </div>
+    <svg class="bat-chart-svg" id="batChartSvg" viewBox="0 0 ${W} ${H}">
+      <defs>
+        <linearGradient id="batDrainGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--info)" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="var(--info)" stop-opacity="0.01"/>
+        </linearGradient>
+        <linearGradient id="batChargeGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--ok)" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="var(--ok)" stop-opacity="0.02"/>
+        </linearGradient>
+      </defs>
+      <line x1="${PL}" y1="${PT}" x2="${W - PR}" y2="${PT}" stroke="var(--border)" stroke-dasharray="3,3"/>
+      <line x1="${PL}" y1="${PT + gh / 2}" x2="${W - PR}" y2="${PT + gh / 2}" stroke="var(--border)" stroke-dasharray="3,3"/>
+      <line x1="${PL}" y1="${PT + gh}" x2="${W - PR}" y2="${PT + gh}" stroke="var(--border)"/>
+      <text x="2" y="${PT + 4}" font-size="9.5" fill="var(--muted)">100%</text>
+      <text x="8" y="${PT + gh / 2 + 3}" font-size="9.5" fill="var(--muted)">50%</text>
+      <text x="14" y="${PT + gh + 3}" font-size="9.5" fill="var(--muted)">0%</text>
+      ${bgBands.join('')}
+      ${areaPaths.join('')}
+      ${linePaths.join('')}
+      ${readingBars.join('')}
+      ${xTicksHtml.join('')}
+      <line id="batCrosshair" x1="0" y1="${PT}" x2="0" y2="${PT + gh}" stroke="var(--ink)" stroke-width="1" stroke-dasharray="3,3" opacity="0.45" style="display:none"/>
+      <circle id="batActiveHalo" cx="0" cy="0" r="7" fill="var(--info)" opacity="0.2" style="display:none"/>
+      <circle id="batActiveDot" cx="0" cy="0" r="3.8" fill="var(--info)" stroke="var(--card)" stroke-width="1.8" style="display:none"/>
+      <rect id="batHitRect" x="${PL}" y="${PT}" width="${gw}" height="${gh}" fill="transparent" style="cursor:crosshair"/>
+    </svg>`;
+
+  const hit = document.getElementById('batHitRect');
+  const svg = document.getElementById('batChartSvg');
+  if (hit && svg) {
+    const pickFromClientX = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const svgX = ((clientX - rect.left) / rect.width) * W;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const dist = Math.abs(pts[i].x - svgX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestIdx = i;
+        }
+      }
+      showBatTip(bestIdx);
+    };
+    hit.addEventListener('pointerdown', (e) => {
+      try { hit.setPointerCapture(e.pointerId); } catch {}
+      pickFromClientX(e.clientX);
+    });
+    hit.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'mouse' || e.buttons > 0) {
+        pickFromClientX(e.clientX);
+      }
+    });
+    hit.addEventListener('touchmove', (e) => {
+      if (e.touches && e.touches[0]) pickFromClientX(e.touches[0].clientX);
+    }, { passive: true });
+  }
+  showBatTip(pts.length - 1);
+}
+
+function showBatTip(idx) {
+  const pts = window._batChartPts || [];
+  const p = pts[idx];
+  const el = document.getElementById('batChartTip');
+  if (!p || !el) return;
+  const s = p.s;
+  const dt = new Date(s.t * 1000);
+  const tStr = `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+  el.textContent = `${tStr} · ${s.pct}%${s.charging ? ' · 充电中' : ''}${s.reading ? ' · 阅读中' : ''}`;
+
+  const color = s.charging ? 'var(--ok)' : 'var(--info)';
+  const cross = document.getElementById('batCrosshair');
+  const halo = document.getElementById('batActiveHalo');
+  const dot = document.getElementById('batActiveDot');
+  if (cross) {
+    cross.setAttribute('x1', p.x.toFixed(1));
+    cross.setAttribute('x2', p.x.toFixed(1));
+    cross.style.display = '';
+  }
+  if (halo) {
+    halo.setAttribute('cx', p.x.toFixed(1));
+    halo.setAttribute('cy', p.y.toFixed(1));
+    halo.setAttribute('fill', color);
+    halo.style.display = '';
+  }
+  if (dot) {
+    dot.setAttribute('cx', p.x.toFixed(1));
+    dot.setAttribute('cy', p.y.toFixed(1));
+    dot.setAttribute('fill', color);
+    dot.style.display = '';
+  }
+}
+
+function syncLegadoAutoStartUI() {
+  const item = document.getElementById('legadoAutoStartItem');
+  const badge = document.getElementById('legadoAutoStartBadge');
+  if (!item || !badge) return;
+  if (!S.legadoAutoStartLoaded) {
+    badge.textContent = '-';
+    badge.className = 'chip sm';
+  } else if (!S.legadoAutoStartInstalled) {
+    badge.textContent = '未安装';
+    badge.className = 'chip sm';
+  } else {
+    const on = !!S.legadoAutoStartEnabled;
+    badge.textContent = on ? '已开' : '已关';
+    badge.className = on ? 'chip sm ok' : 'chip sm';
+  }
+  const locked = isLegadoLocked();
+  item.disabled = !S.online || (S.legadoAutoStartLoaded && !S.legadoAutoStartInstalled);
+  item.style.opacity = locked ? '0.55' : '';
+  item.title = locked
+    ? '开源阅读运行中，请先退出后再调整'
+    : '打开开源阅读时静默启动，非操作状态退出后 2 分钟自动关闭';
+}
+
+async function loadLegadoAutoStart() {
+  const item = document.getElementById('legadoAutoStartItem');
+  if (!item) return;
+  try {
+    const r = await fetch('/api/legado/autostart', { cache: 'no-store' });
+    if (!r.ok) return;
+    const d = await r.json().catch(() => ({}));
+    if (d.ok) {
+      S.legadoAutoStartLoaded = true;
+      S.legadoAutoStartEnabled = !!d.enabled;
+      S.legadoAutoStartInstalled = !!d.installed;
+      syncLegadoAutoStartUI();
+    }
+  } catch {}
+}
+
+async function toggleLegadoAutoStart() {
+  document.getElementById('serviceMenu')?.classList.remove('is-open');
+  if (!S.online) return;
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再调整随阅读启停', 'warn');
+    return;
+  }
+  if (S.legadoAutoStartLoaded && !S.legadoAutoStartInstalled) {
+    toast('未检测到开源阅读安装目录', 'warn');
+    return;
+  }
+  const prev = !!S.legadoAutoStartEnabled;
+  const next = !prev;
+  S.legadoAutoStartEnabled = next;
+  syncLegadoAutoStartUI();
+  try {
+    const r = await fetch('/api/legado/autostart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: next }),
+    });
+    if (r.status === 401) {
+      S.legadoAutoStartEnabled = prev;
+      syncLegadoAutoStartUI();
+      showAuthGate();
+      return;
+    }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '设置失败');
+    S.legadoAutoStartLoaded = true;
+    S.legadoAutoStartEnabled = !!d.enabled;
+    S.legadoAutoStartInstalled = !!d.installed;
+    syncLegadoAutoStartUI();
+    toast(S.legadoAutoStartEnabled
+      ? (S.status?.mode === 'daemon' ? '已开启随阅读启停（当前为常驻模式）' : '已开启随阅读启停：退出阅读后 2 分钟无操作自动关闭')
+      : '已关闭随阅读启停', 'ok');
+  } catch (e) {
+    S.legadoAutoStartEnabled = prev;
+    syncLegadoAutoStartUI();
+    toast(e.message || '设置失败', 'err');
+  }
+}
+function getMenuCurrentDeviceName(d) {
+  if (!d) return 'Kindle';
+  if (d.deviceAlias) return d.deviceAlias.trim();
+  const dn = (d.deviceName || '').trim();
+  if (dn && dn.toLowerCase() !== 'kindle') return dn;
+  const code = [d.modelCode, d.serialTail].filter(Boolean).join(' · ');
+  return code || d.model || dn || 'Kindle';
 }
 
 function wifiSignalText(dbm) {
@@ -1171,21 +2029,32 @@ function hideAuthGate() {
   S.authenticated = true;
   document.getElementById('authGate')?.classList.remove('is-open');
 }
-function getPinDigits() {
-  return Array.from(document.querySelectorAll('#pinBoxes .pin-digit'));
+function getPinDigitsBy(containerId) {
+  return Array.from(document.querySelectorAll(`#${containerId} .pin-digit`));
 }
-function getPinValue() {
-  return getPinDigits().map(el => el.value).join('');
+function getPinValueBy(containerId) {
+  return getPinDigitsBy(containerId).map(el => el.value).join('');
 }
-function clearPinInputs() {
-  getPinDigits().forEach(el => { el.value = ''; });
+function clearPinInputsBy(containerId) {
+  getPinDigitsBy(containerId).forEach(el => { el.value = ''; });
 }
-function initPinInputs() {
-  const inputs = getPinDigits();
+function shakePinBoxesBy(containerId) {
+  const boxes = document.getElementById(containerId);
+  if (!boxes) return;
+  boxes.classList.remove('is-shake');
+  void boxes.offsetWidth;
+  boxes.classList.add('is-shake');
+}
+function bindPinBoxGroup(containerId, errElId, onSubmit) {
+  const inputs = getPinDigitsBy(containerId);
+  const clearErr = () => {
+    const errEl = document.getElementById(errElId);
+    if (errEl) errEl.textContent = '';
+  };
   inputs.forEach((inp, idx) => {
     inp.addEventListener('input', () => {
       const digits = inp.value.replace(/\D/g, '');
-      document.getElementById('authGateErr').textContent = '';
+      clearErr();
       if (!digits) { inp.value = ''; return; }
       if (digits.length > 1) {
         for (let k = 0; k < digits.length && idx + k < inputs.length; k++) {
@@ -1197,28 +2066,42 @@ function initPinInputs() {
         inp.value = digits;
         if (idx < inputs.length - 1) inputs[idx + 1].focus();
       }
-      if (getPinValue().length === 4) submitPinAuth();
+      if (getPinValueBy(containerId).length === 4) onSubmit();
     });
     inp.addEventListener('keydown', (e) => {
       if (e.key === 'Backspace' && !inp.value && idx > 0) {
         inputs[idx - 1].value = '';
         inputs[idx - 1].focus();
       } else if (e.key === 'Enter') {
-        submitPinAuth();
+        onSubmit();
       }
     });
     inp.addEventListener('paste', (e) => {
       const txt = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
       if (!txt) return;
       e.preventDefault();
+      clearErr();
       for (let k = 0; k < inputs.length; k++) {
         inputs[k].value = txt[k] || '';
       }
       const focusIdx = Math.min(inputs.length - 1, Math.max(0, txt.length - 1));
       inputs[focusIdx].focus();
-      if (getPinValue().length === 4) submitPinAuth();
+      if (getPinValueBy(containerId).length === 4) onSubmit();
     });
   });
+}
+function getPinDigits() {
+  return getPinDigitsBy('pinBoxes');
+}
+function getPinValue() {
+  return getPinValueBy('pinBoxes');
+}
+function clearPinInputs() {
+  clearPinInputsBy('pinBoxes');
+}
+function initPinInputs() {
+  bindPinBoxGroup('pinBoxes', 'authGateErr', submitPinAuth);
+  bindPinBoxGroup('pairPinBoxes', 'pairPinErr', submitPairPeer);
 }
 async function submitPinAuth() {
   const pin = getPinValue();
@@ -1232,11 +2115,19 @@ async function submitPinAuth() {
   }
   btn.disabled = true;
   btn.textContent = '验证中…';
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
   try {
+    const trustDevice = !!document.getElementById('authTrustCheck')?.checked;
+    const meta = getCompanionClientMeta();
+    const payload = { pin, trustDevice };
+    if (meta.clientName) payload.clientName = meta.clientName;
+    if (meta.clientKey) payload.clientKey = meta.clientKey;
     const r = await fetch('/api/auth/verify', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pin })
+      headers: Object.assign({ 'Content-Type': 'application/json' }, getCompanionMetaHeaders()),
+      body: JSON.stringify(payload),
+      signal: ctrl ? ctrl.signal : undefined
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) {
@@ -1248,7 +2139,9 @@ async function submitPinAuth() {
       }
       return;
     }
+    notifyCompanionClientTokenBound(d.clientToken);
     hideAuthGate();
+    if (!hydrateUiSnapshot()) renderShelfPlaceholders();
     applyInitialTab();
     await refreshStatus();
     startPolling();
@@ -1256,15 +2149,19 @@ async function submitPinAuth() {
       loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
       if (typeof loadDictionary === 'function') loadDictionary(false);
     }
-  } catch {
-    errEl.textContent = '无法连接 Kindle，请确认在同一局域网';
+  } catch (e) {
+    errEl.textContent = (e && e.name === 'AbortError')
+      ? '验证超时，请确认 Kindle 未休眠且在同一局域网后重试'
+      : '无法连接 Kindle，请确认在同一局域网';
   } finally {
+    if (abortTimer) clearTimeout(abortTimer);
     btn.disabled = false;
     btn.textContent = '进入 LegadoBox';
   }
 }
 async function logoutPinSession() {
   await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  clearUiSnapshot();
   S.securityPin = '';
   showAuthGate(S.status?.model || S.status?.deviceName || '');
 }
@@ -1281,18 +2178,95 @@ function renderSecurityCard() {
   if (sumEl) {
     sumEl.textContent = S.requirePin ? ('验证码 ' + (S.securityPin || '----')) : '未开启';
   }
+  renderTrustedClients();
+}
+function fmtClientTime(unixSec) {
+  if (!unixSec) return '刚刚';
+  const d = new Date(unixSec * 1000);
+  const diffMin = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+  if (diffMin < 2) return '刚刚活跃';
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 24 * 60) return `${Math.floor(diffMin / 60)} 小时前`;
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${m}-${day}`;
+}
+function renderTrustedClients() {
+  const wrap = document.getElementById('secClientsWrap');
+  const list = document.getElementById('secClientsList');
+  const title = document.getElementById('secClientsTitle');
+  const allBtn = document.getElementById('secClientsRevokeAllBtn');
+  if (!wrap || !list) return;
+  const clients = Array.isArray(S.trustedClients) ? S.trustedClients : [];
+  if (!S.requirePin || clients.length === 0) {
+    wrap.style.display = 'none';
+    list.innerHTML = '';
+    return;
+  }
+  wrap.style.display = 'block';
+  if (title) title.textContent = `已信任设备 (${clients.length})`;
+  if (allBtn) allBtn.style.display = clients.length > 1 ? 'inline-flex' : 'none';
+  list.innerHTML = clients.map(c => {
+    const idAttr = esc(c.id);
+    return `<div class="sec-client-row">
+      <div class="sec-client-info">
+        <div class="sec-client-name">
+          <span>${esc(c.name || '已绑定设备')}</span>
+          ${c.current ? '<span class="chip sm ok">本机</span>' : ''}
+        </div>
+        <div class="sec-client-meta">${esc(fmtClientTime(c.lastSeenUnix || c.createdUnix))}</div>
+      </div>
+      <button class="btn btn-soft btn-xs" type="button" onclick="revokeTrustedClient('${idAttr}')">移除</button>
+    </div>`;
+  }).join('');
 }
 async function loadSecuritySettings() {
   try {
-    const r = await fetch('/api/settings/security', { cache: 'no-store' });
+    const r = await fetch('/api/settings/security', { cache: 'no-store', headers: getCompanionMetaHeaders() });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (r.ok && d.ok) {
       S.requirePin = !!d.requirePin;
       S.securityPin = d.pin || '';
+      S.trustedClients = Array.isArray(d.trustedClients) ? d.trustedClients : [];
       renderSecurityCard();
+      saveUiSnapshotPatch('requirePin', !!S.requirePin);
+      saveUiSnapshotPatch('security', { requirePin: !!S.requirePin, trustedClients: S.trustedClients });
     }
   } catch {}
+}
+async function revokeTrustedClient(id) {
+  if (!id || S.isBusy) return;
+  S.isBusy = true;
+  try {
+    const r = await fetch('/api/settings/security/clients?id=' + encodeURIComponent(id), { method: 'DELETE' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '移除失败');
+    S.trustedClients = Array.isArray(d.trustedClients) ? d.trustedClients : [];
+    renderTrustedClients();
+    saveUiSnapshotPatch('security', { requirePin: !!S.requirePin, trustedClients: S.trustedClients });
+    toast('已移除设备信任', 'ok');
+  } catch (e) {
+    toast(e.message, 'err');
+  } finally {
+    S.isBusy = false;
+  }
+}
+function revokeAllTrustedClients() {
+  openConfirm('移除全部已信任设备', '移除后所有已绑定手机和浏览器下次需重新验证，确定继续吗？', '全部移除', true, async () => {
+    try {
+      const r = await fetch('/api/settings/security/clients?all=1', { method: 'DELETE' });
+      if (r.status === 401) { showAuthGate(); return; }
+      const d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || '移除失败');
+      S.trustedClients = [];
+      renderTrustedClients();
+      toast('已移除全部已信任设备', 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
 }
 async function togglePinSetting() {
   if (S.isBusy) return;
@@ -1309,7 +2283,10 @@ async function togglePinSetting() {
     if (!r.ok || !d.ok) throw new Error(d.error || '设置失败');
     S.requirePin = !!d.requirePin;
     S.securityPin = d.pin || '';
+    S.trustedClients = Array.isArray(d.trustedClients) ? d.trustedClients : S.trustedClients;
     renderSecurityCard();
+    saveUiSnapshotPatch('requirePin', !!S.requirePin);
+    saveUiSnapshotPatch('security', { requirePin: !!S.requirePin, trustedClients: S.trustedClients });
     toast(S.requirePin ? `已开启验证码保护（${S.securityPin}）` : '已关闭验证码保护', 'ok');
     refreshStatus();
   } catch (e) {
@@ -1334,7 +2311,10 @@ async function rotateSecurityPin() {
     if (!r.ok || !d.ok) throw new Error(d.error || '刷新失败');
     S.requirePin = !!d.requirePin;
     S.securityPin = d.pin || '';
+    S.trustedClients = Array.isArray(d.trustedClients) ? d.trustedClients : S.trustedClients;
     renderSecurityCard();
+    saveUiSnapshotPatch('requirePin', !!S.requirePin);
+    saveUiSnapshotPatch('security', { requirePin: !!S.requirePin, trustedClients: S.trustedClients });
     toast('已生成新验证码：' + S.securityPin, 'ok');
   } catch (e) {
     toast(e.message, 'err');
@@ -1346,11 +2326,44 @@ async function rotateSecurityPin() {
 
 /* Status Telemetry */
 let _statusReqInFlight = null;
-function refreshStatus() {
+let _statusFastRetryTimer = null;
+function clearStatusFastRetry() {
+  if (_statusFastRetryTimer) {
+    clearTimeout(_statusFastRetryTimer);
+    _statusFastRetryTimer = null;
+  }
+}
+let _statusEverOk = false;
+function connLog(msg) {
+  try { console.info('[LBConn] t=' + Math.round(performance.now()) + 'ms ' + msg); } catch (_) {}
+}
+connLog('page boot');
+async function probeHealthAlive(timeoutMs = 2500) {
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  try {
+    const r = await fetch('/api/health', {
+      cache: 'no-store',
+      signal: ctrl ? ctrl.signal : undefined
+    });
+    return !!r.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function refreshStatus(timeoutMs = 8000) {
+  if (S.restarting) return Promise.resolve();
   if (_statusReqInFlight) return _statusReqInFlight;
+  clearStatusFastRetry();
   _statusReqInFlight = (async () => {
+    let effTimeout = S.isBusy ? Math.max(timeoutMs, 12000) : timeoutMs;
+    if (!_statusEverOk) effTimeout = Math.max(effTimeout, 10000);
+    const _t0 = Date.now();
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+    const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), effTimeout) : null;
     try {
       const r = await fetch('/api/status?passive=1', {
         cache: 'no-store',
@@ -1362,24 +2375,91 @@ function refreshStatus() {
       }
       if (!r.ok) throw new Error('status error');
       const d = await r.json();
+      if (S.restarting) return;
+      _statusEverOk = true;
+      applyStatusData(d, false);
+      saveUiSnapshotPatch('requirePin', !!d.requirePin);
+      saveUiSnapshotPatch('status', compactStatusForSnap(d));
+    } catch (_e) {
+      connLog(`status FAIL err=${_e && (_e.name || _e.message)} took=${Date.now() - _t0}ms timeout=${effTimeout} online=${S.online} everOk=${_statusEverOk} streak=${S.statusFailStreak || 0} restarting=${!!S.restarting} busy=${!!S.isBusy}`);
+      if (S.restarting) return;
+      if (S.isBusy && S.online) {
+        return;
+      }
+      if (_e && _e.name === 'AbortError' && await probeHealthAlive(2500)) {
+        connLog('status timeout but /api/health ok; stay online');
+        S.statusFailStreak = 0;
+        return;
+      }
+      S.statusFailStreak = (S.statusFailStreak || 0) + 1;
+      // Freshly loaded page (e.g. right after update reload): be lenient while the service warms up.
+      const inGrace = S.online || !_statusEverOk;
+      const graceLimit = _statusEverOk ? 2 : 3;
+      if (inGrace && S.statusFailStreak < graceLimit) {
+        if (!document.hidden && !_statusFastRetryTimer) {
+          _statusFastRetryTimer = setTimeout(() => {
+            _statusFastRetryTimer = null;
+            if (!document.hidden && (S.online || !_statusEverOk) && S.statusFailStreak > 0) {
+              refreshStatus(8000);
+            }
+          }, 800);
+        }
+        return;
+      }
+      S.online = false;
+      syncOfflineLockUI(false);
+      connLog('-> OFFLINE (web refreshStatus)');
+      document.getElementById('connDot').classList.add('offline');
+      document.getElementById('connText').textContent = '离线';
+    } finally {
+      if (abortTimer) clearTimeout(abortTimer);
+      _statusReqInFlight = null;
+    }
+  })();
+  return _statusReqInFlight;
+}
+
+function applyStatusData(d, isSnapshot) {
+  if (!d) return;
+  connLog(`applyStatus snapshot=${!!isSnapshot} wasOnline=${S.online}`);
+  if (!isSnapshot) {
     const wasOffline = !S.online;
-    const prevRunning = isLegadoLocked();
     S.statusFailStreak = 0;
     S.online = true;
-    S.status = d;
-    S.requirePin = !!d.requirePin;
+    syncOfflineLockUI(true);
     document.getElementById('offlineBanner')?.classList.remove('is-open');
     if (wasOffline) {
       toast('已重新连接 Kindle', 'ok');
-      loadTabData(S.tab);
+      const now = Date.now();
+      if (now - (S._lastReconnectReloadAt || 0) > 15000) {
+        S._lastReconnectReloadAt = now;
+        if (S.tab === 3) {
+          const curMgmt = typeof normalizeMgmtTab === 'function' ? normalizeMgmtTab(S.mgmtTab) : (S.mgmtTab || 'wallpaper');
+          if (curMgmt === 'wallpaper') loadWallpapers();
+          else if (curMgmt === 'files' && typeof loadFilesDir === 'function') loadFilesDir(S.filesPath || '', false);
+          else loadTabData(3);
+        } else {
+          loadTabData(S.tab);
+        }
+      }
     }
+  }
+  S.status = d;
+  if (typeof d.requirePin === 'boolean') S.requirePin = d.requirePin;
 
     const dot = document.getElementById('connDot');
     dot.classList.remove('offline', 'warn');
-    document.getElementById('connText').textContent = d.mode === 'daemon' ? '常驻在线' : `${Math.max(1, Math.ceil((d.idleRemainingSec||0)/60))}m`;
+    const connBtn = document.getElementById('connBtn');
+    const devLabel = getTopbarDeviceLabel(d);
+    document.getElementById('connText').textContent = devLabel;
+    if (connBtn) {
+      const modeTip = d.mode === 'daemon' ? '常驻在线' : `约 ${Math.max(1, Math.ceil((d.idleRemainingSec || 0) / 60))} 分钟后休眠`;
+      connBtn.title = `${d.deviceAlias || d.model || d.deviceName || 'Kindle'} · ${modeTip}`;
+    }
 
     // On-demand banners
-    document.getElementById('runningAlert').style.display = d.legadoRunning ? 'flex' : 'none';
+    const runningAlert = document.getElementById('runningAlert');
+    if (runningAlert) runningAlert.style.display = d.legadoRunning ? 'flex' : 'none';
     const inboxCnt = d.inboxBooksCount || 0;
     const inboxAlert = document.getElementById('inboxAlert');
     if (inboxCnt > 0) {
@@ -1390,22 +2470,21 @@ function refreshStatus() {
     }
 
     // Hero Device Card
-    document.getElementById('devIconWrap').innerHTML = getKindleFamilySvg(d.modelFamily);
-    const modelBase = d.model || d.deviceName || 'Kindle';
-    document.getElementById('devModel').textContent = d.deviceAlias ? `${d.deviceAlias} · ${modelBase}` : modelBase;
-    const codeEl = document.getElementById('chipCode');
-    const codeParts = [];
-    if (d.modelCode) codeParts.push(d.modelCode);
-    if (d.serialTail) codeParts.push(d.serialTail);
-    if (codeParts.length > 0) {
-      codeEl.style.display = 'inline-flex';
-      codeEl.textContent = codeParts.join(' · ');
+    if (typeof renderHeroKindleIcon === 'function') {
+      renderHeroKindleIcon(d);
     } else {
-      codeEl.style.display = 'none';
+      document.getElementById('devIconWrap').innerHTML = getKindleFamilySvg(d.modelFamily);
     }
-    document.getElementById('chipFw').textContent = d.firmware || 'KindleOS';
+    const modelBase = d.model || d.deviceName || 'Kindle';
+    const alias = (d.deviceAlias || '').trim();
+    document.getElementById('devModel').textContent = alias || modelBase;
+    const codeEl = document.getElementById('chipCode');
+    if (codeEl) codeEl.style.display = 'none';
+    const chipFwEl = document.getElementById('chipFw');
+    if (chipFwEl) chipFwEl.textContent = d.firmware || 'KindleOS';
     const legadoVerText = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
-    document.getElementById('chipLegado').textContent = '开源阅读 ' + legadoVerText + (d.legadoRunning ? ' · 运行中' : '');
+    const chipLegEl = document.getElementById('chipLegado');
+    if (chipLegEl) chipLegEl.textContent = '开源阅读 ' + legadoVerText + (d.legadoRunning ? ' · 运行中' : '');
     document.getElementById('chipUptime').textContent = '已运行 ' + fmtUptime(d.uptimeSec);
 
     // Management tab versions
@@ -1421,7 +2500,6 @@ function refreshStatus() {
     const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
     document.getElementById('mBat').textContent = d.batteryLevel >= 0 ? (bat + '%') : '-';
     document.getElementById('mBatState').textContent = d.batteryStatus === 'Charging' ? '充电中' : '使用电池';
-    document.getElementById('mBatExtra').textContent = d.batteryTempC > 0 ? `${d.batteryTempC.toFixed(1)}°C` : '';
     const barBat = document.getElementById('barBat');
     barBat.style.width = bat + '%';
     if (d.batteryStatus === 'Charging') barBat.style.background = 'var(--ok)';
@@ -1435,7 +2513,7 @@ function refreshStatus() {
     document.getElementById('mSig').textContent = wifiSignalText(d.wifiSignalDbm);
     const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
     document.getElementById('barWifi').style.width = sigPct + '%';
-    document.getElementById('menuLanAddr').textContent = `${d.ip || location.hostname}:${d.port}`;
+    renderMenuPeers();
 
     // 3. Memory / Load
     const memUsed = Math.max(0, (d.memTotalBytes||0) - (d.memAvailBytes||0));
@@ -1452,13 +2530,6 @@ function refreshStatus() {
     document.getElementById('mDiskUsed').textContent = '已用 ' + fmtBytes(usedDisk);
     document.getElementById('mDiskTotal').textContent = '共 ' + fmtBytes(d.totalBytes);
     document.getElementById('barDisk').style.width = diskPct + '%';
-    const usageEl = document.getElementById('mLegadoUsage');
-    if (d.legadoUsageBytes > 0) {
-      usageEl.style.display = 'inline';
-      usageEl.textContent = '阅读 ' + fmtBytes(d.legadoUsageBytes);
-    } else {
-      usageEl.style.display = 'none';
-    }
 
     // Reading Time Card
     const rt = d.readingTime || {};
@@ -1489,14 +2560,16 @@ function refreshStatus() {
     if (shelfTabEl && !S.shelf.length && typeof d.shelfCount === 'number') {
       shelfTabEl.textContent = String(d.shelfCount);
     }
-    if (!S.readingStats || S.readingStatsSig !== rtSig) {
-      S.readingStatsSig = rtSig;
-      loadReadingStats(false);
-    }
-    const riSig = `${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}|${d.legadoRunning ? 1 : 0}`;
-    if (!S.readingImportStatus || S.readingImportSig !== riSig) {
-      S.readingImportSig = riSig;
-      if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
+    if (!isSnapshot) {
+      if (!S.readingStats || S.readingStatsSig !== rtSig) {
+        S.readingStatsSig = rtSig;
+        loadReadingStats(false);
+      }
+      const riSig = `${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}|${d.legadoRunning ? 1 : 0}`;
+      if (!S.readingImportStatus || S.readingImportSig !== riSig) {
+        S.readingImportSig = riSig;
+        if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
+      }
     }
 
     // Recent Book Strip
@@ -1504,6 +2577,7 @@ function refreshStatus() {
     const rbCard = document.getElementById('recentBookCard');
     const rbEmpty = document.getElementById('recentEmptyRow');
     const rbQuote = document.getElementById('recentQuote');
+    if (rbCard) rbCard.classList.remove('is-placeholder');
     if (rb && rb.id) {
       rbCard.style.display = 'flex';
       rbEmpty.style.display = 'none';
@@ -1556,7 +2630,11 @@ function refreshStatus() {
     // Service menu mode state
     const isDaemon = d.mode === 'daemon';
     document.getElementById('modeMenuLabel').textContent = '后台常驻';
-    document.getElementById('modeMenuBadge').textContent = isDaemon ? '已开' : '15分关';
+    const modeBadge = document.getElementById('modeMenuBadge');
+    if (modeBadge) {
+      modeBadge.textContent = isDaemon ? '已开' : '已关';
+      modeBadge.className = isDaemon ? 'chip sm ok' : 'chip sm';
+    }
 
     // Backups select (hidden when empty)
     const rbRow = document.getElementById('rollbackRow');
@@ -1585,25 +2663,6 @@ function refreshStatus() {
         if (banner) banner.style.display = 'none';
       }
     }
-  } catch {
-    S.statusFailStreak = (S.statusFailStreak || 0) + 1;
-    if (S.online && S.statusFailStreak < 2) {
-      return;
-    }
-    S.online = false;
-    document.getElementById('connDot').classList.add('offline');
-    document.getElementById('connText').textContent = '离线';
-    const banner = document.getElementById('offlineBanner');
-    if (banner) {
-      document.getElementById('offlineBannerText').textContent = '与 Kindle 连接已断开，设备可能已休眠或服务已自动关闭';
-      banner.classList.add('is-open');
-    }
-  } finally {
-    if (abortTimer) clearTimeout(abortTimer);
-    _statusReqInFlight = null;
-  }
-  })();
-  return _statusReqInFlight;
 }
 
 async function retryConnection() {
@@ -1683,6 +2742,7 @@ async function loadReadingStats(force) {
     if (!data || !data.ok) return;
     S.readingStats = data;
     renderReadingStatsCard();
+    saveUiSnapshotPatch('readingStats', compactReadingStatsForSnap(data));
   } catch {
   } finally {
     _statsReqLock = false;
@@ -1742,6 +2802,7 @@ function renderReadingStatsCard() {
 
   const noticeEl = document.getElementById('statsNotice');
   const richBody = document.getElementById('statsRichBody');
+  if (richBody) richBody.classList.remove('is-placeholder');
 
   if (!d.hasData || d.format === 'none') {
     noticeEl.style.display = 'flex';
@@ -1757,6 +2818,7 @@ function renderReadingStatsCard() {
   }
 
   noticeEl.style.display = 'none';
+  richBody.classList.remove('is-placeholder');
   richBody.style.display = 'flex';
 
   renderStatsBarChart(d);
@@ -2147,15 +3209,55 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
       });
     }
     let enteredParsing = false;
+    let settled = false;
+    let lastProgressAt = Date.now();
+    let stallTimer = null;
+    let stallErrMsg = '';
+    const cleanupWatch = () => {
+      if (stallTimer) {
+        clearInterval(stallTimer);
+        stallTimer = null;
+      }
+    };
     const enterParsing = () => {
       if (enteredParsing || !opts.parsingText) return;
       enteredParsing = true;
+      cleanupWatch();
+      if (typeof opts.onUploadDone === 'function') opts.onUploadDone();
       nameEl.textContent = opts.parsingText;
       pctEl.textContent = opts.parsingLabel || '解析中…';
       barEl.style.width = '100%';
       if (trackEl) trackEl.classList.add('is-indeterminate');
     };
+    if (typeof opts.onXhr === 'function') opts.onXhr(x);
+    if (opts.stallMs > 0) {
+      stallTimer = setInterval(async () => {
+        if (settled || enteredParsing) return;
+        if (Date.now() - lastProgressAt < opts.stallMs) return;
+        const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+        const t = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+        try {
+          const pr = await fetch('/api/status?passive=1', {
+            cache: 'no-store',
+            signal: ctrl ? ctrl.signal : undefined
+          });
+          if (!pr.ok) throw new Error('probe failed');
+          lastProgressAt = Date.now();
+          if (!settled && !enteredParsing) {
+            nameEl.textContent = '传输较慢，正在等待 Kindle 写入…';
+          }
+        } catch {
+          if (!settled && !enteredParsing) {
+            stallErrMsg = '连接已中断，Kindle 可能已休眠或断网，请唤醒设备后重试';
+            x.abort();
+          }
+        } finally {
+          if (t) clearTimeout(t);
+        }
+      }, 3000);
+    }
     x.upload.onprogress = (e) => {
+      lastProgressAt = Date.now();
       if (!e.lengthComputable) return;
       const p = Math.round(e.loaded * 100 / e.total);
       const sec = Math.max(0.2, (Date.now() - startT) / 1000);
@@ -2166,6 +3268,8 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
     };
     x.upload.onload = () => enterParsing();
     x.onload = () => {
+      settled = true;
+      cleanupWatch();
       if (trackEl) trackEl.classList.remove('is-indeterminate');
       if (!opts.keepOpen) {
         wrap._hideTimer = setTimeout(() => { wrap.classList.remove('is-open'); wrap._hideTimer = null; }, 350);
@@ -2177,10 +3281,28 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
       } catch { reject(new Error('响应解析失败')); }
     };
     x.onerror = () => {
+      settled = true;
+      cleanupWatch();
       if (trackEl) trackEl.classList.remove('is-indeterminate');
       if (wrap._hideTimer) { clearTimeout(wrap._hideTimer); wrap._hideTimer = null; }
       wrap.classList.remove('is-open');
-      reject(new Error('网络连接中断'));
+      reject(new Error(stallErrMsg || '网络连接中断'));
+    };
+    x.onabort = () => {
+      settled = true;
+      cleanupWatch();
+      if (trackEl) trackEl.classList.remove('is-indeterminate');
+      if (wrap._hideTimer) { clearTimeout(wrap._hideTimer); wrap._hideTimer = null; }
+      wrap.classList.remove('is-open');
+      reject(new Error(stallErrMsg || '已取消上传'));
+    };
+    x.ontimeout = () => {
+      settled = true;
+      cleanupWatch();
+      if (trackEl) trackEl.classList.remove('is-indeterminate');
+      if (wrap._hideTimer) { clearTimeout(wrap._hideTimer); wrap._hideTimer = null; }
+      wrap.classList.remove('is-open');
+      reject(new Error('请求超时，Kindle 可能已休眠或断网'));
     };
     x.send(fd);
   });
@@ -2281,7 +3403,10 @@ function renderShelf() {
   const q = (document.getElementById('shelfSearch').value || '').trim();
   const isFiltered = S.shelfFilter !== 'all' || !!S.shelfGroupId || q.length > 0;
   const tabCntEl = document.getElementById('shelfTabCount');
-  if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${S.shelf.length}`;
+  const displayTotal = (!isFiltered && typeof S.shelfSnapshotTotal === 'number' && S.shelfSnapshotTotal > S.shelf.length)
+    ? S.shelfSnapshotTotal
+    : S.shelf.length;
+  if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${displayTotal}`;
   grid.classList.remove('is-list');
   grid.classList.toggle('is-multi-mode', !!S.shelfMultiMode);
 
@@ -2662,6 +3787,7 @@ function buildShelfMezzHtml(b) {
   }
 
   const pinBadge = b.pinned ? '<span class="src-badge is-pinned">置顶</span>' : '';
+  const skipBadge = !b.isLocal && b.skipShelfRefresh ? '<span class="src-badge">免刷新</span>' : '';
   const unreadBadge = b.unreadChapters > 0 ? `<span class="src-badge is-unread">+${b.unreadChapters} 新章</span>` : '';
   const badgeHtml = `<span class="src-badge ${b.isLocal ? 'is-local' : 'is-online'}">${b.isLocal ? '本地' : '在线'}</span>`;
   const finMezzBadge = b.finished ? '<span class="src-badge is-finished">已读完</span>' : '';
@@ -2677,7 +3803,7 @@ function buildShelfMezzHtml(b) {
   const moreBtnHtml = `<button type="button" class="mezz-ic-btn" id="shelfMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfBookMoreMenu(event, '${esc(b.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg></button>`;
 
   return `<div class="mezz-eyebrow">
-      <div class="mezz-badges">${pinBadge}${unreadBadge}${badgeHtml}${finMezzBadge}${groupChips}${annBadge}</div>
+      <div class="mezz-badges">${pinBadge}${skipBadge}${unreadBadge}${badgeHtml}${finMezzBadge}${groupChips}${annBadge}</div>
       <div class="mezz-actions">${annBtnHtml}${pinBtnHtml}${grpBtnHtml}${moreBtnHtml}</div>
     </div>
     <div class="mezz-title">${esc(b.name || '-')}</div>
@@ -2865,7 +3991,7 @@ async function saveBookRename() {
   }
 }
 
-function drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode = 'center') {
+function drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode = 'center', preserveAlpha = false) {
   const sw = img.naturalWidth || img.width;
   const sh = img.naturalHeight || img.height;
   if (!sw || !sh) return false;
@@ -2873,8 +3999,12 @@ function drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode = 'center'
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, targetW, targetH);
+  if (preserveAlpha) {
+    ctx.clearRect(0, 0, targetW, targetH);
+  } else {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetW, targetH);
+  }
 
   const srcRatio = sw / sh;
   const dstRatio = targetW / targetH;
@@ -2915,6 +4045,49 @@ async function cropImageToBlob(file, targetW, targetH, quality = 0.9, mode = 'ce
     const canvas = document.createElement('canvas');
     if (!drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode)) return null;
     return await new Promise(res => canvas.toBlob(res, 'image/jpeg', quality));
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function detectImageAlpha(img) {
+  const sw = img.naturalWidth || img.width;
+  const sh = img.naturalHeight || img.height;
+  if (!sw || !sh) return false;
+  const scale = Math.min(1, 128 / Math.max(sw, sh));
+  const cw = Math.max(1, Math.round(sw * scale));
+  const ch = Math.max(1, Math.round(sh * scale));
+  const probe = document.createElement('canvas');
+  probe.width = cw;
+  probe.height = ch;
+  const ctx = probe.getContext('2d');
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.drawImage(img, 0, 0, cw, ch);
+  const data = ctx.getImageData(0, 0, cw, ch).data;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 250) return true;
+  }
+  return false;
+}
+
+async function cropWallpaperImage(file, targetW, targetH, quality = 0.9, mode = 'center') {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = reject;
+      img.src = url;
+    });
+    const isPngFile = /\.png$/i.test(file.name || '') || file.type === 'image/png';
+    const hasAlpha = isPngFile && detectImageAlpha(img);
+    const canvas = document.createElement('canvas');
+    if (!drawCroppedImageToCanvas(img, canvas, targetW, targetH, mode, hasAlpha)) return null;
+    const mime = hasAlpha ? 'image/png' : 'image/jpeg';
+    const blob = await new Promise(res => canvas.toBlob(res, mime, hasAlpha ? undefined : quality));
+    return blob ? { blob, isPng: hasAlpha } : null;
   } catch {
     return null;
   } finally {
@@ -3000,6 +4173,7 @@ async function loadBooks() {
   if (shelfResp) {
     if (shelfResp.status === 401) { showAuthGate(); return; }
     const sd = await shelfResp.json();
+    S.shelfSnapshotTotal = null;
     S.shelf = sd.items || [];
     S.shelfGroups = Array.isArray(sd.groups) ? sd.groups : [];
     S.shelfSupports040 = !!sd.supports040;
@@ -3011,6 +4185,12 @@ async function loadBooks() {
       S.shelfSelectedIds = S.shelfSelectedIds.filter(id => existingIds.has(id));
     }
     renderShelf();
+    saveUiSnapshotPatch('shelf', {
+      items: S.shelf.slice(0, 60).map(compactBookForSnap).filter(Boolean),
+      totalCount: S.shelf.length,
+      groups: S.shelfGroups,
+      supports040: S.shelfSupports040
+    });
     if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
   }
 
@@ -3320,7 +4500,11 @@ function updateSourceCountText() {
   const el = document.getElementById('srcListCount');
   if (el) el.textContent = S.sources.length ? `(${en}/${S.sources.length})` : '';
   const rowEl = document.getElementById('sourcesRowSummary');
-  if (rowEl) rowEl.textContent = S.sources.length ? `${en}/${S.sources.length} 启用` : '未导入';
+  if (rowEl) {
+    const label = S.sources.length ? `${en}/${S.sources.length} 启用` : '未导入';
+    rowEl.textContent = label;
+    saveUiSnapshotSummary('sources', label);
+  }
 }
 
 function openSourcesManageModal() {
@@ -3844,6 +5028,8 @@ async function runRemoteSelfUpdate() {
 
 function waitForSelfRestart(prevBootId, opts = {}) {
   stopPolling();
+  S.restarting = true;
+  connLog('waitForSelfRestart start');
   const prev = prevBootId || S.status?.bootId || '';
   const forceReload = !!opts.forceReload;
   const prevVersion = opts.prevVersion || S.status?.version || '';
@@ -3863,6 +5049,7 @@ function waitForSelfRestart(prevBootId, opts = {}) {
     tries++;
     if (tries > 60) {
       cancelled = true;
+      S.restarting = false;
       toast('重启耗时较长，请稍后手动刷新', 'warn');
       return;
     }
@@ -3894,6 +5081,7 @@ function waitForSelfRestart(prevBootId, opts = {}) {
             location.reload();
             return;
           }
+          S.restarting = false;
           S.online = true;
           await refreshStatus();
           startPolling();
@@ -3948,6 +5136,71 @@ function setLegadoUpdateNote(text, kind = '') {
   if (kind === 'ok') el.classList.add('is-ok');
   else if (kind === 'err') el.classList.add('is-err');
 }
+let _legadoUpdateXhr = null;
+function cancelLegadoUpdateUpload() {
+  if (_legadoUpdateXhr) {
+    try { _legadoUpdateXhr.abort(); } catch {}
+    _legadoUpdateXhr = null;
+  }
+}
+
+async function pollLegadoUpdateJob(jobId) {
+  const wrap = document.getElementById('upProgWrap');
+  const nameEl = document.getElementById('upProgName');
+  const pctEl = document.getElementById('upProgPct');
+  const barEl = document.getElementById('upProgBar');
+  const trackEl = document.getElementById('upProgTrack');
+  if (trackEl) trackEl.classList.remove('is-indeterminate');
+  if (wrap) wrap.classList.add('is-open');
+
+  let failStreak = 0;
+  while (true) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const t = ctrl ? setTimeout(() => ctrl.abort(), 4000) : null;
+    try {
+      const r = await fetch('/api/update/status', {
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      if (r.status === 401) { showAuthGate(); throw new Error('登录状态已过期，请重新验证'); }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || '查询更新进度失败');
+      failStreak = 0;
+      const job = d.job;
+      if (!job || (jobId && job.id !== jobId)) {
+        throw new Error('更新任务状态已重置，请查看当前版本');
+      }
+      if (nameEl && job.detail) nameEl.textContent = job.detail;
+      if (typeof job.progress === 'number') {
+        const pct = Math.max(0, Math.min(100, job.progress));
+        if (pctEl) pctEl.textContent = `${pct}%`;
+        if (barEl) barEl.style.width = `${pct}%`;
+      }
+      if (job.status === 'done') {
+        if (wrap) setTimeout(() => wrap.classList.remove('is-open'), 450);
+        return job.result || {};
+      }
+      if (job.status === 'error') {
+        if (wrap) wrap.classList.remove('is-open');
+        throw new Error(job.error || job.detail || '更新失败');
+      }
+    } catch (e) {
+      if (e && e.message && (e.message.includes('登录状态') || e.message.includes('更新任务') || e.message.includes('校验') || e.message.includes('缺少') || e.message.includes('正在运行') || e.message.includes('失败'))) {
+        if (wrap) wrap.classList.remove('is-open');
+        throw e;
+      }
+      failStreak++;
+      if (failStreak >= 3) {
+        if (wrap) wrap.classList.remove('is-open');
+        throw new Error('与 Kindle 失去连接（设备可能已休眠或断网），请唤醒 Kindle 后查看当前版本或重试');
+      }
+    } finally {
+      if (t) clearTimeout(t);
+    }
+    await new Promise(res => setTimeout(res, 900));
+  }
+}
+
 async function handleUpdateFile(files) {
   if (!files?.length || S.isBusy) return;
   if (isLegadoLocked()) {
@@ -3957,17 +5210,31 @@ async function handleUpdateFile(files) {
   }
   const fmtVer = (v) => (v && v !== 'none' && v !== 'unknown') ? ('v' + String(v).replace(/^v/i, '')) : v;
   const prevVer = (S.status?.legadoVersion || '').trim();
+  const cancelBtn = document.getElementById('upCancelBtn');
   setLegadoUpdateNote('');
   S.isBusy = true;
   S.legadoUpdating = true;
   syncRunningLockUI(isLegadoLocked());
   try {
     toast('正在上传安装包…');
-    const d = await xhrPost('/api/update', files[0], 'upProgWrap', 'upProgName', 'upProgPct', 'upProgBar', {
+    if (cancelBtn) cancelBtn.style.display = 'inline-flex';
+    const upRes = await xhrPost('/api/update?async=1', files[0], 'upProgWrap', 'upProgName', 'upProgPct', 'upProgBar', {
       trackId: 'upProgTrack',
-      parsingText: '正在解压校验并替换安装…',
-      parsingLabel: '安装中…'
+      keepOpen: true,
+      stallMs: 12000,
+      parsingText: '正在准备解压安装包…',
+      parsingLabel: '准备中…',
+      onXhr: (x) => { _legadoUpdateXhr = x; },
+      onUploadDone: () => {
+        _legadoUpdateXhr = null;
+        if (cancelBtn) cancelBtn.style.display = 'none';
+      }
     });
+    _legadoUpdateXhr = null;
+    if (cancelBtn) cancelBtn.style.display = 'none';
+    const d = (upRes && upRes.async && upRes.job)
+      ? await pollLegadoUpdateJob(upRes.job.id)
+      : upRes;
     const extraNote = Array.isArray(d.newTopDirs) && d.newTopDirs.length
       ? `（含自动同步新增目录：${d.newTopDirs.join('、')}）`
       : '';
@@ -3991,9 +5258,11 @@ async function handleUpdateFile(files) {
       }
     }
     const errMsg = e?.message || '更新失败';
-    toast(errMsg, 'err');
-    setLegadoUpdateNote('更新失败：' + errMsg, 'err');
+    toast(errMsg, errMsg === '已取消上传' ? 'warn' : 'err');
+    setLegadoUpdateNote((errMsg === '已取消上传' ? '' : '更新失败：') + errMsg, errMsg === '已取消上传' ? '' : 'err');
   } finally {
+    _legadoUpdateXhr = null;
+    if (cancelBtn) cancelBtn.style.display = 'none';
     S.legadoUpdating = false;
     S.isBusy = false;
     document.getElementById('upInput').value = '';
@@ -4008,7 +5277,10 @@ function confirmRollback() {
   }
   const bk = getCSelectValue('backupSelect');
   if (!bk) return;
-  openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。`, '确认回退', false, async () => {
+  const styleWarn = isLegadoVersion050Plus() && /(?:^|[^0-9])0\.[0-4]\./.test(bk)
+    ? '（若在 0.5.0 调整过独立上下边距或超大字号，回退后旧版将使用默认排版）'
+    : '';
+  openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。${styleWarn}`, '确认回退', false, async () => {
     if (S.isBusy) return;
     setLegadoUpdateNote('');
     S.isBusy = true;
@@ -4092,6 +5364,13 @@ async function loadWallpapers() {
   if (typeof renderWallpaperShowcase === 'function') {
     renderWallpaperShowcase(false);
   }
+  saveUiSnapshotPatch('wallpapers', {
+    items: S.wallpapers.slice(0, 24),
+    settings: S.wpSettings,
+    receiptAuto: S.wpReceiptAuto,
+    calendarAuto: S.wpCalendarAuto,
+    systemScreensaver: S.wpSystemScreensaver
+  });
 }
 
 function syncRunModePillFromStatus(d) {
@@ -4102,12 +5381,19 @@ function syncRunModePillFromStatus(d) {
     if (typeof d.idleRemainingSec === 'number') S.status.idleRemainingSec = d.idleRemainingSec;
   }
   const connText = document.getElementById('connText');
-  if (connText) {
-    connText.textContent = d.mode === 'daemon' ? '常驻在线' : `${Math.max(1, Math.ceil((d.idleRemainingSec || 0) / 60))}m`;
+  const connBtn = document.getElementById('connBtn');
+  if (connText && S.online && S.status) {
+    connText.textContent = getTopbarDeviceLabel(S.status);
+  }
+  if (connBtn && S.status) {
+    const modeTip = d.mode === 'daemon' ? '常驻在线' : `约 ${Math.max(1, Math.ceil((d.idleRemainingSec || 0) / 60))} 分钟后休眠`;
+    connBtn.title = `${S.status.deviceAlias || S.status.model || S.status.deviceName || 'Kindle'} · ${modeTip}`;
   }
   const badge = document.getElementById('modeMenuBadge');
   if (badge) {
-    badge.textContent = d.mode === 'daemon' ? '已开' : '15分关';
+    const isDaemon = d.mode === 'daemon';
+    badge.textContent = isDaemon ? '已开' : '已关';
+    badge.className = isDaemon ? 'chip sm ok' : 'chip sm';
   }
 }
 
@@ -4333,12 +5619,15 @@ async function confirmWallpaperUpload() {
       const disp = files.length > 1 ? `(${i + 1}/${files.length}) ${f.name}` : f.name;
       try {
         let uploadFile = f;
-        const blob = await cropImageToBlob(f, w, h, 0.90, mode);
-        if (blob) {
+        const cropped = await cropWallpaperImage(f, w, h, 0.90, mode);
+        if (cropped && cropped.blob) {
           const base = (f.name || 'wallpaper').replace(/\.[^.]+$/, '');
-          uploadFile = new File([blob], base + '.jpg', { type: 'image/jpeg' });
+          uploadFile = cropped.isPng
+            ? new File([cropped.blob], base + '.png', { type: 'image/png' })
+            : new File([cropped.blob], base + '.jpg', { type: 'image/jpeg' });
         }
-        const upRes = await xhrPost('/api/wallpapers', uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar', { displayName: disp });
+        const uploadUrl = files.length > 1 ? '/api/wallpapers?batch=1' : '/api/wallpapers';
+        const upRes = await xhrPost(uploadUrl, uploadFile, 'wpProgWrap', 'wpProgName', 'wpProgPct', 'wpProgBar', { displayName: disp });
         if (upRes && upRes.fileName) lastUploadedName = upRes.fileName;
         okCount++;
       } catch {
@@ -4486,7 +5775,11 @@ async function loadFonts() {
   const fc = document.getElementById('fontCount');
   if (fc) fc.textContent = S.fonts.length + ' 个';
   const frs = document.getElementById('fontsRowSummary');
-  if (frs) frs.textContent = S.fonts.length ? (S.fonts.length + ' 套') : '暂无';
+  if (frs) {
+    const label = S.fonts.length ? (S.fonts.length + ' 套') : '暂无';
+    frs.textContent = label;
+    saveUiSnapshotSummary('fonts', label);
+  }
   renderFontsList();
 }
 function openFontsModal() {
@@ -4530,6 +5823,13 @@ function isLegadoVersion040Plus() {
   if (p[0] !== 0) return p[0] > 0;
   return p[1] >= 4;
 }
+function isLegadoVersion050Plus() {
+  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
+  const p = v.split('.').map(n => parseInt(n, 10));
+  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
+  if (p[0] !== 0) return p[0] > 0;
+  return p[1] >= 5;
+}
 
 function deleteFont(idx) {
   const it = S.fonts[idx];
@@ -4570,6 +5870,7 @@ function canNativeSharePng(blob) {
 }
 
 async function captureKindleScreenshot() {
+  if (!S.online) return;
   if (_shotBusy) return;
   _shotBusy = true;
   openModal('screenshotModal');
@@ -4718,14 +6019,15 @@ function confirmShutdown() {
       }).catch(() => {});
       stopPolling();
       S.online = false;
+      syncOfflineLockUI(false);
       toast(enableAirplane ? 'LegadoBox 已关闭，并正在开启飞行模式' : 'LegadoBox 服务已关闭');
       document.getElementById('connDot').classList.add('offline');
       document.getElementById('connText').textContent = '已关闭';
       const banner = document.getElementById('offlineBanner');
       if (banner) {
         document.getElementById('offlineBannerText').textContent = enableAirplane
-          ? 'LegadoBox 服务已关闭并开启飞行模式，请在 Kindle 重新开启'
-          : 'LegadoBox 服务已关闭，请在 Kindle 重新开启';
+          ? '服务已关闭并开启飞行模式'
+          : '服务已关闭，请在 Kindle 重启';
         banner.classList.add('is-open');
       }
     },
@@ -4934,13 +6236,15 @@ window.addEventListener('resize', () => {
 
 /* Visibility-aware Polling (Battery Saver) */
 function startPolling() {
+  if (S.restarting) return;
   stopPolling();
   S.pollTimer = setInterval(() => {
     if (!document.hidden) refreshStatus();
-  }, 5000);
+  }, 12000);
 }
 function stopPolling() {
   if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = null; }
+  clearStatusFastRetry();
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
@@ -4953,6 +6257,9 @@ document.addEventListener('visibilitychange', () => {
 
 window.addEventListener('online', () => {
   if (S.authenticated) refreshStatus();
+});
+window.addEventListener('offline', () => {
+  if (S.authenticated && S.online) refreshStatus(2000);
 });
 
 setCSelectOptions('shelfPageSize', [
@@ -4971,11 +6278,71 @@ setCSelectOptions('srcPageSize', [
 initPinInputs();
 
 async function bootstrapApp() {
+  const params = new URLSearchParams(location.search || '');
+  const pairCode = (params.get('pair') || '').trim();
+  const handoffTicket = (params.get('ticket') || '').trim();
+  if (pairCode || handoffTicket) {
+    params.delete('pair');
+    params.delete('ticket');
+    const qs = params.toString();
+    const cleanUrl = location.pathname + (qs ? '?' + qs : '') + (location.hash || '');
+    try { history.replaceState(null, '', cleanUrl); } catch {}
+  }
+
+  let authErrHint = '';
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-  const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+  const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
   try {
+    const meta = getCompanionClientMeta();
+    const metaHeaders = getCompanionMetaHeaders();
+    if (pairCode) {
+      const pairBody = { code: pairCode };
+      if (meta.clientName) pairBody.clientName = meta.clientName;
+      if (meta.clientKey) pairBody.clientKey = meta.clientKey;
+      const pr = await fetch('/api/auth/pair', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, metaHeaders),
+        body: JSON.stringify(pairBody),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      const pd = await pr.json().catch(() => ({}));
+      if (pr.ok && pd.ok) {
+        notifyCompanionClientTokenBound(pd.clientToken);
+        hideAuthGate();
+        if (!hydrateUiSnapshot()) renderShelfPlaceholders();
+        applyInitialTab();
+        refreshStatus();
+        startPolling();
+        toast('已绑定此设备，后续免输验证码', 'ok');
+        return;
+      }
+      authErrHint = pd.error || '绑定码已失效，请输入 4 位验证码';
+    } else if (handoffTicket) {
+      const ticketBody = { ticket: handoffTicket, trustDevice: true };
+      if (meta.clientName) ticketBody.clientName = meta.clientName;
+      if (meta.clientKey) ticketBody.clientKey = meta.clientKey;
+      const tr = await fetch('/api/auth/ticket', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, metaHeaders),
+        body: JSON.stringify(ticketBody),
+        signal: ctrl ? ctrl.signal : undefined
+      });
+      const td = await tr.json().catch(() => ({}));
+      if (tr.ok && td.ok) {
+        notifyCompanionClientTokenBound(td.clientToken);
+        hideAuthGate();
+        if (!hydrateUiSnapshot()) renderShelfPlaceholders();
+        applyInitialTab();
+        refreshStatus();
+        startPolling();
+        return;
+      }
+      authErrHint = td.error || '跳转票据已失效，请输入 4 位验证码';
+    }
+
     const r = await fetch('/api/auth/status', {
       cache: 'no-store',
+      headers: metaHeaders,
       signal: ctrl ? ctrl.signal : undefined
     });
     const d = await r.json();
@@ -4983,18 +6350,38 @@ async function bootstrapApp() {
     S.authenticated = !!d.authenticated;
     if (S.requirePin && !S.authenticated) {
       showAuthGate(d.deviceName || '');
+      if (authErrHint) {
+        const errEl = document.getElementById('authGateErr');
+        if (errEl) errEl.textContent = authErrHint;
+      }
       return;
     }
   } catch {} finally {
     if (abortTimer) clearTimeout(abortTimer);
   }
   hideAuthGate();
+  if (!hydrateUiSnapshot()) renderShelfPlaceholders();
   applyInitialTab();
   refreshStatus();
   startPolling();
 }
 syncInitialTabVisual();
 bootstrapApp();
+(function initSnapshotPreHydrate() {
+  const run = () => {
+    const snap = readUiSnapshot();
+    if (snap && !snap.requirePin) {
+      hydrateUiSnapshot();
+    } else {
+      renderShelfPlaceholders();
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', run, { once: true });
+  } else {
+    run();
+  }
+})();
 
 /* LAN Sync & WebDav Config Linkage */
 function isLanSyncEnabled() {
@@ -5067,6 +6454,10 @@ async function loadSyncConfig() {
     if (!r.ok || !d.ok) return;
     S.syncCfg = d;
     renderSyncConfig();
+    saveUiSnapshotPatch('sync', {
+      lanSyncEnabled: isLanSyncEnabled(),
+      peers: (S.syncPeers || []).slice(0, 10)
+    });
   } catch {}
 }
 
@@ -5136,13 +6527,22 @@ async function toggleLanSync() {
 async function loadSyncPeers(showToast) {
   const btn = document.getElementById('syncScanBtn');
   if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
+  S.syncPeersScanning = true;
+  renderMenuPeers();
   try {
     const r = await fetch('/api/sync/peers', { cache: 'no-store' });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '扫描失败');
     S.syncPeers = d.peers || [];
+    S.syncPeersLoadedAt = Date.now();
+    S.syncPeersScannedOnce = true;
     renderSyncPeers();
+    renderMenuPeers();
+    saveUiSnapshotPatch('sync', {
+      lanSyncEnabled: isLanSyncEnabled(),
+      peers: (S.syncPeers || []).slice(0, 10)
+    });
     if (showToast) {
       const onlineCnt = S.syncPeers.filter(p => p.online).length;
       toast(onlineCnt > 0 ? `发现 ${onlineCnt} 台在线 Kindle` : '暂未发现其他在线 Kindle', onlineCnt > 0 ? 'ok' : '');
@@ -5150,7 +6550,107 @@ async function loadSyncPeers(showToast) {
   } catch (e) {
     if (showToast) toast(e.message, 'err');
   } finally {
+    S.syncPeersScanning = false;
     if (btn) { btn.disabled = false; btn.textContent = '扫描'; }
+    renderMenuPeers();
+  }
+}
+
+function renderMenuPeers() {
+  const wrap = document.getElementById('menuSwitchSec');
+  if (!wrap) return;
+  if (IS_COMPANION_APP) {
+    const cb = getCompanionBridge();
+    const sep = wrap.nextElementSibling;
+    if (cb && typeof cb.openDeviceSwitcher === 'function') {
+      wrap.style.display = '';
+      if (sep && sep.classList.contains('popover-sep')) sep.style.display = '';
+      wrap.innerHTML = `<button class="popover-item" type="button" onclick="closePopovers();window.LegadoCompanion.openDeviceSwitcher()">
+        <span class="popover-item-l">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="9" y1="18" x2="15" y2="18"/></svg>
+          <span>切换 Kindle</span>
+        </span>
+      </button>
+      <button class="popover-item" type="button" onclick="closePopovers();if(window.LegadoCompanion.openQrScanner)window.LegadoCompanion.openQrScanner()">
+        <span class="popover-item-l">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          <span>扫码绑定</span>
+        </span>
+      </button>`;
+      return;
+    }
+    wrap.style.display = 'none';
+    if (sep && sep.classList.contains('popover-sep')) sep.style.display = 'none';
+    return;
+  }
+  wrap.style.display = '';
+  const sep = wrap.nextElementSibling;
+  if (sep && sep.classList.contains('popover-sep')) sep.style.display = '';
+  const peers = S.syncPeers || [];
+  const curName = getMenuCurrentDeviceName(S.status);
+  if (peers.length === 0) {
+    const rightTag = S.syncPeersScanning
+      ? '<span class="menu-peer-tag">扫描中…</span>'
+      : (S.syncPeersScannedOnce ? '<span class="menu-peer-tag">仅本机</span>' : '');
+    wrap.innerHTML = `<button class="popover-item" type="button" ${S.syncPeersScanning ? 'disabled' : ''} onclick="event.stopPropagation();loadSyncPeers(true)">
+      <span class="popover-item-l">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        <span>${S.syncPeersScanning ? '正在扫描…' : '扫描其他 Kindle'}</span>
+      </span>
+      ${rightTag}
+    </button>`;
+    return;
+  }
+
+  const rowsHtml = [
+    `<div class="menu-peer-row is-current">
+      <span class="menu-peer-l">
+        <span class="menu-peer-dot is-on"></span>
+        <span class="menu-peer-name">${esc(curName)}</span>
+      </span>
+      <span class="menu-peer-tag">当前</span>
+    </div>`
+  ];
+  peers.forEach((p, idx) => {
+    const label = p.deviceAlias || p.deviceName || p.modelCode || p.ip;
+    if (p.online) {
+      rowsHtml.push(`<button class="menu-peer-row" type="button" onclick="switchToPeerByIndex(${idx})">
+        <span class="menu-peer-l">
+          <span class="menu-peer-dot is-on"></span>
+          <span class="menu-peer-name">${esc(label)}</span>
+        </span>
+        <span class="menu-peer-tag">${p.needsPin ? '需验证' : '切换'}</span>
+      </button>`);
+    } else {
+      rowsHtml.push(`<div class="menu-peer-row is-offline">
+        <span class="menu-peer-l">
+          <span class="menu-peer-dot"></span>
+          <span class="menu-peer-name">${esc(label)}</span>
+        </span>
+        <span class="menu-peer-tag">离线</span>
+      </div>`);
+    }
+  });
+
+  wrap.innerHTML = `<div class="menu-switch-head">
+      <span>切换 Kindle</span>
+      <button class="menu-switch-scan" type="button" title="刷新设备列表" ${S.syncPeersScanning ? 'disabled' : ''} onclick="event.stopPropagation();loadSyncPeers(true)">
+        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+      </button>
+    </div>
+    <div class="menu-switch-list">${rowsHtml.join('')}</div>${
+      peers.some(p => p.online)
+        ? `<button class="popover-item" type="button" onclick="closePopovers();openBatchUpdateModal()" style="margin-top:4px">
+            <span class="popover-item-l">
+              <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+              <span>批量更新多台 Kindle</span>
+            </span>
+          </button>`
+        : ''
+    }`;
+  const settingsBuBtn = document.getElementById('settingsBatchUpdateBtn');
+  if (settingsBuBtn) {
+    settingsBuBtn.style.display = (!IS_COMPANION_APP && peers.some(p => p.online)) ? '' : 'none';
   }
 }
 
@@ -5180,9 +6680,9 @@ function renderSyncPeers() {
 
     let actionHtml = '';
     if (p.online && p.needsPin) {
-      actionHtml = `<button class="btn btn-xs" type="button" onclick="openPairPeerModal(${idx})">输 PIN 同步</button>`;
+      actionHtml = `<button class="btn btn-soft btn-xs" type="button" onclick="switchToPeerByIndex(${idx})">管理</button><button class="btn btn-xs" type="button" onclick="openPairPeerModal(${idx},'sync')">输 PIN 同步</button>`;
     } else if (p.online) {
-      actionHtml = `<button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
+      actionHtml = `<button class="btn btn-soft btn-xs" type="button" onclick="switchToPeerByIndex(${idx})">管理</button><button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
     } else {
       actionHtml = `<span class="chip sm">离线</span><button class="btn btn-soft btn-xs" type="button" onclick="removeKnownPeer(${idx})">移除</button>`;
     }
@@ -5215,24 +6715,83 @@ async function removeKnownPeer(idx) {
   }
 }
 
-function openPairPeerModal(idx) {
+function switchToPeerByIndex(idx) {
   const p = S.syncPeers?.[idx];
   if (!p) return;
-  S.pairTarget = { deviceId: p.deviceId, ip: p.ip, port: p.port || 9527, name: p.deviceName };
-  document.getElementById('pairModalTitle').textContent = `验证并同步「${p.deviceName || p.ip}」`;
-  document.getElementById('pairModalDesc').textContent = `输入目标 Kindle 屏幕上显示的 4 位验证码（验证一次后后续免输）。`;
-  const inp = document.getElementById('pairPinInput');
-  inp.value = '';
+  document.getElementById('serviceMenu')?.classList.remove('is-open');
+  if (p.needsPin) {
+    openPairPeerModal(idx, 'switch');
+    return;
+  }
+  switchToPeer(p.deviceId, idx);
+}
+
+async function switchToPeer(deviceId, idx) {
+  const peers = S.syncPeers || [];
+  const peerIdx = typeof idx === 'number' ? idx : peers.findIndex(item => item.deviceId === deviceId);
+  const p = peers[peerIdx];
+  if (!p) return;
+  try {
+    const r = await fetch('/api/sync/peers/handoff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: p.deviceId, ip: p.ip, port: p.port || 9527 })
+    });
+    if (r.status === 401) {
+      const d = await r.json().catch(() => ({}));
+      if (d.needsPin) {
+        openPairPeerModal(peerIdx, 'switch');
+        return;
+      }
+      showAuthGate();
+      return;
+    }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '切换失败');
+    const preferMdns = location.hostname.endsWith('.local') && d.mdnsUrl;
+    const targetUrl = preferMdns ? d.mdnsUrl : (d.ipUrl || d.mdnsUrl);
+    if (!targetUrl) throw new Error('未获取到目标设备地址');
+    location.href = targetUrl;
+  } catch (e) {
+    toast(e.message, 'err');
+  }
+}
+
+function openPairPeerModal(idx, mode = 'sync') {
+  const p = S.syncPeers?.[idx];
+  if (!p) return;
+  S.pairModalMode = mode === 'switch' ? 'switch' : (mode === 'batch' ? 'batch' : 'sync');
+  S.pairTarget = { deviceId: p.deviceId, ip: p.ip, port: p.port || 9527, name: p.deviceName, idx };
+  const isSwitch = S.pairModalMode === 'switch';
+  const isBatch = S.pairModalMode === 'batch';
+  document.getElementById('pairModalTitle').textContent = `${isSwitch ? '验证并切换' : (isBatch ? '验证并允许批量更新' : '验证并同步')}「${p.deviceName || p.ip}」`;
+  document.getElementById('pairModalDesc').textContent = `输入目标 Kindle 屏幕上的 4 位验证码（验证一次后后续免输）。`;
+  const btn = document.getElementById('pairPinSubmitBtn');
+  if (btn) btn.textContent = isSwitch ? '验证并切换' : (isBatch ? '验证并保存' : '验证并同步');
+  clearPinInputsBy('pairPinBoxes');
+  const errEl = document.getElementById('pairPinErr');
+  if (errEl) errEl.textContent = '';
   openModal('pairPinModal');
-  setTimeout(() => inp.focus(), 80);
+  setTimeout(() => getPinDigitsBy('pairPinBoxes')[0]?.focus(), 80);
 }
 
 async function submitPairPeer() {
   if (!S.pairTarget) return;
-  const targetId = S.pairTarget.deviceId;
-  const pin = (document.getElementById('pairPinInput')?.value || '').trim();
   const btn = document.getElementById('pairPinSubmitBtn');
-  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+  if (btn && btn.disabled) return;
+  const targetId = S.pairTarget.deviceId;
+  const targetIdx = S.pairTarget.idx;
+  const isSwitch = S.pairModalMode === 'switch';
+  const isBatch = S.pairModalMode === 'batch';
+  const pin = getPinValueBy('pairPinBoxes');
+  const errEl = document.getElementById('pairPinErr');
+  if (!/^\d{4}$/.test(pin)) {
+    if (errEl) errEl.textContent = '请输入完整的 4 位数字验证码';
+    shakePinBoxesBy('pairPinBoxes');
+    return;
+  }
+  if (errEl) errEl.textContent = '';
+  if (btn) { btn.disabled = true; btn.textContent = isSwitch ? '切换中…' : (isBatch ? '验证中…' : '同步中…'); }
   try {
     const r = await fetch('/api/sync/peers/pair', {
       method: 'POST',
@@ -5247,11 +6806,30 @@ async function submitPairPeer() {
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '验证码错误');
     closeModal('pairPinModal');
-    await executeSyncRun([targetId], 'auto');
+    if (typeof targetIdx === 'number' && S.syncPeers?.[targetIdx]) {
+      S.syncPeers[targetIdx].needsPin = false;
+    }
+    if (isSwitch) {
+      await switchToPeer(targetId, targetIdx);
+    } else if (isBatch) {
+      S.batchUpdate.boxSelected[targetId] = true;
+      const p = S.syncPeers?.[targetIdx];
+      if (!p?.legadoRunning || S.batchUpdate.autoStopLegado) {
+        S.batchUpdate.legSelected[targetId] = true;
+      }
+      renderMenuPeers();
+      renderBatchUpdateModal();
+      toast('已配对，可参与批量更新', 'ok');
+    } else {
+      await executeSyncRun([targetId], 'auto');
+    }
   } catch (e) {
-    toast(e.message, 'err');
+    if (errEl) errEl.textContent = e.message || '验证码错误';
+    shakePinBoxesBy('pairPinBoxes');
+    clearPinInputsBy('pairPinBoxes');
+    setTimeout(() => getPinDigitsBy('pairPinBoxes')[0]?.focus(), 60);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '验证并同步'; }
+    if (btn) { btn.disabled = false; btn.textContent = isSwitch ? '验证并切换' : (isBatch ? '验证并保存' : '验证并同步'); }
   }
 }
 
@@ -5328,6 +6906,7 @@ async function loadWebdavConfig() {
     if (!r.ok || !d.ok) return;
     S.webdavCfg = d.config;
     renderWebdavConfig();
+    saveUiSnapshotPatch('webdav', { configured: !!(d.config && d.config.configured) });
   } catch {}
 }
 
@@ -5430,6 +7009,658 @@ function setMgmtTab(name, idx) {
 }
 
 function openMgmtTab(name) {
+  if (S.tab !== 3) {
+    S.mgmtTab = normalizeMgmtTab(name);
+    localStorage.setItem('kd_mgmt_tab', S.mgmtTab);
+    switchTab(3);
+    return;
+  }
   setMgmtTab(name);
-  if (S.tab !== 3) switchTab(3);
+}
+
+/* Full-Page Pull-To-Refresh (Reveals background spinner) */
+(function initPullToRefresh() {
+  const THRESHOLD = 66;
+  const HOLD_Y = 64;
+  const MAX_PULL = 112;
+  const CIRC = 56.55;
+
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+  let pulling = false;
+  let refreshing = false;
+  let pullY = 0;
+
+  function canStartPull(target) {
+    if (refreshing) return false;
+    if (document.documentElement.classList.contains('is-modal-open')) return false;
+    if (document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open')) {
+      return false;
+    }
+    let el = target && target.nodeType === 1 ? target : (target ? target.parentElement : null);
+    while (el && el !== document.body && el !== document.documentElement) {
+      if (el.scrollTop > 1 && el.scrollHeight > el.clientHeight + 1) {
+        return false;
+      }
+      el = el.parentElement;
+    }
+    if ((window.scrollY || document.documentElement.scrollTop || 0) > 1) return false;
+    return true;
+  }
+
+  function applyPullVisual(y, isRefreshingState) {
+    const shell = document.querySelector('.shell');
+    const bg = document.getElementById('ptrBg');
+    const arc = document.getElementById('ptrArc');
+    const txt = document.getElementById('ptrText');
+    if (!shell || !bg) return;
+    const doneState = bg.classList.contains('is-done');
+
+    shell.style.transform = y > 0.5 ? `translate3d(0, ${y.toFixed(1)}px, 0)` : '';
+    shell.classList.toggle('is-pulling', y > 0.5 && !isRefreshingState);
+    shell.classList.toggle('is-ptr-refreshing', !!isRefreshingState);
+
+    const progress = Math.max(0, Math.min(1, y / THRESHOLD));
+    bg.style.opacity = y > 2 ? String(Math.min(1, progress * 1.15)) : '0';
+    bg.classList.toggle('is-ready', !isRefreshingState && y >= THRESHOLD);
+    bg.classList.toggle('is-refreshing', !!isRefreshingState);
+
+    if (arc && !doneState) {
+      if (isRefreshingState) {
+        arc.style.strokeDashoffset = String((CIRC * 0.28).toFixed(2));
+      } else {
+        arc.style.strokeDashoffset = String((CIRC * (1 - progress * 0.85)).toFixed(2));
+      }
+    }
+    if (txt && !doneState) {
+      if (isRefreshingState) {
+        txt.textContent = '正在刷新…';
+      } else if (y >= THRESHOLD) {
+        txt.textContent = '松手刷新';
+      } else {
+        txt.textContent = '继续下拉刷新';
+      }
+    }
+  }
+
+  function springBack() {
+    const shell = document.querySelector('.shell');
+    const bg = document.getElementById('ptrBg');
+    if (!shell) return;
+    shell.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+    applyPullVisual(0, false);
+    if (bg) bg.style.opacity = '0';
+    setTimeout(() => {
+      shell.style.transition = '';
+    }, 300);
+  }
+
+  async function runRefreshAction() {
+    const startAt = Date.now();
+    const wasOnline = !!S.online;
+    try {
+      const tasks = [];
+      if (!S.online) {
+        tasks.push(retryConnection());
+      } else {
+        tasks.push(refreshStatus(3500));
+        if (S.authenticated) {
+          if (S.tab === 0) {
+            tasks.push(loadReadingStats(true));
+          } else if (S.tab === 1) {
+            tasks.push(loadBooks());
+            if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') {
+              tasks.push(loadAllNotesHub(true));
+            }
+          } else if (S.tab === 2) {
+            tasks.push(loadSources(false));
+          } else if (S.tab === 3) {
+            if (S.mgmtTab === 'files' && typeof loadFilesDir === 'function') {
+              tasks.push(loadFilesDir(S.filesPath || '', true));
+            } else if (S.mgmtTab === 'wallpaper') {
+              tasks.push(loadWallpapers());
+            } else {
+              loadTabData(3);
+            }
+          }
+        }
+      }
+      await Promise.race([
+        Promise.allSettled(tasks),
+        new Promise(r => setTimeout(r, 4200))
+      ]);
+    } catch (_) {
+    } finally {
+      const elapsed = Date.now() - startAt;
+      const wait = Math.max(0, 480 - elapsed);
+      setTimeout(() => {
+        const bg = document.getElementById('ptrBg');
+        const arc = document.getElementById('ptrArc');
+        const txt = document.getElementById('ptrText');
+        if (S.online) {
+          if (bg) { bg.classList.remove('is-refreshing'); bg.classList.add('is-done'); }
+          if (arc) arc.style.strokeDashoffset = '0';
+          if (txt) txt.textContent = '刷新成功';
+        } else {
+          if (txt) txt.textContent = '仍未连上 Kindle';
+        }
+        setTimeout(() => {
+          refreshing = false;
+          springBack();
+          setTimeout(() => { if (bg) bg.classList.remove('is-done'); }, 320);
+        }, 650);
+      }, wait);
+    }
+  }
+
+  document.addEventListener('touchstart', (e) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    if (!canStartPull(e.target)) {
+      tracking = false;
+      return;
+    }
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    tracking = true;
+    pulling = false;
+    pullY = 0;
+    const shell = document.querySelector('.shell');
+    if (shell) shell.style.transition = '';
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!tracking || refreshing || !e.touches || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+    if (!pulling) {
+      if (dy < 0 || Math.abs(dx) > Math.abs(dy)) {
+        tracking = false;
+        return;
+      }
+      if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+        if (!canStartPull(e.target)) {
+          tracking = false;
+          return;
+        }
+        pulling = true;
+      } else {
+        return;
+      }
+    }
+    e.preventDefault();
+    const effective = Math.max(0, dy - 8);
+    pullY = Math.min(MAX_PULL, effective * 0.48);
+    applyPullVisual(pullY, false);
+  }, { passive: false });
+
+  function finishTouch() {
+    if (!tracking) return;
+    tracking = false;
+    if (!pulling) return;
+    pulling = false;
+    if (pullY >= THRESHOLD) {
+      refreshing = true;
+      const shell = document.querySelector('.shell');
+      if (shell) shell.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+      applyPullVisual(HOLD_Y, true);
+      setTimeout(() => {
+        if (shell) shell.style.transition = '';
+      }, 260);
+      runRefreshAction();
+    } else {
+      springBack();
+    }
+  }
+
+  document.addEventListener('touchend', finishTouch, { passive: true });
+  document.addEventListener('touchcancel', finishTouch, { passive: true });
+})();
+
+/* Batch Update Modal (Multi-Kindle Host Relay) */
+function collectBatchDevices() {
+  const selfName = getMenuCurrentDeviceName(S.status);
+  const selfDev = {
+    isSelf: true,
+    deviceId: 'self',
+    name: selfName,
+    version: S.status?.version || '',
+    legadoVersion: S.status?.legadoVersion || '',
+    legadoRunning: !!(S.status?.legadoRunning),
+    needsPin: false,
+    peerIdx: -1,
+    ip: S.status?.ip || '',
+    port: S.status?.port || 9527
+  };
+  const out = [selfDev];
+  (S.syncPeers || []).forEach((p, idx) => {
+    if (!p || !p.online) return;
+    out.push({
+      isSelf: false,
+      deviceId: p.deviceId,
+      name: p.deviceAlias || p.deviceName || p.modelCode || p.ip,
+      version: p.version || '',
+      legadoVersion: p.legadoVersion || '',
+      legadoRunning: !!p.legadoRunning,
+      needsPin: !!p.needsPin,
+      peerIdx: idx,
+      ip: p.ip || '',
+      port: p.port || 9527
+    });
+  });
+  return out;
+}
+
+function openBatchUpdateModal() {
+  const bu = S.batchUpdate;
+  bu.rowStatus = {};
+  const devs = collectBatchDevices();
+  devs.forEach(d => {
+    if (bu.boxSelected[d.deviceId] === undefined) {
+      bu.boxSelected[d.deviceId] = !d.needsPin;
+    }
+    if (bu.legSelected[d.deviceId] === undefined) {
+      bu.legSelected[d.deviceId] = !d.needsPin && (!d.legadoRunning || bu.autoStopLegado);
+    }
+  });
+  openModal('batchUpdateModal');
+  renderBatchUpdateModal();
+  loadSyncPeers(false).then(() => {
+    if (document.getElementById('batchUpdateModal')?.classList.contains('is-open')) {
+      const freshDevs = collectBatchDevices();
+      freshDevs.forEach(d => {
+        if (bu.boxSelected[d.deviceId] === undefined) bu.boxSelected[d.deviceId] = !d.needsPin;
+        if (bu.legSelected[d.deviceId] === undefined) bu.legSelected[d.deviceId] = !d.needsPin && (!d.legadoRunning || bu.autoStopLegado);
+      });
+      renderBatchUpdateModal();
+    }
+  }).catch(() => {});
+  checkBatchBoxRelease(false);
+}
+
+function closeBatchUpdateModal() {
+  if (S.batchUpdate?.running) {
+    toast('批量更新进行中，请稍候', 'warn');
+    return;
+  }
+  closeModal('batchUpdateModal');
+}
+
+function toggleBatchChangelog() {
+  S.batchUpdate.changelogOpen = !S.batchUpdate.changelogOpen;
+  renderBatchUpdateModal();
+}
+
+async function checkBatchBoxRelease(force) {
+  const bu = S.batchUpdate;
+  if (bu.checking) return;
+  if (!force && bu.release) {
+    renderBatchUpdateModal();
+    return;
+  }
+  bu.checking = true;
+  renderBatchUpdateModal();
+  try {
+    const r = await fetch('/api/self-update/check', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || '检查更新失败');
+    bu.release = d;
+  } catch (e) {
+    if (force) toast(e.message || '检查更新失败', 'err');
+  } finally {
+    bu.checking = false;
+    renderBatchUpdateModal();
+  }
+}
+
+function toggleBatchAutoStop() {
+  const bu = S.batchUpdate;
+  if (bu.running) return;
+  bu.autoStopLegado = !bu.autoStopLegado;
+  if (!bu.autoStopLegado) {
+    collectBatchDevices().forEach(d => {
+      if (d.legadoRunning) bu.legSelected[d.deviceId] = false;
+    });
+  }
+  renderBatchUpdateModal();
+}
+
+function toggleBatchDevice(scope, devId) {
+  const bu = S.batchUpdate;
+  if (bu.running) return;
+  const devs = collectBatchDevices();
+  const d = devs.find(x => x.deviceId === devId);
+  if (!d) return;
+  if (d.needsPin) {
+    openPairPeerModal(d.peerIdx, 'batch');
+    return;
+  }
+  if (scope === 'box') {
+    bu.boxSelected[devId] = !bu.boxSelected[devId];
+  } else {
+    if (d.legadoRunning && !bu.autoStopLegado) {
+      toast('请先开启「自动停止运行中的开源阅读」', 'warn');
+      return;
+    }
+    bu.legSelected[devId] = !bu.legSelected[devId];
+  }
+  renderBatchUpdateModal();
+}
+
+function toggleBatchSelectAll(scope) {
+  const bu = S.batchUpdate;
+  if (bu.running) return;
+  const devs = collectBatchDevices();
+  if (scope === 'box') {
+    const eligible = devs.filter(d => !d.needsPin);
+    const allOn = eligible.length > 0 && eligible.every(d => !!bu.boxSelected[d.deviceId]);
+    eligible.forEach(d => { bu.boxSelected[d.deviceId] = !allOn; });
+  } else {
+    const eligible = devs.filter(d => !d.needsPin && (!d.legadoRunning || bu.autoStopLegado));
+    const allOn = eligible.length > 0 && eligible.every(d => !!bu.legSelected[d.deviceId]);
+    eligible.forEach(d => { bu.legSelected[d.deviceId] = !allOn; });
+  }
+  renderBatchUpdateModal();
+}
+
+function renderBatchUpdateModal() {
+  const modal = document.getElementById('batchUpdateModal');
+  if (!modal) return;
+  const bu = S.batchUpdate;
+  const devs = collectBatchDevices();
+
+  const badge = document.getElementById('buReleaseBadge');
+  const chToggle = document.getElementById('buChangelogToggle');
+  const chBody = document.getElementById('buChangelogBody');
+  if (badge) {
+    if (bu.checking) {
+      badge.textContent = '检查更新…';
+      badge.className = 'bu-badge';
+    } else if (bu.release?.latestVersion) {
+      badge.textContent = `最新 v${bu.release.latestVersion.replace(/^v/i, '')}`;
+      badge.className = bu.release.hasUpdate ? 'bu-badge is-info' : 'bu-badge is-ok';
+    } else {
+      badge.textContent = '未能获取版本';
+      badge.className = 'bu-badge is-warn';
+    }
+  }
+  const notes = (bu.release?.releaseNotes || '').trim();
+  if (chToggle && chBody) {
+    if (notes) {
+      chToggle.style.display = '';
+      chToggle.textContent = bu.changelogOpen ? '更新日志 ▴' : '更新日志 ▾';
+      chBody.style.display = bu.changelogOpen ? '' : 'none';
+      chBody.textContent = notes;
+    } else {
+      chToggle.style.display = 'none';
+      chBody.style.display = 'none';
+    }
+  }
+
+  const sw = document.getElementById('buAutoStopSwitch');
+  const hint = document.getElementById('buAutoStopHint');
+  if (sw) {
+    sw.classList.toggle('is-on', !!bu.autoStopLegado);
+    sw.setAttribute('aria-checked', bu.autoStopLegado ? 'true' : 'false');
+    sw.disabled = !!bu.running;
+  }
+  if (hint) {
+    hint.textContent = bu.autoStopLegado ? '已开启：推送前将先自动退出阅读' : '关闭时将自动跳过正在阅读的机器';
+  }
+
+  const checkSvg = '<svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+  const renderRows = (scope) => devs.map(d => {
+    const map = scope === 'box' ? bu.boxSelected : bu.legSelected;
+    const blockedRunning = scope === 'legado' && d.legadoRunning && !bu.autoStopLegado;
+    const disabled = d.needsPin || blockedRunning;
+    const selected = !disabled && !!map[d.deviceId];
+    const st = bu.rowStatus[`${scope}:${d.deviceId}`];
+    const verTxt = scope === 'box'
+      ? (d.version ? `v${d.version.replace(/^v/i, '')}` : '未知版本')
+      : (d.legadoVersion ? `v${d.legadoVersion.replace(/^v/i, '')}` : '未安装');
+
+    let rightHtml = '';
+    if (st) {
+      const cls = st.state === 'ok' ? 'is-ok' : (st.state === 'err' ? 'is-err' : (st.state === 'run' ? 'is-run' : ''));
+      rightHtml = `<span class="bu-status-tag ${cls}" title="${esc(st.text)}">${esc(st.text)}</span>`;
+    } else if (d.needsPin) {
+      rightHtml = `<button class="bu-chip-btn" type="button" onclick="event.stopPropagation();openPairPeerModal(${d.peerIdx},'batch')">去配对</button>`;
+    } else if (blockedRunning) {
+      rightHtml = `<span class="bu-status-tag">阅读中跳过</span>`;
+    }
+
+    return `<div class="bu-dev-row ${selected ? 'is-selected' : ''} ${disabled ? 'is-disabled' : ''}" onclick="toggleBatchDevice('${scope}','${esc(d.deviceId)}')">
+      <div class="bu-dev-l">
+        <span class="bu-check">${selected ? checkSvg : ''}</span>
+        <div class="bu-dev-meta">
+          <div class="bu-dev-name">${esc(d.name)}</div>
+          <div class="bu-dev-sub">
+            <span>${esc(verTxt)}</span>
+            ${d.isSelf ? '<span class="bu-badge">本机</span>' : ''}
+            ${scope === 'legado' && d.legadoRunning ? '<span class="bu-badge is-warn">阅读中</span>' : ''}
+            ${d.needsPin ? '<span class="bu-badge is-warn">需验证</span>' : ''}
+          </div>
+        </div>
+      </div>
+      <div class="bu-dev-r">${rightHtml}</div>
+    </div>`;
+  }).join('');
+
+  const boxListEl = document.getElementById('buBoxDevList');
+  const legListEl = document.getElementById('buLegDevList');
+  if (boxListEl) boxListEl.innerHTML = renderRows('box');
+  if (legListEl) legListEl.innerHTML = renderRows('legado');
+
+  const boxEligible = devs.filter(d => !d.needsPin);
+  const boxChecked = boxEligible.filter(d => !!bu.boxSelected[d.deviceId]);
+  const legEligible = devs.filter(d => !d.needsPin && (!d.legadoRunning || bu.autoStopLegado));
+  const legChecked = legEligible.filter(d => !!bu.legSelected[d.deviceId]);
+
+  const boxAllBtn = document.getElementById('buBoxSelectAllBtn');
+  if (boxAllBtn) {
+    boxAllBtn.textContent = (boxEligible.length > 0 && boxChecked.length === boxEligible.length) ? '取消全选' : '全选';
+    boxAllBtn.disabled = !!bu.running || boxEligible.length === 0;
+  }
+  const legAllBtn = document.getElementById('buLegSelectAllBtn');
+  if (legAllBtn) {
+    legAllBtn.textContent = (legEligible.length > 0 && legChecked.length === legEligible.length) ? '取消全选' : '全选';
+    legAllBtn.disabled = !!bu.running || legEligible.length === 0;
+  }
+  const recheckBtn = document.getElementById('buRecheckBtn');
+  if (recheckBtn) recheckBtn.disabled = !!bu.running || !!bu.checking;
+
+  const boxOnlineBtn = document.getElementById('buBoxOnlineBtn');
+  const boxLocalBtn = document.getElementById('buBoxLocalBtn');
+  const legLocalBtn = document.getElementById('buLegLocalBtn');
+  const closeBtn = document.getElementById('buCloseBtn');
+
+  if (boxOnlineBtn) {
+    boxOnlineBtn.disabled = !!bu.running || boxChecked.length === 0 || !bu.release?.downloadUrl;
+    boxOnlineBtn.textContent = boxChecked.length > 0 ? `在线更新 (${boxChecked.length} 台)` : '在线更新';
+  }
+  if (boxLocalBtn) boxLocalBtn.disabled = !!bu.running || boxChecked.length === 0;
+  if (legLocalBtn) {
+    legLocalBtn.disabled = !!bu.running || legChecked.length === 0;
+    legLocalBtn.textContent = legChecked.length > 0 ? `选择安装包并更新 (${legChecked.length} 台)` : '选择安装包并更新';
+  }
+  if (closeBtn) closeBtn.disabled = !!bu.running;
+}
+
+function stageBatchZipFile(file, scope) {
+  return new Promise((resolve, reject) => {
+    const wrap = document.getElementById(scope === 'box' ? 'buBoxProgWrap' : 'buLegProgWrap');
+    const nameEl = document.getElementById(scope === 'box' ? 'buBoxProgName' : 'buLegProgName');
+    const pctEl = document.getElementById(scope === 'box' ? 'buBoxProgPct' : 'buLegProgPct');
+    const barEl = document.getElementById(scope === 'box' ? 'buBoxProgBar' : 'buLegProgBar');
+    if (wrap) wrap.classList.add('is-open');
+    if (nameEl) nameEl.textContent = `正在上传 ${file.name} 到宿主…`;
+    if (pctEl) pctEl.textContent = '0%';
+    if (barEl) barEl.style.width = '0%';
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/batch-update/stage');
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.min(99, Math.round((ev.loaded * 100) / ev.total));
+        if (pctEl) pctEl.textContent = `${pct}%`;
+        if (barEl) barEl.style.width = `${pct}%`;
+      }
+    };
+    xhr.onload = () => {
+      if (wrap) wrap.classList.remove('is-open');
+      let d = {};
+      try { d = JSON.parse(xhr.responseText || '{}'); } catch {}
+      if (xhr.status === 401) {
+        showAuthGate();
+        reject(new Error('需要重新验证'));
+        return;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && d.ok && d.stageId) {
+        resolve(d.stageId);
+      } else {
+        reject(new Error(d.error || '上传安装包失败'));
+      }
+    };
+    xhr.onerror = () => {
+      if (wrap) wrap.classList.remove('is-open');
+      reject(new Error('上传安装包时网络断开'));
+    };
+    xhr.send(file);
+  });
+}
+
+function handleBatchBoxFile(files) {
+  const f = files && files[0];
+  if (!f) return;
+  if (!f.name.toLowerCase().endsWith('.zip')) {
+    toast('请选择 .zip 格式的 LegadoBox 安装包', 'warn');
+    return;
+  }
+  runBatchUpdateFlow('box_local', { file: f });
+}
+
+function handleBatchLegadoFile(files) {
+  const f = files && files[0];
+  if (!f) return;
+  if (!f.name.toLowerCase().endsWith('.zip')) {
+    toast('请选择 .zip 格式的开源阅读安装包', 'warn');
+    return;
+  }
+  runBatchUpdateFlow('legado_local', { file: f });
+}
+
+async function runBatchUpdateFlow(kind, opts = {}) {
+  const bu = S.batchUpdate;
+  if (bu.running) return;
+  const scope = kind === 'legado_local' ? 'legado' : 'box';
+  const devs = collectBatchDevices();
+  const selMap = scope === 'box' ? bu.boxSelected : bu.legSelected;
+  const selected = devs.filter(d => {
+    if (d.needsPin) return false;
+    if (scope === 'legado' && d.legadoRunning && !bu.autoStopLegado) return false;
+    return !!selMap[d.deviceId];
+  });
+  if (selected.length === 0) {
+    toast('请先选择至少一台设备', 'warn');
+    return;
+  }
+
+  const queue = selected.filter(d => !d.isSelf).concat(selected.filter(d => d.isSelf));
+  if (kind === 'box_remote' && !bu.release?.downloadUrl) {
+    toast('未获取到在线更新包地址，请先点重检', 'warn');
+    return;
+  }
+
+  bu.running = true;
+  queue.forEach(d => {
+    bu.rowStatus[`${scope}:${d.deviceId}`] = { state: 'wait', text: '排队中' };
+  });
+  renderBatchUpdateModal();
+
+  let stageId = '';
+  let okCount = 0;
+  let failCount = 0;
+  let selfRestarting = false;
+
+  try {
+    if (kind === 'box_local' || kind === 'legado_local') {
+      if (!opts.file) throw new Error('未选择安装包');
+      stageId = await stageBatchZipFile(opts.file, scope);
+    }
+
+    for (const d of queue) {
+      bu.rowStatus[`${scope}:${d.deviceId}`] = {
+        state: 'run',
+        text: kind === 'box_remote' ? '下载更新中…' : '推送更新中…'
+      };
+      renderBatchUpdateModal();
+
+      const payload = {
+        kind,
+        deviceId: d.deviceId,
+        ip: d.ip,
+        port: d.port,
+        stageId,
+        autoStopLegado: !!bu.autoStopLegado
+      };
+      if (kind === 'box_remote') {
+        payload.url = bu.release.downloadUrl;
+        payload.sha256 = bu.release.expectedSha256 || '';
+      }
+
+      try {
+        const r = await fetch('/api/batch-update/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (r.status === 401) {
+          showAuthGate();
+          throw new Error('会话已过期');
+        }
+        const res = await r.json().catch(() => ({}));
+        if (!r.ok || !res.ok) {
+          if (res.needsPin && d.peerIdx >= 0 && S.syncPeers?.[d.peerIdx]) {
+            S.syncPeers[d.peerIdx].needsPin = true;
+          }
+          throw new Error(res.error || `更新失败 (${r.status})`);
+        }
+        okCount++;
+        const doneText = d.isSelf && scope === 'box'
+          ? '已写入，重启中…'
+          : (res.newVersion ? `已更新 v${String(res.newVersion).replace(/^v/i, '')}` : '已完成');
+        bu.rowStatus[`${scope}:${d.deviceId}`] = { state: 'ok', text: doneText };
+        if (d.isSelf && scope === 'box') {
+          selfRestarting = true;
+        }
+      } catch (err) {
+        failCount++;
+        bu.rowStatus[`${scope}:${d.deviceId}`] = { state: 'err', text: err.message || '失败' };
+      }
+      renderBatchUpdateModal();
+    }
+
+    if (selfRestarting) {
+      toast(`批量更新完成（成功 ${okCount} 台${failCount ? `，失败 ${failCount} 台` : ''}），本机正在重启…`, failCount ? 'warn' : 'ok');
+      waitForSelfRestart(S.status?.bootId || '', { forceReload: true, prevVersion: S.status?.version || '' });
+    } else if (failCount === 0) {
+      toast(`已成功更新 ${okCount} 台 Kindle`, 'ok');
+    } else {
+      toast(`批量更新完成：成功 ${okCount} 台，失败 ${failCount} 台`, 'warn');
+    }
+  } catch (e) {
+    toast(e.message || '批量更新失败', 'err');
+  } finally {
+    if (stageId && !selfRestarting) {
+      fetch(`/api/batch-update/stage?stageId=${encodeURIComponent(stageId)}`, { method: 'DELETE' }).catch(() => {});
+    }
+    bu.running = false;
+    renderBatchUpdateModal();
+    if (!selfRestarting) {
+      refreshStatus();
+      loadSyncPeers(false).catch(() => {});
+    }
+  }
 }

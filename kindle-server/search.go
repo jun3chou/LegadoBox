@@ -646,7 +646,6 @@ func (a *App) handleSearchSources(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 
 	if guard := checkLiveSearchGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{

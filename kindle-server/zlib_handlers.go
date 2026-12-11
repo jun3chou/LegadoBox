@@ -63,7 +63,6 @@ func (a *App) handleZLibStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	cfg := a.getZLibConfig()
 	if r.URL.Query().Get("refresh") == "1" && strings.TrimSpace(cfg.RemixUserID) != "" && strings.TrimSpace(cfg.RemixUserKey) != "" && len(cfg.Domains) > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
@@ -442,7 +441,6 @@ func (a *App) handleZLibDownloaded(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 	page := 1
 	if p, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page"))); err == nil && p > 0 {
 		page = p

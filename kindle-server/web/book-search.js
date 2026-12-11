@@ -282,7 +282,7 @@ function enterDiscoverSearchView() {
   }
 }
 
-enterDiscoverSearchView();
+syncBookSearchRunningState();
 
 function syncBookSearchRunningState() {
   const alertEl = document.getElementById('searchRunningAlert');
@@ -344,6 +344,7 @@ function clearDiscoverQueryInput() {
 }
 
 function onDiscoverSearchGo() {
+  if (!S.online) return;
   if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
     if (typeof startZlibSearch === 'function') startZlibSearch(1, false);
   } else {

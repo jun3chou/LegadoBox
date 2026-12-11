@@ -327,3 +327,179 @@ func TestSystemScreensaverSkipsRerenderWhenUnchanged(t *testing.T) {
 		t.Fatalf("expected unchanged gen file %s, got %s", firstGenName, secondEntries[0].Name())
 	}
 }
+
+func TestWallpaperBatchUploadSkipsSyncAndPreservesOtherCache(t *testing.T) {
+	root := t.TempDir()
+	targetDir := filepath.Join(t.TempDir(), "blanket-screensaver")
+	workRoot := filepath.Join(t.TempDir(), "work-ss")
+	writeTestPNG(t, filepath.Join(targetDir, "bg_ss00.png"), 1072, 1448)
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevTarget := screensaverTargetDir
+	prevWork := screensaverWorkRoot
+	prevSup := screensaverSupportedFn
+	prevMounted := screensaverIsMountedFn
+	prevBind := screensaverBindMountFn
+	t.Cleanup(func() {
+		screensaverTargetDir = prevTarget
+		screensaverWorkRoot = prevWork
+		screensaverSupportedFn = prevSup
+		screensaverIsMountedFn = prevMounted
+		screensaverBindMountFn = prevBind
+	})
+
+	bindCalls := 0
+	screensaverTargetDir = targetDir
+	screensaverWorkRoot = workRoot
+	screensaverSupportedFn = func() bool { return true }
+	screensaverIsMountedFn = func(_ string) bool { return false }
+	screensaverBindMountFn = func(_, _ string) error {
+		bindCalls++
+		return nil
+	}
+
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
+		c.SystemScreensaver = &SystemScreensaverConfig{Enabled: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	shelfStamp := time.Now().Add(-2 * time.Second)
+	app.statusCacheMu.Lock()
+	app.statusCache.shelfAt = shelfStamp
+	app.statusCache.wpAt = shelfStamp
+	app.statusCacheMu.Unlock()
+
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	var jpgBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 100, 140))
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 80}); err != nil {
+		t.Fatal(err)
+	}
+	res := postMultipartFile(t, ts.URL+"/api/wallpapers?batch=1", "batch1.jpg", jpgBuf.Bytes())
+	if res["ok"] != true {
+		t.Fatalf("expected batch upload ok, got %+v", res)
+	}
+	if bindCalls != 0 {
+		t.Fatalf("expected batch=1 upload to skip screensaver sync, got bindCalls=%d", bindCalls)
+	}
+
+	app.statusCacheMu.Lock()
+	gotShelfAt := app.statusCache.shelfAt
+	gotWpAt := app.statusCache.wpAt
+	app.statusCacheMu.Unlock()
+	if !gotShelfAt.Equal(shelfStamp) {
+		t.Fatalf("expected shelfAt preserved on wallpaper upload, got %v want %v", gotShelfAt, shelfStamp)
+	}
+	if !gotWpAt.IsZero() {
+		t.Fatalf("expected wpAt invalidated on wallpaper upload, got %v", gotWpAt)
+	}
+
+	fileResp, err := http.Get(ts.URL + "/api/wallpapers/file?name=batch1.jpg&v=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileResp.Body.Close()
+	if cc := fileResp.Header.Get("Cache-Control"); cc != "private, max-age=86400" {
+		t.Fatalf("expected Cache-Control private, max-age=86400, got %q", cc)
+	}
+}
+
+func TestSystemScreensaverIncrementalImageCache(t *testing.T) {
+	root := t.TempDir()
+	targetDir := filepath.Join(t.TempDir(), "blanket-screensaver")
+	workRoot := filepath.Join(t.TempDir(), "work-ss")
+	for _, name := range []string{"bg_ss00.png", "bg_ss01.png", "bg_ss02.png"} {
+		writeTestPNG(t, filepath.Join(targetDir, name), 1072, 1448)
+	}
+	wpDir := filepath.Join(root, "kindle-legado", "inbox", "wallpapers")
+	writeTestJPEG(t, filepath.Join(wpDir, "a.jpg"), 800, 1000)
+	writeTestPNG(t, filepath.Join(wpDir, "b.png"), 800, 1000)
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	prevTarget := screensaverTargetDir
+	prevWork := screensaverWorkRoot
+	prevSup := screensaverSupportedFn
+	prevMounted := screensaverIsMountedFn
+	prevBind := screensaverBindMountFn
+	prevSize := screensaverScreenSizeFn
+	t.Cleanup(func() {
+		screensaverTargetDir = prevTarget
+		screensaverWorkRoot = prevWork
+		screensaverSupportedFn = prevSup
+		screensaverIsMountedFn = prevMounted
+		screensaverBindMountFn = prevBind
+		screensaverScreenSizeFn = prevSize
+	})
+
+	mounted := false
+	screensaverTargetDir = targetDir
+	screensaverWorkRoot = workRoot
+	screensaverSupportedFn = func() bool { return true }
+	screensaverScreenSizeFn = func() (int, int) { return 1072, 1448 }
+	screensaverIsMountedFn = func(_ string) bool { return mounted }
+	screensaverBindMountFn = func(_, _ string) error {
+		mounted = true
+		return nil
+	}
+
+	app := NewApp(root, 0, "manual", "KT6", time.Minute)
+	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
+		c.SystemScreensaver = &SystemScreensaverConfig{Enabled: true}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.syncSystemScreensaverMount(); err != nil {
+		t.Fatalf("first sync failed: %v", err)
+	}
+
+	imgsDir := filepath.Join(workRoot, "imgs")
+	firstModTimes := make(map[string]time.Time)
+	entries1, err := os.ReadDir(imgsDir)
+	if err != nil || len(entries1) != 2 {
+		t.Fatalf("expected 2 cached images, got %d err=%v", len(entries1), err)
+	}
+	for _, ent := range entries1 {
+		info, err := ent.Info()
+		if err != nil {
+			t.Fatal(err)
+		}
+		firstModTimes[ent.Name()] = info.ModTime()
+	}
+
+	time.Sleep(20 * time.Millisecond)
+	writeTestPNG(t, filepath.Join(wpDir, "c.png"), 800, 1000)
+	if err := app.syncSystemScreensaverMount(); err != nil {
+		t.Fatalf("second sync failed: %v", err)
+	}
+
+	entries2, err := os.ReadDir(imgsDir)
+	if err != nil || len(entries2) != 3 {
+		t.Fatalf("expected 3 cached images after adding c.png, got %d err=%v", len(entries2), err)
+	}
+	reused := 0
+	for _, ent := range entries2 {
+		if prevMod, ok := firstModTimes[ent.Name()]; ok {
+			info, err := ent.Info()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.ModTime().Equal(prevMod) {
+				t.Fatalf("expected cached image %s reused without re-render", ent.Name())
+			}
+			reused++
+		}
+	}
+	if reused != 2 {
+		t.Fatalf("expected 2 cached images reused, got %d", reused)
+	}
+}

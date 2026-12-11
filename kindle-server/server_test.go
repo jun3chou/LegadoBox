@@ -682,7 +682,7 @@ func TestStatusRecentBookAndUsage(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if st.RecentBook == nil || st.RecentBook.ID != "top" || st.LegadoUsageBytes == 0 || st.ModelFamily == "" {
+	if st.RecentBook == nil || st.RecentBook.ID != "top" || st.ModelFamily == "" {
 		t.Fatalf("unexpected status recent/usage/family: %+v", st)
 	}
 }

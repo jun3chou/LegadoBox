@@ -27,6 +27,7 @@ type KnownPeer struct {
 	ModelCode      string `json:"modelCode,omitempty"`
 	ModelFamily    string `json:"modelFamily,omitempty"`
 	SerialTail     string `json:"serialTail,omitempty"`
+	MdnsHost       string `json:"mdnsHost,omitempty"`
 	IP             string `json:"ip"`
 	Port           int    `json:"port"`
 	RequirePin     bool   `json:"requirePin,omitempty"`
@@ -101,16 +102,37 @@ type SystemScreensaverConfig struct {
 	LastSyncedTip string `json:"lastSyncedTip,omitempty"`
 }
 
+// TrustedClient persists an authenticated browser or companion app binding in config.json.
+type TrustedClient struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ClientKey    string `json:"clientKey,omitempty"`
+	TokenHash    string `json:"tokenHash"`
+	CreatedUnix  int64  `json:"createdUnix"`
+	LastSeenUnix int64  `json:"lastSeenUnix"`
+}
+
+// TrustedClientView is the sanitized client entry returned by security settings APIs.
+type TrustedClientView struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	CreatedUnix  int64  `json:"createdUnix"`
+	LastSeenUnix int64  `json:"lastSeenUnix"`
+	Current      bool   `json:"current,omitempty"`
+}
+
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
 	RequirePin          *bool                    `json:"requirePin,omitempty"`
 	RunMode             string                   `json:"runMode,omitempty"`
 	LanSyncEnabled      bool                     `json:"lanSyncEnabled,omitempty"`
+	AutoStartWithLegado bool                     `json:"autoStartWithLegado,omitempty"`
 	DeviceID            string                   `json:"deviceId,omitempty"`
 	DeviceAlias         string                   `json:"deviceAlias,omitempty"`
 	SavedExternalWebDav *SavedWebDavSnapshot     `json:"savedExternalWebDav,omitempty"`
 	TrustedPeers        map[string]string        `json:"trustedPeers,omitempty"`
 	KnownPeers          []KnownPeer              `json:"knownPeers,omitempty"`
+	TrustedClients      []TrustedClient          `json:"trustedClients,omitempty"`
 	ReceiptAuto         *ReceiptAutoConfig       `json:"receiptAuto,omitempty"`
 	CalendarAuto        *CalendarAutoConfig      `json:"calendarAuto,omitempty"`
 	SystemScreensaver   *SystemScreensaverConfig `json:"systemScreensaver,omitempty"`
@@ -148,6 +170,9 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 	}
 	if len(cfg.KnownPeers) > 0 {
 		cp.KnownPeers = append([]KnownPeer(nil), cfg.KnownPeers...)
+	}
+	if len(cfg.TrustedClients) > 0 {
+		cp.TrustedClients = append([]TrustedClient(nil), cfg.TrustedClients...)
 	}
 	if cfg.ReceiptAuto != nil {
 		ra := *cfg.ReceiptAuto
@@ -687,6 +712,9 @@ func (a *App) upsertKnownPeer(peer KnownPeer) error {
 			if peer.SerialTail == "" {
 				peer.SerialTail = prev.SerialTail
 			}
+			if peer.MdnsHost == "" {
+				peer.MdnsHost = prev.MdnsHost
+			}
 			if peer.IP == "" {
 				peer.IP = prev.IP
 			}
@@ -731,6 +759,256 @@ func (a *App) removeKnownPeer(deviceID string) error {
 		}
 		cfg.KnownPeers = kept
 		delete(cfg.TrustedPeers, deviceID)
+		return nil
+	})
+	return err
+}
+
+func generateClientAuthToken() string {
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("lb-client-%d", time.Now().UnixNano())))
+		return hex.EncodeToString(sum[:])
+	}
+	return hex.EncodeToString(buf[:])
+}
+
+func hashClientToken(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:])
+}
+
+func (a *App) createTrustedClient(name string) (TrustedClient, string, error) {
+	return a.upsertTrustedClient(name, "")
+}
+
+func (a *App) upsertTrustedClient(name, clientKey string) (TrustedClient, string, error) {
+	const maxTrustedClients = 32
+	cleanName := cleanShelfText(name)
+	if cleanName == "" {
+		cleanName = "已绑定设备"
+	}
+	if len([]rune(cleanName)) > 40 {
+		cleanName = string([]rune(cleanName)[:40])
+	}
+	cleanKey := strings.TrimSpace(clientKey)
+	if len(cleanKey) > 80 {
+		cleanKey = cleanKey[:80]
+	}
+
+	rawToken := generateClientAuthToken()
+	tokenHash := hashClientToken(rawToken)
+	now := time.Now().Unix()
+	var resultClient TrustedClient
+
+	if _, err := a.updateBoxConfig(func(cfg *BoxConfig) error {
+		clients := append([]TrustedClient(nil), cfg.TrustedClients...)
+		if cleanKey != "" {
+			matchedIdx := -1
+			filtered := make([]TrustedClient, 0, len(clients))
+			for _, tc := range clients {
+				if tc.ClientKey == cleanKey {
+					if matchedIdx == -1 {
+						tc.Name = cleanName
+						tc.TokenHash = tokenHash
+						tc.LastSeenUnix = now
+						if tc.CreatedUnix == 0 {
+							tc.CreatedUnix = now
+						}
+						if tc.ID == "" {
+							tc.ID = "cl-" + generatePeerToken()[:10]
+						}
+						matchedIdx = len(filtered)
+						filtered = append(filtered, tc)
+						resultClient = tc
+					}
+					continue
+				}
+				filtered = append(filtered, tc)
+			}
+			if matchedIdx >= 0 {
+				cfg.TrustedClients = filtered
+				return nil
+			}
+		}
+
+		resultClient = TrustedClient{
+			ID:           "cl-" + generatePeerToken()[:10],
+			Name:         cleanName,
+			ClientKey:    cleanKey,
+			TokenHash:    tokenHash,
+			CreatedUnix:  now,
+			LastSeenUnix: now,
+		}
+		clients = append(clients, resultClient)
+		if len(clients) > maxTrustedClients {
+			// Evict oldest LastSeenUnix entries while keeping newest.
+			for len(clients) > maxTrustedClients {
+				oldestIdx := 0
+				for i := 1; i < len(clients); i++ {
+					if clients[i].LastSeenUnix < clients[oldestIdx].LastSeenUnix {
+						oldestIdx = i
+					}
+				}
+				clients = append(clients[:oldestIdx], clients[oldestIdx+1:]...)
+			}
+		}
+		cfg.TrustedClients = clients
+		return nil
+	}); err != nil {
+		return TrustedClient{}, "", err
+	}
+	return resultClient, rawToken, nil
+}
+
+func (a *App) syncTrustedClientMeta(clientID, name, clientKey string) {
+	if strings.TrimSpace(clientID) == "" {
+		return
+	}
+	cleanName := cleanShelfText(name)
+	if len([]rune(cleanName)) > 40 {
+		cleanName = string([]rune(cleanName)[:40])
+	}
+	cleanKey := strings.TrimSpace(clientKey)
+	if len(cleanKey) > 80 {
+		cleanKey = cleanKey[:80]
+	}
+	if cleanName == "" && cleanKey == "" {
+		return
+	}
+
+	a.configMu.Lock()
+	var needUpdate bool
+	var found bool
+	for _, tc := range a.boxCfg.TrustedClients {
+		if tc.ID == clientID {
+			found = true
+			if (cleanName != "" && tc.Name != cleanName) || (cleanKey != "" && tc.ClientKey != cleanKey) {
+				needUpdate = true
+			}
+		} else if cleanKey != "" && tc.ClientKey == cleanKey {
+			needUpdate = true
+		}
+	}
+	a.configMu.Unlock()
+	if !found || !needUpdate {
+		return
+	}
+
+	_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
+		filtered := make([]TrustedClient, 0, len(cfg.TrustedClients))
+		for _, tc := range cfg.TrustedClients {
+			if tc.ID == clientID {
+				if cleanName != "" {
+					tc.Name = cleanName
+				}
+				if cleanKey != "" {
+					tc.ClientKey = cleanKey
+				}
+				filtered = append(filtered, tc)
+				continue
+			}
+			if cleanKey != "" && tc.ClientKey == cleanKey {
+				continue
+			}
+			filtered = append(filtered, tc)
+		}
+		cfg.TrustedClients = filtered
+		return nil
+	})
+}
+
+func (a *App) matchTrustedClient(rawToken string) (TrustedClient, bool) {
+	tok := strings.TrimSpace(rawToken)
+	if tok == "" {
+		return TrustedClient{}, false
+	}
+	tokHash := hashClientToken(tok)
+	now := time.Now().Unix()
+
+	var matched TrustedClient
+	var found bool
+	var needRefreshLastSeen bool
+
+	a.configMu.Lock()
+	for _, tc := range a.boxCfg.TrustedClients {
+		if tc.TokenHash != "" && len(tokHash) == len(tc.TokenHash) && subtle.ConstantTimeCompare([]byte(tokHash), []byte(tc.TokenHash)) == 1 {
+			matched = tc
+			found = true
+			if now-tc.LastSeenUnix >= 600 {
+				needRefreshLastSeen = true
+			}
+			break
+		}
+	}
+	a.configMu.Unlock()
+
+	if !found {
+		return TrustedClient{}, false
+	}
+	if needRefreshLastSeen {
+		_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
+			for i := range cfg.TrustedClients {
+				if cfg.TrustedClients[i].ID == matched.ID {
+					cfg.TrustedClients[i].LastSeenUnix = now
+					matched.LastSeenUnix = now
+					break
+				}
+			}
+			return nil
+		})
+	}
+	return matched, true
+}
+
+func (a *App) listTrustedClients(currentID string) []TrustedClientView {
+	a.configMu.Lock()
+	clients := append([]TrustedClient(nil), a.boxCfg.TrustedClients...)
+	a.configMu.Unlock()
+
+	// Sort newest LastSeenUnix first.
+	for i := 0; i < len(clients); i++ {
+		for j := i + 1; j < len(clients); j++ {
+			if clients[j].LastSeenUnix > clients[i].LastSeenUnix {
+				clients[i], clients[j] = clients[j], clients[i]
+			}
+		}
+	}
+
+	out := make([]TrustedClientView, 0, len(clients))
+	for _, tc := range clients {
+		out = append(out, TrustedClientView{
+			ID:           tc.ID,
+			Name:         tc.Name,
+			CreatedUnix:  tc.CreatedUnix,
+			LastSeenUnix: tc.LastSeenUnix,
+			Current:      currentID != "" && tc.ID == currentID,
+		})
+	}
+	return out
+}
+
+func (a *App) revokeTrustedClient(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	_, err := a.updateBoxConfig(func(cfg *BoxConfig) error {
+		kept := make([]TrustedClient, 0, len(cfg.TrustedClients))
+		for _, tc := range cfg.TrustedClients {
+			if tc.ID != id {
+				kept = append(kept, tc)
+			}
+		}
+		cfg.TrustedClients = kept
+		return nil
+	})
+	return err
+}
+
+func (a *App) revokeAllTrustedClients() error {
+	_, err := a.updateBoxConfig(func(cfg *BoxConfig) error {
+		cfg.TrustedClients = nil
 		return nil
 	})
 	return err

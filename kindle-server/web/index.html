@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default" id="metaStatusBar">
 <meta name="color-scheme" content="light dark" id="metaColorScheme">
@@ -25,6 +25,18 @@
     if(mc)mc.setAttribute('content',theme==='dark'?'dark':'only light');
     var ms=document.getElementById('metaStatusBar');
     if(ms)ms.setAttribute('content',theme==='dark'?'black-translucent':'default');
+    if(window.LegadoCompanion){
+      if(typeof window.LegadoCompanion.getSafeBottomDp==='function'){
+        var sb=Number(window.LegadoCompanion.getSafeBottomDp()||0);
+        if(sb>0)de.style.setProperty('--companion-safe-bottom',sb+'px');
+      }
+      if(typeof window.LegadoCompanion.syncTheme==='function'){
+        window.LegadoCompanion.syncTheme(theme);
+      }
+      if(typeof window.LegadoCompanion.notifyBridgeReady==='function'){
+        window.LegadoCompanion.notifyBridgeReady();
+      }
+    }
   }catch(_){}
   try{
     var tabs=['status','shelf','sources','manage'];
@@ -76,17 +88,27 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第3位">
       <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第4位">
     </div>
+    <label class="auth-trust-row">
+      <input type="checkbox" id="authTrustCheck" checked>
+      <span>信任此设备，后续免输验证码</span>
+    </label>
     <div class="auth-err" id="authGateErr"></div>
     <button class="btn" style="width:100%" id="authSubmitBtn" type="button" onclick="submitPinAuth()">进入 LegadoBox</button>
   </div>
 </div>
 
+<div class="ptr-bg" id="ptrBg" aria-hidden="true">
+  <svg class="ptr-ring" viewBox="0 0 24 24">
+    <circle class="ptr-track" cx="12" cy="12" r="9"/>
+    <circle class="ptr-arc" id="ptrArc" cx="12" cy="12" r="9"/>
+    <polyline class="ptr-check" points="8 12.5 11 15.5 16.5 9"/>
+  </svg>
+  <span class="ptr-text" id="ptrText">继续下拉刷新</span>
+</div>
+
 <div class="shell">
   <header class="topbar">
     <div class="brand">
-      <div class="brand-logo">
-        <svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg>
-      </div>
       <div class="brand-title">LegadoBox</div>
     </div>
 
@@ -141,17 +163,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
 
       <div class="popover" id="serviceMenu">
-        <button class="popover-addr" onclick="copyLanUrl()">
-          <span style="min-width:0">
-            <span class="popover-addr-label">局域网地址</span>
-            <span class="popover-addr-val" id="menuLanAddr">-</span>
-          </span>
-          <svg class="ic ic-sm" style="color:var(--muted)" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-        </button>
+        <div class="menu-switch-sec" id="menuSwitchSec"></div>
+        <div class="popover-sep"></div>
         <button class="popover-item" onclick="openQrModal()">
           <span class="popover-item-l">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM17 17h4v4h-4zM14 21h1M21 14v1"/></svg>
-            <span>访问二维码</span>
+            <span>扫码与地址</span>
           </span>
         </button>
         <button class="popover-item" id="modeMenuItem" onclick="toggleRunMode()">
@@ -160,6 +177,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <span id="modeMenuLabel">后台常驻</span>
           </span>
           <span class="chip sm" id="modeMenuBadge">-</span>
+        </button>
+        <button class="popover-item" id="legadoAutoStartItem" title="打开开源阅读时静默启动，非操作状态退出后 2 分钟自动关闭" onclick="toggleLegadoAutoStart()">
+          <span class="popover-item-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <span>随阅读启停</span>
+          </span>
+          <span class="chip sm" id="legadoAutoStartBadge">-</span>
         </button>
         <div class="popover-sep"></div>
         <button class="popover-item" onclick="confirmRestart()">
@@ -202,24 +226,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 
   <main class="views">
-    <div class="offline-banner" id="offlineBanner">
-      <div class="offline-banner-l">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="1" y1="1" x2="23" y2="23"/><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"/><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
-        <span id="offlineBannerText">与 Kindle 连接已断开，设备可能已休眠或服务已自动关闭</span>
-      </div>
-      <button class="btn btn-soft btn-xs" id="offlineRetryBtn" type="button" onclick="retryConnection()">立即重试</button>
-    </div>
 
     <!-- View 0: Status Dashboard -->
     <section class="view is-visible is-active" id="view0">
       <div class="stack">
-        <div class="alert-strip" id="runningAlert" style="display:none">
-          <div class="alert-strip-l">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            <span>开源阅读运行中，编辑与更新已锁定</span>
-          </div>
-          <button class="btn btn-soft btn-xs" id="runningAlertStopBtn" type="button" onclick="stopLegadoApp()">退出</button>
-        </div>
         <div class="alert-strip" id="inboxAlert" style="display:none">
           <div class="alert-strip-l">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
@@ -232,26 +242,20 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="card device-card">
           <div class="hero">
             <div class="hero-icon" id="devIconWrap"></div>
-            <div style="min-width:0;flex:1">
+            <div class="hero-meta">
               <div class="hero-name-row">
                 <div class="hero-name" id="devModel">Kindle</div>
-                <span class="chip sm" id="chipCode" style="display:none">-</span>
               </div>
               <div class="hero-uptime" id="chipUptime">已运行 -</div>
             </div>
-          </div>
-          <div class="hero-versions">
-            <span class="ver-pill is-fw" id="chipFw">-</span>
-            <button class="ver-pill is-legado" id="chipLegado" type="button" onclick="openMgmtTab('settings')">开源阅读 -</button>
-            <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="startLegadoApp()"></button>
+            <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="onHeroLegadoAction()"></button>
           </div>
 
           <div class="dev-metrics">
             <!-- 1. Battery -->
-            <div class="dev-metric">
+            <div class="dev-metric is-clickable" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
               <div class="dev-metric-head">
                 <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
-                <span class="metric-badge" id="mBatExtra"></span>
               </div>
               <div class="metric-val" id="mBat">-</div>
               <div class="metric-sub"><span id="mBatState">-</span></div>
@@ -259,7 +263,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
 
             <!-- 2. Wi-Fi -->
-            <div class="dev-metric">
+            <div class="dev-metric is-clickable" id="metricWifiCard" title="点击复制局域网访问地址" onclick="copyWifiLanUrl()">
               <div class="dev-metric-head">
                 <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
                 <span class="metric-badge" id="mSig"></span>
@@ -281,10 +285,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
 
             <!-- 4. Storage -->
-            <div class="dev-metric">
+            <div class="dev-metric is-clickable" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
               <div class="dev-metric-head">
                 <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>存储空间</span>
-                <span class="metric-badge" id="mLegadoUsage" style="display:none"></span>
               </div>
               <div class="metric-val" id="mFree">-</div>
               <div class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></div>
@@ -295,7 +298,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
         <!-- Card 2: Recent Book -->
         <div class="card reading-hub" id="readingHubCard">
-          <div class="recent-row" id="recentBookCard" style="display:none" onclick="openRecentInShelf()">
+          <div class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()">
             <div class="recent-thumb" id="recentThumb"></div>
             <div class="recent-info">
               <div class="recent-eyebrow">
@@ -305,9 +308,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="recent-name" id="recentName">-</div>
               <div class="recent-author" id="recentAuthor">-</div>
               <div class="recent-sub" id="recentSub">-</div>
-              <div class="bar" id="recentBarWrap" style="margin-top:7px;height:4px;display:none"><i id="recentBar" style="background:var(--ok)"></i></div>
+              <div class="bar" id="recentBarWrap" style="margin-top:7px;height:4px"><i id="recentBar" style="background:var(--ok)"></i></div>
             </div>
-            <svg class="ic ic-sm" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
           </div>
           <div class="recent-quote" id="recentQuote" style="display:none" onclick="openRecentInShelf()"></div>
           <div class="recent-empty" id="recentEmptyRow" style="display:none" onclick="switchTab(1)">
@@ -380,7 +382,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
           <div class="stats-notice" id="statsNotice" style="display:none"></div>
 
-          <div id="statsRichBody" style="display:none;flex-direction:column;gap:14px">
+          <div id="statsRichBody" class="is-placeholder" style="display:flex;flex-direction:column;gap:14px">
             <div class="stats-block">
               <div class="stats-block-head">
                 <span class="stats-block-title">阅读时长趋势</span>
@@ -393,8 +395,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </div>
               </div>
               <div class="chart-panel">
-                <div class="chart-readout" id="chartReadout"></div>
-                <div class="chart-bars" id="chartBars" onmouseleave="restoreStatsBarReadout()"></div>
+                <div class="chart-readout" id="chartReadout"><span>&nbsp;</span></div>
+                <div class="chart-bars" id="chartBars" onmouseleave="restoreStatsBarReadout()">
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:26%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:40%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:30%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:52%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:34%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:44%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                  <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:24%"></div></div><div class="chart-lbl">&nbsp;</div></div>
+                </div>
                 <div class="chart-books" id="chartBooks"></div>
               </div>
             </div>
@@ -408,7 +418,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <button type="button" onclick="switchStatsRankMode('total', 1)">全部</button>
                 </div>
               </div>
-              <div class="rank-list" id="statsRankList"></div>
+              <div class="rank-list" id="statsRankList">
+                <div class="rank-item is-skel"><span class="skel-line" style="width:52%"></span><span class="skel-line" style="width:30%"></span></div>
+                <div class="rank-item is-skel"><span class="skel-line" style="width:46%"></span><span class="skel-line" style="width:26%"></span></div>
+                <div class="rank-item is-skel"><span class="skel-line" style="width:58%"></span><span class="skel-line" style="width:28%"></span></div>
+              </div>
             </div>
           </div>
         </div>
@@ -439,6 +453,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   </button>
                   <button type="button" class="popover-item" id="shelfMoreRefreshItem" role="menuitem" onclick="closeShelfHeadMoreMenu();refreshAllShelfCatalog()">
                     <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span id="shelfMoreRefreshLbl">刷新在线书目录</span></span>
+                  </button>
+                  <button type="button" class="popover-item" id="shelfMoreAndroidBooksItem" role="menuitem" style="display:none" onclick="closeShelfHeadMoreMenu();openAndroidBooksModal()">
+                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M17 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg><span>手机 WebDAV 书库</span></span>
                   </button>
                 </div>
               </div>
@@ -737,7 +754,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
 
             <div class="wp-stage-wrap">
-              <div class="wp-stage" id="wpDeviceStage"></div>
+              <div class="wp-stage" id="wpDeviceStage"><div class="wp-stage-placeholder" aria-hidden="true"></div></div>
               <div class="wp-appearance-bar" id="wpAppearanceBar" style="display:none">
                 <div class="wp-swatch-list" id="wpSwatchList" role="radiogroup" aria-label="外壳颜色"></div>
                 <div class="wp-app-sep" id="wpAppearanceSep"></div>
@@ -797,7 +814,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="mgmt-pane stack" id="mgmtPane_files">
           <div class="card fm-card">
             <div class="fm-head">
-              <div class="fm-crumb" id="fmCrumb"></div>
+              <div class="fm-crumb" id="fmCrumb"><button type="button" class="fm-crumb-btn is-cur" title="/mnt/us" onclick="loadFilesDir('', true)"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
               <div class="fm-head-actions">
                 <button type="button" class="mini-btn primary" id="fmUploadBtn" title="上传" onclick="toggleFmUploadMenu(event)">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -992,7 +1009,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
           <!-- Group 3: System & Security -->
           <div class="settings-section">
-            <div class="settings-sec-title">系统与安全</div>
+            <div class="settings-sec-head">
+              <div class="settings-sec-title">系统与安全</div>
+              <button class="btn btn-soft btn-xs" id="settingsBatchUpdateBtn" type="button" style="display:none" onclick="openBatchUpdateModal()">批量更新多台</button>
+            </div>
             <div class="card settings-group">
               <div class="settings-item">
                 <div class="settings-row">
@@ -1017,7 +1037,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
                 <div class="settings-sub-area">
                   <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
-                    <div class="prog-meta"><span id="upProgName">正在上传…</span><span id="upProgPct">0%</span></div>
+                    <div class="prog-meta">
+                      <span id="upProgName">正在上传…</span>
+                      <span style="display:inline-flex;align-items:center;gap:8px">
+                        <span id="upProgPct">0%</span>
+                        <button type="button" class="btn btn-soft btn-xs" id="upCancelBtn" style="display:none;padding:2px 8px;min-height:22px" onclick="cancelLegadoUpdateUpload()">取消</button>
+                      </span>
+                    </div>
                     <div class="bar" id="upProgTrack" style="margin-top:0"><i id="upProgBar"></i></div>
                   </div>
                   <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
@@ -1094,6 +1120,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       <button class="btn btn-danger btn-xs" type="button" onclick="logoutPinSession()">锁定退出</button>
                     </div>
                   </div>
+                  <div class="sec-clients-wrap" id="secClientsWrap" style="display:none">
+                    <div class="sec-clients-head">
+                      <span class="sec-clients-title" id="secClientsTitle">已信任设备</span>
+                      <button class="btn btn-soft btn-xs" id="secClientsRevokeAllBtn" type="button" onclick="revokeAllTrustedClients()" style="display:none">全部移除</button>
+                    </div>
+                    <div class="sec-clients-list" id="secClientsList"></div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1104,12 +1137,82 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </main>
 </div>
 
+<!-- Batch Update Modal (Web / iOS Safari Multi-Kindle Relay) -->
+<div class="modal-backdrop" id="batchUpdateModal" onclick="if(event.target===this)closeBatchUpdateModal()">
+  <div class="modal-card bu-modal-card">
+    <div class="report-modal-head" style="margin-bottom:10px">
+      <h3 class="modal-title" style="margin:0">批量更新</h3>
+      <button class="icon-btn" id="buCloseBtn" type="button" title="关闭" onclick="closeBatchUpdateModal()" style="width:32px;height:32px;border-radius:10px">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="bu-scroll-body">
+      <!-- Section 1: LegadoBox -->
+      <div class="bu-section">
+        <div class="bu-sec-head">
+          <div class="bu-sec-title-wrap">
+            <span class="bu-sec-title">LegadoBox 服务</span>
+            <span class="bu-badge" id="buReleaseBadge">检查更新…</span>
+          </div>
+          <div class="bu-sec-acts">
+            <button class="bu-chip-btn" id="buBoxSelectAllBtn" type="button" onclick="toggleBatchSelectAll('box')">取消全选</button>
+            <button class="bu-chip-btn is-muted" id="buRecheckBtn" type="button" onclick="checkBatchBoxRelease(true)">重检</button>
+          </div>
+        </div>
+        <button class="bu-changelog-toggle" id="buChangelogToggle" type="button" style="display:none" onclick="toggleBatchChangelog()">更新日志 ▾</button>
+        <div class="bu-changelog-body" id="buChangelogBody" style="display:none"></div>
+        <div class="bu-dev-list" id="buBoxDevList"></div>
+        <div class="prog-wrap" id="buBoxProgWrap" style="margin-top:8px">
+          <div class="prog-meta"><span id="buBoxProgName">正在上传安装包…</span><span id="buBoxProgPct">0%</span></div>
+          <div class="bar" id="buBoxProgTrack" style="margin-top:0"><i id="buBoxProgBar"></i></div>
+        </div>
+        <button class="btn bu-primary-btn" id="buBoxOnlineBtn" type="button" onclick="runBatchUpdateFlow('box_remote')">在线更新</button>
+        <button class="bu-local-link" id="buBoxLocalBtn" type="button" onclick="document.getElementById('buBoxFileInput').click()">使用本地安装包更新</button>
+        <input type="file" id="buBoxFileInput" class="hidden" accept=".zip" onchange="handleBatchBoxFile(this.files); this.value=''">
+      </div>
+
+      <!-- Section 2: kindle-legado -->
+      <div class="bu-section">
+        <div class="bu-sec-head">
+          <div class="bu-sec-title-wrap">
+            <span class="bu-sec-title">开源阅读</span>
+            <span class="bu-badge">仅本地包</span>
+          </div>
+          <div class="bu-sec-acts">
+            <button class="bu-chip-btn" id="buLegSelectAllBtn" type="button" onclick="toggleBatchSelectAll('legado')">全选</button>
+          </div>
+        </div>
+        <div class="bu-stop-row" onclick="toggleBatchAutoStop()">
+          <div class="bu-stop-text">
+            <div class="bu-stop-title">更新前自动停止运行中的开源阅读</div>
+            <div class="bu-stop-hint" id="buAutoStopHint">关闭时将自动跳过正在阅读的机器</div>
+          </div>
+          <button class="switch" id="buAutoStopSwitch" type="button" role="switch" aria-checked="false" onclick="event.stopPropagation();toggleBatchAutoStop()"></button>
+        </div>
+        <div class="bu-dev-list" id="buLegDevList"></div>
+        <div class="prog-wrap" id="buLegProgWrap" style="margin-top:8px">
+          <div class="prog-meta"><span id="buLegProgName">正在上传安装包…</span><span id="buLegProgPct">0%</span></div>
+          <div class="bar" id="buLegProgTrack" style="margin-top:0"><i id="buLegProgBar"></i></div>
+        </div>
+        <button class="btn bu-primary-btn" id="buLegLocalBtn" type="button" onclick="document.getElementById('buLegFileInput').click()">选择安装包并更新</button>
+        <input type="file" id="buLegFileInput" class="hidden" accept=".zip" onchange="handleBatchLegadoFile(this.files); this.value=''">
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Pair Peer PIN Modal -->
 <div class="modal-backdrop" id="pairPinModal" onclick="if(event.target===this)closeModal('pairPinModal')">
   <div class="modal-card">
     <h3 class="modal-title" id="pairModalTitle">验证并同步</h3>
     <p class="modal-desc" id="pairModalDesc">输入目标 Kindle 屏幕上的 4 位验证码（验证一次后后续免输）。</p>
-    <input class="sync-input mono" id="pairPinInput" type="text" inputmode="numeric" maxlength="4" placeholder="4 位验证码" onkeydown="if(event.key==='Enter')submitPairPeer()" style="width:100%;text-align:center;font-size:16px;height:40px">
+    <div class="pin-boxes" id="pairPinBoxes">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="验证码第1位">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第2位">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第3位">
+      <input class="pin-digit" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="验证码第4位">
+    </div>
+    <div class="auth-err" id="pairPinErr"></div>
     <div class="modal-actions">
       <button class="btn btn-soft" type="button" onclick="closeModal('pairPinModal')">取消</button>
       <button class="btn" id="pairPinSubmitBtn" type="button" onclick="submitPairPeer()">验证并同步</button>
@@ -1142,10 +1245,28 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <!-- QR Modal -->
 <div class="modal-backdrop" id="qrModal" onclick="if(event.target===this)closeModal('qrModal')">
   <div class="modal-card">
-    <h3 class="modal-title">扫码访问 LegadoBox</h3>
-    <p class="modal-desc" id="qrUrlText">-</p>
-    <div id="qrPinChip" style="display:none;margin:-8px 0 12px"><span class="chip ok">当前验证码：<strong id="qrPinVal" style="letter-spacing:0.15em">-</strong></span></div>
+    <h3 class="modal-title">扫码与地址</h3>
     <img class="qr-img" id="qrModalImg" alt="QR">
+    <div id="qrPinChip" class="qr-pin-bar" style="display:none">
+      <span class="chip ok">验证码：<strong id="qrPinVal" style="letter-spacing:0.15em">-</strong></span>
+      <button class="btn btn-soft btn-xs" id="qrRefreshPairBtn" type="button" onclick="refreshQrPairCode()">刷新绑定码</button>
+    </div>
+    <div class="qr-addr-list">
+      <button class="popover-addr qr-addr-row" type="button" onclick="copyLanUrl()">
+        <span style="min-width:0;flex:1">
+          <span class="popover-addr-label">局域网地址</span>
+          <span class="popover-addr-val" id="qrUrlText">-</span>
+        </span>
+        <span class="qr-copy-tag">复制</span>
+      </button>
+      <button class="popover-addr qr-addr-row" id="qrMdnsRow" type="button" style="display:none" onclick="copyMdnsUrl()">
+        <span style="min-width:0;flex:1">
+          <span class="popover-addr-label">固定域名</span>
+          <span class="popover-addr-val" id="qrMdnsText">-</span>
+        </span>
+        <span class="qr-copy-tag">复制</span>
+      </button>
+    </div>
     <div class="modal-actions">
       <button class="btn btn-soft" onclick="showQrOnKindle()">Kindle 屏幕显示</button>
       <button class="btn" onclick="closeModal('qrModal')">关闭</button>
@@ -1802,10 +1923,31 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <div class="sync-box">
         <div class="dav-sub-title">导出 Kindle 在线书架给 Android</div>
         <div class="ex-row">
-          <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport()">生成导出文件</button>
+          <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport(false)">生成导出文件</button>
+          <button class="btn btn-soft btn-sm" id="exchangeExportAnnBtn" type="button" style="display:none" onclick="runExchangeExport(true)">导出书签和笔记</button>
           <div class="ex-dl-links" id="exchangeExportLinks"></div>
         </div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Android WebDAV Books Modal (0.5.0+) -->
+<div class="modal-backdrop" id="androidBooksModal" onclick="if(event.target===this)closeModal('androidBooksModal')">
+  <div class="modal-card settings-modal-card" style="max-width:520px">
+    <div class="modal-head">
+      <h3 class="modal-title fm-preview-title">手机 WebDAV 书库</h3>
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="btn btn-soft btn-xs" id="androidBooksUpBtn" onclick="androidBooksGoUp()" style="display:none">上级目录</button>
+        <button type="button" class="btn btn-soft btn-xs" id="androidBooksRefreshBtn" onclick="loadAndroidBooks(L040.androidBooksFolder || '')">刷新</button>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('androidBooksModal')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="settings-modal-body stack" style="gap:10px">
+      <div class="note" id="androidBooksPathBar" style="margin:0">/</div>
+      <div id="androidBooksList" style="max-height:54vh;overflow:auto;display:flex;flex-direction:column;gap:8px"></div>
     </div>
   </div>
 </div>
@@ -2343,6 +2485,40 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="modal-actions" style="margin-top:12px">
       <button class="btn btn-soft" type="button" onclick="closeZlibDetailModal()">关闭</button>
       <button class="btn" id="zlibDetailDlBtn" type="button" onclick="downloadFromZlibDetail()">下载</button>
+    </div>
+  </div>
+</div>
+
+<!-- Battery Trend Modal -->
+<div class="modal-backdrop" id="batteryTrendModal" onclick="if(event.target===this)closeModal('batteryTrendModal')">
+  <div class="modal-card settings-modal-card" style="max-width:480px">
+    <div class="modal-head">
+      <h3 class="modal-title fm-preview-title">电池与耗电</h3>
+      <div style="display:flex;align-items:center;gap:8px">
+        <div class="seg seg-2" id="batRangeSeg" style="min-width:146px">
+          <div class="seg-ind" id="batRangeInd"></div>
+          <button type="button" class="active" onclick="loadBatteryHistory('since_charge', 0)">上次充电</button>
+          <button type="button" onclick="loadBatteryHistory('24h', 1)">24 小时</button>
+        </div>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('batteryTrendModal')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="settings-modal-body stack" style="gap:10px">
+      <div class="bat-hero" id="batHeroBar">
+        <div class="bat-hero-l">
+          <strong class="bat-hero-pct" id="batHeroPct">-</strong>
+          <span class="chip sm" id="batHeroBadge">-</span>
+        </div>
+        <div class="bat-hero-r" id="batHeroSummary">-</div>
+      </div>
+      <div class="bat-chart-wrap" id="batChartWrap"></div>
+      <div class="bat-stats-grid" id="batStatsGrid">
+        <div class="bat-stat-cell"><span class="bat-stat-k">平均耗电</span><strong class="bat-stat-v" id="batStatDrain">-</strong></div>
+        <div class="bat-stat-cell"><span class="bat-stat-k" id="batStatMidLabel">距上次充电</span><strong class="bat-stat-v" id="batStatFull">-</strong></div>
+        <div class="bat-stat-cell"><span class="bat-stat-k">预估可用</span><strong class="bat-stat-v" id="batStatEst">-</strong></div>
+      </div>
     </div>
   </div>
 </div>

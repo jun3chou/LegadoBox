@@ -127,42 +127,8 @@ func platformMemAvailableBytes() (uint64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	var memAvail, memFree, buffers, cached uint64
-	var hasAvail, hasFallback bool
-	for _, line := range strings.Split(string(b), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		kb, err := strconv.ParseUint(fields[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch fields[0] {
-		case "MemAvailable:":
-			memAvail = kb * 1024
-			hasAvail = true
-		case "MemFree:":
-			memFree = kb * 1024
-			hasFallback = true
-		case "Buffers:":
-			buffers = kb * 1024
-			hasFallback = true
-		case "Cached:":
-			cached = kb * 1024
-			hasFallback = true
-		}
-	}
-	if hasAvail && memAvail > 0 {
-		return memAvail, true
-	}
-	if hasFallback {
-		sum := memFree + buffers + cached
-		if sum > 0 {
-			return sum, true
-		}
-	}
-	return 0, false
+	_, avail, ok := parseProcMeminfo(b)
+	return avail, ok
 }
 
 func isFlockHeld(lockPath string) bool {
@@ -279,6 +245,10 @@ func getStaticTelemetry() staticTelemetryInfo {
 	return staticTelemetryVal
 }
 
+func platformStaticModelCode() string {
+	return strings.TrimSpace(getStaticTelemetry().ModelCode)
+}
+
 func platformTelemetry() SystemTelemetry {
 	st := getStaticTelemetry()
 	t := SystemTelemetry{
@@ -312,22 +282,7 @@ func platformTelemetry() SystemTelemetry {
 	}
 
 	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) < 2 {
-				continue
-			}
-			valKb, err := strconv.ParseUint(fields[1], 10, 64)
-			if err != nil {
-				continue
-			}
-			switch fields[0] {
-			case "MemTotal:":
-				t.MemTotalBytes = valKb * 1024
-			case "MemAvailable:":
-				t.MemAvailBytes = valKb * 1024
-			}
-		}
+		t.MemTotalBytes, t.MemAvailBytes, _ = parseProcMeminfo(b)
 	}
 
 	readBatteryTelemetry(&t)
@@ -421,11 +376,7 @@ func readBatteryTelemetry(t *SystemTelemetry) {
 			}
 			if tempB, err := os.ReadFile(filepath.Join(base, "temp")); err == nil {
 				if v, err := strconv.Atoi(strings.TrimSpace(string(tempB))); err == nil {
-					if v > 100 || v < -100 {
-						t.BatteryTempC = float64(v) / 10.0
-					} else {
-						t.BatteryTempC = float64(v)
-					}
+					t.BatteryTempC = parseBatteryTempC(d.Name(), v)
 				}
 			}
 			if voltB, err := os.ReadFile(filepath.Join(base, "voltage_now")); err == nil {
@@ -489,8 +440,16 @@ func cachedWifiSsid() string {
 	return ssid
 }
 
+func platformBatteryTelemetry() SystemTelemetry {
+	t := SystemTelemetry{BatteryLevel: -1}
+	readBatteryTelemetry(&t)
+	return t
+}
+
 func readWifiTelemetry(t *SystemTelemetry) {
-	t.WifiSsid = cachedWifiSsid()
+	if strings.TrimSpace(t.IP) != "" {
+		t.WifiSsid = cachedWifiSsid()
+	}
 	if b, err := os.ReadFile("/proc/net/wireless"); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			if !strings.Contains(line, "wlan0") {
@@ -571,13 +530,13 @@ func platformWlanIP() string {
 						}
 					}
 				}
-				addrOut, _ := exec.Command("ip", "-4", "addr", "show", "dev", "wlan0").Output()
+				addrOut, _ := execOutputTimeout(2*time.Second, "ip", "-4", "addr", "show", "dev", "wlan0")
 				if len(bytes.TrimSpace(addrOut)) == 0 {
-					addrOut, _ = exec.Command("ip", "addr", "show", "dev", "wlan0").Output()
+					addrOut, _ = execOutputTimeout(2*time.Second, "ip", "addr", "show", "dev", "wlan0")
 				}
-				routeOut, _ := exec.Command("ip", "-4", "route", "show", "dev", "wlan0").Output()
+				routeOut, _ := execOutputTimeout(2*time.Second, "ip", "-4", "route", "show", "dev", "wlan0")
 				if len(bytes.TrimSpace(routeOut)) == 0 {
-					routeOut, _ = exec.Command("ip", "route", "show", "dev", "wlan0").Output()
+					routeOut, _ = execOutputTimeout(2*time.Second, "ip", "route", "show", "dev", "wlan0")
 				}
 				if best := pickPreferredWlanIP(wlanAddrs, runIP, string(addrOut), string(routeOut)); best != "" {
 					return best
@@ -585,7 +544,8 @@ func platformWlanIP() string {
 			}
 		}
 	}
-	if ifaces, err := net.Interfaces(); err == nil {
+	ifaces, ifacesErr := net.Interfaces()
+	if ifacesErr == nil {
 		var cands []string
 		for _, iface := range ifaces {
 			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
@@ -610,25 +570,29 @@ func platformWlanIP() string {
 		}
 	}
 
-	// Legacy kernel / BusyBox fallbacks (e.g. KPW1 Linux 2.6.31).
+	// Pure-syscall ioctl fallback (zero subprocesses).
 	if ip := ioctlWlanIPv4("wlan0"); ip != "" {
 		return ip
 	}
+	// Only fork legacy BusyBox/shell tools when netlink net.Interfaces() itself failed (e.g. KPW1 Linux 2.6.31).
+	if ifacesErr == nil {
+		return ""
+	}
 	for _, args := range [][]string{{"wlan0"}, {}} {
-		if out, err := exec.Command("ifconfig", args...).Output(); err == nil {
+		if out, err := execOutputTimeout(2*time.Second, "ifconfig", args...); err == nil {
 			if ip := parseIfconfigIPv4(string(out)); ip != "" {
 				return ip
 			}
 		}
 	}
 	for _, args := range [][]string{{"addr", "show", "dev", "wlan0"}, {"addr", "show"}} {
-		if out, err := exec.Command("ip", args...).Output(); err == nil {
+		if out, err := execOutputTimeout(2*time.Second, "ip", args...); err == nil {
 			if ip := parseIPAddrIPv4(string(out)); ip != "" {
 				return ip
 			}
 		}
 	}
-	if out, err := exec.Command("wpa_cli", "status").Output(); err == nil {
+	if out, err := execOutputTimeout(2*time.Second, "wpa_cli", "status"); err == nil {
 		if ip := parseWpaCliIPv4(string(out)); ip != "" {
 			return ip
 		}
@@ -2263,4 +2227,16 @@ func platformCaptureScreenshot() ([]byte, error) {
 		return nil, fmt.Errorf("编码截图 PNG 失败: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+func platformDeferSuspend(ms int) {
+	if ms <= 0 {
+		return
+	}
+	if _, err := exec.LookPath("lipc-set-prop"); err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "lipc-set-prop", "com.lab126.powerd", "deferSuspend", strconv.Itoa(ms)).Run()
 }

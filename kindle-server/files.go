@@ -512,7 +512,6 @@ func (a *App) handleFilesList(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 
 	cleanRel, absDir, err := resolveSafeFilePath(a.root, r.URL.Query().Get("path"))
 	if err != nil {
@@ -895,7 +894,6 @@ func (a *App) handleFilesPreview(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
 
 	cleanRel, absPath, err := resolveSafeFilePath(a.root, r.URL.Query().Get("path"))
 	if err != nil || cleanRel == "" {

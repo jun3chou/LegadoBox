@@ -54,6 +54,19 @@ func platformNativeDeviceName() string {
 	return ""
 }
 
+func platformDeferSuspend(_ int) {}
+
+func platformStaticModelCode() string { return "PW5" }
+
+func platformBatteryTelemetry() SystemTelemetry {
+	return SystemTelemetry{
+		BatteryLevel:     82,
+		BatteryStatus:    "Discharging",
+		BatteryTempC:     28.5,
+		BatteryVoltageMv: 3980,
+	}
+}
+
 func platformTelemetry() SystemTelemetry {
 	return SystemTelemetry{
 		Model:            "Kindle Paperwhite 5 (本地预览)",

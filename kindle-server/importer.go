@@ -266,6 +266,9 @@ func (a *App) watchInboxAutoCleanup() {
 		case <-a.shutdownCh:
 			return
 		case <-ticker.C:
+			if a.isDeviceSleeping() {
+				continue
+			}
 			a.mu.Lock()
 			daemon := a.mode == "daemon"
 			a.mu.Unlock()

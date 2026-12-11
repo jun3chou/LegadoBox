@@ -416,6 +416,9 @@ function applyShowcaseAppearanceVars(appearance) {
   const valEl = document.getElementById('wpSheenVal');
   if (slider) slider.value = String(sheenPct);
   if (valEl) valEl.textContent = `${sheenPct}%`;
+  if (typeof renderHeroKindleIcon === 'function' && typeof S !== 'undefined' && S && S.status) {
+    renderHeroKindleIcon(S.status);
+  }
 }
 
 function buildEinkScreenInnerMarkup() {
@@ -590,10 +593,11 @@ function buildShowcaseScreenState(tab) {
     }
     const ver = activeItem.modTime || activeItem.size || '';
     const src = '/api/wallpapers/file?name=' + encodeURIComponent(activeItem.name) + '&v=' + encodeURIComponent(ver);
+    const hasPng = /\.png$/i.test(activeItem.name || '');
     return {
       key: 'custom:' + activeItem.name + ':' + ver,
       preloadSrc: src,
-      html: `<img class="wp-eink-img is-mono" src="${src}" alt="${esc(activeItem.name)}">`
+      html: `<img class="wp-eink-img is-mono${hasPng ? ' is-png-overlay' : ''}" src="${src}" alt="${esc(activeItem.name)}">`
     };
   }
 
@@ -1278,6 +1282,9 @@ function renderWallpaperShowcase(animateFade) {
   renderCustomFilmstripDock(activeTab === 'custom');
   renderSystemScreensaverBar(activeTab);
   renderWallpaperManageModal();
+  if (typeof renderHeroKindleIcon === 'function' && typeof S !== 'undefined' && S && S.status) {
+    renderHeroKindleIcon(S.status);
+  }
 }
 
 const SYS_SS_TIP_DISMISSED_KEY = 'kd_sys_ss_cover_tip_dismissed';

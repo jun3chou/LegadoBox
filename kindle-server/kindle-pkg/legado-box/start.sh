@@ -7,12 +7,14 @@ TMP_BIN="/tmp/legado-box"
 BIN_SIG_FILE="/tmp/legado-box.bin.sig"
 QR_PNG="/tmp/legado-box-qr.png"
 PID_FILE="/tmp/legado-box.pid"
+START_LOCK_DIR="/tmp/legado-box.start.lock"
 QR_GUARD_PID_FILE="/tmp/legado-box-qr-guard.pid"
 LOG_FILE="/tmp/legado-box.log"
 RESTART_LOG="/tmp/legado-box-restart.log"
 CHAIN="LEGADO_BOX"
 HTTP_PORT=9527
 UDP_PORT=18950
+MDNS_PORT=5353
 
 stop_qr_guard() {
     if [ -f "$QR_GUARD_PID_FILE" ]; then
@@ -137,9 +139,13 @@ open_fw() {
             *"dpt:$UDP_PORT"*)
                 case "$chain_rules" in
                     *"spt:$UDP_PORT"*)
-                        input_rules=$(iptables -L INPUT -n 2>/dev/null || :)
-                        case "$input_rules" in
-                            *"$CHAIN"*) return 0 ;;
+                        case "$chain_rules" in
+                            *"dpt:$MDNS_PORT"*)
+                                first_input_rule=$(iptables -L INPUT -n 2>/dev/null | sed -n '3p' || :)
+                                case "$first_input_rule" in
+                                    "$CHAIN "*|"$CHAIN	"*) return 0 ;;
+                                esac
+                                ;;
                         esac
                         ;;
                 esac
@@ -152,6 +158,7 @@ open_fw() {
     iptables -A "$CHAIN" -p tcp --dport "$HTTP_PORT" -j ACCEPT
     iptables -A "$CHAIN" -p udp --dport "$UDP_PORT" -j ACCEPT
     iptables -A "$CHAIN" -p udp --sport "$UDP_PORT" -j ACCEPT
+    iptables -A "$CHAIN" -p udp --dport "$MDNS_PORT" -j ACCEPT
     iptables -I INPUT 1 -i wlan0 -j "$CHAIN" 2>/dev/null || :
 }
 
@@ -163,27 +170,60 @@ close_fw() {
     fi
 }
 
-is_running() {
-    if [ -f "$PID_FILE" ]; then
-        pid=$(cat "$PID_FILE" 2>/dev/null)
-        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
-        rm -f "$PID_FILE"
+write_pid_file() {
+    wp_pid="$1"
+    case "$wp_pid" in
+        *[!0-9]*|"") return 1 ;;
+    esac
+    tmp_pid="${PID_FILE}.${wp_pid}.tmp"
+    if printf '%s\n' "$wp_pid" >"$tmp_pid" 2>/dev/null && mv -f "$tmp_pid" "$PID_FILE" 2>/dev/null; then
+        return 0
     fi
+    rm -f "$tmp_pid" 2>/dev/null || :
     return 1
 }
 
-is_reader_active() {
-    [ -d /var/local/kindle-legado/runs/active ] && return 0
-    [ -e /var/local/kindle-legado/runs/active/session ] && return 0
-    [ -e /var/run/weread-session/pending ] && return 0
-    if command -v pidof >/dev/null 2>&1; then
-        pidof kindle-legado >/dev/null 2>&1 && return 0
-        pidof weread_ui >/dev/null 2>&1 && return 0
-        pidof reader.lua >/dev/null 2>&1 && return 0
+acquire_start_lock() {
+    lock_ticks=0
+    if usleep 1000 2>/dev/null; then
+        lock_max=50
+        lock_usleep=1
+    else
+        lock_max=5
+        lock_usleep=0
     fi
-    return 1
+    while ! mkdir "$START_LOCK_DIR" 2>/dev/null; do
+        if [ -f "$START_LOCK_DIR/pid" ]; then
+            holder=$(cat "$START_LOCK_DIR/pid" 2>/dev/null)
+            case "$holder" in
+                *[!0-9]*|"") ;;
+                *)
+                    if ! kill -0 "$holder" 2>/dev/null; then
+                        rm -rf "$START_LOCK_DIR" 2>/dev/null || :
+                        continue
+                    fi
+                    ;;
+            esac
+        fi
+        lock_ticks=$((lock_ticks + 1))
+        if [ "$lock_ticks" -ge "$lock_max" ]; then
+            rm -rf "$START_LOCK_DIR" 2>/dev/null || :
+            mkdir "$START_LOCK_DIR" 2>/dev/null || :
+            break
+        fi
+        if [ "$lock_usleep" = "1" ]; then
+            usleep 100000 2>/dev/null || sleep 1
+        else
+            sleep 1
+        fi
+    done
+    printf '%s\n' "$$" >"$START_LOCK_DIR/pid" 2>/dev/null || :
+}
+
+release_start_lock() {
+    if [ -f "$START_LOCK_DIR/pid" ] && [ "$(cat "$START_LOCK_DIR/pid" 2>/dev/null)" = "$$" ]; then
+        rm -rf "$START_LOCK_DIR" 2>/dev/null || :
+    fi
 }
 
 find_server_pids() {
@@ -236,6 +276,48 @@ find_server_pids() {
         esac
         echo "$p"
     done
+}
+
+is_running() {
+    if [ -f "$PID_FILE" ]; then
+        pid=$(cat "$PID_FILE" 2>/dev/null)
+        case "$pid" in
+            "")
+                # Do not delete an empty PID file that may be mid-write.
+                ;;
+            *[!0-9]*)
+                rm -f "$PID_FILE"
+                ;;
+            *)
+                if kill -0 "$pid" 2>/dev/null; then
+                    return 0
+                fi
+                rm -f "$PID_FILE"
+                ;;
+        esac
+    fi
+    for found_pid in $(find_server_pids); do
+        case "$found_pid" in
+            *[!0-9]*|"") continue ;;
+        esac
+        if kill -0 "$found_pid" 2>/dev/null; then
+            write_pid_file "$found_pid" || :
+            return 0
+        fi
+    done
+    return 1
+}
+
+is_reader_active() {
+    [ -d /var/local/kindle-legado/runs/active ] && return 0
+    [ -e /var/local/kindle-legado/runs/active/session ] && return 0
+    [ -e /var/run/weread-session/pending ] && return 0
+    if command -v pidof >/dev/null 2>&1; then
+        pidof kindle-legado >/dev/null 2>&1 && return 0
+        pidof weread_ui >/dev/null 2>&1 && return 0
+        pidof reader.lua >/dev/null 2>&1 && return 0
+    fi
+    return 1
 }
 
 bin_meta_sig() {
@@ -376,31 +458,55 @@ start_svc() {
     mode="$1"
     idle="$2"
     quiet="${3:-0}"
+    extra_flag="${4:-}"
+    acquire_start_lock
     if is_running; then
+        open_fw
         if [ "$quiet" != "1" ] && ! is_reader_active; then
             ip_addr=$(get_wlan_ip)
             show_qr "$ip_addr"
         fi
+        release_start_lock
         return 0
     fi
-    stage_tmp_bin || return 1
+    if ! stage_tmp_bin; then
+        release_start_lock
+        return 1
+    fi
     open_fw
 
     (
         trap '' HUP
-        "$TMP_BIN" --root /mnt/us --port "$HTTP_PORT" --discover-port "$UDP_PORT" --mode "$mode" --idle-timeout "$idle" >"$LOG_FILE" 2>&1 &
+        if [ -n "$extra_flag" ]; then
+            GOMEMLIMIT=40MiB GOGC=50 "$TMP_BIN" --root /mnt/us --port "$HTTP_PORT" --discover-port "$UDP_PORT" --mode "$mode" --idle-timeout "$idle" "$extra_flag" >"$LOG_FILE" 2>&1 &
+        else
+            GOMEMLIMIT=40MiB GOGC=50 "$TMP_BIN" --root /mnt/us --port "$HTTP_PORT" --discover-port "$UDP_PORT" --mode "$mode" --idle-timeout "$idle" >"$LOG_FILE" 2>&1 &
+        fi
         srv_pid=$!
-        echo "$srv_pid" >"$PID_FILE"
+        write_pid_file "$srv_pid" || :
         wait "$srv_pid"
         if [ "$(cat "$PID_FILE" 2>/dev/null)" = "$srv_pid" ]; then
             rm -f "$PID_FILE" "$QR_PNG"
-            close_fw
+            if [ -z "$(find_server_pids)" ]; then
+                close_fw
+            fi
         fi
     ) </dev/null >/dev/null 2>&1 &
 
     if [ "$quiet" = "1" ]; then
         start_ticks=0
-        while [ "$start_ticks" -lt 30 ] && ! is_running; do
+        while [ "$start_ticks" -lt 30 ]; do
+            if [ -f "$PID_FILE" ]; then
+                pid=$(cat "$PID_FILE" 2>/dev/null)
+                case "$pid" in
+                    *[!0-9]*|"") ;;
+                    *)
+                        if kill -0 "$pid" 2>/dev/null; then
+                            break
+                        fi
+                        ;;
+                esac
+            fi
             if usleep 100000 2>/dev/null; then
                 start_ticks=$((start_ticks + 1))
             else
@@ -431,18 +537,30 @@ start_svc() {
             eips 2 2 " LegadoBox start failed " 2>/dev/null || :
             eips 2 4 " Log: legado-box/last-error.log " 2>/dev/null || :
         fi
+        release_start_lock
         return 1
     fi
     if [ "$quiet" != "1" ] && ! is_reader_active; then
         ip_addr=$(get_wlan_ip)
         show_qr "$ip_addr"
     fi
+    release_start_lock
 }
 
 cmd="${1:-toggle}"
 case "$cmd" in
     start)
         start_svc "manual" "15m"
+        ;;
+    start-quiet)
+        if ! is_running; then
+            start_svc "manual" "15m" 1
+        fi
+        ;;
+    start-with-legado)
+        if ! is_running; then
+            start_svc "manual" "15m" 1 "--launched-by-legado"
+        fi
         ;;
     daemon)
         if is_running; then
@@ -484,6 +602,7 @@ case "$cmd" in
         ;;
     qr)
         if is_running; then
+            open_fw
             ip_addr=$(get_wlan_ip)
             show_qr "$ip_addr"
         else

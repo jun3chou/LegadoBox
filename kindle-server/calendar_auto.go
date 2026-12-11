@@ -810,19 +810,21 @@ func (a *App) watchCalendarAuto() {
 			}
 			ca := a.getBoxConfig().CalendarAuto
 
-			// Fallback wake detection via powerd state polling.
-			curPowerd := pollPowerdStateFn()
-			wokeFromPoll := false
-			if curPowerd != "" {
-				if lastPowerdState != "" && !strings.EqualFold(lastPowerdState, "Active") && strings.EqualFold(curPowerd, "Active") {
-					wokeFromPoll = true
+			// Fallback wake detection via powerd state polling (only when lipc-wait-event is unavailable).
+			if wakeCh == nil {
+				curPowerd := pollPowerdStateFn()
+				wokeFromPoll := false
+				if curPowerd != "" {
+					if lastPowerdState != "" && !strings.EqualFold(lastPowerdState, "Active") && strings.EqualFold(curPowerd, "Active") {
+						wokeFromPoll = true
+					}
+					lastPowerdState = curPowerd
 				}
-				lastPowerdState = curPowerd
-			}
 
-			if wokeFromPoll {
-				handleTrigger(now, true, "wake-poll")
-				continue
+				if wokeFromPoll {
+					handleTrigger(now, true, "wake-poll")
+					continue
+				}
 			}
 
 			todayStr := now.In(beijingLocation()).Format("20060102")

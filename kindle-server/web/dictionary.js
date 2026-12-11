@@ -27,9 +27,12 @@ function updateDictRowSummary(st) {
   const count = buildDictPackListItems(st).length;
   if (!st.supported && !st.activeExists && count === 0) {
     el.textContent = '需 0.4.0+';
+    if (typeof window.saveUiSnapshotSummary === 'function') window.saveUiSnapshotSummary('dict', '需 0.4.0+');
     return;
   }
-  el.textContent = count > 0 ? `${count} 本` : '暂无';
+  const label = count > 0 ? `${count} 本` : '暂无';
+  el.textContent = label;
+  if (typeof window.saveUiSnapshotSummary === 'function') window.saveUiSnapshotSummary('dict', label);
 }
 
 function syncDictRunningUI() {

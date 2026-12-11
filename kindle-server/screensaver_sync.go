@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -11,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"time"
@@ -297,10 +301,43 @@ func (a *App) syncSystemScreensaverBestEffort() {
 	}
 }
 
+func (a *App) scheduleSystemScreensaverSync(delay time.Duration) {
+	if delay <= 0 {
+		delay = 1500 * time.Millisecond
+	}
+	a.sysScreensaverTimerMu.Lock()
+	defer a.sysScreensaverTimerMu.Unlock()
+	if a.sysScreensaverTimer != nil {
+		a.sysScreensaverTimer.Reset(delay)
+		return
+	}
+	a.sysScreensaverTimer = time.AfterFunc(delay, func() {
+		select {
+		case <-a.shutdownCh:
+			return
+		default:
+			a.syncSystemScreensaverBestEffort()
+		}
+	})
+}
+
+func screensaverImageCacheKey(w, h int, srcPath string, sig fileSig) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%dx%d|%s|%d|%d", w, h, srcPath, sig.size, sig.modUnixNano)))
+	return hex.EncodeToString(sum[:8])
+}
+
 func (a *App) syncSystemScreensaverMount() error {
 	if !screensaverSupportedFn() {
 		return nil
 	}
+
+	renderedCount := 0
+	defer func() {
+		if renderedCount > 0 {
+			runtime.GC()
+			debug.FreeOSMemory()
+		}
+	}()
 
 	a.sysScreensaverMu.Lock()
 	defer a.sysScreensaverMu.Unlock()
@@ -392,16 +429,19 @@ func (a *App) syncSystemScreensaverMount() error {
 		}
 	}
 
-	batchStamp := time.Now().UnixNano()
 	genFiles := make([]string, 0, len(sources))
-	for i, srcPath := range sources {
-		dstImg := filepath.Join(imgsDir, fmt.Sprintf("gen-%d-%d.png", batchStamp, i))
+	for _, srcPath := range sources {
+		sig := fileStatSig(srcPath)
+		key := screensaverImageCacheKey(w, h, srcPath, sig)
+		dstImg := filepath.Join(imgsDir, fmt.Sprintf("cache-%s.png", key))
+		if st, statErr := os.Stat(dstImg); statErr == nil && !st.IsDir() && st.Size() > 0 {
+			genFiles = append(genFiles, dstImg)
+			continue
+		}
 		if err := renderScreensaverGrayPNGToFile(srcPath, dstImg, w, h); err != nil {
-			for _, g := range genFiles {
-				_ = os.Remove(g)
-			}
 			return err
 		}
+		renderedCount++
 		genFiles = append(genFiles, dstImg)
 	}
 

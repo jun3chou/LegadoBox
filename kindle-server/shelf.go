@@ -23,14 +23,15 @@ var (
 )
 
 type rawShelfEntry struct {
-	ID         string `json:"id"`
-	Source     string `json:"source"`
-	BookURL    string `json:"bookUrl"`
-	TocURL     string `json:"tocUrl"`
-	Name       string `json:"name"`
-	Author     string `json:"author"`
-	LastOpened int64  `json:"lastOpened"`
-	CoverFile  string `json:"coverFile"`
+	ID               string `json:"id"`
+	Source           string `json:"source"`
+	BookURL          string `json:"bookUrl"`
+	TocURL           string `json:"tocUrl"`
+	Name             string `json:"name"`
+	Author           string `json:"author"`
+	LastOpened       int64  `json:"lastOpened"`
+	CoverFile        string `json:"coverFile"`
+	SkipShelfRefresh bool   `json:"skipShelfRefresh"`
 }
 
 type rawProgressEntry struct {
@@ -44,10 +45,7 @@ type rawProgressEntry struct {
 }
 
 type rawEpubMeta struct {
-	Chapters []struct {
-		Title string `json:"title"`
-		Path  string `json:"path"`
-	} `json:"chapters"`
+	Chapters []rawBookChapterMeta `json:"chapters"`
 }
 
 type rawPdfOutlineItem struct {
@@ -86,6 +84,7 @@ type ShelfBook struct {
 	Pinned           bool     `json:"pinned,omitempty"`
 	GroupIDs         []string `json:"groupIds,omitempty"`
 	UnreadChapters   int      `json:"unreadChapters,omitempty"`
+	SkipShelfRefresh bool     `json:"skipShelfRefresh,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
@@ -131,18 +130,19 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 		}
 
 		book := ShelfBook{
-			ID:             entry.ID,
-			Name:           strings.TrimSpace(entry.Name),
-			Author:         strings.TrimSpace(entry.Author),
-			Source:         entry.Source,
-			IsLocal:        isLocal,
-			BookURL:        entry.BookURL,
-			CoverFile:      safeCover,
-			HasCover:       hasCover,
-			LastOpened:     entry.LastOpened,
-			Pinned:         pinnedMap[trimID],
-			GroupIDs:       gids,
-			UnreadChapters: unreadMap[trimID],
+			ID:               entry.ID,
+			Name:             strings.TrimSpace(entry.Name),
+			Author:           strings.TrimSpace(entry.Author),
+			Source:           entry.Source,
+			IsLocal:          isLocal,
+			BookURL:          entry.BookURL,
+			CoverFile:        safeCover,
+			HasCover:         hasCover,
+			LastOpened:       entry.LastOpened,
+			Pinned:           pinnedMap[trimID],
+			GroupIDs:         gids,
+			UnreadChapters:   unreadMap[trimID],
+			SkipShelfRefresh: entry.SkipShelfRefresh,
 		}
 
 		// Read progress JSON and annotation count if present.
@@ -368,7 +368,11 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
 			if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(meta.Chapters) {
 				book.ChapterIndex = idx + 1
 				book.ChapterTitle = strings.TrimSpace(meta.Chapters[idx].Title)
-				book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+				if pct, okPct := computeEpubWeightedProgress(bDir, meta.Chapters, idx, prog.Offset); okPct {
+					book.ProgressPct = pct
+				} else {
+					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+				}
 			}
 			return
 		}
@@ -377,13 +381,11 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
 	// 3. Generic 0.3.0 local index (index.json)
 	if ib, err := os.ReadFile(filepath.Join(bDir, "index.json")); err == nil {
 		var idxMeta struct {
-			Chapters []struct {
-				Title string `json:"title"`
-			} `json:"chapters"`
-			Pages        []json.RawMessage `json:"pages"`
-			ChapterCount int               `json:"chapterCount"`
-			PageCount    int               `json:"pageCount"`
-			Count        int               `json:"count"`
+			Chapters     []rawBookChapterMeta `json:"chapters"`
+			Pages        []json.RawMessage    `json:"pages"`
+			ChapterCount int                  `json:"chapterCount"`
+			PageCount    int                  `json:"pageCount"`
+			Count        int                  `json:"count"`
 		}
 		if json.Unmarshal(ib, &idxMeta) == nil {
 			if len(idxMeta.Chapters) > 0 {
@@ -391,7 +393,11 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
 				if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(idxMeta.Chapters) {
 					book.ChapterIndex = idx + 1
 					book.ChapterTitle = strings.TrimSpace(idxMeta.Chapters[idx].Title)
-					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+					if pct, okPct := computeIndexWeightedProgress(bDir, idxMeta.Chapters, idx, prog.Offset); okPct {
+						book.ProgressPct = pct
+					} else {
+						book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
+					}
 				}
 				return
 			}

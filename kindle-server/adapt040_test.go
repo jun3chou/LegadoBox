@@ -630,6 +630,21 @@ func TestModels040P2(t *testing.T) {
 	if info := ResolveKindleModel("", "Basic2026", ""); info.Code != "KT7" || info.Family != "basic" {
 		t.Fatalf("unexpected Basic2026 resolution: %+v", info)
 	}
+	for _, tc := range []struct {
+		serial string
+		code   string
+		family string
+	}{
+		{"G004541234567890", "KS3", "scribe"},
+		{"G004VX1234567890", "KSCS", "scribe"},
+		{"G003V01234567890", "KS2", "scribe"},
+		{"G0056S1234567890", "KT7", "basic"},
+		{"G005R01234567890", "PW7", "paperwhite"},
+	} {
+		if info := ResolveKindleModel(tc.serial, "", ""); info.Code != tc.code || info.Family != tc.family {
+			t.Fatalf("serial %s: want (%s, %s), got (%s, %s)", tc.serial, tc.code, tc.family, info.Code, info.Family)
+		}
+	}
 }
 
 func TestSourcesLiveWorkerSyncAndNoDelete040(t *testing.T) {

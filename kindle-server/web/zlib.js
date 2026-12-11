@@ -166,7 +166,10 @@ function renderZlibQuotaBadges() {
   if (pillText) pillText.textContent = text;
 
   const rowSum = document.getElementById('zlibRowSummary');
-  if (rowSum) rowSum.textContent = text;
+  if (rowSum) {
+    rowSum.textContent = text;
+    if (typeof window.saveUiSnapshotSummary === 'function') window.saveUiSnapshotSummary('zlib', text);
+  }
 }
 
 function renderZlibEntryState(forceRender) {
