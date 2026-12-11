@@ -71,6 +71,10 @@ public final class InstallFileProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
+        String name = uri != null ? uri.getLastPathSegment() : null;
+        if (name != null && name.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
+            return "application/vnd.android.package-archive";
+        }
         return "application/zip";
     }
 

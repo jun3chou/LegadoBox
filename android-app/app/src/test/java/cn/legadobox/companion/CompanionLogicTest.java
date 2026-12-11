@@ -6,6 +6,9 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import cn.legadobox.companion.install.AppSelfUpdateManager;
+import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
+import cn.legadobox.companion.install.AppSelfUpdateManager.AtomReleaseCandidate;
 import cn.legadobox.companion.install.InstallPackageManager;
 import cn.legadobox.companion.install.InstallPackageManager.PackageEntry;
 import cn.legadobox.companion.install.InstallPackageManager.PreseedTrust;
@@ -752,5 +755,68 @@ public class CompanionLogicTest {
             threw = true;
         }
         assertTrue(threw);
+    }
+
+    @Test
+    public void testAppSelfUpdateParsingAndCacheWindow() {
+        assertEquals("1.0.2", AppSelfUpdateManager.extractAndroidVersionFromAssetName("legado-box-android-v1.0.2.apk"));
+        assertEquals("1.0.2-r1", AppSelfUpdateManager.extractAndroidVersionFromAssetName("legado-box-android-v1.0.2-r1.apk"));
+        assertEquals("", AppSelfUpdateManager.extractAndroidVersionFromAssetName("legado-box-kindle-v4.0.1.zip"));
+        assertEquals("1.0.2", AppSelfUpdateManager.extractAndroidVersionFromTag("android-v1.0.2"));
+        assertEquals("", AppSelfUpdateManager.extractAndroidVersionFromTag("v4.0.1"));
+
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://github.com/legadobox/releases/releases.atom"));
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://edgeone.gh-proxy.org/https://github.com/a/b.apk"));
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://objects.githubusercontent.com/pkg.apk"));
+        assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("http://evil.example.com/a.apk"));
+        assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("https://evil.example.com/a.apk"));
+
+        // 24h cache and 1h cooldown checks
+        long now = 1_700_000_000_000L;
+        assertFalse(AppSelfUpdateManager.shouldAutoCheck(now, now - 60_000L, now - 60_000L, "1.0.1", "1.0.1"));
+        assertTrue(AppSelfUpdateManager.shouldAutoCheck(now, now - AppSelfUpdateManager.AUTO_CHECK_INTERVAL_MS - 1L, now - AppSelfUpdateManager.AUTO_RETRY_COOLDOWN_MS - 1L, "1.0.1", "1.0.1"));
+        assertFalse(AppSelfUpdateManager.shouldAutoCheck(now, 0L, now - 60_000L, "1.0.1", "1.0.1"));
+        assertTrue(AppSelfUpdateManager.shouldAutoCheck(now, 0L, now - AppSelfUpdateManager.AUTO_RETRY_COOLDOWN_MS - 1L, "1.0.1", "1.0.1"));
+        // Version upgrade invalidates cache immediately
+        assertTrue(AppSelfUpdateManager.shouldAutoCheck(now, now - 10_000L, now - 10_000L, "1.0.1", "1.0.2"));
+
+        // Releases API JSON: ignores draft, ignores Box zip, extracts Android APK version without using Box tag v4.0.1
+        String apiJson = "["
+                + "{\"tag_name\":\"v4.0.1\",\"draft\":false,\"body\":\"Box update\",\"assets\":["
+                + "  {\"name\":\"legado-box-kindle-v4.0.1.zip\",\"size\":4600000,\"browser_download_url\":\"https://github.com/legadobox/releases/releases/download/v4.0.1/legado-box-kindle-v4.0.1.zip\"}"
+                + "]},"
+                + "{\"tag_name\":\"android-v1.0.3\",\"draft\":true,\"body\":\"Draft\",\"assets\":["
+                + "  {\"name\":\"legado-box-android-v1.0.3.apk\",\"size\":5200000,\"browser_download_url\":\"https://github.com/legadobox/releases/releases/download/android-v1.0.3/legado-box-android-v1.0.3.apk\"}"
+                + "]},"
+                + "{\"tag_name\":\"android-v1.0.2\",\"draft\":false,\"body\":\"- 新增自更新\",\"published_at\":\"2026-12-11T12:00:00Z\",\"html_url\":\"https://github.com/legadobox/releases/releases/tag/android-v1.0.2\",\"assets\":["
+                + "  {\"name\":\"legado-box-android-v1.0.2.apk\",\"size\":5284743,\"digest\":\"sha256:AABBCC\",\"browser_download_url\":\"https://github.com/legadobox/releases/releases/download/android-v1.0.2/legado-box-android-v1.0.2.apk\"}"
+                + "]}"
+                + "]";
+        AppUpdateCheckResult up = AppSelfUpdateManager.parseReleasesApiJson(apiJson, "1.0.1");
+        assertTrue(up.ok);
+        assertTrue(up.hasUpdate);
+        assertEquals("1.0.2", up.latestVersion);
+        assertEquals("aabbcc", up.expectedSha256);
+        assertEquals("legado-box-android-v1.0.2.apk", up.assetName);
+
+        AppUpdateCheckResult same = AppSelfUpdateManager.parseReleasesApiJson(apiJson, "1.0.2");
+        assertTrue(same.ok);
+        assertFalse(same.hasUpdate);
+
+        // No Android release yet -> ok=true, hasUpdate=false
+        String boxOnlyJson = "[{\"tag_name\":\"v4.0.1\",\"draft\":false,\"assets\":[{\"name\":\"legado-box-kindle-v4.0.1.zip\",\"browser_download_url\":\"https://github.com/a/b.zip\"}]}]";
+        AppUpdateCheckResult none = AppSelfUpdateManager.parseReleasesApiJson(boxOnlyJson, "1.0.1");
+        assertTrue(none.ok);
+        assertFalse(none.hasUpdate);
+
+        // Atom parsing & HTML cleanup
+        String atom = "<feed>"
+                + "<entry><updated>2026-12-11T10:00:00Z</updated><link rel=\"alternate\" href=\"https://github.com/legadobox/releases/releases/tag/v4.0.1\"/><content>Box</content></entry>"
+                + "<entry><updated>2026-12-11T12:00:00Z</updated><link rel=\"alternate\" href=\"https://github.com/legadobox/releases/releases/tag/android-v1.0.2\"/><content>&lt;ul&gt;&lt;li&gt;新增 &lt;strong&gt;自更新&lt;/strong&gt;&lt;/li&gt;&lt;/ul&gt;</content></entry>"
+                + "</feed>";
+        List<AtomReleaseCandidate> cands = AppSelfUpdateManager.parseAtomCandidates(atom);
+        assertEquals(1, cands.size());
+        assertEquals("1.0.2", cands.get(0).version);
+        assertEquals("- 新增 **自更新**", cands.get(0).releaseNotes);
     }
 }

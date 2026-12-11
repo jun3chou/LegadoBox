@@ -4,13 +4,29 @@ on:
   push:
     tags:
       - 'v*'
+      - 'android-v*'
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Build target (kindle or android)'
+        required: true
+        default: 'kindle'
+        type: choice
+        options:
+          - kindle
+          - android
+      tag:
+        description: 'Optional tag/version override (e.g. v4.0.1 or android-v1.0.2)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  release:
+  release-kindle:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'kindle')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -29,8 +45,16 @@ jobs:
         run: go test -count=1 ./...
 
       - name: Build ARM32 static binary and package zip
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
         run: |
-          TAG="${GITHUB_REF_NAME:-v2.1.0}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${DISPATCH_TAG}" ]; then
+            TAG="${DISPATCH_TAG}"
+          else
+            TAG="v4.0.1"
+          fi
           VER="${TAG#v}"
           echo "TAG=${TAG}" >> "$GITHUB_ENV"
           echo "VER=${VER}" >> "$GITHUB_ENV"
@@ -58,7 +82,7 @@ jobs:
             cd dist
             sha256sum "legado-box-kindle-${TAG}.zip" > "legado-box-kindle-${TAG}.zip.sha256"
           )
-          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
           git tag -l --format='%(contents)' "${TAG}" > dist/release-notes.md
           if [ ! -s dist/release-notes.md ]; then
             echo "LegadoBox ${TAG}" > dist/release-notes.md
@@ -76,3 +100,100 @@ jobs:
           files: |
             dist/legado-box-kindle-${{ env.TAG }}.zip
             dist/legado-box-kindle-${{ env.TAG }}.zip.sha256
+
+  release-android:
+    if: startsWith(github.ref, 'refs/tags/android-v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'android')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Resolve Android version and code
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/android-v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${DISPATCH_TAG}" ]; then
+            TAG="${DISPATCH_TAG}"
+          else
+            TAG="android-v1.0.2"
+          fi
+          VER="${TAG#android-v}"
+          CORE="${VER%%[-+]*}"
+          if [[ ! "${CORE}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid Android version tag: ${TAG}" >&2
+            exit 1
+          fi
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${CORE}"
+          VERSION_CODE=$((10#${MAJOR} * 10000 + 10#${MINOR} * 100 + 10#${PATCH} + 1))
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "VER=${VER}" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ] && [ -n "${STORE_PASSWORD}" ] && [ -n "${KEY_ALIAS}" ] && [ -n "${KEY_PASSWORD}" ]; then
+            mkdir -p android-app/.signing
+            printf '%s' "${KEYSTORE_B64}" | base64 -d > android-app/.signing/release.jks
+            {
+              echo "storePassword=${STORE_PASSWORD}"
+              echo "keyAlias=${KEY_ALIAS}"
+              echo "keyPassword=${KEY_PASSWORD}"
+            } > android-app/.signing/signing.properties
+          elif [[ "${GITHUB_REF}" == refs/tags/android-v* ]]; then
+            echo "Missing Android release signing secrets for tag publish" >&2
+            exit 1
+          fi
+
+      - name: Run Android unit tests
+        run: gradle -p android-app testDebugUnitTest
+
+      - name: Build Android release APK
+        run: |
+          gradle -p android-app assembleRelease \
+            -PappVersionName="${VER}" \
+            -PappVersionCode="${VERSION_CODE}"
+          mkdir -p dist
+          cp android-app/app/build/outputs/apk/release/app-release.apk "dist/legado-box-android-v${VER}.apk"
+          (
+            cd dist
+            sha256sum "legado-box-android-v${VER}.apk" > "legado-box-android-v${VER}.apk.sha256"
+          )
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+          git tag -l --format='%(contents)' "${TAG}" > dist/android-release-notes.md
+          if [ ! -s dist/android-release-notes.md ]; then
+            echo "LegadoBox Android v${VER}" > dist/android-release-notes.md
+          fi
+
+      - name: Publish Android APK to Public Release Repo
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: legadobox/releases
+          token: ${{ secrets.RELEASE_REPO_TOKEN }}
+          tag_name: ${{ env.TAG }}
+          name: LegadoBox Android v${{ env.VER }}
+          body_path: dist/android-release-notes.md
+          make_latest: "false"
+          files: |
+            dist/legado-box-android-v${{ env.VER }}.apk
+            dist/legado-box-android-v${{ env.VER }}.apk.sha256

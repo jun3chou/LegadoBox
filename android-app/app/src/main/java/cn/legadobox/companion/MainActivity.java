@@ -97,6 +97,8 @@ import cn.legadobox.companion.net.KindleBoxApi.BindResult;
 import cn.legadobox.companion.net.KindleBoxApi.SelfUpdateCheckResult;
 import cn.legadobox.companion.net.KindleBoxApi.UploadResult;
 import cn.legadobox.companion.net.KindleBoxApi.WallpaperDescriptor;
+import cn.legadobox.companion.install.AppSelfUpdateManager;
+import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
 import cn.legadobox.companion.install.SshKindleInstaller;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
@@ -144,6 +146,7 @@ public class MainActivity extends Activity {
     private static final int REQ_BATCH_BOX_ZIP = 1005;
     private static final int REQ_BATCH_LEGADO_ZIP = 1006;
     private static final int REQ_INSTALL_WIZARD = 1007;
+    private static final int REQ_UNKNOWN_APP_SOURCES = 1008;
 
     private DeviceStore store;
     private WallpaperPreviewCache wallpaperCache;
@@ -224,6 +227,11 @@ public class MainActivity extends Activity {
     private LayoutModeIconView hubLayoutIcon;
     private FrameLayout hubBatchUpdateBtnWrap;
     private UpdateIconView hubBatchUpdateIcon;
+    private View hubUpdateDot;
+    private volatile AppUpdateCheckResult cachedAppUpdate;
+    private File pendingApkInstallFile = null;
+    private final AtomicBoolean appUpdateCheckInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean appApkDownloadInFlight = new AtomicBoolean(false);
     private FrameLayout hubScanBtnWrap;
     private ScanIconView hubScanIcon;
     private LinearLayout hubListContainer;
@@ -306,6 +314,7 @@ public class MainActivity extends Activity {
         handleIncomingShareIntent(getIntent());
         startDiscovery(true);
         registerNetworkCallback();
+        initAppSelfUpdateAutoCheck();
     }
 
     @Override
@@ -495,6 +504,14 @@ public class MainActivity extends Activity {
                 }
             } else {
                 renderHubList();
+            }
+        } else if (requestCode == REQ_UNKNOWN_APP_SOURCES) {
+            File apk = pendingApkInstallFile;
+            pendingApkInstallFile = null;
+            if (apk != null && apk.exists() && AppSelfUpdateManager.canRequestPackageInstalls(this)) {
+                launchApkInstaller(apk);
+            } else if (apk != null) {
+                toastWarn("未开启安装未知应用权限，请授权后再试");
             }
         }
     }
@@ -750,10 +767,21 @@ public class MainActivity extends Activity {
         hubBatchUpdateBtnWrap = new FrameLayout(this);
         hubBatchUpdateBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(20)));
         hubBatchUpdateBtnWrap.setElevation(dp(1));
-        hubBatchUpdateBtnWrap.setVisibility(View.GONE);
+        hubBatchUpdateBtnWrap.setVisibility(View.VISIBLE);
         hubBatchUpdateIcon = new UpdateIconView(this);
         hubBatchUpdateIcon.setIconColor(cInk);
         hubBatchUpdateBtnWrap.addView(hubBatchUpdateIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        hubUpdateDot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(Color.parseColor("#EF4444"));
+        dotBg.setStroke(Math.max(1, dp(1)), cCard);
+        hubUpdateDot.setBackground(dotBg);
+        hubUpdateDot.setVisibility(View.GONE);
+        FrameLayout.LayoutParams udLp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
+        udLp.topMargin = dp(6);
+        udLp.rightMargin = dp(6);
+        hubBatchUpdateBtnWrap.addView(hubUpdateDot, udLp);
         hubBatchUpdateBtnWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1247,11 +1275,12 @@ public class MainActivity extends Activity {
             hubScanBtnWrap.setAlpha(1f);
         }
         if (hubBatchUpdateBtnWrap != null) {
-            hubBatchUpdateBtnWrap.setVisibility(onlineCount > 0 ? View.VISIBLE : View.GONE);
+            hubBatchUpdateBtnWrap.setVisibility(View.VISIBLE);
         }
         if (hubBatchUpdateIcon != null) {
             hubBatchUpdateIcon.setIconColor(cInk);
         }
+        updateHubUpdateDotVisibility();
         if (hubLayoutBtnWrap != null) {
             hubLayoutBtnWrap.setVisibility((onlineCount + offlineSavedCount) > 0 ? View.VISIBLE : View.GONE);
         }
@@ -1720,22 +1749,7 @@ public class MainActivity extends Activity {
                     cell.addView(capTv, cLp);
                 }
 
-                sil.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        userInteractedHub = true;
-                        openKindle3DInspect(entry.deviceId, dev, bound, sil);
-                    }
-                });
-                sil.setOnLongClickListener(new View.OnLongClickListener() {
-                    @Override
-                    public boolean onLongClick(View v) {
-                        userInteractedHub = true;
-                        showDevicePopoverMenu(sil, dev, bound);
-                        return true;
-                    }
-                });
-                cell.setOnClickListener(new View.OnClickListener() {
+                View.OnClickListener openDeviceClick = new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         userInteractedHub = true;
@@ -1745,15 +1759,19 @@ public class MainActivity extends Activity {
                             showRemoteStartSshDialog(bound);
                         }
                     }
-                });
-                cell.setOnLongClickListener(new View.OnLongClickListener() {
+                };
+                View.OnLongClickListener inspect3DLongClick = new View.OnLongClickListener() {
                     @Override
                     public boolean onLongClick(View v) {
                         userInteractedHub = true;
-                        showDevicePopoverMenu(sil, dev, bound);
+                        openKindle3DInspect(entry.deviceId, dev, bound, sil);
                         return true;
                     }
-                });
+                };
+                sil.setOnClickListener(openDeviceClick);
+                sil.setOnLongClickListener(inspect3DLongClick);
+                cell.setOnClickListener(openDeviceClick);
+                cell.setOnLongClickListener(inspect3DLongClick);
                 row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
             gridCard.addView(row);
@@ -3660,12 +3678,79 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showBatchUpdateDialog() {
-        final List<DiscoveredDevice> onlineList = collectOrderedOnlineDevices();
-        if (onlineList.isEmpty()) {
-            toastWarn("暂无在线 Kindle");
+    private void initAppSelfUpdateAutoCheck() {
+        final AppUpdateCheckResult cached = AppSelfUpdateManager.loadCachedResult(this);
+        if (cached != null) {
+            cachedAppUpdate = cached;
+            updateHubUpdateDotVisibility();
+        }
+        if (!AppSelfUpdateManager.shouldAutoCheckNow(this)) {
             return;
         }
+        if (!appUpdateCheckInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        bgExecutor.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final AppUpdateCheckResult res = AppSelfUpdateManager.checkForUpdate(
+                            MainActivity.this,
+                            AppSelfUpdateManager.getInstalledVersionName(MainActivity.this),
+                            true
+                    );
+                    if (res != null && res.ok) {
+                        cachedAppUpdate = res;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                updateHubUpdateDotVisibility();
+                            }
+                        });
+                    }
+                } finally {
+                    appUpdateCheckInFlight.set(false);
+                }
+            }
+        });
+    }
+
+    private void updateHubUpdateDotVisibility() {
+        if (hubUpdateDot == null) return;
+        AppUpdateCheckResult res = cachedAppUpdate;
+        boolean show = res != null && res.ok && res.hasUpdate;
+        hubUpdateDot.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        if (apkFile == null || !apkFile.exists()) {
+            toastErr("安装包文件不存在");
+            return;
+        }
+        if (!AppSelfUpdateManager.canRequestPackageInstalls(this)) {
+            pendingApkInstallFile = apkFile;
+            awaitingInternalActivityResult = true;
+            try {
+                startActivityForResult(AppSelfUpdateManager.buildUnknownSourcesIntent(this), REQ_UNKNOWN_APP_SOURCES);
+                toastWarn("请允许「安装未知应用」权限以完成更新");
+            } catch (Exception e) {
+                awaitingInternalActivityResult = false;
+                pendingApkInstallFile = null;
+                toastErr("无法打开安装授权页面：" + e.getMessage());
+            }
+            return;
+        }
+        try {
+            startActivity(AppSelfUpdateManager.buildInstallIntent(this, apkFile));
+        } catch (Exception e) {
+            toastErr("无法启动系统安装程序：" + e.getMessage());
+        }
+    }
+
+    private void showBatchUpdateDialog() {
+        final List<DiscoveredDevice> onlineList = collectOrderedOnlineDevices();
+        final String installedAppVer = AppSelfUpdateManager.getInstalledVersionName(this);
+        final String appVerTag = DeviceModels.formatVersionTag(installedAppVer);
 
         final boolean dark = activeBarDark;
         final int inkColor = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
@@ -3698,8 +3783,10 @@ public class MainActivity extends Activity {
         }
         final SelfUpdateCheckResult[] latestCheck = new SelfUpdateCheckResult[1];
         final boolean[] changelogExpanded = new boolean[]{false};
+        final AppUpdateCheckResult[] appCheckHolder = new AppUpdateCheckResult[]{cachedAppUpdate};
+        final boolean[] appChangelogExpanded = new boolean[]{false};
 
-        final int maxScrollH = Math.min(dp(470), Math.round(getResources().getDisplayMetrics().heightPixels * 0.60f));
+        final int maxScrollH = Math.min(dp(500), Math.round(getResources().getDisplayMetrics().heightPixels * 0.64f));
         ScrollView bodyScroll = new ScrollView(this) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -3714,7 +3801,398 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         bodyScroll.addView(body);
 
-        // ===== Section 1: LegadoBox (Online + Hidden Local Link) =====
+        // ===== Section 1 (Top): LegadoBox Android App Self-Update =====
+        LinearLayout appSection = new LinearLayout(this);
+        appSection.setOrientation(LinearLayout.VERTICAL);
+        appSection.setPadding(dp(13), dp(13), dp(13), dp(12));
+        appSection.setBackground(makeRoundedBg(cardBg, borderCol, dp(16)));
+        LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        asLp.bottomMargin = dp(10);
+        body.addView(appSection, asLp);
+
+        LinearLayout appHead = new LinearLayout(this);
+        appHead.setOrientation(LinearLayout.HORIZONTAL);
+        appHead.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView appTitle = new TextView(this);
+        appTitle.setText("LegadoBox 安卓端");
+        appTitle.setTextColor(inkColor);
+        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        appTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        appHead.addView(appTitle);
+
+        final TextView appReleaseBadge = new TextView(this);
+        appReleaseBadge.setText("检查中…");
+        appReleaseBadge.setTextColor(mutedColor);
+        appReleaseBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        appReleaseBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        appReleaseBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        final GradientDrawable appRbBg = new GradientDrawable();
+        appRbBg.setColor(softBg);
+        appRbBg.setCornerRadius(dp(99));
+        appReleaseBadge.setBackground(appRbBg);
+        LinearLayout.LayoutParams arbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arbLp.setMarginStart(dp(6));
+        appHead.addView(appReleaseBadge, arbLp);
+
+        appHead.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+        final TextView appRecheckBtn = makeSheetChipButton("重检", softBg, 0, mutedColor, rippleCol, dp(99));
+        appRecheckBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        appRecheckBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
+        appHead.addView(appRecheckBtn);
+        appSection.addView(appHead);
+
+        final TextView appChangelogToggle = new TextView(this);
+        appChangelogToggle.setText("更新日志 ▾");
+        appChangelogToggle.setTextColor(infoColor);
+        appChangelogToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        appChangelogToggle.setTypeface(Typeface.DEFAULT_BOLD);
+        appChangelogToggle.setPadding(0, dp(6), dp(8), dp(2));
+        appChangelogToggle.setVisibility(View.GONE);
+        appSection.addView(appChangelogToggle);
+
+        final TextView appChangelogBody = new TextView(this);
+        appChangelogBody.setTextColor(mutedColor);
+        appChangelogBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        appChangelogBody.setLineSpacing(dp(3), 1.0f);
+        appChangelogBody.setMovementMethod(LinkMovementMethod.getInstance());
+        appChangelogBody.setPadding(dp(11), dp(9), dp(11), dp(9));
+        appChangelogBody.setBackground(makeRoundedBg(rowBg, borderCol, dp(10)));
+        appChangelogBody.setVisibility(View.GONE);
+        LinearLayout.LayoutParams acbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        acbLp.topMargin = dp(4);
+        appSection.addView(appChangelogBody, acbLp);
+
+        appChangelogToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                appChangelogExpanded[0] = !appChangelogExpanded[0];
+                appChangelogBody.setVisibility(appChangelogExpanded[0] ? View.VISIBLE : View.GONE);
+                appChangelogToggle.setText(appChangelogExpanded[0] ? "更新日志 ▴" : "更新日志 ▾");
+            }
+        });
+
+        LinearLayout appRow = new LinearLayout(this);
+        appRow.setOrientation(LinearLayout.HORIZONTAL);
+        appRow.setGravity(Gravity.CENTER_VERTICAL);
+        appRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+        appRow.setBackground(makeRoundedBg(rowBg, borderCol, dp(11)));
+        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        arLp.topMargin = dp(10);
+        appSection.addView(appRow, arLp);
+
+        LinearLayout appInfoCol = new LinearLayout(this);
+        appInfoCol.setOrientation(LinearLayout.VERTICAL);
+        TextView appDevLabel = new TextView(this);
+        appDevLabel.setText("当前设备");
+        appDevLabel.setTextColor(inkColor);
+        appDevLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        appDevLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        appInfoCol.addView(appDevLabel);
+
+        final TextView appVerMeta = new TextView(this);
+        appVerMeta.setText(appVerTag.isEmpty() ? "正在检测…" : appVerTag);
+        appVerMeta.setTextColor(mutedColor);
+        appVerMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        appInfoCol.addView(appVerMeta);
+        appRow.addView(appInfoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView appRowChip = new TextView(this);
+        appRowChip.setText("检查中");
+        appRowChip.setTextColor(mutedColor);
+        appRowChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        appRowChip.setTypeface(Typeface.DEFAULT_BOLD);
+        appRowChip.setPadding(dp(7), dp(2), dp(7), dp(2));
+        final GradientDrawable appRowChipBg = new GradientDrawable();
+        appRowChipBg.setColor(softBg);
+        appRowChipBg.setCornerRadius(dp(99));
+        appRowChip.setBackground(appRowChipBg);
+        appRow.addView(appRowChip);
+
+        // Inline progress primary button for Android self-update
+        final FrameLayout appActionWrap = new FrameLayout(this);
+        appActionWrap.setBackground(makeRippleRoundedBg(priBg, 0, dark ? 0x26111827 : 0x33FFFFFF, dp(12)));
+        appActionWrap.setClipToOutline(true);
+        LinearLayout.LayoutParams aaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
+        aaLp.topMargin = dp(10);
+        appSection.addView(appActionWrap, aaLp);
+
+        final View appProgressFill = new View(this);
+        appProgressFill.setBackgroundColor(okColor);
+        appProgressFill.setAlpha(0.28f);
+        FrameLayout.LayoutParams pfLp = new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
+        appActionWrap.addView(appProgressFill, pfLp);
+
+        final TextView appActionText = new TextView(this);
+        appActionText.setText("正在检查更新…");
+        appActionText.setTextColor(priFg);
+        appActionText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        appActionText.setTypeface(Typeface.DEFAULT_BOLD);
+        appActionText.setGravity(Gravity.CENTER);
+        appActionWrap.addView(appActionText, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final Runnable refreshAppCardState = new Runnable() {
+            @Override
+            public void run() {
+                AppUpdateCheckResult res = appCheckHolder[0];
+                if (res == null) {
+                    appReleaseBadge.setText("检查中…");
+                    appReleaseBadge.setTextColor(mutedColor);
+                    appRbBg.setColor(softBg);
+                    appRowChip.setText("检查中");
+                    appRowChip.setTextColor(mutedColor);
+                    appRowChipBg.setColor(softBg);
+                    appVerMeta.setText(appVerTag.isEmpty() ? "正在检测…" : appVerTag);
+                    appChangelogToggle.setVisibility(View.GONE);
+                    appChangelogBody.setVisibility(View.GONE);
+                    if (!appApkDownloadInFlight.get()) {
+                        appActionText.setText("正在检查更新…");
+                        appActionWrap.setEnabled(false);
+                        appActionWrap.setAlpha(0.45f);
+                    }
+                    return;
+                }
+                if (!res.ok) {
+                    appReleaseBadge.setText("检查失败");
+                    appReleaseBadge.setTextColor(warnColor);
+                    appRbBg.setColor(warnSoft);
+                    appRowChip.setText("失败");
+                    appRowChip.setTextColor(warnColor);
+                    appRowChipBg.setColor(warnSoft);
+                    appVerMeta.setText(res.message.isEmpty() ? "无法连接更新源" : res.message);
+                    appChangelogToggle.setVisibility(View.GONE);
+                    appChangelogBody.setVisibility(View.GONE);
+                    if (!appApkDownloadInFlight.get()) {
+                        appActionText.setText("点击右上角「重检」重试");
+                        appActionWrap.setEnabled(false);
+                        appActionWrap.setAlpha(0.45f);
+                    }
+                    return;
+                }
+                if (res.hasUpdate) {
+                    String latestTag = DeviceModels.formatVersionTag(res.latestVersion);
+                    appReleaseBadge.setText("最新 " + latestTag);
+                    appReleaseBadge.setTextColor(okColor);
+                    appRbBg.setColor(okSoft);
+                    appRowChip.setText("可更新");
+                    appRowChip.setTextColor(okColor);
+                    appRowChipBg.setColor(okSoft);
+                    String sizeStr = res.assetSize > 0 ? (" · " + DeviceModels.formatBytes(res.assetSize)) : "";
+                    appVerMeta.setText((appVerTag.isEmpty() ? "当前" : appVerTag) + " → " + latestTag + sizeStr);
+                    if (!res.releaseNotes.isEmpty()) {
+                        appChangelogToggle.setVisibility(View.VISIBLE);
+                        appChangelogBody.setText(MarkdownRenderer.render(
+                                MainActivity.this,
+                                res.releaseNotes.trim(),
+                                inkColor,
+                                mutedColor,
+                                infoColor,
+                                softBg
+                        ));
+                    } else {
+                        appChangelogToggle.setVisibility(View.GONE);
+                        appChangelogBody.setVisibility(View.GONE);
+                    }
+                    if (!appApkDownloadInFlight.get()) {
+                        File cachedApk = AppSelfUpdateManager.findVerifiedCachedApk(MainActivity.this, res);
+                        appActionText.setText(cachedApk != null ? ("继续安装 " + latestTag) : ("下载并安装 " + latestTag));
+                        appActionWrap.setEnabled(true);
+                        appActionWrap.setAlpha(1f);
+                        ViewGroup.LayoutParams lp = appProgressFill.getLayoutParams();
+                        lp.width = 0;
+                        appProgressFill.setLayoutParams(lp);
+                    }
+                } else {
+                    appReleaseBadge.setText("已是最新");
+                    appReleaseBadge.setTextColor(mutedColor);
+                    appRbBg.setColor(softBg);
+                    appRowChip.setText("已是最新");
+                    appRowChip.setTextColor(mutedColor);
+                    appRowChipBg.setColor(softBg);
+                    appVerMeta.setText((appVerTag.isEmpty() ? "当前版本" : appVerTag) + " · 无需更新");
+                    appChangelogToggle.setVisibility(View.GONE);
+                    appChangelogBody.setVisibility(View.GONE);
+                    if (!appApkDownloadInFlight.get()) {
+                        appActionText.setText("当前已是最新版本");
+                        appActionWrap.setEnabled(false);
+                        appActionWrap.setAlpha(0.45f);
+                        ViewGroup.LayoutParams lp = appProgressFill.getLayoutParams();
+                        lp.width = 0;
+                        appProgressFill.setLayoutParams(lp);
+                    }
+                }
+            }
+        };
+
+        final Runnable triggerAppReleaseCheck = new Runnable() {
+            @Override
+            public void run() {
+                if (appUpdateCheckInFlight.get()) return;
+                appUpdateCheckInFlight.set(true);
+                appCheckHolder[0] = null;
+                appRecheckBtn.setEnabled(false);
+                appRecheckBtn.setAlpha(0.5f);
+                refreshAppCardState.run();
+                bgExecutor.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        final AppUpdateCheckResult res;
+                        try {
+                            res = AppSelfUpdateManager.checkForUpdate(MainActivity.this, installedAppVer, true);
+                        } finally {
+                            appUpdateCheckInFlight.set(false);
+                        }
+                        if (res != null && res.ok) {
+                            cachedAppUpdate = res;
+                        }
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                updateHubUpdateDotVisibility();
+                                if (!modalOpen) return;
+                                appRecheckBtn.setEnabled(true);
+                                appRecheckBtn.setAlpha(1f);
+                                appCheckHolder[0] = res;
+                                refreshAppCardState.run();
+                            }
+                        });
+                    }
+                });
+            }
+        };
+
+        appRecheckBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (appApkDownloadInFlight.get()) {
+                    toastWarn("正在下载安装包，请稍候");
+                    return;
+                }
+                triggerAppReleaseCheck.run();
+            }
+        });
+
+        appActionWrap.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final AppUpdateCheckResult chk = appCheckHolder[0];
+                if (chk == null || !chk.ok || !chk.hasUpdate || chk.downloadUrl.isEmpty()) return;
+                if (appApkDownloadInFlight.get()) return;
+                File cachedApk = AppSelfUpdateManager.findVerifiedCachedApk(MainActivity.this, chk);
+                if (cachedApk != null) {
+                    launchApkInstaller(cachedApk);
+                    return;
+                }
+                appApkDownloadInFlight.set(true);
+                appActionWrap.setEnabled(false);
+                appActionText.setText("正在连接加速源…");
+                bgExecutor.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            final File apk = AppSelfUpdateManager.downloadApkWithMirrors(
+                                    MainActivity.this,
+                                    chk,
+                                    new AppSelfUpdateManager.DownloadCallback() {
+                                        @Override
+                                        public void onProgress(final int percent, final long downloadedBytes, final long totalBytes, final String viaMirror) {
+                                            runOnUiThread(new Runnable() {
+                                                @Override
+                                                public void run() {
+                                                    if (!modalOpen) return;
+                                                    int btnW = appActionWrap.getWidth();
+                                                    if (btnW > 0) {
+                                                        ViewGroup.LayoutParams lp = appProgressFill.getLayoutParams();
+                                                        lp.width = Math.round(btnW * (Math.max(0, Math.min(100, percent)) / 100f));
+                                                        appProgressFill.setLayoutParams(lp);
+                                                    }
+                                                    if (percent >= 100) {
+                                                        appActionText.setText("正在校验安装包…");
+                                                    } else if (totalBytes > 0L) {
+                                                        appActionText.setText("正在下载… " + percent + "% ("
+                                                                + DeviceModels.formatBytes(downloadedBytes) + " / "
+                                                                + DeviceModels.formatBytes(totalBytes) + ")");
+                                                    } else {
+                                                        appActionText.setText("正在下载… " + DeviceModels.formatBytes(downloadedBytes));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    }
+                            );
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    appApkDownloadInFlight.set(false);
+                                    if (modalOpen) {
+                                        refreshAppCardState.run();
+                                    }
+                                    launchApkInstaller(apk);
+                                }
+                            });
+                        } catch (final Exception e) {
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    appApkDownloadInFlight.set(false);
+                                    if (modalOpen) {
+                                        refreshAppCardState.run();
+                                    }
+                                    toastErr("下载失败：" + e.getMessage());
+                                }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+
+        refreshAppCardState.run();
+
+        if (onlineList.isEmpty()) {
+            LinearLayout emptyNotice = new LinearLayout(this);
+            emptyNotice.setOrientation(LinearLayout.HORIZONTAL);
+            emptyNotice.setGravity(Gravity.CENTER_VERTICAL);
+            emptyNotice.setPadding(dp(13), dp(12), dp(13), dp(12));
+            emptyNotice.setBackground(makeRoundedBg(cardBg, borderCol, dp(16)));
+            TextView emptyTv = new TextView(this);
+            emptyTv.setText("当前无在线 Kindle，连接同一 Wi-Fi 后可在此批量更新 Kindle 端");
+            emptyTv.setTextColor(mutedColor);
+            emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            emptyNotice.addView(emptyTv);
+            body.addView(emptyNotice);
+
+            showModernModalSheet(
+                    "更新中心",
+                    "暂无在线 Kindle" + (appVerTag.isEmpty() ? "" : (" · 安卓端 " + appVerTag)),
+                    bodyScroll,
+                    null,
+                    false,
+                    null,
+                    "关闭",
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            dismissModernModalSheet(null);
+                        }
+                    },
+                    null,
+                    true
+            );
+            if (appCheckHolder[0] == null) {
+                triggerAppReleaseCheck.run();
+            }
+            return;
+        }
+
+        // ===== Section 2: LegadoBox Kindle (Online + Hidden Local Link) =====
         LinearLayout boxSection = new LinearLayout(this);
         boxSection.setOrientation(LinearLayout.VERTICAL);
         boxSection.setPadding(dp(13), dp(13), dp(13), dp(12));
@@ -3729,7 +4207,7 @@ public class MainActivity extends Activity {
         boxHead.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView boxTitle = new TextView(this);
-        boxTitle.setText("LegadoBox 服务");
+        boxTitle.setText("LegadoBox Kindle");
         boxTitle.setTextColor(inkColor);
         boxTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
         boxTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -3752,18 +4230,10 @@ public class MainActivity extends Activity {
 
         boxHead.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        final TextView boxAllBtn = makeSheetChipButton("取消全选", softBg, 0, inkColor, rippleCol, dp(99));
-        boxAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        boxAllBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
-        boxHead.addView(boxAllBtn);
-
         final TextView boxRecheckBtn = makeSheetChipButton("重检", softBg, 0, mutedColor, rippleCol, dp(99));
         boxRecheckBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         boxRecheckBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
-        LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rcLp.setMarginStart(dp(6));
-        boxHead.addView(boxRecheckBtn, rcLp);
+        boxHead.addView(boxRecheckBtn);
         boxSection.addView(boxHead);
 
         final TextView changelogToggle = new TextView(this);
@@ -3797,11 +4267,33 @@ public class MainActivity extends Activity {
             }
         });
 
+        LinearLayout boxSelectToolbar = new LinearLayout(this);
+        boxSelectToolbar.setOrientation(LinearLayout.HORIZONTAL);
+        boxSelectToolbar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams bstLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bstLp.topMargin = dp(10);
+        boxSelectToolbar.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
+
+        final TextView boxSelectCount = new TextView(this);
+        boxSelectCount.setTextColor(mutedColor);
+        boxSelectCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        boxSelectToolbar.addView(boxSelectCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView boxAllBtn = new TextView(this);
+        boxAllBtn.setText("取消全选");
+        boxAllBtn.setTextColor(infoColor);
+        boxAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        boxAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        boxAllBtn.setPadding(dp(6), dp(2), dp(2), dp(2));
+        boxSelectToolbar.addView(boxAllBtn);
+        boxSection.addView(boxSelectToolbar, bstLp);
+
         final LinearLayout boxRowsWrap = new LinearLayout(this);
         boxRowsWrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        brLp.topMargin = dp(10);
+        brLp.topMargin = n > 1 ? dp(6) : dp(10);
         boxSection.addView(boxRowsWrap, brLp);
 
         final TextView boxOnlineBtn = makeSheetChipButton("在线更新", priBg, 0, priFg,
@@ -3821,7 +4313,7 @@ public class MainActivity extends Activity {
         boxLocalLink.setPadding(dp(8), dp(9), dp(8), dp(2));
         boxSection.addView(boxLocalLink);
 
-        // ===== Section 2: kindle-legado (Manual Only + Auto-stop Switch) =====
+        // ===== Section 3: kindle-legado (Manual Only + Auto-stop Switch) =====
         LinearLayout legSection = new LinearLayout(this);
         legSection.setOrientation(LinearLayout.VERTICAL);
         legSection.setPadding(dp(13), dp(13), dp(13), dp(13));
@@ -3852,13 +4344,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         loLp.setMarginStart(dp(6));
         legHead.addView(legOnlyTag, loLp);
-
-        legHead.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        final TextView legAllBtn = makeSheetChipButton("全选", softBg, 0, inkColor, rippleCol, dp(99));
-        legAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        legAllBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
-        legHead.addView(legAllBtn);
         legSection.addView(legHead);
 
         // Auto-stop running Legado switch row
@@ -3902,11 +4387,33 @@ public class MainActivity extends Activity {
         switchTrack.addView(switchKnob, skLp);
         stopRow.addView(switchTrack, new LinearLayout.LayoutParams(dp(40), dp(22)));
 
+        LinearLayout legSelectToolbar = new LinearLayout(this);
+        legSelectToolbar.setOrientation(LinearLayout.HORIZONTAL);
+        legSelectToolbar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lstLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lstLp.topMargin = dp(10);
+        legSelectToolbar.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
+
+        final TextView legSelectCount = new TextView(this);
+        legSelectCount.setTextColor(mutedColor);
+        legSelectCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        legSelectToolbar.addView(legSelectCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView legAllBtn = new TextView(this);
+        legAllBtn.setText("全选");
+        legAllBtn.setTextColor(infoColor);
+        legAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        legAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        legAllBtn.setPadding(dp(6), dp(2), dp(2), dp(2));
+        legSelectToolbar.addView(legAllBtn);
+        legSection.addView(legSelectToolbar, lstLp);
+
         final LinearLayout legRowsWrap = new LinearLayout(this);
         legRowsWrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams lrLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lrLp.topMargin = dp(8);
+        lrLp.topMargin = n > 1 ? dp(6) : dp(8);
         legSection.addView(legRowsWrap, lrLp);
 
         final TextView legUpdateBtn = makeSheetChipButton("选择安装包并更新", priBg, 0, priFg,
@@ -3926,7 +4433,7 @@ public class MainActivity extends Activity {
                 switchKnob.setTranslationX(autoStopRunningLegado ? dp(18) : 0f);
                 stopHintTv.setText(autoStopRunningLegado ? "已开启：推送前将先自动退出阅读" : "关闭时将自动跳过正在阅读的机器");
 
-                // Section 1: Box rows
+                // Section 2: Box rows
                 boxRowsWrap.removeAllViews();
                 SelfUpdateCheckResult chk = latestCheck[0];
                 String targetVer = (chk != null && chk.ok) ? chk.latestVersion : "";
@@ -3998,6 +4505,7 @@ public class MainActivity extends Activity {
                 }
 
                 boolean allBoxChecked = boundCount > 0 && checkedCount == boundCount;
+                boxSelectCount.setText("选择设备 · 已选 " + checkedCount + "/" + boundCount);
                 boxAllBtn.setText(allBoxChecked ? "取消全选" : "全选");
                 boxAllBtn.setEnabled(boundCount > 0);
                 boxAllBtn.setAlpha(boundCount > 0 ? 1f : 0.45f);
@@ -4017,7 +4525,7 @@ public class MainActivity extends Activity {
                 }
                 boxLocalLink.setAlpha(boundCount > 0 ? 1f : 0.45f);
 
-                // Section 2: Legado rows
+                // Section 3: Legado rows
                 legRowsWrap.removeAllViews();
                 int legEligibleCount = 0;
                 int legSelectedCount = 0;
@@ -4084,6 +4592,7 @@ public class MainActivity extends Activity {
                 }
 
                 boolean allLegChecked = legEligibleCount > 0 && legSelectedCount == legEligibleCount;
+                legSelectCount.setText("选择设备 · 已选 " + legSelectedCount + "/" + legEligibleCount);
                 legAllBtn.setText(allLegChecked ? "取消全选" : "全选");
                 legAllBtn.setEnabled(legEligibleCount > 0);
                 legAllBtn.setAlpha(legEligibleCount > 0 ? 1f : 0.45f);
@@ -4309,8 +4818,8 @@ public class MainActivity extends Activity {
 
         refreshDialogState.run();
         showModernModalSheet(
-                "设备批量更新",
-                "当前在线 " + onlineList.size() + " 台 Kindle",
+                "更新中心",
+                "当前在线 " + onlineList.size() + " 台 Kindle" + (appVerTag.isEmpty() ? "" : (" · 安卓端 " + appVerTag)),
                 bodyScroll,
                 null,
                 false,
@@ -4325,6 +4834,9 @@ public class MainActivity extends Activity {
                 null,
                 true
         );
+        if (appCheckHolder[0] == null) {
+            triggerAppReleaseCheck.run();
+        }
         triggerReleaseCheck.run();
     }
 

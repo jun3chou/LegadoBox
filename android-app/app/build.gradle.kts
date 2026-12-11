@@ -12,12 +12,15 @@ android {
     namespace = "cn.legadobox.companion"
     compileSdk = 35
 
+    val propVersionName = (project.findProperty("appVersionName") as String?)?.trim().orEmpty()
+    val propVersionCode = (project.findProperty("appVersionCode") as String?)?.trim()?.toIntOrNull()
+
     defaultConfig {
         applicationId = "cn.legadobox.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10002
-        versionName = "1.0.1"
+        versionCode = propVersionCode ?: 10002
+        versionName = if (propVersionName.isNotEmpty()) propVersionName else "1.0.1"
     }
 
     androidResources {
