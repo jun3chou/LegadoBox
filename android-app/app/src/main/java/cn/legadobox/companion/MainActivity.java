@@ -9,6 +9,7 @@ import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -26,6 +27,7 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.MediaScannerConnection;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.Uri;
@@ -34,6 +36,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.text.Editable;
@@ -48,6 +51,7 @@ import android.transition.TransitionManager;
 import android.transition.TransitionSet;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -56,6 +60,7 @@ import android.view.WindowInsetsController;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.PathInterpolator;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -112,10 +117,12 @@ import cn.legadobox.companion.ui.KindleShowcaseViews.RadarShowcaseView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.ScanIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.UpdateIconView;
 import cn.legadobox.companion.ui.MarkdownRenderer;
+import cn.legadobox.companion.util.WebDownloadHelper;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -126,6 +133,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONObject;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
@@ -955,6 +963,8 @@ public class MainActivity extends Activity {
 
         FrameLayout webStage = new FrameLayout(this);
         webView = new WebView(this);
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
         webView.setBackgroundColor(isDarkTheme ? Color.parseColor("#0B0C0E") : Color.parseColor("#FFFFFF"));
         configureWebView(webView);
         webStage.addView(webView, new FrameLayout.LayoutParams(
@@ -1141,11 +1151,60 @@ public class MainActivity extends Activity {
             @Override
             public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
                 try {
-                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                    String cookies = CookieManager.getInstance().getCookie(url);
+                    if (url == null || url.trim().isEmpty()) {
+                        toastErr("无效的下载链接");
+                        return;
+                    }
+                    String trimmedUrl = url.trim();
+                    final String fileName = WebDownloadHelper.extractFileName(trimmedUrl, contentDisposition, mimeType);
+                    final String resolvedMime = WebDownloadHelper.normalizeMimeType(fileName, mimeType);
+                    if (trimmedUrl.startsWith("blob:")) {
+                        String js = "(function(){"
+                                + "try{"
+                                + "fetch(" + JSONObject.quote(trimmedUrl) + ")"
+                                + ".then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.blob();})"
+                                + ".then(function(b){"
+                                + "var rd=new FileReader();"
+                                + "rd.onloadend=function(){"
+                                + "if(rd.result&&window.LegadoCompanion&&window.LegadoCompanion.saveDownloadedDataUrl){"
+                                + "window.LegadoCompanion.saveDownloadedDataUrl(String(rd.result)," + JSONObject.quote(fileName) + ",b.type||" + JSONObject.quote(resolvedMime) + ");"
+                                + "}else if(window.LegadoCompanion&&window.LegadoCompanion.onWebDownloadFailed){"
+                                + "window.LegadoCompanion.onWebDownloadFailed('读取截图数据失败');"
+                                + "}"
+                                + "};"
+                                + "rd.onerror=function(){"
+                                + "if(window.LegadoCompanion&&window.LegadoCompanion.onWebDownloadFailed){"
+                                + "window.LegadoCompanion.onWebDownloadFailed('读取文件数据失败');"
+                                + "}"
+                                + "};"
+                                + "rd.readAsDataURL(b);"
+                                + "})"
+                                + ".catch(function(e){"
+                                + "if(window.LegadoCompanion&&window.LegadoCompanion.onWebDownloadFailed){"
+                                + "window.LegadoCompanion.onWebDownloadFailed((e&&e.message)?e.message:'导出失败');"
+                                + "}"
+                                + "});"
+                                + "}catch(e){"
+                                + "if(window.LegadoCompanion&&window.LegadoCompanion.onWebDownloadFailed){"
+                                + "window.LegadoCompanion.onWebDownloadFailed((e&&e.message)?e.message:'导出失败');"
+                                + "}"
+                                + "}"
+                                + "})();";
+                        wv.evaluateJavascript(js, null);
+                        return;
+                    }
+                    if (trimmedUrl.startsWith("data:")) {
+                        saveDataUrlInBackground(trimmedUrl, fileName, resolvedMime);
+                        return;
+                    }
+                    if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
+                        toastErr("暂不支持保存该类型链接");
+                        return;
+                    }
+                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(trimmedUrl));
+                    String cookies = CookieManager.getInstance().getCookie(trimmedUrl);
                     if (cookies != null) req.addRequestHeader("Cookie", cookies);
                     if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
-                    String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
                     req.setTitle(fileName);
                     req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                     req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
@@ -1155,7 +1214,7 @@ public class MainActivity extends Activity {
                         toast("开始下载：" + fileName);
                     }
                 } catch (Exception e) {
-                    toast("下载失败：" + e.getMessage());
+                    toastErr("下载失败：" + e.getMessage());
                 }
             }
         });
@@ -3410,6 +3469,127 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void saveDownloadedDataUrl(final String dataUrl, final String fileName, final String mimeType) {
+            saveDataUrlInBackground(dataUrl, fileName, mimeType);
+        }
+
+        @JavascriptInterface
+        public void onWebDownloadFailed(final String reason) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    String msg = (reason != null && !reason.trim().isEmpty()) ? reason.trim() : "未知错误";
+                    toastErr("保存失败：" + msg);
+                }
+            });
+        }
+    }
+
+    private void saveDataUrlInBackground(final String dataUrl, final String rawFileName, final String rawMimeType) {
+        bgExecutor.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    WebDownloadHelper.DecodedDataUrl decoded = WebDownloadHelper.decodeDataUrl(dataUrl);
+                    String chosenMime = (rawMimeType != null && !rawMimeType.trim().isEmpty())
+                            ? rawMimeType
+                            : decoded.mimeType;
+                    final String finalName = WebDownloadHelper.extractFileName(
+                            "", "filename=\"" + rawFileName + "\"", chosenMime);
+                    final String finalMime = WebDownloadHelper.normalizeMimeType(finalName, chosenMime);
+                    final boolean isImage = saveBytesToDeviceStorage(decoded.bytes, finalName, finalMime);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isImage) {
+                                toastOk("已保存到相册：" + finalName);
+                            } else {
+                                toastOk("已保存到下载：" + finalName);
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            String msg = e.getMessage() != null ? e.getMessage() : "写入失败";
+                            toastErr("保存失败：" + msg);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private boolean saveBytesToDeviceStorage(byte[] bytes, String fileName, String mimeType) throws Exception {
+        boolean isImage = WebDownloadHelper.isImageDownload(fileName, mimeType);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                    (isImage ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS) + "/LegadoBox");
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri collection = isImage
+                    ? MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            Uri itemUri = getContentResolver().insert(collection, values);
+            if (itemUri == null) {
+                throw new IllegalStateException("无法创建系统媒体文件");
+            }
+            try {
+                try (OutputStream out = getContentResolver().openOutputStream(itemUri)) {
+                    if (out == null) {
+                        throw new IllegalStateException("无法打开输出流");
+                    }
+                    out.write(bytes);
+                    out.flush();
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                getContentResolver().update(itemUri, done, null, null);
+            } catch (Exception e) {
+                getContentResolver().delete(itemUri, null, null);
+                throw e;
+            }
+            return isImage;
+        }
+
+        String dirType = isImage ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS;
+        File baseDir = Environment.getExternalStoragePublicDirectory(dirType);
+        File targetDir = new File(baseDir, "LegadoBox");
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            File appDir = getExternalFilesDir(dirType);
+            if (appDir == null) {
+                throw new IllegalStateException("存储目录不可用");
+            }
+            targetDir = new File(appDir, "LegadoBox");
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw new IllegalStateException("无法创建保存目录");
+            }
+        }
+        File outFile = new File(targetDir, fileName);
+        if (outFile.exists()) {
+            int dot = fileName.lastIndexOf('.');
+            String stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+            String ext = dot > 0 ? fileName.substring(dot) : "";
+            outFile = new File(targetDir, stem + "-" + System.currentTimeMillis() + ext);
+        }
+        try (FileOutputStream fos = new FileOutputStream(outFile)) {
+            fos.write(bytes);
+            fos.flush();
+        }
+        if (isImage) {
+            MediaScannerConnection.scanFile(
+                    getApplicationContext(),
+                    new String[]{outFile.getAbsolutePath()},
+                    new String[]{mimeType},
+                    null
+            );
+        }
+        return isImage;
     }
 
     private int resolveDeviceAccentColor(DiscoveredDevice dev) {
@@ -5740,7 +5920,11 @@ public class MainActivity extends Activity {
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setGravity(Gravity.CENTER_HORIZONTAL);
 
+        final int pinRowW = dp(52) * 4 + dp(10) * 3;
+        final int pinRowH = dp(60);
+
         final FrameLayout pinBoxHost = new FrameLayout(this);
+        pinBoxHost.setClickable(true);
         LinearLayout boxesRow = new LinearLayout(this);
         boxesRow.setOrientation(LinearLayout.HORIZONTAL);
         boxesRow.setGravity(Gravity.CENTER);
@@ -5753,12 +5937,12 @@ public class MainActivity extends Activity {
             cell.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
             cell.setTextColor(inkColor);
             pinCells[i] = cell;
-            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(dp(52), dp(60));
+            LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(dp(52), pinRowH);
             if (i < 3) cellLp.setMarginEnd(dp(10));
             boxesRow.addView(cell, cellLp);
         }
         pinBoxHost.addView(boxesRow, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                pinRowW, pinRowH, Gravity.CENTER));
 
         final EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -5768,13 +5952,30 @@ public class MainActivity extends Activity {
         input.setHintTextColor(Color.TRANSPARENT);
         input.setCursorVisible(false);
         input.setLongClickable(true);
+        input.setFocusable(true);
+        input.setFocusableInTouchMode(true);
+        input.setClickable(true);
+        input.setShowSoftInputOnFocus(true);
+        input.setMinWidth(pinRowW);
+        input.setMinimumWidth(pinRowW);
+        input.setMinHeight(pinRowH);
+        input.setMinimumHeight(pinRowH);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         input.setGravity(Gravity.CENTER);
         input.setPadding(0, 0, 0, 0);
         pinBoxHost.addView(input, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(60), Gravity.CENTER));
+                pinRowW, pinRowH, Gravity.CENTER));
 
-        wrap.addView(pinBoxHost, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrap.addView(pinBoxHost, new LinearLayout.LayoutParams(pinRowW, pinRowH));
+
+        View.OnClickListener openPinImeClick = new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showKeyboardForInput(input);
+            }
+        };
+        pinBoxHost.setOnClickListener(openPinImeClick);
+        input.setOnClickListener(openPinImeClick);
 
         final TextView errorTv = new TextView(this);
         errorTv.setTextColor(errCol);
@@ -5915,7 +6116,7 @@ public class MainActivity extends Activity {
                                 input.setText("");
                                 clearing[0] = false;
                                 applyErrorBorder.run();
-                                input.requestFocus();
+                                showKeyboardForInput(input);
                                 String errMsg = (res.error != null && !res.error.trim().isEmpty())
                                         ? res.error.trim()
                                         : "验证码错误";
@@ -5958,6 +6159,18 @@ public class MainActivity extends Activity {
                 if (digits.length() == 4 && !verifying[0]) {
                     attemptVerify.run();
                 }
+            }
+        });
+        input.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_DONE
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                    attemptVerify.run();
+                    return true;
+                }
+                return false;
             }
         });
 
@@ -6099,11 +6312,65 @@ public class MainActivity extends Activity {
         );
     }
 
+    private void showKeyboardForInput(final EditText target) {
+        if (target == null || isFinishing() || isDestroyed()) {
+            return;
+        }
+        target.setFocusable(true);
+        target.setFocusableInTouchMode(true);
+        target.setShowSoftInputOnFocus(true);
+        if (!target.hasFocus()) {
+            target.requestFocus();
+        }
+        Editable txt = target.getText();
+        if (txt != null) {
+            target.setSelection(txt.length());
+        }
+        final Runnable showNow = new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed() || !target.isAttachedToWindow()) {
+                    return;
+                }
+                if (!target.hasFocus()) {
+                    target.requestFocus();
+                }
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                boolean shown = false;
+                if (imm != null) {
+                    shown = imm.showSoftInput(target, 0);
+                    if (!shown) {
+                        shown = imm.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                }
+                if (!shown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsController wic = target.getWindowInsetsController();
+                    if (wic != null) {
+                        wic.show(WindowInsets.Type.ime());
+                    }
+                }
+            }
+        };
+        target.post(showNow);
+        target.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (modalOpen && target.isAttachedToWindow() && target.hasFocus() && imeBottomPx <= 0) {
+                    showNow.run();
+                }
+            }
+        }, 120L);
+    }
+
     private EditText makeModernSheetInput(String hint, int inputType, int maxLen, boolean dark) {
-        EditText et = new EditText(this);
+        final EditText et = new EditText(this);
         et.setHint(hint);
         et.setInputType(inputType);
         et.setSingleLine(true);
+        et.setFocusable(true);
+        et.setFocusableInTouchMode(true);
+        et.setShowSoftInputOnFocus(true);
+        et.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         et.setFilters(new InputFilter[]{new InputFilter.LengthFilter(maxLen)});
         et.setTextColor(dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827"));
         et.setHintTextColor(dark ? Color.parseColor("#6B7280") : Color.parseColor("#9CA3AF"));
@@ -6114,6 +6381,12 @@ public class MainActivity extends Activity {
         bg.setStroke(dp(1), dark ? 0x1FFFFFFF : 0x160F172A);
         bg.setCornerRadius(dp(14));
         et.setBackground(bg);
+        et.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showKeyboardForInput(et);
+            }
+        });
         return et;
     }
 
@@ -6279,6 +6552,15 @@ public class MainActivity extends Activity {
             if (imm != null && rootContainer != null) {
                 imm.hideSoftInputFromWindow(rootContainer.getWindowToken(), 0);
             }
+        } else {
+            focusInput.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (modalOpen && focusInput.isAttachedToWindow()) {
+                        focusInput.requestFocus();
+                    }
+                }
+            });
         }
         modalSheet.setAlpha(0f);
         modalSheet.setScaleX(0.94f);
@@ -6294,9 +6576,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         if (focusInput != null && modalOpen) {
-                            focusInput.requestFocus();
-                            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-                            if (imm != null) imm.showSoftInput(focusInput, InputMethodManager.SHOW_IMPLICIT);
+                            showKeyboardForInput(focusInput);
                         }
                     }
                 })

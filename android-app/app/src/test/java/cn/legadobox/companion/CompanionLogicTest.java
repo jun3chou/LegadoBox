@@ -28,6 +28,9 @@ import cn.legadobox.companion.ui.KindleShellPalette;
 import cn.legadobox.companion.ui.PullToRefreshLayout;
 import cn.legadobox.companion.ui.PullToRefreshLayout.PullState;
 import cn.legadobox.companion.ui.KindleShellPalette.ShellColor;
+import cn.legadobox.companion.util.WebDownloadHelper;
+import cn.legadobox.companion.util.WebDownloadHelper.DecodedDataUrl;
+import java.nio.charset.StandardCharsets;
 import cn.legadobox.companion.ui.MarkdownRenderer;
 import cn.legadobox.companion.ui.MarkdownRenderer.BlockType;
 import cn.legadobox.companion.ui.MarkdownRenderer.MdBlock;
@@ -710,5 +713,44 @@ public class CompanionLogicTest {
         assertEquals(-1, d3.batteryLevel);
         assertFalse(d3.batteryCharging);
         assertFalse(d3.batteryFromDiscovery);
+    }
+
+    @Test
+    public void testWebDownloadHelperExtractsNamesAndDecodesDataUrls() {
+        assertEquals(
+                "kindle-screenshot-20261211.png",
+                WebDownloadHelper.extractFileName(
+                        "blob:http://192.168.1.50:9527/1234-5678",
+                        "attachment; filename=\"kindle-screenshot-20261211.png\"",
+                        "image/png"));
+        assertEquals(
+                "中文截图.png",
+                WebDownloadHelper.extractFileName(
+                        "blob:http://192.168.1.50:9527/abcd",
+                        "attachment; filename*=UTF-8''%E4%B8%AD%E6%96%87%E6%88%AA%E5%9B%BE.png",
+                        "image/png"));
+        String blobFallback = WebDownloadHelper.extractFileName(
+                "blob:http://192.168.1.50:9527/1234-5678", "", "image/png");
+        assertTrue(blobFallback.startsWith("kindle-screenshot-") && blobFallback.endsWith(".png"));
+
+        assertTrue(WebDownloadHelper.isImageDownload("shot.png", "application/octet-stream"));
+        assertFalse(WebDownloadHelper.isImageDownload("reading.json", "application/json"));
+        assertEquals("image/png", WebDownloadHelper.normalizeMimeType("shot.png", "application/octet-stream"));
+
+        DecodedDataUrl png = WebDownloadHelper.decodeDataUrl("data:image/png;base64,iVBORw0KGgo=");
+        assertEquals("image/png", png.mimeType);
+        assertEquals(8, png.bytes.length);
+
+        DecodedDataUrl json = WebDownloadHelper.decodeDataUrl("data:application/json;base64,eyJvayI6dHJ1ZX0=");
+        assertEquals("application/json", json.mimeType);
+        assertEquals("{\"ok\":true}", new String(json.bytes, StandardCharsets.UTF_8));
+
+        boolean threw = false;
+        try {
+            WebDownloadHelper.decodeDataUrl("blob:http://192.168.1.50:9527/bad");
+        } catch (IllegalArgumentException expected) {
+            threw = true;
+        }
+        assertTrue(threw);
     }
 }
