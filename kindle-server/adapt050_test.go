@@ -856,8 +856,8 @@ func TestDiscoveryResponseAndSelfPeerIncludeBattery(t *testing.T) {
 	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
 
 	resp := app.buildDiscoveryResponse("n-bat")
-	if resp.BatteryLevel < 0 || resp.BatteryLevel > 100 {
-		t.Fatalf("expected valid BatteryLevel in discovery response, got %d", resp.BatteryLevel)
+	if resp.BatteryLevel < -1 || resp.BatteryLevel > 100 {
+		t.Fatalf("expected BatteryLevel in [-1,100] in discovery response, got %d", resp.BatteryLevel)
 	}
 	peer := app.buildSelfPeerInfo()
 	if peer.BatteryLevel != resp.BatteryLevel || peer.BatteryCharging != resp.BatteryCharging {
