@@ -766,10 +766,45 @@ public class CompanionLogicTest {
         assertEquals("", AppSelfUpdateManager.extractAndroidVersionFromTag("v4.0.1"));
 
         assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://github.com/legadobox/releases/releases.atom"));
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://raw.githubusercontent.com/legadobox/releases/main/android-latest.json"));
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/legadobox/releases/main/android-latest.json"));
         assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://edgeone.gh-proxy.org/https://github.com/a/b.apk"));
         assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://objects.githubusercontent.com/pkg.apk"));
         assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("http://evil.example.com/a.apk"));
         assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("https://evil.example.com/a.apk"));
+
+        // Version comparison including prerelease (-r1) -> release (1.0.2)
+        assertTrue(AppSelfUpdateManager.isNewerVersion("1.0.2-r1", "1.0.2"));
+        assertFalse(AppSelfUpdateManager.isNewerVersion("1.0.2", "1.0.2"));
+        assertFalse(AppSelfUpdateManager.isNewerVersion("1.0.2", "1.0.2-r1"));
+        assertTrue(AppSelfUpdateManager.isNewerVersion("1.0.1", "1.0.2"));
+        assertTrue(AppSelfUpdateManager.isNewerVersion("1.0.2", "1.0.3"));
+
+        // Manifest JSON parsing
+        String manifestJson = "{"
+                + "\"version\":\"1.0.2\","
+                + "\"assetName\":\"legado-box-android-v1.0.2.apk\","
+                + "\"assetSize\":5298815,"
+                + "\"sha256\":\"CE793FB5040E15529EDC655257AE9187DA14E8CDEFA39F5AAE1A7FDB664B3470\","
+                + "\"downloadUrl\":\"https://github.com/legadobox/releases/releases/download/android-v1.0.2/legado-box-android-v1.0.2.apk\","
+                + "\"releasePageUrl\":\"https://github.com/legadobox/releases/releases/tag/android-v1.0.2\","
+                + "\"publishedAt\":\"2026-12-11T13:12:51Z\","
+                + "\"releaseNotes\":\"- 新增自更新\""
+                + "}";
+        AppUpdateCheckResult mTest = AppSelfUpdateManager.parseManifestJson(manifestJson, "1.0.2-r1");
+        assertTrue(mTest.ok);
+        assertTrue(mTest.hasUpdate);
+        assertEquals("1.0.2", mTest.latestVersion);
+        assertEquals("ce793fb5040e15529edc655257ae9187da14e8cdefa39f5aae1a7fdb664b3470", mTest.expectedSha256);
+        assertEquals(5298815L, mTest.assetSize);
+
+        AppUpdateCheckResult mSame = AppSelfUpdateManager.parseManifestJson(manifestJson, "1.0.2");
+        assertTrue(mSame.ok);
+        assertFalse(mSame.hasUpdate);
+
+        AppUpdateCheckResult mBadUrl = AppSelfUpdateManager.parseManifestJson(
+                "{\"version\":\"1.0.3\",\"downloadUrl\":\"https://evil.example.com/a.apk\"}", "1.0.2");
+        assertFalse(mBadUrl.ok);
 
         // 24h cache and 1h cooldown checks
         long now = 1_700_000_000_000L;

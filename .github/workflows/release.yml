@@ -197,3 +197,69 @@ jobs:
           files: |
             dist/legado-box-android-v${{ env.VER }}.apk
             dist/legado-box-android-v${{ env.VER }}.apk.sha256
+
+      - name: Update android-latest.json manifest
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_REPO_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import base64, datetime, json, os, urllib.error, urllib.request
+          from pathlib import Path
+
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          apk_path = Path(f"dist/legado-box-android-v{ver}.apk")
+          sha_path = Path(f"dist/legado-box-android-v{ver}.apk.sha256")
+          notes_path = Path("dist/android-release-notes.md")
+
+          apk_size = apk_path.stat().st_size
+          apk_sha = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
+          notes = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else ""
+          published_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "assetName": apk_path.name,
+              "assetSize": apk_size,
+              "sha256": apk_sha,
+              "downloadUrl": f"https://github.com/legadobox/releases/releases/download/{tag}/{apk_path.name}",
+              "releasePageUrl": f"https://github.com/legadobox/releases/releases/tag/{tag}",
+              "publishedAt": published_at,
+              "releaseNotes": notes,
+          }
+          content_b64 = base64.b64encode((json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")).decode("ascii")
+
+          api_url = "https://api.github.com/repos/legadobox/releases/contents/android-latest.json"
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "LegadoBox-Release-Bot",
+          }
+          existing_sha = None
+          try:
+              req = urllib.request.Request(api_url, headers=headers, method="GET")
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  existing_sha = json.loads(resp.read().decode("utf-8")).get("sha")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+
+          payload = {
+              "message": f"chore(android): update android-latest.json to v{ver}",
+              "content": content_b64,
+              "branch": "main",
+          }
+          if existing_sha:
+              payload["sha"] = existing_sha
+
+          put_req = urllib.request.Request(
+              api_url,
+              data=json.dumps(payload).encode("utf-8"),
+              headers={**headers, "Content-Type": "application/json"},
+              method="PUT",
+          )
+          with urllib.request.urlopen(put_req, timeout=20) as resp:
+              print("Updated android-latest.json:", resp.status)
+          PY

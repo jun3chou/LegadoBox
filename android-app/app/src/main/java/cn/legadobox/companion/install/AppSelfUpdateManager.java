@@ -37,6 +37,7 @@ import org.json.JSONObject;
 
 public final class AppSelfUpdateManager {
     private static final String REPO = "legadobox/releases";
+    private static final String MANIFEST_RAW_URL = "https://raw.githubusercontent.com/" + REPO + "/main/android-latest.json";
     private static final String PREF_NAME = "legadobox_companion";
     private static final String KEY_CACHE = "app_self_update_cache_v1";
     private static final String KEY_LAST_OK_MS = "app_self_update_last_ok_ms";
@@ -287,6 +288,74 @@ public final class AppSelfUpdateManager {
         return m.matches() ? m.group(1) : "";
     }
 
+    private static boolean hasPrereleaseSuffix(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.startsWith("v") || s.startsWith("V")) {
+            s = s.substring(1).trim();
+        }
+        int plus = s.indexOf('+');
+        if (plus >= 0) s = s.substring(0, plus);
+        return s.indexOf('-') >= 0;
+    }
+
+    public static boolean isNewerVersion(String currentVersion, String latestVersion) {
+        String cur = currentVersion != null ? currentVersion.trim() : "";
+        String lat = latestVersion != null ? latestVersion.trim() : "";
+        if (cur.isEmpty() || lat.isEmpty()) return false;
+        int cmp = DeviceModels.compareSemver(cur, lat);
+        if (cmp != 0) {
+            return cmp < 0;
+        }
+        return hasPrereleaseSuffix(cur) && !hasPrereleaseSuffix(lat);
+    }
+
+    public static AppUpdateCheckResult parseManifestJson(String json, String currentVersion) {
+        String curVer = currentVersion != null ? currentVersion.trim() : "";
+        if (json == null || json.trim().isEmpty()) {
+            return failResult(curVer, "清单内容为空");
+        }
+        try {
+            JSONObject obj = new JSONObject(json);
+            String ver = obj.optString("version", "").trim();
+            if (ver.startsWith("v") || ver.startsWith("V")) {
+                ver = ver.substring(1).trim();
+            }
+            String dlUrl = obj.optString("downloadUrl", "").trim();
+            if (ver.isEmpty() || dlUrl.isEmpty() || !isAllowedUpdateUrl(dlUrl)) {
+                return failResult(curVer, "清单版本或下载地址无效");
+            }
+            String assetName = obj.optString("assetName", "").trim();
+            if (assetName.isEmpty()) {
+                assetName = "legado-box-android-v" + ver + ".apk";
+            }
+            long assetSize = Math.max(0L, obj.optLong("assetSize", 0L));
+            String sha = obj.optString("sha256", "").trim().toLowerCase(Locale.ROOT);
+            String releasePageUrl = obj.optString("releasePageUrl", "").trim();
+            if (releasePageUrl.isEmpty()) {
+                releasePageUrl = "https://github.com/" + REPO + "/releases/tag/android-v" + ver;
+            }
+            boolean hasUpdate = isNewerVersion(curVer, ver);
+            String msg = hasUpdate ? ("发现新版本 v" + ver) : "当前已是最新版本";
+            return new AppUpdateCheckResult(
+                    true,
+                    curVer,
+                    ver,
+                    hasUpdate,
+                    obj.optString("releaseNotes", "").trim(),
+                    obj.optString("publishedAt", "").trim(),
+                    assetName,
+                    assetSize,
+                    sha,
+                    dlUrl,
+                    releasePageUrl,
+                    msg
+            );
+        } catch (Exception e) {
+            return failResult(curVer, "解析更新清单失败：" + e.getMessage());
+        }
+    }
+
     public static boolean isAllowedUpdateUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return false;
         try {
@@ -373,8 +442,8 @@ public final class AppSelfUpdateManager {
                     }
                 }
 
-                if (best == null || DeviceModels.compareSemver(assetVer, best.latestVersion) > 0) {
-                    boolean hasUpdate = !curVer.isEmpty() && DeviceModels.compareSemver(curVer, assetVer) < 0;
+                if (best == null || isNewerVersion(best.latestVersion, assetVer)) {
+                    boolean hasUpdate = isNewerVersion(curVer, assetVer);
                     String msg = hasUpdate ? ("发现新版本 v" + assetVer) : "当前已是最新版本";
                     best = new AppUpdateCheckResult(
                             true,
@@ -502,7 +571,7 @@ public final class AppSelfUpdateManager {
             Future<AppUpdateCheckResult> proxyFuture = racePool.submit(new Callable<AppUpdateCheckResult>() {
                 @Override
                 public AppUpdateCheckResult call() {
-                    return checkViaProxyAtom(curVer, cancelled);
+                    return checkViaProxyManifestOrAtom(curVer, cancelled);
                 }
             });
 
@@ -556,7 +625,9 @@ public final class AppSelfUpdateManager {
             AppUpdateCheckResult chosen = null;
             if (apiRes != null && apiRes.ok && apiRes.hasUpdate) chosen = apiRes;
             else if (proxyRes != null && proxyRes.ok && proxyRes.hasUpdate) chosen = proxyRes;
-            else if (apiRes != null && apiRes.ok) chosen = apiRes;
+            else if (apiRes != null && apiRes.ok && proxyRes != null && proxyRes.ok) {
+                chosen = isNewerVersion(apiRes.latestVersion, proxyRes.latestVersion) ? proxyRes : apiRes;
+            } else if (apiRes != null && apiRes.ok) chosen = apiRes;
             else if (proxyRes != null && proxyRes.ok) chosen = proxyRes;
             else if (apiRes != null) chosen = apiRes;
             else if (proxyRes != null) chosen = proxyRes;
@@ -578,7 +649,7 @@ public final class AppSelfUpdateManager {
     private static AppUpdateCheckResult checkViaGitHubApi(String curVer, AtomicBoolean cancelled) {
         if (cancelled.get()) return failResult(curVer, "已取消");
         try {
-            String apiUrl = "https://api.github.com/repos/" + REPO + "/releases?per_page=20";
+            String apiUrl = "https://api.github.com/repos/" + REPO + "/releases?per_page=50";
             String json = httpGetText(apiUrl, 6000, "application/vnd.github+json");
             AppUpdateCheckResult res = parseReleasesApiJson(json, curVer);
             if (res.ok && res.hasUpdate && res.expectedSha256.isEmpty() && !res.sha256Url.isEmpty() && !cancelled.get()) {
@@ -591,6 +662,31 @@ public final class AppSelfUpdateManager {
         } catch (Exception e) {
             return failResult(curVer, "GitHub API: " + e.getMessage());
         }
+    }
+
+    private static AppUpdateCheckResult checkViaProxyManifestOrAtom(String curVer, AtomicBoolean cancelled) {
+        for (String prefix : PROXY_PREFIXES) {
+            if (cancelled.get()) return failResult(curVer, "已取消");
+            try {
+                String json = httpGetText(prefix + MANIFEST_RAW_URL, 5000, null);
+                AppUpdateCheckResult res = parseManifestJson(json, curVer);
+                if (res.ok) {
+                    return res;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (!cancelled.get()) {
+            try {
+                String json = httpGetText(MANIFEST_RAW_URL, 5000, null);
+                AppUpdateCheckResult res = parseManifestJson(json, curVer);
+                if (res.ok) {
+                    return res;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return checkViaProxyAtom(curVer, cancelled);
     }
 
     private static AppUpdateCheckResult checkViaProxyAtom(String curVer, AtomicBoolean cancelled) {
@@ -618,7 +714,7 @@ public final class AppSelfUpdateManager {
                     long assetSize = probeApkAsset(prefix + dlUrl);
                     if (assetSize < 0L) continue;
                     String sha = fetchSha256Text(prefix + dlUrl + ".sha256");
-                    boolean hasUpdate = !curVer.isEmpty() && DeviceModels.compareSemver(curVer, cand.version) < 0;
+                    boolean hasUpdate = isNewerVersion(curVer, cand.version);
                     String msg = hasUpdate ? ("发现新版本 v" + cand.version) : "当前已是最新版本";
                     return new AppUpdateCheckResult(
                             true,
