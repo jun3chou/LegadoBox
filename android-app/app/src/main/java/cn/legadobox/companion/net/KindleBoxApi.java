@@ -1,0 +1,855 @@
+package cn.legadobox.companion.net;
+
+import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
+import cn.legadobox.companion.model.DeviceModels.ShareAction;
+import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
+
+public final class KindleBoxApi {
+    private KindleBoxApi() {}
+
+    public static final String USER_AGENT_TAG = "LegadoBoxCompanion/1.0";
+
+    public static final class AuthCheckResult {
+        public final boolean reachable;
+        public final boolean requirePin;
+        public final boolean authenticated;
+        public final boolean trusted;
+        public final String deviceId;
+        public final String deviceName;
+
+        public AuthCheckResult(boolean reachable, boolean requirePin, boolean authenticated, boolean trusted, String deviceId, String deviceName) {
+            this.reachable = reachable;
+            this.requirePin = requirePin;
+            this.authenticated = authenticated;
+            this.trusted = trusted;
+            this.deviceId = deviceId;
+            this.deviceName = deviceName;
+        }
+    }
+
+    public static final class BindResult {
+        public final boolean ok;
+        public final String error;
+        public final String clientId;
+        public final String clientToken;
+        public final String deviceId;
+        public final String deviceName;
+        public final String mdnsHost;
+
+        public BindResult(boolean ok, String error, String clientId, String clientToken, String deviceId, String deviceName, String mdnsHost) {
+            this.ok = ok;
+            this.error = error;
+            this.clientId = clientId;
+            this.clientToken = clientToken;
+            this.deviceId = deviceId;
+            this.deviceName = deviceName;
+            this.mdnsHost = mdnsHost;
+        }
+    }
+
+    public static final class UploadResult {
+        public final boolean ok;
+        public final String message;
+        public final String error;
+        public final boolean needsAuth;
+        public final String newVersion;
+
+        public UploadResult(boolean ok, String message, String error, boolean needsAuth) {
+            this(ok, message, error, needsAuth, "");
+        }
+
+        public UploadResult(boolean ok, String message, String error, boolean needsAuth, String newVersion) {
+            this.ok = ok;
+            this.message = message;
+            this.error = error;
+            this.needsAuth = needsAuth;
+            this.newVersion = newVersion != null ? newVersion : "";
+        }
+    }
+
+    public static final class SelfUpdateCheckResult {
+        public final boolean ok;
+        public final boolean hasUpdate;
+        public final boolean needsAuth;
+        public final String currentVersion;
+        public final String latestVersion;
+        public final String releaseNotes;
+        public final String downloadUrl;
+        public final String expectedSha256;
+        public final String message;
+        public final String error;
+
+        public SelfUpdateCheckResult(
+                boolean ok,
+                boolean hasUpdate,
+                boolean needsAuth,
+                String currentVersion,
+                String latestVersion,
+                String downloadUrl,
+                String expectedSha256,
+                String message,
+                String error
+        ) {
+            this(ok, hasUpdate, needsAuth, currentVersion, latestVersion, "", downloadUrl, expectedSha256, message, error);
+        }
+
+        public SelfUpdateCheckResult(
+                boolean ok,
+                boolean hasUpdate,
+                boolean needsAuth,
+                String currentVersion,
+                String latestVersion,
+                String releaseNotes,
+                String downloadUrl,
+                String expectedSha256,
+                String message,
+                String error
+        ) {
+            this.ok = ok;
+            this.hasUpdate = hasUpdate;
+            this.needsAuth = needsAuth;
+            this.currentVersion = currentVersion != null ? currentVersion : "";
+            this.latestVersion = latestVersion != null ? latestVersion : "";
+            this.releaseNotes = releaseNotes != null ? releaseNotes : "";
+            this.downloadUrl = downloadUrl != null ? downloadUrl : "";
+            this.expectedSha256 = expectedSha256 != null ? expectedSha256 : "";
+            this.message = message != null ? message : "";
+            this.error = error != null ? error : "";
+        }
+    }
+
+    public static final class ActionResult {
+        public final boolean ok;
+        public final String message;
+        public final String error;
+        public final boolean needsAuth;
+        public final String deviceName;
+
+        public ActionResult(boolean ok, String message, String error, boolean needsAuth) {
+            this(ok, message, error, needsAuth, "");
+        }
+
+        public ActionResult(boolean ok, String message, String error, boolean needsAuth, String deviceName) {
+            this.ok = ok;
+            this.message = message;
+            this.error = error;
+            this.needsAuth = needsAuth;
+            this.deviceName = deviceName != null ? deviceName : "";
+        }
+    }
+
+    public static final class WallpaperDescriptor {
+        public final String path;
+        public final String versionKey;
+
+        public WallpaperDescriptor(String path, String versionKey) {
+            this.path = path;
+            this.versionKey = versionKey;
+        }
+    }
+
+    public static WallpaperDescriptor parseActiveWallpaperDescriptor(JSONObject wpJson, JSONObject statusJson) {
+        if (wpJson == null) return null;
+        JSONObject cal = wpJson.optJSONObject("calendarAuto");
+        if (cal != null && cal.optBoolean("enabled", false) && cal.optBoolean("active", false)) {
+            String ver = "cal:" + cal.optLong("lastRenderedAt", 0L)
+                    + ":" + cal.optString("lastDate", "")
+                    + ":" + cal.optString("lastQuoteHash", "");
+            return new WallpaperDescriptor("/api/wallpapers/file?name=daily-calendar.png", ver);
+        }
+
+        JSONObject rcp = wpJson.optJSONObject("receiptAuto");
+        if (rcp != null && rcp.optBoolean("enabled", false) && rcp.optBoolean("active", false)) {
+            String ver = "rcp:" + rcp.optLong("lastRenderedAt", 0L)
+                    + ":" + rcp.optString("style", "")
+                    + ":" + rcp.optLong("templateVersion", 0L);
+            return new WallpaperDescriptor("/api/wallpapers/file?name=reading-receipt.png", ver);
+        }
+
+        JSONObject settings = wpJson.optJSONObject("settings");
+        int mode = settings != null ? settings.optInt("mode", 0) : 0;
+
+        if (mode == 2) {
+            org.json.JSONArray items = wpJson.optJSONArray("items");
+            String wantedName = wpJson.optString("activeName", "");
+            if (wantedName.isEmpty() && settings != null) {
+                wantedName = settings.optString("name", "");
+            }
+            JSONObject picked = null;
+            if (items != null && items.length() > 0) {
+                if (!wantedName.isEmpty()) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.optJSONObject(i);
+                        if (it != null && wantedName.equalsIgnoreCase(it.optString("name", ""))) {
+                            picked = it;
+                            break;
+                        }
+                    }
+                }
+                if (picked == null) {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject it = items.optJSONObject(i);
+                        if (it != null && it.optBoolean("active", false)) {
+                            picked = it;
+                            break;
+                        }
+                    }
+                }
+                if (picked == null) {
+                    picked = items.optJSONObject(0);
+                }
+            }
+            String fileName = picked != null ? picked.optString("name", "").trim() : wantedName.trim();
+            if (!fileName.isEmpty()) {
+                long modTime = picked != null ? picked.optLong("modTime", 0L) : 0L;
+                long size = picked != null ? picked.optLong("size", 0L) : 0L;
+                String ver = "cus:" + fileName + ":" + modTime + ":" + size;
+                return new WallpaperDescriptor("/api/wallpapers/file?name=" + urlEncode(fileName), ver);
+            }
+            return null;
+        }
+
+        if (mode == 1 && statusJson != null) {
+            JSONObject rb = statusJson.optJSONObject("recentBook");
+            if (rb != null && rb.optBoolean("hasCover", false)) {
+                String coverFile = rb.optString("coverFile", "").trim();
+                if (!coverFile.isEmpty()) {
+                    return new WallpaperDescriptor(
+                            "/api/shelf/cover?file=" + urlEncode(coverFile),
+                            "cov:" + coverFile
+                    );
+                }
+            }
+        }
+        return null;
+    }
+
+    public static WallpaperDescriptor fetchActiveWallpaperMeta(String ip, int port, String clientToken) {
+        if (ip == null || ip.trim().isEmpty()) return null;
+        int p = port > 0 ? port : 9527;
+        JSONObject wpObj = getJsonObject(ip.trim(), p, "/api/wallpapers", clientToken, 2000, 2500);
+        if (wpObj == null) return null;
+
+        JSONObject cal = wpObj.optJSONObject("calendarAuto");
+        JSONObject rcp = wpObj.optJSONObject("receiptAuto");
+        JSONObject settings = wpObj.optJSONObject("settings");
+        boolean autoActive = (cal != null && cal.optBoolean("enabled", false) && cal.optBoolean("active", false))
+                || (rcp != null && rcp.optBoolean("enabled", false) && rcp.optBoolean("active", false));
+        int mode = settings != null ? settings.optInt("mode", 0) : 0;
+
+        JSONObject stObj = null;
+        if (!autoActive && mode == 1) {
+            stObj = getJsonObject(ip.trim(), p, "/api/status?passive=1", clientToken, 2000, 2500);
+        }
+        return parseActiveWallpaperDescriptor(wpObj, stObj);
+    }
+
+    public static final class StatusExtras {
+        public final String firmware;
+        public final int batteryLevel;
+        public final boolean batteryCharging;
+
+        public StatusExtras(String firmware, int batteryLevel, boolean batteryCharging) {
+            this.firmware = firmware != null ? firmware : "";
+            this.batteryLevel = batteryLevel;
+            this.batteryCharging = batteryCharging;
+        }
+    }
+
+    public static StatusExtras fetchStatusExtras(String ip, int port, String clientToken) {
+        if (ip == null || ip.trim().isEmpty()) return null;
+        int p = port > 0 ? port : 9527;
+        JSONObject stObj = getJsonObject(ip.trim(), p, "/api/status?passive=1", clientToken, 2000, 2500);
+        if (stObj == null) return null;
+        String fw = stObj.optString("firmware", "").trim();
+        int lvl = stObj.optInt("batteryLevel", -1);
+        if (lvl < 0 || lvl > 100) lvl = -1;
+        boolean charging = "charging".equalsIgnoreCase(stObj.optString("batteryStatus", "").trim());
+        return new StatusExtras(fw, lvl, charging);
+    }
+
+    public static String fetchFirmwareFromStatus(String ip, int port, String clientToken) {
+        StatusExtras extras = fetchStatusExtras(ip, port, clientToken);
+        return extras != null ? extras.firmware : "";
+    }
+
+    public static byte[] downloadImageBytes(String ip, int port, String path, String clientToken) {
+        if (ip == null || ip.trim().isEmpty() || path == null || path.trim().isEmpty()) return null;
+        int p = port > 0 ? port : 9527;
+        String normPath = path.startsWith("/") ? path : ("/" + path);
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip.trim() + ":" + p + normPath, "GET", 2500, 5000, clientToken);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            return readStreamLimited(conn.getInputStream(), 4 * 1024 * 1024);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static JSONObject getJsonObject(
+            String ip,
+            int port,
+            String path,
+            String clientToken,
+            int connectMs,
+            int readMs
+    ) {
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip + ":" + port + path, "GET", connectMs, readMs, clientToken);
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            String body = readStream(conn.getInputStream());
+            return new JSONObject(body);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String urlEncode(String s) {
+        try {
+            return URLEncoder.encode(s, "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return s;
+        }
+    }
+
+    private static byte[] readStreamLimited(InputStream in, int maxBytes) throws IOException {
+        if (in == null) return null;
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            total += n;
+            if (total > maxBytes) return null;
+            bos.write(buf, 0, n);
+        }
+        return bos.toByteArray();
+    }
+
+    public static ActionResult updateDeviceAlias(String ip, int port, String clientToken, String alias) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("deviceAlias", alias != null ? alias.trim() : "");
+            return postJsonAction(ip, port, "/api/sync/config", clientToken, body, 4000);
+        } catch (Exception e) {
+            return new ActionResult(false, "", e.getMessage(), false);
+        }
+    }
+
+    public static ActionResult lockDevice(String ip, int port, String clientToken) {
+        return postJsonAction(ip, port, "/api/device/lock", clientToken, new JSONObject(), 4000);
+    }
+
+    public static ActionResult stopLegado(String ip, int port, String clientToken) {
+        return postJsonAction(ip, port, "/api/legado/stop", clientToken, new JSONObject(), 8000);
+    }
+
+    public static ActionResult shutdownService(String ip, int port, String clientToken) {
+        try {
+            JSONObject body = new JSONObject();
+            body.put("airplaneMode", false);
+            return postJsonAction(ip, port, "/api/shutdown", clientToken, body, 4000);
+        } catch (Exception e) {
+            return new ActionResult(false, "", e.getMessage(), false);
+        }
+    }
+
+    private static ActionResult postJsonAction(
+            String ip,
+            int port,
+            String path,
+            String clientToken,
+            JSONObject payload,
+            int readTimeoutMs
+    ) {
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip + ":" + p + path, "POST", 2500, readTimeoutMs, clientToken);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] data = (payload != null ? payload.toString() : "{}").getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(data);
+            }
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            JSONObject obj = safeJson(body);
+            if (code == 401) {
+                return new ActionResult(false, "", obj.optString("error", "需要验证 Kindle 验证码"), true);
+            }
+            if (code >= 200 && code < 300 && obj.optBoolean("ok", true)) {
+                return new ActionResult(true, obj.optString("message", ""), "", false, obj.optString("deviceName", ""));
+            }
+            String err = obj.optString("error", "");
+            if (err.isEmpty()) err = "操作失败 (" + code + ")";
+            return new ActionResult(false, "", err, false);
+        } catch (Exception e) {
+            return new ActionResult(false, "", "无法连接：" + e.getMessage(), false);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public interface ProgressListener {
+        void onProgress(long sentBytes, long totalBytes);
+    }
+
+    public static DiscoveredDevice probeInfo(String ip, int port, int timeoutMs) throws IOException {
+        if (ip == null || ip.trim().isEmpty()) {
+            throw new IOException("缺少 IP");
+        }
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = openConn("http://" + ip.trim() + ":" + p + "/api/sync/info", "GET", timeoutMs, timeoutMs, null);
+        try {
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code != 200) {
+                throw new IOException("HTTP " + code);
+            }
+            JSONObject obj = new JSONObject(body);
+            String devId = obj.optString("deviceId", "");
+            if (devId.isEmpty()) {
+                throw new IOException("非 LegadoBox 节点");
+            }
+            return parsePeerJson(obj, ip.trim(), p);
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException(e.getMessage(), e);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    public static boolean isDeviceReachable(String ip, int port, String expectedDeviceId, int timeoutMs) {
+        // Lightweight liveness check first: /api/sync/info builds a full status snapshot and can
+        // take several seconds right after the service (re)starts, causing false "offline".
+        if (probeHealthOk(ip, port, timeoutMs)) {
+            return true;
+        }
+        try {
+            DiscoveredDevice dev = probeInfo(ip, port, timeoutMs);
+            if (dev == null) return false;
+            if (expectedDeviceId != null && !expectedDeviceId.trim().isEmpty()) {
+                return expectedDeviceId.trim().equals(dev.deviceId);
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    static boolean probeHealthOk(String ip, int port, int timeoutMs) {
+        if (ip == null || ip.trim().isEmpty()) return false;
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip.trim() + ":" + p + "/api/health", "GET", timeoutMs, timeoutMs, null);
+            int code = conn.getResponseCode();
+            if (code != 200) return false;
+            String body = readStream(conn.getInputStream());
+            return new JSONObject(body).optBoolean("ok", false);
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static DiscoveredDevice parsePeerJson(JSONObject obj, String fallbackIp, int fallbackPort) {
+        DiscoveredDevice d = new DiscoveredDevice();
+        d.deviceId = obj.optString("deviceId", "");
+        d.deviceAlias = obj.optString("deviceAlias", "");
+        d.deviceName = obj.optString("deviceName", "Kindle");
+        d.model = obj.optString("model", "");
+        d.modelCode = obj.optString("modelCode", "");
+        d.modelFamily = obj.optString("modelFamily", "");
+        d.firmware = obj.optString("firmware", "");
+        d.serialTail = obj.optString("serialTail", "");
+        d.mdnsHost = obj.optString("mdnsHost", "");
+        String ip = fallbackIp != null && !fallbackIp.isEmpty() ? fallbackIp : obj.optString("ip", "");
+        d.ip = ip;
+        int port = obj.optInt("port", fallbackPort > 0 ? fallbackPort : 9527);
+        d.port = port > 0 ? port : 9527;
+        d.version = obj.optString("version", "");
+        d.legadoVersion = obj.optString("legadoVersion", "");
+        d.legadoRunning = obj.optBoolean("legadoRunning", false);
+        d.requirePin = obj.optBoolean("requirePin", false);
+        d.shelfCount = obj.optInt("shelfCount", 0);
+        d.todaySec = obj.optLong("todaySec", 0L);
+        d.totalSec = obj.optLong("totalSec", 0L);
+        d.recentBookName = obj.optString("recentBookName", "");
+        if (obj.has("batteryLevel") && !obj.isNull("batteryLevel")) {
+            int lvl = obj.optInt("batteryLevel", -1);
+            if (lvl >= 0 && lvl <= 100) {
+                d.batteryLevel = lvl;
+                d.batteryFromDiscovery = true;
+            }
+        }
+        d.batteryCharging = obj.optBoolean("batteryCharging", false);
+        return d;
+    }
+
+    public static AuthCheckResult checkAuth(String ip, int port, String clientToken) {
+        return checkAuth(ip, port, clientToken, "", "");
+    }
+
+    public static AuthCheckResult checkAuth(String ip, int port, String clientToken, String clientName, String clientKey) {
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip + ":" + p + "/api/auth/status", "GET", 1500, 2000, clientToken);
+            if (clientName != null && !clientName.trim().isEmpty()) {
+                String encoded = URLEncoder.encode(clientName.trim(), "UTF-8").replace("+", "%20");
+                conn.setRequestProperty("X-LegadoBox-Client-Name", encoded);
+            }
+            if (clientKey != null && !clientKey.trim().isEmpty()) {
+                conn.setRequestProperty("X-LegadoBox-Client-Key", clientKey.trim());
+            }
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code != 200) {
+                return new AuthCheckResult(false, true, false, false, "", "");
+            }
+            JSONObject obj = new JSONObject(body);
+            return new AuthCheckResult(
+                    true,
+                    obj.optBoolean("requirePin", true),
+                    obj.optBoolean("authenticated", false),
+                    obj.optBoolean("trusted", false),
+                    obj.optString("deviceId", ""),
+                    obj.optString("deviceName", "")
+            );
+        } catch (Exception e) {
+            return new AuthCheckResult(false, true, false, false, "", "");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static BindResult pairWithCode(String ip, int port, String pairCode, String clientName) {
+        return pairWithCode(ip, port, pairCode, clientName, "");
+    }
+
+    public static BindResult pairWithCode(String ip, int port, String pairCode, String clientName, String clientKey) {
+        try {
+            JSONObject req = new JSONObject();
+            req.put("code", pairCode != null ? pairCode.trim() : "");
+            req.put("clientName", clientName != null && !clientName.isEmpty() ? clientName : "Android");
+            if (clientKey != null && !clientKey.trim().isEmpty()) {
+                req.put("clientKey", clientKey.trim());
+            }
+            return postBind("http://" + ip + ":" + (port > 0 ? port : 9527) + "/api/auth/pair", req);
+        } catch (Exception e) {
+            return new BindResult(false, e.getMessage(), "", "", "", "", "");
+        }
+    }
+
+    public static BindResult verifyPin(String ip, int port, String pin, String clientName) {
+        return verifyPin(ip, port, pin, clientName, "");
+    }
+
+    public static BindResult verifyPin(String ip, int port, String pin, String clientName, String clientKey) {
+        try {
+            JSONObject req = new JSONObject();
+            req.put("pin", pin != null ? pin.trim() : "");
+            req.put("trustDevice", true);
+            req.put("clientName", clientName != null && !clientName.isEmpty() ? clientName : "Android");
+            if (clientKey != null && !clientKey.trim().isEmpty()) {
+                req.put("clientKey", clientKey.trim());
+            }
+            return postBind("http://" + ip + ":" + (port > 0 ? port : 9527) + "/api/auth/verify", req);
+        } catch (Exception e) {
+            return new BindResult(false, e.getMessage(), "", "", "", "", "");
+        }
+    }
+
+    private static BindResult postBind(String urlStr, JSONObject payload) throws IOException {
+        HttpURLConnection conn = openConn(urlStr, "POST", 2500, 5000, null);
+        try {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(data);
+            }
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            JSONObject obj = safeJson(body);
+            if (code >= 200 && code < 300 && obj.optBoolean("ok", false)) {
+                return new BindResult(
+                        true,
+                        "",
+                        obj.optString("clientId", ""),
+                        obj.optString("clientToken", ""),
+                        obj.optString("deviceId", ""),
+                        obj.optString("deviceName", ""),
+                        obj.optString("mdnsHost", "")
+                );
+            }
+            String err = obj.optString("error", "");
+            if (err.isEmpty()) err = "验证失败 (" + code + ")";
+            return new BindResult(false, err, "", "", "", "", "");
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    public static SelfUpdateCheckResult parseSelfUpdateCheck(JSONObject obj) {
+        if (obj == null) {
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", "无效响应");
+        }
+        boolean ok = obj.optBoolean("ok", false);
+        if (!ok) {
+            return new SelfUpdateCheckResult(
+                    false,
+                    false,
+                    obj.optBoolean("authRequired", false),
+                    obj.optString("currentVersion", ""),
+                    obj.optString("latestVersion", ""),
+                    "",
+                    "",
+                    "",
+                    obj.optString("error", "检查更新失败")
+            );
+        }
+        return new SelfUpdateCheckResult(
+                true,
+                obj.optBoolean("hasUpdate", false),
+                false,
+                obj.optString("currentVersion", ""),
+                obj.optString("latestVersion", ""),
+                obj.optString("releaseNotes", ""),
+                obj.optString("downloadUrl", ""),
+                obj.optString("expectedSha256", ""),
+                obj.optString("message", ""),
+                ""
+        );
+    }
+
+    public static SelfUpdateCheckResult checkBoxSelfUpdate(String ip, int port, String clientToken) {
+        if (ip == null || ip.trim().isEmpty()) {
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", "缺少设备 IP");
+        }
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip.trim() + ":" + p + "/api/self-update/check", "GET", 3000, 15000, clientToken);
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            JSONObject obj = safeJson(body);
+            if (code == 401) {
+                return new SelfUpdateCheckResult(false, false, true, "", "", "", "", "", obj.optString("error", "需要验证 Kindle 验证码"));
+            }
+            if (code >= 200 && code < 300) {
+                return parseSelfUpdateCheck(obj);
+            }
+            String err = obj.optString("error", "");
+            if (err.isEmpty()) err = "检查失败 (" + code + ")";
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", err);
+        } catch (Exception e) {
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", "无法连接：" + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static ActionResult triggerBoxRemoteUpdate(
+            String ip,
+            int port,
+            String clientToken,
+            String url,
+            String sha256
+    ) {
+        try {
+            JSONObject body = new JSONObject();
+            if (url != null && !url.trim().isEmpty()) body.put("url", url.trim());
+            if (sha256 != null && !sha256.trim().isEmpty()) body.put("sha256", sha256.trim());
+            return postJsonAction(ip, port, "/api/self-update/remote", clientToken, body, 120000);
+        } catch (Exception e) {
+            return new ActionResult(false, "", e.getMessage(), false);
+        }
+    }
+
+    public static UploadResult uploadBoxSelfUpdate(
+            String ip,
+            int port,
+            String clientToken,
+            String fileName,
+            InputStream inputStream,
+            long totalBytes,
+            ProgressListener progressListener
+    ) {
+        return uploadMultipartFile(
+                ip,
+                port,
+                clientToken,
+                "/api/self-update",
+                "LegadoBox 更新成功，正在重启…",
+                fileName,
+                inputStream,
+                totalBytes,
+                progressListener
+        );
+    }
+
+    public static UploadResult uploadFile(
+            String ip,
+            int port,
+            String clientToken,
+            ShareAction action,
+            String fileName,
+            InputStream inputStream,
+            long totalBytes,
+            ProgressListener progressListener
+    ) {
+        String endpoint;
+        switch (action) {
+            case SOURCES:
+                endpoint = "/api/sources?mode=merge";
+                break;
+            case UPDATE:
+                endpoint = "/api/update";
+                break;
+            case BOOKS:
+            default:
+                endpoint = "/api/books?target=legado";
+                break;
+        }
+        String safeName = (fileName != null && !fileName.trim().isEmpty()) ? fileName.trim() : "upload.bin";
+        String defaultMsg = action == ShareAction.UPDATE
+                ? "开源阅读更新完成"
+                : ("已传至开源阅读书箱：" + safeName);
+        return uploadMultipartFile(ip, port, clientToken, endpoint, defaultMsg, safeName, inputStream, totalBytes, progressListener);
+    }
+
+    private static UploadResult uploadMultipartFile(
+            String ip,
+            int port,
+            String clientToken,
+            String endpoint,
+            String defaultOkMsg,
+            String fileName,
+            InputStream inputStream,
+            long totalBytes,
+            ProgressListener progressListener
+    ) {
+        int p = port > 0 ? port : 9527;
+        String safeName = (fileName != null && !fileName.trim().isEmpty()) ? fileName.trim() : "upload.bin";
+        String boundary = "----LegadoBoxBoundary" + System.currentTimeMillis();
+        HttpURLConnection conn = null;
+        try {
+            String sep = endpoint.contains("?") ? "&" : "?";
+            String urlStr = "http://" + ip + ":" + p + endpoint + sep + "filename=" + URLEncoder.encode(safeName, "UTF-8");
+            conn = openConn(urlStr, "POST", 4000, 180000, clientToken);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("X-Filename", URLEncoder.encode(safeName, "UTF-8"));
+            if (totalBytes > 0) {
+                conn.setRequestProperty("X-File-Size", String.valueOf(totalBytes));
+            }
+            conn.setChunkedStreamingMode(64 * 1024);
+
+            String header = "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"file\"; filename=\"" + safeName.replace("\"", "_") + "\"\r\n"
+                    + "Content-Type: application/octet-stream\r\n\r\n";
+            String footer = "\r\n--" + boundary + "--\r\n";
+
+            try (BufferedOutputStream out = new BufferedOutputStream(conn.getOutputStream(), 64 * 1024)) {
+                out.write(header.getBytes(StandardCharsets.UTF_8));
+                byte[] buf = new byte[32 * 1024];
+                long sent = 0L;
+                int n;
+                while ((n = inputStream.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    sent += n;
+                    if (progressListener != null) {
+                        progressListener.onProgress(sent, totalBytes);
+                    }
+                }
+                out.write(footer.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            JSONObject obj = safeJson(body);
+            if (code == 401) {
+                return new UploadResult(false, "", obj.optString("error", "需要验证 Kindle 验证码"), true);
+            }
+            if (code >= 200 && code < 300 && obj.optBoolean("ok", true)) {
+                String newVer = obj.optString("newVersion", "");
+                String msg = obj.optString("message", "");
+                if (msg.isEmpty()) {
+                    if (endpoint.contains("/api/sources")) {
+                        msg = "已导入书源（共 " + obj.optInt("total", 0) + " 条）";
+                    } else if (endpoint.contains("/api/update") && !newVer.isEmpty()) {
+                        msg = "开源阅读已更新至 " + newVer;
+                    } else {
+                        msg = defaultOkMsg;
+                    }
+                }
+                return new UploadResult(true, msg, "", false, newVer);
+            }
+            String err = obj.optString("error", "");
+            if (err.isEmpty()) err = "上传失败 (HTTP " + code + ")";
+            return new UploadResult(false, "", err, false);
+        } catch (Exception e) {
+            return new UploadResult(false, "", "网络错误：" + e.getMessage(), false);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static HttpURLConnection openConn(String urlStr, String method, int connectMs, int readMs, String clientToken) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
+        conn.setUseCaches(false);
+        conn.setRequestProperty("User-Agent", USER_AGENT_TAG);
+        if (clientToken != null && !clientToken.trim().isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + clientToken.trim());
+        }
+        return conn;
+    }
+
+    private static String readStream(InputStream in) throws IOException {
+        if (in == null) return "";
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) != -1) {
+            bos.write(buf, 0, n);
+        }
+        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private static JSONObject safeJson(String body) {
+        try {
+            if (body != null && !body.trim().isEmpty()) {
+                return new JSONObject(body);
+            }
+        } catch (Exception ignored) {
+        }
+        return new JSONObject();
+    }
+}

@@ -1,0 +1,231 @@
+package cn.legadobox.companion.install;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import cn.legadobox.companion.install.InstallPackageManager.PackageEntry;
+import cn.legadobox.companion.install.InstallPackageManager.PreseedTrust;
+import cn.legadobox.companion.install.InstallPackageManager.ProgressCallback;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public final class SafKindleWriter {
+    private SafKindleWriter() {}
+
+    private static final class DocEntry {
+        final String docId;
+        final String name;
+        final boolean isDir;
+
+        DocEntry(String docId, String name, boolean isDir) {
+            this.docId = docId;
+            this.name = name;
+            this.isDir = isDir;
+        }
+    }
+
+    public static void writePackageToSafTree(
+            Context ctx,
+            Uri treeUri,
+            List<PackageEntry> entries,
+            PreseedTrust trust,
+            ProgressCallback cb
+    ) throws IOException {
+        if (ctx == null || treeUri == null) {
+            throw new IOException("未选择 Kindle 根目录");
+        }
+        ContentResolver cr = ctx.getContentResolver();
+        String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+        if (rootDocId == null || rootDocId.trim().isEmpty()) {
+            throw new IOException("无法访问所选文件夹");
+        }
+
+        if (cb != null) cb.onProgress(32, "正在检查 Kindle 目录…");
+        Map<String, String> dirCache = new HashMap<>();
+        dirCache.put("", rootDocId);
+
+        String existingConfigJson = "";
+        String legadoBoxDir = findChildDocId(cr, treeUri, rootDocId, "legado-box");
+        if (legadoBoxDir != null) {
+            String cfgDocId = findChildDocId(cr, treeUri, legadoBoxDir, "config.json");
+            if (cfgDocId != null) {
+                try {
+                    byte[] raw = readDocBytes(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, cfgDocId));
+                    existingConfigJson = new String(raw, StandardCharsets.UTF_8);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        String mergedConfig = InstallPackageManager.mergePreseedIntoConfigJson(existingConfigJson, trust);
+        byte[] cfgBytes = mergedConfig.getBytes(StandardCharsets.UTF_8);
+
+        int totalFiles = entries.size() + 1;
+        int doneFiles = 0;
+        Map<String, byte[]> criticalVerify = new HashMap<>();
+
+        for (PackageEntry pe : entries) {
+            String parentDocId = ensureDirectoryPath(cr, treeUri, rootDocId, parentDir(pe.relativePath), dirCache);
+            String fileName = baseName(pe.relativePath);
+            if ("documents/LegadoBox.sh".equals(pe.relativePath)) {
+                String strayTxt = findChildDocId(cr, treeUri, parentDocId, "LegadoBox.sh.txt");
+                if (strayTxt != null) {
+                    try {
+                        DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, strayTxt));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+            writeOrReplaceFile(cr, treeUri, parentDocId, fileName, guessMimeType(fileName), pe.data);
+            if ("legado-box/bin/legado-box".equals(pe.relativePath)
+                    || "legado-box/start.sh".equals(pe.relativePath)
+                    || "documents/LegadoBox.sh".equals(pe.relativePath)) {
+                criticalVerify.put(pe.relativePath, pe.data);
+            }
+            doneFiles++;
+            if (cb != null) {
+                int pct = 36 + Math.min(50, (doneFiles * 50) / Math.max(1, totalFiles));
+                cb.onProgress(pct, "正在写入 Kindle（请勿拔线）…");
+            }
+        }
+
+        String cfgDirId = ensureDirectoryPath(cr, treeUri, rootDocId, "legado-box", dirCache);
+        writeOrReplaceFile(cr, treeUri, cfgDirId, "config.json", "application/json", cfgBytes);
+
+        if (cb != null) cb.onProgress(90, "正在核对核心文件…");
+        for (Map.Entry<String, byte[]> item : criticalVerify.entrySet()) {
+            String parentId = ensureDirectoryPath(cr, treeUri, rootDocId, parentDir(item.getKey()), dirCache);
+            String targetId = findChildDocId(cr, treeUri, parentId, baseName(item.getKey()));
+            if (targetId == null) {
+                throw new IOException("核对失败，缺少文件: " + item.getKey());
+            }
+            byte[] readBack = readDocBytes(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, targetId));
+            if (!InstallPackageManager.sha256Hex(item.getValue()).equals(InstallPackageManager.sha256Hex(readBack))) {
+                throw new IOException("文件核对不一致: " + item.getKey());
+            }
+        }
+        if (cb != null) cb.onProgress(100, "写入完成");
+    }
+
+    private static String ensureDirectoryPath(
+            ContentResolver cr,
+            Uri treeUri,
+            String rootDocId,
+            String dirPath,
+            Map<String, String> dirCache
+    ) throws IOException {
+        if (dirPath == null || dirPath.isEmpty()) return rootDocId;
+        String cached = dirCache.get(dirPath);
+        if (cached != null) return cached;
+
+        String[] parts = dirPath.split("/");
+        String curDocId = rootDocId;
+        StringBuilder acc = new StringBuilder();
+        for (String p : parts) {
+            if (p.isEmpty()) continue;
+            if (acc.length() > 0) acc.append('/');
+            acc.append(p);
+            String key = acc.toString();
+            String hit = dirCache.get(key);
+            if (hit != null) {
+                curDocId = hit;
+                continue;
+            }
+            String found = findChildDocId(cr, treeUri, curDocId, p);
+            if (found == null) {
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, curDocId);
+                Uri createdUri = DocumentsContract.createDocument(cr, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, p);
+                if (createdUri == null) {
+                    throw new IOException("无法创建目录: " + key);
+                }
+                found = DocumentsContract.getDocumentId(createdUri);
+            }
+            dirCache.put(key, found);
+            curDocId = found;
+        }
+        return curDocId;
+    }
+
+    private static void writeOrReplaceFile(
+            ContentResolver cr,
+            Uri treeUri,
+            String parentDocId,
+            String fileName,
+            String mimeType,
+            byte[] data
+    ) throws IOException {
+        String existing = findChildDocId(cr, treeUri, parentDocId, fileName);
+        if (existing != null) {
+            try {
+                DocumentsContract.deleteDocument(cr, DocumentsContract.buildDocumentUriUsingTree(treeUri, existing));
+            } catch (Exception ignored) {
+            }
+        }
+        Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId);
+        Uri fileUri = DocumentsContract.createDocument(cr, parentUri, mimeType, fileName);
+        if (fileUri == null) {
+            throw new IOException("无法写入文件: " + fileName);
+        }
+        try (OutputStream os = cr.openOutputStream(fileUri, "wt")) {
+            if (os == null) {
+                throw new IOException("无法打开写入流: " + fileName);
+            }
+            os.write(data);
+            os.flush();
+        }
+    }
+
+    private static String findChildDocId(ContentResolver cr, Uri treeUri, String parentDocId, String targetName) {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        try (Cursor cursor = cr.query(childrenUri, proj, null, null, null)) {
+            if (cursor == null) return null;
+            while (cursor.moveToNext()) {
+                String docId = cursor.getString(0);
+                String name = cursor.getString(1);
+                if (targetName.equalsIgnoreCase(name)) {
+                    return docId;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static byte[] readDocBytes(ContentResolver cr, Uri docUri) throws IOException {
+        try (InputStream is = cr.openInputStream(docUri)) {
+            if (is == null) throw new IOException("无法读取文件");
+            return InstallPackageManager.readAllLimited(is, 32 * 1024 * 1024);
+        }
+    }
+
+    private static String guessMimeType(String name) {
+        String low = name.toLowerCase();
+        if (low.endsWith(".png")) return "image/png";
+        if (low.endsWith(".json")) return "application/json";
+        if (low.endsWith(".xml")) return "application/xml";
+        if (low.endsWith(".md") || low.endsWith(".txt")) return "text/plain";
+        return "application/octet-stream";
+    }
+
+    private static String parentDir(String rel) {
+        int idx = rel.lastIndexOf('/');
+        return idx > 0 ? rel.substring(0, idx) : "";
+    }
+
+    private static String baseName(String rel) {
+        int idx = rel.lastIndexOf('/');
+        return idx >= 0 ? rel.substring(idx + 1) : rel;
+    }
+}

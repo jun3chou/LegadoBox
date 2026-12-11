@@ -1,0 +1,714 @@
+package cn.legadobox.companion;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import cn.legadobox.companion.install.InstallPackageManager;
+import cn.legadobox.companion.install.InstallPackageManager.PackageEntry;
+import cn.legadobox.companion.install.InstallPackageManager.PreseedTrust;
+import cn.legadobox.companion.install.KindleInstallStageView;
+import cn.legadobox.companion.install.LanInstallHttpServer;
+import cn.legadobox.companion.install.UsbMtpWriter;
+import cn.legadobox.companion.model.DeviceModels;
+import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
+import cn.legadobox.companion.model.DeviceModels.HubLightState;
+import cn.legadobox.companion.model.DeviceModels.QrPayload;
+import cn.legadobox.companion.model.DeviceModels.ShareAction;
+import cn.legadobox.companion.net.KindleBoxApi;
+import cn.legadobox.companion.net.KindleBoxApi.SelfUpdateCheckResult;
+import cn.legadobox.companion.net.KindleBoxApi.WallpaperDescriptor;
+import cn.legadobox.companion.net.LanDiscoveryEngine;
+import cn.legadobox.companion.ui.Kindle3DInspectView;
+import cn.legadobox.companion.ui.KindlePortalTransition;
+import cn.legadobox.companion.ui.KindlePortalTransition.PortalFrame;
+import cn.legadobox.companion.ui.KindleShellPalette;
+import cn.legadobox.companion.ui.PullToRefreshLayout;
+import cn.legadobox.companion.ui.PullToRefreshLayout.PullState;
+import cn.legadobox.companion.ui.KindleShellPalette.ShellColor;
+import cn.legadobox.companion.ui.MarkdownRenderer;
+import cn.legadobox.companion.ui.MarkdownRenderer.BlockType;
+import cn.legadobox.companion.ui.MarkdownRenderer.MdBlock;
+import cn.legadobox.companion.ui.MarkdownRenderer.RunType;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+public class CompanionLogicTest {
+    @Test
+    public void testParseQrUrl() {
+        QrPayload p1 = QrPayload.parseQrUrl("http://192.168.31.150:9527/?pair=a1b2c3d4e5f6");
+        assertNotNull(p1);
+        assertEquals("192.168.31.150", p1.host);
+        assertEquals(9527, p1.port);
+        assertEquals("a1b2c3d4e5f6", p1.pairCode);
+
+        QrPayload p2 = QrPayload.parseQrUrl("http://legado-a1b2.local:8080");
+        assertNotNull(p2);
+        assertEquals("legado-a1b2.local", p2.host);
+        assertEquals(8080, p2.port);
+        assertEquals("", p2.pairCode);
+
+        QrPayload p3 = QrPayload.parseQrUrl("192.168.43.88");
+        assertNotNull(p3);
+        assertEquals("192.168.43.88", p3.host);
+        assertEquals(9527, p3.port);
+
+        assertNull(QrPayload.parseQrUrl("not-a-url"));
+        assertNull(QrPayload.parseQrUrl(""));
+    }
+
+    @Test
+    public void testParseUdpDiscoveryReply() {
+        String json = "{"
+                + "\"magic\":\"KINDLE_DROP_HERE\","
+                + "\"nonce\":\"n12345\","
+                + "\"deviceId\":\"kl-abc123\","
+                + "\"deviceAlias\":\"书房 KT6\","
+                + "\"deviceName\":\"Kindle\","
+                + "\"modelCode\":\"KT6\","
+                + "\"mdnsHost\":\"legado-a1b2.local\","
+                + "\"port\":9527,"
+                + "\"requirePin\":true,"
+                + "\"todaySec\":1800"
+                + "}";
+        DiscoveredDevice d = LanDiscoveryEngine.parseUdpReply(json, "192.168.43.12", "n12345");
+        assertNotNull(d);
+        assertEquals("kl-abc123", d.deviceId);
+        assertEquals("192.168.43.12", d.ip);
+        assertEquals(9527, d.port);
+        assertEquals("书房 KT6", d.displayName());
+        assertEquals("legado-a1b2.local", d.mdnsHost);
+        assertTrue(d.requirePin);
+        assertEquals(1800L, d.todaySec);
+
+        // Wrong nonce should be rejected.
+        assertNull(LanDiscoveryEngine.parseUdpReply(json, "192.168.43.12", "other"));
+        // Wrong magic should be rejected.
+        assertNull(LanDiscoveryEngine.parseUdpReply("{\"magic\":\"OTHER\"}", "192.168.43.12", "n12345"));
+    }
+
+    @Test
+    public void testClassifyFileAndSubnetExpand() {
+        assertEquals(ShareAction.BOOKS, DeviceModels.classifyFile("三体.epub", "application/epub+zip"));
+        assertEquals(ShareAction.SOURCES, DeviceModels.classifyFile("sources.json", "application/json"));
+        assertEquals(ShareAction.UPDATE, DeviceModels.classifyFile("kindle-legado-0.4.4.zip", "application/zip"));
+
+        List<String> hosts = LanDiscoveryEngine.expandSlash24(
+                new byte[]{(byte) 192, (byte) 168, 43, 1},
+                24,
+                Collections.singleton("192.168.43.1")
+        );
+        assertEquals(253, hosts.size());
+        assertFalse(hosts.contains("192.168.43.1"));
+        assertTrue(hosts.contains("192.168.43.2"));
+        assertTrue(hosts.contains("192.168.43.254"));
+    }
+
+    @Test
+    public void testParseActiveWallpaperDescriptor() throws Exception {
+        // 1. Calendar auto takes priority when enabled + active
+        JSONObject calWp = new JSONObject();
+        calWp.put("calendarAuto", new JSONObject()
+                .put("enabled", true)
+                .put("active", true)
+                .put("lastRenderedAt", 1700001L)
+                .put("lastDate", "2026-12-10")
+                .put("lastQuoteHash", "qh1"));
+        calWp.put("receiptAuto", new JSONObject().put("enabled", false).put("active", false));
+        calWp.put("settings", new JSONObject().put("mode", 2).put("name", "custom.png"));
+        WallpaperDescriptor calDesc = KindleBoxApi.parseActiveWallpaperDescriptor(calWp, null);
+        assertNotNull(calDesc);
+        assertEquals("/api/wallpapers/file?name=daily-calendar.png", calDesc.path);
+        assertEquals("cal:1700001:2026-12-10:qh1", calDesc.versionKey);
+
+        // 2. Receipt auto when active
+        JSONObject rcpWp = new JSONObject();
+        rcpWp.put("receiptAuto", new JSONObject()
+                .put("enabled", true)
+                .put("active", true)
+                .put("lastRenderedAt", 1700002L)
+                .put("style", "current_book")
+                .put("templateVersion", 3));
+        rcpWp.put("settings", new JSONObject().put("mode", 0));
+        WallpaperDescriptor rcpDesc = KindleBoxApi.parseActiveWallpaperDescriptor(rcpWp, null);
+        assertNotNull(rcpDesc);
+        assertEquals("/api/wallpapers/file?name=reading-receipt.png", rcpDesc.path);
+        assertEquals("rcp:1700002:current_book:3", rcpDesc.versionKey);
+
+        // 3. Custom wallpaper mode == 2 picks matching item or active item
+        JSONObject customWp = new JSONObject();
+        customWp.put("activeName", "山川湖海.png");
+        customWp.put("settings", new JSONObject().put("mode", 2).put("name", "山川湖海.png"));
+        customWp.put("items", new JSONArray()
+                .put(new JSONObject().put("name", "a.png").put("modTime", 10L).put("size", 100L))
+                .put(new JSONObject().put("name", "山川湖海.png").put("modTime", 25L).put("size", 2048L).put("active", true)));
+        WallpaperDescriptor customDesc = KindleBoxApi.parseActiveWallpaperDescriptor(customWp, null);
+        assertNotNull(customDesc);
+        assertTrue(customDesc.path.startsWith("/api/wallpapers/file?name="));
+        assertEquals("cus:山川湖海.png:25:2048", customDesc.versionKey);
+
+        // 4. Recent book cover mode == 1
+        JSONObject coverWp = new JSONObject();
+        coverWp.put("settings", new JSONObject().put("mode", 1));
+        JSONObject statusJson = new JSONObject().put("recentBook",
+                new JSONObject().put("hasCover", true).put("coverFile", "book_123.jpg"));
+        WallpaperDescriptor coverDesc = KindleBoxApi.parseActiveWallpaperDescriptor(coverWp, statusJson);
+        assertNotNull(coverDesc);
+        assertEquals("/api/shelf/cover?file=book_123.jpg", coverDesc.path);
+        assertEquals("cov:book_123.jpg", coverDesc.versionKey);
+
+        // 5. System screensaver mode == 0 returns null
+        JSONObject sysWp = new JSONObject().put("settings", new JSONObject().put("mode", 0));
+        assertNull(KindleBoxApi.parseActiveWallpaperDescriptor(sysWp, statusJson));
+    }
+
+    @Test
+    public void testVersionFormatCompareAndSelfUpdateCheck() throws Exception {
+        assertEquals("v3.0.0-bind7", DeviceModels.formatVersionTag("3.0.0-bind7"));
+        assertEquals("v0.4.4", DeviceModels.formatVersionTag("V0.4.4"));
+        assertEquals("", DeviceModels.formatVersionTag("none"));
+        assertEquals("", DeviceModels.formatVersionTag(""));
+
+        assertTrue(DeviceModels.compareSemver("3.0.0-bind7", "3.0.1") < 0);
+        assertTrue(DeviceModels.compareSemver("v3.1.0", "3.0.9") > 0);
+        assertEquals(0, DeviceModels.compareSemver("3.0.0", "v3.0.0"));
+
+        JSONObject obj = new JSONObject()
+                .put("ok", true)
+                .put("currentVersion", "3.0.0")
+                .put("latestVersion", "3.0.1")
+                .put("hasUpdate", true)
+                .put("downloadUrl", "https://example.com/legado-box.zip")
+                .put("expectedSha256", "abc123")
+                .put("message", "发现新版本");
+        SelfUpdateCheckResult res = KindleBoxApi.parseSelfUpdateCheck(obj);
+        assertTrue(res.ok);
+        assertTrue(res.hasUpdate);
+        assertEquals("3.0.0", res.currentVersion);
+        assertEquals("3.0.1", res.latestVersion);
+        assertEquals("https://example.com/legado-box.zip", res.downloadUrl);
+        assertEquals("abc123", res.expectedSha256);
+    }
+
+    @Test
+    public void testShellPaletteResolveAndWebSync() {
+        assertEquals("kt6", KindleShellPalette.resolveProfileId("basic", "KT6", "Kindle 2024"));
+        assertEquals("kt7", KindleShellPalette.resolveProfileId("basic2026", "KT7", "Kindle 2026"));
+        assertEquals("pw5", KindleShellPalette.resolveProfileId("paperwhite", "PW5", "Paperwhite 5"));
+        assertEquals("pw6", KindleShellPalette.resolveProfileId("paperwhite", "PW6", "Paperwhite 6"));
+        assertEquals("oasis", KindleShellPalette.resolveProfileId("oasis", "KOA3", "Kindle Oasis"));
+        assertEquals("scribe", KindleShellPalette.resolveProfileId("scribe", "KS", "Kindle Scribe"));
+
+        ShellColor kt6Def = KindleShellPalette.resolveColor("kt6", "");
+        assertEquals("matcha", kt6Def.id);
+        ShellColor kt6Denim = KindleShellPalette.resolveColor("kt6", "denim");
+        assertEquals("denim", kt6Denim.id);
+
+        String webJson = "{\"byProfile\":{\"kt6\":{\"colorId\":\"black\",\"sheen\":{\"black\":24}}}}";
+        assertEquals("black", KindleShellPalette.extractColorIdFromWebAppearanceJson(webJson, "kt6"));
+        assertEquals("", KindleShellPalette.extractColorIdFromWebAppearanceJson(webJson, "pw5"));
+        assertEquals("", KindleShellPalette.extractColorIdFromWebAppearanceJson("{\"byProfile\":{\"kt6\":{\"colorId\":\"unknown\"}}}", "kt6"));
+    }
+
+    @Test
+    public void testResolveExpandedOnlineDeviceId() {
+        assertEquals("", DeviceModels.resolveExpandedOnlineDeviceId(Collections.<DiscoveredDevice>emptyList(), "a", "b"));
+
+        DiscoveredDevice d1 = new DiscoveredDevice();
+        d1.deviceId = "kt6-01";
+        DiscoveredDevice d2 = new DiscoveredDevice();
+        d2.deviceId = "pw5-02";
+        DiscoveredDevice d3 = new DiscoveredDevice();
+        d3.deviceId = "oasis-03";
+        List<DiscoveredDevice> list = Arrays.asList(d1, d2, d3);
+
+        // 1. Default prioritized when preferredId is empty
+        assertEquals("pw5-02", DeviceModels.resolveExpandedOnlineDeviceId(list, "", "pw5-02"));
+
+        // 2. Explicit preferredId overrides default
+        assertEquals("oasis-03", DeviceModels.resolveExpandedOnlineDeviceId(list, "oasis-03", "pw5-02"));
+
+        // 3. Fallback to defaultId when preferredId is offline/absent
+        assertEquals("pw5-02", DeviceModels.resolveExpandedOnlineDeviceId(list, "gone-99", "pw5-02"));
+
+        // 4. Fallback to index 0 when neither preferredId nor defaultId is present
+        assertEquals("kt6-01", DeviceModels.resolveExpandedOnlineDeviceId(list, "gone-99", "off-88"));
+        assertEquals("kt6-01", DeviceModels.resolveExpandedOnlineDeviceId(list, "", ""));
+    }
+
+    @Test
+    public void testResolveHubLightStateAndExpandedHubId() {
+        assertEquals(HubLightState.SCANNING, DeviceModels.resolveHubLightState(true, 0, 0));
+        assertEquals(HubLightState.SCANNING, DeviceModels.resolveHubLightState(true, 2, 1));
+        assertEquals(HubLightState.ALL_ONLINE, DeviceModels.resolveHubLightState(false, 1, 0));
+        assertEquals(HubLightState.ALL_ONLINE, DeviceModels.resolveHubLightState(false, 3, 0));
+        assertEquals(HubLightState.PARTIAL_OFFLINE, DeviceModels.resolveHubLightState(false, 1, 1));
+        assertEquals(HubLightState.PARTIAL_OFFLINE, DeviceModels.resolveHubLightState(false, 2, 1));
+        assertEquals(HubLightState.ALL_OFFLINE, DeviceModels.resolveHubLightState(false, 0, 1));
+        assertEquals(HubLightState.ALL_OFFLINE, DeviceModels.resolveHubLightState(false, 0, 3));
+        assertEquals(HubLightState.EMPTY, DeviceModels.resolveHubLightState(false, 0, 0));
+
+        List<String> ids = Arrays.asList("dev-a", "dev-b", "dev-c");
+        assertEquals("", DeviceModels.resolveExpandedHubDeviceId(Collections.<String>emptyList(), "a", "b"));
+        assertEquals("dev-b", DeviceModels.resolveExpandedHubDeviceId(ids, "", "dev-b"));
+        assertEquals("dev-c", DeviceModels.resolveExpandedHubDeviceId(ids, "dev-c", "dev-b"));
+        assertEquals("dev-b", DeviceModels.resolveExpandedHubDeviceId(ids, "missing", "dev-b"));
+        assertEquals("dev-a", DeviceModels.resolveExpandedHubDeviceId(ids, "missing", "gone"));
+
+        assertEquals("5.20.2", DeviceModels.formatFirmwareLabel("5.20.2"));
+        assertEquals("5.20.2", DeviceModels.formatFirmwareLabel("Kindle 5.20.2"));
+        assertEquals("5.18.2.1.1", DeviceModels.formatFirmwareLabel("Kindle 5.18.2.1.1"));
+        assertEquals("", DeviceModels.formatFirmwareLabel("unknown"));
+        assertEquals("", DeviceModels.formatFirmwareLabel(""));
+
+        JSONObject peerObj = new JSONObject();
+        try {
+            peerObj.put("deviceId", "kt6-1");
+            peerObj.put("deviceName", "Kindle2024");
+            peerObj.put("firmware", "Kindle 5.20.2");
+            peerObj.put("ip", "192.168.1.20");
+            peerObj.put("port", 9527);
+        } catch (Exception ignored) {
+        }
+        DiscoveredDevice parsedPeer = KindleBoxApi.parsePeerJson(peerObj, "192.168.1.20", 9527);
+        assertEquals("Kindle 5.20.2", parsedPeer.firmware);
+    }
+
+    @Test
+    public void testMarkdownRendererParsing() {
+        String md = "# 更新说明\n\n"
+                + "- 新增 **离线大卡** 与 `Markdown` 日志\n"
+                + "  - 支持 ~~旧样式~~ 替换\n"
+                + "1. 打开 [项目主页](https://example.com) 查看\n"
+                + "> 注意先 *备份* 设备\n"
+                + "---\n"
+                + "```\nadb install -r app.apk\n```";
+
+        List<MdBlock> blocks = MarkdownRenderer.parseDocument(md);
+        assertEquals(7, blocks.size());
+        assertEquals(BlockType.HEADING, blocks.get(0).type);
+        assertEquals(1, blocks.get(0).level);
+        assertEquals("更新说明", blocks.get(0).rawText);
+
+        assertEquals(BlockType.BULLET, blocks.get(1).type);
+        assertEquals(0, blocks.get(1).indentLevel);
+        assertEquals(RunType.BOLD, blocks.get(1).runs.get(1).type);
+        assertEquals("离线大卡", blocks.get(1).runs.get(1).text);
+        assertEquals(RunType.CODE, blocks.get(1).runs.get(3).type);
+
+        assertEquals(BlockType.BULLET, blocks.get(2).type);
+        assertEquals(1, blocks.get(2).indentLevel);
+        assertEquals(RunType.STRIKE, blocks.get(2).runs.get(1).type);
+
+        assertEquals(BlockType.ORDERED, blocks.get(3).type);
+        assertEquals("1. ", blocks.get(3).prefix);
+        assertEquals(RunType.LINK, blocks.get(3).runs.get(1).type);
+        assertEquals("https://example.com", blocks.get(3).runs.get(1).url);
+
+        assertEquals(BlockType.QUOTE, blocks.get(4).type);
+        assertEquals(RunType.ITALIC, blocks.get(4).runs.get(1).type);
+
+        assertEquals(BlockType.RULE, blocks.get(5).type);
+        assertEquals(BlockType.CODE_BLOCK, blocks.get(6).type);
+        assertEquals("adb install -r app.apk", blocks.get(6).rawText);
+    }
+
+    @Test
+    public void testFormatPhoneClientName() {
+        assertEquals("Xiaomi 14", DeviceModels.formatPhoneClientName("Xiaomi 14", "xiaomi", "23127PN0CC"));
+        assertEquals("Xiaomi 23127PN0CC", DeviceModels.formatPhoneClientName("", "xiaomi", "23127PN0CC"));
+        assertEquals("Xiaomi 14 Pro", DeviceModels.formatPhoneClientName("unknown", "Xiaomi", "Xiaomi 14 Pro"));
+        assertEquals("Pixel 8", DeviceModels.formatPhoneClientName("android", "", "Pixel 8"));
+        assertEquals("Samsung", DeviceModels.formatPhoneClientName("", "Samsung", ""));
+        assertEquals("Android", DeviceModels.formatPhoneClientName("", "", ""));
+    }
+
+    @Test
+    public void testPreseedTrustGenerationAndConfigMerge() throws Exception {
+        PreseedTrust trust = InstallPackageManager.generatePreseedTrust("Xiaomi 14", "and-key-1");
+        assertTrue(trust.id.startsWith("cl-"));
+        assertEquals(64, trust.rawToken.length());
+        assertEquals(64, trust.tokenHash.length());
+        assertEquals(trust.tokenHash, InstallPackageManager.sha256Hex(trust.rawToken.getBytes(StandardCharsets.UTF_8)));
+
+        // Merge into empty config
+        String cfg1 = InstallPackageManager.mergePreseedIntoConfigJson("", trust);
+        JSONObject j1 = new JSONObject(cfg1);
+        assertEquals(1, j1.getJSONArray("trustedClients").length());
+        assertEquals("Xiaomi 14", j1.getJSONArray("trustedClients").getJSONObject(0).getString("name"));
+        assertEquals(trust.tokenHash, j1.getJSONArray("trustedClients").getJSONObject(0).getString("tokenHash"));
+
+        // Merge again with same clientKey -> preserves other fields and deduplicates
+        String existing = "{\"deviceAlias\":\"书房 KT6\",\"requirePin\":true,\"trustedClients\":["
+                + "{\"id\":\"cl-old\",\"name\":\"Old Name\",\"clientKey\":\"and-key-1\",\"tokenHash\":\"oldhash\",\"createdUnix\":100}"
+                + ",{\"id\":\"cl-other\",\"name\":\"iPhone Safari\",\"clientKey\":\"\",\"tokenHash\":\"h2\",\"createdUnix\":200}"
+                + "]}";
+        PreseedTrust trust2 = InstallPackageManager.generatePreseedTrust("Xiaomi 14 Ultra", "and-key-1");
+        String cfg2 = InstallPackageManager.mergePreseedIntoConfigJson(existing, trust2);
+        JSONObject j2 = new JSONObject(cfg2);
+        assertEquals("书房 KT6", j2.getString("deviceAlias"));
+        assertTrue(j2.getBoolean("requirePin"));
+        JSONArray clients = j2.getJSONArray("trustedClients");
+        assertEquals(2, clients.length());
+        assertEquals("cl-old", clients.getJSONObject(0).getString("id"));
+        assertEquals("Xiaomi 14 Ultra", clients.getJSONObject(0).getString("name"));
+        assertEquals(trust2.tokenHash, clients.getJSONObject(0).getString("tokenHash"));
+    }
+
+    @Test
+    public void testZipValidationAndPosixTarBuild() throws Exception {
+        ByteArrayOutputStream zipBos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(zipBos)) {
+            zos.putNextEntry(new ZipEntry("wrapper/legado-box/bin/legado-box"));
+            zos.write(new byte[]{1, 2, 3, 4});
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("wrapper/legado-box/start.sh"));
+            zos.write("#!/bin/sh\necho ok\n".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        List<PackageEntry> entries = InstallPackageManager.extractValidatedEntries(
+                new ByteArrayInputStream(zipBos.toByteArray()));
+        assertEquals(2, entries.size());
+        assertEquals("legado-box/bin/legado-box", entries.get(0).relativePath);
+        assertEquals("legado-box/start.sh", entries.get(1).relativePath);
+        assertTrue(entries.get(0).isExecutable());
+        assertTrue(entries.get(1).isExecutable());
+
+        // Tar ustar header validation
+        byte[] tar = InstallPackageManager.buildPosixTar(entries);
+        assertTrue(tar.length >= 2048);
+        assertEquals(0, tar.length % 512);
+        String nameInTar = new String(tar, 0, "legado-box/bin/legado-box".length(), StandardCharsets.US_ASCII);
+        assertEquals("legado-box/bin/legado-box", nameInTar);
+        String magic = new String(tar, 257, 5, StandardCharsets.US_ASCII);
+        assertEquals("ustar", magic);
+
+        // Bundled version JSON helper
+        assertEquals("3.0.0-bind11", InstallPackageManager.parseBundledVersionJson("{\"version\":\"3.0.0-bind11\"}"));
+        assertEquals("", InstallPackageManager.parseBundledVersionJson(""));
+        assertEquals("", InstallPackageManager.parseBundledVersionJson("not-json"));
+
+        // Unsafe traversal must fail
+        ByteArrayOutputStream badBos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(badBos)) {
+            zos.putNextEntry(new ZipEntry("../evil.sh"));
+            zos.write("x".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+        boolean threw = false;
+        try {
+            InstallPackageManager.extractValidatedEntries(new ByteArrayInputStream(badBos.toByteArray()));
+        } catch (Exception expected) {
+            threw = true;
+        }
+        assertTrue(threw);
+    }
+
+    @Test
+    public void testMtpWireEncodingAndLanInstallerServer() throws Exception {
+        byte[] enc = UsbMtpWriter.encodeMtpString("legado-box");
+        assertEquals(1 + ("legado-box".length() + 1) * 2, enc.length);
+        assertEquals("legado-box", UsbMtpWriter.decodeMtpString(enc, 0));
+        assertEquals("", UsbMtpWriter.decodeMtpString(UsbMtpWriter.encodeMtpString(""), 0));
+
+        byte[] info = UsbMtpWriter.buildObjectInfoPayload(0x10001, 0xFFFFFFFF, "config.json", 42, false);
+        assertTrue(info.length > 55);
+        assertEquals(0x3000, ByteBuffer.wrap(info, 4, 2).order(ByteOrder.LITTLE_ENDIAN).getShort() & 0xFFFF);
+        assertEquals("config.json", UsbMtpWriter.decodeMtpString(info, 52));
+
+        byte[] openCmd = UsbMtpWriter.buildOpenSessionCommand(1);
+        assertEquals(16, openCmd.length);
+        ByteBuffer openBb = ByteBuffer.wrap(openCmd).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(16, openBb.getInt());
+        assertEquals(1, openBb.getShort() & 0xFFFF);
+        assertEquals(0x1002, openBb.getShort() & 0xFFFF);
+        assertEquals(0, openBb.getInt());
+        assertEquals(1, openBb.getInt());
+
+        List<PackageEntry> dummy = new ArrayList<>();
+        dummy.add(new PackageEntry("legado-box/bin/legado-box", new byte[]{9, 8, 7}));
+        dummy.add(new PackageEntry("legado-box/start.sh", "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8)));
+        byte[] tarBytes = InstallPackageManager.buildPosixTar(dummy);
+        PreseedTrust trust = InstallPackageManager.generatePreseedTrust("Xiaomi 14", "and-k9");
+        final List<String> stages = Collections.synchronizedList(new ArrayList<String>());
+
+        LanInstallHttpServer srv = new LanInstallHttpServer(tarBytes, trust, "127.0.0.1", new LanInstallHttpServer.StageListener() {
+            @Override
+            public void onStageChanged(String stage) {
+                stages.add(stage);
+            }
+        });
+        int port = srv.start();
+        try {
+            String cmd = srv.buildShellCommand("127.0.0.1");
+            assertEquals("curl -sL 127.0.0.1:" + port + "/i | sh", cmd);
+
+            HttpURLConnection c1 = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/i").openConnection();
+            assertEquals(200, c1.getResponseCode());
+            String script = new String(InstallPackageManager.readAllLimited(c1.getInputStream(), 65536), StandardCharsets.UTF_8);
+            assertTrue(script.contains("/pkg.tar"));
+            assertTrue(script.contains("start.sh"));
+
+            HttpURLConnection c2 = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/merge-cfg").openConnection();
+            c2.setRequestMethod("POST");
+            c2.setDoOutput(true);
+            try (OutputStream os = c2.getOutputStream()) {
+                os.write("{\"deviceAlias\":\"MyKT6\"}".getBytes(StandardCharsets.UTF_8));
+            }
+            assertEquals(200, c2.getResponseCode());
+            String merged = new String(InstallPackageManager.readAllLimited(c2.getInputStream(), 65536), StandardCharsets.UTF_8);
+            JSONObject mj = new JSONObject(merged);
+            assertEquals("MyKT6", mj.getString("deviceAlias"));
+            assertEquals(trust.tokenHash, mj.getJSONArray("trustedClients").getJSONObject(0).getString("tokenHash"));
+
+            HttpURLConnection c3 = (HttpURLConnection) new URL("http://127.0.0.1:" + port + "/p?s=done").openConnection();
+            assertEquals(200, c3.getResponseCode());
+            try (InputStream is = c3.getInputStream()) {
+                InstallPackageManager.readAllLimited(is, 1024);
+            }
+            assertTrue(stages.contains("script"));
+            assertTrue(stages.contains("done"));
+        } finally {
+            srv.stop();
+        }
+    }
+
+    @Test
+    public void testKindleInstallStagePresets() {
+        List<KindleInstallStageView.KindlePreset> presets = KindleInstallStageView.PRESETS;
+        assertTrue(presets.size() >= 10);
+        for (KindleInstallStageView.KindlePreset p : presets) {
+            assertFalse(p.label.trim().isEmpty());
+            String prof = KindleShellPalette.resolveProfileId(p.family, p.modelCode, "");
+            ShellColor sc = KindleShellPalette.resolveColor(prof, p.colorId);
+            assertEquals(p.colorId, sc.id);
+        }
+        java.util.Random rng = new java.util.Random(42L);
+        int cur = 0;
+        for (int i = 0; i < 50; i++) {
+            int nxt = KindleInstallStageView.pickNextPresetIndex(cur, presets.size(), rng);
+            assertTrue(nxt >= 0 && nxt < presets.size());
+            assertTrue(nxt != cur);
+            cur = nxt;
+        }
+        int exA = 0;
+        int exB = 1;
+        for (int i = 0; i < 60; i++) {
+            int distinct = KindleInstallStageView.pickDistinctPresetIndex(exA, exB, presets.size(), rng);
+            assertTrue(distinct >= 0 && distinct < presets.size());
+            assertTrue(distinct != exA && distinct != exB);
+            exA = exB;
+            exB = distinct;
+        }
+        assertEquals(0, KindleInstallStageView.pickDistinctPresetIndex(0, 1, 1, rng));
+        assertEquals(1, KindleInstallStageView.pickDistinctPresetIndex(1, 0, 2, rng));
+        assertEquals(0, KindleInstallStageView.pickDistinctPresetIndex(0, 1, 2, rng));
+    }
+
+    @Test
+    public void testKindlePortalTransitionGeometry() {
+        float rw = 1080f;
+        float rh = 2400f;
+        float al = 200f;
+        float at = 600f;
+        float ar = 400f;
+        float ab = 880f;
+        float rad = 18f;
+
+        PortalFrame f0 = KindlePortalTransition.computePortalFrame(rw, rh, al, at, ar, ab, rad, 0f);
+        assertEquals(al, f0.rectLeft, 0.01f);
+        assertEquals(at, f0.rectTop, 0.01f);
+        assertEquals(ar, f0.rectRight, 0.01f);
+        assertEquals(ab, f0.rectBottom, 0.01f);
+        assertEquals(rad, f0.visualCornerRadius, 0.01f);
+        assertEquals((ar - al) / rw, f0.scale, 0.0001f);
+        assertEquals(rad, f0.outlineRadius * f0.scale, 0.05f);
+
+        PortalFrame fMid = KindlePortalTransition.computePortalFrame(rw, rh, al, at, ar, ab, rad, 0.5f);
+        assertTrue(fMid.rectLeft < al && fMid.rectLeft > 0f);
+        assertTrue(fMid.rectRight > ar && fMid.rectRight < rw);
+        assertTrue(fMid.scale > f0.scale && fMid.scale < 1f);
+        assertTrue(fMid.outlineLeft >= 0f && fMid.outlineRight <= rw);
+        assertTrue(fMid.outlineTop >= 0f && fMid.outlineBottom <= rh);
+
+        PortalFrame f1 = KindlePortalTransition.computePortalFrame(rw, rh, al, at, ar, ab, rad, 1f);
+        assertEquals(0f, f1.rectLeft, 0.01f);
+        assertEquals(0f, f1.rectTop, 0.01f);
+        assertEquals(rw, f1.rectRight, 0.01f);
+        assertEquals(rh, f1.rectBottom, 0.01f);
+        assertEquals(0f, f1.visualCornerRadius, 0.01f);
+        assertEquals(1f, f1.scale, 0.0001f);
+        assertEquals(0f, f1.translationX, 0.01f);
+        assertEquals(0f, f1.translationY, 0.01f);
+        assertEquals(0f, f1.outlineLeft, 0.01f);
+        assertEquals(0f, f1.outlineTop, 0.01f);
+        assertEquals(rw, f1.outlineRight, 0.01f);
+        assertEquals(rh, f1.outlineBottom, 0.01f);
+
+        assertEquals(1.0f, KindlePortalTransition.computeHubScale(0f), 0.0001f);
+        assertEquals(1.16f, KindlePortalTransition.computeHubScale(1f), 0.0001f);
+        assertEquals(1.0f, KindlePortalTransition.computeHubAlpha(0f), 0.0001f);
+        assertEquals(0.0f, KindlePortalTransition.computeHubAlpha(1f), 0.0001f);
+    }
+
+    @Test
+    public void testPullToRefreshLogic() {
+        assertEquals(0f, PullToRefreshLayout.computeDampedPull(0f, 112f), 0.01f);
+        assertEquals(0f, PullToRefreshLayout.computeDampedPull(-20f, 112f), 0.01f);
+        assertEquals(48f, PullToRefreshLayout.computeDampedPull(100f, 112f), 0.01f);
+        assertEquals(112f, PullToRefreshLayout.computeDampedPull(500f, 112f), 0.01f);
+
+        assertEquals(PullState.IDLE, PullToRefreshLayout.resolvePullState(0f, 62f, false));
+        assertEquals(PullState.PULLING, PullToRefreshLayout.resolvePullState(30f, 62f, false));
+        assertEquals(PullState.READY, PullToRefreshLayout.resolvePullState(62f, 62f, false));
+        assertEquals(PullState.REFRESHING, PullToRefreshLayout.resolvePullState(0f, 62f, true));
+    }
+
+    @Test
+    public void testIsDeviceReachable() throws Exception {
+        final java.net.ServerSocket server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
+        final int port = server.getLocalPort();
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!server.isClosed()) {
+                    try (java.net.Socket c = server.accept()) {
+                        java.io.BufferedReader br = new java.io.BufferedReader(
+                                new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                        String line;
+                        while ((line = br.readLine()) != null && !line.isEmpty()) { }
+                        byte[] body = ("{\"deviceId\":\"kl-probe-1\",\"deviceName\":\"Kindle\",\"port\":" + port + "}")
+                                .getBytes(StandardCharsets.UTF_8);
+                        String head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                + body.length + "\r\nConnection: close\r\n\r\n";
+                        OutputStream os = c.getOutputStream();
+                        os.write(head.getBytes(StandardCharsets.UTF_8));
+                        os.write(body);
+                        os.flush();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+        try {
+            assertTrue(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 1500));
+            assertFalse(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-other-2", 1500));
+        } finally {
+            server.close();
+        }
+        assertFalse(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 500));
+    }
+
+    @Test
+    public void testKindle3DTurntableOrbitAndClosedLoop() {
+        float[] m = new float[9];
+
+        // 1. Front drag right (yaw = +15, pitch = 0): front center (0, 0, -1) moves toward +X (-r02 > 0)
+        Kindle3DInspectView.turntableToMatrix3(15f, 0f, m);
+        assertTrue(-m[2] > 0.2f);
+        assertTrue(m[8] > 0.9f); // front visible
+
+        // 2. Front drag down (yaw = 0, pitch = +15): front center (0, 0, -1) moves toward +Y (-r12 > 0)
+        Kindle3DInspectView.turntableToMatrix3(0f, 15f, m);
+        assertTrue(-m[5] > 0.2f);
+
+        // 3. Back (180 deg horizontal flip): back visible (r22 == -1), upright (r11 == 1), zero Z-roll (r01 == 0)
+        Kindle3DInspectView.turntableToMatrix3(180f, 0f, m);
+        assertEquals(-1f, m[8], 1e-4f);
+        assertEquals(1f, m[4], 1e-4f);
+        assertEquals(0f, m[1], 1e-4f);
+
+        // 4. Drag right on back (yaw = 195, pitch = 0): visible back center (0, 0, +1) moves toward +X (r02 > 0)
+        Kindle3DInspectView.turntableToMatrix3(195f, 0f, m);
+        assertTrue(m[2] > 0.2f);
+
+        // 5. Drag down on back (yaw = 180, pitch = +15): visible back center (0, 0, +1) moves toward +Y (r12 > 0)
+        Kindle3DInspectView.turntableToMatrix3(180f, 15f, m);
+        assertTrue(m[5] > 0.2f);
+
+        // 6. Drag up on back (yaw = 180, pitch = -30): bottom USB-C edge visible (r21 < -0.4)
+        Kindle3DInspectView.turntableToMatrix3(180f, -30f, m);
+        assertTrue(m[7] < -0.4f);
+
+        // 7. Closed loop (+60 yaw, -45 pitch, -60 yaw, +45 pitch) returns to exact identity
+        float yaw = 0f;
+        float pitch = 0f;
+        yaw += 60f;
+        pitch = Kindle3DInspectView.clampPitch(pitch - 45f);
+        yaw -= 60f;
+        pitch = Kindle3DInspectView.clampPitch(pitch + 45f);
+        Kindle3DInspectView.turntableToMatrix3(yaw, pitch, m);
+        assertEquals(1f, m[0], 1e-4f);
+        assertEquals(1f, m[4], 1e-4f);
+        assertEquals(1f, m[8], 1e-4f);
+        assertEquals(0f, m[1], 1e-4f);
+
+        // 8. Pitch clamping and angle normalization
+        assertEquals(75f, Kindle3DInspectView.clampPitch(120f), 1e-4f);
+        assertEquals(-75f, Kindle3DInspectView.clampPitch(-120f), 1e-4f);
+        assertEquals(-10f, Kindle3DInspectView.normalizeAngleDeg(350f), 1e-4f);
+    }
+
+    @Test
+    public void testParseBatteryFieldsInDiscovery() {
+        String withBattery = "{"
+                + "\"magic\":\"KINDLE_DROP_HERE\","
+                + "\"nonce\":\"n1\","
+                + "\"deviceId\":\"kl-bat-1\","
+                + "\"port\":9527,"
+                + "\"batteryLevel\":86,"
+                + "\"batteryCharging\":true"
+                + "}";
+        DiscoveredDevice d1 = LanDiscoveryEngine.parseUdpReply(withBattery, "192.168.1.20", "n1");
+        assertNotNull(d1);
+        assertEquals(86, d1.batteryLevel);
+        assertTrue(d1.batteryCharging);
+        assertTrue(d1.batteryFromDiscovery);
+
+        String zeroBattery = "{"
+                + "\"magic\":\"KINDLE_DROP_HERE\","
+                + "\"nonce\":\"n2\","
+                + "\"deviceId\":\"kl-bat-2\","
+                + "\"port\":9527,"
+                + "\"batteryLevel\":0,"
+                + "\"batteryCharging\":false"
+                + "}";
+        DiscoveredDevice d2 = LanDiscoveryEngine.parseUdpReply(zeroBattery, "192.168.1.21", "n2");
+        assertNotNull(d2);
+        assertEquals(0, d2.batteryLevel);
+        assertFalse(d2.batteryCharging);
+        assertTrue(d2.batteryFromDiscovery);
+
+        String legacy = "{"
+                + "\"magic\":\"KINDLE_DROP_HERE\","
+                + "\"nonce\":\"n3\","
+                + "\"deviceId\":\"kl-bat-3\","
+                + "\"port\":9527"
+                + "}";
+        DiscoveredDevice d3 = LanDiscoveryEngine.parseUdpReply(legacy, "192.168.1.22", "n3");
+        assertNotNull(d3);
+        assertEquals(-1, d3.batteryLevel);
+        assertFalse(d3.batteryCharging);
+        assertFalse(d3.batteryFromDiscovery);
+    }
+}

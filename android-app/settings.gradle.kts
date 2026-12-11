@@ -17,5 +17,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "KindleDrop"
+rootProject.name = "LegadoBoxCompanion"
 include(":app")

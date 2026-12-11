@@ -1,0 +1,559 @@
+package cn.legadobox.companion.net;
+
+import android.content.Context;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
+import cn.legadobox.companion.model.DeviceModels.BoundDevice;
+import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.json.JSONObject;
+
+public final class LanDiscoveryEngine {
+    public static final int DISCOVER_PORT = 18950;
+    public static final int DEFAULT_HTTP_PORT = 9527;
+    private static final String MAGIC_REQ = "KINDLE_DROP_DISCOVER";
+    private static final String MAGIC_RESP = "KINDLE_DROP_HERE";
+    private static final String MDNS_TYPE = "_legadobox._tcp.";
+
+    private LanDiscoveryEngine() {}
+
+    public interface DeviceFoundCallback {
+        void onDeviceFound(DiscoveredDevice device);
+    }
+
+    public static Map<String, DiscoveredDevice> discoverAll(
+            Context context,
+            List<BoundDevice> savedDevices,
+            DeviceFoundCallback earlyCallback
+    ) {
+        final Map<String, DiscoveredDevice> found = new ConcurrentHashMap<>();
+        final DeviceFoundCallback publish = new DeviceFoundCallback() {
+            @Override
+            public void onDeviceFound(DiscoveredDevice device) {
+                if (device == null || device.deviceId == null || device.deviceId.isEmpty()) return;
+                DiscoveredDevice prev = found.putIfAbsent(device.deviceId, device);
+                if (prev == null) {
+                    if (earlyCallback != null) {
+                        earlyCallback.onDeviceFound(device);
+                    }
+                } else {
+                    found.put(device.deviceId, device);
+                }
+            }
+        };
+
+        final CountDownLatch tier1Done = new CountDownLatch(1);
+        final CountDownLatch fastTiersDone = new CountDownLatch(3);
+
+        // Tier 1: Probe previously known IPs directly (sub-100ms when IP hasn't changed).
+        Thread t1 = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    probeSavedIps(savedDevices, publish);
+                } finally {
+                    tier1Done.countDown();
+                    fastTiersDone.countDown();
+                }
+            }
+        }, "lb-disc-saved");
+
+        // Tier 2: UDP broadcast across Wi-Fi & hotspot AP interfaces.
+        Thread t2 = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    discoverUdp(context, 1300, publish);
+                } finally {
+                    fastTiersDone.countDown();
+                }
+            }
+        }, "lb-disc-udp");
+
+        // Tier 3: Android NSD mDNS browse (_legadobox._tcp.).
+        Thread t3 = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    discoverNsd(context, 1400, publish);
+                } finally {
+                    fastTiersDone.countDown();
+                }
+            }
+        }, "lb-disc-nsd");
+
+        t1.start();
+        t2.start();
+        t3.start();
+
+        try {
+            fastTiersDone.await(1600, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+
+        // Tier 4: Unicast TCP /24 subnet scan (crucial on phone hotspots & routers dropping UDP broadcast).
+        boolean missingSaved = false;
+        if (savedDevices != null && !savedDevices.isEmpty()) {
+            for (BoundDevice b : savedDevices) {
+                if (!found.containsKey(b.deviceId)) {
+                    missingSaved = true;
+                    break;
+                }
+            }
+        }
+        if (found.isEmpty() || missingSaved) {
+            discoverSubnetTcp(DEFAULT_HTTP_PORT, publish);
+        }
+
+        return new LinkedHashMap<>(found);
+    }
+
+    private static void probeSavedIps(List<BoundDevice> saved, DeviceFoundCallback cb) {
+        if (saved == null || saved.isEmpty()) return;
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(6, saved.size()));
+        for (final BoundDevice b : saved) {
+            if (b.lastIp == null || b.lastIp.trim().isEmpty()) continue;
+            pool.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        DiscoveredDevice d = KindleBoxApi.probeInfo(b.lastIp, b.port > 0 ? b.port : DEFAULT_HTTP_PORT, 600);
+                        cb.onDeviceFound(d);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
+        pool.shutdown();
+        try {
+            pool.awaitTermination(800, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void discoverUdp(Context context, int timeoutMs, DeviceFoundCallback cb) {
+        WifiManager.MulticastLock lock = null;
+        try {
+            WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                lock = wifi.createMulticastLock("legadobox-discovery");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setBroadcast(true);
+            socket.setSoTimeout(300);
+
+            String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+            byte[] probeBytes = new JSONObject()
+                    .put("magic", MAGIC_REQ)
+                    .put("nonce", nonce)
+                    .toString()
+                    .getBytes(StandardCharsets.UTF_8);
+
+            List<InetAddress> targets = collectBroadcastTargets();
+            sendUdpRound(socket, probeBytes, targets);
+
+            long secondRoundAt = System.currentTimeMillis() + 350L;
+            boolean secondSent = false;
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            byte[] buf = new byte[8192];
+
+            while (System.currentTimeMillis() < deadline) {
+                if (!secondSent && System.currentTimeMillis() >= secondRoundAt) {
+                    sendUdpRound(socket, probeBytes, targets);
+                    secondSent = true;
+                }
+                DatagramPacket dp = new DatagramPacket(buf, buf.length);
+                try {
+                    socket.receive(dp);
+                    String senderIp = dp.getAddress() != null ? dp.getAddress().getHostAddress() : "";
+                    String json = new String(dp.getData(), 0, dp.getLength(), StandardCharsets.UTF_8);
+                    DiscoveredDevice d = parseUdpReply(json, senderIp, nonce);
+                    if (d != null) {
+                        cb.onDeviceFound(d);
+                    }
+                } catch (SocketTimeoutException ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                if (lock != null && lock.isHeld()) lock.release();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void sendUdpRound(DatagramSocket socket, byte[] probeBytes, List<InetAddress> targets) {
+        for (InetAddress addr : targets) {
+            try {
+                socket.send(new DatagramPacket(probeBytes, probeBytes.length, addr, DISCOVER_PORT));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void discoverNsd(Context context, int timeoutMs, final DeviceFoundCallback cb) {
+        final NsdManager nsd;
+        try {
+            nsd = (NsdManager) context.getApplicationContext().getSystemService(Context.NSD_SERVICE);
+        } catch (Exception e) {
+            return;
+        }
+        if (nsd == null) return;
+
+        final CountDownLatch done = new CountDownLatch(1);
+        NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
+            @Override
+            public void onStartDiscoveryFailed(String serviceType, int errorCode) {
+                done.countDown();
+            }
+
+            @Override
+            public void onStopDiscoveryFailed(String serviceType, int errorCode) {
+                done.countDown();
+            }
+
+            @Override
+            public void onDiscoveryStarted(String serviceType) {}
+
+            @Override
+            public void onDiscoveryStopped(String serviceType) {
+                done.countDown();
+            }
+
+            @Override
+            public void onServiceFound(NsdServiceInfo serviceInfo) {
+                try {
+                    nsd.resolveService(serviceInfo, new NsdManager.ResolveListener() {
+                        @Override
+                        public void onResolveFailed(NsdServiceInfo si, int errorCode) {}
+
+                        @Override
+                        public void onServiceResolved(NsdServiceInfo si) {
+                            InetAddress host = si.getHost();
+                            int port = si.getPort() > 0 ? si.getPort() : DEFAULT_HTTP_PORT;
+                            if (host == null) return;
+                            final String ip = host.getHostAddress();
+                            if (ip == null || ip.isEmpty()) return;
+                            new Thread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        DiscoveredDevice d = KindleBoxApi.probeInfo(ip, port, 800);
+                                        cb.onDeviceFound(d);
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                            }).start();
+                        }
+                    });
+                } catch (Exception ignored) {
+                }
+            }
+
+            @Override
+            public void onServiceLost(NsdServiceInfo serviceInfo) {}
+        };
+
+        try {
+            nsd.discoverServices(MDNS_TYPE, NsdManager.PROTOCOL_DNS_SD, listener);
+            done.await(timeoutMs, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                nsd.stopServiceDiscovery(listener);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void discoverSubnetTcp(final int port, final DeviceFoundCallback cb) {
+        List<String> targets = collectLocalSubnetTargets(512);
+        if (targets.isEmpty()) return;
+
+        int workers = Math.min(48, targets.size());
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        for (final String ip : targets) {
+            pool.submit(new Runnable() {
+                @Override
+                public void run() {
+                    try (Socket s = new Socket()) {
+                        s.connect(new InetSocketAddress(ip, port), 220);
+                    } catch (Exception e) {
+                        return;
+                    }
+                    try {
+                        DiscoveredDevice d = KindleBoxApi.probeInfo(ip, port, 800);
+                        cb.onDeviceFound(d);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
+        pool.shutdown();
+        try {
+            pool.awaitTermination(2200, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            pool.shutdownNow();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    public static DiscoveredDevice parseUdpReply(String rawJson, String senderIp, String expectedNonce) {
+        if (rawJson == null || rawJson.trim().isEmpty()) return null;
+        try {
+            JSONObject obj = new JSONObject(rawJson);
+            if (!MAGIC_RESP.equals(obj.optString("magic"))) return null;
+            String nonce = obj.optString("nonce", "");
+            if (expectedNonce != null && !expectedNonce.isEmpty() && !nonce.isEmpty() && !expectedNonce.equals(nonce)) {
+                return null;
+            }
+            DiscoveredDevice d = KindleBoxApi.parsePeerJson(obj, senderIp, DEFAULT_HTTP_PORT);
+            if (d.deviceId.isEmpty()) {
+                d.deviceId = d.ip + ":" + d.port;
+            }
+            return d;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static List<InetAddress> collectBroadcastTargets() {
+        Set<InetAddress> addrs = new LinkedHashSet<>();
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isPointToPoint()) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    if (!(ia.getAddress() instanceof Inet4Address)) continue;
+                    InetAddress bcast = ia.getBroadcast();
+                    if (bcast != null) {
+                        addrs.add(bcast);
+                    }
+                    // On some Android hotspot AP interfaces getBroadcast() returns null; compute /24 directed broadcast.
+                    byte[] raw = ia.getAddress().getAddress();
+                    if (isPrivateIPv4Bytes(raw)) {
+                        try {
+                            byte[] b = new byte[]{raw[0], raw[1], raw[2], (byte) 255};
+                            addrs.add(InetAddress.getByAddress(b));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            addrs.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Exception ignored) {
+        }
+        return new ArrayList<>(addrs);
+    }
+
+    private static List<String> collectLocalSubnetTargets(int maxTargets) {
+        Set<String> localIps = new LinkedHashSet<>();
+        List<InterfaceNet> hotspotNets = new ArrayList<>();
+        List<InterfaceNet> wifiNets = new ArrayList<>();
+        List<InterfaceNet> otherNets = new ArrayList<>();
+
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isPointToPoint()) continue;
+                String name = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                // Skip cellular rmnet interfaces; focus on Wi-Fi / hotspot / Ethernet LANs.
+                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")) continue;
+
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    if (!(ia.getAddress() instanceof Inet4Address)) continue;
+                    byte[] raw = ia.getAddress().getAddress();
+                    String ipStr = ia.getAddress().getHostAddress();
+                    if (ipStr != null) localIps.add(ipStr);
+                    if (!isPrivateIPv4Bytes(raw)) continue;
+
+                    InterfaceNet net = new InterfaceNet(raw, ia.getNetworkPrefixLength());
+                    if (name.contains("ap") || name.contains("swlan") || name.contains("softap")) {
+                        hotspotNets.add(net);
+                    } else if (name.startsWith("wlan") || name.startsWith("eth")) {
+                        wifiNets.add(net);
+                    } else {
+                        otherNets.add(net);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        Set<String> targets = new LinkedHashSet<>();
+        // Best-effort ARP neighbor table (may be restricted on newer Android SELinux).
+        for (String arpIp : readArpNeighborsBestEffort(localIps)) {
+            targets.add(arpIp);
+            if (targets.size() >= maxTargets) return new ArrayList<>(targets);
+        }
+
+        List<InterfaceNet> ordered = new ArrayList<>();
+        ordered.addAll(hotspotNets);
+        ordered.addAll(wifiNets);
+        ordered.addAll(otherNets);
+
+        int expandedSubnets = 0;
+        for (InterfaceNet net : ordered) {
+            if (expandedSubnets >= 2) break;
+            List<String> hosts = expandSlash24(net.ipv4, net.prefixLen, localIps);
+            if (!hosts.isEmpty()) {
+                expandedSubnets++;
+                for (String h : hosts) {
+                    targets.add(h);
+                    if (targets.size() >= maxTargets) {
+                        return new ArrayList<>(targets);
+                    }
+                }
+            }
+        }
+        return new ArrayList<>(targets);
+    }
+
+    public static List<String> collectLanHosts(int maxTargets) {
+        return collectLocalSubnetTargets(maxTargets > 0 ? maxTargets : 254);
+    }
+
+    public static String pickLocalLanIp() {
+        String hotspotIp = "";
+        String wifiIp = "";
+        String otherIp = "";
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isPointToPoint()) continue;
+                String name = nif.getName() != null ? nif.getName().toLowerCase(Locale.ROOT) : "";
+                if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")) continue;
+                for (InterfaceAddress ia : nif.getInterfaceAddresses()) {
+                    if (!(ia.getAddress() instanceof Inet4Address)) continue;
+                    byte[] raw = ia.getAddress().getAddress();
+                    if (!isPrivateIPv4Bytes(raw)) continue;
+                    String ip = ia.getAddress().getHostAddress();
+                    if (ip == null || ip.trim().isEmpty()) continue;
+                    if (name.contains("ap") || name.contains("swlan") || name.contains("softap")) {
+                        if (hotspotIp.isEmpty()) hotspotIp = ip;
+                    } else if (name.startsWith("wlan") || name.startsWith("eth")) {
+                        if (wifiIp.isEmpty()) wifiIp = ip;
+                    } else if (otherIp.isEmpty()) {
+                        otherIp = ip;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        if (!hotspotIp.isEmpty()) return hotspotIp;
+        if (!wifiIp.isEmpty()) return wifiIp;
+        return otherIp;
+    }
+
+    public static List<String> expandSlash24(byte[] ip, int prefixLen, Set<String> excludeIps) {
+        if (ip == null || ip.length != 4 || !isPrivateIPv4Bytes(ip)) {
+            return Collections.emptyList();
+        }
+        int a = ip[0] & 0xFF;
+        int b = ip[1] & 0xFF;
+        int c = ip[2] & 0xFF;
+        int d = ip[3] & 0xFF;
+
+        int start = 1;
+        int end = 254;
+        if (prefixLen > 24 && prefixLen <= 30) {
+            int hostBits = 32 - prefixLen;
+            int blockSize = 1 << hostBits;
+            int netStart = d & ~(blockSize - 1);
+            start = netStart + 1;
+            end = netStart + blockSize - 2;
+        }
+
+        List<String> out = new ArrayList<>(Math.max(0, end - start + 1));
+        for (int host = start; host <= end; host++) {
+            String candidate = a + "." + b + "." + c + "." + host;
+            if (excludeIps != null && excludeIps.contains(candidate)) continue;
+            out.add(candidate);
+        }
+        return out;
+    }
+
+    private static List<String> readArpNeighborsBestEffort(Set<String> localIps) {
+        List<String> out = new ArrayList<>();
+        try (BufferedReader br = new BufferedReader(new FileReader("/proc/net/arp"))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                String[] fields = line.trim().split("\\s+");
+                if (fields.length < 4) continue;
+                String ip = fields[0];
+                if ("IP".equalsIgnoreCase(ip)) continue;
+                String flags = fields[2].toLowerCase(Locale.ROOT);
+                String mac = fields[3].toLowerCase(Locale.ROOT);
+                if ("0x0".equals(flags) || "0".equals(flags) || "00:00:00:00:00:00".equals(mac)) continue;
+                if (localIps.contains(ip)) continue;
+                try {
+                    InetAddress addr = InetAddress.getByName(ip);
+                    if (addr instanceof Inet4Address && isPrivateIPv4Bytes(addr.getAddress())) {
+                        out.add(ip);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static boolean isPrivateIPv4Bytes(byte[] raw) {
+        if (raw == null || raw.length != 4) return false;
+        int b0 = raw[0] & 0xFF;
+        int b1 = raw[1] & 0xFF;
+        return b0 == 10 || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168);
+    }
+
+    private static final class InterfaceNet {
+        final byte[] ipv4;
+        final int prefixLen;
+
+        InterfaceNet(byte[] ipv4, int prefixLen) {
+            this.ipv4 = ipv4;
+            this.prefixLen = prefixLen;
+        }
+    }
+}
