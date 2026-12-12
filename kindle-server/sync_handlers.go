@@ -764,62 +764,65 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	}
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(target.IP, strconv.Itoa(target.Port)))
 	peerToken := a.getPeerToken(target.DeviceID)
+	nativeStats := hasLegadoNativeReadingStatsSync(a.root)
 
-	localLedger, err := a.getExportableReadingLedger()
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"sender": a.buildSelfPeerInfo(),
-		"ledger": localLedger,
-	})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/sync/peer/reading-merge", bytes.NewReader(payload))
-	if err != nil {
-		out.Error = err.Error()
-		return out
-	}
-	req.Header.Set("Content-Type", "application/json")
-	a.setPeerAuthHeaders(req, peerToken)
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		out.Error = fmt.Sprintf("连接失败: %v", err)
-		return out
-	}
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	resp.Body.Close()
-
-	if resp.StatusCode == http.StatusUnauthorized {
-		a.clearPeerToken(target.DeviceID)
-		out.NeedsPin = true
-		out.Error = "需要输入目标 Kindle 屏幕上的 4 位验证码"
-		return out
-	}
-	var mr struct {
-		OK           bool          `json:"ok"`
-		Error        string        `json:"error"`
-		Changed      bool          `json:"changed"`
-		Flushed      bool          `json:"flushed"`
-		PendingFlush bool          `json:"pendingFlush"`
-		Ledger       ReadingLedger `json:"ledger"`
-	}
-	if err := json.Unmarshal(respBytes, &mr); err != nil || resp.StatusCode != http.StatusOK || !mr.OK {
-		msg := mr.Error
-		if msg == "" {
-			msg = fmt.Sprintf("阅读时长同步失败 (HTTP %d)", resp.StatusCode)
+	if !nativeStats {
+		localLedger, err := a.getExportableReadingLedger()
+		if err != nil {
+			out.Error = err.Error()
+			return out
 		}
-		out.Error = msg
-		return out
+		payload, _ := json.Marshal(map[string]any{
+			"sender": a.buildSelfPeerInfo(),
+			"ledger": localLedger,
+		})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/sync/peer/reading-merge", bytes.NewReader(payload))
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		req.Header.Set("Content-Type", "application/json")
+		a.setPeerAuthHeaders(req, peerToken)
+		client := &http.Client{Timeout: 15 * time.Second}
+		resp, err := client.Do(req)
+		if err != nil {
+			out.Error = fmt.Sprintf("连接失败: %v", err)
+			return out
+		}
+		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+
+		if resp.StatusCode == http.StatusUnauthorized {
+			a.clearPeerToken(target.DeviceID)
+			out.NeedsPin = true
+			out.Error = "需要输入目标 Kindle 屏幕上的 4 位验证码"
+			return out
+		}
+		var mr struct {
+			OK           bool          `json:"ok"`
+			Error        string        `json:"error"`
+			Changed      bool          `json:"changed"`
+			Flushed      bool          `json:"flushed"`
+			PendingFlush bool          `json:"pendingFlush"`
+			Ledger       ReadingLedger `json:"ledger"`
+		}
+		if err := json.Unmarshal(respBytes, &mr); err != nil || resp.StatusCode != http.StatusOK || !mr.OK {
+			msg := mr.Error
+			if msg == "" {
+				msg = fmt.Sprintf("阅读时长同步失败 (HTTP %d)", resp.StatusCode)
+			}
+			out.Error = msg
+			return out
+		}
+		_, localChanged, localFlushed, err := a.MergeReadingLedger(mr.Ledger)
+		if err != nil {
+			out.Error = fmt.Sprintf("本地合并时长失败: %v", err)
+			return out
+		}
+		out.ReadingMerged = localChanged || mr.Changed
+		out.ReadingFlushed = localFlushed
+		out.PendingFlush = a.isPendingReadingFlush()
 	}
-	_, localChanged, localFlushed, err := a.MergeReadingLedger(mr.Ledger)
-	if err != nil {
-		out.Error = fmt.Sprintf("本地合并时长失败: %v", err)
-		return out
-	}
-	out.ReadingMerged = localChanged || mr.Changed
-	out.ReadingFlushed = localFlushed
-	out.PendingFlush = a.isPendingReadingFlush()
 
 	davRes, err := a.syncWebDavStoreWithPeer(ctx, baseURL, peerToken, direction)
 	if err != nil {
@@ -836,7 +839,9 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 
 	out.OK = true
 	summary := fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长已合并", out.PulledFiles, out.PushedFiles)
-	if out.PendingFlush {
+	if nativeStats {
+		summary = fmt.Sprintf("进度与统计(0.6.0原生) 拉取 %d / 推送 %d", out.PulledFiles, out.PushedFiles)
+	} else if out.PendingFlush {
 		summary = fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长待退出写入", out.PulledFiles, out.PushedFiles)
 	}
 	out.Summary = summary

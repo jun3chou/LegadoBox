@@ -538,6 +538,8 @@ type workerShelfBookItem struct {
 	Unread           int      `json:"unread"`
 	UnreadChap       int      `json:"unreadChapters"`
 	SkipShelfRefresh bool     `json:"skipShelfRefresh"`
+	CloudOnly        bool     `json:"cloudOnly"`
+	RemoteFile       string   `json:"remoteFile"`
 }
 
 func fetchWorkerShelfView(ctx context.Context, root string) ([]ShelfGroup, map[string]workerShelfBookItem, error) {
@@ -643,6 +645,12 @@ func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []Shelf
 				books[i].UnreadChapters = wb.Unread
 			}
 			books[i].SkipShelfRefresh = wb.SkipShelfRefresh
+			if wb.CloudOnly {
+				books[i].CloudOnly = true
+			}
+			if rf := strings.TrimSpace(wb.RemoteFile); rf != "" {
+				books[i].RemoteFile = rf
+			}
 		}
 	}
 	sort.Slice(books, func(i, j int) bool {
@@ -688,6 +696,10 @@ func snapshotRawShelfEntries(root string) ([]map[string]any, error) {
 // removeShelfBooks removes books via 0.4.0 kindle-worker when available (writing native tombstones and groups, preserving data),
 // falling back cleanly to DeleteShelfBooksBatchWithOptions on older versions/non-Kindle environments.
 func removeShelfBooks(ctx context.Context, root string, ids []string, purge bool) (int, error) {
+	return removeShelfBooksWithOptions(ctx, root, ids, purge, false)
+}
+
+func removeShelfBooksWithOptions(ctx context.Context, root string, ids []string, purge, deleteLocal bool) (int, error) {
 	want := make(map[string]bool, len(ids))
 	cleanIDs := make([]string, 0, len(ids))
 	for _, raw := range ids {
@@ -739,20 +751,51 @@ func removeShelfBooks(ctx context.Context, root string, ids []string, purge bool
 			})
 		}
 		if allResolved {
-			editReq := map[string]any{
-				"op": "shelf_edit",
-				"edit": map[string]any{
-					"action": "remove",
-					"books":  bookRefs,
-				},
-			}
-			_, opErr := runAndDecodeWorkerOp(ctx, root, editReq, 20*time.Second)
-			if opErr != nil && len(bookRefs) == 1 && shouldFallbackWorkerToLocal(opErr) {
+			var opErr error
+			if deleteLocal && len(bookRefs) == 1 {
 				_, opErr = runAndDecodeWorkerOp(ctx, root, map[string]any{
-					"op":      "remove_book",
-					"id":      bookRefs[0]["id"],
-					"binding": bookRefs[0]["binding"],
+					"op":           "remove_book",
+					"id":           bookRefs[0]["id"],
+					"binding":      bookRefs[0]["binding"],
+					"delete_local": true,
 				}, 20*time.Second)
+				if opErr != nil && shouldFallbackWorkerToLocal(opErr) {
+					_, opErr = runAndDecodeWorkerOp(ctx, root, map[string]any{
+						"op": "shelf_edit",
+						"edit": map[string]any{
+							"action": "remove",
+							"books":  bookRefs,
+						},
+					}, 20*time.Second)
+					if opErr == nil && !purge {
+						remaining, _ := snapshotRawShelfEntries(root)
+						for _, rem := range removedSnapshot {
+							cleanupLocalBookFileOnly(root, rem, remaining)
+						}
+					}
+				}
+			} else {
+				editReq := map[string]any{
+					"op": "shelf_edit",
+					"edit": map[string]any{
+						"action": "remove",
+						"books":  bookRefs,
+					},
+				}
+				_, opErr = runAndDecodeWorkerOp(ctx, root, editReq, 20*time.Second)
+				if opErr != nil && len(bookRefs) == 1 && shouldFallbackWorkerToLocal(opErr) {
+					_, opErr = runAndDecodeWorkerOp(ctx, root, map[string]any{
+						"op":      "remove_book",
+						"id":      bookRefs[0]["id"],
+						"binding": bookRefs[0]["binding"],
+					}, 20*time.Second)
+				}
+				if opErr == nil && deleteLocal && !purge {
+					remaining, _ := snapshotRawShelfEntries(root)
+					for _, rem := range removedSnapshot {
+						cleanupLocalBookFileOnly(root, rem, remaining)
+					}
+				}
 			}
 			if opErr == nil {
 				if purge {
@@ -771,7 +814,14 @@ func removeShelfBooks(ctx context.Context, root string, ids []string, purge bool
 		return 0, viewErr
 	}
 
-	return DeleteShelfBooksBatchWithOptions(root, cleanIDs, purge)
+	n, delErr := DeleteShelfBooksBatchWithOptions(root, cleanIDs, purge)
+	if delErr == nil && deleteLocal && !purge {
+		remaining, _ := snapshotRawShelfEntries(root)
+		for _, rem := range removedSnapshot {
+			cleanupLocalBookFileOnly(root, rem, remaining)
+		}
+	}
+	return n, delErr
 }
 
 func resolveWorkerBookRefs(ctx context.Context, root string, ids []string) ([]map[string]string, error) {
@@ -1702,6 +1752,7 @@ func (a *App) handleShelfExchangePreview(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 	tmp := filepath.Join(inboxDir, fmt.Sprintf(".exchange-%d.tmp", time.Now().UnixNano()))
 	origName, _, err := streamUploadToFile(r, tmp)
@@ -1709,6 +1760,15 @@ func (a *App) handleShelfExchangePreview(w http.ResponseWriter, r *http.Request)
 		_ = os.Remove(tmp)
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(r.FormValue("mode")))
+	}
+	action := "preview"
+	if mode == "history" {
+		action = "preview_history"
+	} else {
+		mode = "shelf"
 	}
 	safeName := sanitizeUploadFilename(origName)
 	ext := strings.ToLower(filepath.Ext(safeName))
@@ -1744,7 +1804,7 @@ func (a *App) handleShelfExchangePreview(w http.ResponseWriter, r *http.Request)
 		"inbox":    inboxDir,
 		"progress": progressDir,
 		"exchange": map[string]any{
-			"action": "preview",
+			"action": action,
 			"file":   safeName,
 		},
 	}, 45*time.Second)
@@ -1760,6 +1820,7 @@ func (a *App) handleShelfExchangePreview(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
+		"mode":    mode,
 		"file":    safeName,
 		"preview": preview,
 	})
@@ -1775,6 +1836,7 @@ func (a *App) handleShelfExchangeApply(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		File  string `json:"file"`
 		Token string `json:"token"`
+		Mode  string `json:"mode"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -1785,6 +1847,13 @@ func (a *App) handleShelfExchangeApply(w http.ResponseWriter, r *http.Request) {
 	if safeFile == "" || token == "" {
 		writeJSONError(w, http.StatusBadRequest, "缺少 file 或预览确认 token")
 		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	action := "apply"
+	if mode == "history" {
+		action = "apply_history"
+	} else {
+		mode = "shelf"
 	}
 	if isLegadoRunningFn() {
 		writeJSON(w, http.StatusConflict, map[string]any{
@@ -1807,7 +1876,7 @@ func (a *App) handleShelfExchangeApply(w http.ResponseWriter, r *http.Request) {
 		"inbox":    inboxDir,
 		"progress": progressDir,
 		"exchange": map[string]any{
-			"action": "apply",
+			"action": action,
 			"file":   safeFile,
 			"token":  token,
 		},
@@ -1851,14 +1920,22 @@ func (a *App) handleShelfExchangeExport(w http.ResponseWriter, r *http.Request) 
 	defer a.opMu.Unlock()
 
 	var req struct {
-		AnnotationsOnly bool `json:"annotationsOnly"`
+		AnnotationsOnly bool   `json:"annotationsOnly"`
+		Mode            string `json:"mode"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req)
 	}
 	action := "export"
-	if req.AnnotationsOnly {
+	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	case "history":
+		action = "export_history"
+	case "annotations":
 		action = "export_annotations"
+	default:
+		if req.AnnotationsOnly {
+			action = "export_annotations"
+		}
 	}
 
 	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
@@ -1887,13 +1964,17 @@ func (a *App) handleShelfExchangeExport(w http.ResponseWriter, r *http.Request) 
 		Name string `json:"name"`
 		Size int64  `json:"size"`
 	}
+	var candidates []string
+	switch action {
+	case "export_history":
+		candidates = []string{"kindle-reading-history.zip"}
+	case "export_annotations":
+		candidates = []string{"kindle-legado-annotations.zip", "kindle-legado-annotations-pending.json"}
+	default:
+		candidates = []string{"kindle-legado-backup.zip", "kindle-books.json"}
+	}
 	var files []exportedFile
-	for _, fname := range []string{
-		"kindle-legado-backup.zip",
-		"kindle-books.json",
-		"kindle-legado-annotations.zip",
-		"kindle-legado-annotations-pending.json",
-	} {
+	for _, fname := range candidates {
 		if info, statErr := os.Stat(filepath.Join(inboxDir, fname)); statErr == nil && !info.IsDir() {
 			files = append(files, exportedFile{Name: fname, Size: info.Size()})
 		}
@@ -1915,7 +1996,7 @@ func (a *App) handleShelfExchangeDownload(w http.ResponseWriter, r *http.Request
 
 	name := sanitizeUploadFilename(r.URL.Query().Get("file"))
 	switch name {
-	case "kindle-legado-backup.zip", "kindle-books.json", "kindle-legado-annotations.zip", "kindle-legado-annotations-pending.json":
+	case "kindle-legado-backup.zip", "kindle-books.json", "kindle-legado-annotations.zip", "kindle-legado-annotations-pending.json", "kindle-reading-history.zip":
 	default:
 		writeJSONError(w, http.StatusBadRequest, "不支持下载该文件")
 		return

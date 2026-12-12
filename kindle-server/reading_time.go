@@ -108,8 +108,11 @@ type ReadingTime struct {
 	HasData  bool   `json:"hasData"`
 }
 
-// ReadLegadoReadingTime reads kindle-legado's persisted reading-time-v2 (0.3.0+) or legacy reading-time file.
+// ReadLegadoReadingTime reads kindle-legado's persisted reading-time-v2 (0.3.0+, plus 0.6.0 reading-time-peers-v1) or legacy reading-time file.
 func ReadLegadoReadingTime(root string, now time.Time) ReadingTime {
+	if combined, hasData, hasPeers := readCombinedDiskReadingV2(root, now); hasPeers && hasData {
+		return parseReadingTimeV2Bytes(formatReadingTimeV2(combined, false), now)
+	}
 	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
 	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time-v2")); err == nil {
 		if rt := parseReadingTimeV2Bytes(b, now); rt.HasData {
@@ -300,6 +303,11 @@ func emptyReadingStatsResponse(format string, now time.Time) ReadingStatsRespons
 
 // ReadLegadoReadingStats builds full daily, yearly, streak, and top-book reading stats.
 func ReadLegadoReadingStats(root string, now time.Time) ReadingStatsResponse {
+	if combined, hasData, hasPeers := readCombinedDiskReadingV2(root, now); hasPeers && hasData {
+		if stats, ok := parseReadingStatsV2(formatReadingTimeV2(combined, false), ReadLegadoShelf(root), now); ok {
+			return stats
+		}
+	}
 	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
 	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time-v2")); err == nil {
 		if stats, ok := parseReadingStatsV2(b, ReadLegadoShelf(root), now); ok {
@@ -972,6 +980,118 @@ func ParseReadingTimeV2Full(b []byte) (RawReadingV2, bool) {
 		doc.TotalSec = sumDaily
 	}
 	return doc, true
+}
+
+func readPeerReadingV2(root string) (RawReadingV2, bool) {
+	p := filepath.Join(root, "kindle-legado", "data", "source-state", "reading-time-peers-v1")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return RawReadingV2{}, false
+	}
+	return ParseReadingTimeV2Full(b)
+}
+
+func mergeRawReadingV2Docs(base, extra RawReadingV2) RawReadingV2 {
+	out := RawReadingV2{
+		Version:  base.Version,
+		TotalSec: base.TotalSec + extra.TotalSec,
+		Daily:    make(map[string]int64, len(base.Daily)+len(extra.Daily)),
+		Years:    make(map[int]int64, len(base.Years)+len(extra.Years)),
+		Books:    make(map[string]*RawReadingV2Book, len(base.Books)+len(extra.Books)),
+	}
+	if out.Version <= 0 {
+		out.Version = 1
+	}
+	var sumDaily int64
+	for _, src := range []map[string]int64{base.Daily, extra.Daily} {
+		for d, sec := range src {
+			if sec > 0 && isEightDigits(d) {
+				out.Daily[d] += sec
+				sumDaily += sec
+			}
+		}
+	}
+	if out.TotalSec < sumDaily {
+		out.TotalSec = sumDaily
+	}
+	for _, src := range []map[int]int64{base.Years, extra.Years} {
+		for yr, sec := range src {
+			if sec > 0 && yr >= 1970 && yr <= 9999 {
+				out.Years[yr] += sec
+			}
+		}
+	}
+	for _, src := range []map[string]*RawReadingV2Book{base.Books, extra.Books} {
+		for id, bk := range src {
+			if bk == nil || id == "" {
+				continue
+			}
+			dst := out.Books[id]
+			if dst == nil {
+				dst = &RawReadingV2Book{
+					ID:    id,
+					Name:  strings.TrimSpace(bk.Name),
+					Daily: make(map[string]int64, len(bk.Daily)),
+				}
+				out.Books[id] = dst
+			} else if dst.Name == "" && strings.TrimSpace(bk.Name) != "" {
+				dst.Name = strings.TrimSpace(bk.Name)
+			}
+			dst.TotalSec += bk.TotalSec
+			for d, sec := range bk.Daily {
+				if sec > 0 && isEightDigits(d) {
+					dst.Daily[d] += sec
+				}
+			}
+			var bkSum int64
+			for _, sec := range dst.Daily {
+				bkSum += sec
+			}
+			if dst.TotalSec < bkSum {
+				dst.TotalSec = bkSum
+			}
+		}
+	}
+	return out
+}
+
+func readCombinedDiskReadingV2(root string, now time.Time) (RawReadingV2, bool, bool) {
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	var localDoc RawReadingV2
+	hasLocal := false
+	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time-v2")); err == nil {
+		if doc, ok := ParseReadingTimeV2Full(b); ok {
+			localDoc = doc
+			hasLocal = true
+		}
+	}
+	if !hasLocal {
+		if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time")); err == nil {
+			rt := parseReadingTimeBytes(b, now)
+			if rt.HasData {
+				localDoc = RawReadingV2{
+					Version:  1,
+					TotalSec: rt.TotalSec,
+					Daily:    make(map[string]int64),
+					Years:    make(map[int]int64),
+					Books:    make(map[string]*RawReadingV2Book),
+				}
+				if rt.Date != "" && rt.TodaySec > 0 {
+					localDoc.Daily[rt.Date] = rt.TodaySec
+				}
+				hasLocal = true
+			}
+		}
+	}
+
+	peerDoc, hasPeers := readPeerReadingV2(root)
+	if !hasPeers {
+		return localDoc, hasLocal, false
+	}
+	if !hasLocal {
+		return peerDoc, true, true
+	}
+	return mergeRawReadingV2Docs(localDoc, peerDoc), true, true
 }
 
 func parseRawReadingV2BookLine(line string) (*RawReadingV2Book, bool) {

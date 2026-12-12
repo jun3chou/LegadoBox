@@ -73,7 +73,7 @@ func workerReqOp(req any) string {
 
 func isLiveAllowedWorkerOp(op string) bool {
 	switch op {
-	case "sources", "set_source", "search_sources", "detail", "toc", "add_book", "preview_book_link":
+	case "sources", "set_source", "test_source", "search_sources", "detail", "toc", "add_book", "preview_book_link":
 		return true
 	default:
 		return false

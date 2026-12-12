@@ -239,13 +239,19 @@ func (a *App) handleAndroidBooksList(w http.ResponseWriter, r *http.Request) {
 			offset = n
 		}
 	}
-
-	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+	reqPayload := map[string]any{
 		"op":     "list_android_books",
 		"config": cfg,
 		"folder": folder,
 		"offset": offset,
-	}, 30*time.Second)
+	}
+	if rawPS := strings.TrimSpace(r.URL.Query().Get("pageSize")); rawPS != "" {
+		if ps, convErr := strconv.Atoi(rawPS); convErr == nil && ps > 0 && ps <= 200 {
+			reqPayload["page_size"] = ps
+		}
+	}
+
+	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, reqPayload, 30*time.Second)
 	if err != nil {
 		writeWorkerOpError(w, err)
 		return

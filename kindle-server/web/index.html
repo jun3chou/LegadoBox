@@ -455,7 +455,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span id="shelfMoreRefreshLbl">刷新在线书目录</span></span>
                   </button>
                   <button type="button" class="popover-item" id="shelfMoreAndroidBooksItem" role="menuitem" style="display:none" onclick="closeShelfHeadMoreMenu();openAndroidBooksModal()">
-                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M17 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2z"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg><span>手机 WebDAV 书库</span></span>
+                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg><span>云端书库</span></span>
                   </button>
                 </div>
               </div>
@@ -502,15 +502,20 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <button type="button" class="btn btn-xs" id="shelfBatchDoneBtn" style="margin-left:auto" onclick="toggleShelfMultiMode(true)">完成</button>
             </div>
             <div class="shelf-batch-actions">
-              <button type="button" class="btn btn-soft btn-xs" id="batchPinBooksBtn" onclick="batchSetShelfPinned(true)">置顶</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchUnpinBooksBtn" onclick="batchSetShelfPinned(false)">取消置顶</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchFinishBooksBtn" onclick="batchSetShelfFinished(true)">标为已读完</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchUnfinishBooksBtn" onclick="batchSetShelfFinished(false)">取消已读完</button>
               <button type="button" class="btn btn-soft btn-xs" id="batchGroupBooksBtn" onclick="openBookGroupsModal(S.shelfSelectedIds)">分组</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchSwitchBooksBtn" onclick="openBookSwitchModal(S.shelfSelectedIds)">换源</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchExportBooksBtn" onclick="batchExportShelfBooks()">打包传出图书</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchExportNotesBtn" onclick="batchExportShelfNotes()">导出笔记 ZIP</button>
-              <button type="button" class="btn btn-danger btn-xs" id="batchDeleteBooksBtn" onclick="batchDeleteShelfBooks()">批量移除</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchPinToggleBtn" onclick="batchToggleShelfPinned()">置顶</button>
+              <button type="button" class="btn btn-soft btn-xs" id="batchFinishToggleBtn" onclick="batchToggleShelfFinished()">标为已读完</button>
+              <div class="rel-wrap">
+                <button type="button" class="btn btn-soft btn-xs" id="batchMoreBtn" aria-expanded="false" onclick="toggleShelfBatchMoreMenu(event)">更多 ▾</button>
+                <div class="popover menu-sm" id="shelfBatchMoreMenu">
+                  <button type="button" class="popover-item" id="batchUnpinBooksMenuBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchSetShelfPinned(false)">取消置顶</button>
+                  <button type="button" class="popover-item" id="batchUnfinishBooksMenuBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchSetShelfFinished(false)">取消已读完</button>
+                  <button type="button" class="popover-item" id="batchSwitchBooksBtn" onclick="closeShelfBatchMoreMenu();openBookSwitchModal(S.shelfSelectedIds)">批量换源</button>
+                  <button type="button" class="popover-item" id="batchExportBooksBtn" onclick="closeShelfBatchMoreMenu();batchExportShelfBooks()">导出图书 ZIP</button>
+                  <button type="button" class="popover-item" id="batchExportNotesBtn" onclick="closeShelfBatchMoreMenu();batchExportShelfNotes()">导出笔记 ZIP</button>
+                </div>
+              </div>
+              <button type="button" class="btn btn-danger btn-xs" id="batchDeleteBooksBtn" style="margin-left:auto" onclick="batchDeleteShelfBooks()">移除</button>
             </div>
           </div>
 
@@ -959,7 +964,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <div class="sync-peer-list" id="syncPeersList">
                     <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
                   </div>
-                  <div class="sync-tip">开源阅读 0.4.0 手动 WebDAV 同步同时合并书架分组、置顶与书源。</div>
                   <div class="stack" id="syncReadingContribWrap" style="gap:6px;display:none">
                     <div class="sync-row">
                       <span class="sync-label">各设备阅读时长</span>
@@ -970,16 +974,17 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </div>
               </div>
 
-              <button type="button" class="settings-row is-clickable" id="webdavSettingRow" onclick="openWebdavModal()">
+              <div class="settings-row is-clickable" role="button" tabindex="0" id="webdavSettingRow" onclick="openWebdavModal()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openWebdavModal();}">
                 <span class="settings-row-l">
                   <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg></span>
                   <span class="settings-label">WebDAV 同步</span>
                 </span>
                 <span class="settings-row-r">
                   <span class="chip sm" id="webdavCfgChip">未配置</span>
+                  <button type="button" class="btn btn-soft btn-xs" id="webdavRowSyncBtn" style="display:none" onclick="event.stopPropagation();runManualWebDavSync(this)">立即同步</button>
                   <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
-              </button>
+              </div>
 
               <button type="button" class="settings-row is-clickable" id="exchangeSettingRow" onclick="openExchangeModal()">
                 <span class="settings-row-l">
@@ -988,7 +993,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </span>
                 <span class="settings-row-r">
                   <span class="settings-val">导入 / 导出</span>
-                  <span class="chip sm" id="exchangeStatusChip" style="display:none">0.4.0+</span>
+                  <span class="chip sm" id="exchangeStatusChip" style="display:none"></span>
                   <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
               </button>
@@ -1310,6 +1315,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </button>
             <button class="popover-item" id="srcBatchDisBtn" onclick="runSourceBatch('disable')">
               <span id="srcBatchDisLbl">全部禁用当前筛选</span>
+            </button>
+            <button class="popover-item danger" id="srcBatchDelBtn" style="display:none" onclick="runSourceBatch('delete')">
+              <span id="srcBatchDelLbl">删除当前筛选</span>
             </button>
             <div class="popover-sep" id="srcExportSep" style="display:none"></div>
             <a class="popover-item" id="srcExportBtn" href="/api/sources?download=1" style="display:none" onclick="document.getElementById('srcBatchMenu')?.classList.remove('is-open')">
@@ -1858,7 +1866,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
           <div class="dav-field">
             <label for="davCfgPass">密码</label>
-            <input class="sync-input" id="davCfgPass" type="password" placeholder="留空则保持原密码">
+            <input class="sync-input" id="davCfgPass" type="password" placeholder="请输入密码" onfocus="onDavPassFocus(this)" oninput="onDavPassInput(this)">
           </div>
         </div>
         <div class="dav-toggle-row">
@@ -1891,11 +1899,34 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <span>图片嵌入文字</span>
           <button class="switch" id="davCfgApImages" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgApImages')"></button>
         </div>
+        <div class="dav-toggle-row" id="davCfgApChineseField" style="display:none">
+          <span>繁简转换</span>
+          <div class="dav-seg-group" id="davCfgApChinese" role="group" aria-label="繁简转换">
+            <button type="button" class="dav-seg-btn is-active" data-val="" aria-pressed="true" onclick="setDavApChinese('')">不转换</button>
+            <button type="button" class="dav-seg-btn" data-val="t2s" aria-pressed="false" onclick="setDavApChinese('t2s')">繁转简</button>
+            <button type="button" class="dav-seg-btn" data-val="s2t" aria-pressed="false" onclick="setDavApChinese('s2t')">简转繁</button>
+          </div>
+        </div>
       </div>
 
-      <div class="sync-tip">手动 WebDAV 同步会同时合并书架分组、置顶与书源。</div>
+      <div class="sync-box" id="davSyncContentBox" style="display:none">
+        <div class="dav-sub-title">云端同步内容</div>
+        <div class="dav-toggle-row">
+          <span>书架、原书与进度</span>
+          <button class="switch" id="davCfgSyncLibrary" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncLibrary')"></button>
+        </div>
+        <div class="dav-toggle-row">
+          <span>分组与书源</span>
+          <button class="switch" id="davCfgSyncShelfData" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncShelfData')"></button>
+        </div>
+        <div class="dav-toggle-row">
+          <span>书签、划线与笔记</span>
+          <button class="switch" id="davCfgSyncAnnotations" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncAnnotations')"></button>
+        </div>
+      </div>
     </div>
-    <div class="modal-actions" style="margin-top:12px">
+    <div class="modal-actions" id="webdavModalActions" style="margin-top:12px">
+      <button class="btn btn-soft" id="davManualSyncBtn" type="button" style="display:none" onclick="runManualWebDavSync(this)">立即同步</button>
       <button class="btn btn-soft" type="button" onclick="closeModal('webdavModal')">取消</button>
       <button class="btn" id="davCfgSaveAllBtn" type="button" onclick="saveWebdavConfig()">保存</button>
     </div>
@@ -1912,20 +1943,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </button>
     </div>
     <div class="settings-modal-body stack" style="gap:10px">
-      <input type="file" id="exchangeFileInput" class="hidden" accept=".json,.zip,application/json,application/zip" onchange="handleExchangeFile(this.files); this.value=''">
+      <input type="file" id="exchangeFileInput" class="hidden" accept=".json,.zip,application/json,application/zip" onchange="handleExchangeFile(this.files, 'shelf'); this.value=''">
+      <input type="file" id="exchangeHistFileInput" class="hidden" accept=".json,.zip,application/json,application/zip" onchange="handleExchangeFile(this.files, 'history'); this.value=''">
       <div class="sync-box">
-        <div class="dav-sub-title">导入 Android 阅读书单 / 备份</div>
-        <div class="ex-row">
-          <button class="btn btn-sm" id="exchangeUploadBtn" type="button" onclick="document.getElementById('exchangeFileInput').click()">选择 books.json / legado-backup.zip</button>
+        <div class="dav-sub-title">导入 Android 数据</div>
+        <div class="ex-btn-grid">
+          <button class="btn btn-soft btn-sm" id="exchangeUploadBtn" type="button" onclick="document.getElementById('exchangeFileInput').click()">导入书架 / 备份</button>
+          <button class="btn btn-soft btn-sm" id="exchangeUploadHistBtn" type="button" style="display:none" onclick="document.getElementById('exchangeHistFileInput').click()">导入阅读历史</button>
         </div>
+        <div class="sync-tip" style="margin-top:6px">支持 books.json、legado-backup.zip、readRecord.json</div>
         <div class="ex-preview-box" id="exchangePreviewBox" style="display:none"></div>
       </div>
       <div class="sync-box">
-        <div class="dav-sub-title">导出 Kindle 在线书架给 Android</div>
-        <div class="ex-row">
-          <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport(false)">生成导出文件</button>
-          <button class="btn btn-soft btn-sm" id="exchangeExportAnnBtn" type="button" style="display:none" onclick="runExchangeExport(true)">导出书签和笔记</button>
-          <div class="ex-dl-links" id="exchangeExportLinks"></div>
+        <div class="dav-sub-title">导出 Kindle 数据</div>
+        <div class="ex-btn-grid">
+          <button class="btn btn-soft btn-sm" id="exchangeExportBtn" type="button" onclick="runExchangeExport(false)">导出书架</button>
+          <button class="btn btn-soft btn-sm" id="exchangeExportAnnBtn" type="button" style="display:none" onclick="runExchangeExport(true)">导出笔记</button>
+          <button class="btn btn-soft btn-sm" id="exchangeExportHistBtn" type="button" style="display:none" onclick="runExchangeExport('history')">导出历史</button>
         </div>
       </div>
     </div>
@@ -1936,9 +1970,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="androidBooksModal" onclick="if(event.target===this)closeModal('androidBooksModal')">
   <div class="modal-card settings-modal-card" style="max-width:520px">
     <div class="modal-head">
-      <h3 class="modal-title fm-preview-title">手机 WebDAV 书库</h3>
+      <h3 class="modal-title fm-preview-title">云端书库（WebDAV）</h3>
       <div style="display:flex;align-items:center;gap:6px">
         <button type="button" class="btn btn-soft btn-xs" id="androidBooksUpBtn" onclick="androidBooksGoUp()" style="display:none">上级目录</button>
+        <button type="button" class="btn btn-soft btn-xs" id="androidBooksDownloadAllBtn" onclick="downloadAllCloudBooks()" style="display:none">全部下载</button>
         <button type="button" class="btn btn-soft btn-xs" id="androidBooksRefreshBtn" onclick="loadAndroidBooks(L040.androidBooksFolder || '')">刷新</button>
         <button type="button" class="mini-btn" title="关闭" onclick="closeModal('androidBooksModal')">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>

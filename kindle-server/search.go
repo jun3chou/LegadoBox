@@ -210,6 +210,76 @@ func humanizeWorkerError(raw string) *workerOpError {
 			Msg:    "该书源依赖 WebView 浏览器环境，暂不支持直接抓取",
 			Detail: msg,
 		}
+	case strings.Contains(low, "source_test_no_book"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_test_no_book",
+			Msg:    "书源测活未搜到匹配书籍（可更换常见书名再试）",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_test_no_detail"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_test_no_detail",
+			Msg:    "书源详情页解析失败",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_test_no_toc"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_test_no_toc",
+			Msg:    "书源目录解析为空",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_test_no_content"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_test_no_content",
+			Msg:    "书源正文解析为空",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_test_paid"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_test_paid",
+			Msg:    "书源测试章节为付费或受限内容",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_test_timeout"):
+		return &workerOpError{
+			Status: http.StatusGatewayTimeout,
+			Code:   "source_test_timeout",
+			Msg:    "书源测活请求超时，请稍后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_strong_etag_required"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "webdav_strong_etag_required",
+			Msg:    "WebDAV 服务器未返回强 ETag，不满足 0.6.0 安全同步要求",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_auth_failed"):
+		return &workerOpError{
+			Status: http.StatusUnauthorized,
+			Code:   "webdav_auth_failed",
+			Msg:    "WebDAV 账号或密码验证失败",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_directory_missing"):
+		return &workerOpError{
+			Status: http.StatusNotFound,
+			Code:   "webdav_directory_missing",
+			Msg:    "WebDAV 远端目录尚未建立",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_endpoint_invalid"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "webdav_endpoint_invalid",
+			Msg:    "WebDAV 服务器地址无效",
+			Detail: msg,
+		}
 	case strings.Contains(low, "book title or author did not match"):
 		return &workerOpError{
 			Status: http.StatusBadGateway,

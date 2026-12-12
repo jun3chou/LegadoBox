@@ -32,6 +32,8 @@ type rawShelfEntry struct {
 	LastOpened       int64  `json:"lastOpened"`
 	CoverFile        string `json:"coverFile"`
 	SkipShelfRefresh bool   `json:"skipShelfRefresh"`
+	CloudOnly        bool   `json:"cloudOnly"`
+	RemoteFile       string `json:"remoteFile"`
 }
 
 type rawProgressEntry struct {
@@ -85,6 +87,8 @@ type ShelfBook struct {
 	GroupIDs         []string `json:"groupIds,omitempty"`
 	UnreadChapters   int      `json:"unreadChapters,omitempty"`
 	SkipShelfRefresh bool     `json:"skipShelfRefresh,omitempty"`
+	CloudOnly        bool     `json:"cloudOnly,omitempty"`
+	RemoteFile       string   `json:"remoteFile,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
@@ -143,6 +147,8 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 			GroupIDs:         gids,
 			UnreadChapters:   unreadMap[trimID],
 			SkipShelfRefresh: entry.SkipShelfRefresh,
+			CloudOnly:        entry.CloudOnly,
+			RemoteFile:       strings.TrimSpace(entry.RemoteFile),
 		}
 
 		// Read progress JSON and annotation count if present.
@@ -728,14 +734,7 @@ func UpdateShelfBookCover(root, id, origFilename string, imgData []byte) (ShelfB
 	return ShelfBook{ID: id, CoverFile: newCoverName, HasCover: true}, nil
 }
 
-func cleanupRemovedShelfEntry(root string, removed map[string]any, remaining []map[string]any) {
-	entryID, _ := removed["id"].(string)
-	if safeID := sanitizeUploadFilename(strings.TrimSpace(entryID)); safeID != "" {
-		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".json"))
-		for _, annPath := range annotationFileCandidates(root, safeID) {
-			_ = os.Remove(annPath)
-		}
-	}
+func cleanupLocalBookFileOnly(root string, removed map[string]any, remaining []map[string]any) {
 	removedBookURL, _ := removed["bookUrl"].(string)
 	if strings.HasPrefix(removedBookURL, "local://") {
 		shared := false
@@ -751,6 +750,17 @@ func cleanupRemovedShelfEntry(root string, removed map[string]any, remaining []m
 			}
 		}
 	}
+}
+
+func cleanupRemovedShelfEntry(root string, removed map[string]any, remaining []map[string]any) {
+	entryID, _ := removed["id"].(string)
+	if safeID := sanitizeUploadFilename(strings.TrimSpace(entryID)); safeID != "" {
+		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "progress", safeID+".json"))
+		for _, annPath := range annotationFileCandidates(root, safeID) {
+			_ = os.Remove(annPath)
+		}
+	}
+	cleanupLocalBookFileOnly(root, removed, remaining)
 	removedCover, _ := removed["coverFile"].(string)
 	if safeCover := sanitizeUploadFilename(removedCover); safeCover != "" && !isCoverReferenced(remaining, safeCover) {
 		_ = os.Remove(filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", safeCover))

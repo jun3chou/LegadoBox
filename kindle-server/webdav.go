@@ -1120,6 +1120,75 @@ func legadoWebDavConfigPath(root string) string {
 	return filepath.Join(root, "kindle-legado", "inbox", "webdav.json")
 }
 
+func legadoWebDavSyncConfigPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "inbox", "webdav-sync.json")
+}
+
+// WebDavSyncContentConfig mirrors 0.6.0's inbox/webdav-sync.json sync scope switches.
+type WebDavSyncContentConfig struct {
+	Library     bool `json:"library"`
+	ShelfData   bool `json:"shelfData"`
+	Annotations bool `json:"annotations"`
+}
+
+// ReadLegadoWebDavSyncContent reads inbox/webdav-sync.json with 0.6.0 defaults (all enabled).
+func ReadLegadoWebDavSyncContent(root string) WebDavSyncContentConfig {
+	out := WebDavSyncContentConfig{
+		Library:     true,
+		ShelfData:   true,
+		Annotations: true,
+	}
+	b, err := os.ReadFile(legadoWebDavSyncConfigPath(root))
+	if err != nil {
+		return out
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil || m == nil {
+		return out
+	}
+	if v, ok := m["library"].(bool); ok {
+		out.Library = v
+	}
+	if v, ok := m["shelfData"].(bool); ok {
+		out.ShelfData = v
+	}
+	if v, ok := m["annotations"].(bool); ok {
+		out.Annotations = v
+	}
+	return out
+}
+
+func saveLegadoWebDavSyncContent(root string, sc WebDavSyncContentConfig) error {
+	p := legadoWebDavSyncConfigPath(root)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return fmt.Errorf("创建 inbox 目录失败: %w", err)
+	}
+	obj := make(map[string]any)
+	if b, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(b, &obj)
+		if obj == nil {
+			obj = make(map[string]any)
+		}
+	}
+	obj["library"] = sc.Library
+	obj["shelfData"] = sc.ShelfData
+	obj["annotations"] = sc.Annotations
+	data, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return fmt.Errorf("序列化 webdav-sync.json 失败: %w", err)
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("写入 webdav-sync.json 失败: %w", err)
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("保存 webdav-sync.json 失败: %w", err)
+	}
+	return nil
+}
+
 // ReadLegadoWebDavStatus inspects kindle-legado/inbox/webdav.json and checks whether it points to local LegadoBox.
 func ReadLegadoWebDavStatus(root string, port int) LegadoWebDavStatus {
 	expectedURL := fmt.Sprintf("http://127.0.0.1:%d/webdav", port)
@@ -1257,34 +1326,37 @@ func DisableLegadoWebDavConfig(root string, restore *SavedWebDavSnapshot) error 
 }
 
 type AndroidProgressConfig struct {
-	Directory        string `json:"directory"`
-	ParagraphIndent  string `json:"paragraphIndent"`
-	ShowChapterTitle bool   `json:"showChapterTitle"`
-	InlineImages     bool   `json:"inlineImages"`
+	Directory         string  `json:"directory"`
+	ParagraphIndent   string  `json:"paragraphIndent"`
+	ShowChapterTitle  bool    `json:"showChapterTitle"`
+	InlineImages      bool    `json:"inlineImages"`
+	ChineseConversion *string `json:"chineseConversion,omitempty"`
 }
 
 type LegadoWebDavFullConfig struct {
-	Configured      bool                  `json:"configured"`
-	MatchesBox      bool                  `json:"matchesBox"`
-	URL             string                `json:"url"`
-	ExpectedURL     string                `json:"expectedUrl"`
-	Username        string                `json:"username"`
-	HasPassword     bool                  `json:"hasPassword"`
-	PasswordMasked  string                `json:"passwordMasked,omitempty"`
-	AutoSync        bool                  `json:"autoSync"`
-	AllowHttp       bool                  `json:"allowHttp"`
-	AndroidProgress AndroidProgressConfig `json:"androidProgress"`
+	Configured      bool                    `json:"configured"`
+	MatchesBox      bool                    `json:"matchesBox"`
+	URL             string                  `json:"url"`
+	ExpectedURL     string                  `json:"expectedUrl"`
+	Username        string                  `json:"username"`
+	HasPassword     bool                    `json:"hasPassword"`
+	PasswordMasked  string                  `json:"passwordMasked,omitempty"`
+	AutoSync        bool                    `json:"autoSync"`
+	AllowHttp       bool                    `json:"allowHttp"`
+	AndroidProgress AndroidProgressConfig   `json:"androidProgress"`
+	SyncContent     WebDavSyncContentConfig `json:"syncContent"`
 }
 
 type SaveLegadoWebDavRequest struct {
-	OnlyAndroidProgress bool                  `json:"onlyAndroidProgress"`
-	URL                 string                `json:"url"`
-	Username            string                `json:"username"`
-	Password            string                `json:"password"`
-	KeepPassword        bool                  `json:"keepPassword"`
-	AutoSync            bool                  `json:"autoSync"`
-	AllowHttp           bool                  `json:"allowHttp"`
-	AndroidProgress     AndroidProgressConfig `json:"androidProgress"`
+	OnlyAndroidProgress bool                     `json:"onlyAndroidProgress"`
+	URL                 string                   `json:"url"`
+	Username            string                   `json:"username"`
+	Password            string                   `json:"password"`
+	KeepPassword        bool                     `json:"keepPassword"`
+	AutoSync            bool                     `json:"autoSync"`
+	AllowHttp           bool                     `json:"allowHttp"`
+	AndroidProgress     AndroidProgressConfig    `json:"androidProgress"`
+	SyncContent         *WebDavSyncContentConfig `json:"syncContent,omitempty"`
 }
 
 // ReadLegadoWebDavFullConfig returns masked WebDAV and androidProgress config from inbox/webdav.json.
@@ -1303,6 +1375,7 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 			ShowChapterTitle: true,
 			InlineImages:     false,
 		},
+		SyncContent: ReadLegadoWebDavSyncContent(root),
 	}
 
 	b, err := os.ReadFile(legadoWebDavConfigPath(root))
@@ -1332,6 +1405,12 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 		}
 		if ii, ok := ap["inlineImages"].(bool); ok {
 			out.AndroidProgress.InlineImages = ii
+		}
+		if cc, ok := ap["chineseConversion"].(string); ok {
+			trimmed := strings.TrimSpace(cc)
+			if trimmed != "" {
+				out.AndroidProgress.ChineseConversion = &trimmed
+			}
 		}
 	}
 	return out
@@ -1379,12 +1458,23 @@ func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error 
 		obj["allowHttp"] = req.AllowHttp
 	}
 
-	obj["androidProgress"] = map[string]any{
-		"directory":        apDir,
-		"paragraphIndent":  req.AndroidProgress.ParagraphIndent,
-		"showChapterTitle": req.AndroidProgress.ShowChapterTitle,
-		"inlineImages":     req.AndroidProgress.InlineImages,
+	apObj, _ := obj["androidProgress"].(map[string]any)
+	if apObj == nil {
+		apObj = make(map[string]any)
 	}
+	apObj["directory"] = apDir
+	apObj["paragraphIndent"] = req.AndroidProgress.ParagraphIndent
+	apObj["showChapterTitle"] = req.AndroidProgress.ShowChapterTitle
+	apObj["inlineImages"] = req.AndroidProgress.InlineImages
+	if req.AndroidProgress.ChineseConversion != nil {
+		cc := strings.TrimSpace(*req.AndroidProgress.ChineseConversion)
+		if cc == "" {
+			delete(apObj, "chineseConversion")
+		} else {
+			apObj["chineseConversion"] = cc
+		}
+	}
+	obj["androidProgress"] = apObj
 
 	data, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {
@@ -1398,6 +1488,11 @@ func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error 
 	if err := os.Rename(tmp, p); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("保存 webdav.json 失败: %w", err)
+	}
+	if req.SyncContent != nil {
+		if err := saveLegadoWebDavSyncContent(root, *req.SyncContent); err != nil {
+			return err
+		}
 	}
 	return nil
 }

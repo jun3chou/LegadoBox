@@ -946,6 +946,46 @@ func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
 	return changed
 }
 
+func hasLegadoNativeReadingStatsSync(root string) bool {
+	if !isLegadoAtLeast(root, 0, 6, 0) {
+		return false
+	}
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if fileExists(filepath.Join(stateDir, "reading-time-peers-v1")) || fileExists(filepath.Join(stateDir, "kindle-reading-device.json")) {
+		return true
+	}
+	if b, err := os.ReadFile(legadoWebDavConfigPath(root)); err == nil {
+		var m map[string]any
+		if json.Unmarshal(b, &m) == nil && m != nil {
+			if u, _ := m["url"].(string); strings.TrimSpace(u) != "" {
+				return ReadLegadoWebDavSyncContent(root).Library
+			}
+		}
+	}
+	return false
+}
+
+func (a *App) buildCombinedDiskWithExternalLedger(now time.Time, ledger ReadingLedger) (RawReadingV2, map[string]map[string]int64, bool) {
+	diskDoc, hasData, hasPeers := readCombinedDiskReadingV2(a.root, now)
+	if !hasPeers || !hasData {
+		return RawReadingV2{}, nil, false
+	}
+	extDevices := make(map[string]*DeviceReadingContrib)
+	for id, dev := range ledger.Devices {
+		if dev != nil && strings.HasPrefix(id, "ext:") {
+			extDevices[id] = dev
+		}
+	}
+	if len(extDevices) == 0 {
+		return diskDoc, nil, true
+	}
+	extDoc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ReadingLedger{
+		Version: ledger.Version,
+		Devices: extDevices,
+	})
+	return mergeRawReadingV2Docs(diskDoc, extDoc), bookYearExtraByID, true
+}
+
 // MergeReadingLedger merges a remote device's CRDT ledger into local state and writes back when safe.
 func (a *App) MergeReadingLedger(remote ReadingLedger) (merged ReadingLedger, changed bool, flushed bool, err error) {
 	needInvalidate := false
@@ -966,6 +1006,18 @@ func (a *App) MergeReadingLedger(remote ReadingLedger) (merged ReadingLedger, ch
 	changed = mergeReadingLedgerDevices(ledger, remote)
 	if changed {
 		ledger.Revision++
+	}
+
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		if ledger.PendingFlush {
+			ledger.PendingFlush = false
+			changed = true
+		}
+		if changed {
+			err = saveReadingLedger(a.root, ledger)
+			needInvalidate = true
+		}
+		return ledger, changed, false, err
 	}
 
 	mergedDoc := a.buildMergedReadingV2(ledger)
@@ -1016,6 +1068,13 @@ func (a *App) FlushPendingReadingTime() (bool, error) {
 	if !ledger.PendingFlush || isLegadoRunningFn() {
 		return false, nil
 	}
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		ledger.PendingFlush = false
+		if err := saveReadingLedger(a.root, ledger); err != nil {
+			return false, err
+		}
+		return false, nil
+	}
 
 	mergedDoc := a.buildMergedReadingV2(ledger)
 	if err := a.writeMergedReadingTimeV2Locked(mergedDoc, &ledger); err != nil {
@@ -1048,6 +1107,12 @@ func (a *App) getMergedReadingTime(now time.Time) ReadingTime {
 	ledger, _, _ := a.ingestLocalReadingTimeLocked(now)
 	a.readingMu.Unlock()
 
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		if doc, _, ok := a.buildCombinedDiskWithExternalLedger(now, ledger); ok {
+			b := formatReadingTimeV2(doc, false)
+			return parseReadingTimeV2Bytes(b, now)
+		}
+	}
 	if len(ledger.Devices) <= 1 && !ledger.PendingFlush {
 		return ReadLegadoReadingTime(a.root, now)
 	}
@@ -1095,6 +1160,21 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 		return summaries[i].DeviceID < summaries[j].DeviceID
 	})
 
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		if doc, bookYearExtraByID, ok := a.buildCombinedDiskWithExternalLedger(now, ledger); ok {
+			curYear := now.Format("2006")
+			curYearExtras := make(map[string]int64)
+			for id, ym := range bookYearExtraByID {
+				if sec := ym[curYear]; sec > 0 {
+					curYearExtras[id] = sec
+				}
+			}
+			b := formatReadingTimeV2(doc, false)
+			if stats, ok := parseReadingStatsV2WithYearExtras(b, ReadLegadoShelf(a.root), now, curYearExtras); ok {
+				return stats, summaries, false
+			}
+		}
+	}
 	if len(ledger.Devices) <= 1 && !ledger.PendingFlush && !ledgerHasBookYearly(ledger) {
 		return ReadLegadoReadingStats(a.root, now), summaries, false
 	}

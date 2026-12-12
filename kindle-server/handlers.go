@@ -132,6 +132,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf/refresh-skip", a.requireAuth(a.handleShelfSetRefreshSkip))
 	mux.HandleFunc("/api/shelf/export-cached", a.requireAuth(a.handleShelfExportCached))
 	mux.HandleFunc("/api/shelf/export-cached/download", a.requireAuth(a.handleShelfExportCachedDownload))
+	mux.HandleFunc("/api/shelf/cloud-download", a.requireAuth(a.handleShelfCloudDownload))
 	mux.HandleFunc("/api/shelf/switch-sources", a.requireAuth(a.handleShelfSwitchSources))
 	mux.HandleFunc("/api/shelf/switch-prepare", a.requireAuth(a.handleShelfSwitchPrepare))
 	mux.HandleFunc("/api/shelf/switch-apply", a.requireAuth(a.handleShelfSwitchApply))
@@ -140,13 +141,16 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/android-books", a.requireAuth(a.handleAndroidBooksList))
 	mux.HandleFunc("/api/android-books/import", a.requireAuth(a.handleAndroidBooksImport))
 	mux.HandleFunc("/api/android-books/upload", a.requireAuth(a.handleAndroidBooksUpload))
+	mux.HandleFunc("/api/android-books/download-all", a.requireAuth(a.handleAndroidBooksDownloadAll))
 	mux.HandleFunc("/api/exchange/preview", a.requireAuth(a.handleShelfExchangePreview))
 	mux.HandleFunc("/api/exchange/apply", a.requireAuth(a.handleShelfExchangeApply))
 	mux.HandleFunc("/api/exchange/export", a.requireAuth(a.handleShelfExchangeExport))
 	mux.HandleFunc("/api/exchange/download", a.requireAuth(a.handleShelfExchangeDownload))
 	mux.HandleFunc("/api/webdav-config", a.requireAuth(a.handleWebDavConfig))
+	mux.HandleFunc("/api/webdav/sync", a.requireAuth(a.handleWebDavManualSync))
 	mux.HandleFunc("/api/sources", a.requireAuth(a.handleSources))
 	mux.HandleFunc("/api/sources/batch", a.requireAuth(a.handleSourcesBatch))
+	mux.HandleFunc("/api/sources/test", a.requireAuth(a.handleSourceTest))
 	mux.HandleFunc("/api/sources/import", a.requireAuth(a.handleSourcesImport))
 	mux.HandleFunc("/api/search/sources", a.requireAuth(a.handleSearchSources))
 	mux.HandleFunc("/api/search", a.requireAuth(a.handleBookSearch))
@@ -713,6 +717,7 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			"items":       items,
 			"groups":      groups,
 			"supports040": isLegadoAtLeast(a.root, 0, 4, 0) || len(groups) > 0,
+			"supports060": isLegadoAtLeast(a.root, 0, 6, 0),
 		})
 	case http.MethodPatch:
 		a.touchActivity()
@@ -761,7 +766,9 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
 		purgeParam := strings.TrimSpace(r.URL.Query().Get("purge"))
 		purge := purgeParam == "1" || strings.EqualFold(purgeParam, "true")
-		if _, err := removeShelfBooks(r.Context(), a.root, []string{id}, purge); err != nil {
+		delLocalParam := strings.TrimSpace(r.URL.Query().Get("deleteLocal"))
+		deleteLocal := delLocalParam == "1" || strings.EqualFold(delLocalParam, "true")
+		if _, err := removeShelfBooksWithOptions(r.Context(), a.root, []string{id}, purge, deleteLocal); err != nil {
 			var wErr *workerOpError
 			if errors.As(err, &wErr) {
 				writeWorkerOpError(w, err)
@@ -781,9 +788,10 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"id":     id,
-			"purged": purge,
+			"ok":           true,
+			"id":           id,
+			"purged":       purge,
+			"deletedLocal": deleteLocal,
 		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET、PATCH 或 DELETE")
@@ -1573,12 +1581,12 @@ func (a *App) handleSourcesBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 		return
 	}
-	if req.Action == "delete" {
-		writeJSONError(w, http.StatusBadRequest, "开源阅读暂不支持删除已入库书源，请使用启用/禁用开关")
+	if req.Action != "enable" && req.Action != "disable" && req.Action != "delete" {
+		writeJSONError(w, http.StatusBadRequest, "无效的批量操作类型")
 		return
 	}
-	if req.Action != "enable" && req.Action != "disable" {
-		writeJSONError(w, http.StatusBadRequest, "无效的批量操作类型")
+	if req.Action == "delete" {
+		a.handleSourcesBatchDelete(w, r, req.Sources, req.Indices)
 		return
 	}
 	if guard := checkLiveSearchGuard(a.root); guard.Blocked {

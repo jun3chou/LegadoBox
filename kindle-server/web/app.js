@@ -282,6 +282,7 @@ function compactBookForSnap(b) {
     unreadChapters: b.unreadChapters || 0,
     progressPct: b.progressPct || 0,
     isLocal: !!b.isLocal,
+    cloudOnly: !!b.cloudOnly,
     groups: Array.isArray(b.groups) ? b.groups : undefined
   };
 }
@@ -892,6 +893,9 @@ document.addEventListener('click', (e) => {
   }
   if (!e.target.closest('#shelfHeadMoreBtn') && !e.target.closest('#shelfHeadMoreMenu')) {
     closeShelfHeadMoreMenu();
+  }
+  if (!e.target.closest('#batchMoreBtn') && !e.target.closest('#shelfBatchMoreMenu')) {
+    closeShelfBatchMoreMenu();
   }
   if (!e.target.closest('#fmUploadBtn') && !e.target.closest('#fmUploadMenu')
     && !e.target.closest('#fmMoreBtn') && !e.target.closest('#fmMoreMenu')
@@ -3453,6 +3457,7 @@ function renderShelf() {
     const sealHtml = b.finished ? '<span class="book-seal">已读完</span>' : '';
     const pills = [];
     if (b.pinned) pills.push('<span class="book-pill is-pin">置顶</span>');
+    if (b.cloudOnly) pills.push('<span class="book-pill is-cloud">云端</span>');
     if (b.unreadChapters > 0) pills.push(`<span class="book-pill is-unread">+${b.unreadChapters}新章</span>`);
     const pillsHtml = pills.length ? `<div class="book-cover-pills">${pills.join('')}</div>` : '';
     const progHtml = (!b.finished && b.progressPct > 0) ? `<div class="book-prog"><i style="width:${b.progressPct}%"></i></div>` : '';
@@ -3465,7 +3470,7 @@ function renderShelf() {
         ${progHtml}
       </div>
       <div class="book-title">${esc(b.name)}</div>
-      <div class="book-author">${esc(b.author || (b.isLocal ? '本地书籍' : '在线书源'))}</div>
+      <div class="book-author">${esc(b.author || (b.cloudOnly ? '云端书籍' : (b.isLocal ? '本地书籍' : '在线书源')))}</div>
     </div>`;
   }).join('');
 
@@ -3527,10 +3532,30 @@ function shelfClearSelection() {
   renderShelf();
 }
 
+function closeShelfBatchMoreMenu() {
+  const menu = document.getElementById('shelfBatchMoreMenu');
+  if (menu) menu.classList.remove('is-open');
+  const btn = document.getElementById('batchMoreBtn');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function toggleShelfBatchMoreMenu(e) {
+  if (e) e.stopPropagation();
+  const menu = document.getElementById('shelfBatchMoreMenu');
+  const btn = document.getElementById('batchMoreBtn');
+  if (!menu) return;
+  const next = !menu.classList.contains('is-open');
+  closeAllCSelects();
+  closeShelfHeadMoreMenu();
+  menu.classList.toggle('is-open', next);
+  if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+}
+
 function updateShelfBatchBar() {
   const bar = document.getElementById('shelfBatchBar');
   if (!bar) return;
   if (!S.shelfMultiMode) {
+    closeShelfBatchMoreMenu();
     bar.style.display = 'none';
     return;
   }
@@ -3541,28 +3566,41 @@ function updateShelfBatchBar() {
   const running = isLegadoLocked();
   const selSet = new Set(S.shelfSelectedIds);
   const hasOnline = S.shelf.some(b => selSet.has(b.id) && !b.isLocal);
+  const hasUnpinned = S.shelf.some(b => selSet.has(b.id) && !b.pinned);
+  const hasPinned = S.shelf.some(b => selSet.has(b.id) && !!b.pinned);
   const hasUnfinished = S.shelf.some(b => selSet.has(b.id) && !b.finished);
   const hasFinished = S.shelf.some(b => selSet.has(b.id) && b.finished);
+
   const delBtn = document.getElementById('batchDeleteBooksBtn');
   const expBookBtn = document.getElementById('batchExportBooksBtn');
   const expNoteBtn = document.getElementById('batchExportNotesBtn');
-  const pinBtn = document.getElementById('batchPinBooksBtn');
-  const unpinBtn = document.getElementById('batchUnpinBooksBtn');
-  const finBtn = document.getElementById('batchFinishBooksBtn');
-  const unfinBtn = document.getElementById('batchUnfinishBooksBtn');
+  const pinToggleBtn = document.getElementById('batchPinToggleBtn');
+  const finToggleBtn = document.getElementById('batchFinishToggleBtn');
+  const unpinMenuBtn = document.getElementById('batchUnpinBooksMenuBtn');
+  const unfinMenuBtn = document.getElementById('batchUnfinishBooksMenuBtn');
   const grpBtn = document.getElementById('batchGroupBooksBtn');
   const swBtn = document.getElementById('batchSwitchBooksBtn');
+  const moreBtn = document.getElementById('batchMoreBtn');
+
+  if (moreBtn) moreBtn.disabled = count === 0;
   if (expBookBtn) expBookBtn.disabled = count === 0;
   if (expNoteBtn) expNoteBtn.disabled = count === 0;
-  if (pinBtn) pinBtn.disabled = count === 0 || running;
-  if (unpinBtn) unpinBtn.disabled = count === 0 || running;
-  if (finBtn) {
-    finBtn.disabled = !hasUnfinished || running;
-    finBtn.title = running ? '开源阅读运行中，已锁定修改已读完状态' : '将所选未读完书籍标为已读完';
+  if (pinToggleBtn) {
+    pinToggleBtn.disabled = count === 0 || running;
+    pinToggleBtn.textContent = (count > 0 && !hasUnpinned) ? '取消置顶' : '置顶';
   }
-  if (unfinBtn) {
-    unfinBtn.disabled = !hasFinished || running;
-    unfinBtn.title = running ? '开源阅读运行中，已锁定修改已读完状态' : '取消所选书籍的已读完标记';
+  if (finToggleBtn) {
+    finToggleBtn.disabled = count === 0 || running;
+    finToggleBtn.textContent = (count > 0 && !hasUnfinished) ? '取消已读完' : '标为已读完';
+    finToggleBtn.title = running ? '开源阅读运行中，已锁定修改已读完状态' : '切换所选书籍的已读完状态';
+  }
+  if (unpinMenuBtn) {
+    unpinMenuBtn.style.display = (hasPinned && hasUnpinned) ? 'flex' : 'none';
+    unpinMenuBtn.disabled = running;
+  }
+  if (unfinMenuBtn) {
+    unfinMenuBtn.style.display = (hasFinished && hasUnfinished) ? 'flex' : 'none';
+    unfinMenuBtn.disabled = running;
   }
   if (grpBtn) grpBtn.disabled = count === 0 || running;
   if (swBtn) swBtn.disabled = !hasOnline || running;
@@ -3570,6 +3608,20 @@ function updateShelfBatchBar() {
     delBtn.disabled = count === 0 || running;
     delBtn.title = running ? '开源阅读运行中，已锁定批量移除' : '从书架批量移除所选书籍';
   }
+}
+
+function batchToggleShelfPinned() {
+  if (!S.shelfSelectedIds.length || isLegadoLocked()) return;
+  const selSet = new Set(S.shelfSelectedIds);
+  const hasUnpinned = S.shelf.some(b => selSet.has(b.id) && !b.pinned);
+  batchSetShelfPinned(hasUnpinned);
+}
+
+function batchToggleShelfFinished() {
+  if (!S.shelfSelectedIds.length || isLegadoLocked()) return;
+  const selSet = new Set(S.shelfSelectedIds);
+  const hasUnfinished = S.shelf.some(b => selSet.has(b.id) && !b.finished);
+  batchSetShelfFinished(hasUnfinished);
 }
 
 async function runShelfBatchDownload(action, filename) {
@@ -4616,8 +4668,10 @@ function renderSources() {
   const batchWrap = document.getElementById('srcBatchWrap');
   const enBtn = document.getElementById('srcBatchEnBtn');
   const disBtn = document.getElementById('srcBatchDisBtn');
+  const delBtn = document.getElementById('srcBatchDelBtn');
   const expSep = document.getElementById('srcExportSep');
   const expBtn = document.getElementById('srcExportBtn');
+  const is060 = isLegadoVersion060Plus();
   const locked = false;
   const canExport = !!S.sourcesHasInboxFile || (S.sourcesBacking === 'inbox' && S.sources.length > 0);
   if (batchWrap) {
@@ -4625,9 +4679,12 @@ function renderSources() {
       batchWrap.style.display = 'block';
       if (enBtn) enBtn.style.display = list.length > 0 ? 'flex' : 'none';
       if (disBtn) disBtn.style.display = list.length > 0 ? 'flex' : 'none';
+      if (delBtn) delBtn.style.display = (is060 && list.length > 0) ? 'flex' : 'none';
       if (list.length > 0) {
         document.getElementById('srcBatchEnLbl').textContent = `全部启用 (${list.length} 条)`;
         document.getElementById('srcBatchDisLbl').textContent = `全部禁用 (${list.length} 条)`;
+        const delLbl = document.getElementById('srcBatchDelLbl');
+        if (delLbl) delLbl.textContent = `删除当前筛选 (${list.length} 条)`;
       }
       if (expSep) expSep.style.display = (list.length > 0 && canExport) ? 'block' : 'none';
       if (expBtn) expBtn.style.display = canExport ? 'flex' : 'none';
@@ -4670,6 +4727,7 @@ function renderSources() {
         <div class="src-sub" onclick="copySourceUrl(${it.index})" title="${esc(subText)}">${esc(subText)}</div>
       </div>
       <div class="row-actions">
+        ${is060 ? `<button type="button" class="btn btn-soft btn-xs src-test-btn" onclick="testSingleSource(${it.index}, this)">测活</button><button type="button" class="mini-btn del" title="删除书源" onclick="deleteSingleSource(${it.index})"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>` : ''}
         <button class="switch${it.enabled ? ' is-on' : ''}" role="switch" aria-checked="${it.enabled ? 'true' : 'false'}" ${locked ? 'disabled' : ''} title="${swTitle}" onclick="toggleSourceEnabled(${it.index})"></button>
       </div>
     </div>`;
@@ -4834,11 +4892,107 @@ async function submitSrcTextImport() {
   }
 }
 
+async function testSingleSource(index, btn) {
+  const it = S.sources.find(x => x.index === index);
+  const src = it && (it.source || it.url);
+  if (!src || S.isBusy) return;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '测活中…';
+  }
+  try {
+    const r = await fetch('/api/sources/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source: src, key: '凡人修仙传' })
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '测活失败');
+    if (d.passed) {
+      if (btn) btn.textContent = '可用';
+      toast(`「${it.name || src}」测活通过`, 'ok');
+    } else {
+      if (btn) btn.textContent = '失败';
+      toast(`「${it.name || src}」测活未通过${d.failure ? '：' + d.failure : ''}`, 'warn', 4200);
+    }
+  } catch (e) {
+    if (btn) btn.textContent = '测活';
+    toast(e.message || '测活失败', 'err');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function deleteSingleSource(index) {
+  const it = S.sources.find(x => x.index === index);
+  if (!it || S.isBusy) return;
+  const src = it.source || it.url || '';
+  if (!src) return;
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再删除书源', 'warn');
+    return;
+  }
+  openConfirm('删除书源', `确定从开源阅读永久删除书源「${it.name || src}」吗？`, '删除', true, async () => {
+    S.isBusy = true;
+    try {
+      const r = await fetch('/api/sources/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete', sources: [src], indices: [it.index] })
+      });
+      if (r.status === 401) { showAuthGate(); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || '删除失败');
+      if (typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
+      toast('已删除书源', 'ok');
+      loadSources(true); refreshStatus();
+    } catch (e) {
+      toast(e.message || '删除失败', 'err');
+    } finally {
+      S.isBusy = false;
+    }
+  });
+}
+
 async function runSourceBatch(action) {
   document.getElementById('srcBatchMenu')?.classList.remove('is-open');
-  if (action !== 'enable' && action !== 'disable') return;
+  if (action !== 'enable' && action !== 'disable' && action !== 'delete') return;
   const list = getFilteredSources();
   if (!list.length || S.isBusy) return;
+  if (action === 'delete') {
+    if (isLegadoLocked()) {
+      toast('开源阅读运行中，请先退出后再删除书源', 'warn');
+      return;
+    }
+    const sources = list.map(x => x.source || x.url || '').filter(Boolean);
+    const indices = list.map(x => x.index);
+    if (!sources.length) return;
+    openConfirm('批量删除书源', `确定从开源阅读删除当前筛选的 ${list.length} 条书源吗？`, '删除', true, async () => {
+      S.isBusy = true;
+      try {
+        const r = await fetch('/api/sources/batch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'delete', sources, indices })
+        });
+        if (r.status === 401) { showAuthGate(); return; }
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d.ok) {
+          if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+          throw new Error(d.error || '批量删除失败');
+        }
+        if (typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
+        toast(`已删除 ${d.affected} 条书源`, d.failed > 0 ? 'warn' : 'ok');
+        loadSources(true); refreshStatus();
+      } catch (e) {
+        toast(e.message || '批量删除失败', 'err');
+      } finally {
+        S.isBusy = false;
+      }
+    });
+    return;
+  }
   const wantEnabled = action === 'enable';
   const targets = list.filter(x => !!x.enabled !== wantEnabled);
   if (!targets.length) {
@@ -5831,6 +5985,13 @@ function isLegadoVersion050Plus() {
   if (p[0] !== 0) return p[0] > 0;
   return p[1] >= 5;
 }
+function isLegadoVersion060Plus() {
+  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
+  const p = v.split('.').map(n => parseInt(n, 10));
+  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
+  if (p[0] !== 0) return p[0] > 0;
+  return p[1] >= 6;
+}
 
 function deleteFont(idx) {
   const it = S.fonts[idx];
@@ -6411,18 +6572,30 @@ function syncWebdavReadonlyState() {
   }
 
   const chip = document.getElementById('webdavCfgChip');
-  if (chip) {
-    if (on) {
+  const rowSyncBtn = document.getElementById('webdavRowSyncBtn');
+  if (on) {
+    if (chip) {
+      chip.style.display = 'inline-flex';
       chip.textContent = '局域网同步中';
       chip.className = 'chip sm ok';
-    } else if (S.webdavCfg?.configured) {
-      chip.textContent = '已配置';
-      chip.className = 'chip sm ok';
-    } else {
+    }
+    if (rowSyncBtn) rowSyncBtn.style.display = 'none';
+  } else if (S.webdavCfg?.configured) {
+    if (chip) chip.style.display = 'none';
+    if (rowSyncBtn) rowSyncBtn.style.display = 'inline-flex';
+  } else {
+    if (chip) {
+      chip.style.display = 'inline-flex';
       chip.textContent = '未配置';
       chip.className = 'chip sm';
     }
+    if (rowSyncBtn) rowSyncBtn.style.display = 'none';
   }
+  const modalSyncBtn = document.getElementById('davManualSyncBtn');
+  const modalActions = document.getElementById('webdavModalActions');
+  const showModalSync = !on && !!S.webdavCfg?.configured;
+  if (modalSyncBtn) modalSyncBtn.style.display = showModalSync ? 'inline-flex' : 'none';
+  if (modalActions) modalActions.classList.toggle('is-3col', showModalSync);
 }
 
 function openWebdavModal() {
@@ -6495,9 +6668,8 @@ function renderSyncConfig() {
   }
 }
 
-async function toggleLanSync() {
+async function doToggleLanSync(next) {
   if (S.isBusy) return;
-  const next = !isLanSyncEnabled();
   S.isBusy = true;
   try {
     const r = await fetch('/api/sync/apply-legado-webdav', {
@@ -6523,6 +6695,32 @@ async function toggleLanSync() {
   } finally {
     S.isBusy = false;
   }
+}
+
+async function toggleLanSync() {
+  if (S.isBusy) return;
+  const next = !isLanSyncEnabled();
+  if (next && S.status?.mode !== 'daemon') {
+    openConfirm(
+      '需要切换为常驻后台',
+      '开启「局域网同步」需要 LegadoBox 保持后台常驻运行，以便其他设备随时发现并同步。确定切换为「常驻后台」并开启局域网同步吗？',
+      '切换并开启',
+      false,
+      async () => {
+        const modeResp = await fetch('/api/mode?mode=daemon', { method: 'POST' }).catch(() => null);
+        if (modeResp && modeResp.status === 401) { showAuthGate(); return; }
+        if (!modeResp || !modeResp.ok) {
+          toast('切换常驻后台失败，请重试', 'err');
+          return;
+        }
+        if (S.status) S.status.mode = 'daemon';
+        await doToggleLanSync(true);
+        refreshStatus();
+      }
+    );
+    return;
+  }
+  await doToggleLanSync(next);
 }
 
 async function loadSyncPeers(showToast) {
@@ -6970,6 +7168,34 @@ async function loadWebdavConfig() {
   } catch {}
 }
 
+const DAV_PASS_MASK = '••••••••';
+
+function onDavPassFocus(el) {
+  if (el && el.dataset.unchanged === '1') {
+    el.select();
+  }
+}
+
+function onDavPassInput(el) {
+  if (el) el.dataset.unchanged = '0';
+}
+
+function setDavApChinese(val) {
+  const v = val === 't2s' || val === 's2t' ? val : '';
+  const grp = document.getElementById('davCfgApChinese');
+  if (!grp) return;
+  grp.dataset.value = v;
+  grp.querySelectorAll('.dav-seg-btn').forEach(b => {
+    const active = (b.dataset.val || '') === v;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function getDavApChinese() {
+  return document.getElementById('davCfgApChinese')?.dataset.value || '';
+}
+
 function renderWebdavConfig() {
   const c = S.webdavCfg;
   if (!c) return;
@@ -6979,8 +7205,14 @@ function renderWebdavConfig() {
   if (userInp && document.activeElement !== userInp) userInp.value = c.username || '';
   const passInp = document.getElementById('davCfgPass');
   if (passInp && document.activeElement !== passInp) {
-    passInp.value = '';
-    passInp.placeholder = c.hasPassword ? '已保存密码，留空保持不变' : '请输入密码';
+    passInp.placeholder = '请输入密码';
+    if (c.hasPassword) {
+      passInp.value = DAV_PASS_MASK;
+      passInp.dataset.unchanged = '1';
+    } else {
+      passInp.value = '';
+      passInp.dataset.unchanged = '0';
+    }
   }
   setSwitchState('davCfgAutoSync', !!c.autoSync);
   setSwitchState('davCfgAllowHttp', !!c.allowHttp);
@@ -6992,6 +7224,19 @@ function renderWebdavConfig() {
   if (apIndent && document.activeElement !== apIndent) apIndent.value = ap.paragraphIndent !== undefined ? ap.paragraphIndent : '\u3000\u3000';
   setSwitchState('davCfgApTitle', ap.showChapterTitle !== false);
   setSwitchState('davCfgApImages', !!ap.inlineImages);
+
+  const is060 = isLegadoVersion060Plus();
+  const apChineseField = document.getElementById('davCfgApChineseField');
+  if (apChineseField) apChineseField.style.display = is060 ? 'flex' : 'none';
+  setDavApChinese(ap.chineseConversion || '');
+
+  const scBox = document.getElementById('davSyncContentBox');
+  if (scBox) scBox.style.display = is060 ? 'flex' : 'none';
+  const sc = c.syncContent || {};
+  setSwitchState('davCfgSyncLibrary', sc.library !== false);
+  setSwitchState('davCfgSyncShelfData', sc.shelfData !== false);
+  setSwitchState('davCfgSyncAnnotations', sc.annotations !== false);
+
   syncWebdavReadonlyState();
 }
 
@@ -7004,22 +7249,36 @@ async function saveWebdavConfig() {
     toast('开源阅读正在运行，请先退出后再修改 WebDav配置', 'warn');
     return;
   }
-  const passVal = document.getElementById('davCfgPass')?.value || '';
+  const passInp = document.getElementById('davCfgPass');
+  const passVal = passInp?.value || '';
+  const keepPassword = !!(passInp && passInp.dataset.unchanged === '1' && passVal === DAV_PASS_MASK);
+  const is060 = isLegadoVersion060Plus();
+  const apPayload = {
+    directory: (document.getElementById('davCfgApDir')?.value || '').trim() || 'legado',
+    paragraphIndent: document.getElementById('davCfgApIndent')?.value ?? '\u3000\u3000',
+    showChapterTitle: getSwitchState('davCfgApTitle'),
+    inlineImages: getSwitchState('davCfgApImages')
+  };
+  if (is060) {
+    apPayload.chineseConversion = getDavApChinese();
+  }
   const payload = {
     onlyAndroidProgress: false,
     url: (document.getElementById('davCfgUrl')?.value || '').trim(),
     username: (document.getElementById('davCfgUser')?.value || '').trim(),
-    password: passVal,
-    keepPassword: passVal === '',
+    password: keepPassword ? '' : passVal,
+    keepPassword,
     autoSync: getSwitchState('davCfgAutoSync'),
     allowHttp: getSwitchState('davCfgAllowHttp'),
-    androidProgress: {
-      directory: (document.getElementById('davCfgApDir')?.value || '').trim() || 'legado',
-      paragraphIndent: document.getElementById('davCfgApIndent')?.value ?? '\u3000\u3000',
-      showChapterTitle: getSwitchState('davCfgApTitle'),
-      inlineImages: getSwitchState('davCfgApImages')
-    }
+    androidProgress: apPayload
   };
+  if (is060) {
+    payload.syncContent = {
+      library: getSwitchState('davCfgSyncLibrary'),
+      shelfData: getSwitchState('davCfgSyncShelfData'),
+      annotations: getSwitchState('davCfgSyncAnnotations')
+    };
+  }
   try {
     const r = await fetch('/api/webdav-config', {
       method: 'POST',
@@ -7036,6 +7295,38 @@ async function saveWebdavConfig() {
     toast(isLegadoLocked() ? 'WebDAV 配置已保存，开源阅读下次同步即生效' : 'WebDAV 配置已保存', 'ok');
   } catch (e) {
     toast(e.message, 'err');
+  }
+}
+
+async function runManualWebDavSync(triggerBtn) {
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请先退出后再触发云端同步', 'warn');
+    return;
+  }
+  const btn = triggerBtn || document.getElementById('davManualSyncBtn');
+  const prevText = btn ? btn.textContent : '立即同步';
+  if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
+  try {
+    const r = await fetch('/api/webdav/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+      throw new Error(d.error || '云端同步失败');
+    }
+    if (typeof apply040ShelfPayload === 'function') apply040ShelfPayload(d);
+    if (typeof renderShelf === 'function') renderShelf();
+    if (typeof loadSources === 'function') loadSources(false);
+    refreshStatus();
+    toast('WebDAV 云端同步完成', 'ok');
+  } catch (e) {
+    toast(e.message || '云端同步失败', 'err');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = prevText || '立即同步'; }
   }
 }
 
