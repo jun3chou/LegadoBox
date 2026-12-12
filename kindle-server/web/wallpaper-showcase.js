@@ -6,6 +6,90 @@ let _wpQueuedTask = null;
 let _wpCoalesceTimer = null;
 let _wpFadeSeq = 0;
 const _wpPreloadedUrls = new Set();
+const _wpReceiptPreviewCache = new Map();
+const WP_RECEIPT_CACHE_MAX = 8;
+let _wpReceiptInlinePreview = { key: '', optKey: '', dataUrl: '', isLive: false };
+
+function buildReceiptOptionKey(cfg) {
+  const c = cfg || (typeof getEffectiveReceiptConfig === 'function' ? getEffectiveReceiptConfig() : {});
+  const style = String(c.style || 'current_book');
+  let optsPart = '';
+  if (style === 'current_book') {
+    optsPart = [
+      c.showNote ? 1 : 0,
+      c.showEstRemain ? 1 : 0,
+      c.leftMetric || 'today',
+      c.rightMetric || 'book'
+    ].join('|');
+  } else if (style === 'period_receipt') {
+    optsPart = [
+      c.billPeriod || 'week',
+      c.billLimit || 5,
+      c.billShowExcerpt ? 1 : 0,
+      c.billShowProgress ? 1 : 0
+    ].join('|');
+  } else if (style === 'reading_calendar') {
+    optsPart = [
+      c.calWeekStart || 'mon',
+      c.calShowDailyMin ? 1 : 0,
+      c.calMaxBars || 2
+    ].join('|');
+  } else {
+    optsPart = [
+      c.pulseRange || '16w',
+      c.pulseShowCurrent ? 1 : 0,
+      c.pulseShowTop ? 1 : 0,
+      c.pulseTopMode || 'year'
+    ].join('|');
+  }
+  return style + '::' + optsPart;
+}
+
+function buildReceiptPreviewCacheKey(cfg) {
+  const c = cfg || (typeof getEffectiveReceiptConfig === 'function' ? getEffectiveReceiptConfig() : {});
+  const st = (typeof S !== 'undefined' && S && S.status) ? S.status : {};
+  const ra = (typeof S !== 'undefined' && S && S.wpReceiptAuto) ? S.wpReceiptAuto : {};
+  const book = st.recentBook || {};
+  const rt = st.readingTime || {};
+  const bookId = String(book.id || ra.lastRenderedBook || '');
+  const pct = Number(book.progressPct != null ? book.progressPct : (book.progress || 0));
+  const todaySec = Number(rt.todaySec || 0);
+  const totalSec = Number(rt.totalSec || 0);
+  const style = String(c.style || 'current_book');
+  const optKey = buildReceiptOptionKey(c);
+  const noteSuffix = style === 'current_book' ? ('|' + String(ra.lastNoteQuote || '')) : '';
+  return [bookId, pct, todaySec, totalSec, optKey + noteSuffix].join('::');
+}
+
+function rememberReceiptPreviewDataUrl(cfg, dataUrl) {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/png;base64,')) return '';
+  const key = buildReceiptPreviewCacheKey(cfg);
+  const optKey = buildReceiptOptionKey(cfg);
+  if (_wpReceiptPreviewCache.has(key)) {
+    _wpReceiptPreviewCache.delete(key);
+  }
+  _wpReceiptPreviewCache.set(key, dataUrl);
+  while (_wpReceiptPreviewCache.size > WP_RECEIPT_CACHE_MAX) {
+    const oldestKey = _wpReceiptPreviewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    _wpReceiptPreviewCache.delete(oldestKey);
+  }
+  _wpReceiptInlinePreview = { key, optKey, dataUrl, isLive: false };
+  return key;
+}
+
+function refreshReceiptLivePreviewOnCoverReady() {
+  if (!_wpReceiptInlinePreview.isLive || typeof renderReceiptLivePreviewDataUrl !== 'function') return;
+  if (typeof getShowcaseWallpaperMode === 'function' && getShowcaseWallpaperMode() !== 'receipt') return;
+  const cfg = getEffectiveReceiptConfig();
+  const cacheKey = buildReceiptPreviewCacheKey(cfg);
+  const optKey = buildReceiptOptionKey(cfg);
+  if (_wpReceiptInlinePreview.optKey !== optKey) return;
+  const nextUrl = renderReceiptLivePreviewDataUrl(cfg);
+  if (!nextUrl) return;
+  _wpReceiptInlinePreview = { key: cacheKey, optKey, dataUrl: nextUrl, isLive: true };
+  swapShowcaseScreenLayer(buildShowcaseScreenState('receipt'), false);
+}
 
 function cancelReceiptCoalesceTimer() {
   if (_wpCoalesceTimer) {
@@ -559,6 +643,24 @@ function buildShowcaseScreenState(tab) {
       ra.lastNoteQuote || ''
     ].join('-');
     if (ra.enabled && ra.active) {
+      const cfg = getEffectiveReceiptConfig();
+      const cacheKey = buildReceiptPreviewCacheKey(cfg);
+      const optKey = buildReceiptOptionKey(cfg);
+      const activeInlineMatched = !!(_wpReceiptInlinePreview.dataUrl && (_wpReceiptInlinePreview.key === cacheKey || (_wpReceiptInlinePreview.isLive && _wpReceiptInlinePreview.optKey === optKey)));
+      const cachedTrueUrl = !activeInlineMatched ? (_wpReceiptPreviewCache.get(cacheKey) || '') : '';
+      const pendingLiveUrl = (!activeInlineMatched && !cachedTrueUrl && S.wpReceiptPending && typeof renderReceiptLivePreviewDataUrl === 'function')
+        ? renderReceiptLivePreviewDataUrl(cfg)
+        : '';
+      const instantUrl = activeInlineMatched ? _wpReceiptInlinePreview.dataUrl : (cachedTrueUrl || pendingLiveUrl);
+      if (instantUrl) {
+        const isLive = activeInlineMatched ? !!_wpReceiptInlinePreview.isLive : !cachedTrueUrl;
+        const verTag = (isLive ? 'live:' : 'true:') + instantUrl.length;
+        return {
+          key: 'receipt:inline:' + optKey + ':' + verTag,
+          preloadSrc: '',
+          html: `<img class="wp-eink-img" src="${instantUrl}" alt="阅读小票休眠壁纸">`
+        };
+      }
       const src = '/api/wallpapers/file?name=' + encodeURIComponent('reading-receipt.png') + '&v=' + encodeURIComponent(ver);
       return {
         key: 'receipt:' + ver,
@@ -1046,6 +1148,7 @@ function renderReceiptDock(visible) {
   if (!dock) return;
   dock.classList.toggle('is-open', !!visible);
   if (!visible) return;
+  if (typeof prewarmReceiptLiveAssets === 'function') prewarmReceiptLiveAssets();
 
   const cfg = getEffectiveReceiptConfig();
   const strip = document.getElementById('wpReceiptStyleStrip');
@@ -1147,7 +1250,23 @@ function applyReceiptOptionPatch(patch, opts = {}) {
   S.wpReceiptPending = Object.assign({}, S.wpReceiptPending || {}, patch || {});
   const ra = S.wpReceiptAuto || {};
   const hasLiveReceipt = !!(ra.enabled && ra.active && String(S._wpScreenKey || '').startsWith('receipt:'));
-  if (hasLiveReceipt && !opts.forceOverlay) {
+  const isOptionAdjust = !patch?.cycleNote && !patch?.refresh && !opts.forceOverlay;
+  const effCfg = getEffectiveReceiptConfig();
+  const cacheKey = buildReceiptPreviewCacheKey(effCfg);
+  const optKey = buildReceiptOptionKey(effCfg);
+  const cachedTrueUrl = isOptionAdjust ? (_wpReceiptPreviewCache.get(cacheKey) || '') : '';
+  const liveLocalUrl = (!cachedTrueUrl && isOptionAdjust && ra.enabled && ra.active && typeof renderReceiptLivePreviewDataUrl === 'function')
+    ? renderReceiptLivePreviewDataUrl(effCfg)
+    : '';
+  const instantUrl = cachedTrueUrl || liveLocalUrl;
+  const keepCurrentPreview = !!(instantUrl && ra.enabled && ra.active);
+
+  if (keepCurrentPreview) {
+    _wpReceiptInlinePreview = { key: cacheKey, optKey, dataUrl: instantUrl, isLive: !cachedTrueUrl };
+    swapShowcaseScreenLayer(buildShowcaseScreenState('receipt'), false);
+    S.wpSoftBusy = false;
+    S.wpLoadingLabel = '';
+  } else if (hasLiveReceipt && !opts.forceOverlay) {
     S.wpSoftBusy = true;
     S.wpLoadingLabel = '';
   } else {
@@ -1163,6 +1282,7 @@ function applyReceiptOptionPatch(patch, opts = {}) {
       if (typeof updateReceiptAutoOptions !== 'function') return;
       const sendPatch = Object.assign({}, S.wpReceiptPending || {});
       const res = await updateReceiptAutoOptions(sendPatch, {
+        inlinePreview: !keepCurrentPreview,
         isCurrentGen: () => gen === _wpSwitchGen,
         onStage: (lbl) => {
           if (gen === _wpSwitchGen && S.wpLoadingLabel) {
@@ -1182,27 +1302,41 @@ function applyReceiptOptionPatch(patch, opts = {}) {
       if (Array.isArray(S.wallpapers)) S.wallpapers.forEach(w => { w.active = false; });
       if (d.status && typeof syncRunModePillFromStatus === 'function') syncRunModePillFromStatus(d.status);
 
-      const nextScr = buildShowcaseScreenState('receipt');
-      if (nextScr.preloadSrc) await preloadImageUrl(nextScr.preloadSrc);
-      if (gen !== _wpSwitchGen) return;
-
       clearShowcaseOptimistic();
-      renderWallpaperShowcase(true);
+      if (keepCurrentPreview) {
+        const latestCfg = getEffectiveReceiptConfig();
+        _wpReceiptInlinePreview.key = buildReceiptPreviewCacheKey(latestCfg);
+        _wpReceiptInlinePreview.optKey = buildReceiptOptionKey(latestCfg);
+        renderWallpaperShowcase(false);
+      } else {
+        if (d.previewDataUrl) {
+          rememberReceiptPreviewDataUrl(getEffectiveReceiptConfig(), d.previewDataUrl);
+        }
+        const nextScr = buildShowcaseScreenState('receipt');
+        if (nextScr.preloadSrc) await preloadImageUrl(nextScr.preloadSrc);
+        if (gen !== _wpSwitchGen) return;
+
+        renderWallpaperShowcase(false);
+      }
       if (opts.toastOk) toast(opts.toastOk, 'ok');
     } catch (e) {
       if (gen !== _wpSwitchGen) return;
+      if (keepCurrentPreview) {
+        _wpReceiptInlinePreview = { key: '', optKey: '', dataUrl: '', isLive: false };
+      }
       clearShowcaseOptimistic();
-      renderWallpaperShowcase(true);
+      renderWallpaperShowcase(false);
       toast(e.message || '更新阅读小票失败', 'err');
     }
   });
 
   cancelReceiptCoalesceTimer();
-  if (_wpQueueRunning) {
+  const waitMs = opts.coalesceMs > 0 ? opts.coalesceMs : (instantUrl ? 650 : (_wpQueueRunning ? 140 : 0));
+  if (waitMs > 0) {
     _wpCoalesceTimer = setTimeout(() => {
       _wpCoalesceTimer = null;
       if (gen === _wpSwitchGen) runTask();
-    }, 140);
+    }, waitMs);
   } else {
     runTask();
   }
@@ -1211,19 +1345,19 @@ function applyReceiptOptionPatch(patch, opts = {}) {
 function selectReceiptDockStyle(styleKey) {
   const cfg = getEffectiveReceiptConfig();
   if (cfg.style === styleKey && !S.wpLoadingLabel && !S.wpSoftBusy) return;
-  applyReceiptOptionPatch({ style: styleKey }, { loadingLabel: '正在切换样式…' });
+  applyReceiptOptionPatch({ style: styleKey }, { coalesceMs: 650 });
 }
 
 function toggleReceiptDockBool(field) {
   const cfg = getEffectiveReceiptConfig();
-  applyReceiptOptionPatch({ [field]: !cfg[field] });
+  applyReceiptOptionPatch({ [field]: !cfg[field] }, { coalesceMs: 650 });
 }
 
 function setReceiptDockOption(field, rawVal) {
   const cfg = getEffectiveReceiptConfig();
   const nextVal = (field === 'billLimit' || field === 'calMaxBars') ? Number(rawVal) : rawVal;
   if (cfg[field] === nextVal && !S.wpLoadingLabel && !S.wpSoftBusy) return;
-  applyReceiptOptionPatch({ [field]: nextVal });
+  applyReceiptOptionPatch({ [field]: nextVal }, { coalesceMs: 650 });
 }
 
 function onReceiptDockQuickAction() {
@@ -1538,6 +1672,7 @@ function selectShowcaseWallpaperMode(tab) {
         const res = await enableReceiptAutoWallpaper({
           fromShowcase: true,
           silent: true,
+          inlinePreview: true,
           style: targetStyle,
           isCurrentGen: () => gen === _wpSwitchGen,
           onStage: (lbl) => {
@@ -1558,11 +1693,14 @@ function selectShowcaseWallpaperMode(tab) {
         S.wallpapers.forEach(w => { w.active = false; });
         if (d.status && typeof syncRunModePillFromStatus === 'function') syncRunModePillFromStatus(d.status);
 
+        clearShowcaseOptimistic();
+        if (d.previewDataUrl) {
+          rememberReceiptPreviewDataUrl(getEffectiveReceiptConfig(), d.previewDataUrl);
+        }
         const nextScr = buildShowcaseScreenState('receipt');
         if (nextScr.preloadSrc) await preloadImageUrl(nextScr.preloadSrc);
         if (gen !== _wpSwitchGen) return;
 
-        clearShowcaseOptimistic();
         renderWallpaperShowcase(true);
       }
     } catch (e) {

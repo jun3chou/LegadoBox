@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -368,5 +369,104 @@ func TestWatchIdleShutsDownWhileSleepingWithLegadoRunning(t *testing.T) {
 	case <-app.shutdownCh:
 	case <-time.After(1 * time.Second):
 		t.Fatal("expected watchIdle to shut down after idleTimeout while sleeping")
+	}
+}
+
+func TestManualReceiptUpdateFastPath(t *testing.T) {
+	root := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "inbox", "wallpapers"), 0o755)
+
+	origSupported := screensaverSupportedFn
+	origIsMounted := screensaverIsMountedFn
+	origWorkRoot := screensaverWorkRoot
+	origTargetDir := screensaverTargetDir
+	defer func() {
+		screensaverSupportedFn = origSupported
+		screensaverIsMountedFn = origIsMounted
+		screensaverWorkRoot = origWorkRoot
+		screensaverTargetDir = origTargetDir
+	}()
+
+	var syncCalls int32
+	screensaverWorkRoot = filepath.Join(root, "work-ss")
+	screensaverTargetDir = filepath.Join(root, "target-ss")
+	screensaverSupportedFn = func() bool { return true }
+	screensaverIsMountedFn = func(string) bool {
+		atomic.AddInt32(&syncCalls, 1)
+		return false
+	}
+
+	app := NewApp(root, 0, "manual", "KindleFast", time.Hour)
+	defer app.triggerShutdown()
+
+	warmAt := time.Now()
+	app.statusCacheMu.Lock()
+	app.statusCache.docsAt = warmAt
+	app.statusCache.backupsAt = warmAt
+	app.statusCache.fontsAt = warmAt
+	app.statusCache.wpAt = warmAt
+	app.statusCacheMu.Unlock()
+
+	body, _ := json.Marshal(map[string]any{
+		"enabled": true,
+		"style":   receiptStyleReadingCalendar,
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/wallpapers/receipt-auto?inlinePreview=1", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	app.handleWallpaperReceiptAuto(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		OK             bool   `json:"ok"`
+		PreviewDataURL string `json:"previewDataUrl"`
+		Status         struct {
+			Mode string `json:"mode"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if !resp.OK || resp.Status.Mode != "daemon" {
+		t.Fatalf("unexpected status response: %+v", resp)
+	}
+	const prefix = "data:image/png;base64,"
+	if !strings.HasPrefix(resp.PreviewDataURL, prefix) {
+		t.Fatalf("expected inline PNG data URL, got %q", resp.PreviewDataURL)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(resp.PreviewDataURL, prefix))
+	if err != nil {
+		t.Fatalf("decode base64 preview: %v", err)
+	}
+	diskBytes, err := os.ReadFile(receiptWallpaperPath(root))
+	if err != nil {
+		t.Fatalf("read disk receipt wallpaper: %v", err)
+	}
+	if !bytes.Equal(decoded, diskBytes) {
+		t.Fatalf("inline preview bytes (%d) != disk receipt bytes (%d)", len(decoded), len(diskBytes))
+	}
+
+	app.statusCacheMu.Lock()
+	docsAt := app.statusCache.docsAt
+	backupsAt := app.statusCache.backupsAt
+	fontsAt := app.statusCache.fontsAt
+	wpAt := app.statusCache.wpAt
+	app.statusCacheMu.Unlock()
+	if docsAt.IsZero() || backupsAt.IsZero() || fontsAt.IsZero() {
+		t.Fatalf("expected non-wallpaper status cache preserved, got docs=%v backups=%v fonts=%v", docsAt, backupsAt, fontsAt)
+	}
+	if !wpAt.IsZero() {
+		t.Fatalf("expected wallpaper status cache invalidated, got wpAt=%v", wpAt)
+	}
+
+	// Synchronous handler return must not block on screensaver mount sync; debounced timer runs once after 400ms.
+	if got := atomic.LoadInt32(&syncCalls); got != 0 {
+		t.Fatalf("expected 0 synchronous screensaver sync calls on manual return, got %d", got)
+	}
+	time.Sleep(550 * time.Millisecond)
+	if got := atomic.LoadInt32(&syncCalls); got != 1 {
+		t.Fatalf("expected exactly 1 debounced screensaver sync call, got %d", got)
 	}
 }

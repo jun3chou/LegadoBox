@@ -378,7 +378,7 @@ func (a *App) watchPowerEvents() {
 	}
 }
 
-func (a *App) setMode(mode string) {
+func (a *App) setModeInMemory(mode string) {
 	a.mu.Lock()
 	a.mode = mode
 	if mode == "daemon" {
@@ -389,11 +389,17 @@ func (a *App) setMode(mode string) {
 	a.lastActive = time.Now()
 	a.legadoExitedAt = time.Time{}
 	a.mu.Unlock()
-	_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
-		cfg.RunMode = mode
-		return nil
-	})
 	a.notifyModeChange()
+}
+
+func (a *App) setMode(mode string) {
+	a.setModeInMemory(mode)
+	if a.getBoxConfig().RunMode != mode {
+		_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
+			cfg.RunMode = mode
+			return nil
+		})
+	}
 }
 
 func notifyChan(ch chan struct{}) {
@@ -414,6 +420,12 @@ func (a *App) notifySyncLifecycle() { notifyChan(a.syncWakeCh) }
 func (a *App) triggerShutdown() {
 	a.shutdownOnce.Do(func() {
 		close(a.shutdownCh)
+		a.sysScreensaverTimerMu.Lock()
+		if a.sysScreensaverTimer != nil {
+			a.sysScreensaverTimer.Stop()
+			a.sysScreensaverTimer = nil
+		}
+		a.sysScreensaverTimerMu.Unlock()
 	})
 }
 
@@ -428,6 +440,32 @@ func (a *App) invalidateWallpaperStatusCache() {
 	a.statusCache.wpAt = time.Time{}
 	a.statusCache.wpDirSig = fileSig{}
 	a.statusCacheMu.Unlock()
+}
+
+func (a *App) snapshotRunModeStatus() map[string]any {
+	a.mu.Lock()
+	mode := a.mode
+	idleTimeout := a.idleTimeout
+	lastActive := a.lastActive
+	legadoExitedAt := a.legadoExitedAt
+	a.mu.Unlock()
+
+	var idleRemainingSec int64
+	if mode == "manual" && idleTimeout > 0 {
+		anchor := lastActive
+		if !legadoExitedAt.IsZero() && legadoExitedAt.After(anchor) {
+			anchor = legadoExitedAt
+		}
+		if rem := idleTimeout - time.Since(anchor); rem > 0 {
+			idleRemainingSec = int64(rem.Seconds())
+		}
+	}
+	return map[string]any{
+		"mode":             mode,
+		"idleTimeoutSec":   int64(idleTimeout.Seconds()),
+		"idleRemainingSec": idleRemainingSec,
+		"wallpapersCount":  len(listUserWallpapers(a.root)),
+	}
 }
 
 type peerSummary struct {

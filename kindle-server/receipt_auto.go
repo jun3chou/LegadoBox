@@ -2413,12 +2413,22 @@ func pickReceiptNoteForRender(root, bookID, todayStr string, rc *ReceiptAutoConf
 }
 
 func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger string) error {
+	return a.renderReceiptWallpaperWithConfig(now, force, trigger, nil, "")
+}
+
+func (a *App) renderReceiptWallpaperWithConfig(now time.Time, force bool, trigger string, overrideCfg *ReceiptAutoConfig, persistMode string) error {
 	a.receiptRenderMu.Lock()
 	defer a.receiptRenderMu.Unlock()
 
 	tTotal := time.Now()
-	cfg := a.getBoxConfig()
-	rc := cfg.ReceiptAuto
+	var rc *ReceiptAutoConfig
+	if overrideCfg != nil {
+		cp := *overrideCfg
+		rc = &cp
+	} else {
+		cfg := a.getBoxConfig()
+		rc = cfg.ReceiptAuto
+	}
 	style := receiptStyleCurrentBook
 	if rc != nil {
 		style = normalizeReceiptStyle(rc.Style)
@@ -2654,7 +2664,11 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 	if err := writeBytesAtomic(outPath, pngBytes, 0o644); err != nil {
 		return fmt.Errorf("写入阅读小票壁纸失败: %w", err)
 	}
-	a.syncSystemScreensaverBestEffort()
+	if trigger == "manual" {
+		a.scheduleSystemScreensaverSync(400 * time.Millisecond)
+	} else {
+		a.syncSystemScreensaverBestEffort()
+	}
 	diskSig := fileStatSig(outPath)
 	a.receiptAutoMu.Lock()
 	a.receiptPNGData = pngBytes
@@ -2663,8 +2677,20 @@ func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger strin
 	encodeMs := time.Since(tEncodeStart).Milliseconds()
 
 	_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
-		if c.ReceiptAuto == nil {
+		if overrideCfg != nil {
+			cp := *overrideCfg
+			c.ReceiptAuto = &cp
+			if c.CalendarAuto != nil {
+				c.CalendarAuto.Enabled = false
+				c.CalendarAuto.PrevRunMode = ""
+				c.CalendarAuto.PrevWallpaper = nil
+				c.CalendarAuto.LastError = ""
+			}
+		} else if c.ReceiptAuto == nil {
 			c.ReceiptAuto = &ReceiptAutoConfig{}
+		}
+		if persistMode != "" && c.RunMode != persistMode {
+			c.RunMode = persistMode
 		}
 		c.ReceiptAuto.TemplateWidth = W
 		c.ReceiptAuto.TemplateHeight = H

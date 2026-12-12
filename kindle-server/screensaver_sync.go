@@ -302,11 +302,24 @@ func (a *App) syncSystemScreensaverBestEffort() {
 }
 
 func (a *App) scheduleSystemScreensaverSync(delay time.Duration) {
+	if !screensaverSupportedFn() {
+		return
+	}
 	if delay <= 0 {
 		delay = 1500 * time.Millisecond
 	}
+	select {
+	case <-a.shutdownCh:
+		return
+	default:
+	}
 	a.sysScreensaverTimerMu.Lock()
 	defer a.sysScreensaverTimerMu.Unlock()
+	select {
+	case <-a.shutdownCh:
+		return
+	default:
+	}
 	if a.sysScreensaverTimer != nil {
 		a.sysScreensaverTimer.Reset(delay)
 		return

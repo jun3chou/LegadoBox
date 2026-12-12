@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2612,78 +2613,72 @@ func (a *App) handleWallpaperReceiptAuto(w http.ResponseWriter, r *http.Request)
 		a.receiptPendingRender = false
 		a.receiptAutoMu.Unlock()
 
-		_, err = a.updateBoxConfig(func(c *BoxConfig) error {
-			var existing ReceiptAutoConfig
-			if c.ReceiptAuto != nil {
-				existing = *c.ReceiptAuto
-			}
-			if existing.ShowNote == nil {
-				existing.ShowNote = boolPtr(true)
-			}
-			existing.Enabled = true
-			existing.CooldownSec = receiptDefaultCooldown
-			existing.PrevRunMode = prevRunMode
-			existing.PrevWallpaper = prevWP
-			if tmplW > 0 && tmplH > 0 {
-				existing.TemplateWidth = tmplW
-				existing.TemplateHeight = tmplH
-			}
-			applyReceiptAutoReqOptions(&existing, req)
-			existing.LastSignature = ""
-			existing.LastError = ""
-			c.ReceiptAuto = &existing
-			if c.CalendarAuto != nil {
-				c.CalendarAuto.Enabled = false
-				c.CalendarAuto.PrevRunMode = ""
-				c.CalendarAuto.PrevWallpaper = nil
-				c.CalendarAuto.LastError = ""
-			}
-			return nil
-		})
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("保存配置失败: %v", err))
-			return
+		var candidateCfg ReceiptAutoConfig
+		if prevCfg.ReceiptAuto != nil {
+			candidateCfg = *prevCfg.ReceiptAuto
 		}
+		if candidateCfg.ShowNote == nil {
+			candidateCfg.ShowNote = boolPtr(true)
+		}
+		candidateCfg.Enabled = true
+		candidateCfg.CooldownSec = receiptDefaultCooldown
+		candidateCfg.PrevRunMode = prevRunMode
+		candidateCfg.PrevWallpaper = prevWP
+		if tmplW > 0 && tmplH > 0 {
+			candidateCfg.TemplateWidth = tmplW
+			candidateCfg.TemplateHeight = tmplH
+		}
+		applyReceiptAutoReqOptions(&candidateCfg, req)
+		candidateCfg.LastSignature = ""
+		candidateCfg.LastError = ""
 
 		forceRender := req.CycleNote || req.Refresh || len(req.TemplateData) > 0
-		if err := a.renderReceiptWallpaperNow(time.Now(), forceRender, "manual"); err != nil {
-			// Roll back enabled state cleanly if initial wallpaper render fails.
-			_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
-				c.ReceiptAuto = prevCfg.ReceiptAuto
-				c.CalendarAuto = prevCfg.CalendarAuto
-				return nil
-			})
+		if err := a.renderReceiptWallpaperWithConfig(time.Now(), forceRender, "manual", &candidateCfg, "daemon"); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 
-		_ = os.Remove(calendarWallpaperPath(a.root))
+		calPath := calendarWallpaperPath(a.root)
+		if fileExists(calPath) {
+			_ = os.Remove(calPath)
+		}
 		wpCfg := WallpaperSettings{
 			Mode:   2,
 			Rotate: false,
 			Name:   receiptWallpaperFileName,
 		}
-		if err := writeWallpaperSettings(a.root, wpCfg); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("应用壁纸配置失败: %v", err))
-			return
+		if curWP != wpCfg {
+			if err := writeWallpaperSettings(a.root, wpCfg); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("应用壁纸配置失败: %v", err))
+				return
+			}
+			a.invalidateWallpaperStatusCache()
+			a.scheduleSystemScreensaverSync(400 * time.Millisecond)
+			watchSig := a.receiptInputWatchSig(time.Now())
+			a.receiptAutoMu.Lock()
+			a.receiptWatchSig = watchSig
+			a.receiptAutoMu.Unlock()
 		}
 
-		a.setMode("daemon")
-		a.invalidateStatusCache()
-		a.syncSystemScreensaverBestEffort()
-		watchSig := a.receiptInputWatchSig(time.Now())
-		a.receiptAutoMu.Lock()
-		a.receiptWatchSig = watchSig
-		a.receiptAutoMu.Unlock()
+		if curRunMode != "daemon" {
+			a.setModeInMemory("daemon")
+		}
 		a.notifyReceiptWatch()
 		a.notifyCalendarWatch()
-		writeJSON(w, http.StatusOK, map[string]any{
+
+		resp := map[string]any{
 			"ok":           true,
 			"receiptAuto":  a.getReceiptAutoStatus(),
 			"calendarAuto": a.getCalendarAutoStatus(),
-			"settings":     readWallpaperSettings(a.root),
-			"status":       a.snapshotStatus(),
-		})
+			"settings":     wpCfg,
+			"status":       a.snapshotRunModeStatus(),
+		}
+		if r.URL.Query().Get("inlinePreview") == "1" || r.Header.Get("X-Include-Preview") == "1" {
+			if pngBytes := a.getCachedReceiptPNG(fileStatSig(receiptWallpaperPath(a.root))); len(pngBytes) > 0 {
+				resp["previewDataUrl"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBytes)
+			}
+		}
+		writeJSON(w, http.StatusOK, resp)
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "不支持的请求方法")
 	}
