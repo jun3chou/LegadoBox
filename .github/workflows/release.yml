@@ -130,7 +130,7 @@ jobs:
           elif [ -n "${DISPATCH_TAG}" ]; then
             TAG="${DISPATCH_TAG}"
           else
-            TAG="android-v1.0.2"
+            TAG="android-v1.0.3"
           fi
           VER="${TAG#android-v}"
           CORE="${VER%%[-+]*}"
@@ -139,7 +139,12 @@ jobs:
             exit 1
           fi
           IFS='.' read -r MAJOR MINOR PATCH <<< "${CORE}"
-          VERSION_CODE=$((10#${MAJOR} * 10000 + 10#${MINOR} * 100 + 10#${PATCH} + 1))
+          RC=99
+          if [[ "${VER}" =~ -r([0-9]+)$ ]]; then
+            RC=$((10#${BASH_REMATCH[1]}))
+            if [ "${RC}" -ge 99 ]; then RC=98; fi
+          fi
+          VERSION_CODE=$((10#${MAJOR} * 1000000 + 10#${MINOR} * 10000 + 10#${PATCH} * 100 + RC))
           echo "TAG=${TAG}" >> "$GITHUB_ENV"
           echo "VER=${VER}" >> "$GITHUB_ENV"
           echo "VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
