@@ -466,7 +466,7 @@ public class ShowcaseActivity extends Activity {
 
         RectF anchorRect = new RectF();
         if (sourceAnchor != null && sourceAnchor.isAttachedToWindow()) {
-            KindlePortalTransition.resolveAnchorScreenRect(sourceAnchor, rootContainer, anchorRect);
+            KindleSilhouetteView.resolveBodyAnchorInRoot(sourceAnchor, rootContainer, anchorRect);
         }
 
         int scrimColor = isDarkTheme ? 0x7A000000 : 0x460F172A;
@@ -539,8 +539,9 @@ public class ShowcaseActivity extends Activity {
 
         if (srcRef != null && srcRef.isAttachedToWindow() && srcRef.getWidth() > 0 && rootContainer != null) {
             RectF freshAnchor = new RectF();
-            KindlePortalTransition.resolveAnchorScreenRect(srcRef, rootContainer, freshAnchor);
-            view3dRef.updateSourceAnchor(freshAnchor);
+            if (KindleSilhouetteView.resolveBodyAnchorInRoot(srcRef, rootContainer, freshAnchor)) {
+                view3dRef.updateSourceAnchor(freshAnchor);
+            }
         }
 
         view3dRef.setProgressListener(new Kindle3DInspectView.ProgressListener() {

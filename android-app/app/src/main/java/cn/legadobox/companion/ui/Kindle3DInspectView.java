@@ -295,7 +295,25 @@ public final class Kindle3DInspectView extends View {
             String reg = "KT".equals(code) ? "D01200" : ("KT2".equals(code) ? "WP63GW" : ("KT3".equals(code) ? "SY69JL" : ""));
             return new HardwareSpec(0.706f, 0.82f, 0.096f, 0.099f, 0.099f, 0.090f, 0.145f, true, false, true, false, reg, 5.8f, false, false);
         }
-        return new HardwareSpec(0.688f, 0.80f, 0.125f, 0.083f, 0.083f, 0.085f, 0.139f, true, false, true, false, "", 5.2f, false, false);
+        return new HardwareSpec(0.688f, 0.80f, 0.086f, 0.082f, 0.082f, 0.060f, 0.162f, true, false, true, false, "", 5.2f, false, false);
+    }
+
+    public static float computeDepthFade(float expandProgress) {
+        if (expandProgress <= 0f) return 0f;
+        if (expandProgress >= 0.28f) return 1f;
+        float t = expandProgress / 0.28f;
+        return t * t * (3f - 2f * t);
+    }
+
+    public static float computeContouredSliceInsetDp(float uFrontToBack, boolean flatBack) {
+        if (flatBack) return 0f;
+        float u = Math.max(0f, Math.min(1f, uFrontToBack));
+        if (u <= 0.22f) {
+            float t = 1f - (u / 0.22f);
+            return 0.45f * t * t;
+        }
+        float t = (u - 0.22f) / 0.78f;
+        return 4.2f * (1f - (float) Math.sqrt(Math.max(0f, 1f - t * t)));
     }
 
     public static float computeBackFacetShade(float[] rotMat, float nxBack, float nyBack, float nzBack) {
@@ -312,7 +330,7 @@ public final class Kindle3DInspectView extends View {
         return Math.max(0f, Math.min(1f, shade));
     }
 
-    private static final int CHASSIS_SLICES = 14;
+    private static final int CHASSIS_SLICES = 18;
     private static final int OASIS_THIN_SLICES = 10;
     private static final int OASIS_GRIP_SLICES = 10;
     private static final float MAX_PITCH_DEG = 75f;
@@ -590,6 +608,7 @@ public final class Kindle3DInspectView extends View {
                 targetPitch = 0f;
                 if (progressListener != null) progressListener.onExpandProgress(0f);
                 expandAnim = null;
+                invalidate();
                 if (onEnd != null) onEnd.run();
             }
         });
@@ -925,17 +944,24 @@ public final class Kindle3DInspectView extends View {
         if (hasSourceAnchor && expandProgress < 1f) {
             float srcCx = srcAnchorRect.centerX();
             float srcCy = srcAnchorRect.centerY();
-            float srcScale = Math.max(0.18f, Math.min(srcAnchorRect.width() / targetW, srcAnchorRect.height() / targetH));
+            float srcScale = Math.max(0.05f, Math.min(srcAnchorRect.width() / targetW, srcAnchorRect.height() / targetH));
             curCx = srcCx + (dstCx - srcCx) * expandProgress;
             curCy = srcCy + (dstCy - srcCy) * expandProgress;
             curScale = srcScale + (1f - srcScale) * expandProgress;
         }
 
-        float stylusExtra = isScribe ? dp(14f) : 0f;
+        float depthFade = hasSourceAnchor ? computeDepthFade(expandProgress) : 1f;
+        float viewAlpha = (!online && hasSourceAnchor && expandProgress < 0.28f)
+                ? (0.88f + 0.12f * (expandProgress / 0.28f))
+                : 1f;
+        if (Math.abs(getAlpha() - viewAlpha) > 0.002f) {
+            setAlpha(viewAlpha);
+        }
+
         bodyRect.set(
                 dstCx - targetW * 0.5f,
                 dstCy - targetH * 0.5f,
-                dstCx + targetW * 0.5f - stylusExtra * 0.4f,
+                dstCx + targetW * 0.5f,
                 dstCy + targetH * 0.5f
         );
 
@@ -951,7 +977,7 @@ public final class Kindle3DInspectView extends View {
         float bw = bodyRect.width();
         float bh = bodyRect.height();
         float bodyRadius = Math.min(bw, bh) * hardwareSpec.cornerRadiusRatio;
-        float halfDepth = dp(hardwareSpec.halfDepthDp);
+        float halfDepth = dp(hardwareSpec.halfDepthDp) * depthFade;
 
         ShellColor sc = shellColor != null
                 ? shellColor
@@ -959,55 +985,61 @@ public final class Kindle3DInspectView extends View {
                         KindleShellPalette.resolveProfileId(family, modelCode, modelName), shellColorId);
 
         if (rearProfile.architecture == RearArchitecture.OASIS_WEDGE) {
-            float thinHalfDepth = dp(1.8f);
-            float gripBackZ = thinHalfDepth + dp(4.0f);
+            float thinHalfDepth = dp(1.8f) * depthFade;
+            float gripBackZ = thinHalfDepth + dp(4.0f) * depthFade;
             if (frontVisible) {
-                for (int i = 0; i < OASIS_GRIP_SLICES; i++) {
-                    float frac = (float) i / (OASIS_GRIP_SLICES - 1);
-                    float z = gripBackZ - frac * (gripBackZ - thinHalfDepth);
-                    canvas.save();
-                    applyRotationTransform(canvas, dstCx, dstCy, z);
-                    drawOasisGripSlice(canvas, sc, bodyRadius, 1f - frac, frac, rotMat[5], rotMat[2]);
-                    canvas.restore();
+                if (depthFade > 0.02f) {
+                    for (int i = 0; i < OASIS_GRIP_SLICES; i++) {
+                        float frac = (float) i / (OASIS_GRIP_SLICES - 1);
+                        float z = gripBackZ - frac * (gripBackZ - thinHalfDepth);
+                        canvas.save();
+                        applyRotationTransform(canvas, dstCx, dstCy, z);
+                        drawOasisGripSlice(canvas, sc, bodyRadius, 1f - frac, frac, rotMat[5], rotMat[2]);
+                        canvas.restore();
+                    }
+                    for (int i = 0; i < OASIS_THIN_SLICES; i++) {
+                        float frac = (float) i / (OASIS_THIN_SLICES - 1);
+                        float z = thinHalfDepth - frac * 2f * thinHalfDepth;
+                        float pillowInset = dp(0.55f) * depthFade * (1f - (float) Math.sin(Math.PI * frac));
+                        canvas.save();
+                        applyRotationTransform(canvas, dstCx, dstCy, z);
+                        drawChassisEdgeSlice(canvas, sc, bodyRadius, pillowInset, frac, rotMat[5], rotMat[2]);
+                        canvas.restore();
+                    }
+                    drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
                 }
-                for (int i = 0; i < OASIS_THIN_SLICES; i++) {
-                    float frac = (float) i / (OASIS_THIN_SLICES - 1);
-                    float z = thinHalfDepth - frac * 2f * thinHalfDepth;
-                    float pillowInset = dp(0.55f) * (1f - (float) Math.sin(Math.PI * frac));
-                    canvas.save();
-                    applyRotationTransform(canvas, dstCx, dstCy, z);
-                    drawChassisEdgeSlice(canvas, sc, bodyRadius, pillowInset, frac, rotMat[5], rotMat[2]);
-                    canvas.restore();
-                }
-                drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
                 canvas.save();
                 applyRotationTransform(canvas, dstCx, dstCy, -thinHalfDepth);
                 drawFrontFace(canvas, sc, bodyRadius, -rotMat[5], -rotMat[2]);
                 canvas.restore();
             } else {
-                for (int i = 0; i < OASIS_THIN_SLICES; i++) {
-                    float frac = (float) i / (OASIS_THIN_SLICES - 1);
-                    float z = -thinHalfDepth + frac * 2f * thinHalfDepth;
-                    float pillowInset = dp(0.55f) * (1f - (float) Math.sin(Math.PI * frac));
-                    canvas.save();
-                    applyRotationTransform(canvas, dstCx, dstCy, z);
-                    drawChassisEdgeSlice(canvas, sc, bodyRadius, pillowInset, frac, rotMat[5], rotMat[2]);
-                    canvas.restore();
+                if (depthFade > 0.02f) {
+                    for (int i = 0; i < OASIS_THIN_SLICES; i++) {
+                        float frac = (float) i / (OASIS_THIN_SLICES - 1);
+                        float z = -thinHalfDepth + frac * 2f * thinHalfDepth;
+                        float pillowInset = dp(0.55f) * depthFade * (1f - (float) Math.sin(Math.PI * frac));
+                        canvas.save();
+                        applyRotationTransform(canvas, dstCx, dstCy, z);
+                        drawChassisEdgeSlice(canvas, sc, bodyRadius, pillowInset, frac, rotMat[5], rotMat[2]);
+                        canvas.restore();
+                    }
+                    drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
                 }
-                drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
                 canvas.save();
                 applyRotationTransform(canvas, dstCx, dstCy, thinHalfDepth);
                 canvas.scale(-1f, 1f, dstCx, dstCy);
                 drawOasisThinBackPlane(canvas, sc, bodyRadius, -rotMat[5], -rotMat[2]);
                 canvas.restore();
 
-                for (int i = 0; i < OASIS_GRIP_SLICES; i++) {
-                    float frac = (float) i / (OASIS_GRIP_SLICES - 1);
-                    float z = thinHalfDepth + frac * (gripBackZ - thinHalfDepth);
-                    canvas.save();
-                    applyRotationTransform(canvas, dstCx, dstCy, z);
-                    drawOasisGripSlice(canvas, sc, bodyRadius, frac, frac, rotMat[5], rotMat[2]);
-                    canvas.restore();
+                if (depthFade > 0.02f) {
+                    for (int i = 0; i < OASIS_GRIP_SLICES; i++) {
+                        float frac = (float) i / (OASIS_GRIP_SLICES - 1);
+                        float z = thinHalfDepth + frac * (gripBackZ - thinHalfDepth);
+                        canvas.save();
+                        applyRotationTransform(canvas, dstCx, dstCy, z);
+                        drawOasisGripSlice(canvas, sc, bodyRadius, frac, frac, rotMat[5], rotMat[2]);
+                        canvas.restore();
+                    }
                 }
                 canvas.save();
                 applyRotationTransform(canvas, dstCx, dstCy, gripBackZ);
@@ -1016,20 +1048,22 @@ public final class Kindle3DInspectView extends View {
                 canvas.restore();
             }
         } else if (rearProfile.architecture == RearArchitecture.VOYAGE_FACETED) {
-            float frontHalfDepth = dp(2.5f);
-            float backHalfDepth = dp(3.1f);
-            for (int i = 0; i < CHASSIS_SLICES; i++) {
-                float frac = (float) i / (CHASSIS_SLICES - 1);
-                float z = frontVisible
-                        ? (backHalfDepth - frac * (frontHalfDepth + backHalfDepth))
-                        : (-frontHalfDepth + frac * (frontHalfDepth + backHalfDepth));
-                float inset = dp(0.75f) * (1f - (float) Math.sin(Math.PI * frac));
-                canvas.save();
-                applyRotationTransform(canvas, dstCx, dstCy, z);
-                drawChassisEdgeSlice(canvas, sc, bodyRadius, inset, frac, rotMat[5], rotMat[2]);
-                canvas.restore();
+            float frontHalfDepth = dp(2.5f) * depthFade;
+            float backHalfDepth = dp(3.1f) * depthFade;
+            if (depthFade > 0.02f) {
+                for (int i = 0; i < CHASSIS_SLICES; i++) {
+                    float frac = (float) i / (CHASSIS_SLICES - 1);
+                    float z = frontVisible
+                            ? (backHalfDepth - frac * (frontHalfDepth + backHalfDepth))
+                            : (-frontHalfDepth + frac * (frontHalfDepth + backHalfDepth));
+                    float inset = dp(0.75f) * depthFade * (1f - (float) Math.sin(Math.PI * frac));
+                    canvas.save();
+                    applyRotationTransform(canvas, dstCx, dstCy, z);
+                    drawChassisEdgeSlice(canvas, sc, bodyRadius, inset, frac, rotMat[5], rotMat[2]);
+                    canvas.restore();
+                }
+                drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
             }
-            drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
             canvas.save();
             if (frontVisible) {
                 applyRotationTransform(canvas, dstCx, dstCy, -frontHalfDepth);
@@ -1037,30 +1071,35 @@ public final class Kindle3DInspectView extends View {
             } else {
                 applyRotationTransform(canvas, dstCx, dstCy, backHalfDepth);
                 canvas.scale(-1f, 1f, dstCx, dstCy);
-                drawBackFace(canvas, sc, bodyRadius, -rotMat[5], -rotMat[2]);
+                drawBackFace(canvas, sc, bodyRadius, 0f, -rotMat[5], -rotMat[2]);
             }
             canvas.restore();
         } else {
             // Volumetric extrusion slices back-to-front
-            for (int i = 0; i < CHASSIS_SLICES; i++) {
-                float frac = (float) i / (CHASSIS_SLICES - 1); // 0..1 from far to near
-                float z = frontVisible
-                        ? (halfDepth - frac * 2f * halfDepth)
-                        : (-halfDepth + frac * 2f * halfDepth);
-                float pillowInset = hardwareSpec.flatBack
-                        ? 0f
-                        : dp(0.95f) * (1f - (float) Math.sin(Math.PI * frac));
+            if (depthFade > 0.02f) {
+                for (int i = 0; i < CHASSIS_SLICES; i++) {
+                    float frac = (float) i / (CHASSIS_SLICES - 1); // 0..1 from far to near
+                    float u = frontVisible ? (1f - frac) : frac;    // 0 = front, 1 = back
+                    float z = frontVisible
+                            ? (halfDepth - frac * 2f * halfDepth)
+                            : (-halfDepth + frac * 2f * halfDepth);
+                    float pillowInset = dp(computeContouredSliceInsetDp(u, hardwareSpec.flatBack)) * depthFade;
 
-                canvas.save();
-                applyRotationTransform(canvas, dstCx, dstCy, z);
-                drawChassisEdgeSlice(canvas, sc, bodyRadius, pillowInset, frac, rotMat[5], rotMat[2]);
-                if (isScribe) {
-                    drawScribeStylusSlice(canvas, bodyRadius, frac);
+                    canvas.save();
+                    applyRotationTransform(canvas, dstCx, dstCy, z);
+                    drawChassisEdgeSlice(canvas, sc, bodyRadius, pillowInset, 1f - u, rotMat[5], rotMat[2]);
+                    if (isScribe) {
+                        drawScribeStylusSlice(canvas, bodyRadius, frac);
+                    }
+                    canvas.restore();
                 }
+                drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
+            } else if (isScribe) {
+                canvas.save();
+                applyRotationTransform(canvas, dstCx, dstCy, 0f);
+                drawScribeStylusSlice(canvas, bodyRadius, 1f);
                 canvas.restore();
             }
-
-            drawEdgeHardwareOverlays(canvas, dstCx, dstCy, bodyRadius);
 
             // Visible primary face (front or un-mirrored back)
             canvas.save();
@@ -1068,9 +1107,12 @@ public final class Kindle3DInspectView extends View {
                 applyRotationTransform(canvas, dstCx, dstCy, -halfDepth);
                 drawFrontFace(canvas, sc, bodyRadius, -rotMat[5], -rotMat[2]);
             } else {
+                float backInset = hardwareSpec.flatBack
+                        ? 0f
+                        : dp(computeContouredSliceInsetDp(1f, false)) * depthFade;
                 applyRotationTransform(canvas, dstCx, dstCy, halfDepth);
                 canvas.scale(-1f, 1f, dstCx, dstCy);
-                drawBackFace(canvas, sc, bodyRadius, -rotMat[5], -rotMat[2]);
+                drawBackFace(canvas, sc, bodyRadius, backInset, -rotMat[5], -rotMat[2]);
             }
             canvas.restore();
         }
@@ -1135,18 +1177,13 @@ public final class Kindle3DInspectView extends View {
         float r = Math.max(dp(3f), bodyRadius - inset);
 
         // Angle-reactive rim shading across depth slices
-        int baseColor = lerpColor(sc.lo, sc.mid, 0.35f + 0.45f * frac);
+        int baseColor = lerpColor(sc.lo, sc.mid, 0.32f + 0.52f * frac);
         float rimGlow = (float) (0.14 * Math.abs(sinRy) + 0.08 * Math.abs(sinRx));
-        int sliceColor = lerpColor(baseColor, Color.WHITE, Math.min(0.28f, rimGlow * (0.4f + 0.6f * frac)));
+        int sliceColor = lerpColor(baseColor, Color.WHITE, Math.min(0.24f, rimGlow * (0.35f + 0.65f * frac)));
 
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(sliceColor);
-        canvas.drawRoundRect(tmpRect, r, r, paint);
-
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(0.8f));
-        paint.setColor(0x22000000);
         canvas.drawRoundRect(tmpRect, r, r, paint);
     }
 
@@ -1208,7 +1245,7 @@ public final class Kindle3DInspectView extends View {
         if (rearProfile.powerLocation == PowerLocation.LEFT_SPINE) {
             return;
         }
-        int alpha = Math.round(210 * visibility);
+        int alpha = Math.round(220 * visibility);
         float bw = bodyRect.width();
         float cx = rearProfile.powerLocation == PowerLocation.TOP_GRIP
                 ? (bodyRect.right - bw * 0.17f)
@@ -1216,35 +1253,63 @@ public final class Kindle3DInspectView extends View {
         float by = bodyRect.bottom - dp(1.5f);
 
         paint.setShader(null);
-        paint.setStyle(Paint.Style.FILL);
         if (rearProfile.portType == PortType.USB_C) {
-            paint.setColor(Color.argb(alpha, 15, 18, 24));
-            tmpRect.set(cx - dp(11f), by - dp(2.4f), cx + dp(11f), by + dp(1.4f));
-            canvas.drawRoundRect(tmpRect, dp(1.8f), dp(1.8f), paint);
+            float portW = Math.max(dp(11.5f), Math.min(dp(15.5f), bw * 0.076f));
+            float portH = Math.max(dp(2.6f), portW * 0.29f);
+            float pr = portH * 0.5f;
 
-            paint.setColor(Color.argb(alpha, 95, 102, 114));
-            tmpRect.set(cx - dp(6.5f), by - dp(1.0f), cx + dp(6.5f), by + dp(0.3f));
-            canvas.drawRoundRect(tmpRect, dp(0.6f), dp(0.6f), paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(0.65f));
+            paint.setColor(Color.argb(Math.round(70 * visibility), 255, 255, 255));
+            tmpRect.set(cx - portW * 0.5f - dp(0.4f), by - portH * 0.5f - dp(0.4f),
+                    cx + portW * 0.5f + dp(0.4f), by + portH * 0.5f + dp(0.4f));
+            canvas.drawRoundRect(tmpRect, pr + dp(0.3f), pr + dp(0.3f), paint);
+
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.argb(alpha, 12, 14, 19));
+            tmpRect.set(cx - portW * 0.5f, by - portH * 0.5f, cx + portW * 0.5f, by + portH * 0.5f);
+            canvas.drawRoundRect(tmpRect, pr, pr, paint);
+
+            float tongueW = portW * 0.58f;
+            float tongueH = Math.max(dp(0.8f), portH * 0.26f);
+            paint.setColor(Color.argb(alpha, 94, 102, 116));
+            tmpRect.set(cx - tongueW * 0.5f, by - tongueH * 0.5f, cx + tongueW * 0.5f, by + tongueH * 0.5f);
+            canvas.drawRoundRect(tmpRect, tongueH * 0.5f, tongueH * 0.5f, paint);
+
+            // Subtle LED indicator next to USB-C port
+            paint.setColor(online ? Color.argb(alpha, 34, 197, 94) : Color.argb(alpha, 245, 158, 11));
+            canvas.drawCircle(cx - portW * 0.5f - dp(4.5f), by, dp(1.1f), paint);
         } else {
             // Micro-USB recessed slot
+            float portW = Math.max(dp(11.0f), Math.min(dp(14.5f), bw * 0.072f));
+            float portH = Math.max(dp(2.4f), portW * 0.27f);
+            paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.argb(alpha, 14, 16, 22));
-            tmpRect.set(cx - dp(8.5f), by - dp(2.1f), cx + dp(8.5f), by + dp(1.2f));
-            canvas.drawRoundRect(tmpRect, dp(1.0f), dp(1.0f), paint);
+            tmpRect.set(cx - portW * 0.5f, by - portH * 0.5f, cx + portW * 0.5f, by + portH * 0.5f);
+            canvas.drawRoundRect(tmpRect, dp(0.9f), dp(0.9f), paint);
 
             paint.setColor(Color.argb(alpha, 78, 84, 96));
-            tmpRect.set(cx - dp(5.2f), by - dp(0.8f), cx + dp(5.2f), by + dp(0.2f));
+            tmpRect.set(cx - portW * 0.30f, by - portH * 0.16f, cx + portW * 0.30f, by + portH * 0.16f);
             canvas.drawRoundRect(tmpRect, dp(0.4f), dp(0.4f), paint);
+
+            paint.setColor(online ? Color.argb(alpha, 34, 197, 94) : Color.argb(alpha, 245, 158, 11));
+            canvas.drawCircle(cx - portW * 0.5f - dp(4.5f), by, dp(1.1f), paint);
         }
 
         if (rearProfile.powerLocation == PowerLocation.BOTTOM) {
-            paint.setColor(Color.argb(alpha, 38, 42, 50));
-            tmpRect.set(cx + dp(20f), by - dp(2.0f), cx + dp(32f), by + dp(1.2f));
-            canvas.drawRoundRect(tmpRect, dp(1.2f), dp(1.2f), paint);
-        }
+            float btnCx = cx + bw * 0.165f;
+            float btnW = Math.max(dp(10.5f), Math.min(dp(14.0f), bw * 0.070f));
+            float btnHalfH = Math.max(dp(1.2f), bw * 0.009f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.argb(alpha, 46, 51, 60));
+            tmpRect.set(btnCx - btnW * 0.5f, by - btnHalfH, btnCx + btnW * 0.5f, by + btnHalfH);
+            canvas.drawRoundRect(tmpRect, btnHalfH, btnHalfH, paint);
 
-        // Subtle LED indicator
-        paint.setColor(online ? Color.argb(alpha, 34, 197, 94) : Color.argb(alpha, 245, 158, 11));
-        canvas.drawCircle(cx - dp(17f), by - dp(0.5f), dp(1.4f), paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(0.65f));
+            paint.setColor(Color.argb(Math.round(75 * visibility), 255, 255, 255));
+            canvas.drawRoundRect(tmpRect, btnHalfH, btnHalfH, paint);
+        }
     }
 
     private void drawTopEdgeHardware(Canvas canvas, float visibility) {
@@ -1426,19 +1491,19 @@ public final class Kindle3DInspectView extends View {
         float scrBot = bodyRect.bottom - bh * hardwareSpec.bezelBottom;
 
         if (isBasicRecessed) {
-            float wellPad = dp(2.4f);
+            float wellPad = dp(2.0f);
             wellRect.set(scrLeft - wellPad, scrTop - wellPad, scrRight + wellPad, scrBot + wellPad);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(sc.well);
-            canvas.drawRoundRect(wellRect, dp(4.5f), dp(4.5f), paint);
+            canvas.drawRoundRect(wellRect, dp(2.8f), dp(2.8f), paint);
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(dp(0.9f));
             paint.setColor(0x28FFFFFF);
-            canvas.drawRoundRect(wellRect, dp(4.5f), dp(4.5f), paint);
+            canvas.drawRoundRect(wellRect, dp(2.8f), dp(2.8f), paint);
         }
 
         screenRect.set(scrLeft, scrTop, scrRight, scrBot);
-        float scrRadius = dp(isFlushGlass ? 3.5f : 2.5f);
+        float scrRadius = dp(isFlushGlass ? 3.5f : 1.4f);
         float sw = screenRect.width();
         float sh = screenRect.height();
 
@@ -1602,13 +1667,25 @@ public final class Kindle3DInspectView extends View {
     }
 
     private void drawBackFace(Canvas canvas, ShellColor sc, float bodyRadius, float sinRx, float sinRy) {
+        drawBackFace(canvas, sc, bodyRadius, 0f, sinRx, sinRy);
+    }
+
+    private void drawBackFace(Canvas canvas, ShellColor sc, float bodyRadius, float backInset, float sinRx, float sinRy) {
         if (rearProfile.architecture == RearArchitecture.VOYAGE_FACETED) {
             drawVoyageBackFace(canvas, sc, bodyRadius, sinRx, sinRy);
             return;
         }
 
-        float bw = bodyRect.width();
-        float bh = bodyRect.height();
+        RectF backRect = wellRect;
+        backRect.set(
+                bodyRect.left + backInset,
+                bodyRect.top + backInset,
+                bodyRect.right - backInset,
+                bodyRect.bottom - backInset
+        );
+        float backRadius = Math.max(dp(4f), bodyRadius - backInset * 0.85f);
+        float bw = backRect.width();
+        float bh = backRect.height();
 
         // Matte / anodized rear shell gradient reactive to angle
         int bHi = lerpColor(sc.hi, Color.WHITE, rearProfile.finish == RearFinish.METALLIC_ANODIZED ? 0.10f : 0.06f);
@@ -1617,18 +1694,18 @@ public final class Kindle3DInspectView extends View {
         paint.setColor(Color.WHITE);
         paint.setAlpha(255);
         paint.setShader(new LinearGradient(
-                bodyRect.left + bw * 0.2f * sinRy,
-                bodyRect.top - bh * 0.2f * sinRx,
-                bodyRect.right,
-                bodyRect.bottom,
+                backRect.left + bw * 0.2f * sinRy,
+                backRect.top - bh * 0.2f * sinRx,
+                backRect.right,
+                backRect.bottom,
                 new int[]{bHi, sc.mid, bLo},
                 new float[]{0f, 0.48f, 1f},
                 Shader.TileMode.CLAMP));
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, paint);
+        canvas.drawRoundRect(backRect, backRadius, backRadius, paint);
         paint.setShader(null);
 
         if (!hardwareSpec.flatBack) {
-            drawPillowCurvature(canvas, bodyRadius, sinRx, sinRy);
+            drawPillowCurvature(canvas, backRect, backRadius, sinRx, sinRy);
         }
 
         if (rearProfile.finish == RearFinish.METALLIC_ANODIZED) {
@@ -1637,29 +1714,29 @@ public final class Kindle3DInspectView extends View {
             paint.setColor(Color.WHITE);
             paint.setAlpha(255);
             paint.setShader(new LinearGradient(
-                    bodyRect.left + sheenShift,
-                    bodyRect.top,
-                    bodyRect.right + sheenShift * 0.5f,
-                    bodyRect.bottom * 0.85f,
+                    backRect.left + sheenShift,
+                    backRect.top,
+                    backRect.right + sheenShift * 0.5f,
+                    backRect.bottom * 0.85f,
                     new int[]{0x00FFFFFF, 0x1AFFFFFF, 0x05FFFFFF, 0x00FFFFFF},
                     new float[]{0.12f, 0.42f, 0.68f, 0.92f},
                     Shader.TileMode.CLAMP));
-            canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, paint);
+            canvas.drawRoundRect(backRect, backRadius, backRadius, paint);
             paint.setShader(null);
         }
 
         // Soft bevel rim
         paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(dp(1.2f));
-        paint.setColor(0x2AFFFFFF);
-        canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, paint);
+        paint.setStrokeWidth(dp(1.0f));
+        paint.setColor(0x22FFFFFF);
+        canvas.drawRoundRect(backRect, backRadius, backRadius, paint);
 
         if (rearProfile.architecture == RearArchitecture.SCRIBE_FLAT_FEET) {
             float rFoot = rearProfile.hasCornerFeet ? dp(4.2f) : dp(2.2f);
             float insetX = dp(16f);
             float insetY = dp(16f);
-            float[] fx = {bodyRect.left + insetX, bodyRect.right - insetX, bodyRect.left + insetX, bodyRect.right - insetX};
-            float[] fy = {bodyRect.top + insetY, bodyRect.top + insetY, bodyRect.bottom - insetY, bodyRect.bottom - insetY};
+            float[] fx = {backRect.left + insetX, backRect.right - insetX, backRect.left + insetX, backRect.right - insetX};
+            float[] fy = {backRect.top + insetY, backRect.top + insetY, backRect.bottom - insetY, backRect.bottom - insetY};
             for (int i = 0; i < 4; i++) {
                 paint.setShader(null);
                 paint.setStyle(Paint.Style.FILL);
@@ -1676,8 +1753,11 @@ public final class Kindle3DInspectView extends View {
             }
         }
 
-        drawRearBrandingBlock(canvas, sc, bodyRect.centerX(), bodyRect.top + bh * 0.42f, bw, bh, sinRx, sinRy);
-        drawLowerBackInfo(canvas, sc, bodyRect.centerX(), bodyRect.bottom - bh * 0.11f, bw, bh);
+        boolean isSmileOnly = rearProfile.branding == RearBranding.SMILE_ONLY
+                || rearProfile.branding == RearBranding.SMILE_IRIDESCENT;
+        float brandCy = backRect.top + bh * (isSmileOnly ? 0.36f : 0.42f);
+        drawRearBrandingBlock(canvas, sc, backRect.centerX(), brandCy, bw, bh, sinRx, sinRy);
+        drawLowerBackInfo(canvas, sc, backRect.centerX(), backRect.bottom - bh * 0.11f, bw, bh);
     }
 
     private void drawOasisThinBackPlane(Canvas canvas, ShellColor sc, float bodyRadius, float sinRx, float sinRy) {
@@ -2021,35 +2101,47 @@ public final class Kindle3DInspectView extends View {
         canvas.drawPath(facetPath, paint);
     }
 
-    private void drawPillowCurvature(Canvas canvas, float bodyRadius, float sinRx, float sinRy) {
+    private void drawPillowCurvature(Canvas canvas, RectF rect, float radius, float sinRx, float sinRy) {
         bodyClipPath.reset();
-        bodyClipPath.addRoundRect(bodyRect, bodyRadius, bodyRadius, Path.Direction.CW);
+        bodyClipPath.addRoundRect(rect, radius, radius, Path.Direction.CW);
         canvas.save();
         canvas.clipPath(bodyClipPath);
 
-        float edgeW = bodyRect.width() * 0.14f;
-        float edgeH = bodyRect.height() * 0.10f;
-        int leftAlpha = Math.round(28 + 18 * Math.max(0f, sinRy));
-        int rightAlpha = Math.round(28 + 18 * Math.max(0f, -sinRy));
-        int botAlpha = Math.round(32 + 16 * Math.max(0f, -sinRx));
+        float edgeW = rect.width() * 0.16f;
+        float edgeH = rect.height() * 0.12f;
+        int leftAlpha = Math.round(24 + 22 * Math.max(0f, sinRy));
+        int rightAlpha = Math.round(24 + 22 * Math.max(0f, -sinRy));
+        int topAlpha = Math.round(18 + 18 * Math.max(0f, sinRx));
+        int botAlpha = Math.round(28 + 20 * Math.max(0f, -sinRx));
 
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.WHITE);
         paint.setAlpha(255);
         paint.setShader(new LinearGradient(
-                bodyRect.left, bodyRect.centerY(), bodyRect.left + edgeW, bodyRect.centerY(),
+                rect.left, rect.centerY(), rect.left + edgeW, rect.centerY(),
                 Color.argb(leftAlpha, 0, 0, 0), 0x00000000, Shader.TileMode.CLAMP));
-        canvas.drawRect(bodyRect.left, bodyRect.top, bodyRect.left + edgeW, bodyRect.bottom, paint);
+        canvas.drawRect(rect.left, rect.top, rect.left + edgeW, rect.bottom, paint);
 
         paint.setShader(new LinearGradient(
-                bodyRect.right, bodyRect.centerY(), bodyRect.right - edgeW, bodyRect.centerY(),
+                rect.right, rect.centerY(), rect.right - edgeW, rect.centerY(),
                 Color.argb(rightAlpha, 0, 0, 0), 0x00000000, Shader.TileMode.CLAMP));
-        canvas.drawRect(bodyRect.right - edgeW, bodyRect.top, bodyRect.right, bodyRect.bottom, paint);
+        canvas.drawRect(rect.right - edgeW, rect.top, rect.right, rect.bottom, paint);
 
         paint.setShader(new LinearGradient(
-                bodyRect.centerX(), bodyRect.bottom, bodyRect.centerX(), bodyRect.bottom - edgeH,
+                rect.centerX(), rect.top, rect.centerX(), rect.top + edgeH,
+                Color.argb(topAlpha, 0, 0, 0), 0x00000000, Shader.TileMode.CLAMP));
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.top + edgeH, paint);
+
+        paint.setShader(new LinearGradient(
+                rect.centerX(), rect.bottom, rect.centerX(), rect.bottom - edgeH,
                 Color.argb(botAlpha, 0, 0, 0), 0x00000000, Shader.TileMode.CLAMP));
-        canvas.drawRect(bodyRect.left, bodyRect.bottom - edgeH, bodyRect.right, bodyRect.bottom, paint);
+        canvas.drawRect(rect.left, rect.bottom - edgeH, rect.right, rect.bottom, paint);
+
+        // Subtle rim specular highlight along the curved shoulder
+        paint.setShader(new LinearGradient(
+                rect.left, rect.top, rect.left + edgeW * 0.55f, rect.top + edgeH * 0.55f,
+                0x20FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        canvas.drawRect(rect.left, rect.top, rect.right, rect.bottom, paint);
 
         paint.setShader(null);
         canvas.restore();
@@ -2104,15 +2196,15 @@ public final class Kindle3DInspectView extends View {
                 break;
             }
             case SMILE_IRIDESCENT: {
-                float smileW = availW * 0.27f;
-                float smileH = Math.max(dp(5f), bh * 0.034f);
+                float smileW = availW * 0.42f;
+                float smileH = Math.max(dp(7.8f), smileW * 0.21f);
                 drawTaperedSmile(canvas, cx, cy, smileW, smileH, etchBase, true, sinRx, sinRy);
                 break;
             }
             case SMILE_ONLY:
             default: {
-                float smileW = availW * 0.25f;
-                float smileH = Math.max(dp(4.8f), bh * 0.032f);
+                float smileW = availW * 0.41f;
+                float smileH = Math.max(dp(7.5f), smileW * 0.205f);
                 drawTaperedSmile(canvas, cx, cy, smileW, smileH, etchBase, false, sinRx, sinRy);
                 break;
             }
@@ -2160,36 +2252,55 @@ public final class Kindle3DInspectView extends View {
             float sinRx,
             float sinRy
     ) {
-        float x0 = cx - smileW * 0.50f;
-        float y0 = cy - smileH * 0.25f;
-        float x1 = cx + smileW * 0.44f;
-        float y1 = cy - smileH * 0.16f;
-        float bellyTopY = cy + smileH * 0.65f;
-        float bellyBotY = cy + smileH * 1.25f;
+        float x0 = cx - smileW * 0.48f;
+        float y0 = cy - smileH * 0.34f;
+        float x1 = cx + smileW * 0.38f;
+        float y1 = cy - smileH * 0.14f;
+        float bellyTopY = cy + smileH * 0.42f;
+        float bellyBotY = cy + smileH * 0.94f;
 
         logoPath.reset();
         logoPath.moveTo(x0, y0);
-        logoPath.cubicTo(cx - smileW * 0.15f, bellyTopY, cx + smileW * 0.14f, bellyTopY, x1, y1);
-        logoPath.lineTo(x1 + dp(0.6f), y1 + dp(1.5f));
-        logoPath.cubicTo(cx + smileW * 0.15f, bellyBotY, cx - smileW * 0.15f, bellyBotY, x0, y0 + dp(0.6f));
+        logoPath.cubicTo(
+                cx - smileW * 0.16f, bellyTopY,
+                cx + smileW * 0.13f, bellyTopY,
+                x1, y1
+        );
+        logoPath.lineTo(x1 + smileW * 0.015f, y1 + smileH * 0.16f);
+        logoPath.cubicTo(
+                cx + smileW * 0.15f, bellyBotY,
+                cx - smileW * 0.16f, bellyBotY,
+                x0 - smileW * 0.01f, y0 + smileH * 0.09f
+        );
         logoPath.close();
 
         // Sleek curved chevron arrowhead hugging the right tip
-        float ax = x1 + dp(1.6f);
-        float ay = y1 + dp(0.4f);
+        float ax = x1 + smileW * 0.042f;
+        float ay = y1 + smileH * 0.03f;
+        float arrowBackW = smileW * 0.115f;
+        float arrowFwdW = smileW * 0.038f;
+        float arrowUpH = smileH * 0.28f;
+        float arrowDownH = smileH * 0.62f;
         smilePath.reset();
-        smilePath.moveTo(ax - dp(5.2f), ay - dp(2.2f));
-        smilePath.quadTo(ax - dp(1.2f), ay - dp(1.5f), ax + dp(1.6f), ay - dp(0.5f));
-        smilePath.quadTo(ax + dp(0.2f), ay + dp(2.8f), ax - dp(1.8f), ay + dp(5.4f));
-        smilePath.quadTo(ax - dp(0.8f), ay + dp(1.8f), ax - dp(0.4f), ay + dp(0.4f));
+        smilePath.moveTo(ax - arrowBackW, ay - arrowUpH);
+        smilePath.quadTo(ax - arrowBackW * 0.22f, ay - arrowUpH * 0.72f, ax + arrowFwdW, ay - arrowUpH * 0.24f);
+        smilePath.quadTo(ax + arrowFwdW * 0.18f, ay + arrowDownH * 0.52f, ax - arrowBackW * 0.36f, ay + arrowDownH);
+        smilePath.quadTo(ax - arrowBackW * 0.16f, ay + arrowDownH * 0.32f, ax - arrowFwdW * 0.22f, ay + arrowDownH * 0.06f);
         smilePath.close();
 
-        // Subtle deboss bevel shadow
+        // Subtle deboss bevel shadow + bottom micro-highlight
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(0x28000000);
         canvas.save();
-        canvas.translate(-dp(0.5f), -dp(0.5f));
+        canvas.translate(-dp(0.45f), -dp(0.45f));
+        canvas.drawPath(logoPath, paint);
+        canvas.drawPath(smilePath, paint);
+        canvas.restore();
+
+        paint.setColor(0x18FFFFFF);
+        canvas.save();
+        canvas.translate(dp(0.4f), dp(0.45f));
         canvas.drawPath(logoPath, paint);
         canvas.drawPath(smilePath, paint);
         canvas.restore();

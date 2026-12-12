@@ -1042,5 +1042,23 @@ public class CompanionLogicTest {
         assertFalse(kt6.flatBack);
         assertTrue(kt7.raisedFrontSurround);
         assertFalse(kt6.raisedFrontSurround);
+
+        // KT6 (2024) slim top bezel & softer corner radius + contoured back inset & depth fade
+        assertTrue(kt6.bezelTop <= 0.065f);
+        assertTrue(kt6.bezelTop < kt6.bezelBottom * 0.5f);
+        assertTrue(kt6.cornerRadiusRatio >= 0.075f && kt6.cornerRadiusRatio <= 0.095f);
+
+        assertEquals(0f, Kindle3DInspectView.computeContouredSliceInsetDp(0f, true), 1e-4f);
+        assertEquals(0f, Kindle3DInspectView.computeContouredSliceInsetDp(1f, true), 1e-4f);
+        float insetMid = Kindle3DInspectView.computeContouredSliceInsetDp(0.22f, false);
+        float insetHalf = Kindle3DInspectView.computeContouredSliceInsetDp(0.65f, false);
+        float insetBack = Kindle3DInspectView.computeContouredSliceInsetDp(1.0f, false);
+        assertEquals(0f, insetMid, 0.01f);
+        assertTrue(insetHalf > insetMid);
+        assertTrue(insetBack > insetHalf && insetBack >= 3.8f);
+
+        assertEquals(0f, Kindle3DInspectView.computeDepthFade(0f), 1e-4f);
+        assertEquals(1f, Kindle3DInspectView.computeDepthFade(1f), 1e-4f);
+        assertTrue(Kindle3DInspectView.computeDepthFade(0.14f) > 0f && Kindle3DInspectView.computeDepthFade(0.14f) < 1f);
     }
 }

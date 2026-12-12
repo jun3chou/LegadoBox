@@ -282,6 +282,15 @@ public class MainActivity extends Activity {
     private LinearLayout modalSheet;
     private boolean modalOpen = false;
     private boolean modalCancelable = true;
+    private int updateSheetSessionSeq = 0;
+
+    private static final class InlineUpdateRowState {
+        String badgeText = "";
+        String detailText = "";
+        boolean inProgress = false;
+        boolean done = false;
+        boolean failed = false;
+    }
     private FrameLayout popoverOverlay;
     private LinearLayout popoverCard;
     private boolean popoverOpen = false;
@@ -1821,7 +1830,7 @@ public class MainActivity extends Activity {
 
         RectF anchorRect = new RectF();
         if (sourceAnchor != null && sourceAnchor.isAttachedToWindow()) {
-            KindlePortalTransition.resolveAnchorScreenRect(sourceAnchor, rootContainer, anchorRect);
+            KindleSilhouetteView.resolveBodyAnchorInRoot(sourceAnchor, rootContainer, anchorRect);
         }
 
         final int scrimColor = isDarkTheme ? 0x7A000000 : 0x460F172A;
@@ -2041,8 +2050,9 @@ public class MainActivity extends Activity {
 
         if (srcRef != null && srcRef.isAttachedToWindow() && srcRef.getWidth() > 0 && rootContainer != null) {
             RectF freshAnchor = new RectF();
-            KindlePortalTransition.resolveAnchorScreenRect(srcRef, rootContainer, freshAnchor);
-            view3dRef.updateSourceAnchor(freshAnchor);
+            if (KindleSilhouetteView.resolveBodyAnchorInRoot(srcRef, rootContainer, freshAnchor)) {
+                view3dRef.updateSourceAnchor(freshAnchor);
+            }
         }
 
         view3dRef.setProgressListener(new Kindle3DInspectView.ProgressListener() {
@@ -3731,6 +3741,7 @@ public class MainActivity extends Activity {
     }
 
     private void showBatchUpdateDialog() {
+        final int sessionId = ++updateSheetSessionSeq;
         final List<DiscoveredDevice> onlineList = collectOrderedOnlineDevices();
         final String installedAppVer = AppSelfUpdateManager.getInstalledVersionName(this);
         final String appVerTag = DeviceModels.formatVersionTag(installedAppVer);
@@ -3745,6 +3756,8 @@ public class MainActivity extends Activity {
         final int okSoft = dark ? 0x2622C55E : 0x1C16A34A;
         final int warnColor = dark ? Color.parseColor("#F59E0B") : Color.parseColor("#D97706");
         final int warnSoft = dark ? 0x26F59E0B : 0x1CD97706;
+        final int errColor = dark ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
+        final int errSoft = dark ? 0x26F87171 : 0x18DC2626;
         final int infoColor = dark ? Color.parseColor("#60A5FA") : Color.parseColor("#2563EB");
         final int infoSoft = dark ? 0x2660A5FA : 0x1A2563EB;
         final int softBg = dark ? Color.parseColor("#2A2F3A") : Color.parseColor("#EBEEF2");
@@ -3756,6 +3769,7 @@ public class MainActivity extends Activity {
         final boolean[] boxBound = new boolean[n];
         final boolean[] boxChecked = new boolean[n];
         final boolean[] legChecked = new boolean[n];
+        boolean hasRunningLegado = false;
         for (int i = 0; i < n; i++) {
             DiscoveredDevice d = onlineList.get(i);
             BoundDevice b = store.findById(d.deviceId);
@@ -3763,13 +3777,57 @@ public class MainActivity extends Activity {
             boxBound[i] = boundOk;
             boxChecked[i] = boundOk;
             legChecked[i] = boundOk && (!d.legadoRunning || autoStopRunningLegado);
+            if (boundOk && d.legadoRunning) {
+                hasRunningLegado = true;
+            }
         }
+
         final SelfUpdateCheckResult[] latestCheck = new SelfUpdateCheckResult[1];
+        final boolean[] boxChecking = new boolean[]{!onlineList.isEmpty()};
         final boolean[] changelogExpanded = new boolean[]{false};
         final AppUpdateCheckResult[] appCheckHolder = new AppUpdateCheckResult[]{cachedAppUpdate};
         final boolean[] appChangelogExpanded = new boolean[]{false};
+        final int[] activeTab = new int[]{0}; // 0 = LegadoBox, 1 = 开源阅读
+        final boolean[] batchRunning = new boolean[]{false};
+        final Map<String, InlineUpdateRowState> inlineBoxStates = new LinkedHashMap<>();
+        final List<DiscoveredDevice> lastFailedBoxTargets = new ArrayList<>();
 
-        final int maxScrollH = Math.min(dp(500), Math.round(getResources().getDisplayMetrics().heightPixels * 0.64f));
+        LinearLayout sheetRoot = new LinearLayout(this);
+        sheetRoot.setOrientation(LinearLayout.VERTICAL);
+
+        // ===== Unified Minimal Top Bar (Title + Subtitle + Single Global Check Button) =====
+        LinearLayout topHeader = new LinearLayout(this);
+        topHeader.setOrientation(LinearLayout.HORIZONTAL);
+        topHeader.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams thLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        thLp.bottomMargin = dp(12);
+        sheetRoot.addView(topHeader, thLp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView titleTv = new TextView(this);
+        titleTv.setText("更新中心");
+        titleTv.setTextColor(inkColor);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCol.addView(titleTv);
+
+        final TextView subtitleTv = new TextView(this);
+        subtitleTv.setText((n > 0 ? ("在线 " + n + " 台 Kindle") : "暂无在线 Kindle")
+                + (appVerTag.isEmpty() ? "" : (" · 安卓 " + appVerTag)));
+        subtitleTv.setTextColor(mutedColor);
+        subtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        subtitleTv.setPadding(0, dp(3), 0, 0);
+        titleCol.addView(subtitleTv);
+        topHeader.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView globalCheckBtn = makeSheetChipButton("检查", softBg, borderCol, inkColor, rippleCol, dp(99));
+        globalCheckBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        globalCheckBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        topHeader.addView(globalCheckBtn);
+
+        final int maxScrollH = Math.min(dp(490), Math.round(getResources().getDisplayMetrics().heightPixels * 0.62f));
         ScrollView bodyScroll = new ScrollView(this) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -3779,196 +3837,150 @@ public class MainActivity extends Activity {
         };
         bodyScroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         bodyScroll.setVerticalScrollBarEnabled(false);
+        sheetRoot.addView(bodyScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         bodyScroll.addView(body);
 
-        // ===== Section 1 (Top): LegadoBox Android App Self-Update =====
-        LinearLayout appSection = new LinearLayout(this);
-        appSection.setOrientation(LinearLayout.VERTICAL);
-        appSection.setPadding(dp(13), dp(13), dp(13), dp(12));
-        appSection.setBackground(makeRoundedBg(cardBg, borderCol, dp(16)));
-        LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(
+        // ===== 1. Compact Android App Bar =====
+        LinearLayout androidCard = new LinearLayout(this);
+        androidCard.setOrientation(LinearLayout.VERTICAL);
+        androidCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        androidCard.setBackground(makeRoundedBg(cardBg, borderCol, dp(14)));
+        LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        asLp.bottomMargin = dp(10);
-        body.addView(appSection, asLp);
+        acLp.bottomMargin = dp(10);
+        body.addView(androidCard, acLp);
 
-        LinearLayout appHead = new LinearLayout(this);
-        appHead.setOrientation(LinearLayout.HORIZONTAL);
-        appHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout androidTopRow = new LinearLayout(this);
+        androidTopRow.setOrientation(LinearLayout.HORIZONTAL);
+        androidTopRow.setGravity(Gravity.CENTER_VERTICAL);
+        androidCard.addView(androidTopRow);
 
-        TextView appTitle = new TextView(this);
-        appTitle.setText("LegadoBox 安卓端");
-        appTitle.setTextColor(inkColor);
-        appTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        appTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        appHead.addView(appTitle);
+        LinearLayout androidLeftCol = new LinearLayout(this);
+        androidLeftCol.setOrientation(LinearLayout.VERTICAL);
+        androidTopRow.addView(androidLeftCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final TextView appReleaseBadge = new TextView(this);
-        appReleaseBadge.setText("检查中…");
-        appReleaseBadge.setTextColor(mutedColor);
-        appReleaseBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        appReleaseBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        appReleaseBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
-        final GradientDrawable appRbBg = new GradientDrawable();
-        appRbBg.setColor(softBg);
-        appRbBg.setCornerRadius(dp(99));
-        appReleaseBadge.setBackground(appRbBg);
-        LinearLayout.LayoutParams arbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        arbLp.setMarginStart(dp(6));
-        appHead.addView(appReleaseBadge, arbLp);
-
-        appHead.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        final TextView appRecheckBtn = makeSheetChipButton("重检", softBg, 0, mutedColor, rippleCol, dp(99));
-        appRecheckBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        appRecheckBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
-        appHead.addView(appRecheckBtn);
-        appSection.addView(appHead);
+        final TextView appHeadline = new TextView(this);
+        appHeadline.setTextColor(inkColor);
+        appHeadline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        appHeadline.setTypeface(Typeface.DEFAULT_BOLD);
+        androidLeftCol.addView(appHeadline);
 
         final TextView appChangelogToggle = new TextView(this);
         appChangelogToggle.setText("更新日志 ▾");
         appChangelogToggle.setTextColor(infoColor);
         appChangelogToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         appChangelogToggle.setTypeface(Typeface.DEFAULT_BOLD);
-        appChangelogToggle.setPadding(0, dp(6), dp(8), dp(2));
+        appChangelogToggle.setPadding(0, dp(3), dp(8), 0);
         appChangelogToggle.setVisibility(View.GONE);
-        appSection.addView(appChangelogToggle);
+        androidLeftCol.addView(appChangelogToggle);
+
+        final TextView appStatusPill = new TextView(this);
+        appStatusPill.setTextColor(mutedColor);
+        appStatusPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        appStatusPill.setTypeface(Typeface.DEFAULT_BOLD);
+        appStatusPill.setPadding(dp(8), dp(3), dp(8), dp(3));
+        final GradientDrawable appPillBg = new GradientDrawable();
+        appPillBg.setColor(softBg);
+        appPillBg.setCornerRadius(dp(99));
+        appStatusPill.setBackground(appPillBg);
+        androidTopRow.addView(appStatusPill);
+
+        final FrameLayout appActionPill = new FrameLayout(this);
+        appActionPill.setBackground(makeRippleRoundedBg(priBg, 0, dark ? 0x26111827 : 0x33FFFFFF, dp(99)));
+        appActionPill.setClipToOutline(true);
+        appActionPill.setVisibility(View.GONE);
+        LinearLayout.LayoutParams aapLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(30));
+        aapLp.setMarginStart(dp(8));
+        androidTopRow.addView(appActionPill, aapLp);
+
+        final View appProgressFill = new View(this);
+        appProgressFill.setBackgroundColor(okColor);
+        appProgressFill.setAlpha(0.32f);
+        appActionPill.addView(appProgressFill, new FrameLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START));
+
+        final TextView appActionText = new TextView(this);
+        appActionText.setText("更新");
+        appActionText.setTextColor(priFg);
+        appActionText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        appActionText.setTypeface(Typeface.DEFAULT_BOLD);
+        appActionText.setGravity(Gravity.CENTER);
+        appActionText.setMinWidth(dp(64));
+        appActionText.setPadding(dp(12), 0, dp(12), 0);
+        appActionPill.addView(appActionText, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         final TextView appChangelogBody = new TextView(this);
         appChangelogBody.setTextColor(mutedColor);
-        appChangelogBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        appChangelogBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         appChangelogBody.setLineSpacing(dp(3), 1.0f);
         appChangelogBody.setMovementMethod(LinkMovementMethod.getInstance());
-        appChangelogBody.setPadding(dp(11), dp(9), dp(11), dp(9));
+        appChangelogBody.setPadding(dp(10), dp(8), dp(10), dp(8));
         appChangelogBody.setBackground(makeRoundedBg(rowBg, borderCol, dp(10)));
         appChangelogBody.setVisibility(View.GONE);
         LinearLayout.LayoutParams acbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        acbLp.topMargin = dp(4);
-        appSection.addView(appChangelogBody, acbLp);
+        acbLp.topMargin = dp(8);
+        androidCard.addView(appChangelogBody, acbLp);
 
         appChangelogToggle.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 appChangelogExpanded[0] = !appChangelogExpanded[0];
                 appChangelogBody.setVisibility(appChangelogExpanded[0] ? View.VISIBLE : View.GONE);
-                appChangelogToggle.setText(appChangelogExpanded[0] ? "更新日志 ▴" : "更新日志 ▾");
+                appChangelogToggle.setText(appChangelogExpanded[0] ? "收起日志 ▴" : "更新日志 ▾");
             }
         });
 
-        LinearLayout appRow = new LinearLayout(this);
-        appRow.setOrientation(LinearLayout.HORIZONTAL);
-        appRow.setGravity(Gravity.CENTER_VERTICAL);
-        appRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        appRow.setBackground(makeRoundedBg(rowBg, borderCol, dp(11)));
-        LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        arLp.topMargin = dp(10);
-        appSection.addView(appRow, arLp);
-
-        LinearLayout appInfoCol = new LinearLayout(this);
-        appInfoCol.setOrientation(LinearLayout.VERTICAL);
-        TextView appDevLabel = new TextView(this);
-        appDevLabel.setText("当前设备");
-        appDevLabel.setTextColor(inkColor);
-        appDevLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        appDevLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        appInfoCol.addView(appDevLabel);
-
-        final TextView appVerMeta = new TextView(this);
-        appVerMeta.setText(appVerTag.isEmpty() ? "正在检测…" : appVerTag);
-        appVerMeta.setTextColor(mutedColor);
-        appVerMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        appInfoCol.addView(appVerMeta);
-        appRow.addView(appInfoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView appRowChip = new TextView(this);
-        appRowChip.setText("检查中");
-        appRowChip.setTextColor(mutedColor);
-        appRowChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        appRowChip.setTypeface(Typeface.DEFAULT_BOLD);
-        appRowChip.setPadding(dp(7), dp(2), dp(7), dp(2));
-        final GradientDrawable appRowChipBg = new GradientDrawable();
-        appRowChipBg.setColor(softBg);
-        appRowChipBg.setCornerRadius(dp(99));
-        appRowChip.setBackground(appRowChipBg);
-        appRow.addView(appRowChip);
-
-        // Inline progress primary button for Android self-update
-        final FrameLayout appActionWrap = new FrameLayout(this);
-        appActionWrap.setBackground(makeRippleRoundedBg(priBg, 0, dark ? 0x26111827 : 0x33FFFFFF, dp(12)));
-        appActionWrap.setClipToOutline(true);
-        LinearLayout.LayoutParams aaLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        aaLp.topMargin = dp(10);
-        appSection.addView(appActionWrap, aaLp);
-
-        final View appProgressFill = new View(this);
-        appProgressFill.setBackgroundColor(okColor);
-        appProgressFill.setAlpha(0.28f);
-        FrameLayout.LayoutParams pfLp = new FrameLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.START);
-        appActionWrap.addView(appProgressFill, pfLp);
-
-        final TextView appActionText = new TextView(this);
-        appActionText.setText("正在检查更新…");
-        appActionText.setTextColor(priFg);
-        appActionText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        appActionText.setTypeface(Typeface.DEFAULT_BOLD);
-        appActionText.setGravity(Gravity.CENTER);
-        appActionWrap.addView(appActionText, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final Runnable refreshGlobalCheckBtn = new Runnable() {
+            @Override
+            public void run() {
+                boolean busy = appUpdateCheckInFlight.get() || boxChecking[0];
+                globalCheckBtn.setText(busy ? "检查中…" : "检查");
+                globalCheckBtn.setEnabled(!busy);
+                globalCheckBtn.setAlpha(busy ? 0.55f : 1f);
+            }
+        };
 
         final Runnable refreshAppCardState = new Runnable() {
             @Override
             public void run() {
+                refreshGlobalCheckBtn.run();
                 AppUpdateCheckResult res = appCheckHolder[0];
+                String curLabel = appVerTag.isEmpty() ? "当前版" : appVerTag;
                 if (res == null) {
-                    appReleaseBadge.setText("检查中…");
-                    appReleaseBadge.setTextColor(mutedColor);
-                    appRbBg.setColor(softBg);
-                    appRowChip.setText("检查中");
-                    appRowChip.setTextColor(mutedColor);
-                    appRowChipBg.setColor(softBg);
-                    appVerMeta.setText(appVerTag.isEmpty() ? "正在检测…" : appVerTag);
+                    appHeadline.setText("安卓端 " + curLabel);
+                    appStatusPill.setText("检查中…");
+                    appStatusPill.setTextColor(mutedColor);
+                    appPillBg.setColor(softBg);
+                    appStatusPill.setVisibility(View.VISIBLE);
+                    appActionPill.setVisibility(View.GONE);
                     appChangelogToggle.setVisibility(View.GONE);
                     appChangelogBody.setVisibility(View.GONE);
-                    if (!appApkDownloadInFlight.get()) {
-                        appActionText.setText("正在检查更新…");
-                        appActionWrap.setEnabled(false);
-                        appActionWrap.setAlpha(0.45f);
-                    }
                     return;
                 }
                 if (!res.ok) {
-                    appReleaseBadge.setText("检查失败");
-                    appReleaseBadge.setTextColor(warnColor);
-                    appRbBg.setColor(warnSoft);
-                    appRowChip.setText("失败");
-                    appRowChip.setTextColor(warnColor);
-                    appRowChipBg.setColor(warnSoft);
-                    appVerMeta.setText(res.message.isEmpty() ? "无法连接更新源" : res.message);
+                    appHeadline.setText("安卓端 " + curLabel);
+                    appStatusPill.setText("检查失败");
+                    appStatusPill.setTextColor(warnColor);
+                    appPillBg.setColor(warnSoft);
+                    appStatusPill.setVisibility(View.VISIBLE);
+                    appActionPill.setVisibility(View.GONE);
                     appChangelogToggle.setVisibility(View.GONE);
                     appChangelogBody.setVisibility(View.GONE);
-                    if (!appApkDownloadInFlight.get()) {
-                        appActionText.setText("点击右上角「重检」重试");
-                        appActionWrap.setEnabled(false);
-                        appActionWrap.setAlpha(0.45f);
-                    }
                     return;
                 }
                 if (res.hasUpdate) {
                     String latestTag = DeviceModels.formatVersionTag(res.latestVersion);
-                    appReleaseBadge.setText("最新 " + latestTag);
-                    appReleaseBadge.setTextColor(okColor);
-                    appRbBg.setColor(okSoft);
-                    appRowChip.setText("可更新");
-                    appRowChip.setTextColor(okColor);
-                    appRowChipBg.setColor(okSoft);
                     String sizeStr = res.assetSize > 0 ? (" · " + DeviceModels.formatBytes(res.assetSize)) : "";
-                    appVerMeta.setText((appVerTag.isEmpty() ? "当前" : appVerTag) + " → " + latestTag + sizeStr);
+                    appHeadline.setText("安卓端 " + curLabel + " → " + latestTag + sizeStr);
+                    appStatusPill.setVisibility(View.GONE);
+                    appActionPill.setVisibility(View.VISIBLE);
                     if (!res.releaseNotes.isEmpty()) {
                         appChangelogToggle.setVisibility(View.VISIBLE);
                         appChangelogBody.setText(MarkdownRenderer.render(
@@ -3979,37 +3991,29 @@ public class MainActivity extends Activity {
                                 infoColor,
                                 softBg
                         ));
+                        appChangelogBody.setVisibility(appChangelogExpanded[0] ? View.VISIBLE : View.GONE);
                     } else {
                         appChangelogToggle.setVisibility(View.GONE);
                         appChangelogBody.setVisibility(View.GONE);
                     }
                     if (!appApkDownloadInFlight.get()) {
                         File cachedApk = AppSelfUpdateManager.findVerifiedCachedApk(MainActivity.this, res);
-                        appActionText.setText(cachedApk != null ? ("继续安装 " + latestTag) : ("下载并安装 " + latestTag));
-                        appActionWrap.setEnabled(true);
-                        appActionWrap.setAlpha(1f);
+                        appActionText.setText(cachedApk != null ? "安装" : "更新");
+                        appActionPill.setEnabled(true);
+                        appActionPill.setAlpha(1f);
                         ViewGroup.LayoutParams lp = appProgressFill.getLayoutParams();
                         lp.width = 0;
                         appProgressFill.setLayoutParams(lp);
                     }
                 } else {
-                    appReleaseBadge.setText("已是最新");
-                    appReleaseBadge.setTextColor(mutedColor);
-                    appRbBg.setColor(softBg);
-                    appRowChip.setText("已是最新");
-                    appRowChip.setTextColor(mutedColor);
-                    appRowChipBg.setColor(softBg);
-                    appVerMeta.setText((appVerTag.isEmpty() ? "当前版本" : appVerTag) + " · 无需更新");
+                    appHeadline.setText("安卓端 " + curLabel);
+                    appStatusPill.setText("已是最新");
+                    appStatusPill.setTextColor(mutedColor);
+                    appPillBg.setColor(softBg);
+                    appStatusPill.setVisibility(View.VISIBLE);
+                    appActionPill.setVisibility(View.GONE);
                     appChangelogToggle.setVisibility(View.GONE);
                     appChangelogBody.setVisibility(View.GONE);
-                    if (!appApkDownloadInFlight.get()) {
-                        appActionText.setText("当前已是最新版本");
-                        appActionWrap.setEnabled(false);
-                        appActionWrap.setAlpha(0.45f);
-                        ViewGroup.LayoutParams lp = appProgressFill.getLayoutParams();
-                        lp.width = 0;
-                        appProgressFill.setLayoutParams(lp);
-                    }
                 }
             }
         };
@@ -4020,8 +4024,6 @@ public class MainActivity extends Activity {
                 if (appUpdateCheckInFlight.get()) return;
                 appUpdateCheckInFlight.set(true);
                 appCheckHolder[0] = null;
-                appRecheckBtn.setEnabled(false);
-                appRecheckBtn.setAlpha(0.5f);
                 refreshAppCardState.run();
                 bgExecutor.submit(new Runnable() {
                     @Override
@@ -4039,9 +4041,7 @@ public class MainActivity extends Activity {
                             @Override
                             public void run() {
                                 updateHubUpdateDotVisibility();
-                                if (!modalOpen) return;
-                                appRecheckBtn.setEnabled(true);
-                                appRecheckBtn.setAlpha(1f);
+                                if (!modalOpen || updateSheetSessionSeq != sessionId) return;
                                 appCheckHolder[0] = res;
                                 refreshAppCardState.run();
                             }
@@ -4051,18 +4051,7 @@ public class MainActivity extends Activity {
             }
         };
 
-        appRecheckBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (appApkDownloadInFlight.get()) {
-                    toastWarn("正在下载安装包，请稍候");
-                    return;
-                }
-                triggerAppReleaseCheck.run();
-            }
-        });
-
-        appActionWrap.setOnClickListener(new View.OnClickListener() {
+        appActionPill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 final AppUpdateCheckResult chk = appCheckHolder[0];
@@ -4074,8 +4063,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 appApkDownloadInFlight.set(true);
-                appActionWrap.setEnabled(false);
-                appActionText.setText("正在连接加速源…");
+                appActionPill.setEnabled(false);
+                appActionText.setText("连接中");
                 bgExecutor.submit(new Runnable() {
                     @Override
                     public void run() {
@@ -4089,22 +4078,14 @@ public class MainActivity extends Activity {
                                             runOnUiThread(new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    if (!modalOpen) return;
-                                                    int btnW = appActionWrap.getWidth();
+                                                    if (!modalOpen || updateSheetSessionSeq != sessionId) return;
+                                                    int btnW = appActionPill.getWidth();
                                                     if (btnW > 0) {
                                                         ViewGroup.LayoutParams lp = appProgressFill.getLayoutParams();
                                                         lp.width = Math.round(btnW * (Math.max(0, Math.min(100, percent)) / 100f));
                                                         appProgressFill.setLayoutParams(lp);
                                                     }
-                                                    if (percent >= 100) {
-                                                        appActionText.setText("正在校验安装包…");
-                                                    } else if (totalBytes > 0L) {
-                                                        appActionText.setText("正在下载… " + percent + "% ("
-                                                                + DeviceModels.formatBytes(downloadedBytes) + " / "
-                                                                + DeviceModels.formatBytes(totalBytes) + ")");
-                                                    } else {
-                                                        appActionText.setText("正在下载… " + DeviceModels.formatBytes(downloadedBytes));
-                                                    }
+                                                    appActionText.setText(percent >= 100 ? "校验中" : (percent + "%"));
                                                 }
                                             });
                                         }
@@ -4114,7 +4095,7 @@ public class MainActivity extends Activity {
                                 @Override
                                 public void run() {
                                     appApkDownloadInFlight.set(false);
-                                    if (modalOpen) {
+                                    if (modalOpen && updateSheetSessionSeq == sessionId) {
                                         refreshAppCardState.run();
                                     }
                                     launchApkInstaller(apk);
@@ -4125,7 +4106,7 @@ public class MainActivity extends Activity {
                                 @Override
                                 public void run() {
                                     appApkDownloadInFlight.set(false);
-                                    if (modalOpen) {
+                                    if (modalOpen && updateSheetSessionSeq == sessionId) {
                                         refreshAppCardState.run();
                                     }
                                     toastErr("下载失败：" + e.getMessage());
@@ -4141,21 +4122,40 @@ public class MainActivity extends Activity {
 
         if (onlineList.isEmpty()) {
             LinearLayout emptyNotice = new LinearLayout(this);
-            emptyNotice.setOrientation(LinearLayout.HORIZONTAL);
-            emptyNotice.setGravity(Gravity.CENTER_VERTICAL);
-            emptyNotice.setPadding(dp(13), dp(12), dp(13), dp(12));
-            emptyNotice.setBackground(makeRoundedBg(cardBg, borderCol, dp(16)));
+            emptyNotice.setOrientation(LinearLayout.VERTICAL);
+            emptyNotice.setGravity(Gravity.CENTER);
+            emptyNotice.setPadding(dp(14), dp(18), dp(14), dp(18));
+            emptyNotice.setBackground(makeRoundedBg(cardBg, borderCol, dp(14)));
+            TextView emptyTitle = new TextView(this);
+            emptyTitle.setText("暂无在线 Kindle");
+            emptyTitle.setTextColor(inkColor);
+            emptyTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            emptyTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            emptyNotice.addView(emptyTitle);
+
             TextView emptyTv = new TextView(this);
-            emptyTv.setText("当前无在线 Kindle，连接同一 Wi-Fi 后可在此批量更新 Kindle 端");
+            emptyTv.setText("连接同一 Wi-Fi 后可在此批量更新 Kindle 端");
             emptyTv.setTextColor(mutedColor);
-            emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            emptyTv.setPadding(0, dp(4), 0, 0);
             emptyNotice.addView(emptyTv);
             body.addView(emptyNotice);
 
+            globalCheckBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (appApkDownloadInFlight.get()) {
+                        toastWarn("正在下载安装包，请稍候");
+                        return;
+                    }
+                    triggerAppReleaseCheck.run();
+                }
+            });
+
             showModernModalSheet(
-                    "更新中心",
-                    "暂无在线 Kindle" + (appVerTag.isEmpty() ? "" : (" · 安卓端 " + appVerTag)),
-                    bodyScroll,
+                    null,
+                    null,
+                    sheetRoot,
                     null,
                     false,
                     null,
@@ -4175,183 +4175,125 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // ===== Section 2: LegadoBox Kindle (Online + Hidden Local Link) =====
-        LinearLayout boxSection = new LinearLayout(this);
-        boxSection.setOrientation(LinearLayout.VERTICAL);
-        boxSection.setPadding(dp(13), dp(13), dp(13), dp(12));
-        boxSection.setBackground(makeRoundedBg(cardBg, borderCol, dp(16)));
-        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
+        // ===== 2. Segmented Tab Bar (LegadoBox | 开源阅读) =====
+        LinearLayout tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setPadding(dp(3), dp(3), dp(3), dp(3));
+        tabBar.setBackground(makeRoundedBg(cardBg, borderCol, dp(12)));
+        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bsLp.bottomMargin = dp(10);
-        body.addView(boxSection, bsLp);
+        tbLp.bottomMargin = dp(10);
+        body.addView(tabBar, tbLp);
 
-        LinearLayout boxHead = new LinearLayout(this);
-        boxHead.setOrientation(LinearLayout.HORIZONTAL);
-        boxHead.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView tabBoxBtn = new TextView(this);
+        tabBoxBtn.setText("LegadoBox");
+        tabBoxBtn.setGravity(Gravity.CENTER);
+        tabBoxBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tabBoxBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        tabBoxBtn.setPadding(dp(8), dp(7), dp(8), dp(7));
+        tabBar.addView(tabBoxBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView boxTitle = new TextView(this);
-        boxTitle.setText("LegadoBox Kindle");
-        boxTitle.setTextColor(inkColor);
-        boxTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        boxTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        boxHead.addView(boxTitle);
+        final TextView tabLegBtn = new TextView(this);
+        tabLegBtn.setText("开源阅读");
+        tabLegBtn.setGravity(Gravity.CENTER);
+        tabLegBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tabLegBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        tabLegBtn.setPadding(dp(8), dp(7), dp(8), dp(7));
+        tabBar.addView(tabLegBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final TextView releaseBadge = new TextView(this);
-        releaseBadge.setText("检查更新…");
-        releaseBadge.setTextColor(mutedColor);
-        releaseBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        releaseBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        releaseBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
-        final GradientDrawable rbBg = new GradientDrawable();
-        rbBg.setColor(softBg);
-        rbBg.setCornerRadius(dp(99));
-        releaseBadge.setBackground(rbBg);
-        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+        // ===== 3. Shared Kindle Card Panel =====
+        LinearLayout kindlePanel = new LinearLayout(this);
+        kindlePanel.setOrientation(LinearLayout.VERTICAL);
+        kindlePanel.setPadding(dp(12), dp(12), dp(12), dp(12));
+        kindlePanel.setBackground(makeRoundedBg(cardBg, borderCol, dp(14)));
+        body.addView(kindlePanel);
+
+        // Box summary row (Tab 0 only)
+        final LinearLayout boxMetaWrap = new LinearLayout(this);
+        boxMetaWrap.setOrientation(LinearLayout.VERTICAL);
+        kindlePanel.addView(boxMetaWrap);
+
+        LinearLayout boxSummaryRow = new LinearLayout(this);
+        boxSummaryRow.setOrientation(LinearLayout.HORIZONTAL);
+        boxSummaryRow.setGravity(Gravity.CENTER_VERTICAL);
+        boxMetaWrap.addView(boxSummaryRow);
+
+        final TextView boxLatestLabel = new TextView(this);
+        boxLatestLabel.setText("正在检查版本…");
+        boxLatestLabel.setTextColor(mutedColor);
+        boxLatestLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        boxLatestLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        boxSummaryRow.addView(boxLatestLabel);
+
+        final TextView boxSummaryBadge = new TextView(this);
+        boxSummaryBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        boxSummaryBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        boxSummaryBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        final GradientDrawable boxSummaryBadgeBg = new GradientDrawable();
+        boxSummaryBadgeBg.setCornerRadius(dp(99));
+        boxSummaryBadge.setBackground(boxSummaryBadgeBg);
+        boxSummaryBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams bsbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rbLp.setMarginStart(dp(6));
-        boxHead.addView(releaseBadge, rbLp);
+        bsbLp.setMarginStart(dp(6));
+        boxSummaryRow.addView(boxSummaryBadge, bsbLp);
 
-        boxHead.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        final TextView boxRecheckBtn = makeSheetChipButton("重检", softBg, 0, mutedColor, rippleCol, dp(99));
-        boxRecheckBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        boxRecheckBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
-        boxHead.addView(boxRecheckBtn);
-        boxSection.addView(boxHead);
+        boxSummaryRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
         final TextView changelogToggle = new TextView(this);
-        changelogToggle.setText("更新日志 ▾");
+        changelogToggle.setText("日志 ▾");
         changelogToggle.setTextColor(infoColor);
         changelogToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         changelogToggle.setTypeface(Typeface.DEFAULT_BOLD);
-        changelogToggle.setPadding(0, dp(6), dp(8), dp(2));
+        changelogToggle.setPadding(dp(6), dp(2), 0, dp(2));
         changelogToggle.setVisibility(View.GONE);
-        boxSection.addView(changelogToggle);
+        boxSummaryRow.addView(changelogToggle);
 
         final TextView changelogBody = new TextView(this);
         changelogBody.setTextColor(mutedColor);
-        changelogBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        changelogBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         changelogBody.setLineSpacing(dp(3), 1.0f);
         changelogBody.setMovementMethod(LinkMovementMethod.getInstance());
-        changelogBody.setPadding(dp(11), dp(9), dp(11), dp(9));
+        changelogBody.setPadding(dp(10), dp(8), dp(10), dp(8));
         changelogBody.setBackground(makeRoundedBg(rowBg, borderCol, dp(10)));
         changelogBody.setVisibility(View.GONE);
         LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cbLp.topMargin = dp(4);
-        boxSection.addView(changelogBody, cbLp);
+        cbLp.topMargin = dp(8);
+        boxMetaWrap.addView(changelogBody, cbLp);
 
         changelogToggle.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 changelogExpanded[0] = !changelogExpanded[0];
                 changelogBody.setVisibility(changelogExpanded[0] ? View.VISIBLE : View.GONE);
-                changelogToggle.setText(changelogExpanded[0] ? "更新日志 ▴" : "更新日志 ▾");
+                changelogToggle.setText(changelogExpanded[0] ? "收起 ▴" : "日志 ▾");
             }
         });
 
-        LinearLayout boxSelectToolbar = new LinearLayout(this);
-        boxSelectToolbar.setOrientation(LinearLayout.HORIZONTAL);
-        boxSelectToolbar.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams bstLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bstLp.topMargin = dp(10);
-        boxSelectToolbar.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
-
-        final TextView boxSelectCount = new TextView(this);
-        boxSelectCount.setTextColor(mutedColor);
-        boxSelectCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        boxSelectToolbar.addView(boxSelectCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView boxAllBtn = new TextView(this);
-        boxAllBtn.setText("取消全选");
-        boxAllBtn.setTextColor(infoColor);
-        boxAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        boxAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        boxAllBtn.setPadding(dp(6), dp(2), dp(2), dp(2));
-        boxSelectToolbar.addView(boxAllBtn);
-        boxSection.addView(boxSelectToolbar, bstLp);
-
-        final LinearLayout boxRowsWrap = new LinearLayout(this);
-        boxRowsWrap.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        brLp.topMargin = n > 1 ? dp(6) : dp(10);
-        boxSection.addView(boxRowsWrap, brLp);
-
-        final TextView boxOnlineBtn = makeSheetChipButton("在线更新", priBg, 0, priFg,
-                dark ? 0x26111827 : 0x33FFFFFF, dp(12));
-        boxOnlineBtn.setGravity(Gravity.CENTER);
-        boxOnlineBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        LinearLayout.LayoutParams boLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        boLp.topMargin = dp(10);
-        boxSection.addView(boxOnlineBtn, boLp);
-
-        final TextView boxLocalLink = new TextView(this);
-        boxLocalLink.setText("使用本地安装包更新");
-        boxLocalLink.setTextColor(mutedColor);
-        boxLocalLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        boxLocalLink.setGravity(Gravity.CENTER);
-        boxLocalLink.setPadding(dp(8), dp(9), dp(8), dp(2));
-        boxSection.addView(boxLocalLink);
-
-        // ===== Section 3: kindle-legado (Manual Only + Auto-stop Switch) =====
-        LinearLayout legSection = new LinearLayout(this);
-        legSection.setOrientation(LinearLayout.VERTICAL);
-        legSection.setPadding(dp(13), dp(13), dp(13), dp(13));
-        legSection.setBackground(makeRoundedBg(cardBg, borderCol, dp(16)));
-        body.addView(legSection);
-
-        LinearLayout legHead = new LinearLayout(this);
-        legHead.setOrientation(LinearLayout.HORIZONTAL);
-        legHead.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView legTitle = new TextView(this);
-        legTitle.setText("开源阅读");
-        legTitle.setTextColor(inkColor);
-        legTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        legTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        legHead.addView(legTitle);
-
-        TextView legOnlyTag = new TextView(this);
-        legOnlyTag.setText("仅本地包");
-        legOnlyTag.setTextColor(mutedColor);
-        legOnlyTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        legOnlyTag.setPadding(dp(7), dp(2), dp(7), dp(2));
-        GradientDrawable loBg = new GradientDrawable();
-        loBg.setColor(softBg);
-        loBg.setCornerRadius(dp(99));
-        legOnlyTag.setBackground(loBg);
-        LinearLayout.LayoutParams loLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        loLp.setMarginStart(dp(6));
-        legHead.addView(legOnlyTag, loLp);
-        legSection.addView(legHead);
-
-        // Auto-stop running Legado switch row
-        LinearLayout stopRow = new LinearLayout(this);
+        // Conditional Auto-stop Switch Row (Tab 1 only, visible ONLY if at least 1 bound device is running Legado)
+        final LinearLayout stopRow = new LinearLayout(this);
         stopRow.setOrientation(LinearLayout.HORIZONTAL);
         stopRow.setGravity(Gravity.CENTER_VERTICAL);
-        stopRow.setPadding(dp(10), dp(9), dp(10), dp(9));
-        stopRow.setBackground(makeRippleRoundedBg(rowBg, borderCol, rippleCol, dp(12)));
+        stopRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+        stopRow.setBackground(makeRippleRoundedBg(rowBg, borderCol, rippleCol, dp(11)));
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srLp.topMargin = dp(10);
-        legSection.addView(stopRow, srLp);
+        srLp.bottomMargin = dp(8);
+        stopRow.setVisibility(View.GONE);
+        kindlePanel.addView(stopRow, srLp);
 
         LinearLayout stopTextCol = new LinearLayout(this);
         stopTextCol.setOrientation(LinearLayout.VERTICAL);
         TextView stopTitleTv = new TextView(this);
-        stopTitleTv.setText("更新前自动停止运行中的开源阅读");
+        stopTitleTv.setText("更新前自动停止阅读");
         stopTitleTv.setTextColor(inkColor);
         stopTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         stopTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
         stopTextCol.addView(stopTitleTv);
         final TextView stopHintTv = new TextView(this);
-        stopHintTv.setText(autoStopRunningLegado ? "已开启：推送前将先自动退出阅读" : "关闭时将自动跳过正在阅读的机器");
         stopHintTv.setTextColor(mutedColor);
-        stopHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        stopHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
         stopTextCol.addView(stopHintTv);
         stopRow.addView(stopTextCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -4370,263 +4312,385 @@ public class MainActivity extends Activity {
         switchTrack.addView(switchKnob, skLp);
         stopRow.addView(switchTrack, new LinearLayout.LayoutParams(dp(40), dp(22)));
 
-        LinearLayout legSelectToolbar = new LinearLayout(this);
-        legSelectToolbar.setOrientation(LinearLayout.HORIZONTAL);
-        legSelectToolbar.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lstLp = new LinearLayout.LayoutParams(
+        // Shared Select Toolbar (hidden when only 1 Kindle is online)
+        final LinearLayout selectToolbar = new LinearLayout(this);
+        selectToolbar.setOrientation(LinearLayout.HORIZONTAL);
+        selectToolbar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lstLp.topMargin = dp(10);
-        legSelectToolbar.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
+        stLp.topMargin = dp(8);
+        stLp.bottomMargin = dp(6);
+        selectToolbar.setVisibility(n > 1 ? View.VISIBLE : View.GONE);
+        kindlePanel.addView(selectToolbar, stLp);
 
-        final TextView legSelectCount = new TextView(this);
-        legSelectCount.setTextColor(mutedColor);
-        legSelectCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        legSelectToolbar.addView(legSelectCount, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView selectCountTv = new TextView(this);
+        selectCountTv.setTextColor(mutedColor);
+        selectCountTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        selectToolbar.addView(selectCountTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final TextView legAllBtn = new TextView(this);
-        legAllBtn.setText("全选");
-        legAllBtn.setTextColor(infoColor);
-        legAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        legAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        legAllBtn.setPadding(dp(6), dp(2), dp(2), dp(2));
-        legSelectToolbar.addView(legAllBtn);
-        legSection.addView(legSelectToolbar, lstLp);
+        final TextView selectAllBtn = new TextView(this);
+        selectAllBtn.setTextColor(infoColor);
+        selectAllBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        selectAllBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        selectAllBtn.setPadding(dp(6), dp(2), dp(2), dp(2));
+        selectToolbar.addView(selectAllBtn);
 
-        final LinearLayout legRowsWrap = new LinearLayout(this);
-        legRowsWrap.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams lrLp = new LinearLayout.LayoutParams(
+        // Unified Device Rows Container
+        final LinearLayout rowsWrap = new LinearLayout(this);
+        rowsWrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams rwLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lrLp.topMargin = n > 1 ? dp(6) : dp(8);
-        legSection.addView(legRowsWrap, lrLp);
+        rwLp.topMargin = n > 1 ? 0 : dp(8);
+        kindlePanel.addView(rowsWrap, rwLp);
 
-        final TextView legUpdateBtn = makeSheetChipButton("选择安装包并更新", priBg, 0, priFg,
+        // Single Primary Action Button
+        final TextView panelPrimaryBtn = makeSheetChipButton("一键更新", priBg, 0, priFg,
                 dark ? 0x26111827 : 0x33FFFFFF, dp(12));
-        legUpdateBtn.setGravity(Gravity.CENTER);
-        legUpdateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-        LinearLayout.LayoutParams luLp = new LinearLayout.LayoutParams(
+        panelPrimaryBtn.setGravity(Gravity.CENTER);
+        panelPrimaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
-        luLp.topMargin = dp(10);
-        legSection.addView(legUpdateBtn, luLp);
+        ppLp.topMargin = dp(10);
+        kindlePanel.addView(panelPrimaryBtn, ppLp);
+
+        // Subtle Secondary Link (Tab 0 only)
+        final TextView boxLocalLink = new TextView(this);
+        boxLocalLink.setText("使用本地安装包 (.zip) ›");
+        boxLocalLink.setTextColor(mutedColor);
+        boxLocalLink.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        boxLocalLink.setGravity(Gravity.CENTER);
+        boxLocalLink.setPadding(dp(8), dp(9), dp(8), dp(2));
+        kindlePanel.addView(boxLocalLink);
+
+        final boolean showCheckboxes = n > 1;
+        final boolean showStopRow = hasRunningLegado;
 
         final Runnable refreshDialogState = new Runnable() {
             @Override
             public void run() {
-                // Switch visual
-                switchTrackBg.setColor(autoStopRunningLegado ? okColor : (dark ? 0x38FFFFFF : 0x336B7280));
-                switchKnob.setTranslationX(autoStopRunningLegado ? dp(18) : 0f);
-                stopHintTv.setText(autoStopRunningLegado ? "已开启：推送前将先自动退出阅读" : "关闭时将自动跳过正在阅读的机器");
+                refreshGlobalCheckBtn.run();
+                subtitleTv.setText("在线 " + n + " 台 Kindle" + (appVerTag.isEmpty() ? "" : (" · 安卓 " + appVerTag)));
 
-                // Section 2: Box rows
-                boxRowsWrap.removeAllViews();
                 SelfUpdateCheckResult chk = latestCheck[0];
                 String targetVer = (chk != null && chk.ok) ? chk.latestVersion : "";
                 boolean hasDownload = chk != null && chk.ok && !chk.downloadUrl.isEmpty();
 
-                int boundCount = 0;
-                int checkedCount = 0;
-                int updatableCheckedCount = 0;
+                int updatableBoundCount = 0;
                 for (int i = 0; i < n; i++) {
-                    final int idx = i;
-                    final DiscoveredDevice d = onlineList.get(i);
-                    final boolean enabled = boxBound[i];
-                    if (enabled) boundCount++;
-                    if (enabled && boxChecked[i]) checkedCount++;
+                    if (boxBound[i] && !targetVer.isEmpty()
+                            && DeviceModels.compareSemver(onlineList.get(i).version, targetVer) < 0) {
+                        updatableBoundCount++;
+                    }
+                }
 
-                    String badgeText;
-                    int badgeColor;
-                    int badgeBgCol;
-                    if (!enabled) {
-                        badgeText = "未绑定";
-                        badgeColor = mutedColor;
-                        badgeBgCol = softBg;
-                    } else if (!targetVer.isEmpty() && DeviceModels.compareSemver(d.version, targetVer) < 0) {
-                        badgeText = "可更新";
-                        badgeColor = okColor;
-                        badgeBgCol = okSoft;
-                        if (boxChecked[i]) updatableCheckedCount++;
-                    } else if (!targetVer.isEmpty()) {
-                        badgeText = "已是最新";
-                        badgeColor = mutedColor;
-                        badgeBgCol = softBg;
+                // Tab styling
+                boolean isBoxTab = activeTab[0] == 0;
+                tabBoxBtn.setText(updatableBoundCount > 0 ? ("LegadoBox · " + updatableBoundCount + " 可更") : "LegadoBox");
+                tabBoxBtn.setTextColor(isBoxTab ? inkColor : mutedColor);
+                tabBoxBtn.setBackground(isBoxTab ? makeRoundedBg(rowBg, borderCol, dp(9)) : null);
+                tabLegBtn.setTextColor(!isBoxTab ? inkColor : mutedColor);
+                tabLegBtn.setBackground(!isBoxTab ? makeRoundedBg(rowBg, borderCol, dp(9)) : null);
+
+                rowsWrap.removeAllViews();
+
+                if (isBoxTab) {
+                    boxMetaWrap.setVisibility(View.VISIBLE);
+                    stopRow.setVisibility(View.GONE);
+                    boxLocalLink.setVisibility(View.VISIBLE);
+
+                    if (boxChecking[0]) {
+                        boxLatestLabel.setText("正在检查版本…");
+                        boxLatestLabel.setTextColor(mutedColor);
+                        boxSummaryBadge.setVisibility(View.GONE);
+                    } else if (chk != null && chk.ok && !chk.latestVersion.isEmpty()) {
+                        boxLatestLabel.setText("最新 " + DeviceModels.formatVersionTag(chk.latestVersion));
+                        boxLatestLabel.setTextColor(inkColor);
+                        if (updatableBoundCount == 0) {
+                            boxSummaryBadge.setText("均已最新");
+                            boxSummaryBadge.setTextColor(mutedColor);
+                            boxSummaryBadgeBg.setColor(softBg);
+                            boxSummaryBadge.setVisibility(View.VISIBLE);
+                        } else {
+                            boxSummaryBadge.setVisibility(View.GONE);
+                        }
                     } else {
-                        badgeText = "就绪";
-                        badgeColor = okColor;
-                        badgeBgCol = okSoft;
+                        boxLatestLabel.setText("版本检查失败");
+                        boxLatestLabel.setTextColor(warnColor);
+                        boxSummaryBadge.setVisibility(View.GONE);
                     }
 
-                    String verLabel = DeviceModels.formatVersionTag(d.version);
-                    View row = makeUpdateChecklistRow(
-                            d.displayName(),
-                            verLabel,
-                            boxChecked[i] && enabled,
-                            enabled,
-                            badgeText,
-                            badgeColor,
-                            badgeBgCol,
-                            rowBg,
-                            borderCol,
-                            inkColor,
-                            mutedColor,
-                            priBg,
-                            priFg,
-                            new View.OnClickListener() {
-                                @Override
-                                public void onClick(View v) {
-                                    if (!enabled) {
-                                        toastWarn("请先点击该设备卡片完成绑定");
-                                        return;
-                                    }
-                                    boxChecked[idx] = !boxChecked[idx];
-                                    run();
-                                }
+                    int boundCount = 0;
+                    int checkedCount = 0;
+                    int updatableCheckedCount = 0;
+                    for (int i = 0; i < n; i++) {
+                        final int idx = i;
+                        final DiscoveredDevice d = onlineList.get(i);
+                        final boolean enabled = boxBound[i];
+                        final boolean effectiveChecked = showCheckboxes ? boxChecked[i] : enabled;
+                        if (enabled) boundCount++;
+                        if (enabled && effectiveChecked) checkedCount++;
+
+                        InlineUpdateRowState inlineSt = inlineBoxStates.get(d.deviceId);
+                        String badgeText;
+                        int badgeColor;
+                        int badgeBgCol;
+                        String subErr = "";
+
+                        if (inlineSt != null) {
+                            badgeText = inlineSt.badgeText;
+                            if (inlineSt.failed) {
+                                badgeColor = errColor;
+                                badgeBgCol = errSoft;
+                                subErr = inlineSt.detailText;
+                            } else if (inlineSt.done) {
+                                badgeColor = okColor;
+                                badgeBgCol = okSoft;
+                            } else {
+                                badgeColor = infoColor;
+                                badgeBgCol = infoSoft;
                             }
-                    );
-                    if (i == n - 1 && row.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                        ((LinearLayout.LayoutParams) row.getLayoutParams()).bottomMargin = 0;
+                        } else if (!enabled) {
+                            badgeText = "未绑定";
+                            badgeColor = mutedColor;
+                            badgeBgCol = softBg;
+                        } else if (!targetVer.isEmpty() && DeviceModels.compareSemver(d.version, targetVer) < 0) {
+                            badgeText = "可更新";
+                            badgeColor = okColor;
+                            badgeBgCol = okSoft;
+                            if (effectiveChecked) updatableCheckedCount++;
+                        } else if (!targetVer.isEmpty()) {
+                            badgeText = "已最新";
+                            badgeColor = mutedColor;
+                            badgeBgCol = softBg;
+                        } else {
+                            badgeText = "就绪";
+                            badgeColor = okColor;
+                            badgeBgCol = okSoft;
+                        }
+
+                        if (inlineSt == null && enabled && !targetVer.isEmpty()
+                                && DeviceModels.compareSemver(d.version, targetVer) < 0 && effectiveChecked) {
+                            // counted above
+                        }
+
+                        String verLabel = DeviceModels.formatVersionTag(d.version);
+                        View row = makeUpdateChecklistRow(
+                                d.displayName(),
+                                verLabel,
+                                showCheckboxes,
+                                effectiveChecked && enabled,
+                                enabled && !batchRunning[0],
+                                badgeText,
+                                badgeColor,
+                                badgeBgCol,
+                                subErr,
+                                errColor,
+                                rowBg,
+                                borderCol,
+                                inkColor,
+                                mutedColor,
+                                priBg,
+                                priFg,
+                                new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        if (batchRunning[0] || !showCheckboxes) return;
+                                        if (!enabled) {
+                                            toastWarn("请先点击该设备卡片完成绑定");
+                                            return;
+                                        }
+                                        boxChecked[idx] = !boxChecked[idx];
+                                        run();
+                                    }
+                                }
+                        );
+                        if (i == n - 1 && row.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                            ((LinearLayout.LayoutParams) row.getLayoutParams()).bottomMargin = 0;
+                        }
+                        rowsWrap.addView(row);
                     }
-                    boxRowsWrap.addView(row);
-                }
 
-                boolean allBoxChecked = boundCount > 0 && checkedCount == boundCount;
-                boxSelectCount.setText("选择设备 · 已选 " + checkedCount + "/" + boundCount);
-                boxAllBtn.setText(allBoxChecked ? "取消全选" : "全选");
-                boxAllBtn.setEnabled(boundCount > 0);
-                boxAllBtn.setAlpha(boundCount > 0 ? 1f : 0.45f);
+                    boolean allBoxChecked = boundCount > 0 && checkedCount == boundCount;
+                    selectToolbar.setVisibility(showCheckboxes ? View.VISIBLE : View.GONE);
+                    selectCountTv.setText("已选 " + checkedCount + "/" + boundCount + " 台");
+                    selectAllBtn.setText(allBoxChecked ? "取消全选" : "全选");
+                    selectAllBtn.setEnabled(boundCount > 0 && !batchRunning[0]);
+                    selectAllBtn.setAlpha(boundCount > 0 && !batchRunning[0] ? 1f : 0.45f);
 
-                if (hasDownload && updatableCheckedCount > 0) {
-                    boxOnlineBtn.setText("在线更新 (" + updatableCheckedCount + " 台)");
-                    boxOnlineBtn.setEnabled(true);
-                    boxOnlineBtn.setAlpha(1f);
-                } else if (hasDownload && checkedCount > 0) {
-                    boxOnlineBtn.setText("所选设备已是最新");
-                    boxOnlineBtn.setEnabled(false);
-                    boxOnlineBtn.setAlpha(0.45f);
-                } else {
-                    boxOnlineBtn.setText("在线更新" + (checkedCount > 0 ? (" (" + checkedCount + " 台)") : ""));
-                    boxOnlineBtn.setEnabled(false);
-                    boxOnlineBtn.setAlpha(0.45f);
-                }
-                boxLocalLink.setAlpha(boundCount > 0 ? 1f : 0.45f);
-
-                // Section 3: Legado rows
-                legRowsWrap.removeAllViews();
-                int legEligibleCount = 0;
-                int legSelectedCount = 0;
-                for (int i = 0; i < n; i++) {
-                    final int idx = i;
-                    final DiscoveredDevice d = onlineList.get(i);
-                    final boolean eligible = boxBound[i] && (!d.legadoRunning || autoStopRunningLegado);
-                    if (eligible) legEligibleCount++;
-                    if (eligible && legChecked[i]) legSelectedCount++;
-
-                    String badgeText;
-                    int badgeColor;
-                    int badgeBgCol;
-                    if (!boxBound[i]) {
-                        badgeText = "未绑定";
-                        badgeColor = mutedColor;
-                        badgeBgCol = softBg;
-                    } else if (d.legadoRunning) {
-                        badgeText = autoStopRunningLegado ? "将先停止" : "运行中";
-                        badgeColor = autoStopRunningLegado ? infoColor : warnColor;
-                        badgeBgCol = autoStopRunningLegado ? infoSoft : warnSoft;
+                    if (batchRunning[0]) {
+                        panelPrimaryBtn.setText("正在更新中…");
+                        panelPrimaryBtn.setEnabled(false);
+                        panelPrimaryBtn.setAlpha(0.55f);
+                    } else if (!lastFailedBoxTargets.isEmpty() && hasDownload) {
+                        panelPrimaryBtn.setText("重试失败项 (" + lastFailedBoxTargets.size() + " 台)");
+                        panelPrimaryBtn.setEnabled(true);
+                        panelPrimaryBtn.setAlpha(1f);
+                    } else if (hasDownload && updatableCheckedCount > 0) {
+                        panelPrimaryBtn.setText(showCheckboxes
+                                ? ("一键更新 (" + updatableCheckedCount + " 台)")
+                                : ("一键更新至 " + DeviceModels.formatVersionTag(targetVer)));
+                        panelPrimaryBtn.setEnabled(true);
+                        panelPrimaryBtn.setAlpha(1f);
+                    } else if (hasDownload && checkedCount > 0) {
+                        panelPrimaryBtn.setText("所选设备已是最新");
+                        panelPrimaryBtn.setEnabled(false);
+                        panelPrimaryBtn.setAlpha(0.45f);
                     } else {
-                        badgeText = "就绪";
-                        badgeColor = okColor;
-                        badgeBgCol = okSoft;
+                        panelPrimaryBtn.setText("一键更新");
+                        panelPrimaryBtn.setEnabled(false);
+                        panelPrimaryBtn.setAlpha(0.45f);
                     }
-
-                    String legLabel = DeviceModels.formatVersionTag(d.legadoVersion);
-                    if (legLabel.isEmpty()) legLabel = "未安装";
-                    View row = makeUpdateChecklistRow(
-                            d.displayName(),
-                            legLabel,
-                            legChecked[i] && eligible,
-                            eligible,
-                            badgeText,
-                            badgeColor,
-                            badgeBgCol,
-                            rowBg,
-                            borderCol,
-                            inkColor,
-                            mutedColor,
-                            priBg,
-                            priFg,
-                            new View.OnClickListener() {
-                                @Override
-                                public void onClick(View v) {
-                                    if (!boxBound[idx]) {
-                                        toastWarn("请先点击该设备卡片完成绑定");
-                                        return;
-                                    }
-                                    if (d.legadoRunning && !autoStopRunningLegado) {
-                                        toastWarn("开源阅读运行中，可开启上方「自动停止」开关");
-                                        return;
-                                    }
-                                    legChecked[idx] = !legChecked[idx];
-                                    run();
-                                }
-                            }
-                    );
-                    if (i == n - 1 && row.getLayoutParams() instanceof LinearLayout.LayoutParams) {
-                        ((LinearLayout.LayoutParams) row.getLayoutParams()).bottomMargin = 0;
-                    }
-                    legRowsWrap.addView(row);
-                }
-
-                boolean allLegChecked = legEligibleCount > 0 && legSelectedCount == legEligibleCount;
-                legSelectCount.setText("选择设备 · 已选 " + legSelectedCount + "/" + legEligibleCount);
-                legAllBtn.setText(allLegChecked ? "取消全选" : "全选");
-                legAllBtn.setEnabled(legEligibleCount > 0);
-                legAllBtn.setAlpha(legEligibleCount > 0 ? 1f : 0.45f);
-
-                if (legSelectedCount > 0) {
-                    legUpdateBtn.setText("选择安装包并更新 (" + legSelectedCount + " 台)");
-                    legUpdateBtn.setEnabled(true);
-                    legUpdateBtn.setAlpha(1f);
+                    boxLocalLink.setAlpha(boundCount > 0 && !batchRunning[0] ? 1f : 0.45f);
                 } else {
-                    legUpdateBtn.setText("请勾选要更新的设备");
-                    legUpdateBtn.setEnabled(false);
-                    legUpdateBtn.setAlpha(0.45f);
+                    boxMetaWrap.setVisibility(View.GONE);
+                    boxLocalLink.setVisibility(View.GONE);
+                    stopRow.setVisibility(showStopRow ? View.VISIBLE : View.GONE);
+                    if (showStopRow) {
+                        switchTrackBg.setColor(autoStopRunningLegado ? okColor : (dark ? 0x38FFFFFF : 0x336B7280));
+                        switchKnob.setTranslationX(autoStopRunningLegado ? dp(18) : 0f);
+                        stopHintTv.setText(autoStopRunningLegado ? "推送前将自动退出运行中的开源阅读" : "检测到设备正在阅读，开启后可一并更新");
+                    }
+
+                    int legEligibleCount = 0;
+                    int legSelectedCount = 0;
+                    for (int i = 0; i < n; i++) {
+                        final int idx = i;
+                        final DiscoveredDevice d = onlineList.get(i);
+                        final boolean eligible = boxBound[i] && (!d.legadoRunning || autoStopRunningLegado);
+                        final boolean effectiveChecked = showCheckboxes ? legChecked[i] : eligible;
+                        if (eligible) legEligibleCount++;
+                        if (eligible && effectiveChecked) legSelectedCount++;
+
+                        String badgeText;
+                        int badgeColor;
+                        int badgeBgCol;
+                        if (!boxBound[i]) {
+                            badgeText = "未绑定";
+                            badgeColor = mutedColor;
+                            badgeBgCol = softBg;
+                        } else if (d.legadoRunning) {
+                            badgeText = autoStopRunningLegado ? "将先停止" : "阅读中";
+                            badgeColor = autoStopRunningLegado ? infoColor : warnColor;
+                            badgeBgCol = autoStopRunningLegado ? infoSoft : warnSoft;
+                        } else {
+                            badgeText = "就绪";
+                            badgeColor = okColor;
+                            badgeBgCol = okSoft;
+                        }
+
+                        String legLabel = DeviceModels.formatVersionTag(d.legadoVersion);
+                        if (legLabel.isEmpty()) legLabel = "未安装";
+                        View row = makeUpdateChecklistRow(
+                                d.displayName(),
+                                legLabel,
+                                showCheckboxes,
+                                effectiveChecked && eligible,
+                                eligible,
+                                badgeText,
+                                badgeColor,
+                                badgeBgCol,
+                                "",
+                                errColor,
+                                rowBg,
+                                borderCol,
+                                inkColor,
+                                mutedColor,
+                                priBg,
+                                priFg,
+                                new View.OnClickListener() {
+                                    @Override
+                                    public void onClick(View v) {
+                                        if (!boxBound[idx]) {
+                                            toastWarn("请先点击该设备卡片完成绑定");
+                                            return;
+                                        }
+                                        if (d.legadoRunning && !autoStopRunningLegado) {
+                                            toastWarn("开源阅读运行中，可开启上方「自动停止」开关");
+                                            return;
+                                        }
+                                        if (!showCheckboxes) return;
+                                        legChecked[idx] = !legChecked[idx];
+                                        run();
+                                    }
+                                }
+                        );
+                        if (i == n - 1 && row.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                            ((LinearLayout.LayoutParams) row.getLayoutParams()).bottomMargin = 0;
+                        }
+                        rowsWrap.addView(row);
+                    }
+
+                    boolean allLegChecked = legEligibleCount > 0 && legSelectedCount == legEligibleCount;
+                    selectToolbar.setVisibility(showCheckboxes ? View.VISIBLE : View.GONE);
+                    selectCountTv.setText("可选 " + legSelectedCount + "/" + legEligibleCount + " 台");
+                    selectAllBtn.setText(allLegChecked ? "取消全选" : "全选");
+                    selectAllBtn.setEnabled(legEligibleCount > 0);
+                    selectAllBtn.setAlpha(legEligibleCount > 0 ? 1f : 0.45f);
+
+                    if (legSelectedCount > 0) {
+                        panelPrimaryBtn.setText(showCheckboxes
+                                ? ("选择本地安装包并更新 (" + legSelectedCount + " 台)")
+                                : "选择本地安装包 (.zip)");
+                        panelPrimaryBtn.setEnabled(true);
+                        panelPrimaryBtn.setAlpha(1f);
+                    } else {
+                        panelPrimaryBtn.setText("暂无可更新设备");
+                        panelPrimaryBtn.setEnabled(false);
+                        panelPrimaryBtn.setAlpha(0.45f);
+                    }
                 }
             }
         };
 
-        boxAllBtn.setOnClickListener(new View.OnClickListener() {
+        tabBoxBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                int boundTotal = 0;
-                int curChecked = 0;
-                for (int i = 0; i < n; i++) {
-                    if (boxBound[i]) {
-                        boundTotal++;
-                        if (boxChecked[i]) curChecked++;
-                    }
-                }
-                boolean next = curChecked < boundTotal;
-                for (int i = 0; i < n; i++) {
-                    if (boxBound[i]) boxChecked[i] = next;
-                }
+                if (activeTab[0] == 0) return;
+                activeTab[0] = 0;
+                refreshDialogState.run();
+            }
+        });
+        tabLegBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activeTab[0] == 1) return;
+                activeTab[0] = 1;
                 refreshDialogState.run();
             }
         });
 
-        legAllBtn.setOnClickListener(new View.OnClickListener() {
+        selectAllBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                int elTotal = 0;
-                int curChecked = 0;
-                for (int i = 0; i < n; i++) {
-                    boolean el = boxBound[i] && (!onlineList.get(i).legadoRunning || autoStopRunningLegado);
-                    if (el) {
-                        elTotal++;
-                        if (legChecked[i]) curChecked++;
+                if (activeTab[0] == 0) {
+                    if (batchRunning[0]) return;
+                    int boundTotal = 0;
+                    int curChecked = 0;
+                    for (int i = 0; i < n; i++) {
+                        if (boxBound[i]) {
+                            boundTotal++;
+                            if (boxChecked[i]) curChecked++;
+                        }
                     }
-                }
-                boolean next = curChecked < elTotal;
-                for (int i = 0; i < n; i++) {
-                    boolean el = boxBound[i] && (!onlineList.get(i).legadoRunning || autoStopRunningLegado);
-                    if (el) legChecked[i] = next;
+                    boolean next = curChecked < boundTotal;
+                    for (int i = 0; i < n; i++) {
+                        if (boxBound[i]) boxChecked[i] = next;
+                    }
+                } else {
+                    int elTotal = 0;
+                    int curChecked = 0;
+                    for (int i = 0; i < n; i++) {
+                        boolean el = boxBound[i] && (!onlineList.get(i).legadoRunning || autoStopRunningLegado);
+                        if (el) {
+                            elTotal++;
+                            if (legChecked[i]) curChecked++;
+                        }
+                    }
+                    boolean next = curChecked < elTotal;
+                    for (int i = 0; i < n; i++) {
+                        boolean el = boxBound[i] && (!onlineList.get(i).legadoRunning || autoStopRunningLegado);
+                        if (el) legChecked[i] = next;
+                    }
                 }
                 refreshDialogState.run();
             }
@@ -4646,35 +4710,68 @@ public class MainActivity extends Activity {
             }
         });
 
-        boxOnlineBtn.setOnClickListener(new View.OnClickListener() {
+        panelPrimaryBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                SelfUpdateCheckResult chk = latestCheck[0];
-                if (chk == null || !chk.ok || chk.downloadUrl.isEmpty()) return;
-                final List<DiscoveredDevice> chosen = new ArrayList<>();
-                for (int i = 0; i < n; i++) {
-                    DiscoveredDevice d = onlineList.get(i);
-                    if (boxBound[i] && boxChecked[i]
-                            && DeviceModels.compareSemver(d.version, chk.latestVersion) < 0) {
-                        chosen.add(d);
+                if (activeTab[0] == 0) {
+                    if (batchRunning[0]) return;
+                    SelfUpdateCheckResult chk = latestCheck[0];
+                    if (chk == null || !chk.ok || chk.downloadUrl.isEmpty()) return;
+                    final List<DiscoveredDevice> chosen;
+                    if (!lastFailedBoxTargets.isEmpty()) {
+                        chosen = new ArrayList<>(lastFailedBoxTargets);
+                    } else {
+                        chosen = new ArrayList<>();
+                        for (int i = 0; i < n; i++) {
+                            DiscoveredDevice d = onlineList.get(i);
+                            boolean isSelected = !showCheckboxes || boxChecked[i];
+                            if (boxBound[i] && isSelected
+                                    && DeviceModels.compareSemver(d.version, chk.latestVersion) < 0) {
+                                chosen.add(d);
+                            }
+                        }
                     }
+                    if (chosen.isEmpty()) return;
+                    executeInlineOnlineBoxBatch(
+                            sessionId,
+                            chosen,
+                            chk,
+                            batchRunning,
+                            inlineBoxStates,
+                            lastFailedBoxTargets,
+                            refreshDialogState
+                    );
+                } else {
+                    final List<DiscoveredDevice> chosen = new ArrayList<>();
+                    for (int i = 0; i < n; i++) {
+                        DiscoveredDevice d = onlineList.get(i);
+                        boolean el = boxBound[i] && (!d.legadoRunning || autoStopRunningLegado);
+                        boolean isSelected = !showCheckboxes || legChecked[i];
+                        if (el && isSelected) chosen.add(d);
+                    }
+                    if (chosen.isEmpty()) return;
+                    pendingLocalUpdateTargets = chosen;
+                    dismissModernModalSheet(new Runnable() {
+                        @Override
+                        public void run() {
+                            launchBatchZipPicker(REQ_BATCH_LEGADO_ZIP, "选择开源阅读安装包 (.zip)");
+                        }
+                    });
                 }
-                if (chosen.isEmpty()) return;
-                dismissModernModalSheet(new Runnable() {
-                    @Override
-                    public void run() {
-                        runBatchOnlineBoxUpdate(chosen, chk);
-                    }
-                });
             }
         });
 
         boxLocalLink.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (batchRunning[0]) {
+                    toastWarn("正在在线更新中，请稍候");
+                    return;
+                }
                 final List<DiscoveredDevice> chosen = new ArrayList<>();
                 for (int i = 0; i < n; i++) {
-                    if (boxBound[i] && boxChecked[i]) chosen.add(onlineList.get(i));
+                    boolean isSelected = !showCheckboxes || boxChecked[i];
+                    if (boxBound[i] && isSelected) chosen.add(onlineList.get(i));
                 }
                 if (chosen.isEmpty()) {
                     for (int i = 0; i < n; i++) {
@@ -4695,34 +4792,11 @@ public class MainActivity extends Activity {
             }
         });
 
-        legUpdateBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                final List<DiscoveredDevice> chosen = new ArrayList<>();
-                for (int i = 0; i < n; i++) {
-                    DiscoveredDevice d = onlineList.get(i);
-                    boolean el = boxBound[i] && (!d.legadoRunning || autoStopRunningLegado);
-                    if (el && legChecked[i]) chosen.add(d);
-                }
-                if (chosen.isEmpty()) return;
-                pendingLocalUpdateTargets = chosen;
-                dismissModernModalSheet(new Runnable() {
-                    @Override
-                    public void run() {
-                        launchBatchZipPicker(REQ_BATCH_LEGADO_ZIP, "选择开源阅读安装包 (.zip)");
-                    }
-                });
-            }
-        });
-
         final Runnable triggerReleaseCheck = new Runnable() {
             @Override
             public void run() {
-                releaseBadge.setText("检查中…");
-                releaseBadge.setTextColor(mutedColor);
-                rbBg.setColor(softBg);
-                boxRecheckBtn.setEnabled(false);
-                boxRecheckBtn.setAlpha(0.5f);
+                boxChecking[0] = true;
+                refreshDialogState.run();
                 bgExecutor.submit(new Runnable() {
                     @Override
                     public void run() {
@@ -4743,16 +4817,10 @@ public class MainActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                if (!modalOpen) return;
-                                boxRecheckBtn.setEnabled(true);
-                                boxRecheckBtn.setAlpha(1f);
+                                if (!modalOpen || updateSheetSessionSeq != sessionId) return;
+                                boxChecking[0] = false;
                                 latestCheck[0] = finalRes;
                                 if (finalRes != null && finalRes.ok && !finalRes.latestVersion.isEmpty()) {
-                                    String vTag = DeviceModels.formatVersionTag(finalRes.latestVersion);
-                                    releaseBadge.setText("最新 " + vTag);
-                                    releaseBadge.setTextColor(okColor);
-                                    rbBg.setColor(okSoft);
-                                    // Smart default check: check updatable bound devices
                                     boolean anyUp = false;
                                     for (int i = 0; i < n; i++) {
                                         boolean up = boxBound[i]
@@ -4775,14 +4843,11 @@ public class MainActivity extends Activity {
                                                 infoColor,
                                                 softBg
                                         ));
+                                        changelogBody.setVisibility(changelogExpanded[0] ? View.VISIBLE : View.GONE);
                                     } else {
                                         changelogToggle.setVisibility(View.GONE);
                                         changelogBody.setVisibility(View.GONE);
                                     }
-                                } else {
-                                    releaseBadge.setText("检查失败");
-                                    releaseBadge.setTextColor(warnColor);
-                                    rbBg.setColor(warnSoft);
                                 }
                                 refreshDialogState.run();
                             }
@@ -4792,18 +4857,23 @@ public class MainActivity extends Activity {
             }
         };
 
-        boxRecheckBtn.setOnClickListener(new View.OnClickListener() {
+        globalCheckBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (appApkDownloadInFlight.get() || batchRunning[0]) {
+                    toastWarn("更新进行中，请稍候");
+                    return;
+                }
+                triggerAppReleaseCheck.run();
                 triggerReleaseCheck.run();
             }
         });
 
         refreshDialogState.run();
         showModernModalSheet(
-                "更新中心",
-                "当前在线 " + onlineList.size() + " 台 Kindle" + (appVerTag.isEmpty() ? "" : (" · 安卓端 " + appVerTag)),
-                bodyScroll,
+                null,
+                null,
+                sheetRoot,
                 null,
                 false,
                 null,
@@ -4811,7 +4881,9 @@ public class MainActivity extends Activity {
                 new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        dismissModernModalSheet(null);
+                        if (modalCancelable) {
+                            dismissModernModalSheet(null);
+                        }
                     }
                 },
                 null,
@@ -4826,11 +4898,14 @@ public class MainActivity extends Activity {
     private View makeUpdateChecklistRow(
             String name,
             String verText,
+            boolean showCheckbox,
             boolean checked,
             boolean enabled,
             String badgeText,
             int badgeColor,
             int badgeBgColor,
+            String subErrorText,
+            int errColor,
             int rowBg,
             int borderCol,
             int inkColor,
@@ -4844,27 +4919,36 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(8), dp(10), dp(8));
         row.setBackground(makeRoundedBg(rowBg, borderCol, dp(11)));
-        row.setAlpha(enabled ? 1f : 0.55f);
+        row.setAlpha(enabled ? 1f : 0.62f);
         row.setOnClickListener(onClick);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(6);
         row.setLayoutParams(lp);
 
-        TextView cb = new TextView(this);
-        cb.setGravity(Gravity.CENTER);
-        cb.setText(checked ? "✓" : "");
-        cb.setTextColor(priFg);
-        cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        cb.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable cbBg = new GradientDrawable();
-        cbBg.setCornerRadius(dp(5));
-        cbBg.setColor(checked ? priBg : Color.TRANSPARENT);
-        cbBg.setStroke(dp(1), checked ? priBg : (0x44888888));
-        cb.setBackground(cbBg);
-        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-        cbLp.setMarginEnd(dp(9));
-        row.addView(cb, cbLp);
+        if (showCheckbox) {
+            TextView cb = new TextView(this);
+            cb.setGravity(Gravity.CENTER);
+            cb.setText(checked ? "✓" : "");
+            cb.setTextColor(priFg);
+            cb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            cb.setTypeface(Typeface.DEFAULT_BOLD);
+            GradientDrawable cbBg = new GradientDrawable();
+            cbBg.setCornerRadius(dp(5));
+            cbBg.setColor(checked ? priBg : Color.TRANSPARENT);
+            cbBg.setStroke(dp(1), checked ? priBg : (0x44888888));
+            cb.setBackground(cbBg);
+            LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+            cbLp.setMarginEnd(dp(9));
+            row.addView(cb, cbLp);
+        }
+
+        LinearLayout infoCol = new LinearLayout(this);
+        infoCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout nameLine = new LinearLayout(this);
+        nameLine.setOrientation(LinearLayout.HORIZONTAL);
+        nameLine.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView nameTv = new TextView(this);
         nameTv.setText(name);
@@ -4873,7 +4957,7 @@ public class MainActivity extends Activity {
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        nameLine.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (verText != null && !verText.isEmpty()) {
             TextView verTv = new TextView(this);
@@ -4881,15 +4965,27 @@ public class MainActivity extends Activity {
             verTv.setTextColor(mutedColor);
             verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             verTv.setPadding(dp(6), 0, dp(6), 0);
-            row.addView(verTv);
+            nameLine.addView(verTv);
         }
+        infoCol.addView(nameLine);
+
+        if (subErrorText != null && !subErrorText.isEmpty()) {
+            TextView errTv = new TextView(this);
+            errTv.setText(subErrorText);
+            errTv.setTextColor(errColor);
+            errTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            errTv.setPadding(0, dp(2), dp(6), 0);
+            infoCol.addView(errTv);
+        }
+
+        row.addView(infoCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView badge = new TextView(this);
         badge.setText(badgeText);
         badge.setTextColor(badgeColor);
         badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         badge.setTypeface(Typeface.DEFAULT_BOLD);
-        badge.setPadding(dp(7), dp(2), dp(7), dp(2));
+        badge.setPadding(dp(8), dp(3), dp(8), dp(3));
         GradientDrawable bBg = new GradientDrawable();
         bBg.setColor(badgeBgColor);
         bBg.setCornerRadius(dp(99));
@@ -5030,35 +5126,33 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    private void runBatchOnlineBoxUpdate(final List<DiscoveredDevice> targets, final SelfUpdateCheckResult preChecked) {
-        final List<BatchRowUi> rowUis = new ArrayList<>();
-        final View[] dlgBtns = openBatchProgressDialog(
-                "正在在线更新 Box",
-                "共 " + targets.size() + " 台设备",
-                targets,
-                rowUis
-        );
-        final TextView doneBtn = (TextView) dlgBtns[0];
-        final TextView retryBtn = (TextView) dlgBtns[1];
-
-        executeOnlineBoxBatch(targets, preChecked, rowUis, doneBtn, retryBtn);
-    }
-
-    private void executeOnlineBoxBatch(
+    private void executeInlineOnlineBoxBatch(
+            final int sessionId,
             final List<DiscoveredDevice> targets,
             final SelfUpdateCheckResult preChecked,
-            final List<BatchRowUi> rowUis,
-            final TextView doneBtn,
-            final TextView retryBtn
+            final boolean[] batchRunning,
+            final Map<String, InlineUpdateRowState> inlineStates,
+            final List<DiscoveredDevice> failedTargetsOut,
+            final Runnable refreshUi
     ) {
+        batchRunning[0] = true;
+        modalCancelable = false;
+        failedTargetsOut.clear();
+        for (DiscoveredDevice d : targets) {
+            InlineUpdateRowState st = new InlineUpdateRowState();
+            st.badgeText = "等待";
+            st.inProgress = true;
+            inlineStates.put(d.deviceId, st);
+        }
+        refreshUi.run();
+
         bgExecutor.submit(new Runnable() {
             @Override
             public void run() {
                 int updated = 0;
                 int latestCnt = 0;
                 int skipped = 0;
-                final List<DiscoveredDevice> failedList = new ArrayList<>();
-                final List<BatchRowUi> failedRowUis = new ArrayList<>();
+                final List<DiscoveredDevice> failed = new ArrayList<>();
 
                 SelfUpdateCheckResult check = preChecked;
                 if (check == null || check.downloadUrl.isEmpty()) {
@@ -5075,55 +5169,106 @@ public class MainActivity extends Activity {
                 }
 
                 if (check == null || !check.ok || check.downloadUrl.isEmpty()) {
-                    String err = (check != null && !check.error.isEmpty()) ? check.error : "未获取到可用更新包，请确认 Kindle 可访问网络";
-                    for (int i = 0; i < targets.size(); i++) {
-                        setBatchRowProgress(rowUis.get(i), 0, "失败", "✗ " + err, true, false);
-                        failedList.add(targets.get(i));
-                        failedRowUis.add(rowUis.get(i));
-                    }
-                    final SelfUpdateCheckResult finalCheck = check;
-                    finishBatchProgressDialog(doneBtn, retryBtn, 0, 0, failedList.size(), "检查失败：" + err, new Runnable() {
+                    final String err = (check != null && !check.error.isEmpty()) ? check.error : "未获取到可用更新包，请确认 Kindle 可访问网络";
+                    runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            executeOnlineBoxBatch(failedList, finalCheck, failedRowUis, doneBtn, retryBtn);
+                            for (DiscoveredDevice d : targets) {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "失败";
+                                st.detailText = err;
+                                st.failed = true;
+                                inlineStates.put(d.deviceId, st);
+                                failedTargetsOut.add(d);
+                            }
+                            batchRunning[0] = false;
+                            modalCancelable = true;
+                            if (modalOpen && updateSheetSessionSeq == sessionId) {
+                                refreshUi.run();
+                            }
+                            toastWarn("检查失败：" + err);
                         }
                     });
                     return;
                 }
 
-                final SelfUpdateCheckResult resolvedCheck = check;
                 final String dlUrl = check.downloadUrl;
                 final String sha = check.expectedSha256;
                 final String targetVer = check.latestVersion;
 
                 for (int i = 0; i < targets.size(); i++) {
                     final DiscoveredDevice dev = targets.get(i);
-                    final BatchRowUi rowUi = rowUis.get(i);
                     BoundDevice b = store.findById(dev.deviceId);
                     String tok = b != null ? b.clientToken : "";
 
                     if (dev.requirePin && tok.isEmpty()) {
-                        setBatchRowProgress(rowUi, 100, "跳过", "已跳过（未绑定）", false, false);
                         skipped++;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "未绑定";
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
                         continue;
                     }
                     if (!targetVer.isEmpty() && DeviceModels.compareSemver(dev.version, targetVer) >= 0) {
-                        String curTag = DeviceModels.formatVersionTag(dev.version);
-                        setBatchRowProgress(rowUi, 100, "最新", "已是最新" + (curTag.isEmpty() ? "" : (" " + curTag)), false, true);
                         latestCnt++;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "已最新";
+                                st.done = true;
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
                         continue;
                     }
 
-                    setBatchRowProgress(rowUi, 30, "下载中", "正在从远端下载并校验…", false, false);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            InlineUpdateRowState st = new InlineUpdateRowState();
+                            st.badgeText = "下载中…";
+                            st.inProgress = true;
+                            inlineStates.put(dev.deviceId, st);
+                            if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                        }
+                    });
+
                     ActionResult res = KindleBoxApi.triggerBoxRemoteUpdate(dev.ip, dev.port, tok, dlUrl, sha);
                     if (!res.ok) {
-                        setBatchRowProgress(rowUi, 30, "失败", "✗ " + (res.error.isEmpty() ? "更新失败" : res.error), true, false);
-                        failedList.add(dev);
-                        failedRowUis.add(rowUi);
+                        failed.add(dev);
+                        final String err = res.error.isEmpty() ? "更新失败" : res.error;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "失败";
+                                st.detailText = err;
+                                st.failed = true;
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
                         continue;
                     }
 
-                    setBatchRowProgress(rowUi, 82, "重启中", "服务重启恢复中…", false, false);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            InlineUpdateRowState st = new InlineUpdateRowState();
+                            st.badgeText = "重启中…";
+                            st.inProgress = true;
+                            inlineStates.put(dev.deviceId, st);
+                            if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                        }
+                    });
+
                     DiscoveredDevice refreshed = waitBoxRestart(dev, targetVer);
                     if (refreshed != null) {
                         synchronized (onlineMap) {
@@ -5132,23 +5277,48 @@ public class MainActivity extends Activity {
                         if (store.findById(refreshed.deviceId) != null) {
                             store.upsertDiscovered(refreshed, false);
                         }
-                        String verTag = DeviceModels.formatVersionTag(refreshed.version);
-                        setBatchRowProgress(rowUi, 100, "完成", "✓ 已更新" + (verTag.isEmpty() ? "" : ("至 " + verTag)), false, true);
-                    } else {
-                        if (!targetVer.isEmpty()) {
-                            dev.version = targetVer;
-                            if (store.findById(dev.deviceId) != null) store.upsertDiscovered(dev, false);
+                        dev.version = refreshed.version;
+                    } else if (!targetVer.isEmpty()) {
+                        dev.version = targetVer;
+                        if (store.findById(dev.deviceId) != null) {
+                            store.upsertDiscovered(dev, false);
                         }
-                        setBatchRowProgress(rowUi, 100, "完成", "✓ 已触发更新并重启", false, true);
                     }
                     updated++;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            InlineUpdateRowState st = new InlineUpdateRowState();
+                            st.badgeText = "已更新";
+                            st.done = true;
+                            inlineStates.put(dev.deviceId, st);
+                            if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                        }
+                    });
                 }
 
-                String summary = buildBatchSummary("Box 更新完成", updated, latestCnt, skipped, failedList.size());
-                finishBatchProgressDialog(doneBtn, retryBtn, updated + latestCnt, skipped, failedList.size(), summary, new Runnable() {
+                final int fUpdated = updated;
+                final int fLatest = latestCnt;
+                final int fSkipped = skipped;
+                final String summary = buildBatchSummary("Box 更新完成", updated, latestCnt, skipped, failed.size());
+                runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        executeOnlineBoxBatch(failedList, resolvedCheck, failedRowUis, doneBtn, retryBtn);
+                        failedTargetsOut.clear();
+                        failedTargetsOut.addAll(failed);
+                        batchRunning[0] = false;
+                        modalCancelable = true;
+                        if (modalOpen && updateSheetSessionSeq == sessionId) {
+                            refreshUi.run();
+                        }
+                        renderHubList();
+                        if (!failed.isEmpty()) {
+                            toastWarn(summary);
+                        } else if (fUpdated + fLatest > 0) {
+                            toastOk(summary);
+                        } else if (fSkipped > 0) {
+                            toast(summary);
+                        }
                     }
                 });
             }
@@ -6977,26 +7147,30 @@ public class MainActivity extends Activity {
         modalSheet.setBackground(sheetBg);
         modalSheet.setPadding(dp(20), dp(20), dp(20), dp(18));
 
-        TextView titleTv = new TextView(this);
-        titleTv.setText(title);
-        titleTv.setTextColor(inkColor);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        modalSheet.addView(titleTv);
+        boolean hasTitle = title != null && !title.isEmpty();
+        if (hasTitle) {
+            TextView titleTv = new TextView(this);
+            titleTv.setText(title);
+            titleTv.setTextColor(inkColor);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            modalSheet.addView(titleTv);
+        }
 
-        if (subtitle != null && !subtitle.isEmpty()) {
+        boolean hasSubtitle = subtitle != null && !subtitle.isEmpty();
+        if (hasSubtitle) {
             TextView subTv = new TextView(this);
             subTv.setText(subtitle);
             subTv.setTextColor(mutedColor);
             subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            subTv.setPadding(0, dp(6), 0, 0);
+            subTv.setPadding(0, hasTitle ? dp(6) : 0, 0, 0);
             modalSheet.addView(subTv);
         }
 
         if (bodyView != null) {
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            bLp.topMargin = dp(14);
+            bLp.topMargin = (hasTitle || hasSubtitle) ? dp(14) : 0;
             modalSheet.addView(bodyView, bLp);
         }
 

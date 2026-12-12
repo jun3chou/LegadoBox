@@ -154,23 +154,15 @@ public final class KindleShowcaseViews {
             super.onDetachedFromWindow();
         }
 
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
+        public boolean computeBodyRectInView(RectF out) {
+            if (out == null) return false;
             float w = getWidth();
             float h = getHeight();
-            if (w <= 6f || h <= 6f) return;
-
+            if (w <= 6f || h <= 6f) return false;
             Context ctx = getContext();
             Kindle3DInspectView.HardwareSpec spec = Kindle3DInspectView.resolveHardwareSpec(
                     family, modelCode, modelName, shellColorId);
-            boolean isOasis = "oasis".equals(family) || modelCode.startsWith("KO");
             boolean isScribe = "scribe".equals(family) || modelCode.startsWith("KS");
-            boolean isVoyage = "voyage".equals(family) || "KV".equals(modelCode);
-            boolean isColorsoft = "colorsoft".equals(family) || modelCode.startsWith("KC");
-            boolean isBasicRecessed = spec.recessedScreen;
-            boolean isFlushGlass = !isBasicRecessed;
-
             float padH = dp(ctx, 2.2f);
             float padTop = dp(ctx, 1.5f);
             float padBot = dp(ctx, 3.0f);
@@ -185,7 +177,59 @@ public final class KindleShowcaseViews {
             }
             float cx = padH + availW * 0.5f;
             float cy = padTop + availH * 0.5f;
-            bodyRect.set(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f);
+            out.set(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f);
+            return true;
+        }
+
+        public static boolean resolveBodyAnchorInRoot(View anchorView, View rootContainer, RectF out) {
+            if (out == null || anchorView == null || rootContainer == null) return false;
+            if (!anchorView.isAttachedToWindow() || anchorView.getWidth() <= 0 || anchorView.getHeight() <= 0
+                    || rootContainer.getWidth() <= 0 || rootContainer.getHeight() <= 0) {
+                return false;
+            }
+            int[] silLoc = new int[2];
+            int[] rootLoc = new int[2];
+            anchorView.getLocationInWindow(silLoc);
+            rootContainer.getLocationInWindow(rootLoc);
+            float dx = silLoc[0] - rootLoc[0];
+            float dy = silLoc[1] - rootLoc[1];
+            float sx = anchorView.getScaleX();
+            float sy = anchorView.getScaleY();
+            if (anchorView instanceof KindleSilhouetteView) {
+                RectF localBody = new RectF();
+                if (((KindleSilhouetteView) anchorView).computeBodyRectInView(localBody)) {
+                    out.set(
+                            dx + localBody.left * sx,
+                            dy + localBody.top * sy,
+                            dx + localBody.right * sx,
+                            dy + localBody.bottom * sy
+                    );
+                    return true;
+                }
+            }
+            out.set(
+                    dx,
+                    dy,
+                    dx + anchorView.getWidth() * sx,
+                    dy + anchorView.getHeight() * sy
+            );
+            return true;
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!computeBodyRectInView(bodyRect)) return;
+
+            Context ctx = getContext();
+            Kindle3DInspectView.HardwareSpec spec = Kindle3DInspectView.resolveHardwareSpec(
+                    family, modelCode, modelName, shellColorId);
+            boolean isOasis = "oasis".equals(family) || modelCode.startsWith("KO");
+            boolean isScribe = "scribe".equals(family) || modelCode.startsWith("KS");
+            boolean isVoyage = "voyage".equals(family) || "KV".equals(modelCode);
+            boolean isColorsoft = "colorsoft".equals(family) || modelCode.startsWith("KC");
+            boolean isBasicRecessed = spec.recessedScreen;
+            boolean isFlushGlass = !isBasicRecessed;
             float bw = bodyRect.width();
             float bh = bodyRect.height();
             float bodyRadius = Math.min(bw, bh) * spec.cornerRadiusRatio;
@@ -282,19 +326,19 @@ public final class KindleShowcaseViews {
             float scrBot = bodyRect.bottom - bh * spec.bezelBottom;
 
             if (isBasicRecessed) {
-                float wellPad = dp(ctx, 1.6f);
+                float wellPad = dp(ctx, 1.4f);
                 wellRect.set(scrLeft - wellPad, scrTop - wellPad, scrRight + wellPad, scrBot + wellPad);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(sc.well);
-                canvas.drawRoundRect(wellRect, dp(ctx, 3f), dp(ctx, 3f), paint);
+                canvas.drawRoundRect(wellRect, dp(ctx, 2.0f), dp(ctx, 2.0f), paint);
                 paint.setStyle(Paint.Style.STROKE);
                 paint.setStrokeWidth(dp(ctx, 0.7f));
                 paint.setColor(0x20FFFFFF);
-                canvas.drawRoundRect(wellRect, dp(ctx, 3f), dp(ctx, 3f), paint);
+                canvas.drawRoundRect(wellRect, dp(ctx, 2.0f), dp(ctx, 2.0f), paint);
             }
 
             screenRect.set(scrLeft, scrTop, scrRight, scrBot);
-            float scrRadius = dp(ctx, isFlushGlass ? 2.2f : 1.8f);
+            float scrRadius = dp(ctx, isFlushGlass ? 2.2f : 1.1f);
             float sw = screenRect.width();
             float sh = screenRect.height();
 
