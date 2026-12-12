@@ -25,6 +25,13 @@ import cn.legadobox.companion.net.KindleBoxApi.SelfUpdateCheckResult;
 import cn.legadobox.companion.net.KindleBoxApi.WallpaperDescriptor;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
 import cn.legadobox.companion.ui.Kindle3DInspectView;
+import cn.legadobox.companion.ui.Kindle3DInspectView.HardwareSpec;
+import cn.legadobox.companion.ui.Kindle3DInspectView.PortType;
+import cn.legadobox.companion.ui.Kindle3DInspectView.PowerLocation;
+import cn.legadobox.companion.ui.Kindle3DInspectView.RearArchitecture;
+import cn.legadobox.companion.ui.Kindle3DInspectView.RearBranding;
+import cn.legadobox.companion.ui.Kindle3DInspectView.RearFinish;
+import cn.legadobox.companion.ui.Kindle3DInspectView.RearProfile;
 import cn.legadobox.companion.ui.KindlePortalTransition;
 import cn.legadobox.companion.ui.KindlePortalTransition.PortalFrame;
 import cn.legadobox.companion.ui.KindleShellPalette;
@@ -853,5 +860,187 @@ public class CompanionLogicTest {
         assertEquals(1, cands.size());
         assertEquals("1.0.2", cands.get(0).version);
         assertEquals("- 新增 **自更新**", cands.get(0).releaseNotes);
+    }
+
+    @Test
+    public void testKindle3DRearProfileResolution() {
+        RearProfile pw1 = Kindle3DInspectView.resolveRearProfile("paperwhite", "PW1", "Kindle Paperwhite 1", "");
+        assertEquals(RearBranding.KINDLE_LEGACY, pw1.branding);
+        assertEquals(PortType.MICRO_USB, pw1.portType);
+        assertTrue(pw1.hasClassicRegulatoryEtch);
+
+        RearProfile kt = Kindle3DInspectView.resolveRearProfile("basic", "KT", "Kindle Touch", "");
+        assertEquals(RearBranding.KINDLE_LEGACY, kt.branding);
+        assertEquals(PortType.MICRO_USB, kt.portType);
+
+        for (String code : Arrays.asList("PW2", "PW3", "PW4", "KT2", "KT3")) {
+            RearProfile p = Kindle3DInspectView.resolveRearProfile("", code, "", "");
+            assertEquals(code, RearBranding.AMAZON_SMILE, p.branding);
+            assertEquals(code, PortType.MICRO_USB, p.portType);
+            assertTrue(code, p.hasClassicRegulatoryEtch);
+        }
+
+        RearProfile kv = Kindle3DInspectView.resolveRearProfile("voyage", "KV", "Kindle Voyage", "v_black");
+        assertEquals(RearBranding.AMAZON_SMILE, kv.branding);
+        assertEquals(RearArchitecture.VOYAGE_FACETED, kv.architecture);
+        assertEquals(RearFinish.MAGNESIUM_FACETED, kv.finish);
+        assertEquals(PortType.MICRO_USB, kv.portType);
+        assertEquals(PowerLocation.REAR_UPPER_LEFT, kv.powerLocation);
+        assertTrue(kv.hasClassicRegulatoryEtch);
+
+        RearProfile koa1 = Kindle3DInspectView.resolveRearProfile("oasis", "KOA1", "Kindle Oasis 1", "o_graphite");
+        assertEquals(RearBranding.AMAZON_SMILE, koa1.branding);
+        assertEquals(RearArchitecture.OASIS_WEDGE, koa1.architecture);
+        assertTrue(koa1.hasOasisPogoPins);
+        assertEquals(PowerLocation.TOP_GRIP, koa1.powerLocation);
+        assertEquals(PortType.MICRO_USB, koa1.portType);
+
+        RearProfile koa3 = Kindle3DInspectView.resolveRearProfile("oasis", "KOA3", "Kindle Oasis 3", "o_champagne");
+        assertEquals(RearBranding.AMAZON_SMILE, koa3.branding);
+        assertEquals(RearArchitecture.OASIS_WEDGE, koa3.architecture);
+        assertEquals(RearFinish.METALLIC_ANODIZED, koa3.finish);
+        assertFalse(koa3.hasOasisPogoPins);
+        assertEquals(PowerLocation.TOP_GRIP, koa3.powerLocation);
+        assertEquals(PortType.MICRO_USB, koa3.portType);
+
+        RearProfile kt4 = Kindle3DInspectView.resolveRearProfile("basic", "KT4", "Kindle 青春版 (10代)", "");
+        assertEquals(RearBranding.SMILE_ONLY, kt4.branding);
+        assertEquals(PortType.MICRO_USB, kt4.portType);
+        assertTrue(kt4.hasClassicRegulatoryEtch);
+
+        RearProfile kt6 = Kindle3DInspectView.resolveRearProfile("basic", "KT6", "Kindle 青春版 (2024)", "matcha");
+        assertEquals(RearBranding.SMILE_ONLY, kt6.branding);
+        assertEquals(RearFinish.MATTE_SOFT_TOUCH, kt6.finish);
+        assertEquals(PortType.USB_C, kt6.portType);
+        assertFalse(kt6.hasClassicRegulatoryEtch);
+
+        RearProfile pw5 = Kindle3DInspectView.resolveRearProfile("paperwhite", "PW5", "Kindle Paperwhite 5", "agave");
+        assertEquals(RearBranding.SMILE_ONLY, pw5.branding);
+        assertEquals(RearFinish.MATTE_SOFT_TOUCH, pw5.finish);
+        assertEquals(PortType.USB_C, pw5.portType);
+
+        RearProfile pw6 = Kindle3DInspectView.resolveRearProfile("paperwhite", "PW6", "Kindle Paperwhite 6", "m_jade");
+        assertEquals(RearBranding.SMILE_ONLY, pw6.branding);
+        assertEquals(RearFinish.METALLIC_ANODIZED, pw6.finish);
+        assertEquals(PortType.USB_C, pw6.portType);
+
+        RearProfile kcs = Kindle3DInspectView.resolveRearProfile("colorsoft", "KCS", "Kindle Colorsoft", "m_black");
+        assertEquals(RearBranding.SMILE_IRIDESCENT, kcs.branding);
+        assertEquals(PortType.USB_C, kcs.portType);
+
+        RearProfile ks1 = Kindle3DInspectView.resolveRearProfile("scribe", "KS", "Kindle Scribe", "s_tungsten");
+        assertEquals(RearBranding.SMILE_ONLY, ks1.branding);
+        assertEquals(RearArchitecture.SCRIBE_FLAT_FEET, ks1.architecture);
+        assertTrue(ks1.hasCornerFeet);
+        assertEquals(PowerLocation.LEFT_SPINE, ks1.powerLocation);
+        assertEquals(PortType.USB_C, ks1.portType);
+
+        RearProfile kscs = Kindle3DInspectView.resolveRearProfile("scribe", "KSCS", "Kindle Scribe Colorsoft", "s_jade_white");
+        assertEquals(RearBranding.SMILE_IRIDESCENT, kscs.branding);
+        assertEquals(RearArchitecture.SCRIBE_FLAT_FEET, kscs.architecture);
+        assertFalse(kscs.hasCornerFeet);
+        assertEquals(PowerLocation.LEFT_SPINE, kscs.powerLocation);
+        assertEquals(PortType.USB_C, kscs.portType);
+
+        RearProfile kt7Metal = Kindle3DInspectView.resolveRearProfile("basic", "KT7", "Kindle 青春版 (2026)", "alpine_sky");
+        assertEquals(RearBranding.KINDLE_MODERN, kt7Metal.branding);
+        assertEquals(RearArchitecture.REPAIRABLE_SEAM, kt7Metal.architecture);
+        assertEquals(RearFinish.METALLIC_ANODIZED, kt7Metal.finish);
+        assertEquals(PowerLocation.RIGHT_UPPER_SIDE, kt7Metal.powerLocation);
+        assertEquals(PortType.USB_C, kt7Metal.portType);
+
+        RearProfile kt7Matte = Kindle3DInspectView.resolveRearProfile("basic2026", "KT7", "Kindle 青春版 (2026)", "ube");
+        assertEquals(RearBranding.KINDLE_MODERN, kt7Matte.branding);
+        assertEquals(RearFinish.MATTE_SOFT_TOUCH, kt7Matte.finish);
+
+        RearProfile pw7 = Kindle3DInspectView.resolveRearProfile("paperwhite", "PW7", "Kindle Paperwhite 7", "");
+        assertEquals(RearBranding.KINDLE_MODERN, pw7.branding);
+        assertEquals(PowerLocation.RIGHT_UPPER_SIDE, pw7.powerLocation);
+        assertEquals(PortType.USB_C, pw7.portType);
+    }
+
+    @Test
+    public void testKindle3DBackFacetLighting() {
+        float[] m = new float[9];
+        Kindle3DInspectView.turntableToMatrix3(180f, 0f, m);
+        float left180 = Kindle3DInspectView.computeBackFacetShade(m, -0.68f, 0.05f, 0.73f);
+        float right180 = Kindle3DInspectView.computeBackFacetShade(m, 0.68f, 0.05f, 0.73f);
+        assertTrue(left180 >= 0f && left180 <= 1f);
+        assertTrue(right180 >= 0f && right180 <= 1f);
+        assertTrue(Math.abs(left180 - right180) > 0.1f);
+
+        Kindle3DInspectView.turntableToMatrix3(205f, 0f, m);
+        float left205 = Kindle3DInspectView.computeBackFacetShade(m, -0.68f, 0.05f, 0.73f);
+        float right205 = Kindle3DInspectView.computeBackFacetShade(m, 0.68f, 0.05f, 0.73f);
+        assertTrue(left205 > right205);
+
+        Kindle3DInspectView.turntableToMatrix3(155f, 0f, m);
+        float left155 = Kindle3DInspectView.computeBackFacetShade(m, -0.68f, 0.05f, 0.73f);
+        float right155 = Kindle3DInspectView.computeBackFacetShade(m, 0.68f, 0.05f, 0.73f);
+        assertTrue(right155 > left155);
+    }
+
+    @Test
+    public void testKindle3DHardwareSpecs() {
+        HardwareSpec kt6 = Kindle3DInspectView.resolveHardwareSpec("basic", "KT6", "Kindle 青春版 (2024)", "matcha");
+        HardwareSpec kt7 = Kindle3DInspectView.resolveHardwareSpec("basic2026", "KT7", "Kindle 青春版 (2026)", "alpine_sky");
+        HardwareSpec pw3 = Kindle3DInspectView.resolveHardwareSpec("paperwhite", "PW3", "Kindle Paperwhite 3 (7代)", "black");
+        HardwareSpec pw5 = Kindle3DInspectView.resolveHardwareSpec("paperwhite", "PW5", "Kindle Paperwhite 5", "agave");
+        HardwareSpec pw6 = Kindle3DInspectView.resolveHardwareSpec("paperwhite", "PW6", "Kindle Paperwhite 6 (12代)", "m_jade");
+        HardwareSpec kcs = Kindle3DInspectView.resolveHardwareSpec("colorsoft", "KCS", "Kindle Colorsoft", "m_black");
+        HardwareSpec kv = Kindle3DInspectView.resolveHardwareSpec("voyage", "KV", "Kindle Voyage", "v_black");
+        HardwareSpec koa1 = Kindle3DInspectView.resolveHardwareSpec("oasis", "KOA1", "Kindle Oasis 1", "o_graphite");
+        HardwareSpec koa3 = Kindle3DInspectView.resolveHardwareSpec("oasis", "KOA3", "Kindle Oasis 3", "o_champagne");
+        HardwareSpec ks = Kindle3DInspectView.resolveHardwareSpec("scribe", "KS", "Kindle Scribe", "s_tungsten");
+        HardwareSpec kscs = Kindle3DInspectView.resolveHardwareSpec("scribe", "KSCS", "Kindle Scribe Colorsoft", "s_jade_white");
+
+        // Relative size scaling
+        assertTrue(kt6.relativeScale < pw6.relativeScale);
+        assertTrue(pw6.relativeScale < ks.relativeScale);
+        assertTrue(ks.relativeScale < kscs.relativeScale);
+        assertTrue(koa1.relativeScale < koa3.relativeScale);
+
+        // Bezel widths & symmetry
+        assertTrue(pw6.bezelLeft < pw3.bezelLeft);
+        assertTrue(pw6.bezelBottom < pw3.bezelBottom);
+        assertEquals(koa3.bezelTop, koa3.bezelBottom, 1e-4f);
+        assertTrue(ks.bezelLeft > ks.bezelRight);
+        assertEquals(kscs.bezelLeft, kscs.bezelRight, 1e-4f);
+        assertTrue(ks.hasScribeSpineLine);
+        assertFalse(kscs.hasScribeSpineLine);
+
+        // Front glass vs color-wrap & front logo
+        assertFalse(kt6.blackFrontGlass);
+        assertFalse(kt7.blackFrontGlass);
+        assertTrue(pw5.blackFrontGlass);
+        assertTrue(pw6.blackFrontGlass);
+        assertTrue(kcs.blackFrontGlass);
+        assertTrue(koa3.blackFrontGlass);
+        assertFalse(kscs.blackFrontGlass); // white border s_jade_white
+        assertTrue(kt6.hasFrontKindleLogo);
+        assertTrue(pw6.hasFrontKindleLogo);
+        assertFalse(koa3.hasFrontKindleLogo);
+        assertFalse(ks.hasFrontKindleLogo);
+
+        // Real FCC regulatory model numbers only where hardware has them
+        assertEquals("", kt6.realRegulatoryModelNo);
+        assertEquals("RS23CV", kt7.realRegulatoryModelNo);
+        assertEquals("", pw5.realRegulatoryModelNo);
+        assertEquals("", pw6.realRegulatoryModelNo);
+        assertEquals("", kcs.realRegulatoryModelNo);
+        assertEquals("", kv.realRegulatoryModelNo);
+        assertEquals("", ks.realRegulatoryModelNo);
+        assertEquals("", kscs.realRegulatoryModelNo);
+        assertEquals("DP75SDI", pw3.realRegulatoryModelNo);
+        assertEquals("S8IN4O", koa3.realRegulatoryModelNo);
+
+        // Thickness, flat back & raised front surround lip
+        assertTrue(kt7.halfDepthDp < kt6.halfDepthDp);
+        assertTrue(kt7.halfDepthDp < pw6.halfDepthDp);
+        assertTrue(kscs.halfDepthDp < kt7.halfDepthDp);
+        assertTrue(kt7.flatBack);
+        assertFalse(kt6.flatBack);
+        assertTrue(kt7.raisedFrontSurround);
+        assertFalse(kt6.raisedFrontSurround);
     }
 }

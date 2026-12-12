@@ -63,9 +63,10 @@ public final class KindleShowcaseViews {
             ColorMatrix cm = new ColorMatrix();
             cm.setSaturation(0.12f);
             einkFilter = new ColorMatrixColorFilter(cm);
-            textPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
+            textPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             textPaint.setTextAlign(Paint.Align.CENTER);
-            textPaint.setLetterSpacing(0.18f);
+            textPaint.setLetterSpacing(0.05f);
+            textPaint.setTextScaleX(0.96f);
         }
 
         public void configure(String modelFamily, boolean isDark, boolean isOnline, boolean hasRecentBook) {
@@ -161,23 +162,33 @@ public final class KindleShowcaseViews {
             if (w <= 6f || h <= 6f) return;
 
             Context ctx = getContext();
+            Kindle3DInspectView.HardwareSpec spec = Kindle3DInspectView.resolveHardwareSpec(
+                    family, modelCode, modelName, shellColorId);
             boolean isOasis = "oasis".equals(family) || modelCode.startsWith("KO");
             boolean isScribe = "scribe".equals(family) || modelCode.startsWith("KS");
             boolean isVoyage = "voyage".equals(family) || "KV".equals(modelCode);
             boolean isColorsoft = "colorsoft".equals(family) || modelCode.startsWith("KC");
-            boolean isBasic2026 = "basic2026".equals(family) || "KT7".equals(modelCode);
-            boolean isBasicRecessed = !isOasis && !isScribe && !isVoyage && !isColorsoft && !isBasic2026
-                    && ("basic".equals(family) || modelCode.startsWith("KT") || (!"paperwhite".equals(family) && !modelCode.startsWith("PW") && family.isEmpty() && modelCode.isEmpty()));
+            boolean isBasicRecessed = spec.recessedScreen;
             boolean isFlushGlass = !isBasicRecessed;
 
             float padH = dp(ctx, 2.2f);
             float padTop = dp(ctx, 1.5f);
             float padBot = dp(ctx, 3.0f);
             float rightExtra = isScribe ? dp(ctx, 6.5f) : 0f;
-            bodyRect.set(padH, padTop, w - padH - rightExtra, h - padBot);
+            float availW = Math.max(dp(ctx, 10f), w - padH * 2f - rightExtra);
+            float availH = Math.max(dp(ctx, 10f), h - padTop - padBot);
+            float drawW = availW;
+            float drawH = drawW / spec.aspect;
+            if (drawH > availH) {
+                drawH = availH;
+                drawW = drawH * spec.aspect;
+            }
+            float cx = padH + availW * 0.5f;
+            float cy = padTop + availH * 0.5f;
+            bodyRect.set(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f);
             float bw = bodyRect.width();
             float bh = bodyRect.height();
-            float bodyRadius = Math.min(bw, bh) * (isVoyage ? 0.11f : 0.145f);
+            float bodyRadius = Math.min(bw, bh) * spec.cornerRadiusRatio;
 
             // 1. Soft hardware contact shadow layers (HW-accelerated)
             paint.setShader(null);
@@ -223,19 +234,52 @@ public final class KindleShowcaseViews {
             paint.setColor(0x16000000);
             canvas.drawRoundRect(tmpRect, Math.max(2f, bodyRadius - dp(ctx, 1f)), Math.max(2f, bodyRadius - dp(ctx, 1f)), paint);
 
+            if (spec.blackFrontGlass) {
+                float glassInset = dp(ctx, 1.2f);
+                tmpRect.set(
+                        bodyRect.left + glassInset,
+                        bodyRect.top + glassInset,
+                        bodyRect.right - glassInset,
+                        bodyRect.bottom - glassInset
+                );
+                float glassR = Math.max(dp(ctx, 2.5f), bodyRadius - glassInset * 0.85f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.parseColor("#14161B"));
+                canvas.drawRoundRect(tmpRect, glassR, glassR, paint);
+            }
+
+            if (spec.raisedFrontSurround) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(ctx, 0.8f));
+                paint.setColor(0x3EFFFFFF);
+                canvas.drawRoundRect(bodyRect, bodyRadius, bodyRadius, paint);
+
+                float lipW = dp(ctx, 1.5f);
+                tmpRect.set(
+                        bodyRect.left + lipW,
+                        bodyRect.top + lipW,
+                        bodyRect.right - lipW,
+                        bodyRect.bottom - lipW
+                );
+                float innerR = Math.max(dp(ctx, 2.5f), bodyRadius - lipW * 0.85f);
+                paint.setColor(0x2E000000);
+                canvas.drawRoundRect(tmpRect, innerR, innerR, paint);
+            }
+
             if (isScribe && sc.whiteMat) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(Color.parseColor("#F3F2ED"));
-                tmpRect.set(bodyRect.left + bw * 0.125f, bodyRect.top + dp(ctx, 2.2f),
-                        bodyRect.right - dp(ctx, 2.2f), bodyRect.bottom - dp(ctx, 2.2f));
-                canvas.drawRoundRect(tmpRect, Math.max(2f, bodyRadius * 0.55f), Math.max(2f, bodyRadius * 0.55f), paint);
+                float matLeft = spec.hasScribeSpineLine ? (bodyRect.left + bw * 0.125f) : (bodyRect.left + dp(ctx, 1.8f));
+                tmpRect.set(matLeft, bodyRect.top + dp(ctx, 1.8f),
+                        bodyRect.right - dp(ctx, 1.8f), bodyRect.bottom - dp(ctx, 1.8f));
+                canvas.drawRoundRect(tmpRect, Math.max(2f, bodyRadius * 0.62f), Math.max(2f, bodyRadius * 0.62f), paint);
             }
 
             // 3. Screen frame coordinates
-            float scrLeft = bodyRect.left + bw * (isScribe ? 0.165f : (isOasis ? 0.085f : (isVoyage ? 0.13f : 0.105f)));
-            float scrRight = bodyRect.right - bw * (isOasis ? 0.225f : (isVoyage ? 0.13f : 0.105f));
-            float scrTop = bodyRect.top + bh * 0.088f;
-            float scrBot = bodyRect.bottom - bh * 0.148f;
+            float scrLeft = bodyRect.left + bw * spec.bezelLeft;
+            float scrRight = bodyRect.right - bw * spec.bezelRight;
+            float scrTop = bodyRect.top + bh * spec.bezelTop;
+            float scrBot = bodyRect.bottom - bh * spec.bezelBottom;
 
             if (isBasicRecessed) {
                 float wellPad = dp(ctx, 1.6f);
@@ -260,67 +304,56 @@ public final class KindleShowcaseViews {
             canvas.save();
             canvas.clipPath(screenClipPath);
 
-            // Warm E-Ink paper background
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(online
-                    ? (dark ? Color.parseColor("#E3DFD4") : Color.parseColor("#F5F2EA"))
-                    : (dark ? Color.parseColor("#A5A8AF") : Color.parseColor("#DFE1E5")));
-            canvas.drawRect(screenRect, paint);
+            boolean hasWallpaper = wallpaperBmp != null && !wallpaperBmp.isRecycled();
+            boolean showPaperSurface = hasWallpaper || screenOverlayDrawer != null;
+            if (showPaperSurface) {
+                // Warm E-Ink paper background
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(online
+                        ? (dark ? Color.parseColor("#E3DFD4") : Color.parseColor("#F5F2EA"))
+                        : (dark ? Color.parseColor("#A5A8AF") : Color.parseColor("#DFE1E5")));
+                canvas.drawRect(screenRect, paint);
 
-            if (wallpaperBmp != null && !wallpaperBmp.isRecycled()) {
-                int bwPx = wallpaperBmp.getWidth();
-                int bhPx = wallpaperBmp.getHeight();
-                if (bwPx > 0 && bhPx > 0) {
-                    float targetRatio = sw / sh;
-                    float bmpRatio = (float) bwPx / bhPx;
-                    int sL = 0, sT = 0, sR = bwPx, sB = bhPx;
-                    if (bmpRatio > targetRatio) {
-                        int keepW = Math.max(1, Math.round(bhPx * targetRatio));
-                        sL = (bwPx - keepW) / 2;
-                        sR = sL + keepW;
-                    } else if (bmpRatio < targetRatio) {
-                        int keepH = Math.max(1, Math.round(bwPx / targetRatio));
-                        sT = (bhPx - keepH) / 2;
-                        sB = sT + keepH;
-                    }
-                    bmpSrcRect.set(sL, sT, sR, sB);
-                    bmpPaint.setColorFilter(isColorsoft ? null : einkFilter);
-                    bmpPaint.setAlpha(Math.round(255f * wallpaperAlpha));
-                    canvas.drawBitmap(wallpaperBmp, bmpSrcRect, screenRect, bmpPaint);
-                    bmpPaint.setColorFilter(null);
-                    bmpPaint.setAlpha(255);
-                }
-            } else if (screenOverlayDrawer != null) {
-                screenOverlayDrawer.drawScreenOverlay(canvas, screenRect, scrRadius);
-            } else {
-                // Fallback refined E-Ink book typography
-                float txLeft = screenRect.left + sw * 0.14f;
-                float y = screenRect.top + sh * 0.15f;
-                float lineH = Math.max(dp(ctx, 1.3f), sh * 0.042f);
-                float step = sh * 0.105f;
-                if (hasBook && online) {
-                    paint.setColor(0x48111827);
-                    tmpRect.set(txLeft, y, txLeft + sw * 0.40f, y + lineH * 1.15f);
-                    canvas.drawRoundRect(tmpRect, lineH, lineH, paint);
-                    y += step * 1.4f;
-                    paint.setColor(0x2D111827);
-                    float[] widths = {0.72f, 0.68f, 0.74f, 0.54f, 0.70f, 0.42f};
-                    for (int i = 0; i < widths.length; i++) {
-                        float ly = y + i * step;
-                        if (ly + lineH > screenRect.bottom - sh * 0.12f) break;
-                        tmpRect.set(txLeft, ly, txLeft + sw * widths[i], ly + lineH);
-                        canvas.drawRoundRect(tmpRect, lineH, lineH, paint);
+                if (hasWallpaper) {
+                    int bwPx = wallpaperBmp.getWidth();
+                    int bhPx = wallpaperBmp.getHeight();
+                    if (bwPx > 0 && bhPx > 0) {
+                        float targetRatio = sw / sh;
+                        float bmpRatio = (float) bwPx / bhPx;
+                        int sL = 0, sT = 0, sR = bwPx, sB = bhPx;
+                        if (bmpRatio > targetRatio) {
+                            int keepW = Math.max(1, Math.round(bhPx * targetRatio));
+                            sL = (bwPx - keepW) / 2;
+                            sR = sL + keepW;
+                        } else if (bmpRatio < targetRatio) {
+                            int keepH = Math.max(1, Math.round(bwPx / targetRatio));
+                            sT = (bhPx - keepH) / 2;
+                            sB = sT + keepH;
+                        }
+                        bmpSrcRect.set(sL, sT, sR, sB);
+                        bmpPaint.setColorFilter(isColorsoft ? null : einkFilter);
+                        bmpPaint.setAlpha(Math.round(255f * wallpaperAlpha));
+                        canvas.drawBitmap(wallpaperBmp, bmpSrcRect, screenRect, bmpPaint);
+                        bmpPaint.setColorFilter(null);
+                        bmpPaint.setAlpha(255);
                     }
                 } else {
-                    paint.setColor(0x24111827);
-                    float[] widths = {0.48f, 0.70f, 0.62f, 0.68f, 0.42f};
-                    for (int i = 0; i < widths.length; i++) {
-                        float ly = y + i * step;
-                        if (ly + lineH > screenRect.bottom - sh * 0.14f) break;
-                        tmpRect.set(txLeft, ly, txLeft + sw * widths[i], ly + lineH);
-                        canvas.drawRoundRect(tmpRect, lineH, lineH, paint);
-                    }
+                    screenOverlayDrawer.drawScreenOverlay(canvas, screenRect, scrRadius);
                 }
+            } else {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.WHITE);
+                paint.setAlpha(255);
+                int[] einkIdle = dark
+                        ? new int[]{Color.parseColor("#C0BDB4"), Color.parseColor("#B5B2A9"), Color.parseColor("#ABA89F")}
+                        : new int[]{Color.parseColor("#DCDAD2"), Color.parseColor("#D2D0C7"), Color.parseColor("#C8C6BC")};
+                paint.setShader(new LinearGradient(
+                        screenRect.left, screenRect.top, screenRect.right, screenRect.bottom,
+                        einkIdle,
+                        new float[]{0f, 0.52f, 1f},
+                        Shader.TileMode.CLAMP));
+                canvas.drawRect(screenRect, paint);
+                paint.setShader(null);
             }
 
             // Physical E-Ink inner well shadow & matte vignette
@@ -341,13 +374,13 @@ public final class KindleShowcaseViews {
                 paint.setShader(null);
             } else {
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(dp(ctx, 1.2f));
-                paint.setColor(0x16000000);
+                paint.setStrokeWidth(dp(ctx, showPaperSurface ? 1.2f : 0.9f));
+                paint.setColor(showPaperSurface ? 0x16000000 : 0x22000000);
                 canvas.drawRect(screenRect, paint);
             }
 
             // Subtle offline sleep dim veil
-            if (!online) {
+            if (showPaperSurface && !online) {
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(0x260F172A);
                 canvas.drawRect(screenRect, paint);
@@ -370,13 +403,13 @@ public final class KindleShowcaseViews {
             }
 
             if (isOasis) {
-                float btnX = bodyRect.right - bw * 0.118f;
-                float btnW = Math.max(dp(ctx, 2.6f), bw * 0.048f);
-                float btnH = bh * 0.165f;
-                float midY = bodyRect.centerY() - bh * 0.025f;
-                float gap = dp(ctx, 3.2f);
-                int bHi = sc.btnHi != 0 ? sc.btnHi : Color.parseColor("#6E7480");
-                int bLo = sc.btnLo != 0 ? sc.btnLo : Color.parseColor("#24272D");
+                float btnX = bodyRect.right - bw * 0.092f;
+                float btnW = Math.max(dp(ctx, 1.8f), bw * 0.028f);
+                float btnH = bh * 0.105f;
+                float midY = bodyRect.centerY();
+                float gap = bh * 0.036f;
+                int bHi = Color.parseColor("#32353D");
+                int bLo = Color.parseColor("#16181D");
                 drawOasisButton(canvas, ctx, btnX, midY - btnH - gap, btnX, midY - gap, btnW, btnH, bHi, bLo);
                 drawOasisButton(canvas, ctx, btnX, midY + gap, btnX, midY + btnH + gap, btnW, btnH, bHi, bLo);
             } else if (isVoyage) {
@@ -394,11 +427,13 @@ public final class KindleShowcaseViews {
                 tmpRect.set(rightX - barW * 0.5f, midY - barH * 0.5f, rightX + barW * 0.5f, midY + barH * 0.5f);
                 canvas.drawRoundRect(tmpRect, barW, barW, paint);
             } else if (isScribe) {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setColor(0x28FFFFFF);
-                paint.setStrokeWidth(dp(ctx, 0.9f));
-                float spX = bodyRect.left + bw * 0.11f;
-                canvas.drawLine(spX, bodyRect.top + dp(ctx, 3.5f), spX, bodyRect.bottom - dp(ctx, 3.5f), paint);
+                if (spec.hasScribeSpineLine) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setColor(0x28FFFFFF);
+                    paint.setStrokeWidth(dp(ctx, 0.9f));
+                    float spX = bodyRect.left + bw * 0.102f;
+                    canvas.drawLine(spX, bodyRect.top + dp(ctx, 3.5f), spX, bodyRect.bottom - dp(ctx, 3.5f), paint);
+                }
                 float stX = bodyRect.right + dp(ctx, 3.6f);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(dark ? Color.parseColor("#6B7280") : Color.parseColor("#475569"));
@@ -412,23 +447,26 @@ public final class KindleShowcaseViews {
             }
 
             // 6. Chin "kindle" silkscreen wordmark
-            float chinTop = isBasicRecessed ? wellRect.bottom : screenRect.bottom;
-            float chinCenterY = (chinTop + bodyRect.bottom) * 0.5f;
-            float chinCenterX = isOasis ? (screenRect.centerX()) : bodyRect.centerX();
-            if (bw >= dp(ctx, 38f)) {
-                float textPx = Math.max(dp(ctx, 4.2f), Math.min(dp(ctx, 6.2f), bh * 0.056f));
-                textPaint.setTextSize(textPx);
-                textPaint.setColor(sc.chin);
-                Paint.FontMetrics fm = textPaint.getFontMetrics();
-                float baseline = chinCenterY - (fm.ascent + fm.descent) * 0.5f;
-                canvas.drawText("kindle", chinCenterX, baseline, textPaint);
-            } else {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(sc.chin);
-                float chinW = bw * 0.16f;
-                tmpRect.set(chinCenterX - chinW * 0.5f, chinCenterY - dp(ctx, 0.9f),
-                        chinCenterX + chinW * 0.5f, chinCenterY + dp(ctx, 0.9f));
-                canvas.drawRoundRect(tmpRect, dp(ctx, 1f), dp(ctx, 1f), paint);
+            if (spec.hasFrontKindleLogo) {
+                float chinTop = isBasicRecessed ? wellRect.bottom : screenRect.bottom;
+                float chinCenterY = (chinTop + bodyRect.bottom) * 0.5f;
+                float chinCenterX = bodyRect.centerX();
+                int chinColor = spec.blackFrontGlass ? 0x7CE5E7EB : sc.chin;
+                if (bw >= dp(ctx, 38f)) {
+                    float textPx = Math.max(dp(ctx, 4.0f), Math.min(dp(ctx, 5.8f), bh * 0.045f));
+                    textPaint.setTextSize(textPx);
+                    textPaint.setColor(chinColor);
+                    Paint.FontMetrics fm = textPaint.getFontMetrics();
+                    float baseline = chinCenterY - (fm.ascent + fm.descent) * 0.5f;
+                    canvas.drawText("kindle", chinCenterX, baseline, textPaint);
+                } else {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(chinColor);
+                    float chinW = bw * 0.16f;
+                    tmpRect.set(chinCenterX - chinW * 0.5f, chinCenterY - dp(ctx, 0.9f),
+                            chinCenterX + chinW * 0.5f, chinCenterY + dp(ctx, 0.9f));
+                    canvas.drawRoundRect(tmpRect, dp(ctx, 1f), dp(ctx, 1f), paint);
+                }
             }
         }
 

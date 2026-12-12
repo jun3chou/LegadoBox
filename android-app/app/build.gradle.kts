@@ -53,6 +53,12 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("showcase") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".showcase"
+            versionNameSuffix = "-showcase"
+            matchingFallbacks += listOf("release")
+        }
     }
 
     compileOptions {

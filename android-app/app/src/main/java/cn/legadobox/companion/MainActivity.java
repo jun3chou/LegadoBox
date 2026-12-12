@@ -1688,6 +1688,12 @@ public class MainActivity extends Activity {
                 }
                 cell.addView(sil, new LinearLayout.LayoutParams(dp(76), dp(104)));
 
+                LinearLayout labelBox = new LinearLayout(this);
+                labelBox.setOrientation(LinearLayout.VERTICAL);
+                labelBox.setGravity(Gravity.CENTER_HORIZONTAL);
+                labelBox.setPadding(dp(4), dp(6), dp(4), dp(4));
+                labelBox.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, rippleColor, dp(10)));
+
                 TextView nameTv = new TextView(this);
                 nameTv.setText(dispName);
                 nameTv.setTextColor(cInk);
@@ -1699,8 +1705,7 @@ public class MainActivity extends Activity {
                 nameTv.setEllipsize(TextUtils.TruncateAt.END);
                 LinearLayout.LayoutParams nLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                nLp.topMargin = dp(8);
-                cell.addView(nameTv, nLp);
+                labelBox.addView(nameTv, nLp);
 
                 final SshKindleInstaller.OfflineProbeResult offProbe = !isOnline && bound != null
                         ? offlineProbeMap.get(bound.deviceId)
@@ -1730,7 +1735,7 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     cLp.topMargin = dp(2);
-                    cell.addView(capRow, cLp);
+                    labelBox.addView(capRow, cLp);
                 } else {
                     String cap = statusStr
                             + (isOnline && bound == null ? " · 新发现" : (isDef ? " · 默认" : ""));
@@ -1746,8 +1751,13 @@ public class MainActivity extends Activity {
                     LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     cLp.topMargin = dp(2);
-                    cell.addView(capTv, cLp);
+                    labelBox.addView(capTv, cLp);
                 }
+
+                LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lbLp.topMargin = dp(2);
+                cell.addView(labelBox, lbLp);
 
                 View.OnClickListener openDeviceClick = new View.OnClickListener() {
                     @Override
@@ -1760,18 +1770,27 @@ public class MainActivity extends Activity {
                         }
                     }
                 };
-                View.OnLongClickListener inspect3DLongClick = new View.OnLongClickListener() {
+                View.OnClickListener inspect3DClick = new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        userInteractedHub = true;
+                        openKindle3DInspect(entry.deviceId, dev, bound, sil);
+                    }
+                };
+                View.OnLongClickListener popoverLongClick = new View.OnLongClickListener() {
                     @Override
                     public boolean onLongClick(View v) {
                         userInteractedHub = true;
-                        openKindle3DInspect(entry.deviceId, dev, bound, sil);
+                        showDevicePopoverMenu(cell, dev, bound);
                         return true;
                     }
                 };
-                sil.setOnClickListener(openDeviceClick);
-                sil.setOnLongClickListener(inspect3DLongClick);
+                sil.setOnClickListener(inspect3DClick);
+                sil.setOnLongClickListener(popoverLongClick);
+                labelBox.setOnClickListener(openDeviceClick);
+                labelBox.setOnLongClickListener(popoverLongClick);
                 cell.setOnClickListener(openDeviceClick);
-                cell.setOnLongClickListener(inspect3DLongClick);
+                cell.setOnLongClickListener(popoverLongClick);
                 row.addView(cell, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
             gridCard.addView(row);
@@ -1858,6 +1877,7 @@ public class MainActivity extends Activity {
 
         spotlightOverlay.addView(spotlight3DView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         rootContainer.addView(spotlightOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (toastHost != null) {
@@ -2614,10 +2634,6 @@ public class MainActivity extends Activity {
         final long todaySec = isOnline ? dev.todaySec : (bound != null ? bound.todaySec : 0L);
 
         final int rippleColor = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
-        final int warnSoft = isDarkTheme ? 0x29F59E0B : 0x1CD97706;
-        final int dangerSoft = isDarkTheme ? 0x29EF4444 : 0x18DC2626;
-        final int dangerColor = isDarkTheme ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
-        final int softFill = isDarkTheme ? Color.parseColor("#22262E") : Color.parseColor("#F1F3F5");
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.HORIZONTAL);
@@ -2661,7 +2677,6 @@ public class MainActivity extends Activity {
                 : null;
         final boolean boxStopped = offProbe != null && (offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY
                 || offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_BOX_STOPPED);
-        final boolean sshReady = offProbe != null && offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY;
 
         String fwLabel = DeviceModels.formatFirmwareLabel(firmware);
         if (fwLabel.isEmpty() && !model.isEmpty()) {
@@ -2731,38 +2746,6 @@ public class MainActivity extends Activity {
         mLp.setMarginStart(dp(8));
         card.addView(moreBtnRef[0], mLp);
 
-        final TextView pill = new TextView(this);
-        pill.setText(actionLabel);
-        final boolean showPairStyle = isOnline && needPair;
-        pill.setTextColor(showPairStyle ? cWarn : cInk);
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        pill.setTypeface(Typeface.DEFAULT_BOLD);
-        pill.setPadding(dp(12), dp(6), dp(12), dp(6));
-        pill.setBackground(makeRippleRoundedBg(showPairStyle ? warnSoft : softFill, Color.TRANSPARENT, rippleColor, dp(99)));
-        pill.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                connectToDiscovered(resolveConnectTarget(dev, bound), pill, actionLabel);
-            }
-        });
-        if (!isOnline) {
-            pill.setText("远程启动");
-            pill.setTextColor(sshReady ? cInk : cMuted);
-            pill.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    userInteractedHub = true;
-                    showRemoteStartSshDialog(bound);
-                }
-            });
-        }
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pLp.setMarginStart(dp(6));
-        card.addView(pill, pLp);
-
-        card.setTag(pill);
         return card;
     }
 
@@ -5814,7 +5797,7 @@ public class MainActivity extends Activity {
             final boolean isDef = devId.equals(store.getDefaultDeviceId());
             popoverCard.addView(makePopoverActionRow(
                     MenuIconView.Kind.STAR,
-                    isDef ? "取消默认启动" : "设为默认启动",
+                    isDef ? "取消默认设备" : "设为默认设备",
                     inkCol,
                     rippleCol,
                     new View.OnClickListener() {
