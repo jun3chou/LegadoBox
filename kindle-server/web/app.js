@@ -1572,6 +1572,7 @@ function syncOfflineLockUI(online) {
     document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   }
   syncLegadoAutoStartUI();
+  renderMenuPeers();
 }
 
 /* Status Metric Cards & Battery Trend */
@@ -6589,10 +6590,12 @@ function renderMenuPeers() {
   const peers = S.syncPeers || [];
   const curName = getMenuCurrentDeviceName(S.status);
   if (peers.length === 0) {
-    const rightTag = S.syncPeersScanning
-      ? '<span class="menu-peer-tag">扫描中…</span>'
-      : (S.syncPeersScannedOnce ? '<span class="menu-peer-tag">仅本机</span>' : '');
-    wrap.innerHTML = `<button class="popover-item" type="button" ${S.syncPeersScanning ? 'disabled' : ''} onclick="event.stopPropagation();loadSyncPeers(true)">
+    const rightTag = !S.online
+      ? '<span class="menu-peer-tag">当前离线</span>'
+      : (S.syncPeersScanning
+        ? '<span class="menu-peer-tag">扫描中…</span>'
+        : (S.syncPeersScannedOnce ? '<span class="menu-peer-tag">仅本机</span>' : ''));
+    wrap.innerHTML = `<button class="popover-item menu-scan-only-btn" type="button" ${(S.syncPeersScanning || !S.online) ? 'disabled' : ''} onclick="event.stopPropagation();loadSyncPeers(true)">
       <span class="popover-item-l">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
         <span>${S.syncPeersScanning ? '正在扫描…' : '扫描其他 Kindle'}</span>
@@ -6605,21 +6608,30 @@ function renderMenuPeers() {
   const rowsHtml = [
     `<div class="menu-peer-row is-current">
       <span class="menu-peer-l">
-        <span class="menu-peer-dot is-on"></span>
+        <span class="menu-peer-dot ${S.online ? 'is-on' : ''}"></span>
         <span class="menu-peer-name">${esc(curName)}</span>
       </span>
-      <span class="menu-peer-tag">当前</span>
+      <span class="menu-peer-tag">${S.online ? '当前' : '当前 · 离线'}</span>
     </div>`
   ];
   peers.forEach((p, idx) => {
     const label = p.deviceAlias || p.deviceName || p.modelCode || p.ip;
+    const canDirect = !!buildDirectPeerUrl(p);
     if (p.online) {
       rowsHtml.push(`<button class="menu-peer-row" type="button" onclick="switchToPeerByIndex(${idx})">
         <span class="menu-peer-l">
           <span class="menu-peer-dot is-on"></span>
           <span class="menu-peer-name">${esc(label)}</span>
         </span>
-        <span class="menu-peer-tag">${p.needsPin ? '需验证' : '切换'}</span>
+        <span class="menu-peer-tag">${!S.online ? '直连' : (p.needsPin ? '需验证' : '切换')}</span>
+      </button>`);
+    } else if (!S.online && canDirect) {
+      rowsHtml.push(`<button class="menu-peer-row is-offline-try" type="button" onclick="switchToPeerByIndex(${idx})">
+        <span class="menu-peer-l">
+          <span class="menu-peer-dot"></span>
+          <span class="menu-peer-name">${esc(label)}</span>
+        </span>
+        <span class="menu-peer-tag">直连</span>
       </button>`);
     } else {
       rowsHtml.push(`<div class="menu-peer-row is-offline">
@@ -6634,13 +6646,13 @@ function renderMenuPeers() {
 
   wrap.innerHTML = `<div class="menu-switch-head">
       <span>切换 Kindle</span>
-      <button class="menu-switch-scan" type="button" title="刷新设备列表" ${S.syncPeersScanning ? 'disabled' : ''} onclick="event.stopPropagation();loadSyncPeers(true)">
+      <button class="menu-switch-scan" type="button" title="刷新设备列表" ${(S.syncPeersScanning || !S.online) ? 'disabled' : ''} onclick="event.stopPropagation();loadSyncPeers(true)">
         <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
       </button>
     </div>
     <div class="menu-switch-list">${rowsHtml.join('')}</div>${
       peers.some(p => p.online)
-        ? `<button class="popover-item" type="button" onclick="closePopovers();openBatchUpdateModal()" style="margin-top:4px">
+        ? `<button class="popover-item menu-batch-update-btn" type="button" ${!S.online ? 'disabled' : ''} onclick="closePopovers();openBatchUpdateModal()" style="margin-top:4px">
             <span class="popover-item-l">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
               <span>批量更新多台 Kindle</span>
@@ -6680,9 +6692,9 @@ function renderSyncPeers() {
 
     let actionHtml = '';
     if (p.online && p.needsPin) {
-      actionHtml = `<button class="btn btn-soft btn-xs" type="button" onclick="switchToPeerByIndex(${idx})">管理</button><button class="btn btn-xs" type="button" onclick="openPairPeerModal(${idx},'sync')">输 PIN 同步</button>`;
+      actionHtml = `<button class="btn btn-xs" type="button" onclick="openPairPeerModal(${idx},'sync')">输 PIN 同步</button>`;
     } else if (p.online) {
-      actionHtml = `<button class="btn btn-soft btn-xs" type="button" onclick="switchToPeerByIndex(${idx})">管理</button><button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
+      actionHtml = `<button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
     } else {
       actionHtml = `<span class="chip sm">离线</span><button class="btn btn-soft btn-xs" type="button" onclick="removeKnownPeer(${idx})">移除</button>`;
     }
@@ -6715,10 +6727,39 @@ async function removeKnownPeer(idx) {
   }
 }
 
+function formatUrlHostPort(host, port) {
+  const h = String(host || '').trim();
+  if (!h) return '';
+  const p = Number(port) > 0 ? Number(port) : 9527;
+  const wrapped = (h.includes(':') && !h.startsWith('[')) ? `[${h}]` : h;
+  return `http://${wrapped}:${p}/`;
+}
+
+function buildDirectPeerUrl(peer, curHostname) {
+  if (!peer) return '';
+  const port = Number(peer.port) > 0 ? Number(peer.port) : 9527;
+  const mdnsUrl = formatUrlHostPort(peer.mdnsHost, port);
+  const ipUrl = formatUrlHostPort(peer.ip, port);
+  const host = typeof curHostname === 'string'
+    ? curHostname
+    : (typeof location !== 'undefined' ? (location.hostname || '') : '');
+  const preferMdns = host.toLowerCase().endsWith('.local') && !!mdnsUrl;
+  return preferMdns ? mdnsUrl : (ipUrl || mdnsUrl);
+}
+
 function switchToPeerByIndex(idx) {
   const p = S.syncPeers?.[idx];
   if (!p) return;
   document.getElementById('serviceMenu')?.classList.remove('is-open');
+  if (!S.online) {
+    const directUrl = buildDirectPeerUrl(p);
+    if (directUrl) {
+      location.href = directUrl;
+    } else {
+      toast('未记录目标设备地址，无法切换', 'err');
+    }
+    return;
+  }
   if (p.needsPin) {
     openPairPeerModal(idx, 'switch');
     return;
@@ -6731,11 +6772,23 @@ async function switchToPeer(deviceId, idx) {
   const peerIdx = typeof idx === 'number' ? idx : peers.findIndex(item => item.deviceId === deviceId);
   const p = peers[peerIdx];
   if (!p) return;
+  if (!S.online) {
+    const directUrl = buildDirectPeerUrl(p);
+    if (directUrl) {
+      location.href = directUrl;
+    } else {
+      toast('未记录目标设备地址，无法切换', 'err');
+    }
+    return;
+  }
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
   try {
     const r = await fetch('/api/sync/peers/handoff', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deviceId: p.deviceId, ip: p.ip, port: p.port || 9527 })
+      body: JSON.stringify({ deviceId: p.deviceId, ip: p.ip, port: p.port || 9527 }),
+      signal: ctrl ? ctrl.signal : undefined
     });
     if (r.status === 401) {
       const d = await r.json().catch(() => ({}));
@@ -6753,7 +6806,14 @@ async function switchToPeer(deviceId, idx) {
     if (!targetUrl) throw new Error('未获取到目标设备地址');
     location.href = targetUrl;
   } catch (e) {
-    toast(e.message, 'err');
+    const fallbackUrl = buildDirectPeerUrl(p);
+    if (fallbackUrl) {
+      location.href = fallbackUrl;
+      return;
+    }
+    toast(e.message || '切换失败', 'err');
+  } finally {
+    if (abortTimer) clearTimeout(abortTimer);
   }
 }
 

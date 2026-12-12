@@ -1718,3 +1718,55 @@ func TestEnsureBoxIdentitySelfHealsCopiedConfigAndMigratesOwnLedger(t *testing.T
 		}
 	})
 }
+
+func TestWebUIOfflinePeerSwitchFallback(t *testing.T) {
+	appBytes, err := webAssetsFS.ReadFile("web/app.js")
+	if err != nil {
+		t.Fatalf("read web/app.js: %v", err)
+	}
+	cssBytes, err := webAssetsFS.ReadFile("web/styles.css")
+	if err != nil {
+		t.Fatalf("read web/styles.css: %v", err)
+	}
+	js := string(appBytes)
+	css := string(cssBytes)
+
+	for _, want := range []string{
+		"function buildDirectPeerUrl(",
+		"setTimeout(() => ctrl.abort(), 3500)",
+		"const fallbackUrl = buildDirectPeerUrl(p);",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("web/app.js missing %q", want)
+		}
+	}
+	if strings.Contains(js, "sync-peer-switch-btn") {
+		t.Errorf("web/app.js should not contain sync-peer-switch-btn")
+	}
+	if strings.Contains(css, "sync-peer-switch-btn") {
+		t.Errorf("web/styles.css should not contain sync-peer-switch-btn")
+	}
+
+	syncPeersStart := strings.Index(js, "function renderSyncPeers()")
+	if syncPeersStart < 0 {
+		t.Fatalf("web/app.js missing renderSyncPeers")
+	}
+	syncPeersEnd := strings.Index(js[syncPeersStart:], "\nasync function removeKnownPeer(")
+	if syncPeersEnd < 0 {
+		t.Fatalf("web/app.js missing removeKnownPeer boundary after renderSyncPeers")
+	}
+	syncPeersBody := js[syncPeersStart : syncPeersStart+syncPeersEnd]
+	if strings.Contains(syncPeersBody, "switchToPeerByIndex(") {
+		t.Errorf("renderSyncPeers should not contain switchToPeerByIndex(")
+	}
+
+	for _, want := range []string{
+		"html.is-offline #menuSwitchSec .menu-peer-row:not(.is-offline)",
+		"html.is-offline .menu-switch-scan",
+		"html.is-offline .menu-batch-update-btn",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("web/styles.css missing %q", want)
+		}
+	}
+}

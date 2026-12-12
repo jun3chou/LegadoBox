@@ -807,12 +807,16 @@
   html.is-offline .fm-batch-bar button,
   html.is-offline #upUploadBtn,
   html.is-offline #rollbackBtn,
-  html.is-offline #selfUploadBtn {
+  html.is-offline #selfUploadBtn,
+  html.is-offline .menu-switch-scan,
+  html.is-offline .menu-batch-update-btn,
+  html.is-offline .menu-scan-only-btn {
     opacity: 0.42 !important;
     pointer-events: none !important;
     filter: grayscale(0.35);
   }
-  html.is-offline #offlineRetryBtn {
+  html.is-offline #offlineRetryBtn,
+  html.is-offline #menuSwitchSec .menu-peer-row:not(.is-offline) {
     opacity: 1 !important;
     pointer-events: auto !important;
     filter: none !important;
