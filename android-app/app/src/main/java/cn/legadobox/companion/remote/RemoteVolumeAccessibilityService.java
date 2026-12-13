@@ -5,10 +5,23 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 
 public class RemoteVolumeAccessibilityService extends AccessibilityService {
+    private static final String TAG = "LegadoBoxRemote";
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        Log.i(TAG, "Accessibility connected; engine=" + RemotePrefs.getBgEngine(this) + " bgActive=" + RemotePrefs.isBgActive(this));
+        if (RemotePrefs.ENGINE_ACCESSIBILITY.equals(RemotePrefs.getBgEngine(this))
+                && !RemotePrefs.isBgActive(this)) {
+            RemoteVolumeService.start(this);
+        }
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
         // Only used for hardware volume key filtering when lockscreen accessibility mode is active.
@@ -32,6 +45,7 @@ public class RemoteVolumeAccessibilityService extends AccessibilityService {
         }
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             boolean isVolumeDown = code == KeyEvent.KEYCODE_VOLUME_DOWN;
+            Log.i(TAG, "Accessibility onKeyEvent volDown=" + isVolumeDown);
             RemoteTurnDispatcher.getInstance().dispatchVolumeKey(this, isVolumeDown, true);
         }
         return true;

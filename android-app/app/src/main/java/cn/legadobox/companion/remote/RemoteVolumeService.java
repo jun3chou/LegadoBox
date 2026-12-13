@@ -5,8 +5,10 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
@@ -17,7 +19,9 @@ import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Log;
 import cn.legadobox.companion.R;
 import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
 
@@ -27,12 +31,35 @@ public class RemoteVolumeService extends Service {
     public static final String ACTION_SYNC = "cn.legadobox.companion.remote.SYNC";
     public static final String ACTION_SWITCH_NEXT = "cn.legadobox.companion.remote.SWITCH_NEXT";
 
+    private static final String TAG = "LegadoBoxRemote";
     private static final String CHANNEL_ID = "legadobox_remote_turn";
     private static final int NOTIF_ID = 9528;
 
     private MediaSession mediaSession;
     private VolumeProvider volumeProvider;
     private long lastVolumeAdjustAtMs = 0L;
+    private boolean screenReceiverRegistered = false;
+
+    private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (!RemotePrefs.isBgActive(RemoteVolumeService.this)) return;
+            String engine = RemotePrefs.getBgEngine(RemoteVolumeService.this);
+            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                // AccessibilityService.onKeyEvent only receives keys while screen is ON;
+                // activate MediaSession on screen OFF so hardware volume keys keep working.
+                Log.i(TAG, "ACTION_SCREEN_OFF -> ensureMediaSession engine=" + engine);
+                ensureMediaSession(true);
+            } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
+                if (RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine)) {
+                    Log.i(TAG, "ACTION_SCREEN_ON -> releaseMediaSession for accessibility");
+                    releaseMediaSession();
+                }
+            }
+        }
+    };
 
     public static void start(Context ctx) {
         if (ctx == null) return;
@@ -78,11 +105,23 @@ public class RemoteVolumeService extends Service {
     public void onCreate() {
         super.onCreate();
         ensureNotificationChannel();
+        if (!screenReceiverRegistered) {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenStateReceiver, filter);
+            }
+            screenReceiverRegistered = true;
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : ACTION_START;
+        Log.i(TAG, "RemoteVolumeService onStartCommand action=" + action);
         if (ACTION_STOP.equals(action)) {
             RemotePrefs.setBgActive(this, false);
             releaseMediaSession();
@@ -110,8 +149,11 @@ public class RemoteVolumeService extends Service {
 
         RemotePrefs.setBgActive(this, true);
         String engine = RemotePrefs.getBgEngine(this);
+        boolean interactive = isScreenInteractive();
         if (RemotePrefs.ENGINE_MEDIA.equals(engine)) {
-            ensureMediaSession(ACTION_START.equals(action));
+            ensureMediaSession(ACTION_START.equals(action) || !interactive);
+        } else if (!interactive) {
+            ensureMediaSession(true);
         } else {
             releaseMediaSession();
         }
@@ -127,6 +169,13 @@ public class RemoteVolumeService extends Service {
 
     @Override
     public void onDestroy() {
+        if (screenReceiverRegistered) {
+            try {
+                unregisterReceiver(screenStateReceiver);
+            } catch (Exception ignored) {
+            }
+            screenReceiverRegistered = false;
+        }
         releaseMediaSession();
         super.onDestroy();
     }
@@ -134,6 +183,15 @@ public class RemoteVolumeService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    private boolean isScreenInteractive() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            return pm == null || pm.isInteractive();
+        } catch (Exception ignored) {
+            return true;
+        }
     }
 
     private void ensureNotificationChannel() {
@@ -219,6 +277,7 @@ public class RemoteVolumeService extends Service {
                     }
                     lastVolumeAdjustAtMs = now;
                     setCurrentVolume(50);
+                    Log.i(TAG, "MediaSession onAdjustVolume dir=" + direction + " fg=" + RemoteTurnActivity.isForeground());
                     if (!RemoteTurnActivity.isForeground()) {
                         boolean isVolumeDown = direction < 0;
                         RemoteTurnDispatcher.getInstance().dispatchVolumeKey(RemoteVolumeService.this, isVolumeDown, true);
@@ -259,7 +318,7 @@ public class RemoteVolumeService extends Service {
                 AudioTrack track = null;
                 try {
                     int sampleRate = 8000;
-                    int samples = 1280; // ~160ms silence
+                    int samples = 1280; // ~160ms silence without grabbing audio focus
                     byte[] silence = new byte[samples * 2];
                     track = new AudioTrack.Builder()
                             .setAudioAttributes(new AudioAttributes.Builder()

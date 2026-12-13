@@ -3,7 +3,9 @@ package cn.legadobox.companion.remote;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.util.Log;
 import cn.legadobox.companion.net.KindleBoxApi;
 import cn.legadobox.companion.net.KindleBoxApi.TurnPageResult;
 import cn.legadobox.companion.remote.RemoteModels.DeviceTapConfig;
@@ -19,6 +21,7 @@ public final class RemoteTurnDispatcher {
         void onBgStateChanged(boolean active, String engine);
     }
 
+    private static final String TAG = "LegadoBoxRemote";
     private static final long DEBOUNCE_MS = 120L;
     private static final RemoteTurnDispatcher INSTANCE = new RemoteTurnDispatcher();
 
@@ -103,16 +106,40 @@ public final class RemoteTurnDispatcher {
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                final TurnPageResult res = KindleBoxApi.turnPage(
-                        target.ip,
-                        target.port,
-                        target.clientToken,
-                        direction,
-                        xRatio,
-                        yRatio,
-                        cfg.invertX,
-                        cfg.swapXY
-                );
+                PowerManager.WakeLock wl = null;
+                if (fromBackground) {
+                    try {
+                        PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LegadoBox:RemoteTurn");
+                            wl.setReferenceCounted(false);
+                            wl.acquire(2800L);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                final TurnPageResult res;
+                try {
+                    Log.i(TAG, "dispatchTurn dir=" + direction + " bg=" + fromBackground + " host=" + target.ip);
+                    res = KindleBoxApi.turnPage(
+                            target.ip,
+                            target.port,
+                            target.clientToken,
+                            direction,
+                            xRatio,
+                            yRatio,
+                            cfg.invertX,
+                            cfg.swapXY
+                    );
+                    Log.i(TAG, "turnPage ok=" + res.ok + " sleep=" + res.sleeping + " ms=" + res.latencyMs + " err=" + res.error);
+                } finally {
+                    if (wl != null) {
+                        try {
+                            if (wl.isHeld()) wl.release();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
                 if (res.ok) {
                     RemotePrefs.updateDeviceRuntimeStatus(appCtx, target.deviceId, true, false);
                 } else if (res.sleeping) {

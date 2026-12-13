@@ -110,6 +110,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
     private FrameLayout sheetOverlay;
     private boolean sheetClosing = false;
+    private boolean pendingEnableBgAfterAccessibility = false;
     private int sessionTurnCount = 0;
     private long lastLatencyMs = -1L;
     private String lastErrorMsg = "";
@@ -160,6 +161,13 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         super.onResume();
         foreground = true;
         RemoteTurnDispatcher.getInstance().addListener(this);
+        if (pendingEnableBgAfterAccessibility) {
+            pendingEnableBgAfterAccessibility = false;
+            if (RemoteVolumeAccessibilityService.isServiceEnabled(this) && !RemotePrefs.isBgActive(this)) {
+                startLockscreenModeInternal();
+                return;
+            }
+        }
         bindAllState();
     }
 
@@ -1027,10 +1035,12 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                pendingEnableBgAfterAccessibility = true;
                 dismissSheet();
                 try {
                     startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                 } catch (Exception ignored) {
+                    pendingEnableBgAfterAccessibility = false;
                     lastErrorMsg = "无法打开无障碍设置，请手动前往系统设置";
                     bindAllState();
                 }
@@ -1510,9 +1520,16 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                             if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
                                 RemoteVolumeService.stop(RemoteTurnActivity.this);
                             }
+                            styleMiniPill(bgTogglePill, "开启", false);
                             showAccessibilityGuideSheet();
-                        } else if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                            RemoteVolumeService.start(RemoteTurnActivity.this);
+                        } else {
+                            if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
+                                RemoteVolumeService.start(RemoteTurnActivity.this);
+                            } else {
+                                toggleLockscreenMode();
+                            }
+                            boolean on = RemotePrefs.isBgActive(RemoteTurnActivity.this);
+                            styleMiniPill(bgTogglePill, on ? "已开启" : "开启", on);
                         }
                         bindAllState();
                     }
