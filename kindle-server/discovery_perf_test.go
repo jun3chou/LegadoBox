@@ -25,14 +25,14 @@ func TestSnapshotPeerSummaryUsesLightweightTelemetry(t *testing.T) {
 	if !sum.LegadoRunning {
 		t.Fatal("expected LegadoRunning=true")
 	}
-	if sum.Model == "" || sum.ModelCode == "" || sum.ModelFamily == "" || sum.Firmware == "" {
+	if sum.Model == "" || sum.ModelFamily == "" {
 		t.Fatalf("unexpected static telemetry fields: %+v", sum)
+	}
+	if sum.Port != 9527 || sum.Mode != "manual" {
+		t.Fatalf("unexpected port/mode fields: %+v", sum)
 	}
 	if sum.IP == "" {
 		t.Fatalf("expected non-empty IP, got %+v", sum)
-	}
-	if sum.BatteryLevel < 0 && sum.BatteryStatus == "" {
-		t.Fatalf("unexpected battery fields: %+v", sum)
 	}
 }
 
@@ -52,7 +52,7 @@ func TestHandleSyncInfoReturnsPeerSummary(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &peer); err != nil {
 		t.Fatalf("decode sync info: %v", err)
 	}
-	if peer.DeviceID == "" || peer.ModelCode == "" || peer.LegadoRunning {
+	if peer.DeviceID == "" || peer.Model == "" || peer.ModelFamily == "" || peer.LegadoRunning {
 		t.Fatalf("unexpected peer payload: %+v", peer)
 	}
 }
