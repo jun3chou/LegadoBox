@@ -117,6 +117,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     private FrameLayout sheetHolder;
     private boolean sheetClosing = false;
     private boolean pendingEnableBgAfterAccessibility = false;
+    private boolean pendingReturnFromAppInfo = false;
     private int sessionTurnCount = 0;
     private long lastLatencyMs = -1L;
     private String lastErrorMsg = "";
@@ -169,10 +170,33 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         RemoteTurnDispatcher.getInstance().addListener(this);
         if (pendingEnableBgAfterAccessibility) {
             pendingEnableBgAfterAccessibility = false;
-            if (RemoteVolumeAccessibilityService.isServiceEnabled(this) && !RemotePrefs.isBgActive(this)) {
-                startLockscreenModeInternal();
+            if (RemoteVolumeAccessibilityService.isServiceEnabled(this)) {
+                if (!RemotePrefs.isBgActive(this)) {
+                    startLockscreenModeInternal();
+                    return;
+                }
+                bindAllState();
                 return;
             }
+            bindAllState();
+            if (Build.VERSION.SDK_INT >= 33) {
+                showAccessibilityGuideSheet(RemoteAccessibilityGuide.GuideMode.RETURNED_BLOCKED);
+            }
+            return;
+        }
+        if (pendingReturnFromAppInfo) {
+            pendingReturnFromAppInfo = false;
+            if (RemoteVolumeAccessibilityService.isServiceEnabled(this)) {
+                if (!RemotePrefs.isBgActive(this)) {
+                    startLockscreenModeInternal();
+                    return;
+                }
+                bindAllState();
+                return;
+            }
+            bindAllState();
+            showAccessibilityGuideSheet(RemoteAccessibilityGuide.GuideMode.RETURNED_FROM_APP_INFO);
+            return;
         }
         bindAllState();
     }
@@ -1159,74 +1183,39 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void showAccessibilityGuideSheet() {
-        LinearLayout sheet = buildBottomSheetContainer();
+        showAccessibilityGuideSheet(RemoteAccessibilityGuide.GuideMode.INITIAL);
+    }
 
-        TextView titleTv = new TextView(this);
-        titleTv.setText("需要开启无障碍翻页服务");
-        titleTv.setTextColor(cInk);
-        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        titleTv.setPadding(dp(4), dp(4), dp(4), dp(10));
-        sheet.addView(titleTv);
+    private void showAccessibilityGuideSheet(RemoteAccessibilityGuide.GuideMode mode) {
+        final RemoteAccessibilityGuide.BrandGuide brand = RemoteAccessibilityGuide.resolveBrandGuide(
+                Build.MANUFACTURER, Build.BRAND);
+        final RemoteAccessibilityGuide.RestrictedState restrictedState = RemoteAccessibilityGuide.probeRestrictedState(this);
+        final boolean api33Plus = Build.VERSION.SDK_INT >= 33;
 
-        LinearLayout infoCard = makeSheetSectionCard();
-        TextView msgTv = new TextView(this);
-        if (Build.VERSION.SDK_INT >= 33) {
-            msgTv.setText("侧载应用首次开启无障碍会被系统「受限设置」拦截，只需两步：\n1. 点下方「打开应用信息」，在应用详情页找到并开启「允许受限设置」（通常在页面最底部或右上角 ⋮ 菜单内）\n2. 返回后点「前往无障碍设置」，找到「LegadoBox 音量键翻页」开启即可");
-        } else {
-            msgTv.setText("您选择了「无障碍服务」模式（可边听歌边翻页）。请前往系统无障碍设置，找到并开启「LegadoBox 音量键翻页」。\n\n若不想开启无障碍权限，也可以改用「媒体通道」模式，免授权即可锁屏盲按。");
-        }
-        msgTv.setTextColor(cMuted);
-        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        msgTv.setLineSpacing(dp(3), 1f);
-        infoCard.addView(msgTv);
-        sheet.addView(infoCard);
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            TextView appInfoBtn = new TextView(this);
-            appInfoBtn.setText("1. 打开应用信息（允许受限设置）");
-            appInfoBtn.setTextColor(cPrimaryText);
-            appInfoBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            appInfoBtn.setTypeface(Typeface.DEFAULT_BOLD);
-            appInfoBtn.setGravity(Gravity.CENTER);
-            appInfoBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
-            appInfoBtn.setBackground(makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
-            appInfoBtn.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                    try {
-                        Intent it = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                        it.setData(Uri.fromParts("package", getPackageName(), null));
-                        startActivity(it);
-                    } catch (Exception ignored) {
-                        lastErrorMsg = "无法打开应用信息页，请手动前往设置-应用管理";
-                        bindAllState();
-                    }
-                }
-            });
-            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            aLp.topMargin = dp(4);
-            aLp.bottomMargin = dp(8);
-            sheet.addView(appInfoBtn, aLp);
-        }
-
-        TextView goBtn = new TextView(this);
-        goBtn.setText(Build.VERSION.SDK_INT >= 33 ? "2. 前往无障碍设置开启" : "前往系统设置开启");
-        goBtn.setTextColor(Build.VERSION.SDK_INT >= 33 ? cInk : cPrimaryText);
-        goBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        goBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        goBtn.setGravity(Gravity.CENTER);
-        goBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
-        goBtn.setBackground(Build.VERSION.SDK_INT >= 33
-                ? makeRippleRoundedBg(cSurface, cBorder, cRipple, dp(16))
-                : makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
-        goBtn.setOnClickListener(new View.OnClickListener() {
+        final Runnable openAppInfoAction = new Runnable() {
             @Override
-            public void onClick(View v) {
+            public void run() {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                pendingReturnFromAppInfo = true;
+                pendingEnableBgAfterAccessibility = false;
+                dismissSheet();
+                try {
+                    Intent it = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    it.setData(Uri.fromParts("package", getPackageName(), null));
+                    startActivity(it);
+                } catch (Exception ignored) {
+                    pendingReturnFromAppInfo = false;
+                    lastErrorMsg = "无法打开应用信息页，请手动前往设置-应用管理";
+                    bindAllState();
+                }
+            }
+        };
+        final Runnable openAccessibilityAction = new Runnable() {
+            @Override
+            public void run() {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                 pendingEnableBgAfterAccessibility = true;
+                pendingReturnFromAppInfo = false;
                 dismissSheet();
                 try {
                     startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
@@ -1236,12 +1225,117 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                     bindAllState();
                 }
             }
+        };
+
+        LinearLayout sheet = buildBottomSheetContainer();
+
+        final String titleText;
+        final String bodyText;
+        final String primaryText;
+        final Runnable primaryAction;
+        final String secondaryText;
+        final Runnable secondaryAction;
+
+        if (!api33Plus || (mode == RemoteAccessibilityGuide.GuideMode.INITIAL
+                && restrictedState == RemoteAccessibilityGuide.RestrictedState.ALLOWED)) {
+            titleText = "开启无障碍翻页服务";
+            bodyText = brand.accessibilityEntryHint + "\n\n如不想开无障碍，也可直接改用免权限的「媒体通道」。";
+            primaryText = "前往无障碍设置开启";
+            primaryAction = openAccessibilityAction;
+            secondaryText = null;
+            secondaryAction = null;
+        } else if (mode == RemoteAccessibilityGuide.GuideMode.RETURNED_BLOCKED) {
+            titleText = "刚才在无障碍里打不开？";
+            bodyText = "非应用商店安装会被系统默认灰显拦截（刚才点过一次后，解除入口通常已出现）：\n"
+                    + "1. 点下方进入应用信息，" + brand.appInfoPathHint + "\n"
+                    + "2. 验证锁屏密码后返回本页，即可开启无障碍";
+            primaryText = "1. 打开应用信息（允许受限设置）";
+            primaryAction = openAppInfoAction;
+            secondaryText = "再去无障碍设置试试";
+            secondaryAction = openAccessibilityAction;
+        } else if (mode == RemoteAccessibilityGuide.GuideMode.RETURNED_FROM_APP_INFO) {
+            titleText = "已返回，现在开启无障碍";
+            bodyText = brand.accessibilityEntryHint + "\n开启后返回本页会自动激活锁屏翻页。";
+            primaryText = "前往无障碍设置开启";
+            primaryAction = openAccessibilityAction;
+            secondaryText = "再检查「允许受限设置」";
+            secondaryAction = openAppInfoAction;
+        } else if (brand.appInfoFirst) {
+            titleText = "开启无障碍翻页服务";
+            bodyText = "非商店安装首次开启需两步：\n"
+                    + "1. " + brand.appInfoPathHint + "\n"
+                    + "2. 返回后进入无障碍，" + brand.accessibilityEntryHint;
+            primaryText = "1. 打开应用信息（允许受限设置）";
+            primaryAction = openAppInfoAction;
+            secondaryText = "2. 前往无障碍设置开启";
+            secondaryAction = openAccessibilityAction;
+        } else {
+            titleText = "开启无障碍翻页服务";
+            bodyText = "1. 点下方进入无障碍，" + brand.accessibilityEntryHint + "\n"
+                    + "2. 若开关灰显提示「受限设置」，直接返回本页即可一键解除受限";
+            primaryText = "1. 前往无障碍设置开启";
+            primaryAction = openAccessibilityAction;
+            secondaryText = "直接去应用信息解除受限";
+            secondaryAction = openAppInfoAction;
+        }
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText(titleText);
+        titleTv.setTextColor(cInk);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setPadding(dp(4), dp(4), dp(4), dp(10));
+        sheet.addView(titleTv);
+
+        LinearLayout infoCard = makeSheetSectionCard();
+        TextView msgTv = new TextView(this);
+        msgTv.setText(bodyText);
+        msgTv.setTextColor(cMuted);
+        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        msgTv.setLineSpacing(dp(3), 1f);
+        infoCard.addView(msgTv);
+        sheet.addView(infoCard);
+
+        TextView primaryBtn = new TextView(this);
+        primaryBtn.setText(primaryText);
+        primaryBtn.setTextColor(cPrimaryText);
+        primaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        primaryBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        primaryBtn.setGravity(Gravity.CENTER);
+        primaryBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
+        primaryBtn.setBackground(makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
+        primaryBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                primaryAction.run();
+            }
         });
-        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        if (Build.VERSION.SDK_INT < 33) gLp.topMargin = dp(4);
-        gLp.bottomMargin = dp(8);
-        sheet.addView(goBtn, gLp);
+        pLp.topMargin = dp(4);
+        pLp.bottomMargin = dp(8);
+        sheet.addView(primaryBtn, pLp);
+
+        if (secondaryText != null && secondaryAction != null) {
+            TextView secondaryBtn = new TextView(this);
+            secondaryBtn.setText(secondaryText);
+            secondaryBtn.setTextColor(cInk);
+            secondaryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            secondaryBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            secondaryBtn.setGravity(Gravity.CENTER);
+            secondaryBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
+            secondaryBtn.setBackground(makeRippleRoundedBg(cSurface, cBorder, cRipple, dp(16)));
+            secondaryBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    secondaryAction.run();
+                }
+            });
+            LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            sLp.bottomMargin = dp(8);
+            sheet.addView(secondaryBtn, sLp);
+        }
 
         TextView mediaBtn = new TextView(this);
         mediaBtn.setText("改用媒体通道（免无障碍）");
@@ -1255,6 +1349,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                pendingEnableBgAfterAccessibility = false;
+                pendingReturnFromAppInfo = false;
                 RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_MEDIA);
                 RemoteVolumeService.start(RemoteTurnActivity.this);
                 dismissSheet();
@@ -1275,6 +1371,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         cancelBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                pendingEnableBgAfterAccessibility = false;
+                pendingReturnFromAppInfo = false;
                 dismissSheet();
             }
         });

@@ -74,6 +74,7 @@ public final class DeviceModels {
         public int batteryLevel = -1;
         public boolean batteryCharging = false;
         public boolean batteryFromDiscovery = false;
+        public boolean healthFallback = false;
 
         public String displayName() {
             return pickDisplayName(deviceAlias, deviceName, modelCode, serialTail, model, ip);
