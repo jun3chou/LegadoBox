@@ -501,7 +501,7 @@ func TestTrustedClientMetaSelfHealsOnAuthStatusAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected healed client entry: %+v", secBody.TrustedClients[0])
 	}
 
-	// User-Agent fallback should extract real Android model instead of "Android 伴侣".
+	// User-Agent fallback should extract real Android model instead of "LegadoBox 安卓端".
 	ua := "Mozilla/5.0 (Linux; Android 14; 23127PN0CC Build/UKQ1.230804.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 LegadoBoxCompanion/1.0"
 	if got := inferClientName(ua); got != "23127PN0CC" {
 		t.Fatalf("expected extracted Android model 23127PN0CC, got %q", got)

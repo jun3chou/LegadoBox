@@ -1035,20 +1035,34 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       <span class="settings-label">开源阅读</span>
                       <span class="settings-meta-line">
                         <span class="settings-ver-tag" id="upCurVer">-</span>
-                        <span class="chip warn sm" id="upRunningChip" style="display:none">运行中</span>
+                        <span class="chip ok sm" id="upLatestChip" style="display:none">最新</span>
                       </span>
                     </span>
                   </span>
                   <span class="settings-row-r">
-                    <button class="btn btn-soft btn-xs" id="sysLegadoStopBtn" type="button" style="display:none" onclick="stopLegadoApp()"></button>
                     <button class="btn btn-soft btn-xs" id="upUploadBtn" type="button" onclick="document.getElementById('upInput').click()">
                       <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                      <span>上传更新</span>
+                      <span>本地更新</span>
+                    </button>
+                    <button class="btn btn-soft btn-xs" id="upCheckBtn" type="button" onclick="checkLegadoRemoteUpdate(true)">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                      <span>检查更新</span>
+                    </button>
+                    <button class="mini-btn" id="upRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkLegadoRemoteUpdate(true)">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                    </button>
+                    <button class="btn btn-xs" id="upRemoteBtn" type="button" style="display:none" onclick="runRemoteLegadoUpdate()">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                      <span>立即更新</span>
                     </button>
                   </span>
                 </div>
                 <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
                 <div class="settings-sub-area">
+                  <div class="legado-running-row" id="sysLegadoRunningRow" style="display:none">
+                    <span>开源阅读运行中，更新前需先退出</span>
+                    <button class="btn btn-soft btn-xs" id="sysLegadoStopBtn" type="button" onclick="stopLegadoApp()"></button>
+                  </div>
                   <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
                     <div class="prog-meta">
                       <span id="upProgName">正在上传…</span>
@@ -1058,6 +1072,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       </span>
                     </div>
                     <div class="bar" id="upProgTrack" style="margin-top:0"><i id="upProgBar"></i></div>
+                  </div>
+                  <div class="self-up-box" id="legadoRemoteBox">
+                    <div class="self-up-head">
+                      <span class="self-up-title" id="legadoRemoteTitle">-</span>
+                      <span class="self-up-meta" id="legadoRemoteMeta" style="display:none"></span>
+                    </div>
+                    <div class="self-up-notes" id="legadoRemoteNotes" style="display:none"></div>
                   </div>
                   <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
                   <div id="rollbackRow" style="display:none;gap:8px;align-items:center">
@@ -1086,12 +1107,21 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     </span>
                   </span>
                   <span class="settings-row-r">
-                    <button class="btn btn-soft btn-xs" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">本地更新</button>
-                    <button class="btn btn-soft btn-xs" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">检查更新</button>
+                    <button class="btn btn-soft btn-xs" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                      <span>本地更新</span>
+                    </button>
+                    <button class="btn btn-soft btn-xs" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                      <span>检查更新</span>
+                    </button>
                     <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
                       <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                     </button>
-                    <button class="btn btn-xs" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">立即更新</button>
+                    <button class="btn btn-xs" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">
+                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                      <span>立即更新</span>
+                    </button>
                   </span>
                 </div>
                 <input type="file" id="selfUpInput" class="hidden" accept=".zip" onchange="handleSelfUpdateFile(this.files[0]); this.value=''">
@@ -1189,12 +1219,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="bu-sec-head">
           <div class="bu-sec-title-wrap">
             <span class="bu-sec-title">开源阅读</span>
-            <span class="bu-badge">仅本地包</span>
+            <span class="bu-badge" id="buLegReleaseBadge">检查更新…</span>
           </div>
           <div class="bu-sec-acts">
             <button class="bu-chip-btn" id="buLegSelectAllBtn" type="button" onclick="toggleBatchSelectAll('legado')">全选</button>
+            <button class="bu-chip-btn is-muted" id="buLegRecheckBtn" type="button" onclick="checkBatchLegadoRelease(true)">重检</button>
           </div>
         </div>
+        <button class="bu-changelog-toggle" id="buLegChangelogToggle" type="button" style="display:none" onclick="toggleBatchLegChangelog()">更新日志 ▾</button>
+        <div class="bu-changelog-body" id="buLegChangelogBody" style="display:none"></div>
         <div class="bu-stop-row" onclick="toggleBatchAutoStop()">
           <div class="bu-stop-text">
             <div class="bu-stop-title">更新前自动停止运行中的开源阅读</div>
@@ -1207,7 +1240,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <div class="prog-meta"><span id="buLegProgName">正在上传安装包…</span><span id="buLegProgPct">0%</span></div>
           <div class="bar" id="buLegProgTrack" style="margin-top:0"><i id="buLegProgBar"></i></div>
         </div>
-        <button class="btn bu-primary-btn" id="buLegLocalBtn" type="button" onclick="document.getElementById('buLegFileInput').click()">选择安装包并更新</button>
+        <button class="btn bu-primary-btn" id="buLegOnlineBtn" type="button" onclick="runBatchUpdateFlow('legado_remote')">在线更新</button>
+        <button class="bu-local-link" id="buLegLocalBtn" type="button" onclick="document.getElementById('buLegFileInput').click()">使用本地安装包更新</button>
         <input type="file" id="buLegFileInput" class="hidden" accept=".zip" onchange="handleBatchLegadoFile(this.files); this.value=''">
       </div>
     </div>
@@ -2578,11 +2612,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <p class="legado-missing-sub">当前 Kindle 尚未安装开源阅读，书架、搜书与阅读统计暂不可用。</p>
       </div>
     </div>
-    <div class="legado-missing-steps">
-      <div class="legado-missing-step"><span class="legado-missing-num">1</span><span>先准备好 <strong>kindle-legado-*.zip</strong> 安装包文件</span></div>
-      <div class="legado-missing-step"><span class="legado-missing-num">2</span><span>在「管理 → 设置 → 开源阅读」点击 <strong>「上传安装」</strong> 完成无线安装</span></div>
+    <div class="legado-missing-steps" id="legadoMissingSteps">
+      <div class="legado-missing-step"><span class="legado-missing-num">1</span><span>优先点击下方 <strong>「在线安装」</strong> 从 CNB 仓库拉取最新安装包</span></div>
+      <div class="legado-missing-step"><span class="legado-missing-num">2</span><span>如无法连接 CNB，可在设置中上传本地 <strong>kindle-legado-*.zip</strong> 安装</span></div>
     </div>
-    <div class="modal-actions" style="margin-top:14px">
+    <div class="modal-actions" style="margin-top:14px;flex-direction:column;gap:8px">
+      <button class="btn" id="legadoMissingOnlineBtn" type="button" style="width:100%;display:none" onclick="startOnlineLegadoInstallFromModal()">在线安装</button>
       <button class="btn" id="legadoMissingGoBtn" type="button" style="width:100%" onclick="ackLegadoMissingAndGo()">前往设置</button>
     </div>
   </div>

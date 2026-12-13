@@ -128,6 +128,9 @@ const S = {
   shotBlob: null,
   selfUpdateInfo: null,
   selfUpdateManualChecking: false,
+  legadoRemote: null,
+  legadoRemoteChecking: false,
+  legadoRemoteError: '',
   syncCfg: null,
   syncPeers: [],
   syncPeersLoadedAt: 0,
@@ -144,7 +147,10 @@ const S = {
     rowStatus: {},
     release: null,
     checking: false,
-    changelogOpen: false
+    changelogOpen: false,
+    legRelease: null,
+    legChecking: false,
+    legChangelogOpen: false
   },
   wpReceiptAuto: null,
   wpCalendarAuto: null,
@@ -1074,6 +1080,8 @@ const ICON_UPLOAD_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 1
 const ICON_UPLOAD_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
 const ICON_OPEN_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
 const ICON_EXIT_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
+const ICON_DOWNLOAD_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+const ICON_REFRESH_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
 
 function toggleAcc(id) {
   const el = document.getElementById(id);
@@ -1104,6 +1112,7 @@ function syncRunningLockUI(running) {
   }
   const legadoBusy = !!(S.legadoUpdating || S.legadoRollingBack);
   const installed = !S.status || isLegadoInstalled();
+  const hasRemoteAction = !!(S.legadoRemote && S.legadoRemote.downloadUrl && (!installed || S.legadoRemote.hasUpdate));
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
     if (S.legadoUpdating) {
@@ -1111,12 +1120,32 @@ function syncRunningLockUI(running) {
       upBtn.innerHTML = installed ? '<span>更新中…</span>' : '<span>安装中…</span>';
     } else if (!installed) {
       upBtn.disabled = legadoBusy;
-      upBtn.classList.remove('btn-soft');
-      upBtn.innerHTML = `${ICON_UPLOAD_XS}<span>上传安装</span>`;
+      upBtn.classList.toggle('btn-soft', hasRemoteAction);
+      upBtn.innerHTML = `${ICON_UPLOAD_XS}<span>本地安装</span>`;
     } else {
       upBtn.disabled = running || legadoBusy;
       upBtn.classList.add('btn-soft');
-      upBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : `${ICON_UPLOAD_XS}<span>上传更新</span>`;
+      upBtn.innerHTML = `${running ? ICON_LOCK_XS : ICON_UPLOAD_XS}<span>本地更新</span>`;
+    }
+  }
+  const upCheckBtn = document.getElementById('upCheckBtn');
+  if (upCheckBtn) {
+    upCheckBtn.disabled = !!S.legadoRemoteChecking || legadoBusy;
+    upCheckBtn.innerHTML = S.legadoRemoteChecking ? '<span>检查中…</span>' : `${ICON_REFRESH_XS}<span>检查更新</span>`;
+  }
+  const upRecheckBtn = document.getElementById('upRecheckBtn');
+  if (upRecheckBtn) {
+    upRecheckBtn.disabled = !!S.legadoRemoteChecking || legadoBusy;
+    upRecheckBtn.classList.toggle('is-spinning', !!S.legadoRemoteChecking);
+  }
+  const upRemoteBtn = document.getElementById('upRemoteBtn');
+  if (upRemoteBtn) {
+    upRemoteBtn.disabled = running || legadoBusy || !!S.legadoRemoteChecking;
+    if (S.legadoUpdating) {
+      upRemoteBtn.innerHTML = installed ? '<span>更新中…</span>' : '<span>安装中…</span>';
+    } else {
+      const label = installed ? '立即更新' : '在线安装';
+      upRemoteBtn.innerHTML = `${running ? ICON_LOCK_XS : ICON_DOWNLOAD_XS}<span>${label}</span>`;
     }
   }
   setCSelectDisabled('backupSelect', running || legadoBusy);
@@ -1206,10 +1235,13 @@ function syncLegadoControlUI() {
     }
   }
 
+  const sysRunningRow = document.getElementById('sysLegadoRunningRow');
   const sysStopBtn = document.getElementById('sysLegadoStopBtn');
+  const showSysStop = running || state === 'stopping';
+  if (sysRunningRow) {
+    sysRunningRow.style.display = showSysStop ? 'flex' : 'none';
+  }
   if (sysStopBtn) {
-    const showStop = running || state === 'stopping';
-    sysStopBtn.style.display = showStop ? 'inline-flex' : 'none';
     sysStopBtn.disabled = busy;
     sysStopBtn.innerHTML = state === 'stopping'
       ? '<span>退出中…</span>'
@@ -2508,8 +2540,8 @@ function applyStatusData(d, isSnapshot) {
     const upCurVerEl = document.getElementById('upCurVer');
     upCurVerEl.textContent = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
     upCurVerEl.classList.toggle('is-missing', !d.legadoVersion);
-    document.getElementById('upRunningChip').style.display = d.legadoRunning ? 'inline-flex' : 'none';
     syncLegadoMissingNotice(d);
+    if (typeof renderLegadoRemoteUI === 'function') renderLegadoRemoteUI();
     const frs = document.getElementById('fontsRowSummary');
     if (frs && typeof d.customFontsCount === 'number' && !S.fonts.length) {
       frs.textContent = d.customFontsCount > 0 ? (d.customFontsCount + ' 套') : '暂无';
@@ -5134,7 +5166,7 @@ async function checkSelfUpdate() {
 
   S.selfUpdateManualChecking = true;
   checkBtn.disabled = true;
-  checkBtn.textContent = '检查中…';
+  checkBtn.innerHTML = '<span>检查中…</span>';
   recheckBtn.disabled = true;
   recheckBtn.classList.add('is-spinning');
   remoteBtn.disabled = true;
@@ -5148,7 +5180,7 @@ async function checkSelfUpdate() {
   } finally {
     S.selfUpdateManualChecking = false;
     checkBtn.disabled = false;
-    checkBtn.textContent = '检查更新';
+    checkBtn.innerHTML = `${ICON_REFRESH_XS}<span>检查更新</span>`;
     recheckBtn.disabled = false;
     recheckBtn.classList.remove('is-spinning');
     remoteBtn.disabled = false;
@@ -5354,7 +5386,15 @@ async function pollLegadoUpdateJob(jobId) {
         throw new Error(job.error || job.detail || '更新失败');
       }
     } catch (e) {
-      if (e && e.message && (e.message.includes('登录状态') || e.message.includes('更新任务') || e.message.includes('校验') || e.message.includes('缺少') || e.message.includes('正在运行') || e.message.includes('失败'))) {
+      if (e && e.message && (
+        e.message.includes('登录状态') || e.message.includes('更新任务') ||
+        e.message.includes('校验') || e.message.includes('缺少') ||
+        e.message.includes('正在运行') || e.message.includes('失败') ||
+        e.message.includes('CNB') || e.message.includes('空间不足') ||
+        e.message.includes('超时') || e.message.includes('停滞') ||
+        e.message.includes('无数据') || e.message.includes('不支持') ||
+        e.message.includes('压缩包')
+      )) {
         if (wrap) wrap.classList.remove('is-open');
         throw e;
       }
@@ -5382,7 +5422,215 @@ function syncLegadoMissingNotice(statusData) {
   const authOpen = document.getElementById('authGate')?.classList.contains('is-open');
   if (!authOpen && !S.legadoMissingAcknowledged && !S.legadoUpdating) {
     openModal('legadoMissingModal');
+    if (!S.legadoRemote && !S.legadoRemoteChecking && !S.legadoRemoteError) {
+      checkLegadoRemoteUpdate(false);
+    }
   }
+}
+
+function renderLegadoRemoteUI() {
+  const d = S.legadoRemote;
+  const installed = !S.status || isLegadoInstalled();
+  const hasRemoteAction = !!(d && d.downloadUrl && (!installed || d.hasUpdate));
+
+  const checkBtn = document.getElementById('upCheckBtn');
+  const recheckBtn = document.getElementById('upRecheckBtn');
+  const remoteBtn = document.getElementById('upRemoteBtn');
+  const latestChip = document.getElementById('upLatestChip');
+  const box = document.getElementById('legadoRemoteBox');
+  const titleEl = document.getElementById('legadoRemoteTitle');
+  const metaEl = document.getElementById('legadoRemoteMeta');
+  const notesEl = document.getElementById('legadoRemoteNotes');
+
+  if (checkBtn && recheckBtn && remoteBtn) {
+    if (hasRemoteAction) {
+      if (latestChip) latestChip.style.display = 'none';
+      checkBtn.style.display = 'none';
+      recheckBtn.style.display = 'inline-grid';
+      remoteBtn.style.display = 'inline-flex';
+      if (box) box.classList.add('is-open');
+      if (titleEl) {
+        titleEl.textContent = installed
+          ? `v${d.latestVersion} 更新内容`
+          : `v${d.latestVersion} 可在线安装`;
+      }
+      if (metaEl) {
+        if (d.assetSize > 0) {
+          metaEl.style.display = 'inline';
+          metaEl.textContent = fmtBytes(d.assetSize);
+        } else {
+          metaEl.style.display = 'none';
+        }
+      }
+      if (notesEl) {
+        const notesHtml = formatReleaseNotes(d.releaseNotes || '');
+        if (notesHtml) {
+          notesEl.innerHTML = notesHtml;
+          notesEl.style.display = 'flex';
+        } else {
+          notesEl.innerHTML = '';
+          notesEl.style.display = 'none';
+        }
+      }
+    } else {
+      checkBtn.style.display = 'inline-flex';
+      recheckBtn.style.display = 'none';
+      remoteBtn.style.display = 'none';
+      if (latestChip) {
+        latestChip.style.display = (installed && d && !d.hasUpdate && d.latestVersion) ? 'inline-flex' : 'none';
+      }
+      if (box) {
+        if (S.legadoRemoteError) {
+          box.classList.add('is-open');
+          if (titleEl) titleEl.textContent = '无法连接 CNB 下载源';
+          if (metaEl) metaEl.style.display = 'none';
+          if (notesEl) {
+            notesEl.textContent = '请改用「本地' + (installed ? '更新' : '安装') + '」选择本地 .zip 包。';
+            notesEl.style.display = 'flex';
+          }
+        } else {
+          box.classList.remove('is-open');
+        }
+      }
+    }
+  }
+
+  const modalOnlineBtn = document.getElementById('legadoMissingOnlineBtn');
+  const modalGoBtn = document.getElementById('legadoMissingGoBtn');
+  const bannerText = document.getElementById('legadoMissingBannerText');
+  if (modalOnlineBtn && modalGoBtn) {
+    if (!installed && d && d.downloadUrl) {
+      modalOnlineBtn.style.display = 'inline-flex';
+      modalOnlineBtn.disabled = !!S.legadoUpdating;
+      modalOnlineBtn.textContent = `在线安装 v${String(d.latestVersion || '').replace(/^v/i, '')}`;
+      modalGoBtn.classList.add('btn-soft');
+      modalGoBtn.textContent = '或本地上传安装包';
+    } else {
+      modalOnlineBtn.style.display = 'none';
+      modalGoBtn.classList.remove('btn-soft');
+      modalGoBtn.textContent = '前往设置';
+    }
+  }
+  if (bannerText && !installed) {
+    if (d && d.downloadUrl) {
+      bannerText.textContent = `未检测到开源阅读，可前往设置一键在线安装 v${String(d.latestVersion || '').replace(/^v/i, '')}`;
+    } else if (S.legadoRemoteError) {
+      bannerText.textContent = '未检测到开源阅读（CNB 暂不可达），请前往设置上传本地安装包';
+    } else {
+      bannerText.textContent = '未检测到开源阅读，请准备好安装包后前往设置上传安装';
+    }
+  }
+
+  syncRunningLockUI(isLegadoLocked());
+}
+
+async function checkLegadoRemoteUpdate(force = false) {
+  if (S.legadoRemoteChecking) return;
+  if (!force && S.legadoRemote) {
+    renderLegadoRemoteUI();
+    return;
+  }
+  S.legadoRemoteChecking = true;
+  if (force) S.legadoRemoteError = '';
+  renderLegadoRemoteUI();
+  try {
+    const r = await fetch(force ? '/api/legado/remote-check?force=1' : '/api/legado/remote-check', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '无法连接 CNB 下载源');
+    S.legadoRemote = d;
+    S.legadoRemoteError = '';
+    if (force) {
+      toast(d.message || '检查完成', d.hasUpdate ? 'warn' : 'ok');
+    }
+  } catch (e) {
+    S.legadoRemote = null;
+    S.legadoRemoteError = e?.message || '无法连接 CNB 下载源，请改用本地上传';
+    if (force) {
+      toast(S.legadoRemoteError, 'warn');
+    }
+  } finally {
+    S.legadoRemoteChecking = false;
+    renderLegadoRemoteUI();
+  }
+}
+
+async function runRemoteLegadoUpdate() {
+  if (S.isBusy || S.legadoUpdating || !S.legadoRemote?.downloadUrl) return;
+  if (isLegadoLocked()) {
+    toast('开源阅读运行中，请退出后再更新', 'warn');
+    return;
+  }
+  const info = S.legadoRemote;
+  const installed = isLegadoInstalled();
+  const fmtVer = (v) => (v && v !== 'none' && v !== 'unknown') ? ('v' + String(v).replace(/^v/i, '')) : v;
+  const prevVer = (S.status?.legadoVersion || '').trim();
+  const wrap = document.getElementById('upProgWrap');
+  const nameEl = document.getElementById('upProgName');
+  const pctEl = document.getElementById('upProgPct');
+  const barEl = document.getElementById('upProgBar');
+  const trackEl = document.getElementById('upProgTrack');
+  const cancelBtn = document.getElementById('upCancelBtn');
+
+  setLegadoUpdateNote('');
+  S.isBusy = true;
+  S.legadoUpdating = true;
+  syncRunningLockUI(isLegadoLocked());
+  if (cancelBtn) cancelBtn.style.display = 'none';
+  if (wrap) wrap.classList.add('is-open');
+  if (trackEl) trackEl.classList.remove('is-indeterminate');
+  if (nameEl) nameEl.textContent = '正在连接 CNB 下载安装包…';
+  if (pctEl) pctEl.textContent = '2%';
+  if (barEl) barEl.style.width = '2%';
+
+  try {
+    const r = await fetch('/api/legado/remote-update?async=1', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: info.downloadUrl,
+        sha256: info.expectedSha256 || '',
+        assetSize: info.assetSize || 0
+      })
+    });
+    if (r.status === 401) { showAuthGate(); throw new Error('登录状态已过期，请重新验证'); }
+    const upRes = await r.json().catch(() => ({}));
+    if (!r.ok || !upRes.ok) {
+      throw new Error(upRes.error || (installed ? '在线更新失败' : '在线安装失败'));
+    }
+    const d = (upRes && upRes.async && upRes.job)
+      ? await pollLegadoUpdateJob(upRes.job.id)
+      : upRes;
+    const extraNote = Array.isArray(d.newTopDirs) && d.newTopDirs.length
+      ? `（含自动同步新增目录：${d.newTopDirs.join('、')}）`
+      : '';
+    const msg = ((d.oldVersion && d.oldVersion !== 'none')
+      ? `更新完成：${fmtVer(d.oldVersion)} → ${fmtVer(d.newVersion)}（旧程序已轻量备份）`
+      : `安装完成：${fmtVer(d.newVersion)}`) + extraNote;
+    toast(msg, 'ok', 4200);
+    setLegadoUpdateNote(msg, 'ok');
+    S.legadoRemote = null;
+    await refreshStatus();
+    checkLegadoRemoteUpdate(false);
+  } catch (e) {
+    if (wrap) wrap.classList.remove('is-open');
+    const errMsg = e?.message || (prevVer ? '在线更新失败' : '在线安装失败');
+    toast(errMsg, 'err');
+    setLegadoUpdateNote((prevVer ? '更新失败：' : '安装失败：') + errMsg + '（可改用本地上传）', 'err');
+  } finally {
+    S.legadoUpdating = false;
+    S.isBusy = false;
+    syncRunningLockUI(isLegadoLocked());
+    renderLegadoRemoteUI();
+  }
+}
+
+function startOnlineLegadoInstallFromModal() {
+  if (!S.legadoRemote?.downloadUrl) return;
+  S.legadoMissingAcknowledged = true;
+  closeModal('legadoMissingModal');
+  goToLegadoInstallEntry();
+  setTimeout(() => runRemoteLegadoUpdate(), 260);
 }
 
 function goToLegadoInstallEntry() {
@@ -7402,6 +7650,9 @@ function setMgmtTab(name, idx) {
     if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
     if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
     if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
+    if (typeof checkLegadoRemoteUpdate === 'function' && !S.legadoRemote && !S.legadoRemoteChecking && !S.legadoRemoteError) {
+      checkLegadoRemoteUpdate(false);
+    }
   }
 }
 
@@ -7673,6 +7924,7 @@ function openBatchUpdateModal() {
     }
   }).catch(() => {});
   checkBatchBoxRelease(false);
+  checkBatchLegadoRelease(false);
 }
 
 function closeBatchUpdateModal() {
@@ -7685,6 +7937,11 @@ function closeBatchUpdateModal() {
 
 function toggleBatchChangelog() {
   S.batchUpdate.changelogOpen = !S.batchUpdate.changelogOpen;
+  renderBatchUpdateModal();
+}
+
+function toggleBatchLegChangelog() {
+  S.batchUpdate.legChangelogOpen = !S.batchUpdate.legChangelogOpen;
   renderBatchUpdateModal();
 }
 
@@ -7707,6 +7964,31 @@ async function checkBatchBoxRelease(force) {
     if (force) toast(e.message || '检查更新失败', 'err');
   } finally {
     bu.checking = false;
+    renderBatchUpdateModal();
+  }
+}
+
+async function checkBatchLegadoRelease(force) {
+  const bu = S.batchUpdate;
+  if (bu.legChecking) return;
+  if (!force && bu.legRelease) {
+    renderBatchUpdateModal();
+    return;
+  }
+  bu.legChecking = true;
+  renderBatchUpdateModal();
+  try {
+    const r = await fetch(force ? '/api/legado/remote-check?force=1' : '/api/legado/remote-check', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || '无法连接 CNB 下载源');
+    bu.legRelease = d;
+    if (!S.legadoRemote) S.legadoRemote = d;
+  } catch (e) {
+    bu.legRelease = null;
+    if (force) toast((e?.message || '无法连接 CNB 下载源') + '（可使用本地安装包更新）', 'warn');
+  } finally {
+    bu.legChecking = false;
     renderBatchUpdateModal();
   }
 }
@@ -7795,6 +8077,34 @@ function renderBatchUpdateModal() {
     }
   }
 
+  const legBadge = document.getElementById('buLegReleaseBadge');
+  const legChToggle = document.getElementById('buLegChangelogToggle');
+  const legChBody = document.getElementById('buLegChangelogBody');
+  if (legBadge) {
+    if (bu.legChecking) {
+      legBadge.textContent = '检查更新…';
+      legBadge.className = 'bu-badge';
+    } else if (bu.legRelease?.latestVersion) {
+      legBadge.textContent = `最新 v${bu.legRelease.latestVersion.replace(/^v/i, '')}`;
+      legBadge.className = bu.legRelease.hasUpdate ? 'bu-badge is-info' : 'bu-badge is-ok';
+    } else {
+      legBadge.textContent = 'CNB 不可达 · 可用本地包';
+      legBadge.className = 'bu-badge is-warn';
+    }
+  }
+  const legNotes = (bu.legRelease?.releaseNotes || '').trim();
+  if (legChToggle && legChBody) {
+    if (legNotes) {
+      legChToggle.style.display = '';
+      legChToggle.textContent = bu.legChangelogOpen ? '更新日志 ▴' : '更新日志 ▾';
+      legChBody.style.display = bu.legChangelogOpen ? '' : 'none';
+      legChBody.textContent = legNotes;
+    } else {
+      legChToggle.style.display = 'none';
+      legChBody.style.display = 'none';
+    }
+  }
+
   const sw = document.getElementById('buAutoStopSwitch');
   const hint = document.getElementById('buAutoStopHint');
   if (sw) {
@@ -7866,9 +8176,12 @@ function renderBatchUpdateModal() {
   }
   const recheckBtn = document.getElementById('buRecheckBtn');
   if (recheckBtn) recheckBtn.disabled = !!bu.running || !!bu.checking;
+  const legRecheckBtn = document.getElementById('buLegRecheckBtn');
+  if (legRecheckBtn) legRecheckBtn.disabled = !!bu.running || !!bu.legChecking;
 
   const boxOnlineBtn = document.getElementById('buBoxOnlineBtn');
   const boxLocalBtn = document.getElementById('buBoxLocalBtn');
+  const legOnlineBtn = document.getElementById('buLegOnlineBtn');
   const legLocalBtn = document.getElementById('buLegLocalBtn');
   const closeBtn = document.getElementById('buCloseBtn');
 
@@ -7877,10 +8190,11 @@ function renderBatchUpdateModal() {
     boxOnlineBtn.textContent = boxChecked.length > 0 ? `在线更新 (${boxChecked.length} 台)` : '在线更新';
   }
   if (boxLocalBtn) boxLocalBtn.disabled = !!bu.running || boxChecked.length === 0;
-  if (legLocalBtn) {
-    legLocalBtn.disabled = !!bu.running || legChecked.length === 0;
-    legLocalBtn.textContent = legChecked.length > 0 ? `选择安装包并更新 (${legChecked.length} 台)` : '选择安装包并更新';
+  if (legOnlineBtn) {
+    legOnlineBtn.disabled = !!bu.running || legChecked.length === 0 || !bu.legRelease?.downloadUrl;
+    legOnlineBtn.textContent = legChecked.length > 0 ? `在线更新 (${legChecked.length} 台)` : '在线更新';
   }
+  if (legLocalBtn) legLocalBtn.disabled = !!bu.running || legChecked.length === 0;
   if (closeBtn) closeBtn.disabled = !!bu.running;
 }
 
@@ -7951,7 +8265,7 @@ function handleBatchLegadoFile(files) {
 async function runBatchUpdateFlow(kind, opts = {}) {
   const bu = S.batchUpdate;
   if (bu.running) return;
-  const scope = kind === 'legado_local' ? 'legado' : 'box';
+  const scope = (kind === 'legado_local' || kind === 'legado_remote') ? 'legado' : 'box';
   const devs = collectBatchDevices();
   const selMap = scope === 'box' ? bu.boxSelected : bu.legSelected;
   const selected = devs.filter(d => {
@@ -7967,6 +8281,10 @@ async function runBatchUpdateFlow(kind, opts = {}) {
   const queue = selected.filter(d => !d.isSelf).concat(selected.filter(d => d.isSelf));
   if (kind === 'box_remote' && !bu.release?.downloadUrl) {
     toast('未获取到在线更新包地址，请先点重检', 'warn');
+    return;
+  }
+  if (kind === 'legado_remote' && !bu.legRelease?.downloadUrl) {
+    toast('未获取到 CNB 在线安装包地址，请点重检或使用本地安装包更新', 'warn');
     return;
   }
 
@@ -7990,7 +8308,7 @@ async function runBatchUpdateFlow(kind, opts = {}) {
     for (const d of queue) {
       bu.rowStatus[`${scope}:${d.deviceId}`] = {
         state: 'run',
-        text: kind === 'box_remote' ? '下载更新中…' : '推送更新中…'
+        text: (kind === 'box_remote' || kind === 'legado_remote') ? '下载更新中…' : '推送更新中…'
       };
       renderBatchUpdateModal();
 
@@ -8005,6 +8323,9 @@ async function runBatchUpdateFlow(kind, opts = {}) {
       if (kind === 'box_remote') {
         payload.url = bu.release.downloadUrl;
         payload.sha256 = bu.release.expectedSha256 || '';
+      } else if (kind === 'legado_remote') {
+        payload.url = bu.legRelease.downloadUrl;
+        payload.sha256 = bu.legRelease.expectedSha256 || '';
       }
 
       try {

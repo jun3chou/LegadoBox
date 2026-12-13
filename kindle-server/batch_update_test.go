@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -236,5 +237,107 @@ func TestBatchUpdateRelayErrorsAndPeerStopIdempotent(t *testing.T) {
 		if kp.DeviceID == "peer-err" && kp.PeerToken != "" {
 			t.Fatalf("expected peer token to be cleared on 401")
 		}
+	}
+}
+
+func TestBatchUpdateLegadoRemoteSelfAndPeer(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	running := true
+	isLegadoRunningFn = func() bool { return running }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origStop := stopLegadoFn
+	stopCalls := 0
+	stopLegadoFn = func(root string) (string, error) {
+		stopCalls++
+		running = false
+		return "stopped", nil
+	}
+	defer func() { stopLegadoFn = origStop }()
+
+	zipPath := buildTestLegadoZip(t, "0.6.1", nil, false)
+	zipBytes, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSha := ComputeSha256Hex(zipBytes)
+
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(zipBytes)
+	}))
+	defer dlSrv.Close()
+
+	var peerCalls []string
+	var peerPayload struct {
+		URL    string `json:"url"`
+		Sha256 string `json:"sha256"`
+	}
+	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/sync/peer/legado/stop":
+			peerCalls = append(peerCalls, "stop")
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		case "/api/sync/peer/legado/remote-update":
+			peerCalls = append(peerCalls, "remote-update")
+			_ = json.NewDecoder(r.Body).Decode(&peerPayload)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "newVersion": "0.6.1"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer peerSrv.Close()
+
+	app := newTestBatchApp(t)
+	mux := app.routes()
+
+	u, _ := url.Parse(peerSrv.URL)
+	hostPort := strings.Split(u.Host, ":")
+	peerPort, _ := strconv.Atoi(hostPort[1])
+	_ = app.upsertKnownPeer(KnownPeer{
+		DeviceID:  "peer-rem",
+		IP:        hostPort[0],
+		Port:      peerPort,
+		PeerToken: "tok-rem",
+	})
+
+	// 1. Peer relay
+	bodyPeer, _ := json.Marshal(map[string]any{
+		"kind":           "legado_remote",
+		"deviceId":       "peer-rem",
+		"url":            dlSrv.URL + "/kindle-legado-0.6.1.zip",
+		"sha256":         wantSha,
+		"autoStopLegado": true,
+	})
+	recPeer := httptest.NewRecorder()
+	mux.ServeHTTP(recPeer, httptest.NewRequest(http.MethodPost, "/api/batch-update/run", bytes.NewReader(bodyPeer)))
+	if recPeer.Code != http.StatusOK {
+		t.Fatalf("peer legado_remote failed: %d %s", recPeer.Code, recPeer.Body.String())
+	}
+	if len(peerCalls) != 2 || peerCalls[0] != "stop" || peerCalls[1] != "remote-update" {
+		t.Fatalf("unexpected peer calls: %v", peerCalls)
+	}
+	if peerPayload.URL != dlSrv.URL+"/kindle-legado-0.6.1.zip" || peerPayload.Sha256 != wantSha {
+		t.Fatalf("unexpected peer payload: %+v", peerPayload)
+	}
+
+	// 2. Self execution with autoStopLegado=true
+	bodySelf, _ := json.Marshal(map[string]any{
+		"kind":           "legado_remote",
+		"deviceId":       "self",
+		"url":            dlSrv.URL + "/kindle-legado-0.6.1.zip",
+		"sha256":         wantSha,
+		"autoStopLegado": true,
+	})
+	recSelf := httptest.NewRecorder()
+	mux.ServeHTTP(recSelf, httptest.NewRequest(http.MethodPost, "/api/batch-update/run", bytes.NewReader(bodySelf)))
+	if recSelf.Code != http.StatusOK {
+		t.Fatalf("self legado_remote failed: %d %s", recSelf.Code, recSelf.Body.String())
+	}
+	if stopCalls != 1 {
+		t.Fatalf("expected 1 self stop call, got %d", stopCalls)
+	}
+	if got := ReadLegadoVersion(app.root); got != "0.6.1" {
+		t.Fatalf("expected self installed version 0.6.1, got %q", got)
 	}
 }

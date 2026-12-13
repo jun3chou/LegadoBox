@@ -85,6 +85,10 @@ type App struct {
 	selfUpdateLastAttempt time.Time
 	selfUpdateCache       SelfUpdateCache
 
+	legadoRemoteMu      sync.Mutex
+	legadoRemoteCacheAt time.Time
+	legadoRemoteCache   *LegadoRemoteCheckResult
+
 	receiptAutoMu        sync.Mutex
 	receiptRenderMu      sync.Mutex
 	receiptFontMu        sync.Mutex

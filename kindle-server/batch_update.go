@@ -19,7 +19,7 @@ import (
 const batchStageTTL = 15 * time.Minute
 
 type batchUpdateRunReq struct {
-	Kind           string `json:"kind"` // "box_remote" | "box_local" | "legado_local"
+	Kind           string `json:"kind"` // "box_remote" | "box_local" | "legado_local" | "legado_remote"
 	DeviceID       string `json:"deviceId"`
 	IP             string `json:"ip"`
 	Port           int    `json:"port"`
@@ -196,7 +196,7 @@ func (a *App) handleBatchUpdateRun(w http.ResponseWriter, r *http.Request) {
 	req.Sha256 = strings.TrimSpace(req.Sha256)
 	req.StageID = strings.TrimSpace(req.StageID)
 
-	if req.Kind != "box_remote" && req.Kind != "box_local" && req.Kind != "legado_local" {
+	if req.Kind != "box_remote" && req.Kind != "box_local" && req.Kind != "legado_local" && req.Kind != "legado_remote" {
 		writeJSONError(w, http.StatusBadRequest, "不支持的更新类型")
 		return
 	}
@@ -295,6 +295,92 @@ func (a *App) runBatchUpdateSelf(w http.ResponseWriter, r *http.Request, req bat
 		defer a.opMu.Unlock()
 
 		res, err := ApplyLegadoUpdate(a.root, stagePath)
+		if err != nil {
+			status := http.StatusBadRequest
+			if strings.Contains(err.Error(), "正在运行") {
+				status = http.StatusConflict
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		platformCleanupWorkerCache()
+		a.invalidateStatusCache()
+		a.touchActivity()
+		writeJSON(w, http.StatusOK, res)
+
+	case "legado_remote":
+		if req.AutoStopLegado && isLegadoRunningFn() {
+			a.legadoCtrlMu.Lock()
+			_, stopErr := stopLegadoFn(a.root)
+			a.legadoCtrlMu.Unlock()
+			if stopErr != nil {
+				writeLegadoControlError(w, stopErr)
+				return
+			}
+			_ = a.IngestLocalReadingTime()
+			_, _ = a.FlushPendingReadingTime()
+			a.invalidateStatusCache()
+			a.notifySyncLifecycle()
+			a.notifyReceiptWatch()
+		}
+		if !a.opMu.TryLock() {
+			writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
+			return
+		}
+		if isLegadoRunningFn() {
+			a.opMu.Unlock()
+			writeJSONError(w, http.StatusConflict, "检测到开源阅读正在运行，请先退出后再更新")
+			return
+		}
+		keepAliveStop := make(chan struct{})
+		startSuspendKeepAlive(keepAliveStop)
+		cleanup := func() {
+			close(keepAliveStop)
+			a.opMu.Unlock()
+		}
+		defer cleanup()
+
+		dlURL := req.URL
+		expectedSha := req.Sha256
+		var assetSize int64
+		if dlURL == "" {
+			chk, err := checkLegadoRemoteFn(r.Context(), ReadLegadoVersion(a.root))
+			if err != nil {
+				writeJSONError(w, http.StatusBadGateway, "无法连接 CNB 下载源，请改用本地安装包更新: "+err.Error())
+				return
+			}
+			if chk.DownloadURL == "" {
+				writeJSONError(w, http.StatusBadRequest, "CNB 仓库暂无可用的远程安装包")
+				return
+			}
+			dlURL = chk.DownloadURL
+			if expectedSha == "" {
+				expectedSha = chk.ExpectedSha256
+			}
+			assetSize = chk.AssetSize
+		}
+		if !isAllowedLegadoRemoteURL(dlURL) {
+			writeJSONError(w, http.StatusBadRequest, "不支持的开源阅读下载地址（仅支持 CNB 下载源）")
+			return
+		}
+		if err := checkDiskSpaceForLegadoRemote(a.root, assetSize); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		tmpZip := filepath.Join(a.root, ".kindle-legado-batch-remote.zip")
+		_ = os.Remove(tmpZip)
+		if err := downloadLegadoRemoteFn(r.Context(), dlURL, tmpZip, nil); err != nil {
+			_ = os.Remove(tmpZip)
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		defer os.Remove(tmpZip)
+		if err := verifyFileSha256(tmpZip, expectedSha); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		res, err := ApplyLegadoUpdate(a.root, tmpZip)
 		if err != nil {
 			status := http.StatusBadRequest
 			if strings.Contains(err.Error(), "正在运行") {
@@ -489,6 +575,53 @@ func (a *App) runBatchUpdatePeer(w http.ResponseWriter, r *http.Request, req bat
 			}
 		}
 		parsed, ok := a.relayFileToPeer(w, r, baseURL+"/api/sync/peer/legado/update", stagePath, stageName, peerToken, req.DeviceID, 240*time.Second)
+		if !ok {
+			return
+		}
+		if parsed == nil {
+			parsed = map[string]any{"ok": true}
+		}
+		writeJSON(w, http.StatusOK, parsed)
+
+	case "legado_remote":
+		if req.AutoStopLegado {
+			stopReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, baseURL+"/api/sync/peer/legado/stop", nil)
+			if err != nil {
+				writeJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			a.setPeerAuthHeaders(stopReq, peerToken)
+			stopClient := &http.Client{Timeout: 20 * time.Second}
+			stopResp, err := stopClient.Do(stopReq)
+			if err != nil {
+				writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("停止目标阅读器失败: %v", err))
+				return
+			}
+			_, stopOK := a.handlePeerRelayResponse(w, req.DeviceID, stopResp)
+			_ = stopResp.Body.Close()
+			if !stopOK {
+				return
+			}
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"url":    req.URL,
+			"sha256": req.Sha256,
+		})
+		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, baseURL+"/api/sync/peer/legado/remote-update", bytes.NewReader(payload))
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		a.setPeerAuthHeaders(httpReq, peerToken)
+		client := &http.Client{Timeout: 300 * time.Second}
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("连接目标 Kindle 失败: %v", err))
+			return
+		}
+		defer resp.Body.Close()
+		parsed, ok := a.handlePeerRelayResponse(w, req.DeviceID, resp)
 		if !ok {
 			return
 		}
