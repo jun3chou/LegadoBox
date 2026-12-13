@@ -207,7 +207,7 @@ jobs:
           elif [ -n "${DISPATCH_TAG}" ]; then
             TAG="${DISPATCH_TAG}"
           else
-            TAG="android-v1.0.4"
+            TAG="android-v1.0.5"
           fi
           VER="${TAG#android-v}"
           CORE="${VER%%[-+]*}"
