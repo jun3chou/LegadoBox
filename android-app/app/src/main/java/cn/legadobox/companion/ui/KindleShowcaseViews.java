@@ -1303,4 +1303,50 @@ public final class KindleShowcaseViews {
             }
         }
     }
+
+    public static final class RemoteIconView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF bodyRect = new RectF();
+        private int strokeColor = Color.BLACK;
+
+        public RemoteIconView(Context context) {
+            super(context);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        public void setIconColor(int color) {
+            this.strokeColor = color;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            if (w <= 4f || h <= 4f) return;
+            Context ctx = getContext();
+            paint.setStrokeWidth(dp(ctx, 1.85f));
+            paint.setColor(strokeColor);
+
+            float s = Math.min(w, h);
+            float ox = (w - s) * 0.5f;
+            float oy = (h - s) * 0.5f;
+            float u = s / 24f;
+
+            // Compact vertical remote pill outline
+            bodyRect.set(ox + 6.4f * u, oy + 2.8f * u, ox + 17.6f * u, oy + 21.2f * u);
+            canvas.drawRoundRect(bodyRect, 3.6f * u, 3.6f * u, paint);
+
+            // Up chevron (prev page)
+            canvas.drawLine(ox + 9.4f * u, oy + 9.4f * u, ox + 12f * u, oy + 6.8f * u, paint);
+            canvas.drawLine(ox + 14.6f * u, oy + 9.4f * u, ox + 12f * u, oy + 6.8f * u, paint);
+
+            // Down chevron (next page)
+            canvas.drawLine(ox + 9.4f * u, oy + 14.6f * u, ox + 12f * u, oy + 17.2f * u, paint);
+            canvas.drawLine(ox + 14.6f * u, oy + 14.6f * u, ox + 12f * u, oy + 17.2f * u, paint);
+        }
+    }
 }

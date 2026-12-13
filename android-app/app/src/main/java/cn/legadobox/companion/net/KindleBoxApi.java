@@ -147,6 +147,24 @@ public final class KindleBoxApi {
         }
     }
 
+    public static final class TurnPageResult {
+        public final boolean ok;
+        public final boolean sleeping;
+        public final boolean needsAuth;
+        public final long latencyMs;
+        public final String message;
+        public final String error;
+
+        public TurnPageResult(boolean ok, boolean sleeping, boolean needsAuth, long latencyMs, String message, String error) {
+            this.ok = ok;
+            this.sleeping = sleeping;
+            this.needsAuth = needsAuth;
+            this.latencyMs = latencyMs;
+            this.message = message != null ? message : "";
+            this.error = error != null ? error : "";
+        }
+    }
+
     public static final class WallpaperDescriptor {
         public final String path;
         public final String versionKey;
@@ -355,6 +373,69 @@ public final class KindleBoxApi {
 
     public static ActionResult lockDevice(String ip, int port, String clientToken) {
         return postJsonAction(ip, port, "/api/device/lock", clientToken, new JSONObject(), 4000);
+    }
+
+    public static ActionResult refreshDevice(String ip, int port, String clientToken) {
+        return postJsonAction(ip, port, "/api/device/refresh", clientToken, new JSONObject(), 4000);
+    }
+
+    public static TurnPageResult turnPage(
+            String ip,
+            int port,
+            String clientToken,
+            String direction,
+            double xRatio,
+            double yRatio,
+            boolean invertX,
+            boolean swapXY
+    ) {
+        if (ip == null || ip.trim().isEmpty()) {
+            return new TurnPageResult(false, false, false, 0L, "", "缺少 Kindle 设备 IP");
+        }
+        int p = port > 0 ? port : 9527;
+        long startedMs = android.os.SystemClock.elapsedRealtime();
+        HttpURLConnection conn = null;
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("direction", direction);
+            payload.put("xRatio", xRatio);
+            payload.put("yRatio", yRatio);
+            if (invertX) payload.put("invertX", true);
+            if (swapXY) payload.put("swapXY", true);
+
+            conn = openConn("http://" + ip.trim() + ":" + p + "/api/device/turn-page", "POST", 1500, 2200, clientToken);
+            conn.setRequestProperty("Connection", "keep-alive");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(data);
+            }
+            int code = conn.getResponseCode();
+            long elapsed = Math.max(1L, android.os.SystemClock.elapsedRealtime() - startedMs);
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            JSONObject obj = safeJson(body);
+            if (code == 401) {
+                return new TurnPageResult(false, false, true, elapsed, "", obj.optString("error", "需要验证 Kindle 验证码"));
+            }
+            if (code == 404) {
+                return new TurnPageResult(false, false, false, elapsed, "", "当前 Kindle 的 LegadoBox 版本暂不支持远程翻页，请更新 Kindle 端");
+            }
+            if (code == 409 && obj.optBoolean("sleeping", false)) {
+                return new TurnPageResult(false, true, false, elapsed, "", obj.optString("error", "Kindle 当前处于休眠状态"));
+            }
+            if (code >= 200 && code < 300 && obj.optBoolean("ok", true)) {
+                return new TurnPageResult(true, false, false, elapsed, obj.optString("message", "已翻页"), "");
+            }
+            String err = obj.optString("error", "");
+            if (err.isEmpty()) err = "翻页失败 (" + code + ")";
+            return new TurnPageResult(false, false, false, elapsed, "", err);
+        } catch (Exception e) {
+            long elapsed = Math.max(1L, android.os.SystemClock.elapsedRealtime() - startedMs);
+            return new TurnPageResult(false, false, false, elapsed, "", "无法连接 Kindle：" + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     public static ActionResult stopLegado(String ip, int port, String clientToken) {

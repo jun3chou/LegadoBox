@@ -1,0 +1,308 @@
+package cn.legadobox.companion.remote;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
+import android.media.MediaMetadata;
+import android.media.VolumeProvider;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.SystemClock;
+import cn.legadobox.companion.R;
+import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
+
+public class RemoteVolumeService extends Service {
+    public static final String ACTION_START = "cn.legadobox.companion.remote.START";
+    public static final String ACTION_STOP = "cn.legadobox.companion.remote.STOP";
+    public static final String ACTION_SYNC = "cn.legadobox.companion.remote.SYNC";
+    public static final String ACTION_SWITCH_NEXT = "cn.legadobox.companion.remote.SWITCH_NEXT";
+
+    private static final String CHANNEL_ID = "legadobox_remote_turn";
+    private static final int NOTIF_ID = 9528;
+
+    private MediaSession mediaSession;
+    private VolumeProvider volumeProvider;
+    private long lastVolumeAdjustAtMs = 0L;
+
+    public static void start(Context ctx) {
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        RemotePrefs.setBgActive(appCtx, true);
+        Intent it = new Intent(appCtx, RemoteVolumeService.class);
+        it.setAction(ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) {
+            appCtx.startForegroundService(it);
+        } else {
+            appCtx.startService(it);
+        }
+        RemoteTurnDispatcher.getInstance().notifyBgStateChanged(true, RemotePrefs.getBgEngine(appCtx));
+    }
+
+    public static void stop(Context ctx) {
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        RemotePrefs.setBgActive(appCtx, false);
+        Intent it = new Intent(appCtx, RemoteVolumeService.class);
+        it.setAction(ACTION_STOP);
+        try {
+            appCtx.startService(it);
+        } catch (Exception ignored) {
+            appCtx.stopService(new Intent(appCtx, RemoteVolumeService.class));
+        }
+        RemoteTurnDispatcher.getInstance().notifyBgStateChanged(false, RemotePrefs.getBgEngine(appCtx));
+    }
+
+    public static void syncNotification(Context ctx) {
+        if (ctx == null) return;
+        Context appCtx = ctx.getApplicationContext();
+        if (!RemotePrefs.isBgActive(appCtx)) return;
+        Intent it = new Intent(appCtx, RemoteVolumeService.class);
+        it.setAction(ACTION_SYNC);
+        try {
+            appCtx.startService(it);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        ensureNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : ACTION_START;
+        if (ACTION_STOP.equals(action)) {
+            RemotePrefs.setBgActive(this, false);
+            releaseMediaSession();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            RemoteTurnDispatcher.getInstance().notifyBgStateChanged(false, RemotePrefs.getBgEngine(this));
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_SWITCH_NEXT.equals(action)) {
+            RemoteDeviceTarget next = RemotePrefs.cycleNextOnlineDevice(this);
+            if (next != null) {
+                RemoteHaptics.vibratePress(this);
+                RemoteTurnDispatcher.getInstance().notifyTargetChanged(next);
+            }
+        }
+
+        boolean active = RemotePrefs.isBgActive(this);
+        if (!active && !ACTION_START.equals(action)) {
+            releaseMediaSession();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        RemotePrefs.setBgActive(this, true);
+        String engine = RemotePrefs.getBgEngine(this);
+        if (RemotePrefs.ENGINE_MEDIA.equals(engine)) {
+            ensureMediaSession(ACTION_START.equals(action));
+        } else {
+            releaseMediaSession();
+        }
+
+        Notification notif = buildNotification(engine);
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        } else {
+            startForeground(NOTIF_ID, notif);
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        releaseMediaSession();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(
+                CHANNEL_ID,
+                "音量键翻页遥控",
+                NotificationManager.IMPORTANCE_LOW
+        );
+        ch.setDescription("在锁屏或后台保持音量键控制 Kindle 翻页");
+        ch.setShowBadge(false);
+        ch.setSound(null, null);
+        ch.enableVibration(false);
+        ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(ch);
+    }
+
+    private Notification buildNotification(String engine) {
+        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
+        String devName = target != null && !target.displayName.isEmpty() ? target.displayName : "未选择 Kindle";
+        String batText = (target != null && target.batteryLevel >= 0) ? (target.batteryLevel + "% · ") : "";
+        String engineLabel = RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "无障碍模式" : "媒体通道";
+        String contentText;
+        if (target == null) {
+            contentText = engineLabel + " · 未发现在线 Kindle";
+        } else if (target.sleeping) {
+            contentText = batText + engineLabel + " · 设备休眠中";
+        } else {
+            contentText = batText + engineLabel + " · 锁屏按音量键翻页";
+        }
+
+        Intent openIntent = new Intent(this, RemoteTurnActivity.class);
+        openIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent contentPi = PendingIntent.getActivity(
+                this, 101, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Intent switchIntent = new Intent(this, RemoteVolumeService.class);
+        switchIntent.setAction(ACTION_SWITCH_NEXT);
+        PendingIntent switchPi = PendingIntent.getService(
+                this, 102, switchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Intent stopIntent = new Intent(this, RemoteVolumeService.class);
+        stopIntent.setAction(ACTION_STOP);
+        PendingIntent stopPi = PendingIntent.getService(
+                this, 103, stopIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+        b.setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("翻页遥控中 · " + devName)
+                .setContentText(contentText)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setContentIntent(contentPi)
+                .addAction(new Notification.Action.Builder(0, "切换设备", switchPi).build())
+                .addAction(new Notification.Action.Builder(0, "退出", stopPi).build());
+        return b.build();
+    }
+
+    private void ensureMediaSession(boolean primeSilentAudio) {
+        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
+        String devName = target != null && !target.displayName.isEmpty() ? target.displayName : "Kindle";
+
+        if (mediaSession == null) {
+            mediaSession = new MediaSession(this, "LegadoBoxRemoteTurn");
+            volumeProvider = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50) {
+                @Override
+                public void onAdjustVolume(int direction) {
+                    if (direction == 0) return;
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastVolumeAdjustAtMs < 110L) {
+                        return;
+                    }
+                    lastVolumeAdjustAtMs = now;
+                    setCurrentVolume(50);
+                    if (!RemoteTurnActivity.isForeground()) {
+                        boolean isVolumeDown = direction < 0;
+                        RemoteTurnDispatcher.getInstance().dispatchVolumeKey(RemoteVolumeService.this, isVolumeDown, true);
+                    }
+                }
+            };
+            mediaSession.setPlaybackToRemote(volumeProvider);
+            mediaSession.setCallback(new MediaSession.Callback() {
+                @Override
+                public void onStop() {
+                    stop(RemoteVolumeService.this);
+                }
+            });
+        }
+
+        MediaMetadata meta = new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, "LegadoBox 翻页遥控")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, devName)
+                .build();
+        mediaSession.setMetadata(meta);
+
+        PlaybackState state = new PlaybackState.Builder()
+                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP)
+                .setState(PlaybackState.STATE_PLAYING, 0L, 1.0f)
+                .build();
+        mediaSession.setPlaybackState(state);
+        mediaSession.setActive(true);
+
+        if (primeSilentAudio) {
+            primeSilentAudioSession();
+        }
+    }
+
+    private void primeSilentAudioSession() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                AudioTrack track = null;
+                try {
+                    int sampleRate = 8000;
+                    int samples = 1280; // ~160ms silence
+                    byte[] silence = new byte[samples * 2];
+                    track = new AudioTrack.Builder()
+                            .setAudioAttributes(new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .build())
+                            .setAudioFormat(new AudioFormat.Builder()
+                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                    .setSampleRate(sampleRate)
+                                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                    .build())
+                            .setBufferSizeInBytes(silence.length)
+                            .setTransferMode(AudioTrack.MODE_STATIC)
+                            .build();
+                    track.write(silence, 0, silence.length);
+                    track.play();
+                    Thread.sleep(180L);
+                } catch (Exception ignored) {
+                } finally {
+                    if (track != null) {
+                        try {
+                            track.stop();
+                        } catch (Exception ignored) {
+                        }
+                        try {
+                            track.release();
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+        }, "lb-silent-prime").start();
+    }
+
+    private void releaseMediaSession() {
+        if (mediaSession != null) {
+            try {
+                mediaSession.setActive(false);
+                mediaSession.release();
+            } catch (Exception ignored) {
+            }
+            mediaSession = null;
+            volumeProvider = null;
+        }
+    }
+}

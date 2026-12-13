@@ -102,6 +102,9 @@ import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
 import cn.legadobox.companion.install.SshKindleInstaller;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
+import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
+import cn.legadobox.companion.remote.RemotePrefs;
+import cn.legadobox.companion.remote.RemoteTurnActivity;
 import cn.legadobox.companion.store.DeviceStore;
 import cn.legadobox.companion.store.WallpaperPreviewCache;
 import cn.legadobox.companion.ui.Kindle3DInspectView;
@@ -116,6 +119,7 @@ import cn.legadobox.companion.ui.KindleShowcaseViews.MoreDotsIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.QrIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.RadarDotView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.RadarShowcaseView;
+import cn.legadobox.companion.ui.KindleShowcaseViews.RemoteIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.ScanIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.UpdateIconView;
 import cn.legadobox.companion.ui.MarkdownRenderer;
@@ -225,6 +229,9 @@ public class MainActivity extends Activity {
     private RadarDotView hubRadarDot;
     private FrameLayout hubLayoutBtnWrap;
     private LayoutModeIconView hubLayoutIcon;
+    private FrameLayout hubRemoteBtnWrap;
+    private RemoteIconView hubRemoteIcon;
+    private View hubRemoteActiveDot;
     private FrameLayout hubBatchUpdateBtnWrap;
     private UpdateIconView hubBatchUpdateIcon;
     private View hubUpdateDot;
@@ -352,12 +359,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        awaitingInternalActivityResult = false;
         if (webView != null) {
             webView.onResume();
         }
         if (webContainer != null && webContainer.getVisibility() == View.VISIBLE && activeDevice != null) {
             startActiveDeviceWatch(false);
         }
+        updateHubRemoteActiveDotVisibility();
     }
 
     @Override
@@ -745,12 +754,12 @@ public class MainActivity extends Activity {
         topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         hubLayoutBtnWrap = new FrameLayout(this);
-        hubLayoutBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(20)));
+        hubLayoutBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
         hubLayoutBtnWrap.setElevation(dp(1));
         hubLayoutBtnWrap.setVisibility(View.GONE);
         hubLayoutIcon = new LayoutModeIconView(this);
         hubLayoutIcon.setMode(shelfLayoutMode, cInk);
-        hubLayoutBtnWrap.addView(hubLayoutIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        hubLayoutBtnWrap.addView(hubLayoutIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
         hubLayoutBtnWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -769,17 +778,46 @@ public class MainActivity extends Activity {
                 renderHubList();
             }
         });
-        LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        lmLp.setMarginEnd(dp(8));
+        LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        lmLp.setMarginEnd(dp(6));
         topBar.addView(hubLayoutBtnWrap, lmLp);
 
+        hubRemoteBtnWrap = new FrameLayout(this);
+        hubRemoteBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
+        hubRemoteBtnWrap.setElevation(dp(1));
+        hubRemoteBtnWrap.setContentDescription("音量键翻页遥控");
+        hubRemoteIcon = new RemoteIconView(this);
+        hubRemoteIcon.setIconColor(cInk);
+        hubRemoteBtnWrap.addView(hubRemoteIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
+        hubRemoteActiveDot = new View(this);
+        GradientDrawable rDotBg = new GradientDrawable();
+        rDotBg.setShape(GradientDrawable.OVAL);
+        rDotBg.setColor(Color.parseColor("#10B981"));
+        rDotBg.setStroke(Math.max(1, dp(1)), cCard);
+        hubRemoteActiveDot.setBackground(rDotBg);
+        hubRemoteActiveDot.setVisibility(RemotePrefs.isBgActive(this) ? View.VISIBLE : View.GONE);
+        FrameLayout.LayoutParams rdLp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
+        rdLp.topMargin = dp(5);
+        rdLp.rightMargin = dp(5);
+        hubRemoteBtnWrap.addView(hubRemoteActiveDot, rdLp);
+        hubRemoteBtnWrap.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                userInteractedHub = true;
+                openRemoteTurnPage();
+            }
+        });
+        LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        rmLp.setMarginEnd(dp(6));
+        topBar.addView(hubRemoteBtnWrap, rmLp);
+
         hubBatchUpdateBtnWrap = new FrameLayout(this);
-        hubBatchUpdateBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(20)));
+        hubBatchUpdateBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
         hubBatchUpdateBtnWrap.setElevation(dp(1));
         hubBatchUpdateBtnWrap.setVisibility(View.VISIBLE);
         hubBatchUpdateIcon = new UpdateIconView(this);
         hubBatchUpdateIcon.setIconColor(cInk);
-        hubBatchUpdateBtnWrap.addView(hubBatchUpdateIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        hubBatchUpdateBtnWrap.addView(hubBatchUpdateIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
         hubUpdateDot = new View(this);
         GradientDrawable dotBg = new GradientDrawable();
         dotBg.setShape(GradientDrawable.OVAL);
@@ -788,8 +826,8 @@ public class MainActivity extends Activity {
         hubUpdateDot.setBackground(dotBg);
         hubUpdateDot.setVisibility(View.GONE);
         FrameLayout.LayoutParams udLp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
-        udLp.topMargin = dp(6);
-        udLp.rightMargin = dp(6);
+        udLp.topMargin = dp(5);
+        udLp.rightMargin = dp(5);
         hubBatchUpdateBtnWrap.addView(hubUpdateDot, udLp);
         hubBatchUpdateBtnWrap.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -798,16 +836,16 @@ public class MainActivity extends Activity {
                 showBatchUpdateDialog();
             }
         });
-        LinearLayout.LayoutParams buLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        buLp.setMarginEnd(dp(8));
+        LinearLayout.LayoutParams buLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        buLp.setMarginEnd(dp(6));
         topBar.addView(hubBatchUpdateBtnWrap, buLp);
 
         hubScanBtnWrap = new FrameLayout(this);
-        hubScanBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(20)));
+        hubScanBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
         hubScanBtnWrap.setElevation(dp(1));
         hubScanIcon = new ScanIconView(this);
         hubScanIcon.setIconColor(cInk);
-        hubScanBtnWrap.addView(hubScanIcon, new FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        hubScanBtnWrap.addView(hubScanIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
         hubScanBtnWrap.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -816,7 +854,7 @@ public class MainActivity extends Activity {
                 startDiscovery(false);
             }
         });
-        topBar.addView(hubScanBtnWrap, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        topBar.addView(hubScanBtnWrap, new LinearLayout.LayoutParams(dp(38), dp(38)));
         hubView.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -1290,6 +1328,7 @@ public class MainActivity extends Activity {
             hubBatchUpdateIcon.setIconColor(cInk);
         }
         updateHubUpdateDotVisibility();
+        updateHubRemoteActiveDotVisibility();
         if (hubLayoutBtnWrap != null) {
             hubLayoutBtnWrap.setVisibility((onlineCount + offlineSavedCount) > 0 ? View.VISIBLE : View.GONE);
         }
@@ -3601,6 +3640,104 @@ public class MainActivity extends Activity {
             );
         }
         return isImage;
+    }
+
+    private void updateHubRemoteActiveDotVisibility() {
+        if (hubRemoteIcon != null) {
+            hubRemoteIcon.setIconColor(cInk);
+        }
+        if (hubRemoteActiveDot != null) {
+            hubRemoteActiveDot.setVisibility(RemotePrefs.isBgActive(this) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void openRemoteTurnPage() {
+        List<RemoteDeviceTarget> targets = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        List<BoundDevice> saved = store.list();
+
+        // 1. Add online discovered devices first
+        for (DiscoveredDevice dev : onlineMap.values()) {
+            if (dev == null || dev.deviceId == null || dev.deviceId.trim().isEmpty()) continue;
+            seenIds.add(dev.deviceId);
+            BoundDevice b = store.findById(dev.deviceId);
+            RemoteDeviceTarget t = new RemoteDeviceTarget();
+            t.deviceId = dev.deviceId;
+            t.displayName = dev.displayName();
+            t.model = dev.model;
+            t.modelCode = dev.modelCode;
+            t.modelFamily = dev.modelFamily;
+            t.shellColorId = resolveDeviceShellColorId(dev.deviceId);
+            t.ip = dev.ip;
+            t.port = dev.port > 0 ? dev.port : 9527;
+            t.clientToken = b != null ? b.clientToken : "";
+            int bat = dev.batteryLevel;
+            if (bat < 0) {
+                int[] cached = liveBatteryCache.get(dev.deviceId);
+                if (cached != null && cached.length >= 1) bat = cached[0];
+            }
+            t.batteryLevel = bat;
+            t.recentBookName = dev.recentBookName != null ? dev.recentBookName : "";
+            t.online = true;
+            t.sleeping = false;
+            targets.add(t);
+        }
+
+        // 2. Append offline saved devices so user can still inspect/switch
+        for (BoundDevice b : saved) {
+            if (b == null || b.deviceId == null || b.deviceId.trim().isEmpty()) continue;
+            if (seenIds.contains(b.deviceId)) continue;
+            RemoteDeviceTarget t = new RemoteDeviceTarget();
+            t.deviceId = b.deviceId;
+            t.displayName = b.displayName();
+            t.model = b.model;
+            t.modelCode = b.modelCode;
+            t.modelFamily = b.modelFamily;
+            t.shellColorId = resolveDeviceShellColorId(b.deviceId);
+            t.ip = b.lastIp;
+            t.port = b.port > 0 ? b.port : 9527;
+            t.clientToken = b.clientToken != null ? b.clientToken : "";
+            int[] cached = liveBatteryCache.get(b.deviceId);
+            t.batteryLevel = (cached != null && cached.length >= 1) ? cached[0] : -1;
+            t.recentBookName = b.recentBookName != null ? b.recentBookName : "";
+            t.online = false;
+            t.sleeping = false;
+            targets.add(t);
+        }
+
+        RemotePrefs.saveDevices(this, targets);
+
+        // Pick active device: keep current active if still online; else default/lastUsed online; else first online
+        String curActiveId = RemotePrefs.getActiveDeviceId(this);
+        boolean curStillOnline = false;
+        for (RemoteDeviceTarget t : targets) {
+            if (t.deviceId.equals(curActiveId) && t.online) {
+                curStillOnline = true;
+                break;
+            }
+        }
+        if (!curStillOnline) {
+            String preferredId = "";
+            String defId = store.getDefaultDeviceId();
+            if (!defId.isEmpty() && onlineMap.containsKey(defId)) {
+                preferredId = defId;
+            } else {
+                String lastId = store.getLastUsedDeviceId();
+                if (!lastId.isEmpty() && onlineMap.containsKey(lastId)) {
+                    preferredId = lastId;
+                } else if (!targets.isEmpty()) {
+                    preferredId = targets.get(0).deviceId;
+                }
+            }
+            if (!preferredId.isEmpty()) {
+                RemotePrefs.setActiveDeviceId(this, preferredId);
+            }
+        }
+
+        awaitingInternalActivityResult = true;
+        Intent it = new Intent(this, RemoteTurnActivity.class);
+        startActivity(it);
+        overridePendingTransition(R.anim.remote_enter, R.anim.remote_parent_out);
     }
 
     private int resolveDeviceAccentColor(DiscoveredDevice dev) {
