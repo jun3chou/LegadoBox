@@ -437,7 +437,12 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                showSettingsSheet();
+                if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
+                    RemoteVolumeService.stop(RemoteTurnActivity.this);
+                    bindAllState();
+                } else {
+                    showSettingsSheet();
+                }
             }
         });
         statusRow.addView(statusRightTv);
@@ -928,13 +933,20 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         }
 
         boolean bgOn = RemotePrefs.isBgActive(this);
-        String engine = RemotePrefs.getBgEngine(this);
         if (bgOn) {
-            statusRightTv.setText(RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "锁屏盲按 · 无障碍" : "锁屏盲按 · 媒体");
+            statusRightTv.setText("锁屏盲按 · 退出 ✕");
             statusRightTv.setTextColor(cOk);
+            statusRightTv.setTypeface(Typeface.DEFAULT_BOLD);
+            statusRightTv.setPadding(dp(10), dp(4), dp(10), dp(4));
+            int fillCol = isDarkTheme ? 0x2622C55E : 0x1A16A34A;
+            int strokeCol = isDarkTheme ? 0x5522C55E : 0x4416A34A;
+            statusRightTv.setBackground(makeRippleRoundedBg(fillCol, strokeCol, cRipple, dp(99)));
         } else {
             statusRightTv.setText(sessionTurnCount > 0 ? ("已翻 " + sessionTurnCount + " 页") : "实时直连");
             statusRightTv.setTextColor(cMuted);
+            statusRightTv.setTypeface(Typeface.MONOSPACE);
+            statusRightTv.setPadding(dp(8), dp(4), dp(4), dp(4));
+            statusRightTv.setBackground(null);
         }
 
         boolean volDownIsNext = RemotePrefs.isVolDownIsNext(this);
@@ -1347,27 +1359,37 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         lockTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         lockTitle.setTypeface(Typeface.DEFAULT_BOLD);
         lockCol.addView(lockTitle);
-        TextView lockSub = new TextView(this);
-        lockSub.setText("息屏放兜里也能按音量键翻页");
+        final TextView lockSub = new TextView(this);
         lockSub.setTextColor(cMuted);
         lockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         lockCol.addView(lockSub);
         lockRow.addView(lockCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final ToggleSwitchView bgSwitch = new ToggleSwitchView(RemotePrefs.isBgActive(this));
+        final Runnable refreshLockSub = new Runnable() {
+            @Override
+            public void run() {
+                boolean activeNow = RemotePrefs.isBgActive(RemoteTurnActivity.this);
+                boolean isAcc = RemotePrefs.ENGINE_ACCESSIBILITY.equals(RemotePrefs.getBgEngine(RemoteTurnActivity.this));
+                lockSub.setText(activeNow
+                        ? ("运行中（" + (isAcc ? "无障碍" : "媒体通道") + "）· 关闭即退出后台服务")
+                        : "息屏放兜里也能按音量键翻页");
+            }
+        };
+        refreshLockSub.run();
         bgSwitch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                 toggleLockscreenMode();
                 bgSwitch.setChecked(RemotePrefs.isBgActive(RemoteTurnActivity.this), true);
+                refreshLockSub.run();
             }
         });
         lockRow.addView(bgSwitch);
         lockCard.addView(lockRow);
 
         // Compact 2-segment lockscreen engine selector
-        final String curEngine = RemotePrefs.getBgEngine(this);
         final boolean accEnabled = RemoteVolumeAccessibilityService.isServiceEnabled(this);
 
         LinearLayout segTrack = new LinearLayout(this);
@@ -1406,6 +1428,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 engineHintTv.setText(isAcc
                         ? "不抢音乐播放，支持边听歌边锁屏翻页"
                         : "免无障碍权限，看书时暂不可同步放歌");
+                refreshLockSub.run();
             }
         };
 
@@ -1432,6 +1455,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                         RemoteVolumeService.stop(RemoteTurnActivity.this);
                     }
                     bgSwitch.setChecked(false, true);
+                    refreshLockSub.run();
                     showAccessibilityGuideSheet();
                 } else {
                     if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
@@ -1440,6 +1464,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                         toggleLockscreenMode();
                     }
                     bgSwitch.setChecked(RemotePrefs.isBgActive(RemoteTurnActivity.this), true);
+                    refreshLockSub.run();
                 }
                 bindAllState();
             }

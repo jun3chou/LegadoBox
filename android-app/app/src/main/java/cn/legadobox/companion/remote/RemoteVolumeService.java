@@ -80,12 +80,18 @@ public class RemoteVolumeService extends Service {
         if (ctx == null) return;
         Context appCtx = ctx.getApplicationContext();
         RemotePrefs.setBgActive(appCtx, false);
-        Intent it = new Intent(appCtx, RemoteVolumeService.class);
-        it.setAction(ACTION_STOP);
         try {
-            appCtx.startService(it);
+            NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(NOTIF_ID);
+            }
         } catch (Exception ignored) {
-            appCtx.stopService(new Intent(appCtx, RemoteVolumeService.class));
+        }
+        Intent svc = new Intent(appCtx, RemoteVolumeService.class);
+        svc.setAction(ACTION_STOP);
+        try {
+            appCtx.stopService(svc);
+        } catch (Exception ignored) {
         }
         RemoteTurnDispatcher.getInstance().notifyBgStateChanged(false, RemotePrefs.getBgEngine(appCtx));
     }
