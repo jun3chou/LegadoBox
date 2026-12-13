@@ -12,7 +12,9 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.MediaMetadata;
 import android.media.VolumeProvider;
@@ -59,10 +61,28 @@ public class RemoteVolumeService extends Service {
         }
     };
 
+    private static final int VOLUME_BASELINE = 50;
+
+    private final Object audioLock = new Object();
+    private AudioTrack silentLoopTrack;
+    private AudioFocusRequest audioFocusRequest;
+    private boolean hasAudioFocus = false;
+    private final AudioManager.OnAudioFocusChangeListener audioFocusListener =
+            new AudioManager.OnAudioFocusChangeListener() {
+                @Override
+                public void onAudioFocusChange(int focusChange) {
+                    Log.i(TAG, "AudioFocus change=" + focusChange);
+                }
+            };
+
     private MediaSession mediaSession;
     private VolumeProvider volumeProvider;
     private long lastVolumeAdjustAtMs = 0L;
     private boolean screenReceiverRegistered = false;
+
+    public static int computeVolumeDelta(int targetVolume, int baseline) {
+        return Integer.compare(targetVolume, baseline);
+    }
 
     private final BroadcastReceiver screenStateReceiver = new BroadcastReceiver() {
         @Override
@@ -76,10 +96,12 @@ public class RemoteVolumeService extends Service {
                 // activate MediaSession on screen OFF so hardware volume keys keep working.
                 Log.i(TAG, "ACTION_SCREEN_OFF -> ensureMediaSession engine=" + engine);
                 ensureMediaSession(true);
+                refreshForegroundNotification(engine);
             } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
                 if (RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine)) {
                     Log.i(TAG, "ACTION_SCREEN_ON -> releaseMediaSession for accessibility");
                     releaseMediaSession();
+                    refreshForegroundNotification(engine);
                 }
             }
         }
@@ -221,9 +243,7 @@ public class RemoteVolumeService extends Service {
 
         String engine = RemotePrefs.getBgEngine(this);
         boolean interactive = isScreenInteractive();
-        if (RemotePrefs.ENGINE_MEDIA.equals(engine)) {
-            ensureMediaSession(ACTION_START.equals(action) || !interactive);
-        } else if (!interactive) {
+        if (RemotePrefs.ENGINE_MEDIA.equals(engine) || !interactive) {
             ensureMediaSession(true);
         } else {
             releaseMediaSession();
@@ -369,29 +389,58 @@ public class RemoteVolumeService extends Service {
                 .setDeleteIntent(stopPi)
                 .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_rotate, "切换设备", switchPi).build())
                 .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "退出", stopPi).build());
+        if (mediaSession != null) {
+            b.setStyle(new Notification.MediaStyle()
+                    .setMediaSession(mediaSession.getSessionToken())
+                    .setShowActionsInCompactView(0, 1));
+        }
         return b.build();
     }
 
-    private void ensureMediaSession(boolean primeSilentAudio) {
+    private void refreshForegroundNotification(String engine) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_ID, buildNotification(engine));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void handleVolumeDelta(int direction) {
+        if (direction == 0) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastVolumeAdjustAtMs < 110L) {
+            return;
+        }
+        lastVolumeAdjustAtMs = now;
+        if (volumeProvider != null) {
+            volumeProvider.setCurrentVolume(VOLUME_BASELINE);
+        }
+        Log.i(TAG, "MediaSession volume delta=" + direction + " fg=" + RemoteTurnActivity.isForeground());
+        if (!RemoteTurnActivity.isForeground()) {
+            boolean isVolumeDown = direction < 0;
+            RemoteTurnDispatcher.getInstance().dispatchVolumeKey(RemoteVolumeService.this, isVolumeDown, true);
+        }
+    }
+
+    private void ensureMediaSession(boolean keepSilentLoop) {
         RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
         String devName = target != null && !target.displayName.isEmpty() ? target.displayName : "Kindle";
 
         if (mediaSession == null) {
             mediaSession = new MediaSession(this, "LegadoBoxRemoteTurn");
-            volumeProvider = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_RELATIVE, 100, 50) {
+            volumeProvider = new VolumeProvider(VolumeProvider.VOLUME_CONTROL_ABSOLUTE, 100, VOLUME_BASELINE) {
                 @Override
                 public void onAdjustVolume(int direction) {
-                    if (direction == 0) return;
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - lastVolumeAdjustAtMs < 110L) {
-                        return;
-                    }
-                    lastVolumeAdjustAtMs = now;
-                    setCurrentVolume(50);
-                    Log.i(TAG, "MediaSession onAdjustVolume dir=" + direction + " fg=" + RemoteTurnActivity.isForeground());
-                    if (!RemoteTurnActivity.isForeground()) {
-                        boolean isVolumeDown = direction < 0;
-                        RemoteTurnDispatcher.getInstance().dispatchVolumeKey(RemoteVolumeService.this, isVolumeDown, true);
+                    handleVolumeDelta(direction);
+                }
+
+                @Override
+                public void onSetVolumeTo(int volume) {
+                    int delta = computeVolumeDelta(volume, VOLUME_BASELINE);
+                    if (delta != 0) {
+                        handleVolumeDelta(delta);
                     }
                 }
             };
@@ -411,60 +460,132 @@ public class RemoteVolumeService extends Service {
         mediaSession.setMetadata(meta);
 
         PlaybackState state = new PlaybackState.Builder()
-                .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_STOP)
+                .setActions(PlaybackState.ACTION_PLAY
+                        | PlaybackState.ACTION_PAUSE
+                        | PlaybackState.ACTION_PLAY_PAUSE
+                        | PlaybackState.ACTION_STOP)
                 .setState(PlaybackState.STATE_PLAYING, 0L, 1.0f)
                 .build();
         mediaSession.setPlaybackState(state);
         mediaSession.setActive(true);
 
-        if (primeSilentAudio) {
-            primeSilentAudioSession();
+        if (keepSilentLoop) {
+            startSilentAudioLoop();
         }
     }
 
-    private void primeSilentAudioSession() {
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                AudioTrack track = null;
+    private void requestAudioFocusLocked() {
+        if (hasAudioFocus) return;
+        try {
+            AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (am == null) return;
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build();
+            AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(audioFocusListener)
+                    .build();
+            int res = am.requestAudioFocus(req);
+            audioFocusRequest = req;
+            hasAudioFocus = (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                    || res == AudioManager.AUDIOFOCUS_REQUEST_DELAYED);
+            Log.i(TAG, "requestAudioFocus res=" + res);
+        } catch (Exception e) {
+            Log.w(TAG, "requestAudioFocus failed", e);
+        }
+    }
+
+    private void startSilentAudioLoop() {
+        synchronized (audioLock) {
+            requestAudioFocusLocked();
+            if (silentLoopTrack != null && silentLoopTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                return;
+            }
+            if (silentLoopTrack != null) {
                 try {
-                    int sampleRate = 8000;
-                    int samples = 1280; // ~160ms silence without grabbing audio focus
-                    byte[] silence = new byte[samples * 2];
-                    track = new AudioTrack.Builder()
-                            .setAudioAttributes(new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                                    .build())
-                            .setAudioFormat(new AudioFormat.Builder()
-                                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                    .setSampleRate(sampleRate)
-                                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                    .build())
-                            .setBufferSizeInBytes(silence.length)
-                            .setTransferMode(AudioTrack.MODE_STATIC)
-                            .build();
-                    track.write(silence, 0, silence.length);
-                    track.play();
-                    Thread.sleep(180L);
+                    silentLoopTrack.release();
                 } catch (Exception ignored) {
-                } finally {
-                    if (track != null) {
-                        try {
-                            track.stop();
-                        } catch (Exception ignored) {
-                        }
-                        try {
-                            track.release();
-                        } catch (Exception ignored) {
-                        }
+                }
+                silentLoopTrack = null;
+            }
+            AudioTrack track = null;
+            try {
+                int sampleRate = 8000;
+                int frames = 8000; // 1.0s silent PCM buffer looped in AudioFlinger with zero polling thread
+                byte[] silence = new byte[frames * 2];
+                track = new AudioTrack.Builder()
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .setAudioFormat(new AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(sampleRate)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build())
+                        .setBufferSizeInBytes(silence.length)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build();
+                track.write(silence, 0, silence.length);
+                track.setLoopPoints(0, frames, -1);
+                track.setVolume(0f);
+                track.play();
+                silentLoopTrack = track;
+                Log.i(TAG, "startSilentAudioLoop active");
+            } catch (Exception e) {
+                Log.w(TAG, "startSilentAudioLoop failed", e);
+                if (track != null) {
+                    try {
+                        track.release();
+                    } catch (Exception ignored) {
                     }
                 }
             }
-        }, "lb-silent-prime").start();
+        }
+    }
+
+    private void stopSilentAudioLoop() {
+        synchronized (audioLock) {
+            if (silentLoopTrack != null) {
+                try {
+                    silentLoopTrack.pause();
+                } catch (Exception ignored) {
+                }
+                try {
+                    silentLoopTrack.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    silentLoopTrack.flush();
+                } catch (Exception ignored) {
+                }
+                try {
+                    silentLoopTrack.release();
+                } catch (Exception ignored) {
+                }
+                silentLoopTrack = null;
+                Log.i(TAG, "stopSilentAudioLoop released");
+            }
+            if (hasAudioFocus && audioFocusRequest != null) {
+                try {
+                    AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                    if (am != null) {
+                        am.abandonAudioFocusRequest(audioFocusRequest);
+                    }
+                } catch (Exception ignored) {
+                }
+                hasAudioFocus = false;
+                audioFocusRequest = null;
+            }
+        }
     }
 
     private void releaseMediaSession() {
+        stopSilentAudioLoop();
         if (mediaSession != null) {
             try {
                 mediaSession.setActive(false);

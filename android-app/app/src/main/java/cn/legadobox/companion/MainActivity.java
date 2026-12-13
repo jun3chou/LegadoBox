@@ -97,6 +97,7 @@ import cn.legadobox.companion.net.KindleBoxApi.BindResult;
 import cn.legadobox.companion.net.KindleBoxApi.SelfUpdateCheckResult;
 import cn.legadobox.companion.net.KindleBoxApi.UploadResult;
 import cn.legadobox.companion.net.KindleBoxApi.WallpaperDescriptor;
+import cn.legadobox.companion.install.ApkInstallResultReceiver;
 import cn.legadobox.companion.install.AppSelfUpdateManager;
 import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
@@ -367,6 +368,23 @@ public class MainActivity extends Activity {
             startActiveDeviceWatch(false);
         }
         updateHubRemoteActiveDotVisibility();
+        ApkInstallResultReceiver.setListener(new ApkInstallResultReceiver.Listener() {
+            @Override
+            public void onInstallFailure(int status, String message) {
+                toastErr(message);
+            }
+
+            @Override
+            public void onInstallSuccess() {
+                toastOk("更新安装完成");
+            }
+        });
+        if (pendingApkInstallFile == null && AppSelfUpdateManager.canRequestPackageInstalls(this)) {
+            File persisted = AppSelfUpdateManager.consumeRecentPendingInstallFile(this, 5L * 60_000L);
+            if (persisted != null) {
+                launchApkInstaller(persisted);
+            }
+        }
     }
 
     @Override
@@ -388,6 +406,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ApkInstallResultReceiver.setListener(null);
         stopActiveDeviceWatch();
         unregisterNetworkCallback();
         uiHandler.removeCallbacksAndMessages(null);
@@ -526,6 +545,7 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_UNKNOWN_APP_SOURCES) {
             File apk = pendingApkInstallFile;
             pendingApkInstallFile = null;
+            AppSelfUpdateManager.clearPendingInstallPath(this);
             if (apk != null && apk.exists() && AppSelfUpdateManager.canRequestPackageInstalls(this)) {
                 launchApkInstaller(apk);
             } else if (apk != null) {
@@ -3852,13 +3872,19 @@ public class MainActivity extends Activity {
         hubUpdateDot.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
-    private void launchApkInstaller(File apkFile) {
+    private void launchApkInstaller(final File apkFile) {
         if (apkFile == null || !apkFile.exists()) {
             toastErr("安装包文件不存在");
             return;
         }
+        if (!AppSelfUpdateManager.isValidApkArchive(apkFile)) {
+            AppSelfUpdateManager.clearCachedApk(this);
+            toastErr("安装包缓存损坏，请重新点击更新");
+            return;
+        }
         if (!AppSelfUpdateManager.canRequestPackageInstalls(this)) {
             pendingApkInstallFile = apkFile;
+            AppSelfUpdateManager.savePendingInstallPath(this, apkFile.getAbsolutePath());
             awaitingInternalActivityResult = true;
             try {
                 startActivityForResult(AppSelfUpdateManager.buildUnknownSourcesIntent(this), REQ_UNKNOWN_APP_SOURCES);
@@ -3866,15 +3892,31 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 awaitingInternalActivityResult = false;
                 pendingApkInstallFile = null;
+                AppSelfUpdateManager.clearPendingInstallPath(this);
                 toastErr("无法打开安装授权页面：" + e.getMessage());
             }
             return;
         }
-        try {
-            startActivity(AppSelfUpdateManager.buildInstallIntent(this, apkFile));
-        } catch (Exception e) {
-            toastErr("无法启动系统安装程序：" + e.getMessage());
-        }
+        AppSelfUpdateManager.clearPendingInstallPath(this);
+        bgExecutor.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    AppSelfUpdateManager.installApkViaSession(MainActivity.this, apkFile);
+                } catch (Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                startActivity(AppSelfUpdateManager.buildInstallIntent(MainActivity.this, apkFile));
+                            } catch (Exception ex) {
+                                toastErr("无法启动系统安装程序：" + ex.getMessage());
+                            }
+                        }
+                    });
+                }
+            }
+        });
     }
 
     private void showBatchUpdateDialog() {

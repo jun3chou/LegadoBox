@@ -541,21 +541,75 @@ public final class KindleBoxApi {
         }
     }
 
-    static boolean probeHealthOk(String ip, int port, int timeoutMs) {
-        if (ip == null || ip.trim().isEmpty()) return false;
+    public static final class HealthInfo {
+        public final String bootId;
+        public final String version;
+        public final String mode;
+
+        public HealthInfo(String bootId, String version, String mode) {
+            this.bootId = bootId != null ? bootId : "";
+            this.version = version != null ? version : "";
+            this.mode = mode != null ? mode : "";
+        }
+    }
+
+    public static HealthInfo probeHealth(String ip, int port, int timeoutMs) {
+        if (ip == null || ip.trim().isEmpty()) return null;
         int p = port > 0 ? port : 9527;
         HttpURLConnection conn = null;
         try {
             conn = openConn("http://" + ip.trim() + ":" + p + "/api/health", "GET", timeoutMs, timeoutMs, null);
             int code = conn.getResponseCode();
-            if (code != 200) return false;
+            if (code != 200) return null;
             String body = readStream(conn.getInputStream());
-            return new JSONObject(body).optBoolean("ok", false);
+            JSONObject obj = new JSONObject(body);
+            if (!obj.optBoolean("ok", false)) return null;
+            return new HealthInfo(
+                    obj.optString("bootId", ""),
+                    obj.optString("version", ""),
+                    obj.optString("mode", "")
+            );
         } catch (Exception e) {
-            return false;
+            return null;
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    public static DiscoveredDevice buildFallbackDiscoveredFromBound(
+            cn.legadobox.companion.model.DeviceModels.BoundDevice b,
+            String ip,
+            int port,
+            String healthVersion
+    ) {
+        if (b == null || b.deviceId == null || b.deviceId.trim().isEmpty()) {
+            return null;
+        }
+        DiscoveredDevice d = new DiscoveredDevice();
+        d.deviceId = b.deviceId;
+        d.deviceAlias = b.deviceAlias;
+        d.deviceName = b.deviceName;
+        d.model = b.model;
+        d.modelCode = b.modelCode;
+        d.modelFamily = b.modelFamily;
+        d.firmware = b.firmware;
+        d.serialTail = b.serialTail;
+        d.mdnsHost = b.mdnsHost;
+        d.ip = (ip != null && !ip.trim().isEmpty()) ? ip.trim() : b.lastIp;
+        d.port = port > 0 ? port : (b.port > 0 ? b.port : 9527);
+        d.version = (healthVersion != null && !healthVersion.trim().isEmpty()) ? healthVersion.trim() : b.boxVersion;
+        d.legadoVersion = b.legadoVersion;
+        d.requirePin = b.requirePin;
+        d.shelfCount = b.shelfCount;
+        d.todaySec = b.todaySec;
+        d.recentBookName = b.recentBookName;
+        d.batteryLevel = -1;
+        d.healthFallback = true;
+        return d;
+    }
+
+    static boolean probeHealthOk(String ip, int port, int timeoutMs) {
+        return probeHealth(ip, port, timeoutMs) != null;
     }
 
     public static DiscoveredDevice parsePeerJson(JSONObject obj, String fallbackIp, int fallbackPort) {

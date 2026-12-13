@@ -1,9 +1,12 @@
 package cn.legadobox.companion.install;
 
+import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -14,6 +17,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
@@ -32,6 +36,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipFile;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -46,6 +51,8 @@ public final class AppSelfUpdateManager {
     private static final String KEY_CACHE = "app_self_update_cache_v1";
     private static final String KEY_LAST_OK_MS = "app_self_update_last_ok_ms";
     private static final String KEY_LAST_ATTEMPT_MS = "app_self_update_last_attempt_ms";
+    private static final String KEY_PENDING_INSTALL_PATH = "app_pending_apk_path";
+    private static final String KEY_PENDING_INSTALL_MS = "app_pending_apk_ms";
 
     public static final long AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L;
     public static final long AUTO_RETRY_COOLDOWN_MS = 60L * 60L * 1000L;
@@ -931,11 +938,17 @@ public final class AppSelfUpdateManager {
             if (!check.latestVersion.equals(cachedVer)) {
                 return null;
             }
-            if (!isValidZipMagic(apk)) {
+            if (check.assetSize > 0L && apk.length() != check.assetSize) {
+                clearCachedApk(ctx);
+                return null;
+            }
+            if (!isValidApkArchive(apk)) {
+                clearCachedApk(ctx);
                 return null;
             }
             String sha = sha256File(apk);
             if (!check.expectedSha256.isEmpty() && !check.expectedSha256.equalsIgnoreCase(sha)) {
+                clearCachedApk(ctx);
                 return null;
             }
             return apk;
@@ -1040,8 +1053,8 @@ public final class AppSelfUpdateManager {
             if (ct.startsWith("text/html")) {
                 throw new IOException("下载源返回了网页");
             }
-            long totalBytes = conn.getContentLengthLong();
-            if (totalBytes <= 0L) totalBytes = hintTotalBytes;
+            long contentLength = conn.getContentLengthLong();
+            long totalBytes = contentLength > 0L ? contentLength : hintTotalBytes;
             if (totalBytes > MAX_APK_BYTES) {
                 throw new IOException("安装包体积超出限制");
             }
@@ -1088,7 +1101,16 @@ public final class AppSelfUpdateManager {
                 if (!checkedMagic || downloaded < 1024L) {
                     throw new IOException("安装包不完整");
                 }
+                if (contentLength > 0L && downloaded != contentLength) {
+                    throw new IOException("安装包下载不完整（" + downloaded + "/" + contentLength + " 字节）");
+                }
+                if (contentLength <= 0L && hintTotalBytes > 0L && downloaded != hintTotalBytes) {
+                    throw new IOException("安装包体积与清单不符（" + downloaded + "/" + hintTotalBytes + " 字节）");
+                }
                 fos.getFD().sync();
+            }
+            if (!isValidApkArchive(tmpFile)) {
+                throw new IOException("下载的安装包结构不完整，请重试");
             }
             if (cb != null) {
                 cb.onProgress(100, tmpFile.length(), Math.max(totalBytes, tmpFile.length()), mirrorLabel);
@@ -1166,6 +1188,144 @@ public final class AppSelfUpdateManager {
         }
     }
 
+    public static boolean isValidApkArchive(File f) {
+        if (f == null || !f.exists() || !f.isFile() || f.length() < 1024L || !isValidZipMagic(f)) {
+            return false;
+        }
+        try (ZipFile zf = new ZipFile(f)) {
+            return zf.getEntry("AndroidManifest.xml") != null && zf.getEntry("classes.dex") != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static void clearCachedApk(Context ctx) {
+        if (ctx == null) return;
+        try {
+            File dir = InstallPackageManager.getCacheDir(ctx);
+            String[] names = new String[]{APK_CACHE_NAME, APK_CACHE_NAME + ".tmp", APK_META_NAME};
+            for (String n : names) {
+                File f = new File(dir, n);
+                if (f.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static void savePendingInstallPath(Context ctx, String path) {
+        if (ctx == null || path == null || path.trim().isEmpty()) return;
+        try {
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_PENDING_INSTALL_PATH, path.trim())
+                    .putLong(KEY_PENDING_INSTALL_MS, System.currentTimeMillis())
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static File consumeRecentPendingInstallFile(Context ctx, long maxAgeMs) {
+        if (ctx == null) return null;
+        try {
+            SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+            String path = sp.getString(KEY_PENDING_INSTALL_PATH, "");
+            long ts = sp.getLong(KEY_PENDING_INSTALL_MS, 0L);
+            sp.edit().remove(KEY_PENDING_INSTALL_PATH).remove(KEY_PENDING_INSTALL_MS).apply();
+            if (path == null || path.trim().isEmpty()) return null;
+            long age = System.currentTimeMillis() - ts;
+            if (ts <= 0L || age < 0L || age > maxAgeMs) return null;
+            File f = new File(path.trim());
+            return (f.exists() && f.isFile()) ? f : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static void clearPendingInstallPath(Context ctx) {
+        if (ctx == null) return;
+        try {
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_PENDING_INSTALL_PATH)
+                    .remove(KEY_PENDING_INSTALL_MS)
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public static String describeInstallFailureStatus(int status, String rawMessage) {
+        switch (status) {
+            case PackageInstaller.STATUS_FAILURE_CONFLICT:
+                return "签名或包冲突：若旧版为早期测试签名包，请先卸载旧版后再安装";
+            case PackageInstaller.STATUS_FAILURE_STORAGE:
+                return "手机存储空间不足，请清理空间后重试";
+            case PackageInstaller.STATUS_FAILURE_INVALID:
+                return "安装包校验异常，已清理缓存，请重新点击更新";
+            case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:
+                return "当前系统版本不兼容此安装包";
+            case PackageInstaller.STATUS_FAILURE_BLOCKED:
+                return "系统拦截了安装，请检查「安装未知应用」或安全守护设置";
+            default: {
+                String m = rawMessage != null ? rawMessage.trim() : "";
+                return m.isEmpty() ? "安装失败" : ("安装失败：" + m);
+            }
+        }
+    }
+
+    public static void installApkViaSession(Context ctx, File apkFile) throws IOException {
+        if (ctx == null || apkFile == null || !apkFile.exists() || !apkFile.isFile()) {
+            throw new IOException("安装包文件不存在");
+        }
+        Context appCtx = ctx.getApplicationContext();
+        PackageInstaller installer = appCtx.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        long size = apkFile.length();
+        params.setSize(size);
+        params.setAppPackageName(appCtx.getPackageName());
+
+        int sessionId = installer.createSession(params);
+        PackageInstaller.Session session = null;
+        boolean committed = false;
+        try {
+            session = installer.openSession(sessionId);
+            try (InputStream is = new FileInputStream(apkFile);
+                 OutputStream os = session.openWrite("base.apk", 0L, size)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                }
+                session.fsync(os);
+            }
+            Intent cbIntent = new Intent(appCtx, ApkInstallResultReceiver.class);
+            cbIntent.setAction(ApkInstallResultReceiver.ACTION_INSTALL_RESULT);
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+            PendingIntent pi = PendingIntent.getBroadcast(appCtx, sessionId, cbIntent, piFlags);
+            session.commit(pi.getIntentSender());
+            committed = true;
+        } finally {
+            if (session != null) {
+                if (!committed) {
+                    try {
+                        session.abandon();
+                    } catch (Exception ignored) {
+                    }
+                }
+                try {
+                    session.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
     public static boolean canRequestPackageInstalls(Context ctx) {
         if (ctx == null) return false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1183,6 +1343,7 @@ public final class AppSelfUpdateManager {
         Uri apkUri = InstallFileProvider.buildUri(ctx, apkFile);
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        intent.setClipData(ClipData.newRawUri("apk", apkUri));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         return intent;
     }

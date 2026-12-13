@@ -63,8 +63,14 @@ public final class LanDiscoveryEngine {
                     if (earlyCallback != null) {
                         earlyCallback.onDeviceFound(device);
                     }
+                } else if (device.healthFallback && !prev.healthFallback) {
+                    // Never downgrade a full discovery snapshot to a lightweight /api/health fallback.
+                    return;
                 } else {
                     found.put(device.deviceId, device);
+                    if (prev.healthFallback && !device.healthFallback && earlyCallback != null) {
+                        earlyCallback.onDeviceFound(device);
+                    }
                 }
             }
         };
@@ -114,7 +120,7 @@ public final class LanDiscoveryEngine {
         t3.start();
 
         try {
-            fastTiersDone.await(1600, TimeUnit.MILLISECONDS);
+            fastTiersDone.await(2200, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
         }
 
@@ -143,17 +149,25 @@ public final class LanDiscoveryEngine {
             pool.submit(new Runnable() {
                 @Override
                 public void run() {
+                    int port = b.port > 0 ? b.port : DEFAULT_HTTP_PORT;
                     try {
-                        DiscoveredDevice d = KindleBoxApi.probeInfo(b.lastIp, b.port > 0 ? b.port : DEFAULT_HTTP_PORT, 600);
+                        DiscoveredDevice d = KindleBoxApi.probeInfo(b.lastIp, port, 1800);
                         cb.onDeviceFound(d);
                     } catch (Exception ignored) {
+                        KindleBoxApi.HealthInfo h = KindleBoxApi.probeHealth(b.lastIp, port, 1000);
+                        if (h != null) {
+                            DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(b, b.lastIp, port, h.version);
+                            if (fb != null) {
+                                cb.onDeviceFound(fb);
+                            }
+                        }
                     }
                 }
             });
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(800, TimeUnit.MILLISECONDS);
+            pool.awaitTermination(2600, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
             pool.shutdownNow();
         }

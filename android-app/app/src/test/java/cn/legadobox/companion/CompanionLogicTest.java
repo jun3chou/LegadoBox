@@ -25,6 +25,9 @@ import cn.legadobox.companion.net.KindleBoxApi;
 import cn.legadobox.companion.net.KindleBoxApi.SelfUpdateCheckResult;
 import cn.legadobox.companion.net.KindleBoxApi.WallpaperDescriptor;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
+import cn.legadobox.companion.remote.RemoteAccessibilityGuide;
+import cn.legadobox.companion.remote.RemoteAccessibilityGuide.BrandGuide;
+import cn.legadobox.companion.remote.RemoteVolumeService;
 import cn.legadobox.companion.ui.Kindle3DInspectView;
 import cn.legadobox.companion.ui.Kindle3DInspectView.HardwareSpec;
 import cn.legadobox.companion.ui.Kindle3DInspectView.PortType;
@@ -48,8 +51,11 @@ import cn.legadobox.companion.ui.MarkdownRenderer.MdBlock;
 import cn.legadobox.companion.ui.MarkdownRenderer.RunType;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import android.content.pm.PackageInstaller;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
@@ -1131,5 +1137,171 @@ public class CompanionLogicTest {
         // 5. Valid MTP DocumentsProvider root must be accepted
         assertNull(SafKindleWriter.validateKindleRootSelection(
                 "com.android.mtp.documents", "1_2", Arrays.asList("documents", "audible")));
+    }
+
+    @Test
+    public void testRemoteAccessibilityBrandGuide() {
+        BrandGuide xm = RemoteAccessibilityGuide.resolveBrandGuide("Xiaomi", "Redmi");
+        assertEquals("xiaomi", xm.brandKey);
+        assertTrue(xm.appInfoFirst);
+        assertTrue(xm.appInfoPathHint.contains("最底部"));
+
+        BrandGuide oppo = RemoteAccessibilityGuide.resolveBrandGuide("OPPO", "OnePlus");
+        assertEquals("oppo", oppo.brandKey);
+        assertFalse(oppo.appInfoFirst);
+        assertTrue(oppo.appInfoPathHint.contains("右上角"));
+
+        BrandGuide vivo = RemoteAccessibilityGuide.resolveBrandGuide("vivo", "iQOO");
+        assertEquals("vivo", vivo.brandKey);
+        assertFalse(vivo.appInfoFirst);
+
+        BrandGuide samsung = RemoteAccessibilityGuide.resolveBrandGuide("samsung", "samsung");
+        assertEquals("samsung", samsung.brandKey);
+        assertFalse(samsung.appInfoFirst);
+        assertTrue(samsung.accessibilityEntryHint.contains("已安装的应用程序"));
+
+        BrandGuide hw = RemoteAccessibilityGuide.resolveBrandGuide("HUAWEI", "HONOR");
+        assertEquals("huawei", hw.brandKey);
+        assertFalse(hw.appInfoFirst);
+        assertTrue(hw.accessibilityEntryHint.contains("已安装的服务"));
+
+        BrandGuide generic = RemoteAccessibilityGuide.resolveBrandGuide("Google", "Pixel");
+        assertEquals("generic", generic.brandKey);
+        assertFalse(generic.appInfoFirst);
+    }
+
+    @Test
+    public void testRemoteVolumeDelta() {
+        assertTrue(RemoteVolumeService.computeVolumeDelta(51, 50) > 0);
+        assertTrue(RemoteVolumeService.computeVolumeDelta(49, 50) < 0);
+        assertEquals(0, RemoteVolumeService.computeVolumeDelta(50, 50));
+    }
+
+    @Test
+    public void testApkArchiveIntegrityAndInstallFailureMessages() throws Exception {
+        byte[] payload = new byte[4096];
+        new java.util.Random(42L).nextBytes(payload);
+
+        // Valid APK-shaped ZIP
+        ByteArrayOutputStream validBos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(validBos)) {
+            zos.putNextEntry(new ZipEntry("AndroidManifest.xml"));
+            zos.write(payload);
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("classes.dex"));
+            zos.write(payload);
+            zos.closeEntry();
+        }
+        byte[] validBytes = validBos.toByteArray();
+
+        File validApk = File.createTempFile("lb-valid-", ".apk");
+        File truncatedApk = File.createTempFile("lb-trunc-", ".apk");
+        File nonApkZip = File.createTempFile("lb-nonapk-", ".zip");
+        try {
+            try (FileOutputStream fos = new FileOutputStream(validApk)) {
+                fos.write(validBytes);
+            }
+            assertTrue(AppSelfUpdateManager.isValidApkArchive(validApk));
+
+            // Truncated ZIP preserving PK\x03\x04 header must be rejected
+            try (FileOutputStream fos = new FileOutputStream(truncatedApk)) {
+                fos.write(validBytes, 0, (int) (validBytes.length * 0.6));
+            }
+            assertFalse(AppSelfUpdateManager.isValidApkArchive(truncatedApk));
+
+            // Valid ZIP missing AndroidManifest.xml / classes.dex must be rejected
+            try (ZipOutputStream zos = new ZipOutputStream(new FileOutputStream(nonApkZip))) {
+                zos.putNextEntry(new ZipEntry("hello.txt"));
+                zos.write(payload);
+                zos.closeEntry();
+            }
+            assertFalse(AppSelfUpdateManager.isValidApkArchive(nonApkZip));
+        } finally {
+            //noinspection ResultOfMethodCallIgnored
+            validApk.delete();
+            //noinspection ResultOfMethodCallIgnored
+            truncatedApk.delete();
+            //noinspection ResultOfMethodCallIgnored
+            nonApkZip.delete();
+        }
+
+        assertTrue(AppSelfUpdateManager.describeInstallFailureStatus(
+                PackageInstaller.STATUS_FAILURE_CONFLICT, "").contains("签名"));
+        assertTrue(AppSelfUpdateManager.describeInstallFailureStatus(
+                PackageInstaller.STATUS_FAILURE_STORAGE, "").contains("空间"));
+        assertTrue(AppSelfUpdateManager.describeInstallFailureStatus(
+                PackageInstaller.STATUS_FAILURE_INVALID, "").contains("校验"));
+        assertTrue(AppSelfUpdateManager.describeInstallFailureStatus(
+                PackageInstaller.STATUS_FAILURE_BLOCKED, "").contains("拦截"));
+        assertEquals("安装失败：boom",
+                AppSelfUpdateManager.describeInstallFailureStatus(
+                        PackageInstaller.STATUS_FAILURE, "boom"));
+    }
+
+    @Test
+    public void testDiscoveryHealthFallbackFromBound() throws Exception {
+        DeviceModels.BoundDevice bound = new DeviceModels.BoundDevice();
+        bound.deviceId = "kl-kt6-01";
+        bound.deviceAlias = "书房 KT6";
+        bound.modelCode = "KT6";
+        bound.lastIp = "192.168.31.88";
+        bound.port = 9527;
+        bound.boxVersion = "4.2.0";
+        bound.legadoVersion = "0.6.1";
+        bound.shelfCount = 12;
+        bound.todaySec = 600L;
+        bound.recentBookName = "三体";
+
+        DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(bound, "192.168.31.88", 9527, "4.2.1");
+        assertNotNull(fb);
+        assertEquals("kl-kt6-01", fb.deviceId);
+        assertEquals("书房 KT6", fb.deviceAlias);
+        assertEquals("KT6", fb.modelCode);
+        assertEquals("4.2.1", fb.version);
+        assertEquals("0.6.1", fb.legadoVersion);
+        assertEquals(12, fb.shelfCount);
+        assertEquals(600L, fb.todaySec);
+        assertEquals("三体", fb.recentBookName);
+        assertEquals(-1, fb.batteryLevel);
+        assertTrue(fb.healthFallback);
+
+        DiscoveredDevice fbKeepBoxVer = KindleBoxApi.buildFallbackDiscoveredFromBound(bound, "", 0, "");
+        assertNotNull(fbKeepBoxVer);
+        assertEquals("192.168.31.88", fbKeepBoxVer.ip);
+        assertEquals(9527, fbKeepBoxVer.port);
+        assertEquals("4.2.0", fbKeepBoxVer.version);
+
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            final int port = ss.getLocalPort();
+            Thread server = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try (java.net.Socket s = ss.accept()) {
+                        InputStream is = s.getInputStream();
+                        byte[] buf = new byte[1024];
+                        //noinspection ResultOfMethodCallIgnored
+                        is.read(buf);
+                        String body = "{\"ok\":true,\"bootId\":\"b1\",\"version\":\"4.2.1\",\"mode\":\"manual\"}";
+                        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
+                        String resp = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Type: application/json\r\n"
+                                + "Content-Length: " + bodyBytes.length + "\r\n"
+                                + "Connection: close\r\n\r\n";
+                        OutputStream os = s.getOutputStream();
+                        os.write(resp.getBytes(StandardCharsets.UTF_8));
+                        os.write(bodyBytes);
+                        os.flush();
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+            server.start();
+            KindleBoxApi.HealthInfo info = KindleBoxApi.probeHealth("127.0.0.1", port, 1500);
+            server.join(2000L);
+            assertNotNull(info);
+            assertEquals("b1", info.bootId);
+            assertEquals("4.2.1", info.version);
+            assertEquals("manual", info.mode);
+        }
     }
 }

@@ -81,6 +81,10 @@
             android:name=".remote.RemoteNotificationReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".install.ApkInstallResultReceiver"
+            android:exported="false" />
+
         <service
             android:name=".remote.RemoteVolumeAccessibilityService"
             android:exported="false"
