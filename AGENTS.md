@@ -23,7 +23,7 @@
 1. **测试包版本号必须随包名一致**：本地打测试包 `dist/legado-box-kindle-v<VER>.zip`（如 `legado-box-kindle-v2.0.0-pulse-finished-r3-20261209.zip`）时，编译必须通过 `-ldflags="-s -w -X main.AppVersion=<VER>"` 将完整测试版本号（去掉前缀 `v`，如 `2.0.0-pulse-finished-r3-20261209`）注入二进制，确保手动安装后网页端（`#selfCurVer`）与 `/api/status` 直接显示当前运行的测试包标识。
 2. **不改源码常驻版本号与正式安装文档**：测试包只通过 `-ldflags -X main.AppVersion=...` 注入，不要为了测试包临时改动 `main.go`、`web/index.html`、`config.xml` 或 `kindle-server/kindle-pkg/INSTALL.md` 里的正式版本号与更新日志；`self_update.go` 的 `compareSemver` 会自动忽略 `-` 后缀，不影响线上正式版升级判断。
 3. **保持旧内核构建工具链一致**：Kindle ARM32 测试包统一使用 Go `1.22.x` + `build-patches/defs_linux_arm.go` overlay 编译（与 `.github/workflows/release.yml` 一致）。
-4. **打包前必须先核对 `dist/` 最新版本号**：每次打 Kindle 测试包（`legado-box-kindle-v*.zip`）或伴侣 APK（`legadobox-companion-v*.apk`）前，**必须先实时扫描 `dist/` 目录**（如 `ls -lt dist/ | head -n 20`），确认当前最高版本号及 `r<N>` 递增序号（以及 `android-app/app/build.gradle.kts` 中的最新 `versionCode`/`versionName`），在此基础上顺延递增，严禁仅凭对话记忆推断版本号。
+4. **打包前必须先核对 `dist/` 最新版本号**：每次打 Kindle 测试包（`legado-box-kindle-v*.zip`）或 LegadoBox 安卓端 APK（`legadobox-companion-v*.apk`）前，**必须先实时扫描 `dist/` 目录**（如 `ls -lt dist/ | head -n 20`），确认当前最高版本号及 `r<N>` 递增序号（以及 `android-app/app/build.gradle.kts` 中的最新 `versionCode`/`versionName`），在此基础上顺延递增，严禁仅凭对话记忆推断版本号。
 5. **仅在用户明确要求时打包**：代码修改与单测通过后保持待命，严禁未经用户明确指令擅自打包或交付。
 
 ## 正式发版与更新日志规范（必须遵守）
@@ -61,7 +61,7 @@
    - 非 `current_book` 样式、关闭小票、切换至日历或退出服务时清理 `/tmp/legado-box-receipt-*.raw`（~4.5 MB）。
 3. **接口轻量化与双端降频（`main.go`、`sync_handlers.go`、`discovery.go`、`web/app.js`、`MainActivity.java`）**
    - `/api/sync/info` 与 UDP 发现响应改走轻量 `snapshotPeerSummary()`，严禁触发 `ListBackups`、`listBooksInDir`、全量批注统计、`cachedLegadoUsageBytes` 等重型目录扫描；`snapshotStatus()` 目录缓存 `dirTTL` 提高至 `60s`。
-   - Web 前端 `startPolling()` 间隔 `12s`；Android 伴侣 `ACTIVE_PROBE_INTERVAL_MS` 设为 `10s`（且 `isDeviceReachable` 优先走极轻量的 `/api/health`）。
+   - Web 前端 `startPolling()` 间隔 `12s`；LegadoBox 安卓端 `ACTIVE_PROBE_INTERVAL_MS` 设为 `10s`（且 `isDeviceReachable` 优先走极轻量的 `/api/health`）。
 4. **电量采样与老机型兼容性（`battery_history.go`、`telemetry.go`、`sys_linux.go`）**
    - `watchBatteryHistory()` 休眠期跳过采样与写盘，唤醒时补采一次。
    - `telemetry.go` 兼容 Linux 3.0.35 无 `MemAvailable:` 时的可用内存估算及老 PMIC 华氏度电池温度换算。
