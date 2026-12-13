@@ -397,6 +397,145 @@ func (a *App) ensureSelfLedgerContribLocked(ledger *ReadingLedger) *DeviceReadin
 	return dev
 }
 
+func bookIDForContrib(key string, bk *BookTimeContrib) string {
+	if bk != nil && strings.TrimSpace(bk.LastBookID) != "" {
+		return strings.TrimSpace(bk.LastBookID)
+	}
+	if strings.HasPrefix(key, "id:") {
+		return strings.TrimSpace(strings.TrimPrefix(key, "id:"))
+	}
+	return ""
+}
+
+func cloneBookTimeContrib(key string, bk *BookTimeContrib) *BookTimeContrib {
+	if bk == nil {
+		return nil
+	}
+	cp := &BookTimeContrib{
+		Key:        key,
+		LastBookID: bk.LastBookID,
+		Name:       bk.Name,
+		ExtraSec:   bk.ExtraSec,
+		Daily:      make(map[string]int64, len(bk.Daily)),
+	}
+	if cp.Key == "" {
+		cp.Key = bk.Key
+	}
+	for d, sec := range bk.Daily {
+		if sec > 0 {
+			cp.Daily[d] = sec
+		}
+	}
+	if len(bk.Yearly) > 0 {
+		cp.Yearly = make(map[string]int64, len(bk.Yearly))
+		for yr, sec := range bk.Yearly {
+			if sec > 0 {
+				cp.Yearly[yr] = sec
+			}
+		}
+	}
+	return cp
+}
+
+func mergeObservedHighWaterMark(prev, cur *ReadingSnapshot, reclassifiedByKey map[string]int64) *ReadingSnapshot {
+	if prev == nil {
+		return cloneReadingSnapshot(cur)
+	}
+	if cur == nil {
+		return cloneReadingSnapshot(prev)
+	}
+	out := &ReadingSnapshot{
+		TotalSec: prev.TotalSec,
+		Daily:    make(map[string]int64, len(prev.Daily)+len(cur.Daily)),
+		Books:    make(map[string]*BookTimeContrib, len(prev.Books)+len(cur.Books)),
+	}
+	if cur.TotalSec > out.TotalSec {
+		out.TotalSec = cur.TotalSec
+	}
+	for d, sec := range prev.Daily {
+		if sec > 0 {
+			out.Daily[d] = sec
+		}
+	}
+	for d, sec := range cur.Daily {
+		if sec > out.Daily[d] {
+			out.Daily[d] = sec
+		}
+	}
+
+	outByLastID := make(map[string]string, len(prev.Books))
+	for k, bk := range prev.Books {
+		if bk == nil {
+			continue
+		}
+		out.Books[k] = cloneBookTimeContrib(k, bk)
+		if bid := bookIDForContrib(k, bk); bid != "" {
+			if _, exists := outByLastID[bid]; !exists || !strings.HasPrefix(k, "id:") {
+				outByLastID[bid] = k
+			}
+		}
+	}
+
+	for canon, curBk := range cur.Books {
+		if curBk == nil {
+			continue
+		}
+		targetKey := canon
+		dst := out.Books[targetKey]
+		if dst == nil && curBk.LastBookID != "" {
+			if prevKey, ok := outByLastID[curBk.LastBookID]; ok {
+				if strings.HasPrefix(prevKey, "id:") && !strings.HasPrefix(canon, "id:") {
+					dst = out.Books[prevKey]
+					delete(out.Books, prevKey)
+					dst.Key = canon
+					out.Books[canon] = dst
+					outByLastID[curBk.LastBookID] = canon
+					targetKey = canon
+				} else {
+					targetKey = prevKey
+					dst = out.Books[prevKey]
+				}
+			}
+		}
+		if dst == nil {
+			out.Books[canon] = cloneBookTimeContrib(canon, curBk)
+			if bid := bookIDForContrib(canon, curBk); bid != "" {
+				outByLastID[bid] = canon
+			}
+			continue
+		}
+		if curBk.Name != "" && dst.Name != curBk.Name {
+			dst.Name = curBk.Name
+		}
+		if curBk.LastBookID != "" && dst.LastBookID == "" {
+			dst.LastBookID = curBk.LastBookID
+		}
+		if dst.Daily == nil {
+			dst.Daily = make(map[string]int64, len(curBk.Daily))
+		}
+		for d, sec := range curBk.Daily {
+			if sec > dst.Daily[d] {
+				dst.Daily[d] = sec
+			}
+		}
+		adjPrevExtra := dst.ExtraSec
+		if rec := reclassifiedByKey[canon]; rec > 0 {
+			if rec >= adjPrevExtra {
+				adjPrevExtra = 0
+			} else {
+				adjPrevExtra -= rec
+			}
+		}
+		if curBk.ExtraSec > adjPrevExtra {
+			dst.ExtraSec = curBk.ExtraSec
+		} else {
+			dst.ExtraSec = adjPrevExtra
+		}
+		_ = targetKey
+	}
+	return out
+}
+
 func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, error) {
 	ledger := loadReadingLedger(a.root)
 	dev := a.ensureSelfLedgerContribLocked(&ledger)
@@ -409,6 +548,7 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 	idToCanon, _, idToName := buildShelfBookKeyMaps(a.root)
 	curSnap := snapshotFromRawReadingV2(doc, idToCanon, idToName)
 
+	hadPrev := ledger.LastObserved != nil
 	prev := ledger.LastObserved
 	if prev == nil {
 		prev = &ReadingSnapshot{
@@ -433,23 +573,72 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 	if prevExtra < 0 {
 		prevExtra = 0
 	}
-	if deltaExtra := curExtra - prevExtra; deltaExtra > 0 {
+	deltaTotal := curSnap.TotalSec - prev.TotalSec
+	if deltaExtra := curExtra - prevExtra; deltaExtra > 0 && deltaTotal > 0 {
+		if deltaExtra > deltaTotal {
+			deltaExtra = deltaTotal
+		}
 		dev.ExtraTotal += deltaExtra
 		changed = true
 	}
 
+	prevBookByLastID := make(map[string]*BookTimeContrib, len(prev.Books))
+	for k, bk := range prev.Books {
+		if bk == nil {
+			continue
+		}
+		if bid := bookIDForContrib(k, bk); bid != "" {
+			if _, exists := prevBookByLastID[bid]; !exists || !strings.HasPrefix(k, "id:") {
+				prevBookByLastID[bid] = bk
+			}
+		}
+	}
+	devBookKeyByLastID := make(map[string]string, len(dev.Books))
+	for k, bk := range dev.Books {
+		if bk == nil {
+			continue
+		}
+		if bid := bookIDForContrib(k, bk); bid != "" {
+			if _, exists := devBookKeyByLastID[bid]; !exists || !strings.HasPrefix(k, "id:") {
+				devBookKeyByLastID[bid] = k
+			}
+		}
+	}
+
+	reclassifiedByCanon := make(map[string]int64)
 	for canon, curBk := range curSnap.Books {
 		prevBk := prev.Books[canon]
+		if prevBk == nil && curBk.LastBookID != "" {
+			prevBk = prevBookByLastID[curBk.LastBookID]
+		}
 		var prevBkDaily map[string]int64
 		var prevBkExtra int64
 		if prevBk != nil {
 			prevBkDaily = prevBk.Daily
 			prevBkExtra = prevBk.ExtraSec
 		}
-		targetBk := dev.Books[canon]
+
+		targetKey := canon
+		targetBk := dev.Books[targetKey]
+		if targetBk == nil && curBk.LastBookID != "" {
+			if existingKey := devBookKeyByLastID[curBk.LastBookID]; existingKey != "" {
+				if strings.HasPrefix(existingKey, "id:") && !strings.HasPrefix(canon, "id:") {
+					targetBk = dev.Books[existingKey]
+					delete(dev.Books, existingKey)
+					if targetBk != nil {
+						targetBk.Key = canon
+					}
+					devBookKeyByLastID[curBk.LastBookID] = canon
+					targetKey = canon
+				} else {
+					targetKey = existingKey
+					targetBk = dev.Books[existingKey]
+				}
+			}
+		}
 		if targetBk == nil {
 			targetBk = &BookTimeContrib{
-				Key:        canon,
+				Key:        targetKey,
 				LastBookID: curBk.LastBookID,
 				Name:       curBk.Name,
 				Daily:      make(map[string]int64),
@@ -468,7 +657,13 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 				bkChanged = true
 			}
 		}
-		if deltaBkExtra := curBk.ExtraSec - prevBkExtra; deltaBkExtra > 0 {
+		curBkTotal := curBk.ExtraSec + sumDailyMap(curBk.Daily)
+		prevBkTotal := prevBkExtra + sumDailyMap(prevBkDaily)
+		deltaBkTotal := curBkTotal - prevBkTotal
+		if deltaBkExtra := curBk.ExtraSec - prevBkExtra; deltaBkExtra > 0 && deltaBkTotal > 0 {
+			if deltaBkExtra > deltaBkTotal {
+				deltaBkExtra = deltaBkTotal
+			}
 			targetBk.ExtraSec += deltaBkExtra
 			bkChanged = true
 		}
@@ -482,6 +677,7 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 			}
 			if reclassified > 0 {
 				targetBk.ExtraSec -= reclassified
+				reclassifiedByCanon[canon] = reclassified
 				bkChanged = true
 			}
 		}
@@ -492,7 +688,10 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 			targetBk.LastBookID = curBk.LastBookID
 		}
 		if bkChanged || len(targetBk.Daily) > 0 || targetBk.ExtraSec > 0 {
-			dev.Books[canon] = targetBk
+			dev.Books[targetKey] = targetBk
+			if curBk.LastBookID != "" {
+				devBookKeyByLastID[curBk.LastBookID] = targetKey
+			}
 		}
 		if bkChanged {
 			changed = true
@@ -503,9 +702,10 @@ func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, 
 		dev.UpdatedAtUnix = now.Unix()
 		ledger.Revision++
 	}
-	snapChanged := !snapshotsEqual(ledger.LastObserved, &curSnap)
+	nextObserved := mergeObservedHighWaterMark(ledger.LastObserved, &curSnap, reclassifiedByCanon)
+	snapChanged := !hadPrev || !snapshotsEqual(ledger.LastObserved, nextObserved)
 	if snapChanged || changed {
-		ledger.LastObserved = &curSnap
+		ledger.LastObserved = nextObserved
 		if err := saveReadingLedger(a.root, ledger); err != nil {
 			return ledger, changed, err
 		}
@@ -782,6 +982,22 @@ func (a *App) RepairReadingTimeV2IfNeeded() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		if isLegadoRunningFn() {
+			return false, nil
+		}
+		localDoc, hasDisk := readDiskReadingV2(a.root, now)
+		if !hasDisk {
+			return false, nil
+		}
+		if err := a.writeMergedReadingTimeV2Locked(localDoc, &ledger); err != nil {
+			return false, err
+		}
+		needInvalidate = true
+		log.Printf("repaired local reading-time-v2 for kindle-legado 0.6.0+ compatibility")
+		return true, nil
+	}
+
 	mergedDoc := a.buildMergedReadingV2(ledger)
 	if isLegadoRunningFn() {
 		ledger.PendingFlush = true
@@ -965,24 +1181,139 @@ func hasLegadoNativeReadingStatsSync(root string) bool {
 	return false
 }
 
-func (a *App) buildCombinedDiskWithExternalLedger(now time.Time, ledger ReadingLedger) (RawReadingV2, map[string]map[string]int64, bool) {
-	diskDoc, hasData, hasPeers := readCombinedDiskReadingV2(a.root, now)
-	if !hasPeers || !hasData {
-		return RawReadingV2{}, nil, false
+func externalContribBakedInDisk(localDoc RawReadingV2, selfDev *DeviceReadingContrib, extDev *DeviceReadingContrib) bool {
+	if extDev == nil {
+		return false
 	}
-	extDevices := make(map[string]*DeviceReadingContrib)
+	var selfDaily map[string]int64
+	var selfExtraTotal int64
+	var selfBooks map[string]*BookTimeContrib
+	if selfDev != nil {
+		selfDaily = selfDev.Daily
+		selfExtraTotal = selfDev.ExtraTotal
+		selfBooks = selfDev.Books
+	}
+
+	extDailySum := sumDailyMap(extDev.Daily)
+	if extDailySum > 0 {
+		var coveredDaily int64
+		for d, sec := range extDev.Daily {
+			if sec <= 0 {
+				continue
+			}
+			var sSec int64
+			if selfDaily != nil {
+				sSec = selfDaily[d]
+			}
+			avail := localDoc.Daily[d] - sSec
+			if avail <= 0 {
+				continue
+			}
+			if avail > sec {
+				avail = sec
+			}
+			coveredDaily += avail
+		}
+		return coveredDaily*2 >= extDailySum
+	}
+
+	if extDev.ExtraTotal > 0 {
+		selfTotal := sumDailyMap(selfDaily) + selfExtraTotal
+		availTotal := localDoc.TotalSec - selfTotal
+		return availTotal >= extDev.ExtraTotal
+	}
+
+	if len(extDev.Books) > 0 {
+		selfBookTotalByID := make(map[string]int64, len(selfBooks))
+		for k, sbk := range selfBooks {
+			if sbk == nil {
+				continue
+			}
+			sTot := sbk.ExtraSec + sumDailyMap(sbk.Daily)
+			if bid := bookIDForContrib(k, sbk); bid != "" {
+				selfBookTotalByID[bid] += sTot
+			}
+		}
+		var extBookSum, coveredBook int64
+		for k, ebk := range extDev.Books {
+			if ebk == nil {
+				continue
+			}
+			bTot := ebk.ExtraSec + sumDailyMap(ebk.Daily)
+			if bTot <= 0 {
+				continue
+			}
+			extBookSum += bTot
+			bid := bookIDForContrib(k, ebk)
+			if bid == "" {
+				continue
+			}
+			diskBk := localDoc.Books[bid]
+			if diskBk == nil {
+				continue
+			}
+			avail := diskBk.TotalSec - selfBookTotalByID[bid]
+			if avail <= 0 {
+				continue
+			}
+			if avail > bTot {
+				avail = bTot
+			}
+			coveredBook += avail
+		}
+		return extBookSum > 0 && coveredBook*2 >= extBookSum
+	}
+
+	return false
+}
+
+func (a *App) buildCombinedDiskWithExternalLedger(now time.Time, ledger ReadingLedger) (RawReadingV2, map[string]map[string]int64, bool) {
+	localDoc, hasLocal := readDiskReadingV2(a.root, now)
+	peerDoc, hasPeers := readPeerReadingV2(a.root)
+
+	var diskDoc RawReadingV2
+	switch {
+	case hasLocal && hasPeers:
+		diskDoc = mergeRawReadingV2Docs(localDoc, peerDoc)
+	case hasPeers:
+		diskDoc = peerDoc
+	case hasLocal:
+		diskDoc = localDoc
+	}
+
+	selfDev := ledger.Devices[a.getDeviceID()]
+	allExtDevices := make(map[string]*DeviceReadingContrib)
+	unbakedExtDevices := make(map[string]*DeviceReadingContrib)
 	for id, dev := range ledger.Devices {
 		if dev != nil && strings.HasPrefix(id, "ext:") {
-			extDevices[id] = dev
+			allExtDevices[id] = dev
+			if !hasLocal || !externalContribBakedInDisk(localDoc, selfDev, dev) {
+				unbakedExtDevices[id] = dev
+			}
 		}
 	}
-	if len(extDevices) == 0 {
-		return diskDoc, nil, true
+
+	if !hasLocal && !hasPeers && len(unbakedExtDevices) == 0 {
+		return RawReadingV2{}, nil, false
 	}
-	extDoc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ReadingLedger{
+
+	var bookYearExtraByID map[string]map[string]int64
+	if len(allExtDevices) > 0 {
+		_, bookYearExtraByID = a.buildMergedReadingV2WithYearExtras(ReadingLedger{
+			Version: ledger.Version,
+			Devices: allExtDevices,
+		})
+	}
+	if len(unbakedExtDevices) == 0 {
+		return diskDoc, bookYearExtraByID, true
+	}
+	extDoc, _ := a.buildMergedReadingV2WithYearExtras(ReadingLedger{
 		Version: ledger.Version,
-		Devices: extDevices,
+		Devices: unbakedExtDevices,
 	})
+	if !hasLocal && !hasPeers {
+		return extDoc, bookYearExtraByID, true
+	}
 	return mergeRawReadingV2Docs(diskDoc, extDoc), bookYearExtraByID, true
 }
 
@@ -1061,6 +1392,23 @@ func (a *App) FlushPendingReadingTime() (bool, error) {
 	defer a.readingMu.Unlock()
 
 	now := time.Now()
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		if isLegadoRunningFn() {
+			return false, nil
+		}
+		localDoc, hasDisk := readDiskReadingV2(a.root, now)
+		if !hasDisk {
+			return false, nil
+		}
+		ledger := loadReadingLedger(a.root)
+		if err := a.writeMergedReadingTimeV2Locked(localDoc, &ledger); err != nil {
+			return false, err
+		}
+		needInvalidate = true
+		log.Printf("repaired local reading-time-v2 for kindle-legado 0.6.0+ compatibility")
+		return true, nil
+	}
+
 	ledger, _, err := a.ingestLocalReadingTimeLocked(now)
 	if err != nil {
 		return false, err

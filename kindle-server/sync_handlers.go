@@ -239,6 +239,21 @@ func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	if hasLegadoNativeReadingStatsSync(a.root) || isLegadoAtLeast(a.root, 0, 6, 0) || (req.Sender != nil && isVersionAtLeast(req.Sender.LegadoVersion, 0, 6, 0)) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":                true,
+			"changed":           false,
+			"flushed":           false,
+			"pendingFlush":      false,
+			"nativeReadingSync": true,
+			"ledger": ReadingLedger{
+				Version: 1,
+				Devices: map[string]*DeviceReadingContrib{},
+			},
+		})
+		return
+	}
+
 	merged, changed, flushed, err := a.MergeReadingLedger(req.Ledger)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -764,7 +779,7 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	}
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(target.IP, strconv.Itoa(target.Port)))
 	peerToken := a.getPeerToken(target.DeviceID)
-	nativeStats := hasLegadoNativeReadingStatsSync(a.root)
+	nativeStats := hasLegadoNativeReadingStatsSync(a.root) || isLegadoAtLeast(a.root, 0, 6, 0) || isVersionAtLeast(target.LegadoVersion, 0, 6, 0)
 
 	if !nativeStats {
 		localLedger, err := a.getExportableReadingLedger()

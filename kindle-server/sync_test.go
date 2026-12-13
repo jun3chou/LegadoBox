@@ -1770,3 +1770,61 @@ func TestWebUIOfflinePeerSwitchFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestIngestLocalReadingTimeResistsTruncationAndShelfRemoval(t *testing.T) {
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001TRUNCATE0001" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	shelfFull := `[{"id":"b1","name":"测试书","source":"local-book","bookUrl":"local://book_hash_1","lastOpened":200}]`
+	fullV2 := "1 1800\n20261208 1000\n20261209 800\nyears\n2026 1800\nbooks\nb1 1800 \"测试书\"\t20261208:1000,20261209:800\n"
+	setupKindleData(t, root, shelfFull, fullV2)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "KindleA", 0)
+	selfID := app.getDeviceID()
+	v2Path := filepath.Join(root, "kindle-legado", "data", "source-state", "reading-time-v2")
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+
+	if err := app.IngestLocalReadingTime(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Simulate truncated read (header intact 1800, trailing daily line 20261209 missing, books missing)
+	truncatedV2 := "1 1800\n20261208 1000\n"
+	if err := os.WriteFile(v2Path, []byte(truncatedV2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.IngestLocalReadingTime(); err != nil {
+		t.Fatal(err)
+	}
+	// Restore full file -> must NOT double-add 20261209 or inflate ExtraTotal
+	if err := os.WriteFile(v2Path, []byte(fullV2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.IngestLocalReadingTime(); err != nil {
+		t.Fatal(err)
+	}
+	ledger := loadReadingLedger(root)
+	selfDev := ledger.Devices[selfID]
+	if selfDev == nil || selfDev.ExtraTotal != 0 || selfDev.Daily["20261208"] != 1000 || selfDev.Daily["20261209"] != 800 {
+		t.Fatalf("expected no inflation after truncation recovery, got dev=%+v", selfDev)
+	}
+
+	// 2. Simulate removing book from kindle-shelf.json (canon switches from local://book_hash_1 to id:b1)
+	if err := os.WriteFile(shelfPath, []byte(`[]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.IngestLocalReadingTime(); err != nil {
+		t.Fatal(err)
+	}
+	ledgerAfterRemoval := loadReadingLedger(root)
+	selfAfter := ledgerAfterRemoval.Devices[selfID]
+	if len(selfAfter.Books) != 1 {
+		t.Fatalf("expected 1 book entry without duplicate id:b1 creation, got %d (%+v)", len(selfAfter.Books), selfAfter.Books)
+	}
+	bk := selfAfter.Books["local://book_hash_1"]
+	if bk == nil || bk.Daily["20261208"] != 1000 || bk.Daily["20261209"] != 800 || bk.ExtraSec != 0 {
+		t.Fatalf("expected book duration preserved without re-ingestion after shelf removal, got %+v", bk)
+	}
+}

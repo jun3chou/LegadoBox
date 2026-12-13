@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -369,5 +372,337 @@ func TestUpdater060RealPackageAndAutoStartHook(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "fonts", "LXGWWenKai-Regular.ttf")); err != nil || string(b) != "user-custom-kai" {
 		t.Fatalf("expected custom font preserved, got %q err=%v", string(b), err)
+	}
+}
+
+func TestReadingImport060NativeSyncDoesNotPolluteDiskOrDoubleCount(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001TEST060IMP01" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	now := time.Now()
+	today := now.Format("20060102")
+	year := now.Format("2006")
+	shelfJSON := `[
+		{"id":"id_santi","name":"三体","author":"刘慈欣","source":"local-book","bookUrl":"local://santi.epub","lastOpened":200},
+		{"id":"id_principles","name":"原则","author":"瑞·达利欧","source":"local-book","bookUrl":"local://principles.epub","lastOpened":100}
+	]`
+	localV2 := fmt.Sprintf("1 1200\n%s 1200\nyears\n%s 1200\nbooks\nid_santi 1200 \"三体\"\t%s:1200\n", today, year, today)
+	setupKindleData(t, root, shelfJSON, localV2)
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.6.0\n"), 0o644)
+	peersV1 := fmt.Sprintf("1 300\n%s 300\nyears\n%s 300\nbooks\nid_santi 300 \"三体\"\t%s:300\n", today, year, today)
+	_ = os.WriteFile(filepath.Join(stateDir, "reading-time-peers-v1"), []byte(peersV1), 0o644)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "KindleKT6", 0)
+	h := app.routes()
+
+	// 1. Apply external WeRead import (1000s total: 600s on 20261101 + 400s extra)
+	code, appRes := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/apply", map[string]any{
+		"data": map[string]any{
+			"schema":        "legadobox-reading-import-v1",
+			"sourceId":      "weread",
+			"sourceName":    "微信读书",
+			"totalSec":      1000,
+			"extraTotalSec": 400,
+			"daily":         map[string]int64{"20261101": 600},
+			"books": []map[string]any{
+				{"sourceBookId": "3300061190", "title": "三体", "author": "刘慈欣", "totalSec": 600},
+				{"sourceBookId": "22781912", "title": "原则", "author": "瑞·达利欧", "totalSec": 400},
+			},
+		},
+		"includeExtra": true,
+		"bindings": []map[string]string{
+			{"sourceBookId": "3300061190", "target": "shelf:id_santi"},
+			{"sourceBookId": "22781912", "target": "standalone"},
+		},
+	})
+	if code != http.StatusOK || appRes["flushed"] != false || appRes["pendingFlush"] != false {
+		t.Fatalf("expected 0.6.0 import not to flush to disk or set pendingFlush, got code=%d res=%v", code, appRes)
+	}
+	diskBytes, _ := os.ReadFile(filepath.Join(stateDir, "reading-time-v2"))
+	if string(diskBytes) != localV2 {
+		t.Fatalf("expected 0.6.0 reading-time-v2 untouched after apply, got:\n%s", string(diskBytes))
+	}
+
+	// Verify combined stats = local(1200) + peers(300) + ext(1000) = 2500 (exact 1x)
+	stats, _, pending := app.getMergedReadingStats(now)
+	if pending || stats.TotalSec != 2500 || stats.TodaySec != 1500 {
+		t.Fatalf("expected TotalSec=2500 TodaySec=1500 pending=false, got total=%d today=%d pending=%v", stats.TotalSec, stats.TodaySec, pending)
+	}
+	rt := app.getMergedReadingTime(now)
+	if rt.TotalSec != 2500 || rt.TodaySec != 1500 {
+		t.Fatalf("expected getMergedReadingTime total=2500 today=1500, got %+v", rt)
+	}
+
+	// 2. Rematch standalone book -> shelf:id_principles without touching reading-time-v2
+	code, rmRes := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/rematch", map[string]any{
+		"sourceId": "weread",
+		"bindings": []map[string]string{
+			{"sourceBookId": "22781912", "target": "shelf:id_principles"},
+		},
+	})
+	if code != http.StatusOK || rmRes["flushed"] != false || rmRes["pendingFlush"] != false {
+		t.Fatalf("unexpected rematch response: code=%d res=%v", code, rmRes)
+	}
+	diskBytes, _ = os.ReadFile(filepath.Join(stateDir, "reading-time-v2"))
+	if string(diskBytes) != localV2 {
+		t.Fatalf("expected 0.6.0 reading-time-v2 untouched after rematch, got:\n%s", string(diskBytes))
+	}
+	statsAfterRematch, _, _ := app.getMergedReadingStats(now)
+	if statsAfterRematch.TotalSec != 2500 {
+		t.Fatalf("expected TotalSec=2500 after rematch, got %d", statsAfterRematch.TotalSec)
+	}
+
+	// 3. Remove external source -> back to local(1200) + peers(300) = 1500, reading-time-v2 still untouched
+	code, delRes := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/remove", map[string]any{"sourceId": "weread"})
+	if code != http.StatusOK || delRes["flushed"] != false || delRes["pendingFlush"] != false {
+		t.Fatalf("unexpected remove response: code=%d res=%v", code, delRes)
+	}
+	diskBytes, _ = os.ReadFile(filepath.Join(stateDir, "reading-time-v2"))
+	if string(diskBytes) != localV2 {
+		t.Fatalf("expected 0.6.0 reading-time-v2 untouched after remove, got:\n%s", string(diskBytes))
+	}
+	statsAfterRemove, _, _ := app.getMergedReadingStats(now)
+	if statsAfterRemove.TotalSec != 1500 || statsAfterRemove.TodaySec != 1500 {
+		t.Fatalf("expected TotalSec=1500 TodaySec=1500 after remove, got %+v", statsAfterRemove)
+	}
+}
+
+func TestReadingStats060LegacyBakedExternalNoDoubleCount(t *testing.T) {
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001TESTBAKED060" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.Local)
+	shelfJSON := `[
+		{"id":"b1","name":"历史的温度","author":"张玮","source":"local-book","bookUrl":"local://hist","lastOpened":200}
+	]`
+	// Local reading-time-v2 already contains WeRead (20261205:7589) + self (20261213:1082),
+	// representing a device upgraded from legacy LegadoBox where ext:weread was baked into disk.
+	localV2 := "1 8671\n20261205 7589\n20261213 1082\nyears\n2026 8671\nbooks\nb1 8671 \"历史的温度\"\t20261205:7589,20261213:1082\n"
+	setupKindleData(t, root, shelfJSON, localV2)
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.6.0\n"), 0o644)
+	peersV1 := "1 5567\n20261213 5567\nyears\n2026 5567\nbooks\nb1 5567 \"历史的温度\"\t20261213:5567\n"
+	_ = os.WriteFile(filepath.Join(stateDir, "reading-time-peers-v1"), []byte(peersV1), 0o644)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "PW6", 0)
+	selfID := app.getDeviceID()
+	ledger := ReadingLedger{
+		Version:  1,
+		Revision: 5,
+		Devices: map[string]*DeviceReadingContrib{
+			"ext:weread": {
+				DeviceID:   "ext:weread",
+				DeviceName: "微信读书",
+				Daily:      map[string]int64{"20261205": 7589},
+				Books: map[string]*BookTimeContrib{
+					"local://hist": {
+						Key:        "local://hist",
+						LastBookID: "b1",
+						Name:       "历史的温度",
+						Daily:      map[string]int64{"20261205": 7589},
+					},
+				},
+			},
+			selfID: {
+				DeviceID: selfID,
+				Daily:    map[string]int64{"20261213": 1082},
+				Books: map[string]*BookTimeContrib{
+					"local://hist": {
+						Key:        "local://hist",
+						LastBookID: "b1",
+						Name:       "历史的温度",
+						Daily:      map[string]int64{"20261213": 1082},
+					},
+				},
+			},
+		},
+		LastObserved: &ReadingSnapshot{
+			TotalSec: 8671,
+			Daily:    map[string]int64{"20261205": 7589, "20261213": 1082},
+			Books: map[string]*BookTimeContrib{
+				"local://hist": {
+					Key:        "local://hist",
+					LastBookID: "b1",
+					Name:       "历史的温度",
+					Daily:      map[string]int64{"20261205": 7589, "20261213": 1082},
+				},
+			},
+		},
+	}
+	if err := saveReadingLedger(root, ledger); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, _, _ := app.getMergedReadingStats(now)
+	// Must be 8671 (localV2) + 5567 (peers) = 14238, NOT +7589 again!
+	if stats.TotalSec != 14238 || stats.TodaySec != 6649 {
+		t.Fatalf("expected deduplicated TotalSec=14238 TodaySec=6649, got total=%d today=%d", stats.TotalSec, stats.TodaySec)
+	}
+	dayMap := map[string]int64{}
+	for _, d := range stats.Daily {
+		dayMap[d.Date] = d.Sec
+	}
+	if dayMap["20261205"] != 7589 || dayMap["20261213"] != 6649 {
+		t.Fatalf("unexpected daily stats (20261205 double-counted?): %+v", dayMap)
+	}
+	rt := app.getMergedReadingTime(now)
+	if rt.TotalSec != 14238 || rt.TodaySec != 6649 {
+		t.Fatalf("expected getMergedReadingTime total=14238 today=6649, got %+v", rt)
+	}
+}
+
+func TestSyncCrossVersion060SkipsLegacyReadingMerge(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origSerial := deviceSerialFn
+	defer func() { deviceSerialFn = origSerial }()
+
+	today := time.Now().Format("20060102")
+	year := time.Now().Format("2006")
+
+	// Peer A: legacy 0.5.0
+	rootA := t.TempDir()
+	deviceSerialFn = func() string { return "KINDLE_LEGACY_050" }
+	v2A := fmt.Sprintf("1 600\n%s 600\nyears\n%s 600\nbooks\na1 600 \"旧版书\"\t%s:600\n", today, year, today)
+	setupKindleData(t, rootA, `[{"id":"a1","name":"旧版书","source":"local-book","bookUrl":"local://a1"}]`, v2A)
+	_ = os.WriteFile(filepath.Join(rootA, "kindle-legado", "VERSION"), []byte("0.5.0\n"), 0o644)
+	appA := newTestAppNoPin(rootA, 0, "daemon", "Kindle050", 0)
+	_ = appA.writeWebDavLocalFile("kindle-legado/library_v1/prog.json", []byte(`{"p":1}`), 1700000000)
+
+	// Peer B: 0.6.0 with native WebDAV sync
+	rootB := t.TempDir()
+	deviceSerialFn = func() string { return "KINDLE_MODERN_060" }
+	v2B := fmt.Sprintf("1 900\n%s 900\nyears\n%s 900\nbooks\nb1 900 \"新版书\"\t%s:900\n", today, year, today)
+	setupKindleData(t, rootB, `[{"id":"b1","name":"新版书","source":"local-book","bookUrl":"local://b1"}]`, v2B)
+	_ = os.WriteFile(filepath.Join(rootB, "kindle-legado", "VERSION"), []byte("0.6.0\n"), 0o644)
+	appB := newTestAppNoPin(rootB, 0, "daemon", "Kindle060", 0)
+	tsB := httptest.NewServer(appB.routes())
+	defer tsB.Close()
+	uB, _ := url.Parse(tsB.URL)
+	pB, _ := strconv.Atoi(uB.Port())
+	appB.port = pB
+
+	// Direction 1: 0.5.0 client syncSinglePeer -> 0.6.0 peer (target.LegadoVersion = "0.6.0")
+	out := appA.syncSinglePeer(context.Background(), PeerView{
+		DeviceID:      appB.getDeviceID(),
+		DeviceName:    "Kindle060",
+		IP:            uB.Hostname(),
+		Port:          pB,
+		LegadoVersion: "0.6.0",
+		Online:        true,
+	}, "auto")
+	if !out.OK || out.ReadingMerged {
+		t.Fatalf("expected WebDAV sync OK with ReadingMerged=false across 0.6.0 boundary, got %+v", out)
+	}
+	if gotB, _, exists, _ := appB.readWebDavLocalFile("kindle-legado/library_v1/prog.json"); !exists || string(gotB) != `{"p":1}` {
+		t.Fatalf("expected WebDAV file pushed to 0.6.0 peer, exists=%v got=%q", exists, string(gotB))
+	}
+	gotV2A, _ := os.ReadFile(filepath.Join(rootA, "kindle-legado", "data", "source-state", "reading-time-v2"))
+	gotV2B, _ := os.ReadFile(filepath.Join(rootB, "kindle-legado", "data", "source-state", "reading-time-v2"))
+	if string(gotV2A) != v2A || string(gotV2B) != v2B {
+		t.Fatalf("expected both reading-time-v2 files untouched!\nA:\n%s\nB:\n%s", string(gotV2A), string(gotV2B))
+	}
+
+	// Direction 2: An older LegadoBox client directly POSTs /api/sync/peer/reading-merge to the 0.6.0 peer
+	reqBody, _ := json.Marshal(map[string]any{
+		"sender": DiscoveredPeer{
+			DeviceID:      appA.getDeviceID(),
+			DeviceName:    "Kindle050",
+			LegadoVersion: "0.5.0",
+		},
+		"ledger": ReadingLedger{
+			Version: 1,
+			Devices: map[string]*DeviceReadingContrib{
+				appA.getDeviceID(): {
+					DeviceID: appA.getDeviceID(),
+					Daily:    map[string]int64{today: 600},
+				},
+			},
+		},
+	})
+	resp, err := http.Post(tsB.URL+"/api/sync/peer/reading-merge", "application/json", bytes.NewReader(reqBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/sync/peer/reading-merge, got %d", resp.StatusCode)
+	}
+	var mr struct {
+		OK                bool          `json:"ok"`
+		Changed           bool          `json:"changed"`
+		NativeReadingSync bool          `json:"nativeReadingSync"`
+		Ledger            ReadingLedger `json:"ledger"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&mr); err != nil {
+		t.Fatal(err)
+	}
+	if !mr.OK || mr.Changed || !mr.NativeReadingSync || len(mr.Ledger.Devices) != 0 {
+		t.Fatalf("expected empty guarded ledger response from 0.6.0 peer, got %+v", mr)
+	}
+	gotV2BAfter, _ := os.ReadFile(filepath.Join(rootB, "kindle-legado", "data", "source-state", "reading-time-v2"))
+	if string(gotV2BAfter) != v2B {
+		t.Fatalf("expected 0.6.0 reading-time-v2 still untouched after legacy POST, got:\n%s", string(gotV2BAfter))
+	}
+}
+
+func TestRepairReadingTimeV2060DoesNotMergePeersIntoDisk(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001TESTREPAIR060" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	now := time.Now()
+	today := now.Format("20060102")
+	year := now.Format("2006")
+	// Malformed reading-time-v2 (UTF-8 BOM + CRLF + unsorted/missing trailing newline)
+	const bookID = "0123456789abcdef0123456789abcdef"
+	badLocalV2 := "\xef\xbb\xbf1 400\r\n" + today + " 400\r\nyears\r\n" + year + " 400\r\nbooks\r\n" + bookID + " 400 \"本地书\"\t" + today + ":400"
+	setupKindleData(t, root, `[{"id":"`+bookID+`","name":"本地书","source":"local-book","bookUrl":"local://b1"}]`, badLocalV2)
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.6.0\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "reading-time-peers-v1"), []byte("1 900\n"+today+" 900\n"), 0o644)
+
+	app := newTestAppNoPin(root, 9527, "daemon", "PW6", 0)
+	if err := saveReadingLedger(root, ReadingLedger{
+		Version: 1,
+		Devices: map[string]*DeviceReadingContrib{
+			"ext:weread": {
+				DeviceID:   "ext:weread",
+				DeviceName: "微信读书",
+				Daily:      map[string]int64{"20261101": 5000},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	repaired, err := app.RepairReadingTimeV2IfNeeded()
+	if err != nil || !repaired {
+		t.Fatalf("expected 0.6.0 repair to succeed, repaired=%v err=%v", repaired, err)
+	}
+
+	repairedBytes, _ := os.ReadFile(filepath.Join(stateDir, "reading-time-v2"))
+	if err := ValidateKindleLegadoReadingTimeV2(repairedBytes); err != nil {
+		t.Fatalf("repaired reading-time-v2 failed validation: %v\n%s", err, string(repairedBytes))
+	}
+	doc, ok := ParseReadingTimeV2Full(repairedBytes)
+	if !ok || doc.TotalSec != 400 || doc.Daily[today] != 400 || doc.Daily["20261101"] != 0 {
+		t.Fatalf("expected repaired 0.6.0 reading-time-v2 to keep ONLY local 400s, got %+v", doc)
 	}
 }

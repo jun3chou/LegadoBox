@@ -2927,8 +2927,8 @@ var supportedFontExts = map[string]bool{
 	".ttc": true,
 }
 
-func isLegadoAtLeast(root string, wantMajor, wantMinor, wantPatch int) bool {
-	ver := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(ReadLegadoVersion(root)), "v"))
+func isVersionAtLeast(rawVer string, wantMajor, wantMinor, wantPatch int) bool {
+	ver := strings.TrimSpace(strings.TrimPrefix(strings.ToLower(rawVer), "v"))
 	if ver == "" {
 		return false
 	}
@@ -2959,6 +2959,10 @@ func isLegadoAtLeast(root string, wantMajor, wantMinor, wantPatch int) bool {
 		return min > wantMinor
 	}
 	return pat >= wantPatch
+}
+
+func isLegadoAtLeast(root string, wantMajor, wantMinor, wantPatch int) bool {
+	return isVersionAtLeast(ReadLegadoVersion(root), wantMajor, wantMinor, wantPatch)
 }
 
 func fontRoleHint(name string) string {

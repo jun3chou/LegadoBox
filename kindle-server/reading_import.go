@@ -1072,6 +1072,16 @@ func (a *App) commitExternalImportStateLocked(ledger *ReadingLedger, store Exter
 		return false, err
 	}
 
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		ledger.PendingFlush = false
+		if err := saveReadingLedger(a.root, *ledger); err != nil {
+			return false, err
+		}
+		a.invalidateStatusCache()
+		_ = now
+		return false, nil
+	}
+
 	if isLegadoRunningFn() {
 		ledger.PendingFlush = true
 		if err := saveReadingLedger(a.root, *ledger); err != nil {
@@ -2127,7 +2137,18 @@ func (a *App) buildReadingExportPayloadLocked(now time.Time) (*ReadingImportPayl
 	if err != nil {
 		return nil, fmt.Errorf("读取当前阅读记录失败: %w", err)
 	}
-	mergedDoc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ledger)
+	var mergedDoc RawReadingV2
+	var bookYearExtraByID map[string]map[string]int64
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		if doc, extras, ok := a.buildCombinedDiskWithExternalLedger(now, ledger); ok {
+			mergedDoc = doc
+			bookYearExtraByID = extras
+		} else {
+			mergedDoc, bookYearExtraByID = a.buildMergedReadingV2WithYearExtras(ledger)
+		}
+	} else {
+		mergedDoc, bookYearExtraByID = a.buildMergedReadingV2WithYearExtras(ledger)
+	}
 
 	shelf := ReadLegadoShelf(a.root)
 	shelfByID := make(map[string]ShelfBook, len(shelf))
