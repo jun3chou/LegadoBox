@@ -3920,3 +3920,45 @@
   }
   .bu-local-link:hover:not(:disabled) { color: var(--ink); }
   .bu-local-link:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Legado Not Installed Guide */
+  .legado-missing-banner {
+    margin: 0 0 12px;
+    border: 1px solid rgba(217, 119, 6, 0.38);
+    background: var(--warn-soft, rgba(217, 119, 6, 0.12));
+    color: var(--ink);
+  }
+  .legado-missing-banner .alert-strip-l svg { color: var(--warn); flex-shrink: 0; }
+  #upCurVer.is-missing { color: var(--warn); font-weight: 700; }
+  .legado-missing-card { max-width: 390px; }
+  .legado-missing-head { display: flex; align-items: flex-start; gap: 12px; }
+  .legado-missing-ic {
+    width: 40px; height: 40px; border-radius: 12px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--warn-soft, rgba(217, 119, 6, 0.14));
+    color: var(--warn);
+  }
+  .legado-missing-sub {
+    margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--muted);
+  }
+  .legado-missing-steps {
+    margin-top: 14px; padding: 11px 12px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 9px;
+    font-size: 12.5px; line-height: 1.45; color: var(--ink);
+  }
+  .legado-missing-step { display: flex; align-items: flex-start; gap: 8px; }
+  .legado-missing-num {
+    width: 18px; height: 18px; border-radius: 99px; flex-shrink: 0; margin-top: 1px;
+    display: inline-flex; align-items: center; justify-content: center;
+    background: var(--ink); color: var(--card);
+    font-size: 11px; font-weight: 700;
+  }
+  @keyframes legadoHighlightPulse {
+    0%, 100% { box-shadow: inset 0 0 0 0 transparent; background-color: transparent; }
+    20%, 60% { box-shadow: inset 0 0 0 2px var(--warn); background-color: var(--warn-soft, rgba(217, 119, 6, 0.12)); }
+  }
+  #sysLegadoItem.is-highlight-pulse {
+    border-radius: 12px;
+    animation: legadoHighlightPulse 2.2s var(--ease) 1;
+  }

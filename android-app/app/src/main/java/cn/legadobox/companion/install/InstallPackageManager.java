@@ -32,6 +32,8 @@ import org.json.JSONObject;
 
 public final class InstallPackageManager {
     private static final String REPO = "legadobox/releases";
+    private static final String CNB_REPO = "legadobox-jun3chou/legadobox-releases";
+    private static final String CNB_RELEASES_JSON_URL = "https://cnb.cool/" + CNB_REPO + "/-/releases?page=1&page_size=20";
     private static final String CACHE_DIR_NAME = "install-cache";
     private static final String BUNDLED_ASSET_ZIP = "legado-box-kindle-bundled.zip";
     private static final String BUNDLED_ASSET_META = "legado-box-kindle-bundled.json";
@@ -536,7 +538,54 @@ public final class InstallPackageManager {
         }
     }
 
+    private static LatestReleaseAsset fetchLatestFromCnb() {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(CNB_RELEASES_JSON_URL).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "LegadoBoxCompanion/1.0");
+            conn.setRequestProperty("Accept", "application/json");
+            if (conn.getResponseCode() != 200) return null;
+            byte[] b = readAllLimited(conn.getInputStream(), 2 * 1024 * 1024);
+            JSONArray releases = new JSONArray(new String(b, StandardCharsets.UTF_8));
+            for (int i = 0; i < releases.length(); i++) {
+                JSONObject rel = releases.optJSONObject(i);
+                if (rel == null || rel.optBoolean("draft", false)) continue;
+                String tag = rel.optString("tag_name", "").trim();
+                if (tag.isEmpty() || tag.toLowerCase(Locale.ROOT).startsWith("android-")) continue;
+                String ver = tag.startsWith("v") ? tag.substring(1) : tag;
+                JSONArray assets = rel.optJSONArray("assets");
+                if (assets == null) continue;
+                for (int j = 0; j < assets.length(); j++) {
+                    JSONObject a = assets.optJSONObject(j);
+                    if (a == null) continue;
+                    String name = a.optString("name", "").trim();
+                    if (!name.startsWith("legado-box-kindle-") || !name.endsWith(".zip")) continue;
+                    String dlUrl = a.optString("browser_download_url", "").trim();
+                    if (dlUrl.isEmpty()) {
+                        dlUrl = "https://cnb.cool/" + CNB_REPO + "/-/releases/download/" + tag + "/" + name;
+                    }
+                    String sha = "";
+                    if ("sha256".equalsIgnoreCase(a.optString("hash_algo", "").trim())) {
+                        String hv = a.optString("hash_value", "").trim().toLowerCase(Locale.ROOT);
+                        if (hv.matches("[0-9a-f]{64}")) sha = hv;
+                    }
+                    return new LatestReleaseAsset(ver, dlUrl, sha);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
     private static LatestReleaseAsset fetchLatestReleaseAsset() throws IOException {
+        LatestReleaseAsset fromCnb = fetchLatestFromCnb();
+        if (fromCnb != null) return fromCnb;
         String atomUrl = "https://github.com/" + REPO + "/releases.atom";
         for (String prefix : PROXY_PREFIXES) {
             try {
@@ -597,10 +646,30 @@ public final class InstallPackageManager {
 
     private static byte[] downloadWithMirrors(String dlUrl, String expectedSha, ProgressCallback cb) throws IOException {
         List<String> candidates = new ArrayList<>();
-        for (String prefix : PROXY_PREFIXES) {
-            candidates.add(prefix + dlUrl);
+        String ghPrefix = "https://github.com/" + REPO + "/releases/download/";
+        String cnbPrefix = "https://cnb.cool/" + CNB_REPO + "/-/releases/download/";
+        String cnbUrl = null;
+        String ghUrl = null;
+        if (dlUrl.startsWith(ghPrefix)) {
+            String rest = dlUrl.substring(ghPrefix.length());
+            cnbUrl = cnbPrefix + rest;
+            ghUrl = dlUrl;
+        } else if (dlUrl.startsWith(cnbPrefix)) {
+            String rest = dlUrl.substring(cnbPrefix.length());
+            cnbUrl = dlUrl;
+            ghUrl = ghPrefix + rest;
         }
-        candidates.add(dlUrl);
+        if (cnbUrl != null) {
+            candidates.add(cnbUrl);
+        }
+        if (ghUrl != null) {
+            for (String prefix : PROXY_PREFIXES) {
+                candidates.add(prefix + ghUrl);
+            }
+            candidates.add(ghUrl);
+        } else {
+            candidates.add(dlUrl);
+        }
         IOException lastErr = null;
         for (String url : candidates) {
             try {

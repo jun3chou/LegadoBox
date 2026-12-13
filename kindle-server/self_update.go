@@ -27,6 +27,7 @@ import (
 
 const (
 	SelfUpdateRepo              = "legadobox/releases"
+	SelfUpdateCNBRepo           = "legadobox-jun3chou/legadobox-releases"
 	maxSelfUpdateZipSize        = 32 << 20
 	autoSelfUpdateInterval      = 24 * time.Hour
 	autoSelfUpdateRetryCooldown = 1 * time.Hour
@@ -35,6 +36,8 @@ const (
 var (
 	selfUpdateAPIBase       = "https://api.github.com"
 	selfUpdateGitHubBase    = "https://github.com"
+	selfUpdateCNBBase       = "https://cnb.cool"
+	selfUpdateStallTimeout  = 15 * time.Second
 	selfUpdateProxyPrefixes = []string{
 		"https://edgeone.gh-proxy.org/",
 		"https://cdn.gh-proxy.org/",
@@ -163,22 +166,239 @@ func compareSemver(a, b string) int {
 	return 0
 }
 
-func buildAcceleratedURLs(downloadURL string) []string {
-	if !strings.HasPrefix(downloadURL, "https://github.com/") {
-		return nil
+type cnbReleaseDoc struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+	PublishedAt string `json:"published_at"`
+	Assets      []struct {
+		Name               string `json:"name"`
+		Size               int64  `json:"size"`
+		Path               string `json:"path"`
+		BrowserDownloadURL string `json:"browser_download_url"`
+		HashAlgo           string `json:"hash_algo"`
+		HashValue          string `json:"hash_value"`
+	} `json:"assets"`
+}
+
+func buildCNBMirrorURL(downloadURL string) string {
+	cnbBase := strings.TrimRight(strings.TrimSpace(selfUpdateCNBBase), "/")
+	if cnbBase == "" {
+		return ""
 	}
-	out := make([]string, 0, len(selfUpdateProxyPrefixes))
-	for _, p := range selfUpdateProxyPrefixes {
-		if p == "" {
+	cnbPrefix := cnbBase + "/" + SelfUpdateCNBRepo + "/-/releases/download/"
+	if strings.HasPrefix(downloadURL, cnbPrefix) {
+		return downloadURL
+	}
+	ghBase := strings.TrimRight(strings.TrimSpace(selfUpdateGitHubBase), "/")
+	for _, prefix := range []string{
+		ghBase + "/" + SelfUpdateRepo + "/releases/download/",
+		"https://github.com/" + SelfUpdateRepo + "/releases/download/",
+	} {
+		if strings.HasPrefix(downloadURL, prefix) {
+			rest := strings.TrimPrefix(downloadURL, prefix)
+			if rest != "" {
+				return cnbPrefix + rest
+			}
+		}
+	}
+	return ""
+}
+
+func buildGitHubFallbackURL(downloadURL string) string {
+	ghBase := strings.TrimRight(strings.TrimSpace(selfUpdateGitHubBase), "/")
+	if ghBase == "" {
+		ghBase = "https://github.com"
+	}
+	ghPrefix := ghBase + "/" + SelfUpdateRepo + "/releases/download/"
+	if strings.HasPrefix(downloadURL, ghPrefix) {
+		return downloadURL
+	}
+	cnbBase := strings.TrimRight(strings.TrimSpace(selfUpdateCNBBase), "/")
+	for _, prefix := range []string{
+		cnbBase + "/" + SelfUpdateCNBRepo + "/-/releases/download/",
+		"https://cnb.cool/" + SelfUpdateCNBRepo + "/-/releases/download/",
+	} {
+		if cnbBase == "" && strings.HasPrefix(prefix, "/") {
 			continue
 		}
-		out = append(out, strings.TrimRight(p, "/")+"/"+downloadURL)
+		if strings.HasPrefix(downloadURL, prefix) {
+			rest := strings.TrimPrefix(downloadURL, prefix)
+			if rest != "" {
+				return ghPrefix + rest
+			}
+		}
+	}
+	return ""
+}
+
+func buildAcceleratedURLs(downloadURL string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	if cnbURL := buildCNBMirrorURL(downloadURL); cnbURL != "" {
+		add(cnbURL)
+	}
+	ghURL := downloadURL
+	if fb := buildGitHubFallbackURL(downloadURL); fb != "" {
+		ghURL = fb
+	}
+	if strings.HasPrefix(ghURL, "https://github.com/") {
+		for _, p := range selfUpdateProxyPrefixes {
+			p = strings.TrimRight(strings.TrimSpace(p), "/")
+			if p == "" {
+				continue
+			}
+			add(p + "/" + ghURL)
+		}
 	}
 	return out
 }
 
+func shouldCheckCNB() bool {
+	cnbBase := strings.TrimRight(strings.TrimSpace(selfUpdateCNBBase), "/")
+	if cnbBase == "" {
+		return false
+	}
+	ghBase := strings.TrimRight(strings.TrimSpace(selfUpdateGitHubBase), "/")
+	return ghBase == "https://github.com" || cnbBase != "https://cnb.cool"
+}
+
+func checkReleaseViaCNB(ctx context.Context) (SelfUpdateCheckResult, error) {
+	cnbBase := strings.TrimRight(strings.TrimSpace(selfUpdateCNBBase), "/")
+	if cnbBase == "" {
+		return SelfUpdateCheckResult{}, errors.New("未配置 CNB 镜像地址")
+	}
+	apiURL := cnbBase + "/" + SelfUpdateCNBRepo + "/-/releases?page=1&page_size=20"
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, apiURL, nil)
+	if err != nil {
+		return SelfUpdateCheckResult{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "LegadoBox/"+AppVersion)
+
+	client := newOutboundHTTPClient(6*time.Second, 6*time.Second, selfUpdateRedirectGuard(5))
+	resp, err := client.Do(req)
+	if err != nil {
+		return SelfUpdateCheckResult{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return SelfUpdateCheckResult{}, fmt.Errorf("CNB HTTP %d", resp.StatusCode)
+	}
+	var releases []cnbReleaseDoc
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&releases); err != nil {
+		return SelfUpdateCheckResult{}, err
+	}
+
+	var best *SelfUpdateCheckResult
+	for _, rel := range releases {
+		if rel.Draft {
+			continue
+		}
+		tag := strings.TrimSpace(rel.TagName)
+		lowTag := strings.ToLower(tag)
+		if strings.HasPrefix(lowTag, "android-") {
+			continue
+		}
+		ver := normalizeVersionStr(tag)
+		if !isValidSemver(ver) {
+			ver = normalizeVersionStr(rel.Name)
+		}
+		if !isValidSemver(ver) {
+			continue
+		}
+		var assetName, dlURL, expectedSha, shaURL string
+		var assetSize int64
+		for _, a := range rel.Assets {
+			name := strings.TrimSpace(a.Name)
+			low := strings.ToLower(name)
+			if !strings.HasSuffix(low, ".zip") {
+				continue
+			}
+			if strings.HasPrefix(low, "legado-box-kindle-") || dlURL == "" {
+				assetName = name
+				if strings.TrimSpace(a.BrowserDownloadURL) != "" {
+					dlURL = strings.TrimSpace(a.BrowserDownloadURL)
+				} else if strings.TrimSpace(a.Path) != "" {
+					dlURL = cnbBase + "/" + strings.TrimLeft(strings.TrimSpace(a.Path), "/")
+				} else {
+					dlURL = cnbBase + "/" + SelfUpdateCNBRepo + "/-/releases/download/" + tag + "/" + name
+				}
+				assetSize = a.Size
+				if strings.EqualFold(strings.TrimSpace(a.HashAlgo), "sha256") {
+					expectedSha = extractSha256Hex(a.HashValue)
+				}
+				if strings.HasPrefix(low, "legado-box-kindle-") {
+					break
+				}
+			}
+		}
+		if dlURL == "" {
+			continue
+		}
+		if expectedSha == "" {
+			wantShaName := strings.ToLower(assetName + ".sha256")
+			for _, a := range rel.Assets {
+				if strings.ToLower(strings.TrimSpace(a.Name)) == wantShaName {
+					if strings.TrimSpace(a.BrowserDownloadURL) != "" {
+						shaURL = strings.TrimSpace(a.BrowserDownloadURL)
+					} else if strings.TrimSpace(a.Path) != "" {
+						shaURL = cnbBase + "/" + strings.TrimLeft(strings.TrimSpace(a.Path), "/")
+					}
+					break
+				}
+			}
+		}
+		if best == nil || compareSemver(best.LatestVersion, ver) < 0 {
+			if expectedSha == "" && shaURL != "" {
+				expectedSha = fetchSelfUpdateSha256(ctx, shaURL)
+			}
+			hasUpdate := compareSemver(AppVersion, ver) < 0
+			msg := "当前已是最新版本"
+			if hasUpdate {
+				msg = "发现新版本 v" + ver
+			}
+			cand := SelfUpdateCheckResult{
+				OK:              true,
+				CurrentVersion:  AppVersion,
+				LatestVersion:   ver,
+				HasUpdate:       hasUpdate,
+				ReleaseNotes:    strings.TrimSpace(rel.Body),
+				PublishedAt:     strings.TrimSpace(rel.PublishedAt),
+				AssetName:       assetName,
+				AssetSize:       assetSize,
+				ExpectedSha256:  expectedSha,
+				DownloadURL:     dlURL,
+				AcceleratedURLs: buildAcceleratedURLs(dlURL),
+				ReleasePageURL:  cnbBase + "/" + SelfUpdateCNBRepo + "/-/releases/tag/" + tag,
+				Message:         msg,
+			}
+			best = &cand
+		}
+	}
+	if best != nil {
+		return *best, nil
+	}
+	return SelfUpdateCheckResult{}, errors.New("CNB 仓库暂无可用 Release 安装包")
+}
+
 func CheckSelfUpdate(ctx context.Context) (SelfUpdateCheckResult, error) {
-	if len(selfUpdateProxyPrefixes) == 0 {
+	useCNB := shouldCheckCNB()
+	if !useCNB && len(selfUpdateProxyPrefixes) == 0 {
 		res, statusCode, err := checkReleaseViaAPI(ctx)
 		if err == nil {
 			return res, nil
@@ -202,49 +422,48 @@ func CheckSelfUpdate(ctx context.Context) (SelfUpdateCheckResult, error) {
 	subCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	type apiOutcome struct {
+	type raceOutcome struct {
+		src        string
 		res        SelfUpdateCheckResult
 		statusCode int
 		err        error
 	}
-	type proxyOutcome struct {
-		res SelfUpdateCheckResult
-		err error
-	}
 
-	apiCh := make(chan apiOutcome, 1)
-	proxyCh := make(chan proxyOutcome, 1)
-
+	total := 1
+	ch := make(chan raceOutcome, 3)
 	go func() {
 		res, statusCode, err := checkReleaseViaAPI(subCtx)
-		apiCh <- apiOutcome{res: res, statusCode: statusCode, err: err}
+		ch <- raceOutcome{src: "api", res: res, statusCode: statusCode, err: err}
 	}()
-	go func() {
-		res, err := checkReleaseViaProxy(subCtx)
-		proxyCh <- proxyOutcome{res: res, err: err}
-	}()
+	if len(selfUpdateProxyPrefixes) > 0 {
+		total++
+		go func() {
+			res, err := checkReleaseViaProxy(subCtx)
+			ch <- raceOutcome{src: "proxy", res: res, err: err}
+		}()
+	}
+	if useCNB {
+		total++
+		go func() {
+			res, err := checkReleaseViaCNB(subCtx)
+			ch <- raceOutcome{src: "cnb", res: res, err: err}
+		}()
+	}
 
-	var (
-		apiDone, proxyDone bool
-		apiOut             apiOutcome
-		proxyOut           proxyOutcome
-	)
-	for !apiDone || !proxyDone {
-		select {
-		case out := <-apiCh:
+	var apiOut, proxyOut, cnbOut raceOutcome
+	for i := 0; i < total; i++ {
+		out := <-ch
+		switch out.src {
+		case "api":
 			apiOut = out
-			apiDone = true
-			if out.err == nil && out.res.OK {
-				cancel()
-				return out.res, nil
-			}
-		case out := <-proxyCh:
+		case "proxy":
 			proxyOut = out
-			proxyDone = true
-			if out.err == nil && out.res.OK {
-				cancel()
-				return out.res, nil
-			}
+		case "cnb":
+			cnbOut = out
+		}
+		if out.err == nil && out.res.OK {
+			cancel()
+			return out.res, nil
 		}
 	}
 
@@ -263,13 +482,21 @@ func CheckSelfUpdate(ctx context.Context) (SelfUpdateCheckResult, error) {
 		return fb, nil
 	}
 
-	cause := apiOut.err
-	if cause == nil {
-		cause = proxyOut.err
-	} else if proxyOut.err != nil {
-		cause = fmt.Errorf("%v; 加速源: %v", apiOut.err, proxyOut.err)
+	var errs []string
+	if cnbOut.err != nil {
+		errs = append(errs, "CNB: "+cnbOut.err.Error())
 	}
-	return SelfUpdateCheckResult{}, fmt.Errorf("检查更新失败（无法连接 GitHub 及加速源，可改用「本地更新」上传安装包）: %w", cause)
+	if apiOut.err != nil {
+		errs = append(errs, apiOut.err.Error())
+	}
+	if proxyOut.err != nil {
+		errs = append(errs, "加速源: "+proxyOut.err.Error())
+	}
+	cause := errors.New(strings.Join(errs, "; "))
+	if len(errs) == 0 {
+		cause = errors.New("未找到可用更新源")
+	}
+	return SelfUpdateCheckResult{}, fmt.Errorf("检查更新失败（无法连接更新源，可改用「本地更新」上传安装包）: %w", cause)
 }
 
 func checkReleaseViaAPI(ctx context.Context) (SelfUpdateCheckResult, int, error) {
@@ -718,6 +945,8 @@ func isAllowedSelfUpdateURL(rawURL string) bool {
 	case "github.com",
 		"objects.githubusercontent.com",
 		"release-assets.githubusercontent.com",
+		"cnb.cool",
+		"asset.cnb.cool",
 		"gh-proxy.com",
 		"gh-proxy.org",
 		"edgeone.gh-proxy.org",
@@ -728,6 +957,7 @@ func isAllowedSelfUpdateURL(rawURL string) bool {
 		return true
 	default:
 		return strings.HasSuffix(host, ".githubusercontent.com") ||
+			strings.HasSuffix(host, ".cnb.cool") ||
 			strings.HasSuffix(host, ".gh-proxy.org") ||
 			strings.HasSuffix(host, ".gh-proxy.com")
 	}
@@ -740,18 +970,29 @@ func DownloadSelfUpdateZip(ctx context.Context, rawURL, dstPath string) error {
 	}
 
 	var candidates []string
-	if strings.HasPrefix(rawURL, "https://github.com/") {
-		candidates = append(candidates, buildAcceleratedURLs(rawURL)...)
-		candidates = append(candidates, rawURL)
-	} else {
-		candidates = []string{rawURL}
+	seen := make(map[string]bool)
+	add := func(u string) {
+		u = strings.TrimSpace(u)
+		if u == "" || seen[u] || !isAllowedSelfUpdateURL(u) {
+			return
+		}
+		seen[u] = true
+		candidates = append(candidates, u)
 	}
+
+	if cnbURL := buildCNBMirrorURL(rawURL); cnbURL != "" {
+		add(cnbURL)
+	}
+	for _, u := range buildAcceleratedURLs(rawURL) {
+		add(u)
+	}
+	if ghURL := buildGitHubFallbackURL(rawURL); ghURL != "" {
+		add(ghURL)
+	}
+	add(rawURL)
 
 	var lastErr error
 	for _, cand := range candidates {
-		if !isAllowedSelfUpdateURL(cand) {
-			continue
-		}
 		if err := downloadSingleUpdateZip(ctx, cand, dstPath); err != nil {
 			lastErr = err
 			_ = os.Remove(dstPath)
@@ -766,8 +1007,22 @@ func DownloadSelfUpdateZip(ctx context.Context, rawURL, dstPath string) error {
 }
 
 func downloadSingleUpdateZip(ctx context.Context, targetURL, dstPath string) error {
-	reqCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
+
+	stall := selfUpdateStallTimeout
+	if stall <= 0 {
+		stall = 15 * time.Second
+	}
+	var stalled bool
+	timer := time.AfterFunc(stall, func() {
+		stalled = true
+		cancel()
+	})
+	defer timer.Stop()
+	resetStall := func() {
+		timer.Reset(stall)
+	}
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -775,13 +1030,17 @@ func downloadSingleUpdateZip(ctx context.Context, targetURL, dstPath string) err
 	}
 	req.Header.Set("User-Agent", "LegadoBox/"+AppVersion)
 
-	client := newOutboundHTTPClient(90*time.Second, 15*time.Second, selfUpdateRedirectGuard(8))
+	client := newOutboundHTTPClient(75*time.Second, 10*time.Second, selfUpdateRedirectGuard(8))
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if stalled {
+			return errors.New("下载源响应超时")
+		}
 		return err
 	}
 	defer resp.Body.Close()
+	resetStall()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
@@ -793,11 +1052,15 @@ func downloadSingleUpdateZip(ctx context.Context, targetURL, dstPath string) err
 
 	var magic [4]byte
 	if _, err := io.ReadFull(resp.Body, magic[:]); err != nil {
+		if stalled {
+			return errors.New("下载源连接停滞")
+		}
 		return errors.New("下载源返回内容不是有效的 ZIP 压缩包")
 	}
 	if magic != [4]byte{'P', 'K', 0x03, 0x04} {
 		return errors.New("下载源返回内容不是有效的 ZIP 压缩包")
 	}
+	resetStall()
 
 	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err != nil {
@@ -807,7 +1070,33 @@ func downloadSingleUpdateZip(ctx context.Context, targetURL, dstPath string) err
 		_ = out.Close()
 		return err
 	}
-	copied, copyErr := io.Copy(out, io.LimitReader(resp.Body, maxSelfUpdateZipSize+1-4))
+
+	buf := make([]byte, 32*1024)
+	total := int64(4)
+	limited := io.LimitReader(resp.Body, maxSelfUpdateZipSize+1-4)
+	var copyErr error
+	for {
+		n, rErr := limited.Read(buf)
+		if n > 0 {
+			resetStall()
+			if _, wErr := out.Write(buf[:n]); wErr != nil {
+				copyErr = wErr
+				break
+			}
+			total += int64(n)
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			if stalled {
+				copyErr = errors.New("下载源长时间无数据，已切换备用源")
+			} else {
+				copyErr = rErr
+			}
+			break
+		}
+	}
 	closeErr := out.Close()
 	if copyErr != nil {
 		return copyErr
@@ -815,8 +1104,7 @@ func downloadSingleUpdateZip(ctx context.Context, targetURL, dstPath string) err
 	if closeErr != nil {
 		return closeErr
 	}
-	n := int64(4) + copied
-	if n > maxSelfUpdateZipSize {
+	if total > maxSelfUpdateZipSize {
 		return errors.New("更新包超过 32MB 限制")
 	}
 	return nil

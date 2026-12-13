@@ -37,6 +37,10 @@ import org.json.JSONObject;
 
 public final class AppSelfUpdateManager {
     private static final String REPO = "legadobox/releases";
+    private static final String CNB_REPO = "legadobox-jun3chou/legadobox-releases";
+    private static final String CNB_BASE = "https://cnb.cool";
+    private static final String CNB_MANIFEST_RAW_URL = CNB_BASE + "/" + CNB_REPO + "/-/git/raw/main/android-latest.json";
+    private static final String CNB_RELEASES_JSON_URL = CNB_BASE + "/" + CNB_REPO + "/-/releases?page=1&page_size=20";
     private static final String MANIFEST_RAW_URL = "https://raw.githubusercontent.com/" + REPO + "/main/android-latest.json";
     private static final String PREF_NAME = "legadobox_companion";
     private static final String KEY_CACHE = "app_self_update_cache_v1";
@@ -371,6 +375,8 @@ public final class AppSelfUpdateManager {
                     || "api.github.com".equals(host)
                     || "objects.githubusercontent.com".equals(host)
                     || "release-assets.githubusercontent.com".equals(host)
+                    || "cnb.cool".equals(host)
+                    || "asset.cnb.cool".equals(host)
                     || "gh-proxy.com".equals(host)
                     || "gh-proxy.org".equals(host)
                     || "edgeone.gh-proxy.org".equals(host)
@@ -381,6 +387,7 @@ public final class AppSelfUpdateManager {
                 return true;
             }
             return host.endsWith(".githubusercontent.com")
+                    || host.endsWith(".cnb.cool")
                     || host.endsWith(".gh-proxy.org")
                     || host.endsWith(".gh-proxy.com");
         } catch (Exception ignored) {
@@ -425,6 +432,12 @@ public final class AppSelfUpdateManager {
                     if (digest.toLowerCase(Locale.ROOT).startsWith("sha256:")) {
                         expectedSha = digest.substring("sha256:".length()).trim().toLowerCase(Locale.ROOT);
                     }
+                    if (expectedSha.isEmpty() && "sha256".equalsIgnoreCase(a.optString("hash_algo", "").trim())) {
+                        String hv = a.optString("hash_value", "").trim().toLowerCase(Locale.ROOT);
+                        if (SHA256_HEX_PATTERN.matcher(hv).matches()) {
+                            expectedSha = hv;
+                        }
+                    }
                     if (!parsedVer.isEmpty()) break;
                 }
                 if (dlUrl.isEmpty() || assetVer.isEmpty()) continue;
@@ -442,6 +455,13 @@ public final class AppSelfUpdateManager {
                     }
                 }
 
+                String pageUrl = rel.optString("html_url", "").trim();
+                if (pageUrl.isEmpty() && !tag.isEmpty()) {
+                    pageUrl = dlUrl.startsWith(CNB_BASE + "/")
+                            ? (CNB_BASE + "/" + CNB_REPO + "/-/releases/tag/" + tag)
+                            : ("https://github.com/" + REPO + "/releases/tag/" + tag);
+                }
+
                 if (best == null || isNewerVersion(best.latestVersion, assetVer)) {
                     boolean hasUpdate = isNewerVersion(curVer, assetVer);
                     String msg = hasUpdate ? ("发现新版本 v" + assetVer) : "当前已是最新版本";
@@ -456,7 +476,7 @@ public final class AppSelfUpdateManager {
                             assetSize,
                             expectedSha,
                             dlUrl,
-                            rel.optString("html_url", "").trim(),
+                            pageUrl,
                             msg,
                             shaUrl
                     );
@@ -560,8 +580,14 @@ public final class AppSelfUpdateManager {
                 : getInstalledVersionName(ctx);
         long attemptMs = System.currentTimeMillis();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
-        ExecutorService racePool = Executors.newFixedThreadPool(2);
+        ExecutorService racePool = Executors.newFixedThreadPool(3);
         try {
+            Future<AppUpdateCheckResult> cnbFuture = racePool.submit(new Callable<AppUpdateCheckResult>() {
+                @Override
+                public AppUpdateCheckResult call() {
+                    return checkViaCnb(curVer, cancelled);
+                }
+            });
             Future<AppUpdateCheckResult> apiFuture = racePool.submit(new Callable<AppUpdateCheckResult>() {
                 @Override
                 public AppUpdateCheckResult call() {
@@ -575,37 +601,42 @@ public final class AppSelfUpdateManager {
                 }
             });
 
+            AppUpdateCheckResult cnbRes = null;
             AppUpdateCheckResult apiRes = null;
             AppUpdateCheckResult proxyRes = null;
             long deadline = System.currentTimeMillis() + 18000L;
-            while ((apiRes == null || proxyRes == null) && System.currentTimeMillis() < deadline) {
-                if (apiRes == null && apiFuture.isDone()) {
-                    try {
-                        apiRes = apiFuture.get();
-                    } catch (Exception e) {
-                        apiRes = failResult(curVer, e.getMessage());
+            while ((cnbRes == null || apiRes == null || proxyRes == null) && System.currentTimeMillis() < deadline) {
+                if (cnbRes == null && cnbFuture.isDone()) {
+                    try { cnbRes = cnbFuture.get(); } catch (Exception e) { cnbRes = failResult(curVer, e.getMessage()); }
+                    if (cnbRes != null && cnbRes.ok && cnbRes.hasUpdate) {
+                        cancelled.set(true);
+                        apiFuture.cancel(true);
+                        proxyFuture.cancel(true);
+                        if (saveCache) saveCacheResult(ctx, cnbRes, attemptMs);
+                        return cnbRes;
                     }
+                }
+                if (apiRes == null && apiFuture.isDone()) {
+                    try { apiRes = apiFuture.get(); } catch (Exception e) { apiRes = failResult(curVer, e.getMessage()); }
                     if (apiRes != null && apiRes.ok && apiRes.hasUpdate) {
                         cancelled.set(true);
+                        cnbFuture.cancel(true);
                         proxyFuture.cancel(true);
                         if (saveCache) saveCacheResult(ctx, apiRes, attemptMs);
                         return apiRes;
                     }
                 }
                 if (proxyRes == null && proxyFuture.isDone()) {
-                    try {
-                        proxyRes = proxyFuture.get();
-                    } catch (Exception e) {
-                        proxyRes = failResult(curVer, e.getMessage());
-                    }
+                    try { proxyRes = proxyFuture.get(); } catch (Exception e) { proxyRes = failResult(curVer, e.getMessage()); }
                     if (proxyRes != null && proxyRes.ok && proxyRes.hasUpdate) {
                         cancelled.set(true);
+                        cnbFuture.cancel(true);
                         apiFuture.cancel(true);
                         if (saveCache) saveCacheResult(ctx, proxyRes, attemptMs);
                         return proxyRes;
                     }
                 }
-                if (apiRes != null && proxyRes != null) break;
+                if (cnbRes != null && apiRes != null && proxyRes != null) break;
                 try {
                     Thread.sleep(60L);
                 } catch (InterruptedException ie) {
@@ -615,6 +646,9 @@ public final class AppSelfUpdateManager {
             }
 
             cancelled.set(true);
+            if (cnbRes == null && cnbFuture.isDone()) {
+                try { cnbRes = cnbFuture.get(100L, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+            }
             if (apiRes == null && apiFuture.isDone()) {
                 try { apiRes = apiFuture.get(100L, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
             }
@@ -623,15 +657,22 @@ public final class AppSelfUpdateManager {
             }
 
             AppUpdateCheckResult chosen = null;
-            if (apiRes != null && apiRes.ok && apiRes.hasUpdate) chosen = apiRes;
-            else if (proxyRes != null && proxyRes.ok && proxyRes.hasUpdate) chosen = proxyRes;
-            else if (apiRes != null && apiRes.ok && proxyRes != null && proxyRes.ok) {
-                chosen = isNewerVersion(apiRes.latestVersion, proxyRes.latestVersion) ? proxyRes : apiRes;
-            } else if (apiRes != null && apiRes.ok) chosen = apiRes;
-            else if (proxyRes != null && proxyRes.ok) chosen = proxyRes;
-            else if (apiRes != null) chosen = apiRes;
-            else if (proxyRes != null) chosen = proxyRes;
-            else chosen = failResult(curVer, "检查更新超时，请稍后重试");
+            AppUpdateCheckResult[] order = new AppUpdateCheckResult[]{cnbRes, apiRes, proxyRes};
+            for (AppUpdateCheckResult r : order) {
+                if (r != null && r.ok) {
+                    if (chosen == null || isNewerVersion(chosen.latestVersion, r.latestVersion)) {
+                        chosen = r;
+                    }
+                }
+            }
+            if (chosen == null) {
+                for (AppUpdateCheckResult r : order) {
+                    if (r != null) { chosen = r; break; }
+                }
+            }
+            if (chosen == null) {
+                chosen = failResult(curVer, "检查更新超时，请稍后重试");
+            }
 
             if (saveCache) saveCacheResult(ctx, chosen, attemptMs);
             return chosen;
@@ -641,8 +682,34 @@ public final class AppSelfUpdateManager {
         }
     }
 
+    private static AppUpdateCheckResult checkViaCnb(String curVer, AtomicBoolean cancelled) {
+        if (cancelled.get()) return failResult(curVer, "已取消");
+        try {
+            String json = httpGetText(CNB_MANIFEST_RAW_URL, 5000, null);
+            AppUpdateCheckResult res = parseManifestJson(json, curVer);
+            if (res.ok) {
+                return res;
+            }
+        } catch (Exception ignored) {
+        }
+        if (cancelled.get()) return failResult(curVer, "已取消");
+        try {
+            String json = httpGetText(CNB_RELEASES_JSON_URL, 6000, "application/json");
+            AppUpdateCheckResult res = parseReleasesApiJson(json, curVer);
+            if (res.ok && res.hasUpdate && res.expectedSha256.isEmpty() && !res.sha256Url.isEmpty() && !cancelled.get()) {
+                String sha = fetchSha256Text(res.sha256Url);
+                if (!sha.isEmpty()) {
+                    res = res.withSha256(sha);
+                }
+            }
+            return res;
+        } catch (Exception e) {
+            return failResult(curVer, "CNB: " + e.getMessage());
+        }
+    }
+
     private static AppUpdateCheckResult failResult(String curVer, String err) {
-        String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "无法连接 GitHub 及加速源";
+        String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "无法连接更新源";
         return new AppUpdateCheckResult(false, curVer, "", false, "", "", "", 0L, "", "", "", msg);
     }
 
@@ -891,12 +958,28 @@ public final class AppSelfUpdateManager {
         }
 
         List<String[]> candidates = new ArrayList<>();
-        if (check.downloadUrl.startsWith("https://github.com/")) {
+        String ghPrefix = "https://github.com/" + REPO + "/releases/download/";
+        String cnbPrefix = CNB_BASE + "/" + CNB_REPO + "/-/releases/download/";
+        String cnbUrl = null;
+        String ghUrl = null;
+        if (check.downloadUrl.startsWith(ghPrefix)) {
+            String rest = check.downloadUrl.substring(ghPrefix.length());
+            cnbUrl = cnbPrefix + rest;
+            ghUrl = check.downloadUrl;
+        } else if (check.downloadUrl.startsWith(cnbPrefix)) {
+            String rest = check.downloadUrl.substring(cnbPrefix.length());
+            cnbUrl = check.downloadUrl;
+            ghUrl = ghPrefix + rest;
+        }
+        if (cnbUrl != null) {
+            candidates.add(new String[]{cnbUrl, "cnb.cool"});
+        }
+        if (ghUrl != null) {
             for (String prefix : PROXY_PREFIXES) {
                 String hostLabel = URI.create(prefix).getHost();
-                candidates.add(new String[]{prefix + check.downloadUrl, hostLabel != null ? hostLabel : "mirror"});
+                candidates.add(new String[]{prefix + ghUrl, hostLabel != null ? hostLabel : "mirror"});
             }
-            candidates.add(new String[]{check.downloadUrl, "github.com"});
+            candidates.add(new String[]{ghUrl, "github.com"});
         } else {
             candidates.add(new String[]{check.downloadUrl, "direct"});
         }

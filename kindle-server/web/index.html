@@ -225,6 +225,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     </nav>
   </div>
 
+  <div class="alert-strip legado-missing-banner" id="legadoMissingBanner" style="display:none" role="alert">
+    <div class="alert-strip-l">
+      <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      <span id="legadoMissingBannerText">未检测到开源阅读，请准备好安装包后前往设置上传安装</span>
+    </div>
+    <button class="btn btn-xs" type="button" onclick="goToLegadoInstallEntry()">前往设置</button>
+  </div>
+
   <main class="views">
 
     <!-- View 0: Status Dashboard -->
@@ -1019,7 +1027,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <button class="btn btn-soft btn-xs" id="settingsBatchUpdateBtn" type="button" style="display:none" onclick="openBatchUpdateModal()">批量更新多台</button>
             </div>
             <div class="card settings-group">
-              <div class="settings-item">
+              <div class="settings-item" id="sysLegadoItem">
                 <div class="settings-row">
                   <span class="settings-row-l">
                     <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
@@ -2554,6 +2562,28 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="bat-stat-cell"><span class="bat-stat-k" id="batStatMidLabel">距上次充电</span><strong class="bat-stat-v" id="batStatFull">-</strong></div>
         <div class="bat-stat-cell"><span class="bat-stat-k">预估可用</span><strong class="bat-stat-v" id="batStatEst">-</strong></div>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Mandatory Legado Not Installed Guide Modal -->
+<div class="modal-backdrop" id="legadoMissingModal" role="alertdialog" aria-modal="true" aria-labelledby="legadoMissingTitle">
+  <div class="modal-card legado-missing-card">
+    <div class="legado-missing-head">
+      <span class="legado-missing-ic" aria-hidden="true">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </span>
+      <div>
+        <h3 class="modal-title" id="legadoMissingTitle">未检测到开源阅读</h3>
+        <p class="legado-missing-sub">当前 Kindle 尚未安装开源阅读，书架、搜书与阅读统计暂不可用。</p>
+      </div>
+    </div>
+    <div class="legado-missing-steps">
+      <div class="legado-missing-step"><span class="legado-missing-num">1</span><span>先准备好 <strong>kindle-legado-*.zip</strong> 安装包文件</span></div>
+      <div class="legado-missing-step"><span class="legado-missing-num">2</span><span>在「管理 → 设置 → 开源阅读」点击 <strong>「上传安装」</strong> 完成无线安装</span></div>
+    </div>
+    <div class="modal-actions" style="margin-top:14px">
+      <button class="btn" id="legadoMissingGoBtn" type="button" style="width:100%" onclick="ackLegadoMissingAndGo()">前往设置</button>
     </div>
   </div>
 </div>

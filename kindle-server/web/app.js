@@ -1088,6 +1088,9 @@ function restoreAccState(id, defaultOpen) {
 function isLegadoLocked() {
   return !!(S.status && S.status.legadoRunning);
 }
+function isLegadoInstalled() {
+  return !!(S.status && String(S.status.legadoVersion || '').trim());
+}
 function syncRunningLockUI(running) {
   const retryBtn = document.getElementById('retryImportBtn');
   if (retryBtn) {
@@ -1100,13 +1103,19 @@ function syncRunningLockUI(running) {
     }
   }
   const legadoBusy = !!(S.legadoUpdating || S.legadoRollingBack);
+  const installed = !S.status || isLegadoInstalled();
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
     if (S.legadoUpdating) {
       upBtn.disabled = true;
-      upBtn.innerHTML = '<span>更新中…</span>';
+      upBtn.innerHTML = installed ? '<span>更新中…</span>' : '<span>安装中…</span>';
+    } else if (!installed) {
+      upBtn.disabled = legadoBusy;
+      upBtn.classList.remove('btn-soft');
+      upBtn.innerHTML = `${ICON_UPLOAD_XS}<span>上传安装</span>`;
     } else {
       upBtn.disabled = running || legadoBusy;
+      upBtn.classList.add('btn-soft');
       upBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : `${ICON_UPLOAD_XS}<span>上传更新</span>`;
     }
   }
@@ -2496,8 +2505,11 @@ function applyStatusData(d, isSnapshot) {
 
     // Management tab versions
     if (d.version) document.getElementById('selfCurVer').textContent = 'v' + d.version.replace(/^v/i, '');
-    document.getElementById('upCurVer').textContent = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
+    const upCurVerEl = document.getElementById('upCurVer');
+    upCurVerEl.textContent = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
+    upCurVerEl.classList.toggle('is-missing', !d.legadoVersion);
     document.getElementById('upRunningChip').style.display = d.legadoRunning ? 'inline-flex' : 'none';
+    syncLegadoMissingNotice(d);
     const frs = document.getElementById('fontsRowSummary');
     if (frs && typeof d.customFontsCount === 'number' && !S.fonts.length) {
       frs.textContent = d.customFontsCount > 0 ? (d.customFontsCount + ' 套') : '暂无';
@@ -5358,6 +5370,41 @@ async function pollLegadoUpdateJob(jobId) {
   }
 }
 
+function syncLegadoMissingNotice(statusData) {
+  const missing = !!(statusData && !String(statusData.legadoVersion || '').trim());
+  const banner = document.getElementById('legadoMissingBanner');
+  if (banner) banner.style.display = missing ? 'flex' : 'none';
+  if (!missing) {
+    S.legadoMissingAcknowledged = false;
+    closeModal('legadoMissingModal');
+    return;
+  }
+  const authOpen = document.getElementById('authGate')?.classList.contains('is-open');
+  if (!authOpen && !S.legadoMissingAcknowledged && !S.legadoUpdating) {
+    openModal('legadoMissingModal');
+  }
+}
+
+function goToLegadoInstallEntry() {
+  switchTab(3);
+  if (typeof setMgmtTab === 'function') setMgmtTab('settings', 2);
+  setTimeout(() => {
+    const el = document.getElementById('sysLegadoItem');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('is-highlight-pulse');
+    void el.offsetWidth;
+    el.classList.add('is-highlight-pulse');
+    setTimeout(() => el.classList.remove('is-highlight-pulse'), 2300);
+  }, 220);
+}
+
+function ackLegadoMissingAndGo() {
+  S.legadoMissingAcknowledged = true;
+  closeModal('legadoMissingModal');
+  goToLegadoInstallEntry();
+}
+
 async function handleUpdateFile(files) {
   if (!files?.length || S.isBusy) return;
   if (isLegadoLocked()) {
@@ -5414,9 +5461,9 @@ async function handleUpdateFile(files) {
         return;
       }
     }
-    const errMsg = e?.message || '更新失败';
+    const errMsg = e?.message || (prevVer ? '更新失败' : '安装失败');
     toast(errMsg, errMsg === '已取消上传' ? 'warn' : 'err');
-    setLegadoUpdateNote((errMsg === '已取消上传' ? '' : '更新失败：') + errMsg, errMsg === '已取消上传' ? '' : 'err');
+    setLegadoUpdateNote((errMsg === '已取消上传' ? '' : (prevVer ? '更新失败：' : '安装失败：')) + errMsg, errMsg === '已取消上传' ? '' : 'err');
   } finally {
     _legadoUpdateXhr = null;
     if (cancelBtn) cancelBtn.style.display = 'none';

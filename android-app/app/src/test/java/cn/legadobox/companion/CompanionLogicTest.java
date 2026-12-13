@@ -777,6 +777,9 @@ public class CompanionLogicTest {
         assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://edgeone.gh-proxy.org/https://raw.githubusercontent.com/legadobox/releases/main/android-latest.json"));
         assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://edgeone.gh-proxy.org/https://github.com/a/b.apk"));
         assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://objects.githubusercontent.com/pkg.apk"));
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://cnb.cool/legadobox-jun3chou/legadobox-releases/-/releases/download/android-v1.0.4/legado-box-android-v1.0.4.apk"));
+        assertTrue(AppSelfUpdateManager.isAllowedUpdateUrl("https://asset.cnb.cool/assets/t/abc"));
+        assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("http://cnb.cool/legadobox-jun3chou/legadobox-releases/-/releases"));
         assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("http://evil.example.com/a.apk"));
         assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("https://evil.example.com/a.apk"));
 
@@ -844,6 +847,18 @@ public class CompanionLogicTest {
         AppUpdateCheckResult same = AppSelfUpdateManager.parseReleasesApiJson(apiJson, "1.0.2");
         assertTrue(same.ok);
         assertFalse(same.hasUpdate);
+
+        // CNB releases JSON: hash_algo/hash_value sha256 extraction & CNB releasePageUrl fallback
+        String cnbSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        String cnbJson = "[{\"tag_name\":\"android-v1.0.5\",\"draft\":false,\"body\":\"CNB\",\"published_at\":\"2026-12-13T03:00:00Z\",\"assets\":["
+                + "  {\"name\":\"legado-box-android-v1.0.5.apk\",\"size\":5300000,\"hash_algo\":\"sha256\",\"hash_value\":\"" + cnbSha + "\",\"browser_download_url\":\"https://cnb.cool/legadobox-jun3chou/legadobox-releases/-/releases/download/android-v1.0.5/legado-box-android-v1.0.5.apk\"}"
+                + "]}]";
+        AppUpdateCheckResult cnbUp = AppSelfUpdateManager.parseReleasesApiJson(cnbJson, "1.0.4");
+        assertTrue(cnbUp.ok);
+        assertTrue(cnbUp.hasUpdate);
+        assertEquals("1.0.5", cnbUp.latestVersion);
+        assertEquals(cnbSha, cnbUp.expectedSha256);
+        assertEquals("https://cnb.cool/legadobox-jun3chou/legadobox-releases/-/releases/tag/android-v1.0.5", cnbUp.releasePageUrl);
 
         // No Android release yet -> ok=true, hasUpdate=false
         String boxOnlyJson = "[{\"tag_name\":\"v4.0.1\",\"draft\":false,\"assets\":[{\"name\":\"legado-box-kindle-v4.0.1.zip\",\"browser_download_url\":\"https://github.com/a/b.zip\"}]}]";

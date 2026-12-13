@@ -2950,8 +2950,8 @@ func TestSelfUpdateProxyAtomAndSkipOrphanTag(t *testing.T) {
 	if !strings.Contains(res.ReleaseNotes, "- 修复更新问题") {
 		t.Fatalf("expected parsed ReleaseNotes, got %q", res.ReleaseNotes)
 	}
-	if len(res.AcceleratedURLs) != 2 {
-		t.Fatalf("expected 2 AcceleratedURLs, got %+v", res.AcceleratedURLs)
+	if len(res.AcceleratedURLs) != 3 || !strings.HasPrefix(res.AcceleratedURLs[0], "https://cnb.cool/") {
+		t.Fatalf("expected 3 AcceleratedURLs with CNB first, got %+v", res.AcceleratedURLs)
 	}
 }
 

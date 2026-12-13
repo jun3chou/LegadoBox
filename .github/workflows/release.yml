@@ -101,6 +101,83 @@ jobs:
             dist/legado-box-kindle-${{ env.TAG }}.zip
             dist/legado-box-kindle-${{ env.TAG }}.zip.sha256
 
+      - name: Mirror Kindle Release to CNB
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -z "${CNB_TOKEN}" ]; then
+            echo "CNB_TOKEN not configured; skipping CNB mirror"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          from pathlib import Path
+
+          repo = "legadobox-jun3chou/legadobox-releases"
+          api_base = f"https://api.cnb.cool/{repo}/-/releases"
+          token = os.environ["CNB_TOKEN"]
+          tag = os.environ["TAG"]
+          notes_path = Path("dist/release-notes.md")
+          body = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else f"LegadoBox {tag}"
+
+          def req_json(method, url, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/json",
+                  "User-Agent": "LegadoBox-Release-Bot",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  raw = r.read()
+                  return json.loads(raw.decode("utf-8")) if raw else {}
+
+          rel_id = None
+          try:
+              rel = req_json("GET", f"{api_base}/tags/{tag}")
+              rel_id = rel.get("id")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+          if not rel_id:
+              rel = req_json("POST", api_base, {
+                  "tag_name": tag,
+                  "name": f"LegadoBox {tag}",
+                  "body": body,
+                  "draft": False,
+                  "prerelease": False,
+                  "make_latest": "true",
+                  "target_commitish": "main",
+              })
+              rel_id = rel["id"]
+
+          for fname in (f"legado-box-kindle-{tag}.zip", f"legado-box-kindle-{tag}.zip.sha256"):
+              fpath = Path("dist") / fname
+              size = fpath.stat().st_size
+              info = req_json("POST", f"{api_base}/{rel_id}/asset-upload-url", {
+                  "asset_name": fname,
+                  "overwrite": True,
+                  "size": size,
+              })
+              put_req = urllib.request.Request(info["upload_url"], data=fpath.read_bytes(), headers={
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": str(size),
+                  "User-Agent": "LegadoBox-Release-Bot",
+              }, method="PUT")
+              with urllib.request.urlopen(put_req, timeout=120) as pr:
+                  print(f"CNB PUT {fname}: HTTP {pr.status}")
+              ver_req = urllib.request.Request(info["verify_url"], data=b"", headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/json",
+                  "User-Agent": "LegadoBox-Release-Bot",
+              }, method="POST")
+              with urllib.request.urlopen(ver_req, timeout=30) as vr:
+                  print(f"CNB VERIFY {fname}: HTTP {vr.status}")
+          PY
+
   release-android:
     if: startsWith(github.ref, 'refs/tags/android-v') || (github.event_name == 'workflow_dispatch' && inputs.target == 'android')
     runs-on: ubuntu-latest
@@ -267,4 +344,123 @@ jobs:
           )
           with urllib.request.urlopen(put_req, timeout=20) as resp:
               print("Updated android-latest.json:", resp.status)
+          PY
+
+      - name: Mirror Android Release and manifest to CNB
+        if: startsWith(github.ref, 'refs/tags/android-v')
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -z "${CNB_TOKEN}" ]; then
+            echo "CNB_TOKEN not configured; skipping CNB mirror"
+            exit 0
+          fi
+          TMP_CNB="$(mktemp -d)"
+          trap 'rm -rf "$TMP_CNB"' EXIT
+          CNB_REPO="legadobox-jun3chou/legadobox-releases"
+          CNB_REMOTE="https://cnb:${CNB_TOKEN}@cnb.cool/${CNB_REPO}.git"
+          if git clone --depth 1 --branch main "${CNB_REMOTE}" "${TMP_CNB}/repo" >/dev/null 2>&1; then
+            :
+          else
+            mkdir -p "${TMP_CNB}/repo"
+            git -C "${TMP_CNB}/repo" init -b main >/dev/null 2>&1
+            git -C "${TMP_CNB}/repo" remote add origin "${CNB_REMOTE}"
+          fi
+          python3 - "${TMP_CNB}/repo/android-latest.json" <<'PY'
+          import datetime, json, os, sys
+          from pathlib import Path
+
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          apk_path = Path(f"dist/legado-box-android-v{ver}.apk")
+          sha_path = Path(f"dist/legado-box-android-v{ver}.apk.sha256")
+          notes_path = Path("dist/android-release-notes.md")
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "assetName": apk_path.name,
+              "assetSize": apk_path.stat().st_size,
+              "sha256": sha_path.read_text(encoding="utf-8").strip().split()[0].lower(),
+              "downloadUrl": f"https://cnb.cool/legadobox-jun3chou/legadobox-releases/-/releases/download/{tag}/{apk_path.name}",
+              "releasePageUrl": f"https://cnb.cool/legadobox-jun3chou/legadobox-releases/-/releases/tag/{tag}",
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "releaseNotes": notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else "",
+          }
+          Path(sys.argv[1]).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          PY
+          git -C "${TMP_CNB}/repo" config user.name "LegadoBox-Release-Bot"
+          git -C "${TMP_CNB}/repo" config user.email "release-bot@legadobox.local"
+          git -C "${TMP_CNB}/repo" add android-latest.json
+          if ! git -C "${TMP_CNB}/repo" diff --cached --quiet; then
+            git -C "${TMP_CNB}/repo" commit -m "chore(android): update android-latest.json to v${VER}" >/dev/null
+            git -C "${TMP_CNB}/repo" push origin main >/dev/null 2>&1
+            echo "Pushed CNB android-latest.json for v${VER}"
+          fi
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          from pathlib import Path
+
+          repo = "legadobox-jun3chou/legadobox-releases"
+          api_base = f"https://api.cnb.cool/{repo}/-/releases"
+          token = os.environ["CNB_TOKEN"]
+          ver = os.environ["VER"]
+          tag = os.environ["TAG"]
+          notes_path = Path("dist/android-release-notes.md")
+          body = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else f"LegadoBox Android v{ver}"
+
+          def req_json(method, url, payload=None):
+              data = json.dumps(payload).encode("utf-8") if payload is not None else None
+              headers = {
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/json",
+                  "User-Agent": "LegadoBox-Release-Bot",
+              }
+              if data is not None:
+                  headers["Content-Type"] = "application/json"
+              req = urllib.request.Request(url, data=data, headers=headers, method=method)
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  raw = r.read()
+                  return json.loads(raw.decode("utf-8")) if raw else {}
+
+          rel_id = None
+          try:
+              rel = req_json("GET", f"{api_base}/tags/{tag}")
+              rel_id = rel.get("id")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+          if not rel_id:
+              rel = req_json("POST", api_base, {
+                  "tag_name": tag,
+                  "name": f"LegadoBox Android v{ver}",
+                  "body": body,
+                  "draft": False,
+                  "prerelease": False,
+                  "make_latest": "false",
+                  "target_commitish": "main",
+              })
+              rel_id = rel["id"]
+
+          for fname in (f"legado-box-android-v{ver}.apk", f"legado-box-android-v{ver}.apk.sha256"):
+              fpath = Path("dist") / fname
+              size = fpath.stat().st_size
+              info = req_json("POST", f"{api_base}/{rel_id}/asset-upload-url", {
+                  "asset_name": fname,
+                  "overwrite": True,
+                  "size": size,
+              })
+              put_req = urllib.request.Request(info["upload_url"], data=fpath.read_bytes(), headers={
+                  "Content-Type": "application/octet-stream",
+                  "Content-Length": str(size),
+                  "User-Agent": "LegadoBox-Release-Bot",
+              }, method="PUT")
+              with urllib.request.urlopen(put_req, timeout=120) as pr:
+                  print(f"CNB PUT {fname}: HTTP {pr.status}")
+              ver_req = urllib.request.Request(info["verify_url"], data=b"", headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/json",
+                  "User-Agent": "LegadoBox-Release-Bot",
+              }, method="POST")
+              with urllib.request.urlopen(ver_req, timeout=30) as vr:
+                  print(f"CNB VERIFY {fname}: HTTP {vr.status}")
           PY
