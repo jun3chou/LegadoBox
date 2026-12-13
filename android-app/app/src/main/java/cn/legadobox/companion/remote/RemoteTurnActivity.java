@@ -1,8 +1,6 @@
 package cn.legadobox.companion.remote;
 
 import android.Manifest;
-import android.animation.Animator;
-import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.app.Activity;
@@ -28,6 +26,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -109,6 +108,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     private Runnable cloakLongPressTask;
 
     private FrameLayout sheetOverlay;
+    private View sheetScrim;
+    private FrameLayout sheetHolder;
     private boolean sheetClosing = false;
     private boolean pendingEnableBgAfterAccessibility = false;
     private int sessionTurnCount = 0;
@@ -472,17 +473,26 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         rootLayout.addView(cloakOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 6. Bottom Sheet Overlay
+        // 6. Bottom Sheet Overlay (separate scrim fade + full-height sheet slide)
         sheetOverlay = new FrameLayout(this);
-        sheetOverlay.setBackgroundColor(Color.parseColor("#73000000"));
         sheetOverlay.setVisibility(View.GONE);
-        sheetOverlay.setClickable(true);
-        sheetOverlay.setOnClickListener(new View.OnClickListener() {
+
+        sheetScrim = new View(this);
+        sheetScrim.setBackgroundColor(Color.parseColor("#73000000"));
+        sheetScrim.setClickable(true);
+        sheetScrim.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dismissSheet();
             }
         });
+        sheetOverlay.addView(sheetScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        sheetHolder = new FrameLayout(this);
+        sheetOverlay.addView(sheetHolder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         rootLayout.addView(sheetOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -920,7 +930,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         boolean bgOn = RemotePrefs.isBgActive(this);
         String engine = RemotePrefs.getBgEngine(this);
         if (bgOn) {
-            statusRightTv.setText(RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "锁屏盲按·无障" : "锁屏盲按·媒体");
+            statusRightTv.setText(RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "锁屏盲按 · 无障碍" : "锁屏盲按 · 媒体");
             statusRightTv.setTextColor(cOk);
         } else {
             statusRightTv.setText(sessionTurnCount > 0 ? ("已翻 " + sessionTurnCount + " 页") : "实时直连");
@@ -1324,7 +1334,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         headerTv.setPadding(dp(4), dp(2), dp(4), dp(12));
         content.addView(headerTv);
 
-        // Card 1: Lockscreen & OLED Cloak
+        // Card 1: 锁屏与黑屏
         LinearLayout lockCard = makeSheetSectionCard();
         LinearLayout lockRow = new LinearLayout(this);
         lockRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1344,24 +1354,108 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         lockCol.addView(lockSub);
         lockRow.addView(lockCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final TextView bgTogglePill = makeMiniPill(
-                RemotePrefs.isBgActive(this) ? "已开启" : "开启",
-                RemotePrefs.isBgActive(this)
-        );
-        bgTogglePill.setOnClickListener(new View.OnClickListener() {
+        final ToggleSwitchView bgSwitch = new ToggleSwitchView(RemotePrefs.isBgActive(this));
+        bgSwitch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                 toggleLockscreenMode();
-                boolean on = RemotePrefs.isBgActive(RemoteTurnActivity.this);
-                styleMiniPill(bgTogglePill, on ? "已开启" : "开启", on);
+                bgSwitch.setChecked(RemotePrefs.isBgActive(RemoteTurnActivity.this), true);
             }
         });
-        lockRow.addView(bgTogglePill);
+        lockRow.addView(bgSwitch);
         lockCard.addView(lockRow);
 
-        View sepLock = makeHairlineSep();
-        lockCard.addView(sepLock);
+        // Compact 2-segment lockscreen engine selector
+        final String curEngine = RemotePrefs.getBgEngine(this);
+        final boolean accEnabled = RemoteVolumeAccessibilityService.isServiceEnabled(this);
+
+        LinearLayout segTrack = new LinearLayout(this);
+        segTrack.setOrientation(LinearLayout.HORIZONTAL);
+        segTrack.setPadding(dp(3), dp(3), dp(3), dp(3));
+        segTrack.setBackground(makeRoundedCardBg(cSurface, cBorder, dp(13)));
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        segLp.topMargin = dp(10);
+        segTrack.setLayoutParams(segLp);
+
+        final TextView segMedia = new TextView(this);
+        final TextView segAcc = new TextView(this);
+        final TextView engineHintTv = new TextView(this);
+
+        segMedia.setText("媒体通道");
+        segMedia.setGravity(Gravity.CENTER);
+        segMedia.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        segMedia.setTypeface(Typeface.DEFAULT_BOLD);
+        segMedia.setPadding(dp(8), dp(7), dp(8), dp(7));
+
+        segAcc.setText(accEnabled ? "无障碍" : "无障碍 · 去开启");
+        segAcc.setGravity(Gravity.CENTER);
+        segAcc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        segAcc.setTypeface(Typeface.DEFAULT_BOLD);
+        segAcc.setPadding(dp(8), dp(7), dp(8), dp(7));
+
+        final Runnable refreshSegStyle = new Runnable() {
+            @Override
+            public void run() {
+                boolean isAcc = RemotePrefs.ENGINE_ACCESSIBILITY.equals(RemotePrefs.getBgEngine(RemoteTurnActivity.this));
+                segMedia.setTextColor(!isAcc ? cInk : cMuted);
+                segMedia.setBackground(!isAcc ? makeRoundedCardBg(cCard, cBorder, dp(10)) : null);
+                segAcc.setTextColor(isAcc ? cInk : cMuted);
+                segAcc.setBackground(isAcc ? makeRoundedCardBg(cCard, cBorder, dp(10)) : null);
+                engineHintTv.setText(isAcc
+                        ? "不抢音乐播放，支持边听歌边锁屏翻页"
+                        : "免无障碍权限，看书时暂不可同步放歌");
+            }
+        };
+
+        segMedia.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_MEDIA);
+                if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
+                    RemoteVolumeService.start(RemoteTurnActivity.this);
+                }
+                refreshSegStyle.run();
+                bindAllState();
+            }
+        });
+        segAcc.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_ACCESSIBILITY);
+                refreshSegStyle.run();
+                if (!RemoteVolumeAccessibilityService.isServiceEnabled(RemoteTurnActivity.this)) {
+                    if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
+                        RemoteVolumeService.stop(RemoteTurnActivity.this);
+                    }
+                    bgSwitch.setChecked(false, true);
+                    showAccessibilityGuideSheet();
+                } else {
+                    if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
+                        RemoteVolumeService.start(RemoteTurnActivity.this);
+                    } else {
+                        toggleLockscreenMode();
+                    }
+                    bgSwitch.setChecked(RemotePrefs.isBgActive(RemoteTurnActivity.this), true);
+                }
+                bindAllState();
+            }
+        });
+
+        segTrack.addView(segMedia, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        segTrack.addView(segAcc, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        lockCard.addView(segTrack);
+
+        engineHintTv.setTextColor(cMuted);
+        engineHintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        engineHintTv.setPadding(dp(2), dp(6), dp(2), 0);
+        lockCard.addView(engineHintTv);
+        refreshSegStyle.run();
+
+        lockCard.addView(makeHairlineSep());
 
         LinearLayout cloakRow = new LinearLayout(this);
         cloakRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1375,13 +1469,13 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         cloakTitle.setTypeface(Typeface.DEFAULT_BOLD);
         cloakCol.addView(cloakTitle);
         TextView cloakSub = new TextView(this);
-        cloakSub.setText("纯黑省电 · 轻点下一页、上滑上一页、长按退出");
+        cloakSub.setText("纯黑省电 · 轻点下一页、上滑上一页");
         cloakSub.setTextColor(cMuted);
         cloakSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         cloakCol.addView(cloakSub);
         cloakRow.addView(cloakCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView cloakEnterPill = makeMiniPill("进入", false);
+        TextView cloakEnterPill = makeMiniPill("进入 ›", false);
         cloakEnterPill.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1394,7 +1488,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         lockCard.addView(cloakRow);
         content.addView(lockCard);
 
-        // Card 2: Key mapping & haptics
+        // Card 2: 按键与校准
         LinearLayout keyCard = makeSheetSectionCard();
         LinearLayout mapRow = new LinearLayout(this);
         mapRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1430,8 +1524,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         mapRow.addView(swapBtn);
         keyCard.addView(mapRow);
 
-        View sep1 = makeHairlineSep();
-        keyCard.addView(sep1);
+        keyCard.addView(makeHairlineSep());
 
         LinearLayout hapRow = new LinearLayout(this);
         hapRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1445,123 +1538,57 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         hapTitle.setTypeface(Typeface.DEFAULT_BOLD);
         hapCol.addView(hapTitle);
         TextView hapSub = new TextView(this);
-        hapSub.setText("按卡片与音量键轻震 · 休眠失败双短震");
+        hapSub.setText("按压轻震 · 休眠或失败双短震");
         hapSub.setTextColor(cMuted);
         hapSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         hapCol.addView(hapSub);
         hapRow.addView(hapCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final TextView hapToggle = makeMiniPill(
-                RemotePrefs.isHapticEnabled(this) ? "开启" : "关闭",
-                RemotePrefs.isHapticEnabled(this)
-        );
-        hapToggle.setOnClickListener(new View.OnClickListener() {
+        final ToggleSwitchView hapticSwitch = new ToggleSwitchView(RemotePrefs.isHapticEnabled(this));
+        hapticSwitch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 boolean next = !RemotePrefs.isHapticEnabled(RemoteTurnActivity.this);
                 RemotePrefs.setHapticEnabled(RemoteTurnActivity.this, next);
+                hapticSwitch.setChecked(next, true);
                 if (next) RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                styleMiniPill(hapToggle, next ? "开启" : "关闭", next);
             }
         });
-        hapRow.addView(hapToggle);
+        hapRow.addView(hapticSwitch);
         keyCard.addView(hapRow);
-        content.addView(keyCard);
 
-        // Card 2: Lockscreen background engine
-        LinearLayout bgCard = makeSheetSectionCard();
-        TextView bgTitle = new TextView(this);
-        bgTitle.setText("真锁屏盲按方式");
-        bgTitle.setTextColor(cInk);
-        bgTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        bgTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        bgTitle.setPadding(0, 0, 0, dp(8));
-        bgCard.addView(bgTitle);
+        keyCard.addView(makeHairlineSep());
 
-        final LinearLayout[] optRows = new LinearLayout[2];
-        final String curEngine = RemotePrefs.getBgEngine(this);
-        final boolean accEnabled = RemoteVolumeAccessibilityService.isServiceEnabled(this);
+        // Collapsible Calibration Row
+        LinearLayout calHeaderRow = new LinearLayout(this);
+        calHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+        calHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+        calHeaderRow.setPadding(0, dp(2), 0, dp(2));
 
-        optRows[0] = buildEngineOptionRow(
-                "媒体通道（推荐·免无障碍）",
-                "即开即用，锁屏有效；看书时暂不可同步用手机听歌",
-                RemotePrefs.ENGINE_MEDIA.equals(curEngine),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                        RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_MEDIA);
-                        styleEngineOptionRow(optRows[0], true);
-                        styleEngineOptionRow(optRows[1], false);
-                        if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                            RemoteVolumeService.start(RemoteTurnActivity.this);
-                        }
-                        bindAllState();
-                    }
-                }
-        );
-        LinearLayout.LayoutParams o0Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        o0Lp.bottomMargin = dp(8);
-        bgCard.addView(optRows[0], o0Lp);
-
-        optRows[1] = buildEngineOptionRow(
-                "无障碍服务" + (accEnabled ? "（已授权）" : "（未开启）"),
-                "不抢音乐播放，可边听歌边翻页；需在系统设置开启",
-                RemotePrefs.ENGINE_ACCESSIBILITY.equals(curEngine),
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                        RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_ACCESSIBILITY);
-                        styleEngineOptionRow(optRows[0], false);
-                        styleEngineOptionRow(optRows[1], true);
-                        if (!RemoteVolumeAccessibilityService.isServiceEnabled(RemoteTurnActivity.this)) {
-                            if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                                RemoteVolumeService.stop(RemoteTurnActivity.this);
-                            }
-                            styleMiniPill(bgTogglePill, "开启", false);
-                            showAccessibilityGuideSheet();
-                        } else {
-                            if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                                RemoteVolumeService.start(RemoteTurnActivity.this);
-                            } else {
-                                toggleLockscreenMode();
-                            }
-                            boolean on = RemotePrefs.isBgActive(RemoteTurnActivity.this);
-                            styleMiniPill(bgTogglePill, on ? "已开启" : "开启", on);
-                        }
-                        bindAllState();
-                    }
-                }
-        );
-        bgCard.addView(optRows[1]);
-        content.addView(bgCard);
-
-        // Card 3: Tap Calibration per device
-        LinearLayout calCard = makeSheetSectionCard();
-        LinearLayout calHead = new LinearLayout(this);
-        calHead.setOrientation(LinearLayout.HORIZONTAL);
-        calHead.setGravity(Gravity.CENTER_VERTICAL);
-        TextView calTitle = new TextView(this);
-        calTitle.setText("点击位置校准（独立保存）");
+        final TextView calTitle = new TextView(this);
+        calTitle.setText("▸ 触控点位校准");
         calTitle.setTextColor(cInk);
-        calTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        calTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         calTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        calHead.addView(calTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        calHeaderRow.addView(calTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final TextView calValTv = new TextView(this);
         calValTv.setText(tapCfg.marginPct + "% / " + (100 - tapCfg.marginPct) + "%");
         calValTv.setTextColor(cMuted);
         calValTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         calValTv.setTypeface(Typeface.MONOSPACE);
-        calHead.addView(calValTv);
-        calCard.addView(calHead);
+        calHeaderRow.addView(calValTv);
+        keyCard.addView(calHeaderRow);
+
+        final LinearLayout calBody = new LinearLayout(this);
+        calBody.setOrientation(LinearLayout.VERTICAL);
+        calBody.setVisibility(View.GONE);
+        calBody.setPadding(0, dp(8), 0, 0);
 
         SeekBar marginSeek = new SeekBar(this);
         marginSeek.setMax(22); // 10..32
         marginSeek.setProgress(Math.max(0, Math.min(22, tapCfg.marginPct - 10)));
-        marginSeek.setPadding(dp(4), dp(10), dp(4), dp(6));
+        marginSeek.setPadding(dp(4), dp(4), dp(4), dp(8));
         marginSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -1575,30 +1602,30 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 RemotePrefs.saveTapConfig(RemoteTurnActivity.this, devId, tapCfg);
             }
         });
-        calCard.addView(marginSeek);
+        calBody.addView(marginSeek);
 
         LinearLayout invRow = new LinearLayout(this);
         invRow.setOrientation(LinearLayout.HORIZONTAL);
         invRow.setGravity(Gravity.CENTER_VERTICAL);
-        invRow.setPadding(0, dp(4), 0, dp(10));
+        invRow.setPadding(0, dp(2), 0, dp(10));
         TextView invLabel = new TextView(this);
-        invLabel.setText("左右方向反转（横屏或左手习惯可用）");
+        invLabel.setText("左右方向反转");
         invLabel.setTextColor(cMuted);
         invLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         invRow.addView(invLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        final TextView invToggle = makeMiniPill(tapCfg.invertX ? "已反转" : "默认", tapCfg.invertX);
-        invToggle.setOnClickListener(new View.OnClickListener() {
+        final ToggleSwitchView invSwitch = new ToggleSwitchView(tapCfg.invertX);
+        invSwitch.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                 tapCfg.invertX = !tapCfg.invertX;
                 RemotePrefs.saveTapConfig(RemoteTurnActivity.this, devId, tapCfg);
-                styleMiniPill(invToggle, tapCfg.invertX ? "已反转" : "默认", tapCfg.invertX);
+                invSwitch.setChecked(tapCfg.invertX, true);
             }
         });
-        invRow.addView(invToggle);
-        calCard.addView(invRow);
+        invRow.addView(invSwitch);
+        calBody.addView(invRow);
 
         LinearLayout testRow = new LinearLayout(this);
         testRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -1627,12 +1654,70 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             }
         });
         testRow.addView(testNext, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        calCard.addView(testRow);
+        calBody.addView(testRow);
 
-        content.addView(calCard);
+        calHeaderRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                boolean open = calBody.getVisibility() != View.VISIBLE;
+                calBody.setVisibility(open ? View.VISIBLE : View.GONE);
+                calTitle.setText(open ? "▾ 触控点位校准" : "▸ 触控点位校准");
+            }
+        });
+        keyCard.addView(calBody);
+        content.addView(keyCard);
         scroll.addView(content);
         sheet.addView(scroll);
         presentBottomSheet(sheet);
+    }
+
+    private final class ToggleSwitchView extends FrameLayout {
+        private final GradientDrawable trackBg;
+        private final View thumb;
+        private boolean checked;
+
+        ToggleSwitchView(boolean initialChecked) {
+            super(RemoteTurnActivity.this);
+            this.checked = initialChecked;
+            int trackW = dp(46);
+            int trackH = dp(26);
+            int thumbSize = dp(20);
+            setLayoutParams(new LinearLayout.LayoutParams(trackW, trackH));
+            trackBg = new GradientDrawable();
+            trackBg.setCornerRadius(trackH / 2f);
+            setBackground(trackBg);
+
+            thumb = new View(RemoteTurnActivity.this);
+            GradientDrawable thumbBg = new GradientDrawable();
+            thumbBg.setShape(GradientDrawable.OVAL);
+            thumbBg.setColor(Color.WHITE);
+            thumb.setBackground(thumbBg);
+            thumb.setElevation(dp(2));
+            FrameLayout.LayoutParams tLp = new FrameLayout.LayoutParams(thumbSize, thumbSize, Gravity.CENTER_VERTICAL);
+            addView(thumb, tLp);
+
+            setChecked(initialChecked, false);
+        }
+
+        void setChecked(boolean val, boolean animate) {
+            this.checked = val;
+            float targetX = val ? dp(23) : dp(3);
+            trackBg.setColor(val ? cPrimary : cBorder);
+            if (thumb.getBackground() instanceof GradientDrawable) {
+                ((GradientDrawable) thumb.getBackground()).setColor(val ? cPrimaryText : cCard);
+            }
+            if (animate) {
+                thumb.animate().cancel();
+                thumb.animate()
+                        .translationX(targetX)
+                        .setDuration(160L)
+                        .setInterpolator(new PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
+                        .start();
+            } else {
+                thumb.setTranslationX(targetX);
+            }
+        }
     }
 
     private LinearLayout makeSheetSectionCard() {
@@ -1645,37 +1730,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         lp.bottomMargin = dp(10);
         card.setLayoutParams(lp);
         return card;
-    }
-
-    private LinearLayout buildEngineOptionRow(String title, String desc, boolean selected, View.OnClickListener click) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        styleEngineOptionRow(row, selected);
-        TextView t = new TextView(this);
-        t.setText(title);
-        t.setTextColor(cInk);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        row.addView(t);
-
-        TextView d = new TextView(this);
-        d.setText(desc);
-        d.setTextColor(cMuted);
-        d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        d.setPadding(0, dp(2), 0, 0);
-        row.addView(d);
-        row.setOnClickListener(click);
-        return row;
-    }
-
-    private void styleEngineOptionRow(LinearLayout row, boolean selected) {
-        row.setBackground(makeRippleRoundedBg(
-                selected ? cSurface : Color.TRANSPARENT,
-                selected ? cInk : cBorder,
-                cRipple,
-                dp(14)
-        ));
     }
 
     private TextView makeMiniPill(String text, boolean active) {
@@ -1734,45 +1788,69 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void presentBottomSheet(final LinearLayout sheet) {
+        final boolean alreadyVisible = sheetOverlay.getVisibility() == View.VISIBLE && !sheetClosing;
         sheetClosing = false;
-        sheetOverlay.removeAllViews();
+        sheetScrim.animate().cancel();
+        sheetHolder.removeAllViews();
+
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        sheetOverlay.addView(sheet, lp);
+        sheetHolder.addView(sheet, lp);
         sheetOverlay.setVisibility(View.VISIBLE);
-        sheetOverlay.animate().cancel();
-        sheetOverlay.setAlpha(0f);
-        sheetOverlay.animate().alpha(1f).setDuration(190L).start();
 
-        sheet.setTranslationY(dp(260));
-        sheet.animate()
-                .translationY(0f)
-                .setDuration(240L)
-                .setInterpolator(new PathInterpolator(0.2f, 0.9f, 0.2f, 1f))
-                .start();
+        if (!alreadyVisible) {
+            sheetScrim.setAlpha(0f);
+            sheetScrim.animate().alpha(1f).setDuration(200L).start();
+        } else {
+            sheetScrim.setAlpha(1f);
+        }
+
+        sheet.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                if (sheet.getViewTreeObserver().isAlive()) {
+                    sheet.getViewTreeObserver().removeOnPreDrawListener(this);
+                }
+                int h = sheet.getHeight() > 0 ? sheet.getHeight() : dp(420);
+                sheet.setTranslationY(h);
+                sheet.animate()
+                        .translationY(0f)
+                        .setDuration(260L)
+                        .setInterpolator(new PathInterpolator(0.18f, 0.92f, 0.22f, 1f))
+                        .start();
+                return false;
+            }
+        });
     }
 
     private void dismissSheet() {
         if (sheetClosing || sheetOverlay.getVisibility() != View.VISIBLE) return;
         sheetClosing = true;
-        View child = sheetOverlay.getChildCount() > 0 ? sheetOverlay.getChildAt(0) : null;
+        final View child = sheetHolder.getChildCount() > 0 ? sheetHolder.getChildAt(0) : null;
+        sheetScrim.animate().cancel();
+        sheetScrim.animate().alpha(0f).setDuration(210L).start();
+
         if (child != null) {
-            child.animate().translationY(dp(260)).setDuration(190L).start();
+            int dropDist = Math.max(child.getHeight(), dp(320)) + dp(24);
+            child.animate().cancel();
+            child.animate()
+                    .translationY(dropDist)
+                    .setDuration(220L)
+                    .setInterpolator(new PathInterpolator(0.4f, 0f, 1f, 1f))
+                    .withEndAction(new Runnable() {
+                        @Override
+                        public void run() {
+                            sheetOverlay.setVisibility(View.GONE);
+                            sheetHolder.removeAllViews();
+                            sheetClosing = false;
+                        }
+                    })
+                    .start();
+        } else {
+            sheetOverlay.setVisibility(View.GONE);
+            sheetHolder.removeAllViews();
+            sheetClosing = false;
         }
-        sheetOverlay.animate().cancel();
-        sheetOverlay.animate()
-                .alpha(0f)
-                .setDuration(190L)
-                .setListener(new AnimatorListenerAdapter() {
-                    @Override
-                    public void onAnimationEnd(Animator animation) {
-                        sheetOverlay.setVisibility(View.GONE);
-                        sheetOverlay.removeAllViews();
-                        sheetOverlay.animate().setListener(null);
-                        sheetClosing = false;
-                    }
-                })
-                .start();
     }
 
     private GradientDrawable makeRoundedCardBg(int fillColor, int strokeColor, int radiusPx) {
