@@ -15,6 +15,7 @@ import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -22,7 +23,6 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
-import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -106,6 +106,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     private boolean cloakActive = false;
     private float savedBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     private ObjectAnimator cloakDriftAnim;
+    private Runnable cloakLongPressTask;
 
     private FrameLayout sheetOverlay;
     private boolean sheetClosing = false;
@@ -117,7 +118,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         @Override
         public void run() {
             if (cloakPulseTv != null && cloakActive) {
-                cloakPulseTv.setText("按侧边音量键翻页");
+                cloakPulseTv.setText("轻点下一页 · 上滑上一页");
                 cloakPulseTv.setTextColor(Color.parseColor("#9CA3AF"));
             }
         }
@@ -637,7 +638,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         cloakOverlay.setKeepScreenOn(true);
 
         TextView topTag = new TextView(this);
-        topTag.setText("伪息屏防误触 · OLED 省电中");
+        topTag.setText("黑屏触控板 · OLED 省电中");
         topTag.setTextColor(Color.parseColor("#374151"));
         topTag.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
@@ -670,7 +671,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         cloakPulseTv = new TextView(this);
-        cloakPulseTv.setText("按侧边音量键翻页");
+        cloakPulseTv.setText("轻点下一页 · 上滑上一页");
         cloakPulseTv.setTextColor(Color.parseColor("#9CA3AF"));
         cloakPulseTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
         cloakPulseTv.setTypeface(Typeface.DEFAULT_BOLD);
@@ -686,7 +687,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
 
         TextView bottomWake = new TextView(this);
-        bottomWake.setText("双击屏幕任意位置退出伪息屏");
+        bottomWake.setText("长按屏幕或侧滑返回退出");
         bottomWake.setTextColor(Color.parseColor("#374151"));
         bottomWake.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(
@@ -695,19 +696,77 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         botLp.bottomMargin = dp(40);
         cloakOverlay.addView(bottomWake, botLp);
 
-        final GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-            @Override
-            public boolean onDoubleTap(MotionEvent e) {
-                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                exitCloakMode(true);
-                return true;
-            }
-        });
+        final int tapSlopPx = dp(22);
+        final int swipeThresholdPx = dp(44);
+        final long longPressMs = 520L;
         cloakOverlay.setOnTouchListener(new View.OnTouchListener() {
+            private float downX = 0f;
+            private float downY = 0f;
+            private boolean movedBeyondSlop = false;
+            private boolean longPressTriggered = false;
+
             @Override
             public boolean onTouch(View v, MotionEvent event) {
-                detector.onTouchEvent(event);
-                return true;
+                switch (event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = event.getX();
+                        downY = event.getY();
+                        movedBeyondSlop = false;
+                        longPressTriggered = false;
+                        if (cloakLongPressTask != null) {
+                            uiHandler.removeCallbacks(cloakLongPressTask);
+                        }
+                        cloakLongPressTask = new Runnable() {
+                            @Override
+                            public void run() {
+                                if (cloakActive && !movedBeyondSlop) {
+                                    longPressTriggered = true;
+                                    RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                                    exitCloakMode(true);
+                                }
+                            }
+                        };
+                        uiHandler.postDelayed(cloakLongPressTask, longPressMs);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float dxMove = event.getX() - downX;
+                        float dyMove = event.getY() - downY;
+                        if (!movedBeyondSlop && Math.hypot(dxMove, dyMove) > tapSlopPx) {
+                            movedBeyondSlop = true;
+                            if (cloakLongPressTask != null) {
+                                uiHandler.removeCallbacks(cloakLongPressTask);
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (cloakLongPressTask != null) {
+                            uiHandler.removeCallbacks(cloakLongPressTask);
+                            cloakLongPressTask = null;
+                        }
+                        if (longPressTriggered) {
+                            return true;
+                        }
+                        float dx = event.getX() - downX;
+                        float dy = event.getY() - downY;
+                        boolean swipeUp = dy < -swipeThresholdPx && Math.abs(dy) > Math.abs(dx);
+                        boolean swipeLeft = dx < -swipeThresholdPx && Math.abs(dx) > Math.abs(dy);
+                        if (swipeUp || swipeLeft) {
+                            RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                            RemoteTurnDispatcher.getInstance().dispatchTurn(RemoteTurnActivity.this, "prev", false, true);
+                        } else if (!movedBeyondSlop) {
+                            RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                            RemoteTurnDispatcher.getInstance().dispatchTurn(RemoteTurnActivity.this, "next", false, true);
+                        }
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        if (cloakLongPressTask != null) {
+                            uiHandler.removeCallbacks(cloakLongPressTask);
+                            cloakLongPressTask = null;
+                        }
+                        return true;
+                    default:
+                        return true;
+                }
             }
         });
     }
@@ -738,6 +797,10 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     private void exitCloakMode(boolean animate) {
         if (!cloakActive) return;
         cloakActive = false;
+        if (cloakLongPressTask != null) {
+            uiHandler.removeCallbacks(cloakLongPressTask);
+            cloakLongPressTask = null;
+        }
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.screenBrightness = savedBrightness;
         getWindow().setAttributes(lp);
@@ -909,21 +972,57 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
         LinearLayout infoCard = makeSheetSectionCard();
         TextView msgTv = new TextView(this);
-        msgTv.setText("您选择了「无障碍服务」模式（可边听歌边翻页）。请前往系统无障碍设置，找到并开启「LegadoBox 音量键翻页」。\n\n若不想开启无障碍权限，也可以改用「媒体通道」模式，免授权即可锁屏盲按。");
+        if (Build.VERSION.SDK_INT >= 33) {
+            msgTv.setText("侧载应用首次开启无障碍会被系统「受限设置」拦截，只需两步：\n1. 点下方「打开应用信息」，在应用详情页找到并开启「允许受限设置」（通常在页面最底部或右上角 ⋮ 菜单内）\n2. 返回后点「前往无障碍设置」，找到「LegadoBox 音量键翻页」开启即可");
+        } else {
+            msgTv.setText("您选择了「无障碍服务」模式（可边听歌边翻页）。请前往系统无障碍设置，找到并开启「LegadoBox 音量键翻页」。\n\n若不想开启无障碍权限，也可以改用「媒体通道」模式，免授权即可锁屏盲按。");
+        }
         msgTv.setTextColor(cMuted);
         msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         msgTv.setLineSpacing(dp(3), 1f);
         infoCard.addView(msgTv);
         sheet.addView(infoCard);
 
+        if (Build.VERSION.SDK_INT >= 33) {
+            TextView appInfoBtn = new TextView(this);
+            appInfoBtn.setText("1. 打开应用信息（允许受限设置）");
+            appInfoBtn.setTextColor(cPrimaryText);
+            appInfoBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            appInfoBtn.setTypeface(Typeface.DEFAULT_BOLD);
+            appInfoBtn.setGravity(Gravity.CENTER);
+            appInfoBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
+            appInfoBtn.setBackground(makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
+            appInfoBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                    try {
+                        Intent it = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                        it.setData(Uri.fromParts("package", getPackageName(), null));
+                        startActivity(it);
+                    } catch (Exception ignored) {
+                        lastErrorMsg = "无法打开应用信息页，请手动前往设置-应用管理";
+                        bindAllState();
+                    }
+                }
+            });
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            aLp.topMargin = dp(4);
+            aLp.bottomMargin = dp(8);
+            sheet.addView(appInfoBtn, aLp);
+        }
+
         TextView goBtn = new TextView(this);
-        goBtn.setText("前往系统设置开启");
-        goBtn.setTextColor(cPrimaryText);
-        goBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        goBtn.setText(Build.VERSION.SDK_INT >= 33 ? "2. 前往无障碍设置开启" : "前往系统设置开启");
+        goBtn.setTextColor(Build.VERSION.SDK_INT >= 33 ? cInk : cPrimaryText);
+        goBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         goBtn.setTypeface(Typeface.DEFAULT_BOLD);
         goBtn.setGravity(Gravity.CENTER);
-        goBtn.setPadding(dp(16), dp(13), dp(16), dp(13));
-        goBtn.setBackground(makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
+        goBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
+        goBtn.setBackground(Build.VERSION.SDK_INT >= 33
+                ? makeRippleRoundedBg(cSurface, cBorder, cRipple, dp(16))
+                : makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
         goBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -939,7 +1038,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         });
         LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        gLp.topMargin = dp(4);
+        if (Build.VERSION.SDK_INT < 33) gLp.topMargin = dp(4);
         gLp.bottomMargin = dp(8);
         sheet.addView(goBtn, gLp);
 
@@ -1260,13 +1359,13 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         LinearLayout cloakCol = new LinearLayout(this);
         cloakCol.setOrientation(LinearLayout.VERTICAL);
         TextView cloakTitle = new TextView(this);
-        cloakTitle.setText("伪息屏防误触");
+        cloakTitle.setText("黑屏触控板");
         cloakTitle.setTextColor(cInk);
         cloakTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         cloakTitle.setTypeface(Typeface.DEFAULT_BOLD);
         cloakCol.addView(cloakTitle);
         TextView cloakSub = new TextView(this);
-        cloakSub.setText("OLED 纯黑省电，双击屏幕唤醒");
+        cloakSub.setText("纯黑省电 · 轻点下一页、上滑上一页、长按退出");
         cloakSub.setTextColor(cMuted);
         cloakSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         cloakCol.addView(cloakSub);
