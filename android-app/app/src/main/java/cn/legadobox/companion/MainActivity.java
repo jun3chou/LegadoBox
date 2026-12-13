@@ -3785,12 +3785,17 @@ public class MainActivity extends Activity {
         final SelfUpdateCheckResult[] latestCheck = new SelfUpdateCheckResult[1];
         final boolean[] boxChecking = new boolean[]{!onlineList.isEmpty()};
         final boolean[] changelogExpanded = new boolean[]{false};
+        final SelfUpdateCheckResult[] latestLegCheck = new SelfUpdateCheckResult[1];
+        final boolean[] legChecking = new boolean[]{!onlineList.isEmpty()};
+        final boolean[] legChangelogExpanded = new boolean[]{false};
         final AppUpdateCheckResult[] appCheckHolder = new AppUpdateCheckResult[]{cachedAppUpdate};
         final boolean[] appChangelogExpanded = new boolean[]{false};
         final int[] activeTab = new int[]{0}; // 0 = LegadoBox, 1 = 开源阅读
         final boolean[] batchRunning = new boolean[]{false};
         final Map<String, InlineUpdateRowState> inlineBoxStates = new LinkedHashMap<>();
         final List<DiscoveredDevice> lastFailedBoxTargets = new ArrayList<>();
+        final Map<String, InlineUpdateRowState> inlineLegStates = new LinkedHashMap<>();
+        final List<DiscoveredDevice> lastFailedLegTargets = new ArrayList<>();
 
         LinearLayout sheetRoot = new LinearLayout(this);
         sheetRoot.setOrientation(LinearLayout.VERTICAL);
@@ -3940,7 +3945,7 @@ public class MainActivity extends Activity {
         final Runnable refreshGlobalCheckBtn = new Runnable() {
             @Override
             public void run() {
-                boolean busy = appUpdateCheckInFlight.get() || boxChecking[0];
+                boolean busy = appUpdateCheckInFlight.get() || boxChecking[0] || legChecking[0];
                 globalCheckBtn.setText(busy ? "检查中…" : "检查");
                 globalCheckBtn.setEnabled(!busy);
                 globalCheckBtn.setAlpha(busy ? 0.55f : 1f);
@@ -4169,9 +4174,7 @@ public class MainActivity extends Activity {
                     null,
                     true
             );
-            if (appCheckHolder[0] == null) {
-                triggerAppReleaseCheck.run();
-            }
+            triggerAppReleaseCheck.run();
             return;
         }
 
@@ -4261,15 +4264,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cbLp.topMargin = dp(8);
         boxMetaWrap.addView(changelogBody, cbLp);
-
-        changelogToggle.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                changelogExpanded[0] = !changelogExpanded[0];
-                changelogBody.setVisibility(changelogExpanded[0] ? View.VISIBLE : View.GONE);
-                changelogToggle.setText(changelogExpanded[0] ? "收起 ▴" : "日志 ▾");
-            }
-        });
 
         // Conditional Auto-stop Switch Row (Tab 1 only, visible ONLY if at least 1 bound device is running Legado)
         final LinearLayout stopRow = new LinearLayout(this);
@@ -4383,13 +4377,47 @@ public class MainActivity extends Activity {
                     }
                 }
 
+                SelfUpdateCheckResult legChk = latestLegCheck[0];
+                String legTargetVer = (legChk != null && legChk.ok) ? legChk.latestVersion : "";
+                boolean legHasDownload = legChk != null && legChk.ok && !legChk.downloadUrl.isEmpty();
+
+                int legUpdatableBoundCount = 0;
+                for (int i = 0; i < n; i++) {
+                    if (!boxBound[i] || legTargetVer.isEmpty()) continue;
+                    String curLeg = onlineList.get(i).legadoVersion;
+                    if (curLeg == null || curLeg.trim().isEmpty()
+                            || DeviceModels.compareSemver(curLeg, legTargetVer) < 0) {
+                        legUpdatableBoundCount++;
+                    }
+                }
+
                 // Tab styling
                 boolean isBoxTab = activeTab[0] == 0;
                 tabBoxBtn.setText(updatableBoundCount > 0 ? ("LegadoBox · " + updatableBoundCount + " 可更") : "LegadoBox");
                 tabBoxBtn.setTextColor(isBoxTab ? inkColor : mutedColor);
                 tabBoxBtn.setBackground(isBoxTab ? makeRoundedBg(rowBg, borderCol, dp(9)) : null);
+                tabLegBtn.setText(legUpdatableBoundCount > 0 ? ("开源阅读 · " + legUpdatableBoundCount + " 可更") : "开源阅读");
                 tabLegBtn.setTextColor(!isBoxTab ? inkColor : mutedColor);
                 tabLegBtn.setBackground(!isBoxTab ? makeRoundedBg(rowBg, borderCol, dp(9)) : null);
+
+                SelfUpdateCheckResult activeChk = isBoxTab ? chk : legChk;
+                boolean activeExpanded = isBoxTab ? changelogExpanded[0] : legChangelogExpanded[0];
+                if (activeChk != null && activeChk.ok && !activeChk.releaseNotes.isEmpty()) {
+                    changelogToggle.setVisibility(View.VISIBLE);
+                    changelogToggle.setText(activeExpanded ? "收起 ▴" : "日志 ▾");
+                    changelogBody.setText(MarkdownRenderer.render(
+                            MainActivity.this,
+                            activeChk.releaseNotes.trim(),
+                            inkColor,
+                            mutedColor,
+                            infoColor,
+                            softBg
+                    ));
+                    changelogBody.setVisibility(activeExpanded ? View.VISIBLE : View.GONE);
+                } else {
+                    changelogToggle.setVisibility(View.GONE);
+                    changelogBody.setVisibility(View.GONE);
+                }
 
                 rowsWrap.removeAllViews();
 
@@ -4542,8 +4570,7 @@ public class MainActivity extends Activity {
                     }
                     boxLocalLink.setAlpha(boundCount > 0 && !batchRunning[0] ? 1f : 0.45f);
                 } else {
-                    boxMetaWrap.setVisibility(View.GONE);
-                    boxLocalLink.setVisibility(View.GONE);
+                    boxMetaWrap.setVisibility(View.VISIBLE);
                     stopRow.setVisibility(showStopRow ? View.VISIBLE : View.GONE);
                     if (showStopRow) {
                         switchTrackBg.setColor(autoStopRunningLegado ? okColor : (dark ? 0x38FFFFFF : 0x336B7280));
@@ -4551,8 +4578,31 @@ public class MainActivity extends Activity {
                         stopHintTv.setText(autoStopRunningLegado ? "推送前将自动退出运行中的开源阅读" : "检测到设备正在阅读，开启后可一并更新");
                     }
 
+                    if (legChecking[0]) {
+                        boxLatestLabel.setText("正在检查 CNB 版本…");
+                        boxLatestLabel.setTextColor(mutedColor);
+                        boxSummaryBadge.setVisibility(View.GONE);
+                    } else if (legChk != null && legChk.ok && !legChk.latestVersion.isEmpty()) {
+                        boxLatestLabel.setText("最新 " + DeviceModels.formatVersionTag(legChk.latestVersion));
+                        boxLatestLabel.setTextColor(inkColor);
+                        if (legUpdatableBoundCount == 0) {
+                            boxSummaryBadge.setText("均已最新");
+                            boxSummaryBadge.setTextColor(mutedColor);
+                            boxSummaryBadgeBg.setColor(softBg);
+                            boxSummaryBadge.setVisibility(View.VISIBLE);
+                        } else {
+                            boxSummaryBadge.setVisibility(View.GONE);
+                        }
+                    } else {
+                        boxLatestLabel.setText("CNB 不可达 · 可用本地包");
+                        boxLatestLabel.setTextColor(warnColor);
+                        boxSummaryBadge.setVisibility(View.GONE);
+                    }
+
                     int legEligibleCount = 0;
                     int legSelectedCount = 0;
+                    int legUpdatableCheckedCount = 0;
+                    boolean singleCheckedUninstalled = false;
                     for (int i = 0; i < n; i++) {
                         final int idx = i;
                         final DiscoveredDevice d = onlineList.get(i);
@@ -4561,10 +4611,30 @@ public class MainActivity extends Activity {
                         if (eligible) legEligibleCount++;
                         if (eligible && effectiveChecked) legSelectedCount++;
 
+                        String curLeg = d.legadoVersion != null ? d.legadoVersion.trim() : "";
+                        boolean isUninstalled = curLeg.isEmpty();
+                        boolean needsLegUpdate = !legTargetVer.isEmpty()
+                                && (isUninstalled || DeviceModels.compareSemver(curLeg, legTargetVer) < 0);
+
+                        InlineUpdateRowState inlineSt = inlineLegStates.get(d.deviceId);
                         String badgeText;
                         int badgeColor;
                         int badgeBgCol;
-                        if (!boxBound[i]) {
+                        String subErr = "";
+                        if (inlineSt != null) {
+                            badgeText = inlineSt.badgeText;
+                            if (inlineSt.failed) {
+                                badgeColor = errColor;
+                                badgeBgCol = errSoft;
+                                subErr = inlineSt.detailText;
+                            } else if (inlineSt.done) {
+                                badgeColor = okColor;
+                                badgeBgCol = okSoft;
+                            } else {
+                                badgeColor = infoColor;
+                                badgeBgCol = infoSoft;
+                            }
+                        } else if (!boxBound[i]) {
                             badgeText = "未绑定";
                             badgeColor = mutedColor;
                             badgeBgCol = softBg;
@@ -4572,10 +4642,27 @@ public class MainActivity extends Activity {
                             badgeText = autoStopRunningLegado ? "将先停止" : "阅读中";
                             badgeColor = autoStopRunningLegado ? infoColor : warnColor;
                             badgeBgCol = autoStopRunningLegado ? infoSoft : warnSoft;
+                        } else if (needsLegUpdate) {
+                            badgeText = isUninstalled ? "可安装" : "可更新";
+                            badgeColor = okColor;
+                            badgeBgCol = okSoft;
+                        } else if (!legTargetVer.isEmpty()) {
+                            badgeText = "已最新";
+                            badgeColor = mutedColor;
+                            badgeBgCol = softBg;
                         } else {
                             badgeText = "就绪";
                             badgeColor = okColor;
                             badgeBgCol = okSoft;
+                        }
+
+                        if (eligible && effectiveChecked && needsLegUpdate) {
+                            legUpdatableCheckedCount++;
+                            if (legUpdatableCheckedCount == 1 && isUninstalled) {
+                                singleCheckedUninstalled = true;
+                            } else {
+                                singleCheckedUninstalled = false;
+                            }
                         }
 
                         String legLabel = DeviceModels.formatVersionTag(d.legadoVersion);
@@ -4585,11 +4672,11 @@ public class MainActivity extends Activity {
                                 legLabel,
                                 showCheckboxes,
                                 effectiveChecked && eligible,
-                                eligible,
+                                eligible && !batchRunning[0],
                                 badgeText,
                                 badgeColor,
                                 badgeBgCol,
-                                "",
+                                subErr,
                                 errColor,
                                 rowBg,
                                 borderCol,
@@ -4600,6 +4687,7 @@ public class MainActivity extends Activity {
                                 new View.OnClickListener() {
                                     @Override
                                     public void onClick(View v) {
+                                        if (batchRunning[0]) return;
                                         if (!boxBound[idx]) {
                                             toastWarn("请先点击该设备卡片完成绑定");
                                             return;
@@ -4624,19 +4712,51 @@ public class MainActivity extends Activity {
                     selectToolbar.setVisibility(showCheckboxes ? View.VISIBLE : View.GONE);
                     selectCountTv.setText("可选 " + legSelectedCount + "/" + legEligibleCount + " 台");
                     selectAllBtn.setText(allLegChecked ? "取消全选" : "全选");
-                    selectAllBtn.setEnabled(legEligibleCount > 0);
-                    selectAllBtn.setAlpha(legEligibleCount > 0 ? 1f : 0.45f);
+                    selectAllBtn.setEnabled(legEligibleCount > 0 && !batchRunning[0]);
+                    selectAllBtn.setAlpha(legEligibleCount > 0 && !batchRunning[0] ? 1f : 0.45f);
 
-                    if (legSelectedCount > 0) {
+                    if (batchRunning[0]) {
+                        panelPrimaryBtn.setText("正在更新中…");
+                        panelPrimaryBtn.setEnabled(false);
+                        panelPrimaryBtn.setAlpha(0.55f);
+                        boxLocalLink.setVisibility(View.VISIBLE);
+                        boxLocalLink.setAlpha(0.45f);
+                    } else if (!lastFailedLegTargets.isEmpty() && legHasDownload) {
+                        panelPrimaryBtn.setText("重试失败项 (" + lastFailedLegTargets.size() + " 台)");
+                        panelPrimaryBtn.setEnabled(true);
+                        panelPrimaryBtn.setAlpha(1f);
+                        boxLocalLink.setVisibility(View.VISIBLE);
+                        boxLocalLink.setAlpha(legSelectedCount > 0 ? 1f : 0.45f);
+                    } else if (legHasDownload && legUpdatableCheckedCount > 0) {
+                        if (legUpdatableCheckedCount == 1 && singleCheckedUninstalled) {
+                            panelPrimaryBtn.setText("一键在线安装 " + DeviceModels.formatVersionTag(legTargetVer));
+                        } else if (showCheckboxes) {
+                            panelPrimaryBtn.setText("一键在线更新 (" + legUpdatableCheckedCount + " 台)");
+                        } else {
+                            panelPrimaryBtn.setText("一键更新至 " + DeviceModels.formatVersionTag(legTargetVer));
+                        }
+                        panelPrimaryBtn.setEnabled(true);
+                        panelPrimaryBtn.setAlpha(1f);
+                        boxLocalLink.setVisibility(View.VISIBLE);
+                        boxLocalLink.setAlpha(legSelectedCount > 0 ? 1f : 0.45f);
+                    } else if (legHasDownload && legSelectedCount > 0) {
+                        panelPrimaryBtn.setText("所选设备已是最新");
+                        panelPrimaryBtn.setEnabled(false);
+                        panelPrimaryBtn.setAlpha(0.45f);
+                        boxLocalLink.setVisibility(View.VISIBLE);
+                        boxLocalLink.setAlpha(1f);
+                    } else if (!legHasDownload && legSelectedCount > 0) {
                         panelPrimaryBtn.setText(showCheckboxes
                                 ? ("选择本地安装包并更新 (" + legSelectedCount + " 台)")
                                 : "选择本地安装包 (.zip)");
                         panelPrimaryBtn.setEnabled(true);
                         panelPrimaryBtn.setAlpha(1f);
+                        boxLocalLink.setVisibility(View.GONE);
                     } else {
                         panelPrimaryBtn.setText("暂无可更新设备");
                         panelPrimaryBtn.setEnabled(false);
                         panelPrimaryBtn.setAlpha(0.45f);
+                        boxLocalLink.setVisibility(View.GONE);
                     }
                 }
             }
@@ -4655,6 +4775,18 @@ public class MainActivity extends Activity {
             public void onClick(View v) {
                 if (activeTab[0] == 1) return;
                 activeTab[0] = 1;
+                refreshDialogState.run();
+            }
+        });
+
+        changelogToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activeTab[0] == 0) {
+                    changelogExpanded[0] = !changelogExpanded[0];
+                } else {
+                    legChangelogExpanded[0] = !legChangelogExpanded[0];
+                }
                 refreshDialogState.run();
             }
         });
@@ -4742,6 +4874,47 @@ public class MainActivity extends Activity {
                             refreshDialogState
                     );
                 } else {
+                    if (batchRunning[0]) return;
+                    SelfUpdateCheckResult legChk = latestLegCheck[0];
+                    boolean legHasDownload = legChk != null && legChk.ok && !legChk.downloadUrl.isEmpty();
+                    if (legHasDownload && !lastFailedLegTargets.isEmpty()) {
+                        executeInlineOnlineLegadoBatch(
+                                sessionId,
+                                new ArrayList<>(lastFailedLegTargets),
+                                legChk,
+                                batchRunning,
+                                inlineLegStates,
+                                lastFailedLegTargets,
+                                refreshDialogState
+                        );
+                        return;
+                    }
+                    if (legHasDownload) {
+                        final List<DiscoveredDevice> remoteChosen = new ArrayList<>();
+                        for (int i = 0; i < n; i++) {
+                            DiscoveredDevice d = onlineList.get(i);
+                            boolean el = boxBound[i] && (!d.legadoRunning || autoStopRunningLegado);
+                            boolean isSelected = !showCheckboxes || legChecked[i];
+                            String curLeg = d.legadoVersion != null ? d.legadoVersion.trim() : "";
+                            boolean needs = !legChk.latestVersion.isEmpty()
+                                    && (curLeg.isEmpty() || DeviceModels.compareSemver(curLeg, legChk.latestVersion) < 0);
+                            if (el && isSelected && needs) {
+                                remoteChosen.add(d);
+                            }
+                        }
+                        if (!remoteChosen.isEmpty()) {
+                            executeInlineOnlineLegadoBatch(
+                                    sessionId,
+                                    remoteChosen,
+                                    legChk,
+                                    batchRunning,
+                                    inlineLegStates,
+                                    lastFailedLegTargets,
+                                    refreshDialogState
+                            );
+                            return;
+                        }
+                    }
                     final List<DiscoveredDevice> chosen = new ArrayList<>();
                     for (int i = 0; i < n; i++) {
                         DiscoveredDevice d = onlineList.get(i);
@@ -4768,25 +4941,31 @@ public class MainActivity extends Activity {
                     toastWarn("正在在线更新中，请稍候");
                     return;
                 }
+                final boolean isBoxTab = activeTab[0] == 0;
                 final List<DiscoveredDevice> chosen = new ArrayList<>();
                 for (int i = 0; i < n; i++) {
-                    boolean isSelected = !showCheckboxes || boxChecked[i];
-                    if (boxBound[i] && isSelected) chosen.add(onlineList.get(i));
+                    boolean el = isBoxTab ? boxBound[i] : (boxBound[i] && (!onlineList.get(i).legadoRunning || autoStopRunningLegado));
+                    boolean isSelected = !showCheckboxes || (isBoxTab ? boxChecked[i] : legChecked[i]);
+                    if (el && isSelected) chosen.add(onlineList.get(i));
                 }
                 if (chosen.isEmpty()) {
                     for (int i = 0; i < n; i++) {
-                        if (boxBound[i]) chosen.add(onlineList.get(i));
+                        boolean el = isBoxTab ? boxBound[i] : (boxBound[i] && (!onlineList.get(i).legadoRunning || autoStopRunningLegado));
+                        if (el) chosen.add(onlineList.get(i));
                     }
                 }
                 if (chosen.isEmpty()) {
-                    toastWarn("请先绑定至少一台在线 Kindle");
+                    toastWarn(isBoxTab ? "请先绑定至少一台在线 Kindle" : "暂无可执行更新的在线 Kindle");
                     return;
                 }
                 pendingLocalUpdateTargets = chosen;
                 dismissModernModalSheet(new Runnable() {
                     @Override
                     public void run() {
-                        launchBatchZipPicker(REQ_BATCH_BOX_ZIP, "选择 LegadoBox 安装包 (.zip)");
+                        launchBatchZipPicker(
+                                isBoxTab ? REQ_BATCH_BOX_ZIP : REQ_BATCH_LEGADO_ZIP,
+                                isBoxTab ? "选择 LegadoBox 安装包 (.zip)" : "选择开源阅读安装包 (.zip)"
+                        );
                     }
                 });
             }
@@ -4857,6 +5036,65 @@ public class MainActivity extends Activity {
             }
         };
 
+        final boolean[] legForceNext = new boolean[]{false};
+        final Runnable triggerLegadoReleaseCheck = new Runnable() {
+            @Override
+            public void run() {
+                final boolean force = legForceNext[0];
+                legForceNext[0] = false;
+                legChecking[0] = true;
+                refreshDialogState.run();
+                bgExecutor.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        SelfUpdateCheckResult found = null;
+                        for (int i = 0; i < n; i++) {
+                            if (!boxBound[i]) continue;
+                            DiscoveredDevice d = onlineList.get(i);
+                            BoundDevice b = store.findById(d.deviceId);
+                            String tok = b != null ? b.clientToken : "";
+                            SelfUpdateCheckResult res = KindleBoxApi.checkLegadoRemoteUpdate(d.ip, d.port, tok, force);
+                            if (res.ok) {
+                                found = res;
+                                break;
+                            }
+                            if (found == null) found = res;
+                        }
+                        final SelfUpdateCheckResult finalRes = found;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (!modalOpen || updateSheetSessionSeq != sessionId) return;
+                                legChecking[0] = false;
+                                latestLegCheck[0] = finalRes;
+                                if (finalRes != null && finalRes.ok && !finalRes.latestVersion.isEmpty()) {
+                                    boolean anyUp = false;
+                                    for (int i = 0; i < n; i++) {
+                                        DiscoveredDevice d = onlineList.get(i);
+                                        String curLeg = d.legadoVersion != null ? d.legadoVersion.trim() : "";
+                                        boolean up = boxBound[i]
+                                                && (!d.legadoRunning || autoStopRunningLegado)
+                                                && (curLeg.isEmpty() || DeviceModels.compareSemver(curLeg, finalRes.latestVersion) < 0);
+                                        if (up) anyUp = true;
+                                    }
+                                    if (anyUp) {
+                                        for (int i = 0; i < n; i++) {
+                                            DiscoveredDevice d = onlineList.get(i);
+                                            String curLeg = d.legadoVersion != null ? d.legadoVersion.trim() : "";
+                                            legChecked[i] = boxBound[i]
+                                                    && (!d.legadoRunning || autoStopRunningLegado)
+                                                    && (curLeg.isEmpty() || DeviceModels.compareSemver(curLeg, finalRes.latestVersion) < 0);
+                                        }
+                                    }
+                                }
+                                refreshDialogState.run();
+                            }
+                        });
+                    }
+                });
+            }
+        };
+
         globalCheckBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -4866,6 +5104,8 @@ public class MainActivity extends Activity {
                 }
                 triggerAppReleaseCheck.run();
                 triggerReleaseCheck.run();
+                legForceNext[0] = true;
+                triggerLegadoReleaseCheck.run();
             }
         });
 
@@ -4889,10 +5129,10 @@ public class MainActivity extends Activity {
                 null,
                 true
         );
-        if (appCheckHolder[0] == null) {
-            triggerAppReleaseCheck.run();
-        }
+        triggerAppReleaseCheck.run();
         triggerReleaseCheck.run();
+        legForceNext[0] = true;
+        triggerLegadoReleaseCheck.run();
     }
 
     private View makeUpdateChecklistRow(
@@ -5301,6 +5541,241 @@ public class MainActivity extends Activity {
                 final int fLatest = latestCnt;
                 final int fSkipped = skipped;
                 final String summary = buildBatchSummary("Box 更新完成", updated, latestCnt, skipped, failed.size());
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        failedTargetsOut.clear();
+                        failedTargetsOut.addAll(failed);
+                        batchRunning[0] = false;
+                        modalCancelable = true;
+                        if (modalOpen && updateSheetSessionSeq == sessionId) {
+                            refreshUi.run();
+                        }
+                        renderHubList();
+                        if (!failed.isEmpty()) {
+                            toastWarn(summary);
+                        } else if (fUpdated + fLatest > 0) {
+                            toastOk(summary);
+                        } else if (fSkipped > 0) {
+                            toast(summary);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void executeInlineOnlineLegadoBatch(
+            final int sessionId,
+            final List<DiscoveredDevice> targets,
+            final SelfUpdateCheckResult preChecked,
+            final boolean[] batchRunning,
+            final Map<String, InlineUpdateRowState> inlineStates,
+            final List<DiscoveredDevice> failedTargetsOut,
+            final Runnable refreshUi
+    ) {
+        batchRunning[0] = true;
+        modalCancelable = false;
+        failedTargetsOut.clear();
+        for (DiscoveredDevice d : targets) {
+            InlineUpdateRowState st = new InlineUpdateRowState();
+            st.badgeText = "等待";
+            st.inProgress = true;
+            inlineStates.put(d.deviceId, st);
+        }
+        refreshUi.run();
+
+        bgExecutor.submit(new Runnable() {
+            @Override
+            public void run() {
+                int updated = 0;
+                int latestCnt = 0;
+                int skipped = 0;
+                final List<DiscoveredDevice> failed = new ArrayList<>();
+
+                SelfUpdateCheckResult check = preChecked;
+                if (check == null || check.downloadUrl.isEmpty()) {
+                    for (DiscoveredDevice dev : targets) {
+                        BoundDevice b = store.findById(dev.deviceId);
+                        String tok = b != null ? b.clientToken : "";
+                        if (dev.requirePin && tok.isEmpty()) continue;
+                        SelfUpdateCheckResult res = KindleBoxApi.checkLegadoRemoteUpdate(dev.ip, dev.port, tok, false);
+                        if (res.ok) {
+                            check = res;
+                            break;
+                        }
+                    }
+                }
+
+                if (check == null || !check.ok || check.downloadUrl.isEmpty()) {
+                    final String err = (check != null && !check.error.isEmpty())
+                            ? check.error
+                            : "无法连接 CNB 下载源，请改用本地安装包更新";
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            for (DiscoveredDevice d : targets) {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "失败";
+                                st.detailText = err;
+                                st.failed = true;
+                                inlineStates.put(d.deviceId, st);
+                                failedTargetsOut.add(d);
+                            }
+                            batchRunning[0] = false;
+                            modalCancelable = true;
+                            if (modalOpen && updateSheetSessionSeq == sessionId) {
+                                refreshUi.run();
+                            }
+                            toastWarn("检查失败：" + err);
+                        }
+                    });
+                    return;
+                }
+
+                final String dlUrl = check.downloadUrl;
+                final String sha = check.expectedSha256;
+                final String targetVer = check.latestVersion;
+
+                for (int i = 0; i < targets.size(); i++) {
+                    final DiscoveredDevice dev = targets.get(i);
+                    BoundDevice b = store.findById(dev.deviceId);
+                    String tok = b != null ? b.clientToken : "";
+
+                    if (dev.requirePin && tok.isEmpty()) {
+                        skipped++;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "未绑定";
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
+                        continue;
+                    }
+                    final String curLeg = dev.legadoVersion != null ? dev.legadoVersion.trim() : "";
+                    final boolean wasUninstalled = curLeg.isEmpty();
+                    if (!targetVer.isEmpty() && !wasUninstalled && DeviceModels.compareSemver(curLeg, targetVer) >= 0) {
+                        latestCnt++;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "已最新";
+                                st.done = true;
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
+                        continue;
+                    }
+
+                    if (dev.legadoRunning) {
+                        if (!autoStopRunningLegado) {
+                            skipped++;
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    InlineUpdateRowState st = new InlineUpdateRowState();
+                                    st.badgeText = "阅读中跳过";
+                                    inlineStates.put(dev.deviceId, st);
+                                    if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                                }
+                            });
+                            continue;
+                        }
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "停止阅读…";
+                                st.inProgress = true;
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
+                        ActionResult stopRes = KindleBoxApi.stopLegado(dev.ip, dev.port, tok);
+                        if (!stopRes.ok) {
+                            failed.add(dev);
+                            final String stopErr = stopRes.error.isEmpty() ? "退出开源阅读失败" : stopRes.error;
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    InlineUpdateRowState st = new InlineUpdateRowState();
+                                    st.badgeText = "失败";
+                                    st.detailText = stopErr;
+                                    st.failed = true;
+                                    inlineStates.put(dev.deviceId, st);
+                                    if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                                }
+                            });
+                            continue;
+                        }
+                        dev.legadoRunning = false;
+                        try {
+                            Thread.sleep(500L);
+                        } catch (InterruptedException ignored) {
+                        }
+                    }
+
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            InlineUpdateRowState st = new InlineUpdateRowState();
+                            st.badgeText = wasUninstalled ? "下载安装中…" : "下载更新中…";
+                            st.inProgress = true;
+                            inlineStates.put(dev.deviceId, st);
+                            if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                        }
+                    });
+
+                    ActionResult res = KindleBoxApi.triggerLegadoRemoteUpdate(dev.ip, dev.port, tok, dlUrl, sha);
+                    if (!res.ok) {
+                        failed.add(dev);
+                        final String err = res.error.isEmpty() ? (wasUninstalled ? "在线安装失败" : "在线更新失败") : res.error;
+                        runOnUiThread(new Runnable() {
+                            @Override
+                            public void run() {
+                                InlineUpdateRowState st = new InlineUpdateRowState();
+                                st.badgeText = "失败";
+                                st.detailText = err;
+                                st.failed = true;
+                                inlineStates.put(dev.deviceId, st);
+                                if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                            }
+                        });
+                        continue;
+                    }
+
+                    if (!targetVer.isEmpty()) {
+                        dev.legadoVersion = targetVer;
+                        synchronized (onlineMap) {
+                            DiscoveredDevice cachedDev = onlineMap.get(dev.deviceId);
+                            if (cachedDev != null) cachedDev.legadoVersion = targetVer;
+                        }
+                        if (store.findById(dev.deviceId) != null) {
+                            store.upsertDiscovered(dev, false);
+                        }
+                    }
+                    updated++;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            InlineUpdateRowState st = new InlineUpdateRowState();
+                            st.badgeText = wasUninstalled ? "已安装" : "已更新";
+                            st.done = true;
+                            inlineStates.put(dev.deviceId, st);
+                            if (modalOpen && updateSheetSessionSeq == sessionId) refreshUi.run();
+                        }
+                    });
+                }
+
+                final int fUpdated = updated;
+                final int fLatest = latestCnt;
+                final int fSkipped = skipped;
+                final String summary = buildBatchSummary("开源阅读更新完成", updated, latestCnt, skipped, failed.size());
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {

@@ -398,6 +398,9 @@ public final class KindleBoxApi {
             if (code >= 200 && code < 300 && obj.optBoolean("ok", true)) {
                 return new ActionResult(true, obj.optString("message", ""), "", false, obj.optString("deviceName", ""));
             }
+            if (code == 404 && "/api/legado/remote-update".equals(path)) {
+                return new ActionResult(false, "", "当前 Kindle 的 LegadoBox 版本暂不支持在线更新开源阅读，请先升级 Box", false);
+            }
             String err = obj.optString("error", "");
             if (err.isEmpty()) err = "操作失败 (" + code + ")";
             return new ActionResult(false, "", err, false);
@@ -684,6 +687,59 @@ public final class KindleBoxApi {
             if (url != null && !url.trim().isEmpty()) body.put("url", url.trim());
             if (sha256 != null && !sha256.trim().isEmpty()) body.put("sha256", sha256.trim());
             return postJsonAction(ip, port, "/api/self-update/remote", clientToken, body, 120000);
+        } catch (Exception e) {
+            return new ActionResult(false, "", e.getMessage(), false);
+        }
+    }
+
+    public static SelfUpdateCheckResult checkLegadoRemoteUpdate(
+            String ip,
+            int port,
+            String clientToken,
+            boolean force
+    ) {
+        if (ip == null || ip.trim().isEmpty()) {
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", "缺少设备 IP");
+        }
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = null;
+        try {
+            String path = force ? "/api/legado/remote-check?force=1" : "/api/legado/remote-check";
+            conn = openConn("http://" + ip.trim() + ":" + p + path, "GET", 3000, 15000, clientToken);
+            int code = conn.getResponseCode();
+            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            JSONObject obj = safeJson(body);
+            if (code == 401) {
+                return new SelfUpdateCheckResult(false, false, true, "", "", "", "", "", obj.optString("error", "需要验证 Kindle 验证码"));
+            }
+            if (code == 404) {
+                return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", "当前 Kindle 的 LegadoBox 版本暂不支持在线更新开源阅读，请先升级 Box 或使用本地包");
+            }
+            if (code >= 200 && code < 300) {
+                return parseSelfUpdateCheck(obj);
+            }
+            String err = obj.optString("error", "");
+            if (err.isEmpty()) err = "检查失败 (" + code + ")";
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", err);
+        } catch (Exception e) {
+            return new SelfUpdateCheckResult(false, false, false, "", "", "", "", "", "无法连接：" + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    public static ActionResult triggerLegadoRemoteUpdate(
+            String ip,
+            int port,
+            String clientToken,
+            String url,
+            String sha256
+    ) {
+        try {
+            JSONObject body = new JSONObject();
+            if (url != null && !url.trim().isEmpty()) body.put("url", url.trim());
+            if (sha256 != null && !sha256.trim().isEmpty()) body.put("sha256", sha256.trim());
+            return postJsonAction(ip, port, "/api/legado/remote-update", clientToken, body, 300000);
         } catch (Exception e) {
             return new ActionResult(false, "", e.getMessage(), false);
         }
