@@ -172,6 +172,7 @@ var (
 	setDeviceLightFn     = platformSetDeviceLight
 	refreshScreenFn      = platformRefreshScreen
 	lockKindleFn         = platformLockKindle
+	turnPageFn           = platformTurnPage
 	enableAirplaneModeFn = platformEnableAirplaneMode
 	cleanupWorkerCacheFn = platformCleanupWorkerCache
 )

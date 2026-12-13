@@ -193,6 +193,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/device/light", a.requireAuth(a.handleDeviceLight))
 	mux.HandleFunc("/api/device/refresh", a.requireAuth(a.handleDeviceRefresh))
 	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
+	mux.HandleFunc("/api/device/turn-page", a.requireAuth(a.handleDeviceTurnPage))
 	mux.HandleFunc("/api/battery/history", a.requireAuth(a.handleBatteryHistory))
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
 	mux.HandleFunc("/api/wallpapers/file", a.requireAuth(a.handleWallpaperFile))
@@ -2218,6 +2219,51 @@ func (a *App) handleDeviceLock(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"message": msg,
+	})
+}
+
+func (a *App) handleDeviceTurnPage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	var req TurnPageRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "请求参数格式无效")
+		return
+	}
+	dir, xRatio, yRatio, err := normalizeTurnPageRatios(req)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if a.isDeviceSleeping() {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"ok":       false,
+			"sleeping": true,
+			"error":    "Kindle 当前处于休眠状态，已忽略翻页",
+		})
+		return
+	}
+
+	a.touchActivity()
+	a.deviceCtrlMu.Lock()
+	defer a.deviceCtrlMu.Unlock()
+
+	if err := turnPageFn(dir, xRatio, yRatio); err != nil {
+		writeLegadoControlError(w, err)
+		return
+	}
+	msg := "已翻至下一页"
+	if dir == "prev" {
+		msg = "已翻至上一页"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"direction": dir,
+		"xRatio":    xRatio,
+		"yRatio":    yRatio,
+		"message":   msg,
 	})
 }
 
