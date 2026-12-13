@@ -235,6 +235,7 @@ func TestReceiptAutoToggleAndModeRestore(t *testing.T) {
 
 	// 1. Starting in manual mode -> enable switches to daemon and remembers prevRunMode=manual & prevWallpaper
 	app := newTestAppNoPin(root, 0, "manual", "Kindle", 15*time.Minute)
+	defer app.triggerShutdown()
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
@@ -356,6 +357,7 @@ func TestReceiptAutoToggleAndModeRestore(t *testing.T) {
 	root2 := t.TempDir()
 	setupTestReceiptFixture(t, root2, now, 2000, 1000, 1200, 3600)
 	appDaemon := newTestAppNoPin(root2, 0, "daemon", "Kindle", 0)
+	defer appDaemon.triggerShutdown()
 	tsDaemon := httptest.NewServer(appDaemon.routes())
 	defer tsDaemon.Close()
 
@@ -389,6 +391,7 @@ func TestReceiptAutoCooldownBookSwitchAndMidnightGuard(t *testing.T) {
 	setupTestReceiptFixture(t, root, baseNow, 2000, 1000, 1800, 3600)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
 		t.Fatalf("save template: %v", err)
 	}
@@ -546,6 +549,7 @@ func TestReceiptProgressNewerThanShelfSwitchAndRawCaches(t *testing.T) {
 	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
 		t.Fatalf("save template: %v", err)
 	}
@@ -596,6 +600,7 @@ func TestReceiptAutoTemplateFontMetadataAndReuse(t *testing.T) {
 	setupTestReceiptFixture(t, root, now, 2000, 1000, 1800, 3600)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
@@ -818,6 +823,7 @@ func TestReceiptAutoMultiStyleNoTemplateHTTP(t *testing.T) {
 	})
 
 	app := newTestAppNoPin(root, 0, "manual", "Kindle", 15*time.Minute)
+	defer app.triggerShutdown()
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
@@ -875,6 +881,7 @@ func TestReceiptAutoCurrentBookOptionsAndCycleNoteHTTP(t *testing.T) {
 	setupTestReceiptFixture(t, root, now, 6000, 2000, 1800, 5400)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
@@ -953,6 +960,7 @@ func TestReceiptAutoStylesAllVariantsRenderGray(t *testing.T) {
 	})
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	fs, err := app.openReceiptFontSetCached()
 	if err != nil {
 		t.Fatalf("openReceiptFontSetCached: %v", err)
@@ -1127,6 +1135,7 @@ func TestReceiptAutoHotCacheAndMemoryPNG(t *testing.T) {
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
@@ -1283,6 +1292,7 @@ func TestReceiptAutoPulseTopModeAPIAndSig(t *testing.T) {
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	if st := app.getReceiptAutoStatus(); st.PulseTopMode != "year" {
 		t.Fatalf("expected default PulseTopMode=year, got %q", st.PulseTopMode)
 	}
@@ -1347,6 +1357,7 @@ func TestPeriodBillTotalsWithExternalDaily(t *testing.T) {
 	// Empty per-book items but external daily present must render cleanly without panicking.
 	root := t.TempDir()
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	fs, err := app.openReceiptFontSetCached()
 	if err != nil {
 		t.Fatalf("openReceiptFontSetCached: %v", err)
@@ -1382,6 +1393,7 @@ func TestReadingCalendarFallbackMultiBookAndUnattributed(t *testing.T) {
 	// 2. Unattributed global-only month (0 books) must render cleanly.
 	root := t.TempDir()
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	fs, err := app.openReceiptFontSetCached()
 	if err != nil {
 		t.Fatalf("openReceiptFontSetCached: %v", err)
@@ -1403,6 +1415,7 @@ func TestReceiptInputWatchSigTracksLedger(t *testing.T) {
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	sig1 := app.receiptInputWatchSig(now)
 
 	if err := saveReadingLedger(root, ReadingLedger{Version: 1, Revision: 2}); err != nil {
@@ -1462,6 +1475,7 @@ func TestReceiptAutoBookSwitchDebounceCoalesces(t *testing.T) {
 	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
 		t.Fatalf("save template: %v", err)
 	}
@@ -1534,6 +1548,7 @@ func TestReceiptAutoExitDebounceAndReenterCancel(t *testing.T) {
 	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
 	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
 		t.Fatalf("save template: %v", err)
 	}

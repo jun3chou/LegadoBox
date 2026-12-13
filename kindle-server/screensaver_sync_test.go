@@ -170,6 +170,7 @@ func TestSystemScreensaverBindMountLifecycleAndConflictGuard(t *testing.T) {
 	}
 
 	app := NewApp(root, 0, "manual", "KT6", time.Minute)
+	t.Cleanup(app.triggerShutdown)
 
 	// 1. Enable via API -> mounts once and creates all 4 slots + marker
 	rec := httptest.NewRecorder()
@@ -299,6 +300,7 @@ func TestSystemScreensaverSkipsRerenderWhenUnchanged(t *testing.T) {
 	}
 
 	app := NewApp(root, 0, "manual", "KT6", time.Minute)
+	t.Cleanup(app.triggerShutdown)
 	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
 		c.SystemScreensaver = &SystemScreensaverConfig{Enabled: true}
 		return nil
@@ -361,6 +363,7 @@ func TestWallpaperBatchUploadSkipsSyncAndPreservesOtherCache(t *testing.T) {
 	}
 
 	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	t.Cleanup(app.triggerShutdown)
 	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
 		c.SystemScreensaver = &SystemScreensaverConfig{Enabled: true}
 		return nil
@@ -452,6 +455,7 @@ func TestSystemScreensaverIncrementalImageCache(t *testing.T) {
 	}
 
 	app := NewApp(root, 0, "manual", "KT6", time.Minute)
+	t.Cleanup(app.triggerShutdown)
 	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
 		c.SystemScreensaver = &SystemScreensaverConfig{Enabled: true}
 		return nil
