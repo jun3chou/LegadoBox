@@ -247,7 +247,7 @@ func (a *App) handleShelfCloudDownload(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	cfg, err := readRawLegadoWebDavConfig(a.root)
+	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -271,7 +271,7 @@ func (a *App) handleShelfCloudDownload(w http.ResponseWriter, r *http.Request) {
 	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
 	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 		"op":        "transfer_webdav_book",
-		"config":    cfg,
+		"config":    cfgPath,
 		"progress":  progressDir,
 		"id":        id,
 		"binding":   refs[0]["binding"],
@@ -319,7 +319,7 @@ func (a *App) handleAndroidBooksDownloadAll(w http.ResponseWriter, r *http.Reque
 		})
 		return
 	}
-	cfg, err := readRawLegadoWebDavConfig(a.root)
+	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -332,7 +332,7 @@ func (a *App) handleAndroidBooksDownloadAll(w http.ResponseWriter, r *http.Reque
 
 	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 		"op":              "download_all_cloud_books",
-		"config":          cfg,
+		"config":          cfgPath,
 		"folder":          folder,
 		"report_progress": false,
 	}, 300*time.Second)
@@ -377,7 +377,7 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	cfg, err := readRawLegadoWebDavConfig(a.root)
+	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -393,7 +393,7 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 	if req.PublishOriginals {
 		opReq = map[string]any{
 			"op":     "publish_webdav_books",
-			"config": cfg,
+			"config": cfgPath,
 		}
 		timeout = 180 * time.Second
 	} else {
@@ -403,7 +403,7 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 		}
 		opReq = map[string]any{
 			"op":         "sync_webdav",
-			"config":     cfg,
+			"config":     cfgPath,
 			"progress":   filepath.Join(a.root, "kindle-legado", "data", "progress"),
 			"background": false,
 			"shelf_data": shelfData,

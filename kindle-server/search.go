@@ -16,10 +16,13 @@ import (
 )
 
 type workerOpError struct {
-	Status int
-	Code   string
-	Msg    string
-	Detail string
+	Status            int
+	Code              string
+	Msg               string
+	Detail            string
+	HTTPStatus        int
+	HTTPMethod        string
+	RetryAfterSeconds int
 }
 
 func (e *workerOpError) Error() string {
@@ -73,10 +76,14 @@ type SearchTocChapter struct {
 }
 
 type workerEnvelope struct {
-	OK      *bool           `json:"ok"`
-	Error   string          `json:"error"`
-	Message string          `json:"message"`
-	Result  json.RawMessage `json:"result"`
+	OK                *bool           `json:"ok"`
+	Error             string          `json:"error"`
+	Message           string          `json:"message"`
+	ErrorCode         string          `json:"errorCode"`
+	HTTPStatus        int             `json:"httpStatus"`
+	HTTPMethod        string          `json:"httpMethod"`
+	RetryAfterSeconds int             `json:"retryAfterSeconds"`
+	Result            json.RawMessage `json:"result"`
 }
 
 func writeWorkerOpError(w http.ResponseWriter, err error) {
@@ -91,6 +98,15 @@ func writeWorkerOpError(w http.ResponseWriter, err error) {
 		}
 		if wErr.Detail != "" {
 			payload["detail"] = wErr.Detail
+		}
+		if wErr.HTTPStatus > 0 {
+			payload["httpStatus"] = wErr.HTTPStatus
+		}
+		if wErr.HTTPMethod != "" {
+			payload["httpMethod"] = wErr.HTTPMethod
+		}
+		if wErr.RetryAfterSeconds > 0 {
+			payload["retryAfterSeconds"] = wErr.RetryAfterSeconds
 		}
 		writeJSON(w, wErr.Status, payload)
 		return
@@ -280,6 +296,62 @@ func humanizeWorkerError(raw string) *workerOpError {
 			Msg:    "WebDAV 服务器地址无效",
 			Detail: msg,
 		}
+	case strings.Contains(low, "webdav_forbidden"):
+		return &workerOpError{
+			Status: http.StatusForbidden,
+			Code:   "webdav_forbidden",
+			Msg:    "WebDAV 拒绝访问，请检查目录权限",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_directory_conflict"):
+		return &workerOpError{
+			Status: http.StatusConflict,
+			Code:   "webdav_directory_conflict",
+			Msg:    "WebDAV 云端目录冲突，请检查同步路径或稍后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_changed"):
+		return &workerOpError{
+			Status: http.StatusConflict,
+			Code:   "webdav_changed",
+			Msg:    "WebDAV 远端数据已被其他设备更新，请重试同步",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_rate_limited"):
+		return &workerOpError{
+			Status: http.StatusTooManyRequests,
+			Code:   "webdav_rate_limited",
+			Msg:    "WebDAV 请求过于频繁，请稍后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_storage_full"):
+		return &workerOpError{
+			Status: http.StatusInsufficientStorage,
+			Code:   "webdav_storage_full",
+			Msg:    "WebDAV 云端存储空间不足",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_timeout"):
+		return &workerOpError{
+			Status: http.StatusGatewayTimeout,
+			Code:   "webdav_timeout",
+			Msg:    "WebDAV 请求超时，请检查网络或稍后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_server_error"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "webdav_server_error",
+			Msg:    "WebDAV 服务器内部错误，请稍后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "webdav_http_error"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "webdav_http_error",
+			Msg:    "WebDAV 请求失败，请检查地址与服务器状态",
+			Detail: msg,
+		}
 	case strings.Contains(low, "book title or author did not match"):
 		return &workerOpError{
 			Status: http.StatusBadGateway,
@@ -356,21 +428,79 @@ func humanizeWorkerError(raw string) *workerOpError {
 	}
 }
 
+func formatWorkerHTTPTag(method string, status int) string {
+	if status <= 0 {
+		return ""
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m != "" {
+		return fmt.Sprintf("（%s HTTP %d）", m, status)
+	}
+	return fmt.Sprintf("（HTTP %d）", status)
+}
+
+func humanizeWorkerEnvelopeError(env workerEnvelope) *workerOpError {
+	rawErr := strings.TrimSpace(env.Error)
+	if rawErr == "" {
+		rawErr = strings.TrimSpace(env.Message)
+	}
+	code := strings.ToUpper(strings.TrimSpace(env.ErrorCode))
+	method := strings.ToUpper(strings.TrimSpace(env.HTTPMethod))
+	httpTag := formatWorkerHTTPTag(method, env.HTTPStatus)
+
+	var wErr *workerOpError
+	switch code {
+	case "WEBDAV_AUTH_FAILED":
+		wErr = &workerOpError{Status: http.StatusUnauthorized, Code: "webdav_auth_failed", Msg: "WebDAV 账号或密码验证失败" + httpTag}
+	case "WEBDAV_FORBIDDEN":
+		wErr = &workerOpError{Status: http.StatusForbidden, Code: "webdav_forbidden", Msg: "WebDAV 拒绝访问，请检查目录权限" + httpTag}
+	case "WEBDAV_DIRECTORY_MISSING":
+		wErr = &workerOpError{Status: http.StatusNotFound, Code: "webdav_directory_missing", Msg: "WebDAV 远端目录尚未建立" + httpTag}
+	case "WEBDAV_DIRECTORY_CONFLICT":
+		wErr = &workerOpError{Status: http.StatusConflict, Code: "webdav_directory_conflict", Msg: "WebDAV 云端目录冲突，请检查同步路径或稍后重试" + httpTag}
+	case "WEBDAV_CHANGED":
+		wErr = &workerOpError{Status: http.StatusConflict, Code: "webdav_changed", Msg: "WebDAV 远端数据已被其他设备更新，请重试同步" + httpTag}
+	case "WEBDAV_RATE_LIMITED":
+		msg := "WebDAV 请求过于频繁"
+		if env.RetryAfterSeconds > 0 {
+			msg = fmt.Sprintf("WebDAV 请求过于频繁，请 %d 秒后重试", env.RetryAfterSeconds)
+		} else {
+			msg += "，请稍后重试"
+		}
+		wErr = &workerOpError{Status: http.StatusTooManyRequests, Code: "webdav_rate_limited", Msg: msg + httpTag}
+	case "WEBDAV_STORAGE_FULL":
+		wErr = &workerOpError{Status: http.StatusInsufficientStorage, Code: "webdav_storage_full", Msg: "WebDAV 云端存储空间不足" + httpTag}
+	case "WEBDAV_TIMEOUT":
+		wErr = &workerOpError{Status: http.StatusGatewayTimeout, Code: "webdav_timeout", Msg: "WebDAV 请求超时，请检查网络或稍后重试" + httpTag}
+	case "WEBDAV_STRONG_ETAG_REQUIRED":
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "webdav_strong_etag_required", Msg: "WebDAV 服务器未返回强 ETag，不满足 0.6.0 安全同步要求" + httpTag}
+	case "WEBDAV_ENDPOINT_INVALID":
+		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "webdav_endpoint_invalid", Msg: "WebDAV 服务器地址无效" + httpTag}
+	case "WEBDAV_SERVER_ERROR":
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "webdav_server_error", Msg: "WebDAV 服务器内部错误，请稍后重试" + httpTag}
+	case "WEBDAV_HTTP_ERROR":
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "webdav_http_error", Msg: "WebDAV 请求失败，请检查地址与服务器状态" + httpTag}
+	default:
+		wErr = humanizeWorkerError(rawErr)
+		if httpTag != "" && !strings.Contains(wErr.Msg, "HTTP ") {
+			wErr.Msg += httpTag
+		}
+	}
+	wErr.Detail = rawErr
+	wErr.HTTPStatus = env.HTTPStatus
+	wErr.HTTPMethod = method
+	wErr.RetryAfterSeconds = env.RetryAfterSeconds
+	return wErr
+}
+
 func runAndDecodeWorkerOp(ctx context.Context, root string, req any, timeout time.Duration) (json.RawMessage, error) {
 	stdoutBytes, stderrBytes, runErr := runWorkerOpFn(ctx, root, req, timeout)
 
 	if line, lineErr := extractLastJSONLine(stdoutBytes); lineErr == nil {
 		var env workerEnvelope
 		if jsonErr := json.Unmarshal([]byte(line), &env); jsonErr == nil {
-			if strings.TrimSpace(env.Error) != "" {
-				return nil, humanizeWorkerError(env.Error)
-			}
-			if env.OK != nil && !*env.OK {
-				errTxt := strings.TrimSpace(env.Message)
-				if errTxt == "" {
-					errTxt = strings.TrimSpace(env.Error)
-				}
-				return nil, humanizeWorkerError(errTxt)
+			if strings.TrimSpace(env.Error) != "" || (env.OK != nil && !*env.OK) {
+				return nil, humanizeWorkerEnvelopeError(env)
 			}
 			if runErr == nil {
 				if len(bytes.TrimSpace(env.Result)) == 0 {

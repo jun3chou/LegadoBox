@@ -13,23 +13,24 @@ import (
 	"time"
 )
 
-func readRawLegadoWebDavConfig(root string) (map[string]any, error) {
-	b, err := os.ReadFile(legadoWebDavConfigPath(root))
+func resolveLegadoWebDavConfigPath(root string) (string, error) {
+	p := legadoWebDavConfigPath(root)
+	b, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, errors.New("请先在「管理 → 设置 → WebDAV」中配置连接信息")
+			return "", errors.New("请先在「管理 → 设置 → WebDAV」中配置连接信息")
 		}
-		return nil, fmt.Errorf("读取 WebDAV 配置失败: %w", err)
+		return "", fmt.Errorf("读取 WebDAV 配置失败: %w", err)
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal(b, &cfg); err != nil || cfg == nil {
-		return nil, errors.New("WebDAV 配置无效，请重新保存")
+		return "", errors.New("WebDAV 配置无效，请重新保存")
 	}
 	u, _ := cfg["url"].(string)
 	if strings.TrimSpace(u) == "" {
-		return nil, errors.New("请先在「管理 → 设置 → WebDAV」中配置连接信息")
+		return "", errors.New("请先在「管理 → 设置 → WebDAV」中配置连接信息")
 	}
-	return cfg, nil
+	return p, nil
 }
 
 func (a *App) handleShelfSetRefreshSkip(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +227,7 @@ func (a *App) handleAndroidBooksList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, err := readRawLegadoWebDavConfig(a.root)
+	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -241,7 +242,7 @@ func (a *App) handleAndroidBooksList(w http.ResponseWriter, r *http.Request) {
 	}
 	reqPayload := map[string]any{
 		"op":     "list_android_books",
-		"config": cfg,
+		"config": cfgPath,
 		"folder": folder,
 		"offset": offset,
 	}
@@ -295,7 +296,7 @@ func (a *App) handleAndroidBooksImport(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	cfg, err := readRawLegadoWebDavConfig(a.root)
+	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -308,7 +309,7 @@ func (a *App) handleAndroidBooksImport(w http.ResponseWriter, r *http.Request) {
 
 	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 		"op":     "import_android_book",
-		"config": cfg,
+		"config": cfgPath,
 		"path":   remotePath,
 	}, 120*time.Second)
 	if err != nil {
@@ -355,7 +356,7 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	cfg, err := readRawLegadoWebDavConfig(a.root)
+	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -378,7 +379,7 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 
 	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 		"op":      "upload_android_book",
-		"config":  cfg,
+		"config":  cfgPath,
 		"id":      id,
 		"binding": refs[0]["binding"],
 	}, 120*time.Second)

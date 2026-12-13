@@ -1502,6 +1502,7 @@ const (
 	qrGuardPIDFile      = "/tmp/legado-box-qr-guard.pid"
 	legadoActiveSession = "/var/local/kindle-legado/runs/active/session"
 	legadoActiveDir     = "/var/local/kindle-legado/runs/active"
+	legadoOwnPending    = "/var/run/kindle-legado-session/pending"
 	legadoSharedPending = "/var/run/weread-session/pending"
 	legadoLaunchLogFile = "/var/local/kindle-legado/launch.log"
 )
@@ -1574,6 +1575,9 @@ func checkKindlePowerActive() error {
 
 func isLegadoSessionPending() bool {
 	if dirExists(legadoActiveDir) {
+		return true
+	}
+	if pathExists(legadoOwnPending) {
 		return true
 	}
 	b, err := os.ReadFile(legadoSharedPending)
@@ -1661,6 +1665,10 @@ func localizeLegadoFailureLine(line string) string {
 		return "开源阅读会话正在启动或恢复中，请稍后再试"
 	case strings.Contains(low, "another reading application is active"):
 		return "检测到其他阅读应用正在运行，请先退出后再打开开源阅读"
+	case strings.Contains(low, "another reading session requires recovery"):
+		return "检测到其他阅读应用有未恢复会话，请先恢复原厂界面后再打开开源阅读"
+	case strings.Contains(low, "cannot read kindle hardware profile"):
+		return "无法读取 Kindle 硬件信息，请重启设备或检查开源阅读安装包"
 	case strings.Contains(low, "usb") && (strings.Contains(low, "export") || strings.Contains(low, "storage") || strings.Contains(low, "cable")):
 		return "Kindle 当前处于 USB 连接存储状态，请断开电脑数据线或安全弹出后再打开"
 	case strings.Contains(low, "missing reading font"):

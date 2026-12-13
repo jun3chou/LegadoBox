@@ -311,6 +311,7 @@ is_running() {
 is_reader_active() {
     [ -d /var/local/kindle-legado/runs/active ] && return 0
     [ -e /var/local/kindle-legado/runs/active/session ] && return 0
+    [ -e /var/run/kindle-legado-session/pending ] && return 0
     [ -e /var/run/weread-session/pending ] && return 0
     if command -v pidof >/dev/null 2>&1; then
         pidof kindle-legado >/dev/null 2>&1 && return 0

@@ -397,6 +397,7 @@ function hydrateUiSnapshot() {
       setSum('dictRowSummary', 'dict');
       setSum('fontsRowSummary', 'fonts');
       setSum('zlibRowSummary', 'zlib');
+      setSum('kmoeRowSummary', 'kmoe');
       setSum('sourcesRowSummary', 'sources');
       setSum('readingImportRowSummary', 'readingImport');
       const riChip = document.getElementById('readingImportMatchChip');
@@ -646,6 +647,7 @@ function loadTabData(idx) {
     if (!S.sources.length && !S.sourcesLoading) loadSources(false);
     if (typeof loadDictionary === 'function') loadDictionary(false);
     if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
+    if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
   }
 }
 let _bootRaf1 = 0;
@@ -7245,10 +7247,6 @@ async function saveWebdavConfig() {
     toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDav配置', 'warn');
     return;
   }
-  if (isLegadoLocked()) {
-    toast('开源阅读正在运行，请先退出后再修改 WebDav配置', 'warn');
-    return;
-  }
   const passInp = document.getElementById('davCfgPass');
   const passVal = passInp?.value || '';
   const keepPassword = !!(passInp && passInp.dataset.unchanged === '1' && passVal === DAV_PASS_MASK);
@@ -7356,6 +7354,7 @@ function setMgmtTab(name, idx) {
     if (typeof loadDictionary === 'function') loadDictionary(false);
     if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
     if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
+    if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
   }
 }
 
