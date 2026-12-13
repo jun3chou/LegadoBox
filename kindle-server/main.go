@@ -530,7 +530,7 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 	if includeDisk {
 		freeBytes, totalBytes, _ = platformDiskUsage(a.root)
 	}
-	tel := platformTelemetry()
+	tel := platformPeerTelemetry()
 	now := time.Now()
 	todayStr := now.Format("20060102")
 

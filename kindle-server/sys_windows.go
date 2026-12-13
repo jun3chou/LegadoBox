@@ -74,6 +74,10 @@ func platformBatteryTelemetry() SystemTelemetry {
 	}
 }
 
+func platformPeerTelemetry() SystemTelemetry {
+	return platformTelemetry()
+}
+
 func platformTelemetry() SystemTelemetry {
 	return SystemTelemetry{
 		Model:            "Kindle Paperwhite 5 (本地预览)",
