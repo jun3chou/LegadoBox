@@ -636,6 +636,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <span id="zlibQuotaPillText">未配置</span>
                 </button>
               </div>
+              <div id="kmoeSearchActions" style="display:none;gap:8px;align-items:center">
+                <button type="button" class="zlib-quota-pill" id="kmoeQuotaPill" title="点击配置 Kmoe 漫画" onclick="openKmoeModal()">
+                  <span class="zlib-quota-dot"></span>
+                  <span id="kmoeQuotaPillText">未配置</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -661,6 +667,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
                   </button>
                   <div class="csel-menu" id="zlibExtSelMenu"></div>
+                </div>
+                <div class="csel zlib-ext-sel" id="kmoeFormatSel" style="display:none">
+                  <button type="button" class="csel-btn" id="kmoeFormatSelBtn" title="默认漫画格式" onclick="toggleCSelect('kmoeFormatSel', event)">
+                    <span class="csel-label" id="kmoeFormatSelLabel">EPUB</span>
+                    <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                  </button>
+                  <div class="csel-menu" id="kmoeFormatSelMenu"></div>
                 </div>
                 <button type="button" class="btn btn-sm bs-go-btn is-icon" id="discoverSearchGoBtn" title="搜索" aria-label="搜索" onclick="onDiscoverSearchGo()">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -728,6 +741,48 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
                 <div class="bs-more-wrap" id="zlibMoreWrap" style="display:none">
                   <button type="button" class="btn btn-soft btn-sm" id="zlibMoreBtn" onclick="loadNextZlibPage()">加载更多</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="bsKmoePane" class="zlib-switch-pane">
+              <div class="bs-empty-box zlib-empty-box" id="kmoeEmptyBox" style="display:none">
+                <div class="zlib-empty-icon">
+                  <svg class="ic" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+                </div>
+                <div class="zlib-empty-title">尚未配置 Kmoe 漫画</div>
+                <div class="zlib-empty-sub">添加镜像地址并登录账号后，可搜中文单行本漫画并一键入库</div>
+                <button type="button" class="btn btn-sm" onclick="openKmoeModal()">前往配置</button>
+              </div>
+
+              <div id="kmoeReadyBox" style="display:none">
+                <div class="zlib-task-bar" id="kmoeActiveTaskBar" style="display:none">
+                  <div class="zlib-task-top">
+                    <div class="zlib-task-info">
+                      <span class="zlib-task-title" id="kmoeTaskTitle"></span>
+                      <span class="zlib-task-meta" id="kmoeTaskMeta"></span>
+                    </div>
+                    <div class="kmoe-task-acts">
+                      <button type="button" class="btn btn-soft btn-xs zlib-task-cancel" id="kmoeTaskCancelBtn" onclick="cancelKmoeDownload()">取消</button>
+                      <button type="button" class="btn btn-soft btn-xs" id="kmoeTaskRetryBtn" style="display:none" onclick="retryFailedKmoeItems()">重试失败</button>
+                      <button type="button" class="mini-btn" id="kmoeTaskCloseBtn" title="关闭" style="display:none" onclick="dismissKmoeFailedBar()">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="bar zlib-task-prog" id="kmoeTaskProg"><i id="kmoeTaskProgFill"></i></div>
+                </div>
+
+                <div class="bs-status-box" id="kmoeStatusBox" style="display:none">
+                  <div class="bs-status-top">
+                    <span class="bs-status-text" id="kmoeStatusText"></span>
+                  </div>
+                </div>
+
+                <div class="bs-result-list" id="kmoeResultList"></div>
+
+                <div class="bs-more-wrap" id="kmoeMoreWrap" style="display:none">
+                  <button type="button" class="btn btn-soft btn-sm" id="kmoeMoreBtn" onclick="loadNextKmoePage()">加载更多</button>
                 </div>
               </div>
             </div>
@@ -932,6 +987,17 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </span>
                 <span class="settings-row-r">
                   <span class="settings-val" id="zlibRowSummary">未配置</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
+
+              <button type="button" class="settings-row is-clickable" id="kmoeSettingRow" onclick="openKmoeModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg></span>
+                  <span class="settings-label">Kmoe 漫画</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="settings-val" id="kmoeRowSummary">未配置</span>
                   <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
               </button>
@@ -2566,6 +2632,183 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
+<!-- Kmoe Config Modal -->
+<div class="modal-backdrop" id="kmoeModal" onclick="if(event.target===this)closeKmoeModal()">
+  <div class="modal-card settings-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <h3 class="modal-title fm-preview-title">Kmoe 漫画配置</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeKmoeModal()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <div class="settings-modal-body stack" style="gap:10px">
+      <div class="sync-box">
+        <div class="dav-sub-title">账号状态</div>
+        <div class="zlib-account-card" id="kmoeLoggedInCard" style="display:none">
+          <div class="zlib-account-meta">
+            <div class="zlib-account-name" id="kmoeModalAccount">-</div>
+            <div class="zlib-account-quota" id="kmoeModalQuota">-</div>
+          </div>
+          <button type="button" class="btn btn-soft btn-xs" onclick="logoutKmoe()">退出</button>
+        </div>
+
+        <div id="kmoeLoggedOutCard">
+          <div class="seg seg-2 zlib-auth-seg" id="kmoeAuthSeg">
+            <div class="seg-ind" id="kmoeAuthInd"></div>
+            <button type="button" class="active" onclick="switchKmoeAuthMode('password')">账号密码</button>
+            <button type="button" onclick="switchKmoeAuthMode('cookie')">Cookie 导入</button>
+          </div>
+          <div id="kmoeAuthPwdFields" class="zlib-auth-pane is-active">
+            <div class="dav-field">
+              <label for="kmoeEmailInput">邮箱</label>
+              <input class="sync-input" id="kmoeEmailInput" type="email" autocomplete="username" placeholder="name@example.com">
+            </div>
+            <div class="dav-field">
+              <label for="kmoePasswordInput">密码</label>
+              <input class="sync-input" id="kmoePasswordInput" type="password" autocomplete="current-password" placeholder="仅用于换取会话凭证">
+            </div>
+          </div>
+          <div id="kmoeAuthCookieFields" class="zlib-auth-pane">
+            <div class="dav-field">
+              <label for="kmoeCookieInput">Cookie</label>
+              <textarea class="sync-input zlib-cookie-ta" id="kmoeCookieInput" rows="2" placeholder="粘贴浏览器 Cookie 或 Netscape 格式"></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sync-box">
+        <div class="zlib-sec-head">
+          <div class="dav-sub-title" style="margin:0">镜像地址</div>
+          <button type="button" class="btn btn-soft btn-xs" id="kmoeProbeBtn" onclick="probeKmoeDomainsUI()">测活</button>
+        </div>
+        <div class="zlib-domain-rows" id="kmoeDomainRows"></div>
+        <button type="button" class="zlib-add-domain-btn" id="kmoeAddDomainBtn" onclick="addKmoeDomainRow()">
+          <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <span>添加备用镜像（最多 3 个）</span>
+        </button>
+      </div>
+
+      <div class="sync-box">
+        <button type="button" class="ri-collapse-toggle" onclick="toggleKmoeAdvanced()">
+          <span>高级与网络</span>
+          <svg class="ic ic-xs zlib-adv-arrow" id="kmoeAdvArrow" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+        <div class="zlib-collapse" id="kmoeAdvCollapse">
+          <div class="zlib-collapse-inner">
+            <div class="dav-field" style="margin-top:8px">
+              <label for="kmoeProxyInput">局域网代理（可选）</label>
+              <input class="sync-input" id="kmoeProxyInput" type="text" placeholder="http://192.168.1.10:7890">
+            </div>
+            <div class="dav-toggle-row" style="margin-top:8px">
+              <span>搜书结果显示封面</span>
+              <button class="switch" id="kmoeCoverSwitch" type="button" role="switch" aria-checked="false" onclick="toggleKmoeCoverSwitch()"></button>
+            </div>
+            <div class="dav-toggle-row" id="kmoeVipLineRow" style="margin-top:8px;display:none">
+              <span>优先使用 VIP 线路</span>
+              <button class="switch" id="kmoeVipSwitch" type="button" role="switch" aria-checked="false" onclick="toggleKmoeVipSwitch()"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-actions" style="margin-top:12px">
+      <button class="btn btn-soft" type="button" onclick="closeKmoeModal()">取消</button>
+      <button class="btn" id="kmoeSaveBtn" type="button" onclick="saveKmoeModal()">保存设置</button>
+    </div>
+  </div>
+</div>
+
+<!-- Kmoe Comic Volumes Modal -->
+<div class="modal-backdrop" id="kmoeComicModal" onclick="if(event.target===this)closeKmoeComicModal()">
+  <div class="modal-card settings-modal-card kmoe-comic-card">
+    <div class="fm-preview-head" style="margin-bottom:8px">
+      <h3 class="modal-title fm-preview-title" id="kmoeComicModalTitle">漫画分卷</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeKmoeComicModal()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <div class="kmoe-comic-head" id="kmoeComicMeta"></div>
+    <div class="kmoe-comic-desc" id="kmoeComicDesc" style="display:none" onclick="toggleKmoeComicDesc()">
+      <div class="kmoe-comic-desc-bar">
+        <span class="kmoe-comic-desc-label">作品简介</span>
+        <span class="kmoe-comic-desc-toggle" id="kmoeComicDescToggle">展开 ▾</span>
+      </div>
+      <div class="kmoe-comic-desc-text" id="kmoeComicDescText"></div>
+    </div>
+
+    <div class="kmoe-comic-toolbar">
+      <div class="kmoe-type-pills" id="kmoeTypePills"></div>
+      <div class="seg seg-2 kmoe-fmt-seg" id="kmoeModalFmtSeg">
+        <div class="seg-ind" id="kmoeModalFmtInd"></div>
+        <button type="button" class="active" onclick="setKmoeModalFormat('epub')">EPUB</button>
+        <button type="button" onclick="setKmoeModalFormat('mobi')">MOBI</button>
+      </div>
+    </div>
+    <div class="kmoe-mobi-hint" id="kmoeMobiHint" style="display:none">MOBI 将直接存入 Kindle 原生书库（documents/Kmoe），不限体积，不进开源阅读</div>
+
+    <div class="settings-modal-body kmoe-vol-body" id="kmoeVolList"></div>
+
+    <div class="kmoe-comic-footer" id="kmoeComicFooter" style="display:none">
+      <div class="kmoe-footer-left">
+        <label class="kmoe-sel-all">
+          <input type="checkbox" class="kmoe-vol-check" id="kmoeSelAllBox" onchange="toggleKmoeSelectAll(this.checked)">
+          <span id="kmoeSelCountLabel">全选</span>
+        </label>
+        <span class="kmoe-sel-budget" id="kmoeSelBudget" style="display:none"></span>
+        <button type="button" class="kmoe-mini-link" id="kmoeSelUnreadBtn" onclick="selectUnreadKmoeVols()">选未下</button>
+      </div>
+      <button type="button" class="btn btn-sm" id="kmoeBatchDlBtn" onclick="downloadSelectedKmoeVols()">下载所选</button>
+    </div>
+  </div>
+</div>
+
+<!-- Kmoe >32MB Size / Quota Warning Modal -->
+<div class="modal-backdrop" id="kmoeWarnModal" onclick="if(event.target===this)closeKmoeWarnModal()">
+  <div class="modal-card" style="max-width:380px">
+    <div class="fm-preview-head" style="margin-bottom:8px">
+      <h3 class="modal-title fm-preview-title" id="kmoeWarnTitle">体积提醒</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeKmoeWarnModal()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="kmoe-warn-body" id="kmoeWarnBody"></div>
+    <div class="modal-actions" id="kmoeWarnActions" style="margin-top:12px"></div>
+  </div>
+</div>
+
+<!-- Kmoe Cover Zoom Modal -->
+<div class="modal-backdrop kmoe-cover-modal" id="kmoeCoverModal" onclick="if(event.target===this)closeKmoeCoverModal()">
+  <div class="kmoe-cover-stage">
+    <img id="kmoeCoverPreviewImg" class="kmoe-cover-full" alt="">
+    <div class="kmoe-cover-bar">
+      <span class="kmoe-cover-title" id="kmoeCoverPreviewTitle"></span>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeKmoeCoverModal()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Kmoe Followed Comics Modal -->
+<div class="modal-backdrop" id="kmoeFollowedModal" onclick="if(event.target===this)closeKmoeFollowedModal()">
+  <div class="modal-card settings-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:8px">
+      <h3 class="modal-title fm-preview-title">订阅收藏</h3>
+      <div class="zlib-modal-head-acts">
+        <button type="button" class="zlib-text-btn" id="kmoeFollowRefreshBtn" onclick="loadKmoeFollowed(true)">刷新</button>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeKmoeFollowedModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="settings-modal-body" id="kmoeFollowedList"></div>
+  </div>
+</div>
+
 <!-- Battery Trend Modal -->
 <div class="modal-backdrop" id="batteryTrendModal" onclick="if(event.target===this)closeModal('batteryTrendModal')">
   <div class="modal-card settings-modal-card" style="max-width:480px">
@@ -2632,6 +2875,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <script src="/assets/files.js"></script>
 <script src="/assets/book-search.js"></script>
 <script src="/assets/zlib.js"></script>
+<script src="/assets/kmoe.js"></script>
 <script src="/assets/legado040.js"></script>
 <script src="/assets/dictionary.js"></script>
 </body>

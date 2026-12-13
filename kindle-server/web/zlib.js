@@ -9,7 +9,10 @@ function loadZlibSearchHistory() {
 }
 
 const ZL = {
-  engine: (localStorage.getItem('kd_search_engine') === 'zlib') ? 'zlib' : 'custom',
+  engine: (() => {
+    const saved = localStorage.getItem('kd_search_engine');
+    return (saved === 'zlib' || saved === 'kmoe') ? saved : 'custom';
+  })(),
   statusLoaded: false,
   configured: false,
   loggedIn: false,
@@ -76,6 +79,7 @@ function initSearchEngineSelect() {
   const opts = [
     { value: 'custom', label: '我的书源' },
     { value: 'zlib', label: 'Z-Library' },
+    { value: 'kmoe', label: 'Kmoe 漫画' },
   ];
   setCSelectOptions('searchEngineSel', opts, ZL.engine, (val) => {
     switchSearchEngine(val);
@@ -95,35 +99,59 @@ function syncZlibSearchButton() {
 
 function syncSearchEngineUI() {
   const isZlib = ZL.engine === 'zlib';
+  const isKmoe = ZL.engine === 'kmoe';
+  const isCustom = !isZlib && !isKmoe;
   if (typeof setCSelectValue === 'function') {
     setCSelectValue('searchEngineSel', ZL.engine);
   } else {
     const lbl = document.getElementById('searchEngineSelLabel');
-    if (lbl) lbl.textContent = isZlib ? 'Z-Library' : '我的书源';
+    if (lbl) lbl.textContent = isZlib ? 'Z-Library' : (isKmoe ? 'Kmoe 漫画' : '我的书源');
   }
 
   const customPane = document.getElementById('bsCustomPane');
   const zlibPane = document.getElementById('bsZlibPane');
-  if (customPane) customPane.classList.toggle('is-active', !isZlib);
+  const kmoePane = document.getElementById('bsKmoePane');
+  if (customPane) customPane.classList.toggle('is-active', isCustom);
   if (zlibPane) zlibPane.classList.toggle('is-active', isZlib);
+  if (kmoePane) kmoePane.classList.toggle('is-active', isKmoe);
 
   const customActs = document.getElementById('bookSearchActions');
   const zlibActs = document.getElementById('zlibSearchActions');
-  if (customActs) customActs.style.display = !isZlib ? 'flex' : 'none';
+  const kmoeActs = document.getElementById('kmoeSearchActions');
+  if (customActs) customActs.style.display = isCustom ? 'flex' : 'none';
   if (zlibActs) zlibActs.style.display = isZlib ? 'flex' : 'none';
+  if (kmoeActs) kmoeActs.style.display = isKmoe ? 'flex' : 'none';
 
   renderZlibEntryState();
+  if (typeof renderKmoeEntryState === 'function') renderKmoeEntryState();
   if (typeof syncDiscoverUnifiedBar === 'function') syncDiscoverUnifiedBar();
 }
 
 function switchSearchEngine(engine) {
-  const next = engine === 'zlib' ? 'zlib' : 'custom';
+  const prev = ZL.engine;
+  const next = engine === 'zlib' ? 'zlib' : (engine === 'kmoe' ? 'kmoe' : 'custom');
   ZL.engine = next;
   try { localStorage.setItem('kd_search_engine', next); } catch (_) {}
+  if (next !== prev) {
+    const inp = document.getElementById('discoverQueryInput');
+    if (inp) {
+      let nextVal = '';
+      if (next === 'zlib') nextVal = ZL.searched ? (ZL.query || '') : '';
+      else if (next === 'kmoe') nextVal = (typeof KM !== 'undefined' && KM.searched) ? (KM.query || '') : '';
+      else nextVal = (typeof BS !== 'undefined' && BS.searched) ? (BS.query || '') : '';
+      inp.value = nextVal;
+      if (typeof onDiscoverQueryInput === 'function') onDiscoverQueryInput();
+    }
+  }
   syncSearchEngineUI();
   if (next === 'zlib') {
     loadZlibStatus(false);
     if (!ZL.searched && ZL.configured) renderZlibEmptyHome();
+  } else if (next === 'kmoe') {
+    if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
+    if (typeof KM !== 'undefined' && !KM.searched && KM.configured && typeof renderKmoeEmptyHome === 'function') {
+      renderKmoeEmptyHome();
+    }
   } else {
     if (typeof loadSearchSources === 'function') loadSearchSources(false);
     if (typeof BS !== 'undefined' && !BS.searched && typeof renderBookSearchIdle === 'function') {

@@ -119,6 +119,11 @@ type App struct {
 	zlibTask       *ZLibDownloadTask
 	zlibTaskCancel context.CancelFunc
 
+	kmoeMu         sync.Mutex
+	kmoeTaskMu     sync.Mutex
+	kmoeTask       *KmoeDownloadTask
+	kmoeTaskCancel context.CancelFunc
+
 	sysScreensaverMu      sync.Mutex
 	sysScreensaverTimerMu sync.Mutex
 	sysScreensaverTimer   *time.Timer

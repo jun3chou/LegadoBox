@@ -82,6 +82,10 @@ function clearDiscoverSearchHistory() {
     ZL.history = [];
     if (!ZL.searched && typeof renderZlibEmptyHome === 'function') renderZlibEmptyHome();
   }
+  if (typeof KM !== 'undefined') {
+    KM.history = [];
+    if (!KM.searched && typeof renderKmoeEmptyHome === 'function') renderKmoeEmptyHome();
+  }
   if (!BS.searched) renderBookSearchIdle();
 }
 
@@ -93,6 +97,8 @@ function pickDiscoverHistory(idx) {
   onDiscoverQueryInput();
   if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
     if (typeof startZlibSearch === 'function') startZlibSearch(1, false);
+  } else if (typeof ZL !== 'undefined' && ZL.engine === 'kmoe') {
+    if (typeof startKmoeSearch === 'function') startKmoeSearch(1, false);
   } else {
     startBookSearch({ appendNextPage: false });
   }
@@ -256,17 +262,25 @@ function syncDiscoverUnifiedBar() {
   const inp = document.getElementById('discoverQueryInput');
   const scopeEl = document.getElementById('bookSearchScope');
   const extEl = document.getElementById('zlibExtSel');
-  const isZlib = typeof ZL !== 'undefined' && ZL.engine === 'zlib';
+  const kmoeFmtEl = document.getElementById('kmoeFormatSel');
+  const engine = typeof ZL !== 'undefined' ? ZL.engine : 'custom';
+  const isZlib = engine === 'zlib';
+  const isKmoe = engine === 'kmoe';
+  const isCustom = !isZlib && !isKmoe;
   if (bar) {
-    bar.style.display = (!isZlib || (typeof ZL !== 'undefined' && ZL.configured)) ? 'flex' : 'none';
+    const showBar = isCustom || (isZlib && typeof ZL !== 'undefined' && ZL.configured) || (isKmoe && typeof KM !== 'undefined' && KM.configured);
+    bar.style.display = showBar ? 'flex' : 'none';
   }
-  if (scopeEl) scopeEl.style.display = isZlib ? 'none' : '';
+  if (scopeEl) scopeEl.style.display = isCustom ? '' : 'none';
   if (extEl) extEl.style.display = isZlib ? '' : 'none';
+  if (kmoeFmtEl) kmoeFmtEl.style.display = isKmoe ? '' : 'none';
   if (inp) {
-    inp.placeholder = isZlib ? '书名、作者、ISBN' : '书名、作者或书籍链接';
+    inp.placeholder = isZlib ? '书名、作者、ISBN' : (isKmoe ? '漫画名、作者' : '书名、作者或书籍链接');
   }
   if (isZlib) {
     if (typeof syncZlibSearchButton === 'function') syncZlibSearchButton();
+  } else if (isKmoe) {
+    if (typeof syncKmoeSearchButton === 'function') syncKmoeSearchButton();
   } else {
     syncBookSearchButton();
   }
@@ -277,7 +291,8 @@ function enterDiscoverSearchView() {
   syncBookSearchRunningState();
   if (typeof syncSearchEngineUI === 'function') syncSearchEngineUI();
   if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
-  if (typeof ZL === 'undefined' || ZL.engine !== 'zlib') {
+  if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
+  if (typeof ZL === 'undefined' || (ZL.engine !== 'zlib' && ZL.engine !== 'kmoe')) {
     loadSearchSources(false);
   }
 }
@@ -298,7 +313,7 @@ function syncBookSearchRunningState() {
 }
 
 function syncBookSearchButton() {
-  if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') return;
+  if (typeof ZL !== 'undefined' && (ZL.engine === 'zlib' || ZL.engine === 'kmoe')) return;
   const btn = document.getElementById('discoverSearchGoBtn');
   if (!btn) return;
   if (BS.running) {
@@ -326,19 +341,31 @@ function clearDiscoverQueryInput() {
   inp.value = '';
   onDiscoverQueryInput();
   if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
+    ZL.query = '';
     if (ZL.searched) {
       ZL.searched = false;
       ZL.books = [];
       if (typeof setZlibStatusBanner === 'function') setZlibStatusBanner('', false);
       if (typeof renderZlibResults === 'function') renderZlibResults();
     }
-  } else if (BS.searched) {
-    BS.searched = false;
-    BS.results = [];
-    BS.errorMsg = '';
-    renderBookSearchResults();
-    renderBookSearchStatus('');
-    renderBookSearchMore();
+  } else if (typeof ZL !== 'undefined' && ZL.engine === 'kmoe') {
+    if (typeof KM !== 'undefined') KM.query = '';
+    if (typeof KM !== 'undefined' && KM.searched) {
+      KM.searched = false;
+      KM.books = [];
+      if (typeof setKmoeStatusBanner === 'function') setKmoeStatusBanner('', false);
+      if (typeof renderKmoeResults === 'function') renderKmoeResults();
+    }
+  } else {
+    BS.query = '';
+    if (BS.searched) {
+      BS.searched = false;
+      BS.results = [];
+      BS.errorMsg = '';
+      renderBookSearchResults();
+      renderBookSearchStatus('');
+      renderBookSearchMore();
+    }
   }
   inp.focus();
 }
@@ -347,6 +374,8 @@ function onDiscoverSearchGo() {
   if (!S.online) return;
   if (typeof ZL !== 'undefined' && ZL.engine === 'zlib') {
     if (typeof startZlibSearch === 'function') startZlibSearch(1, false);
+  } else if (typeof ZL !== 'undefined' && ZL.engine === 'kmoe') {
+    if (typeof startKmoeSearch === 'function') startKmoeSearch(1, false);
   } else {
     onBookSearchBtnClick();
   }
