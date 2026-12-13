@@ -216,7 +216,9 @@ public final class UsbMtpWriter {
                 session.putFile(storageId, parentHandle, fileName, pe.data);
                 if ("legado-box/bin/legado-box".equals(pe.relativePath)
                         || "legado-box/start.sh".equals(pe.relativePath)
-                        || "documents/LegadoBox.sh".equals(pe.relativePath)) {
+                        || "documents/LegadoBox.sh".equals(pe.relativePath)
+                        || "extensions/legado-box/config.xml".equals(pe.relativePath)
+                        || "extensions/legado-box/menu.json".equals(pe.relativePath)) {
                     writtenHashes.put(pe.relativePath, pe.data);
                 }
                 doneFiles++;
@@ -234,6 +236,8 @@ public final class UsbMtpWriter {
             verifyMtpFile(session, storageId, rootParent, "legado-box/bin/legado-box", writtenHashes.get("legado-box/bin/legado-box"));
             verifyMtpFile(session, storageId, rootParent, "legado-box/start.sh", writtenHashes.get("legado-box/start.sh"));
             verifyMtpFile(session, storageId, rootParent, "documents/LegadoBox.sh", writtenHashes.get("documents/LegadoBox.sh"));
+            verifyMtpFile(session, storageId, rootParent, "extensions/legado-box/config.xml", writtenHashes.get("extensions/legado-box/config.xml"));
+            verifyMtpFile(session, storageId, rootParent, "extensions/legado-box/menu.json", writtenHashes.get("extensions/legado-box/menu.json"));
 
             session.closeSession();
             if (cb != null) cb.onProgress(100, "写入完成");

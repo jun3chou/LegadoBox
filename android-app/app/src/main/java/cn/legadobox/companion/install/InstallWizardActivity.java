@@ -140,6 +140,8 @@ public final class InstallWizardActivity extends Activity {
     private String usbProgressText = "正在准备工具箱…";
     private boolean pendingAutoMtpAfterPerm = false;
     private boolean usbReceiverRegistered = false;
+    private boolean lastUsbUsedSaf = false;
+    private String usbLastError = "";
 
     // KOReader SSH state
     private KrStage krStage = KrStage.GUIDE;
@@ -497,6 +499,7 @@ public final class InstallWizardActivity extends Activity {
             stopKtermServer();
         } else if (target == Screen.USB) {
             usbStage = UsbStage.WAIT;
+            usbLastError = "";
             refreshUsbDetection(false);
         } else if (target == Screen.KOREADER) {
             krStage = KrStage.GUIDE;
@@ -955,6 +958,9 @@ public final class InstallWizardActivity extends Activity {
 
         LinearLayout card = makeCard();
         if (usbStage == UsbStage.WAIT) {
+            if (!usbLastError.isEmpty()) {
+                card.addView(buildUsbErrorBox(usbLastError), marginBottomLp(12));
+            }
             TextView t = makeTitle("请用数据线把 Kindle 连到手机");
             card.addView(t, marginBottomLp(8));
 
@@ -985,6 +991,9 @@ public final class InstallWizardActivity extends Activity {
             });
             card.addView(safAlt);
         } else if (usbStage == UsbStage.READY) {
+            if (!usbLastError.isEmpty()) {
+                card.addView(buildUsbErrorBox(usbLastError), marginBottomLp(12));
+            }
             boolean isMtp = detectedUsb != null && detectedUsb.mode == KindleUsbMode.MTP;
             LinearLayout top = new LinearLayout(this);
             top.setOrientation(LinearLayout.HORIZONTAL);
@@ -998,7 +1007,10 @@ public final class InstallWizardActivity extends Activity {
             card.addView(top, marginBottomLp(14));
 
             card.addView(makeTitle("Kindle 已连上手机"), marginBottomLp(4));
-            card.addView(makeMuted("会自动记住这台手机，装完后点开就能免扫码进入。"), marginBottomLp(16));
+            String readySub = isMtp
+                    ? "会自动记住这台手机，装完后点开就能免扫码进入。"
+                    : "请在打开的文件窗口中，点左上角菜单切到 Kindle 磁盘根目录（能看到 documents 文件夹的那一层），再点「使用此文件夹」。";
+            card.addView(makeMuted(readySub), marginBottomLp(16));
 
             card.addView(makePrimaryButton(isMtp ? "一键安装到 Kindle" : "选择 Kindle 文件夹并安装", new View.OnClickListener() {
                 @Override
@@ -1034,10 +1046,16 @@ public final class InstallWizardActivity extends Activity {
         } else {
             card.addView(makeBadge("✓ 安装完成", isDarkTheme ? 0x2922C55E : 0x1C16A34A, cOk), marginBottomLp(10));
             card.addView(makeTitle("已保存这台手机的免密凭证"), marginBottomLp(12));
-            card.addView(buildNumberedBox(new String[]{
-                    "先拔掉数据线，让 Kindle 回到正常使用状态。",
-                    "在 Kindle 书库里找到并点开「LegadoBox 工具箱」。"
-            }), marginBottomLp(14));
+            String[] doneSteps = lastUsbUsedSaf
+                    ? new String[]{
+                            "先在手机下拉通知栏点「弹出 / 卸载」Kindle U 盘，等提示安全移除后再拔数据线，避免文件未落盘。",
+                            "在 Kindle 书库找到并点开「开源阅读工具箱」（未装 Scriptlets 可从 KUAL → LegadoBox 启动）。"
+                    }
+                    : new String[]{
+                            "先拔掉数据线，让 Kindle 回到正常使用状态。",
+                            "在 Kindle 书库找到并点开「开源阅读工具箱」（也可从 KUAL → LegadoBox 启动）。"
+                    };
+            card.addView(buildNumberedBox(doneSteps), marginBottomLp(14));
             TextView waitTv = makeMuted("● 正在等 Kindle 启动，启动后自动连上…");
             waitTv.setTextColor(cOk);
             card.addView(waitTv, marginBottomLp(12));
@@ -1049,6 +1067,23 @@ public final class InstallWizardActivity extends Activity {
             }));
         }
         bodyColumn.addView(card);
+    }
+
+    private View buildUsbErrorBox(String msg) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int bg = Color.parseColor(isDarkTheme ? "#2B181A" : "#FEF2F2");
+        int border = Color.parseColor(isDarkTheme ? "#7F1D1D" : "#FECACA");
+        int fg = Color.parseColor(isDarkTheme ? "#FCA5A5" : "#B91C1C");
+        box.setBackground(makeRoundedBg(bg, border, dp(14)));
+        box.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView tv = new TextView(this);
+        tv.setText(msg);
+        tv.setTextColor(fg);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        tv.setLineSpacing(dp(2), 1f);
+        box.addView(tv);
+        return box;
     }
 
     private void requestUsbPermissionOrInstall(UsbDevice dev) {
@@ -1077,6 +1112,8 @@ public final class InstallWizardActivity extends Activity {
     }
 
     private void runUsbMtpInstall() {
+        lastUsbUsedSaf = false;
+        usbLastError = "";
         usbStage = UsbStage.INSTALLING;
         usbProgressPct = 6;
         usbProgressText = "正在准备安装包…";
@@ -1119,10 +1156,14 @@ public final class InstallWizardActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            String msg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                                    ? e.getMessage().trim()
+                                    : "写入失败，请重试";
+                            usbLastError = msg;
                             usbStage = UsbStage.READY;
                             refreshUsbDetection(false);
                             renderScreen();
-                            showToast(e.getMessage(), "err");
+                            showToast(msg, "err");
                         }
                     });
                 }
@@ -1131,6 +1172,8 @@ public final class InstallWizardActivity extends Activity {
     }
 
     private void runSafInstall(final Uri treeUri) {
+        lastUsbUsedSaf = true;
+        usbLastError = "";
         usbStage = UsbStage.INSTALLING;
         usbProgressPct = 8;
         usbProgressText = "正在准备安装包…";
@@ -1172,10 +1215,14 @@ public final class InstallWizardActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            String msg = (e.getMessage() != null && !e.getMessage().trim().isEmpty())
+                                    ? e.getMessage().trim()
+                                    : "写入失败，请重试";
+                            usbLastError = msg;
                             usbStage = UsbStage.WAIT;
                             refreshUsbDetection(false);
                             renderScreen();
-                            showToast(e.getMessage(), "err");
+                            showToast(msg, "err");
                         }
                     });
                 }
@@ -1674,7 +1721,7 @@ public final class InstallWizardActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            showToast("还没搜到它，请先在 Kindle 点开「LegadoBox 工具箱」", "warn");
+                            showToast("还没搜到它，请先在 Kindle 点开「开源阅读工具箱」或从 KUAL 启动", "warn");
                         }
                     });
                 }
@@ -1751,7 +1798,7 @@ public final class InstallWizardActivity extends Activity {
         modalSheet.addView(makeMuted("如果手头既没有能连手机的数据线，Kindle 里也没有终端或 KOReader，只需用电脑传一次："), marginBottomLp(12));
         modalSheet.addView(buildNumberedBox(new String[]{
                 "把工具箱安装包发到电脑，解压后把里面的文件夹直接拖进 Kindle 根目录。",
-                "拔掉数据线，在 Kindle 书库点开「LegadoBox 工具箱」，手机就能自动搜到它了。"
+                "先安全弹出再拔掉数据线，在 Kindle 书库点开「开源阅读工具箱」（或在 KUAL 中启动），手机就能自动搜到它了。"
         }), marginBottomLp(14));
 
         modalSheet.addView(makePrimaryButton("把安装包发给电脑 / 微信", new View.OnClickListener() {
@@ -2098,7 +2145,7 @@ public final class InstallWizardActivity extends Activity {
                         }
                     }
                 };
-                toastPill.postDelayed(toastHideTask, "err".equals(type) ? 3500L : 2100L);
+                toastPill.postDelayed(toastHideTask, "err".equals(type) ? 4500L : 2100L);
             }
         });
     }

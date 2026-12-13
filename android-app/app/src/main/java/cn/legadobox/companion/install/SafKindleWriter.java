@@ -4,20 +4,90 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import cn.legadobox.companion.install.InstallPackageManager.PackageEntry;
 import cn.legadobox.companion.install.InstallPackageManager.PreseedTrust;
 import cn.legadobox.companion.install.InstallPackageManager.ProgressCallback;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 public final class SafKindleWriter {
+    private static final Set<String> KINDLE_ROOT_MARKERS = new HashSet<>(Arrays.asList(
+            "documents", "extensions", "system", "legado-box",
+            "fonts", "audible", "koreader", "mrpackages", "voice"
+    ));
+
     private SafKindleWriter() {}
+
+    /**
+     * Validates that the user selected a Kindle root directory rather than phone internal storage
+     * or a Kindle subdirectory. Returns null if valid, or a user-facing error message.
+     */
+    public static String validateKindleRootSelection(
+            String authority,
+            String rootDocId,
+            Collection<String> topLevelChildNames
+    ) {
+        if (rootDocId == null || rootDocId.trim().isEmpty()) {
+            return "无法访问所选文件夹";
+        }
+        String docId = rootDocId.trim();
+        String lowDocId = docId.toLowerCase(Locale.ROOT);
+        String lowAuth = authority != null ? authority.toLowerCase(Locale.ROOT) : "";
+
+        if (lowDocId.equals("primary")
+                || lowDocId.startsWith("primary:")
+                || lowDocId.equals("home")
+                || lowDocId.startsWith("home:")
+                || lowAuth.contains("downloads")) {
+            return "你选成了手机本地文件夹，请在左上角菜单切换到 Kindle 磁盘根目录后再点「使用此文件夹」";
+        }
+
+        int colon = docId.indexOf(':');
+        if (colon >= 0) {
+            String subPath = docId.substring(colon + 1).trim();
+            while (subPath.startsWith("/")) subPath = subPath.substring(1);
+            while (subPath.endsWith("/")) subPath = subPath.substring(0, subPath.length() - 1);
+            if (!subPath.isEmpty()) {
+                int lastSlash = subPath.lastIndexOf('/');
+                String lastSeg = lastSlash >= 0 ? subPath.substring(lastSlash + 1) : subPath;
+                String lowLast = lastSeg.toLowerCase(Locale.ROOT);
+                if (KINDLE_ROOT_MARKERS.contains(lowLast)) {
+                    return "你选进了 Kindle 里的「" + lastSeg + "」子文件夹，请退回上一级选择 Kindle 根目录";
+                }
+                if ("com.android.externalstorage.documents".equals(lowAuth)) {
+                    return "请选择 Kindle 磁盘最外层根目录，不要点进子文件夹";
+                }
+            }
+        }
+
+        boolean hasMarker = false;
+        if (topLevelChildNames != null) {
+            for (String child : topLevelChildNames) {
+                if (child != null && KINDLE_ROOT_MARKERS.contains(child.trim().toLowerCase(Locale.ROOT))) {
+                    hasMarker = true;
+                    break;
+                }
+            }
+        }
+        if (!hasMarker) {
+            return "所选目录不像 Kindle 根目录（未看到 documents 等目录），请切到 Kindle 磁盘最外层再重试";
+        }
+        return null;
+    }
 
     private static final class DocEntry {
         final String docId;
@@ -48,6 +118,12 @@ public final class SafKindleWriter {
         }
 
         if (cb != null) cb.onProgress(32, "正在检查 Kindle 目录…");
+        List<String> topNames = listChildNames(cr, treeUri, rootDocId);
+        String rootErr = validateKindleRootSelection(treeUri.getAuthority(), rootDocId, topNames);
+        if (rootErr != null) {
+            throw new IOException(rootErr);
+        }
+
         Map<String, String> dirCache = new HashMap<>();
         dirCache.put("", rootDocId);
 
@@ -86,7 +162,9 @@ public final class SafKindleWriter {
             writeOrReplaceFile(cr, treeUri, parentDocId, fileName, guessMimeType(fileName), pe.data);
             if ("legado-box/bin/legado-box".equals(pe.relativePath)
                     || "legado-box/start.sh".equals(pe.relativePath)
-                    || "documents/LegadoBox.sh".equals(pe.relativePath)) {
+                    || "documents/LegadoBox.sh".equals(pe.relativePath)
+                    || "extensions/legado-box/config.xml".equals(pe.relativePath)
+                    || "extensions/legado-box/menu.json".equals(pe.relativePath)) {
                 criticalVerify.put(pe.relativePath, pe.data);
             }
             doneFiles++;
@@ -173,13 +251,47 @@ public final class SafKindleWriter {
         if (fileUri == null) {
             throw new IOException("无法写入文件: " + fileName);
         }
-        try (OutputStream os = cr.openOutputStream(fileUri, "wt")) {
-            if (os == null) {
-                throw new IOException("无法打开写入流: " + fileName);
+        boolean syncedViaPfd = false;
+        try (ParcelFileDescriptor pfd = cr.openFileDescriptor(fileUri, "wt")) {
+            if (pfd != null) {
+                try (FileOutputStream fos = new FileOutputStream(pfd.getFileDescriptor())) {
+                    fos.write(data);
+                    fos.flush();
+                    try {
+                        pfd.getFileDescriptor().sync();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                syncedViaPfd = true;
             }
-            os.write(data);
-            os.flush();
+        } catch (UnsupportedOperationException | SecurityException ignored) {
         }
+        if (!syncedViaPfd) {
+            try (OutputStream os = cr.openOutputStream(fileUri, "wt")) {
+                if (os == null) {
+                    throw new IOException("无法打开写入流: " + fileName);
+                }
+                os.write(data);
+                os.flush();
+            }
+        }
+    }
+
+    private static List<String> listChildNames(ContentResolver cr, Uri treeUri, String parentDocId) {
+        List<String> names = new ArrayList<>();
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] proj = new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME};
+        try (Cursor cursor = cr.query(childrenUri, proj, null, null, null)) {
+            if (cursor == null) return names;
+            while (cursor.moveToNext()) {
+                String name = cursor.getString(0);
+                if (name != null) {
+                    names.add(name);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return names;
     }
 
     private static String findChildDocId(ContentResolver cr, Uri treeUri, String parentDocId, String targetName) {

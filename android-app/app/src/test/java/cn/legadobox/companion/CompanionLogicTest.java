@@ -14,6 +14,7 @@ import cn.legadobox.companion.install.InstallPackageManager.PackageEntry;
 import cn.legadobox.companion.install.InstallPackageManager.PreseedTrust;
 import cn.legadobox.companion.install.KindleInstallStageView;
 import cn.legadobox.companion.install.LanInstallHttpServer;
+import cn.legadobox.companion.install.SafKindleWriter;
 import cn.legadobox.companion.install.UsbMtpWriter;
 import cn.legadobox.companion.model.DeviceModels;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
@@ -1075,5 +1076,60 @@ public class CompanionLogicTest {
         assertEquals(0f, Kindle3DInspectView.computeDepthFade(0f), 1e-4f);
         assertEquals(1f, Kindle3DInspectView.computeDepthFade(1f), 1e-4f);
         assertTrue(Kindle3DInspectView.computeDepthFade(0.14f) > 0f && Kindle3DInspectView.computeDepthFade(0.14f) < 1f);
+    }
+
+    @Test
+    public void testSafKindleRootValidation() {
+        List<String> kindleRootChildren = Arrays.asList("documents", "system", "extensions");
+
+        // 1. Phone internal storage / Downloads must be rejected
+        String errPrimaryRoot = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "primary:", kindleRootChildren);
+        assertNotNull(errPrimaryRoot);
+        assertTrue(errPrimaryRoot.contains("手机本地"));
+
+        String errPrimaryDownload = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "primary:Download", Arrays.asList("a.epub"));
+        assertNotNull(errPrimaryDownload);
+        assertTrue(errPrimaryDownload.contains("手机本地"));
+
+        String errHome = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "home:", Collections.<String>emptyList());
+        assertNotNull(errHome);
+        assertTrue(errHome.contains("手机本地"));
+
+        String errDownloadsAuth = SafKindleWriter.validateKindleRootSelection(
+                "com.android.providers.downloads.documents", "downloads", kindleRootChildren);
+        assertNotNull(errDownloadsAuth);
+        assertTrue(errDownloadsAuth.contains("手机本地"));
+
+        // 2. Kindle subdirectories must be rejected
+        String errDocumentsSub = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "1234-5678:documents", Arrays.asList("Book.azw3"));
+        assertNotNull(errDocumentsSub);
+        assertTrue(errDocumentsSub.contains("documents"));
+
+        String errExtensionsSub = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "1234-5678:extensions", Arrays.asList("KUAL"));
+        assertNotNull(errExtensionsSub);
+        assertTrue(errExtensionsSub.contains("extensions"));
+
+        String errOtherSub = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "1234-5678:SomeFolder", kindleRootChildren);
+        assertNotNull(errOtherSub);
+
+        // 3. Non-Kindle external drive without Kindle markers must be rejected
+        String errNonKindle = SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "1234-5678:", Arrays.asList("DCIM", "Music"));
+        assertNotNull(errNonKindle);
+        assertTrue(errNonKindle.contains("Kindle 根目录"));
+
+        // 4. Valid Kindle Mass Storage root must be accepted
+        assertNull(SafKindleWriter.validateKindleRootSelection(
+                "com.android.externalstorage.documents", "1234-5678:", kindleRootChildren));
+
+        // 5. Valid MTP DocumentsProvider root must be accepted
+        assertNull(SafKindleWriter.validateKindleRootSelection(
+                "com.android.mtp.documents", "1_2", Arrays.asList("documents", "audible")));
     }
 }
