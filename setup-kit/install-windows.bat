@@ -1,7 +1,7 @@
 @echo off
 setlocal
 chcp 65001 >nul
-title LegadoBox v4.1.3 - Windows 一键安装
+title LegadoBox v4.2.0 - Windows 一键安装
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install-windows.ps1" %*
 set "EXIT_CODE=%ERRORLEVEL%"
 echo.
