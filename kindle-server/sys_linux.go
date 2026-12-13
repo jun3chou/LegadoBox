@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -2247,4 +2248,214 @@ func platformDeferSuspend(ms int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_ = exec.CommandContext(ctx, "lipc-set-prop", "com.lab126.powerd", "deferSuspend", strconv.Itoa(ms)).Run()
+}
+
+type linuxInputAbsInfo struct {
+	Value      int32
+	Minimum    int32
+	Maximum    int32
+	Fuzz       int32
+	Flat       int32
+	Resolution int32
+}
+
+type linuxTouchDeviceInfo struct {
+	DevPath     string
+	Proto       TouchProtocol
+	HasMTSlot   bool
+	HasSingleXY bool
+	Range       TouchCoordRange
+}
+
+var (
+	touchInjectorMu  sync.Mutex
+	cachedTouchDev   *linuxTouchDeviceInfo
+	touchTrackingSeq atomic.Int32
+)
+
+func queryLinuxInputAbsInfo(fd int, absCode uint16) (linuxInputAbsInfo, bool) {
+	var info linuxInputAbsInfo
+	const eviocgabsBase = uintptr(0x80184540)
+	req := eviocgabsBase + uintptr(absCode)
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(unsafe.Pointer(&info)))
+	if errno != 0 {
+		return linuxInputAbsInfo{}, false
+	}
+	return info, true
+}
+
+func discoverLinuxTouchDevice() (*linuxTouchDeviceInfo, error) {
+	entries, err := os.ReadDir("/sys/class/input")
+	if err != nil {
+		return nil, &legadoControlError{Status: http.StatusNotImplemented, Msg: fmt.Sprintf("读取输入设备列表失败: %v", err)}
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, "event") {
+			continue
+		}
+		base := filepath.Join("/sys/class/input", name, "device", "capabilities")
+		evBytes, err1 := os.ReadFile(filepath.Join(base, "ev"))
+		absBytes, err2 := os.ReadFile(filepath.Join(base, "abs"))
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		evHex := string(evBytes)
+		absHex := string(absBytes)
+		if !isTouchCapabilities(evHex, absHex) {
+			continue
+		}
+		devPath := filepath.Join("/dev/input", name)
+		fd, openErr := syscall.Open(devPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+		if openErr != nil {
+			fd, openErr = syscall.Open(devPath, syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
+		}
+		if openErr != nil {
+			continue
+		}
+
+		hasMTXY := hasSysfsBit(absHex, int(linuxAbsMTPositionXCode)) && hasSysfsBit(absHex, linuxAbsMTPositionYBt)
+		hasTracking := hasSysfsBit(absHex, linuxAbsMTTrackingBit)
+		hasSlot := hasSysfsBit(absHex, linuxAbsMTSlotBit)
+		hasSingleXY := hasSysfsBit(absHex, linuxAbsXBit) && hasSysfsBit(absHex, linuxAbsYBit)
+
+		proto := touchProtoSingle
+		if hasMTXY && (hasTracking || hasSlot) {
+			proto = touchProtoMTB
+		} else if hasMTXY {
+			proto = touchProtoMTA
+		}
+
+		var coordRange TouchCoordRange
+		var gotX, gotY bool
+		if proto == touchProtoMTB || proto == touchProtoMTA {
+			if xi, ok := queryLinuxInputAbsInfo(fd, linuxAbsMTPositionXCode); ok && xi.Maximum > xi.Minimum {
+				coordRange.MinX, coordRange.MaxX = xi.Minimum, xi.Maximum
+				gotX = true
+			}
+			if yi, ok := queryLinuxInputAbsInfo(fd, linuxAbsMTPositionYCode); ok && yi.Maximum > yi.Minimum {
+				coordRange.MinY, coordRange.MaxY = yi.Minimum, yi.Maximum
+				gotY = true
+			}
+		}
+		if !gotX {
+			if xi, ok := queryLinuxInputAbsInfo(fd, linuxAbsXCode); ok && xi.Maximum > xi.Minimum {
+				coordRange.MinX, coordRange.MaxX = xi.Minimum, xi.Maximum
+				gotX = true
+			}
+		}
+		if !gotY {
+			if yi, ok := queryLinuxInputAbsInfo(fd, linuxAbsYCode); ok && yi.Maximum > yi.Minimum {
+				coordRange.MinY, coordRange.MaxY = yi.Minimum, yi.Maximum
+				gotY = true
+			}
+		}
+		_ = syscall.Close(fd)
+
+		if !gotX || !gotY {
+			if w, h, ok := detectFramebufferScreenSize(); ok && w > 0 && h > 0 {
+				if !gotX {
+					coordRange.MinX, coordRange.MaxX = 0, int32(w-1)
+				}
+				if !gotY {
+					coordRange.MinY, coordRange.MaxY = 0, int32(h-1)
+				}
+			} else {
+				if !gotX {
+					coordRange.MinX, coordRange.MaxX = 0, 1071
+				}
+				if !gotY {
+					coordRange.MinY, coordRange.MaxY = 0, 1447
+				}
+			}
+		}
+
+		return &linuxTouchDeviceInfo{
+			DevPath:     devPath,
+			Proto:       proto,
+			HasMTSlot:   hasSlot,
+			HasSingleXY: hasSingleXY,
+			Range:       coordRange,
+		}, nil
+	}
+	return nil, &legadoControlError{Status: http.StatusNotImplemented, Msg: "未找到可用的 Kindle 触控输入设备"}
+}
+
+func writeAllBytesFD(fd int, data []byte) error {
+	for off := 0; off < len(data); {
+		n, err := syscall.Write(fd, data[off:])
+		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		off += n
+	}
+	return nil
+}
+
+func injectTouchTapOnce(dev *linuxTouchDeviceInfo, xRatio, yRatio float64) error {
+	fd, err := syscall.Open(dev.DevPath, syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+
+	absX, absY := computeTouchAbsCoord(xRatio, yRatio, dev.Range)
+	seq := touchTrackingSeq.Add(1)
+	if seq <= 0 || seq > 65000 {
+		touchTrackingSeq.Store(1)
+		seq = 1
+	}
+
+	downEvents, upEvents := buildTouchTapFrames(dev.Proto, dev.HasMTSlot, dev.HasSingleXY, absX, absY, seq)
+	ptrSize := int(unsafe.Sizeof(uintptr(0)))
+
+	nowDown := time.Now()
+	downBuf := encodeLinuxInputEvents(downEvents, ptrSize, nowDown.Unix(), int64(nowDown.Nanosecond()/1000))
+	if err := writeAllBytesFD(fd, downBuf); err != nil {
+		return err
+	}
+
+	time.Sleep(35 * time.Millisecond)
+
+	nowUp := time.Now()
+	upBuf := encodeLinuxInputEvents(upEvents, ptrSize, nowUp.Unix(), int64(nowUp.Nanosecond()/1000))
+	return writeAllBytesFD(fd, upBuf)
+}
+
+func platformTurnPage(_ string, xRatio, yRatio float64) error {
+	touchInjectorMu.Lock()
+	dev := cachedTouchDev
+	touchInjectorMu.Unlock()
+
+	if dev == nil {
+		found, err := discoverLinuxTouchDevice()
+		if err != nil {
+			return err
+		}
+		touchInjectorMu.Lock()
+		cachedTouchDev = found
+		dev = found
+		touchInjectorMu.Unlock()
+	}
+
+	if err := injectTouchTapOnce(dev, xRatio, yRatio); err != nil {
+		found, discErr := discoverLinuxTouchDevice()
+		if discErr != nil {
+			return &legadoControlError{Status: http.StatusInternalServerError, Msg: fmt.Sprintf("触控事件写入失败: %v", err)}
+		}
+		touchInjectorMu.Lock()
+		cachedTouchDev = found
+		dev = found
+		touchInjectorMu.Unlock()
+		if retryErr := injectTouchTapOnce(dev, xRatio, yRatio); retryErr != nil {
+			return &legadoControlError{Status: http.StatusInternalServerError, Msg: fmt.Sprintf("触控事件写入失败: %v", retryErr)}
+		}
+	}
+	return nil
 }

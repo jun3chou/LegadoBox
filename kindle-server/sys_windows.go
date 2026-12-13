@@ -225,6 +225,11 @@ func platformLockKindle() (string, error) {
 	return "本地预览：已模拟发送锁屏休眠指令", nil
 }
 
+func platformTurnPage(direction string, xRatio, yRatio float64) error {
+	log.Printf("Windows preview: skipping turn-page direction=%s x=%.2f y=%.2f", direction, xRatio, yRatio)
+	return nil
+}
+
 func platformEnableAirplaneMode() error {
 	log.Printf("Windows preview: skipping airplane mode")
 	return nil
