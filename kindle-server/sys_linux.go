@@ -39,10 +39,20 @@ func platformDiskUsage(path string) (uint64, uint64, error) {
 	return free, total, nil
 }
 
+const legadoMissCacheTTL = 1500 * time.Millisecond
+
 var (
 	legadoPIDMu     sync.Mutex
 	legadoCachedPID int
+	legadoMissAt    time.Time
+	legadoScanMu    sync.Mutex
 )
+
+func invalidateLegadoRunningCache() {
+	legadoPIDMu.Lock()
+	legadoMissAt = time.Time{}
+	legadoPIDMu.Unlock()
+}
 
 func checkProcPIDIsLegado(pidStr string) bool {
 	var comm string
@@ -69,17 +79,10 @@ func maybeLegadoComm(comm string) bool {
 	}
 }
 
-func platformIsLegadoRunning() bool {
-	legadoPIDMu.Lock()
-	cached := legadoCachedPID
-	legadoPIDMu.Unlock()
-	if cached > 0 && checkProcPIDIsLegado(strconv.Itoa(cached)) {
-		return true
-	}
-
+func scanProcForLegadoPID() int {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return false
+		return 0
 	}
 	for _, ent := range entries {
 		if !ent.IsDir() {
@@ -106,20 +109,50 @@ func platformIsLegadoRunning() bool {
 		exe, _ := os.Readlink(filepath.Join("/proc", name, "exe"))
 		if isLegadoProcess(comm, cmd, exe) {
 			if pid, convErr := strconv.Atoi(name); convErr == nil && pid > 0 {
-				legadoPIDMu.Lock()
-				legadoCachedPID = pid
-				legadoPIDMu.Unlock()
+				return pid
 			}
-			return true
 		}
 	}
-	if cached > 0 {
-		legadoPIDMu.Lock()
-		if legadoCachedPID == cached {
-			legadoCachedPID = 0
-		}
+	return 0
+}
+
+func platformIsLegadoRunning() bool {
+	legadoPIDMu.Lock()
+	cached := legadoCachedPID
+	missAt := legadoMissAt
+	legadoPIDMu.Unlock()
+	if cached > 0 && checkProcPIDIsLegado(strconv.Itoa(cached)) {
+		return true
+	}
+	if cached == 0 && !missAt.IsZero() && time.Since(missAt) < legadoMissCacheTTL {
+		return false
+	}
+
+	legadoScanMu.Lock()
+	defer legadoScanMu.Unlock()
+
+	legadoPIDMu.Lock()
+	cached = legadoCachedPID
+	missAt = legadoMissAt
+	legadoPIDMu.Unlock()
+	if cached > 0 && checkProcPIDIsLegado(strconv.Itoa(cached)) {
+		return true
+	}
+	if cached == 0 && !missAt.IsZero() && time.Since(missAt) < legadoMissCacheTTL {
+		return false
+	}
+
+	pid := scanProcForLegadoPID()
+	legadoPIDMu.Lock()
+	if pid > 0 {
+		legadoCachedPID = pid
+		legadoMissAt = time.Time{}
 		legadoPIDMu.Unlock()
+		return true
 	}
+	legadoCachedPID = 0
+	legadoMissAt = time.Now()
+	legadoPIDMu.Unlock()
 	return false
 }
 
@@ -288,6 +321,27 @@ func platformTelemetry() SystemTelemetry {
 
 	readBatteryTelemetry(&t)
 	readWifiTelemetry(&t)
+	return t
+}
+
+// platformPeerTelemetry returns lightweight device telemetry for discovery/sync probes
+// without spawning external Wi-Fi commands (iwgetid/wpa_cli) or reading extra /proc files.
+func platformPeerTelemetry() SystemTelemetry {
+	st := getStaticTelemetry()
+	t := SystemTelemetry{
+		Model:            st.Model,
+		ModelFamily:      st.ModelFamily,
+		ModelCode:        st.ModelCode,
+		Hardware:         st.Hardware,
+		Firmware:         st.Firmware,
+		Kernel:           st.Kernel,
+		Screen:           st.Screen,
+		BatteryLevel:     -1,
+		Frontlight:       -1,
+		FrontlightWarmth: -1,
+		IP:               platformWlanIP(),
+	}
+	readBatteryTelemetry(&t)
 	return t
 }
 
@@ -1719,6 +1773,7 @@ func platformStartLegado(root string) (string, error) {
 	if !fileExists(startSh) {
 		return "", &legadoControlError{Status: http.StatusNotFound, Msg: "未找到开源阅读启动脚本，请确认已安装开源阅读"}
 	}
+	invalidateLegadoRunningCache()
 	if isLegadoRunningFn() {
 		return "开源阅读已在运行", nil
 	}
@@ -1751,6 +1806,7 @@ func platformStartLegado(root string) (string, error) {
 	deadline := time.Now().Add(10 * time.Second)
 	var waitDone bool
 	for time.Now().Before(deadline) {
+		invalidateLegadoRunningCache()
 		if isLegadoRunningFn() {
 			return "开源阅读已打开", nil
 		}
@@ -1758,6 +1814,7 @@ func platformStartLegado(root string) (string, error) {
 			select {
 			case werr := <-waitCh:
 				waitDone = true
+				invalidateLegadoRunningCache()
 				if werr != nil && !isLegadoRunningFn() {
 					hint := readLegadoLaunchFailureHint(outBuf.String())
 					if hint == "" {
@@ -1782,6 +1839,7 @@ func platformStartLegado(root string) (string, error) {
 }
 
 func platformStopLegado(_ string) (string, error) {
+	invalidateLegadoRunningCache()
 	if !isLegadoRunningFn() && !isLegadoSessionPending() {
 		return "开源阅读未在运行", nil
 	}
