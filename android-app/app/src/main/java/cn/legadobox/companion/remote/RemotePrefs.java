@@ -2,6 +2,7 @@ package cn.legadobox.companion.remote;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
 import cn.legadobox.companion.remote.RemoteModels.DeviceTapConfig;
 import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
 import java.util.ArrayList;
@@ -15,6 +16,8 @@ public final class RemotePrefs {
     private static final String KEY_HAPTIC_ENABLED = "haptic_enabled";
     private static final String KEY_BG_ENGINE = "bg_engine";
     private static final String KEY_BG_ACTIVE = "bg_active";
+    private static final String KEY_IDLE_STOP_MIN = "idle_stop_min";
+    private static final String KEY_LAST_ACTIVITY_ELAPSED = "last_activity_elapsed_ms";
     private static final String KEY_ACTIVE_DEVICE_ID = "active_device_id";
     private static final String KEY_DEVICE_SNAPSHOT = "device_snapshot_v1";
     private static final String PREFIX_TAP_CFG = "tap_cfg_";
@@ -60,6 +63,27 @@ public final class RemotePrefs {
 
     public static synchronized void setBgActive(Context ctx, boolean active) {
         prefs(ctx).edit().putBoolean(KEY_BG_ACTIVE, active).apply();
+    }
+
+    public static synchronized int getIdleStopMinutes(Context ctx) {
+        int v = prefs(ctx).getInt(KEY_IDLE_STOP_MIN, 30);
+        if (v == 0 || v == 15 || v == 30 || v == 60) {
+            return v;
+        }
+        return 30;
+    }
+
+    public static synchronized void setIdleStopMinutes(Context ctx, int minutes) {
+        int norm = (minutes == 0 || minutes == 15 || minutes == 30 || minutes == 60) ? minutes : 30;
+        prefs(ctx).edit().putInt(KEY_IDLE_STOP_MIN, norm).apply();
+    }
+
+    public static synchronized void recordActivityNow(Context ctx) {
+        prefs(ctx).edit().putLong(KEY_LAST_ACTIVITY_ELAPSED, SystemClock.elapsedRealtime()).apply();
+    }
+
+    public static synchronized long getLastActivityElapsedMs(Context ctx) {
+        return prefs(ctx).getLong(KEY_LAST_ACTIVITY_ELAPSED, 0L);
     }
 
     public static synchronized String getActiveDeviceId(Context ctx) {

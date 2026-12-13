@@ -20,6 +20,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.transition.AutoTransition;
+import android.transition.TransitionManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -95,6 +97,9 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
     private TextView prevKeyBadge;
     private TextView nextKeyBadge;
+    private LinearLayout bgStatusBar;
+    private View bgStatusDot;
+    private TextView bgStatusSubTv;
 
     private FrameLayout cloakOverlay;
     private LinearLayout cloakDriftBox;
@@ -209,7 +214,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             exitCloakMode(true);
             return;
         }
-        super.onBackPressed();
+        handleAttemptClose();
     }
 
     @Override
@@ -357,7 +362,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                finish();
+                handleAttemptClose();
             }
         });
         topBar.addView(closeBtn, new LinearLayout.LayoutParams(dp(40), dp(40)));
@@ -437,12 +442,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             @Override
             public void onClick(View v) {
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                    RemoteVolumeService.stop(RemoteTurnActivity.this);
-                    bindAllState();
-                } else {
-                    showSettingsSheet();
-                }
+                showSettingsSheet();
             }
         });
         statusRow.addView(statusRightTv);
@@ -469,6 +469,13 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         LinearLayout.LayoutParams cardsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         mainColumn.addView(cardsCol, cardsLp);
+
+        // 4. Independent Bottom Running Status Bar (hidden when lockscreen mode is OFF)
+        bgStatusBar = buildBottomRunningBar();
+        LinearLayout.LayoutParams bgBarLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bgBarLp.topMargin = dp(12);
+        mainColumn.addView(bgStatusBar, bgBarLp);
 
         rootLayout.addView(mainColumn, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -933,20 +940,31 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         }
 
         boolean bgOn = RemotePrefs.isBgActive(this);
+        String engine = RemotePrefs.getBgEngine(this);
         if (bgOn) {
-            statusRightTv.setText("锁屏盲按 · 退出 ✕");
+            statusRightTv.setText(RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "锁屏盲按 · 无障碍" : "锁屏盲按 · 媒体");
             statusRightTv.setTextColor(cOk);
-            statusRightTv.setTypeface(Typeface.DEFAULT_BOLD);
-            statusRightTv.setPadding(dp(10), dp(4), dp(10), dp(4));
-            int fillCol = isDarkTheme ? 0x2622C55E : 0x1A16A34A;
-            int strokeCol = isDarkTheme ? 0x5522C55E : 0x4416A34A;
-            statusRightTv.setBackground(makeRippleRoundedBg(fillCol, strokeCol, cRipple, dp(99)));
         } else {
             statusRightTv.setText(sessionTurnCount > 0 ? ("已翻 " + sessionTurnCount + " 页") : "实时直连");
             statusRightTv.setTextColor(cMuted);
-            statusRightTv.setTypeface(Typeface.MONOSPACE);
-            statusRightTv.setPadding(dp(8), dp(4), dp(4), dp(4));
-            statusRightTv.setBackground(null);
+        }
+
+        if (bgStatusBar != null) {
+            int wantVis = bgOn ? View.VISIBLE : View.GONE;
+            if (bgStatusBar.getVisibility() != wantVis) {
+                if (mainColumn != null && mainColumn.isLaidOut()) {
+                    AutoTransition tr = new AutoTransition();
+                    tr.setDuration(200L);
+                    TransitionManager.beginDelayedTransition(mainColumn, tr);
+                }
+                bgStatusBar.setVisibility(wantVis);
+            }
+            if (bgOn && bgStatusSubTv != null) {
+                String modeLabel = RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "无障碍模式" : "媒体通道";
+                int idleMin = RemotePrefs.getIdleStopMinutes(this);
+                String idleStr = idleMin > 0 ? (idleMin + "分钟空闲自动停") : "手动停止";
+                bgStatusSubTv.setText(modeLabel + " · " + idleStr);
+            }
         }
 
         boolean volDownIsNext = RemotePrefs.isVolDownIsNext(this);
@@ -956,6 +974,157 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         if (cloakActive) {
             bindCloakInfo();
         }
+    }
+
+    private LinearLayout buildBottomRunningBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(14), dp(11), dp(12), dp(11));
+        bar.setBackground(makeRoundedCardBg(cCard, cBorder, dp(18)));
+        bar.setElevation(dp(1));
+        bar.setVisibility(View.GONE);
+
+        bgStatusDot = new View(this);
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(cOk);
+        bgStatusDot.setBackground(d);
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+        dLp.setMarginEnd(dp(10));
+        bar.addView(bgStatusDot, dLp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        TextView titleTv = new TextView(this);
+        titleTv.setText("后台锁屏盲按运行中");
+        titleTv.setTextColor(cInk);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        textCol.addView(titleTv);
+
+        bgStatusSubTv = new TextView(this);
+        bgStatusSubTv.setTextColor(cMuted);
+        bgStatusSubTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        bgStatusSubTv.setSingleLine(true);
+        bgStatusSubTv.setEllipsize(TextUtils.TruncateAt.END);
+        textCol.addView(bgStatusSubTv);
+
+        bar.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int dangerInk = isDarkTheme ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
+        int dangerBg = isDarkTheme ? 0x26EF4444 : 0x14DC2626;
+        int dangerStroke = isDarkTheme ? 0x55F87171 : 0x38DC2626;
+        TextView stopBtn = new TextView(this);
+        stopBtn.setText("停止");
+        stopBtn.setTextColor(dangerInk);
+        stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        stopBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        stopBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
+        stopBtn.setBackground(makeRippleRoundedBg(dangerBg, dangerStroke, cRipple, dp(99)));
+        stopBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                RemoteVolumeService.stop(RemoteTurnActivity.this);
+                bindAllState();
+            }
+        });
+        bar.addView(stopBtn);
+        return bar;
+    }
+
+    private void handleAttemptClose() {
+        if (!RemotePrefs.isBgActive(this)) {
+            finish();
+            return;
+        }
+        showExitConfirmSheet();
+    }
+
+    private void showExitConfirmSheet() {
+        LinearLayout sheet = buildBottomSheetContainer();
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText("后台锁屏盲按正在运行");
+        titleTv.setTextColor(cInk);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setPadding(dp(4), dp(4), dp(4), dp(10));
+        sheet.addView(titleTv);
+
+        LinearLayout infoCard = makeSheetSectionCard();
+        TextView msgTv = new TextView(this);
+        msgTv.setText("直接返回后，手机锁屏时仍可继续用音量键控制 Kindle 翻页；如需彻底关闭并清除通知栏，请选择停止并退出。");
+        msgTv.setTextColor(cMuted);
+        msgTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        msgTv.setLineSpacing(dp(3), 1f);
+        infoCard.addView(msgTv);
+        sheet.addView(infoCard);
+
+        TextView keepBtn = new TextView(this);
+        keepBtn.setText("保持后台运行并返回");
+        keepBtn.setTextColor(cPrimaryText);
+        keepBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        keepBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        keepBtn.setGravity(Gravity.CENTER);
+        keepBtn.setPadding(dp(16), dp(13), dp(16), dp(13));
+        keepBtn.setBackground(makeRippleRoundedBg(cPrimary, Color.TRANSPARENT, cRipple, dp(16)));
+        keepBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                dismissSheet();
+                finish();
+            }
+        });
+        LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        kLp.topMargin = dp(4);
+        kLp.bottomMargin = dp(8);
+        sheet.addView(keepBtn, kLp);
+
+        int dangerInk = isDarkTheme ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
+        int dangerBg = isDarkTheme ? 0x22EF4444 : 0x12DC2626;
+        int dangerStroke = isDarkTheme ? 0x4DF87171 : 0x33DC2626;
+        TextView stopExitBtn = new TextView(this);
+        stopExitBtn.setText("停止后台服务并退出");
+        stopExitBtn.setTextColor(dangerInk);
+        stopExitBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        stopExitBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        stopExitBtn.setGravity(Gravity.CENTER);
+        stopExitBtn.setPadding(dp(16), dp(12.5f), dp(16), dp(12.5f));
+        stopExitBtn.setBackground(makeRippleRoundedBg(dangerBg, dangerStroke, cRipple, dp(16)));
+        stopExitBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                RemoteVolumeService.stop(RemoteTurnActivity.this);
+                dismissSheet();
+                finish();
+            }
+        });
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sLp.bottomMargin = dp(6);
+        sheet.addView(stopExitBtn, sLp);
+
+        TextView stayBtn = new TextView(this);
+        stayBtn.setText("留在此页");
+        stayBtn.setTextColor(cMuted);
+        stayBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        stayBtn.setGravity(Gravity.CENTER);
+        stayBtn.setPadding(dp(16), dp(10), dp(16), dp(6));
+        stayBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dismissSheet();
+            }
+        });
+        sheet.addView(stayBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        presentBottomSheet(sheet);
     }
 
     private void toggleLockscreenMode() {
@@ -1479,6 +1648,62 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         engineHintTv.setPadding(dp(2), dp(6), dp(2), 0);
         lockCard.addView(engineHintTv);
         refreshSegStyle.run();
+
+        // Idle Auto-Stop 4-segment selector
+        TextView idleTitleTv = new TextView(this);
+        idleTitleTv.setText("空闲自动停止");
+        idleTitleTv.setTextColor(cInk);
+        idleTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        idleTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        idleTitleTv.setPadding(dp(2), dp(12), dp(2), dp(6));
+        lockCard.addView(idleTitleTv);
+
+        LinearLayout idleTrack = new LinearLayout(this);
+        idleTrack.setOrientation(LinearLayout.HORIZONTAL);
+        idleTrack.setPadding(dp(3), dp(3), dp(3), dp(3));
+        idleTrack.setBackground(makeRoundedCardBg(cSurface, cBorder, dp(13)));
+
+        final int[] idleVals = new int[]{0, 15, 30, 60};
+        final String[] idleLabels = new String[]{"关闭", "15分", "30分", "60分"};
+        final TextView[] idleBtns = new TextView[idleVals.length];
+
+        final Runnable refreshIdleStyle = new Runnable() {
+            @Override
+            public void run() {
+                int curMin = RemotePrefs.getIdleStopMinutes(RemoteTurnActivity.this);
+                for (int i = 0; i < idleVals.length; i++) {
+                    boolean sel = idleVals[i] == curMin;
+                    idleBtns[i].setTextColor(sel ? cInk : cMuted);
+                    idleBtns[i].setBackground(sel ? makeRoundedCardBg(cCard, cBorder, dp(10)) : null);
+                }
+            }
+        };
+
+        for (int i = 0; i < idleVals.length; i++) {
+            final int val = idleVals[i];
+            TextView btn = new TextView(this);
+            btn.setText(idleLabels[i]);
+            btn.setGravity(Gravity.CENTER);
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setPadding(dp(4), dp(6), dp(4), dp(6));
+            btn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    RemoteHaptics.vibratePress(RemoteTurnActivity.this);
+                    RemotePrefs.setIdleStopMinutes(RemoteTurnActivity.this, val);
+                    if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
+                        RemoteVolumeService.syncNotification(RemoteTurnActivity.this);
+                    }
+                    refreshIdleStyle.run();
+                    bindAllState();
+                }
+            });
+            idleBtns[i] = btn;
+            idleTrack.addView(btn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        lockCard.addView(idleTrack);
+        refreshIdleStyle.run();
 
         lockCard.addView(makeHairlineSep());
 

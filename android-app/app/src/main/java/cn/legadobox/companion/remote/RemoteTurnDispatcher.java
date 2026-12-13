@@ -81,6 +81,7 @@ public final class RemoteTurnDispatcher {
             return false;
         }
         lastDispatchAtMs = now;
+        RemotePrefs.recordActivityNow(appCtx);
 
         final RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(appCtx);
         if (target == null || target.ip == null || target.ip.trim().isEmpty()) {
