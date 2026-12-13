@@ -32,8 +32,9 @@ public class RemoteVolumeService extends Service {
     public static final String ACTION_SWITCH_NEXT = "cn.legadobox.companion.remote.SWITCH_NEXT";
 
     private static final String TAG = "LegadoBoxRemote";
-    private static final String CHANNEL_ID = "legadobox_remote_turn";
-    private static final int NOTIF_ID = 9528;
+    private static final String LEGACY_CHANNEL_ID = "legadobox_remote_turn";
+    private static final String CHANNEL_ID = "legadobox_remote_turn_v2";
+    public static final int NOTIF_ID = 9528;
 
     private MediaSession mediaSession;
     private VolumeProvider volumeProvider;
@@ -123,11 +124,7 @@ public class RemoteVolumeService extends Service {
         String action = intent != null ? intent.getAction() : ACTION_START;
         Log.i(TAG, "RemoteVolumeService onStartCommand action=" + action);
         if (ACTION_STOP.equals(action)) {
-            RemotePrefs.setBgActive(this, false);
-            releaseMediaSession();
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
-            RemoteTurnDispatcher.getInstance().notifyBgStateChanged(false, RemotePrefs.getBgEngine(this));
+            stopAndCancelSelf();
             return START_NOT_STICKY;
         }
 
@@ -177,7 +174,27 @@ public class RemoteVolumeService extends Service {
             screenReceiverRegistered = false;
         }
         releaseMediaSession();
+        cancelNotification();
         super.onDestroy();
+    }
+
+    private void stopAndCancelSelf() {
+        RemotePrefs.setBgActive(this, false);
+        releaseMediaSession();
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        cancelNotification();
+        stopSelf();
+        RemoteTurnDispatcher.getInstance().notifyBgStateChanged(false, RemotePrefs.getBgEngine(this));
+    }
+
+    private void cancelNotification() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.cancel(NOTIF_ID);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -198,10 +215,14 @@ public class RemoteVolumeService extends Service {
         if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
+        try {
+            nm.deleteNotificationChannel(LEGACY_CHANNEL_ID);
+        } catch (Exception ignored) {
+        }
         NotificationChannel ch = new NotificationChannel(
                 CHANNEL_ID,
                 "音量键翻页遥控",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_DEFAULT
         );
         ch.setDescription("在锁屏或后台保持音量键控制 Kindle 翻页");
         ch.setShowBadge(false);
@@ -232,16 +253,16 @@ public class RemoteVolumeService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Intent switchIntent = new Intent(this, RemoteVolumeService.class);
+        Intent switchIntent = new Intent(this, RemoteNotificationReceiver.class);
         switchIntent.setAction(ACTION_SWITCH_NEXT);
-        PendingIntent switchPi = PendingIntent.getService(
+        PendingIntent switchPi = PendingIntent.getBroadcast(
                 this, 102, switchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Intent stopIntent = new Intent(this, RemoteVolumeService.class);
+        Intent stopIntent = new Intent(this, RemoteNotificationReceiver.class);
         stopIntent.setAction(ACTION_STOP);
-        PendingIntent stopPi = PendingIntent.getService(
+        PendingIntent stopPi = PendingIntent.getBroadcast(
                 this, 103, stopIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
@@ -256,8 +277,9 @@ public class RemoteVolumeService extends Service {
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(contentPi)
-                .addAction(new Notification.Action.Builder(0, "切换设备", switchPi).build())
-                .addAction(new Notification.Action.Builder(0, "退出", stopPi).build());
+                .setDeleteIntent(stopPi)
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_rotate, "切换设备", switchPi).build())
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "退出", stopPi).build());
         return b.build();
     }
 

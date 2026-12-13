@@ -77,6 +77,10 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <receiver
+            android:name=".remote.RemoteNotificationReceiver"
+            android:exported="false" />
+
         <service
             android:name=".remote.RemoteVolumeAccessibilityService"
             android:exported="false"
