@@ -3446,6 +3446,25 @@ func TestWebAssetCacheBusting(t *testing.T) {
 		t.Fatalf("GET / failed: status=%d err=%v", resp.StatusCode, err)
 	}
 	html := string(body)
+	fingerprint := regexp.MustCompile(`data-ui-hash="([0-9a-f]{24})"`).FindStringSubmatch(html)
+	if len(fingerprint) != 2 || !strings.Contains(html, `data-box-version="`+AppVersion+`"`) {
+		t.Fatal("index missing UI fingerprint or running version")
+	}
+	statusResp, err := http.Get(ts.URL + "/api/status?passive=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statusResp.Body.Close()
+	var status struct {
+		UIHash  string `json:"uiHash"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(statusResp.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status.UIHash != fingerprint[1] || status.Version != AppVersion {
+		t.Fatalf("status does not identify loaded UI: %+v", status)
+	}
 	for _, prefix := range []string{
 		"/assets/styles.css?v=",
 		"/assets/app.js?v=",

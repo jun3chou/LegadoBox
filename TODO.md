@@ -1,11 +1,7 @@
 # TODO
 
-- [ ] **Box 更新后安卓端下拉刷新自动重载新版页面**（记录于 2026-12-13）
-  - **问题现象**：Box 更新后若改动了前端按钮或样式，安卓端下拉刷新不会更新页面，需要杀后台重进（或切回设备列表再重新进入设备）才生效；网页端直接刷新即可生效。
-  - **原因定位**：
-    - `kindle-server/handlers.go` 已对 `/` 设置 `Cache-Control: no-store` 且对静态资源拼了内容哈希（`?v=<hash>`）。
-    - 安卓端进入设备页后隐藏了原生刷新按钮（`android-app/app/src/main/java/cn/legadobox/companion/MainActivity.java`），页面内下拉刷新由 `kindle-server/web/app.js` 的 `initPullToRefresh` / `runRefreshAction` 接管，仅刷新接口数据，不调用 `location.reload()`。
-  - **推荐方案**：
-    - **方案一（推荐，仅改 `kindle-server`）**：在 `handlers.go` 的 `initWebAssets()` 计算整体前端指纹 `uiHash`，注入 `index.html` 并在 `/api/status` 返回；`app.js` 在下拉刷新检测到 `uiHash` 或 `version` 变化时自动执行 `location.reload()`。
-    - **方案二（可选兜底，改 `android-app`）**：在 App 内更新 Box 重启完成后顺手调用 `webView.clearCache(true)`。
-  - **待确认策略**：实施前确认是「仅下拉刷新时检测到新版再整页重载」，还是「下拉刷新 + 切回前台/轮询（无弹窗且非忙碌时）自动重载」。
+- [x] **Box 更新后下拉刷新加载新版页面**（2026-12-14 本地验证通过）
+  - 页面保留首次加载时的版本号和资源指纹。下拉时与同一台设备的 `/api/status` 比较，任一变化就重载一次。普通轮询和切回前台保持当前页面。
+  - 下拉会等待当前页请求完成。失败、超时和部分数据未刷新时不显示成功。
+  - 首次从旧版本升级时，已打开的旧页面需要退出设备页再进入一次，才能加载这段逻辑。
+- [ ] **安卓 WebView 真机回归**。打开含修复的设备页，从另一端更新 Box，等一次状态刷新后下拉。确认新版界面出现，当前分页保留，再次下拉不重复重载。
