@@ -606,6 +606,9 @@ public class CompanionLogicTest {
     public void testIsDeviceReachable() throws Exception {
         final java.net.ServerSocket server = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
         final int port = server.getLocalPort();
+        final java.util.concurrent.atomic.AtomicReference<String> health = new java.util.concurrent.atomic.AtomicReference<>(
+                "{\"ok\":true,\"deviceId\":\"kl-probe-1\"}");
+        final java.util.concurrent.atomic.AtomicInteger infoCalls = new java.util.concurrent.atomic.AtomicInteger();
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -613,10 +616,17 @@ public class CompanionLogicTest {
                     try (java.net.Socket c = server.accept()) {
                         java.io.BufferedReader br = new java.io.BufferedReader(
                                 new java.io.InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8));
+                        String request = br.readLine();
                         String line;
                         while ((line = br.readLine()) != null && !line.isEmpty()) { }
-                        byte[] body = ("{\"deviceId\":\"kl-probe-1\",\"deviceName\":\"Kindle\",\"port\":" + port + "}")
-                                .getBytes(StandardCharsets.UTF_8);
+                        String json;
+                        if (request.startsWith("GET /api/health ")) {
+                            json = health.get();
+                        } else {
+                            if (request.startsWith("GET /api/sync/info ")) infoCalls.incrementAndGet();
+                            json = "{\"deviceId\":\"kl-probe-1\",\"requirePin\":false,\"port\":" + port + "}";
+                        }
+                        byte[] body = json.getBytes(StandardCharsets.UTF_8);
                         String head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                                 + body.length + "\r\nConnection: close\r\n\r\n";
                         OutputStream os = c.getOutputStream();
@@ -633,8 +643,30 @@ public class CompanionLogicTest {
         try {
             assertTrue(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 1500));
             assertFalse(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-other-2", 1500));
+            assertEquals(0, infoCalls.get());
+            // A mismatch is final, even when a subsequent info response would match.
+            health.set("{\"ok\":true,\"deviceId\":\"kl-other-2\"}");
+            assertFalse(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 1500));
+            assertEquals(0, infoCalls.get());
+            health.set("{\"ok\":true}");
+            assertTrue(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "", 1500));
+            assertEquals(0, infoCalls.get());
+            assertTrue(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 1500));
+            assertFalse(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-other-2", 1500));
+            assertEquals(2, infoCalls.get());
+            health.set("{\"ok\":false}");
+            assertTrue(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 1500));
+            assertEquals(3, infoCalls.get());
+            DiscoveredDevice target = new DiscoveredDevice();
+            target.ip = "127.0.0.1";
+            target.port = port;
+            target.deviceId = "kl-other-2";
+            assertFalse(KindleBoxApi.checkAuth(target, "", "", "").reachable);
+            target.deviceId = "kl-probe-1";
+            assertTrue(KindleBoxApi.checkAuth(target, "", "", "").reachable);
         } finally {
             server.close();
+            t.join(2000L);
         }
         assertFalse(KindleBoxApi.isDeviceReachable("127.0.0.1", port, "kl-probe-1", 500));
     }
@@ -1252,7 +1284,12 @@ public class CompanionLogicTest {
         bound.todaySec = 600L;
         bound.recentBookName = "三体";
 
-        DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(bound, "192.168.31.88", 9527, "4.2.1");
+        assertNull(KindleBoxApi.buildFallbackDiscoveredFromBound(bound, bound.lastIp, 9527,
+                new KindleBoxApi.HealthInfo("kl-other", "b1", "4.2.1", "manual")));
+        assertNull(KindleBoxApi.buildFallbackDiscoveredFromBound(bound, bound.lastIp, 9527,
+                new KindleBoxApi.HealthInfo("", "b1", "4.2.1", "manual")));
+        DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(bound, "192.168.31.88", 9527,
+                new KindleBoxApi.HealthInfo(bound.deviceId, "b1", "4.2.1", "manual"));
         assertNotNull(fb);
         assertEquals("kl-kt6-01", fb.deviceId);
         assertEquals("书房 KT6", fb.deviceAlias);
@@ -1265,7 +1302,8 @@ public class CompanionLogicTest {
         assertEquals(-1, fb.batteryLevel);
         assertTrue(fb.healthFallback);
 
-        DiscoveredDevice fbKeepBoxVer = KindleBoxApi.buildFallbackDiscoveredFromBound(bound, "", 0, "");
+        DiscoveredDevice fbKeepBoxVer = KindleBoxApi.buildFallbackDiscoveredFromBound(bound, "", 0,
+                new KindleBoxApi.HealthInfo(bound.deviceId, "b1", "", "manual"));
         assertNotNull(fbKeepBoxVer);
         assertEquals("192.168.31.88", fbKeepBoxVer.ip);
         assertEquals(9527, fbKeepBoxVer.port);
@@ -1300,6 +1338,7 @@ public class CompanionLogicTest {
             server.join(2000L);
             assertNotNull(info);
             assertEquals("b1", info.bootId);
+            assertEquals("", info.deviceId);
             assertEquals("4.2.1", info.version);
             assertEquals("manual", info.mode);
         }

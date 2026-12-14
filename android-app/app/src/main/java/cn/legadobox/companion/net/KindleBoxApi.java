@@ -524,29 +524,30 @@ public final class KindleBoxApi {
     }
 
     public static boolean isDeviceReachable(String ip, int port, String expectedDeviceId, int timeoutMs) {
-        // Lightweight liveness check first: /api/sync/info builds a full status snapshot and can
-        // take several seconds right after the service (re)starts, causing false "offline".
-        if (probeHealthOk(ip, port, timeoutMs)) {
-            return true;
+        String expected = expectedDeviceId == null ? "" : expectedDeviceId.trim();
+        HealthInfo health = probeHealth(ip, port, timeoutMs);
+        if (health != null) {
+            if (expected.isEmpty()) return true;
+            // A different device may now hold the old IP. Never override a known mismatch.
+            if (!health.deviceId.isEmpty()) return expected.equals(health.deviceId);
         }
+        // Older servers have no ID on /health. Use the existing discovery fallback.
         try {
             DiscoveredDevice dev = probeInfo(ip, port, timeoutMs);
-            if (dev == null) return false;
-            if (expectedDeviceId != null && !expectedDeviceId.trim().isEmpty()) {
-                return expectedDeviceId.trim().equals(dev.deviceId);
-            }
-            return true;
+            return dev != null && (expected.isEmpty() || expected.equals(dev.deviceId));
         } catch (IOException e) {
             return false;
         }
     }
 
     public static final class HealthInfo {
+        public final String deviceId;
         public final String bootId;
         public final String version;
         public final String mode;
 
-        public HealthInfo(String bootId, String version, String mode) {
+        public HealthInfo(String deviceId, String bootId, String version, String mode) {
+            this.deviceId = deviceId != null ? deviceId.trim() : "";
             this.bootId = bootId != null ? bootId : "";
             this.version = version != null ? version : "";
             this.mode = mode != null ? mode : "";
@@ -565,6 +566,7 @@ public final class KindleBoxApi {
             JSONObject obj = new JSONObject(body);
             if (!obj.optBoolean("ok", false)) return null;
             return new HealthInfo(
+                    obj.optString("deviceId", ""),
                     obj.optString("bootId", ""),
                     obj.optString("version", ""),
                     obj.optString("mode", "")
@@ -580,9 +582,10 @@ public final class KindleBoxApi {
             cn.legadobox.companion.model.DeviceModels.BoundDevice b,
             String ip,
             int port,
-            String healthVersion
+            HealthInfo health
     ) {
-        if (b == null || b.deviceId == null || b.deviceId.trim().isEmpty()) {
+        if (health == null || health.deviceId.isEmpty() || b == null || b.deviceId == null
+                || !health.deviceId.equals(b.deviceId.trim())) {
             return null;
         }
         DiscoveredDevice d = new DiscoveredDevice();
@@ -597,7 +600,7 @@ public final class KindleBoxApi {
         d.mdnsHost = b.mdnsHost;
         d.ip = (ip != null && !ip.trim().isEmpty()) ? ip.trim() : b.lastIp;
         d.port = port > 0 ? port : (b.port > 0 ? b.port : 9527);
-        d.version = (healthVersion != null && !healthVersion.trim().isEmpty()) ? healthVersion.trim() : b.boxVersion;
+        d.version = !health.version.trim().isEmpty() ? health.version.trim() : b.boxVersion;
         d.legadoVersion = b.legadoVersion;
         d.requirePin = b.requirePin;
         d.shelfCount = b.shelfCount;
@@ -606,10 +609,6 @@ public final class KindleBoxApi {
         d.batteryLevel = -1;
         d.healthFallback = true;
         return d;
-    }
-
-    static boolean probeHealthOk(String ip, int port, int timeoutMs) {
-        return probeHealth(ip, port, timeoutMs) != null;
     }
 
     public static DiscoveredDevice parsePeerJson(JSONObject obj, String fallbackIp, int fallbackPort) {
@@ -648,6 +647,14 @@ public final class KindleBoxApi {
 
     public static AuthCheckResult checkAuth(String ip, int port, String clientToken) {
         return checkAuth(ip, port, clientToken, "", "");
+    }
+
+    public static AuthCheckResult checkAuth(DiscoveredDevice target, String token, String clientName, String clientKey) {
+        AuthCheckResult auth = checkAuth(target.ip, target.port, token, clientName, clientKey);
+        if (auth.reachable && (auth.deviceId.isEmpty() || !auth.deviceId.equals(target.deviceId))) {
+            return new AuthCheckResult(false, true, false, false, "", "");
+        }
+        return auth;
     }
 
     public static AuthCheckResult checkAuth(String ip, int port, String clientToken, String clientName, String clientKey) {

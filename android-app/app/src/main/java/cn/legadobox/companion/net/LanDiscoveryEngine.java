@@ -156,7 +156,7 @@ public final class LanDiscoveryEngine {
                     } catch (Exception ignored) {
                         KindleBoxApi.HealthInfo h = KindleBoxApi.probeHealth(b.lastIp, port, 1000);
                         if (h != null) {
-                            DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(b, b.lastIp, port, h.version);
+                            DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(b, b.lastIp, port, h);
                             if (fb != null) {
                                 cb.onDeviceFound(fb);
                             }

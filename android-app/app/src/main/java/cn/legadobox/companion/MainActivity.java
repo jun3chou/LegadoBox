@@ -1445,7 +1445,7 @@ public class MainActivity extends Activity {
                                     boolean isTarget = bound != null && (preferredId.isEmpty() || preferredId.equals(dev.deviceId) || saved.size() == 1);
                                     if (isTarget) {
                                         AuthCheckResult auth = KindleBoxApi.checkAuth(
-                                                dev.ip, dev.port, bound.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                                                dev, bound.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
                                         if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
                                             openedEarly[0] = true;
                                             final String tokenToUse = bound.clientToken;
@@ -1472,7 +1472,7 @@ public class MainActivity extends Activity {
                         DiscoveredDevice d = found.get(b.deviceId);
                         if (d == null) continue;
                         AuthCheckResult auth = KindleBoxApi.checkAuth(
-                                d.ip, d.port, b.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                                d, b.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
                         if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
                             autoCandidate = d;
                             autoToken = b.clientToken;
@@ -3075,7 +3075,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 AuthCheckResult auth = KindleBoxApi.checkAuth(
-                        dev.ip, dev.port, savedToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                        dev, savedToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
                 String effectiveTok = savedToken;
                 if (auth.reachable && auth.requirePin && !auth.authenticated) {
                     String claimedTok = tryPendingPreseedAuth(dev);
@@ -6170,7 +6170,7 @@ public class MainActivity extends Activity {
             }
             try {
                 DiscoveredDevice probed = KindleBoxApi.probeInfo(dev.ip, dev.port, 1600);
-                if (probed != null) {
+                if (probed != null && probed.deviceId.equals(dev.deviceId)) {
                     if (!expectedVersion.isEmpty() && DeviceModels.compareSemver(probed.version, expectedVersion) >= 0) {
                         return probed;
                     }
@@ -8357,7 +8357,7 @@ public class MainActivity extends Activity {
         String phoneName = resolvePhoneDeviceName();
         String clientKey = store.getOrCreateClientKey();
         for (String tok : pending) {
-            AuthCheckResult auth = KindleBoxApi.checkAuth(dev.ip, dev.port, tok, phoneName, clientKey);
+            AuthCheckResult auth = KindleBoxApi.checkAuth(dev, tok, phoneName, clientKey);
             if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
                 store.saveClientToken(dev.deviceId, tok, dev);
                 store.removePendingPreseedToken(tok);
