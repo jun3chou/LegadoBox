@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -710,14 +711,43 @@ func TestReconcileLegacyAutoStartHook(t *testing.T) {
 	}
 }
 
+// Wait for the watcher to actually observe the reader before simulating its exit.
+// The process probe is shared, so restore it only after the watcher has stopped.
+func startIdleWatchWithReader(t *testing.T, app *App) *atomic.Bool {
+	t.Helper()
+	origRun := isLegadoRunningFn
+	var running atomic.Bool
+	running.Store(true)
+	observed := make(chan struct{}, 1)
+	isLegadoRunningFn = func() bool {
+		active := running.Load()
+		select {
+		case observed <- struct{}{}:
+		default:
+		}
+		return active
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.watchIdle()
+	}()
+	t.Cleanup(func() {
+		app.triggerShutdown()
+		<-done
+		isLegadoRunningFn = origRun
+	})
+	select {
+	case <-observed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchIdle did not check reader state")
+	}
+	return &running
+}
+
 func TestWatchIdleLegadoExitGraceAndUserActivityCancel(t *testing.T) {
 	t.Run("no user activity shuts down after 2m grace", func(t *testing.T) {
 		root := t.TempDir()
-		origRun := isLegadoRunningFn
-		running := true
-		isLegadoRunningFn = func() bool { return running }
-		defer func() { isLegadoRunningFn = origRun }()
-
 		app := newTestAppNoPin(root, 0, "manual", "KT6", 10*time.Second)
 		app.mu.Lock()
 		app.launchedByLegado = true
@@ -725,15 +755,14 @@ func TestWatchIdleLegadoExitGraceAndUserActivityCancel(t *testing.T) {
 		app.legadoPollInterval = 20 * time.Millisecond
 		app.mu.Unlock()
 
-		go app.watchIdle()
-		time.Sleep(60 * time.Millisecond)
+		running := startIdleWatchWithReader(t, app)
 		select {
 		case <-app.shutdownCh:
 			t.Fatal("expected watchIdle to stay alive while Legado is running")
 		default:
 		}
 
-		running = false
+		running.Store(false)
 		select {
 		case <-app.shutdownCh:
 		case <-time.After(1 * time.Second):
@@ -743,11 +772,6 @@ func TestWatchIdleLegadoExitGraceAndUserActivityCancel(t *testing.T) {
 
 	t.Run("recent user activity cancels grace and keeps 15m mode", func(t *testing.T) {
 		root := t.TempDir()
-		origRun := isLegadoRunningFn
-		running := true
-		isLegadoRunningFn = func() bool { return running }
-		defer func() { isLegadoRunningFn = origRun }()
-
 		app := newTestAppNoPin(root, 0, "manual", "KT6", 10*time.Second)
 		app.mu.Lock()
 		app.launchedByLegado = true
@@ -755,17 +779,15 @@ func TestWatchIdleLegadoExitGraceAndUserActivityCancel(t *testing.T) {
 		app.legadoPollInterval = 20 * time.Millisecond
 		app.mu.Unlock()
 
-		go app.watchIdle()
-		time.Sleep(50 * time.Millisecond)
+		running := startIdleWatchWithReader(t, app)
 		app.touchActivity()
-		running = false
+		running.Store(false)
 
 		select {
 		case <-app.shutdownCh:
 			t.Fatal("expected user activity to cancel 2m grace and stay alive")
 		case <-time.After(180 * time.Millisecond):
 		}
-		app.triggerShutdown()
 	})
 }
 
@@ -820,11 +842,6 @@ func TestReadOnlyRequestsDoNotRenewIdleOrCancelGrace(t *testing.T) {
 
 func TestWatchIdleDefersWhileLegadoRunningWithAutoStart(t *testing.T) {
 	root := t.TempDir()
-	origRun := isLegadoRunningFn
-	running := true
-	isLegadoRunningFn = func() bool { return running }
-	defer func() { isLegadoRunningFn = origRun }()
-
 	app := newTestAppNoPin(root, 0, "manual", "KT6", 60*time.Millisecond)
 	if _, err := app.updateBoxConfig(func(c *BoxConfig) error {
 		c.AutoStartWithLegado = true
@@ -836,14 +853,14 @@ func TestWatchIdleDefersWhileLegadoRunningWithAutoStart(t *testing.T) {
 	app.lastActive = time.Now().Add(-200 * time.Millisecond)
 	app.mu.Unlock()
 
-	go app.watchIdle()
+	running := startIdleWatchWithReader(t, app)
 	select {
 	case <-app.shutdownCh:
 		t.Fatal("expected watchIdle NOT to shut down while Legado is running with AutoStartWithLegado enabled")
 	case <-time.After(150 * time.Millisecond):
 	}
 
-	running = false
+	running.Store(false)
 	select {
 	case <-app.shutdownCh:
 	case <-time.After(2 * time.Second):

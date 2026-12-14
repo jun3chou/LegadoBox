@@ -38,6 +38,7 @@ async function loadAllNotesHub(force) {
     if (!r.ok || !d.ok) throw new Error(d.error || '加载全书架笔记失败');
     S.notesHub = d;
     renderNotesHub();
+    return true;
   } catch (e) {
     if (listEl) listEl.innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
   } finally {

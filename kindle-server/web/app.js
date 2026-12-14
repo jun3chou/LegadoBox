@@ -182,6 +182,7 @@ const S = {
   warmthGen: 0,
   ctrlBusy: false,
   isBusy: false,
+  pullRefreshing: false,
   legadoUpdating: false,
   legadoRollingBack: false,
   inboxImporting: false,
@@ -662,11 +663,9 @@ function loadTabData(idx) {
   }
   if (idx === 3) {
     setMgmtTab(S.mgmtTab);
-    loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
+    loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
     if (!S.sources.length && !S.sourcesLoading) loadSources(false);
-    if (typeof loadDictionary === 'function') loadDictionary(false);
-    if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
-    if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
+    if (S.mgmtTab !== 'settings') loadSettingsRows(false);
   }
 }
 let _bootRaf1 = 0;
@@ -2301,6 +2300,7 @@ async function loadSecuritySettings() {
       renderSecurityCard();
       saveUiSnapshotPatch('requirePin', !!S.requirePin);
       saveUiSnapshotPatch('security', { requirePin: !!S.requirePin, trustedClients: S.trustedClients });
+      return true;
     }
   } catch {}
 }
@@ -2403,6 +2403,15 @@ function clearStatusFastRetry() {
   }
 }
 let _statusEverOk = false;
+// Only trust the live page's device, never a snapshot cached for this IP.
+let _pageDeviceId = '';
+function markStatusOffline() {
+  S.online = false;
+  syncOfflineLockUI(false);
+  document.getElementById('connDot').classList.remove('warn');
+  document.getElementById('connDot').classList.add('offline');
+  document.getElementById('connText').textContent = '离线';
+}
 function connLog(msg) {
   try { console.info('[LBConn] t=' + Math.round(performance.now()) + 'ms ' + msg); } catch (_) {}
 }
@@ -2415,7 +2424,12 @@ async function probeHealthAlive(timeoutMs = 2500) {
       cache: 'no-store',
       signal: ctrl ? ctrl.signal : undefined
     });
-    return !!r.ok;
+    if (!r.ok) return false;
+    const d = await r.json();
+    if (!d?.ok) return false;
+    if (!_pageDeviceId) return true;
+    if (d.deviceId) return d.deviceId === _pageDeviceId;
+    return !!d.bootId && d.bootId === S.status?.bootId;
   } catch {
     return false;
   } finally {
@@ -2444,11 +2458,18 @@ function refreshStatus(timeoutMs = 8000) {
       }
       if (!r.ok) throw new Error('status error');
       const d = await r.json();
+      if (!d?.ok) throw new Error('invalid status');
       if (S.restarting) return;
+      if (_pageDeviceId && d.deviceId !== _pageDeviceId) {
+        markStatusOffline();
+        return;
+      }
+      if (d.deviceId) _pageDeviceId = d.deviceId;
       _statusEverOk = true;
       applyStatusData(d, false);
       saveUiSnapshotPatch('requirePin', !!d.requirePin);
       saveUiSnapshotPatch('status', compactStatusForSnap(d));
+      return d;
     } catch (_e) {
       connLog(`status FAIL err=${_e && (_e.name || _e.message)} took=${Date.now() - _t0}ms timeout=${effTimeout} online=${S.online} everOk=${_statusEverOk} streak=${S.statusFailStreak || 0} restarting=${!!S.restarting} busy=${!!S.isBusy}`);
       if (S.restarting) return;
@@ -2475,11 +2496,8 @@ function refreshStatus(timeoutMs = 8000) {
         }
         return;
       }
-      S.online = false;
-      syncOfflineLockUI(false);
+      markStatusOffline();
       connLog('-> OFFLINE (web refreshStatus)');
-      document.getElementById('connDot').classList.add('offline');
-      document.getElementById('connText').textContent = '离线';
     } finally {
       if (abortTimer) clearTimeout(abortTimer);
       _statusReqInFlight = null;
@@ -2497,7 +2515,8 @@ function applyStatusData(d, isSnapshot) {
     S.online = true;
     syncOfflineLockUI(true);
     document.getElementById('offlineBanner')?.classList.remove('is-open');
-    if (wasOffline) {
+    // A pull owns its tab requests and waits for them, even on reconnection.
+    if (wasOffline && !S.pullRefreshing) {
       toast('已重新连接 Kindle', 'ok');
       const now = Date.now();
       if (now - (S._lastReconnectReloadAt || 0) > 15000) {
@@ -2635,7 +2654,7 @@ function applyStatusData(d, isSnapshot) {
     if (!isSnapshot) {
       if (!S.readingStats || S.readingStatsSig !== rtSig) {
         S.readingStatsSig = rtSig;
-        loadReadingStats(false);
+        if (!(S.pullRefreshing && S.tab === 0)) loadReadingStats(false);
       }
       const riSig = `${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}|${d.legadoRunning ? 1 : 0}`;
       if (!S.readingImportStatus || S.readingImportSig !== riSig) {
@@ -2741,7 +2760,7 @@ async function retryConnection() {
   const btn = document.getElementById('offlineRetryBtn');
   if (btn) { btn.disabled = true; btn.textContent = '重连中…'; }
   try {
-    await refreshStatus();
+    return await refreshStatus();
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = '立即重试'; }
   }
@@ -2826,6 +2845,7 @@ async function loadReadingStats(force) {
     S.readingStats = data;
     renderReadingStatsCard();
     saveUiSnapshotPatch('readingStats', compactReadingStatsForSnap(data));
+    return true;
   } catch {
   } finally {
     _statsReqLock = false;
@@ -4402,10 +4422,11 @@ async function loadBooks() {
   ]);
 
   const sd = shelfResp?.ok ? await shelfResp.json().catch(() => null) : null;
-  if (request !== S.shelfRequest) return;
+  if (request !== S.shelfRequest) return false;
   S.shelfLoading = false;
-  if (shelfResp?.status === 401 || inboxResp?.status === 401) { showAuthGate(); return; }
-  if (Array.isArray(sd?.items)) {
+  if (shelfResp?.status === 401 || inboxResp?.status === 401) { showAuthGate(); return false; }
+  const shelfOK = !!sd?.ok && Array.isArray(sd.items);
+  if (shelfOK) {
     S.shelfSnapshotTotal = null;
     S.shelf = sd.items || [];
     S.shelfGroups = Array.isArray(sd.groups) ? sd.groups : [];
@@ -4427,7 +4448,7 @@ async function loadBooks() {
     if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
   }
 
-  if (!Array.isArray(sd?.items) && S.shelfPendingInspect) {
+  if (!shelfOK && S.shelfPendingInspect) {
     if (S.shelf.some(b => b.id === S.shelfPendingInspect)) renderShelf();
     else {
       S.shelfPendingInspect = '';
@@ -4436,7 +4457,7 @@ async function loadBooks() {
   }
   if (inboxResp?.ok) {
     const idata = await inboxResp.json().catch(() => null);
-    if (!idata || request !== S.shelfRequest) return;
+    if (!idata?.ok || request !== S.shelfRequest) return false;
     S.inboxItems = idata.items || [];
     const card = document.getElementById('inboxCard');
     if (!S.inboxItems.length) {
@@ -4462,6 +4483,7 @@ async function loadBooks() {
         </div>`).join('');
     }
   }
+  return shelfOK && !!inboxResp?.ok;
 }
 
 function getLegadoBookLimit(name) {
@@ -4825,6 +4847,7 @@ async function loadSources(showToast) {
       const en = S.sources.filter(x => x.enabled).length;
       toast(`已刷新书源（${en}/${S.sources.length} 条启用）`, 'ok');
     }
+    return true;
   } finally {
     S.sourcesLoading = false;
     if (refBtn) {
@@ -5415,6 +5438,12 @@ function waitForSelfRestart(prevBootId, opts = {}) {
       }
       if (r.ok) {
         const d = await r.json().catch(() => null);
+        if (_pageDeviceId && d?.deviceId && d.deviceId !== _pageDeviceId) {
+          cancelled = true;
+          S.restarting = false;
+          markStatusOffline();
+          return;
+        }
         const booted = (prev && d?.bootId && d.bootId !== prev) || (sawDisconnect && (!prev || !d?.bootId)) || (!prev && tries >= 3);
         if (booted) {
           cancelled = true;
@@ -5934,6 +5963,7 @@ async function loadWallpapers() {
   if (!r) return;
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
+  if (!r.ok || !d?.ok) return false;
   S.wallpapers = d.items || [];
   S.wpReceiptAuto = d.receiptAuto || null;
   S.wpCalendarAuto = d.calendarAuto || null;
@@ -5964,6 +5994,7 @@ async function loadWallpapers() {
     calendarAuto: S.wpCalendarAuto,
     systemScreensaver: S.wpSystemScreensaver
   });
+  return true;
 }
 
 function syncRunModePillFromStatus(d) {
@@ -6364,6 +6395,7 @@ async function loadFonts() {
   if (!r) return;
   if (r.status === 401) { showAuthGate(); return; }
   const d = await r.json();
+  if (!r.ok || !d?.ok) return false;
   S.fonts = d.items || [];
   const fc = document.getElementById('fontCount');
   if (fc) fc.textContent = S.fonts.length + ' 个';
@@ -6374,6 +6406,7 @@ async function loadFonts() {
     saveUiSnapshotSummary('fonts', label);
   }
   renderFontsList();
+  return true;
 }
 function openFontsModal() {
   openModal('fontsModal');
@@ -6946,6 +6979,7 @@ async function bootstrapApp() {
       signal: ctrl ? ctrl.signal : undefined
     });
     const d = await r.json();
+    if (d.ok && d.deviceId) _pageDeviceId = d.deviceId;
     S.requirePin = !!d.requirePin;
     S.authenticated = !!d.authenticated;
     if (S.requirePin && !S.authenticated) {
@@ -7052,10 +7086,8 @@ function openExchangeModal() {
 }
 
 async function loadSyncPanel() {
-  await loadSyncConfig();
-  if (isLanSyncEnabled()) {
-    await loadSyncPeers(false);
-  }
+  if (!await loadSyncConfig()) return false;
+  return isLanSyncEnabled() ? loadSyncPeers(false) : true;
 }
 
 async function loadSyncConfig() {
@@ -7070,6 +7102,7 @@ async function loadSyncConfig() {
       lanSyncEnabled: isLanSyncEnabled(),
       peers: (S.syncPeers || []).slice(0, 10)
     });
+    return true;
   } catch {}
 }
 
@@ -7184,6 +7217,7 @@ async function loadSyncPeers(showToast) {
       const onlineCnt = S.syncPeers.filter(p => p.online).length;
       toast(onlineCnt > 0 ? `发现 ${onlineCnt} 台在线 Kindle` : '暂未发现其他在线 Kindle', onlineCnt > 0 ? 'ok' : '');
     }
+    return true;
   } catch (e) {
     if (showToast) toast(e.message, 'err');
   } finally {
@@ -7603,6 +7637,7 @@ async function loadWebdavConfig() {
     S.webdavCfg = d.config;
     renderWebdavConfig();
     saveUiSnapshotPatch('webdav', { configured: !!(d.config && d.config.configured) });
+    return true;
   } catch {}
 }
 
@@ -7765,6 +7800,15 @@ async function runManualWebDavSync(triggerBtn) {
 }
 
 /* Management Tab 3-Way Sub-Tabs */
+function loadSettingsRows(includeReadingImport) {
+  const tasks = [loadFonts()];
+  if (typeof loadDictionary === 'function') tasks.push(loadDictionary());
+  if (includeReadingImport && typeof loadReadingImportStatus === 'function') tasks.push(loadReadingImportStatus(false));
+  if (typeof loadZlibStatus === 'function') tasks.push(loadZlibStatus(false));
+  if (typeof loadKmoeStatus === 'function') tasks.push(loadKmoeStatus(false));
+  return tasks;
+}
+
 function setMgmtTab(name, idx) {
   const keys = ['wallpaper', 'files', 'settings'];
   const next = normalizeMgmtTab(name);
@@ -7786,11 +7830,7 @@ function setMgmtTab(name, idx) {
     loadFilesDir(S.filesPath || '', false);
   }
   if (next === 'settings') {
-    loadFonts();
-    if (typeof loadDictionary === 'function') loadDictionary(false);
-    if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
-    if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
-    if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
+    loadSettingsRows(true);
     if (typeof checkLegadoRemoteUpdate === 'function' && !S.legadoRemote && !S.legadoRemoteChecking && !S.legadoRemoteError) {
       checkLegadoRemoteUpdate(false);
     }
@@ -7818,15 +7858,16 @@ function openMgmtTab(name) {
   let startY = 0;
   let tracking = false;
   let pulling = false;
-  let refreshing = false;
   let pullY = 0;
 
+  function pullBlocked() {
+    return S.isBusy || S.restarting || document.hidden ||
+      document.documentElement.classList.contains('is-modal-open') ||
+      !!document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open');
+  }
+
   function canStartPull(target) {
-    if (refreshing) return false;
-    if (document.documentElement.classList.contains('is-modal-open')) return false;
-    if (document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open')) {
-      return false;
-    }
+    if (S.pullRefreshing || pullBlocked()) return false;
     let el = target && target.nodeType === 1 ? target : (target ? target.parentElement : null);
     while (el && el !== document.body && el !== document.documentElement) {
       if (el.scrollTop > 1 && el.scrollHeight > el.clientHeight + 1) {
@@ -7885,57 +7926,64 @@ function openMgmtTab(name) {
     }, 300);
   }
 
+  function refreshVisibleTab() {
+    if (S.tab === 0) return [loadReadingStats(true)];
+    if (S.tab === 1) {
+      const tasks = [loadBooks()];
+      if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') tasks.push(loadAllNotesHub(true));
+      return tasks;
+    }
+    if (S.tab === 2) return [loadSources(false)];
+    if (S.mgmtTab === 'files') return [loadFilesDir(S.filesPath || '', true)];
+    if (S.mgmtTab === 'wallpaper') return [loadWallpapers()];
+    return [loadSecuritySettings(), loadSyncPanel(), loadWebdavConfig(), ...loadSettingsRows(true)];
+  }
+
   async function runRefreshAction() {
     const startAt = Date.now();
     const wasOnline = !!S.online;
+    let message = '刷新失败';
+    let success = false;
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 4200); });
     try {
-      const tasks = [];
-      if (!S.online) {
-        tasks.push(retryConnection());
-      } else {
-        tasks.push(refreshStatus(3500));
-        if (S.authenticated) {
-          if (S.tab === 0) {
-            tasks.push(loadReadingStats(true));
-          } else if (S.tab === 1) {
-            tasks.push(loadBooks());
-            if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') {
-              tasks.push(loadAllNotesHub(true));
-            }
-          } else if (S.tab === 2) {
-            tasks.push(loadSources(false));
-          } else if (S.tab === 3) {
-            if (S.mgmtTab === 'files' && typeof loadFilesDir === 'function') {
-              tasks.push(loadFilesDir(S.filesPath || '', true));
-            } else if (S.mgmtTab === 'wallpaper') {
-              tasks.push(loadWallpapers());
-            } else {
-              loadTabData(3);
-            }
-          }
-        }
+      const status = await Promise.race([wasOnline ? refreshStatus(3500) : retryConnection(), deadline]);
+      if (status === null) { message = '刷新超时'; return; }
+      if (!status || !S.authenticated) {
+        if (!S.online) message = '仍未连上 Kindle';
+        return;
       }
-      await Promise.race([
-        Promise.allSettled(tasks),
-        new Promise(r => setTimeout(r, 4200))
-      ]);
+      // Compare against the HTML we loaded, not S.status, which polling can overwrite.
+      const page = document.documentElement.dataset;
+      if ((page.uiHash && status.uiHash && page.uiHash !== status.uiHash) ||
+          (page.boxVersion && status.version && page.boxVersion !== status.version)) {
+        if (pullBlocked()) {
+          message = '操作完成后请再次下拉';
+        } else {
+          message = '正在更新页面…';
+          location.reload();
+        }
+        return;
+      }
+      const results = await Promise.race([Promise.allSettled(refreshVisibleTab()), deadline]);
+      if (results === null) { message = '刷新超时'; return; }
+      success = results.every(r => r.status === 'fulfilled' && r.value) && S.authenticated && S.online;
+      message = success ? '刷新成功' : '部分数据未刷新';
     } catch (_) {
+      message = '刷新失败';
     } finally {
+      clearTimeout(timer);
       const elapsed = Date.now() - startAt;
       const wait = Math.max(0, 480 - elapsed);
       setTimeout(() => {
         const bg = document.getElementById('ptrBg');
         const arc = document.getElementById('ptrArc');
         const txt = document.getElementById('ptrText');
-        if (S.online) {
-          if (bg) { bg.classList.remove('is-refreshing'); bg.classList.add('is-done'); }
-          if (arc) arc.style.strokeDashoffset = '0';
-          if (txt) txt.textContent = '刷新成功';
-        } else {
-          if (txt) txt.textContent = '仍未连上 Kindle';
-        }
+        if (bg) { bg.classList.remove('is-refreshing'); bg.classList.toggle('is-done', success); }
+        if (arc && success) arc.style.strokeDashoffset = '0';
+        if (txt) txt.textContent = message;
         setTimeout(() => {
-          refreshing = false;
+          S.pullRefreshing = false;
           springBack();
           setTimeout(() => { if (bg) bg.classList.remove('is-done'); }, 320);
         }, 650);
@@ -7959,7 +8007,7 @@ function openMgmtTab(name) {
   }, { passive: true });
 
   document.addEventListener('touchmove', (e) => {
-    if (!tracking || refreshing || !e.touches || e.touches.length !== 1) return;
+    if (!tracking || S.pullRefreshing || !e.touches || e.touches.length !== 1) return;
     const dx = e.touches[0].clientX - startX;
     const dy = e.touches[0].clientY - startY;
     if (!pulling) {
@@ -7989,7 +8037,7 @@ function openMgmtTab(name) {
     if (!pulling) return;
     pulling = false;
     if (pullY >= THRESHOLD) {
-      refreshing = true;
+      S.pullRefreshing = true;
       const shell = document.querySelector('.shell');
       if (shell) shell.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
       applyPullVisual(HOLD_Y, true);

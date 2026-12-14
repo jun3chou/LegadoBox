@@ -3446,6 +3446,25 @@ func TestWebAssetCacheBusting(t *testing.T) {
 		t.Fatalf("GET / failed: status=%d err=%v", resp.StatusCode, err)
 	}
 	html := string(body)
+	fingerprint := regexp.MustCompile(`data-ui-hash="([0-9a-f]{24})"`).FindStringSubmatch(html)
+	if len(fingerprint) != 2 || !strings.Contains(html, `data-box-version="`+AppVersion+`"`) {
+		t.Fatal("index missing UI fingerprint or running version")
+	}
+	statusResp, err := http.Get(ts.URL + "/api/status?passive=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer statusResp.Body.Close()
+	var status struct {
+		UIHash  string `json:"uiHash"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(statusResp.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status.UIHash != fingerprint[1] || status.Version != AppVersion {
+		t.Fatalf("status does not identify loaded UI: %+v", status)
+	}
 	for _, prefix := range []string{
 		"/assets/styles.css?v=",
 		"/assets/app.js?v=",
@@ -4201,16 +4220,17 @@ func TestHealthEndpointAndWatchIdleModeSwitch(t *testing.T) {
 		t.Fatalf("expected 405 on POST /api/health, got %d", postResp.StatusCode)
 	}
 
-	// GET /api/health -> 200 with bootId/version/mode
+	// Health identifies the same device as discovery, even before authentication.
 	getResp, err := http.Get(ts.URL + "/api/health")
 	if err != nil {
 		t.Fatalf("GET /api/health: %v", err)
 	}
 	var hb struct {
-		OK      bool   `json:"ok"`
-		BootID  string `json:"bootId"`
-		Version string `json:"version"`
-		Mode    string `json:"mode"`
+		OK       bool   `json:"ok"`
+		BootID   string `json:"bootId"`
+		DeviceID string `json:"deviceId"`
+		Version  string `json:"version"`
+		Mode     string `json:"mode"`
 	}
 	if err := json.NewDecoder(getResp.Body).Decode(&hb); err != nil {
 		getResp.Body.Close()
@@ -4219,6 +4239,9 @@ func TestHealthEndpointAndWatchIdleModeSwitch(t *testing.T) {
 	getResp.Body.Close()
 	if getResp.StatusCode != http.StatusOK || !hb.OK || hb.BootID != app.bootID || hb.Version != AppVersion || hb.Mode != "daemon" {
 		t.Fatalf("unexpected /api/health payload: status=%d body=%+v", getResp.StatusCode, hb)
+	}
+	if hb.DeviceID == "" || hb.DeviceID != app.buildSelfPeerInfo().DeviceID {
+		t.Fatalf("health and discovery disagree on device ID: %q", hb.DeviceID)
 	}
 
 	// watchIdle stays alive in daemon mode, then wakes up on mode switch to manual and triggers shutdown.

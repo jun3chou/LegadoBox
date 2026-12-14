@@ -277,6 +277,7 @@
           items: FM_STATE.items.slice(0, 40)
         });
       }
+      return true;
     } catch (e) {
       const targetEl = getFmListRenderTarget();
       if (targetEl) targetEl.innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"mime"
@@ -28,6 +29,7 @@ import (
 type StatusResponse struct {
 	OK                  bool       `json:"ok"`
 	Version             string     `json:"version"`
+	UIHash              string     `json:"uiHash,omitempty"`
 	BootID              string     `json:"bootId,omitempty"`
 	DeviceName          string     `json:"deviceName"`
 	Port                int        `json:"port"`
@@ -251,6 +253,7 @@ var (
 	webAssetMetaOnce  sync.Once
 	webIndexVersioned []byte
 	webAssetHashes    map[string]string
+	webUIHash         string
 )
 
 func initWebAssets() {
@@ -271,6 +274,12 @@ func initWebAssets() {
 					s = strings.ReplaceAll(s, `"/assets/`+name+`"`, `"/assets/`+name+`?v=`+h+`"`)
 				}
 			}
+			// The versioned HTML already contains the content hashes of the assets.
+			// Keep the loaded page's identity independent of later status polls.
+			sum := sha256.Sum256([]byte(s))
+			webUIHash = fmt.Sprintf("%x", sum[:12])
+			s = strings.Replace(s, "__UI_HASH__", webUIHash, 1)
+			s = strings.Replace(s, "__BOX_VERSION__", html.EscapeString(AppVersion), 1)
 			webIndexVersioned = []byte(s)
 		}
 	})
@@ -372,10 +381,11 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"bootId":  a.bootID,
-		"version": AppVersion,
-		"mode":    mode,
+		"ok":       true,
+		"bootId":   a.bootID,
+		"deviceId": a.getDeviceID(),
+		"version":  AppVersion,
+		"mode":     mode,
 	})
 }
 
@@ -385,7 +395,10 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.maybeTriggerAutoSelfUpdate()
-	writeJSON(w, http.StatusOK, a.snapshotStatus())
+	initWebAssets()
+	status := a.snapshotStatus()
+	status.UIHash = webUIHash
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (a *App) handleReadingStats(w http.ResponseWriter, r *http.Request) {

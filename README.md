@@ -1,24 +1,66 @@
-# LegadoBox v1.0 — Kindle 开源阅读管家
+# LegadoBox
 
-无需安装手机 APK、免 PIN 码、浏览器打开即用的局域网 Kindle 开源阅读伴侣工具，适配手机（Android / iPhone）与桌面浏览器。单二进制 ARM32 静态编译，兼容 `kindlehf` 与 `kindlepw2` 固件架构。
+在同一个局域网里，用手机或电脑管理 Kindle 上的开源阅读（`kindle-legado`）。浏览器可以直接扫码使用。box安卓端额外提供设备发现、安装向导、多设备管理和音量键翻页。
 
-## 核心功能
+[下载中心](https://github.com/legadobox/releases/releases) · [Kindle 安装与更新记录](kindle-server/kindle-pkg/INSTALL.md) · [开发与测试](#开发与测试)
 
-- **零安装自适应网页端**：纯白极简设计，支持**浅色模式 / 深色模式 / 自动**三态主题，四分页支持 URL Hash 与刷新记忆、平滑动画与单实例底部 Toast，支持 PWA 添加到手机桌面。
-- **屏幕二维码 + 4 位验证码安全访问**：开启服务后 Kindle 屏幕中央自动绘制高清扫码卡片与 4 位数字验证码（默认开启，可在「管理 → 访问安全」中切换免密或刷新验证码），默认端口 `9527`；网页右上角状态胶囊支持一键复制局域网 `IP:Port`、切换「15 分钟无操作自动退出 / 低功耗常驻后台」及远程关闭服务。
-- **「设备 + 阅读」双卡状态仪表盘**：
-  - **设备卡**：精准识别 Kindle 中文型号与代号（含 2024 款 `KT6` Kindle 青春版等）、固件、内核、运行时间、开源阅读版本，以及 2×2 内嵌硬件小格（电池/温度、Wi-Fi 信号、内存负载、存储与开源阅读占用）。
-  - **阅读卡**：同步 `kindle-legado` 真实阅读统计（今日阅读 / 累计阅读时长）与最近在读卡片，点击直接跳转书架。
-- **开源阅读书架**：按真实书籍封面展示书架，支持按全部/本地/在线过滤、关键词搜索、排序切换（最近阅读 / 书名 / 进度），点击展开行内夹层修改书名与作者、上传自定义封面（自动按 3:4 居中裁切压缩）、下载本地原书与移除书籍（开源阅读运行时自动加锁保护）。
-- **书源管理**：支持上传 JSON 文件（合并去重 / 覆盖）、粘贴 JSON 文本或填写 `http/https` 订阅链接直接导入、按分组筛选、单条启用/禁用开关、批量启用/禁用/删除当前筛选结果以及导出 `sources.json`。
-- **管理与维护**：
-  - **LegadoBox 版本**：通过 GitHub Releases（自动附带国内公共加速镜像与 SHA-256 校验）检查并一键在线自更新。
-  - **开源阅读版本与远程控制**：支持在网页端远程打开或安全退出 Kindle 上的开源阅读，以及一键上传 `kindle-legado-*.zip` 更新与历史备份回退。
-  - **自定义壁纸**：上传前自动按 Kindle 屏幕比例居中裁切压缩，点击大图支持「墨水屏灰度预览」与当前使用中标识。
-  - **自定义字体**：自动解析 OpenType/TrueType `name` 表优先展示中文名称，并支持网页端按需加载样字与 Emoji 预览。
+## 选哪个版本
 
-## 安装文件与部署
+下表列出 2026-12-14 的正式版。后续版本以下载中心为准。
 
-- [legado-box-kindle-v1.0.0.zip](file:///d:/Agent/kindle/dist/legado-box-kindle-v1.0.0.zip)：Kindle 端安装包（含 ARM32 静态服务 `legado-box`、KUAL 扩展入口 `extensions/legado-box/`、书库文档入口 `documents/LegadoBox.sh`）
-- [install-to-kindle.ps1](file:///d:/Agent/kindle/dist/install-to-kindle.ps1)：电脑端一键部署脚本（支持 `-Mode mtp` USB 传输或 `-Mode ssh` 无线部署）
-- [.github/workflows/release.yml](file:///d:/Agent/kindle/.github/workflows/release.yml)：推送 `v*` 标签后自动测试、交叉编译 ARM32 并发布 GitHub Release（附 SHA-256）
+| 组件 | 安装文件 | 使用条件 |
+| --- | --- | --- |
+| [Kindle 服务端 v4.2.3](https://github.com/legadobox/releases/releases/tag/v4.2.3) | `legado-box-kindle-v4.2.3.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
+| [box安卓端 v1.1.1](https://github.com/legadobox/releases/releases/tag/android-v1.1.1) | `legado-box-android-v1.1.1.apk` | 可选，Android 8.0 及以上 |
+| 开源阅读 | `kindle-legado`，已适配到 `0.6.1` | 阅读器和工具箱独立更新，书架、搜书和阅读统计依赖阅读器数据 |
+
+## 第一次连接
+
+1. 下载 Kindle 服务端 ZIP，完整解压。按原目录结构将 `legado-box/`、`extensions/legado-box/` 和 `documents/LegadoBox.sh` 放到 Kindle 用户存储根目录。升级已有安装时先退出正在运行的程序，备份设备数据。源码目录不含编译好的服务端。
+2. 断开 USB 传输，连接 Wi-Fi。打开书库里的「开源阅读工具箱」，或在 KUAL → LegadoBox 启用服务。若使用另带安装脚本的部署包，可参考[跨平台安装说明](setup-kit/README.md)。
+3. 让手机或电脑与 Kindle 接入同一局域网。扫描屏幕二维码，或在浏览器输入屏幕上的地址，默认端口为 `9527`。需要验证时输入屏幕显示的 4 位验证码。
+4. 尚未安装阅读器时，进入「管理 → 设置 → 开源阅读」安装。已有书籍可在「书架」查看。默认模式下，15 分钟无操作后服务自动关闭。
+
+## 常用入口
+
+| 想做什么 | 从哪里进入 |
+| --- | --- |
+| 查看设备电量、今日阅读时长、月历和阅读报告 | 状态 |
+| 传书、搜索书架、换源、改封面或汇总笔记 | 书架 → 书籍 / 笔记 |
+| 搜书、粘贴书籍链接、查找漫画 | 发现 → 我的书源或已配置的服务 |
+| 导入、筛选、启停或导出书源 | 管理 → 设置 → 管理书源 |
+| 设置阅读小票、日历或自定义休眠图片 | 管理 → 壁纸 |
+| 浏览目录、上传和下载文件 | 管理 → 文件 |
+| 设置字体、离线字典、局域网同步、WebDAV 或导入阅读数据 | 管理 → 设置 |
+| 更新工具箱、更新阅读器或更改访问验证 | 管理 → 设置 → LegadoBox / 开源阅读 / 访问安全 |
+
+**连不上时**，先检查 Kindle 是否已唤醒、工具箱是否还在运行，再核对屏幕上的地址。box安卓端未自动发现设备时，可以直接扫码。升级后仍看到旧界面，可返回设备列表重新进入。使用浏览器时，刷新整页即可。
+
+## 开发与测试
+
+[Go 服务端](kindle-server/main.go) 将 [Web 页面](kindle-server/web/index.html) 嵌入同一个程序。[box安卓端](android-app/app/src/main/java/cn/legadobox/companion/MainActivity.java) 在 WebView 中打开设备页面，原生层处理设备发现、安装和遥控。两端通过 [HTTP 接口](kindle-server/handlers.go) 协作。
+
+在仓库根目录按需运行下列检查。普通 Go 单测不需要安装 Node 或浏览器。
+
+| 日常检查 | 环境 | 覆盖范围 |
+| --- | --- | --- |
+| [Kindle CI](.github/workflows/ci.yml) | Go 1.22.x | Go 单测和 ARM32 静态构建检查 |
+| [box安卓端 CI](.github/workflows/ci-android.yml) | JDK 17、Gradle 8.13、Android SDK 35 | Debug 单测与 Android Lint |
+| [Web CI](.github/workflows/ci-web.yml) | Go 1.22.x、Node.js 22、Chromium | 脚本语法和触屏交互，使用临时书架和本机 HTTP 服务 |
+
+```sh
+# Kindle
+(cd kindle-server && go test -count=1 ./...)
+
+# box安卓端
+gradle --no-daemon -p android-app testDebugUnitTest lintDebug
+
+# Web，首次运行先安装锁定的依赖和测试浏览器
+npm --prefix tests/web ci --ignore-scripts
+npm --prefix tests/web run install-browser
+npm --prefix tests/web test
+```
+
+[Web 交互测试](tests/web/interactions.test.mjs) 使用独立的浏览器上下文，覆盖导航、书架搜索、升级刷新、地址换机、断线重连和失败反馈。测试使用临时数据，外部书源与在线更新请求由测试替代。box安卓端的 WebView、USB 授权、实际墨水屏和休眠唤醒仍需真机验证。
+
+日常检查按改动路径在拉取请求和推送到 `main` 时触发，也可手动运行。正式版本由[发布工作流](.github/workflows/release.yml)单独管理。开发前请阅读[分支与验证约定](AGENTS.md)。

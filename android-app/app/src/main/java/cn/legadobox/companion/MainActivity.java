@@ -1445,7 +1445,7 @@ public class MainActivity extends Activity {
                                     boolean isTarget = bound != null && (preferredId.isEmpty() || preferredId.equals(dev.deviceId) || saved.size() == 1);
                                     if (isTarget) {
                                         AuthCheckResult auth = KindleBoxApi.checkAuth(
-                                                dev.ip, dev.port, bound.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                                                dev, bound.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
                                         if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
                                             openedEarly[0] = true;
                                             final String tokenToUse = bound.clientToken;
@@ -1472,7 +1472,7 @@ public class MainActivity extends Activity {
                         DiscoveredDevice d = found.get(b.deviceId);
                         if (d == null) continue;
                         AuthCheckResult auth = KindleBoxApi.checkAuth(
-                                d.ip, d.port, b.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                                d, b.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
                         if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
                             autoCandidate = d;
                             autoToken = b.clientToken;
@@ -3075,7 +3075,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 AuthCheckResult auth = KindleBoxApi.checkAuth(
-                        dev.ip, dev.port, savedToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                        dev, savedToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
                 String effectiveTok = savedToken;
                 if (auth.reachable && auth.requirePin && !auth.authenticated) {
                     String claimedTok = tryPendingPreseedAuth(dev);
@@ -3924,6 +3924,8 @@ public class MainActivity extends Activity {
         final List<DiscoveredDevice> onlineList = collectOrderedOnlineDevices();
         final String installedAppVer = AppSelfUpdateManager.getInstalledVersionName(this);
         final String appVerTag = DeviceModels.formatVersionTag(installedAppVer);
+        final String appVersionLabel = "box安卓端 " + (appVerTag.isEmpty() ? "当前版" : appVerTag);
+        final String appVersionSuffix = appVerTag.isEmpty() ? "" : " · " + appVersionLabel;
 
         final boolean dark = activeBarDark;
         final int inkColor = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
@@ -3999,7 +4001,7 @@ public class MainActivity extends Activity {
 
         final TextView subtitleTv = new TextView(this);
         subtitleTv.setText((n > 0 ? ("在线 " + n + " 台 Kindle") : "暂无在线 Kindle")
-                + (appVerTag.isEmpty() ? "" : (" · 安卓 " + appVerTag)));
+                + appVersionSuffix);
         subtitleTv.setTextColor(mutedColor);
         subtitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         subtitleTv.setPadding(0, dp(3), 0, 0);
@@ -4028,7 +4030,7 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         bodyScroll.addView(body);
 
-        // ===== 1. Compact Android App Bar =====
+        // ===== 1. box安卓端更新卡片 =====
         LinearLayout androidCard = new LinearLayout(this);
         androidCard.setOrientation(LinearLayout.VERTICAL);
         androidCard.setPadding(dp(12), dp(10), dp(12), dp(10));
@@ -4136,9 +4138,8 @@ public class MainActivity extends Activity {
             public void run() {
                 refreshGlobalCheckBtn.run();
                 AppUpdateCheckResult res = appCheckHolder[0];
-                String curLabel = appVerTag.isEmpty() ? "当前版" : appVerTag;
                 if (res == null) {
-                    appHeadline.setText("安卓端 " + curLabel);
+                    appHeadline.setText(appVersionLabel);
                     appStatusPill.setText("检查中…");
                     appStatusPill.setTextColor(mutedColor);
                     appPillBg.setColor(softBg);
@@ -4149,7 +4150,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 if (!res.ok) {
-                    appHeadline.setText("安卓端 " + curLabel);
+                    appHeadline.setText(appVersionLabel);
                     appStatusPill.setText("检查失败");
                     appStatusPill.setTextColor(warnColor);
                     appPillBg.setColor(warnSoft);
@@ -4162,7 +4163,7 @@ public class MainActivity extends Activity {
                 if (res.hasUpdate) {
                     String latestTag = DeviceModels.formatVersionTag(res.latestVersion);
                     String sizeStr = res.assetSize > 0 ? (" · " + DeviceModels.formatBytes(res.assetSize)) : "";
-                    appHeadline.setText("安卓端 " + curLabel + " → " + latestTag + sizeStr);
+                    appHeadline.setText(appVersionLabel + " → " + latestTag + sizeStr);
                     appStatusPill.setVisibility(View.GONE);
                     appActionPill.setVisibility(View.VISIBLE);
                     if (!res.releaseNotes.isEmpty()) {
@@ -4190,7 +4191,7 @@ public class MainActivity extends Activity {
                         appProgressFill.setLayoutParams(lp);
                     }
                 } else {
-                    appHeadline.setText("安卓端 " + curLabel);
+                    appHeadline.setText(appVersionLabel);
                     appStatusPill.setText("已是最新");
                     appStatusPill.setTextColor(mutedColor);
                     appPillBg.setColor(softBg);
@@ -4542,7 +4543,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 refreshGlobalCheckBtn.run();
-                subtitleTv.setText("在线 " + n + " 台 Kindle" + (appVerTag.isEmpty() ? "" : (" · 安卓 " + appVerTag)));
+                subtitleTv.setText("在线 " + n + " 台 Kindle" + appVersionSuffix);
 
                 SelfUpdateCheckResult chk = latestCheck[0];
                 String targetVer = (chk != null && chk.ok) ? chk.latestVersion : "";
@@ -6170,7 +6171,7 @@ public class MainActivity extends Activity {
             }
             try {
                 DiscoveredDevice probed = KindleBoxApi.probeInfo(dev.ip, dev.port, 1600);
-                if (probed != null) {
+                if (probed != null && probed.deviceId.equals(dev.deviceId)) {
                     if (!expectedVersion.isEmpty() && DeviceModels.compareSemver(probed.version, expectedVersion) >= 0) {
                         return probed;
                     }
@@ -8357,7 +8358,7 @@ public class MainActivity extends Activity {
         String phoneName = resolvePhoneDeviceName();
         String clientKey = store.getOrCreateClientKey();
         for (String tok : pending) {
-            AuthCheckResult auth = KindleBoxApi.checkAuth(dev.ip, dev.port, tok, phoneName, clientKey);
+            AuthCheckResult auth = KindleBoxApi.checkAuth(dev, tok, phoneName, clientKey);
             if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
                 store.saveClientToken(dev.deviceId, tok, dev);
                 store.removePendingPreseedToken(tok);

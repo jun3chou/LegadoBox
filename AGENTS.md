@@ -9,11 +9,13 @@
    - `perf/<scope>-<topic>` 或 `refactor/<scope>-<topic>`：性能优化、交互优化或重构
    - `docs/<topic>` / `chore/<topic>`：文档、构建流程或杂项维护
 3. **按端拆分分支与提交（Monorepo 边界）**：
-   - `android-app/` 与 `kindle-server/` 保持在同一仓库便于对齐协议与打包，但日常开发须按端拆分支：单端需求只在对应分支修改对应目录，不把不相关的安卓端与 Kindle 端改动混在同一分支或工作区。
+   - `android-app/` 与 `kindle-server/` 保持在同一仓库便于对齐协议与打包，但日常开发须按端拆分支：单端需求只在对应分支修改对应目录，不把互不相关的 box安卓端与 Kindle 端改动混在同一分支或工作区。
    - 确需跨端联动的需求（如新增接口、认证或 JS Bridge 改动），可在同一功能分支开发，但范围须聚焦于该单一需求，并尽量按端或按模块拆分提交。
 4. **等待用户指令再合并**：开发、测试与验证完成后，保持工作在当前开发分支；**未经用户明确指令“合并”，严禁擅自将开发分支合并回 `main` 或推送到远端**。单个分支经真机验证通过并获用户指令后应及时合并回 `main` 并清理已合并分支（避免多分支长期累积冲突）；正式发版由后续在 `main` 上推送 `v*` 标签触发。
 
 ## 沟通与执行节奏规范（必须遵守）
+
+文档、界面、更新日志和沟通中统一使用「box安卓端」。
 
 1. **选定方案且附带问题时先答后改**：当用户在选择某一方案的同时还提出了额外问题时，**必须先完整回答问题并等待用户确认后再执行代码修改**，禁止边回答边直接改代码。
 2. **改完代码不主动打包**：完成代码修改与本地验证后，**禁止主动编译打包或交付**，除非用户明确指令“打包”或“打包交付”。
@@ -23,8 +25,12 @@
 1. **测试包版本号必须随包名一致**：本地打测试包 `dist/legado-box-kindle-v<VER>.zip`（如 `legado-box-kindle-v2.0.0-pulse-finished-r3-20261209.zip`）时，编译必须通过 `-ldflags="-s -w -X main.AppVersion=<VER>"` 将完整测试版本号（去掉前缀 `v`，如 `2.0.0-pulse-finished-r3-20261209`）注入二进制，确保手动安装后网页端（`#selfCurVer`）与 `/api/status` 直接显示当前运行的测试包标识。
 2. **不改源码常驻版本号与正式安装文档**：测试包只通过 `-ldflags -X main.AppVersion=...` 注入，不要为了测试包临时改动 `main.go`、`web/index.html`、`config.xml` 或 `kindle-server/kindle-pkg/INSTALL.md` 里的正式版本号与更新日志；`self_update.go` 的 `compareSemver` 会自动忽略 `-` 后缀，不影响线上正式版升级判断。
 3. **保持旧内核构建工具链一致**：Kindle ARM32 测试包统一使用 Go `1.22.x` + `build-patches/defs_linux_arm.go` overlay 编译（与 `.github/workflows/release.yml` 一致）。
-4. **打包前必须先核对 `dist/` 最新版本号**：每次打 Kindle 测试包（`legado-box-kindle-v*.zip`）或 LegadoBox 安卓端 APK（`legadobox-companion-v*.apk`）前，**必须先实时扫描 `dist/` 目录**（如 `ls -lt dist/ | head -n 20`），确认当前最高版本号及 `r<N>` 递增序号（以及 `android-app/app/build.gradle.kts` 中的最新 `versionCode`/`versionName`），在此基础上顺延递增，严禁仅凭对话记忆推断版本号。
+4. **打包前必须先核对 `dist/` 最新版本号**：每次打 Kindle 测试包（`legado-box-kindle-v*.zip`）或 box安卓端 APK（`legado-box-android-v*.apk`）前，**必须先实时扫描 `dist/` 目录**（如 `ls -lt dist/ | head -n 20`），确认当前最高版本号及 `r<N>` 递增序号（以及 `android-app/app/build.gradle.kts` 中的最新 `versionCode`/`versionName`），在此基础上顺延递增，严禁仅凭对话记忆推断版本号。
 5. **仅在用户明确要求时打包**：代码修改与单测通过后保持待命，严禁未经用户明确指令擅自打包或交付。
+
+## 日常验证入口
+
+[开发与测试](README.md#开发与测试)列出三套 CI 的依赖和本地命令。box安卓端运行 `testDebugUnitTest lintDebug`。Web 使用 [Go 临时服务](kindle-server/web_interaction_test.go)和 [Chromium 触屏测试](tests/web/interactions.test.mjs)，测试依赖放在 `tests/web/`，避免嵌入设备程序。交互报告应区分桌面浏览器模拟与 box安卓端的 WebView 真机结果。
 
 ## 正式发版与更新日志规范（必须遵守）
 
@@ -38,7 +44,7 @@
 
 ## UI 设计规范：做减法原则（必须遵守）
 
-1. **导航层级封顶**：主导航保持现有 4 个一级分页（`状态` / `书架` / `书源` / `管理`），新增功能优先融入已有语义入口，禁止为单一新能力新增第 5 个主分页或第 3 层嵌套菜单。
+1. **导航层级封顶**：主导航保持现有 4 个一级分页（`状态` / `书架` / `发现` / `管理`），新增功能优先融入已有语义入口，禁止为单一新能力新增第 5 个主分页或第 3 层嵌套菜单。
 2. **首屏只留高频主路径**：页面主区域只保留日常高频核心操作；低频配置、网络代理、诊断工具、高级开关一律收入弹窗或默认折叠区（`▸ 高级选项`），禁止把全部参数平铺堆砌到主页面。
 3. **控件与卡片信息密度从严**：
    - 搜索栏下方不堆叠多行筛选条，最多保留 1 个高频筛选控件；非高频过滤条件默认裁剪。
@@ -62,7 +68,7 @@
    - 非 `current_book` 样式、关闭小票、切换至日历或退出服务时清理 `/tmp/legado-box-receipt-*.raw`（~4.5 MB）。
 3. **接口轻量化与双端降频（`main.go`、`sync_handlers.go`、`discovery.go`、`web/app.js`、`MainActivity.java`）**
    - `/api/sync/info` 与 UDP 发现响应改走轻量 `snapshotPeerSummary()`，严禁触发 `ListBackups`、`listBooksInDir`、全量批注统计、`cachedLegadoUsageBytes` 等重型目录扫描；`snapshotStatus()` 目录缓存 `dirTTL` 提高至 `60s`。
-   - Web 前端 `startPolling()` 间隔 `12s`；LegadoBox 安卓端 `ACTIVE_PROBE_INTERVAL_MS` 设为 `10s`（且 `isDeviceReachable` 优先走极轻量的 `/api/health`）。
+   - Web 前端 `startPolling()` 间隔 `12s`；box安卓端 `ACTIVE_PROBE_INTERVAL_MS` 设为 `10s`（且 `isDeviceReachable` 优先走极轻量的 `/api/health`）。
 4. **电量采样与老机型兼容性（`battery_history.go`、`telemetry.go`、`sys_linux.go`）**
    - `watchBatteryHistory()` 休眠期跳过采样与写盘，唤醒时补采一次。
    - `telemetry.go` 兼容 Linux 3.0.35 无 `MemAvailable:` 时的可用内存估算及老 PMIC 华氏度电池温度换算。
