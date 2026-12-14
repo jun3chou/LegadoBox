@@ -35,7 +35,11 @@ public final class RemotePrefs {
         return prefs(ctx).getBoolean("bluetooth_transport", false);
     }
 
+    private static volatile long transportGeneration;
+    static long transportGeneration() { return transportGeneration; }
+
     public static void setBluetooth(Context ctx, boolean enabled) {
+        if (useBluetooth(ctx) != enabled) transportGeneration++;
         prefs(ctx).edit().putBoolean("bluetooth_transport", enabled).apply();
     }
 

@@ -30,7 +30,6 @@ final class BleRemote {
     private boolean backgroundKey;
     private long sentAt;
     private PowerManager.WakeLock keyLock;
-    private int count;
 
     private BleRemote() {}
 
@@ -42,8 +41,9 @@ final class BleRemote {
 
     String state() { return state; }
     boolean ready() { return ready; }
+    boolean confirmed() { return ready && link != null && link.confirmed(); }
     boolean running() { return link != null || retryPending; }
-    int count() { return count; }
+    String deviceName() { return link == null ? "蓝牙设备" : link.deviceName(); }
 
     void visible(Context context, boolean shown) {
         visible = shown;
@@ -56,6 +56,13 @@ final class BleRemote {
 
     private final BroadcastReceiver radio = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
+            if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                if (!RemotePrefs.useBluetooth(app)) {
+                    release();
+                    sync(context);
+                }
+                return;
+            }
             int value = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
             if (value == BluetoothAdapter.STATE_OFF || value == BluetoothAdapter.STATE_TURNING_OFF) {
                 release();
@@ -69,6 +76,12 @@ final class BleRemote {
 
     void sync(Context context) {
         app = (android.app.Application) context.getApplicationContext();
+        // Wi-Fi can retain a live link on screen, but never starts or retries one.
+        if (!RemotePrefs.useBluetooth(app) && visible && ready && link != null
+                && !stopped && allowed(app) && app.getSystemService(PowerManager.class).isInteractive()) {
+            clearKey();
+            return;
+        }
         boolean needed = wanted();
         if (!needed || !allowed(app) || stopped) {
             release();
@@ -78,13 +91,14 @@ final class BleRemote {
             }
             if (!needed) {
                 stopped = false;
-                count = attempts = 0;
+                attempts = 0;
             }
             update(needed && !allowed(app) ? "需要附近设备权限" : "未连接", false);
             return;
         }
         if (!registered) {
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
             // Bluetooth events can originate in the privileged Bluetooth process.
             if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(radio, filter, Context.RECEIVER_EXPORTED);
             else app.registerReceiver(radio, filter);
@@ -97,7 +111,6 @@ final class BleRemote {
         release();
         if (forget) {
             context.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).edit().clear().apply();
-            count = 0;
         }
         stopped = false;
         attempts = 0;
@@ -148,7 +161,6 @@ final class BleRemote {
                 long elapsed = SystemClock.elapsedRealtime() - sentAt;
                 boolean vibrate = backgroundKey;
                 clearKey();
-                count++;
                 if (vibrate) RemoteHaptics.vibrateSuccessTick(app);
                 RemoteTurnDispatcher.getInstance().bleResult(direction,
                         new TurnPageResult(true, false, false, elapsed, "已发送", ""));

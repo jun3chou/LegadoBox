@@ -66,6 +66,19 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
         return new UUID(((long) id << 32) | 0x1000L, 0x800000805f9b34fbL);
     }
 
+    boolean confirmed() { return subscriptionConfirmed; }
+
+    String deviceName() {
+        if (peer != null) {
+            try {
+                String name = peer.getName();
+                if (name != null && !name.trim().isEmpty() && !"Kindle Click".equalsIgnoreCase(name))
+                    return name.trim();
+            } catch (SecurityException ignored) { }
+        }
+        return "蓝牙设备";
+    }
+
     private void status(String message) {
         Log.i(TAG, message);
         listener.status(message, ready, closed, false);
@@ -98,7 +111,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                 end("本机蓝牙广播不可用");
                 return;
             }
-            status("正在启动蓝牙服务");
+            status("正在连接…");
             server = manager.openGattServer(context, this);
             if (server == null) {
                 failed("无法启动 GATT 服务");
@@ -202,7 +215,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             post(() -> {
                 main.removeCallbacks(startupTimeout);
                 if (advertising && peer == null && reconnecting == null) {
-                    status(last.contains("subscribedPeer") ? "等待 Kindle 重连" : "等待配对 · Kindle Click");
+                    status(last.contains("subscribedPeer") ? "正在连接…" : "等待配对");
                 }
             });
         }
@@ -228,7 +241,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                 if (device.equals(reconnecting)) {
                     reconnecting = null;
                     generation++;
-                    if (peer == null) status("旧连接已断开，等待 Kindle 重连");
+                    if (peer == null) status("正在连接…");
                 }
                 if (device.equals(peer)) {
                     // Keep the GATT database (and report handle) stable while the Kindle sleeps.
@@ -238,8 +251,9 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                     sender.reset();
                     ready = suspended = subscriptionConfirmed = usingSavedSubscription = false;
                     protocol = 1;
-                    status("连接中断，等待重连");
-                    advertise();
+                    status("正在连接…");
+                    if (RemotePrefs.useBluetooth(context)) advertise();
+                    else end("未连接");
                 }
                 return;
             }
@@ -251,7 +265,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             boolean bonded = device.getBondState() == BluetoothDevice.BOND_BONDED;
             if (!bonded || !saved.equals(current)) {
                 if (bonded && "Kindle".equalsIgnoreCase(device.getName())) {
-                    status("Kindle 已连接，等待按键订阅");
+                    status("正在连接…");
                 }
                 return;
             }
@@ -267,7 +281,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                 status("按键编号变化，请关开 Kindle 蓝牙");
                 return;
             }
-            status("已连接，等待 Kindle 恢复订阅");
+            status("正在连接…");
             int expected = ++generation;
             // A bonded host may retain its CCC setting instead of writing it a second time.
             main.postDelayed(() -> runSafely(() -> {
@@ -293,18 +307,18 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
         }
         if (!fresh) {
             if (subscribed && !suspended) ready = true;
-            if (ready) status("已订阅");
+            if (ready) status("已连接");
             return;
         }
         // Claim the live central-initiated connection so cancelConnection can release it on stop.
         Log.i(TAG, "retain active link=" + server.connect(device, false));
         stopBroadcast();
         int expected = ++generation;
-        status("已连接，正在准备按键");
+        status("正在连接…");
         main.postDelayed(() -> runSafely(() -> {
             if (expected == generation && !suspended && (subscriptionConfirmed || !subscribed)) {
                 ready = true;
-                status(subscriptionConfirmed ? "已订阅" : "已连接 · 订阅待确认");
+                status(subscriptionConfirmed ? "已连接" : "正在确认连接…");
             }
         }), subscribed ? 1100 : 0);
     }
@@ -330,7 +344,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             } else if (REPORT.equals(id)) {
                 data = device.equals(peer) ? sender.current() : PageHid.report(0);
             } else if (uuid(0x2a4b).equals(id) && offset == 0 && peer == null) {
-                status("已连接，等待按键订阅");
+                status("正在连接…");
             }
             reply(device, request, offset, data);
         });
@@ -379,7 +393,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                 subscriptionConfirmed = usingSavedSubscription = false;
                 sender.reset();
                 main.removeCallbacks(sendTimeout);
-                status("等待 Kindle 重新订阅");
+                status("正在连接…");
             }
         });
     }
@@ -400,7 +414,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             if (valid && CONTROL.equals(c.getUuid()) && device.equals(peer)) {
                 suspended = value[0] == 0;
                 ready = !suspended && (subscriptionConfirmed || usingSavedSubscription);
-                status(ready ? (subscriptionConfirmed ? "已订阅" : "已连接 · 订阅待确认")
+                status(ready ? (subscriptionConfirmed ? "已连接" : "正在确认连接…")
                         : "Kindle 已暂停接收");
             }
         });

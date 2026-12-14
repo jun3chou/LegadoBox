@@ -121,6 +121,7 @@ public final class RemoteTurnDispatcher {
             return true;
         }
 
+        final long generation = RemotePrefs.transportGeneration();
         final DeviceTapConfig cfg = RemotePrefs.getTapConfig(appCtx, target.deviceId);
         final double xRatio = "prev".equals(direction)
                 ? (cfg.marginPct / 100.0)
@@ -130,7 +131,7 @@ public final class RemoteTurnDispatcher {
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                if (RemotePrefs.useBluetooth(appCtx)) return;
+                if (RemotePrefs.useBluetooth(appCtx) || generation != RemotePrefs.transportGeneration()) return;
                 PowerManager.WakeLock wl = null;
                 if (fromBackground) {
                     try {

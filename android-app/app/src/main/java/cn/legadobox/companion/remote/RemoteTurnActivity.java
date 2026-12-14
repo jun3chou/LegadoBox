@@ -287,6 +287,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         } else if (requestCode == REQ_BLE && RemotePrefs.useBluetooth(this)) {
             if (BleRemote.allowed(this)) {
                 ble.sync(this);
+                RemoteVolumeService.syncNotification(this);
                 showBleOptions();
             }
             else android.widget.Toast.makeText(this, "未允许附近设备权限，可切回 Wi-Fi", android.widget.Toast.LENGTH_LONG).show();
@@ -311,20 +312,19 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         tab.setTypeface(Typeface.DEFAULT_BOLD);
         tab.setOnClickListener(v -> {
             if (bluetooth == RemotePrefs.useBluetooth(this)) {
-                if (bluetooth) showBleOptions();
+                showDeviceSwitcherSheet();
                 return;
             }
             RemoteHaptics.vibratePress(this);
-            // Switching transport must not silently redirect a running background session.
-            if (RemotePrefs.isBgActive(this)) RemoteVolumeService.stop(this);
             RemotePrefs.setBluetooth(this, bluetooth);
             sessionTurnCount = 0;
             lastLatencyMs = -1;
             lastErrorMsg = "";
             ble.sync(this);
+            RemoteVolumeService.syncNotification(this);
             bindAllState();
             if (bluetooth && !BleRemote.allowed(this)) requestBle();
-            else if (bluetooth && (needsSetup() || !getSharedPreferences("ble_peer", MODE_PRIVATE).contains("subscribedPeer"))) showBleOptions();
+            else if (bluetooth && !hasPeer()) showBleOptions();
         });
         track.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         return tab;
@@ -346,104 +346,41 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         }
     }
 
-    private boolean needsSetup() {
-        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
-        return target == null || !getSharedPreferences("turn_setup", MODE_PRIVATE)
-                .getBoolean("configured." + target.deviceId, false);
+    private boolean hasPeer() {
+        return getSharedPreferences("ble_peer", MODE_PRIVATE).contains("subscribedPeer");
     }
 
-    private void addReceiverSettings(LinearLayout parent, boolean setup) {
-        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
-        TextView header = new TextView(this);
-        header.setTextSize(14);
-        header.setTextColor(cInk);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setMinHeight(dp(48));
-        parent.addView(header);
-        if (target == null || target.ip.isEmpty()) {
-            header.setText("首次配置请先在 Wi-Fi 模式选择 Kindle");
-            return;
-        }
-        String label = "翻页高级设置 · " + target.displayName;
-        header.setText("▸ " + label);
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setVisibility(View.GONE);
-        parent.addView(panel);
-        TextView status = new TextView(this);
-        status.setTextColor(cMuted);
-        status.setTextSize(13);
-        panel.addView(status);
-        android.widget.Switch receiver = new android.widget.Switch(this);
-        android.widget.Switch tap = new android.widget.Switch(this);
-        receiver.setText("蓝牙翻页接收");
-        tap.setText("兼容模式 · 模拟点按");
-        for (android.widget.Switch row : new android.widget.Switch[]{receiver, tap}) {
-            row.setMinHeight(dp(48));
-            row.setTextColor(cInk);
-            panel.addView(row);
-        }
-        class Editor {
-            boolean busy;
-            void update(TurnSetting action) {
-                if (busy) return;
-                busy = true;
-                panel.setVisibility(View.VISIBLE);
-                header.setText("▾ " + label);
-                status.setText(action == TurnSetting.READ ? "正在读取…" : "正在保存…");
-                receiver.setEnabled(false);
-                tap.setEnabled(false);
-                status.setOnClickListener(null);
-                bgExecutor.execute(() -> {
-                    try {
-                        org.json.JSONObject state = KindleBoxApi.turnSettings(target.ip, target.port,
-                                target.clientToken, target.deviceId, action);
-                        boolean enabled = state.optBoolean("enabled");
-                        boolean touch = state.optBoolean("tapOnly");
-                        if (enabled || action == TurnSetting.DISABLE) {
-                            getSharedPreferences("turn_setup", MODE_PRIVATE).edit()
-                                    .putBoolean("configured." + target.deviceId, true).apply();
-                        }
-                        uiHandler.post(() -> {
-                            if (isDestroyed()) return;
-                            busy = false;
-                            receiver.setChecked(enabled);
-                            tap.setChecked(touch);
-                            receiver.setEnabled(true);
-                            tap.setEnabled(true);
-                            status.setText(state.optBoolean("failed") ? "接收异常，请重新开关接收"
-                                    : touch ? "点按可能打开划线" : "开源阅读使用实体翻页键");
-                        });
-                    } catch (java.io.IOException e) {
-                        uiHandler.post(() -> {
-                            if (isDestroyed()) return;
-                            busy = false;
-                            status.setText(e.getMessage() + " · 点此重试");
-                            status.setOnClickListener(v -> update(action));
-                        });
-                    }
-                });
+    private boolean configuring;
+    private void enableReceiver(RemoteDeviceTarget target, TextView status) {
+        if (configuring || target == null || target.ip.isEmpty()) return;
+        configuring = true;
+        status.setText("正在配置 " + target.displayName + "…");
+        bgExecutor.execute(() -> {
+            String result;
+            try {
+                org.json.JSONObject state = KindleBoxApi.turnSettings(target.ip, target.port,
+                        target.clientToken, target.deviceId, TurnSetting.ENABLE);
+                if (state.optBoolean("tapOnly")) {
+                    KindleBoxApi.turnSettings(target.ip, target.port, target.clientToken,
+                            target.deviceId, TurnSetting.KEY);
+                }
+                result = state.optBoolean("failed") ? "接收异常，请重试" : "";
+            } catch (java.io.IOException e) {
+                result = e.getMessage();
             }
-        }
-        Editor editor = new Editor();
-        receiver.setOnClickListener(v -> {
-            boolean enable = receiver.isChecked();
-            receiver.setChecked(!enable);
-            editor.update(enable ? TurnSetting.ENABLE : TurnSetting.DISABLE);
+            String error = result;
+            uiHandler.post(() -> {
+                configuring = false;
+                if (isDestroyed() || !status.isAttachedToWindow()) return;
+                if (error.isEmpty()) {
+                    status.setText(target.displayName + " 已开启接收");
+                    status.setOnClickListener(null);
+                } else {
+                    status.setText(error + " · 重试");
+                    status.setOnClickListener(v -> enableReceiver(target, status));
+                }
+            });
         });
-        tap.setOnClickListener(v -> {
-            boolean touch = tap.isChecked();
-            tap.setChecked(!touch);
-            editor.update(touch ? TurnSetting.TAP : TurnSetting.KEY);
-        });
-        header.setOnClickListener(v -> {
-            if (panel.getVisibility() == View.GONE) editor.update(TurnSetting.READ);
-            else {
-                panel.setVisibility(View.GONE);
-                header.setText("▸ " + label);
-            }
-        });
-        if (setup) editor.update(TurnSetting.ENABLE);
     }
 
     private void showBleOptions() {
@@ -454,29 +391,44 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         scroll.addView(content);
         sheet.addView(scroll);
         TextView title = new TextView(this);
-        title.setText("连接 Kindle Click");
+        title.setText("设备管理");
         title.setTextColor(cInk);
-        title.setTextSize(17f);
+        title.setTextSize(16f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         content.addView(title);
+        boolean paired = hasPeer();
         TextView help = new TextView(this);
-        addReceiverSettings(content, needsSetup() && BleRemote.allowed(this));
-        help.setText("首次启用请连接同一 Wi-Fi。在 Kindle 蓝牙设备中选择 Kindle Click，核对配对码。之后可离线在开源阅读正文中翻页。");
+        help.setText(paired ? ble.deviceName() + " · " + ble.state()
+                : "首次设置请连接同一 Wi-Fi，在 Kindle 蓝牙设备中选择 Kindle Click 并确认配对码。");
         help.setTextColor(cMuted);
         help.setTextSize(14f);
         help.setPadding(0, dp(14), 0, dp(18));
-        help.setLineSpacing(dp(3), 1f);
         content.addView(help);
-        if (!BleRemote.allowed(this) || !ble.running() || getSharedPreferences("ble_peer", MODE_PRIVATE).contains("subscribedPeer")) {
+        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
+        if (BleRemote.allowed(this)) {
+            TextView setup = new TextView(this);
+            setup.setTextColor(cInk);
+            setup.setMinHeight(dp(46));
+            setup.setGravity(Gravity.CENTER_VERTICAL);
+            content.addView(setup);
+            if (target == null || target.ip.isEmpty()) {
+                setup.setText("首次配置请先在 Wi-Fi 中选择 Kindle");
+            } else if (!paired) {
+                enableReceiver(target, setup);
+            } else {
+                setup.setText("通过 Wi-Fi 重新配置 " + target.displayName);
+                setup.setOnClickListener(v -> enableReceiver(target, setup));
+            }
+        }
+        if (!BleRemote.allowed(this) || !ble.running() || paired) {
             bleAction(content, BleRemote.allowed(this) ? "重新连接" : "允许附近设备", true, this::requestBle);
         }
-        if (ble.running()) bleAction(content, "停止蓝牙连接", false, () -> {
-            if (RemotePrefs.isBgActive(this)) RemoteVolumeService.stop(this);
-            ble.stop(this);
+        if (paired) bleAction(content, "更换设备并重新配对", false, () -> {
+            ble.restart(this, true);
+            uiHandler.postDelayed(() -> {
+                if (foreground && RemotePrefs.useBluetooth(this) && !hasPeer()) showBleOptions();
+            }, 320);
         });
-        if (getSharedPreferences("ble_peer", MODE_PRIVATE).contains("subscribedPeer")) {
-            bleAction(content, "更换 Kindle", false, () -> ble.restart(this, true));
-        }
         presentBottomSheet(sheet);
     }
 
@@ -680,11 +632,10 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         statusLeftTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         statusLeftTv.setSingleLine(true);
         statusLeftTv.setMinHeight(dp(34));
-        statusLeftTv.setGravity(Gravity.CENTER_VERTICAL);
+        statusLeftTv.setGravity(Gravity.CENTER);
         statusLeftTv.setEllipsize(TextUtils.TruncateAt.END);
         statusLeftTv.setOnClickListener(v -> {
-            if (RemotePrefs.useBluetooth(this)) showBleOptions();
-            else showDeviceSwitcherSheet();
+            showDeviceSwitcherSheet();
         });
         statusRow.addView(statusLeftTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1161,15 +1112,16 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         if (bluetooth) {
             GradientDrawable dot = new GradientDrawable();
             dot.setShape(GradientDrawable.OVAL);
-            dot.setColor(ble.ready() ? cOk : cWarn);
+            dot.setColor(ble.confirmed() ? cOk : cWarn);
             deviceDotView.setBackground(dot);
-            devicePillNameTv.setText("Kindle Click");
+            devicePillNameTv.setText(ble.deviceName());
             devicePillChevronTv.setVisibility(View.VISIBLE);
             statusLeftTv.setText(ble.state());
-            statusLeftTv.setTextColor(ble.ready()
+            statusLeftTv.setGravity(Gravity.CENTER);
+            statusLeftTv.setTextColor(ble.confirmed()
                     ? (isDarkTheme ? cOk : 0xff14703d)
                     : (isDarkTheme ? cWarn : 0xff92400e));
-            statusRightTv.setText(ble.ready() ? "已发送 " + ble.count() + " 次" : "连接选项");
+            statusRightTv.setVisibility(View.GONE);
             statusRightTv.setTextColor(ble.ready() ? cMuted : cInk);
         } else {
             bindWifiState();
@@ -1192,7 +1144,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void bindWifiState() {
-        List<RemoteDeviceTarget> all = RemotePrefs.loadDevices(this);
         RemoteDeviceTarget active = RemotePrefs.resolveActiveDevice(this);
 
         GradientDrawable dotBg = new GradientDrawable();
@@ -1212,7 +1163,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             String bat = active.batteryLevel >= 0 ? (" · " + active.batteryLevel + "%") : "";
             devicePillNameTv.setText(active.displayName + bat);
         }
-        devicePillChevronTv.setVisibility(all.size() > 1 ? View.VISIBLE : View.GONE);
+        devicePillChevronTv.setVisibility(View.VISIBLE);
 
         if (active == null) {
             statusLeftTv.setText("请先在主页连接 Kindle");
@@ -1221,7 +1172,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             statusLeftTv.setText("设备离线 · 点按切换");
             statusLeftTv.setTextColor(cMuted);
         } else if (active.sleeping) {
-            statusLeftTv.setText("Kindle 已休眠 · 翻页指令自动忽略");
+            statusLeftTv.setText("Kindle 已休眠");
             statusLeftTv.setTextColor(cWarn);
         } else if (!lastErrorMsg.isEmpty()) {
             statusLeftTv.setText(lastErrorMsg);
@@ -1230,10 +1181,12 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             statusLeftTv.setText("已连接 · 延迟 " + lastLatencyMs + "ms");
             statusLeftTv.setTextColor(cMuted);
         } else {
-            statusLeftTv.setText("已连接 · 等待翻页");
+            statusLeftTv.setText("已连接");
             statusLeftTv.setTextColor(cMuted);
         }
 
+        statusLeftTv.setGravity(sessionTurnCount > 0 ? Gravity.CENTER_VERTICAL : Gravity.CENTER);
+        statusRightTv.setVisibility(sessionTurnCount > 0 ? View.VISIBLE : View.GONE);
         statusRightTv.setText(sessionTurnCount > 0 ? ("已翻 " + sessionTurnCount + " 页") : "");
         statusRightTv.setTextColor(cMuted);
     }
@@ -1607,7 +1560,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     public void onTurnResult(String deviceId, String direction, TurnPageResult result) {
         if (result == null || BleRemote.ID.equals(deviceId) != RemotePrefs.useBluetooth(this)) return;
         if (result.ok) {
-            sessionTurnCount++;
+            if (!BleRemote.ID.equals(deviceId)) sessionTurnCount++;
             lastLatencyMs = result.latencyMs;
             lastErrorMsg = "";
             if (cloakActive && cloakPulseTv != null) {
@@ -1657,7 +1610,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         header.setPadding(dp(4), dp(4), dp(4), dp(12));
 
         TextView title = new TextView(this);
-        title.setText("切换控制的 Kindle");
+        title.setText("设备管理");
         title.setTextColor(cInk);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2090,8 +2043,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         keyCard.addView(hapRow);
 
         if (!RemotePrefs.useBluetooth(this)) addWifiCalibration(keyCard, tapCfg, devId);
-        keyCard.addView(makeHairlineSep());
-        addReceiverSettings(keyCard, false);
         content.addView(keyCard);
         scroll.addView(content);
         sheet.addView(scroll);

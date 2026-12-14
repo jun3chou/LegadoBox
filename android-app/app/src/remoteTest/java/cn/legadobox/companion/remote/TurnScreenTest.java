@@ -166,6 +166,53 @@ public class TurnScreenTest {
         }
     }
 
+    @Test public void wifiReleasesOnScreenOff() throws Exception { checkRelease(true); }
+    @Test public void wifiDoesNotReconnect() throws Exception { checkRelease(false); }
+
+    private void checkRelease(boolean screenOff) throws Exception {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            RemoteTurnActivity a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication())
+                    .grantPermissions(
+                            Manifest.permission.BLUETOOTH_CONNECT,
+                            Manifest.permission.BLUETOOTH_ADVERTISE,
+                            Manifest.permission.POST_NOTIFICATIONS);
+            Gatt.sent.clear();
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            assertTrue(ble.state(), ble.running());
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:01");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            shadowOf(dev).setName("My KT6");
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1800);
+            assertTrue(ble.state(), ble.ready());
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            layout(root, 360, 780);
+            assertTrue(find(root, "下一页").isEnabled());
+            assertNotNull(find(root, "My KT6"));
+            find(root, "Wi-Fi").performClick();
+            assertTrue(ble.ready());
+            if (screenOff) a.sendBroadcast(new Intent(Intent.ACTION_SCREEN_OFF));
+            else link.onConnectionStateChange(dev, 0, BluetoothProfile.STATE_DISCONNECTED);
+            waitMs(3000);
+            assertFalse(ble.running());
+            assertFalse(ble.ready());
+            assertTrue(Gatt.sent.isEmpty());
+        }
+    }
+
     @Test
     public void bluetoothWithoutIP() throws Exception {
         try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
@@ -222,6 +269,21 @@ public class TurnScreenTest {
             assertTrue(toggle.isChecked());
             layout(root, 360, 780);
             screenshot(root, "ready");
+            assertNotNull(find(root, "已连接"));
+            assertNull(find(root, "Kindle Click"));
+            long idleStart = RemotePrefs.getLastActivityElapsedMs(a);
+            for (int round = 0; round < 3; round++) {
+                find(root, "Wi-Fi").performClick();
+                waitMs(100);
+                assertTrue(toggle.isChecked());
+                assertSame(link, ReflectionHelpers.getField(ble, "link"));
+                assertFalse(ble.press("next", false));
+                find(root, "蓝牙").performClick();
+                assertSame(link, ReflectionHelpers.getField(ble, "link"));
+                assertTrue(ble.ready());
+                assertTrue(toggle.isChecked());
+                assertEquals(idleStart, RemotePrefs.getLastActivityElapsedMs(a));
+            }
             var service = Robolectric.buildService(RemoteVolumeService.class).create();
             try {
                 RemoteVolumeService v = service.get();

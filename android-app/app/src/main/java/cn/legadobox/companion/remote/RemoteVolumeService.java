@@ -219,7 +219,7 @@ public class RemoteVolumeService extends Service {
         }
 
         boolean bluetooth = RemotePrefs.useBluetooth(this);
-        if (!RemotePrefs.isBgActive(this) || (bluetooth && !BleRemote.allowed(this))
+        if (!RemotePrefs.isBgActive(this)
                 || (!ACTION_START.equals(action) && BlePolicy.expired(RemotePrefs.getLastActivityElapsedMs(this),
                         SystemClock.elapsedRealtime(), RemotePrefs.getIdleStopMinutes(this)))) {
             stopAndCancelSelf();
@@ -233,7 +233,7 @@ public class RemoteVolumeService extends Service {
             Notification notification = buildNotification(engine);
             if (Build.VERSION.SDK_INT >= 29) {
                 int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
-                if (bluetooth) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                if (bluetooth && BleRemote.allowed(this)) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
                 startForeground(NOTIF_ID, notification, types);
             } else {
                 startForeground(NOTIF_ID, notification);
