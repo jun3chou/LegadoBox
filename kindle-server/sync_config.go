@@ -102,7 +102,7 @@ type SystemScreensaverConfig struct {
 	LastSyncedTip string `json:"lastSyncedTip,omitempty"`
 }
 
-// TrustedClient persists an authenticated browser or companion app binding in config.json.
+// TrustedClient persists an authenticated client binding in config.json.
 type TrustedClient struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`

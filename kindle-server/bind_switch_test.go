@@ -462,12 +462,16 @@ func TestTrustedClientMetaSelfHealsOnAuthStatusAndSecurity(t *testing.T) {
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
-	legacyClient, tok, err := app.createTrustedClient("Android 伴侣")
+	fallback := inferClientName("LegadoBoxCompanion/1.0")
+	if fallback != "box安卓端" {
+		t.Fatalf("unexpected default client name: %q", fallback)
+	}
+	legacyClient, tok, err := app.createTrustedClient(fallback)
 	if err != nil {
 		t.Fatalf("createTrustedClient: %v", err)
 	}
 
-	// Opening /api/auth/status with companion meta headers heals the existing legacy name & attaches clientKey.
+	// Client headers on /api/auth/status replace the default name and attach the client key.
 	reqSt, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/auth/status", nil)
 	reqSt.Header.Set("Authorization", "Bearer "+tok)
 	reqSt.Header.Set("X-LegadoBox-Client-Name", "Xiaomi%2014%20Ultra")
@@ -501,7 +505,7 @@ func TestTrustedClientMetaSelfHealsOnAuthStatusAndSecurity(t *testing.T) {
 		t.Fatalf("unexpected healed client entry: %+v", secBody.TrustedClients[0])
 	}
 
-	// User-Agent fallback should extract real Android model instead of "LegadoBox 安卓端".
+	// Prefer the phone model when it is present in the User-Agent.
 	ua := "Mozilla/5.0 (Linux; Android 14; 23127PN0CC Build/UKQ1.230804.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 LegadoBoxCompanion/1.0"
 	if got := inferClientName(ua); got != "23127PN0CC" {
 		t.Fatalf("expected extracted Android model 23127PN0CC, got %q", got)
