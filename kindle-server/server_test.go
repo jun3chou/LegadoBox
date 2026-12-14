@@ -4201,16 +4201,17 @@ func TestHealthEndpointAndWatchIdleModeSwitch(t *testing.T) {
 		t.Fatalf("expected 405 on POST /api/health, got %d", postResp.StatusCode)
 	}
 
-	// GET /api/health -> 200 with bootId/version/mode
+	// Health identifies the same device as discovery, even before authentication.
 	getResp, err := http.Get(ts.URL + "/api/health")
 	if err != nil {
 		t.Fatalf("GET /api/health: %v", err)
 	}
 	var hb struct {
-		OK      bool   `json:"ok"`
-		BootID  string `json:"bootId"`
-		Version string `json:"version"`
-		Mode    string `json:"mode"`
+		OK       bool   `json:"ok"`
+		BootID   string `json:"bootId"`
+		DeviceID string `json:"deviceId"`
+		Version  string `json:"version"`
+		Mode     string `json:"mode"`
 	}
 	if err := json.NewDecoder(getResp.Body).Decode(&hb); err != nil {
 		getResp.Body.Close()
@@ -4219,6 +4220,9 @@ func TestHealthEndpointAndWatchIdleModeSwitch(t *testing.T) {
 	getResp.Body.Close()
 	if getResp.StatusCode != http.StatusOK || !hb.OK || hb.BootID != app.bootID || hb.Version != AppVersion || hb.Mode != "daemon" {
 		t.Fatalf("unexpected /api/health payload: status=%d body=%+v", getResp.StatusCode, hb)
+	}
+	if hb.DeviceID == "" || hb.DeviceID != app.buildSelfPeerInfo().DeviceID {
+		t.Fatalf("health and discovery disagree on device ID: %q", hb.DeviceID)
 	}
 
 	// watchIdle stays alive in daemon mode, then wakes up on mode switch to manual and triggers shutdown.

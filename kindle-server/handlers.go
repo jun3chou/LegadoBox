@@ -371,10 +371,11 @@ func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":      true,
-		"bootId":  a.bootID,
-		"version": AppVersion,
-		"mode":    mode,
+		"ok":       true,
+		"bootId":   a.bootID,
+		"deviceId": a.getDeviceID(),
+		"version":  AppVersion,
+		"mode":     mode,
 	})
 }
 
