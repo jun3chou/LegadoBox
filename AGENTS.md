@@ -23,8 +23,12 @@
 1. **测试包版本号必须随包名一致**：本地打测试包 `dist/legado-box-kindle-v<VER>.zip`（如 `legado-box-kindle-v2.0.0-pulse-finished-r3-20261209.zip`）时，编译必须通过 `-ldflags="-s -w -X main.AppVersion=<VER>"` 将完整测试版本号（去掉前缀 `v`，如 `2.0.0-pulse-finished-r3-20261209`）注入二进制，确保手动安装后网页端（`#selfCurVer`）与 `/api/status` 直接显示当前运行的测试包标识。
 2. **不改源码常驻版本号与正式安装文档**：测试包只通过 `-ldflags -X main.AppVersion=...` 注入，不要为了测试包临时改动 `main.go`、`web/index.html`、`config.xml` 或 `kindle-server/kindle-pkg/INSTALL.md` 里的正式版本号与更新日志；`self_update.go` 的 `compareSemver` 会自动忽略 `-` 后缀，不影响线上正式版升级判断。
 3. **保持旧内核构建工具链一致**：Kindle ARM32 测试包统一使用 Go `1.22.x` + `build-patches/defs_linux_arm.go` overlay 编译（与 `.github/workflows/release.yml` 一致）。
-4. **打包前必须先核对 `dist/` 最新版本号**：每次打 Kindle 测试包（`legado-box-kindle-v*.zip`）或 LegadoBox 安卓端 APK（`legadobox-companion-v*.apk`）前，**必须先实时扫描 `dist/` 目录**（如 `ls -lt dist/ | head -n 20`），确认当前最高版本号及 `r<N>` 递增序号（以及 `android-app/app/build.gradle.kts` 中的最新 `versionCode`/`versionName`），在此基础上顺延递增，严禁仅凭对话记忆推断版本号。
+4. **打包前必须先核对 `dist/` 最新版本号**：每次打 Kindle 测试包（`legado-box-kindle-v*.zip`）或 LegadoBox 安卓端 APK（`legado-box-android-v*.apk`）前，**必须先实时扫描 `dist/` 目录**（如 `ls -lt dist/ | head -n 20`），确认当前最高版本号及 `r<N>` 递增序号（以及 `android-app/app/build.gradle.kts` 中的最新 `versionCode`/`versionName`），在此基础上顺延递增，严禁仅凭对话记忆推断版本号。
 5. **仅在用户明确要求时打包**：代码修改与单测通过后保持待命，严禁未经用户明确指令擅自打包或交付。
+
+## 日常验证入口
+
+[开发与测试](README.md#开发与测试)列出三套 CI 的依赖和本地命令。Android 运行 `testDebugUnitTest lintDebug`。Web 使用 [Go 临时服务](kindle-server/web_interaction_test.go)和 [Chromium 触屏测试](tests/web/interactions.test.mjs)，测试依赖放在 `tests/web/`，避免嵌入设备程序。交互报告应区分桌面浏览器模拟与安卓 WebView 真机结果。
 
 ## 正式发版与更新日志规范（必须遵守）
 
@@ -38,7 +42,7 @@
 
 ## UI 设计规范：做减法原则（必须遵守）
 
-1. **导航层级封顶**：主导航保持现有 4 个一级分页（`状态` / `书架` / `书源` / `管理`），新增功能优先融入已有语义入口，禁止为单一新能力新增第 5 个主分页或第 3 层嵌套菜单。
+1. **导航层级封顶**：主导航保持现有 4 个一级分页（`状态` / `书架` / `发现` / `管理`），新增功能优先融入已有语义入口，禁止为单一新能力新增第 5 个主分页或第 3 层嵌套菜单。
 2. **首屏只留高频主路径**：页面主区域只保留日常高频核心操作；低频配置、网络代理、诊断工具、高级开关一律收入弹窗或默认折叠区（`▸ 高级选项`），禁止把全部参数平铺堆砌到主页面。
 3. **控件与卡片信息密度从严**：
    - 搜索栏下方不堆叠多行筛选条，最多保留 1 个高频筛选控件；非高频过滤条件默认裁剪。
