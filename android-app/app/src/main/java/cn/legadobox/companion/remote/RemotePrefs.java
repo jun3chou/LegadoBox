@@ -31,6 +31,14 @@ public final class RemotePrefs {
         return ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
     }
 
+    public static boolean useBluetooth(Context ctx) {
+        return prefs(ctx).getBoolean("bluetooth_transport", false);
+    }
+
+    public static void setBluetooth(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean("bluetooth_transport", enabled).apply();
+    }
+
     public static synchronized boolean isVolDownIsNext(Context ctx) {
         return prefs(ctx).getBoolean(KEY_VOL_DOWN_NEXT, true);
     }

@@ -32,15 +32,13 @@ public class RemoteNotificationReceiver extends BroadcastReceiver {
                 return;
             }
             long lastMs = RemotePrefs.getLastActivityElapsedMs(appCtx);
-            long elapsed = SystemClock.elapsedRealtime() - lastMs;
-            long thresholdMs = mins * 60_000L;
-            if (lastMs <= 0L || elapsed >= (thresholdMs - 5_000L)) {
+            if (BlePolicy.expired(lastMs, SystemClock.elapsedRealtime(), mins)) {
                 Log.i(TAG, "Idle auto-stop triggered after " + mins + "m");
                 stopAndClear(appCtx);
             } else {
                 RemoteVolumeService.scheduleIdleAutoStop(appCtx);
             }
-        } else if (RemoteVolumeService.ACTION_SWITCH_NEXT.equals(action)) {
+        } else if (RemoteVolumeService.ACTION_SWITCH_NEXT.equals(action) && !RemotePrefs.useBluetooth(appCtx)) {
             RemoteDeviceTarget next = RemotePrefs.cycleNextOnlineDevice(appCtx);
             if (next != null) {
                 RemoteHaptics.vibratePress(appCtx);
@@ -54,6 +52,7 @@ public class RemoteNotificationReceiver extends BroadcastReceiver {
 
     private static void stopAndClear(Context appCtx) {
         RemotePrefs.setBgActive(appCtx, false);
+        BleRemote.INSTANCE.sync(appCtx);
         RemoteVolumeService.cancelIdleAutoStop(appCtx);
         try {
             NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);

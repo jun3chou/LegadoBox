@@ -74,3 +74,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
+
+// Optional local UI and Bluetooth callback tests. No emulator, APK or runtime dependency.
+if (providers.gradleProperty("remoteUiTests").isPresent) {
+    android.sourceSets.getByName("test").java.srcDir("src/remoteTest/java")
+    dependencies {
+        testImplementation("org.robolectric:robolectric:4.14.1")
+    }
+    tasks.withType<Test>().configureEach {
+        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+    }
+}
