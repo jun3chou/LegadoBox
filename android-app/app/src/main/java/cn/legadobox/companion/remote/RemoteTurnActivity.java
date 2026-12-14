@@ -208,6 +208,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     @Override
     protected void onPause() {
         foreground = false;
+        uiHandler.removeCallbacks(pairingTick);
         RemoteTurnDispatcher.getInstance().removeListener(this);
         if (cloakActive) {
             exitCloakMode(false);
@@ -383,6 +384,31 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         });
     }
 
+    private TextView pairingStatus, pairingAction;
+    private final Runnable pairingTick = this::refreshPairing;
+
+    private void refreshPairing() {
+        uiHandler.removeCallbacks(pairingTick);
+        if (!RemotePrefs.useBluetooth(this)) return;
+        long seconds = ble.pairingSeconds();
+        boolean expired = ble.pairingTimedOut();
+        String label = seconds > 0 ? ble.state() + " · " + seconds + " 秒" : ble.state();
+        statusLeftTv.setText(expired ? "配对超时 · 点此重新配对" : label);
+        if (pairingStatus != null && pairingStatus.isAttachedToWindow()) {
+            pairingStatus.setText(label);
+            boolean permitted = BleRemote.allowed(this);
+            pairingAction.setText(!permitted ? "允许附近设备" : expired ? "重新配对" : "重新连接");
+            pairingAction.setVisibility(!permitted || !ble.running() || hasPeer() ? View.VISIBLE : View.GONE);
+        }
+        if (foreground && seconds > 0) uiHandler.postDelayed(pairingTick, 1000L);
+    }
+
+    private void retryPairing() {
+        if (!RemotePrefs.useBluetooth(this) || !ble.pairingTimedOut()) return;
+        requestBle();
+        bindAllState();
+    }
+
     private void showBleOptions() {
         LinearLayout sheet = buildBottomSheetContainer();
         ScrollView scroll = new ScrollView(this);
@@ -398,7 +424,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         content.addView(title);
         boolean paired = hasPeer();
         TextView help = new TextView(this);
-        help.setText(paired ? ble.deviceName() + " · " + ble.state()
+        help.setText(paired ? ble.deviceName()
                 : "首次设置请连接同一 Wi-Fi，在 Kindle 蓝牙设备中选择 Kindle Click 并确认配对码。");
         help.setTextColor(cMuted);
         help.setTextSize(14f);
@@ -420,9 +446,19 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 setup.setOnClickListener(v -> enableReceiver(target, setup));
             }
         }
-        if (!BleRemote.allowed(this) || !ble.running() || paired) {
-            bleAction(content, BleRemote.allowed(this) ? "重新连接" : "允许附近设备", true, this::requestBle);
-        }
+        pairingStatus = new TextView(this);
+        pairingStatus.setTextColor(cMuted);
+        pairingStatus.setGravity(Gravity.CENTER);
+        pairingStatus.setMinHeight(dp(40));
+        content.addView(pairingStatus);
+        pairingAction = bleAction(content, "重新连接", true, this::requestBle);
+        pairingAction.setOnClickListener(v -> {
+            if (ble.pairingTimedOut()) retryPairing();
+            else {
+                dismissSheet();
+                requestBle();
+            }
+        });
         if (paired) bleAction(content, "更换设备并重新配对", false, () -> {
             ble.restart(this, true);
             uiHandler.postDelayed(() -> {
@@ -430,9 +466,10 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             }, 320);
         });
         presentBottomSheet(sheet);
+        refreshPairing();
     }
 
-    private void bleAction(LinearLayout sheet, String text, boolean primary, Runnable action) {
+    private TextView bleAction(LinearLayout sheet, String text, boolean primary, Runnable action) {
         TextView button = makeMiniPill(text, primary);
         button.setGravity(Gravity.CENTER);
         button.setMinimumHeight(dp(46));
@@ -444,6 +481,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             action.run();
             bindAllState();
         });
+        return button;
     }
 
     private void initThemeColors() {
@@ -635,7 +673,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         statusLeftTv.setGravity(Gravity.CENTER);
         statusLeftTv.setEllipsize(TextUtils.TruncateAt.END);
         statusLeftTv.setOnClickListener(v -> {
-            showDeviceSwitcherSheet();
+            if (RemotePrefs.useBluetooth(this) && ble.pairingTimedOut()) retryPairing();
+            else showDeviceSwitcherSheet();
         });
         statusRow.addView(statusLeftTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1116,7 +1155,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             deviceDotView.setBackground(dot);
             devicePillNameTv.setText(ble.deviceName());
             devicePillChevronTv.setVisibility(View.VISIBLE);
-            statusLeftTv.setText(ble.state());
+            refreshPairing();
             statusLeftTv.setGravity(Gravity.CENTER);
             statusLeftTv.setTextColor(ble.confirmed()
                     ? (isDarkTheme ? cOk : 0xff14703d)
@@ -2311,6 +2350,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void dismissSheet() {
+        pairingStatus = pairingAction = null;
         if (sheetClosing || sheetOverlay.getVisibility() != View.VISIBLE) return;
         sheetClosing = true;
         final View child = sheetHolder.getChildCount() > 0 ? sheetHolder.getChildAt(0) : null;

@@ -23,6 +23,10 @@ final class BleRemote {
     private android.app.Application app;
     private ClickPeripheral link;
     private boolean visible, registered, stopped, retryPending;
+    private boolean pairingTimedOut;
+    boolean pairingTimedOut() { return pairingTimedOut; }
+    long pairingSeconds() { return link == null ? 0 : link.pairingSeconds(); }
+
     private int attempts;
     private String state = "未连接";
     private boolean ready;
@@ -90,6 +94,7 @@ final class BleRemote {
                 registered = false;
             }
             if (!needed) {
+                pairingTimedOut = false;
                 stopped = false;
                 attempts = 0;
             }
@@ -104,7 +109,7 @@ final class BleRemote {
             else app.registerReceiver(radio, filter);
             registered = true;
         }
-        if (!running()) connect();
+        if (!running() && !pairingTimedOut) connect();
     }
 
     void restart(Context context, boolean forget) {
@@ -112,6 +117,7 @@ final class BleRemote {
         if (forget) {
             context.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).edit().clear().apply();
         }
+        pairingTimedOut = false;
         stopped = false;
         attempts = 0;
         sync(context);
@@ -143,6 +149,7 @@ final class BleRemote {
             @Override public void status(String text, boolean usable, boolean ended, boolean retryable) {
                 if (!usable) clearKey();
                 if (ended) {
+                    pairingTimedOut = link != null && link.pairingTimedOut();
                     link = null;
                     int delay = retryable && wanted() ? BlePolicy.delay(attempts++) : -1;
                     if (delay >= 0) {

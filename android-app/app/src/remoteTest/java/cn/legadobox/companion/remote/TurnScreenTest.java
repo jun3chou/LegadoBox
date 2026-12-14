@@ -198,6 +198,7 @@ public class TurnScreenTest {
             link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
             waitMs(1800);
             assertTrue(ble.state(), ble.ready());
+            assertEquals(0L, ble.pairingSeconds());
             View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
             layout(root, 360, 780);
             assertTrue(find(root, "下一页").isEnabled());
@@ -210,6 +211,54 @@ public class TurnScreenTest {
             assertFalse(ble.running());
             assertFalse(ble.ready());
             assertTrue(Gatt.sent.isEmpty());
+        }
+    }
+
+    @Test
+    public void retryPairingFromOpenSheetAndStatusRow() throws Exception {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            RemoteTurnActivity a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            c.setup();
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            find(root, "蓝牙").performClick();
+            layout(root, 360, 780);
+            BleRemote ble = BleRemote.INSTANCE;
+            assertTrue(ble.pairingSeconds() > 115);
+            assertNotNull(find(root, "设备管理"));
+            TextView countdown = ReflectionHelpers.getField(a, "pairingStatus");
+            waitMs(1500);
+            String initial = countdown.getText().toString();
+            assertTrue(initial, initial.endsWith("秒"));
+            waitMs(2000);
+            assertNotEquals(initial, countdown.getText().toString());
+            waitMs(121000);
+            assertFalse(ble.running());
+            assertTrue(ble.pairingTimedOut());
+            ble.sync(a);
+            assertFalse(ble.running());
+            layout(root, 360, 780);
+            screenshot(root, "pair-timeout");
+            View retry = find(root, "重新配对");
+            assertTrue(retry.isShown());
+            retry.performClick();
+            waitMs(500);
+            assertTrue(ble.running());
+            assertFalse(ble.pairingTimedOut());
+            assertTrue(ble.pairingSeconds() > 115);
+            assertFalse(retry.isShown());
+            a.onBackPressed();
+            waitMs(121000);
+            assertFalse(ble.running());
+            find(root, "配对超时 · 点此重新配对").performClick();
+            waitMs(500);
+            assertTrue(ble.running());
+            assertTrue(ble.pairingSeconds() > 115);
         }
     }
 
@@ -242,6 +291,7 @@ public class TurnScreenTest {
             link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
             waitMs(1800);
             assertTrue(ble.state(), ble.ready());
+            assertEquals(0L, ble.pairingSeconds());
             View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
             layout(root, 360, 780);
             assertTrue(find(root, "下一页").isEnabled());

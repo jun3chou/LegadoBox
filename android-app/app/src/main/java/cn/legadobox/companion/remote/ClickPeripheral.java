@@ -52,7 +52,19 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
     private BluetoothGattCharacteristic input;
     private BluetoothDevice peer;
     private boolean closed, advertising, ready, suspended;
-    private final Runnable pairingTimeout = () -> end("配对超时，请重试");
+    private static final long PAIRING_WINDOW_MS = 120_000L;
+    private long pairingDeadline;
+    private boolean timedOut;
+    private final Runnable pairingTimeout = () -> {
+        timedOut = true;
+        end("配对超时");
+    };
+
+    boolean pairingTimedOut() { return timedOut; }
+
+    long pairingSeconds() {
+        return Math.max(0L, pairingDeadline - SystemClock.uptimeMillis() + 999L) / 1000L;
+    }
     private final Runnable sendTimeout = () -> failed("发送超时，请重新连接");
     private final Runnable startupTimeout = () -> failed("蓝牙初始化超时，请重试");
 
@@ -192,7 +204,10 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                 .addServiceUuid(new ParcelUuid(uuid(0x1812))).build();
         AdvertiseData scan = new AdvertiseData.Builder()
                 .addServiceUuid(new ParcelUuid(uuid(0x180f))).build();
-        if (!known) main.postDelayed(pairingTimeout, 120_000);
+        if (!known && pairingDeadline == 0L) {
+            pairingDeadline = SystemClock.uptimeMillis() + PAIRING_WINDOW_MS;
+            main.postAtTime(pairingTimeout, pairingDeadline);
+        }
         advertising = true;
         advertiser.startAdvertising(settings.build(), adv, scan, broadcast);
     }
@@ -294,6 +309,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
     }
 
     private void selectPeer(BluetoothDevice device, boolean subscribed) {
+        pairingDeadline = 0L;
         main.removeCallbacks(pairingTimeout);
         main.removeCallbacks(startupTimeout);
         boolean fresh = peer == null;
