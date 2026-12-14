@@ -34,7 +34,8 @@ public class PageHidTest {
     @Test public void pageKeysHaveNoEmbeddedReportId() {
         assertArrayEquals(new byte[]{0,0,0x4e,0,0,0,0,0,0,0}, PageHid.report(PageHid.NEXT));
         assertArrayEquals(new byte[]{0,0,0x4b,0,0,0,0,0,0,0}, PageHid.report(PageHid.PREVIOUS));
-        assertThrows(IllegalArgumentException.class, () -> PageHid.report(0x30));
+        assertArrayEquals(new byte[]{0,0,0,0,0,0,0,0,0x30,0}, PageHid.report(PageHid.POWER));
+        assertThrows(IllegalArgumentException.class, () -> PageHid.report(0x99));
     }
 
     @Test public void brightnessKeysUseConsumerOnly() {

@@ -666,6 +666,9 @@
 
       ${boardFaces(1)}
       ${boardFaces(-1)}
+      <span class="bc-3d-face bc-3d-lining bc-3d-spine-lining" data-side="1" style="width:${pageDepth}px;height:${coverH}px;left:${(coverW - pageDepth) / 2}px;top:0;background-color:${pal.bg};transform:rotateY(90deg) translateZ(${boardDepth - coverW / 2}px)"></span>
+      <span class="bc-3d-face bc-3d-edge is-spine-top" data-side="1" style="left:0;top:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;background-color:${pal.bg2};transform:rotateX(90deg)"></span>
+      <span class="bc-3d-face bc-3d-edge is-spine-bottom" data-side="1" style="left:0;bottom:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;background-color:${pal.bg2};transform:rotateX(-90deg)"></span>
       <div class="bc-3d-face bc-3d-spine" style="width:${spineW}px;height:${spineH}px;left:${(coverW - spineW) / 2}px;top:${(coverH - spineH) / 2}px;transform:rotateY(-90deg) translateZ(${coverW / 2}px) scale(${zoom})">
         <span class="bc-3d-sheen" data-face="spine"></span>
         <span class="bc-3d-shade" data-face="spine"></span>
@@ -676,11 +679,11 @@
         <span class="bc-3d-shade" data-face="pages"></span>
       </div>
 
-      <div class="bc-3d-face bc-3d-top" data-side="1" style="width:${pageW}px;height:${pageDepth}px;left:0;top:${overhangV - pageDepth / 2}px;transform:rotateX(90deg)">
+      <div class="bc-3d-face bc-3d-top" data-side="1" style="width:${pageW - boardDepth}px;height:${pageDepth}px;left:${boardDepth}px;top:${overhangV - pageDepth / 2}px;transform:rotateX(90deg)">
         <span class="bc-3d-headband is-top" style="--hb-col:${pal.accent}"></span>
       </div>
 
-      <div class="bc-3d-face bc-3d-bottom" data-side="1" style="width:${pageW}px;height:${pageDepth}px;left:0;top:${coverH - overhangV - pageDepth / 2}px;transform:rotateX(-90deg)">
+      <div class="bc-3d-face bc-3d-bottom" data-side="1" style="width:${pageW - boardDepth}px;height:${pageDepth}px;left:${boardDepth}px;top:${coverH - overhangV - pageDepth / 2}px;transform:rotateX(-90deg)">
         <span class="bc-3d-headband is-bottom" style="--hb-col:${pal.accent}"></span>
       </div>
     `;

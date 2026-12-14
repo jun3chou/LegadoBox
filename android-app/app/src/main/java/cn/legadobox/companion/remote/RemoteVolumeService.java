@@ -348,7 +348,7 @@ public class RemoteVolumeService extends Service {
         String engineLabel = RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "无障碍模式" : "媒体通道";
         String contentText;
         if (bluetooth) {
-            devName = "蓝牙";
+            devName = BleRemote.INSTANCE.deviceName();
             contentText = BleRemote.INSTANCE.state() + (BleRemote.INSTANCE.ready()
                     ? (RemotePrefs.isVolDownIsNext(this) ? " · 音量− 下一页" : " · 音量＋ 下一页") : "");
         } else if (target == null) {

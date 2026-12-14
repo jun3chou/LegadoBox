@@ -27,6 +27,9 @@ public class BlePolicyTest {
         assertTrue(BlePolicy.allowedPeer("a", "a"));
         assertFalse(BlePolicy.allowedPeer("a", "b"));
         assertFalse(BlePolicy.allowedPeer("", ""));
+        assertTrue(BlePolicy.isIgnoredPeer("a", "a"));
+        assertFalse(BlePolicy.isIgnoredPeer("a", "b"));
+        assertFalse(BlePolicy.isIgnoredPeer("", "a"));
     }
 
     @Test public void noMediaLoopForDisconnectedOrVisibleBle() {
@@ -59,6 +62,9 @@ public class BlePolicyTest {
         assertEquals(0, s.acknowledged());
         assertEquals(75, BlePolicy.usage("prev"));
         assertEquals(78, BlePolicy.usage("next"));
+        assertEquals(PageHid.POWER, BlePolicy.usage("sleep"));
+        assertEquals(PageHid.LIGHT_UP, BlePolicy.usage("light_up"));
+        assertEquals(PageHid.LIGHT_DOWN, BlePolicy.usage("light_down"));
         assertEquals(0, BlePolicy.usage("volume"));
     }
 }

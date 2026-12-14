@@ -39,7 +39,8 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
     private final Context context;
     private final Listener listener;
     private final SharedPreferences last;
-    private BluetoothDevice reconnecting;
+    private final String ignoredPeerToken;
+    private BluetoothDevice reconnecting, unbondedPeer;
     private boolean subscriptionConfirmed, usingSavedSubscription;
     private int protocol = 1;
     private int generation;
@@ -51,7 +52,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
     private BluetoothLeAdvertiser advertiser;
     private BluetoothGattCharacteristic input;
     private BluetoothDevice peer;
-    private boolean closed, advertising, ready, suspended;
+    private boolean closed, advertising, ready, suspended, bondLost, probing;
     private static final long PAIRING_WINDOW_MS = 120_000L;
     private long pairingDeadline;
     private boolean timedOut;
@@ -59,8 +60,27 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
         timedOut = true;
         end("配对超时");
     };
+    private final Runnable unbondedTimeout = () -> runSafely(() -> {
+        if (closed || peer != null || unbondedPeer == null) return;
+        BluetoothDevice stale = unbondedPeer;
+        unbondedPeer = null;
+        if (stale.getBondState() != BluetoothDevice.BOND_NONE) return;
+        if (server != null) {
+            try {
+                if (server.connect(stale, false)) server.cancelConnection(stale);
+            } catch (RuntimeException ignored) { }
+        }
+        clearSavedPeer();
+        bondLost = true;
+        end("配对已失效 · 请在 Kindle 取消配对后重配");
+    });
+
+    private void clearSavedPeer() {
+        last.edit().clear().apply();
+    }
 
     boolean pairingTimedOut() { return timedOut; }
+    boolean bondLost() { return bondLost; }
 
     long pairingSeconds() {
         return Math.max(0L, pairingDeadline - SystemClock.uptimeMillis() + 999L) / 1000L;
@@ -69,7 +89,12 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
     private final Runnable startupTimeout = () -> failed("蓝牙初始化超时，请重试");
 
     ClickPeripheral(Context context, Listener listener) {
+        this(context, "", listener);
+    }
+
+    ClickPeripheral(Context context, String ignoredPeerToken, Listener listener) {
         this.context = context.getApplicationContext();
+        this.ignoredPeerToken = ignoredPeerToken == null ? "" : ignoredPeerToken;
         this.listener = listener;
         last = context.getSharedPreferences("ble_peer", Context.MODE_PRIVATE);
     }
@@ -80,15 +105,65 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
 
     boolean confirmed() { return subscriptionConfirmed; }
 
+    boolean matchesDevice(BluetoothDevice device) {
+        if (device == null) return false;
+        if (device.equals(peer) || device.equals(reconnecting) || device.equals(unbondedPeer)) return true;
+        String saved = last.getString("subscribedPeer", "");
+        return !saved.isEmpty() && saved.equals(token(device));
+    }
+
+    static boolean matchesSavedPeer(Context context, BluetoothDevice device) {
+        if (context == null || device == null) return false;
+        String saved = context.getApplicationContext()
+                .getSharedPreferences("ble_peer", Context.MODE_PRIVATE)
+                .getString("subscribedPeer", "");
+        return !saved.isEmpty() && saved.equals(token(device));
+    }
+
+    static BluetoothDevice findBondedPeer(Context context, String savedToken) {
+        if (context == null || savedToken == null || savedToken.isEmpty() || !BleRemote.allowed(context)) return null;
+        BluetoothManager manager = context.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        if (adapter == null) return null;
+        try {
+            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
+            if (bonded == null) return null;
+            for (BluetoothDevice d : bonded) {
+                if (d != null && savedToken.equals(token(d))) return d;
+            }
+        } catch (SecurityException ignored) { }
+        return null;
+    }
+
+    static String displayName(BluetoothDevice dev) {
+        if (dev == null) return null;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                String alias = dev.getAlias();
+                if (alias != null && !alias.trim().isEmpty() && !"Kindle Click".equalsIgnoreCase(alias.trim())) {
+                    return alias.trim();
+                }
+            }
+            String name = dev.getName();
+            if (name != null && !name.trim().isEmpty() && !"Kindle Click".equalsIgnoreCase(name.trim())) {
+                return name.trim();
+            }
+        } catch (SecurityException ignored) { }
+        return null;
+    }
+
+    static String bondedDeviceName(Context context) {
+        if (context == null) return "蓝牙设备";
+        String saved = context.getApplicationContext()
+                .getSharedPreferences("ble_peer", Context.MODE_PRIVATE)
+                .getString("subscribedPeer", "");
+        String name = displayName(findBondedPeer(context, saved));
+        return name != null ? name : "蓝牙设备";
+    }
+
     String deviceName() {
-        if (peer != null) {
-            try {
-                String name = peer.getName();
-                if (name != null && !name.trim().isEmpty() && !"Kindle Click".equalsIgnoreCase(name))
-                    return name.trim();
-            } catch (SecurityException ignored) { }
-        }
-        return "蓝牙设备";
+        String name = displayName(peer);
+        return name != null ? name : bondedDeviceName(context);
     }
 
     private void status(String message) {
@@ -117,6 +192,28 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             if (adapter == null || !adapter.isEnabled()) {
                 end("请先开启手机蓝牙");
                 return;
+            }
+            String savedPeer = last.getString("subscribedPeer", "");
+            if (!savedPeer.isEmpty()) {
+                Set<BluetoothDevice> bonded = null;
+                try {
+                    bonded = adapter.getBondedDevices();
+                } catch (SecurityException ignored) { }
+                if (bonded != null) {
+                    boolean found = false;
+                    for (BluetoothDevice d : bonded) {
+                        if (d != null && savedPeer.equals(token(d))) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        last.edit().clear().apply();
+                        bondLost = true;
+                        end("配对已取消 · 请先在 Kindle 取消配对");
+                        return;
+                    }
+                }
             }
             advertiser = adapter.getBluetoothLeAdvertiser();
             if (advertiser == null) {
@@ -253,6 +350,10 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
         post(() -> {
             if (state == BluetoothProfile.STATE_DISCONNECTED) {
                 batterySubscribers.remove(device);
+                if (device.equals(unbondedPeer)) {
+                    main.removeCallbacks(unbondedTimeout);
+                    unbondedPeer = null;
+                }
                 if (device.equals(reconnecting)) {
                     reconnecting = null;
                     generation++;
@@ -264,8 +365,14 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                     main.removeCallbacks(sendTimeout);
                     peer = null;
                     sender.reset();
-                    ready = suspended = subscriptionConfirmed = usingSavedSubscription = false;
+                    ready = suspended = subscriptionConfirmed = usingSavedSubscription = probing = false;
                     protocol = 1;
+                    if (device.getBondState() == BluetoothDevice.BOND_NONE) {
+                        last.edit().clear().apply();
+                        bondLost = true;
+                        end("配对已取消 · 请先在 Kindle 取消配对");
+                        return;
+                    }
                     status("正在连接…");
                     if (RemotePrefs.useBluetooth(context)) advertise();
                     else end("未连接");
@@ -278,8 +385,33 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             String saved = last.getString("subscribedPeer", "");
             String current = token(device);
             boolean bonded = device.getBondState() == BluetoothDevice.BOND_BONDED;
-            if (!bonded || !saved.equals(current)) {
-                if (bonded && "Kindle".equalsIgnoreCase(device.getName())) {
+            if (!bonded) {
+                unbondedPeer = device;
+                main.removeCallbacks(unbondedTimeout);
+                main.postDelayed(unbondedTimeout, 6000L);
+                return;
+            }
+            if (BlePolicy.isIgnoredPeer(ignoredPeerToken, current)) {
+                reconnecting = device;
+                status("正在连接…");
+                int expected = ++generation;
+                main.postDelayed(() -> runSafely(() -> {
+                    if (expected == generation && peer == null && device.equals(reconnecting)) {
+                        reconnecting = null;
+                        if (server != null && server.connect(device, false)) {
+                            server.cancelConnection(device);
+                        }
+                        status("旧设备仍在回连，请先关闭旧 Kindle 蓝牙");
+                    }
+                }), 3200);
+                return;
+            }
+            if (!saved.equals(current)) {
+                String name = null;
+                try {
+                    name = device.getName();
+                } catch (SecurityException ignored) { }
+                if (name != null && name.toLowerCase(java.util.Locale.ROOT).contains("kindle")) {
                     status("正在连接…");
                 }
                 return;
@@ -287,13 +419,14 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             reconnecting = device;
             if (!advertising) {
                 // Link predates this GATT database. A host may still be using obsolete handles.
-                status("旧连接仍在，请关开 Kindle 蓝牙");
+                status("正在重新连接…");
                 if (server.connect(device, false)) server.cancelConnection(device);
                 return;
             }
             if (!PageHid.canResume(bonded, true, saved, current,
                     last.getInt("inputHandle", 0), input.getInstanceId())) {
-                status("按键编号变化，请关开 Kindle 蓝牙");
+                status("正在重新连接…");
+                if (server.connect(device, false)) server.cancelConnection(device);
                 return;
             }
             status("正在连接…");
@@ -312,6 +445,12 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
         pairingDeadline = 0L;
         main.removeCallbacks(pairingTimeout);
         main.removeCallbacks(startupTimeout);
+        main.removeCallbacks(unbondedTimeout);
+        unbondedPeer = null;
+        if (subscribed) {
+            bondLost = false;
+            probing = false;
+        }
         boolean fresh = peer == null;
         peer = device;
         reconnecting = null;
@@ -334,16 +473,29 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
         main.postDelayed(() -> runSafely(() -> {
             if (expected == generation && !suspended && (subscriptionConfirmed || !subscribed)) {
                 ready = true;
-                status(subscriptionConfirmed ? "已连接" : "正在确认连接…");
+                if (subscriptionConfirmed) {
+                    status("已连接");
+                } else {
+                    status("正在确认连接…");
+                    probeSubscription();
+                }
             }
         }), subscribed ? 1100 : 0);
+    }
+
+    private void probeSubscription() {
+        if (closed || peer == null || subscriptionConfirmed || sender.busy() || probing) return;
+        probing = true;
+        main.postDelayed(sendTimeout, 1500);
+        notifyInput(PageHid.report(0));
     }
 
     private void reply(BluetoothDevice device, int request, int offset, byte[] value) {
         byte[] slice = value == null ? null : PageHid.read(value, offset);
         int result = value == null ? GATT_REQUEST_NOT_SUPPORTED :
                 slice == null ? GATT_INVALID_OFFSET : GATT_SUCCESS;
-        server.sendResponse(device, request, result, offset, slice);
+        // slice is already offset-trimmed by PageHid.read; passing non-zero offset causes double-slicing on some Android stacks.
+        server.sendResponse(device, request, result, 0, slice);
     }
 
     @Override public void onCharacteristicReadRequest(BluetoothDevice device, int request, int offset,
@@ -406,7 +558,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
             } else if (!enable && device.equals(peer)) {
                 generation++;
                 ready = false;
-                subscriptionConfirmed = usingSavedSubscription = false;
+                subscriptionConfirmed = usingSavedSubscription = probing = false;
                 sender.reset();
                 main.removeCallbacks(sendTimeout);
                 status("正在连接…");
@@ -442,7 +594,7 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
 
     void press(int key) {
         runSafely(() -> {
-            if (!ready || sender.busy()) return;
+            if (!ready || sender.busy() || probing) return;
             byte[] down = sender.press(key);
             main.postDelayed(sendTimeout, 1500);
             notifyInput(down);
@@ -465,7 +617,22 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
 
     @Override public void onNotificationSent(BluetoothDevice device, int result) {
         post(() -> {
-            if (!device.equals(peer) || !sender.busy()) return;
+            if (!device.equals(peer)) return;
+            if (probing) {
+                probing = false;
+                main.removeCallbacks(sendTimeout);
+                if (result != GATT_SUCCESS) {
+                    failed("蓝牙发送失败 · " + result);
+                    return;
+                }
+                subscriptionConfirmed = true;
+                usingSavedSubscription = false;
+                last.edit().putString("subscribedPeer", token(device))
+                        .putInt("inputHandle", input.getInstanceId()).apply();
+                status("已连接");
+                return;
+            }
+            if (!sender.busy()) return;
             if (result != GATT_SUCCESS) {
                 failed("蓝牙发送失败 · " + result);
                 return;
@@ -478,6 +645,13 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
                 }), 40);
             } else {
                 main.removeCallbacks(sendTimeout);
+                if (!subscriptionConfirmed) {
+                    subscriptionConfirmed = true;
+                    usingSavedSubscription = false;
+                    last.edit().putString("subscribedPeer", token(device))
+                            .putInt("inputHandle", input.getInstanceId()).apply();
+                    status("已连接");
+                }
                 Log.i(TAG, "key down/up sent usage=" + key);
                 listener.sent(key);
             }
@@ -502,12 +676,20 @@ final class ClickPeripheral extends BluetoothGattServerCallback {
     private void close(String reason, boolean retryable) {
         if (closed) return;
         closed = true;
-        ready = false;
+        ready = probing = false;
         main.removeCallbacksAndMessages(null);
         sender.reset();
         try { stopBroadcast(); } catch (RuntimeException ignored) { }
         if (server != null) {
             try { if (peer != null) server.cancelConnection(peer); } catch (RuntimeException ignored) { }
+            try {
+                if (reconnecting != null && !reconnecting.equals(peer)) server.cancelConnection(reconnecting);
+            } catch (RuntimeException ignored) { }
+            try {
+                if (unbondedPeer != null && !unbondedPeer.equals(peer) && !unbondedPeer.equals(reconnecting)) {
+                    server.cancelConnection(unbondedPeer);
+                }
+            } catch (RuntimeException ignored) { }
             try { server.close(); } catch (RuntimeException ignored) { }
         }
         listener.status(reason, false, true, retryable);

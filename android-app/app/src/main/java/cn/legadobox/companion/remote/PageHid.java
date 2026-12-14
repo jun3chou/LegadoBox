@@ -8,6 +8,7 @@ final class PageHid {
     static final int REPORT_ID = 1;
     static final int PREVIOUS = 0x4b;
     static final int NEXT = 0x4e;
+    static final int POWER = 0x30;
     static final int LIGHT_UP = 0x6f;
     static final int LIGHT_DOWN = 0x70;
 
@@ -34,7 +35,7 @@ final class PageHid {
         switch (usage) {
             case 0 -> { }
             case PREVIOUS, NEXT -> out[2] = (byte) usage;
-            case LIGHT_UP, LIGHT_DOWN -> out[8] = (byte) usage;
+            case POWER, LIGHT_UP, LIGHT_DOWN -> out[8] = (byte) usage;
             default -> throw new IllegalArgumentException();
         }
         return out;

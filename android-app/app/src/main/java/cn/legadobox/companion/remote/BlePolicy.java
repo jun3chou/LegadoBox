@@ -14,6 +14,10 @@ final class BlePolicy {
         return !incoming.isEmpty() && (saved.isEmpty() || saved.equals(incoming));
     }
 
+    static boolean isIgnoredPeer(String ignored, String incoming) {
+        return !ignored.isEmpty() && ignored.equals(incoming);
+    }
+
     static boolean keep(boolean selected, boolean visible, boolean background) {
         return selected && (visible || background);
     }
@@ -29,6 +33,9 @@ final class BlePolicy {
 
     static int usage(String direction) {
         return "next".equals(direction) ? PageHid.NEXT :
-                "prev".equals(direction) ? PageHid.PREVIOUS : 0;
+                "prev".equals(direction) ? PageHid.PREVIOUS :
+                "sleep".equals(direction) ? PageHid.POWER :
+                "light_up".equals(direction) ? PageHid.LIGHT_UP :
+                "light_down".equals(direction) ? PageHid.LIGHT_DOWN : 0;
     }
 }

@@ -2,6 +2,8 @@ package cn.legadobox.companion.remote;
 
 import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -23,8 +25,10 @@ final class BleRemote {
     private android.app.Application app;
     private ClickPeripheral link;
     private boolean visible, registered, stopped, retryPending;
-    private boolean pairingTimedOut;
+    private boolean pairingTimedOut, bondLost;
+    private String ignoredPeerToken = "";
     boolean pairingTimedOut() { return pairingTimedOut; }
+    boolean bondLost() { return bondLost; }
     long pairingSeconds() { return link == null ? 0 : link.pairingSeconds(); }
 
     private int attempts;
@@ -47,7 +51,17 @@ final class BleRemote {
     boolean ready() { return ready; }
     boolean confirmed() { return ready && link != null && link.confirmed(); }
     boolean running() { return link != null || retryPending; }
-    String deviceName() { return link == null ? "蓝牙设备" : link.deviceName(); }
+    String deviceName() {
+        if (link != null) return link.deviceName();
+        return app != null ? ClickPeripheral.bondedDeviceName(app) : "蓝牙设备";
+    }
+
+    boolean isBluetoothOff() {
+        if (app == null) return false;
+        BluetoothManager manager = app.getSystemService(BluetoothManager.class);
+        BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
+        return adapter != null && !adapter.isEnabled();
+    }
 
     void visible(Context context, boolean shown) {
         visible = shown;
@@ -64,6 +78,21 @@ final class BleRemote {
                 if (!RemotePrefs.useBluetooth(app)) {
                     release();
                     sync(context);
+                }
+                return;
+            }
+            if (BluetoothDevice.ACTION_BOND_STATE_CHANGED.equals(intent.getAction())) {
+                BluetoothDevice dev = Build.VERSION.SDK_INT >= 33
+                        ? intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice.class)
+                        : intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
+                int bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR);
+                int prevState = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.ERROR);
+                if (dev != null && bondState == BluetoothDevice.BOND_NONE && prevState == BluetoothDevice.BOND_BONDED
+                        && ((link != null && link.matchesDevice(dev)) || ClickPeripheral.matchesSavedPeer(app, dev))) {
+                    app.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).edit().clear().apply();
+                    bondLost = true;
+                    pairingTimedOut = false;
+                    releaseWithMessage("配对已取消 · 请先在 Kindle 取消配对");
                 }
                 return;
             }
@@ -95,6 +124,8 @@ final class BleRemote {
             }
             if (!needed) {
                 pairingTimedOut = false;
+                bondLost = false;
+                ignoredPeerToken = "";
                 stopped = false;
                 attempts = 0;
             }
@@ -104,20 +135,26 @@ final class BleRemote {
         if (!registered) {
             IntentFilter filter = new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED);
             filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
             // Bluetooth events can originate in the privileged Bluetooth process.
             if (Build.VERSION.SDK_INT >= 33) app.registerReceiver(radio, filter, Context.RECEIVER_EXPORTED);
             else app.registerReceiver(radio, filter);
             registered = true;
         }
-        if (!running() && !pairingTimedOut) connect();
+        if (!running() && !pairingTimedOut && !bondLost) connect();
     }
 
     void restart(Context context, boolean forget) {
         release();
         if (forget) {
-            context.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).edit().clear().apply();
+            var prefs = context.getApplicationContext().getSharedPreferences("ble_peer", Context.MODE_PRIVATE);
+            ignoredPeerToken = prefs.getString("subscribedPeer", "");
+            prefs.edit().clear().apply();
+        } else {
+            ignoredPeerToken = "";
         }
         pairingTimedOut = false;
+        bondLost = false;
         stopped = false;
         attempts = 0;
         sync(context);
@@ -145,11 +182,12 @@ final class BleRemote {
     };
 
     private void connect() {
-        link = new ClickPeripheral(app, new ClickPeripheral.Listener() {
+        link = new ClickPeripheral(app, ignoredPeerToken, new ClickPeripheral.Listener() {
             @Override public void status(String text, boolean usable, boolean ended, boolean retryable) {
                 if (!usable) clearKey();
                 if (ended) {
-                    pairingTimedOut = link != null && link.pairingTimedOut();
+                    pairingTimedOut |= link != null && link.pairingTimedOut();
+                    bondLost |= link != null && link.bondLost();
                     link = null;
                     int delay = retryable && wanted() ? BlePolicy.delay(attempts++) : -1;
                     if (delay >= 0) {
@@ -158,7 +196,12 @@ final class BleRemote {
                         text = "连接异常 · " + delay / 1000 + " 秒后重试";
                     }
                 }
-                if (usable) attempts = 0;
+                if (usable) {
+                    attempts = 0;
+                    ignoredPeerToken = "";
+                    bondLost = false;
+                    pairingTimedOut = false;
+                }
                 update(text, usable);
             }
 
@@ -200,6 +243,15 @@ final class BleRemote {
             if (keyLock.isHeld()) keyLock.release();
             keyLock = null;
         }
+    }
+
+    private void releaseWithMessage(String message) {
+        main.removeCallbacks(retry);
+        retryPending = false;
+        clearKey();
+        if (link != null) link.end(message);
+        link = null;
+        update(message, false);
     }
 
     private void release() {

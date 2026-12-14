@@ -368,6 +368,10 @@ public class MainActivity extends Activity {
             startActiveDeviceWatch(false);
         }
         updateHubRemoteActiveDotVisibility();
+        String remoteExitToast = RemoteTurnActivity.consumePendingExitToast();
+        if (!remoteExitToast.isEmpty()) {
+            toastOk(remoteExitToast);
+        }
         ApkInstallResultReceiver.setListener(new ApkInstallResultReceiver.Listener() {
             @Override
             public void onInstallFailure(int status, String message) {

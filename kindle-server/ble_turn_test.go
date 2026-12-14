@@ -29,17 +29,6 @@ func TestBLEActivation(t *testing.T) {
 			t.Fatalf("status %d: %s", rec.Code, rec.Body)
 		}
 	}
-	expect := func(want string) {
-		t.Helper()
-		select {
-		case got := <-ch:
-			if got != want {
-				t.Fatalf("want %s got %s", want, got)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("timeout: " + want)
-		}
-	}
 	const on = `{"enabled":true}`
 	const off = `{"enabled":false}`
 	bleSupported = func() bool { return false }
@@ -52,31 +41,22 @@ func TestBLEActivation(t *testing.T) {
 		t.Fatal("unexpected default")
 	}
 	call(on, 200)
-	expect("start")
 	if !loadBoxConfig(a.root).BLETurnEnabled {
 		t.Fatal("not persisted")
 	}
-	call(on, 200)
-	a.setDeviceSleeping(true)
-	expect("stop")
 	if a.bleStatus().Listening {
-		t.Fatal("active during sleep")
+		t.Fatal("hidraw forwarding should stay disabled")
 	}
-	call(on, 200)
+	a.setDeviceSleeping(true)
 	a.setDeviceSleeping(false)
-	expect("start")
 	call(off, 200)
-	expect("stop")
 	if a.bleStatus().Listening || loadBoxConfig(a.root).BLETurnEnabled {
 		t.Fatal("still active")
 	}
 	call(on, 200)
-	expect("start")
 	a.triggerShutdown()
-	expect("stop")
-	<-a.bleTurn.done
 	if len(ch) != 0 {
-		t.Fatal("extra lifecycle events")
+		t.Fatal("unexpected listener activation")
 	}
 }
 

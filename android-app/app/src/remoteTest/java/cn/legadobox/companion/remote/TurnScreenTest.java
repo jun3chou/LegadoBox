@@ -80,8 +80,8 @@ public class TurnScreenTest {
             assertFalse(RemotePrefs.useBluetooth(a));
             assertTrue(find(root, "Wi-Fi").isSelected());
             screenshot(root, "wifi");
-            Switch toggle = (Switch) find(root, "息屏音量键翻页");
-            toggle.performClick();
+            Checkable toggle = (Checkable) find(root, "息屏音量键翻页");
+            ((View) toggle).performClick();
             a.onRequestPermissionsResult(
                     2001,
                     new String[] {Manifest.permission.POST_NOTIFICATIONS},
@@ -124,6 +124,9 @@ public class TurnScreenTest {
     @Implements(BluetoothGattServer.class)
     public static class Gatt extends ShadowBluetoothGattServer {
         static final List<Integer> sent = new ArrayList<>();
+        static final List<Integer> sentConsumer = new ArrayList<>();
+        static int lastResponseOffset = -1;
+        static byte[] lastResponseValue;
 
         @Implementation
         public boolean connect(BluetoothDevice device, boolean auto) {
@@ -132,12 +135,20 @@ public class TurnScreenTest {
 
         @Implementation
         public boolean addService(BluetoothGattService svc) {
+            int nextId = 1;
+            for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
+                if (ch.getInstanceId() == 0) {
+                    ReflectionHelpers.setField(ch, "mInstance", nextId++);
+                }
+            }
             getGattServerCallback().onServiceAdded(0, svc);
             return true;
         }
 
         @Implementation
         public boolean sendResponse(BluetoothDevice d, int req, int status, int off, byte[] v) {
+            lastResponseOffset = off;
+            lastResponseValue = v;
             return true;
         }
 
@@ -145,6 +156,7 @@ public class TurnScreenTest {
         public int notifyCharacteristicChanged(
                 BluetoothDevice d, BluetoothGattCharacteristic c, boolean confirm, byte[] value) {
             sent.add((int) value[2]);
+            sentConsumer.add((int) value[8]);
             getGattServerCallback().onNotificationSent(d, 0);
             return 0;
         }
@@ -203,7 +215,7 @@ public class TurnScreenTest {
             View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
             layout(root, 360, 780);
             assertTrue(find(root, "下一页").isEnabled());
-            assertNotNull(find(root, "My KT6"));
+            assertNotNull(find(root, "My KT6 · 已连接"));
             find(root, "Wi-Fi").performClick();
             assertTrue(ble.ready());
             if (screenOff) a.sendBroadcast(new Intent(Intent.ACTION_SCREEN_OFF));
@@ -231,7 +243,17 @@ public class TurnScreenTest {
             layout(root, 360, 780);
             BleRemote ble = BleRemote.INSTANCE;
             assertTrue(ble.pairingSeconds() > 115);
+            assertNull(find(root, "设备管理"));
+            TextView pillName = ReflectionHelpers.getField(a, "devicePillNameTv");
+            View dotView = ReflectionHelpers.getField(a, "deviceDotView");
+            int cWarn = ReflectionHelpers.getField(a, "cWarn");
+            int cDanger = ReflectionHelpers.getField(a, "cDanger");
+            assertEquals("未配对", pillName.getText().toString());
+            assertEquals(cWarn, ((android.graphics.drawable.GradientDrawable) dotView.getBackground()).getColor().getDefaultColor());
+            ReflectionHelpers.<View>getField(a, "connectionLabel").performClick();
+            layout(root, 360, 780);
             assertNotNull(find(root, "设备管理"));
+            assertNull(find(root, "首次配置请先在 Wi-Fi 中选择 Kindle"));
             TextView countdown = ReflectionHelpers.getField(a, "pairingStatus");
             waitMs(1500);
             String initial = countdown.getText().toString();
@@ -244,6 +266,7 @@ public class TurnScreenTest {
             ble.sync(a);
             assertFalse(ble.running());
             layout(root, 360, 780);
+            assertEquals(cDanger, ((android.graphics.drawable.GradientDrawable) dotView.getBackground()).getColor().getDefaultColor());
             screenshot(root, "pair-timeout");
             View retry = find(root, "重新配对");
             assertTrue(retry.isShown());
@@ -314,16 +337,19 @@ public class TurnScreenTest {
             find(root, "上一页").performClick();
             waitMs(300);
             assertEquals(Arrays.asList(78, 0, 75, 0), Gatt.sent);
-            Switch toggle = (Switch) find(root, "息屏音量键翻页");
-            toggle.performClick();
+            Checkable toggle = (Checkable) find(root, "息屏音量键翻页");
+            ((View) toggle).performClick();
             waitMs(180);
             assertTrue(toggle.isChecked());
             layout(root, 360, 780);
             screenshot(root, "ready");
-            assertNotNull(find(root, "已连接"));
+            View statusRow = ReflectionHelpers.getField(a, "statusRow");
+            assertEquals(View.GONE, statusRow.getVisibility());
             assertNull(find(root, "Kindle Click"));
             TextView label = ReflectionHelpers.getField(a, "connectionLabel");
+            assertFalse(label.isClickable());
             TextView name = ReflectionHelpers.getField(a, "devicePillNameTv");
+            assertEquals("蓝牙设备 · 已连接", name.getText().toString());
             Rect bleBounds = new Rect();
             View pill = (View) name.getParent();
             assertTrue(pill.getGlobalVisibleRect(bleBounds));
@@ -348,13 +374,16 @@ public class TurnScreenTest {
                 assertEquals(normalColor, label.getCurrentTextColor());
                 assertEquals(Gravity.CENTER, label.getGravity());
                 assertEquals("已连接", label.getText().toString());
-                assertTrue(name.getText().toString().contains("86%"));
+                assertEquals(View.GONE, statusRow.getVisibility());
+                assertFalse(label.isClickable());
+                assertEquals("Kindle2024 青春版 · 已连接 · 86%", name.getText().toString());
                 assertTrue(toggle.isChecked());
                 assertSame(link, ReflectionHelpers.getField(ble, "link"));
                 assertFalse(ble.press("next", false));
                 find(root, "蓝牙").performClick();
-                assertEquals("蓝牙设备", name.getText().toString());
+                assertEquals("蓝牙设备 · 已连接", name.getText().toString());
                 assertEquals("已连接", label.getText().toString());
+                assertEquals(View.GONE, statusRow.getVisibility());
                 assertSame(link, ReflectionHelpers.getField(ble, "link"));
                 assertTrue(ble.ready());
                 assertTrue(toggle.isChecked());
@@ -500,6 +529,505 @@ public class TurnScreenTest {
         } finally {
             http.close();
             server.join(1000);
+        }
+    }
+
+    @Test
+    public void systemUnpairStopsBroadcastAndClearsPeer() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:02");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1300);
+            assertTrue(ble.confirmed());
+            assertTrue(a.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).contains("subscribedPeer"));
+
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_NONE);
+            Intent unpair = new Intent(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
+            unpair.putExtra(BluetoothDevice.EXTRA_DEVICE, dev);
+            unpair.putExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE);
+            unpair.putExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, BluetoothDevice.BOND_BONDED);
+            a.sendBroadcast(unpair);
+            waitMs(200);
+
+            assertFalse(ble.running());
+            assertFalse(ble.ready());
+            assertTrue(ble.bondLost());
+            assertFalse(a.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).contains("subscribedPeer"));
+            assertTrue(ble.state(), ble.state().contains("配对已取消"));
+            ble.sync(a);
+            assertFalse(ble.running());
+        }
+    }
+
+    @Test
+    public void unbondedReconnectDropsAfterTimeout() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:03");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_NONE);
+            link.onConnectionStateChange(dev, 0, 2);
+            waitMs(6200);
+            assertFalse(ble.running());
+            assertTrue(ble.bondLost());
+            assertTrue(ble.state(), ble.state().contains("配对已失效"));
+        }
+    }
+
+    @Test
+    public void savedSubscriptionPromotesToConfirmedOnSend() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            Gatt.sent.clear();
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:04");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            shadowOf(adapter).setBondedDevices(Collections.singleton(dev));
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1300);
+            assertTrue(ble.confirmed());
+
+            // Simulate disconnect & reconnect without re-writing CCC.
+            link.onConnectionStateChange(dev, 0, BluetoothProfile.STATE_DISCONNECTED);
+            waitMs(100);
+            link.onConnectionStateChange(dev, 0, BluetoothProfile.STATE_CONNECTED);
+            waitMs(3500);
+            assertTrue(ble.ready());
+            assertTrue(ble.confirmed());
+            assertEquals("已连接", ble.state());
+            assertEquals(Collections.singletonList(0), Gatt.sent);
+
+            assertTrue(ble.press("next", false));
+            waitMs(200);
+            assertEquals(Arrays.asList(0, 78, 0), Gatt.sent);
+        }
+    }
+
+    @Test
+    public void disabledCardIgnoresTouchAnimationAndOpensSheet() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            layout(root, 360, 780);
+            View next = find(root, "下一页");
+            assertFalse(next.isEnabled());
+            long t = SystemClock.uptimeMillis();
+            next.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 20f, 20f, 0));
+            assertEquals(1f, next.getScaleX(), 0.001f);
+            next.dispatchTouchEvent(MotionEvent.obtain(t, t + 20, MotionEvent.ACTION_UP, 20f, 20f, 0));
+            layout(root, 360, 780);
+            assertNotNull(find(root, "设备管理"));
+        }
+    }
+
+    @Test
+    public void switchDeviceRefreshesSheetInPlace() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:05");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1300);
+            assertTrue(ble.confirmed());
+
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            TextView label = ReflectionHelpers.getField(a, "connectionLabel");
+            assertFalse(label.isClickable());
+            TextView pillName = ReflectionHelpers.getField(a, "devicePillNameTv");
+            ((View) pillName.getParent()).performClick();
+            layout(root, 360, 780);
+            TextView reconnectBtn = ReflectionHelpers.getField(a, "pairingAction");
+            assertNotNull(reconnectBtn);
+            assertTrue(reconnectBtn.isShown());
+            assertEquals("重新连接", reconnectBtn.getText().toString());
+            int cInk = ReflectionHelpers.getField(a, "cInk");
+            assertEquals(cInk, reconnectBtn.getCurrentTextColor());
+            View switchBtn = find(root, "更换设备并重新配对");
+            assertNotNull(switchBtn);
+            assertTrue(switchBtn.isShown());
+            switchBtn.performClick();
+            layout(root, 360, 780);
+            assertNotNull(find(root, "更换配对设备"));
+            assertNotNull(find(root, "已处理，开始重新配对"));
+            assertTrue(a.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).contains("subscribedPeer"));
+
+            find(root, "取消").performClick();
+            layout(root, 360, 780);
+            assertNotNull(find(root, "设备管理"));
+            assertTrue(a.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).contains("subscribedPeer"));
+
+            find(root, "更换设备并重新配对").performClick();
+            layout(root, 360, 780);
+            find(root, "已处理，开始重新配对").performClick();
+            waitMs(100);
+            layout(root, 360, 780);
+            assertNotNull(find(root, "设备管理"));
+            assertTrue(ble.pairingSeconds() > 115);
+            assertFalse(a.getSharedPreferences("ble_peer", Context.MODE_PRIVATE).contains("subscribedPeer"));
+        }
+    }
+
+    @Test
+    public void primaryScreenHasCloakCardAndSettingsDoesNot() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            layout(root, 360, 780);
+
+            View cloakCard = find(root, "黑屏触控");
+            assertNotNull(cloakCard);
+            assertTrue(cloakCard.getAlpha() < 1f);
+            cloakCard.performClick();
+            assertFalse((boolean) ReflectionHelpers.getField(a, "cloakActive"));
+
+            find(root, "Wi-Fi").performClick();
+            layout(root, 360, 780);
+            assertEquals(1f, cloakCard.getAlpha(), 0.001f);
+            find(root, "翻页设置").performClick();
+            layout(root, 360, 780);
+            assertNull(find(root, "黑屏触控板"));
+            a.onBackPressed();
+            layout(root, 360, 780);
+
+            cloakCard.performClick();
+            assertTrue((boolean) ReflectionHelpers.getField(a, "cloakActive"));
+        }
+    }
+
+    @Test
+    public void readReportMapBlobUsesZeroResponseOffset() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:06");
+            BluetoothGattCharacteristic mapChar = new BluetoothGattCharacteristic(
+                    UUID.fromString("00002a4b-0000-1000-8000-00805f9b34fb"),
+                    BluetoothGattCharacteristic.PROPERTY_READ,
+                    BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED);
+            Gatt.lastResponseOffset = -1;
+            Gatt.lastResponseValue = null;
+            link.onCharacteristicReadRequest(dev, 1, 22, mapChar);
+            waitMs(50);
+            byte[] full = PageHid.map();
+            assertEquals(0, Gatt.lastResponseOffset);
+            assertNotNull(Gatt.lastResponseValue);
+            assertEquals(full.length - 22, Gatt.lastResponseValue.length);
+            assertEquals(full[22], Gatt.lastResponseValue[0]);
+        }
+    }
+
+    @Test
+    public void longPressNextCardSendsPowerWithoutTurningPage() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            Gatt.sent.clear();
+            Gatt.sentConsumer.clear();
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:07");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1300);
+            assertTrue(ble.confirmed());
+
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            layout(root, 360, 780);
+            View next = find(root, "下一页");
+            long t = SystemClock.uptimeMillis();
+            next.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 20f, 20f, 0));
+            waitMs(700);
+            next.dispatchTouchEvent(MotionEvent.obtain(t, t + 700, MotionEvent.ACTION_UP, 20f, 20f, 0));
+            waitMs(200);
+
+            assertFalse(Gatt.sent.contains(PageHid.NEXT));
+            assertTrue(Gatt.sentConsumer.contains(PageHid.POWER));
+
+            find(root, "提高亮度").performClick();
+            waitMs(150);
+            find(root, "降低亮度").performClick();
+            waitMs(150);
+            assertTrue(Gatt.sentConsumer.contains(PageHid.LIGHT_UP));
+            assertTrue(Gatt.sentConsumer.contains(PageHid.LIGHT_DOWN));
+        }
+    }
+
+    @Test
+    public void aliasAndThreeColorIndicatorWorkAcrossWifiAndBluetooth() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+
+            var offline = new RemoteModels.RemoteDeviceTarget();
+            offline.deviceId = "d1";
+            offline.displayName = "KT6";
+            offline.online = false;
+            RemotePrefs.saveDevices(a, Collections.singletonList(offline));
+            c.setup();
+
+            int cOk = ReflectionHelpers.getField(a, "cOk");
+            int cWarn = ReflectionHelpers.getField(a, "cWarn");
+            int cDanger = ReflectionHelpers.getField(a, "cDanger");
+            View dot = ReflectionHelpers.getField(a, "deviceDotView");
+            TextView pillName = ReflectionHelpers.getField(a, "devicePillNameTv");
+            View statusRow = ReflectionHelpers.getField(a, "statusRow");
+
+            assertEquals(cDanger, ((android.graphics.drawable.GradientDrawable) dot.getBackground()).getColor().getDefaultColor());
+            assertEquals("KT6 · 离线", pillName.getText().toString());
+            assertEquals(View.VISIBLE, statusRow.getVisibility());
+
+            offline.online = true;
+            offline.sleeping = true;
+            RemotePrefs.saveDevices(a, Collections.singletonList(offline));
+            ReflectionHelpers.callInstanceMethod(a, "bindAllState");
+            assertEquals(cWarn, ((android.graphics.drawable.GradientDrawable) dot.getBackground()).getColor().getDefaultColor());
+            assertEquals("KT6 · 已休眠", pillName.getText().toString());
+            assertEquals(View.VISIBLE, statusRow.getVisibility());
+
+            offline.sleeping = false;
+            offline.batteryLevel = 86;
+            RemotePrefs.saveDevices(a, Collections.singletonList(offline));
+            ReflectionHelpers.callInstanceMethod(a, "bindAllState");
+            assertEquals(cOk, ((android.graphics.drawable.GradientDrawable) dot.getBackground()).getColor().getDefaultColor());
+            assertEquals("KT6 · 已连接 · 86%", pillName.getText().toString());
+            assertEquals(View.GONE, statusRow.getVisibility());
+
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            find(root, "蓝牙").performClick();
+            waitMs(100);
+            assertEquals(cWarn, ((android.graphics.drawable.GradientDrawable) dot.getBackground()).getColor().getDefaultColor());
+            assertEquals("未配对", pillName.getText().toString());
+            assertEquals(View.VISIBLE, statusRow.getVisibility());
+
+            BleRemote ble = BleRemote.INSTANCE;
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:08");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            shadowOf(dev).setName("Kindle");
+            shadowOf(dev).setAlias("我的KT6");
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1300);
+
+            assertEquals(cOk, ((android.graphics.drawable.GradientDrawable) dot.getBackground()).getColor().getDefaultColor());
+            assertEquals("我的KT6 · 已连接", pillName.getText().toString());
+            assertEquals(View.GONE, statusRow.getVisibility());
+
+            find(root, "退出翻页遥控").performClick();
+            assertTrue(a.isFinishing());
+            assertNull(org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            assertEquals("已退出蓝牙翻页，重新进入即可继续使用",
+                    RemoteTurnActivity.consumePendingExitToast());
+            assertEquals("", RemoteTurnActivity.consumePendingExitToast());
+        }
+    }
+
+    private static MotionEvent twoFingerEvent(long downTime, int action, float y0, float y1) {
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[2];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[2];
+        for (int i = 0; i < 2; i++) {
+            props[i] = new MotionEvent.PointerProperties();
+            props[i].id = i;
+            props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = 120f + i * 60f;
+            coords[i].y = i == 0 ? y0 : y1;
+            coords[i].pressure = 1f;
+            coords[i].size = 1f;
+        }
+        return MotionEvent.obtain(downTime, downTime + 20L, action, 2, props, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+    }
+
+    @Test
+    public void cloakTwoFingerVerticalSlideAdjustsBrightnessInBleAndWifi() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            shadowOf(a.getApplication()).grantPermissions(
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE);
+            Gatt.sent.clear();
+            Gatt.sentConsumer.clear();
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            shadowOf(adapter).setState(BluetoothAdapter.STATE_ON);
+            shadowOf(adapter).setIsMultipleAdvertisementSupported(true);
+            RemotePrefs.setBluetooth(a, true);
+            c.setup();
+            BleRemote ble = BleRemote.INSTANCE;
+            waitMs(100);
+            ClickPeripheral link = ReflectionHelpers.getField(ble, "link");
+            BluetoothDevice dev = adapter.getRemoteDevice("BB:00:00:00:00:09");
+            shadowOf(dev).setBondState(BluetoothDevice.BOND_BONDED);
+            BluetoothGattCharacteristic input = ReflectionHelpers.getField(link, "input");
+            BluetoothGattDescriptor desc =
+                    input.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
+            link.onConnectionStateChange(dev, 0, 2);
+            link.onDescriptorWriteRequest(dev, 1, desc, false, true, 0, new byte[] {1, 0});
+            waitMs(1300);
+            assertTrue(ble.confirmed());
+
+            ReflectionHelpers.callInstanceMethod(a, "enterCloakMode");
+            View cloak = ReflectionHelpers.getField(a, "cloakOverlay");
+            TextView pulse = ReflectionHelpers.getField(a, "cloakPulseTv");
+
+            long t = SystemClock.uptimeMillis();
+            cloak.dispatchTouchEvent(MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 120f, 300f, 0));
+            cloak.dispatchTouchEvent(twoFingerEvent(t,
+                    MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    300f, 300f));
+            cloak.dispatchTouchEvent(twoFingerEvent(t + 10L, MotionEvent.ACTION_MOVE, 260f, 260f));
+            assertEquals("亮度 +", pulse.getText().toString());
+            waitMs(150);
+            cloak.dispatchTouchEvent(twoFingerEvent(t + 20L, MotionEvent.ACTION_MOVE, 300f, 300f));
+            assertEquals("亮度 −", pulse.getText().toString());
+            cloak.dispatchTouchEvent(twoFingerEvent(t + 30L,
+                    MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    300f, 300f));
+            cloak.dispatchTouchEvent(MotionEvent.obtain(t, t + 40L, MotionEvent.ACTION_UP, 120f, 300f, 0));
+            waitMs(250);
+
+            assertTrue(Gatt.sentConsumer.contains(PageHid.LIGHT_UP));
+            assertTrue(Gatt.sentConsumer.contains(PageHid.LIGHT_DOWN));
+            assertFalse(Gatt.sent.contains(PageHid.NEXT));
+            assertFalse(Gatt.sent.contains(PageHid.PREVIOUS));
+
+            // Switch to Wi-Fi and verify continuous absolute brightness feedback without turning pages
+            ReflectionHelpers.callInstanceMethod(a, "exitCloakMode",
+                    org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, false));
+            var wifiTarget = new RemoteModels.RemoteDeviceTarget();
+            wifiTarget.deviceId = "wifi-cloak";
+            wifiTarget.displayName = "KT6";
+            wifiTarget.online = true;
+            RemotePrefs.saveDevices(a, Collections.singletonList(wifiTarget));
+            View root = ((ViewGroup) a.findViewById(android.R.id.content)).getChildAt(0);
+            find(root, "Wi-Fi").performClick();
+            ReflectionHelpers.setField(a, "wifiCachedLight", 10);
+            ReflectionHelpers.callInstanceMethod(a, "enterCloakMode");
+
+            long t2 = SystemClock.uptimeMillis();
+            cloak.dispatchTouchEvent(MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, 120f, 300f, 0));
+            cloak.dispatchTouchEvent(twoFingerEvent(t2,
+                    MotionEvent.ACTION_POINTER_DOWN | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    300f, 300f));
+            cloak.dispatchTouchEvent(twoFingerEvent(t2 + 10L, MotionEvent.ACTION_MOVE, 270f, 270f));
+            assertEquals("亮度 13 / 24", pulse.getText().toString());
+            assertEquals(Integer.valueOf(13), ReflectionHelpers.getField(a, "wifiCachedLight"));
+            cloak.dispatchTouchEvent(twoFingerEvent(t2 + 20L,
+                    MotionEvent.ACTION_POINTER_UP | (1 << MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                    270f, 270f));
+            cloak.dispatchTouchEvent(MotionEvent.obtain(t2, t2 + 30L, MotionEvent.ACTION_UP, 120f, 270f, 0));
         }
     }
 }

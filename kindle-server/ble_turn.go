@@ -49,44 +49,13 @@ func (a *App) syncBLETurn() {
 	b := &a.bleTurn
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	start := a.bleEnabled() && !a.isDeviceSleeping() && bleSupported()
-	select {
-	case <-a.shutdownCh:
-		start = false
-	default:
-	}
 	if b.cancel != nil {
-		if start && !b.failed {
-			return
-		}
 		b.cancel()
 		b.cancel = nil
 	}
 	b.failed = false
-	if !start {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	before := b.done
-	done := make(chan struct{})
-	b.cancel, b.done = cancel, done
-	go func() {
-		defer close(done)
-		// Serialize open/close across rapid off/on and sleep/wake transitions.
-		if before != nil {
-			<-before
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		err := listenBLE(ctx, func(dir string) { a.blePage(ctx, dir) })
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if ctx.Err() == nil {
-			b.failed = true
-			log.Printf("BLE page receiver stopped: %v", err)
-		}
-	}()
+	// KT6 hid-generic maps full 0171:0443 descriptors directly to system PageUp/PageDown keys;
+	// keep hidraw forwarding disabled so Legado and native reader do not double-turn.
 }
 
 func (a *App) blePage(ctx context.Context, dir string) {
