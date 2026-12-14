@@ -90,9 +90,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
     private View deviceDotView;
     private TextView devicePillNameTv;
-    private TextView devicePillChevronTv;
-    private TextView statusLeftTv;
-    private TextView statusRightTv;
+    private TextView connectionLabel;
 
     private TextView prevKeyBadge;
     private TextView nextKeyBadge;
@@ -393,7 +391,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         long seconds = ble.pairingSeconds();
         boolean expired = ble.pairingTimedOut();
         String label = seconds > 0 ? ble.state() + " · " + seconds + " 秒" : ble.state();
-        statusLeftTv.setText(expired ? "配对超时 · 点此重新配对" : label);
+        connectionLabel.setText(expired ? "配对超时 · 点此重新配对" : label);
         if (pairingStatus != null && pairingStatus.isAttachedToWindow()) {
             pairingStatus.setText(label);
             boolean permitted = BleRemote.allowed(this);
@@ -606,6 +604,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
         LinearLayout centerWrap = new LinearLayout(this);
         centerWrap.setGravity(Gravity.CENTER);
+        centerWrap.setPadding(dp(12), 0, dp(12), 0);
 
         LinearLayout devicePill = new LinearLayout(this);
         devicePill.setOrientation(LinearLayout.HORIZONTAL);
@@ -625,15 +624,17 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         devicePillNameTv.setTypeface(Typeface.DEFAULT_BOLD);
         devicePillNameTv.setSingleLine(true);
         devicePillNameTv.setEllipsize(TextUtils.TruncateAt.END);
-        devicePillNameTv.setMaxWidth(dp(175));
-        devicePill.addView(devicePillNameTv);
+        devicePillNameTv.setGravity(Gravity.CENTER);
+        devicePill.addView(devicePillNameTv, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        devicePillChevronTv = new TextView(this);
+        TextView devicePillChevronTv = new TextView(this);
         devicePillChevronTv.setText("▾");
         devicePillChevronTv.setTextColor(cMuted);
         devicePillChevronTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        devicePillChevronTv.setPadding(dp(5), 0, 0, 0);
-        devicePill.addView(devicePillChevronTv);
+        devicePillChevronTv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        devicePill.addView(devicePillChevronTv, new LinearLayout.LayoutParams(
+                dotLp.width + dotLp.getMarginEnd(), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         devicePill.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -642,7 +643,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 showDeviceSwitcherSheet();
             }
         });
-        centerWrap.addView(devicePill);
+        centerWrap.addView(devicePill, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         topBar.addView(centerWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         FrameLayout settingsBtn = makeCircleIconBtn("⚙", 17f, new View.OnClickListener() {
@@ -665,34 +667,19 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusRow.setPadding(dp(4), dp(6), dp(4), dp(6));
 
-        statusLeftTv = new TextView(this);
-        statusLeftTv.setTextColor(cMuted);
-        statusLeftTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        statusLeftTv.setSingleLine(true);
-        statusLeftTv.setMinHeight(dp(34));
-        statusLeftTv.setGravity(Gravity.CENTER);
-        statusLeftTv.setEllipsize(TextUtils.TruncateAt.END);
-        statusLeftTv.setOnClickListener(v -> {
+        connectionLabel = new TextView(this);
+        connectionLabel.setTextColor(cMuted);
+        connectionLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        connectionLabel.setSingleLine(true);
+        connectionLabel.setMinHeight(dp(34));
+        connectionLabel.setGravity(Gravity.CENTER);
+        connectionLabel.setEllipsize(TextUtils.TruncateAt.END);
+        connectionLabel.setOnClickListener(v -> {
             if (RemotePrefs.useBluetooth(this) && ble.pairingTimedOut()) retryPairing();
             else showDeviceSwitcherSheet();
         });
-        statusRow.addView(statusLeftTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        statusRow.addView(connectionLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        statusRightTv = new TextView(this);
-        statusRightTv.setTextColor(cMuted);
-        statusRightTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        statusRightTv.setTypeface(Typeface.MONOSPACE);
-        statusRightTv.setSingleLine(true);
-        statusRightTv.setPadding(dp(8), dp(4), dp(4), dp(4));
-        statusRightTv.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                if (RemotePrefs.useBluetooth(RemoteTurnActivity.this)) showBleOptions();
-                else showSettingsSheet();
-            }
-        });
-        statusRow.addView(statusRightTv);
         mainColumn.addView(statusRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -1149,20 +1136,10 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         styleRadioTab(wifiTab, !bluetooth);
         styleRadioTab(bluetoothTab, bluetooth);
         if (bluetooth) {
-            GradientDrawable dot = new GradientDrawable();
-            dot.setShape(GradientDrawable.OVAL);
-            dot.setColor(ble.confirmed() ? cOk : cWarn);
-            deviceDotView.setBackground(dot);
-            devicePillNameTv.setText(ble.deviceName());
-            devicePillChevronTv.setVisibility(View.VISIBLE);
+            bindDeviceHeader(ble.deviceName(), ble.confirmed() ? cOk : cWarn);
             refreshPairing();
-            statusLeftTv.setGravity(Gravity.CENTER);
-            statusLeftTv.setTextColor(ble.confirmed()
-                    ? (isDarkTheme ? cOk : 0xff14703d)
-                    : (isDarkTheme ? cWarn : 0xff92400e));
-            statusRightTv.setVisibility(View.GONE);
-            statusRightTv.setTextColor(ble.ready() ? cMuted : cInk);
         } else {
+            uiHandler.removeCallbacks(pairingTick);
             bindWifiState();
         }
         boolean enabled = !bluetooth || ble.ready();
@@ -1182,52 +1159,36 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         if (cloakActive) bindCloakInfo();
     }
 
+    private void bindDeviceHeader(String name, int color) {
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(color);
+        deviceDotView.setBackground(dot);
+        devicePillNameTv.setText(name);
+        connectionLabel.setTextColor(color == cWarn ? (isDarkTheme ? cWarn : 0xff92400e) : cMuted);
+    }
+
     private void bindWifiState() {
         RemoteDeviceTarget active = RemotePrefs.resolveActiveDevice(this);
-
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        if (active == null || !active.online) {
-            dotBg.setColor(cMuted);
-        } else if (active.sleeping) {
-            dotBg.setColor(cWarn);
-        } else {
-            dotBg.setColor(cOk);
-        }
-        deviceDotView.setBackground(dotBg);
-
+        String name = active == null ? "未连接 Kindle" : active.displayName;
+        if (active != null && active.batteryLevel >= 0) name += " · " + active.batteryLevel + "%";
+        int color = cMuted;
+        String label;
         if (active == null) {
-            devicePillNameTv.setText("未连接 Kindle");
-        } else {
-            String bat = active.batteryLevel >= 0 ? (" · " + active.batteryLevel + "%") : "";
-            devicePillNameTv.setText(active.displayName + bat);
-        }
-        devicePillChevronTv.setVisibility(View.VISIBLE);
-
-        if (active == null) {
-            statusLeftTv.setText("请先在主页连接 Kindle");
-            statusLeftTv.setTextColor(cMuted);
+            label = "请先在主页连接 Kindle";
         } else if (!active.online) {
-            statusLeftTv.setText("设备离线 · 点按切换");
-            statusLeftTv.setTextColor(cMuted);
-        } else if (active.sleeping) {
-            statusLeftTv.setText("Kindle 已休眠");
-            statusLeftTv.setTextColor(cWarn);
-        } else if (!lastErrorMsg.isEmpty()) {
-            statusLeftTv.setText(lastErrorMsg);
-            statusLeftTv.setTextColor(cWarn);
-        } else if (lastLatencyMs > 0) {
-            statusLeftTv.setText("已连接 · 延迟 " + lastLatencyMs + "ms");
-            statusLeftTv.setTextColor(cMuted);
+            label = "设备离线 · 点按切换";
+        } else if (active.sleeping || !lastErrorMsg.isEmpty()) {
+            color = cWarn;
+            label = active.sleeping ? "Kindle 已休眠" : lastErrorMsg;
         } else {
-            statusLeftTv.setText("已连接");
-            statusLeftTv.setTextColor(cMuted);
+            color = cOk;
+            label = "已连接";
+            if (lastLatencyMs > 0) label += " · 延迟 " + lastLatencyMs + " ms";
+            if (sessionTurnCount > 0) label += " · 已翻 " + sessionTurnCount + " 页";
         }
-
-        statusLeftTv.setGravity(sessionTurnCount > 0 ? Gravity.CENTER_VERTICAL : Gravity.CENTER);
-        statusRightTv.setVisibility(sessionTurnCount > 0 ? View.VISIBLE : View.GONE);
-        statusRightTv.setText(sessionTurnCount > 0 ? ("已翻 " + sessionTurnCount + " 页") : "");
-        statusRightTv.setTextColor(cMuted);
+        bindDeviceHeader(name, color);
+        connectionLabel.setText(label);
     }
 
     private LinearLayout buildBottomRunningBar() {
