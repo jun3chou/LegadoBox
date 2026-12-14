@@ -1131,7 +1131,7 @@ func TestReceiptAutoHotCacheAndMemoryPNG(t *testing.T) {
 	defer func() { detectCalendarScreenSizeFn = origScreen }()
 
 	root := t.TempDir()
-	now := time.Date(2026, 12, 9, 21, 15, 0, 0, time.Local)
+	now := time.Now()
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
@@ -1288,7 +1288,7 @@ func TestReceiptAutoPulseTopModeAPIAndSig(t *testing.T) {
 	defer func() { detectCalendarScreenSizeFn = origScreen }()
 
 	root := t.TempDir()
-	now := time.Date(2026, 12, 9, 21, 15, 0, 0, time.Local)
+	now := time.Now()
 	setupTestReceiptFixture(t, root, now, 5000, 3000, 1800, 5400)
 
 	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
