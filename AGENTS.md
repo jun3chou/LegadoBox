@@ -28,12 +28,13 @@
 
 ## 正式发版与更新日志规范（必须遵守）
 
-1. **同步更新版本号文件**：正式发版统一更新 8 处版本号（`kindle-server/main.go`、`kindle-server/kindle-pkg/extensions/legado-box/config.xml`、`kindle-server/kindle-pkg/INSTALL.md`、`kindle-server/web/index.html`、`setup-kit/README.md`、`setup-kit/install-mac-linux.sh`、`setup-kit/install-windows.bat`、`setup-kit/scripts/install-windows.ps1`），并单独提交 `chore(v<VER>): 升级版本号至 <VER>`。
-2. **更新日志面向普通用户、精简易懂**：
+1. **推标签前全量测试硬门禁**：推送 `v*` 标签前，必须在 `kindle-server/` 执行 `go test -count=1 ./...` 并确认 **0 失败**（不得跳过或忽略看似与本次改动无关的旧用例失败，须先修通再打标签），同时确认 `main` 最近一次 CI 检查已通过。
+2. **同步更新版本号文件**：正式发版统一更新 8 处版本号（`kindle-server/main.go`、`kindle-server/kindle-pkg/extensions/legado-box/config.xml`、`kindle-server/kindle-pkg/INSTALL.md`、`kindle-server/web/index.html`、`setup-kit/README.md`、`setup-kit/install-mac-linux.sh`、`setup-kit/install-windows.bat`、`setup-kit/scripts/install-windows.ps1`），并单独提交 `chore(v<VER>): 升级版本号至 <VER>`。
+3. **更新日志面向普通用户、精简易懂**：
    - 更新日志需**同步写入**两处：`v<VER>` annotated tag 说明（`.github/workflows/release.yml` 会自动读取生成 Release Notes）以及 `kindle-server/kindle-pkg/INSTALL.md` 的 `## 更新日志` 顶部（测试包无需修改）；
    - 保持精简（小版本一般 3–5 条，每条一句话），只写用户能直接感知的新功能、体验改进和问题修复。
    - **少用或避免技术性用语**：不要出现接口名、字段名、JSON/schema、函数/结构体名、CRDT、mtime、缓存键、构建参数等内部实现细节，改用普通读者一眼能懂的日常表述。
-3. **发版后核验**：推送 `main` 和 `v<VER>` 标签后，确认 GitHub Actions 构建与 Release 发布成功。
+4. **发版后核验**：推送 `main` 和 `v<VER>` 标签后，确认 GitHub Actions 构建与 Release 发布成功。
 
 ## UI 设计规范：做减法原则（必须遵守）
 

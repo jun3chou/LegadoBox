@@ -1,0 +1,49 @@
+name: CI LegadoBox (Kindle)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'kindle-server/**'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths:
+      - 'kindle-server/**'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-kindle-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-kindle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run unit tests
+        working-directory: kindle-server
+        run: go test -count=1 ./...
+
+      - name: Verify ARM32 static build
+        working-directory: kindle-server
+        run: |
+          GOROOT_DIR="$(go env GOROOT)"
+          OVERLAY_JSON="$(mktemp)"
+          trap 'rm -f "$OVERLAY_JSON"' EXIT
+          printf '{"Replace":{"%s/src/runtime/internal/syscall/defs_linux_arm.go":"%s/build-patches/defs_linux_arm.go"}}\n' "$GOROOT_DIR" "$PWD" > "$OVERLAY_JSON"
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build \
+            -overlay "$OVERLAY_JSON" \
+            -trimpath \
+            -o /dev/null .
