@@ -600,7 +600,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
         LinearLayout centerWrap = new LinearLayout(this);
         centerWrap.setGravity(Gravity.CENTER);
-        centerWrap.setPadding(dp(12), 0, dp(12), 0);
 
         LinearLayout devicePill = new LinearLayout(this);
         devicePill.setOrientation(LinearLayout.HORIZONTAL);
@@ -620,17 +619,15 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         devicePillNameTv.setTypeface(Typeface.DEFAULT_BOLD);
         devicePillNameTv.setSingleLine(true);
         devicePillNameTv.setEllipsize(TextUtils.TruncateAt.END);
-        devicePillNameTv.setGravity(Gravity.CENTER);
-        devicePill.addView(devicePillNameTv, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        devicePillNameTv.setMaxWidth(dp(175));
+        devicePill.addView(devicePillNameTv);
 
         TextView devicePillChevronTv = new TextView(this);
         devicePillChevronTv.setText("▾");
         devicePillChevronTv.setTextColor(cMuted);
         devicePillChevronTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        devicePillChevronTv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        devicePill.addView(devicePillChevronTv, new LinearLayout.LayoutParams(
-                dotLp.width + dotLp.getMarginEnd(), ViewGroup.LayoutParams.WRAP_CONTENT));
+        devicePillChevronTv.setPadding(dp(5), 0, 0, 0);
+        devicePill.addView(devicePillChevronTv);
 
         devicePill.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -639,8 +636,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 showDeviceSwitcherSheet();
             }
         });
-        centerWrap.addView(devicePill, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        centerWrap.addView(devicePill);
         topBar.addView(centerWrap, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         FrameLayout settingsBtn = makeCircleIconBtn("⚙", 17f, new View.OnClickListener() {

@@ -325,7 +325,10 @@ public class TurnScreenTest {
             TextView label = ReflectionHelpers.getField(a, "connectionLabel");
             TextView name = ReflectionHelpers.getField(a, "devicePillNameTv");
             Rect bleBounds = new Rect();
-            assertTrue(name.getGlobalVisibleRect(bleBounds));
+            View pill = (View) name.getParent();
+            assertTrue(pill.getGlobalVisibleRect(bleBounds));
+            assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, pill.getLayoutParams().width);
+            assertEquals(root.getWidth() / 2, bleBounds.centerX(), 1);
             int normalColor = label.getCurrentTextColor();
             var wifiTarget = new RemoteModels.RemoteDeviceTarget();
             wifiTarget.deviceId = "wifi-only";
@@ -338,8 +341,10 @@ public class TurnScreenTest {
                 find(root, "Wi-Fi").performClick();
                 layout(root, 360, 780);
                 Rect wifiBounds = new Rect();
-                assertTrue(name.getGlobalVisibleRect(wifiBounds));
-                assertEquals(bleBounds, wifiBounds);
+                assertTrue(pill.getGlobalVisibleRect(wifiBounds));
+                assertTrue(wifiBounds.width() > bleBounds.width());
+                assertEquals(bleBounds.centerX(), wifiBounds.centerX(), 1);
+                assertEquals(bleBounds.height(), wifiBounds.height());
                 assertEquals(normalColor, label.getCurrentTextColor());
                 assertEquals(Gravity.CENTER, label.getGravity());
                 assertEquals("已连接", label.getText().toString());
