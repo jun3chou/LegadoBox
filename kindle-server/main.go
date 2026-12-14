@@ -153,6 +153,7 @@ type App struct {
 	syncWakeCh    chan struct{}
 	batteryWakeCh chan struct{}
 
+	bleTurn  bleReceiver
 	sleeping atomic.Bool
 	mdnsMu   sync.Mutex
 	mdnsSrv  *mdnsResponder
@@ -344,6 +345,7 @@ func (a *App) setDeviceSleeping(sleeping bool) {
 	if prev == sleeping {
 		return
 	}
+	a.syncBLETurn()
 	a.mdnsMu.Lock()
 	mdnsSrv := a.mdnsSrv
 	a.mdnsMu.Unlock()
@@ -430,6 +432,7 @@ func (a *App) notifySyncLifecycle() { notifyChan(a.syncWakeCh) }
 func (a *App) triggerShutdown() {
 	a.shutdownOnce.Do(func() {
 		close(a.shutdownCh)
+		a.syncBLETurn()
 		a.sysScreensaverTimerMu.Lock()
 		if a.sysScreensaverTimer != nil {
 			a.sysScreensaverTimer.Stop()
@@ -939,6 +942,7 @@ func main() {
 	mdnsSrv := startMDNSResponder(app)
 	app.setMDNSResponder(mdnsSrv)
 	go app.watchPowerEvents()
+	app.syncBLETurn()
 
 	srv := &http.Server{
 		Handler:           app.routes(),

@@ -43,6 +43,7 @@ public class RemoteVolumeAccessibilityService extends AccessibilityService {
         if (!RemotePrefs.isBgActive(this) || !RemotePrefs.ENGINE_ACCESSIBILITY.equals(RemotePrefs.getBgEngine(this))) {
             return false;
         }
+        if (RemotePrefs.useBluetooth(this) && !BleRemote.INSTANCE.ready()) return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             boolean isVolumeDown = code == KeyEvent.KEYCODE_VOLUME_DOWN;
             Log.i(TAG, "Accessibility onKeyEvent volDown=" + isVolumeDown);

@@ -17,6 +17,7 @@ import java.util.concurrent.Executors;
 public final class RemoteTurnDispatcher {
     public interface Listener {
         void onTurnResult(String deviceId, String direction, TurnPageResult result);
+        void onBleChanged();
         void onTargetChanged(RemoteDeviceTarget target);
         void onBgStateChanged(boolean active, String engine);
     }
@@ -66,6 +67,16 @@ public final class RemoteTurnDispatcher {
         });
     }
 
+    void notifyBleChanged() {
+        mainHandler.post(() -> {
+            for (Listener l : listeners) l.onBleChanged();
+        });
+    }
+
+    void bleResult(String direction, TurnPageResult result) {
+        for (Listener l : listeners) l.onTurnResult(BleRemote.ID, direction, result);
+    }
+
     public boolean dispatchVolumeKey(Context ctx, boolean isVolumeDown, boolean fromBackground) {
         if (ctx == null) return false;
         boolean volDownIsNext = RemotePrefs.isVolDownIsNext(ctx);
@@ -77,10 +88,22 @@ public final class RemoteTurnDispatcher {
         if (ctx == null) return false;
         final Context appCtx = ctx.getApplicationContext();
         long now = SystemClock.elapsedRealtime();
+        if (fromBackground && !RemotePrefs.isBgActive(appCtx)) return false;
+        if (fromBackground && BlePolicy.expired(RemotePrefs.getLastActivityElapsedMs(appCtx),
+                now, RemotePrefs.getIdleStopMinutes(appCtx))) {
+            RemoteVolumeService.stop(appCtx);
+            return false;
+        }
         if (!bypassDebounce && (now - lastDispatchAtMs) < DEBOUNCE_MS) {
             return false;
         }
         lastDispatchAtMs = now;
+        if (RemotePrefs.useBluetooth(appCtx)) {
+            boolean accepted = BleRemote.INSTANCE.press(direction, fromBackground);
+            if (accepted) RemotePrefs.recordActivityNow(appCtx);
+            else if (!BleRemote.INSTANCE.ready()) RemoteHaptics.vibrateErrorDouble(appCtx);
+            return accepted;
+        }
         RemotePrefs.recordActivityNow(appCtx);
 
         final RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(appCtx);
@@ -98,6 +121,7 @@ public final class RemoteTurnDispatcher {
             return true;
         }
 
+        final long generation = RemotePrefs.transportGeneration();
         final DeviceTapConfig cfg = RemotePrefs.getTapConfig(appCtx, target.deviceId);
         final double xRatio = "prev".equals(direction)
                 ? (cfg.marginPct / 100.0)
@@ -107,6 +131,7 @@ public final class RemoteTurnDispatcher {
         executor.execute(new Runnable() {
             @Override
             public void run() {
+                if (RemotePrefs.useBluetooth(appCtx) || generation != RemotePrefs.transportGeneration()) return;
                 PowerManager.WakeLock wl = null;
                 if (fromBackground) {
                     try {

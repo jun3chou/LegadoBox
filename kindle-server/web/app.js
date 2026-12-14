@@ -31,6 +31,9 @@ function notifyCompanionClientTokenBound(token) {
     }
   } catch {}
 }
+function normalizeShelfViewMode(v) {
+  return v === 'bookcase' ? 'bookcase' : 'grid';
+}
 function normalizePageSize(v) {
   const n = Number(v);
   return [10, 20, 50, 100].includes(n) ? n : 20;
@@ -81,6 +84,7 @@ const S = {
   shelfGroupId: '',
   shelfSupports040: false,
   shelfMode: 'books',
+  shelfViewMode: normalizeShelfViewMode(localStorage.getItem('kd_shelf_view_mode')),
   shelfMultiMode: false,
   shelfSelectedIds: [],
   shelfFilter: 'all',
@@ -88,6 +92,9 @@ const S = {
   shelfPageSize: normalizeShelfPageSize(localStorage.getItem('kd_shelf_page_size')),
   shelfJumpToSelected: false,
   shelfScrollToSelected: false,
+  shelfPendingInspect: '',
+  shelfLoading: false,
+  shelfRequest: 0,
   shelfSelectedId: null,
   shelfCoverTargetId: null,
   shelfEditingId: null,
@@ -290,7 +297,13 @@ function compactBookForSnap(b) {
     progressPct: b.progressPct || 0,
     isLocal: !!b.isLocal,
     cloudOnly: !!b.cloudOnly,
-    groups: Array.isArray(b.groups) ? b.groups : undefined
+    lastOpened: b.lastOpened,
+    wordCount: b.wordCount || undefined,
+    fileSize: b.fileSize || undefined,
+    chapterTotal: b.chapterTotal || undefined,
+    chapterIndex: b.chapterIndex || undefined,
+    pageMode: b.pageMode || undefined,
+    groupIds: Array.isArray(b.groupIds) ? b.groupIds : undefined
   };
 }
 
@@ -722,6 +735,10 @@ function switchTab(idx) {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   }
+  if (S.tab === 1) {
+    S.shelfPendingInspect = '';
+    window.suspendBookcase?.();
+  }
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
   S.tab = idx;
@@ -734,10 +751,12 @@ function switchTab(idx) {
   oldV.classList.add('is-leaving');
   setTimeout(() => {
     oldV.classList.remove('is-visible', 'is-leaving');
+    if (S.tab !== idx) return;
     newV.classList.add('is-visible');
     requestAnimationFrame(() => {
+      if (S.tab !== idx) return;
       newV.classList.add('is-active');
-      if (idx === 1 && S.shelfSelectedId) renderShelf();
+      if (idx === 1 && (S.shelfSelectedId || S.shelfViewMode === 'bookcase')) renderShelf();
     });
   }, 150);
 
@@ -2057,6 +2076,8 @@ function wifiSignalText(dbm) {
 
 /* Auth Gate & Security Settings */
 function showAuthGate(deviceName) {
+  S.shelfPendingInspect = '';
+  window.suspendBookcase?.();
   S.authenticated = false;
   stopPolling();
   const gate = document.getElementById('authGate');
@@ -2754,10 +2775,13 @@ function openBookInShelfById(bookId) {
   syncClearBtn('shelfSearch', 'shelfSearchClear');
   document.getElementById('shelfSegInd').style.transform = 'translateX(0%)';
   document.querySelectorAll('#shelfFilterSeg button').forEach((b, i) => b.classList.toggle('active', i === 0));
-  S.shelfSelectedId = bookId;
+  S.shelfGroupId = '';
+  const inspect = useBookcaseView();
+  S.shelfPendingInspect = inspect ? bookId : '';
+  S.shelfSelectedId = inspect ? null : bookId;
   S.shelfEditingId = null;
-  S.shelfJumpToSelected = true;
-  S.shelfScrollToSelected = true;
+  S.shelfJumpToSelected = !inspect;
+  S.shelfScrollToSelected = !inspect;
   if (S.tab === 1) renderShelf();
   else switchTab(1);
 }
@@ -2778,12 +2802,20 @@ function switchShelfMode(mode, idx) {
   const inboxCard = document.getElementById('inboxCard');
   const upBtn = document.getElementById('shelfUploadBtn');
   const moreWrap = document.getElementById('shelfMoreWrap');
+  const viewBtn = document.getElementById('shelfViewToggleBtn');
   const expBtn = document.getElementById('notesExportBtn');
   if (booksPane) booksPane.style.display = next === 'books' ? 'block' : 'none';
   if (notesPane) notesPane.style.display = next === 'notes' ? 'block' : 'none';
   if (upBtn) upBtn.style.display = next === 'books' ? 'inline-flex' : 'none';
   if (moreWrap) moreWrap.style.display = next === 'books' ? 'inline-flex' : 'none';
-  if (next !== 'books') closeShelfHeadMoreMenu();
+  if (viewBtn) updateShelfViewToggleBtn();
+  if (next !== 'books') {
+    closeShelfHeadMoreMenu();
+    S.shelfPendingInspect = '';
+    window.suspendBookcase?.();
+  } else if (S.tab === 1 && useBookcaseView()) {
+    renderShelf();
+  }
   if (expBtn) expBtn.style.display = next === 'notes' ? 'inline-flex' : 'none';
   if (inboxCard && next === 'notes') inboxCard.style.display = 'none';
   else if (inboxCard && next === 'books') inboxCard.style.display = S.inboxItems.length ? 'block' : 'none';
@@ -3259,6 +3291,7 @@ function renderStatsRank(d) {
 }
 
 function openFinishedInShelf() {
+  S.shelfPendingInspect = '';
   if (S.shelfMode !== 'books') switchShelfMode('books', 0);
   if (S.shelfMultiMode) toggleShelfMultiMode(true);
   S.shelfFilter = 'finished';
@@ -3401,6 +3434,7 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
 
 /* Bookshelf & Inline Mezzanine */
 function setShelfFilter(mode, idx) {
+  S.shelfPendingInspect = '';
   S.shelfFilter = mode;
   S.shelfPage = 1;
   document.getElementById('shelfSegInd').style.transform = `translateX(${idx * 100}%)`;
@@ -3408,11 +3442,13 @@ function setShelfFilter(mode, idx) {
   renderShelf();
 }
 function onShelfSearchInput() {
+  S.shelfPendingInspect = '';
   syncClearBtn('shelfSearch', 'shelfSearchClear');
   S.shelfPage = 1;
   renderShelf();
 }
 function clearShelfSearch() {
+  S.shelfPendingInspect = '';
   const inp = document.getElementById('shelfSearch');
   if (!inp) return;
   inp.value = '';
@@ -3485,11 +3521,66 @@ function getShelfGridCols() {
   return 3;
 }
 
+function useBookcaseView() {
+  return S.shelfViewMode === 'bookcase' && !S.shelfMultiMode && typeof window.renderShelfBookcase === 'function';
+}
+
+function updateShelfViewToggleBtn() {
+  const btn = document.getElementById('shelfViewToggleBtn');
+  const icon = document.getElementById('shelfViewToggleIcon');
+  if (!btn) return;
+  const available = typeof window.renderShelfBookcase === 'function';
+  btn.style.display = S.shelfMode === 'books' && !S.shelfMultiMode && available ? 'inline-flex' : 'none';
+  const isBookcase = useBookcaseView();
+  btn.classList.toggle('is-active', isBookcase);
+  btn.setAttribute('aria-pressed', isBookcase ? 'true' : 'false');
+  btn.title = isBookcase ? '切换卡片视图' : '切换拟物书柜';
+  btn.setAttribute('aria-label', btn.title);
+  if (icon) {
+    if (isBookcase) {
+      icon.innerHTML = '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/>';
+    } else {
+      icon.innerHTML = '<rect x="3.5" y="4" width="4" height="16" rx="0.9"/><rect x="9.5" y="5.5" width="4.5" height="14.5" rx="0.9"/><rect x="15.8" y="4.5" width="4.2" height="15.5" rx="0.9" transform="rotate(6 17.9 12.25)"/><line x1="2.5" y1="20.5" x2="21.5" y2="20.5"/>';
+    }
+  }
+}
+
+function toggleShelfViewMode() {
+  if (S.shelfMultiMode || !window.renderShelfBookcase) return;
+  S.shelfPendingInspect = '';
+  closeShelfMezzanine();
+  S.shelfViewMode = useBookcaseView() ? 'grid' : 'bookcase';
+  try { localStorage.setItem('kd_shelf_view_mode', S.shelfViewMode); } catch {}
+  renderShelf();
+}
+
+function showShelfBookcaseDetails(id) {
+  if (!useBookcaseView() || !S.shelf.some(b => b.id === id)) return;
+  S.shelfSelectedId = id;
+  S.shelfAnnBookId = null;
+  S.shelfEditingId = null;
+  S.shelfScrollToSelected = true;
+  renderShelfBookcaseDetails();
+}
+
+function renderShelfBookcaseDetails() {
+  if (!S.shelfSelectedId) return;
+  const wrap = window.bookcaseSpineById?.(S.shelfSelectedId);
+  const book = S.shelf.find(b => b.id === S.shelfSelectedId);
+  if (!wrap || !book) { closeShelfMezzanine(); return; }
+  const row = wrap.closest('.bc-row');
+  const scroll = S.shelfScrollToSelected;
+  S.shelfScrollToSelected = false;
+  insertShelfMezzanine([book], 0, scroll, row);
+}
+
 function renderShelf() {
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof renderShelfGroupBar === 'function') renderShelfGroupBar();
+  updateShelfViewToggleBtn();
   const { list, totalPages, pageItems } = getShelfPageState();
   const grid = document.getElementById('shelfGrid');
+  const bookcase = document.getElementById('shelfBookcase');
   const pager = document.getElementById('shelfPager');
   const q = (document.getElementById('shelfSearch').value || '').trim();
   const isFiltered = S.shelfFilter !== 'all' || !!S.shelfGroupId || q.length > 0;
@@ -3498,6 +3589,39 @@ function renderShelf() {
     ? S.shelfSnapshotTotal
     : S.shelf.length;
   if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${displayTotal}`;
+
+  if (useBookcaseView() && list.length) {
+    if (S.tab !== 1 || S.shelfMode !== 'books' || !document.getElementById('view1')?.classList.contains('is-active')) return;
+    try {
+      bookcase.style.display = '';
+      const ready = window.renderShelfBookcase(list);
+      grid.style.display = 'none';
+      if (pager) pager.style.display = 'none';
+      updateShelfBatchBar();
+      if (ready && S.shelfPendingInspect && !S.shelfLoading) {
+        const id = S.shelfPendingInspect;
+        S.shelfPendingInspect = '';
+        if (!window.openBookcaseInspectById(id)) toast('书架中未找到这本书', 'warn');
+      } else if (ready) {
+        renderShelfBookcaseDetails();
+      }
+      return;
+    } catch (error) {
+      console.warn('书柜加载失败，显示卡片', error);
+      S.shelfViewMode = 'grid';
+      updateShelfViewToggleBtn();
+    }
+  }
+  if (!S.shelfLoading && S.shelfPendingInspect && S.tab === 1) {
+    S.shelfSelectedId = S.shelfPendingInspect;
+    S.shelfPendingInspect = '';
+    S.shelfJumpToSelected = S.shelfScrollToSelected = true;
+    if (!list.length) toast('书架中未找到这本书', 'warn');
+    else return renderShelf();
+  }
+  window.suspendBookcase?.();
+  if (bookcase) bookcase.style.display = 'none';
+  if (grid) grid.style.display = '';
   grid.classList.remove('is-list');
   grid.classList.toggle('is-multi-mode', !!S.shelfMultiMode);
 
@@ -3574,10 +3698,12 @@ function renderShelf() {
 }
 
 function toggleShelfMultiMode(forceOff) {
+  S.shelfPendingInspect = '';
   const next = forceOff ? false : !S.shelfMultiMode;
   S.shelfMultiMode = next;
   if (next) {
     closeShelfMezzanine();
+    if (typeof closeBookcaseInspect === 'function') closeBookcaseInspect(true);
   } else {
     S.shelfSelectedIds = [];
   }
@@ -3816,15 +3942,15 @@ function toggleShelfBook(bookId, ev) {
   insertShelfMezzanine(pageItems, selIdx, true);
 }
 
-function insertShelfMezzanine(pageItems, selIdx, smoothScroll) {
-  const grid = document.getElementById('shelfGrid');
+function insertShelfMezzanine(pageItems, selIdx, smoothScroll, bookcaseRow = null) {
+  const grid = document.getElementById(bookcaseRow ? 'shelfBookcase' : 'shelfGrid');
   const oldMezz = grid.querySelector('.shelf-mezz');
   if (oldMezz) oldMezz.remove();
 
   const cols = getShelfGridCols();
   const rowEndIdx = Math.min(pageItems.length - 1, (Math.floor(selIdx / cols) + 1) * cols - 1);
   const items = grid.querySelectorAll('.shelf-item');
-  const anchor = items[rowEndIdx];
+  const anchor = bookcaseRow || items[rowEndIdx];
   if (!anchor) return;
 
   const mezz = document.createElement('div');
@@ -3836,10 +3962,14 @@ function insertShelfMezzanine(pageItems, selIdx, smoothScroll) {
 
   requestAnimationFrame(() => {
     updateShelfMezzArrow();
+    if (bookcaseRow && smoothScroll) {
+      mezz.tabIndex = -1;
+      mezz.focus({ preventScroll: true });
+    }
     if (smoothScroll) {
       const rect = mezz.getBoundingClientRect();
       if (rect.bottom > window.innerHeight - 64 || rect.top < 16) {
-        mezz.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        mezz.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' });
       }
     }
   });
@@ -3849,7 +3979,7 @@ function updateShelfMezzArrow() {
   const grid = document.getElementById('shelfGrid');
   const mezz = document.getElementById('shelfMezz');
   if (!grid || !mezz || !S.shelfSelectedId) return;
-  const card = Array.from(grid.querySelectorAll('.shelf-item')).find(el => el.dataset.bookId === S.shelfSelectedId);
+  const card = useBookcaseView() ? window.bookcaseSpineById(S.shelfSelectedId) : Array.from(grid.querySelectorAll('.shelf-item')).find(el => el.dataset.bookId === S.shelfSelectedId);
   if (!card) return;
   const cr = card.getBoundingClientRect();
   const mr = mezz.getBoundingClientRect();
@@ -3864,7 +3994,7 @@ function closeShelfMezzanine() {
   S.shelfEditingId = null;
   S.shelfAnnBookId = null;
   const grid = document.getElementById('shelfGrid');
-  const mezz = grid?.querySelector('.shelf-mezz');
+  const mezz = document.getElementById('shelfMezz');
   if (mezz) mezz.remove();
   grid?.querySelectorAll('.shelf-item.is-selected').forEach(el => el.classList.remove('is-selected'));
 }
@@ -4304,15 +4434,19 @@ function confirmDeleteShelfBook() {
 }
 
 async function loadBooks() {
+  const request = ++S.shelfRequest;
+  S.shelfLoading = true;
   const [shelfResp, inboxResp] = await Promise.all([
     fetch('/api/shelf', { cache: 'no-store' }).catch(() => null),
     fetch('/api/books?target=legado', { cache: 'no-store' }).catch(() => null)
   ]);
 
-  if (shelfResp?.status === 401 || inboxResp?.status === 401) { showAuthGate(); return; }
-  if (shelfResp?.ok) {
-    const sd = await shelfResp.json();
-    if (!sd?.ok) return false;
+  const sd = shelfResp?.ok ? await shelfResp.json().catch(() => null) : null;
+  if (request !== S.shelfRequest) return false;
+  S.shelfLoading = false;
+  if (shelfResp?.status === 401 || inboxResp?.status === 401) { showAuthGate(); return false; }
+  const shelfOK = !!sd?.ok && Array.isArray(sd.items);
+  if (shelfOK) {
     S.shelfSnapshotTotal = null;
     S.shelf = sd.items || [];
     S.shelfGroups = Array.isArray(sd.groups) ? sd.groups : [];
@@ -4334,9 +4468,16 @@ async function loadBooks() {
     if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
   }
 
+  if (!shelfOK && S.shelfPendingInspect) {
+    if (S.shelf.some(b => b.id === S.shelfPendingInspect)) renderShelf();
+    else {
+      S.shelfPendingInspect = '';
+      toast('书架未加载，请重试', 'warn');
+    }
+  }
   if (inboxResp?.ok) {
-    const idata = await inboxResp.json();
-    if (!idata?.ok) return false;
+    const idata = await inboxResp.json().catch(() => null);
+    if (!idata?.ok || request !== S.shelfRequest) return false;
     S.inboxItems = idata.items || [];
     const card = document.getElementById('inboxCard');
     if (!S.inboxItems.length) {
@@ -4362,7 +4503,7 @@ async function loadBooks() {
         </div>`).join('');
     }
   }
-  return !!(shelfResp?.ok && inboxResp?.ok);
+  return shelfOK && !!inboxResp?.ok;
 }
 
 function getLegadoBookLimit(name) {
@@ -6736,7 +6877,7 @@ window.addEventListener('resize', () => {
   const w = window.innerWidth;
   if (w === S.winWidth) return;
   S.winWidth = w;
-  if (S.tab === 1 && S.shelfSelectedId && !S.shelfEditingId) {
+  if (S.tab === 1 && !useBookcaseView() && S.shelfSelectedId && !S.shelfEditingId) {
     const nextCols = getShelfGridCols();
     if (nextCols !== S.shelfCols) {
       renderShelf();

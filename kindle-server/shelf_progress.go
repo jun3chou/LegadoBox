@@ -376,3 +376,48 @@ func computeIndexWeightedProgress(bDir string, chapters []rawBookChapterMeta, cu
 	readWeight := float64(readBefore + curOff)
 	return clampWeightedPct(readWeight, float64(totalWeight), curIdx, offset), true
 }
+
+// Use only the already decoded metadata. In particular, an unread EPUB must
+// never open a ZIP directory or populate the progress cache for its spine.
+func estimateChapterWords(chapters []rawBookChapterMeta, txtSize int64, epub bool) int64 {
+	bytesPerChar := int64(3)
+	if epub {
+		bytesPerChar = 5 // allow for XHTML markup
+	}
+	var total int64
+	for i, ch := range chapters {
+		count := ch.CharCount
+		if count <= 0 {
+			n := ch.Length
+			if n <= 0 {
+				n = ch.ByteLength
+			}
+			if n <= 0 {
+				n = ch.Size
+			}
+			if n <= 0 && txtSize > 0 && ch.Start != nil && *ch.Start >= 0 {
+				end := txtSize
+				if ch.End != nil {
+					end = *ch.End
+				} else if i+1 < len(chapters) && chapters[i+1].Start != nil {
+					end = *chapters[i+1].Start
+				} else if i+1 < len(chapters) {
+					end = 0
+				}
+				if end <= txtSize && end > *ch.Start {
+					n = end - *ch.Start
+				}
+			}
+			if n <= 0 {
+				// Do not present a partial sum as the entire book.
+				return txtSize / 3
+			}
+			count = max(int64(1), n/bytesPerChar)
+		}
+		if count > math.MaxInt64-total {
+			return 0
+		}
+		total += count
+	}
+	return total
+}

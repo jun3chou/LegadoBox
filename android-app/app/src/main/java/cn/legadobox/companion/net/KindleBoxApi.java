@@ -375,6 +375,53 @@ public final class KindleBoxApi {
         return postJsonAction(ip, port, "/api/device/lock", clientToken, new JSONObject(), 4000);
     }
 
+    public static int getFrontlight(String ip, int port, String clientToken) {
+        if (ip == null || ip.trim().isEmpty()) {
+            return -1;
+        }
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip + ":" + port + "/api/device/light", "GET", 1500, 2500, clientToken);
+            if (conn.getResponseCode() == 200) {
+                JSONObject obj = new JSONObject(readStream(conn.getInputStream()));
+                JSONObject light = obj.optJSONObject("light");
+                if (light != null && light.has("frontlight")) {
+                    int val = light.optInt("frontlight", -1);
+                    if (val >= 0) return Math.max(0, Math.min(24, val));
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return -1;
+    }
+
+    public static ActionResult setFrontlight(String ip, int port, String clientToken, int level) {
+        if (ip == null || ip.trim().isEmpty()) {
+            return new ActionResult(false, "", "设备地址为空", false);
+        }
+        int target = Math.max(0, Math.min(24, level));
+        try {
+            JSONObject body = new JSONObject().put("frontlight", target);
+            ActionResult res = postJsonAction(ip, port, "/api/device/light", clientToken, body, 3500);
+            if (res.ok) {
+                return new ActionResult(true, "亮度 " + target, "", false);
+            }
+            return res;
+        } catch (Exception e) {
+            return new ActionResult(false, "", e.getMessage(), false);
+        }
+    }
+
+    public static ActionResult stepFrontlight(String ip, int port, String clientToken, int delta) {
+        if (ip == null || ip.trim().isEmpty()) {
+            return new ActionResult(false, "", "设备地址为空", false);
+        }
+        int current = getFrontlight(ip, port, clientToken);
+        return setFrontlight(ip, port, clientToken, (current < 0 ? 0 : current) + delta);
+    }
+
     public static ActionResult refreshDevice(String ip, int port, String clientToken) {
         return postJsonAction(ip, port, "/api/device/refresh", clientToken, new JSONObject(), 4000);
     }
@@ -643,6 +690,46 @@ public final class KindleBoxApi {
         }
         d.batteryCharging = obj.optBoolean("batteryCharging", false);
         return d;
+    }
+
+    public enum TurnSetting { READ, ENABLE, DISABLE, TAP, KEY }
+
+    public static JSONObject turnSettings(String ip, int port, String token, String id, TurnSetting action)
+            throws IOException {
+        AuthCheckResult auth = checkAuth(ip, port, token);
+        if (!auth.reachable) throw new IOException("请连接 Kindle 所在 Wi-Fi");
+        if (id == null || id.isEmpty() || !id.equals(auth.deviceId))
+            throw new IOException("设备已变化，请重新选择 Kindle");
+        if (auth.requirePin && !auth.authenticated) throw new IOException("请先在主页验证设备");
+        boolean read = action == TurnSetting.READ;
+        HttpURLConnection conn = openConn("http://" + ip + ":" + port + "/api/device/ble-turn",
+                read ? "GET" : "POST", 1500, 2200, token);
+        try {
+            conn.setInstanceFollowRedirects(false);
+            boolean mode = action == TurnSetting.TAP || action == TurnSetting.KEY;
+            String field = mode ? "tapOnly" : "enabled";
+            boolean value = action == TurnSetting.ENABLE || action == TurnSetting.TAP;
+            if (!read) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(new JSONObject().put(field, value).toString().getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == 404) throw new IOException("请升级 Kindle 端 LegadoBox");
+            if (code != 200) throw new IOException("设置失败 (" + code + ")");
+            JSONObject state = new JSONObject(readStream(conn.getInputStream()));
+            if (!state.getBoolean("supported")) throw new IOException("此功能仅支持 KT6");
+            state.getBoolean("enabled");
+            state.getBoolean("tapOnly");
+            if (!read && state.getBoolean(field) != value) throw new IOException("设置未生效");
+            return state;
+        } catch (org.json.JSONException e) {
+            throw new IOException("请升级 Kindle 端 LegadoBox", e);
+        } finally {
+            conn.disconnect();
+        }
     }
 
     public static AuthCheckResult checkAuth(String ip, int port, String clientToken) {

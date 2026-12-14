@@ -1,0 +1,1293 @@
+/* LegadoBox bookcase: on-demand shelf rows and interactive hardcover preview. */
+(function () {
+  'use strict';
+
+  const BC_COLOR_CACHE_KEY = 'kd_bookcase_colors_v1';
+  const BC_COLOR_CACHE_MAX = 300;
+  const BC_COLOR_CONCURRENCY = 2;
+  const ENTER_DURATION_MS = 820;
+  const EXIT_DURATION_MS = 720;
+  const MAX_PITCH_DEG = 55;
+  const DRAG_DEG_PER_PX = 0.48;
+  const FOLLOW_STIFFNESS = 9.5;
+  const FLING_VEL_SCALE = 0.20;
+  const FLING_DECAY = 4.2;
+  const VEL_WINDOW_MS = 80;
+  const TOUCH_SLOP_PX = 8;
+
+  const MORANDI_PALETTES = [
+    { bg: '#22384f', bg2: '#162535', fg: '#f2ece0', accent: '#d8b77a' },
+    { bg: '#9b5239', bg2: '#7a3c27', fg: '#f7eee2', accent: '#ebd0a0' },
+    { bg: '#3e624e', bg2: '#2d4a3a', fg: '#eff2e8', accent: '#d8cfa6' },
+    { bg: '#6e2829', bg2: '#4d1a1b', fg: '#f5e8d8', accent: '#e1bc7a' },
+    { bg: '#5a7d73', bg2: '#436058', fg: '#f3f5f1', accent: '#d9e3d8' },
+    { bg: '#3f6270', bg2: '#2f4b56', fg: '#eef3f2', accent: '#c9e0e5' },
+    { bg: '#b87d4b', bg2: '#946134', fg: '#fdf5e9', accent: '#f0d8a8' },
+    { bg: '#5a4a66', bg2: '#42354c', fg: '#f1ecf4', accent: '#d8c8e2' },
+    { bg: '#2e343c', bg2: '#1f2329', fg: '#eef1f4', accent: '#9bb3cc' },
+    { bg: '#68734d', bg2: '#4d5638', fg: '#f4f4ec', accent: '#e0d3a1' },
+    { bg: '#d8cbb2', bg2: '#c0b092', fg: '#2a241c', accent: '#8c5a2b' },
+    { bg: '#384673', bg2: '#273257', fg: '#edf0f7', accent: '#c9d4ee' },
+  ];
+
+  // Directional key and fill lights
+  const KEY_LIGHT = [-0.3198, -0.4197, 0.8494];
+  const FILL_LIGHT = [0.4528, 0.2516, 0.8554];
+
+  let _bcColorCache = null;
+  let saveTimer = 0;
+  let shelf = null;
+  let _bcActive = null;
+  const samples = new Map();
+  const pending = new Set();
+
+  /* === Math & Smooth Curves === */
+  function bcClamp(v, lo, hi) {
+    return Math.max(lo, Math.min(hi, v));
+  }
+
+  function bcLerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function bcSmoothstep(edge0, edge1, x) {
+    const t = bcClamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+
+  function bcNormalizeAngleDeg(deg) {
+    let d = deg % 360;
+    if (d > 180) d -= 360;
+    if (d <= -180) d += 360;
+    return d;
+  }
+
+  function bcClampPitch(p) {
+    return bcClamp(p, -MAX_PITCH_DEG, MAX_PITCH_DEG);
+  }
+
+  function makeCubicBezier(p1x, p1y, p2x, p2y) {
+    const cx = 3 * p1x;
+    const bx = 3 * (p2x - p1x) - cx;
+    const ax = 1 - cx - bx;
+    const cy = 3 * p1y;
+    const by = 3 * (p2y - p1y) - cy;
+    const ay = 1 - cy - by;
+    const sampleX = t => ((ax * t + bx) * t + cx) * t;
+    const sampleY = t => ((ay * t + by) * t + cy) * t;
+    const derivX = t => (3 * ax * t + 2 * bx) * t + cx;
+    return x => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let t = x;
+      for (let i = 0; i < 6; i++) {
+        const dx = sampleX(t) - x;
+        const d = derivX(t);
+        if (Math.abs(dx) < 1e-4 || Math.abs(d) < 1e-5) break;
+        t = bcClamp(t - dx / d, 0, 1);
+      }
+      return sampleY(t);
+    };
+  }
+
+  const EASE_ENTER_GENTLE = makeCubicBezier(0.22, 0.80, 0.28, 1);
+
+  function bcTurntableMatrix3(yawDeg, pitchDeg, m) {
+    const yr = yawDeg * Math.PI / 180;
+    const pr = pitchDeg * Math.PI / 180;
+    const cy = Math.cos(yr);
+    const sy = Math.sin(yr);
+    const cp = Math.cos(pr);
+    const sp = Math.sin(pr);
+    // CSS rotateX(pitch) rotateY(yaw), applied right to left.
+    m[0] = cy;       m[1] = 0;  m[2] = sy;
+    m[3] = sp * sy;  m[4] = cp; m[5] = -sp * cy;
+    m[6] = -cp * sy; m[7] = sp; m[8] = cp * cy;
+  }
+
+  function bcFaceShade(m, nx, ny, nz) {
+    const sx = m[0] * nx + m[1] * ny + m[2] * nz;
+    const sy = m[3] * nx + m[4] * ny + m[5] * nz;
+    const sz = m[6] * nx + m[7] * ny + m[8] * nz;
+    const key = Math.max(0, sx * KEY_LIGHT[0] + sy * KEY_LIGHT[1] + sz * KEY_LIGHT[2]);
+    const fill = Math.max(0, sx * FILL_LIGHT[0] + sy * FILL_LIGHT[1] + sz * FILL_LIGHT[2]);
+    const light = bcClamp(0.30 + 0.62 * key + 0.18 * fill, 0.18, 1.0);
+    return { light, darkOverlay: bcClamp((1 - light) * 0.52, 0, 0.44), sheenX: bcClamp(50 + sx * 42, 6, 94) };
+  }
+
+  function bcSetScrollLocked(locked) {
+    if (locked) _openModals.add('bcInspectOverlay');
+    else _openModals.delete('bcInspectOverlay');
+    syncModalScrollLock();
+  }
+
+  /* === Helpers & Typography === */
+  function bcHash(str) {
+    const s = String(str || '');
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+  }
+
+  function bcEscape(s) {
+    if (typeof esc === 'function') return esc(s);
+    return String(s || '').replace(/[&<>"']/g, ch => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[ch]));
+  }
+
+  function bcCleanSpineTitle(raw) {
+    const orig = String(raw || '').trim();
+    // Keep volume and edition identifiers, including numbers in brackets.
+    const name = orig.replace(/[（(【\[]([^）)】\]]*)[）)】\]]/g, (_, part) => {
+      const text = part.trim();
+      if (/^(?:电子书|精校版|完整无删减|免费试读|全本|完结|附赠.*)$/.test(text)) return '';
+      return text ? ' ' + text + ' ' : '';
+    }).replace(/^(?:经典文库|名著译丛|世界名著)[:：]\s*/, '').replace(/\s+/g, ' ').trim();
+    return name || orig;
+  }
+
+  function bcFormatSpineAuthor(author) {
+    const raw = String(author || '').replace(/[（(【\[][^）)】\]]*[）)】\]]/g, '')
+      .replace(/\s*(著|译|编|绘|等)\s*$/g, '').trim();
+    const first = raw.split(/[,，、/&]+/)[0].trim();
+    const surname = first.split(/[·•\s]+/).pop() || '';
+    return Array.from(surname).length <= 4 && !/^[A-Za-z.]+$/.test(surname) ? surname : '';
+  }
+
+  // Choose the base binding before applying the row's spacing rule.
+  function bcBaseBindingStyle(b) {
+    const h = bcHash('style:' + (b.id || b.name)) % 100;
+    if (h < 55) return 'cloth-ribbed';
+    if (h < 80) return 'plain';
+    return 'paper-cap';
+  }
+
+  let latinMetrics;
+  function bcLatinWidth(title) {
+    if (!latinMetrics) {
+      const cv = document.createElement('canvas');
+      cv.width = cv.height = 1;
+      latinMetrics = cv.getContext('2d');
+      if (!latinMetrics) return title.length * 0.55;
+      latinMetrics.font = '600 100px Georgia, "Times New Roman", serif';
+    }
+    return latinMetrics.measureText(title).width / 100;
+  }
+
+  function bcSpineContent(b, width, height, style) {
+    const title = bcCleanSpineTitle(b.name);
+    const latin = /^[\x20-\x7E\u00C0-\u024F’“”–—]+$/.test(title);
+    const chars = Array.from(title);
+    const length = latin ? bcLatinWidth(title) : chars.length;
+    const usable = height - 41 - (style === 'paper-cap' ? 10 : 0);
+    const maxFont = width < 30 ? 12 : 13;
+    const minFont = 10.5;
+    const author = bcFormatSpineAuthor(b.author);
+    const authorCost = Array.from(author).length * 10 + 4;
+    const volume = /\s(?:第.{1,6}[册部卷辑集篇]|[上中下]册|卷[一二三四五六七八九十0-9]+)$/.test(title);
+    const double = !latin && (volume || length * (minFont + 0.7) > usable) && width >= 29;
+    const lines = double ? 2 : 1;
+    const breakAt = volume && double ? chars.lastIndexOf(' ') : -1;
+    const longest = breakAt > 0 ? Math.max(breakAt, length - breakAt - 1) : length;
+    const showAuthor = author && longest * (minFont + 1) + authorCost <= usable;
+    const available = Math.max(48, usable - (showAuthor ? authorCost : 0));
+    const capacity = Math.floor(available / (minFont + 0.6)) * lines;
+    // Middle ellipsis preserves the volume number at the end.
+    if (!latin && chars.length > capacity && capacity > 4) {
+      const tail = Math.min(4, Math.floor(capacity / 2));
+      chars.splice(capacity - tail - 1, chars.length - capacity + 1, '…');
+    }
+    let middle = Math.ceil(chars.length / lines);
+    if (double) {
+      const split = volume ? chars.lastIndexOf(' ') : chars.findIndex(c => /[\s：:]/.test(c));
+      if (split > 1 && Math.max(split, chars.length - split - 1) <= capacity / 2) {
+        middle = split;
+        chars.splice(split, 1);
+      }
+    }
+    const parts = [chars.slice(0, middle), chars.slice(middle)].map(c => c.join('').trim()).filter(Boolean);
+    const maxLen = latin ? length : Math.max(...parts.map(c => Array.from(c).length));
+    const size = bcClamp(Math.min(available / Math.max(1, maxLen) - (latin ? 0.1 : 0.7),
+      (width - 5) / lines - 1), minFont, maxFont);
+    const columns = parts.map((c, idx) => {
+      const secondary = idx && /^(第|上册|下册|卷|增订|修订)/.test(c);
+      const font = secondary ? Math.max(minFont, size - 2) : size;
+      return `<span class="bc-spine-title${latin ? ' is-latin' : ''}${secondary ? ' is-volume' : ''}" style="font-size:${font.toFixed(1)}px">${bcEscape(c)}</span>`;
+    }).join('');
+    return `<span class="bc-spine-grain" aria-hidden="true"></span>
+      <span class="bc-spine-cap" aria-hidden="true"></span>
+      <span class="bc-spine-band top" aria-hidden="true"></span>
+      <div class="bc-spine-title-box">${columns}</div>
+      <span class="bc-spine-divider" aria-hidden="true"></span>
+      <div class="bc-spine-foot">
+        ${showAuthor ? `<span class="bc-spine-author">${bcEscape(author)}</span>` : ''}
+        <span class="bc-colophon-dot" aria-hidden="true"></span>
+      </div>`;
+  }
+
+  function bcComputeThickness(b, isNarrow) {
+    const minT = isNarrow ? 26 : 28;
+    const maxT = isNarrow ? 48 : 56;
+    const wc = Number(b.wordCount || 0);
+    const ch = Number(b.chapterTotal || 0);
+    const fsz = Number(b.fileSize || 0);
+    let ratio = -1;
+
+    if (wc > 0) {
+      ratio = (Math.log10(Math.max(18000, wc)) - Math.log10(18000)) / (Math.log10(1300000) - Math.log10(18000));
+    } else if (ch > 0) {
+      const top = b.pageMode ? 600 : 1200;
+      ratio = (Math.log10(Math.max(12, ch)) - Math.log10(12)) / (Math.log10(top) - Math.log10(12));
+    } else if (fsz > 0) {
+      ratio = (Math.log10(Math.max(60000, fsz)) - Math.log10(60000)) / (Math.log10(6000000) - Math.log10(60000));
+    }
+
+    if (ratio < 0 || !Number.isFinite(ratio)) {
+      const h = bcHash(b.id || b.name);
+      return minT + 5 + (h % (isNarrow ? 9 : 11));
+    }
+    return Math.round(minT + bcClamp(ratio, 0, 1) * (maxT - minT));
+  }
+
+  function bcComputeHeight(b, thicknessPx, isNarrow) {
+    const minH = isNarrow ? 136 : 154;
+    const maxH = isNarrow ? 168 : 188;
+    const maxT = isNarrow ? 48 : 56;
+    const minT = isNarrow ? 26 : 28;
+    const tRatio = bcClamp((thicknessPx - minT) / Math.max(1, maxT - minT), 0, 1);
+    const jitter = ((bcHash('h:' + (b.id || b.name)) % 100) / 100 - 0.5) * 0.40;
+    const score = bcClamp(0.24 + tRatio * 0.54 + jitter, 0, 1);
+    return Math.round(minH + score * (maxH - minH));
+  }
+
+  /* === Cover Color Sampling & Cache === */
+  function bcLoadColorCache() {
+    if (_bcColorCache) return _bcColorCache;
+    _bcColorCache = Object.create(null);
+    try {
+      const parsed = JSON.parse(localStorage.getItem(BC_COLOR_CACHE_KEY) || '{}');
+      for (const [file, pal] of Object.entries(parsed).slice(-BC_COLOR_CACHE_MAX)) {
+        if (pal && ['bg','bg2','fg','accent'].every(k => /^#[a-f0-9]{6}$/i.test(pal[k]))) {
+          _bcColorCache[file] = pal;
+        }
+      }
+    } catch {}
+    return _bcColorCache;
+  }
+
+  function bcSaveColorCache() {
+    if (!saveTimer) return;
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    try { localStorage.setItem(BC_COLOR_CACHE_KEY, JSON.stringify(_bcColorCache)); } catch {}
+  }
+
+  function bcRgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0;
+    const l = (max + min) / 2;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      switch (max) {
+        case r: h = (g - b) / d + (g < b ? 6 : 0); break;
+        case g: h = (b - r) / d + 2; break;
+        case b: h = (r - g) / d + 4; break;
+      }
+      h /= 6;
+    }
+    return [h, s, l];
+  }
+
+  function bcHslToHex(h, s, l) {
+    const hue2rgb = (p, q, t) => {
+      if (t < 0) t += 1;
+      if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    let r, g, b;
+    if (s === 0) {
+      r = g = b = l;
+    } else {
+      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+      const p = 2 * l - q;
+      r = hue2rgb(p, q, h + 1 / 3);
+      g = hue2rgb(p, q, h);
+      b = hue2rgb(p, q, h - 1 / 3);
+    }
+    const hex = x => Math.round(bcClamp(x, 0, 1) * 255).toString(16).padStart(2, '0');
+    return `#${hex(r)}${hex(g)}${hex(b)}`;
+  }
+
+  function bcHexToRgb(hex) {
+    const h = String(hex || '').replace('#', '');
+    if (h.length !== 6) return [40, 50, 65];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+
+  function bcPaletteFromRgb(r, g, b) {
+    let [h, s, l] = bcRgbToHsl(r, g, b);
+    s = bcClamp(s * 0.72, 0.14, 0.48);
+    if (l > 0.78) {
+      l = bcClamp(l, 0.76, 0.84);
+      s = bcClamp(s * 0.55, 0.08, 0.24);
+    } else {
+      l = bcClamp(l, 0.20, 0.48);
+    }
+    const bg = bcHslToHex(h, s, l);
+    const bg2 = bcHslToHex(h, s, bcClamp(l - 0.09, 0.12, 0.74));
+    const [rr, gg, bb] = bcHexToRgb(bg);
+    const lum = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255;
+    if (lum > 0.62) {
+      return { bg, bg2, fg: '#262018', accent: bcHslToHex(h, bcClamp(s + 0.15, 0.2, 0.55), 0.30) };
+    }
+    return { bg, bg2, fg: '#f4efe6', accent: bcHslToHex((h + 0.07) % 1, 0.42, 0.78) };
+  }
+
+  function bcGetPalette(b) {
+    if (b.hasCover && b.coverFile) {
+      const cache = bcLoadColorCache();
+      if (cache[b.coverFile] && cache[b.coverFile].bg) return cache[b.coverFile];
+    }
+    return MORANDI_PALETTES[bcHash(b.id || b.name) % MORANDI_PALETTES.length];
+  }
+
+  function bcCancelSamples() {
+    pending.clear();
+    for (const img of samples.values()) {
+      img.onload = img.onerror = null;
+      img.removeAttribute('src');
+    }
+    samples.clear();
+    bcSaveColorCache();
+  }
+
+  function bcVisible() {
+    return shelf && !document.hidden && S.tab === 1 && S.shelfMode === 'books' &&
+      useBookcaseView() && shelf.stage.offsetWidth > 0;
+  }
+
+  function bcPumpSampleQueue() {
+    if (!pending.size || !bcVisible()) return;
+    while (samples.size < BC_COLOR_CONCURRENCY && pending.size) {
+      const coverFile = pending.values().next().value;
+      pending.delete(coverFile);
+      if (!shelf.covers.has(coverFile) || samples.has(coverFile) || bcLoadColorCache()[coverFile]) continue;
+      const img = new Image();
+      samples.set(coverFile, img);
+      img.decoding = 'async';
+      const done = () => {
+        if (samples.get(coverFile) !== img) return;
+        samples.delete(coverFile);
+        bcPumpSampleQueue();
+      };
+      img.onload = () => {
+        try {
+          if (samples.get(coverFile) !== img || !shelf?.covers.has(coverFile)) return;
+          const cv = document.createElement('canvas');
+          cv.width = 16;
+          cv.height = 24;
+          const ctx = cv.getContext('2d', { willReadFrequently: true });
+          ctx.drawImage(img, 0, 0, 16, 24);
+          const data = ctx.getImageData(0, 0, 16, 24).data;
+          let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 3] < 180) continue;
+            const r = data[i], g = data[i + 1], b = data[i + 2];
+            const [, s, l] = bcRgbToHsl(r, g, b);
+            const weight = (l > 0.94 || l < 0.05) ? 0.12 : (0.5 + s * 1.4);
+            rSum += r * weight; gSum += g * weight; bSum += b * weight; wSum += weight;
+          }
+          if (wSum > 0) {
+            const pal = bcPaletteFromRgb(rSum / wSum, gSum / wSum, bSum / wSum);
+            const cache = bcLoadColorCache();
+            cache[coverFile] = pal;
+            const keys = Object.keys(cache);
+            if (keys.length > BC_COLOR_CACHE_MAX) delete cache[keys[0]];
+            if (!saveTimer) saveTimer = setTimeout(bcSaveColorCache, 600);
+            for (const sp of shelf.covers.get(coverFile)) {
+              sp.style.setProperty('--sp-bg', pal.bg);
+              sp.style.setProperty('--sp-bg2', pal.bg2);
+              sp.style.setProperty('--sp-fg', pal.fg);
+              sp.style.setProperty('--sp-accent', pal.accent);
+            }
+          }
+        } catch {} finally { done(); }
+      };
+      img.onerror = done;
+      img.src = `/api/shelf/cover?file=${encodeURIComponent(coverFile)}`;
+    }
+  }
+
+  /* === Bookcase Shelf Packing & Rendering === */
+  function bcPackRows(items, availW) {
+    const gap = 3;
+    const rows = [];
+    let cur = [];
+    let curW = 0;
+    const maxW = Math.max(80, availW);
+    for (const item of items) {
+      const addW = item.thicknessPx + (cur.length > 0 ? gap : 0);
+      if (cur.length > 0 && curW + addW > maxW - 12) {
+        rows.push({ items: cur, freeSpace: maxW - curW });
+        cur = [item];
+        curW = item.thicknessPx;
+      } else {
+        cur.push(item);
+        curW += addW;
+      }
+    }
+    if (cur.length > 0) rows.push({ items: cur, freeSpace: maxW - curW });
+    return rows;
+  }
+
+  function bcMountRow(row) {
+    if (row.el.firstChild) return;
+    let prevNonCloth = false;
+    row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map((item, i) => {
+      const { book: b, thicknessPx: width, heightPx: height } = item;
+      const tilted = row.freeSpace >= 50 && i > 0 && i === row.items.length - 1;
+      const pal = bcGetPalette(b);
+      const style = prevNonCloth ? 'cloth-ribbed' : bcBaseBindingStyle(b);
+      prevNonCloth = style !== 'cloth-ribbed';
+      const label = [b.name, b.author].filter(Boolean).join(' · ');
+      return `<div class="bc-spine-wrap${tilted ? ' is-tilted' : ''}" data-book-id="${bcEscape(b.id)}" role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
+        <div class="bc-slot-gap" style="width:${width}px;height:${height}px"></div>
+        <div class="bc-spine-unit">
+          <span class="bc-top-lip" aria-hidden="true"></span>
+          <div class="bc-spine style-${style}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
+            ${bcSpineContent(b, width, height, style)}
+          </div>
+        </div>
+      </div>`;
+    }).join('') + '</div><div class="bc-ledge" aria-hidden="true"><div class="bc-ledge-top"></div><div class="bc-ledge-front"></div></div>';
+    Array.from(row.el.firstElementChild.children).forEach((wrap, i) => {
+      const item = row.items[i];
+      item.wrap = wrap;
+      const b = item.book;
+      if (!shelf.observer || !b.hasCover || !b.coverFile) return;
+      if (!shelf.covers.has(b.coverFile)) shelf.covers.set(b.coverFile, new Set());
+      shelf.covers.get(b.coverFile).add(wrap.querySelector('.bc-spine'));
+      if (!bcLoadColorCache()[b.coverFile]) pending.add(b.coverFile);
+    });
+    bcPumpSampleQueue();
+  }
+
+  function bcUnmountRow(row) {
+    if (!row.el.firstChild || row.el.contains(document.activeElement) ||
+        row.el.contains(_bcActive?.spineWrapEl || null)) return;
+    for (const item of row.items) {
+      const file = item.book.coverFile;
+      const targets = shelf.covers.get(file);
+      if (targets) {
+        targets.delete(item.wrap.querySelector('.bc-spine'));
+        if (!targets.size) {
+          shelf.covers.delete(file);
+          pending.delete(file);
+        }
+      }
+      item.wrap = null;
+    }
+    row.el.replaceChildren();
+  }
+
+  function bookcaseSpineById(id) {
+    const item = shelf?.items.get(id);
+    if (!item) return null;
+    bcMountRow(item.row);
+    return item.wrap;
+  }
+
+  function bcActivateSpine(event) {
+    if (event.type === 'keydown' && (event.repeat || !['Enter', ' '].includes(event.key))) return;
+    const wrap = event.target.closest('.bc-spine-wrap');
+    const item = wrap && shelf?.items.get(wrap.dataset.bookId);
+    if (!item || _bcActive) return;
+    event.preventDefault();
+    event.stopPropagation();
+    S.shelfPendingInspect = '';
+    closeShelfMezzanine();
+    openBookcaseInspect(item.book, wrap);
+  }
+
+  function bcClearRows() {
+    if (!shelf) return;
+    const old = shelf;
+    shelf = null;
+    old.observer?.disconnect();
+    old.resize?.disconnect();
+    cancelAnimationFrame(old.raf);
+    bcCancelSamples();
+    old.stage.removeEventListener('click', bcActivateSpine);
+    old.stage.removeEventListener('keydown', bcActivateSpine);
+    old.stage.replaceChildren();
+  }
+
+  function suspendBookcase() {
+    bcClearRows();
+    if (_bcActive) bcCleanupOverlay(_bcActive);
+  }
+
+  function renderShelfBookcase(list) {
+    const current = _bcActive && list.find(b => b.id === _bcActive.book.id);
+    if (current) {
+      // Repack under the scrim before the return, never as the spine lands.
+      const ctx = _bcActive;
+      ctx.pendingList = list;
+      ctx.book = current;
+      bcUpdateCaption(ctx);
+      bcLayoutPreview(ctx);
+      return false;
+    }
+    suspendBookcase();
+    return bcLayoutRows(list);
+  }
+
+  function bcLayoutRows(list) {
+    const stage = document.getElementById('shelfBookcase');
+    const view = document.getElementById('view1');
+    const width = stage.clientWidth;
+    const narrow = width < 460;
+    const state = { stage, items: new Map(), covers: new Map(), raf: 0 };
+    shelf = state;
+    const items = list.map(book => {
+      const thicknessPx = bcComputeThickness(book, narrow);
+      return { book, thicknessPx, heightPx: bcComputeHeight(book, thicknessPx, narrow) };
+    });
+    const rows = bcPackRows(items, width - (narrow ? 38 : 54));
+    const rowHeight = narrow ? 216 : 244;
+    stage.classList.toggle('is-narrow', narrow);
+    stage.style.setProperty('--bc-row-height', rowHeight + 'px');
+    const fragment = document.createDocumentFragment();
+    rows.forEach((row, index) => {
+      row.el = document.createElement('div');
+      row.el.className = 'bc-row';
+      row.el.dataset.row = index;
+      row.items.forEach(item => {
+        item.row = row;
+        state.items.set(item.book.id, item);
+      });
+      fragment.appendChild(row.el);
+    });
+    stage.replaceChildren(fragment);
+    stage.addEventListener('click', bcActivateSpine);
+    stage.addEventListener('keydown', bcActivateSpine);
+    if (typeof IntersectionObserver === 'function') {
+      state.observer = new IntersectionObserver(entries => {
+        if (shelf !== state || !bcVisible()) return;
+        for (const entry of entries) {
+          const row = rows[Number(entry.target.dataset.row)];
+          if (entry.isIntersecting) bcMountRow(row);
+          else bcUnmountRow(row);
+        }
+      }, { root: view, rootMargin: `0px 0px ${rowHeight}px 0px` });
+      rows.forEach(row => state.observer.observe(row.el));
+    } else {
+      // Old browsers still get text spines, without an unbounded cover queue.
+      rows.forEach(bcMountRow);
+    }
+    if (typeof ResizeObserver === 'function') {
+      state.resize = new ResizeObserver(() => {
+        if (shelf !== state || !bcVisible() || stage.clientWidth === width) return;
+        if (_bcActive) {
+          if (!_bcActive.pendingList) _bcActive.pendingList = list;
+          return;
+        }
+        if (S.shelfEditingId) return;
+        cancelAnimationFrame(state.raf);
+        state.raf = requestAnimationFrame(() => { if (shelf === state) renderShelf(); });
+      });
+      state.resize.observe(stage);
+    }
+    return true;
+  }
+
+  // Fit the existing spine as one face, preserving every glyph and decoration.
+  function bcBuildBook3DHtml(b, pal, coverW, coverH, spineW, spineH) {
+    const zoom = coverH / spineH;
+    const depth = spineW * zoom;
+    const half = depth / 2;
+    const overhangV = 5;
+    const overhangH = 5;
+    const boardDepth = 2.5;
+    const pageDepth = depth - 2 * boardDepth;
+    const pageH = coverH - overhangV * 2;
+    const pageW = coverW - overhangH;
+    // The far board shows its lining and three exposed edges. The outer artwork
+    // stays single-sided so neither the title nor the barcode appears mirrored.
+    function boardFaces(side) {
+      const z = side * (half - boardDepth / 2);
+      const liningZ = side * pageDepth / 2;
+      const edge = `background-color:${pal.bg2};transform:translateZ(${z}px)`;
+      return `
+        <span class="bc-3d-face bc-3d-lining" data-side="1" style="background-color:${pal.bg};transform:translateZ(${liningZ}px) rotateY(${side > 0 ? 180 : 0}deg)"></span>
+        <span class="bc-3d-face bc-3d-edge is-top" data-side="1" style="top:${-boardDepth / 2}px;height:${boardDepth}px;${edge} rotateX(90deg)"></span>
+        <span class="bc-3d-face bc-3d-edge is-bottom" data-side="1" style="bottom:${-boardDepth / 2}px;height:${boardDepth}px;${edge} rotateX(-90deg)"></span>
+        <span class="bc-3d-face bc-3d-edge is-fore" data-side="1" style="right:${-boardDepth / 2}px;width:${boardDepth}px;${edge} rotateY(90deg)"></span>`;
+    }
+    const cleanTitle = bcCleanSpineTitle(b.name);
+    const image = b.hasCover && b.coverFile
+      ? `<img class="bc-3d-cover-img" src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" alt="" draggable="false">`
+      : '';
+    const frontInner = `<div class="bc-3d-typo" style="background:linear-gradient(155deg, ${pal.bg} 0%, ${pal.bg2} 100%);color:${pal.fg}">
+          <div class="bc-3d-typo-rule" style="border-color:${pal.accent}55"></div>
+          <div class="bc-3d-typo-title">${bcEscape(cleanTitle)}</div>
+          <div class="bc-3d-typo-bar" style="background:${pal.accent}"></div>
+          <div class="bc-3d-typo-author">${bcEscape(b.author || '')}</div>
+        </div>
+        ${image}
+        <span class="bc-3d-grain"></span>
+        <span class="bc-3d-groove is-left"></span>
+        <span class="bc-3d-sheen" data-face="front"></span>
+        <span class="bc-3d-shade" data-face="front"></span>`;
+
+    return `
+      <div class="bc-3d-face bc-3d-front" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:translateZ(${half}px);background:${pal.bg2};--bc-accent:${pal.accent}">
+        ${frontInner}
+      </div>
+
+      <div class="bc-3d-face bc-3d-back" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:rotateY(180deg) translateZ(${half}px);background:linear-gradient(200deg, ${pal.bg2} 0%, ${pal.bg} 100%);color:${pal.fg}">
+        <span class="bc-3d-grain"></span>
+        <span class="bc-3d-groove is-right"></span>
+        <div class="bc-3d-back-frame" style="border-color:${pal.accent}2e">
+          <div class="bc-3d-back-barcode" aria-hidden="true"></div>
+        </div>
+        <span class="bc-3d-sheen" data-face="back"></span>
+        <span class="bc-3d-shade" data-face="back"></span>
+      </div>
+
+      ${boardFaces(1)}
+      ${boardFaces(-1)}
+      <span class="bc-3d-face bc-3d-lining bc-3d-spine-lining" data-side="1" style="width:${pageDepth}px;height:${coverH}px;left:${(coverW - pageDepth) / 2}px;top:0;background-color:${pal.bg};transform:rotateY(90deg) translateZ(${boardDepth - coverW / 2}px)"></span>
+      <span class="bc-3d-face bc-3d-edge is-spine-top" data-side="1" style="left:0;top:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;background-color:${pal.bg2};transform:rotateX(90deg)"></span>
+      <span class="bc-3d-face bc-3d-edge is-spine-bottom" data-side="1" style="left:0;bottom:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;background-color:${pal.bg2};transform:rotateX(-90deg)"></span>
+      <div class="bc-3d-face bc-3d-spine" style="width:${spineW}px;height:${spineH}px;left:${(coverW - spineW) / 2}px;top:${(coverH - spineH) / 2}px;transform:rotateY(-90deg) translateZ(${coverW / 2}px) scale(${zoom})">
+        <span class="bc-3d-sheen" data-face="spine"></span>
+        <span class="bc-3d-shade" data-face="spine"></span>
+      </div>
+
+      <div class="bc-3d-face bc-3d-pages" data-side="1" style="width:${pageDepth}px;height:${pageH}px;top:${overhangV}px;left:${(coverW - pageDepth) / 2}px;transform:rotateY(90deg) translateZ(${(coverW / 2) - overhangH}px)">
+        <span class="bc-3d-pages-inner-shadow"></span>
+        <span class="bc-3d-shade" data-face="pages"></span>
+      </div>
+
+      <div class="bc-3d-face bc-3d-top" data-side="1" style="width:${pageW - boardDepth}px;height:${pageDepth}px;left:${boardDepth}px;top:${overhangV - pageDepth / 2}px;transform:rotateX(90deg)">
+        <span class="bc-3d-headband is-top" style="--hb-col:${pal.accent}"></span>
+      </div>
+
+      <div class="bc-3d-face bc-3d-bottom" data-side="1" style="width:${pageW - boardDepth}px;height:${pageDepth}px;left:${boardDepth}px;top:${coverH - overhangV - pageDepth / 2}px;transform:rotateX(-90deg)">
+        <span class="bc-3d-headband is-bottom" style="--hb-col:${pal.accent}"></span>
+      </div>
+    `;
+  }
+
+  function bcBindSpine(ctx, wrap, unit) {
+    const { bookEl, book, coverW, coverH } = ctx;
+    const w = unit.offsetWidth;
+    const h = unit.offsetHeight;
+    // Most refreshes only move the slot. Keep the cover and its lighting intact.
+    if (!ctx.spineUnitEl || ctx.spineUnitEl.offsetWidth !== w || ctx.spineUnitEl.offsetHeight !== h) {
+      bookEl.innerHTML = bcBuildBook3DHtml(book, bcGetPalette(book), coverW, coverH, w, h);
+      const cover = bookEl.querySelector('.bc-3d-cover-img');
+      if (cover) {
+        const reveal = () => { cover.style.visibility = 'visible'; };
+        cover.addEventListener('load', reveal, {once: true});
+        if (cover.complete && cover.naturalWidth) reveal();
+      }
+      ctx.sideFaces = bookEl.querySelectorAll('.bc-3d-face[data-side]');
+      ctx.shades = {};
+      ctx.sheens = {};
+      for (const el of bookEl.querySelectorAll('.bc-3d-shade')) ctx.shades[el.dataset.face] = el;
+      for (const el of bookEl.querySelectorAll('.bc-3d-sheen')) ctx.sheens[el.dataset.face] = el;
+    }
+    // Only the empty slot stays behind. Move the entire original binding, including the lip.
+    ctx.spineUnitEl?.remove();
+    wrap.classList.add('is-pulled');
+    bookEl.querySelector('.bc-3d-spine').prepend(unit);
+    ctx.spineWrapEl = wrap;
+    ctx.slot = wrap.querySelector('.bc-slot-gap');
+    ctx.sideOpacity = null;
+    ctx.spineUnitEl = unit;
+    ctx.lip = unit.querySelector('.bc-top-lip');
+    ctx.rotZ0 = wrap.classList.contains('is-tilted') ? -7.5 : 0;
+  }
+
+  function bcPrepareReturn(ctx) {
+    const list = ctx.pendingList;
+    ctx.pendingList = null;
+    bcClearRows();
+    bcLayoutRows(list);
+    const target = bookcaseSpineById(ctx.book.id);
+    if (!target) return;
+    bcBindSpine(ctx, target, target.querySelector('.bc-spine-unit'));
+    target.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+  }
+
+  /* === Unified Pose Application + Real-Time Lighting + Seamless Handoff === */
+  function bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity) {
+    ctx.curTx = tx;
+    ctx.curTy = ty;
+    ctx.curTz = tz;
+    ctx.curScale = scale;
+    ctx.curRotZ = rotZ;
+    ctx.curSpineOffsetZ = spineOffsetZ;
+    ctx.displayPitch = pitch;
+    ctx.displayYaw = yaw;
+
+    ctx.bookEl.style.transform =
+      `translate3d(${tx.toFixed(3)}px, ${ty.toFixed(3)}px, ${tz.toFixed(1)}px) ` +
+      `scale(${scale.toFixed(6)}) ` +
+      `rotateZ(${rotZ.toFixed(2)}deg) ` +
+      `translateZ(${spineOffsetZ.toFixed(1)}px) ` +
+      `rotateX(${pitch.toFixed(2)}deg) ` +
+      `rotateY(${yaw.toFixed(2)}deg)`;
+
+    // Occlude non-spine 3D faces smoothly inside the shelf gap so they never snap off
+    const sOp = sideOpacity.toFixed(3);
+    if (sOp !== ctx.sideOpacity) {
+      ctx.sideOpacity = sOp;
+      ctx.bookEl.classList.toggle('is-lifted', sOp === '1.000');
+      for (const face of ctx.sideFaces) face.style.opacity = sOp;
+      ctx.slot.style.opacity = sOp;
+    }
+
+    // Dissolve 3D directional shade & sheen into static shelf lighting as book enters slot
+    const lightFactor = bcSmoothstep(0.06, 0.45, ctx.expandProgress);
+    ctx.lip.style.opacity = (1 - lightFactor).toFixed(3);
+    bcTurntableMatrix3(yaw, pitch, ctx.rotMat);
+    const frontL = bcFaceShade(ctx.rotMat, 0, 0, 1);
+    const backL = bcFaceShade(ctx.rotMat, 0, 0, -1);
+    const spineL = bcFaceShade(ctx.rotMat, -1, 0, 0);
+    const pagesL = bcFaceShade(ctx.rotMat, 1, 0, 0);
+
+    if (ctx.shades.front) ctx.shades.front.style.opacity = (frontL.darkOverlay * lightFactor).toFixed(3);
+    if (ctx.shades.back) ctx.shades.back.style.opacity = (backL.darkOverlay * lightFactor).toFixed(3);
+    if (ctx.shades.spine) ctx.shades.spine.style.opacity = (spineL.darkOverlay * lightFactor).toFixed(3);
+    if (ctx.shades.pages) ctx.shades.pages.style.opacity = (pagesL.darkOverlay * 0.72 * lightFactor).toFixed(3);
+
+    if (ctx.sheens.front) {
+      ctx.sheens.front.style.opacity = lightFactor.toFixed(3);
+      ctx.sheens.front.style.backgroundPosition = `${frontL.sheenX.toFixed(1)}% 0%`;
+    }
+    if (ctx.sheens.back) {
+      ctx.sheens.back.style.opacity = lightFactor.toFixed(3);
+      ctx.sheens.back.style.backgroundPosition = `${backL.sheenX.toFixed(1)}% 0%`;
+    }
+    if (ctx.sheens.spine) {
+      ctx.sheens.spine.style.opacity = lightFactor.toFixed(3);
+      ctx.sheens.spine.style.backgroundPosition = `${spineL.sheenX.toFixed(1)}% 0%`;
+    }
+
+    ctx.scrim.style.opacity = ctx.closeButton.style.opacity = scrimAlpha.toFixed(3);
+
+    const cosY = Math.abs(Math.cos(yaw * Math.PI / 180));
+    const shadowScaleX = (0.48 + 0.52 * cosY) * (0.55 + 0.45 * shadowAlpha);
+    ctx.shadowEl.style.opacity = (shadowAlpha * 0.92).toFixed(3);
+    ctx.shadowEl.style.transform = `scaleX(${shadowScaleX.toFixed(3)}) scaleY(${(0.5 + 0.5 * shadowAlpha).toFixed(3)})`;
+
+    ctx.caption.style.opacity = capAlpha.toFixed(3);
+    ctx.caption.style.transform = `translateY(${((1 - capAlpha) * 10).toFixed(1)}px)`;
+  }
+
+  /* === Stage 1-2-3 Realistic Pull-Out (top tilts forward first → pull out → turn cover) === */
+  function bcEvaluateEnter(ctx, u) {
+    ctx.enterPhase = u;
+    const t = EASE_ENTER_GENTLE(u);
+    const tiltEnv = Math.sin(bcSmoothstep(0.0, 0.78, u) * Math.PI);
+    const tiltForward = -12 * tiltEnv;
+
+    const posT = bcSmoothstep(0.12, 0.94, u);
+    const yawT = bcSmoothstep(0.22, 0.98, u);
+    const spineT = bcSmoothstep(0.14, 0.84, u);
+
+    const pullZ = 82 * Math.sin(bcSmoothstep(0.0, 0.88, u) * Math.PI);
+    const bottomAnchorCompY = Math.abs(tiltForward) * 0.55 * (1 - posT);
+
+    const tx = ctx.dx * (1 - posT);
+    const ty = ctx.dy * (1 - posT) + bottomAnchorCompY - Math.sin(posT * Math.PI) * 8;
+    const tz = pullZ;
+    const scale = bcLerp(ctx.scale0, 1, posT);
+    const rotZ = ctx.rotZ0 * (1 - posT);
+    const spineOffsetZ = (-ctx.coverW / 2) * (1 - spineT);
+    const yaw = bcLerp(90, 0, yawT);
+    const pitch = tiltForward;
+
+    const scrimAlpha = bcSmoothstep(0.0, 0.58, u);
+    const capAlpha = bcSmoothstep(0.55, 0.96, u);
+    const shadowAlpha = bcSmoothstep(0.16, 0.92, u);
+    const sideOpacity = bcSmoothstep(0.04, 0.22, u);
+
+    ctx.expandProgress = t;
+    bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity);
+  }
+
+  /* Return to the original shelf slot. */
+  function bcEvaluateExit(ctx, u) {
+    const yawT = bcSmoothstep(0.0, 0.72, u);
+    const posT = bcSmoothstep(0.0, 0.79, u);
+    const spineT = bcSmoothstep(0.14, 0.81, u);
+    const pushT = bcSmoothstep(0.57, 0.96, u);
+
+    const hoverZ = bcLerp(ctx.exitStartTz, 36, posT);
+    const tz = hoverZ * (1 - pushT);
+
+    const tipEnv = Math.sin(bcSmoothstep(0.39, 0.92, u) * Math.PI);
+    const tipAngle = -8 * tipEnv * (1 - pushT);
+    const basePitch = bcLerp(ctx.exitStartPitch, 0, bcSmoothstep(0.0, 0.67, u));
+    const pitch = basePitch + tipAngle;
+
+    const tx = bcLerp(ctx.exitStartTx, ctx.dx, posT);
+    const ty = bcLerp(ctx.exitStartTy, ctx.dy, posT) + Math.abs(tipAngle) * 0.32 * (1 - pushT);
+    const scale = bcLerp(ctx.exitStartScale, ctx.scale0, posT);
+    const rotZ = bcLerp(ctx.exitStartRotZ, ctx.rotZ0, bcSmoothstep(0.22, 0.90, u));
+    const spineOffsetZ = bcLerp(ctx.exitStartSpineOffsetZ, -ctx.coverW / 2, spineT);
+    const yaw = bcLerp(ctx.exitStartYaw, ctx.exitTargetYaw, yawT);
+
+    const scrimAlpha = ctx.exitStartScrim * (1 - bcSmoothstep(0.06, 0.90, u));
+    const capAlpha = ctx.exitStartCap * (1 - bcSmoothstep(0.0, 0.32, u));
+    const shadowAlpha = ctx.exitStartShadow * (1 - bcSmoothstep(0.04, 0.78, u));
+    const sideOpacity = 1 - bcSmoothstep(0.74, 0.92, u);
+
+    ctx.expandProgress = ctx.exitStartProgress * (1 - u);
+    bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity);
+  }
+
+  function bcStartLoop(ctx) {
+    if (ctx.rafId) return;
+    ctx.lastTs = performance.now();
+    const step = ts => {
+      if (_bcActive !== ctx) { ctx.rafId = 0; return; }
+      const dt = bcClamp((ts - ctx.lastTs) / 1000, 0.001, 0.05);
+      ctx.lastTs = ts;
+
+      let keepRunning = false;
+
+      if (ctx.mode === 'enter') {
+        const u = bcClamp((ts - ctx.animStartTs) / ENTER_DURATION_MS, 0, 1);
+        bcEvaluateEnter(ctx, u);
+        if (u >= 1) {
+          ctx.expandProgress = 1;
+          ctx.targetYaw = 0;
+          ctx.targetPitch = 0;
+          bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1);
+          ctx.mode = 'idle';
+        } else {
+          keepRunning = true;
+        }
+      } else if (ctx.mode === 'exit') {
+        // A quick dismissal retraces the partial pull, without flashing the other faces.
+        const elapsed = Math.max(0, ts - ctx.animStartTs);
+        const reverse = ctx.rewindFrom != null;
+        const duration = reverse ? ctx.rewindFrom * ENTER_DURATION_MS : EXIT_DURATION_MS;
+        if (reverse) bcEvaluateEnter(ctx, Math.max(0, ctx.rewindFrom - elapsed / ENTER_DURATION_MS));
+        else bcEvaluateExit(ctx, Math.min(1, elapsed / EXIT_DURATION_MS));
+        if (elapsed >= duration) {
+          ctx.rafId = 0;
+          bcCleanupOverlay(ctx);
+          return;
+        }
+        keepRunning = true;
+      } else {
+        if (ctx.flinging) {
+          ctx.targetYaw += ctx.velDegX * dt;
+          const nextPitch = ctx.targetPitch + ctx.velDegY * dt;
+          if (nextPitch > MAX_PITCH_DEG || nextPitch < -MAX_PITCH_DEG) {
+            ctx.targetPitch = bcClampPitch(nextPitch);
+            ctx.velDegY = 0;
+          } else {
+            ctx.targetPitch = nextPitch;
+          }
+          const decay = Math.exp(-FLING_DECAY * dt);
+          ctx.velDegX *= decay;
+          ctx.velDegY *= decay;
+          if (Math.hypot(ctx.velDegX, ctx.velDegY) < 4) {
+            ctx.flinging = false;
+            ctx.velDegX = 0;
+            ctx.velDegY = 0;
+          }
+        }
+        const followAlpha = bcReducedMotion() ? 1 : 1 - Math.exp(-FOLLOW_STIFFNESS * dt);
+        const yaw = ctx.displayYaw + (ctx.targetYaw - ctx.displayYaw) * followAlpha;
+        const pitch = ctx.displayPitch + (ctx.targetPitch - ctx.displayPitch) * followAlpha;
+        const tx = ctx.curTx * (1 - followAlpha);
+        const ty = ctx.curTy * (1 - followAlpha);
+        const tz = ctx.curTz * (1 - followAlpha);
+        const scale = ctx.curScale + (1 - ctx.curScale) * followAlpha;
+        const rotZ = ctx.curRotZ * (1 - followAlpha);
+        const spineOffsetZ = ctx.curSpineOffsetZ * (1 - followAlpha);
+        bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, 1, 1, 1, 1);
+
+        if (ctx.flinging || Math.abs(ctx.targetYaw - yaw) > 0.08 || Math.abs(ctx.targetPitch - pitch) > 0.08 || Math.abs(1 - scale) > 0.002) {
+          keepRunning = true;
+        } else {
+          bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, ctx.targetPitch, ctx.targetYaw, 1, 1, 1, 1);
+        }
+      }
+
+      if (keepRunning) {
+        ctx.rafId = requestAnimationFrame(step);
+      } else {
+        ctx.rafId = 0;
+      }
+    };
+    ctx.rafId = requestAnimationFrame(step);
+  }
+
+  function bcCleanupOverlay(ctx) {
+    if (ctx.rafId) {
+      cancelAnimationFrame(ctx.rafId);
+      ctx.rafId = 0;
+    }
+    // Reattach before closing the dialog. No frame has two sets of spine text.
+    ctx.slot.style.opacity = '';
+    ctx.lip.style.opacity = '';
+    ctx.spineWrapEl.appendChild(ctx.spineUnitEl);
+    ctx.spineWrapEl.classList.remove('is-pulled');
+    if (ctx.overlay.open) ctx.overlay.close?.();
+    ctx.overlay.remove();
+    if (_bcActive !== ctx) return;
+    _bcActive = null;
+    bcSetScrollLocked(false);
+    if (!shelf) return;
+    if (ctx.pendingList) renderShelf();
+    const target = bookcaseSpineById(ctx.book.id);
+    if (!target) return;
+    if (ctx.pendingList) target.scrollIntoView({ behavior: 'instant', block: 'nearest' });
+    target.focus({ preventScroll: true });
+    if (ctx.details) showShelfBookcaseDetails(ctx.book.id);
+  }
+
+  function bcRefreshAnchorMetrics(ctx) {
+    if (!ctx.spineWrapEl.isConnected) return false;
+    const rect = ctx.spineWrapEl.getBoundingClientRect();
+    const stage = ctx.stage.getBoundingClientRect();
+    const scale = stage.height / ctx.coverH;
+    if (!scale || rect.height <= 0) return false;
+    ctx.dx = (rect.left + rect.width / 2 - stage.left - stage.width / 2) / scale;
+    ctx.dy = (rect.top + rect.height / 2 - stage.top - stage.height / 2) / scale;
+    ctx.scale0 = ctx.spineWrapEl.offsetHeight / stage.height;
+    return true;
+  }
+
+  function bcLayoutPreview(ctx) {
+    const width = ctx.overlay.clientWidth;
+    const height = ctx.overlay.clientHeight;
+    const side = width > 480 && width > height * 1.18;
+    ctx.overlay.classList.toggle('is-wide', side);
+    const h = height - (side ? 60 : ctx.caption.offsetHeight + 120);
+    const scale = Math.min(1, Math.max(36, h) / ctx.coverH, width * (side ? 0.38 : 0.68) / ctx.coverW);
+    ctx.stage.style.transform = `scale(${scale})`;
+    ctx.holder.style.width = `${ctx.coverW * scale}px`;
+    ctx.holder.style.height = `${ctx.coverH * scale}px`;
+    bcRefreshAnchorMetrics(ctx);
+  }
+
+  function bcUpdateCaption({ book, caption }) {
+    const started = book.progressPct > 0 || book.chapterIndex > 0 || book.context?.trim();
+    caption.querySelector('.bc-cap-title').textContent = book.name;
+    caption.querySelector('.bc-cap-sub').textContent = (book.author || '').trim();
+    caption.querySelector('.bc-progress').textContent = book.finished ? '读完' : started ? '在读' : '未读';
+  }
+
+  function bcReducedMotion() {
+    try { return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+  }
+
+  function openBookcaseInspectById(bookId) {
+    if (!bookId || !bcVisible()) return false;
+    const target = bookcaseSpineById(bookId);
+    if (!target) return false;
+    target.scrollIntoView({ behavior: 'instant', block: 'center' });
+    openBookcaseInspect(shelf.items.get(bookId).book, target);
+    return true;
+  }
+
+  function openBookcaseInspect(book, spineWrapEl) {
+    if (_bcActive) {
+      if (_bcActive.book && _bcActive.book.id === book.id) {
+        closeBookcaseInspect(false);
+        return;
+      }
+      bcCleanupOverlay(_bcActive);
+    }
+    const spineUnitEl = spineWrapEl?.querySelector('.bc-spine-unit');
+    if (!spineUnitEl) return;
+    const h0 = spineUnitEl.offsetHeight;
+    if (!h0 || !spineUnitEl.offsetWidth) return;
+
+    const vw = window.innerWidth;
+    const coverW = Math.min(192, Math.max(148, Math.round(vw * 0.50)));
+    const coverH = Math.round(coverW * 1.38);
+    const overlay = document.createElement('dialog');
+    overlay.id = 'bcInspectOverlay';
+    overlay.className = 'bc-inspect-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', book.name || '书籍详情');
+    overlay.innerHTML = `
+      <div class="bc-scrim"></div>
+      <button type="button" class="bc-close" aria-label="关闭预览" autofocus>×</button>
+      <div class="bc-stage-holder">
+        <div class="bc-3d-stage" style="width:${coverW}px;height:${coverH}px">
+          <div class="bc-book-shadow"></div>
+          <div class="bc-book3d" style="width:${coverW}px;height:${coverH}px"></div>
+        </div>
+      </div>
+      <div class="bc-caption">
+        <div class="bc-cap-title"></div>
+        <div class="bc-cap-sub"></div>
+        <div class="bc-progress"></div>
+        <button type="button" class="bc-details">查看详情</button>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+    if (overlay.showModal) overlay.showModal();
+    else overlay.setAttribute('open', '');
+    bcSetScrollLocked(true);
+    // Block overscroll even on older embedded browsers.
+    overlay.addEventListener('touchmove', e => {
+      e.preventDefault();
+    }, { passive: false });
+
+    const bookEl = overlay.querySelector('.bc-book3d');
+    const ctx = {
+      book,
+      overlay,
+      scrim: overlay.querySelector('.bc-scrim'),
+      closeButton: overlay.querySelector('.bc-close'),
+      bookEl,
+      shadowEl: overlay.querySelector('.bc-book-shadow'),
+      caption: overlay.querySelector('.bc-caption'),
+      rotMat: new Float32Array(9),
+      coverW,
+      coverH,
+      holder: overlay.querySelector('.bc-stage-holder'),
+      stage: overlay.querySelector('.bc-3d-stage'),
+      scale0: h0 / coverH,
+      expandProgress: 0,
+      curTx: 0,
+      curTy: 0,
+      curTz: 0,
+      curScale: h0 / coverH,
+      curRotZ: 0,
+      curSpineOffsetZ: -coverW / 2,
+      displayYaw: 90,
+      displayPitch: 0,
+      targetYaw: 90,
+      targetPitch: 0,
+      exitStartProgress: 1,
+      exitStartTx: 0,
+      exitStartTy: 0,
+      exitStartTz: 0,
+      exitStartScale: 1,
+      exitStartRotZ: 0,
+      exitStartSpineOffsetZ: 0,
+      exitStartYaw: 0,
+      exitTargetYaw: 90,
+      exitStartPitch: 0,
+      exitStartScrim: 1,
+      exitStartCap: 1,
+      exitStartShadow: 1,
+      velDegX: 0,
+      velDegY: 0,
+      flinging: false,
+      pointerDown: false,
+      dragging: false,
+      downOnBook: false,
+      moved: false,
+      downX: 0,
+      downY: 0,
+      lastX: 0,
+      lastY: 0,
+      samples: [],
+      mode: 'enter',
+      animStartTs: performance.now(),
+      lastTs: performance.now(),
+      rafId: 0,
+    };
+
+    bcUpdateCaption(ctx);
+    bcBindSpine(ctx, spineWrapEl, spineUnitEl);
+    _bcActive = ctx;
+    bcLayoutPreview(ctx);
+    const close = ctx.closeButton;
+    const detail = overlay.querySelector('.bc-details');
+    close.focus({ preventScroll: true });
+    close.addEventListener('click', () => closeBookcaseInspect(false));
+    detail.addEventListener('click', () => {
+      ctx.details = true;
+      closeBookcaseInspect(false);
+    });
+    overlay.addEventListener('cancel', e => {
+      e.preventDefault();
+      closeBookcaseInspect(false);
+    });
+    overlay.addEventListener('keydown', e => {
+      if (e.key !== 'Tab') return;
+      e.preventDefault();
+      (document.activeElement === close ? detail : close).focus({ preventScroll: true });
+    });
+
+    if (bcReducedMotion()) {
+      ctx.expandProgress = 1;
+      ctx.targetYaw = 0;
+      ctx.targetPitch = 0;
+      ctx.mode = 'idle';
+      bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1);
+    } else {
+      bcEvaluateEnter(ctx, 0);
+      bcStartLoop(ctx);
+    }
+
+    overlay.addEventListener('pointerdown', e => {
+      if (_bcActive !== ctx || !e.isPrimary || e.target.closest('button') || ctx.mode === 'exit') return;
+      ctx.pointerId = e.pointerId;
+      ctx.pointerDown = true;
+      ctx.downX = e.clientX;
+      ctx.downY = e.clientY;
+      ctx.lastX = e.clientX;
+      ctx.lastY = e.clientY;
+      ctx.moved = false;
+      ctx.dragging = false;
+      ctx.downOnBook = !!e.target.closest('.bc-book3d');
+      ctx.samples = [{ t: performance.now(), x: e.clientX, y: e.clientY }];
+      try { overlay.setPointerCapture(e.pointerId); } catch {}
+    });
+
+    overlay.addEventListener('pointermove', e => {
+      if (_bcActive !== ctx || !ctx.pointerDown || e.pointerId !== ctx.pointerId) return;
+      const now = performance.now();
+      const x = e.clientX;
+      const y = e.clientY;
+      if (!ctx.moved && Math.hypot(x - ctx.downX, y - ctx.downY) >= TOUCH_SLOP_PX) {
+        ctx.moved = true;
+      }
+      if (ctx.moved && ctx.mode !== 'exit' && ctx.expandProgress >= 0.45) {
+        if (!ctx.dragging) {
+          ctx.dragging = true;
+          ctx.mode = 'idle';
+          ctx.flinging = false;
+          ctx.velDegX = 0;
+          ctx.velDegY = 0;
+          ctx.targetYaw = ctx.displayYaw;
+          ctx.targetPitch = ctx.displayPitch;
+          bookEl.classList.add('is-dragging');
+        }
+        const ddx = x - ctx.lastX;
+        const ddy = y - ctx.lastY;
+        ctx.targetYaw += ddx * DRAG_DEG_PER_PX;
+        ctx.targetPitch = bcClampPitch(ctx.targetPitch - ddy * DRAG_DEG_PER_PX);
+        ctx.samples.push({ t: now, x, y });
+        const cutoff = now - VEL_WINDOW_MS;
+        while (ctx.samples.length > 2 && ctx.samples[0].t < cutoff) ctx.samples.shift();
+        bcStartLoop(ctx);
+      }
+      ctx.lastX = x;
+      ctx.lastY = y;
+    });
+
+    const onPointerFinish = e => {
+      if (_bcActive !== ctx || !ctx.pointerDown || e.pointerId !== ctx.pointerId) return;
+      ctx.pointerDown = false;
+      const wasDragging = ctx.dragging;
+      const wasMoved = ctx.moved;
+      const wasOnBook = ctx.downOnBook;
+      ctx.dragging = false;
+      ctx.downOnBook = false;
+      bookEl.classList.remove('is-dragging');
+
+      if (!wasMoved && !wasOnBook && e.type === 'pointerup' && ctx.mode !== 'exit') {
+        closeBookcaseInspect(false);
+        return;
+      }
+
+      if (wasDragging && !bcReducedMotion() && e.type === 'pointerup' && ctx.samples.length >= 2 &&
+          performance.now() - ctx.samples[ctx.samples.length - 1].t < VEL_WINDOW_MS) {
+        const first = ctx.samples[0];
+        const last = ctx.samples[ctx.samples.length - 1];
+        const dtSec = Math.max(0.016, (last.t - first.t) / 1000);
+        const vx = (last.x - first.x) / dtSec;
+        const vy = (last.y - first.y) / dtSec;
+        const candX = bcClamp(vx * FLING_VEL_SCALE, -220, 220);
+        const candY = bcClamp(-vy * FLING_VEL_SCALE, -220, 220);
+        if (Math.hypot(candX, candY) > 18) {
+          ctx.velDegX = candX;
+          ctx.velDegY = candY;
+          ctx.flinging = true;
+          bcStartLoop(ctx);
+        }
+      }
+    };
+
+    overlay.addEventListener('pointerup', onPointerFinish);
+    overlay.addEventListener('pointercancel', onPointerFinish);
+  }
+
+  function closeBookcaseInspect(immediate) {
+    if (!_bcActive) return;
+    const ctx = _bcActive;
+    if (ctx.mode === 'exit' && !immediate) return;
+    const animate = !immediate && !bcReducedMotion();
+    if (animate && ctx.pendingList && shelf) bcPrepareReturn(ctx);
+    if (!animate || !bcRefreshAnchorMetrics(ctx)) {
+      bcCleanupOverlay(ctx);
+      return;
+    }
+    ctx.rewindFrom = ctx.mode === 'enter' ? ctx.enterPhase : null;
+    ctx.pointerDown = false;
+    ctx.dragging = false;
+    ctx.flinging = false;
+
+    ctx.exitStartProgress = bcClamp(ctx.expandProgress, 0.05, 1);
+    ctx.exitStartTx = ctx.curTx;
+    ctx.exitStartTy = ctx.curTy;
+    ctx.exitStartTz = ctx.curTz;
+    ctx.exitStartScale = ctx.curScale;
+    ctx.exitStartRotZ = ctx.curRotZ;
+    ctx.exitStartSpineOffsetZ = ctx.curSpineOffsetZ;
+    ctx.exitStartYaw = bcNormalizeAngleDeg(ctx.displayYaw);
+    ctx.exitTargetYaw = ctx.exitStartYaw + bcNormalizeAngleDeg(90 - ctx.exitStartYaw);
+    ctx.exitStartPitch = ctx.displayPitch;
+    ctx.exitStartScrim = parseFloat(ctx.scrim.style.opacity || '1') || ctx.exitStartProgress;
+    ctx.exitStartCap = parseFloat(ctx.caption.style.opacity || '0') || 0;
+    ctx.exitStartShadow = bcClamp(ctx.exitStartProgress, 0, 1);
+
+    ctx.mode = 'exit';
+    ctx.animStartTs = performance.now();
+    bcStartLoop(ctx);
+  }
+
+  window.addEventListener('keydown', e => {
+    if (!_bcActive || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeBookcaseInspect(false);
+  }, true);
+
+  window.addEventListener('resize', () => {
+    if (_bcActive) bcLayoutPreview(_bcActive);
+    else if (shelf && !shelf.resize && bcVisible()) renderShelf();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      bcCancelSamples();
+    } else if (bcVisible()) {
+      renderShelf();
+    }
+  });
+  window.addEventListener('pagehide', bcCancelSamples);
+  window.bookcaseSpineById = bookcaseSpineById;
+  window.suspendBookcase = suspendBookcase;
+  window.renderShelfBookcase = renderShelfBookcase;
+  window.openBookcaseInspectById = openBookcaseInspectById;
+  window.closeBookcaseInspect = closeBookcaseInspect;
+})();
