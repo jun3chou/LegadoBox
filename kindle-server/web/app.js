@@ -2000,7 +2000,36 @@ function syncLegadoAutoStartUI() {
     : '打开开源阅读时静默启动，非操作状态退出后 2 分钟自动关闭';
 }
 
+async function togglePageMode() {
+  const item = document.getElementById('pageModeItem');
+  if (!S.online || item.hidden || item.disabled) return;
+  const tapOnly = item.dataset.tap !== '1';
+  item.disabled = true;
+  try {
+    const r = await fetch('/api/device/ble-turn', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tapOnly }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const state = await r.json();
+    if (!r.ok || state.tapOnly !== tapOnly) throw new Error(state.error || '设置失败');
+    syncBLETurnUI(state);
+    toast(tapOnly ? '已切换为点按，可能触发划线' : '开源阅读已切换为按键翻页', 'ok');
+  } catch (e) {
+    toast(e.message || '设置失败', 'err');
+  } finally {
+    item.disabled = false;
+  }
+}
+
 function syncBLETurnUI(state) {
+  const mode = document.getElementById('pageModeItem');
+  if (mode) {
+    mode.hidden = !state?.supported;
+    mode.style.display = mode.hidden ? 'none' : '';
+    mode.dataset.tap = state?.tapOnly ? '1' : '0';
+    document.getElementById('pageModeBadge').textContent = state?.tapOnly ? '点按' : '按键';
+  }
   const item = document.getElementById('bleTurnItem');
   const badge = document.getElementById('bleTurnBadge');
   if (!item || !badge) return;
