@@ -263,7 +263,7 @@ jobs:
           git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
           git tag -l --format='%(contents)' "${TAG}" > dist/android-release-notes.md
           if [ ! -s dist/android-release-notes.md ]; then
-            echo "LegadoBox Android v${VER}" > dist/android-release-notes.md
+            echo "box安卓端 v${VER}" > dist/android-release-notes.md
           fi
 
       - name: Publish Android APK to Public Release Repo
@@ -273,7 +273,7 @@ jobs:
           repository: legadobox/releases
           token: ${{ secrets.RELEASE_REPO_TOKEN }}
           tag_name: ${{ env.TAG }}
-          name: LegadoBox Android v${{ env.VER }}
+          name: box安卓端 v${{ env.VER }}
           body_path: dist/android-release-notes.md
           make_latest: "false"
           files: |
@@ -406,7 +406,7 @@ jobs:
           ver = os.environ["VER"]
           tag = os.environ["TAG"]
           notes_path = Path("dist/android-release-notes.md")
-          body = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else f"LegadoBox Android v{ver}"
+          body = notes_path.read_text(encoding="utf-8").strip() if notes_path.exists() else f"box安卓端 v{ver}"
 
           def req_json(method, url, payload=None):
               data = json.dumps(payload).encode("utf-8") if payload is not None else None
@@ -432,7 +432,7 @@ jobs:
           if not rel_id:
               rel = req_json("POST", api_base, {
                   "tag_name": tag,
-                  "name": f"LegadoBox Android v{ver}",
+                  "name": f"box安卓端 v{ver}",
                   "body": body,
                   "draft": False,
                   "prerelease": False,
