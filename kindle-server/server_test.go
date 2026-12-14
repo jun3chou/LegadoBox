@@ -2233,7 +2233,7 @@ func TestLegadoUpdateNestedAndPrefixedZips(t *testing.T) {
 }
 
 func TestReadingStatsAPI(t *testing.T) {
-	now := time.Now()
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local)
 	d0 := now.Format("20060102")
 	d1 := now.AddDate(0, 0, -1).Format("20060102")
 	d2 := now.AddDate(0, 0, -2).Format("20060102")
@@ -2354,6 +2354,65 @@ func TestReadingStatsAPI(t *testing.T) {
 	}
 	if len(httpStats.TopBooksTotal) == 0 || !reflect.DeepEqual(httpStats.TopBooksTotal[0].Daily, wantB1Daily) {
 		t.Fatalf("expected HTTP b1 Daily=%+v, got %+v", wantB1Daily, httpStats.TopBooksTotal)
+	}
+}
+
+func TestReadingStatsNaturalWeekAndMonth(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(stateDir, 0o755)
+
+	v2Text := strings.Join([]string{
+		"1 5000",
+		"20261130 600",
+		"20261201 700",
+		"20261213 800",
+		"20261214 900",
+		"20261215 1000",
+		"20261220 1000",
+		"years",
+		"2026 5000",
+		"books",
+		`b1 5000 "测试书籍"` + "\t20261130:600 20261201:700 20261213:800 20261214:900 20261215:1000 20261220:1000",
+		"",
+	}, "\n")
+	_ = os.WriteFile(filepath.Join(stateDir, "reading-time-v2"), []byte(v2Text), 0o644)
+
+	// 1. Monday 2026-12-14: WeekSec includes only Monday; MonthSec includes Dec 1-14; RecentSec preserves rolling 30d (includes Nov 30).
+	mon := time.Date(2026, 12, 14, 12, 0, 0, 0, time.Local)
+	stMon := ReadLegadoReadingStats(root, mon)
+	if stMon.TodaySec != 900 || stMon.WeekSec != 900 || stMon.MonthSec != 2400 {
+		t.Fatalf("Monday stats mismatch: got today=%d week=%d month=%d, want 900/900/2400", stMon.TodaySec, stMon.WeekSec, stMon.MonthSec)
+	}
+	if len(stMon.TopBooksRecent) != 1 || stMon.TopBooksRecent[0].RecentSec != 5000 {
+		t.Fatalf("expected rolling 30d RecentSec=5000 on Monday, got %+v", stMon.TopBooksRecent)
+	}
+
+	// 2. Sunday 2026-12-20: Weekday()==0 maps to day 7 (Mon Dec 14 .. Sun Dec 20, excludes Sun Dec 13).
+	sun := time.Date(2026, 12, 20, 12, 0, 0, 0, time.Local)
+	stSun := ReadLegadoReadingStats(root, sun)
+	if stSun.TodaySec != 1000 || stSun.WeekSec != 2900 || stSun.MonthSec != 4400 {
+		t.Fatalf("Sunday stats mismatch: got today=%d week=%d month=%d, want 1000/2900/4400", stSun.TodaySec, stSun.WeekSec, stSun.MonthSec)
+	}
+
+	// 3. Tuesday 2026-12-01 (1st of month mid-week): WeekSec spans Mon Nov 30 + Tue Dec 1; MonthSec includes only Dec 1.
+	tueFirst := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
+	stFirst := ReadLegadoReadingStats(root, tueFirst)
+	if stFirst.TodaySec != 700 || stFirst.WeekSec != 1300 || stFirst.MonthSec != 700 {
+		t.Fatalf("Dec 1 stats mismatch: got today=%d week=%d month=%d, want 700/1300/700", stFirst.TodaySec, stFirst.WeekSec, stFirst.MonthSec)
+	}
+	if len(stFirst.TopBooksRecent) != 1 || stFirst.TopBooksRecent[0].RecentSec != 5000 {
+		t.Fatalf("expected rolling 30d RecentSec=5000 on Dec 1, got %+v", stFirst.TopBooksRecent)
+	}
+
+	// 4. Legacy v1 fallback respects natural week/month when Date == today.
+	v1Root := t.TempDir()
+	v1StateDir := filepath.Join(v1Root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(v1StateDir, 0o755)
+	_ = os.WriteFile(filepath.Join(v1StateDir, "reading-time"), []byte("20261214 300 1200\n"), 0o644)
+	stV1 := ReadLegadoReadingStats(v1Root, mon)
+	if stV1.Format != "v1" || stV1.WeekSec != 300 || stV1.MonthSec != 300 {
+		t.Fatalf("v1 natural period mismatch: %+v", stV1)
 	}
 }
 

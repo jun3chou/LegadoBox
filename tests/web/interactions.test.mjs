@@ -189,3 +189,100 @@ test('断线重连后仍等待阅读统计，超时不给成功标记', async t 
   await refresh('刷新超时', '/api/reading-stats');
   assert.equal(await page.evaluate(() => S.online), true);
 });
+
+test('阅读时长趋势按自然周、自然月与自然年渲染并默认高亮今日/本月', async t => {
+  const { page } = await openBox(t);
+  await page.waitForFunction(() => !!S.readingStats);
+
+  // 1. Monday 2026-12-14: natural week (周一..周日), default selected = 周一 (idx 0), mouseleave restores to 今日.
+  await page.evaluate(() => {
+    S.readingStats = {
+      ok: true,
+      format: 'v2',
+      hasData: true,
+      today: '20261214',
+      todaySec: 1380,
+      weekSec: 1380,
+      monthSec: 34200,
+      totalSec: 100000,
+      activeDays: 10,
+      currentStreak: 5,
+      longestStreak: 10,
+      avgDailySec: 1800,
+      daily: [
+        { date: '20261201', sec: 1200 },
+        { date: '20261213', sec: 3600 },
+        { date: '20261214', sec: 1380 },
+        { date: '20261215', sec: 2400 },
+      ],
+      years: [{ year: 2026, sec: 100000 }],
+      books: [],
+      topBooksTotal: [],
+      topBooksRecent: [],
+    };
+    S.statsChartMode = 'week';
+    S.chartSelectedIdx = -1;
+    renderReadingStatsCard();
+  });
+
+  const weekInfo = await page.evaluate(() => {
+    const cols = Array.from(document.querySelectorAll('#chartBars .chart-col'));
+    return {
+      labels: cols.map(c => c.querySelector('.chart-lbl').textContent),
+      selectedIdx: cols.findIndex(c => c.classList.contains('is-selected')),
+      readout: document.querySelector('#chartReadout').textContent,
+    };
+  });
+  assert.deepEqual(weekInfo.labels, ['周一', '周二', '周三', '周四', '周五', '周六', '周日']);
+  assert.equal(weekInfo.selectedIdx, 0);
+  assert.match(weekInfo.readout, /2026-12-14.*今日.*23 分钟/);
+
+  // Hover Sunday then mouseleave -> readout must restore to Monday (今日), not Sunday.
+  await page.hover('#chartBars .chart-col[data-idx="6"]');
+  await page.dispatchEvent('#chartBars', 'mouseleave');
+  const restoredReadout = await page.locator('#chartReadout').textContent();
+  assert.match(restoredReadout, /2026-12-14.*今日.*23 分钟/);
+
+  // 2. Natural month (Dec 2026 -> 31 bars, default selected = day 14 -> idx 13, labels include 12/1 and 12/31 without 12/30).
+  await page.evaluate(() => switchStatsChartMode('month', 1));
+  const monthInfo = await page.evaluate(() => {
+    const cols = Array.from(document.querySelectorAll('#chartBars .chart-col'));
+    const labels = cols.map(c => c.querySelector('.chart-lbl').textContent);
+    return {
+      count: cols.length,
+      selectedIdx: cols.findIndex(c => c.classList.contains('is-selected')),
+      nonEmptyLabels: labels.filter(Boolean),
+      readout: document.querySelector('#chartReadout').textContent,
+    };
+  });
+  assert.equal(monthInfo.count, 31);
+  assert.equal(monthInfo.selectedIdx, 13);
+  assert.ok(monthInfo.nonEmptyLabels.includes('12/1'));
+  assert.ok(monthInfo.nonEmptyLabels.includes('12/31'));
+  assert.ok(!monthInfo.nonEmptyLabels.includes('12/30'));
+  assert.match(monthInfo.readout, /2026-12-14.*今日.*23 分钟/);
+
+  // 3. Natural year (Jan..Dec 2026, mid-year 2026-03-15 selects 3月 and zeroes future months).
+  await page.evaluate(() => {
+    S.readingStats.today = '20260315';
+    S.readingStats.daily = [
+      { date: '20260110', sec: 1800 },
+      { date: '20260315', sec: 1200 },
+      { date: '20260401', sec: 3600 },
+    ];
+    switchStatsChartMode('year', 2);
+  });
+  const yearInfo = await page.evaluate(() => {
+    const cols = Array.from(document.querySelectorAll('#chartBars .chart-col'));
+    return {
+      labels: cols.map(c => c.querySelector('.chart-lbl').textContent),
+      selectedIdx: cols.findIndex(c => c.classList.contains('is-selected')),
+      readout: document.querySelector('#chartReadout').textContent,
+      aprZero: cols[3].querySelector('.chart-bar').classList.contains('is-zero'),
+    };
+  });
+  assert.deepEqual(yearInfo.labels, ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月']);
+  assert.equal(yearInfo.selectedIdx, 2);
+  assert.match(yearInfo.readout, /2026年3月（本月）.*20 分钟/);
+  assert.equal(yearInfo.aprZero, true);
+});
