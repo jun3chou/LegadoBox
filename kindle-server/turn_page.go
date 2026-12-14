@@ -26,23 +26,44 @@ type TouchProtocol int
 
 const (
 	touchProtoMTB TouchProtocol = iota
+	touchProtoMTATracking
 	touchProtoMTA
 	touchProtoSingle
 )
 
+func (p TouchProtocol) String() string {
+	switch p {
+	case touchProtoMTB:
+		return "mt-b"
+	case touchProtoMTATracking:
+		return "mt-a-tracking"
+	case touchProtoMTA:
+		return "mt-a"
+	case touchProtoSingle:
+		return "single"
+	default:
+		return "unknown"
+	}
+}
+
 const (
-	linuxEvSynType        uint16 = 0
-	linuxSynReportCode    uint16 = 0
-	linuxSynMTReportCode  uint16 = 2
-	linuxAbsXCode         uint16 = 0
-	linuxAbsYCode         uint16 = 1
-	linuxAbsMTSlotCode    uint16 = 47
+	linuxEvSynType          uint16 = 0
+	linuxSynReportCode      uint16 = 0
+	linuxSynMTReportCode    uint16 = 2
+	linuxAbsXCode           uint16 = 0
+	linuxAbsYCode           uint16 = 1
+	linuxAbsMTSlotCode      uint16 = 47
 	linuxAbsMTPositionXCode uint16 = 53
 	linuxAbsMTPositionYCode uint16 = 54
-	linuxAbsMTTrackingID  uint16 = 57
-	linuxAbsMTSlotBit     int    = 47
-	linuxAbsMTPositionYBt int    = 54
-	linuxAbsMTTrackingBit int    = 57
+	linuxAbsMTTrackingID    uint16 = 57
+	linuxAbsMTSlotBit       int    = 47
+	linuxAbsMTPositionYBt   int    = 54
+	linuxAbsMTTrackingBit   int    = 57
+	linuxBtnToolPenBit      int    = 320
+	linuxBtnToolRubberBit   int    = 321
+	linuxBtnToolFingerBit   int    = 325
+	linuxBtnToolFingerCode  uint16 = 325
+	linuxBtnTouchBit        int    = 330
 )
 
 type rawLinuxInputEvent struct {
@@ -114,7 +135,61 @@ func computeTouchAbsCoord(xRatio, yRatio float64, r TouchCoordRange) (int32, int
 	return x, y
 }
 
-func buildTouchTapFrames(proto TouchProtocol, hasMTSlot, hasSingleXY bool, absX, absY, trackingID int32) (down, up []rawLinuxInputEvent) {
+func hasInputBit(bits []byte, bit int) bool {
+	if bit < 0 {
+		return false
+	}
+	byteIdx := bit / 8
+	if byteIdx >= len(bits) {
+		return false
+	}
+	return (bits[byteIdx] & (1 << uint(bit%8))) != 0
+}
+
+func classifyTouchDevice(absBits, keyBits []byte) (proto TouchProtocol, hasSlot, hasSingleXY, hasBtnToolFinger, ok bool) {
+	hasSlot = hasInputBit(absBits, linuxAbsMTSlotBit)
+	hasMTXY := hasInputBit(absBits, int(linuxAbsMTPositionXCode)) && hasInputBit(absBits, linuxAbsMTPositionYBt)
+	hasTracking := hasInputBit(absBits, linuxAbsMTTrackingBit)
+	hasSingleXY = hasInputBit(absBits, linuxAbsXBit) && hasInputBit(absBits, linuxAbsYBit)
+
+	hasBtnToolPen := hasInputBit(keyBits, linuxBtnToolPenBit)
+	hasBtnToolRubber := hasInputBit(keyBits, linuxBtnToolRubberBit)
+	hasBtnToolFinger = hasInputBit(keyBits, linuxBtnToolFingerBit)
+	hasBtnTouch := hasInputBit(keyBits, linuxBtnTouchBit)
+
+	if hasBtnToolRubber {
+		return 0, false, false, false, false
+	}
+	isMTATracking := !hasSlot && hasTracking && hasMTXY && hasBtnTouch
+	if hasBtnToolPen && !(isMTATracking && hasBtnToolFinger) {
+		return 0, false, false, false, false
+	}
+
+	switch {
+	case hasSlot && hasTracking && hasMTXY:
+		return touchProtoMTB, hasSlot, hasSingleXY, hasBtnToolFinger, true
+	case isMTATracking:
+		return touchProtoMTATracking, hasSlot, hasSingleXY, hasBtnToolFinger, true
+	case !hasTracking && hasMTXY && hasBtnTouch:
+		return touchProtoMTA, hasSlot, hasSingleXY, hasBtnToolFinger, true
+	case !hasTracking && hasSingleXY && hasBtnTouch:
+		return touchProtoSingle, hasSlot, hasSingleXY, hasBtnToolFinger, true
+	default:
+		return 0, false, false, false, false
+	}
+}
+
+func jitterTouchAbsX(absX int32, r TouchCoordRange, seq int32) int32 {
+	if (seq&1) == 0 || r.MaxX <= r.MinX {
+		return absX
+	}
+	if absX >= r.MaxX {
+		return absX - 1
+	}
+	return absX + 1
+}
+
+func buildTouchTapFrames(proto TouchProtocol, hasMTSlot, hasSingleXY, hasBtnToolFinger bool, absX, absY, trackingID int32) (down, up []rawLinuxInputEvent) {
 	switch proto {
 	case touchProtoMTB:
 		if hasMTSlot {
@@ -144,19 +219,59 @@ func buildTouchTapFrames(proto TouchProtocol, hasMTSlot, hasSingleXY bool, absX,
 			rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnTouchCode, Value: 0},
 			rawLinuxInputEvent{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0},
 		)
+	case touchProtoMTATracking:
+		down = []rawLinuxInputEvent{
+			{Type: linuxEvAbsType, Code: linuxAbsMTTrackingID, Value: trackingID},
+			{Type: linuxEvAbsType, Code: linuxAbsMTPositionXCode, Value: absX},
+			{Type: linuxEvAbsType, Code: linuxAbsMTPositionYCode, Value: absY},
+			{Type: linuxEvSynType, Code: linuxSynMTReportCode, Value: 0},
+		}
+		if hasSingleXY {
+			down = append(down,
+				rawLinuxInputEvent{Type: linuxEvAbsType, Code: linuxAbsXCode, Value: absX},
+				rawLinuxInputEvent{Type: linuxEvAbsType, Code: linuxAbsYCode, Value: absY},
+			)
+		}
+		down = append(down, rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnTouchCode, Value: 1})
+		if hasBtnToolFinger {
+			down = append(down, rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnToolFingerCode, Value: 1})
+		}
+		down = append(down, rawLinuxInputEvent{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0})
+
+		up = []rawLinuxInputEvent{
+			{Type: linuxEvSynType, Code: linuxSynMTReportCode, Value: 0},
+			{Type: linuxEvKeyType, Code: linuxBtnTouchCode, Value: 0},
+		}
+		if hasBtnToolFinger {
+			up = append(up, rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnToolFingerCode, Value: 0})
+		}
+		up = append(up, rawLinuxInputEvent{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0})
 	case touchProtoMTA:
 		down = []rawLinuxInputEvent{
 			{Type: linuxEvAbsType, Code: linuxAbsMTPositionXCode, Value: absX},
 			{Type: linuxEvAbsType, Code: linuxAbsMTPositionYCode, Value: absY},
 			{Type: linuxEvSynType, Code: linuxSynMTReportCode, Value: 0},
-			{Type: linuxEvKeyType, Code: linuxBtnTouchCode, Value: 1},
-			{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0},
 		}
+		if hasSingleXY {
+			down = append(down,
+				rawLinuxInputEvent{Type: linuxEvAbsType, Code: linuxAbsXCode, Value: absX},
+				rawLinuxInputEvent{Type: linuxEvAbsType, Code: linuxAbsYCode, Value: absY},
+			)
+		}
+		down = append(down, rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnTouchCode, Value: 1})
+		if hasBtnToolFinger {
+			down = append(down, rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnToolFingerCode, Value: 1})
+		}
+		down = append(down, rawLinuxInputEvent{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0})
+
 		up = []rawLinuxInputEvent{
 			{Type: linuxEvSynType, Code: linuxSynMTReportCode, Value: 0},
 			{Type: linuxEvKeyType, Code: linuxBtnTouchCode, Value: 0},
-			{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0},
 		}
+		if hasBtnToolFinger {
+			up = append(up, rawLinuxInputEvent{Type: linuxEvKeyType, Code: linuxBtnToolFingerCode, Value: 0})
+		}
+		up = append(up, rawLinuxInputEvent{Type: linuxEvSynType, Code: linuxSynReportCode, Value: 0})
 	default:
 		down = []rawLinuxInputEvent{
 			{Type: linuxEvAbsType, Code: linuxAbsXCode, Value: absX},
