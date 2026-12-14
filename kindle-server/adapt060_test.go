@@ -706,3 +706,65 @@ func TestRepairReadingTimeV2060DoesNotMergePeersIntoDisk(t *testing.T) {
 		t.Fatalf("expected repaired 0.6.0 reading-time-v2 to keep ONLY local 400s, got %+v", doc)
 	}
 }
+
+func TestSourceDeleteThenMerge(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "kindle-legado", "inbox")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dir), "VERSION"), []byte("0.6.1"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "sources.json")
+	if err := os.WriteFile(path, []byte(`[{"bookSourceUrl":"https://old","bookSourceName":"同名"},{"bookSourceUrl":"https://keep","bookSourceName":"同名"}]`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	running, worker := isLegadoRunningFn, runWorkerOpFn
+	defer func() { isLegadoRunningFn, runWorkerOpFn = running, worker }()
+	isLegadoRunningFn = func() bool { return false }
+	runWorkerOpFn = func(_ context.Context, _ string, p any, _ time.Duration) ([]byte, []byte, error) {
+		switch decodeTestWorkerPayload(p)["op"] {
+		case "sources":
+			return []byte(`{"ok":true,"result":{"sources":[{"source":"id-old","url":"https://old","name":"同名"},{"source":"id-keep","url":"https://keep","name":"同名"}]}}`), nil, nil
+		case "delete_sources":
+			return []byte(`{"ok":true,"result":{"removed":1}}`), nil, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected request")
+	}
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	routes := app.routes()
+	request := func(method, url, body string) {
+		r := httptest.NewRequest(method, url, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("%s: %d %s", url, w.Code, w.Body.String())
+		}
+	}
+	request("GET", "/api/sources", "")
+	request("POST", "/api/sources/batch", `{"action":"delete","sources":["id-old"]}`)
+	request("POST", "/api/sources", `{"rawJson":"[{\"bookSourceUrl\":\"https://new\"}]"}`)
+	items := listSourceSummaries(path)
+	if len(items) != 2 || items[0].URL != "https://keep" || items[1].URL != "https://new" {
+		t.Fatalf("merged sources: %+v", items)
+	}
+}
+
+func TestRemoveInboxSourcesWriteFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sources.json")
+	data := []byte(`[{"bookSourceUrl":"https://old"}]`)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".tmp", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeInboxSources(path, map[string]bool{"https://old": true}, nil); err == nil {
+		t.Fatal("expected write error")
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("original changed: %s %v", got, err)
+	}
+}

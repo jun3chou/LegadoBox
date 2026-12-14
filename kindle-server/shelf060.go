@@ -12,39 +12,49 @@ import (
 	"time"
 )
 
-func (a *App) clearWorkerSourcesCache() {
-	a.sourcesCacheMu.Lock()
-	a.workerSourcesCache = nil
-	a.workerSourcesLoaded = false
-	a.sourcesCacheMu.Unlock()
-}
-
-func removeInboxSources(sourcesPath string, deleted map[string]bool) {
-	if len(deleted) == 0 {
-		return
-	}
+func removeInboxSources(sourcesPath string, deleted map[string]bool, sources []WorkerSourceItem) error {
 	b, err := os.ReadFile(sourcesPath)
-	if err != nil || len(bytes.TrimSpace(b)) == 0 {
-		return
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(b)) == 0 || bytes.Equal(bytes.TrimSpace(b), []byte("[]")) {
+		return nil
 	}
 	list, err := parseBookSourcesJSON(b)
 	if err != nil {
-		return
+		return err
+	}
+
+	// Worker IDs can differ from inbox URLs. Never match by name alone:
+	// two sources can share a name, and the UI may infer a URL from it.
+	urls := make(map[string]bool)
+	retained := make(map[string]bool)
+	for _, item := range sources {
+		u := strings.TrimSpace(item.URL)
+		if deleted[strings.TrimSpace(item.Source)] {
+			urls[u] = true
+		} else {
+			retained[u] = true
+		}
 	}
 	kept := make([]map[string]any, 0, len(list))
 	changed := false
 	for _, item := range list {
 		u, _ := item["bookSourceUrl"].(string)
 		u = strings.TrimSpace(u)
-		if u != "" && deleted[u] {
+		if u != "" && (deleted[u] || (urls[u] && !retained[u])) {
 			changed = true
 			continue
 		}
 		kept = append(kept, item)
 	}
 	if changed {
-		_ = writeSourcesAtomic(sourcesPath, kept)
+		return writeSourcesAtomic(sourcesPath, kept)
 	}
+	return nil
 }
 
 func (a *App) handleSourcesBatchDelete(w http.ResponseWriter, r *http.Request, rawSources []string, indices []int) {
@@ -104,6 +114,28 @@ func (a *App) handleSourcesBatchDelete(w http.ResponseWriter, r *http.Request, r
 	}
 	defer a.opMu.Unlock()
 
+	// Resolve opaque IDs before deletion. The display cache may be missing
+	// or contain URLs inferred from a non-unique display name.
+	var sources []WorkerSourceItem
+	for _, id := range targetSources {
+		if strings.HasPrefix(id, "https://") || strings.HasPrefix(id, "http://") {
+			continue
+		}
+		if _, err := os.Stat(sourcesPath); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		raw, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{"op": "sources"}, 15*time.Second)
+		if err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		sources, err = parseWorkerSourcesList(raw)
+		if err != nil {
+			writeJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		break
+	}
 	rawRes, wErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 		"op":      "delete_sources",
 		"sources": targetSources,
@@ -137,9 +169,16 @@ func (a *App) handleSourcesBatchDelete(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 
-	a.clearWorkerSourcesCache()
-	removeInboxSources(sourcesPath, seen)
-	a.invalidateStatusCache()
+	a.clearCachedWorkerSources()
+	defer a.invalidateStatusCache()
+	if failed > 0 {
+		writeJSONError(w, http.StatusConflict, "部分书源删除失败，导入文件尚未清理，请刷新后重试")
+		return
+	}
+	if err := removeInboxSources(sourcesPath, seen, sources); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "已执行书源删除，但清理 inbox/sources.json 失败，再次导入可能恢复旧书源："+err.Error())
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,
