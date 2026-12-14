@@ -2948,59 +2948,72 @@ function buildChartBuckets(d, mode) {
   const buckets = [];
 
   if (mode === 'week') {
-    for (let i = 6; i >= 0; i--) {
-      const dt = new Date(today);
-      dt.setDate(today.getDate() - i);
+    const wd = today.getDay() === 0 ? 7 : today.getDay();
+    const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (wd - 1));
+    const weekLabels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    for (let i = 0; i < 7; i++) {
+      const dt = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
       const ymd = fmtYmdDate(dt);
-      const lbl = i === 0 ? '今日' : `${dt.getMonth() + 1}/${dt.getDate()}`;
+      const isToday = ymd === todayStr;
+      const isFuture = ymd > todayStr;
       buckets.push({
-        label: lbl,
-        title: fmtYmdHuman(ymd),
-        sec: dailyMap[ymd] || 0,
-        books: computeBucketBooks(allBooks, ymd, true)
+        label: weekLabels[i],
+        title: isToday ? `${fmtYmdHuman(ymd)}（今日）` : fmtYmdHuman(ymd),
+        sec: isFuture ? 0 : (dailyMap[ymd] || 0),
+        books: isFuture ? [] : computeBucketBooks(allBooks, ymd, true),
+        isCurrent: isToday
       });
     }
   } else if (mode === 'month') {
-    for (let i = 29; i >= 0; i--) {
-      const dt = new Date(today);
-      dt.setDate(today.getDate() - i);
+    const year = today.getFullYear();
+    const month = today.getMonth();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dt = new Date(year, month, day);
       const ymd = fmtYmdDate(dt);
-      const idx = 29 - i;
-      const showLbl = idx === 0 || idx === 29 || idx % 5 === 0;
+      const isToday = ymd === todayStr;
+      const isFuture = ymd > todayStr;
+      const showLbl = day === 1 || day === daysInMonth || (day % 5 === 0 && daysInMonth - day >= 3);
       buckets.push({
-        label: showLbl ? `${dt.getMonth() + 1}/${dt.getDate()}` : '',
-        title: fmtYmdHuman(ymd),
-        sec: dailyMap[ymd] || 0,
-        books: computeBucketBooks(allBooks, ymd, true)
+        label: showLbl ? `${month + 1}/${day}` : '',
+        title: isToday ? `${fmtYmdHuman(ymd)}（今日）` : fmtYmdHuman(ymd),
+        sec: isFuture ? 0 : (dailyMap[ymd] || 0),
+        books: isFuture ? [] : computeBucketBooks(allBooks, ymd, true),
+        isCurrent: isToday
       });
     }
   } else if (mode === 'year') {
+    const curYear = today.getFullYear();
+    const curMonth = today.getMonth();
     const monthTotals = {};
     (d.daily || []).forEach(it => {
-      if (it.date && it.date.length >= 6) {
+      if (it.date && it.date.length >= 6 && it.date <= todayStr) {
         const ym = it.date.slice(0, 6);
         monthTotals[ym] = (monthTotals[ym] || 0) + (it.sec || 0);
       }
     });
-    for (let i = 11; i >= 0; i--) {
-      const dt = new Date(today.getFullYear(), today.getMonth() - i, 1);
-      const ym = `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    for (let m = 0; m < 12; m++) {
+      const ym = `${curYear}${String(m + 1).padStart(2, '0')}`;
+      const isCurMonth = m === curMonth;
+      const isFuture = m > curMonth;
       buckets.push({
-        label: `${dt.getMonth() + 1}月`,
-        title: `${dt.getFullYear()}年${dt.getMonth() + 1}月`,
-        sec: monthTotals[ym] || 0,
-        books: computeBucketBooks(allBooks, ym, false)
+        label: `${m + 1}月`,
+        title: isCurMonth ? `${curYear}年${m + 1}月（本月）` : `${curYear}年${m + 1}月`,
+        sec: isFuture ? 0 : (monthTotals[ym] || 0),
+        books: isFuture ? [] : computeBucketBooks(allBooks, ym, false),
+        isCurrent: isCurMonth
       });
     }
   } else {
     const ys = (d.years || []).slice(-10);
+    const curYearKey = String(today.getFullYear());
     if (!ys.length) {
-      const yrKey = String(today.getFullYear());
       buckets.push({
-        label: yrKey,
-        title: `${yrKey}年`,
+        label: curYearKey,
+        title: `${curYearKey}年`,
         sec: d.totalSec || 0,
-        books: computeBucketBooks(allBooks, yrKey, false)
+        books: computeBucketBooks(allBooks, curYearKey, false),
+        isCurrent: true
       });
     } else {
       ys.forEach(y => {
@@ -3009,12 +3022,19 @@ function buildChartBuckets(d, mode) {
           label: yrKey,
           title: `${y.year}年`,
           sec: y.sec || 0,
-          books: computeBucketBooks(allBooks, yrKey, false)
+          books: computeBucketBooks(allBooks, yrKey, false),
+          isCurrent: yrKey === curYearKey
         });
       });
     }
   }
   return buckets;
+}
+
+function defaultStatsBarIdx(buckets) {
+  if (!buckets || !buckets.length) return -1;
+  const curIdx = buckets.findIndex(b => b.isCurrent);
+  return curIdx >= 0 ? curIdx : buckets.length - 1;
 }
 
 let _lastChartBuckets = [];
@@ -3025,7 +3045,7 @@ function renderStatsBarChart(d) {
   const barsEl = document.getElementById('chartBars');
   barsEl.classList.toggle('is-wide', buckets.length <= 12);
 
-  const defIdx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < buckets.length ? S.chartSelectedIdx : buckets.length - 1;
+  const defIdx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < buckets.length ? S.chartSelectedIdx : defaultStatsBarIdx(buckets);
   barsEl.innerHTML = buckets.map((b, i) => {
     const pct = b.sec > 0 ? Math.max(6, Math.round((b.sec / maxSec) * 100)) : 3;
     const zeroCls = b.sec > 0 ? '' : ' is-zero';
@@ -3091,7 +3111,7 @@ function restoreStatsBarReadout() {
   if (!_lastChartBuckets.length) return;
   const idx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < _lastChartBuckets.length
     ? S.chartSelectedIdx
-    : _lastChartBuckets.length - 1;
+    : defaultStatsBarIdx(_lastChartBuckets);
   updateChartReadout(idx);
 }
 
