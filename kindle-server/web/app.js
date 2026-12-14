@@ -2000,70 +2000,6 @@ function syncLegadoAutoStartUI() {
     : '打开开源阅读时静默启动，非操作状态退出后 2 分钟自动关闭';
 }
 
-async function togglePageMode() {
-  const item = document.getElementById('pageModeItem');
-  if (!S.online || item.hidden || item.disabled) return;
-  const tapOnly = item.dataset.tap !== '1';
-  item.disabled = true;
-  try {
-    const r = await fetch('/api/device/ble-turn', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tapOnly }),
-    });
-    if (r.status === 401) { showAuthGate(); return; }
-    const state = await r.json();
-    if (!r.ok || state.tapOnly !== tapOnly) throw new Error(state.error || '设置失败');
-    syncBLETurnUI(state);
-    toast(tapOnly ? '已切换为点按，可能触发划线' : '开源阅读已切换为按键翻页', 'ok');
-  } catch (e) {
-    toast(e.message || '设置失败', 'err');
-  } finally {
-    item.disabled = false;
-  }
-}
-
-function syncBLETurnUI(state) {
-  const mode = document.getElementById('pageModeItem');
-  if (mode) {
-    mode.hidden = !state?.supported;
-    mode.style.display = mode.hidden ? 'none' : '';
-    mode.dataset.tap = state?.tapOnly ? '1' : '0';
-    document.getElementById('pageModeBadge').textContent = state?.tapOnly ? '点按' : '按键';
-  }
-  const item = document.getElementById('bleTurnItem');
-  const badge = document.getElementById('bleTurnBadge');
-  if (!item || !badge) return;
-  item.hidden = !state?.supported && !state?.enabled;
-  item.style.display = item.hidden ? 'none' : '';
-  item.dataset.enabled = state?.enabled ? '1' : '0';
-  item.setAttribute('aria-pressed', String(!!state?.enabled));
-  badge.textContent = state?.failed ? '异常' : state?.enabled ? '已开' : '已关';
-  badge.className = state?.enabled && !state?.failed ? 'chip sm ok' : 'chip sm';
-}
-
-async function toggleBLETurn() {
-  const item = document.getElementById('bleTurnItem');
-  if (!S.online || !item || item.hidden || item.disabled) return;
-  const enabled = item.dataset.enabled !== '1';
-  item.disabled = true;
-  try {
-    const response = await fetch('/api/device/ble-turn', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    });
-    if (response.status === 401) { showAuthGate(); return; }
-    const state = await response.json();
-    if (!response.ok || state.enabled !== enabled) throw new Error(state.error || '设置失败');
-    syncBLETurnUI(state);
-    if (state.failed) throw new Error('接收器启动失败，请关闭后重试');
-    toast(enabled ? '已开启。请保持服务运行，在开源阅读正文中翻页' : '已关闭蓝牙翻页', 'ok');
-  } catch (e) {
-    toast(e.message || '设置失败', 'err');
-  } finally {
-    item.disabled = false;
-  }
-}
-
 async function loadLegadoAutoStart() {
   const item = document.getElementById('legadoAutoStartItem');
   if (!item) return;
@@ -2073,7 +2009,6 @@ async function loadLegadoAutoStart() {
     const d = await r.json().catch(() => ({}));
     if (d.ok) {
       S.legadoAutoStartLoaded = true;
-      syncBLETurnUI(d.bleTurn);
       S.legadoAutoStartEnabled = !!d.enabled;
       S.legadoAutoStartInstalled = !!d.installed;
       syncLegadoAutoStartUI();
