@@ -20,8 +20,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
-import android.transition.AutoTransition;
-import android.transition.TransitionManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -42,6 +40,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import cn.legadobox.companion.R;
 import cn.legadobox.companion.net.KindleBoxApi;
+import cn.legadobox.companion.net.KindleBoxApi.TurnSetting;
 import cn.legadobox.companion.net.KindleBoxApi.TurnPageResult;
 import cn.legadobox.companion.remote.RemoteModels.DeviceTapConfig;
 import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
@@ -91,14 +90,15 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
     private View deviceDotView;
     private TextView devicePillNameTv;
-    private TextView devicePillChevronTv;
-    private TextView statusLeftTv;
-    private TextView statusRightTv;
+    private TextView connectionLabel;
 
     private TextView prevKeyBadge;
     private TextView nextKeyBadge;
     private LinearLayout bgStatusBar;
-    private View bgStatusDot;
+    private static final int REQ_BLE = 2002;
+    private final BleRemote ble = BleRemote.INSTANCE;
+    private TextView wifiTab, bluetoothTab;
+    private android.widget.Switch screenSwitch;
     private TextView bgStatusSubTv;
 
     private FrameLayout cloakOverlay;
@@ -118,8 +118,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     private boolean sheetClosing = false;
     private boolean pendingEnableBgAfterAccessibility = false;
     private boolean pendingReturnFromAppInfo = false;
-    private int sessionTurnCount = 0;
-    private long lastLatencyMs = -1L;
     private String lastErrorMsg = "";
 
     private final Runnable clearCloakPulseTask = new Runnable() {
@@ -167,6 +165,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     protected void onResume() {
         super.onResume();
         foreground = true;
+        ble.visible(this, true);
+        if (RemotePrefs.useBluetooth(this)) RemoteVolumeService.syncNotification(this);
         RemoteTurnDispatcher.getInstance().addListener(this);
         if (pendingEnableBgAfterAccessibility) {
             pendingEnableBgAfterAccessibility = false;
@@ -204,11 +204,19 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     @Override
     protected void onPause() {
         foreground = false;
+        uiHandler.removeCallbacks(pairingTick);
         RemoteTurnDispatcher.getInstance().removeListener(this);
         if (cloakActive) {
             exitCloakMode(false);
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        ble.visible(this, false);
+        if (RemotePrefs.useBluetooth(this)) RemoteVolumeService.syncNotification(this);
+        super.onStop();
     }
 
     @Override
@@ -246,6 +254,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         if (event != null) {
             int code = event.getKeyCode();
             if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                if (RemotePrefs.useBluetooth(this) && !ble.ready()) return super.dispatchKeyEvent(event);
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     boolean isVolDown = code == KeyEvent.KEYCODE_VOLUME_DOWN;
                     boolean volDownIsNext = RemotePrefs.isVolDownIsNext(this);
@@ -267,8 +276,206 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_NOTIF_PERM) {
-            startLockscreenModeInternal();
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startLockscreenModeInternal();
+            } else {
+                android.widget.Toast.makeText(this, "未启用息屏翻页，可继续前台使用", android.widget.Toast.LENGTH_LONG).show();
+            }
+        } else if (requestCode == REQ_BLE && RemotePrefs.useBluetooth(this)) {
+            if (BleRemote.allowed(this)) {
+                ble.sync(this);
+                RemoteVolumeService.syncNotification(this);
+                showBleOptions();
+            }
+            else android.widget.Toast.makeText(this, "未允许附近设备权限，可切回 Wi-Fi", android.widget.Toast.LENGTH_LONG).show();
         }
+        bindAllState();
+    }
+
+    private void initRadioTabs() {
+        LinearLayout track = new LinearLayout(this);
+        track.setPadding(dp(4), dp(4), dp(4), dp(4));
+        track.setBackground(makeRoundedCardBg(cSurface, cBorder, dp(16)));
+        wifiTab = radioTab(track, false);
+        bluetoothTab = radioTab(track, true);
+        mainColumn.addView(track, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+    }
+
+    private TextView radioTab(LinearLayout track, boolean bluetooth) {
+        TextView tab = new TextView(this);
+        tab.setText(bluetooth ? "蓝牙" : "Wi-Fi");
+        tab.setTextSize(15f);
+        tab.setGravity(Gravity.CENTER);
+        tab.setTypeface(Typeface.DEFAULT_BOLD);
+        tab.setOnClickListener(v -> {
+            if (bluetooth == RemotePrefs.useBluetooth(this)) {
+                showDeviceSwitcherSheet();
+                return;
+            }
+            RemoteHaptics.vibratePress(this);
+            RemotePrefs.setBluetooth(this, bluetooth);
+            lastErrorMsg = "";
+            ble.sync(this);
+            RemoteVolumeService.syncNotification(this);
+            bindAllState();
+            if (bluetooth && !BleRemote.allowed(this)) requestBle();
+            else if (bluetooth && !hasPeer()) showBleOptions();
+        });
+        track.addView(tab, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        return tab;
+    }
+
+    private void styleRadioTab(TextView tab, boolean selected) {
+        tab.setSelected(selected);
+        tab.setTextColor(selected ? cInk : cMuted);
+        tab.setBackground(selected ? makeRoundedCardBg(cCard, cBorder, dp(12)) : null);
+        tab.setElevation(selected ? dp(1) : 0);
+    }
+
+    private void requestBle() {
+        if (Build.VERSION.SDK_INT >= 31 && !BleRemote.allowed(this)) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT,
+                    Manifest.permission.BLUETOOTH_ADVERTISE}, REQ_BLE);
+        } else {
+            ble.restart(this, false);
+        }
+    }
+
+    private boolean hasPeer() {
+        return getSharedPreferences("ble_peer", MODE_PRIVATE).contains("subscribedPeer");
+    }
+
+    private boolean configuring;
+    private void enableReceiver(RemoteDeviceTarget target, TextView status) {
+        if (configuring || target == null || target.ip.isEmpty()) return;
+        configuring = true;
+        status.setText("正在配置 " + target.displayName + "…");
+        bgExecutor.execute(() -> {
+            String result;
+            try {
+                org.json.JSONObject state = KindleBoxApi.turnSettings(target.ip, target.port,
+                        target.clientToken, target.deviceId, TurnSetting.ENABLE);
+                if (state.optBoolean("tapOnly")) {
+                    KindleBoxApi.turnSettings(target.ip, target.port, target.clientToken,
+                            target.deviceId, TurnSetting.KEY);
+                }
+                result = state.optBoolean("failed") ? "接收异常，请重试" : "";
+            } catch (java.io.IOException e) {
+                result = e.getMessage();
+            }
+            String error = result;
+            uiHandler.post(() -> {
+                configuring = false;
+                if (isDestroyed() || !status.isAttachedToWindow()) return;
+                if (error.isEmpty()) {
+                    status.setText(target.displayName + " 已开启接收");
+                    status.setOnClickListener(null);
+                } else {
+                    status.setText(error + " · 重试");
+                    status.setOnClickListener(v -> enableReceiver(target, status));
+                }
+            });
+        });
+    }
+
+    private TextView pairingStatus, pairingAction;
+    private final Runnable pairingTick = this::refreshPairing;
+
+    private void refreshPairing() {
+        uiHandler.removeCallbacks(pairingTick);
+        if (!RemotePrefs.useBluetooth(this)) return;
+        long seconds = ble.pairingSeconds();
+        boolean expired = ble.pairingTimedOut();
+        String label = seconds > 0 ? ble.state() + " · " + seconds + " 秒" : ble.state();
+        connectionLabel.setText(expired ? "配对超时 · 点此重新配对" : label);
+        if (pairingStatus != null && pairingStatus.isAttachedToWindow()) {
+            pairingStatus.setText(label);
+            boolean permitted = BleRemote.allowed(this);
+            pairingAction.setText(!permitted ? "允许附近设备" : expired ? "重新配对" : "重新连接");
+            pairingAction.setVisibility(!permitted || !ble.running() || hasPeer() ? View.VISIBLE : View.GONE);
+        }
+        if (foreground && seconds > 0) uiHandler.postDelayed(pairingTick, 1000L);
+    }
+
+    private void retryPairing() {
+        if (!RemotePrefs.useBluetooth(this) || !ble.pairingTimedOut()) return;
+        requestBle();
+        bindAllState();
+    }
+
+    private void showBleOptions() {
+        LinearLayout sheet = buildBottomSheetContainer();
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(content);
+        sheet.addView(scroll);
+        TextView title = new TextView(this);
+        title.setText("设备管理");
+        title.setTextColor(cInk);
+        title.setTextSize(16f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        content.addView(title);
+        boolean paired = hasPeer();
+        TextView help = new TextView(this);
+        help.setText(paired ? ble.deviceName()
+                : "首次设置请连接同一 Wi-Fi，在 Kindle 蓝牙设备中选择 Kindle Click 并确认配对码。");
+        help.setTextColor(cMuted);
+        help.setTextSize(14f);
+        help.setPadding(0, dp(14), 0, dp(18));
+        content.addView(help);
+        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
+        if (BleRemote.allowed(this)) {
+            TextView setup = new TextView(this);
+            setup.setTextColor(cInk);
+            setup.setMinHeight(dp(46));
+            setup.setGravity(Gravity.CENTER_VERTICAL);
+            content.addView(setup);
+            if (target == null || target.ip.isEmpty()) {
+                setup.setText("首次配置请先在 Wi-Fi 中选择 Kindle");
+            } else if (!paired) {
+                enableReceiver(target, setup);
+            } else {
+                setup.setText("通过 Wi-Fi 重新配置 " + target.displayName);
+                setup.setOnClickListener(v -> enableReceiver(target, setup));
+            }
+        }
+        pairingStatus = new TextView(this);
+        pairingStatus.setTextColor(cMuted);
+        pairingStatus.setGravity(Gravity.CENTER);
+        pairingStatus.setMinHeight(dp(40));
+        content.addView(pairingStatus);
+        pairingAction = bleAction(content, "重新连接", true, this::requestBle);
+        pairingAction.setOnClickListener(v -> {
+            if (ble.pairingTimedOut()) retryPairing();
+            else {
+                dismissSheet();
+                requestBle();
+            }
+        });
+        if (paired) bleAction(content, "更换设备并重新配对", false, () -> {
+            ble.restart(this, true);
+            uiHandler.postDelayed(() -> {
+                if (foreground && RemotePrefs.useBluetooth(this) && !hasPeer()) showBleOptions();
+            }, 320);
+        });
+        presentBottomSheet(sheet);
+        refreshPairing();
+    }
+
+    private TextView bleAction(LinearLayout sheet, String text, boolean primary, Runnable action) {
+        TextView button = makeMiniPill(text, primary);
+        button.setGravity(Gravity.CENTER);
+        button.setMinimumHeight(dp(46));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(8);
+        sheet.addView(button, lp);
+        button.setOnClickListener(v -> {
+            dismissSheet();
+            action.run();
+            bindAllState();
+        });
+        return button;
     }
 
     private void initThemeColors() {
@@ -415,7 +622,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         devicePillNameTv.setMaxWidth(dp(175));
         devicePill.addView(devicePillNameTv);
 
-        devicePillChevronTv = new TextView(this);
+        TextView devicePillChevronTv = new TextView(this);
         devicePillChevronTv.setText("▾");
         devicePillChevronTv.setTextColor(cMuted);
         devicePillChevronTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
@@ -443,33 +650,28 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         mainColumn.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        closeBtn.setContentDescription("退出翻页遥控");
+        settingsBtn.setContentDescription("翻页设置");
+        initRadioTabs();
         // 2. Subtle Status Row
         statusRow = new LinearLayout(this);
         statusRow.setOrientation(LinearLayout.HORIZONTAL);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(dp(4), dp(2), dp(4), dp(10));
+        statusRow.setPadding(dp(4), dp(6), dp(4), dp(6));
 
-        statusLeftTv = new TextView(this);
-        statusLeftTv.setTextColor(cMuted);
-        statusLeftTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        statusLeftTv.setSingleLine(true);
-        statusLeftTv.setEllipsize(TextUtils.TruncateAt.END);
-        statusRow.addView(statusLeftTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        statusRightTv = new TextView(this);
-        statusRightTv.setTextColor(cMuted);
-        statusRightTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        statusRightTv.setTypeface(Typeface.MONOSPACE);
-        statusRightTv.setSingleLine(true);
-        statusRightTv.setPadding(dp(8), dp(4), dp(4), dp(4));
-        statusRightTv.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                showSettingsSheet();
-            }
+        connectionLabel = new TextView(this);
+        connectionLabel.setTextColor(cMuted);
+        connectionLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        connectionLabel.setSingleLine(true);
+        connectionLabel.setMinHeight(dp(34));
+        connectionLabel.setGravity(Gravity.CENTER);
+        connectionLabel.setEllipsize(TextUtils.TruncateAt.END);
+        connectionLabel.setOnClickListener(v -> {
+            if (RemotePrefs.useBluetooth(this) && ble.pairingTimedOut()) retryPairing();
+            else showDeviceSwitcherSheet();
         });
-        statusRow.addView(statusRightTv);
+        statusRow.addView(connectionLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
         mainColumn.addView(statusRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -494,7 +696,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         mainColumn.addView(cardsCol, cardsLp);
 
-        // 4. Independent Bottom Running Status Bar (hidden when lockscreen mode is OFF)
+        // 4. Keep the switch reachable without resizing the page buttons.
         bgStatusBar = buildBottomRunningBar();
         LinearLayout.LayoutParams bgBarLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -552,9 +754,14 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         final LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER);
-        card.setPadding(dp(20), dp(18), dp(20), dp(18));
+        boolean compact = getResources().getConfiguration().screenHeightDp < 680;
+        int vertical = dp(compact ? 4 : 12);
+        card.setPadding(dp(16), vertical, dp(16), vertical);
         card.setClickable(true);
-        card.setFocusable(false);
+        card.setFocusable(true);
+        card.setContentDescription(isNext ? "下一页" : "上一页");
+        card.setOnClickListener(v -> RemoteTurnDispatcher.getInstance().dispatchTurn(
+                this, isNext ? "next" : "prev", false, true));
         final GradientDrawable cardBg = makeRoundedCardBg(cCard, cBorder, dp(28));
         card.setTag(cardBg);
         card.setBackground(cardBg);
@@ -578,7 +785,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         bLp.gravity = Gravity.CENTER_HORIZONTAL;
-        bLp.bottomMargin = dp(10);
+        bLp.bottomMargin = dp(compact ? 4 : 10);
         card.addView(badge, bLp);
 
         TextView title = new TextView(this);
@@ -626,12 +833,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                         if (pointerInside) {
                             pointerInside = false;
                             restoreCardVisual(v, baseElev);
-                            RemoteTurnDispatcher.getInstance().dispatchTurn(
-                                    RemoteTurnActivity.this,
-                                    isNext ? "next" : "prev",
-                                    false,
-                                    true
-                            );
+                            v.performClick();
                         }
                         return true;
                     case MotionEvent.ACTION_CANCEL:
@@ -885,8 +1087,9 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void bindCloakInfo() {
-        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
-        boolean ok = target != null && target.online && !target.sleeping;
+        boolean bluetooth = RemotePrefs.useBluetooth(this);
+        RemoteDeviceTarget target = bluetooth ? null : RemotePrefs.resolveActiveDevice(this);
+        boolean ok = bluetooth ? ble.ready() : target != null && target.online && !target.sleeping;
         GradientDrawable dot = new GradientDrawable();
         dot.setShape(GradientDrawable.OVAL);
         dot.setColor(ok ? Color.parseColor("#15803D") : Color.parseColor("#B45309"));
@@ -896,7 +1099,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             String bat = target.batteryLevel >= 0 ? (" · " + target.batteryLevel + "%") : "";
             cloakDeviceTv.setText(target.displayName + bat);
         } else {
-            cloakDeviceTv.setText("未选择 Kindle");
+            cloakDeviceTv.setText(bluetooth ? ble.state() : "未选择 Kindle");
         }
         boolean volDownNext = RemotePrefs.isVolDownIsNext(this);
         cloakHintTv.setText(volDownNext ? "音量- 下一页 · 音量+ 上一页" : "音量+ 下一页 · 音量- 上一页");
@@ -921,83 +1124,61 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void bindAllState() {
-        List<RemoteDeviceTarget> all = RemotePrefs.loadDevices(this);
-        RemoteDeviceTarget active = RemotePrefs.resolveActiveDevice(this);
-
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        if (active == null || !active.online) {
-            dotBg.setColor(cMuted);
-        } else if (active.sleeping) {
-            dotBg.setColor(cWarn);
+        boolean bluetooth = RemotePrefs.useBluetooth(this);
+        styleRadioTab(wifiTab, !bluetooth);
+        styleRadioTab(bluetoothTab, bluetooth);
+        if (bluetooth) {
+            bindDeviceHeader(ble.deviceName(), ble.confirmed() ? cOk : cWarn);
+            refreshPairing();
         } else {
-            dotBg.setColor(cOk);
+            uiHandler.removeCallbacks(pairingTick);
+            bindWifiState();
         }
-        deviceDotView.setBackground(dotBg);
-
-        if (active == null) {
-            devicePillNameTv.setText("未连接 Kindle");
-        } else {
-            String bat = active.batteryLevel >= 0 ? (" · " + active.batteryLevel + "%") : "";
-            devicePillNameTv.setText(active.displayName + bat);
+        boolean enabled = !bluetooth || ble.ready();
+        for (View card : new View[]{prevCard, nextCard}) {
+            card.setEnabled(enabled);
+            card.setAlpha(enabled ? 1f : .5f);
         }
-        devicePillChevronTv.setVisibility(all.size() > 1 ? View.VISIBLE : View.GONE);
-
-        if (active == null) {
-            statusLeftTv.setText("请先在设备主页发现或绑定一台 Kindle");
-            statusLeftTv.setTextColor(cMuted);
-        } else if (!active.online) {
-            statusLeftTv.setText("设备当前离线 · 点上方胶囊可切换");
-            statusLeftTv.setTextColor(cMuted);
-        } else if (active.sleeping) {
-            statusLeftTv.setText("Kindle 已休眠 · 翻页指令自动忽略");
-            statusLeftTv.setTextColor(cWarn);
-        } else if (!lastErrorMsg.isEmpty()) {
-            statusLeftTv.setText(lastErrorMsg);
-            statusLeftTv.setTextColor(cWarn);
-        } else if (lastLatencyMs > 0) {
-            statusLeftTv.setText("音量键已接管 · 延迟 " + lastLatencyMs + "ms");
-            statusLeftTv.setTextColor(cMuted);
-        } else {
-            statusLeftTv.setText("音量键已接管 · 等待翻页");
-            statusLeftTv.setTextColor(cMuted);
-        }
-
         boolean bgOn = RemotePrefs.isBgActive(this);
-        String engine = RemotePrefs.getBgEngine(this);
-        if (bgOn) {
-            statusRightTv.setText(RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "锁屏盲按 · 无障碍" : "锁屏盲按 · 媒体");
-            statusRightTv.setTextColor(cOk);
-        } else {
-            statusRightTv.setText(sessionTurnCount > 0 ? ("已翻 " + sessionTurnCount + " 页") : "实时直连");
-            statusRightTv.setTextColor(cMuted);
-        }
-
-        if (bgStatusBar != null) {
-            int wantVis = bgOn ? View.VISIBLE : View.GONE;
-            if (bgStatusBar.getVisibility() != wantVis) {
-                if (mainColumn != null && mainColumn.isLaidOut()) {
-                    AutoTransition tr = new AutoTransition();
-                    tr.setDuration(200L);
-                    TransitionManager.beginDelayedTransition(mainColumn, tr);
-                }
-                bgStatusBar.setVisibility(wantVis);
-            }
-            if (bgOn && bgStatusSubTv != null) {
-                String modeLabel = RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "无障碍模式" : "媒体通道";
-                int idleMin = RemotePrefs.getIdleStopMinutes(this);
-                String idleStr = idleMin > 0 ? (idleMin + "分钟空闲自动停") : "手动停止";
-                bgStatusSubTv.setText(modeLabel + " · " + idleStr);
-            }
-        }
-
+        screenSwitch.setChecked(bgOn);
+        int idle = RemotePrefs.getIdleStopMinutes(this);
+        String stop = idle > 0 ? "空闲 " + idle + " 分钟后停止" : "手动停止";
+        String channel = RemotePrefs.ENGINE_ACCESSIBILITY.equals(RemotePrefs.getBgEngine(this)) ? "无障碍" : "媒体通道";
+        bgStatusSubTv.setText(bgOn ? channel + " · " + stop : "开启后可锁屏翻页");
         boolean volDownIsNext = RemotePrefs.isVolDownIsNext(this);
         prevKeyBadge.setText(volDownIsNext ? "音量 +" : "音量 -");
         nextKeyBadge.setText(volDownIsNext ? "音量 -" : "音量 +");
+        if (cloakActive) bindCloakInfo();
+    }
 
-        if (cloakActive) {
-            bindCloakInfo();
+    private void bindDeviceHeader(String name, int color) {
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(color);
+        deviceDotView.setBackground(dot);
+        devicePillNameTv.setText(name);
+        connectionLabel.setTextColor(color == cWarn ? (isDarkTheme ? cWarn : 0xff92400e) : cMuted);
+    }
+
+    private void bindWifiState() {
+        RemoteDeviceTarget active = RemotePrefs.resolveActiveDevice(this);
+        String name = active == null ? "未连接 Kindle" : active.displayName;
+        if (active != null && active.batteryLevel >= 0) name += " · " + active.batteryLevel + "%";
+        int color = cMuted;
+        String label;
+        if (active == null) {
+            label = "请先在主页连接 Kindle";
+        } else if (!active.online) {
+            label = "设备离线 · 点按切换";
+        } else if (active.sleeping || !lastErrorMsg.isEmpty()) {
+            color = cWarn;
+            label = active.sleeping ? "Kindle 已休眠" : lastErrorMsg;
+        } else {
+            color = cOk;
+            label = "已连接";
         }
+        bindDeviceHeader(name, color);
+        connectionLabel.setText(label);
     }
 
     private LinearLayout buildBottomRunningBar() {
@@ -1007,21 +1188,10 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         bar.setPadding(dp(14), dp(11), dp(12), dp(11));
         bar.setBackground(makeRoundedCardBg(cCard, cBorder, dp(18)));
         bar.setElevation(dp(1));
-        bar.setVisibility(View.GONE);
-
-        bgStatusDot = new View(this);
-        GradientDrawable d = new GradientDrawable();
-        d.setShape(GradientDrawable.OVAL);
-        d.setColor(cOk);
-        bgStatusDot.setBackground(d);
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dLp.setMarginEnd(dp(10));
-        bar.addView(bgStatusDot, dLp);
-
         LinearLayout textCol = new LinearLayout(this);
         textCol.setOrientation(LinearLayout.VERTICAL);
         TextView titleTv = new TextView(this);
-        titleTv.setText("后台锁屏盲按运行中");
+        titleTv.setText("息屏音量键翻页");
         titleTv.setTextColor(cInk);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1036,25 +1206,16 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
         bar.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        int dangerInk = isDarkTheme ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
-        int dangerBg = isDarkTheme ? 0x26EF4444 : 0x14DC2626;
-        int dangerStroke = isDarkTheme ? 0x55F87171 : 0x38DC2626;
-        TextView stopBtn = new TextView(this);
-        stopBtn.setText("停止");
-        stopBtn.setTextColor(dangerInk);
-        stopBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        stopBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        stopBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
-        stopBtn.setBackground(makeRippleRoundedBg(dangerBg, dangerStroke, cRipple, dp(99)));
-        stopBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                RemoteVolumeService.stop(RemoteTurnActivity.this);
-                bindAllState();
-            }
+        screenSwitch = new android.widget.Switch(this);
+        screenSwitch.setContentDescription("息屏音量键翻页");
+        screenSwitch.setMinimumHeight(dp(44));
+        screenSwitch.setOnClickListener(v -> {
+            RemoteHaptics.vibratePress(this);
+            toggleLockscreenMode();
+            bindAllState();
         });
-        bar.addView(stopBtn);
+        bar.addView(screenSwitch);
+        bar.setOnClickListener(v -> screenSwitch.performClick());
         return bar;
     }
 
@@ -1070,7 +1231,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         LinearLayout sheet = buildBottomSheetContainer();
 
         TextView titleTv = new TextView(this);
-        titleTv.setText("后台锁屏盲按正在运行");
+        titleTv.setText("息屏音量键翻页正在运行");
         titleTv.setTextColor(cInk);
         titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f);
         titleTv.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1157,25 +1318,23 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             bindAllState();
             return;
         }
-        String engine = RemotePrefs.getBgEngine(this);
-        if (RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine)
-                && !RemoteVolumeAccessibilityService.isServiceEnabled(this)) {
-            showAccessibilityGuideSheet();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
-            return;
-        }
         startLockscreenModeInternal();
     }
 
     private void startLockscreenModeInternal() {
+        if (RemotePrefs.useBluetooth(this) && (!BleRemote.allowed(this) || !ble.running())) {
+            showBleOptions();
+            return;
+        }
         String engine = RemotePrefs.getBgEngine(this);
         if (RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine)
                 && !RemoteVolumeAccessibilityService.isServiceEnabled(this)) {
             showAccessibilityGuideSheet();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF_PERM);
             return;
         }
         RemoteVolumeService.start(this);
@@ -1352,7 +1511,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 pendingEnableBgAfterAccessibility = false;
                 pendingReturnFromAppInfo = false;
                 RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_MEDIA);
-                RemoteVolumeService.start(RemoteTurnActivity.this);
+                startLockscreenModeInternal();
                 dismissSheet();
                 bindAllState();
             }
@@ -1383,16 +1542,19 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     @Override
+    public void onBleChanged() {
+        if (RemotePrefs.useBluetooth(this)) bindAllState();
+    }
+
+    @Override
     public void onTurnResult(String deviceId, String direction, TurnPageResult result) {
-        if (result == null) return;
+        if (result == null || BleRemote.ID.equals(deviceId) != RemotePrefs.useBluetooth(this)) return;
         if (result.ok) {
-            sessionTurnCount++;
-            lastLatencyMs = result.latencyMs;
             lastErrorMsg = "";
             if (cloakActive && cloakPulseTv != null) {
                 String dirLabel = "prev".equals(direction) ? "上一页" : "下一页";
                 uiHandler.removeCallbacks(clearCloakPulseTask);
-                cloakPulseTv.setText(dirLabel + " · " + result.latencyMs + "ms");
+                cloakPulseTv.setText("已发送 · " + dirLabel);
                 cloakPulseTv.setTextColor(Color.parseColor("#E5E7EB"));
                 uiHandler.postDelayed(clearCloakPulseTask, 900L);
             }
@@ -1411,7 +1573,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
     @Override
     public void onTargetChanged(RemoteDeviceTarget target) {
-        lastLatencyMs = -1L;
         lastErrorMsg = "";
         bindAllState();
     }
@@ -1422,6 +1583,10 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void showDeviceSwitcherSheet() {
+        if (RemotePrefs.useBluetooth(this)) {
+            showBleOptions();
+            return;
+        }
         List<RemoteDeviceTarget> list = RemotePrefs.loadDevices(this);
         String activeId = RemotePrefs.getActiveDeviceId(this);
 
@@ -1432,7 +1597,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         header.setPadding(dp(4), dp(4), dp(4), dp(12));
 
         TextView title = new TextView(this);
-        title.setText("切换控制的 Kindle");
+        title.setText("设备管理");
         title.setTextColor(cInk);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1550,7 +1715,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                     public void onClick(View v) {
                         RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                         RemotePrefs.setActiveDeviceId(RemoteTurnActivity.this, d.deviceId);
-                        lastLatencyMs = -1L;
                         RemoteTurnDispatcher.getInstance().notifyTargetChanged(d);
                         if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
                             RemoteVolumeService.syncNotification(RemoteTurnActivity.this);
@@ -1594,7 +1758,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void showSettingsSheet() {
-        final RemoteDeviceTarget active = RemotePrefs.resolveActiveDevice(this);
+        final RemoteDeviceTarget active = RemotePrefs.useBluetooth(this) ? null : RemotePrefs.resolveActiveDevice(this);
         final String devId = active != null ? active.deviceId : "";
         final DeviceTapConfig tapCfg = RemotePrefs.getTapConfig(this, devId);
 
@@ -1615,46 +1779,12 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
         // Card 1: 锁屏与黑屏
         LinearLayout lockCard = makeSheetSectionCard();
-        LinearLayout lockRow = new LinearLayout(this);
-        lockRow.setOrientation(LinearLayout.HORIZONTAL);
-        lockRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout lockCol = new LinearLayout(this);
-        lockCol.setOrientation(LinearLayout.VERTICAL);
-        TextView lockTitle = new TextView(this);
-        lockTitle.setText("后台锁屏盲按");
-        lockTitle.setTextColor(cInk);
-        lockTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-        lockTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        lockCol.addView(lockTitle);
-        final TextView lockSub = new TextView(this);
-        lockSub.setTextColor(cMuted);
-        lockSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        lockCol.addView(lockSub);
-        lockRow.addView(lockCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final ToggleSwitchView bgSwitch = new ToggleSwitchView(RemotePrefs.isBgActive(this));
-        final Runnable refreshLockSub = new Runnable() {
-            @Override
-            public void run() {
-                boolean activeNow = RemotePrefs.isBgActive(RemoteTurnActivity.this);
-                boolean isAcc = RemotePrefs.ENGINE_ACCESSIBILITY.equals(RemotePrefs.getBgEngine(RemoteTurnActivity.this));
-                lockSub.setText(activeNow
-                        ? ("运行中（" + (isAcc ? "无障碍" : "媒体通道") + "）· 关闭即退出后台服务")
-                        : "息屏放兜里也能按音量键翻页");
-            }
-        };
-        refreshLockSub.run();
-        bgSwitch.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                RemoteHaptics.vibratePress(RemoteTurnActivity.this);
-                toggleLockscreenMode();
-                bgSwitch.setChecked(RemotePrefs.isBgActive(RemoteTurnActivity.this), true);
-                refreshLockSub.run();
-            }
-        });
-        lockRow.addView(bgSwitch);
-        lockCard.addView(lockRow);
+        TextView engineTitle = new TextView(this);
+        engineTitle.setText("息屏音量键通道");
+        engineTitle.setTextSize(14f);
+        engineTitle.setTextColor(cInk);
+        engineTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        lockCard.addView(engineTitle);
 
         // Compact 2-segment lockscreen engine selector
         final boolean accEnabled = RemoteVolumeAccessibilityService.isServiceEnabled(this);
@@ -1693,9 +1823,8 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 segAcc.setTextColor(isAcc ? cInk : cMuted);
                 segAcc.setBackground(isAcc ? makeRoundedCardBg(cCard, cBorder, dp(10)) : null);
                 engineHintTv.setText(isAcc
-                        ? "不抢音乐播放，支持边听歌边锁屏翻页"
-                        : "免无障碍权限，看书时暂不可同步放歌");
-                refreshLockSub.run();
+                        ? "亮屏使用无障碍，息屏切到媒体通道，可能影响音乐"
+                        : "无需无障碍权限，可能中断音乐播放");
             }
         };
 
@@ -1705,7 +1834,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                 RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                 RemotePrefs.setBgEngine(RemoteTurnActivity.this, RemotePrefs.ENGINE_MEDIA);
                 if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                    RemoteVolumeService.start(RemoteTurnActivity.this);
+                    startLockscreenModeInternal();
                 }
                 refreshSegStyle.run();
                 bindAllState();
@@ -1721,17 +1850,11 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                     if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
                         RemoteVolumeService.stop(RemoteTurnActivity.this);
                     }
-                    bgSwitch.setChecked(false, true);
-                    refreshLockSub.run();
                     showAccessibilityGuideSheet();
                 } else {
                     if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
-                        RemoteVolumeService.start(RemoteTurnActivity.this);
-                    } else {
-                        toggleLockscreenMode();
+                        startLockscreenModeInternal();
                     }
-                    bgSwitch.setChecked(RemotePrefs.isBgActive(RemoteTurnActivity.this), true);
-                    refreshLockSub.run();
                 }
                 bindAllState();
             }
@@ -1905,9 +2028,15 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         hapRow.addView(hapticSwitch);
         keyCard.addView(hapRow);
 
-        keyCard.addView(makeHairlineSep());
+        if (!RemotePrefs.useBluetooth(this)) addWifiCalibration(keyCard, tapCfg, devId);
+        content.addView(keyCard);
+        scroll.addView(content);
+        sheet.addView(scroll);
+        presentBottomSheet(sheet);
+    }
 
-        // Collapsible Calibration Row
+    private void addWifiCalibration(LinearLayout keyCard, DeviceTapConfig tapCfg, String devId) {
+        keyCard.addView(makeHairlineSep());
         LinearLayout calHeaderRow = new LinearLayout(this);
         calHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         calHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2014,10 +2143,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             }
         });
         keyCard.addView(calBody);
-        content.addView(keyCard);
-        scroll.addView(content);
-        sheet.addView(scroll);
-        presentBottomSheet(sheet);
     }
 
     private final class ToggleSwitchView extends FrameLayout {
@@ -2172,6 +2297,7 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     }
 
     private void dismissSheet() {
+        pairingStatus = pairingAction = null;
         if (sheetClosing || sheetOverlay.getVisibility() != View.VISIBLE) return;
         sheetClosing = true;
         final View child = sheetHolder.getChildCount() > 0 ? sheetHolder.getChildAt(0) : null;

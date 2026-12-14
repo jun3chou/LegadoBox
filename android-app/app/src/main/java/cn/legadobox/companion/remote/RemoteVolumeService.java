@@ -51,7 +51,7 @@ public class RemoteVolumeService extends Service {
             if (mins <= 0) return;
             long lastMs = RemotePrefs.getLastActivityElapsedMs(RemoteVolumeService.this);
             long elapsed = SystemClock.elapsedRealtime() - lastMs;
-            if (lastMs <= 0L || elapsed >= (mins * 60_000L - 5_000L)) {
+            if (BlePolicy.expired(lastMs, SystemClock.elapsedRealtime(), mins)) {
                 Log.i(TAG, "Service idleHandler auto-stop after " + mins + "m");
                 stopAndCancelSelf();
             } else {
@@ -91,19 +91,8 @@ public class RemoteVolumeService extends Service {
             String act = intent.getAction();
             if (!RemotePrefs.isBgActive(RemoteVolumeService.this)) return;
             String engine = RemotePrefs.getBgEngine(RemoteVolumeService.this);
-            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
-                // AccessibilityService.onKeyEvent only receives keys while screen is ON;
-                // activate MediaSession on screen OFF so hardware volume keys keep working.
-                Log.i(TAG, "ACTION_SCREEN_OFF -> ensureMediaSession engine=" + engine);
-                ensureMediaSession(true);
-                refreshForegroundNotification(engine);
-            } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
-                if (RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine)) {
-                    Log.i(TAG, "ACTION_SCREEN_ON -> releaseMediaSession for accessibility");
-                    releaseMediaSession();
-                    refreshForegroundNotification(engine);
-                }
-            }
+            updateMedia(engine, !Intent.ACTION_SCREEN_OFF.equals(act));
+            refreshForegroundNotification(engine);
         }
     };
 
@@ -113,10 +102,12 @@ public class RemoteVolumeService extends Service {
         RemotePrefs.setBgActive(appCtx, true);
         Intent it = new Intent(appCtx, RemoteVolumeService.class);
         it.setAction(ACTION_START);
-        if (Build.VERSION.SDK_INT >= 26) {
+        try {
             appCtx.startForegroundService(it);
-        } else {
-            appCtx.startService(it);
+        } catch (RuntimeException denied) {
+            RemotePrefs.setBgActive(appCtx, false);
+            android.widget.Toast.makeText(ctx, "后台服务启动失败，请检查系统限制", android.widget.Toast.LENGTH_LONG).show();
+            return;
         }
         RemoteTurnDispatcher.getInstance().notifyBgStateChanged(true, RemotePrefs.getBgEngine(appCtx));
     }
@@ -125,6 +116,7 @@ public class RemoteVolumeService extends Service {
         if (ctx == null) return;
         Context appCtx = ctx.getApplicationContext();
         RemotePrefs.setBgActive(appCtx, false);
+        BleRemote.INSTANCE.sync(appCtx);
         cancelIdleAutoStop(appCtx);
         try {
             NotificationManager nm = (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -211,14 +203,14 @@ public class RemoteVolumeService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent != null ? intent.getAction() : ACTION_START;
+        String action = intent != null ? intent.getAction() : ACTION_SYNC;
         Log.i(TAG, "RemoteVolumeService onStartCommand action=" + action);
         if (ACTION_STOP.equals(action)) {
             stopAndCancelSelf();
             return START_NOT_STICKY;
         }
 
-        if (ACTION_SWITCH_NEXT.equals(action)) {
+        if (ACTION_SWITCH_NEXT.equals(action) && !RemotePrefs.useBluetooth(this)) {
             RemoteDeviceTarget next = RemotePrefs.cycleNextOnlineDevice(this);
             if (next != null) {
                 RemoteHaptics.vibratePress(this);
@@ -226,36 +218,43 @@ public class RemoteVolumeService extends Service {
             }
         }
 
-        boolean active = RemotePrefs.isBgActive(this);
-        if (!active && !ACTION_START.equals(action)) {
-            releaseMediaSession();
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+        boolean bluetooth = RemotePrefs.useBluetooth(this);
+        if (!RemotePrefs.isBgActive(this)
+                || (!ACTION_START.equals(action) && BlePolicy.expired(RemotePrefs.getLastActivityElapsedMs(this),
+                        SystemClock.elapsedRealtime(), RemotePrefs.getIdleStopMinutes(this)))) {
+            stopAndCancelSelf();
             return START_NOT_STICKY;
         }
-
-        RemotePrefs.setBgActive(this, true);
-        if (ACTION_START.equals(action)) {
-            RemotePrefs.recordActivityNow(this);
-        }
+        if (ACTION_START.equals(action)) RemotePrefs.recordActivityNow(this);
         scheduleIdleAutoStop(this);
         rescheduleIdleHandlerBackup();
-
         String engine = RemotePrefs.getBgEngine(this);
-        boolean interactive = isScreenInteractive();
-        if (RemotePrefs.ENGINE_MEDIA.equals(engine) || !interactive) {
-            ensureMediaSession(true);
-        } else {
-            releaseMediaSession();
+        try {
+            Notification notification = buildNotification(engine);
+            if (Build.VERSION.SDK_INT >= 29) {
+                int types = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                if (bluetooth && BleRemote.allowed(this)) types |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+                startForeground(NOTIF_ID, notification, types);
+            } else {
+                startForeground(NOTIF_ID, notification);
+            }
+        } catch (RuntimeException denied) {
+            Log.w(TAG, "Unable to start volume service", denied);
+            stopAndCancelSelf();
+            return START_NOT_STICKY;
         }
-
-        Notification notif = buildNotification(engine);
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-        } else {
-            startForeground(NOTIF_ID, notif);
-        }
+        if (intent == null || ACTION_START.equals(action)) BleRemote.INSTANCE.sync(this);
+        updateMedia(engine, isScreenInteractive());
+        refreshForegroundNotification(engine);
         return START_STICKY;
+    }
+
+    private void updateMedia(String engine, boolean interactive) {
+        boolean ble = RemotePrefs.useBluetooth(this);
+        boolean use = BlePolicy.useMedia(ble, BleRemote.INSTANCE.ready(), interactive,
+                RemoteTurnActivity.isForeground(), RemotePrefs.ENGINE_MEDIA.equals(engine));
+        if (use) ensureMediaSession(true);
+        else releaseMediaSession();
     }
 
     @Override
@@ -289,6 +288,7 @@ public class RemoteVolumeService extends Service {
         idleHandler.removeCallbacksAndMessages(null);
         cancelIdleAutoStop(this);
         RemotePrefs.setBgActive(this, false);
+        BleRemote.INSTANCE.sync(this);
         releaseMediaSession();
         stopForeground(STOP_FOREGROUND_REMOVE);
         cancelNotification();
@@ -321,7 +321,6 @@ public class RemoteVolumeService extends Service {
     }
 
     private void ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT < 26) return;
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm == null) return;
         try {
@@ -342,12 +341,17 @@ public class RemoteVolumeService extends Service {
     }
 
     private Notification buildNotification(String engine) {
-        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
+        boolean bluetooth = RemotePrefs.useBluetooth(this);
+        RemoteDeviceTarget target = bluetooth ? null : RemotePrefs.resolveActiveDevice(this);
         String devName = target != null && !target.displayName.isEmpty() ? target.displayName : "未选择 Kindle";
         String batText = (target != null && target.batteryLevel >= 0) ? (target.batteryLevel + "% · ") : "";
         String engineLabel = RemotePrefs.ENGINE_ACCESSIBILITY.equals(engine) ? "无障碍模式" : "媒体通道";
         String contentText;
-        if (target == null) {
+        if (bluetooth) {
+            devName = "蓝牙";
+            contentText = BleRemote.INSTANCE.state() + (BleRemote.INSTANCE.ready()
+                    ? (RemotePrefs.isVolDownIsNext(this) ? " · 音量− 下一页" : " · 音量＋ 下一页") : "");
+        } else if (target == null) {
             contentText = engineLabel + " · 未发现在线 Kindle";
         } else if (target.sleeping) {
             contentText = batText + engineLabel + " · 设备休眠中";
@@ -376,9 +380,7 @@ public class RemoteVolumeService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26
-                ? new Notification.Builder(this, CHANNEL_ID)
-                : new Notification.Builder(this);
+        Notification.Builder b = new Notification.Builder(this, CHANNEL_ID);
         b.setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("翻页遥控中 · " + devName)
                 .setContentText(contentText)
@@ -386,13 +388,15 @@ public class RemoteVolumeService extends Service {
                 .setOnlyAlertOnce(true)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setContentIntent(contentPi)
-                .setDeleteIntent(stopPi)
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_rotate, "切换设备", switchPi).build())
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "退出", stopPi).build());
+                .setDeleteIntent(stopPi);
+        if (!bluetooth) b.addAction(new Notification.Action.Builder(
+                android.R.drawable.ic_menu_rotate, "切换设备", switchPi).build());
+        b.addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
+                "停止息屏翻页", stopPi).build());
         if (mediaSession != null) {
             b.setStyle(new Notification.MediaStyle()
                     .setMediaSession(mediaSession.getSessionToken())
-                    .setShowActionsInCompactView(0, 1));
+                    .setShowActionsInCompactView(bluetooth ? new int[]{0} : new int[]{0, 1}));
         }
         return b.build();
     }
@@ -408,7 +412,12 @@ public class RemoteVolumeService extends Service {
     }
 
     private void handleVolumeDelta(int direction) {
-        if (direction == 0) return;
+        if (direction == 0 || !RemotePrefs.isBgActive(this)) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            idleHandler.post(() -> handleVolumeDelta(direction));
+            return;
+        }
+        if (mediaSession == null) return;
         long now = SystemClock.elapsedRealtime();
         if (now - lastVolumeAdjustAtMs < 110L) {
             return;
@@ -418,15 +427,16 @@ public class RemoteVolumeService extends Service {
             volumeProvider.setCurrentVolume(VOLUME_BASELINE);
         }
         Log.i(TAG, "MediaSession volume delta=" + direction + " fg=" + RemoteTurnActivity.isForeground());
-        if (!RemoteTurnActivity.isForeground()) {
+        if (!RemoteTurnActivity.isForeground() || !isScreenInteractive()) {
             boolean isVolumeDown = direction < 0;
             RemoteTurnDispatcher.getInstance().dispatchVolumeKey(RemoteVolumeService.this, isVolumeDown, true);
         }
     }
 
     private void ensureMediaSession(boolean keepSilentLoop) {
-        RemoteDeviceTarget target = RemotePrefs.resolveActiveDevice(this);
-        String devName = target != null && !target.displayName.isEmpty() ? target.displayName : "Kindle";
+        boolean bluetooth = RemotePrefs.useBluetooth(this);
+        RemoteDeviceTarget target = bluetooth ? null : RemotePrefs.resolveActiveDevice(this);
+        String devName = target != null && !target.displayName.isEmpty() ? target.displayName : (bluetooth ? "蓝牙翻页" : "Kindle");
 
         if (mediaSession == null) {
             mediaSession = new MediaSession(this, "LegadoBoxRemoteTurn");
