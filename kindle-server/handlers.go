@@ -193,6 +193,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/device/light", a.requireAuth(a.handleDeviceLight))
 	mux.HandleFunc("/api/device/refresh", a.requireAuth(a.handleDeviceRefresh))
 	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
+	mux.HandleFunc("/api/device/ble-turn", a.requireAuth(a.handleBLETurn))
 	mux.HandleFunc("/api/device/turn-page", a.requireAuth(a.handleDeviceTurnPage))
 	mux.HandleFunc("/api/battery/history", a.requireAuth(a.handleBatteryHistory))
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
