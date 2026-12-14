@@ -70,7 +70,7 @@ func TestReadingImportValidation(t *testing.T) {
 		},
 		{
 			name:    "totalSec exceeds max limit",
-			raw:     fmt.Sprintf(`{"schema":"legadobox-reading-import-v1","sourceId":"weread","totalSec":%d}`, maxAllTotalSecLimit+1),
+			raw:     fmt.Sprintf(`{"schema":"legadobox-reading-import-v1","sourceId":"weread","totalSec":%d}`, int64(maxAllTotalSecLimit)+1),
 			wantErr: "超出合理上限",
 		},
 	}
