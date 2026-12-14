@@ -392,7 +392,7 @@ func inferClientName(userAgent string) string {
 		if m := extractAndroidModelFromUA(userAgent); m != "" {
 			return m
 		}
-		return "LegadoBox 安卓端"
+		return "box安卓端"
 	}
 	switch {
 	case strings.Contains(ua, "iphone"):

@@ -169,8 +169,8 @@ async function loadKmoeStatus(refreshOnline) {
     const q = refreshOnline ? '?refresh=1' : '';
     const r = await fetch('/api/kmoe/status' + q, { cache: 'no-store' });
     if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) return;
+    const d = await r.json();
+    if (!r.ok || typeof d?.configured !== 'boolean') return false;
     applyKmoeStatusData(d);
     if (!refreshOnline && KM.configured && !KM.quotaAutoRefreshed && shouldAutoRefreshKmoeQuota()) {
       KM.quotaAutoRefreshed = true;
@@ -179,6 +179,7 @@ async function loadKmoeStatus(refreshOnline) {
     if (!KM.activeTask || KM.activeTask.state !== 'running') {
       checkKmoeActiveDownload();
     }
+    return true;
   } catch (_) {}
 }
 

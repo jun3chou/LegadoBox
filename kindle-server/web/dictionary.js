@@ -184,6 +184,7 @@ async function loadDictionary() {
     const d = await r.json().catch(() => null);
     if (!r.ok || !d || !d.ok) return;
     applyDictStatusPayload(d);
+    return true;
   } catch {}
 }
 

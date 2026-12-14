@@ -233,8 +233,8 @@ async function loadZlibStatus(refreshOnline) {
     const q = refreshOnline ? '?refresh=1' : '';
     const r = await fetch('/api/zlib/status' + q);
     if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) return;
+    const d = await r.json();
+    if (!r.ok || typeof d?.configured !== 'boolean') return false;
     applyZlibStatusData(d);
     if (!refreshOnline && ZL.configured && !ZL.quotaAutoRefreshed && shouldAutoRefreshZlibQuota()) {
       ZL.quotaAutoRefreshed = true;
@@ -243,6 +243,7 @@ async function loadZlibStatus(refreshOnline) {
     if (!ZL.activeTask || (ZL.activeTask.state !== 'downloading' && ZL.activeTask.state !== 'importing')) {
       checkZlibActiveDownload();
     }
+    return true;
   } catch (_) {}
 }
 
