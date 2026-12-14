@@ -4166,6 +4166,41 @@
   background: var(--pill-bg);
 }
 
+/* Theme selection lives in the shelf overflow menu. */
+.bc-themes {
+  border-block: 1px solid var(--border);
+  margin: 4px 6px;
+  padding: 8px 0 4px;
+}
+.bc-themes-label { margin-left: 6px; color: var(--muted); font-size: 12px; }
+.bc-theme-options { display: flex; margin-top: 4px; }
+.bc-theme-options button {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  cursor: pointer;
+  padding: 6px 0;
+  font-size: 12px;
+  border-radius: 9px;
+  line-height: 1.4;
+}
+.bc-theme-options button[aria-checked="true"] { background: var(--pill-bg); font-weight: 650; }
+.bc-theme-options button::before {
+  content: "";
+  display: block;
+  width: 24px;
+  height: 17px;
+  margin: 0 auto 4px;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 1px rgba(43, 29, 16, .16);
+  background: linear-gradient(118deg, #f2d4a8 49%, #392825 51%);
+}
+.bc-theme-options [data-wood="oak"]::before { background: linear-gradient(160deg, #ffe2bd, #c58e55); }
+.bc-theme-options [data-wood="walnut"]::before { background: linear-gradient(160deg, #ae734d, #532e21); }
+.bc-theme-options [data-wood="night"]::before { background: linear-gradient(160deg, #654439, #18151a); }
+.bc-theme-options button[aria-checked="true"]::before { outline: 1.5px solid currentColor; outline-offset: 2px; }
+
 .bookcase-stage, .bc-inspect-overlay {
   --bc-shadow-soft: rgba(66, 40, 16, 0.12);
   --bc-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.18'/%3E%3C/svg%3E");
@@ -4175,44 +4210,86 @@ html[data-theme="dark"] .bookcase-stage, html[data-theme="dark"] .bc-inspect-ove
 }
 
 .bookcase-stage {
-  --bc-wall: #f4eee3;
-  --bc-wall-top: #e9dfd0;
-  --bc-ledge-top: #ebd4b0;
-  --bc-ledge-front: #c7a173;
-  --bc-ledge-edge: #9f7a4e;
-  --bc-shadow: rgba(66, 40, 16, 0.28);
-  --bc-divider: rgba(110, 78, 42, 0.20);
-  --bc-spotlight: radial-gradient(ellipse 88% 58% at 50% -2%, rgba(255, 248, 232, 0.72), transparent 72%);
+  --bc-wall: #d4ae80;
+  --bc-wall-top: #b38960;
+  --bc-ledge-top: #f8ddaf;
+  --bc-ledge-front: #ddaf78;
+  --bc-ledge-edge: #aa7446;
+  --bc-shadow: rgba(71, 36, 13, .34);
+  --bc-spotlight: radial-gradient(ellipse 85% 105% at 50% 4%, #fff1d5e6, transparent 85%);
   --bc-slot-bg: rgba(68, 42, 18, 0.16);
-
+  --bc-grain: repeating-linear-gradient(89deg, #481c0412, #481c0400 2px, #fff3df12 4px, transparent 7px, #5226000d 11px);
+  --bc-trim: linear-gradient(90deg, var(--bc-ledge-edge), var(--bc-ledge-front) 18%, var(--bc-ledge-top) 26%, var(--bc-ledge-front) 40%, var(--bc-ledge-edge) 90%, #28120299);
   position: relative;
   overflow: hidden;
-  border-radius: 16px;
-  border: 1px solid var(--bc-divider);
-  padding-bottom: 20px;
-  background: linear-gradient(180deg, var(--bc-wall-top) 0%, var(--bc-wall) 28%, var(--bc-wall) 100%);
-  transition: background 0.3s var(--ease), border-color 0.3s var(--ease);
+  border-radius: 12px;
+  border: 1px solid var(--bc-ledge-edge);
+  padding: 12px 0 9px;
+  background: var(--bc-grain), linear-gradient(var(--bc-wall-top), var(--bc-wall));
+  box-shadow: inset 0 1px 0 #fff3df73, inset 0 -4px 6px var(--bc-shadow);
 }
 
-html[data-theme="dark"] .bookcase-stage {
-  --bc-wall: #191410;
-  --bc-wall-top: #100d0a;
-  --bc-ledge-top: #553d28;
-  --bc-ledge-front: #3b291a;
-  --bc-ledge-edge: #24180f;
+.bookcase-stage[data-wood="walnut"] {
+  --bc-wall: #704432;
+  --bc-wall-top: #4b271c;
+  --bc-ledge-top: #be8757;
+  --bc-ledge-front: #955935;
+  --bc-ledge-edge: #522817;
+  --bc-shadow: rgba(33, 12, 3, .58);
+  --bc-spotlight: radial-gradient(ellipse 83% 95% at 50% 5%, #eca75cad, transparent 85%);
+  --bc-slot-bg: rgba(30, 12, 6, .35);
+}
+
+html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
+.bookcase-stage[data-wood="night"] {
+  --bc-wall: #261c1c;
+  --bc-wall-top: #140f10;
+  --bc-ledge-top: #936243;
+  --bc-ledge-front: #54362b;
+  --bc-ledge-edge: #2d1e1c;
   --bc-shadow: rgba(0, 0, 0, 0.68);
-  --bc-divider: rgba(255, 226, 186, 0.09);
-  --bc-spotlight: radial-gradient(ellipse 84% 58% at 50% -6%, rgba(255, 222, 174, 0.10), transparent 72%);
+  --bc-spotlight: radial-gradient(ellipse 72% 66% at 50% 0%, #edad66a1, transparent 89%);
   --bc-slot-bg: rgba(0, 0, 0, 0.44);
 }
 
-.bookcase-stage::before {
+/* Continuous stiles and a bevelled rail enclose the individually lit bays. */
+.bookcase-stage::before,
+.bookcase-stage::after {
   content: "";
   position: absolute;
   inset: 0;
+  z-index: 2;
   pointer-events: none;
-  background: var(--bc-spotlight);
-  z-index: 0;
+}
+.bookcase-stage::before {
+  background: var(--bc-grain) left / 11px 100% no-repeat,
+    var(--bc-trim) left / 11px 100% no-repeat,
+    var(--bc-grain) right / 11px 100% no-repeat,
+    var(--bc-trim) right / 11px 100% no-repeat;
+}
+.bookcase-stage::after {
+  height: 12px;
+  background: repeating-linear-gradient(179deg, #50230619, transparent 2px, #fff8e212 4px),
+    linear-gradient(var(--bc-ledge-top), var(--bc-ledge-front) 24%, var(--bc-ledge-edge));
+  box-shadow: inset 0 -1px 1px #3316008c, 0 2px 6px var(--bc-shadow);
+}
+.bc-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 10px 16px;
+  pointer-events: none;
+  background: var(--bc-spotlight), var(--bc-grain), linear-gradient(var(--bc-wall-top), var(--bc-wall) 35%);
+  box-shadow: inset 0 10px 15px -7px var(--bc-shadow), inset 0 -14px 25px -12px var(--bc-shadow),
+    inset 12px 0 15px -8px var(--bc-shadow), inset -12px 0 15px -8px var(--bc-shadow);
+}
+.bc-row::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: 1px 13% auto;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #fff0cfe0 20%, #fff0cfe0 80%, transparent);
+  box-shadow: 0 3px 10px #ffd092b0;
 }
 
 .bookcase-stage .shelf-mezz:focus:not(:focus-visible) { outline: none; }
@@ -4225,15 +4302,12 @@ html[data-theme="dark"] .bookcase-stage {
   height: var(--bc-row-height);
   position: relative;
   z-index: 1;
-  padding: 24px 18px 0;
+  padding: 24px 11px 0;
 }
 
 .bc-row-inner {
   height: 198px;
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  padding: 0 7px;
+  margin: 0 16px;
   position: relative;
   z-index: 2;
 }
@@ -4297,30 +4371,22 @@ html[data-theme="dark"] .bc-ledge-top {
 
 /* === Book Spine Wrap & Empty Slot === */
 .bc-spine-wrap {
-  position: relative;
-  flex-shrink: 0;
-  transform-origin: bottom left;
-  transition: transform 0.28s var(--ease);
+  position: absolute;
+  transform: rotate(var(--bc-angle));
   cursor: pointer;
   outline: none;
+  border-radius: 2px;
 }
-
-.bc-spine-wrap.is-tilted {
-  transform: rotate(-7.5deg) translateX(2px);
-  margin-left: 19px;
-  margin-right: 4px;
+.bc-spine-wrap:not(.is-pulled) {
+  box-shadow: 0 2px 2px #24100073, 3px -1px 6px #2b160436, 0 -2px 9px #33150024;
 }
-
+.bc-spine-wrap.is-flat:not(.is-pulled) { box-shadow: -2px 0 3px #1c0c0080, 3px 0 6px #2b160436; }
+.bc-spine-unit.is-flat .bc-top-lip { display: none; }
+.bc-spine.is-flat .bc-spine-title,
+.bc-spine.is-flat .bc-spine-author { text-orientation: sideways; }
 @media (hover: hover) and (pointer: fine) {
-  .bc-spine-wrap:not(.is-pulled):hover {
-    transform: translateY(-7px);
-    z-index: 12;
-  }
-  .bc-spine-wrap.is-tilted:not(.is-pulled):hover {
-    transform: rotate(-2deg) translateY(-7px) translateX(2px);
-  }
+  .bc-spine-wrap:not(.is-pulled):hover .bc-spine { filter: brightness(1.12); }
 }
-
 .bc-spine-wrap:focus-visible .bc-spine {
   box-shadow: 0 0 0 2px var(--accent), 0 8px 18px var(--bc-shadow);
 }
@@ -4508,7 +4574,7 @@ html[data-theme="dark"] .bc-ledge-top {
   flex-shrink: 0;
 }
 
-/* === 3 Distinct Pure Publishing Spine Architectures === */
+/* Binding materials shared with the 3D preview. */
 
 /* 1. Cloth-Ribbed: hardcover raised ribs (竹节脊) + subtle foil border */
 .bc-spine.style-cloth-ribbed .bc-spine-band.top {
@@ -4565,8 +4631,82 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
   opacity: 0.72;
 }
 
-.bookcase-stage.is-narrow .bc-row { padding: 20px 12px 0; }
-.bookcase-stage.is-narrow .bc-row-inner { padding: 0 4px; height: 174px; }
+/* Soft covers have square folds, cloth has a crossed weave. */
+.bc-spine.style-plain, .bc-spine.style-paper-cap { border-radius: 1px; }
+.bc-spine.style-plain::before, .bc-spine.style-paper-cap::before {
+  background: linear-gradient(90deg, #190d0238, #fff7db33 4%, transparent 9%, transparent 88%, #1f10034d 96%, #fff4ce33);
+}
+.bc-spine.style-cloth-ribbed .bc-spine-grain,
+.bc-book3d[data-binding="cloth-ribbed"] .bc-3d-grain {
+  background: repeating-linear-gradient(90deg, #0002, transparent 1px, #fff2 2px),
+              repeating-linear-gradient(0deg, #fff2, transparent 1px, #0002 2px);
+}
+.bc-spine.style-leather, .bc-spine.style-gilt { border-radius: 5px 5px 2px 2px; }
+.bc-spine.style-leather {
+  background: linear-gradient(105deg, #663622, #512b1d 45%, #361c15);
+  color: #f1cf91;
+}
+.bc-spine.style-leather .bc-spine-grain {
+  opacity: .94;
+  background-size: 150px;
+}
+.bc-spine.style-leather .bc-spine-band.top {
+  top: 5px;
+  height: 5px;
+  background: linear-gradient(#eabe8173, #381c12 68%, #28130a);
+  box-shadow: 0 2px 0 #ebbf7073, 0 4px 2px #17090069;
+}
+.bc-spine.style-leather .bc-spine-divider {
+  height: 3px;
+  background: linear-gradient(#eab673ab, #512b1d 48%, #190c08);
+  box-shadow: 0 1px 1px #f5dc8a6b;
+}
+.bc-spine.style-gilt::after, .bc-spine.style-leather::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: 1px solid #f2c67080;
+  pointer-events: none;
+}
+.bc-spine.style-gilt .bc-spine-title,
+.bc-spine.style-leather .bc-spine-title {
+  text-shadow: 0 1px 1px #12060099;
+}
+.bc-spine.style-gilt .bc-spine-title {
+  background: linear-gradient(160deg, var(--sp-accent), var(--sp-fg) 35%, var(--sp-accent) 65%, var(--sp-fg));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+}
+.bc-spine.style-gilt .bc-spine-divider, .bc-spine.style-gilt .bc-spine-band.top {
+  background: linear-gradient(100deg, #ad6f22, #ffedbb 38%, #c68a40 82%, #f4bc64);
+  height: 2px;
+}
+.bc-spine.style-thread {
+  background: linear-gradient(90deg, #203454, #2e4868);
+  color: #f7ecd6;
+  border-radius: 1px;
+}
+.bc-spine.style-thread::after {
+  content: "";
+  position: absolute;
+  inset: 6px 2px;
+  border-inline: 1px dashed #ebe2c69c;
+}
+.bc-book3d[data-binding="thread"] .bc-3d-groove {
+  background: repeating-linear-gradient(#e7d9b5 0 2px, transparent 2px 41px);
+  border-left: 1px solid #e7d9b5;
+  width: 11px;
+}
+.bc-book3d[data-binding="leather"] .bc-3d-typo,
+.bc-book3d[data-binding="gilt"] .bc-3d-typo {
+  outline: 3px double #f3cf859c;
+  outline-offset: -14px;
+}
+
+.bookcase-stage.is-narrow .bc-row { padding-top: 20px; }
+.bookcase-stage.is-narrow .bc-row-inner { margin: 0 8px; height: 174px; }
 
 /* === 3D Hardcover Pull-Out Inspection Overlay === */
 .bc-inspect-overlay {
@@ -4806,7 +4946,7 @@ html[data-theme="dark"] .bc-scrim {
 .bc-3d-back {
   border-radius: 2px;
   overflow: hidden;
-  padding: 20px;
+  padding: 15px;
   box-shadow:
     inset -7px 0 14px rgba(0, 0, 0, 0.20),
     inset 1.5px 0 0 rgba(255, 250, 240, 0.22);
@@ -4825,6 +4965,24 @@ html[data-theme="dark"] .bc-scrim {
   padding: 12px;
   z-index: 2;
 }
+.bc-3d-blurb {
+  margin-bottom: auto;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 7;
+  font: 13px/1.5 "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
+}
+@media (max-width: 360px) {
+  .bc-3d-blurb { -webkit-line-clamp: 6; }
+  .bc-3d-back-frame { padding: 8px; }
+}
+.bc-3d-blurb:empty { display: none; }
+.bc-3d-back-barcode { flex-shrink: 0; margin-top: 9px; }
 
 .bc-3d-lining {
   inset: 0;
@@ -4887,8 +5045,7 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-pages {
-  background:
-    repeating-linear-gradient(90deg, #f6f0e4 0px, #f6f0e4 1.8px, #dfd4bf 1.8px, #dfd4bf 2.8px);
+  --bc-paper-dir: 90deg;
   box-shadow:
     inset 0 6px 10px -4px rgba(48, 30, 12, 0.34),
     inset 0 -6px 10px -4px rgba(48, 30, 12, 0.34),
@@ -4904,12 +5061,19 @@ html[data-theme="dark"] .bc-scrim {
 
 .bc-3d-top,
 .bc-3d-bottom {
-  background:
-    repeating-linear-gradient(0deg, #f6f0e4 0px, #f6f0e4 1.8px, #dfd4bf 1.8px, #dfd4bf 2.8px);
   box-shadow:
     inset 6px 0 10px -4px rgba(48, 30, 12, 0.30),
     inset -6px 0 10px -4px rgba(48, 30, 12, 0.26);
   overflow: hidden;
+}
+.bc-3d-pages, .bc-3d-top, .bc-3d-bottom {
+  background:
+    repeating-linear-gradient(var(--bc-paper-dir, 0deg), #482f111c 0 1px, transparent 1px 4px, #fffdf773 4px 5px, transparent 5px 7px),
+    repeating-linear-gradient(var(--bc-paper-dir, 0deg), #f7f1e4 0 1px, #e0d5c2 1px 2px, #f3eddd 2px 3px);
+}
+.bc-book3d[data-binding="gilt"] :is(.bc-3d-pages, .bc-3d-top, .bc-3d-bottom) {
+  background: repeating-linear-gradient(var(--bc-paper-dir, 0deg), #692f002b 0 1px, transparent 1px 3px),
+              linear-gradient(115deg, #996323, #e8c381 22%, #b88744 42%, #fae2ac 66%, #ae7531);
 }
 
 .bc-3d-headband {

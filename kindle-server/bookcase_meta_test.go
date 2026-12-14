@@ -76,6 +76,7 @@ func TestReadLegadoShelfWordCountAndFileSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	epubMeta := map[string]any{
+		"description": "<p>窗外 &amp; 远方</p>",
 		"chapters": []map[string]any{
 			{"title": "第一章", "path": "OEBPS/ch1.xhtml"},
 		},
@@ -92,6 +93,7 @@ func TestReadLegadoShelfWordCountAndFileSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	txtIdx := map[string]any{
+		"intro": "索引简介",
 		"chapters": []map[string]any{
 			{"title": "序章", "start": 0, "end": len(txtContent)},
 		},
@@ -104,7 +106,7 @@ func TestReadLegadoShelfWordCountAndFileSize(t *testing.T) {
 	// Write kindle-shelf.json
 	shelf := []map[string]any{
 		{"id": "b_epub", "name": "测试EPUB", "author": "甲", "source": "local-book", "bookUrl": "local://epubhash", "lastOpened": 200},
-		{"id": "b_txt", "name": "测试TXT", "author": "乙", "source": "local-book", "bookUrl": "local://txthash", "lastOpened": 100},
+		{"id": "b_txt", "name": "测试TXT", "author": "乙", "source": "local-book", "bookUrl": "local://txthash", "lastOpened": 100, "intro": "书架简介"},
 	}
 	sb, _ := json.Marshal(shelf)
 	if err := os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), sb, 0o644); err != nil {
@@ -131,11 +133,25 @@ func TestReadLegadoShelfWordCountAndFileSize(t *testing.T) {
 		t.Fatal("reading shelf metadata indexed an unread EPUB")
 	}
 	tx := byID["b_txt"]
+	if ep.Intro != "窗外 & 远方" || tx.Intro != "书架简介" {
+		t.Fatalf("unexpected shelf summaries: %q, %q", ep.Intro, tx.Intro)
+	}
 	if tx.FileSize != int64(len(txtContent)) {
 		t.Fatalf("txt book FileSize = %d, want %d", tx.FileSize, len(txtContent))
 	}
 	if tx.WordCount != 2400 {
 		t.Fatalf("txt book WordCount = %d, want 2400", tx.WordCount)
+	}
+}
+
+func TestBookcaseIntroIsBoundedAndOptional(t *testing.T) {
+	var raw []rawShelfEntry
+	data := `[{"intro":{},"description":"有效简介"},{"intro":42},{"intro":"` + strings.Repeat("书", 300) + `"}]`
+	if err := json.Unmarshal([]byte(data), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw[0].shortIntro() != "有效简介" || raw[1].shortIntro() != "" || raw[2].shortIntro() != strings.Repeat("书", 160) {
+		t.Fatal("incorrect fallback or truncation")
 	}
 }
 

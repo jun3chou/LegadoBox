@@ -459,6 +459,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <button type="button" class="popover-item" id="shelfMoreMultiItem" role="menuitem" onclick="closeShelfHeadMoreMenu();toggleShelfMultiMode()">
                     <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span id="shelfMoreMultiLbl">多选管理</span></span>
                   </button>
+                  <div id="bookcaseThemes" class="bc-themes" role="group" aria-label="书柜主题" hidden>
+                    <div class="bc-themes-label">书柜主题</div>
+                    <div class="bc-theme-options">
+                      <button type="button" role="menuitemradio" data-wood="auto" title="跟随明暗模式">自动</button>
+                      <button type="button" role="menuitemradio" data-wood="oak">原木</button>
+                      <button type="button" role="menuitemradio" data-wood="walnut">胡桃</button>
+                      <button type="button" role="menuitemradio" data-wood="night">深夜</button>
+                    </div>
+                  </div>
                   <button type="button" class="popover-item" id="shelfMoreGroupsItem" role="menuitem" onclick="closeShelfHeadMoreMenu();openShelfGroupsModal()">
                     <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>管理书架分组</span></span>
                   </button>

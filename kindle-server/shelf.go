@@ -22,7 +22,29 @@ var (
 	ErrShelfNotFound = errors.New("shelf not found")
 )
 
+// Some catalogues supply HTML while others use objects for these optional
+// fields. Keep malformed metadata from invalidating the whole shelf.
+type shelfIntroFields struct {
+	Intro       json.RawMessage `json:"intro,omitempty"`
+	Description json.RawMessage `json:"description,omitempty"`
+}
+
+func (f shelfIntroFields) shortIntro() string {
+	for _, raw := range []json.RawMessage{f.Intro, f.Description} {
+		var s string
+		if len(raw) == 0 || len(raw) > 32<<10 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+			continue
+		}
+		s = strings.Join(strings.Fields(zlibStripHTML(firstNRunes(s, 512))), " ")
+		if s != "" {
+			return firstNRunes(s, 160)
+		}
+	}
+	return ""
+}
+
 type rawShelfEntry struct {
+	shelfIntroFields
 	ID               string `json:"id"`
 	Source           string `json:"source"`
 	BookURL          string `json:"bookUrl"`
@@ -47,6 +69,7 @@ type rawProgressEntry struct {
 }
 
 type rawEpubMeta struct {
+	shelfIntroFields
 	Chapters []rawBookChapterMeta `json:"chapters"`
 }
 
@@ -65,6 +88,7 @@ type ShelfGroup struct {
 
 type ShelfBook struct {
 	ID               string   `json:"id"`
+	Intro            string   `json:"intro,omitempty"`
 	Name             string   `json:"name"`
 	Author           string   `json:"author"`
 	Source           string   `json:"source"`
@@ -137,6 +161,7 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 
 		book := ShelfBook{
 			ID:               entry.ID,
+			Intro:            entry.shortIntro(),
 			Name:             strings.TrimSpace(entry.Name),
 			Author:           strings.TrimSpace(entry.Author),
 			Source:           entry.Source,
@@ -372,6 +397,9 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook, ext
 	if eb, err := os.ReadFile(filepath.Join(bDir, "epub.json")); err == nil {
 		var meta rawEpubMeta
 		if json.Unmarshal(eb, &meta) == nil && len(meta.Chapters) > 0 {
+			if book.Intro == "" {
+				book.Intro = meta.shortIntro()
+			}
 			book.ChapterTotal = len(meta.Chapters)
 			book.WordCount = estimateChapterWords(meta.Chapters, 0, true)
 			if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(meta.Chapters) {
@@ -390,6 +418,7 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook, ext
 	// 3. Generic 0.3.0 local index (index.json)
 	if ib, err := os.ReadFile(filepath.Join(bDir, "index.json")); err == nil {
 		var idxMeta struct {
+			shelfIntroFields
 			Chapters     []rawBookChapterMeta `json:"chapters"`
 			Pages        []json.RawMessage    `json:"pages"`
 			ChapterCount int                  `json:"chapterCount"`
@@ -397,6 +426,9 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook, ext
 			Count        int                  `json:"count"`
 		}
 		if json.Unmarshal(ib, &idxMeta) == nil {
+			if book.Intro == "" {
+				book.Intro = idxMeta.shortIntro()
+			}
 			if len(idxMeta.Chapters) > 0 {
 				book.ChapterTotal = len(idxMeta.Chapters)
 				var txtSize int64

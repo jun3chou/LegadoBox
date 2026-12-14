@@ -14,6 +14,28 @@
   const FLING_DECAY = 4.2;
   const VEL_WINDOW_MS = 80;
   const TOUCH_SLOP_PX = 8;
+  const WOOD_KEY = 'kd_bookcase_wood';
+  const themes = document.getElementById('bookcaseThemes');
+
+  function bcSetWood(wood) {
+    const buttons = Array.from(themes.querySelectorAll('[data-wood]'));
+    if (!buttons.some(b => b.dataset.wood === wood)) wood = 'auto';
+    document.getElementById('shelfBookcase').dataset.wood = wood;
+    buttons.forEach(b => b.setAttribute('aria-checked', String(b.dataset.wood === wood)));
+  }
+  if (themes) {
+    let saved;
+    try { saved = localStorage.getItem(WOOD_KEY); } catch {}
+    bcSetWood(saved);
+    themes.addEventListener('click', event => {
+      const button = event.target.closest('[data-wood]');
+      if (!button) return;
+      bcSetWood(button.dataset.wood);
+      try { localStorage.setItem(WOOD_KEY, button.dataset.wood); } catch {}
+      closeShelfHeadMoreMenu();
+      document.getElementById('shelfHeadMoreBtn').focus({preventScroll: true});
+    });
+  }
 
   const MORANDI_PALETTES = [
     { bg: '#22384f', bg2: '#162535', fg: '#f2ece0', accent: '#d8b77a' },
@@ -158,11 +180,19 @@
     return Array.from(surname).length <= 4 && !/^[A-Za-z.]+$/.test(surname) ? surname : '';
   }
 
-  // Choose the base binding before applying the row's spacing rule.
+  // Binding belongs to the book, independent of its neighbours and reading state.
   function bcBaseBindingStyle(b) {
+    const name = b.name || '';
+    if (/线装|古籍|古典文库/.test(name)) return 'thread';
+    if (/典藏|珍藏|烫金/.test(name)) return 'gilt';
+    if (/精装/.test(name)) return 'cloth-ribbed';
+    if (/平装|文库本/.test(name)) return 'plain';
+    if (/皮装|皮面/.test(name)) return 'leather';
     const h = bcHash('style:' + (b.id || b.name)) % 100;
-    if (h < 55) return 'cloth-ribbed';
-    if (h < 80) return 'plain';
+    if (h < 24) return 'cloth-ribbed';
+    if (h < 44) return 'leather';
+    if (h < 69) return 'plain';
+    if (h < 82) return 'gilt';
     return 'paper-cap';
   }
 
@@ -260,7 +290,9 @@
     const minT = isNarrow ? 26 : 28;
     const tRatio = bcClamp((thicknessPx - minT) / Math.max(1, maxT - minT), 0, 1);
     const jitter = ((bcHash('h:' + (b.id || b.name)) % 100) / 100 - 0.5) * 0.40;
-    const score = bcClamp(0.24 + tRatio * 0.54 + jitter, 0, 1);
+    const binding = bcBaseBindingStyle(b);
+    const sizeBias = binding === 'paper-cap' ? -0.20 : binding === 'gilt' ? 0.12 : 0;
+    const score = bcClamp(0.24 + tRatio * 0.54 + jitter + sizeBias, 0, 1);
     return Math.round(minH + score * (maxH - minH));
   }
 
@@ -353,6 +385,9 @@
   }
 
   function bcGetPalette(b) {
+    const binding = bcBaseBindingStyle(b);
+    if (binding === 'leather') return {bg:'#663622', bg2:'#361c15', fg:'#f4ddb2', accent:'#f1cf91'};
+    if (binding === 'thread') return {bg:'#2e4868', bg2:'#203454', fg:'#f7ecd6', accent:'#ebe2c6'};
     if (b.hasCover && b.coverFile) {
       const cache = bcLoadColorCache();
       if (cache[b.coverFile] && cache[b.coverFile].bg) return cache[b.coverFile];
@@ -428,42 +463,86 @@
   }
 
   /* === Bookcase Shelf Packing & Rendering === */
+  // Plan in shelf coordinates. A flat book is still the original upright spine,
+  // rotated around its centre, so pulling it out needs no replacement artwork.
+  function bcPlace(item, x, base, angle) {
+    const rad = Math.abs(angle) * Math.PI / 180;
+    const w = item.thicknessPx, h = item.heightPx;
+    const width = w * Math.cos(rad) + h * Math.sin(rad);
+    const height = h * Math.cos(rad) + w * Math.sin(rad);
+    item.left = x + (width - w) / 2;
+    item.bottom = base + (height - h) / 2;
+    item.angle = angle;
+    return x + width;
+  }
+
+  // Leave room for two or three flat books beside an upright group. Never
+  // break shelf order, squeeze a spine, or force a stack on a narrow ledge.
+  function bcStackCount(items, start, room) {
+    let count = 0;
+    while (count < 3 && start + count < items.length &&
+           items[start + count].heightPx + 6 <= room) count++;
+    return count >= 2 ? count : 0;
+  }
+
   function bcPackRows(items, availW) {
-    const gap = 3;
     const rows = [];
-    let cur = [];
-    let curW = 0;
-    const maxW = Math.max(80, availW);
-    for (const item of items) {
-      const addW = item.thicknessPx + (cur.length > 0 ? gap : 0);
-      if (cur.length > 0 && curW + addW > maxW - 12) {
-        rows.push({ items: cur, freeSpace: maxW - curW });
-        cur = [item];
-        curW = item.thicknessPx;
-      } else {
-        cur.push(item);
-        curW += addW;
+    let start = 0;
+    while (start < items.length) {
+      let end = start, used = 0, flat = 0;
+      const mixed = rows.length % 4 === 1 || (items.length - start <= 4 && items.length - start >= 2);
+      while (end < items.length) {
+        const next = used + (end === start ? 0 : 3) + items[end].thicknessPx;
+        if (end > start && next > availW - 12) break;
+        if (mixed && end > start && bcStackCount(items, end, availW - used) &&
+            !bcStackCount(items, end + 1, availW - next)) break;
+        used = next;
+        end++;
       }
+      if (mixed) flat = bcStackCount(items, end, availW - used);
+      const standing = items.slice(start, end);
+      const stack = items.slice(end, end + flat);
+      const free = availW - used - (flat ? Math.max(...stack.map(b => b.heightPx)) + 6 : 0);
+      const lean = standing.length > 1 && free >= 30;
+      const leanRight = lean && rows.length % 4 === 2;
+      let x = 0;
+      standing.forEach((item, i) => {
+        const seed = bcHash('seat:' + item.book.id);
+        const tilted = lean && i === (leanRight ? 0 : standing.length - 1);
+        const angle = tilted ? (leanRight ? 1 : -1) * (6 + seed % 4) : 0;
+        if (i > 0) x += tilted || (leanRight && i === 1) ? 0 : 1 + seed % 3;
+        x = bcPlace(item, x, -(seed % 4), angle);
+      });
+      // The top book comes first in keyboard and screen reader order.
+      let y = -2;
+      for (let i = stack.length - 1; i >= 0; i--) {
+        const item = stack[i];
+        const offset = bcHash('pile:' + item.book.id) % 6;
+        bcPlace(item, Math.min(availW - item.heightPx, x + 6 + offset), y, -90);
+        y += item.thicknessPx;
+      }
+      rows.push({items: standing.concat(stack)});
+      start = end + flat;
     }
-    if (cur.length > 0) rows.push({ items: cur, freeSpace: maxW - curW });
     return rows;
   }
 
   function bcMountRow(row) {
     if (row.el.firstChild) return;
-    let prevNonCloth = false;
-    row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map((item, i) => {
-      const { book: b, thicknessPx: width, heightPx: height } = item;
-      const tilted = row.freeSpace >= 50 && i > 0 && i === row.items.length - 1;
+    row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map(item => {
+      const { book: b, thicknessPx: width, heightPx: height, angle } = item;
+      const flat = angle === -90;
+      const pose = flat ? ' is-flat' : angle ? ' is-tilted' : '';
       const pal = bcGetPalette(b);
-      const style = prevNonCloth ? 'cloth-ribbed' : bcBaseBindingStyle(b);
-      prevNonCloth = style !== 'cloth-ribbed';
+      const style = bcBaseBindingStyle(b);
       const label = [b.name, b.author].filter(Boolean).join(' · ');
-      return `<div class="bc-spine-wrap${tilted ? ' is-tilted' : ''}" data-book-id="${bcEscape(b.id)}" role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
+      return `<div class="bc-spine-wrap${pose}" data-book-id="${bcEscape(b.id)}" data-angle="${angle}"
+          style="left:${item.left}px;bottom:${item.bottom}px;--bc-angle:${angle}deg"
+          role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
         <div class="bc-slot-gap" style="width:${width}px;height:${height}px"></div>
-        <div class="bc-spine-unit">
+        <div class="bc-spine-unit${flat ? ' is-flat' : ''}">
           <span class="bc-top-lip" aria-hidden="true"></span>
-          <div class="bc-spine style-${style}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
+          <div class="bc-spine style-${style}${flat ? ' is-flat' : ''}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
             ${bcSpineContent(b, width, height, style)}
           </div>
         </div>
@@ -473,7 +552,8 @@
       const item = row.items[i];
       item.wrap = wrap;
       const b = item.book;
-      if (!shelf.observer || !b.hasCover || !b.coverFile) return;
+      if (!shelf.observer || !b.hasCover || !b.coverFile ||
+          ['leather', 'thread'].includes(bcBaseBindingStyle(b))) return;
       if (!shelf.covers.has(b.coverFile)) shelf.covers.set(b.coverFile, new Set());
       shelf.covers.get(b.coverFile).add(wrap.querySelector('.bc-spine'));
       if (!bcLoadColorCache()[b.coverFile]) pending.add(b.coverFile);
@@ -519,6 +599,7 @@
   }
 
   function bcClearRows() {
+    if (themes) themes.hidden = true;
     if (!shelf) return;
     const old = shelf;
     shelf = null;
@@ -553,6 +634,7 @@
 
   function bcLayoutRows(list) {
     const stage = document.getElementById('shelfBookcase');
+    if (themes) themes.hidden = false;
     const view = document.getElementById('view1');
     const width = stage.clientWidth;
     const narrow = width < 460;
@@ -610,14 +692,29 @@
     return true;
   }
 
+  // Only use catalogue metadata or an exact match from an existing search.
+  // Progress context may contain spoilers and is never a synopsis.
+  function bcUpdateBlurb({book, bookEl}) {
+    const frame = bookEl.querySelector('.bc-3d-back-frame');
+    if (!frame) return;
+    let text = book.intro;
+    if (!text && book.source && book.bookUrl && typeof BS !== 'undefined') {
+      const key = bsBookKey(book);
+      text = BS.detailCache[key]?.intro || BS.results.find(b => bsBookKey(b) === key)?.intro;
+    }
+    const blurb = frame.querySelector('.bc-3d-blurb');
+    blurb.textContent = typeof text === 'string' ? text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+  }
+
   // Fit the existing spine as one face, preserving every glyph and decoration.
   function bcBuildBook3DHtml(b, pal, coverW, coverH, spineW, spineH) {
     const zoom = coverH / spineH;
     const depth = spineW * zoom;
     const half = depth / 2;
-    const overhangV = 5;
-    const overhangH = 5;
-    const boardDepth = 2.5;
+    const soft = ['plain', 'paper-cap', 'thread'].includes(bcBaseBindingStyle(b));
+    const overhangV = soft ? 1.5 : 5;
+    const overhangH = soft ? 1.5 : 5;
+    const boardDepth = soft ? 1 : 2.5;
     const pageDepth = depth - 2 * boardDepth;
     const pageH = coverH - overhangV * 2;
     const pageW = coverW - overhangH;
@@ -658,6 +755,7 @@
         <span class="bc-3d-grain"></span>
         <span class="bc-3d-groove is-right"></span>
         <div class="bc-3d-back-frame" style="border-color:${pal.accent}2e">
+          <div class="bc-3d-blurb"></div>
           <div class="bc-3d-back-barcode" aria-hidden="true"></div>
         </div>
         <span class="bc-3d-sheen" data-face="back"></span>
@@ -694,7 +792,10 @@
     const w = unit.offsetWidth;
     const h = unit.offsetHeight;
     // Most refreshes only move the slot. Keep the cover and its lighting intact.
-    if (!ctx.spineUnitEl || ctx.spineUnitEl.offsetWidth !== w || ctx.spineUnitEl.offsetHeight !== h) {
+    const binding = bcBaseBindingStyle(book);
+    if (!ctx.spineUnitEl || ctx.spineUnitEl.offsetWidth !== w || ctx.spineUnitEl.offsetHeight !== h ||
+        bookEl.dataset.binding !== binding) {
+      bookEl.dataset.binding = binding;
       bookEl.innerHTML = bcBuildBook3DHtml(book, bcGetPalette(book), coverW, coverH, w, h);
       const cover = bookEl.querySelector('.bc-3d-cover-img');
       if (cover) {
@@ -717,7 +818,37 @@
     ctx.sideOpacity = null;
     ctx.spineUnitEl = unit;
     ctx.lip = unit.querySelector('.bc-top-lip');
-    ctx.rotZ0 = wrap.classList.contains('is-tilted') ? -7.5 : 0;
+    ctx.rotZ0 = Number(wrap.dataset.angle);
+    bcUpdateBlurb(ctx);
+    ctx.neighbours = [];
+    if (!bcReducedMotion()) {
+      if (ctx.rotZ0 === -90) {
+        for (let above = wrap.previousElementSibling; above?.classList.contains('is-flat'); above = above.previousElementSibling) {
+          ctx.neighbours.push({el: above, drop: w});
+        }
+      } else {
+        for (const [el, dir] of [[wrap.previousElementSibling, 1], [wrap.nextElementSibling, -1]]) {
+          if (!el || el.classList.contains('is-flat')) continue;
+          const angle = Number(el.dataset.angle);
+          const tip = dir * (angle * dir > 0 ? 5 : 2.6);
+          // Compensate for the centre pivot to keep the lower edge seated.
+          const shift = shelf.items.get(el.dataset.bookId).heightPx * Math.sin(tip * Math.PI / 180) / 2;
+          ctx.neighbours.push({el, angle, tip, shift});
+        }
+      }
+    }
+    ctx.vacancy = null;
+  }
+
+  // Move only the books losing support, using the existing pull/return clock.
+  function bcSetVacancy(ctx, amount) {
+    if (ctx.vacancy === amount) return;
+    ctx.vacancy = amount;
+    for (const {el, angle, tip, shift, drop} of ctx.neighbours) {
+      if (!amount) el.style.removeProperty('transform');
+      else if (drop) el.style.transform = `translateY(${amount * drop}px) rotate(-90deg)`;
+      else el.style.transform = `translateX(${shift * amount}px) rotate(${angle + tip * amount}deg)`;
+    }
   }
 
   function bcPrepareReturn(ctx) {
@@ -733,6 +864,7 @@
 
   /* === Unified Pose Application + Real-Time Lighting + Seamless Handoff === */
   function bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity) {
+    bcSetVacancy(ctx, sideOpacity);
     ctx.curTx = tx;
     ctx.curTy = ty;
     ctx.curTz = tz;
@@ -942,6 +1074,7 @@
   }
 
   function bcCleanupOverlay(ctx) {
+    bcSetVacancy(ctx, 0);
     if (ctx.rafId) {
       cancelAnimationFrame(ctx.rafId);
       ctx.rafId = 0;
@@ -990,7 +1123,9 @@
     bcRefreshAnchorMetrics(ctx);
   }
 
-  function bcUpdateCaption({ book, caption }) {
+  function bcUpdateCaption(ctx) {
+    const {book, caption} = ctx;
+    bcUpdateBlurb(ctx);
     const started = book.progressPct > 0 || book.chapterIndex > 0 || book.context?.trim();
     caption.querySelector('.bc-cap-title').textContent = book.name;
     caption.querySelector('.bc-cap-sub').textContent = (book.author || '').trim();

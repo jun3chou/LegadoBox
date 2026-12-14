@@ -526,3 +526,144 @@ test('暗色模式支持翻转，返回后恢复卡片视图偏好',async t=>{
   await p.reload();
   await p.locator('.shelf-item').first().waitFor();
 });
+
+test('书柜主题只在书柜菜单展示，自动跟随，手选跨刷新保留', async t => {
+  // No init script: reloading must use the actual persisted view mode.
+  const {p}=await box(t,{mode:''});
+  const menu=p.locator('#shelfHeadMoreBtn');
+  const themes=p.locator('#bookcaseThemes');
+  await menu.tap();
+  assert.ok(!await themes.isVisible());
+  await menu.tap();
+  await p.locator('#shelfViewToggleBtn').tap();
+  await p.locator(spine('b0')).waitFor();
+  const wall=()=>p.locator('#shelfBookcase').evaluate(e=>getComputedStyle(e).getPropertyValue('--bc-wall'));
+  const oak=await wall();
+  await p.evaluate(()=>document.documentElement.dataset.theme='dark');
+  const night=await wall();
+  assert.notEqual(oak,night);
+  const colors=[];
+  for (const wood of ['night','oak','walnut']) {
+    await menu.tap();
+    if(wood==='walnut') {
+      await p.waitForTimeout(260);
+      await shot(p,'themes');
+    }
+    await themes.locator('[data-wood="'+wood+'"]').tap();
+    await p.waitForTimeout(220);
+    colors.push(await wall());
+    await shot(p,wood);
+  }
+  assert.deepEqual(colors.slice(0,2),[night,oak]);
+  assert.equal(new Set(colors).size,3);
+  await p.reload();
+  await p.locator(spine('b0')).waitFor();
+  assert.equal(await wall(),colors[2]);
+  await menu.tap();
+  assert.equal(await themes.locator('[aria-checked=true]').textContent(),'胡桃');
+  await menu.tap();
+  await p.locator('#shelfViewToggleBtn').tap();
+  await menu.tap();
+  assert.ok(!await themes.isVisible());
+});
+
+test('混排与层宽适配，布局稳定，所有书均可命中',async t=>{
+  const {p}=await box(t,{reduced:true});
+  for (const width of [320,360,390,428,768,1024]) {
+    await p.setViewportSize({width,height:880});
+    await p.waitForTimeout(200);
+    const verify=()=>p.evaluate(()=>{
+      const items=S.shelf.map(b=>bookcaseSpineById(b.id));
+      const wrong=[];
+      for(const row of document.querySelectorAll('.bc-row-inner')) {
+        const r=row.getBoundingClientRect();
+        const books=[...row.children].map(el=>el.getBoundingClientRect());
+        for(const [i,b] of books.entries()) {
+          if (b.left<r.left-0.5 || b.right>r.right+0.5 || b.bottom>r.bottom+4 || b.top<r.top-3) wrong.push(['bounds',row.parentElement.dataset.row,i]);
+          for(const other of books.slice(0,i)) {
+            if(Math.min(other.right,b.right)-Math.max(other.left,b.left)>0.5 &&
+               Math.min(other.bottom,b.bottom)-Math.max(other.top,b.top)>0.5) wrong.push(['overlap',row.parentElement.dataset.row,i]);
+          }
+          const y=b.top+b.height/2;
+          if(y>260 && y<730 && !row.children[i].contains(document.elementFromPoint(b.left+b.width/2,y))) wrong.push(['hit',i]);
+        }
+      }
+      return {wrong,ids:items.map(e=>e.dataset.bookId),layout:items.map(e=>e.getAttribute('style'))};
+    });
+    const before=await verify();
+    assert.deepEqual(before.wrong,[],String(width)+' '+JSON.stringify(before.wrong));
+    assert.deepEqual(before.ids,Array.from({length:120},(_,i)=>'b'+i));
+    await p.evaluate(()=>renderShelf());
+    assert.deepEqual((await verify()).layout,before.layout);
+  }
+});
+
+test('抽走横叠底册时上册下落，归位复原，竖书邻册联动也能快速收回',async t=>{
+  const {p}=await box(t);
+  const bottom=p.locator('.bc-row[data-row="1"] .bc-spine-wrap.is-flat').last();
+  await p.locator('.bc-row[data-row="1"] .is-flat').first().waitFor();
+  await freezeBookcase(p);
+  const unit=await bottom.locator('.bc-spine-unit').elementHandle();
+  const before=await bindingGeometry(unit);
+  const top=bottom.locator('xpath=preceding-sibling::*[1]');
+  const origin=await top.boundingBox();
+  const thick=(await bottom.boundingBox()).height;
+  await bottom.evaluate(e=>e.click());
+  sameBinding(before,await bindingGeometry(unit));
+  await p.clock.runFor(240);
+  assert.ok(Math.abs((await top.boundingBox()).y-origin.y-thick)<0.5);
+  await shot(p,'unstack');
+  await p.clock.runFor(ENTER_MS);
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(EXIT_MS-16);
+  sameBinding(before,await bindingGeometry(unit));
+  await p.clock.runFor(50);
+  await closed(p);
+  sameBinding(before,await bindingGeometry(unit));
+  assert.deepEqual(await top.boundingBox(),origin);
+  await p.locator(spine('b4')).evaluate(e=>e.click());
+  await p.clock.runFor(160);
+  assert.ok(await p.locator(spine('b5')).evaluate(e=>e.style.transform!==''));
+  await shot(p,'lean');
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(230);
+  await closed(p);
+  assert.equal(await p.locator('.bc-spine-wrap').evaluateAll(a=>a.filter(e=>e.style.transform).length),0);
+});
+
+test('装帧随书走，减少动效时相邻书静止，封底只显示匹配的简介与条码',async t=>{
+  const {p}=await box(t,{reduced:true});
+  await p.evaluate(()=>{
+    const titles=['精装','平装','皮面','古籍','典藏'];
+    titles.forEach((label,i)=>S.shelf[i].name='山川记（'+label+'）');
+    S.shelf[1].context='不应泄露的正文';
+    S.shelf[2].intro='<p>一个旅人沿江而行，在渡口与山城之间，记录下四季的光影。</p><img src=x onerror="throw 7">';
+    S.shelf[3].bookUrl='demo://third';
+    S.shelf[3].source='src';
+    BS.results=[{source:'other',bookUrl:'demo://third',intro:'非本书简介'},{source:'src',bookUrl:'demo://third',intro:'同源简介'}];
+    renderShelf();
+  });
+  for (const [i,style] of ['cloth-ribbed','plain','leather','thread','gilt'].entries()) {
+    await p.locator(spine('b'+i)+' .style-'+style).tap();
+    assert.equal(await p.locator('.bc-book3d').getAttribute('data-binding'),style);
+    assert.equal(await p.locator('.bc-spine-wrap').evaluateAll(a=>a.filter(e=>e.style.transform).length),0);
+    const back=p.locator('.bc-3d-back');
+    assert.equal(await back.locator('img').count(),0);
+    assert.equal((await back.textContent()).trim(),i===2?'一个旅人沿江而行，在渡口与山城之间，记录下四季的光影。':i===3?'同源简介':'');
+    if (i===2) {
+      const {y,height}=await p.locator('.bc-3d-stage').boundingBox();
+      for(let n=0;n<2;n++) {
+        await p.mouse.move(105,y+height/2);
+        await p.mouse.down();
+        await p.mouse.move(292.5,y+height/2,{steps:6});
+        await p.mouse.up();
+      }
+      await p.waitForTimeout(80);
+      const rect=await back.locator('.bc-3d-blurb').boundingBox();
+      assert.ok(rect.y+rect.height<(await back.locator('.bc-3d-back-barcode').boundingBox()).y);
+      await shot(p,'blurb');
+    }
+    await p.keyboard.press('Escape');
+    await closed(p);
+  }
+});
