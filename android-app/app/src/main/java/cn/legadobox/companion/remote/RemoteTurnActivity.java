@@ -118,8 +118,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     private boolean sheetClosing = false;
     private boolean pendingEnableBgAfterAccessibility = false;
     private boolean pendingReturnFromAppInfo = false;
-    private int sessionTurnCount = 0;
-    private long lastLatencyMs = -1L;
     private String lastErrorMsg = "";
 
     private final Runnable clearCloakPulseTask = new Runnable() {
@@ -316,8 +314,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
             }
             RemoteHaptics.vibratePress(this);
             RemotePrefs.setBluetooth(this, bluetooth);
-            sessionTurnCount = 0;
-            lastLatencyMs = -1;
             lastErrorMsg = "";
             ble.sync(this);
             RemoteVolumeService.syncNotification(this);
@@ -1184,8 +1180,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
         } else {
             color = cOk;
             label = "已连接";
-            if (lastLatencyMs > 0) label += " · 延迟 " + lastLatencyMs + " ms";
-            if (sessionTurnCount > 0) label += " · 已翻 " + sessionTurnCount + " 页";
         }
         bindDeviceHeader(name, color);
         connectionLabel.setText(label);
@@ -1560,13 +1554,11 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
     public void onTurnResult(String deviceId, String direction, TurnPageResult result) {
         if (result == null || BleRemote.ID.equals(deviceId) != RemotePrefs.useBluetooth(this)) return;
         if (result.ok) {
-            if (!BleRemote.ID.equals(deviceId)) sessionTurnCount++;
-            lastLatencyMs = result.latencyMs;
             lastErrorMsg = "";
             if (cloakActive && cloakPulseTv != null) {
                 String dirLabel = "prev".equals(direction) ? "上一页" : "下一页";
                 uiHandler.removeCallbacks(clearCloakPulseTask);
-                cloakPulseTv.setText(BleRemote.ID.equals(deviceId) ? "已发送 · " + dirLabel : dirLabel + " · " + result.latencyMs + "ms");
+                cloakPulseTv.setText("已发送 · " + dirLabel);
                 cloakPulseTv.setTextColor(Color.parseColor("#E5E7EB"));
                 uiHandler.postDelayed(clearCloakPulseTask, 900L);
             }
@@ -1585,7 +1577,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
 
     @Override
     public void onTargetChanged(RemoteDeviceTarget target) {
-        lastLatencyMs = -1L;
         lastErrorMsg = "";
         bindAllState();
     }
@@ -1728,7 +1719,6 @@ public class RemoteTurnActivity extends Activity implements RemoteTurnDispatcher
                     public void onClick(View v) {
                         RemoteHaptics.vibratePress(RemoteTurnActivity.this);
                         RemotePrefs.setActiveDeviceId(RemoteTurnActivity.this, d.deviceId);
-                        lastLatencyMs = -1L;
                         RemoteTurnDispatcher.getInstance().notifyTargetChanged(d);
                         if (RemotePrefs.isBgActive(RemoteTurnActivity.this)) {
                             RemoteVolumeService.syncNotification(RemoteTurnActivity.this);

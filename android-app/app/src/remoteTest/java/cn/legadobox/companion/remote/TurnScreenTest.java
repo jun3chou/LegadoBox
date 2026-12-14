@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
+import cn.legadobox.companion.net.KindleBoxApi.TurnPageResult;
 import android.bluetooth.*;
 import android.content.*;
 import android.content.pm.PackageManager;
@@ -383,6 +384,32 @@ public class TurnScreenTest {
                 service.destroy();
             }
             c.restart().start().resume();
+        }
+    }
+
+    @Test
+    public void wifiShowsOnlyConnectionAndDirectionAfterTurns() {
+        try (var c = Robolectric.buildActivity(RemoteTurnActivity.class)) {
+            var a = c.get();
+            a.setTheme(android.R.style.Theme_Material_Light_NoActionBar);
+            var target = new RemoteModels.RemoteDeviceTarget();
+            target.deviceId = "wifi";
+            target.displayName = "KT6";
+            target.online = true;
+            RemotePrefs.saveDevices(a, Collections.singletonList(target));
+            c.setup();
+            TextView label = ReflectionHelpers.getField(a, "connectionLabel");
+            var ok = new TurnPageResult(true, false, false, 123L, "", "");
+            a.onTurnResult(target.deviceId, "next", ok);
+            a.onTurnResult(target.deviceId, "next", ok);
+            assertEquals("已连接", label.getText().toString());
+            ReflectionHelpers.callInstanceMethod(a, "enterCloakMode");
+            TextView pulse = ReflectionHelpers.getField(a, "cloakPulseTv");
+            a.onTurnResult(target.deviceId, "prev", ok);
+            assertEquals("已发送 · 上一页", pulse.getText().toString());
+            a.onTurnResult(target.deviceId, "next", ok);
+            assertEquals("已发送 · 下一页", pulse.getText().toString());
+            assertEquals("已连接", label.getText().toString());
         }
     }
 
