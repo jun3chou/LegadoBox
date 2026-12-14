@@ -241,6 +241,18 @@ func isEightDigits(s string) bool {
 	return true
 }
 
+func naturalWeekStartStr(now time.Time) string {
+	wd := int(now.Weekday())
+	if wd == 0 {
+		wd = 7
+	}
+	return now.AddDate(0, 0, -(wd - 1)).Format("20060102")
+}
+
+func naturalMonthStartStr(now time.Time) string {
+	return time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).Format("20060102")
+}
+
 type ReadingDayStat struct {
 	Date string `json:"date"`
 	Sec  int64  `json:"sec"`
@@ -325,10 +337,12 @@ func ReadLegadoReadingStats(root string, now time.Time) ReadingStatsResponse {
 				res.Daily = append(res.Daily, ReadingDayStat{Date: rt.Date, Sec: rt.TodaySec})
 				res.ActiveDays = 1
 				res.AvgDailySec = rt.TodaySec
-				if rt.Date >= now.AddDate(0, 0, -6).Format("20060102") {
+				weekStart := naturalWeekStartStr(now)
+				monthStart := naturalMonthStartStr(now)
+				if rt.Date >= weekStart && rt.Date <= res.Today {
 					res.WeekSec = rt.TodaySec
 				}
-				if rt.Date >= now.AddDate(0, 0, -29).Format("20060102") {
+				if rt.Date >= monthStart && rt.Date <= res.Today {
 					res.MonthSec = rt.TodaySec
 				}
 				if rt.Date == res.Today || rt.Date == now.AddDate(0, 0, -1).Format("20060102") {
@@ -362,8 +376,9 @@ func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Tim
 
 	todayStr := now.Format("20060102")
 	yearPrefix := now.Format("2006")
-	weekCutoff := now.AddDate(0, 0, -6).Format("20060102")
-	monthCutoff := now.AddDate(0, 0, -29).Format("20060102")
+	weekStart := naturalWeekStartStr(now)
+	monthStart := naturalMonthStartStr(now)
+	recentCutoff := now.AddDate(0, 0, -29).Format("20060102")
 
 	for _, rawLine := range rawLines {
 		line := strings.TrimSpace(rawLine)
@@ -454,10 +469,10 @@ func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Tim
 		if d == todayStr {
 			res.TodaySec += sec
 		}
-		if d >= weekCutoff && d <= todayStr {
+		if d >= weekStart && d <= todayStr {
 			res.WeekSec += sec
 		}
-		if d >= monthCutoff && d <= todayStr {
+		if d >= monthStart && d <= todayStr {
 			res.MonthSec += sec
 		}
 		if sec > 0 {
@@ -520,7 +535,7 @@ func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Tim
 				if d > bs.LastDate {
 					bs.LastDate = d
 				}
-				if d >= monthCutoff {
+				if d >= recentCutoff {
 					bs.RecentSec += sec
 				}
 				if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
@@ -552,7 +567,7 @@ func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Tim
 		allBooks = append(allBooks, bs)
 	}
 
-	allBooks = mergeReadingBookStatsByName(allBooks, monthCutoff, yearPrefix)
+	allBooks = mergeReadingBookStatsByName(allBooks, recentCutoff, yearPrefix)
 
 	totalSorted := append([]ReadingBookStat(nil), allBooks...)
 	sort.Slice(totalSorted, func(i, j int) bool {
@@ -606,7 +621,7 @@ func sumBookDailyYearSec(daily []ReadingDayStat, yearPrefix string) int64 {
 	return sum
 }
 
-func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefix string) []ReadingBookStat {
+func mergeReadingBookStatsByName(books []ReadingBookStat, recentCutoff, yearPrefix string) []ReadingBookStat {
 	type mergedGroup struct {
 		stat         ReadingBookStat
 		bestSec      int64
@@ -721,7 +736,7 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, monthCutoff, yearPrefi
 				if d > dst.LastDate {
 					dst.LastDate = d
 				}
-				if d >= monthCutoff {
+				if d >= recentCutoff {
 					dst.RecentSec += sec
 				}
 				if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
