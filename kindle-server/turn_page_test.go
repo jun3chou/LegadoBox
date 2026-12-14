@@ -61,7 +61,7 @@ func TestComputeTouchAbsCoord(t *testing.T) {
 }
 
 func TestBuildTouchTapFramesAndEncode(t *testing.T) {
-	down, up := buildTouchTapFrames(touchProtoMTB, true, true, 880, 750, 42)
+	down, up := buildTouchTapFrames(touchProtoMTB, true, true, false, 880, 750, 42)
 	if len(down) != 8 || len(up) != 4 {
 		t.Fatalf("unexpected MT-B frame lens: down=%d up=%d", len(down), len(up))
 	}
@@ -91,13 +91,191 @@ func TestBuildTouchTapFramesAndEncode(t *testing.T) {
 		t.Fatalf("64-bit tracking release value=%d, want -1", gotVal)
 	}
 
-	downA, upA := buildTouchTapFrames(touchProtoMTA, false, false, 100, 200, 1)
+	downA, upA := buildTouchTapFrames(touchProtoMTA, false, false, false, 100, 200, 1)
 	if len(downA) != 5 || len(upA) != 3 {
 		t.Fatalf("unexpected MT-A lens: down=%d up=%d", len(downA), len(upA))
 	}
-	downS, upS := buildTouchTapFrames(touchProtoSingle, false, true, 100, 200, 1)
+	downS, upS := buildTouchTapFrames(touchProtoSingle, false, true, false, 100, 200, 1)
 	if len(downS) != 4 || len(upS) != 2 {
 		t.Fatalf("unexpected single lens: down=%d up=%d", len(downS), len(upS))
+	}
+}
+
+func makeInputBitMask(size int, bits ...int) []byte {
+	buf := make([]byte, size)
+	for _, b := range bits {
+		if b >= 0 && b/8 < len(buf) {
+			buf[b/8] |= 1 << uint(b%8)
+		}
+	}
+	return buf
+}
+
+func TestClassifyTouchDevice(t *testing.T) {
+	tests := []struct {
+		name           string
+		absBits        []byte
+		keyBits        []byte
+		wantOK         bool
+		wantProto      TouchProtocol
+		wantSlot       bool
+		wantSingleXY   bool
+		wantToolFinger bool
+	}{
+		{
+			name:           "KO2/KO3/KPW4 MT-A with tracking ID and finger",
+			absBits:        makeInputBitMask(8, int(linuxAbsMTPositionXCode), linuxAbsMTPositionYBt, linuxAbsMTTrackingBit),
+			keyBits:        makeInputBitMask(96, linuxBtnTouchBit, linuxBtnToolFingerBit),
+			wantOK:         true,
+			wantProto:      touchProtoMTATracking,
+			wantSlot:       false,
+			wantSingleXY:   false,
+			wantToolFinger: true,
+		},
+		{
+			name:           "KO2/KO3/KPW4 MT-A with tracking ID without finger",
+			absBits:        makeInputBitMask(8, int(linuxAbsMTPositionXCode), linuxAbsMTPositionYBt, linuxAbsMTTrackingBit, linuxAbsXBit, linuxAbsYBit),
+			keyBits:        makeInputBitMask(96, linuxBtnTouchBit),
+			wantOK:         true,
+			wantProto:      touchProtoMTATracking,
+			wantSlot:       false,
+			wantSingleXY:   true,
+			wantToolFinger: false,
+		},
+		{
+			name:           "KT6/KPW5/KPW6 MT-B",
+			absBits:        makeInputBitMask(8, linuxAbsMTSlotBit, int(linuxAbsMTPositionXCode), linuxAbsMTPositionYBt, linuxAbsMTTrackingBit),
+			keyBits:        makeInputBitMask(96, linuxBtnTouchBit),
+			wantOK:         true,
+			wantProto:      touchProtoMTB,
+			wantSlot:       true,
+			wantSingleXY:   false,
+			wantToolFinger: false,
+		},
+		{
+			name:    "KO2/KO3 accelerometer rejected",
+			absBits: makeInputBitMask(8, linuxAbsXBit, linuxAbsYBit, 2),
+			keyBits: makeInputBitMask(96),
+			wantOK:  false,
+		},
+		{
+			name:    "KPW4 LTE proximity sensor rejected",
+			absBits: makeInputBitMask(8, 25),
+			keyBits: makeInputBitMask(96),
+			wantOK:  false,
+		},
+		{
+			name:    "Scribe stylus with rubber rejected",
+			absBits: makeInputBitMask(8, int(linuxAbsMTPositionXCode), linuxAbsMTPositionYBt, linuxAbsMTTrackingBit),
+			keyBits: makeInputBitMask(96, linuxBtnTouchBit, linuxBtnToolPenBit, linuxBtnToolRubberBit),
+			wantOK:  false,
+		},
+		{
+			name:    "Pen-only digitizer without finger rejected",
+			absBits: makeInputBitMask(8, int(linuxAbsMTPositionXCode), linuxAbsMTPositionYBt, linuxAbsMTTrackingBit),
+			keyBits: makeInputBitMask(96, linuxBtnTouchBit, linuxBtnToolPenBit),
+			wantOK:  false,
+		},
+		{
+			name:         "MT-A without tracking ID",
+			absBits:      makeInputBitMask(8, int(linuxAbsMTPositionXCode), linuxAbsMTPositionYBt),
+			keyBits:      makeInputBitMask(96, linuxBtnTouchBit),
+			wantOK:       true,
+			wantProto:    touchProtoMTA,
+			wantSlot:     false,
+			wantSingleXY: false,
+		},
+		{
+			name:         "Single-touch ABS_X/ABS_Y",
+			absBits:      makeInputBitMask(8, linuxAbsXBit, linuxAbsYBit),
+			keyBits:      makeInputBitMask(96, linuxBtnTouchBit),
+			wantOK:       true,
+			wantProto:    touchProtoSingle,
+			wantSlot:     false,
+			wantSingleXY: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			proto, slot, singleXY, finger, ok := classifyTouchDevice(tc.absBits, tc.keyBits)
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%v, want %v", ok, tc.wantOK)
+			}
+			if !ok {
+				return
+			}
+			if proto != tc.wantProto || slot != tc.wantSlot || singleXY != tc.wantSingleXY || finger != tc.wantToolFinger {
+				t.Fatalf("got (proto=%s, slot=%v, single=%v, finger=%v), want (proto=%s, slot=%v, single=%v, finger=%v)",
+					proto, slot, singleXY, finger, tc.wantProto, tc.wantSlot, tc.wantSingleXY, tc.wantToolFinger)
+			}
+		})
+	}
+}
+
+func TestBuildTouchTapFramesMTATracking(t *testing.T) {
+	down, up := buildTouchTapFrames(touchProtoMTATracking, false, false, true, 500, 700, 7)
+	// Down: TRACKING_ID(7), MT_X, MT_Y, SYN_MT_REPORT, BTN_TOUCH(1), BTN_TOOL_FINGER(1), SYN_REPORT
+	if len(down) != 7 {
+		t.Fatalf("down len=%d, want 7: %+v", len(down), down)
+	}
+	if down[0].Type != linuxEvAbsType || down[0].Code != linuxAbsMTTrackingID || down[0].Value != 7 {
+		t.Fatalf("down[0]=%+v, want ABS_MT_TRACKING_ID=7", down[0])
+	}
+	if down[3].Type != linuxEvSynType || down[3].Code != linuxSynMTReportCode {
+		t.Fatalf("down[3]=%+v, want SYN_MT_REPORT", down[3])
+	}
+	if down[4].Type != linuxEvKeyType || down[4].Code != linuxBtnTouchCode || down[4].Value != 1 {
+		t.Fatalf("down[4]=%+v, want BTN_TOUCH=1", down[4])
+	}
+	if down[5].Type != linuxEvKeyType || down[5].Code != linuxBtnToolFingerCode || down[5].Value != 1 {
+		t.Fatalf("down[5]=%+v, want BTN_TOOL_FINGER=1", down[5])
+	}
+	if down[6].Type != linuxEvSynType || down[6].Code != linuxSynReportCode {
+		t.Fatalf("down[6]=%+v, want SYN_REPORT", down[6])
+	}
+
+	// Up: SYN_MT_REPORT, BTN_TOUCH(0), BTN_TOOL_FINGER(0), SYN_REPORT (NO ABS_MT_TRACKING_ID=-1, NO ABS_MT_SLOT)
+	if len(up) != 4 {
+		t.Fatalf("up len=%d, want 4: %+v", len(up), up)
+	}
+	if up[0].Type != linuxEvSynType || up[0].Code != linuxSynMTReportCode {
+		t.Fatalf("up[0]=%+v, want SYN_MT_REPORT", up[0])
+	}
+	if up[1].Type != linuxEvKeyType || up[1].Code != linuxBtnTouchCode || up[1].Value != 0 {
+		t.Fatalf("up[1]=%+v, want BTN_TOUCH=0", up[1])
+	}
+	if up[2].Type != linuxEvKeyType || up[2].Code != linuxBtnToolFingerCode || up[2].Value != 0 {
+		t.Fatalf("up[2]=%+v, want BTN_TOOL_FINGER=0", up[2])
+	}
+	if up[3].Type != linuxEvSynType || up[3].Code != linuxSynReportCode {
+		t.Fatalf("up[3]=%+v, want SYN_REPORT", up[3])
+	}
+	for _, ev := range up {
+		if ev.Type == linuxEvAbsType && (ev.Code == linuxAbsMTTrackingID || ev.Code == linuxAbsMTSlotCode) {
+			t.Fatalf("MT-A tracking up must not emit ABS_MT_TRACKING_ID or ABS_MT_SLOT, got %+v", ev)
+		}
+	}
+
+	downNoFinger, upNoFinger := buildTouchTapFrames(touchProtoMTATracking, false, true, false, 500, 700, 8)
+	if len(downNoFinger) != 8 || len(upNoFinger) != 3 {
+		t.Fatalf("unexpected no-finger MT-A tracking lens: down=%d up=%d", len(downNoFinger), len(upNoFinger))
+	}
+}
+
+func TestJitterTouchAbsX(t *testing.T) {
+	r := TouchCoordRange{MinX: 0, MaxX: 1071, MinY: 0, MaxY: 1447}
+	if got := jitterTouchAbsX(500, r, 2); got != 500 {
+		t.Fatalf("even seq: got %d, want 500", got)
+	}
+	if got := jitterTouchAbsX(500, r, 1); got != 501 {
+		t.Fatalf("odd seq: got %d, want 501", got)
+	}
+	if got := jitterTouchAbsX(1071, r, 3); got != 1070 {
+		t.Fatalf("odd seq at MaxX: got %d, want 1070", got)
+	}
+	if got := jitterTouchAbsX(0, TouchCoordRange{MinX: 0, MaxX: 0}, 1); got != 0 {
+		t.Fatalf("zero span: got %d, want 0", got)
 	}
 }
 

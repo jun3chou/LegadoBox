@@ -2318,11 +2318,12 @@ type linuxInputAbsInfo struct {
 }
 
 type linuxTouchDeviceInfo struct {
-	DevPath     string
-	Proto       TouchProtocol
-	HasMTSlot   bool
-	HasSingleXY bool
-	Range       TouchCoordRange
+	DevPath          string
+	Proto            TouchProtocol
+	HasMTSlot        bool
+	HasSingleXY      bool
+	HasBtnToolFinger bool
+	Range            TouchCoordRange
 }
 
 var (
@@ -2330,6 +2331,16 @@ var (
 	cachedTouchDev   *linuxTouchDeviceInfo
 	touchTrackingSeq atomic.Int32
 )
+
+func queryLinuxInputBits(fd int, evType uint16, buf []byte) bool {
+	if len(buf) == 0 {
+		return false
+	}
+	const eviocgbitBase = uintptr(0x80004520)
+	req := eviocgbitBase | (uintptr(len(buf)) << 16) | uintptr(evType)
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), req, uintptr(unsafe.Pointer(&buf[0])))
+	return errno == 0
+}
 
 func queryLinuxInputAbsInfo(fd int, absCode uint16) (linuxInputAbsInfo, bool) {
 	var info linuxInputAbsInfo
@@ -2343,27 +2354,9 @@ func queryLinuxInputAbsInfo(fd int, absCode uint16) (linuxInputAbsInfo, bool) {
 }
 
 func discoverLinuxTouchDevice() (*linuxTouchDeviceInfo, error) {
-	entries, err := os.ReadDir("/sys/class/input")
-	if err != nil {
-		return nil, &legadoControlError{Status: http.StatusNotImplemented, Msg: fmt.Sprintf("读取输入设备列表失败: %v", err)}
-	}
-	for _, ent := range entries {
-		name := ent.Name()
-		if !strings.HasPrefix(name, "event") {
-			continue
-		}
-		base := filepath.Join("/sys/class/input", name, "device", "capabilities")
-		evBytes, err1 := os.ReadFile(filepath.Join(base, "ev"))
-		absBytes, err2 := os.ReadFile(filepath.Join(base, "abs"))
-		if err1 != nil || err2 != nil {
-			continue
-		}
-		evHex := string(evBytes)
-		absHex := string(absBytes)
-		if !isTouchCapabilities(evHex, absHex) {
-			continue
-		}
-		devPath := filepath.Join("/dev/input", name)
+	var fallback *linuxTouchDeviceInfo
+	for i := 0; i < 32; i++ {
+		devPath := fmt.Sprintf("/dev/input/event%d", i)
 		fd, openErr := syscall.Open(devPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
 		if openErr != nil {
 			fd, openErr = syscall.Open(devPath, syscall.O_WRONLY|syscall.O_CLOEXEC, 0)
@@ -2372,21 +2365,24 @@ func discoverLinuxTouchDevice() (*linuxTouchDeviceInfo, error) {
 			continue
 		}
 
-		hasMTXY := hasSysfsBit(absHex, int(linuxAbsMTPositionXCode)) && hasSysfsBit(absHex, linuxAbsMTPositionYBt)
-		hasTracking := hasSysfsBit(absHex, linuxAbsMTTrackingBit)
-		hasSlot := hasSysfsBit(absHex, linuxAbsMTSlotBit)
-		hasSingleXY := hasSysfsBit(absHex, linuxAbsXBit) && hasSysfsBit(absHex, linuxAbsYBit)
+		var absBits [8]byte
+		var keyBits [96]byte
+		okAbs := queryLinuxInputBits(fd, linuxEvAbsType, absBits[:])
+		okKey := queryLinuxInputBits(fd, linuxEvKeyType, keyBits[:])
+		if !okAbs || !okKey {
+			_ = syscall.Close(fd)
+			continue
+		}
 
-		proto := touchProtoSingle
-		if hasMTXY && (hasTracking || hasSlot) {
-			proto = touchProtoMTB
-		} else if hasMTXY {
-			proto = touchProtoMTA
+		proto, hasSlot, hasSingleXY, hasBtnToolFinger, ok := classifyTouchDevice(absBits[:], keyBits[:])
+		if !ok {
+			_ = syscall.Close(fd)
+			continue
 		}
 
 		var coordRange TouchCoordRange
 		var gotX, gotY bool
-		if proto == touchProtoMTB || proto == touchProtoMTA {
+		if proto == touchProtoMTB || proto == touchProtoMTATracking || proto == touchProtoMTA {
 			if xi, ok := queryLinuxInputAbsInfo(fd, linuxAbsMTPositionXCode); ok && xi.Maximum > xi.Minimum {
 				coordRange.MinX, coordRange.MaxX = xi.Minimum, xi.Maximum
 				gotX = true
@@ -2410,7 +2406,22 @@ func discoverLinuxTouchDevice() (*linuxTouchDeviceInfo, error) {
 		}
 		_ = syscall.Close(fd)
 
-		if !gotX || !gotY {
+		if gotX && gotY {
+			info := &linuxTouchDeviceInfo{
+				DevPath:          devPath,
+				Proto:            proto,
+				HasMTSlot:        hasSlot,
+				HasSingleXY:      hasSingleXY,
+				HasBtnToolFinger: hasBtnToolFinger,
+				Range:            coordRange,
+			}
+			log.Printf("turn-page: discovered touch device %s (proto=%s, range=%d..%d,%d..%d, slot=%v, single=%v, finger=%v)",
+				info.DevPath, info.Proto, info.Range.MinX, info.Range.MaxX, info.Range.MinY, info.Range.MaxY,
+				info.HasMTSlot, info.HasSingleXY, info.HasBtnToolFinger)
+			return info, nil
+		}
+
+		if fallback == nil {
 			if w, h, ok := detectFramebufferScreenSize(); ok && w > 0 && h > 0 {
 				if !gotX {
 					coordRange.MinX, coordRange.MaxX = 0, int32(w-1)
@@ -2426,15 +2437,21 @@ func discoverLinuxTouchDevice() (*linuxTouchDeviceInfo, error) {
 					coordRange.MinY, coordRange.MaxY = 0, 1447
 				}
 			}
+			fallback = &linuxTouchDeviceInfo{
+				DevPath:          devPath,
+				Proto:            proto,
+				HasMTSlot:        hasSlot,
+				HasSingleXY:      hasSingleXY,
+				HasBtnToolFinger: hasBtnToolFinger,
+				Range:            coordRange,
+			}
 		}
-
-		return &linuxTouchDeviceInfo{
-			DevPath:     devPath,
-			Proto:       proto,
-			HasMTSlot:   hasSlot,
-			HasSingleXY: hasSingleXY,
-			Range:       coordRange,
-		}, nil
+	}
+	if fallback != nil {
+		log.Printf("turn-page: discovered fallback touch device %s (proto=%s, range=%d..%d,%d..%d, slot=%v, single=%v, finger=%v)",
+			fallback.DevPath, fallback.Proto, fallback.Range.MinX, fallback.Range.MaxX, fallback.Range.MinY, fallback.Range.MaxY,
+			fallback.HasMTSlot, fallback.HasSingleXY, fallback.HasBtnToolFinger)
+		return fallback, nil
 	}
 	return nil, &legadoControlError{Status: http.StatusNotImplemented, Msg: "未找到可用的 Kindle 触控输入设备"}
 }
@@ -2469,8 +2486,9 @@ func injectTouchTapOnce(dev *linuxTouchDeviceInfo, xRatio, yRatio float64) error
 		touchTrackingSeq.Store(1)
 		seq = 1
 	}
+	absX = jitterTouchAbsX(absX, dev.Range, seq)
 
-	downEvents, upEvents := buildTouchTapFrames(dev.Proto, dev.HasMTSlot, dev.HasSingleXY, absX, absY, seq)
+	downEvents, upEvents := buildTouchTapFrames(dev.Proto, dev.HasMTSlot, dev.HasSingleXY, dev.HasBtnToolFinger, absX, absY, seq)
 	ptrSize := int(unsafe.Sizeof(uintptr(0)))
 
 	nowDown := time.Now()
