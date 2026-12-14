@@ -5,8 +5,8 @@
   const BC_COLOR_CACHE_KEY = 'kd_bookcase_colors_v1';
   const BC_COLOR_CACHE_MAX = 300;
   const BC_COLOR_CONCURRENCY = 2;
-  const ENTER_DURATION_MS = 540;
-  const EXIT_DURATION_MS = 420;
+  const ENTER_DURATION_MS = 820;
+  const EXIT_DURATION_MS = 720;
   const MAX_PITCH_DEG = 55;
   const DRAG_DEG_PER_PX = 0.48;
   const FOLLOW_STIFFNESS = 9.5;
@@ -178,11 +178,11 @@
     return '';
   }
 
-  // Rebalanced pure editorial spine bindings: cloth-ribbed (~55%), editorial-band (~25%), paper-cap (~20%)
+  // Choose the base binding before applying the row's spacing rule.
   function bcBaseBindingStyle(b) {
     const h = bcHash('style:' + (b.id || b.name)) % 100;
     if (h < 55) return 'cloth-ribbed';
-    if (h < 80) return 'editorial-band';
+    if (h < 80) return 'plain';
     return 'paper-cap';
   }
 
@@ -203,14 +203,13 @@
     const latin = /^[\x20-\x7E\u00C0-\u024F’“”–—]+$/.test(title);
     const chars = Array.from(title);
     const length = latin ? bcLatinWidth(title) : chars.length;
-    const band = style === 'editorial-band';
-    const usable = height - 41 - (style === 'paper-cap' ? 10 : band ? 14 : 0);
+    const usable = height - 41 - (style === 'paper-cap' ? 10 : 0);
     const maxFont = width < 30 ? 12 : 13;
     const minFont = 10.5;
     const author = bcFormatSpineAuthor(b.author);
     const authorCost = Array.from(author).length * 10 + 4;
     const volume = /\s(?:第.{1,6}[册部卷辑集篇]|[上中下]册|卷[一二三四五六七八九十0-9]+)$/.test(title);
-    const double = !latin && (volume || length * (minFont + 0.7) > usable) && width >= (band ? 35 : 29);
+    const double = !latin && (volume || length * (minFont + 0.7) > usable) && width >= 29;
     const lines = double ? 2 : 1;
     const breakAt = volume && double ? chars.lastIndexOf(' ') : -1;
     const longest = breakAt > 0 ? Math.max(breakAt, length - breakAt - 1) : length;
@@ -233,24 +232,21 @@
     const parts = [chars.slice(0, middle), chars.slice(middle)].map(c => c.join('').trim()).filter(Boolean);
     const maxLen = latin ? length : Math.max(...parts.map(c => Array.from(c).length));
     const size = bcClamp(Math.min(available / Math.max(1, maxLen) - (latin ? 0.1 : 0.7),
-      (width - (band ? 12 : 5)) / lines - 1), minFont, maxFont);
+      (width - 5) / lines - 1), minFont, maxFont);
     const columns = parts.map((c, idx) => {
       const secondary = idx && /^(第|上册|下册|卷|增订|修订)/.test(c);
       const font = secondary ? Math.max(minFont, size - 2) : size;
       return `<span class="bc-spine-title${latin ? ' is-latin' : ''}${secondary ? ' is-volume' : ''}" style="font-size:${font.toFixed(1)}px">${bcEscape(c)}</span>`;
     }).join('');
-    const reading = !b.finished && Number(b.progressPct) > 0;
     return `<span class="bc-spine-grain" aria-hidden="true"></span>
       <span class="bc-spine-cap" aria-hidden="true"></span>
-      ${reading ? '<span class="bc-ribbon" aria-hidden="true"></span>' : ''}
       <span class="bc-spine-band top" aria-hidden="true"></span>
       <div class="bc-spine-title-box">${columns}</div>
       <span class="bc-spine-divider" aria-hidden="true"></span>
       <div class="bc-spine-foot">
         ${showAuthor ? `<span class="bc-spine-author">${bcEscape(author)}</span>` : ''}
-        <span class="${b.finished ? 'bc-finished-stamp' : 'bc-colophon-dot'}" aria-hidden="true"></span>
-      </div>
-      ${reading ? `<span class="bc-spine-prog" aria-hidden="true"><i style="width:${bcClamp(Number(b.progressPct), 2, 100)}%"></i></span>` : ''}`;
+        <span class="bc-colophon-dot" aria-hidden="true"></span>
+      </div>`;
   }
 
   function bcComputeThickness(b, isNarrow) {
@@ -475,14 +471,14 @@
 
   function bcMountRow(row) {
     if (row.el.firstChild) return;
-    let prevLight = false;
+    let prevNonCloth = false;
     row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map((item, i) => {
       const { book: b, thicknessPx: width, heightPx: height } = item;
       const tilted = row.freeSpace >= 50 && i > 0 && i === row.items.length - 1;
       const pal = bcGetPalette(b);
-      const style = prevLight ? 'cloth-ribbed' : bcBaseBindingStyle(b);
-      prevLight = style !== 'cloth-ribbed';
-      const label = [b.name, b.author, b.finished ? '已读完' : ''].filter(Boolean).join(' · ');
+      const style = prevNonCloth ? 'cloth-ribbed' : bcBaseBindingStyle(b);
+      prevNonCloth = style !== 'cloth-ribbed';
+      const label = [b.name, b.author].filter(Boolean).join(' · ');
       return `<div class="bc-spine-wrap${tilted ? ' is-tilted' : ''}" data-book-id="${bcEscape(b.id)}" role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
         <div class="bc-slot-gap" style="width:${width}px;height:${height}px"></div>
         <div class="bc-spine-unit">
@@ -807,14 +803,14 @@
   function bcEvaluateEnter(ctx, u) {
     ctx.enterPhase = u;
     const t = EASE_ENTER_GENTLE(u);
-    const tiltEnv = Math.sin(bcSmoothstep(0.0, 0.74, u) * Math.PI);
-    const tiltForward = -16 * tiltEnv;
+    const tiltEnv = Math.sin(bcSmoothstep(0.0, 0.78, u) * Math.PI);
+    const tiltForward = -12 * tiltEnv;
 
-    const posT = bcSmoothstep(0.24, 0.86, u);
-    const yawT = bcSmoothstep(0.32, 0.96, u);
-    const spineT = bcSmoothstep(0.20, 0.78, u);
+    const posT = bcSmoothstep(0.12, 0.94, u);
+    const yawT = bcSmoothstep(0.22, 0.98, u);
+    const spineT = bcSmoothstep(0.14, 0.84, u);
 
-    const pullZ = 92 * Math.sin(bcSmoothstep(0.0, 0.88, u) * Math.PI);
+    const pullZ = 82 * Math.sin(bcSmoothstep(0.0, 0.88, u) * Math.PI);
     const bottomAnchorCompY = Math.abs(tiltForward) * 0.55 * (1 - posT);
 
     const tx = ctx.dx * (1 - posT);
@@ -826,9 +822,9 @@
     const yaw = bcLerp(90, 0, yawT);
     const pitch = tiltForward;
 
-    const scrimAlpha = bcSmoothstep(0.05, 0.85, t);
-    const capAlpha = bcSmoothstep(0.62, 0.98, u);
-    const shadowAlpha = bcSmoothstep(0.22, 0.92, u);
+    const scrimAlpha = bcSmoothstep(0.0, 0.58, u);
+    const capAlpha = bcSmoothstep(0.55, 0.96, u);
+    const shadowAlpha = bcSmoothstep(0.16, 0.92, u);
     const sideOpacity = bcSmoothstep(0.04, 0.22, u);
 
     ctx.expandProgress = t;
@@ -837,17 +833,17 @@
 
   /* Return to the original shelf slot. */
   function bcEvaluateExit(ctx, u) {
-    const yawT = bcSmoothstep(0.0, 0.54, u);
-    const posT = bcSmoothstep(0.0, 0.62, u);
-    const spineT = bcSmoothstep(0.14, 0.68, u);
-    const pushT = bcSmoothstep(0.50, 0.96, u); // deliberate tactile "塞进去" slide-in
+    const yawT = bcSmoothstep(0.0, 0.72, u);
+    const posT = bcSmoothstep(0.0, 0.79, u);
+    const spineT = bcSmoothstep(0.14, 0.81, u);
+    const pushT = bcSmoothstep(0.57, 0.96, u);
 
     const hoverZ = bcLerp(ctx.exitStartTz, 36, posT);
     const tz = hoverZ * (1 - pushT);
 
-    const tipEnv = Math.sin(bcSmoothstep(0.32, 0.90, u) * Math.PI);
-    const tipAngle = -10 * tipEnv * (1 - pushT);
-    const basePitch = bcLerp(ctx.exitStartPitch, 0, bcSmoothstep(0.0, 0.52, u));
+    const tipEnv = Math.sin(bcSmoothstep(0.39, 0.92, u) * Math.PI);
+    const tipAngle = -8 * tipEnv * (1 - pushT);
+    const basePitch = bcLerp(ctx.exitStartPitch, 0, bcSmoothstep(0.0, 0.67, u));
     const pitch = basePitch + tipAngle;
 
     const tx = bcLerp(ctx.exitStartTx, ctx.dx, posT);
@@ -857,10 +853,10 @@
     const spineOffsetZ = bcLerp(ctx.exitStartSpineOffsetZ, -ctx.coverW / 2, spineT);
     const yaw = bcLerp(ctx.exitStartYaw, ctx.exitTargetYaw, yawT);
 
-    const scrimAlpha = ctx.exitStartScrim * (1 - bcSmoothstep(0.06, 0.86, u));
-    const capAlpha = ctx.exitStartCap * (1 - bcSmoothstep(0.0, 0.24, u));
-    const shadowAlpha = ctx.exitStartShadow * (1 - bcSmoothstep(0.04, 0.66, u));
-    const sideOpacity = 1 - bcSmoothstep(0.66, 0.90, u);
+    const scrimAlpha = ctx.exitStartScrim * (1 - bcSmoothstep(0.06, 0.90, u));
+    const capAlpha = ctx.exitStartCap * (1 - bcSmoothstep(0.0, 0.32, u));
+    const shadowAlpha = ctx.exitStartShadow * (1 - bcSmoothstep(0.04, 0.78, u));
+    const sideOpacity = 1 - bcSmoothstep(0.74, 0.92, u);
 
     ctx.expandProgress = ctx.exitStartProgress * (1 - u);
     bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity);

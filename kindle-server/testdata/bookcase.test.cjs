@@ -61,6 +61,11 @@ async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=fa
 }
 
 const spine = id=>'.bc-spine-wrap[data-book-id="'+id+'"]';
+const ENTER_MS=820, EXIT_MS=720;
+const waitForFront = p=>p.waitForFunction(()=>{
+  const book=document.querySelector('.bc-book3d');
+  return book && new DOMMatrixReadOnly(getComputedStyle(book).transform).isIdentity;
+});
 const closed = async p=>{
   await p.locator('#bcInspectOverlay').waitFor({state:'detached'});
   assert.equal(await p.locator('.is-pulled,html.is-modal-open').count(),0);
@@ -77,7 +82,7 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   assert.ok(await english.evaluate(e=>e.scrollHeight<=e.clientHeight+1));
   assert.equal(await p.locator(spine('b1')+' .bc-spine-title').first().textContent(),'明朝那些事儿');
   await p.locator(spine('b1')).tap();
-  await p.waitForTimeout(700);
+  await waitForFront(p);
   await shot(p,'inspect');
   assert.match(await p.locator('.bc-progress').textContent(),/29%.*3\/13.*夏日/);
   const pose=()=>p.locator('.bc-book3d').evaluate(e=>e.style.transform);
@@ -95,6 +100,52 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   await shot(p,'details');
   await p.locator('#shelfAnnBtn').tap();
   await p.waitForFunction(()=>S.shelfAnnBookId==='b1');
+});
+
+test('明暗主题下书名直接印在书脊上，立体预览也没有白色书名签',async t=>{
+  const {p}=await box(t,{reduced:true});
+  const plain=p.locator('.bc-spine-wrap .style-plain').first();
+  await plain.waitFor();
+  assert.ok(await p.locator('.style-paper-cap').count());
+  async function checkTitles(selector) {
+    const titles=p.locator(selector+' .bc-spine-title-box');
+    assert.ok(await titles.count());
+    assert.deepEqual(await titles.evaluateAll(nodes=>nodes.filter(el=>{
+      const style=getComputedStyle(el);
+      return style.backgroundColor!=='rgba(0, 0, 0, 0)' || style.backgroundImage!=='none' ||
+        style.boxShadow!=='none' ||
+        getComputedStyle(el.querySelector('.bc-spine-title')).color!==getComputedStyle(el.closest('.bc-spine')).color;
+    }).map(el=>el.textContent.trim())),[]);
+  }
+  for(const theme of ['light','dark']) {
+    await p.evaluate(v=>document.documentElement.dataset.theme=v,theme);
+    await checkTitles('.bc-spine-wrap');
+    await plain.tap();
+    await checkTitles('.bc-3d-spine .style-plain');
+    await p.keyboard.press('Escape');
+    await closed(p);
+  }
+});
+
+test('未读、在读和读完时书脊外观一致，阅读进度保留在预览说明里',async t=>{
+  const {p}=await box(t,{reduced:true});
+  const book=p.locator(spine('b1'));
+  await book.waitFor();
+  const binding=await book.locator('.bc-spine').innerHTML();
+  for(const [pct,label] of [[0,'未读'],[57,'已读 57%'],[100,'已读完']]) {
+    await p.evaluate(progressPct=>{
+      Object.assign(S.shelf.find(b=>b.id==='b1'),{
+        progressPct,finished:progressPct===100,chapterIndex:progressPct?3:0
+      });
+      renderShelf();
+    },pct);
+    assert.equal(await book.locator('.bc-spine').innerHTML(),binding);
+    await book.tap();
+    assert.equal(await p.locator('.bc-3d-spine .bc-spine').innerHTML(),binding);
+    assert.ok((await p.locator('.bc-caption .bc-progress').textContent()).includes(label));
+    await p.keyboard.press('Escape');
+    await closed(p);
+  }
 });
 
 test('缓存打开预览，后台数据刷新后无空槽',async t=>{
@@ -136,7 +187,7 @@ test('转屏重新排版，窄屏传书可见',async t=>{
   const {p}=await box(t);
   await p.locator(spine('b0')).tap();
   await p.setViewportSize({width:844,height:390});
-  await p.waitForTimeout(850);
+  await waitForFront(p);
   for (const sel of ['.bc-caption','.bc-3d-stage','.bc-details']) {
     const b=await p.locator(sel).boundingBox();
     assert.ok(b.y>=0 && b.y+b.height<390 && b.x>=0 && b.x+b.width<844,JSON.stringify(b));
@@ -254,7 +305,7 @@ async function freezeBookcase(p) {
 // a translucent ancestor used to produce a visible flash at the end of the trip.
 async function bindingGeometry(unit) {
   return unit.evaluate(node=>{
-    const parts=[...node.querySelectorAll('.bc-spine,.bc-spine-title,.bc-spine-author,.bc-ribbon,.bc-spine-divider,.bc-spine-prog,.bc-finished-stamp')];
+    const parts=[...node.querySelectorAll('.bc-spine,.bc-spine-title,.bc-spine-author,.bc-spine-divider,.bc-colophon-dot')];
     let opacity=1;
     for(let el=node;el;el=el.parentElement) opacity*=Number(getComputedStyle(el).opacity);
     return {opacity,parts:parts.map(el=>{
@@ -274,7 +325,37 @@ function sameBinding(before,after) {
   }
 }
 
-test('抽书和回架全程共用原书脊，分卷、英文、倾斜和已读标识落位不跳动',async t=>{
+test('抽书和回架的转向分散在整个行程中，最后平缓落位',async t=>{
+  const {p}=await box(t);
+  const book=p.locator(spine('b1'));
+  await book.waitFor();
+  await freezeBookcase(p);
+  // The angle of the book's horizontal axis is independent of the changing scale.
+  const angle=()=>p.locator('.bc-book3d').evaluate(el=>{
+    const m=new DOMMatrixReadOnly(getComputedStyle(el).transform);
+    return Math.acos(Math.min(1,m.m11/Math.hypot(m.m11,m.m12,m.m13)))*180/Math.PI;
+  });
+  await book.evaluate(el=>el.click());
+  await p.clock.runFor(400);
+  const opening=await angle();
+  assert.ok(opening>55 && opening<75, 'opening '+opening);
+  await p.clock.runFor(160);
+  const turning=await angle();
+  assert.ok(turning>25 && turning<45, 'turning '+turning);
+  await p.clock.runFor(ENTER_MS-560+32);
+  assert.equal(await angle(),0);
+  await p.evaluate(()=>document.querySelector('.bc-close').click());
+  await p.clock.runFor(224);
+  const returning=await angle();
+  assert.ok(returning>25 && returning<45, 'returning '+returning);
+  await p.clock.runFor(208);
+  const settling=await angle();
+  assert.ok(settling>75 && settling<88, 'settling '+settling);
+  await p.clock.runFor(EXIT_MS-432+32);
+  await closed(p);
+});
+
+test('抽书和回架全程共用原书脊，分卷、英文、倾斜和装饰落位不跳动',async t=>{
   const {p}=await box(t);
   await p.locator(spine('b11')).waitFor();
   await freezeBookcase(p);
@@ -289,9 +370,9 @@ test('抽书和回架全程共用原书脊，分卷、英文、倾斜和已读�
     assert.equal(await book.locator('.bc-spine').count(),0);
     sameBinding(original,await bindingGeometry(unit));
     if(id==='b1')await shot(p,'lift');
-    await p.clock.runFor(650);
+    await p.clock.runFor(ENTER_MS+40);
     await p.evaluate(()=>document.querySelector('.bc-close').click());
-    await p.clock.runFor(400);
+    await p.clock.runFor(EXIT_MS-16);
     assert.ok(await inPreview());
     sameBinding(original,await bindingGeometry(unit));
     assert.equal(await p.locator('.bc-close').evaluate(el=>getComputedStyle(el).opacity),'0');
@@ -311,7 +392,7 @@ test('快速收回按原路退回，书脊不闪空也不重复',async t=>{
   const book=p.locator(spine('b0'));
   await book.waitFor();
   await freezeBookcase(p);
-  for (const delay of [0,80,280]) {
+  for (const delay of [0,80,280,600]) {
     await book.evaluate(el=>el.click());
     await p.clock.runFor(delay);
     await p.keyboard.press('Escape');
@@ -327,12 +408,12 @@ test('转屏后回架先定位新书槽，落位后不再换行',async t=>{
   await book.waitFor();
   await freezeBookcase(p);
   await book.evaluate(el=>el.click());
-  await p.clock.runFor(700);
+  await p.clock.runFor(ENTER_MS+40);
   await p.setViewportSize({width:844,height:390});
   await p.clock.runFor(100);
   await p.waitForTimeout(80);
   await p.evaluate(()=>document.querySelector('.bc-close').click());
-  await p.clock.runFor(400);
+  await p.clock.runFor(EXIT_MS-16);
   const landing=await bindingGeometry(p.locator('.bc-3d-spine .bc-spine-unit'));
   await p.clock.runFor(120);
   await closed(p);
@@ -379,7 +460,7 @@ test('暗色模式支持翻转，返回后恢复卡片视图偏好',async t=>{
   await p.waitForTimeout(350);
   await shot(p,'dark');
   await p.locator(spine('b0')).tap();
-  await p.waitForTimeout(700);
+  await waitForFront(p);
   const pose=()=>p.locator('.bc-book3d').evaluate(e=>e.style.transform);
   const front=await pose();
   await p.mouse.move(170,310);

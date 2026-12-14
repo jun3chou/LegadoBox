@@ -4499,24 +4499,6 @@ html[data-theme="dark"] .bc-ledge-top {
   user-select: none;
 }
 
-.bc-finished-stamp {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  position: relative;
-  color: var(--sp-accent);
-  box-shadow: 0 0 0 1.2px currentColor;
-  opacity: 0.85;
-  flex-shrink: 0;
-}
-.bc-finished-stamp::after {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
 .bc-colophon-dot {
   width: 3px;
   height: 3px;
@@ -4547,24 +4529,8 @@ html[data-theme="dark"] .bc-ledge-top {
   z-index: 2;
 }
 
-/* 2. Editorial-Band: slimmer warm parchment title cartouche (toned down in dark mode!) */
-.bc-spine.style-editorial-band .bc-spine-title-box {
-  background: rgba(246, 240, 229, 0.90);
-  color: #262019;
-  width: calc(100% - 7px);
-  margin: 5px 0 3px;
-  border-radius: 1.5px;
-  padding: 4px 0;
-  box-shadow: inset 0 0 0 1px rgba(60, 40, 20, 0.14), 0 1px 2px rgba(0, 0, 0, 0.16);
-}
-html[data-theme="dark"] .bc-spine.style-editorial-band .bc-spine-title-box {
-  background: rgba(224, 213, 194, 0.88);
-}
-.bc-spine.style-editorial-band .bc-spine-title {
-  color: #241e18;
-  font-weight: 700;
-}
-.bc-spine.style-editorial-band .bc-spine-band.top {
+/* 2. Plain binding with a single accent at the top. */
+.bc-spine.style-plain .bc-spine-band.top {
   top: 7px;
   border-top-color: var(--sp-accent);
   opacity: 0.52;
@@ -4597,40 +4563,6 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
 .bc-spine.style-paper-cap .bc-colophon-dot {
   background: var(--sp-bg);
   opacity: 0.72;
-}
-.bc-spine.style-paper-cap .bc-finished-stamp {
-  color: var(--sp-bg);
-}
-
-/* Delicate tucked silk bookmark inside top spine edge */
-.bc-ribbon {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 3px;
-  height: 11px;
-  background: linear-gradient(90deg, #7a191f, #a3232a 55%, #5f1216);
-  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.30);
-  z-index: 7;
-  pointer-events: none;
-}
-
-.bc-spine-prog {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 2.5px;
-  background: rgba(0, 0, 0, 0.22);
-  z-index: 7;
-}
-.bc-spine-prog > i {
-  display: block;
-  height: 100%;
-  background: var(--sp-accent);
-  opacity: 0.85;
 }
 
 .bookcase-stage.is-narrow .bc-row { padding: 20px 12px 0; }
