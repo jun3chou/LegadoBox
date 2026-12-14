@@ -646,6 +646,46 @@ public final class KindleBoxApi {
         return d;
     }
 
+    public enum TurnSetting { READ, ENABLE, DISABLE, TAP, KEY }
+
+    public static JSONObject turnSettings(String ip, int port, String token, String id, TurnSetting action)
+            throws IOException {
+        AuthCheckResult auth = checkAuth(ip, port, token);
+        if (!auth.reachable) throw new IOException("请连接 Kindle 所在 Wi-Fi");
+        if (id == null || id.isEmpty() || !id.equals(auth.deviceId))
+            throw new IOException("设备已变化，请重新选择 Kindle");
+        if (auth.requirePin && !auth.authenticated) throw new IOException("请先在主页验证设备");
+        boolean read = action == TurnSetting.READ;
+        HttpURLConnection conn = openConn("http://" + ip + ":" + port + "/api/device/ble-turn",
+                read ? "GET" : "POST", 1500, 2200, token);
+        try {
+            conn.setInstanceFollowRedirects(false);
+            boolean mode = action == TurnSetting.TAP || action == TurnSetting.KEY;
+            String field = mode ? "tapOnly" : "enabled";
+            boolean value = action == TurnSetting.ENABLE || action == TurnSetting.TAP;
+            if (!read) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json");
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(new JSONObject().put(field, value).toString().getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = conn.getResponseCode();
+            if (code == 404) throw new IOException("请升级 Kindle 端 LegadoBox");
+            if (code != 200) throw new IOException("设置失败 (" + code + ")");
+            JSONObject state = new JSONObject(readStream(conn.getInputStream()));
+            if (!state.getBoolean("supported")) throw new IOException("此功能仅支持 KT6");
+            state.getBoolean("enabled");
+            state.getBoolean("tapOnly");
+            if (!read && state.getBoolean(field) != value) throw new IOException("设置未生效");
+            return state;
+        } catch (org.json.JSONException e) {
+            throw new IOException("请升级 Kindle 端 LegadoBox", e);
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     public static AuthCheckResult checkAuth(String ip, int port, String clientToken) {
         return checkAuth(ip, port, clientToken, "", "");
     }
