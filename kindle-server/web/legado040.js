@@ -79,6 +79,7 @@ function onShelfGroupFilterSelect(val) {
 }
 
 function setShelfGroupFilter(gid) {
+  S.shelfPendingInspect = '';
   S.shelfGroupId = gid || '';
   S.shelfPage = 1;
   renderShelf();

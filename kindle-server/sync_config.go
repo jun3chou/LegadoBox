@@ -123,6 +123,7 @@ type TrustedClientView struct {
 
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
+	BLETurnEnabled      bool                     `json:"bleTurnEnabled,omitempty"`
 	RequirePin          *bool                    `json:"requirePin,omitempty"`
 	RunMode             string                   `json:"runMode,omitempty"`
 	LanSyncEnabled      bool                     `json:"lanSyncEnabled,omitempty"`

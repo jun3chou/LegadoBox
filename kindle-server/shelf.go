@@ -89,6 +89,8 @@ type ShelfBook struct {
 	SkipShelfRefresh bool     `json:"skipShelfRefresh,omitempty"`
 	CloudOnly        bool     `json:"cloudOnly,omitempty"`
 	RemoteFile       string   `json:"remoteFile,omitempty"`
+	WordCount        int64    `json:"wordCount,omitempty"`
+	FileSize         int64    `json:"fileSize,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
@@ -169,10 +171,10 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 			hash := sanitizeUploadFilename(strings.TrimPrefix(entry.BookURL, "local://"))
 			if hash != "" {
 				bDir := filepath.Join(booksDir, hash)
-				if findLocalShelfFile(bDir) != "" {
-					book.HasLocalFile = true
-				}
-				applyLocalBookMeta(bDir, prog, &book)
+				localPath, size := localShelfFileInfo(bDir)
+				book.HasLocalFile = localPath != ""
+				book.FileSize = size
+				applyLocalBookMeta(bDir, prog, &book, strings.ToLower(filepath.Ext(localPath)))
 			}
 		}
 
@@ -346,7 +348,7 @@ func resolveProgressPageIndex(prog rawProgressEntry) (int, bool) {
 	return parseLocalChapterIndex(prog.Chapter)
 }
 
-func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
+func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook, ext string) {
 	// 1. Fixed-layout / PDF / CBZ metadata (fixed.json, epub-fixed.json)
 	for _, fixedName := range []string{"fixed.json", "epub-fixed.json"} {
 		if fb, err := os.ReadFile(filepath.Join(bDir, fixedName)); err == nil {
@@ -371,6 +373,7 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
 		var meta rawEpubMeta
 		if json.Unmarshal(eb, &meta) == nil && len(meta.Chapters) > 0 {
 			book.ChapterTotal = len(meta.Chapters)
+			book.WordCount = estimateChapterWords(meta.Chapters, 0, true)
 			if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(meta.Chapters) {
 				book.ChapterIndex = idx + 1
 				book.ChapterTitle = strings.TrimSpace(meta.Chapters[idx].Title)
@@ -396,6 +399,11 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
 		if json.Unmarshal(ib, &idxMeta) == nil {
 			if len(idxMeta.Chapters) > 0 {
 				book.ChapterTotal = len(idxMeta.Chapters)
+				var txtSize int64
+				if ext == ".txt" {
+					txtSize = book.FileSize
+				}
+				book.WordCount = estimateChapterWords(idxMeta.Chapters, txtSize, ext == ".epub")
 				if idx, ok := parseLocalChapterIndex(prog.Chapter); ok && idx >= 0 && idx < len(idxMeta.Chapters) {
 					book.ChapterIndex = idx + 1
 					book.ChapterTitle = strings.TrimSpace(idxMeta.Chapters[idx].Title)
@@ -439,6 +447,13 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook) {
 			}
 		}
 	}
+
+	if book.WordCount == 0 && !book.PageMode && book.FileSize > 0 && ext == ".txt" {
+		book.WordCount = book.FileSize / 3
+		if book.WordCount < 1 {
+			book.WordCount = 1
+		}
+	}
 }
 
 var supportedLocalBookExts = []string{
@@ -448,22 +463,20 @@ var supportedLocalBookExts = []string{
 }
 
 func findLocalShelfFile(bookDir string) string {
-	for _, ext := range supportedLocalBookExts {
-		p := filepath.Join(bookDir, "original"+ext)
-		if fileExists(p) {
-			return p
+	p, _ := localShelfFileInfo(bookDir)
+	return p
+}
+
+func localShelfFileInfo(bookDir string) (string, int64) {
+	for _, base := range []string{"original", "book"} {
+		for _, ext := range supportedLocalBookExts {
+			p := filepath.Join(bookDir, base+ext)
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				return p, info.Size()
+			}
 		}
 	}
-	for _, ext := range supportedLocalBookExts {
-		p := filepath.Join(bookDir, "book"+ext)
-		if fileExists(p) {
-			return p
-		}
-	}
-	entries, err := os.ReadDir(bookDir)
-	if err != nil {
-		return ""
-	}
+	entries, _ := os.ReadDir(bookDir)
 	for _, ent := range entries {
 		if ent.IsDir() {
 			continue
@@ -471,11 +484,13 @@ func findLocalShelfFile(bookDir string) string {
 		lower := strings.ToLower(ent.Name())
 		for _, ext := range supportedLocalBookExts {
 			if strings.HasSuffix(lower, ext) {
-				return filepath.Join(bookDir, ent.Name())
+				if info, err := ent.Info(); err == nil {
+					return filepath.Join(bookDir, ent.Name()), info.Size()
+				}
 			}
 		}
 	}
-	return ""
+	return "", 0
 }
 
 func findShelfBookDownload(root, id string) (filePath, downloadName string, ok bool) {

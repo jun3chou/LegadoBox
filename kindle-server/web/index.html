@@ -185,6 +185,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </span>
           <span class="chip sm" id="legadoAutoStartBadge">-</span>
         </button>
+        <button id="bleTurnItem" class="popover-item" hidden style="display:none" onclick="toggleBLETurn()">
+          <span class="popover-item-l">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M6 6l12 12-6 4V2l6 4L6 18"/></svg>
+            <span>蓝牙翻页</span>
+          </span>
+          <span class="chip sm" id="bleTurnBadge">已关</span>
+        </button>
         <div class="popover-sep"></div>
         <button class="popover-item" onclick="confirmRestart()">
           <span class="popover-item-l">
@@ -448,6 +455,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <button type="button" onclick="switchShelfMode('notes', 1)">笔记<span class="seg-cnt" id="notesTabCount">0</span></button>
             </div>
             <div class="shelf-head-actions">
+              <button type="button" class="mini-btn" id="shelfViewToggleBtn" title="切换拟物书柜" aria-pressed="false" onclick="toggleShelfViewMode()">
+                <svg class="ic ic-sm" id="shelfViewToggleIcon" viewBox="0 0 24 24"></svg>
+              </button>
               <div class="rel-wrap" id="shelfMoreWrap">
                 <button type="button" class="mini-btn" id="shelfHeadMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfHeadMoreMenu(event)">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></svg>
@@ -537,6 +547,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <div class="import-summary" id="bookImportSummary" style="display:none"></div>
 
           <div class="shelf-grid" id="shelfGrid"></div>
+          <div class="bookcase-stage" id="shelfBookcase" style="display:none"></div>
           <div class="pager" id="shelfPager" style="display:none">
             <div class="csel is-sm align-left drop-up" id="shelfPageSize">
               <button type="button" class="csel-btn" id="shelfPageSizeBtn" title="每页显示本数" onclick="toggleCSelect('shelfPageSize', event)">
@@ -2866,6 +2877,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
+<script src="/assets/bookcase.js"></script>
 <script src="/assets/app.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>

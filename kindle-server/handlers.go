@@ -193,6 +193,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/device/light", a.requireAuth(a.handleDeviceLight))
 	mux.HandleFunc("/api/device/refresh", a.requireAuth(a.handleDeviceRefresh))
 	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
+	mux.HandleFunc("/api/device/ble-turn", a.requireAuth(a.handleBLETurn))
 	mux.HandleFunc("/api/device/turn-page", a.requireAuth(a.handleDeviceTurnPage))
 	mux.HandleFunc("/api/battery/history", a.requireAuth(a.handleBatteryHistory))
 	mux.HandleFunc("/api/wallpapers", a.requireAuth(a.handleWallpapers))
@@ -254,7 +255,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "legado040.js", "dictionary.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "legado040.js", "dictionary.js", "bookcase.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -301,7 +302,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "legado040.js", "dictionary.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "legado040.js", "dictionary.js", "bookcase.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"

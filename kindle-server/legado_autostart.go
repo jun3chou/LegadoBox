@@ -215,6 +215,7 @@ func (a *App) handleLegadoAutoStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
 			"enabled":    cfg.AutoStartWithLegado,
+			"bleTurn":    a.bleStatus(),
 			"installed":  installed,
 			"hookActive": isLegadoAutoStartHookActive(a.root),
 		})
