@@ -1,0 +1,52 @@
+name: CI LegadoBox (Web)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'kindle-server/**'
+      - 'tests/web/**'
+      - '.github/workflows/ci-web.yml'
+  pull_request:
+    paths:
+      - 'kindle-server/**'
+      - 'tests/web/**'
+      - '.github/workflows/ci-web.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-interactions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache-dependency-path: kindle-server/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: tests/web/package-lock.json
+      - name: Check browser scripts
+        run: |
+          for script in kindle-server/web/*.js tests/web/*.mjs; do
+            node --check "$script"
+          done
+      - name: Install test dependencies
+        working-directory: tests/web
+        run: |
+          npm ci --ignore-scripts
+          npm run install-browser -- --with-deps
+      - name: Run touch interactions against the embedded UI
+        run: npm --prefix tests/web test
