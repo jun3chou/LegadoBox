@@ -18,6 +18,7 @@ from pathlib import Path
 
 DEFAULT_REPO = "legadobox-jun3chou/legado-kindle"
 DEFAULT_BRANCH = "main"
+DEFAULT_DOWNLOADS_DIR = Path.home() / "Downloads"
 USER_AGENT = "LegadoBox-Legado-Uploader/1.0"
 SEMVER_RE = re.compile(r"v?(\d+\.\d+(?:\.\d+){0,2})")
 
@@ -26,6 +27,14 @@ def clean_version(raw: str) -> str:
     s = raw.strip().lstrip("vV")
     m = re.fullmatch(r"\d+\.\d+(?:\.\d+){0,2}", s)
     return s if m else ""
+
+
+def version_tuple(ver: str) -> tuple[int, ...]:
+    """Convert dotted version string into a 4-part integer tuple for comparison."""
+    parts = [int(p) for p in ver.split(".") if p.isdigit()]
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts[:4])
 
 
 def extract_version_from_zip_obj(zf: zipfile.ZipFile, depth: int = 0) -> str:
@@ -187,7 +196,7 @@ def resolve_token(repo_root: Path, script_dir: Path) -> str:
     return tok
 
 
-def cnb_req_json(method: str, url: str, token: str, payload: dict | None = None) -> dict:
+def cnb_req_json(method: str, url: str, token: str, payload: dict | None = None) -> dict | list:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {
         "Authorization": f"Bearer {token}",
@@ -200,6 +209,71 @@ def cnb_req_json(method: str, url: str, token: str, payload: dict | None = None)
     with urllib.request.urlopen(req, timeout=30) as resp:
         raw = resp.read()
         return json.loads(raw.decode("utf-8")) if raw else {}
+
+
+def fetch_remote_latest_version(api_base: str, token: str) -> str:
+    """Query CNB releases and return the highest non-draft version (without leading 'v')."""
+    try:
+        data = cnb_req_json("GET", f"{api_base}?page=1&page_size=20", token)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return ""
+        raise
+
+    items = data if isinstance(data, list) else data.get("releases", [])
+    if not isinstance(items, list):
+        return ""
+
+    best_ver = ""
+    for item in items:
+        if not isinstance(item, dict) or item.get("draft"):
+            continue
+        ver = clean_version(str(item.get("tag_name") or ""))
+        if ver and (not best_ver or version_tuple(ver) > version_tuple(best_ver)):
+            best_ver = ver
+    return best_ver
+
+
+def find_newer_download_zip(downloads_dir: Path, remote_ver: str) -> tuple[Path | None, str, str]:
+    """Find the highest-version kindle-legado-*.zip in downloads_dir newer than remote_ver."""
+    if not downloads_dir.is_dir():
+        return None, "", ""
+
+    local_max_ver = ""
+    best_path: Path | None = None
+    best_ver = ""
+    best_key: tuple[tuple[int, ...], float] | None = None
+
+    for entry in sorted(downloads_dir.iterdir()):
+        if not entry.is_file():
+            continue
+        low_name = entry.name.lower()
+        if not (low_name.startswith("kindle-legado") and low_name.endswith(".zip")):
+            continue
+        try:
+            ver = detect_version(entry)
+        except (RuntimeError, OSError, zipfile.BadZipFile) as exc:
+            print(f"警告: 跳过无效压缩包 {entry.name}: {exc}", file=sys.stderr)
+            continue
+        if not ver:
+            continue
+
+        ver_key = version_tuple(ver)
+        if not local_max_ver or ver_key > version_tuple(local_max_ver):
+            local_max_ver = ver
+
+        if not remote_ver or ver_key > version_tuple(remote_ver):
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            cand_key = (ver_key, mtime)
+            if best_key is None or cand_key > best_key:
+                best_key = cand_key
+                best_path = entry
+                best_ver = ver
+
+    return best_path, best_ver, local_max_ver
 
 
 def upload_asset(api_base: str, rel_id: str, token: str, asset_name: str, data: bytes) -> None:
@@ -244,24 +318,71 @@ def main() -> int:
     parser.add_argument("--notes", default=None, help="Release 更新说明")
     parser.add_argument("--repo", default=DEFAULT_REPO, help=f"CNB 仓库（默认 {DEFAULT_REPO}）")
     parser.add_argument("--branch", default=DEFAULT_BRANCH, help=f"Tag 目标分支（默认 {DEFAULT_BRANCH}）")
+    parser.add_argument(
+        "--downloads-dir",
+        default=str(DEFAULT_DOWNLOADS_DIR),
+        help=f"自动查找高版本安装包的下载目录（默认 {DEFAULT_DOWNLOADS_DIR}）",
+    )
     args = parser.parse_args()
-
-    raw_path = args.zip_path.strip()
-    if not raw_path:
-        raw_path = input("请将 kindle-legado-*.zip 拖到此窗口后回车: ").strip()
-    cleaned_path = raw_path.strip('"').strip("'").strip()
-    if not cleaned_path:
-        print("错误: 未选择安装包文件。", file=sys.stderr)
-        return 1
-    zip_path = Path(cleaned_path).expanduser().resolve()
-    if not zip_path.is_file():
-        print(f"错误: 找不到文件 {zip_path}", file=sys.stderr)
-        return 1
 
     script_dir = Path(__file__).resolve().parent
     repo_root = script_dir.parent
+    api_base = f"https://api.cnb.cool/{args.repo}/-/releases"
 
-    ver = clean_version(args.version) if args.version else detect_version(zip_path)
+    token: str | None = None
+    zip_path: Path | None = None
+    detected_ver = ""
+    raw_path = args.zip_path.strip()
+
+    if not raw_path:
+        token = resolve_token(repo_root, script_dir)
+        remote_ver = ""
+        remote_ok = False
+        try:
+            remote_ver = fetch_remote_latest_version(api_base, token)
+            remote_ok = True
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            print(f"警告: 查询远端最新版本失败，改为手动选择文件: {exc}")
+
+        if remote_ok:
+            if remote_ver:
+                print(f"远端最新版本: v{remote_ver}")
+            else:
+                print("远端暂无 Release 记录")
+
+            downloads_dir = Path(args.downloads_dir).expanduser()
+            best_path, best_ver, local_max_ver = find_newer_download_zip(downloads_dir, remote_ver)
+            if best_path is not None:
+                if remote_ver:
+                    print(f"在下载目录找到高版本: {best_path.name} (v{best_ver} > v{remote_ver})，继续运行…")
+                else:
+                    print(f"在下载目录找到安装包: {best_path.name} (v{best_ver})，继续运行…")
+                zip_path = best_path
+                detected_ver = best_ver
+            else:
+                if remote_ver:
+                    local_desc = f"当前最高为 v{local_max_ver}" if local_max_ver else "未找到有效安装包"
+                    print(f"下载目录 {downloads_dir} 中未找到高于 v{remote_ver} 的 kindle-legado-*.zip（{local_desc}）。")
+                else:
+                    print(f"下载目录 {downloads_dir} 中未找到可用的 kindle-legado-*.zip。")
+                raw_path = input("请将 kindle-legado-*.zip 拖到此窗口后回车（直接回车退出）: ").strip()
+                if not raw_path:
+                    print("未选择安装包，已退出。")
+                    return 0
+        else:
+            raw_path = input("请将 kindle-legado-*.zip 拖到此窗口后回车: ").strip()
+
+    if zip_path is None:
+        cleaned_path = raw_path.strip('"').strip("'").strip()
+        if not cleaned_path:
+            print("错误: 未选择安装包文件。", file=sys.stderr)
+            return 1
+        zip_path = Path(cleaned_path).expanduser().resolve()
+        if not zip_path.is_file():
+            print(f"错误: 找不到文件 {zip_path}", file=sys.stderr)
+            return 1
+
+    ver = clean_version(args.version) if args.version else (detected_ver or detect_version(zip_path))
     if not ver:
         raw_ver = input("未能自动识别包内版本号，请手动输入（如 0.6.1）: ").strip()
         ver = clean_version(raw_ver)
@@ -288,13 +409,13 @@ def main() -> int:
             note_in = input("可选更新说明（直接回车跳过）: ").strip()
             body = note_in if note_in else f"开源阅读 {tag}"
 
-    token = resolve_token(repo_root, script_dir)
+    if token is None:
+        token = resolve_token(repo_root, script_dir)
     zip_bytes = zip_path.read_bytes()
     sha256_hex = hashlib.sha256(zip_bytes).hexdigest()
     sha_bytes = f"{sha256_hex}  {zip_path.name}\n".encode("utf-8")
     print(f"SHA-256: {sha256_hex}")
 
-    api_base = f"https://api.cnb.cool/{args.repo}/-/releases"
     rel_id = None
     try:
         rel = cnb_req_json("GET", f"{api_base}/tags/{tag}", token)
