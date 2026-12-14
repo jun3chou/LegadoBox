@@ -4589,7 +4589,9 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
 .bc-inspect-overlay[open] {
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  /* Leave room for the lowest corner when a thick book is tilted. */
+  row-gap: 48px;
+  column-gap: 32px;
   justify-content: center;
   align-items: center;
 }
@@ -4688,7 +4690,7 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-front {
-  border-radius: 2px 5px 5px 2px;
+  border-radius: 2px;
   overflow: hidden;
   box-shadow:
     inset 7px 0 14px rgba(0, 0, 0, 0.18),
@@ -4802,7 +4804,7 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-back {
-  border-radius: 5px 2px 2px 5px;
+  border-radius: 2px;
   overflow: hidden;
   padding: 20px;
   box-shadow:
@@ -4821,15 +4823,26 @@ html[data-theme="dark"] .bc-scrim {
   align-items: flex-end;
   justify-content: flex-end;
   padding: 12px;
-  gap: 8px;
   z-index: 2;
 }
 
-.bc-3d-back-mark {
-  font-size: 9px;
-  letter-spacing: 0.24em;
-  opacity: 0.48;
-  font-weight: 600;
+.bc-3d-lining {
+  inset: 0;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(255, 245, 220, 0.14), inset 0 0 7px rgba(0, 0, 0, 0.5);
+}
+
+.bc-3d-edge.is-top,
+.bc-3d-edge.is-bottom {
+  left: 0;
+  width: 100%;
+  background-image: linear-gradient(rgba(255, 250, 235, 0.2), rgba(0, 0, 0, 0.14));
+}
+
+.bc-3d-edge.is-fore {
+  top: 0;
+  height: 100%;
+  background-image: linear-gradient(90deg, rgba(255, 250, 235, 0.15), rgba(0, 0, 0, 0.24));
 }
 
 .bc-3d-back-barcode {
@@ -4857,6 +4870,9 @@ html[data-theme="dark"] .bc-scrim {
 /* Keep the face unclipped for hit testing at 90°. Only its inner binding clips. */
 .bc-3d-spine { overflow: visible; }
 .bc-3d-spine .bc-spine-unit { pointer-events: none; }
+/* Bound the raised spine's shadow so the lining cannot overlap it in 3D.
+   Restore the full lip and shadow for the shelf handoff. */
+.bc-book3d.is-lifted .bc-spine-unit { overflow: hidden; }
 .bc-3d-spine .bc-3d-sheen, .bc-3d-spine .bc-3d-shade {
   border-radius: 3px 3px 1px 1px;
 }

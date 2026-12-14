@@ -158,26 +158,6 @@
     return Array.from(surname).length <= 4 && !/^[A-Za-z.]+$/.test(surname) ? surname : '';
   }
 
-  function bcFormatLengthLabel(b) {
-    const wc = Number(b.wordCount || 0);
-    if (wc > 0) {
-      if (wc >= 10000) {
-        const w = wc / 10000;
-        const txt = w >= 10 ? String(Math.round(w)) : (Math.round(w * 10) / 10).toString();
-        return `约 ${txt} 万字`;
-      }
-      if (wc >= 1000) {
-        return `约 ${(Math.round(wc / 100) / 10).toString()} 千字`;
-      }
-      return `约 ${Math.round(wc)} 字`;
-    }
-    const total = Number(b.chapterTotal || 0);
-    if (total > 0) {
-      return b.pageMode ? `共 ${total} 页` : `共 ${total} 章`;
-    }
-    return '';
-  }
-
   // Choose the base binding before applying the row's spacing rule.
   function bcBaseBindingStyle(b) {
     const h = bcHash('style:' + (b.id || b.name)) % 100;
@@ -563,9 +543,7 @@
       const ctx = _bcActive;
       ctx.pendingList = list;
       ctx.book = current;
-      ctx.caption.querySelector('.bc-cap-title').textContent = ctx.book.name;
-      ctx.caption.querySelector('.bc-cap-sub').textContent = bcBookSubtitle(ctx.book);
-      ctx.caption.querySelector('.bc-progress').textContent = bcProgressLabel(ctx.book);
+      bcUpdateCaption(ctx);
       bcLayoutPreview(ctx);
       return false;
     }
@@ -639,9 +617,22 @@
     const half = depth / 2;
     const overhangV = 5;
     const overhangH = 5;
-    const pageDepth = Math.max(18, depth - 5);
+    const boardDepth = 2.5;
+    const pageDepth = depth - 2 * boardDepth;
     const pageH = coverH - overhangV * 2;
-    const pageW = coverW - overhangH - 2;
+    const pageW = coverW - overhangH;
+    // The far board shows its lining and three exposed edges. The outer artwork
+    // stays single-sided so neither the title nor the barcode appears mirrored.
+    function boardFaces(side) {
+      const z = side * (half - boardDepth / 2);
+      const liningZ = side * pageDepth / 2;
+      const edge = `background-color:${pal.bg2};transform:translateZ(${z}px)`;
+      return `
+        <span class="bc-3d-face bc-3d-lining" data-side="1" style="background-color:${pal.bg};transform:translateZ(${liningZ}px) rotateY(${side > 0 ? 180 : 0}deg)"></span>
+        <span class="bc-3d-face bc-3d-edge is-top" data-side="1" style="top:${-boardDepth / 2}px;height:${boardDepth}px;${edge} rotateX(90deg)"></span>
+        <span class="bc-3d-face bc-3d-edge is-bottom" data-side="1" style="bottom:${-boardDepth / 2}px;height:${boardDepth}px;${edge} rotateX(-90deg)"></span>
+        <span class="bc-3d-face bc-3d-edge is-fore" data-side="1" style="right:${-boardDepth / 2}px;width:${boardDepth}px;${edge} rotateY(90deg)"></span>`;
+    }
     const cleanTitle = bcCleanSpineTitle(b.name);
     const image = b.hasCover && b.coverFile
       ? `<img class="bc-3d-cover-img" src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" alt="" draggable="false">`
@@ -667,13 +658,14 @@
         <span class="bc-3d-grain"></span>
         <span class="bc-3d-groove is-right"></span>
         <div class="bc-3d-back-frame" style="border-color:${pal.accent}2e">
-          <div class="bc-3d-back-mark" style="color:${pal.accent}">LEGADO</div>
           <div class="bc-3d-back-barcode" aria-hidden="true"></div>
         </div>
         <span class="bc-3d-sheen" data-face="back"></span>
         <span class="bc-3d-shade" data-face="back"></span>
       </div>
 
+      ${boardFaces(1)}
+      ${boardFaces(-1)}
       <div class="bc-3d-face bc-3d-spine" style="width:${spineW}px;height:${spineH}px;left:${(coverW - spineW) / 2}px;top:${(coverH - spineH) / 2}px;transform:rotateY(-90deg) translateZ(${coverW / 2}px) scale(${zoom})">
         <span class="bc-3d-sheen" data-face="spine"></span>
         <span class="bc-3d-shade" data-face="spine"></span>
@@ -684,11 +676,11 @@
         <span class="bc-3d-shade" data-face="pages"></span>
       </div>
 
-      <div class="bc-3d-face bc-3d-top" data-side="1" style="width:${pageW}px;height:${pageDepth}px;left:2px;top:${overhangV - pageDepth / 2}px;transform:rotateX(90deg)">
+      <div class="bc-3d-face bc-3d-top" data-side="1" style="width:${pageW}px;height:${pageDepth}px;left:0;top:${overhangV - pageDepth / 2}px;transform:rotateX(90deg)">
         <span class="bc-3d-headband is-top" style="--hb-col:${pal.accent}"></span>
       </div>
 
-      <div class="bc-3d-face bc-3d-bottom" data-side="1" style="width:${pageW}px;height:${pageDepth}px;left:2px;top:${coverH - overhangV - pageDepth / 2}px;transform:rotateX(-90deg)">
+      <div class="bc-3d-face bc-3d-bottom" data-side="1" style="width:${pageW}px;height:${pageDepth}px;left:0;top:${coverH - overhangV - pageDepth / 2}px;transform:rotateX(-90deg)">
         <span class="bc-3d-headband is-bottom" style="--hb-col:${pal.accent}"></span>
       </div>
     `;
@@ -719,6 +711,7 @@
     bookEl.querySelector('.bc-3d-spine').prepend(unit);
     ctx.spineWrapEl = wrap;
     ctx.slot = wrap.querySelector('.bc-slot-gap');
+    ctx.sideOpacity = null;
     ctx.spineUnitEl = unit;
     ctx.lip = unit.querySelector('.bc-top-lip');
     ctx.rotZ0 = wrap.classList.contains('is-tilted') ? -7.5 : 0;
@@ -756,8 +749,11 @@
 
     // Occlude non-spine 3D faces smoothly inside the shelf gap so they never snap off
     const sOp = sideOpacity.toFixed(3);
-    for (let i = 0; i < ctx.sideFaces.length; i++) {
-      ctx.sideFaces[i].style.opacity = sOp;
+    if (sOp !== ctx.sideOpacity) {
+      ctx.sideOpacity = sOp;
+      ctx.bookEl.classList.toggle('is-lifted', sOp === '1.000');
+      for (const face of ctx.sideFaces) face.style.opacity = sOp;
+      ctx.slot.style.opacity = sOp;
     }
 
     // Dissolve 3D directional shade & sheen into static shelf lighting as book enters slot
@@ -788,7 +784,6 @@
     }
 
     ctx.scrim.style.opacity = ctx.closeButton.style.opacity = scrimAlpha.toFixed(3);
-    ctx.slot.style.opacity = sOp;
 
     const cosY = Math.abs(Math.cos(yaw * Math.PI / 180));
     const shadowScaleX = (0.48 + 0.52 * cosY) * (0.55 + 0.45 * shadowAlpha);
@@ -984,7 +979,7 @@
     const height = ctx.overlay.clientHeight;
     const side = width > 480 && width > height * 1.18;
     ctx.overlay.classList.toggle('is-wide', side);
-    const h = height - (side ? 60 : ctx.caption.offsetHeight + 104);
+    const h = height - (side ? 60 : ctx.caption.offsetHeight + 120);
     const scale = Math.min(1, Math.max(36, h) / ctx.coverH, width * (side ? 0.38 : 0.68) / ctx.coverW);
     ctx.stage.style.transform = `scale(${scale})`;
     ctx.holder.style.width = `${ctx.coverW * scale}px`;
@@ -992,23 +987,11 @@
     bcRefreshAnchorMetrics(ctx);
   }
 
-  function bcBookSubtitle(book) {
-    const length = (book.wordCount || !book.chapterIndex) ? bcFormatLengthLabel(book) : '';
-    return [String(book.author || '').trim(), length].filter(Boolean).join(' · ');
-  }
-
-  function bcProgressLabel(book) {
-    const parts = [];
-    if (book.cloudOnly) parts.push('云端');
-    if (book.finished) parts.push('已读完');
-    else if (book.progressPct > 0) parts.push(`已读 ${Math.min(100, book.progressPct)}%`);
-    else if (!book.chapterIndex) parts.push('未读');
-    if (book.chapterIndex > 0) {
-      const count = book.chapterTotal > 0 ? `/${book.chapterTotal}` : '';
-      parts.push(`第 ${book.chapterIndex}${count} ${book.pageMode ? '页' : '章'}`);
-    }
-    if (book.chapterTitle) parts.push(book.chapterTitle);
-    return parts.join(' · ');
+  function bcUpdateCaption({ book, caption }) {
+    const started = book.progressPct > 0 || book.chapterIndex > 0 || book.context?.trim();
+    caption.querySelector('.bc-cap-title').textContent = book.name;
+    caption.querySelector('.bc-cap-sub').textContent = (book.author || '').trim();
+    caption.querySelector('.bc-progress').textContent = book.finished ? '读完' : started ? '在读' : '未读';
   }
 
   function bcReducedMotion() {
@@ -1040,7 +1023,6 @@
     const vw = window.innerWidth;
     const coverW = Math.min(192, Math.max(148, Math.round(vw * 0.50)));
     const coverH = Math.round(coverW * 1.38);
-    const subText = bcBookSubtitle(book);
     const overlay = document.createElement('dialog');
     overlay.id = 'bcInspectOverlay';
     overlay.className = 'bc-inspect-overlay';
@@ -1057,9 +1039,9 @@
         </div>
       </div>
       <div class="bc-caption">
-        <div class="bc-cap-title">${bcEscape(book.name)}</div>
-        <div class="bc-cap-sub">${bcEscape(subText)}</div>
-        <div class="bc-progress">${bcEscape(bcProgressLabel(book))}</div>
+        <div class="bc-cap-title"></div>
+        <div class="bc-cap-sub"></div>
+        <div class="bc-progress"></div>
         <button type="button" class="bc-details">查看详情</button>
       </div>
     `;
@@ -1130,6 +1112,7 @@
       rafId: 0,
     };
 
+    bcUpdateCaption(ctx);
     bcBindSpine(ctx, spineWrapEl, spineUnitEl);
     _bcActive = ctx;
     bcLayoutPreview(ctx);

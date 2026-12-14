@@ -84,7 +84,7 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   await p.locator(spine('b1')).tap();
   await waitForFront(p);
   await shot(p,'inspect');
-  assert.match(await p.locator('.bc-progress').textContent(),/29%.*3\/13.*夏日/);
+  assert.deepEqual(await p.locator('.bc-caption > *').allTextContents(),[titles[1],authors[1],'在读','查看详情']);
   const pose=()=>p.locator('.bc-book3d').evaluate(e=>e.style.transform);
   const front=await pose();
   await p.waitForTimeout(350);
@@ -95,6 +95,7 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   await closed(p);
   await p.locator('#shelfMezz').waitFor();
   assert.equal(await p.locator('.mezz-title').textContent(),titles[1]);
+  assert.match(await p.locator('.mezz-prog-meta').textContent(),/29%.*3\/13.*夏日/);
   assert.ok(await p.locator('#shelfAnnBtn').isVisible());
   await p.waitForTimeout(400);
   await shot(p,'details');
@@ -127,22 +128,28 @@ test('明暗主题下书名直接印在书脊上，立体预览也没有白色�
   }
 });
 
-test('未读、在读和读完时书脊外观一致，阅读进度保留在预览说明里',async t=>{
+test('书脊外观与进度无关，预览只显示书名、作者、阅读状态和详情按钮',async t=>{
   const {p}=await box(t,{reduced:true});
   const book=p.locator(spine('b1'));
   await book.waitFor();
   const binding=await book.locator('.bc-spine').innerHTML();
-  for(const [pct,label] of [[0,'未读'],[57,'已读 57%'],[100,'已读完']]) {
-    await p.evaluate(progressPct=>{
+  for(const [progress,label] of [
+    [{cloudOnly:true},'未读'],
+    [{progressPct:16,chapterIndex:27,chapterTotal:116},'在读'],
+    [{pageMode:true,chapterIndex:1,chapterTotal:350},'在读'],
+    [{context:'上次阅读位置'},'在读'],
+    [{finished:true,progressPct:100},'读完']
+  ]) {
+    await p.evaluate(fields=>{
       Object.assign(S.shelf.find(b=>b.id==='b1'),{
-        progressPct,finished:progressPct===100,chapterIndex:progressPct?3:0
-      });
+        progressPct:0,finished:false,chapterIndex:0,pageMode:false,cloudOnly:false,context:''
+      },fields);
       renderShelf();
-    },pct);
+    },progress);
     assert.equal(await book.locator('.bc-spine').innerHTML(),binding);
     await book.tap();
     assert.equal(await p.locator('.bc-3d-spine .bc-spine').innerHTML(),binding);
-    assert.ok((await p.locator('.bc-caption .bc-progress').textContent()).includes(label));
+    assert.deepEqual(await p.locator('.bc-caption > *').allTextContents(),[titles[1],authors[1],label,'查看详情']);
     await p.keyboard.press('Escape');
     await closed(p);
   }
@@ -152,11 +159,13 @@ test('缓存打开预览，后台数据刷新后无空槽',async t=>{
   const {p,state}=await box(t);
   await p.waitForFunction(()=>readUiSnapshot()?.shelf?.items?.length===60);
   state.delay=1200;
+  Object.assign(state.items[1],{author:'',finished:true,progressPct:100});
   await p.reload();
   await p.locator(spine('b1')).tap();
   assert.equal(await p.evaluate(()=>S.shelf.length),60);
+  assert.equal(await p.locator('.bc-progress').textContent(),'在读');
   await p.waitForFunction(()=>S.shelf.length===120);
-  assert.match(await p.locator('.bc-progress').textContent(),/夏日/);
+  assert.deepEqual(await p.locator('.bc-caption > :visible').allTextContents(),[titles[1],'读完','查看详情']);
   await p.locator('.bc-close').tap();
   await closed(p);
   assert.equal(await p.locator(spine('b1')+' .bc-spine-unit').evaluate(el=>getComputedStyle(el).opacity),'1');
@@ -288,12 +297,50 @@ for (const covers of [false,true]) {
       });
       assert.ok(result.width>result.natural*0.85,face+' projected width '+result.width);
       assert.ok(result.hit,face+' must face the viewer');
+      if (face==='back') {
+        assert.ok(await p.locator('.bc-3d-back-barcode').isVisible());
+        assert.equal((await p.locator('.bc-3d-back').textContent()).trim(),'');
+      }
       if (!covers) await shot(p,'rotation-'+face);
     }
     await p.keyboard.press('Escape');
     await closed(p);
   });
 }
+
+test('从封面和封底斜看，远侧封皮的上下沿和外沿均能遮住书页外的空隙',async t=>{
+  const {p}=await box(t,{reduced:true});
+  await p.locator(spine('b4')).tap();
+  const book=p.locator('.bc-book3d');
+  const {y,height}=await p.locator('.bc-3d-stage').boundingBox();
+  const cy=y+height/2;
+  // Drag between the four views, then project points just inside the far board.
+  for(const [dx,dy,side,vertical] of [[-125,54,-1,-1],[0,-108,-1,1],[-125,0,1,1],[0,108,1,-1]]) {
+    await p.mouse.move(230,cy);
+    await p.mouse.down();
+    await p.mouse.move(230+dx,cy+dy,{steps:6});
+    await p.mouse.up();
+    const hits=await book.evaluate(async (el,[side,vertical])=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const stage=el.parentElement;
+      const rect=stage.getBoundingClientRect();
+      const distance=parseFloat(getComputedStyle(stage).perspective);
+      const pose=new DOMMatrixReadOnly(getComputedStyle(el).transform);
+      const innerZ=side*parseFloat(getComputedStyle(el.querySelector('.bc-3d-pages')).width)/2;
+      function faceAt(x,y) {
+        const v=pose.transformPoint(new DOMPoint(x,y,innerZ));
+        const scale=distance/(distance-v.z);
+        return document.elementFromPoint(rect.x+rect.width/2+v.x*scale,rect.y+rect.height/2+v.y*scale)
+          ?.closest('.bc-3d-face')?.className;
+      }
+      return [faceAt(0,vertical*(el.offsetHeight/2-2)),faceAt(el.offsetWidth/2-2,0)];
+    },[side,vertical]);
+    for(const hit of hits) assert.match(hit||'',/bc-3d-lining/,JSON.stringify({side,vertical,hits}));
+    const bottom=await book.locator('.bc-3d-face').evaluateAll(faces=>Math.max(...faces.map(el=>el.getBoundingClientRect().bottom)));
+    assert.ok((await p.locator('.bc-cap-title').boundingBox()).y-bottom>8,'book overlaps the title');
+    await shot(p,'board-'+(side<0?'front':'back')+'-'+(vertical<0?'top':'bottom'));
+  }
+});
 
 async function freezeBookcase(p) {
   const start=new Date('2026-01-01T00:00:00Z');
