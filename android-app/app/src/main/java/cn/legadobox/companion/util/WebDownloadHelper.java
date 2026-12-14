@@ -1,5 +1,6 @@
 package cn.legadobox.companion.util;
 
+import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
@@ -158,7 +159,7 @@ public final class WebDownloadHelper {
         if (isBase64) {
             decoded = Base64.getMimeDecoder().decode(payload);
         } else {
-            String text = URLDecoder.decode(payload, StandardCharsets.UTF_8);
+            String text = decodeUtf8(payload);
             decoded = text.getBytes(StandardCharsets.UTF_8);
         }
         if (decoded.length == 0) {
@@ -178,11 +179,20 @@ public final class WebDownloadHelper {
         return cleaned;
     }
 
+    private static String decodeUtf8(String raw) {
+        try {
+            // The Charset overload requires Android 13. UTF-8 is available on every supported API.
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8.name());
+        } catch (UnsupportedEncodingException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
     private static String urlDecodeQuiet(String raw) {
         if (raw == null) return "";
         try {
-            return URLDecoder.decode(raw.trim(), StandardCharsets.UTF_8);
-        } catch (Exception ignored) {
+            return decodeUtf8(raw.trim());
+        } catch (IllegalArgumentException ignored) {
             return raw.trim();
         }
     }

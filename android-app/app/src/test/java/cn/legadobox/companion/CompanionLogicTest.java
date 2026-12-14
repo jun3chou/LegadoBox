@@ -765,6 +765,16 @@ public class CompanionLogicTest {
     }
 
     @Test
+    public void testPercentEncodedDownloadOnOlderAndroid() {
+        DecodedDataUrl text = WebDownloadHelper.decodeDataUrl("data:text/plain,%E4%B8%AD%E6%96%87%20%2B%0A");
+        assertEquals("中文 +\n", new String(text.bytes, StandardCharsets.UTF_8));
+        assertEquals("中文.txt", WebDownloadHelper.extractFileName(
+                "https://example.test/%E4%B8%AD%E6%96%87.txt", "", "text/plain"));
+        assertEquals("bad%ZZ.txt", WebDownloadHelper.extractFileName(
+                "https://example.test/bad%ZZ.txt", "", "text/plain"));
+    }
+
+    @Test
     public void testWebDownloadHelperExtractsNamesAndDecodesDataUrls() {
         assertEquals(
                 "kindle-screenshot-20261211.png",
