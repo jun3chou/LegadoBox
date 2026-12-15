@@ -936,6 +936,9 @@ document.addEventListener('click', (e) => {
 const _openModals = new Set();
 let _modalTouchStartY = 0;
 function syncModalScrollLock() {
+  // CSS hides the bars during a preview or prompt. Clear their open state
+  // too, so closing the overlay cannot bring them back.
+  if (_openModals.size && S.bookcaseSession) showBookcaseTools(false);
   document.documentElement.classList.toggle('is-modal-open', _openModals.size > 0);
 }
 function openModal(id) {

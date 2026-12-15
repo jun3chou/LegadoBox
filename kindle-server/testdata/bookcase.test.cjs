@@ -90,6 +90,21 @@ const closed = async p=>{
   assert.equal(await p.locator('.is-pulled,html.is-modal-open').count(),0);
 };
 
+async function expectToolsHidden(p) {
+  for (const selector of ['#bookcaseTop','#bookcaseToolbar']) {
+    const bar=p.locator(selector);
+    assert.equal(await bar.evaluate(el=>el.classList.contains('is-shown')),false,selector);
+    await bar.waitFor({state:'hidden'});
+  }
+}
+
+async function revealTools(p) {
+  await expectToolsHidden(p);
+  await p.touchscreen.tap(195,26);
+  await p.locator('#bookcaseTop.is-shown').waitFor();
+  await p.locator('#bookcaseToolbar.is-shown').waitFor();
+}
+
 test('分卷、英文书脊、扉页和阅读笺',async t=>{
   const {p}=await box(t);
   await p.locator(spine('b1')).waitFor();
@@ -453,6 +468,8 @@ test('最近阅读慢网跨页定位、分组外定位和取消',async t=>{
   await p.evaluate(()=>{setShelfGroupFilter('g1');openBookInShelfById('b0');});
   assert.equal(await p.locator('.bc-cap-title').textContent(),titles[0]);
   await p.keyboard.press('Escape');
+  await closed(p);
+  await revealTools(p);
   await p.locator('#bookcaseExitBtn').tap();
   await p.locator('#navBar button').first().tap();
   await p.locator('#recentBookCard').tap();
@@ -533,7 +550,7 @@ test('旧布局偏好不再自动进入，书柜占满视口，返回保留分�
   await p.locator(spine('b27')).tap();
   await p.goBack();
   await closed(p);
-  assert.ok(await p.locator('#bookcaseExitBtn').isVisible());
+  await expectToolsHidden(p);
   await p.evaluate(()=>document.getElementById('view1').scrollTop=460);
   await p.goBack();
   await enter.waitFor();
@@ -565,7 +582,7 @@ test('单本书补空层且不滚动，减少动效时扉页和预览逐层返�
   assert.ok(await p.locator('.bc-book3d').isVisible());
   await p.goBack();
   await closed(p);
-  assert.ok(await p.locator('#bookcaseExitBtn').isVisible());
+  await expectToolsHidden(p);
   await p.goBack();
   await p.locator('#bookcaseOpenBtn').waitFor();
   assert.equal(await p.locator('#shelfSearch').inputValue(),'荔枝');
@@ -611,6 +628,7 @@ test('按层加载，离开后停止请求，状态页不取色',async t=>{
   await p.locator('.bc-bay[role=button]').last().tap();
   await p.waitForTimeout(430);
   await p.locator(spine('b119')).waitFor();
+  await revealTools(p);
   await p.locator('#bookcaseExitBtn').tap();
   await p.locator('#navBar button').first().tap();
   await p.locator('#view0.is-active').waitFor();
@@ -1026,6 +1044,8 @@ test('封面显示、失效时回退、笔记页暂停和空结果恢复', async
   assert.ok(!await p.locator('.bc-3d-cover-img').isVisible());
   assert.match(await p.locator('.bc-3d-typo-title').textContent(),/第一部/);
   await p.keyboard.press('Escape');
+  await closed(p);
+  await revealTools(p);
   await p.locator('#bookcaseExitBtn').tap();
   await p.locator('#shelfModeSeg button').last().tap();
   assert.equal(await p.locator('.bc-spine-wrap').count(),0);
@@ -1497,12 +1517,14 @@ test('空白区横扫翻柜，整柜缩放与选择，回到原柜不改序',asy
   await touch('touchMove',75,98);
   await touch('touchEnd');
   await p.waitForFunction(()=>S.bookcaseSession.bay===1);
+  await revealTools(p);
   await p.locator('#bcOverview').tap();
   const bays=p.locator('.bc-bay');
   const a=await bays.first().boundingBox(),b=await bays.nth(1).boundingBox();
   assert.ok(a.width<195 && Math.abs(a.x+a.width-b.x)<1);
   await shot(p,'wall');
   await bays.first().tap();
+  await expectToolsHidden(p);
   assert.deepEqual(await rowIds(p,0),before);
   assert.ok(!await p.evaluate(()=>S.bookcaseSession.dirty));
 });
@@ -1525,6 +1547,7 @@ test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复�
     const bounds=await pile.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect()));
     for(let i=1;i<bounds.length;i++)assert.ok(Math.abs(bounds[i].top-bounds[i-1].bottom)<.5);
   }
+  await revealTools(p);
   await p.locator('#bcNext').tap();
   await pile.first().waitFor({state:'detached'});
   await p.locator('#bcPrev').tap();
@@ -1592,6 +1615,7 @@ test('鼠标拖动插入，重载保留，分设备隔离，恢复自动排列�
   await dropBook(p);
   const order=['b1','b2','b3','b0',...original.slice(4)];
   assert.deepEqual(await rowIds(p,0),order);
+  await revealTools(p);
   assert.ok(await reset.isVisible());
   await p.reload();
   await p.locator('#bookcaseOpenBtn').tap();
@@ -1606,8 +1630,10 @@ test('鼠标拖动插入，重载保留，分设备隔离，恢复自动排列�
   assert.deepEqual(await p.evaluate(()=>getFilteredShelf().slice(0,10).map(b=>b.id)),original);
   await reset.tap();
   await p.locator('#confirmOkBtn').tap();
+  await p.locator('#confirmModal').waitFor({state:'hidden'});
   await p.locator(spine('b0')).waitFor();
   assert.deepEqual(await rowIds(p,0),original);
+  await revealTools(p);
   assert.ok(!await reset.isVisible());
 });
 
@@ -1661,6 +1687,7 @@ test('按住不跳，右侧停留翻到新柜，取消不留空柜，移入后�
   assert.deepEqual(await rowIds(p,4),['b2']);
   assert.equal(await p.locator(spine('b2')).getAttribute('data-angle'),'7');
   assert.ok((await p.locator(spine('b2')).boundingBox()).x>290);
+  await revealTools(p);
   await p.locator('#bcPrev').tap();
   assert.deepEqual(await rowIds(p,0),['b0','b1','b3','b4']);
   assert.equal(await p.locator('#bcInspectOverlay').count(),0);
@@ -1757,9 +1784,12 @@ test('全览拖动交换整柜和跨柜层板，点立柱间放大到指定柜',
   await p.locator('#bcOverview').tap();
   const bay=i=>'.bc-bay[data-bay="'+i+'"]';
   await swapShelf(p,bay(0),bay(1));
+  await expectToolsHidden(p);
   await swapShelf(p,'.bc-row[data-row="4"] .bc-ledge','.bc-row[data-row="2"]');
+  await expectToolsHidden(p);
   await p.locator(bay(1)).tap();
   assert.deepEqual(await rowIds(p,3),a);
+  await revealTools(p);
   await p.locator('#bcPrev').tap();
   assert.deepEqual(await rowIds(p,2),b);
   assert.equal(new Set(await p.evaluate(()=>S.bookcaseSession.order.rows.flat(2))).size,120);
@@ -1803,6 +1833,7 @@ test('退出提醒可取消或仅留本机，失败留在书柜，主动保存�
   await dropBook(p);
   const before=await rowIds(p,0);
   const exit=p.locator('#bookcaseExitBtn'),dialog=p.locator('#bcExitPrompt.is-open');
+  await revealTools(p);
   await exit.tap();
   await dialog.waitFor();
   await p.waitForTimeout(320);
@@ -1820,6 +1851,8 @@ test('退出提醒可取消或仅留本机，失败留在书柜，主动保存�
   assert.ok(await dialog.isVisible());
   await dialog.getByText('取消').tap();
   fail=false;
+  await p.locator('#bcExitPrompt').waitFor({state:'hidden'});
+  await revealTools(p);
   await p.locator('#bcSave').tap();
   await p.waitForFunction(()=>!S.bookcaseSession.dirty);
   assert.equal(writes,2);
@@ -1827,6 +1860,7 @@ test('退出提醒可取消或仅留本机，失败留在书柜，主动保存�
   await carry(p,'b1',await slotPoint(p,'b5',.25));
   await dropBook(p);
   const saved=await rowIds(p,0);
+  await revealTools(p);
   await exit.tap();
   await p.locator('#bcSaveExit').tap();
   await p.locator('#bookcaseOpenBtn').waitFor();
@@ -1837,4 +1871,34 @@ test('退出提醒可取消或仅留本机，失败留在书柜，主动保存�
   assert.deepEqual(await rowIds(other,0),saved);
   await other.locator('#bookcaseExitBtn').tap();
   await other.locator('#bookcaseOpenBtn').waitFor();
+});
+
+test('工具栏手动收起后，保存完成和横滑翻柜都不会唤回',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  await p.route('**/api/shelf/bookcase',async route=>{
+    if(route.request().method()==='POST') await pending;
+    await route.continue();
+  });
+  await p.locator('#bcSave').tap();
+  try {
+    assert.equal(await p.locator('#bcSave').textContent(),'保存中…');
+    await p.touchscreen.tap(195,96);
+    await expectToolsHidden(p);
+  } finally {
+    release();
+  }
+  await p.waitForFunction(()=>!S.bookcaseSession.saving);
+  assert.equal(await p.locator('#bcSave').textContent(),'保存');
+  await expectToolsHidden(p);
+  const touch=await touchInput(p);
+  await touch('touchStart',305,97);
+  await touch('touchMove',75,98);
+  await touch('touchEnd');
+  await p.waitForFunction(()=>S.bookcaseSession.bay===1);
+  await revealTools(p);
+  await p.locator('#bcPrev').tap();
+  assert.ok(await p.locator('#bookcaseToolbar.is-shown').isVisible());
+  assert.ok(await p.locator('#bookcaseTop.is-shown').isVisible());
 });

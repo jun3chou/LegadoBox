@@ -755,7 +755,6 @@
       if (session === S.bookcaseSession && session.orderKey === 'kd_bookcase_order_v1:' + deviceId) {
         session.saving = false;
         bcSaveState(session);
-        showBookcaseTools();
       }
     }
   }
@@ -776,7 +775,6 @@
       session.piles.clear();
       try { if (session.pileStorage) localStorage.removeItem(session.pileStorage); } catch {}
       renderShelf();
-      showBookcaseTools();
     });
   });
 
@@ -1157,8 +1155,8 @@
     bcEndPeek();
     shelf.swept = true;
     shelf.touchTarget = null;
-    if (d.swipe) return;
     showBookcaseTools(false);
+    if (d.swipe) return;
     Object.assign(d, bcSnapshot());
     while (d.rows.length < shelf.rows.length) {
       d.rows.push([]);
@@ -1274,7 +1272,6 @@
       if (!shelf) return true;
       shelf.swept = true;
     }
-    showBookcaseTools();
     const wrap = d.item && shelf.items.get(d.item.book.id)?.wrap;
     if (wrap && !bcReducedMotion()) {
       const to = wrap.getBoundingClientRect();
@@ -1367,6 +1364,7 @@
     if (S.bookcaseSession.overview && target.closest('.bc-bay')) {
       event.preventDefault();
       if (Number(target.closest('.bc-bay').dataset.bay) >= shelf.actual) return;
+      showBookcaseTools(false);
       bcNavigate(Number(target.closest('.bc-bay').dataset.bay));
       return;
     }
@@ -1550,7 +1548,6 @@
       stage.classList.remove('is-still');
     }
     if (!wide) bcPumpSampleQueue();
-    if (!shelf.drag && !instant) showBookcaseTools();
   }
 
   function bcReveal(item) {
