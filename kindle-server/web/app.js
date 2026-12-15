@@ -3585,7 +3585,14 @@ function updateBookcaseEntry() {
 
 // Capture just the two visible views. Older WebViews animate the incoming view directly.
 let bookcaseTransition;
-function transitionBookcase(enter, fromHistory = false) {
+function transitionBookcase(enter, fromHistory = false, confirmed = false) {
+  if (!enter && !confirmed && S.bookcaseSession?.dirty) {
+    pushBookcaseHistory();
+    document.getElementById('bcExitHint').textContent = '书柜布局有改动，是否保存到 Kindle？';
+    openModal('bcExitPrompt');
+    document.getElementById('bcSaveExit').focus({preventScroll:true});
+    return;
+  }
   const change = () => enter ? enterShelfBookcase({fromHistory}) : exitShelfBookcase();
   bookcaseTransition?.skipTransition();
   if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -3616,9 +3623,10 @@ function showBookcaseTools(show = true) {
   if (!session) return;
   clearTimeout(session.hideTools);
   bookcaseToolbar.classList.toggle('is-shown', show);
+  document.getElementById('bookcaseTop').classList.toggle('is-shown', show);
   if (!show) return;
   session.hideTools = setTimeout(() => {
-    if (bookcaseToolbar.querySelector(':focus-visible')) return;
+    if (document.querySelector('#bookcaseTop :focus-visible, #bookcaseToolbar :focus-visible')) return;
     showBookcaseTools(false);
   }, 3000);
 }
@@ -3741,26 +3749,6 @@ window.addEventListener('keydown', e => {
   if (!e.repeat && !dismissBookcaseLayer()) transitionBookcase(false);
 }, true);
 
-function showShelfBookcaseDetails(id) {
-  if (!useBookcaseView() || !S.shelf.some(b => b.id === id)) return;
-  S.shelfSelectedId = id;
-  S.shelfAnnBookId = null;
-  S.shelfEditingId = null;
-  S.shelfScrollToSelected = true;
-  renderShelfBookcaseDetails();
-}
-
-function renderShelfBookcaseDetails() {
-  if (!S.shelfSelectedId) return;
-  const wrap = window.bookcaseSpineById?.(S.shelfSelectedId);
-  const book = S.shelf.find(b => b.id === S.shelfSelectedId);
-  if (!wrap || !book) { closeShelfMezzanine(); return; }
-  const row = wrap.closest('.bc-row');
-  const scroll = S.shelfScrollToSelected;
-  S.shelfScrollToSelected = false;
-  insertShelfMezzanine([book], 0, scroll, row);
-}
-
 function renderShelf() {
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof renderShelfGroupBar === 'function') renderShelfGroupBar();
@@ -3790,8 +3778,6 @@ function renderShelf() {
         const id = S.shelfPendingInspect;
         S.shelfPendingInspect = '';
         if (!window.openBookcaseInspectById(id)) toast('书架中未找到这本书', 'warn');
-      } else if (ready) {
-        renderShelfBookcaseDetails();
       }
       return;
     } catch (error) {

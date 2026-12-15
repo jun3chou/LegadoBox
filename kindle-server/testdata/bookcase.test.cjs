@@ -65,7 +65,7 @@ async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=fa
   if (tab==='shelf' && mode==='bookcase' && !broken) {
     await p.locator('#bookcaseOpenBtn').tap();
     await p.waitForFunction(()=>useBookcaseView() && !document.documentElement.classList.contains('bc-switching'));
-    // IntersectionObserver mounts the first row after the stage is visible.
+    // Only the current cabinet needs fully typeset spines.
     await p.locator('.bc-row[data-row="0"] .bc-spine-wrap').first().waitFor();
   }
   return {p,state};
@@ -82,7 +82,7 @@ const closed = async p=>{
   assert.equal(await p.locator('.is-pulled,html.is-modal-open').count(),0);
 };
 
-test('分卷、英文书脊、预览和原有详情操作',async t=>{
+test('分卷、英文书脊、扉页和借阅卡',async t=>{
   const {p}=await box(t);
   await p.locator(spine('b1')).waitFor();
   await shot(p,'shelf');
@@ -102,7 +102,7 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   await p.locator(spine('b1')).tap();
   await waitForFront(p);
   await shot(p,'inspect');
-  assert.deepEqual(await p.locator('.bc-caption > *').allTextContents(),[titles[1],authors[1],'在读','查看详情']);
+  assert.deepEqual(await p.locator('.bc-caption > *').allTextContents(),[titles[1],authors[1],'在读','翻开扉页']);
   const pose=()=>p.locator('.bc-book3d').evaluate(e=>e.style.transform);
   const front=await pose();
   await p.waitForTimeout(350);
@@ -110,15 +110,26 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   await p.keyboard.press('Tab');
   assert.equal(await p.evaluate(()=>document.activeElement.className),'bc-details');
   await p.locator('.bc-details').tap();
-  await closed(p);
-  await p.locator('#shelfMezz').waitFor();
-  assert.equal(await p.locator('.mezz-title').textContent(),titles[1]);
-  assert.match(await p.locator('.mezz-prog-meta').textContent(),/29%.*3\/13.*夏日/);
-  assert.ok(await p.locator('#shelfAnnBtn').isVisible());
-  await p.waitForTimeout(400);
+  const folio=p.locator('.bc-folio');
+  assert.equal(await folio.locator('h3').textContent(),titles[1]);
+  assert.equal(await p.locator('#shelfMezz').count(),0);
   await shot(p,'details');
-  await p.locator('#shelfAnnBtn').tap();
-  await p.waitForFunction(()=>S.shelfAnnBookId==='b1');
+  const slip=folio.locator('.bc-slip');
+  const r=await slip.boundingBox();
+  await p.mouse.move(r.x+45,r.y+22);
+  await p.mouse.down();
+  await p.mouse.move(r.x+46,r.y-100,{steps:4});
+  await p.mouse.up();
+  assert.equal(await slip.getAttribute('aria-expanded'),'true');
+  await p.waitForTimeout(450);
+  assert.match(await slip.textContent(),/29%.*3 \/ 13.*夏日/);
+  await shot(p,'reading-slip');
+  await slip.tap();
+  assert.equal(await slip.getAttribute('aria-expanded'),'false');
+  await p.keyboard.press('Escape');
+  assert.ok(await p.locator('.bc-book3d').isVisible());
+  await p.keyboard.press('Escape');
+  await closed(p);
 });
 
 test('窄脊、分卷和横放书的字形完整，去掉裁切不改变实际像素',async t=>{
@@ -127,8 +138,8 @@ test('窄脊、分卷和横放书的字形完整，去掉裁切不改变实际�
     const names=['锦绣江南 第十二册','银河帝国：基地','国富论 第28卷','苏东坡传','雪国','围城',
       '理想国','失落的文明：消失的城市与古代世界','平凡的世界 第二部','山海经','晚明','瓦尔登湖',
       '昨日的世界','钢铁是怎样炼成的','时间简史','三体','人类简史：从动物到上帝'];
-    S.shelf.forEach((b,i)=>Object.assign(b,{name:names[i%names.length],author:'林语堂',
-      wordCount:[34000,48000,37000,210000,380000,82000,350000,85000,39000][i%9]}));
+    S.shelf.forEach((b,i)=>Object.assign(b,{name:i===3?'苏东坡传 第二册':names[i%names.length],author:'林语堂',
+      wordCount:i===3?810000:[34000,48000,37000,210000,380000,82000,350000,85000,39000][i%9]}));
     renderShelf();
   });
   await p.locator(spine('b0')).waitFor();
@@ -142,6 +153,8 @@ test('窄脊、分卷和横放书的字形完整，去掉裁切不改变实际�
   // Isolate the ink. Changing the binding's overflow also changes how the
   // browser composites the grain and the highlights along the edges.
   await p.addStyleTag({content:`
+    /* Compare local glyphs before rotation, which changes subpixel antialiasing. */
+    .bc-spine-wrap.is-tilted {transform:none!important}
     .bc-spine,.bc-spine-unit {background:white!important;box-shadow:none!important}
     .bc-spine {isolation:isolate}
     .bc-spine-grain,.bc-spine::before,.bc-spine::after,.bc-spine-unit::after,
@@ -179,7 +192,7 @@ test('明暗主题下书名直接印在书脊上，立体预览也没有白色�
   }
 });
 
-test('书脊外观与进度无关，预览只显示书名、作者、阅读状态和详情按钮',async t=>{
+test('书脊外观与进度无关，预览只显示书名、作者、阅读状态和扉页书签',async t=>{
   const {p}=await box(t,{reduced:true});
   const book=p.locator(spine('b1'));
   await book.waitFor();
@@ -200,7 +213,7 @@ test('书脊外观与进度无关，预览只显示书名、作者、阅读状�
     assert.equal(await book.locator('.bc-spine').innerHTML(),binding);
     await book.tap();
     assert.equal(await p.locator('.bc-3d-spine .bc-spine').innerHTML(),binding);
-    assert.deepEqual(await p.locator('.bc-caption > *').allTextContents(),[titles[1],authors[1],label,'查看详情']);
+    assert.deepEqual(await p.locator('.bc-caption > *').allTextContents(),[titles[1],authors[1],label,'翻开扉页']);
     await p.keyboard.press('Escape');
     await closed(p);
   }
@@ -217,7 +230,7 @@ test('缓存打开预览，后台数据刷新后无空槽',async t=>{
   assert.equal(await p.evaluate(()=>S.shelf.length),60);
   assert.equal(await p.locator('.bc-progress').textContent(),'在读');
   await p.waitForFunction(()=>S.shelf.length===120);
-  assert.deepEqual(await p.locator('.bc-caption > :visible').allTextContents(),[titles[1],'读完','查看详情']);
+  assert.deepEqual(await p.locator('.bc-caption > :visible').allTextContents(),[titles[1],'读完','翻开扉页']);
   await p.locator('.bc-close').tap();
   await closed(p);
   assert.equal(await p.locator(spine('b1')+' .bc-spine-unit').evaluate(el=>getComputedStyle(el).opacity),'1');
@@ -337,30 +350,23 @@ test('旧布局偏好不再自动进入，书柜占满视口，返回保留分�
   assert.ok(!await p.locator('#shelfBookcase').isVisible());
 });
 
-test('单本书补空层且不滚动，减少动效时详情、分组和菜单逐层返回',async t=>{
+test('单本书补空层且不滚动，减少动效时扉页和预览逐层返回',async t=>{
   const {p}=await box(t,{mode:'grid',reduced:true,companion:true});
   await p.locator('#shelfSearch').fill('荔枝');
   await p.locator('#bookcaseOpenBtn').tap();
   await p.locator(spine('b0')).waitFor();
   assert.equal(await p.locator('.bc-spine-wrap').count(),1);
-  assert.ok(await p.locator('.bc-empty-bays .bc-ledge').count()>=2);
+  assert.ok(await p.locator('.bc-row .bc-ledge').count()>=2);
   assert.ok(await p.locator('#view1').evaluate(el=>el.scrollHeight===el.clientHeight));
   await p.locator(spine('b0')).tap();
   await p.locator('.bc-details').tap();
-  await closed(p);
-  await p.locator('#shelfMezz [data-lock-title="调整分组"]').tap();
-  await p.locator('#bookGroupsModal.is-open').waitFor();
+  assert.ok(await p.locator('.bc-folio').isVisible());
   await p.goBack();
-  await p.locator('#bookGroupsModal').waitFor({state:'hidden'});
-  assert.ok(await p.locator('#shelfMezz').isVisible());
-  assert.equal(await p.locator('html.is-modal-open').count(),0);
-  await p.locator('#shelfMoreBtn').tap();
-  await p.locator('#shelfBookMoreMenu.is-open').waitFor();
-  await p.keyboard.press('Escape');
-  assert.equal(await p.locator('#shelfBookMoreMenu.is-open').count(),0);
-  assert.ok(await p.locator('#shelfMezz').isVisible());
-  await p.goBack();
+  await p.locator('.bc-folio').waitFor({state:'detached'});
   assert.equal(await p.locator('#shelfMezz').count(),0);
+  assert.ok(await p.locator('.bc-book3d').isVisible());
+  await p.goBack();
+  await closed(p);
   assert.ok(await p.locator('#bookcaseExitBtn').isVisible());
   await p.goBack();
   await p.locator('#bookcaseOpenBtn').waitFor();
@@ -401,7 +407,11 @@ test('按层加载，离开后停止请求，状态页不取色',async t=>{
   console.log({gridRequests,first,dom});
   assert.ok(new Set(state.requests).size<40);
   assert.ok(first>0 && first<40 && dom<650);
-  await p.evaluate(()=>document.querySelector('#view1').scrollTop=100000);
+  await p.locator('#bcOverview').tap();
+  await p.waitForTimeout(450);
+  assert.equal(state.requests.length-gridRequests,first);
+  await p.locator('.bc-bay[role=button]').last().tap();
+  await p.waitForTimeout(430);
   await p.locator(spine('b119')).waitFor();
   await p.locator('#bookcaseExitBtn').tap();
   await p.locator('#navBar button').first().tap();
@@ -731,7 +741,9 @@ test('抽书和回架的转向分散在整个行程中，最后平缓落位',asy
 });
 
 test('抽书和回架全程共用原书脊，分卷、英文、倾斜和装饰落位不跳动',async t=>{
-  const {p}=await box(t);
+  const {p}=await box(t,{companion:true});
+  await p.setViewportSize({width:400,height:844});
+  await p.locator('.bc-spine-wrap.is-tilted').first().waitFor();
   await p.locator(spine('b11')).waitFor();
   await freezeBookcase(p);
   const tilted=await p.locator('.bc-spine-wrap.is-tilted:not(.is-flat)').first().getAttribute('data-book-id');
@@ -944,7 +956,7 @@ test('混排与层宽适配，布局稳定，所有书均可命中',async t=>{
                Math.min(other.bottom,b.bottom)-Math.max(other.top,b.top)>0.5) wrong.push(['overlap',row.parentElement.dataset.row,i]);
           }
           const y=b.top+b.height/2;
-          if(y>260 && y<730 && !row.children[i].contains(document.elementFromPoint(b.left+b.width/2,y))) wrong.push(['hit',i]);
+          if(b.left>=0 && b.right<=innerWidth && y>70 && y<innerHeight-80 && !row.children[i].contains(document.elementFromPoint(b.left+b.width/2,y))) wrong.push(['hit',i]);
         }
       }
       return {wrong,ids:items.map(e=>e.dataset.bookId),layout:items.map(e=>e.getAttribute('style'))};
@@ -1204,7 +1216,9 @@ test('封面取色保留黑白灰与相近浅蓝，文字按亮度选色，旧�
 });
 
 test('鼠标掠过直立、斜靠和横叠书时轻探，移出复位，抽书衔接不跳',async t=>{
-  const {p}=await box(t);
+  const {p}=await box(t,{companion:true});
+  await p.setViewportSize({width:400,height:844});
+  await p.locator('.bc-spine-wrap.is-tilted').first().waitFor();
   const hovered=p.locator('.bc-spine-wrap.is-peeking');
   for(const sel of [spine('b1'),'.bc-spine-wrap.is-tilted','.bc-spine-wrap.is-flat']) {
     const wrap=p.locator(sel).first(),unit=wrap.locator('.bc-spine-unit');
@@ -1236,45 +1250,22 @@ test('鼠标掠过直立、斜靠和横叠书时轻探，移出复位，抽书�
   assert.equal(await unit.evaluate(el=>getComputedStyle(el).transform),'none');
 });
 
-test('手指左右轻扫按落点换书，松手或取消时归位，上下仍能滚动，轻点照常抽书',async t=>{
-  const {p}=await box(t);
-  const session=await p.context().newCDPSession(p);
-  const touch=(type,x,y)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]});
-  const center=async id=>{
-    const {x,y,width,height}=await p.locator(spine(id)).boundingBox();
-    return [x+width/2,y+height/2];
-  };
-  const [x,y]=await center('b1'),[x2]=await center('b2'),[x3]=await center('b3');
-  const current=()=>p.locator('.bc-spine-wrap.is-peeking').evaluateAll(a=>a.map(e=>e.dataset.bookId));
-  for(const end of ['touchEnd','touchCancel']) {
-    await touch('touchStart',x,y);
-    assert.deepEqual(await current(),[]);
-    await touch('touchMove',x3,y);
-    await p.locator(spine('b3')+'.is-peeking').waitFor();
-    assert.deepEqual(await current(),['b3']);
-    await touch('touchMove',x2,y);
-    await p.locator(spine('b2')+'.is-peeking').waitFor();
-    assert.deepEqual(await current(),['b2']);
-    await touch(end);
-    assert.deepEqual(await current(),[]);
-    await closed(p);
-  }
-  // Remain on one book, just beyond the gesture threshold.
+test('手指直接拖动，起点不跳，停留不抽书，取消后轻点照常抽书',async t=>{
+  const {p}=await box(t,{companion:true});
+  const touch=await touchInput(p);
+  const [x,y]=await slotPoint(p,'b2',.5,.15);
+  const start=await p.locator(spine('b2')).boundingBox();
   await touch('touchStart',x,y);
-  await touch('touchMove',x+10,y);
-  await touch('touchEnd');
-  await closed(p);
-  await p.locator(spine('b1')).tap();
-  await p.locator('#bcInspectOverlay').waitFor();
-  await p.keyboard.press('Escape');
-  await closed(p);
-  const [vx,vy]=await center('b10');
-  await touch('touchStart',vx,vy);
-  for(const dy of [30,60,90]) await touch('touchMove',vx+2,vy-dy);
-  await touch('touchEnd');
-  await p.waitForFunction(()=>document.getElementById('view1').scrollTop>20);
-  assert.deepEqual(await current(),[]);
-  await closed(p);
+  await touch('touchMove',x+12,y+1);
+  const ghost=await p.locator('.bc-drag-book').boundingBox();
+  assert.ok(Math.abs(ghost.y+ghost.height/2-start.y-start.height/2-1)<2);
+  await touch('touchMove',...await slotPoint(p,'b4'));
+  await sleep(570);
+  assert.equal(await p.locator('#bcInspectOverlay').count(),0);
+  await touch('touchCancel');
+  assert.equal(await p.locator('.bc-drag-book,.is-carried,.bc-drop-slot').count(),0);
+  await p.locator(spine('b2')).tap();
+  await waitForFront(p);
 });
 
 test('减少动效时悬停只提亮，键盘抽书与归位照常可用',async t=>{
@@ -1293,45 +1284,27 @@ test('减少动效时悬停只提亮，键盘抽书与归位照常可用',async 
   assert.deepEqual(await unit.boundingBox(),before);
 });
 
-test('横扫停稳半秒打开指下的书，轻微抖动、松手、取消和纵向滚动不误触',async t=>{
-  const {p}=await box(t,{companion:true,reduced:true});
+async function touchInput(p) {
   const session=await p.context().newCDPSession(p);
-  const touch=(type,x,y)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]});
-  const [x,y,x2,x3]=await p.evaluate(()=>{
-    const rect=id=>document.querySelector('[data-book-id="'+id+'"].bc-spine-wrap').getBoundingClientRect();
-    const cx=id=>rect(id).x+rect(id).width/2;
-    return [cx('b1'),rect('b1').y+80,cx('b2'),cx('b3')];
-  });
-  await touch('touchStart',x,y);
-  // Begin swiping before the stationary 400 ms hold starts a rearrangement.
-  await sleep(150);
-  await closed(p);
-  await touch('touchMove',x2,y);
-  await sleep(310);
-  await touch('touchMove',x3,y);
-  await sleep(260);
-  await closed(p);
-  await touch('touchMove',x3+2,y-1);
-  await p.locator('#bcInspectOverlay').waitFor({timeout:430});
-  assert.equal(await p.locator('.bc-cap-title').textContent(),titles[3]);
+  return (type,x,y)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]});
+}
+
+test('空白区横扫翻柜，整柜缩放与选择，回到原柜不改序',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  const touch=await touchInput(p);
+  const before=await rowIds(p,0);
+  await touch('touchStart',305,97);
+  await touch('touchMove',75,98);
   await touch('touchEnd');
-  await sleep(120);
-  assert.ok(await p.locator('#bcInspectOverlay').isVisible());
-  await p.keyboard.press('Escape');
-  await closed(p);
-  for (const end of ['touchEnd','touchCancel']) {
-    await touch('touchStart',x,y);
-    await touch('touchMove',x2,y);
-    await sleep(150);
-    await touch(end);
-    await sleep(540);
-    await closed(p);
-  }
-  await touch('touchStart',x,y);
-  await touch('touchMove',x+1,y-50);
-  await sleep(600);
-  await touch('touchEnd');
-  await closed(p);
+  await p.waitForFunction(()=>S.bookcaseSession.bay===1);
+  await p.locator('#bcOverview').tap();
+  const bays=p.locator('.bc-bay');
+  const a=await bays.first().boundingBox(),b=await bays.nth(1).boundingBox();
+  assert.ok(a.width<195 && Math.abs(a.x+a.width-b.x)<1);
+  await shot(p,'wall');
+  await bays.first().tap();
+  assert.deepEqual(await rowIds(p,0),before);
+  assert.ok(!await p.evaluate(()=>S.bookcaseSession.dirty));
 });
 
 test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复手动顺序，不改普通书架',async t=>{
@@ -1352,9 +1325,9 @@ test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复�
     const bounds=await pile.evaluateAll(nodes=>nodes.map(el=>el.getBoundingClientRect()));
     for(let i=1;i<bounds.length;i++)assert.ok(Math.abs(bounds[i].top-bounds[i-1].bottom)<.5);
   }
-  await p.evaluate(()=>{document.getElementById('shelfBookcase').focus();document.getElementById('view1').scrollTop=1e5;});
+  await p.locator('#bcNext').tap();
   await pile.first().waitFor({state:'detached'});
-  await p.evaluate(()=>document.getElementById('view1').scrollTop=0);
+  await p.locator('#bcPrev').tap();
   await pile.first().waitFor();
   assert.deepEqual(await ids(),order);
   await p.keyboard.press('Escape');
@@ -1460,53 +1433,30 @@ test('跨层插入满摞，溢出的书顺延；回顶、横转竖和新建书�
   assert.equal(new Set(all).size,120);
 });
 
-test('长按拖动优先于停留抽书，边缘滚动，取消和按住不动都不改序',async t=>{
+test('按住不跳，右侧停留翻到新柜，取消不留空柜，移入后才落盘',async t=>{
   const {p}=await box(t,{companion:true,reduced:true});
-  const session=await p.context().newCDPSession(p);
-  const touch=(type,x,y)=>session.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{x,y}]});
-  const hold=async id=>{
-    await touch('touchStart',...await slotPoint(p,id));
-    await p.locator('.bc-drag-book').waitFor();
-  };
-  const before=await rowIds(p,0);
-  await hold('b2');
-  await touch('touchEnd');
-  await closed(p);
-  assert.deepEqual(await rowIds(p,0),before);
-  await hold('b2');
-  await touch('touchMove',...await slotPoint(p,'b13',.25));
-  await p.locator('.bc-drop-slot').waitFor();
-  await sleep(530);
-  await shot(p,'drag-touch');
+  await p.evaluate(()=>{S.shelf=S.shelf.slice(0,5);renderShelf();});
+  const touch=await touchInput(p);
+  for(const end of ['touchCancel','touchEnd']) {
+    await touch('touchStart',...await slotPoint(p,'b2'));
+    await sleep(420);
+    assert.equal(await p.locator('.bc-drag-book').count(),0);
+    await touch('touchMove',383,202);
+    await p.waitForFunction(()=>S.bookcaseSession.bay===1);
+    await touch('touchMove',310,440);
+    await p.locator('.bc-drop-slot').waitFor();
+    await touch(end);
+    if (end==='touchCancel') {
+      assert.equal(await p.locator('.bc-bay').count(),1);
+      assert.equal(await p.evaluate(()=>S.bookcaseSession.bay),0);
+    }
+  }
+  assert.deepEqual(await rowIds(p,4),['b2']);
+  assert.equal(await p.locator(spine('b2')).getAttribute('data-angle'),'7');
+  assert.ok((await p.locator(spine('b2')).boundingBox()).x>290);
+  await p.locator('#bcPrev').tap();
+  assert.deepEqual(await rowIds(p,0),['b0','b1','b3','b4']);
   assert.equal(await p.locator('#bcInspectOverlay').count(),0);
-  await touch('touchEnd');
-  await p.locator(spine('b2')).waitFor();
-  const after=await rowIds(p,1);
-  assert.equal(after.indexOf('b2')+1,after.indexOf('b13'));
-  assert.ok(!await p.locator('#bcInspectOverlay').count());
-  await hold('b3');
-  await touch('touchMove',120,835);
-  await p.waitForFunction(()=>document.querySelector('#view1').scrollTop>270);
-  await touch('touchCancel');
-  assert.equal(await p.locator('.bc-drag-book,.is-carried,.bc-drop-slot').count(),0);
-  await p.evaluate(()=>document.querySelector('#view1').scrollTop=0);
-  await p.locator(spine('b2')).waitFor();
-  assert.deepEqual(await rowIds(p,1),after);
-  // Move again after the source has scrolled completely out of view. The
-  // native touch stream must stay with the book, even across lazy rows.
-  await hold('b1');
-  await touch('touchMove',180,825);
-  await p.waitForFunction(()=>document.querySelector('#view1').scrollTop>900);
-  await touch('touchMove',142,370);
-  await p.waitForFunction(()=>{
-    const slot=document.querySelector('.bc-drop-slot')?.getBoundingClientRect();
-    return slot && slot.y>160 && slot.y<580;
-  });
-  const row=await p.locator('.bc-drop-slot').evaluate(el=>el.closest('.bc-row').dataset.row);
-  await touch('touchEnd');
-  await p.locator(spine('b1')).waitFor();
-  assert.ok(Number(row)>3);
-  assert.ok((await rowIds(p,row)).includes('b1'));
 });
 
 test('拖动时 Esc 撤销，转屏再转回不丢布局，新书排在末尾',async t=>{
@@ -1544,7 +1494,7 @@ test('筛选中整理保留未显示书籍，空层可新建横摞，相邻两�
   await carry(p,'b0',[220,350]);
   await dropBook(p);
   assert.deepEqual(await rowIds(p,1),['b0']);
-  await carry(p,'b1',[280,350]);
+  await carry(p,'b1',[345,350]);
   await dropBook(p);
   await carry(p,'b2',await slotPoint(p,'b1',.5,.2));
   await dropBook(p);
@@ -1562,4 +1512,120 @@ test('筛选中整理保留未显示书籍，空层可新建横摞，相邻两�
   assert.equal(all.length,120);
   assert.equal(new Set(all).size,120);
   assert.deepEqual(all.slice(0,5),['b3','b4','b0','b1','b2']);
+});
+
+async function swapShelf(p,from,to) {
+  const a=await p.locator(from).boundingBox(),b=await p.locator(to).boundingBox();
+  await p.mouse.move(a.x+a.width/2,a.y+a.height/2);
+  await p.mouse.down();
+  await p.mouse.move(b.x+b.width/2,b.y+b.height*.35,{steps:5});
+  await p.locator('.is-target').waitFor();
+  await p.mouse.up();
+}
+
+test('整层互换、移到空层，左侧直立和居中平放，空层在重载后仍存在',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  await p.evaluate(()=>{S.shelf=S.shelf.slice(0,15);renderShelf();});
+  const a=await rowIds(p,0),b=await rowIds(p,1);
+  const row=i=>'.bc-row[data-row="'+i+'"]';
+  await swapShelf(p,row(1)+' .bc-ledge',row(0));
+  assert.deepEqual(await rowIds(p,0),b);
+  assert.deepEqual(await rowIds(p,1),a);
+  await swapShelf(p,row(1)+' .bc-ledge',row(2));
+  assert.deepEqual(await rowIds(p,2),a);
+  assert.deepEqual(await rowIds(p,1),[]);
+  await p.evaluate(()=>renderShelf());
+  assert.deepEqual(await rowIds(p,1),[]);
+  await carry(p,a[0],[88,400]);
+  await dropBook(p);
+  assert.equal(await p.locator(spine(a[0])).getAttribute('data-angle'),'-7');
+  await carry(p,a[0],[187,400]);
+  await dropBook(p);
+  assert.equal(await p.locator(spine(a[0])).getAttribute('data-angle'),'-90');
+});
+
+test('全览拖动交换整柜和跨柜层板，点立柱间放大到指定柜',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  const a=await rowIds(p,0), b=await rowIds(p,1);
+  await p.locator('#bcOverview').tap();
+  const bay=i=>'.bc-bay[data-bay="'+i+'"]';
+  await swapShelf(p,bay(0),bay(1));
+  await swapShelf(p,'.bc-row[data-row="4"] .bc-ledge','.bc-row[data-row="2"]');
+  await p.locator(bay(1)).tap();
+  assert.deepEqual(await rowIds(p,3),a);
+  await p.locator('#bcPrev').tap();
+  assert.deepEqual(await rowIds(p,2),b);
+  assert.equal(new Set(await p.evaluate(()=>S.bookcaseSession.order.rows.flat(2))).size,120);
+});
+
+test('旧布局延迟到达，不覆盖刚整理的布局，也不串到另一台设备',async t=>{
+  const {p}=await box(t,{mode:'grid',companion:true,reduced:true});
+  const deviceId=await p.evaluate(()=>S.status.deviceId);
+  let release;
+  const pending=new Promise(resolve=>{release=resolve;});
+  await p.route('**/api/shelf/bookcase',async r=>{
+    await pending;
+    await r.fulfill({json:{ok:true,deviceId,order:{width:352,rows:[['b5','b6']],sides:[1]}}});
+  });
+  await p.locator('#bookcaseOpenBtn').tap();
+  await carry(p,'b0',await slotPoint(p,'b4',.25));
+  await dropBook(p);
+  const manual=await rowIds(p,0);
+  const done=p.waitForResponse('**/api/shelf/bookcase');
+  release();
+  await done;
+  await p.waitForTimeout(80);
+  assert.deepEqual(await rowIds(p,0),manual);
+  assert.ok(await p.evaluate(()=>S.bookcaseSession.dirty));
+  await p.evaluate(()=>{S.status.deviceId='another';renderShelf();});
+  await p.waitForTimeout(100);
+  assert.equal((await rowIds(p,0))[0],'b0');
+  assert.ok(!await p.evaluate(()=>S.bookcaseSession.dirty));
+});
+
+test('退出提醒可取消或仅留本机，失败留在书柜，主动保存和保存退出可在其他浏览器恢复',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  let writes=0, fail=true;
+  await p.route('**/api/shelf/bookcase',r=>{
+    if(r.request().method()==='GET') return r.continue();
+    writes++;
+    if(fail) return r.fulfill({status:500,json:{ok:false}});
+    return r.continue();
+  });
+  await carry(p,'b0',await slotPoint(p,'b4',.25));
+  await dropBook(p);
+  const before=await rowIds(p,0);
+  const exit=p.locator('#bookcaseExitBtn'),dialog=p.locator('#bcExitPrompt.is-open');
+  await exit.tap();
+  await dialog.waitFor();
+  await p.waitForTimeout(320);
+  await shot(p,'save-exit');
+  await dialog.getByText('取消').tap();
+  await p.goBack();
+  await dialog.waitFor();
+  await p.locator('#bcLocalExit').tap();
+  await p.locator('#bookcaseOpenBtn').tap();
+  assert.deepEqual(await rowIds(p,0),before);
+  assert.equal(writes,0);
+  await exit.tap();
+  await p.locator('#bcSaveExit').tap();
+  await p.waitForFunction(()=>document.querySelector('#bcExitHint').textContent.includes('失败'));
+  assert.ok(await dialog.isVisible());
+  await dialog.getByText('取消').tap();
+  fail=false;
+  await p.locator('#bcSave').tap();
+  await p.waitForFunction(()=>!S.bookcaseSession.dirty);
+  assert.equal(writes,2);
+  await carry(p,'b1',await slotPoint(p,'b5',.25));
+  await dropBook(p);
+  const saved=await rowIds(p,0);
+  await exit.tap();
+  await p.locator('#bcSaveExit').tap();
+  await p.locator('#bookcaseOpenBtn').waitFor();
+  assert.equal(writes,3);
+  const {p:other}=await box(t,{companion:true,reduced:true});
+  await other.waitForFunction(()=>S.bookcaseSession.saved);
+  assert.deepEqual(await rowIds(other,0),saved);
+  await other.locator('#bookcaseExitBtn').tap();
+  await other.locator('#bookcaseOpenBtn').waitFor();
 });

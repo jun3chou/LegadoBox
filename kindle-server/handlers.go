@@ -123,6 +123,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/books/import", a.requireAuth(a.handleBooksImport))
 	mux.HandleFunc("/api/books/download", a.requireAuth(a.handleBookDownload))
 	mux.HandleFunc("/api/shelf", a.requireAuth(a.handleShelf))
+	mux.HandleFunc("/api/shelf/bookcase", a.requireAuth(a.handleBookcase))
 	mux.HandleFunc("/api/shelf/batch", a.requireAuth(a.handleShelfBatch))
 	mux.HandleFunc("/api/shelf/edit", a.requireAuth(a.handleShelfEdit))
 	mux.HandleFunc("/api/shelf/finished", a.requireAuth(a.handleShelfFinished))

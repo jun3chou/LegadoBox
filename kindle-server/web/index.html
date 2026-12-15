@@ -1259,6 +1259,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </section>
   </main>
+  <div id="bookcaseTop" role="group" aria-label="书柜布局">
+    <button type="button" id="bcOverview" aria-pressed="false">全览</button>
+    <button type="button" id="bcPrev" aria-label="上一柜">‹</button>
+    <span id="bcCount" aria-live="polite"></span>
+    <button type="button" id="bcNext" aria-label="下一柜">›</button>
+    <button type="button" id="bcSave" title="保存布局到 Kindle">保存</button>
+  </div>
   <div id="bookcaseToolbar" role="group" aria-label="书柜工具栏">
     <div id="bookcaseThemes" role="group" aria-label="书柜主题">
       <button type="button" data-wood="auto" title="跟随明暗模式">自动</button>
@@ -1532,6 +1539,18 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
       </div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="bcExitPrompt" role="dialog" aria-modal="true" aria-labelledby="bcExitHint">
+  <div class="modal-card">
+    <h3 class="modal-title">退出书柜</h3>
+    <p class="modal-desc" id="bcExitHint"></p>
+    <div class="modal-actions">
+      <button class="btn btn-soft" onclick="closeModal('bcExitPrompt')">取消</button>
+      <button class="btn btn-soft" id="bcLocalExit">仅留本机</button>
+      <button class="btn" id="bcSaveExit">保存并退出</button>
     </div>
   </div>
 </div>
