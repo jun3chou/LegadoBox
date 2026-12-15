@@ -5,23 +5,46 @@ import (
 	"time"
 )
 
-var sendPageKey func(string) error
+const (
+	pageKeyUp     = 104
+	pageKeyDown   = 109
+	pageKeyDevice = "kindle-input-pt"
+)
 
-// Both transports use the same per-Kindle choice. Never retry a key as a tap.
+var (
+	sendPageKey func(string) error
+	// Only discovery can return this, before any key event was attempted.
+	errPageKeyUnavailable = errors.New("未找到可用的阅读器翻页键")
+)
+
+func (a *App) pageTapOnly() bool {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	return a.boxCfg.PageTapOnly
+}
+
+// The reader's input device determines key support, independently of BLE.
 func (a *App) remotePage(dir string, x, y float64) error {
-	if sendPageKey != nil && bleSupported() && !a.getBoxConfig().PageTapOnly && isLegadoRunningFn() {
-		return sendPageKey(dir)
+	if sendPageKey != nil && !a.pageTapOnly() && isLegadoRunningFn() {
+		// A failed press or release may already have turned the page.
+		if err := sendPageKey(dir); err != errPageKeyUnavailable {
+			return err
+		}
 	}
 	return turnPageFn(dir, x, y)
+}
+
+func supportsPageKeys(name string, keyBits []byte) bool {
+	return name == pageKeyDevice && hasInputBit(keyBits, pageKeyUp) && hasInputBit(keyBits, pageKeyDown)
 }
 
 func writePageKey(dir string, emit func([]rawLinuxInputEvent) error) error {
 	var code uint16
 	switch dir {
 	case "prev":
-		code = 104
+		code = pageKeyUp
 	case "next":
-		code = 109
+		code = pageKeyDown
 	default:
 		return errors.New("无效翻页方向")
 	}
