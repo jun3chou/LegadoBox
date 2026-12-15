@@ -303,13 +303,12 @@ func TestPeerSummarySkipsHeavyDirectoryScans(t *testing.T) {
 
 	app.statusCacheMu.Lock()
 	docsAt := app.statusCache.docsAt
-	backupsAt := app.statusCache.backupsAt
 	wpAt := app.statusCache.wpAt
 	fontsAt := app.statusCache.fontsAt
 	app.statusCacheMu.Unlock()
-	if !docsAt.IsZero() || !backupsAt.IsZero() || !wpAt.IsZero() || !fontsAt.IsZero() {
-		t.Fatalf("expected peer/discovery summary to skip heavy dir scans, got docs=%v backups=%v wp=%v fonts=%v",
-			docsAt, backupsAt, wpAt, fontsAt)
+	if !docsAt.IsZero() || !wpAt.IsZero() || !fontsAt.IsZero() {
+		t.Fatalf("expected peer/discovery summary to skip heavy dir scans, got docs=%v wp=%v fonts=%v",
+			docsAt, wpAt, fontsAt)
 	}
 }
 
@@ -402,7 +401,6 @@ func TestManualReceiptUpdateFastPath(t *testing.T) {
 	warmAt := time.Now()
 	app.statusCacheMu.Lock()
 	app.statusCache.docsAt = warmAt
-	app.statusCache.backupsAt = warmAt
 	app.statusCache.fontsAt = warmAt
 	app.statusCache.wpAt = warmAt
 	app.statusCacheMu.Unlock()
@@ -450,12 +448,11 @@ func TestManualReceiptUpdateFastPath(t *testing.T) {
 
 	app.statusCacheMu.Lock()
 	docsAt := app.statusCache.docsAt
-	backupsAt := app.statusCache.backupsAt
 	fontsAt := app.statusCache.fontsAt
 	wpAt := app.statusCache.wpAt
 	app.statusCacheMu.Unlock()
-	if docsAt.IsZero() || backupsAt.IsZero() || fontsAt.IsZero() {
-		t.Fatalf("expected non-wallpaper status cache preserved, got docs=%v backups=%v fonts=%v", docsAt, backupsAt, fontsAt)
+	if docsAt.IsZero() || fontsAt.IsZero() {
+		t.Fatalf("expected non-wallpaper status cache preserved, got docs=%v fonts=%v", docsAt, fontsAt)
 	}
 	if !wpAt.IsZero() {
 		t.Fatalf("expected wallpaper status cache invalidated, got wpAt=%v", wpAt)

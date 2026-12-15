@@ -289,7 +289,7 @@ func (a *App) runBatchUpdateSelf(w http.ResponseWriter, r *http.Request, req bat
 			a.notifyReceiptWatch()
 		}
 		if !a.opMu.TryLock() {
-			writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
+			writeJSONError(w, http.StatusConflict, "已有更新操作正在执行，请稍后再试")
 			return
 		}
 		defer a.opMu.Unlock()
@@ -324,7 +324,7 @@ func (a *App) runBatchUpdateSelf(w http.ResponseWriter, r *http.Request, req bat
 			a.notifyReceiptWatch()
 		}
 		if !a.opMu.TryLock() {
-			writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
+			writeJSONError(w, http.StatusConflict, "已有更新操作正在执行，请稍后再试")
 			return
 		}
 		if isLegadoRunningFn() {

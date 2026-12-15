@@ -304,7 +304,7 @@ func TestRealLegadoUpdateAndRollback(t *testing.T) {
 	if err := json.NewDecoder(okResp.Body).Decode(&upRes); err != nil {
 		t.Fatalf("decode update result: %v", err)
 	}
-	if !upRes.OK || upRes.OldVersion != "0.1.0" || upRes.NewVersion != "0.2.0" || upRes.BackupName == "" {
+	if !upRes.OK || upRes.OldVersion != "0.1.0" || upRes.NewVersion != "0.2.0" {
 		t.Fatalf("unexpected UpdateResult: %+v", upRes)
 	}
 
@@ -316,20 +316,6 @@ func TestRealLegadoUpdateAndRollback(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "fonts", "AlibabaPuHuiTi-3-55-Regular.ttf")); err != nil || string(b) != "custom-font-bytes" {
 		t.Fatalf("custom font not preserved: err=%v", err)
-	}
-
-	rbReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/rollback", nil)
-	rbResp, err := http.DefaultClient.Do(rbReq)
-	if err != nil {
-		t.Fatalf("rollback request: %v", err)
-	}
-	defer rbResp.Body.Close()
-	if rbResp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(rbResp.Body)
-		t.Fatalf("expected 200 OK rollback, got %d: %s", rbResp.StatusCode, string(b))
-	}
-	if v := ReadLegadoVersion(root); v != "0.1.0" {
-		t.Fatalf("expected VERSION 0.1.0 after rollback, got %q", v)
 	}
 }
 

@@ -472,7 +472,7 @@ func (a *App) handleLegadoRemoteUpdate(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req)
 
 	if !a.opMu.TryLock() {
-		writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
+		writeJSONError(w, http.StatusConflict, "已有更新操作正在执行，请稍后再试")
 		return
 	}
 	if isLegadoRunningFn() {

@@ -214,10 +214,6 @@ type appStatusCache struct {
 	peerShelfCount   int
 	peerRecentBook   *ShelfBook
 
-	backupsAt     time.Time
-	backupsDirSig fileSig
-	backups       []string
-
 	inboxAt         time.Time
 	inboxDirSig     fileSig
 	inboxBooksCount int
@@ -668,8 +664,6 @@ func (a *App) snapshotStatus() StatusResponse {
 	shelfSig := fileStatSig(shelfPath)
 	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
 	progressDirSig := fileStatSig(progressDir)
-	backupsDir := filepath.Join(a.root, "kindle-legado-backup")
-	backupsDirSig := fileStatSig(backupsDir)
 	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
 	inboxDirSig := fileStatSig(inboxDir)
 	docsDir := filepath.Join(a.root, "documents")
@@ -772,13 +766,6 @@ func (a *App) snapshotStatus() StatusResponse {
 		recent = &b
 	}
 
-	if c.backupsAt.IsZero() || now.Sub(c.backupsAt) >= dirTTL || c.backupsDirSig != backupsDirSig {
-		c.backups = ListBackups(a.root)
-		c.backupsDirSig = backupsDirSig
-		c.backupsAt = now
-	}
-	backups := append([]string(nil), c.backups...)
-
 	if c.inboxAt.IsZero() || now.Sub(c.inboxAt) >= dirTTL || c.inboxDirSig != inboxDirSig {
 		c.inboxBooksCount = len(listBooksInDir(inboxDir, false))
 		c.inboxDirSig = inboxDirSig
@@ -835,7 +822,6 @@ func (a *App) snapshotStatus() StatusResponse {
 		IdleTimeoutSec:      idleTimeoutSec,
 		IdleRemainingSec:    idleRemainingSec,
 		RequirePin:          a.isPinRequired(),
-		Backups:             backups,
 		SourcesCount:        sourcesCount,
 		ShelfCount:            shelfCount,
 		FinishedCount:         finishedCount,

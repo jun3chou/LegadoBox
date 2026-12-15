@@ -55,7 +55,7 @@ func buildTestLegadoZip(t *testing.T, version string, extraEntries map[string][]
 	return zipPath
 }
 
-func TestApplyLegadoUpdateLightweightBackupAndRollback(t *testing.T) {
+func TestApplyLegadoUpdatePreservesUserDataAndDirs(t *testing.T) {
 	origRunning := isLegadoRunningFn
 	isLegadoRunningFn = func() bool { return false }
 	defer func() { isLegadoRunningFn = origRunning }()
@@ -63,6 +63,8 @@ func TestApplyLegadoUpdateLightweightBackupAndRollback(t *testing.T) {
 	root := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "data", "books", "b1"), 0o755)
 	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "inbox", "books"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "backups", "latest"), 0o755)
+	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "exports"), 0o755)
 	_ = os.MkdirAll(filepath.Join(root, "extensions", "kindle-legado"), 0o755)
 	_ = os.MkdirAll(filepath.Join(root, "documents"), 0o755)
 
@@ -70,6 +72,8 @@ func TestApplyLegadoUpdateLightweightBackupAndRollback(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "start.sh"), []byte("#!/bin/sh\necho 0.3.0\n"), 0o755)
 	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "data", "books", "b1", "book.epub"), []byte("epub-payload"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "inbox", "sources.json"), []byte(`[{"name":"src1"}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "backups", "latest", "ready"), []byte("1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "exports", "notes.md"), []byte("# notes\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "extensions", "kindle-legado", "config.xml"), []byte("<ext-030/>"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "documents", "开源阅读.sh"), []byte("doc-030"), 0o755)
 
@@ -84,7 +88,7 @@ func TestApplyLegadoUpdateLightweightBackupAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyLegadoUpdate failed: %v", err)
 	}
-	if !res.OK || res.OldVersion != "0.3.0" || res.NewVersion != "0.4.0" || res.BackupName == "" {
+	if !res.OK || res.OldVersion != "0.3.0" || res.NewVersion != "0.4.0" {
 		t.Fatalf("unexpected UpdateResult: %+v", res)
 	}
 	if got := ReadLegadoVersion(root); got != "0.4.0" {
@@ -97,58 +101,26 @@ func TestApplyLegadoUpdateLightweightBackupAndRollback(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "inbox", "sources.json")); err != nil || string(b) != `[{"name":"src1"}]` {
 		t.Fatalf("expected sources.json preserved, got %q err=%v", string(b), err)
 	}
+	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "backups", "latest", "ready")); err != nil || string(b) != "1\n" {
+		t.Fatalf("expected backups/ preserved, got %q err=%v", string(b), err)
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "exports", "notes.md")); err != nil || string(b) != "# notes\n" {
+		t.Fatalf("expected exports/ preserved, got %q err=%v", string(b), err)
+	}
 	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "data", "template.txt")); err != nil || string(b) != "default-template" {
 		t.Fatalf("expected new data/template.txt merged, got %q err=%v", string(b), err)
 	}
-	if !dirExists(filepath.Join(root, "kindle-legado", "inbox", "books")) || !dirExists(filepath.Join(root, "kindle-legado", "inbox", "covers")) {
-		t.Fatalf("expected inbox/books and inbox/covers to exist")
+	if !dirExists(filepath.Join(root, "kindle-legado", "inbox", "books")) || !dirExists(filepath.Join(root, "kindle-legado", "inbox", "covers")) || !dirExists(filepath.Join(root, "kindle-legado", "inbox", "dictionaries")) {
+		t.Fatalf("expected inbox/books, inbox/covers, and inbox/dictionaries to exist")
 	}
-
-	bakKL := filepath.Join(root, "kindle-legado-backup", res.BackupName, "kindle-legado")
-	if b, err := os.ReadFile(filepath.Join(bakKL, "VERSION")); err != nil || strings.TrimSpace(string(b)) != "0.3.0" {
-		t.Fatalf("expected backup VERSION 0.3.0, got %q err=%v", string(b), err)
+	if dirExists(filepath.Join(root, "kindle-legado-backup")) {
+		t.Fatalf("expected no kindle-legado-backup directory created")
 	}
-	if !fileExists(filepath.Join(bakKL, "start.sh")) {
-		t.Fatalf("expected backup start.sh to exist")
+	if b, err := os.ReadFile(filepath.Join(root, "extensions", "kindle-legado", "config.xml")); err != nil || string(b) != "<ext-040/>" {
+		t.Fatalf("expected extension launcher updated, got %q err=%v", string(b), err)
 	}
-	if dirExists(filepath.Join(bakKL, "data")) || fileExists(filepath.Join(bakKL, "data")) {
-		t.Fatalf("expected lightweight backup to exclude data/")
-	}
-	if dirExists(filepath.Join(bakKL, "inbox")) || fileExists(filepath.Join(bakKL, "inbox")) {
-		t.Fatalf("expected lightweight backup to exclude inbox/")
-	}
-
-	// Simulate post-upgrade user data created under 0.4.0, then roll back.
-	if err := os.WriteFile(filepath.Join(root, "kindle-legado", "data", "after-upgrade.txt"), []byte("post-upgrade"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	rbRes, err := RollbackLegado(root, res.BackupName)
-	if err != nil {
-		t.Fatalf("RollbackLegado failed: %v", err)
-	}
-	if !rbRes.OK || rbRes.RestoredVersion != "0.3.0" {
-		t.Fatalf("unexpected RollbackResult: %+v", rbRes)
-	}
-	if got := ReadLegadoVersion(root); got != "0.3.0" {
-		t.Fatalf("expected VERSION 0.3.0 after rollback, got %q", got)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "data", "books", "b1", "book.epub")); err != nil || string(b) != "epub-payload" {
-		t.Fatalf("expected book.epub preserved after rollback, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "data", "after-upgrade.txt")); err != nil || string(b) != "post-upgrade" {
-		t.Fatalf("expected after-upgrade.txt preserved after rollback, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "inbox", "sources.json")); err != nil || string(b) != `[{"name":"src1"}]` {
-		t.Fatalf("expected sources.json preserved after rollback, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "extensions", "kindle-legado", "config.xml")); err != nil || string(b) != "<ext-030/>" {
-		t.Fatalf("expected extension launcher restored, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "documents", "开源阅读.sh")); err != nil || string(b) != "doc-030" {
-		t.Fatalf("expected document launcher restored, got %q err=%v", string(b), err)
-	}
-	if !fileExists(filepath.Join(bakKL, "VERSION")) || !fileExists(filepath.Join(bakKL, "start.sh")) {
-		t.Fatalf("expected backup directory to remain reusable after rollback")
+	if b, err := os.ReadFile(filepath.Join(root, "documents", "开源阅读.sh")); err != nil || string(b) != "doc-040" {
+		t.Fatalf("expected document launcher updated, got %q err=%v", string(b), err)
 	}
 }
 
@@ -178,12 +150,9 @@ func TestApplyLegadoUpdateBadZipPreservesExisting(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "inbox", "sources.json")); err != nil || string(b) != "keep-sources" {
 		t.Fatalf("expected inbox untouched, got %q err=%v", string(b), err)
 	}
-	if bks := ListBackups(root); len(bks) != 0 {
-		t.Fatalf("expected no backup created on failed zip, got %v", bks)
-	}
 }
 
-func TestApplyLegadoUpdateRapidSuccessiveUniqueBackups(t *testing.T) {
+func TestApplyLegadoUpdateRapidSuccessiveUpdates(t *testing.T) {
 	origRunning := isLegadoRunningFn
 	isLegadoRunningFn = func() bool { return false }
 	defer func() { isLegadoRunningFn = origRunning }()
@@ -212,29 +181,12 @@ func TestApplyLegadoUpdateRapidSuccessiveUniqueBackups(t *testing.T) {
 	if got := ReadLegadoVersion(root); got != "0.4.2" {
 		t.Fatalf("expected VERSION 0.4.2, got %q", got)
 	}
-	bks := ListBackups(root)
-	if len(bks) != 2 {
-		t.Fatalf("expected pruneOldBackups to keep 2 backups, got %v", bks)
-	}
 	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado", "data", "shelf.db")); err != nil || string(b) != "shelf" {
 		t.Fatalf("expected data/shelf.db preserved across rapid updates, got %q err=%v", string(b), err)
 	}
-
-	// Verify uniqueBackupDir appends a disambiguating suffix on same-second collisions.
-	nameA, dirA, err := uniqueBackupDir(root, "0.4.2")
-	if err != nil {
-		t.Fatalf("uniqueBackupDir first call failed: %v", err)
-	}
-	nameB, dirB, err := uniqueBackupDir(root, "0.4.2")
-	if err != nil {
-		t.Fatalf("uniqueBackupDir second call failed: %v", err)
-	}
-	if nameA == nameB || dirA == dirB {
-		t.Fatalf("expected unique backup names on collision, got %q and %q", nameA, nameB)
-	}
 }
 
-func TestApplyLegadoUpdateUnknownTopDirSyncAndRollback(t *testing.T) {
+func TestApplyLegadoUpdateUnknownTopDirSync(t *testing.T) {
 	origRunning := isLegadoRunningFn
 	isLegadoRunningFn = func() bool { return false }
 	defer func() { isLegadoRunningFn = origRunning }()
@@ -300,37 +252,6 @@ func TestApplyLegadoUpdateUnknownTopDirSyncAndRollback(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(root, "extensions", "kindle-helper", "menu.json")); err != nil || string(b) != `{"helper":true}` {
 		t.Fatalf("expected extra extension dir synced, got %q err=%v", string(b), err)
 	}
-
-	if _, err := RollbackLegado(root, res.BackupName); err != nil {
-		t.Fatalf("RollbackLegado failed: %v", err)
-	}
-	if got := ReadLegadoVersion(root); got != "0.4.0" {
-		t.Fatalf("expected VERSION restored to 0.4.0, got %q", got)
-	}
-	if fileExists(filepath.Join(root, "themes", "dark.json")) || dirExists(filepath.Join(root, "themes")) {
-		t.Fatalf("expected added themes/ removed on rollback")
-	}
-	if fileExists(filepath.Join(root, "documents", "开源阅读工具.sh")) {
-		t.Fatalf("expected added document script removed on rollback")
-	}
-	if dirExists(filepath.Join(root, "extensions", "kindle-helper")) {
-		t.Fatalf("expected added extension dir removed on rollback")
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "documents", "开源阅读.sh")); err != nil || string(b) != "doc-040" {
-		t.Fatalf("expected documents/开源阅读.sh restored, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "documents", "UserBook.epub")); err != nil || string(b) != "my-book" {
-		t.Fatalf("expected user book preserved on rollback, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "resources", "shared.cfg")); err != nil || string(b) != "old-cfg" {
-		t.Fatalf("expected resources/shared.cfg restored, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "resources", "user-note.txt")); err != nil || string(b) != "keep-user-note" {
-		t.Fatalf("expected user-note.txt preserved on rollback, got %q err=%v", string(b), err)
-	}
-	if b, err := os.ReadFile(filepath.Join(root, "extensions", "kindle-legado", "config.xml")); err != nil || string(b) != "<ext-040/>" {
-		t.Fatalf("expected extensions/kindle-legado restored, got %q err=%v", string(b), err)
-	}
 }
 
 func TestApplyLegadoUpdateBlockedTopDirRejected(t *testing.T) {
@@ -357,9 +278,6 @@ func TestApplyLegadoUpdateBlockedTopDirRejected(t *testing.T) {
 		if got := ReadLegadoVersion(root); got != "0.4.0" {
 			t.Fatalf("expected existing VERSION untouched for %s, got %q", blockedEntry, got)
 		}
-		if bks := ListBackups(root); len(bks) != 0 {
-			t.Fatalf("expected no backup created when rejected (%s), got %v", blockedEntry, bks)
-		}
 	}
 }
 
@@ -377,51 +295,5 @@ func TestVerifyInstalledPayloadDetectsMissingFile(t *testing.T) {
 	err := verifyInstalledPayload(root, staging, nil, synced)
 	if err == nil || !strings.Contains(err.Error(), "themes/dark.json") {
 		t.Fatalf("expected missing themes/dark.json error, got %v", err)
-	}
-}
-
-func TestApplyLegadoUpdatePreservesCustomDictionary(t *testing.T) {
-	origRunning := isLegadoRunningFn
-	isLegadoRunningFn = func() bool { return false }
-	defer func() { isLegadoRunningFn = origRunning }()
-
-	root := setupTestLegado040Root(t, "旧词\tbuiltin-v040\n")
-	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "data"), 0o755)
-	_ = os.MkdirAll(filepath.Join(root, "kindle-legado", "inbox"), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "start.sh"), []byte("#!/bin/sh\necho 0.4.0\n"), 0o755)
-
-	customSrc := filepath.Join(t.TempDir(), "custom.tsv")
-	if err := os.WriteFile(customSrc, []byte("词典\t我的自定义释义\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ImportDictionaryFromFile(root, customSrc, "custom.tsv", "汉语词典", "upload", "custom.tsv", "", "", "replace"); err != nil {
-		t.Fatalf("ImportDictionaryFromFile: %v", err)
-	}
-
-	zipPath := buildTestLegadoZip(t, "0.4.1", map[string][]byte{
-		"kindle-legado/assets/cedict.tsv": []byte("新词\tbuiltin-v041\n"),
-	}, false)
-
-	res, err := ApplyLegadoUpdate(root, zipPath)
-	if err != nil {
-		t.Fatalf("ApplyLegadoUpdate failed: %v", err)
-	}
-	activeBytes, err := os.ReadFile(activeDictPath(root))
-	if err != nil || string(activeBytes) != "词典\t我的自定义释义\n" {
-		t.Fatalf("expected custom cedict.tsv preserved after upgrade, got %q err=%v", string(activeBytes), err)
-	}
-	backupBytes, err := os.ReadFile(dictBuiltinBackupPath(root))
-	if err != nil || string(backupBytes) != "新词\tbuiltin-v041\n" {
-		t.Fatalf("expected builtin-backup.tsv updated from 0.4.1 package, got %q err=%v", string(backupBytes), err)
-	}
-	foundPreserved := false
-	for _, p := range res.Preserved {
-		if p == "assets/cedict.tsv" {
-			foundPreserved = true
-			break
-		}
-	}
-	if !foundPreserved {
-		t.Fatalf("expected assets/cedict.tsv in Preserved, got %v", res.Preserved)
 	}
 }

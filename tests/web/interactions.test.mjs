@@ -286,3 +286,272 @@ test('阅读时长趋势按自然周、自然月与自然年渲染并默认高�
   assert.match(yearInfo.readout, /2026年3月（本月）.*20 分钟/);
   assert.equal(yearInfo.aprZero, true);
 });
+
+test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async t => {
+  const { page, tab } = await openBox(t);
+
+  // 1. 回退入口已移除
+  assert.equal(await page.locator('#rollbackRow').count(), 0);
+  assert.equal(await page.locator('#backupSelect').count(), 0);
+
+  await page.route('**/api/legado/storage', route => {
+    if (route.request().method() === 'POST') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          action: 'clear_backup',
+          message: '已清理本机备份文件',
+          storage: {
+            ok: true,
+            supported: true,
+            legadoRunning: false,
+            dataBytes: 12 * 1024 * 1024,
+            cacheBytes: 4 * 1024 * 1024,
+            metadataBytes: 1024 * 1024,
+            backupReady: false,
+            backupClearable: false,
+            backupBytes: 0,
+            backupModTime: 0,
+            exports: [{ name: 'reading-notes.md', size: 2048, modTime: 1700000000 }],
+          },
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        supported: true,
+        legadoRunning: false,
+        dataBytes: 12 * 1024 * 1024,
+        cacheBytes: 4 * 1024 * 1024,
+        metadataBytes: 1024 * 1024,
+        backupReady: true,
+        backupClearable: true,
+        backupBytes: 8 * 1024 * 1024,
+        backupModTime: 1700000000,
+        exports: [{ name: 'reading-notes.md', size: 2048, modTime: 1700000000 }],
+      }),
+    });
+  });
+  await page.route('**/api/dictionary/native*', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      ok: true,
+      supported: true,
+      legadoRunning: false,
+      items: [{ id: 'oxford', name: '牛津简明词典', format: 'StarDict', entries: 15000, preferred: true }],
+      pendingFiles: [],
+      inboxEntries: [
+        { name: 'unknown', isDir: true, size: 4096 },
+        { name: 'xiandaihanyucidian_fix.ifo', isDir: false, size: 189 },
+      ],
+    }),
+  }));
+  await page.route('**/api/vocabulary*', route => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      ok: true,
+      items: [{ term: 'ephemeral', meaning: '短暂的；瞬息的', book: '江南游记', hits: 3 }],
+    }),
+  }));
+
+  // 2. 低版本隐藏 0.7.0 入口；切至 0.7.0 后「存储与备份」位于「访问安全」紧上方
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').filter({ hasText: '设置' }).tap();
+  const hiddenBefore070 = await page.evaluate(() => ({
+    storageHidden: document.getElementById('legadoStorageRow')?.style.display === 'none',
+    dictHidden: document.getElementById('dictSettingRow')?.style.display === 'none',
+  }));
+  assert.equal(hiddenBefore070.storageHidden, true);
+  assert.equal(hiddenBefore070.dictHidden, true);
+
+  await page.evaluate(() => {
+    S.status.legadoVersion = '0.7.0';
+    syncLegadoStorageRow();
+    syncDictSettingRow();
+  });
+  await page.locator('#legadoStorageRow').waitFor({ state: 'visible' });
+  await page.locator('#dictSettingRow').waitFor({ state: 'visible' });
+  const orderOk = await page.evaluate(() => {
+    const st = document.getElementById('legadoStorageRow');
+    const sec = document.getElementById('securityCard');
+    return !!(st && sec && (st.compareDocumentPosition(sec) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  assert.equal(orderOk, true);
+
+  await page.locator('#legadoStorageRow').tap();
+  await page.locator('#legadoStorageModal.is-open').waitFor();
+  await page.waitForFunction(() => (document.getElementById('legadoExportsList')?.textContent || '').includes('reading-notes.md'));
+  const storageMetrics = await page.evaluate(() => {
+    const card = document.querySelector('#legadoStorageModal .modal-card');
+    return {
+      hasTime: (document.getElementById('legadoStorageStats')?.textContent || '').includes('备份于'),
+      hasClearBtn: !!document.getElementById('stClearBackupBtn'),
+      hasProgWrap: !!document.getElementById('legadoStorageProgWrap'),
+      overflow: card.scrollWidth > card.clientWidth + 2 || card.getBoundingClientRect().height > window.innerHeight,
+    };
+  });
+  assert.equal(storageMetrics.hasTime, true);
+  assert.equal(storageMetrics.hasClearBtn, true);
+  assert.equal(storageMetrics.hasProgWrap, true);
+  assert.equal(storageMetrics.overflow, false);
+  assert.equal(await page.locator('#legadoStorageSummary').textContent(), '20.0 MB · 已备份');
+  await page.locator('#stClearBackupBtn').tap();
+  await page.locator('#confirmModal.is-open #confirmOkBtn').tap();
+  await page.waitForFunction(() => document.getElementById('legadoStorageSummary')?.textContent === '12.0 MB · 未备份');
+  assert.equal(await page.locator('#legadoStorageChip').textContent(), '12.0 MB');
+  await page.locator('#legadoStorageModal .mini-btn[title="关闭"]').tap();
+  await page.waitForFunction(() => !document.querySelector('#legadoStorageModal.is-open'));
+
+  // 3. 离线字典（仅 0.7.0 原生词典 + 生词本，无老版控件）切换与滑块动画
+  assert.equal(await page.locator('#dictPresetsSection').count(), 0);
+  assert.equal(await page.locator('#dictRestoreBtn').count(), 0);
+  assert.equal(await page.locator('#dictPacksList').count(), 0);
+  await page.evaluate(() => {
+    S.status.legadoVersion = '0.7.0';
+    openDictModal();
+  });
+  await page.locator('#dictModal.is-open').waitFor();
+  await page.locator('#dictTabSeg').waitFor({ state: 'visible' });
+  await page.locator('#dictInboxSection').waitFor({ state: 'visible' });
+  const inboxMetrics = await page.evaluate(() => {
+    const sec = document.getElementById('dictInboxSection');
+    const card = document.querySelector('#dictModal .modal-card');
+    return {
+      hasDirWarn: (sec?.textContent || '').includes('目录不支持'),
+      delBtns: sec?.querySelectorAll('.mini-btn.del').length || 0,
+      overflow: card.scrollWidth > card.clientWidth + 2 || card.getBoundingClientRect().height > window.innerHeight,
+    };
+  });
+  assert.equal(inboxMetrics.hasDirWarn, true);
+  assert.equal(inboxMetrics.delBtns, 2);
+  assert.equal(inboxMetrics.overflow, false);
+
+  // 正常已索引的常规文件在无异常/无待索引时不显示收件箱列表
+  const inboxHiddenWhenClean = await page.evaluate(() => {
+    S.dictIndexFailed = false;
+    S.dictNativeStatus = {
+      ok: true,
+      supported: true,
+      legadoRunning: false,
+      items: [{ id: 'oxford', name: '牛津简明词典', format: 'StarDict', entries: 15000, preferred: true }],
+      pendingFiles: [],
+      inboxEntries: [{ name: 'xiandaihanyucidian_fix.ifo', isDir: false, size: 189 }],
+    };
+    renderDictNativeSection();
+    return document.getElementById('dictInboxSection')?.style.display === 'none';
+  });
+  assert.equal(inboxHiddenWhenClean, true);
+
+  await page.locator('#dictTabSeg button').filter({ hasText: '生词本' }).tap();
+  await page.locator('#dictVocabPane').waitFor({ state: 'visible' });
+  await page.locator('#dictVocabList .vocab-term').waitFor({ state: 'visible' });
+  const dictVocabMetrics = await page.evaluate(() => {
+    const ind = document.getElementById('dictSegInd');
+    const card = document.querySelector('#dictModal .modal-card');
+    const upBtn = document.getElementById('dictUploadBtn');
+    const chip = document.getElementById('dictCountChip');
+    return {
+      transform: ind.style.transform,
+      uploadHidden: upBtn.style.display === 'none',
+      chipHidden: chip.style.display === 'none',
+      overflow: card.scrollWidth > card.clientWidth + 2,
+      withinViewport: card.getBoundingClientRect().height <= window.innerHeight,
+    };
+  });
+  assert.equal(dictVocabMetrics.transform, 'translateX(100%)');
+  assert.equal(dictVocabMetrics.uploadHidden, true);
+  assert.equal(dictVocabMetrics.chipHidden, true);
+  assert.equal(dictVocabMetrics.overflow, false);
+  assert.equal(dictVocabMetrics.withinViewport, true);
+
+  await page.locator('#dictTabSeg button').filter({ hasText: '词典' }).tap();
+  await page.locator('#dictPacksPane').waitFor({ state: 'visible' });
+  const dictPacksMetrics = await page.evaluate(() => {
+    const ind = document.getElementById('dictSegInd');
+    const upBtn = document.getElementById('dictUploadBtn');
+    return {
+      transform: ind.style.transform,
+      uploadShown: upBtn.style.display !== 'none',
+    };
+  });
+  assert.equal(dictPacksMetrics.transform, 'translateX(0%)');
+  assert.equal(dictPacksMetrics.uploadShown, true);
+
+  await page.locator('#dictModal .mini-btn[title="关闭"]').tap();
+  await page.waitForFunction(() => !document.querySelector('#dictModal.is-open'));
+
+  // 4. 书架分组置顶、单选分组与书籍更多菜单前移（不超出 420x860 视口）
+  await tab(1);
+  await page.evaluate(() => {
+    S.status.legadoVersion = '0.7.0';
+    S.shelfGroups = [
+      { id: 'g1', name: '常用网文分组名称较长测试省略效果', count: 2, pinned: true },
+      { id: 'g2', name: '随笔', count: 1, pinned: false },
+    ];
+    renderShelf();
+    openShelfGroupsModal();
+  });
+  await page.locator('#shelfGroupsModal.is-open').waitFor();
+  const grpMetrics = await page.evaluate(() => {
+    const card = document.querySelector('#shelfGroupsModal .modal-card');
+    const pinOn = card.querySelectorAll('.row-actions .mini-btn.is-on').length;
+    return { pinOn, overflow: card.scrollWidth > card.clientWidth + 2 };
+  });
+  assert.equal(grpMetrics.pinOn, 1);
+  assert.equal(grpMetrics.overflow, false);
+  await page.locator('#shelfGroupsModal .mini-btn[title="关闭"]').tap();
+  await page.waitForFunction(() => !document.querySelector('#shelfGroupsModal.is-open'));
+
+  // 打开第二本书详情并弹出更多菜单验证「前移一位」与单选分组弹窗
+  await page.locator('#view1 .shelf-item').nth(1).tap();
+  await page.locator('#shelfMoreBtn').tap();
+  await page.locator('#shelfBookMoreMenu.is-open').waitFor();
+  const menuMetrics = await page.evaluate(() => {
+    const m = document.getElementById('shelfBookMoreMenu');
+    const r = m.getBoundingClientRect();
+    return {
+      hasMovePrev: m.textContent.includes('前移一位'),
+      inViewport: r.left >= 0 && r.right <= window.innerWidth + 1 && r.top >= 0 && r.bottom <= window.innerHeight + 1,
+    };
+  });
+  assert.equal(menuMetrics.hasMovePrev, true);
+  assert.equal(menuMetrics.inViewport, true);
+
+  await page.evaluate(() => closeShelfBookMoreMenu());
+  await page.locator('#view1 button[title="调整分组"]').tap();
+  await page.locator('#bookGroupsModal.is-open').waitFor();
+  const bookGrpMetrics = await page.evaluate(() => {
+    const card = document.querySelector('#bookGroupsModal .modal-card');
+    return {
+      radioCount: card.querySelectorAll('input[type="radio"]').length,
+      checkboxCount: card.querySelectorAll('input[type="checkbox"]').length,
+      overflow: card.scrollWidth > card.clientWidth + 2,
+    };
+  });
+  assert.ok(bookGrpMetrics.radioCount >= 2);
+  assert.equal(bookGrpMetrics.checkboxCount, 0);
+  assert.equal(bookGrpMetrics.overflow, false);
+  await page.locator('#bookGroupsModal .mini-btn[title="关闭"]').tap();
+  await page.waitForFunction(() => !document.querySelector('#bookGroupsModal.is-visible'));
+
+  // 5. 书源链接订阅选项仅在 0.7.0+ 且输入 http(s) 链接时显示
+  await page.evaluate(() => openSrcTextModal());
+  await page.locator('#srcTextModal.is-open').waitFor();
+  await page.locator('#srcTextInput').fill('https://example.com/sources.json');
+  await page.locator('#srcSubscribeWrap').waitFor({ state: 'visible' });
+  await page.locator('#srcTextInput').fill('[{"bookSourceUrl":"https://a.com"}]');
+  await page.waitForFunction(() => document.getElementById('srcSubscribeWrap')?.style.display === 'none');
+  const srcOverflow = await page.evaluate(() => {
+    const card = document.querySelector('#srcTextModal .modal-card');
+    return card.scrollWidth > card.clientWidth + 2;
+  });
+  assert.equal(srcOverflow, false);
+});
+

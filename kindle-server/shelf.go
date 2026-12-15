@@ -58,9 +58,10 @@ type rawPdfOutlineItem struct {
 }
 
 type ShelfGroup struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Count int    `json:"count"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Count  int    `json:"count"`
+	Pinned bool   `json:"pinned,omitempty"`
 }
 
 type ShelfBook struct {
@@ -91,6 +92,7 @@ type ShelfBook struct {
 	RemoteFile       string   `json:"remoteFile,omitempty"`
 	WordCount        int64    `json:"wordCount,omitempty"`
 	FileSize         int64    `json:"fileSize,omitempty"`
+	ManualRank       *int     `json:"manualRank,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
@@ -121,6 +123,7 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 	}
 	groupsMeta, bookGroupsMap, pinnedMap := readShelfGroupsDisk(root, knownBookIDs)
 	unreadMap := readCatalogUpdatesDisk(root)
+	manualOrderMap := readShelfManualOrderDisk(root)
 	groupCounts := make(map[string]int, len(groupsMeta))
 
 	out := make([]ShelfBook, 0, len(raw))
@@ -151,6 +154,10 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 			SkipShelfRefresh: entry.SkipShelfRefresh,
 			CloudOnly:        entry.CloudOnly,
 			RemoteFile:       strings.TrimSpace(entry.RemoteFile),
+		}
+		if rank, ok := manualOrderMap[trimID]; ok {
+			r := rank
+			book.ManualRank = &r
 		}
 
 		// Read progress JSON and annotation count if present.
@@ -192,9 +199,17 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 		groupsMeta[i].Count = groupCounts[groupsMeta[i].ID]
 	}
 
-	sort.Slice(out, func(i, j int) bool {
+	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Pinned != out[j].Pinned {
 			return out[i].Pinned
+		}
+		if out[i].ManualRank != nil || out[j].ManualRank != nil {
+			if out[i].ManualRank != nil && out[j].ManualRank != nil && *out[i].ManualRank != *out[j].ManualRank {
+				return *out[i].ManualRank < *out[j].ManualRank
+			}
+			if (out[i].ManualRank != nil) != (out[j].ManualRank != nil) {
+				return out[i].ManualRank != nil
+			}
 		}
 		if out[i].LastOpened != out[j].LastOpened {
 			return out[i].LastOpened > out[j].LastOpened
