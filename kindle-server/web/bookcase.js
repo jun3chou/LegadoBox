@@ -2,7 +2,8 @@
 (function () {
   'use strict';
 
-  const BC_COLOR_CACHE_KEY = 'kd_bookcase_colors_v1';
+  const BC_COLOR_CACHE_KEY = 'kd_bookcase_colors_v2';
+  const COVER_HEIGHT_RATIO = 1.38;
   const BC_COLOR_CACHE_MAX = 300;
   const BC_COLOR_CONCURRENCY = 2;
   const ENTER_DURATION_MS = 820;
@@ -318,81 +319,85 @@
     try { localStorage.setItem(BC_COLOR_CACHE_KEY, JSON.stringify(_bcColorCache)); } catch {}
   }
 
-  function bcRgbToHsl(r, g, b) {
-    r /= 255; g /= 255; b /= 255;
-    const max = Math.max(r, g, b), min = Math.min(r, g, b);
-    let h = 0, s = 0;
-    const l = (max + min) / 2;
-    if (max !== min) {
-      const d = max - min;
-      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-      switch (max) {
-        case r: h = (g - b) / d + (g < b ? 6 : 0); break;
-        case g: h = (b - r) / d + 2; break;
-        case b: h = (r - g) / d + 4; break;
-      }
-      h /= 6;
-    }
-    return [h, s, l];
-  }
-
-  function bcHslToHex(h, s, l) {
-    const hue2rgb = (p, q, t) => {
-      if (t < 0) t += 1;
-      if (t > 1) t -= 1;
-      if (t < 1 / 6) return p + (q - p) * 6 * t;
-      if (t < 1 / 2) return q;
-      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-      return p;
-    };
-    let r, g, b;
-    if (s === 0) {
-      r = g = b = l;
-    } else {
-      const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-      const p = 2 * l - q;
-      r = hue2rgb(p, q, h + 1 / 3);
-      g = hue2rgb(p, q, h);
-      b = hue2rgb(p, q, h - 1 / 3);
-    }
-    const hex = x => Math.round(bcClamp(x, 0, 1) * 255).toString(16).padStart(2, '0');
-    return `#${hex(r)}${hex(g)}${hex(b)}`;
-  }
-
-  function bcHexToRgb(hex) {
-    const h = String(hex || '').replace('#', '');
-    if (h.length !== 6) return [40, 50, 65];
-    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
-  }
-
   function bcPaletteFromRgb(r, g, b) {
-    let [h, s, l] = bcRgbToHsl(r, g, b);
-    s = bcClamp(s * 0.72, 0.14, 0.48);
-    if (l > 0.78) {
-      l = bcClamp(l, 0.76, 0.84);
-      s = bcClamp(s * 0.55, 0.08, 0.24);
-    } else {
-      l = bcClamp(l, 0.20, 0.48);
-    }
-    const bg = bcHslToHex(h, s, l);
-    const bg2 = bcHslToHex(h, s, bcClamp(l - 0.09, 0.12, 0.74));
-    const [rr, gg, bb] = bcHexToRgb(bg);
-    const lum = (0.299 * rr + 0.587 * gg + 0.114 * bb) / 255;
-    if (lum > 0.62) {
-      return { bg, bg2, fg: '#262018', accent: bcHslToHex(h, bcClamp(s + 0.15, 0.2, 0.55), 0.30) };
-    }
-    return { bg, bg2, fg: '#f4efe6', accent: bcHslToHex((h + 0.07) % 1, 0.42, 0.78) };
+    // Leave a little room for highlights and shadows, without forcing neutral
+    // covers to have a hue or splitting light and dark covers into two ranges.
+    const rgb = [r, g, b].map(c => Math.round(7 + c * 0.94));
+    const hex = values => '#' + values.map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
+    const [lr, lg, lb] = rgb.map(c => c <= 10 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4);
+    const luminance = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+    const light = luminance > 0.18;
+    // Ease off the gradient near middle grey to keep small titles readable
+    // at both ends of the spine, including the foil letters.
+    const depth = bcSmoothstep(0, 0.12, Math.abs(luminance - 0.18));
+    return {
+      bg: hex(rgb),
+      bg2: hex(rgb.map(c => c * (1 - 0.10 * depth))),
+      fg: light ? '#030303' : '#ffffff',
+      accent: hex(rgb.map(c => bcLerp(light ? 0 : 255, c, 0.17 * depth)))
+    };
   }
 
   function bcGetPalette(b) {
+    const cached = b.hasCover && b.coverFile && bcLoadColorCache()[b.coverFile];
+    if (cached) return cached;
     const binding = bcBaseBindingStyle(b);
     if (binding === 'leather') return {bg:'#663622', bg2:'#361c15', fg:'#f4ddb2', accent:'#f1cf91'};
     if (binding === 'thread') return {bg:'#2e4868', bg2:'#203454', fg:'#f7ecd6', accent:'#ebe2c6'};
-    if (b.hasCover && b.coverFile) {
-      const cache = bcLoadColorCache();
-      if (cache[b.coverFile] && cache[b.coverFile].bg) return cache[b.coverFile];
-    }
     return MORANDI_PALETTES[bcHash(b.id || b.name) % MORANDI_PALETTES.length];
+  }
+
+  function bcSetPalette(el, pal) {
+    for (const key of ['bg', 'bg2', 'fg', 'accent']) el.style.setProperty('--sp-' + key, pal[key]);
+  }
+
+  function bcSampleCover(img, coverFile) {
+    const targets = shelf?.covers.get(coverFile);
+    if (!targets || bcLoadColorCache()[coverFile] || document.hidden) return;
+    const cv = document.createElement('canvas');
+    cv.width = 16;
+    cv.height = 24;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    // Match the visible portion of the cover (object-fit: cover).
+    const w = Math.min(img.naturalWidth, img.naturalHeight / COVER_HEIGHT_RATIO);
+    const h = w * COVER_HEIGHT_RATIO;
+    ctx.drawImage(img, (img.naturalWidth - w) / 2, (img.naturalHeight - h) / 2, w, h, 0, 0, cv.width, cv.height);
+    const data = ctx.getImageData(0, 0, cv.width, cv.height).data;
+    // Emphasize the fold next to the spine. A second pass over the same tiny
+    // buffer reduces the influence of contrasting text and illustration.
+    let r = 0, g = 0, b = 0;
+    const fold = [16, 12, 8, 4];
+    for (let pass = 0; pass < 2; pass++) {
+      let rs = 0, gs = 0, bs = 0, total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 180) continue;
+        let weight = fold[(i / 4) % cv.width] || 1;
+        if (pass) {
+          const distance = (data[i] - r) ** 2 + (data[i + 1] - g) ** 2 + (data[i + 2] - b) ** 2;
+          weight /= 1 + distance / (64 * 64);
+        }
+        rs += data[i] * weight;
+        gs += data[i + 1] * weight;
+        bs += data[i + 2] * weight;
+        total += weight;
+      }
+      if (!total) return;
+      r = rs / total;
+      g = gs / total;
+      b = bs / total;
+    }
+    const pal = bcPaletteFromRgb(r, g, b);
+    const cache = bcLoadColorCache();
+    cache[coverFile] = pal;
+    const keys = Object.keys(cache);
+    if (keys.length > BC_COLOR_CACHE_MAX) delete cache[keys[0]];
+    if (!saveTimer) saveTimer = setTimeout(bcSaveColorCache, 600);
+    for (const sp of targets) {
+      bcSetPalette(sp, pal);
+      // The original spine may already have moved into the preview.
+      const book = sp.closest('.bc-book3d');
+      if (book) bcSetPalette(book, pal);
+    }
   }
 
   function bcCancelSamples() {
@@ -426,35 +431,7 @@
       };
       img.onload = () => {
         try {
-          if (samples.get(coverFile) !== img || !shelf?.covers.has(coverFile)) return;
-          const cv = document.createElement('canvas');
-          cv.width = 16;
-          cv.height = 24;
-          const ctx = cv.getContext('2d', { willReadFrequently: true });
-          ctx.drawImage(img, 0, 0, 16, 24);
-          const data = ctx.getImageData(0, 0, 16, 24).data;
-          let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
-          for (let i = 0; i < data.length; i += 4) {
-            if (data[i + 3] < 180) continue;
-            const r = data[i], g = data[i + 1], b = data[i + 2];
-            const [, s, l] = bcRgbToHsl(r, g, b);
-            const weight = (l > 0.94 || l < 0.05) ? 0.12 : (0.5 + s * 1.4);
-            rSum += r * weight; gSum += g * weight; bSum += b * weight; wSum += weight;
-          }
-          if (wSum > 0) {
-            const pal = bcPaletteFromRgb(rSum / wSum, gSum / wSum, bSum / wSum);
-            const cache = bcLoadColorCache();
-            cache[coverFile] = pal;
-            const keys = Object.keys(cache);
-            if (keys.length > BC_COLOR_CACHE_MAX) delete cache[keys[0]];
-            if (!saveTimer) saveTimer = setTimeout(bcSaveColorCache, 600);
-            for (const sp of shelf.covers.get(coverFile)) {
-              sp.style.setProperty('--sp-bg', pal.bg);
-              sp.style.setProperty('--sp-bg2', pal.bg2);
-              sp.style.setProperty('--sp-fg', pal.fg);
-              sp.style.setProperty('--sp-accent', pal.accent);
-            }
-          }
+          if (samples.get(coverFile) === img) bcSampleCover(img, coverFile);
         } catch {} finally { done(); }
       };
       img.onerror = done;
@@ -527,6 +504,8 @@
     return rows;
   }
 
+  const BC_LEDGE = '<div class="bc-ledge" aria-hidden="true"><div class="bc-ledge-top"></div><div class="bc-ledge-front"></div></div>';
+
   function bcMountRow(row) {
     if (row.el.firstChild) return;
     row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map(item => {
@@ -547,13 +526,12 @@
           </div>
         </div>
       </div>`;
-    }).join('') + '</div><div class="bc-ledge" aria-hidden="true"><div class="bc-ledge-top"></div><div class="bc-ledge-front"></div></div>';
+    }).join('') + '</div>' + BC_LEDGE;
     Array.from(row.el.firstElementChild.children).forEach((wrap, i) => {
       const item = row.items[i];
       item.wrap = wrap;
       const b = item.book;
-      if (!shelf.observer || !b.hasCover || !b.coverFile ||
-          ['leather', 'thread'].includes(bcBaseBindingStyle(b))) return;
+      if (!shelf.observer || !b.hasCover || !b.coverFile) return;
       if (!shelf.covers.has(b.coverFile)) shelf.covers.set(b.coverFile, new Set());
       shelf.covers.get(b.coverFile).add(wrap.querySelector('.bc-spine'));
       if (!bcLoadColorCache()[b.coverFile]) pending.add(b.coverFile);
@@ -564,6 +542,7 @@
   function bcUnmountRow(row) {
     if (!row.el.firstChild || row.el.contains(document.activeElement) ||
         row.el.contains(_bcActive?.spineWrapEl || null)) return;
+    if (shelf.peek && row.el.contains(shelf.peek)) bcPeekAt(null);
     for (const item of row.items) {
       const file = item.book.coverFile;
       const targets = shelf.covers.get(file);
@@ -586,6 +565,52 @@
     return item.wrap;
   }
 
+  const bcPointerEvents = ['pointerover', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave'];
+
+  function bcPeekAt(target) {
+    const wrap = target?.closest('.bc-spine-wrap');
+    if (shelf.peek === wrap) return;
+    shelf.peek?.classList.remove('is-peeking');
+    shelf.peek = wrap;
+    wrap?.classList.add('is-peeking');
+  }
+
+  function bcEndSweep() {
+    if (!shelf) return;
+    shelf.sweep = null;
+    bcPeekAt(null);
+  }
+
+  function bcShelfPointer(e) {
+    if (_bcActive) return;
+    if (e.type === 'pointerdown') {
+      shelf.swept = !e.isPrimary;
+      if (e.pointerType === 'mouse') return;
+      bcEndSweep();
+      if (e.isPrimary && e.target.closest('.bc-row')) {
+        shelf.sweep = {id: e.pointerId, x: e.clientX, y: e.clientY};
+      }
+      return;
+    }
+    if (e.pointerType === 'mouse') {
+      if (shelf.sweep) return;
+      if (e.type === 'pointerover') bcPeekAt(e.target);
+      if (e.type === 'pointerleave' || e.type === 'pointercancel') bcEndSweep();
+      return;
+    }
+    const start = shelf.sweep;
+    if (!start || e.pointerId !== start.id) return;
+    if (e.type !== 'pointermove') return bcEndSweep();
+    if (!shelf.swept) {
+      const dx = Math.abs(e.clientX - start.x), dy = Math.abs(e.clientY - start.y);
+      if (Math.hypot(dx, dy) < TOUCH_SLOP_PX) return;
+      shelf.swept = true;
+      if (dx <= dy) return bcEndSweep();
+    }
+    // Touch pointers stay captured by the first spine. Hit-test the current one.
+    bcPeekAt(document.elementFromPoint(e.clientX, e.clientY));
+  }
+
   function bcActivateSpine(event) {
     if (event.type === 'keydown' && (event.repeat || !['Enter', ' '].includes(event.key))) return;
     const wrap = event.target.closest('.bc-spine-wrap');
@@ -593,13 +618,14 @@
     if (!item || _bcActive) return;
     event.preventDefault();
     event.stopPropagation();
+    // A short swipe may still synthesize a click. A fresh press clears this guard.
+    if (event.type === 'click' && event.detail && shelf.swept) return;
     S.shelfPendingInspect = '';
     closeShelfMezzanine();
     openBookcaseInspect(item.book, wrap);
   }
 
   function bcClearRows() {
-    if (themes) themes.hidden = true;
     if (!shelf) return;
     const old = shelf;
     shelf = null;
@@ -609,6 +635,7 @@
     bcCancelSamples();
     old.stage.removeEventListener('click', bcActivateSpine);
     old.stage.removeEventListener('keydown', bcActivateSpine);
+    for (const type of bcPointerEvents) old.stage.removeEventListener(type, bcShelfPointer);
     old.stage.replaceChildren();
   }
 
@@ -634,7 +661,6 @@
 
   function bcLayoutRows(list) {
     const stage = document.getElementById('shelfBookcase');
-    if (themes) themes.hidden = false;
     const view = document.getElementById('view1');
     const width = stage.clientWidth;
     const narrow = width < 460;
@@ -659,9 +685,19 @@
       });
       fragment.appendChild(row.el);
     });
+    // Fill spare space without adding scrollable rows or any observation targets.
+    const spare = Math.ceil(Math.max(view.clientHeight, window.screen.height) / rowHeight) - rows.length;
+    if (spare > 0) {
+      const empty = document.createElement('div');
+      empty.className = 'bc-empty-bays';
+      empty.setAttribute('aria-hidden', 'true');
+      empty.innerHTML = ('<div class="bc-row"><div class="bc-row-inner"></div>' + BC_LEDGE + '</div>').repeat(spare);
+      fragment.appendChild(empty);
+    }
     stage.replaceChildren(fragment);
     stage.addEventListener('click', bcActivateSpine);
     stage.addEventListener('keydown', bcActivateSpine);
+    for (const type of bcPointerEvents) stage.addEventListener(type, bcShelfPointer, {passive: true});
     if (typeof IntersectionObserver === 'function') {
       state.observer = new IntersectionObserver(entries => {
         if (shelf !== state || !bcVisible()) return;
@@ -707,7 +743,7 @@
   }
 
   // Fit the existing spine as one face, preserving every glyph and decoration.
-  function bcBuildBook3DHtml(b, pal, coverW, coverH, spineW, spineH) {
+  function bcBuildBook3DHtml(b, coverW, coverH, spineW, spineH) {
     const zoom = coverH / spineH;
     const depth = spineW * zoom;
     const half = depth / 2;
@@ -723,9 +759,9 @@
     function boardFaces(side) {
       const z = side * (half - boardDepth / 2);
       const liningZ = side * pageDepth / 2;
-      const edge = `background-color:${pal.bg2};transform:translateZ(${z}px)`;
+      const edge = `transform:translateZ(${z}px)`;
       return `
-        <span class="bc-3d-face bc-3d-lining" data-side="1" style="background-color:${pal.bg};transform:translateZ(${liningZ}px) rotateY(${side > 0 ? 180 : 0}deg)"></span>
+        <span class="bc-3d-face bc-3d-lining" data-side="1" style="transform:translateZ(${liningZ}px) rotateY(${side > 0 ? 180 : 0}deg)"></span>
         <span class="bc-3d-face bc-3d-edge is-top" data-side="1" style="top:${-boardDepth / 2}px;height:${boardDepth}px;${edge} rotateX(90deg)"></span>
         <span class="bc-3d-face bc-3d-edge is-bottom" data-side="1" style="bottom:${-boardDepth / 2}px;height:${boardDepth}px;${edge} rotateX(-90deg)"></span>
         <span class="bc-3d-face bc-3d-edge is-fore" data-side="1" style="right:${-boardDepth / 2}px;width:${boardDepth}px;${edge} rotateY(90deg)"></span>`;
@@ -734,10 +770,10 @@
     const image = b.hasCover && b.coverFile
       ? `<img class="bc-3d-cover-img" src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" alt="" draggable="false">`
       : '';
-    const frontInner = `<div class="bc-3d-typo" style="background:linear-gradient(155deg, ${pal.bg} 0%, ${pal.bg2} 100%);color:${pal.fg}">
-          <div class="bc-3d-typo-rule" style="border-color:${pal.accent}55"></div>
+    const frontInner = `<div class="bc-3d-typo">
+          <div class="bc-3d-typo-rule"></div>
           <div class="bc-3d-typo-title">${bcEscape(cleanTitle)}</div>
-          <div class="bc-3d-typo-bar" style="background:${pal.accent}"></div>
+          <div class="bc-3d-typo-bar"></div>
           <div class="bc-3d-typo-author">${bcEscape(b.author || '')}</div>
         </div>
         ${image}
@@ -747,14 +783,14 @@
         <span class="bc-3d-shade" data-face="front"></span>`;
 
     return `
-      <div class="bc-3d-face bc-3d-front" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:translateZ(${half}px);background:${pal.bg2};--bc-accent:${pal.accent}">
+      <div class="bc-3d-face bc-3d-front" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:translateZ(${half}px)">
         ${frontInner}
       </div>
 
-      <div class="bc-3d-face bc-3d-back" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:rotateY(180deg) translateZ(${half}px);background:linear-gradient(200deg, ${pal.bg2} 0%, ${pal.bg} 100%);color:${pal.fg}">
+      <div class="bc-3d-face bc-3d-back" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:rotateY(180deg) translateZ(${half}px)">
         <span class="bc-3d-grain"></span>
         <span class="bc-3d-groove is-right"></span>
-        <div class="bc-3d-back-frame" style="border-color:${pal.accent}2e">
+        <div class="bc-3d-back-frame">
           <div class="bc-3d-blurb"></div>
           <div class="bc-3d-back-barcode" aria-hidden="true"></div>
         </div>
@@ -764,9 +800,9 @@
 
       ${boardFaces(1)}
       ${boardFaces(-1)}
-      <span class="bc-3d-face bc-3d-lining bc-3d-spine-lining" data-side="1" style="width:${pageDepth}px;height:${coverH}px;left:${(coverW - pageDepth) / 2}px;top:0;background-color:${pal.bg};transform:rotateY(90deg) translateZ(${boardDepth - coverW / 2}px)"></span>
-      <span class="bc-3d-face bc-3d-edge is-spine-top" data-side="1" style="left:0;top:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;background-color:${pal.bg2};transform:rotateX(90deg)"></span>
-      <span class="bc-3d-face bc-3d-edge is-spine-bottom" data-side="1" style="left:0;bottom:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;background-color:${pal.bg2};transform:rotateX(-90deg)"></span>
+      <span class="bc-3d-face bc-3d-lining bc-3d-spine-lining" data-side="1" style="width:${pageDepth}px;height:${coverH}px;left:${(coverW - pageDepth) / 2}px;top:0;transform:rotateY(90deg) translateZ(${boardDepth - coverW / 2}px)"></span>
+      <span class="bc-3d-face bc-3d-edge is-spine-top" data-side="1" style="left:0;top:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;transform:rotateX(90deg)"></span>
+      <span class="bc-3d-face bc-3d-edge is-spine-bottom" data-side="1" style="left:0;bottom:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;transform:rotateX(-90deg)"></span>
       <div class="bc-3d-face bc-3d-spine" style="width:${spineW}px;height:${spineH}px;left:${(coverW - spineW) / 2}px;top:${(coverH - spineH) / 2}px;transform:rotateY(-90deg) translateZ(${coverW / 2}px) scale(${zoom})">
         <span class="bc-3d-sheen" data-face="spine"></span>
         <span class="bc-3d-shade" data-face="spine"></span>
@@ -778,11 +814,11 @@
       </div>
 
       <div class="bc-3d-face bc-3d-top" data-side="1" style="width:${pageW - boardDepth}px;height:${pageDepth}px;left:${boardDepth}px;top:${overhangV - pageDepth / 2}px;transform:rotateX(90deg)">
-        <span class="bc-3d-headband is-top" style="--hb-col:${pal.accent}"></span>
+        <span class="bc-3d-headband is-top"></span>
       </div>
 
       <div class="bc-3d-face bc-3d-bottom" data-side="1" style="width:${pageW - boardDepth}px;height:${pageDepth}px;left:${boardDepth}px;top:${coverH - overhangV - pageDepth / 2}px;transform:rotateX(-90deg)">
-        <span class="bc-3d-headband is-bottom" style="--hb-col:${pal.accent}"></span>
+        <span class="bc-3d-headband is-bottom"></span>
       </div>
     `;
   }
@@ -793,13 +829,20 @@
     const h = unit.offsetHeight;
     // Most refreshes only move the slot. Keep the cover and its lighting intact.
     const binding = bcBaseBindingStyle(book);
+    const file = book.hasCover && book.coverFile;
     if (!ctx.spineUnitEl || ctx.spineUnitEl.offsetWidth !== w || ctx.spineUnitEl.offsetHeight !== h ||
-        bookEl.dataset.binding !== binding) {
+        bookEl.dataset.binding !== binding || ctx.coverFile !== file) {
+      ctx.coverFile = file;
       bookEl.dataset.binding = binding;
-      bookEl.innerHTML = bcBuildBook3DHtml(book, bcGetPalette(book), coverW, coverH, w, h);
+      bookEl.innerHTML = bcBuildBook3DHtml(book, coverW, coverH, w, h);
       const cover = bookEl.querySelector('.bc-3d-cover-img');
       if (cover) {
-        const reveal = () => { cover.style.visibility = 'visible'; };
+        const reveal = () => {
+          if (!cover.isConnected) return;
+          cover.style.visibility = 'visible';
+          // On a slow shelf the preview can load before its turn in the queue.
+          try { bcSampleCover(cover, file); } catch {}
+        };
         cover.addEventListener('load', reveal, {once: true});
         if (cover.complete && cover.naturalWidth) reveal();
       }
@@ -813,6 +856,7 @@
     ctx.spineUnitEl?.remove();
     wrap.classList.add('is-pulled');
     bookEl.querySelector('.bc-3d-spine').prepend(unit);
+    bcSetPalette(bookEl, bcGetPalette(book));
     ctx.spineWrapEl = wrap;
     ctx.slot = wrap.querySelector('.bc-slot-gap');
     ctx.sideOpacity = null;
@@ -946,7 +990,10 @@
     const tx = ctx.dx * (1 - posT);
     const ty = ctx.dy * (1 - posT) + bottomAnchorCompY - Math.sin(posT * Math.PI) * 8;
     const tz = pullZ;
-    const scale = bcLerp(ctx.scale0, 1, posT);
+    // Continue from the hovered size. A quick dismissal lands at normal size.
+    const peek = ctx.rewindFrom == null ? ctx.peekScale :
+      bcLerp(1, ctx.peekScale, u / Math.max(ctx.rewindFrom, 1e-6));
+    const scale = bcLerp(ctx.scale0 * peek, 1, posT);
     const rotZ = ctx.rotZ0 * (1 - posT);
     const spineOffsetZ = (-ctx.coverW / 2) * (1 - spineT);
     const yaw = bcLerp(90, 0, yawT);
@@ -1157,10 +1204,12 @@
     if (!spineUnitEl) return;
     const h0 = spineUnitEl.offsetHeight;
     if (!h0 || !spineUnitEl.offsetWidth) return;
+    const peekScale = spineUnitEl.getBoundingClientRect().height / spineWrapEl.getBoundingClientRect().height;
+    bcEndSweep();
 
     const vw = window.innerWidth;
     const coverW = Math.min(192, Math.max(148, Math.round(vw * 0.50)));
-    const coverH = Math.round(coverW * 1.38);
+    const coverH = Math.round(coverW * COVER_HEIGHT_RATIO);
     const overlay = document.createElement('dialog');
     overlay.id = 'bcInspectOverlay';
     overlay.className = 'bc-inspect-overlay';
@@ -1208,6 +1257,7 @@
       holder: overlay.querySelector('.bc-stage-holder'),
       stage: overlay.querySelector('.bc-3d-stage'),
       scale0: h0 / coverH,
+      peekScale,
       expandProgress: 0,
       curTx: 0,
       curTy: 0,
@@ -1258,7 +1308,9 @@
     const detail = overlay.querySelector('.bc-details');
     close.focus({ preventScroll: true });
     close.addEventListener('click', () => closeBookcaseInspect(false));
-    detail.addEventListener('click', () => {
+    detail.addEventListener('click', e => {
+      // With reduced motion the detail panel opens during this same click.
+      e.stopPropagation();
       ctx.details = true;
       closeBookcaseInspect(false);
     });
@@ -1401,19 +1453,14 @@
     bcStartLoop(ctx);
   }
 
-  window.addEventListener('keydown', e => {
-    if (!_bcActive || e.key !== 'Escape') return;
-    e.preventDefault();
-    e.stopPropagation();
-    closeBookcaseInspect(false);
-  }, true);
-
   window.addEventListener('resize', () => {
     if (_bcActive) bcLayoutPreview(_bcActive);
     else if (shelf && !shelf.resize && bcVisible()) renderShelf();
   });
+  window.addEventListener('blur', bcEndSweep);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      bcEndSweep();
       bcCancelSamples();
     } else if (bcVisible()) {
       renderShelf();

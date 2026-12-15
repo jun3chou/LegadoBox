@@ -31,9 +31,6 @@ function notifyCompanionClientTokenBound(token) {
     }
   } catch {}
 }
-function normalizeShelfViewMode(v) {
-  return v === 'bookcase' ? 'bookcase' : 'grid';
-}
 function normalizePageSize(v) {
   const n = Number(v);
   return [10, 20, 50, 100].includes(n) ? n : 20;
@@ -84,7 +81,7 @@ const S = {
   shelfGroupId: '',
   shelfSupports040: false,
   shelfMode: 'books',
-  shelfViewMode: normalizeShelfViewMode(localStorage.getItem('kd_shelf_view_mode')),
+  bookcaseSession: null,
   shelfMultiMode: false,
   shelfSelectedIds: [],
   shelfFilter: 'all',
@@ -737,7 +734,7 @@ function switchTab(idx) {
   }
   if (S.tab === 1) {
     S.shelfPendingInspect = '';
-    window.suspendBookcase?.();
+    exitShelfBookcase({ changingTab: true });
   }
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
@@ -756,7 +753,7 @@ function switchTab(idx) {
     requestAnimationFrame(() => {
       if (S.tab !== idx) return;
       newV.classList.add('is-active');
-      if (idx === 1 && (S.shelfSelectedId || S.shelfViewMode === 'bookcase')) renderShelf();
+      if (idx === 1 && (S.shelfSelectedId || useBookcaseView())) renderShelf();
     });
   }, 150);
 
@@ -2077,7 +2074,7 @@ function wifiSignalText(dbm) {
 /* Auth Gate & Security Settings */
 function showAuthGate(deviceName) {
   S.shelfPendingInspect = '';
-  window.suspendBookcase?.();
+  exitShelfBookcase();
   S.authenticated = false;
   stopPolling();
   const gate = document.getElementById('authGate');
@@ -2793,6 +2790,7 @@ function openShelfNotesHub() {
 
 function switchShelfMode(mode, idx) {
   const next = mode === 'notes' ? 'notes' : 'books';
+  if (next !== 'books') exitShelfBookcase();
   S.shelfMode = next;
   const ind = document.getElementById('shelfModeInd');
   if (ind) ind.style.transform = `translateX(${(idx !== undefined ? idx : (next === 'notes' ? 1 : 0)) * 100}%)`;
@@ -2802,17 +2800,15 @@ function switchShelfMode(mode, idx) {
   const inboxCard = document.getElementById('inboxCard');
   const upBtn = document.getElementById('shelfUploadBtn');
   const moreWrap = document.getElementById('shelfMoreWrap');
-  const viewBtn = document.getElementById('shelfViewToggleBtn');
   const expBtn = document.getElementById('notesExportBtn');
   if (booksPane) booksPane.style.display = next === 'books' ? 'block' : 'none';
   if (notesPane) notesPane.style.display = next === 'notes' ? 'block' : 'none';
   if (upBtn) upBtn.style.display = next === 'books' ? 'inline-flex' : 'none';
   if (moreWrap) moreWrap.style.display = next === 'books' ? 'inline-flex' : 'none';
-  if (viewBtn) updateShelfViewToggleBtn();
+  updateBookcaseEntry();
   if (next !== 'books') {
     closeShelfHeadMoreMenu();
     S.shelfPendingInspect = '';
-    window.suspendBookcase?.();
   } else if (S.tab === 1 && useBookcaseView()) {
     renderShelf();
   }
@@ -3522,37 +3518,115 @@ function getShelfGridCols() {
 }
 
 function useBookcaseView() {
-  return S.shelfViewMode === 'bookcase' && !S.shelfMultiMode && typeof window.renderShelfBookcase === 'function';
+  return !!S.bookcaseSession;
 }
 
-function updateShelfViewToggleBtn() {
-  const btn = document.getElementById('shelfViewToggleBtn');
-  const icon = document.getElementById('shelfViewToggleIcon');
-  if (!btn) return;
-  const available = typeof window.renderShelfBookcase === 'function';
-  btn.style.display = S.shelfMode === 'books' && !S.shelfMultiMode && available ? 'inline-flex' : 'none';
-  const isBookcase = useBookcaseView();
-  btn.classList.toggle('is-active', isBookcase);
-  btn.setAttribute('aria-pressed', isBookcase ? 'true' : 'false');
-  btn.title = isBookcase ? '切换卡片视图' : '切换拟物书柜';
-  btn.setAttribute('aria-label', btn.title);
-  if (icon) {
-    if (isBookcase) {
-      icon.innerHTML = '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/>';
-    } else {
-      icon.innerHTML = '<rect x="3.5" y="4" width="4" height="16" rx="0.9"/><rect x="9.5" y="5.5" width="4.5" height="14.5" rx="0.9"/><rect x="15.8" y="4.5" width="4.2" height="15.5" rx="0.9" transform="rotate(6 17.9 12.25)"/><line x1="2.5" y1="20.5" x2="21.5" y2="20.5"/>';
-    }
+function updateBookcaseEntry() {
+  const available = S.shelfMode === 'books' && !S.shelfMultiMode &&
+    typeof window.renderShelfBookcase === 'function';
+  document.getElementById('bookcaseOpenBtn').hidden = !available;
+  document.getElementById('bookcaseThemes').hidden = !available;
+}
+
+function enterShelfBookcase({ fromHistory = false } = {}) {
+  if (useBookcaseView() || S.tab !== 1 || S.shelfMode !== 'books' ||
+      S.shelfMultiMode || !window.renderShelfBookcase) return;
+  closePopovers();
+  if (!getFilteredShelf().length) {
+    toast(S.shelf.length ? '当前筛选下没有书籍' : '书架暂无藏书', 'warn');
+    return;
+  }
+  const view = document.getElementById('view1');
+  const session = { page: S.shelfPage, scroll: view.scrollTop, native: false };
+  S.bookcaseSession = session;
+  S.shelfPendingInspect = '';
+  closeShelfMezzanine();
+  document.documentElement.classList.add('is-bookcase');
+  renderShelf();
+  if (!useBookcaseView()) return;
+  view.scrollTop = 0;
+  document.getElementById('bookcaseExitBtn').focus({ preventScroll: true });
+  if (fromHistory) return;
+  pushBookcaseHistory();
+  // The viewport layout also works where native fullscreen is unavailable or denied.
+  const root = document.documentElement;
+  if (!IS_COMPANION_APP && document.fullscreenEnabled && !document.fullscreenElement && root.requestFullscreen) {
+    root.requestFullscreen().then(() => {
+      if (S.bookcaseSession === session) session.native = true;
+      else if (!useBookcaseView() && document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
+    }).catch(() => {});
   }
 }
 
-function toggleShelfViewMode() {
-  if (S.shelfMultiMode || !window.renderShelfBookcase) return;
+function exitShelfBookcase({ changingTab = false } = {}) {
+  const session = S.bookcaseSession;
+  if (!session) return;
+  S.bookcaseSession = null;
   S.shelfPendingInspect = '';
+  S.shelfPage = session.page;
   closeShelfMezzanine();
-  S.shelfViewMode = useBookcaseView() ? 'grid' : 'bookcase';
-  try { localStorage.setItem('kd_shelf_view_mode', S.shelfViewMode); } catch {}
+  document.documentElement.classList.remove('is-bookcase');
+  if (session.native && document.fullscreenElement === document.documentElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+  if (!changingTab && history.state?.bookcase) history.back();
   renderShelf();
+  document.getElementById('view1').scrollTop = session.scroll;
+  if (!changingTab) document.getElementById('bookcaseOpenBtn').focus({ preventScroll: true });
 }
+
+// Dismiss only the top layer, whether Back comes from a WebView or the keyboard.
+function dismissBookcaseLayer() {
+  const modal = Array.from(_openModals).pop();
+  if (modal === 'bcInspectOverlay') {
+    window.closeBookcaseInspect(false);
+  } else if (modal) {
+    closeModal(modal);
+  } else if (document.getElementById('shelfBookMoreMenu')?.classList.contains('is-open')) {
+    closeShelfBookMoreMenu();
+  } else if (S.shelfEditingId) {
+    cancelBookRename();
+  } else if (S.shelfSelectedId) {
+    closeShelfMezzanine();
+  } else {
+    return false;
+  }
+  return true;
+}
+
+function pushBookcaseHistory() {
+  try {
+    if (!history.state?.bookcase) history.pushState({ bookcase: true }, '');
+  } catch {}
+}
+
+// A reload starts on the grid. Consume the temporary same-page entry as on exit.
+if (history.state?.bookcase && history.length > 1 && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+  history.back();
+}
+
+document.addEventListener('fullscreenchange', () => {
+  if (!S.bookcaseSession?.native || document.fullscreenElement) return;
+  S.bookcaseSession.native = false;
+  if (!dismissBookcaseLayer()) exitShelfBookcase();
+});
+
+window.addEventListener('popstate', event => {
+  if (event.state?.bookcase) {
+    if (S.authenticated) enterShelfBookcase({ fromHistory: true });
+  } else if (useBookcaseView()) {
+    if (dismissBookcaseLayer()) pushBookcaseHistory();
+    else exitShelfBookcase();
+  }
+});
+
+// Handle Escape before the document-level shelf menu listener closes a second layer.
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !useBookcaseView()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat && !dismissBookcaseLayer()) exitShelfBookcase();
+}, true);
 
 function showShelfBookcaseDetails(id) {
   if (!useBookcaseView() || !S.shelf.some(b => b.id === id)) return;
@@ -3577,7 +3651,7 @@ function renderShelfBookcaseDetails() {
 function renderShelf() {
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof renderShelfGroupBar === 'function') renderShelfGroupBar();
-  updateShelfViewToggleBtn();
+  updateBookcaseEntry();
   const { list, totalPages, pageItems } = getShelfPageState();
   const grid = document.getElementById('shelfGrid');
   const bookcase = document.getElementById('shelfBookcase');
@@ -3590,7 +3664,8 @@ function renderShelf() {
     : S.shelf.length;
   if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${displayTotal}`;
 
-  if (useBookcaseView() && list.length) {
+  if (useBookcaseView() && !list.length) return exitShelfBookcase();
+  if (useBookcaseView()) {
     if (S.tab !== 1 || S.shelfMode !== 'books' || !document.getElementById('view1')?.classList.contains('is-active')) return;
     try {
       bookcase.style.display = '';
@@ -3608,8 +3683,7 @@ function renderShelf() {
       return;
     } catch (error) {
       console.warn('书柜加载失败，显示卡片', error);
-      S.shelfViewMode = 'grid';
-      updateShelfViewToggleBtn();
+      return exitShelfBookcase();
     }
   }
   if (!S.shelfLoading && S.shelfPendingInspect && S.tab === 1) {
@@ -3700,10 +3774,10 @@ function renderShelf() {
 function toggleShelfMultiMode(forceOff) {
   S.shelfPendingInspect = '';
   const next = forceOff ? false : !S.shelfMultiMode;
+  if (next) exitShelfBookcase();
   S.shelfMultiMode = next;
   if (next) {
     closeShelfMezzanine();
-    if (typeof closeBookcaseInspect === 'function') closeBookcaseInspect(true);
   } else {
     S.shelfSelectedIds = [];
   }
@@ -7881,7 +7955,7 @@ function openMgmtTab(name) {
   let pullY = 0;
 
   function pullBlocked() {
-    return S.isBusy || S.restarting || document.hidden ||
+    return useBookcaseView() || S.isBusy || S.restarting || document.hidden ||
       document.documentElement.classList.contains('is-modal-open') ||
       !!document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open');
   }

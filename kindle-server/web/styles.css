@@ -4160,11 +4160,53 @@
   #shelfModeSeg button { flex-direction: column; padding-block: 2px; }
 }
 
-#shelfViewToggleBtn.is-active {
-  color: var(--ink);
-  border-color: var(--border-strong);
-  background: var(--pill-bg);
+#bookcaseOpenBtn[hidden] { display: none; }
+#bookcaseOpenBtn {
+  display: inline-flex; width: auto; gap: 4px; padding: 0 9px 0 7px;
+  font-size: 12.5px; font-weight: 600; line-height: 1;
+  color: #71401e; border-color: #e6cdae;
+  background: linear-gradient(#fffbf5, #faefdf);
+  box-shadow: inset 0 1px 0 #fff9, 0 1px 2px rgba(76,45,14,.04);
 }
+#bookcaseOpenBtn svg { width: 19px; height: 20px; flex: none; }
+[data-theme="dark"] #bookcaseOpenBtn {
+  border-color: #695039; background: linear-gradient(#463525, #36281e); color: #ffe0b3;
+}
+[data-theme="dark"] #bookcaseOpenBtn svg { filter: brightness(1.4); }
+@media (max-width: 360px) {
+  #bookcaseOpenBtn { padding: 0 7px 0 5px; gap: 3px; }
+}
+
+/* Keep the original scrolling element so lazy rows and detail anchors still work. */
+.is-bookcase .shell { max-width: none; padding: 0; }
+.is-bookcase .topbar,
+.is-bookcase .nav-wrap,
+.is-bookcase #legadoMissingBanner,
+.is-bookcase .shelf-card-head,
+.is-bookcase #shelfBooksPane > :not(#shelfBookcase),
+.is-bookcase #inboxCard { display: none !important; }
+html.is-bookcase #view1 { padding: 0; }
+.is-bookcase #view1 > .stack > .card {
+  padding: 0; border: 0; border-radius: 0; box-shadow: none;
+}
+.is-bookcase #shelfBookcase {
+  display: flex; flex-direction: column;
+  margin: 0; border-radius: 0; min-height: 100vh; min-height: 100dvh;
+  padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(9px + var(--safe-bottom));
+}
+.bc-empty-bays { flex: 1 0 0; min-height: 0; overflow: hidden; pointer-events: none; }
+#bookcaseExitBtn {
+  display: none; position: absolute; z-index: 3;
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  top: calc(7px + env(safe-area-inset-top, 0px));
+  width: 32px; height: 32px; padding: 0;
+  align-items: center; justify-content: center; cursor: pointer;
+  color: #fff9ed; background: #35210fd9; border-radius: 50%;
+  border: 1px solid #fcede859; box-shadow: 0 1px 3px #38190920;
+}
+.is-bookcase:not(.is-modal-open) #bookcaseExitBtn { display: flex; }
+#bookcaseExitBtn:active { background: #2f1d0d; }
 
 /* Theme selection lives in the shelf overflow menu. */
 .bc-themes {
@@ -4303,6 +4345,9 @@ html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
   position: relative;
   z-index: 1;
   padding: 24px 11px 0;
+  touch-action: pan-y pinch-zoom;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .bc-row-inner {
@@ -4384,8 +4429,18 @@ html[data-theme="dark"] .bc-ledge-top {
 .bc-spine-unit.is-flat .bc-top-lip { display: none; }
 .bc-spine.is-flat .bc-spine-title,
 .bc-spine.is-flat .bc-spine-author { text-orientation: sideways; }
-@media (hover: hover) and (pointer: fine) {
-  .bc-spine-wrap:not(.is-pulled):hover .bc-spine { filter: brightness(1.12); }
+.bc-spine-wrap.is-peeking { z-index: 1; }
+.bc-spine-wrap.is-peeking .bc-spine { filter: brightness(1.08); }
+@media (prefers-reduced-motion: no-preference) {
+  /* The slot stays fixed, including the angle of leaning and stacked books. */
+  .bc-spine-wrap .bc-spine-unit {
+    transition: transform 160ms ease-out, box-shadow 160ms ease-out;
+  }
+  .bc-spine-wrap.is-peeking .bc-spine-unit {
+    transform: scale(1.065);
+    box-shadow: 0 4px 12px #21120273;
+    transition-duration: 110ms;
+  }
 }
 .bc-spine-wrap:focus-visible .bc-spine {
   box-shadow: 0 0 0 2px var(--accent), 0 8px 18px var(--bc-shadow);
@@ -4426,7 +4481,8 @@ html[data-theme="dark"] .bc-ledge-top {
     inset 0 1px 0 rgba(255, 250, 240, 0.28),
     inset 0 -1px 0 rgba(35, 20, 6, 0.22),
     inset 1px 0 0 rgba(255, 250, 240, 0.13);
-  transition: background 0.35s ease, color 0.35s ease, box-shadow 0.28s ease;
+  /* A sampled gradient and its text colour must change in the same frame. */
+  transition: box-shadow 0.28s ease;
 }
 
 .bc-spine::before {
@@ -4602,17 +4658,14 @@ html[data-theme="dark"] .bc-ledge-top {
   opacity: 0.52;
 }
 
-/* 3. Paper-Cap: matte warm paper body + colored top cap (soft cream in dark mode!) */
+/* 3. Paper-Cap: a matte paper tint and a deeper fold of the same colour. */
 .bc-spine.style-paper-cap {
-  background: linear-gradient(180deg, #f2ebe0 0%, #e4d9c6 100%);
-  color: #262019;
+  background: linear-gradient(#ffffff0f, #ffffff05), linear-gradient(var(--sp-bg), var(--sp-bg2));
   padding-top: 17px;
-}
-html[data-theme="dark"] .bc-spine.style-paper-cap {
-  background: linear-gradient(180deg, #d6cbb7 0%, #c4b79f 100%);
 }
 .bc-spine.style-paper-cap .bc-spine-cap {
   display: block;
+  box-shadow: inset 0 -8px 12px #0002;
 }
 .bc-spine.style-paper-cap .bc-spine-band.top {
   top: 14px;
@@ -4620,14 +4673,11 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
   border-bottom-color: rgba(0, 0, 0, 0.18);
 }
 .bc-spine.style-paper-cap .bc-spine-divider {
-  background: linear-gradient(90deg, transparent, rgba(70, 52, 34, 0.28) 20%, rgba(70, 52, 34, 0.28) 80%, transparent);
+  background: linear-gradient(90deg, transparent, var(--sp-accent) 20% 80%, transparent);
+  opacity: 0.28;
   box-shadow: none;
 }
-.bc-spine.style-paper-cap .bc-spine-author {
-  color: #463c30;
-}
 .bc-spine.style-paper-cap .bc-colophon-dot {
-  background: var(--sp-bg);
   opacity: 0.72;
 }
 
@@ -4643,8 +4693,7 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
 }
 .bc-spine.style-leather, .bc-spine.style-gilt { border-radius: 5px 5px 2px 2px; }
 .bc-spine.style-leather {
-  background: linear-gradient(105deg, #663622, #512b1d 45%, #361c15);
-  color: #f1cf91;
+  background: linear-gradient(105deg, var(--sp-bg), var(--sp-bg2));
 }
 .bc-spine.style-leather .bc-spine-grain {
   opacity: .94;
@@ -4653,13 +4702,13 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
 .bc-spine.style-leather .bc-spine-band.top {
   top: 5px;
   height: 5px;
-  background: linear-gradient(#eabe8173, #381c12 68%, #28130a);
-  box-shadow: 0 2px 0 #ebbf7073, 0 4px 2px #17090069;
+  background: linear-gradient(#fff6, var(--sp-bg2) 68%, #0006);
+  box-shadow: 0 2px 0 #fff4, 0 4px 2px #0005;
 }
 .bc-spine.style-leather .bc-spine-divider {
   height: 3px;
-  background: linear-gradient(#eab673ab, #512b1d 48%, #190c08);
-  box-shadow: 0 1px 1px #f5dc8a6b;
+  background: linear-gradient(#fff7, var(--sp-bg2) 48%, #0007);
+  box-shadow: 0 1px 1px #fff4;
 }
 .bc-spine.style-gilt::after, .bc-spine.style-leather::after {
   content: "";
@@ -4684,19 +4733,19 @@ html[data-theme="dark"] .bc-spine.style-paper-cap {
   height: 2px;
 }
 .bc-spine.style-thread {
-  background: linear-gradient(90deg, #203454, #2e4868);
-  color: #f7ecd6;
+  background: linear-gradient(90deg, var(--sp-bg2), var(--sp-bg));
   border-radius: 1px;
 }
 .bc-spine.style-thread::after {
   content: "";
   position: absolute;
   inset: 6px 2px;
-  border-inline: 1px dashed #ebe2c69c;
+  border-inline: 1px dashed var(--sp-accent);
+  opacity: 0.65;
 }
 .bc-book3d[data-binding="thread"] .bc-3d-groove {
-  background: repeating-linear-gradient(#e7d9b5 0 2px, transparent 2px 41px);
-  border-left: 1px solid #e7d9b5;
+  background: repeating-linear-gradient(var(--sp-accent) 0 2px, transparent 2px 41px);
+  border-left: 1px solid var(--sp-accent);
   width: 11px;
 }
 .bc-book3d[data-binding="leather"] .bc-3d-typo,
@@ -4830,6 +4879,7 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-front {
+  background: var(--sp-bg2);
   border-radius: 2px;
   overflow: hidden;
   box-shadow:
@@ -4894,6 +4944,8 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-typo {
+  background: linear-gradient(155deg, var(--sp-bg), var(--sp-bg2));
+  color: var(--sp-fg);
   position: relative;
   z-index: 0;
   width: 100%;
@@ -4909,7 +4961,8 @@ html[data-theme="dark"] .bc-scrim {
   top: 22px;
   left: 26px;
   right: 20px;
-  border-top: 1px solid;
+  border-top: 1px solid var(--sp-accent);
+  opacity: 0.33;
 }
 
 .bc-3d-typo-title {
@@ -4927,6 +4980,7 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-typo-bar {
+  background: var(--sp-accent);
   width: 28px;
   height: 2px;
   margin: 12px 0 10px;
@@ -4944,6 +4998,8 @@ html[data-theme="dark"] .bc-scrim {
 }
 
 .bc-3d-back {
+  background: linear-gradient(200deg, var(--sp-bg2), var(--sp-bg));
+  color: var(--sp-fg);
   border-radius: 2px;
   overflow: hidden;
   padding: 15px;
@@ -4956,7 +5012,8 @@ html[data-theme="dark"] .bc-scrim {
   position: relative;
   width: 100%;
   height: 100%;
-  border: 1px solid;
+  border: 1px solid #ffffff2e;
+  border-color: color-mix(in srgb, var(--sp-accent) 18%, transparent);
   border-radius: 2px;
   display: flex;
   flex-direction: column;
@@ -4985,6 +5042,7 @@ html[data-theme="dark"] .bc-scrim {
 .bc-3d-back-barcode { flex-shrink: 0; margin-top: 9px; }
 
 .bc-3d-lining {
+  background-color: var(--sp-bg);
   inset: 0;
   border-radius: 2px;
   box-shadow: inset 0 0 0 1px rgba(255, 245, 220, 0.14), inset 0 0 7px rgba(0, 0, 0, 0.5);
@@ -4993,6 +5051,8 @@ html[data-theme="dark"] .bc-scrim {
 .bc-3d-spine-lining {
   inset: auto;
 }
+
+.bc-3d-edge { background-color: var(--sp-bg2); }
 
 .bc-3d-edge.is-top,
 .bc-3d-edge.is-bottom {
@@ -5085,8 +5145,8 @@ html[data-theme="dark"] .bc-scrim {
   background:
     repeating-linear-gradient(
       0deg,
-      var(--hb-col, #c9a578) 0px,
-      var(--hb-col, #c9a578) 2px,
+      var(--sp-accent) 0px,
+      var(--sp-accent) 2px,
       #f6f0e4 2px,
       #f6f0e4 4px
     );
