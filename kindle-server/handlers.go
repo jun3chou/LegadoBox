@@ -2264,7 +2264,7 @@ func (a *App) handleDeviceTurnPage(w http.ResponseWriter, r *http.Request) {
 	a.deviceCtrlMu.Lock()
 	defer a.deviceCtrlMu.Unlock()
 
-	if err := a.remotePage(dir, xRatio, yRatio); err != nil {
+	if err := a.remotePage(dir, xRatio, yRatio, req.SwapXY); err != nil {
 		writeLegadoControlError(w, err)
 		return
 	}

@@ -42,7 +42,7 @@ func (a *App) bleStatus() bleTurnStatus {
 	b := &a.bleTurn
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return bleTurnStatus{a.getBoxConfig().PageTapOnly, bleSupported(), a.bleEnabled(), b.cancel != nil && !b.failed, b.failed}
+	return bleTurnStatus{a.pageTapOnly(), bleSupported(), a.bleEnabled(), b.cancel != nil && !b.failed, b.failed}
 }
 
 func (a *App) syncBLETurn() {
@@ -71,7 +71,7 @@ func (a *App) blePage(ctx context.Context, dir string) {
 	if !blePowerActive(ctx) || !isLegadoRunningFn() || ctx.Err() != nil || a.isDeviceSleeping() || !a.bleEnabled() {
 		return
 	}
-	if err := a.remotePage(direction, x, y); err != nil {
+	if err := a.remotePage(direction, x, y, false); err != nil {
 		log.Printf("BLE page tap: %v", err)
 		return
 	}
@@ -91,10 +91,10 @@ func (a *App) handleBLETurn(w http.ResponseWriter, r *http.Request) {
 		}
 		d := json.NewDecoder(io.LimitReader(r.Body, 4096))
 		if d.Decode(&req) != nil || (req.Enabled == nil) == (req.TapOnly == nil) || d.Decode(&struct{}{}) != io.EOF {
-			writeJSONError(w, http.StatusBadRequest, "需要指定是否开启蓝牙翻页")
+			writeJSONError(w, http.StatusBadRequest, "请单独指定蓝牙接收或强制点按设置")
 			return
 		}
-		if (req.Enabled == nil || *req.Enabled) && !bleSupported() {
+		if req.Enabled != nil && *req.Enabled && !bleSupported() {
 			writeJSONError(w, http.StatusBadRequest, "当前只支持 KT6")
 			return
 		}
@@ -106,10 +106,12 @@ func (a *App) handleBLETurn(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "无法保存蓝牙翻页设置")
+			writeJSONError(w, http.StatusInternalServerError, "无法保存翻页设置")
 			return
 		}
-		a.syncBLETurn()
+		if req.Enabled != nil {
+			a.syncBLETurn()
+		}
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 POST")
 		return
