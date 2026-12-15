@@ -4451,6 +4451,12 @@ html[data-theme="dark"] .bc-ledge-top {
   cursor: pointer;
   outline: none;
 }
+/* Share the gap between upright spines without covering a neighbour. */
+.bc-spine-wrap:not(.is-flat)::after {
+  content: "";
+  position: absolute;
+  inset: 0 -1px;
+}
 .bc-spine-wrap::before {
   content: "";
   position: absolute;
@@ -4630,7 +4636,6 @@ html[data-theme="dark"] .bc-ledge-top {
   font-family: Georgia, "Times New Roman", serif;
   font-weight: 600;
   letter-spacing: 0;
-  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -4782,6 +4787,9 @@ html[data-theme="dark"] .bc-ledge-top {
   inset: 6px 2px;
   border-inline: 1px dashed var(--sp-accent);
   opacity: 0.65;
+}
+.bc-spine.is-slim::after {
+  inset-inline: 1px;
 }
 .bc-book3d[data-binding="thread"] .bc-3d-groove {
   background: repeating-linear-gradient(var(--sp-accent) 0 2px, transparent 2px 41px);
@@ -5135,6 +5143,10 @@ html[data-theme="dark"] .bc-scrim {
 /* Keep the face unclipped for hit testing at 90°. Only its inner binding clips. */
 .bc-3d-spine { overflow: visible; }
 .bc-3d-spine .bc-spine-unit { pointer-events: none; }
+.bc-3d-spine .bc-spine-title-box,
+.bc-3d-spine .bc-spine-foot {
+  transform: scaleY(var(--bc-ink-scale, 1));
+}
 
 .bc-3d-pages {
   --bc-paper-dir: 90deg;

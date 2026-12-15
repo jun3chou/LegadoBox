@@ -95,7 +95,7 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
     range.selectNodeContents(e);
     return range.getBoundingClientRect().height<=e.getBoundingClientRect().height;
   }));
-  assert.equal(await p.locator(spine('b1')+' .bc-spine-title').first().textContent(),'明朝那些事儿');
+  assert.equal((await p.locator(spine('b1')+' .bc-spine-title-box').textContent()).replace(/\s/g,''),'明朝那些事儿第一部');
   const digits=p.locator('.bc-spine:not(.is-flat) .bc-volume-number').first();
   assert.match(await digits.textContent(),/^\d{2}$/);
   assert.equal(await digits.evaluate(el=>getComputedStyle(el).textCombineUpright),'all');
@@ -413,6 +413,41 @@ test('按层加载，离开后停止请求，状态页不取色',async t=>{
   await p.reload();
   await p.waitForTimeout(450);
   assert.equal(state.requests.length,count);
+});
+
+test('页数优先，装帧计入厚度，薄书保留可点书脊，抽出按开本比例显示',async t=>{
+  const {p}=await box(t,{reduced:true,companion:true});
+  await p.evaluate(()=>{
+    [100,200,400,600,400,0,0].forEach((pages,i)=>Object.assign(S.shelf[i],{
+      name:(i===4?'精装':'平装')+'第'+i+'册',pageMode:!!pages,chapterTotal:pages,
+      wordCount:i===6?3000000:200000,fileSize:40000000
+    }));
+    renderShelf();
+  });
+  const slots=[],depths=[];
+  for(let i=0;i<7;i++) {
+    const slot=p.locator(spine('b'+i));
+    slots.push(await slot.evaluate(el=>el.offsetWidth));
+    await slot.tap();
+    assert.equal(await p.locator('.bc-cap-title').textContent(),(i===4?'精装':'平装')+'第'+i+'册');
+    const depth=await p.locator('.bc-book3d').evaluate(el=>{
+      const face=name=>el.querySelector('.bc-3d-'+name);
+      const matrix=node=>new DOMMatrixReadOnly(getComputedStyle(node).transform);
+      const outer=2*matrix(face('front')).m43;
+      const spine=Math.abs(matrix(face('spine')).m13)*face('spine').offsetWidth;
+      const paper=parseFloat(face('pages').style.width);
+      return {mm:outer*210/el.offsetHeight,outer,spine,paper};
+    });
+    assert.ok(Math.abs(depth.spine-depth.outer)<0.01 && depth.paper>0 && depth.paper<depth.outer);
+    depths.push(depth.mm);
+    await p.keyboard.press('Escape');
+    await closed(p);
+    assert.equal(await slot.evaluate(el=>el.offsetWidth),slots[i]);
+  }
+  assert.ok(slots[0]>=18 && slots[0]<slots[1] && slots[1]<slots[2] && slots[2]<slots[3]);
+  assert.ok(slots[4]>slots[2] && slots[5]===slots[2] && slots[6]<=48);
+  for(const [i,mm] of [10,12.04,23.48,34.92,26.48,23.48,64].entries())
+    assert.ok(Math.abs(depths[i]-mm)<0.1,JSON.stringify(depths));
 });
 
 test('减少动效时拖动后停住，短篇厚度不反转',async t=>{
@@ -939,7 +974,10 @@ test('左中右混排，大开本垫底，薄书可叠五本而厚书不碰层�
         fits:pile.reduce((h,b)=>h+b.offsetWidth,0)<=row.offsetHeight}];
     });
   },words);
-  const normal=await inspect(0),thin=await inspect(18000),thick=await inspect(1300000);
+  const normal=await inspect(0),thick=await inspect(1300000);
+  // This viewport places a five-book group within the 120-book fixture.
+  await p.setViewportSize({width:320,height:844});
+  const thin=await inspect(18000);
   assert.deepEqual(new Set(normal.map(r=>r.side)),new Set(['left','middle','right']));
   assert.ok(thin.some(r=>r.spans.length===5));
   assert.ok(thick.length && thick.every(r=>r.spans.length<=3));
@@ -964,14 +1002,16 @@ test('同摞优先近期常读，手动调整优先于统计，换设备不串�
     await pile.first().waitFor();
     return pile.evaluateAll(els=>els.map(e=>e.dataset.bookId));
   };
-  const [a,b,c]=await arrange('reader-a',null);
-  assert.deepEqual(await arrange('reader-a',[b,c]),[b,a,c]);
+  const original=await arrange('reader-a',null);
+  const [a,b,c,...rest]=original;
+  assert.ok(c);
+  assert.deepEqual(await arrange('reader-a',[b]),[b,a,c,...rest]);
   await p.locator(spine(c)).tap();
   await p.locator('.bc-close').tap();
   await closed(p);
-  assert.deepEqual(await arrange('reader-a',null),[c,b,a]);
-  assert.deepEqual(await arrange('reader-b',null),[a,b,c]);
-  assert.deepEqual(await arrange('reader-a',[b]),[c,b,a]);
+  assert.deepEqual(await arrange('reader-a',null),[c,b,a,...rest]);
+  assert.deepEqual(await arrange('reader-b',null),original);
+  assert.deepEqual(await arrange('reader-a',[b]),[c,b,a,...rest]);
 });
 
 test('本地存储被禁用时仍可叠放，转屏后恢复同一摞的本次手动顺序',async t=>{
@@ -994,7 +1034,8 @@ test('本地存储被禁用时仍可叠放，转屏后恢复同一摞的本次�
   assert.equal(await pile.first().getAttribute('data-book-id'),last);
   for(const width of [768,390]) {
     await p.setViewportSize({width,height:844});
-    await p.waitForFunction(n=>document.querySelector('.bc-row[data-row="0"] .bc-row-inner')?.childElementCount===n,width===768?14:8);
+    await p.waitForFunction(narrow=>document.querySelector('#shelfBookcase').classList.contains('is-narrow')===narrow,width===390);
+    await pile.first().waitFor();
   }
   assert.equal(await pile.first().getAttribute('data-book-id'),last);
 });
@@ -1167,7 +1208,7 @@ test('鼠标掠过直立、斜靠和横叠书时轻探，移出复位，抽书�
   const hovered=p.locator('.bc-spine-wrap.is-peeking');
   for(const sel of [spine('b1'),'.bc-spine-wrap.is-tilted','.bc-spine-wrap.is-flat']) {
     const wrap=p.locator(sel).first(),unit=wrap.locator('.bc-spine-unit');
-    await wrap.scrollIntoViewIfNeeded();
+    await wrap.evaluate(e=>e.scrollIntoView({block:'center',behavior:'instant'}));
     const original=await unit.boundingBox();
     await wrap.hover();
     assert.equal(await hovered.getAttribute('data-book-id'),await wrap.getAttribute('data-book-id'));
@@ -1298,9 +1339,11 @@ test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复�
   const ids=()=>pile.evaluateAll(nodes=>nodes.map(el=>el.dataset.bookId));
   await pile.first().waitFor();
   const initial=await ids();
-  assert.equal(initial.length,3);
-  const [a,b,c]=initial;
-  for (const [id,order] of [[b,[b,a,c]],[c,[c,b,a]],[c,[c,b,a]]]) {
+  assert.ok(initial.length>=3);
+  const middle=initial[Math.floor(initial.length/2)],bottom=initial.at(-1);
+  let order=initial;
+  for (const id of [middle,bottom,bottom]) {
+    order=[id,...order.filter(item=>item!==id)];
     await p.locator(spine(id)).tap();
     await p.locator('.bc-close').tap();
     await closed(p);
@@ -1312,15 +1355,15 @@ test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复�
   await pile.first().waitFor({state:'detached'});
   await p.evaluate(()=>document.getElementById('view1').scrollTop=0);
   await pile.first().waitFor();
-  assert.deepEqual(await ids(),[c,b,a]);
+  assert.deepEqual(await ids(),order);
   await p.keyboard.press('Escape');
   await p.locator('#bookcaseOpenBtn').tap();
   await pile.first().waitFor();
-  assert.deepEqual(await ids(),[c,b,a]);
+  assert.deepEqual(await ids(),order);
   await p.reload();
   await p.locator('#bookcaseOpenBtn').tap();
   await pile.first().waitFor();
-  assert.deepEqual(await ids(),[c,b,a]);
+  assert.deepEqual(await ids(),order);
   assert.deepEqual(await p.evaluate(()=>getFilteredShelf().map(b=>b.id)),Array.from({length:120},(_,i)=>'b'+i));
 });
 

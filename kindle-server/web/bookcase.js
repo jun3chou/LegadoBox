@@ -6,6 +6,7 @@
   const COVER_HEIGHT_RATIO = 1.38;
   const BC_COLOR_CACHE_MAX = 300;
   const BC_COLOR_CONCURRENCY = 2;
+  const BC_ENTRY_SAMPLES = 36;
   const ENTER_DURATION_MS = 820;
   const TURN_PAUSE_MS = 550;
   const TURN_DEG_PER_SEC = 20;
@@ -197,6 +198,10 @@
     return 'paper-cap';
   }
 
+  function bcSoftCover(binding) {
+    return binding === 'plain' || binding === 'paper-cap' || binding === 'thread';
+  }
+
   let latinMetrics;
   function bcLatinWidth(title) {
     if (!latinMetrics) {
@@ -216,11 +221,11 @@
     const length = latin ? bcLatinWidth(title) : chars.length;
     const usable = height - (style === 'paper-cap' ? 53 : 47);
     // Keep the ink inside the raised rules, even on a two-column binding.
-    const inset = style === 'plain' || style === 'paper-cap' ? 4 : 5;
+    const inset = width < 23 ? 3 : style === 'plain' || style === 'paper-cap' ? 4 : 5;
     const printWidth = width - 2 * inset;
-    const leading = 1.14;
+    const leading = latin ? 1.25 : 1.14;
     const maxFont = bcClamp(width * 0.46, 12.5, 17);
-    const minFont = latin ? 10 : 10.5;
+    const minFont = latin ? 9 : 10.5;
     const author = bcFormatSpineAuthor(b.author);
     const authorCost = Array.from(author).length * 10.5 + 4;
     const volume = /\s(?:第.{1,6}[册部卷辑集篇]|[上中下]册|卷[一二三四五六七八九十0-9]+)$/.test(title);
@@ -262,7 +267,7 @@
       return `<span class="bc-spine-title${latin ? ' is-latin' : ''}${secondary ? ' is-volume' : ''}" style="font-size:${font.toFixed(1)}px">${text}</span>`;
     }).join('');
     return `<span class="bc-spine-grain" aria-hidden="true"></span>
-      <span class="bc-spine-cap" aria-hidden="true"></span>
+      ${style === 'paper-cap' ? '<span class="bc-spine-cap" aria-hidden="true"></span>' : ''}
       <span class="bc-spine-band top" aria-hidden="true"></span>
       <div class="bc-spine-title-box" style="--bc-tracking:${spacing}em;--bc-leading:${leading}">${columns}</div>
       <span class="bc-spine-divider" aria-hidden="true"></span>
@@ -272,41 +277,36 @@
       </div>`;
   }
 
-  function bcComputeThickness(b, isNarrow) {
-    const minT = isNarrow ? 26 : 28;
-    const maxT = isNarrow ? 48 : 56;
-    const wc = Number(b.wordCount || 0);
-    const ch = Number(b.chapterTotal || 0);
-    const fsz = Number(b.fileSize || 0);
-    let ratio = -1;
+  // Estimate a printed edition from existing shelf metadata. Fixed-layout
+  // pages are more useful than OCR counts, and image-heavy files are a weak hint.
+  const BOOK_HEIGHT_MM = 210;
+  function bcBookDepthMm(b, binding) {
+    const count = Number(b.chapterTotal);
+    const words = Number(b.wordCount);
+    let pages;
+    if (b.pageMode && count > 0) pages = count;
+    else if (words > 0) pages = words / 500;
+    else if (count > 0) pages = 60 + 28 * Math.sqrt(count);
+    else if (b.fileSize > 0) pages = 80 + 240 * Math.sqrt(b.fileSize / 1000000);
+    else pages = 220 + bcHash(b.id || b.name) % 201;
 
-    if (wc > 0) {
-      ratio = (Math.log10(Math.max(18000, wc)) - Math.log10(18000)) / (Math.log10(1300000) - Math.log10(18000));
-    } else if (ch > 0) {
-      const top = b.pageMode ? 600 : 1200;
-      ratio = (Math.log10(Math.max(12, ch)) - Math.log10(12)) / (Math.log10(top) - Math.log10(12));
-    } else if (fsz > 0) {
-      ratio = (Math.log10(Math.max(60000, fsz)) - Math.log10(60000)) / (Math.log10(6000000) - Math.log10(60000));
-    }
-
-    if (ratio < 0 || !Number.isFinite(ratio)) {
-      const h = bcHash(b.id || b.name);
-      return minT + 5 + (h % (isNarrow ? 9 : 11));
-    }
-    return Math.round(minT + bcClamp(ratio, 0, 1) * (maxT - minT));
+    // Paper caliper per printed page, plus both covers. Keep short works
+    // legible and gently compress omnibus editions above 40 mm.
+    const mm = pages * 0.0572 + (bcSoftCover(binding) ? 0.6 : 3.6);
+    return mm > 40 ? 40 + 24 * (1 - Math.exp((40 - mm) / 32)) : Math.max(10, mm);
   }
 
-  function bcComputeHeight(b, thicknessPx, isNarrow) {
-    const minH = isNarrow ? 136 : 154;
-    const maxH = isNarrow ? 168 : 188;
-    const maxT = isNarrow ? 48 : 56;
-    const minT = isNarrow ? 26 : 28;
-    const tRatio = bcClamp((thicknessPx - minT) / Math.max(1, maxT - minT), 0, 1);
-    const jitter = ((bcHash('h:' + (b.id || b.name)) % 100) / 100 - 0.5) * 0.40;
-    const binding = bcBaseBindingStyle(b);
-    const sizeBias = binding === 'paper-cap' ? -0.20 : binding === 'gilt' ? 0.12 : 0;
-    const score = bcClamp(0.24 + tRatio * 0.54 + jitter + sizeBias, 0, 1);
-    return Math.round(minH + score * (maxH - minH));
+  function bcBookSize(book, narrow) {
+    const binding = bcBaseBindingStyle(book);
+    const depthMm = bcBookDepthMm(book, binding);
+    // Reserve a readable column on the shelf. The extra width tapers away
+    // for thick books. Trim size stays stable as chapter counts change.
+    const width = 16 + depthMm * (0.32 + 0.0025 * depthMm);
+    const thicknessPx = Math.round(width * (narrow ? 1 : 1.12));
+    const jitter = bcHash('h:' + (book.id || book.name)) % 21 - 10;
+    const bias = binding === 'paper-cap' ? -7 : binding === 'gilt' ? 5 : 0;
+    const heightPx = (narrow ? 153 : 173) + jitter + bias;
+    return {book, thicknessPx, heightPx, depthMm};
   }
 
   /* === Cover Color Sampling & Cache === */
@@ -429,10 +429,11 @@
 
   function bcPumpSampleQueue() {
     if (!pending.size || !bcVisible()) return;
-    while (samples.size < BC_COLOR_CONCURRENCY && pending.size) {
+    while (samples.size < BC_COLOR_CONCURRENCY && pending.size && shelf.sampleBudget > 0) {
       const coverFile = pending.values().next().value;
       pending.delete(coverFile);
       if (!shelf.covers.has(coverFile) || samples.has(coverFile) || bcLoadColorCache()[coverFile]) continue;
+      shelf.sampleBudget--;
       const img = new Image();
       samples.set(coverFile, img);
       img.decoding = 'async';
@@ -629,7 +630,7 @@
           style="left:${item.left}px;bottom:${item.bottom}px;width:${width}px;height:${height}px;--bc-angle:${angle}deg${depth}"
           role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
         <div class="bc-spine-unit${flat ? ' is-flat' : ''}" style="--bc-light:${light.toFixed(2)}${depth}">
-          <div class="bc-spine style-${style}${flat ? ' is-flat' : ''}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
+          <div class="bc-spine style-${style}${width < 23 ? ' is-slim' : ''}${flat ? ' is-flat' : ''}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
             ${bcSpineContent(b, width, height, style)}
           </div>
         </div>
@@ -693,6 +694,9 @@
   function bcShelfPointer(e) {
     if (_bcActive) return;
     if (e.type === 'pointerdown') {
+      // Mobile browsers may snap a tap on the ledge to a nearby thin spine.
+      // Preserve the real contact point before the synthetic click is adjusted.
+      shelf.touchTarget = e.pointerType === 'touch' ? document.elementFromPoint(e.clientX, e.clientY) : null;
       shelf.swept = !e.isPrimary;
       if (e.pointerType === 'mouse') return;
       bcEndSweep();
@@ -738,7 +742,10 @@
   function bcActivateSpine(event) {
     if (event.type === 'keydown' && (event.repeat || !['Enter', ' '].includes(event.key))) return;
     if (_bcActive || (event.type === 'click' && event.detail && shelf.swept)) return;
-    const wrap = event.target.closest('.bc-spine-wrap');
+    const target = event.type === 'click' && event.detail && shelf.touchTarget?.isConnected
+      ? shelf.touchTarget : event.target;
+    shelf.touchTarget = null;
+    const wrap = target.closest('.bc-spine-wrap');
     if (!wrap) {
       if (event.type === 'click' && !S.shelfSelectedId && !event.target.closest('.shelf-mezz')) {
         showBookcaseTools(!bookcaseToolbar.classList.contains('is-shown'));
@@ -764,6 +771,7 @@
     const old = shelf;
     shelf = null;
     old.observer?.disconnect();
+    old.view.removeEventListener('scroll', old.onScroll);
     old.resize?.disconnect();
     cancelAnimationFrame(old.raf);
     bcCancelSamples();
@@ -798,12 +806,15 @@
     const view = document.getElementById('view1');
     const width = stage.clientWidth;
     const narrow = width < 460;
-    const state = { stage, items: new Map(), covers: new Map(), raf: 0 };
+    // Denser rows should not cause a burst of cover reads on entry.
+    const state = { stage, view, items: new Map(), covers: new Map(), raf: 0, sampleBudget: BC_ENTRY_SAMPLES };
+    state.onScroll = () => {
+      state.sampleBudget = Infinity;
+      bcPumpSampleQueue();
+    };
+    view.addEventListener('scroll', state.onScroll, {once: true, passive: true});
     shelf = state;
-    const items = list.map(book => {
-      const thicknessPx = bcComputeThickness(book, narrow);
-      return { book, thicknessPx, heightPx: bcComputeHeight(book, thicknessPx, narrow) };
-    });
+    const items = list.map(book => bcBookSize(book, narrow));
     const rows = bcPackRows(items, width - (narrow ? 38 : 54), narrow ? 174 : 198);
     const rowHeight = narrow ? 216 : 244;
     stage.classList.toggle('is-narrow', narrow);
@@ -840,7 +851,7 @@
           if (entry.isIntersecting) bcMountRow(row);
           else bcUnmountRow(row);
         }
-      }, { root: view, rootMargin: `0px 0px ${rowHeight}px 0px` });
+      }, { root: view });
       rows.forEach(row => state.observer.observe(row.el));
     } else {
       // Old browsers still get text spines, without an unbounded cover queue.
@@ -877,11 +888,10 @@
   }
 
   // Fit the existing spine as one face, preserving every glyph and decoration.
-  function bcBuildBook3DHtml(b, coverW, coverH, spineW, spineH) {
+  function bcBuildBook3DHtml(b, coverW, coverH, spineW, spineH, depth) {
     const zoom = coverH / spineH;
-    const depth = spineW * zoom;
     const half = depth / 2;
-    const soft = ['plain', 'paper-cap', 'thread'].includes(bcBaseBindingStyle(b));
+    const soft = bcSoftCover(bcBaseBindingStyle(b));
     const overhangV = soft ? 1.5 : 5;
     const overhangH = soft ? 1.5 : 5;
     const boardDepth = soft ? 1 : 2.5;
@@ -937,7 +947,7 @@
       <span class="bc-3d-face bc-3d-lining bc-3d-spine-lining" data-side="1" style="width:${pageDepth}px;height:${coverH}px;left:${(coverW - pageDepth) / 2}px;top:0;transform:rotateY(90deg) translateZ(${boardDepth - coverW / 2}px)"></span>
       <span class="bc-3d-face bc-3d-edge is-spine-top" data-side="1" style="left:0;top:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;transform:rotateX(90deg)"></span>
       <span class="bc-3d-face bc-3d-edge is-spine-bottom" data-side="1" style="left:0;bottom:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;transform:rotateX(-90deg)"></span>
-      <div class="bc-3d-face bc-3d-spine" style="width:${spineW}px;height:${spineH}px;left:${(coverW - spineW) / 2}px;top:${(coverH - spineH) / 2}px;transform:rotateY(-90deg) translateZ(${coverW / 2}px) scale(${zoom})">
+      <div class="bc-3d-face bc-3d-spine" style="width:${spineW}px;height:${spineH}px;left:${(coverW - spineW) / 2}px;top:${(coverH - spineH) / 2}px;transform:rotateY(-90deg) translateZ(${coverW / 2}px) scale(${depth / spineW}, ${zoom})">
         <span class="bc-3d-sheen" data-face="spine"></span>
         <span class="bc-3d-shade" data-face="spine"></span>
       </div>
@@ -964,11 +974,15 @@
     // Most refreshes only move the slot. Keep the cover and its lighting intact.
     const binding = bcBaseBindingStyle(book);
     const file = book.hasCover && book.coverFile;
-    if (!ctx.spineUnitEl || ctx.spineUnitEl.offsetWidth !== w || ctx.spineUnitEl.offsetHeight !== h ||
+    const depth = coverH * shelf.items.get(book.id).depthMm / BOOK_HEIGHT_MM;
+    ctx.shelfDepthScale = (w * coverH / h) / depth;
+    if (ctx.depth !== depth || !ctx.spineUnitEl || ctx.spineUnitEl.offsetWidth !== w || ctx.spineUnitEl.offsetHeight !== h ||
         bookEl.dataset.binding !== binding || ctx.coverFile !== file) {
+      ctx.inkScale = null;
+      ctx.depth = depth;
       ctx.coverFile = file;
       bookEl.dataset.binding = binding;
-      bookEl.innerHTML = bcBuildBook3DHtml(book, coverW, coverH, w, h);
+      bookEl.innerHTML = bcBuildBook3DHtml(book, coverW, coverH, w, h, depth);
       const cover = bookEl.querySelector('.bc-3d-cover-img');
       if (cover) {
         const reveal = () => {
@@ -980,6 +994,7 @@
         cover.addEventListener('load', reveal, {once: true});
         if (cover.complete && cover.naturalWidth) reveal();
       }
+      ctx.spineFace = bookEl.querySelector('.bc-3d-spine');
       ctx.sideFaces = bookEl.querySelectorAll('.bc-3d-face[data-side]');
       ctx.shades = {};
       ctx.sheens = {};
@@ -989,7 +1004,7 @@
     // Move the original binding. Its contact shadow stays on the shelf.
     ctx.spineUnitEl?.remove();
     wrap.classList.add('is-pulled');
-    bookEl.querySelector('.bc-3d-spine').prepend(unit);
+    ctx.spineFace.prepend(unit);
     bcSetPalette(bookEl, bcGetPalette(book));
     ctx.spineWrapEl = wrap;
     ctx.sideOpacity = null;
@@ -1078,13 +1093,23 @@
     ctx.displayPitch = pitch;
     ctx.displayYaw = yaw;
 
+    // Restore the exact slot width as the spine seats. Scale all faces
+    // together along the local depth axis so no gaps open at the boards.
+    const depthScale = bcLerp(1, ctx.shelfDepthScale, -2 * spineOffsetZ / ctx.coverW);
+    // Shorten the printed column with the narrowing spine so thin editions
+    // retain the shape of the glyphs. No per-frame style changes while turning.
+    const inkScale = bcClamp(depthScale / ctx.shelfDepthScale, 0.55, 1).toFixed(3);
+    if (ctx.inkScale !== inkScale) {
+      ctx.inkScale = inkScale;
+      ctx.spineFace.style.setProperty('--bc-ink-scale', inkScale);
+    }
     ctx.bookEl.style.transform =
       `translate3d(${tx.toFixed(3)}px, ${ty.toFixed(3)}px, ${tz.toFixed(1)}px) ` +
       `scale(${scale.toFixed(6)}) ` +
       `rotateZ(${rotZ.toFixed(2)}deg) ` +
       `translateZ(${spineOffsetZ.toFixed(1)}px) ` +
       `rotateX(${pitch.toFixed(2)}deg) ` +
-      `rotateY(${yaw.toFixed(2)}deg)`;
+      `rotateY(${yaw.toFixed(2)}deg) scaleZ(${depthScale.toFixed(6)})`;
 
     // Occlude non-spine 3D faces smoothly inside the shelf gap so they never snap off
     const sOp = sideOpacity.toFixed(3);
