@@ -465,57 +465,148 @@
     return x + width;
   }
 
-  // Leave room for two or three flat books beside an upright group. Never
-  // break shelf order, squeeze a spine, or force a stack on a narrow ledge.
-  function bcStackCount(items, start, room) {
-    let count = 0;
-    while (count < 3 && start + count < items.length &&
-           items[start + count].heightPx + 6 <= room) count++;
-    return count >= 2 ? count : 0;
+  // A pile belongs to a device and an exact set of books. A different filter
+  // or viewport can reuse it only when it produces the same set again.
+  const PILE_LIMIT = 80;
+  const bcPileKey = ids => JSON.stringify([...ids].sort());
+
+  function bcLoadPiles() {
+    const session = S.bookcaseSession;
+    const device = S.status?.deviceId;
+    const key = device ? 'kd_bookcase_piles_v1:' + device : '';
+    if (session.pileStorage === key) return;
+    session.pileStorage = key;
+    session.piles.clear();
+    if (!key) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || '[]');
+      if (!Array.isArray(saved)) return;
+      for (const ids of saved.slice(-PILE_LIMIT)) {
+        if (Array.isArray(ids) && ids.length >= 2 && ids.length <= 5 &&
+            ids.every(id => typeof id === 'string') && new Set(ids).size === ids.length) {
+          session.piles.set(bcPileKey(ids), ids);
+        }
+      }
+    } catch {} // Private browsing can disable storage.
   }
 
-  function bcPackRows(items, availW) {
+  function bcRememberPile(row) {
+    const {piles, pileStorage} = S.bookcaseSession;
+    const ids = row.items.filter(item => item.angle === -90).map(item => item.book.id);
+    piles.delete(row.pileKey);
+    piles.set(row.pileKey, ids);
+    if (piles.size > PILE_LIMIT) piles.delete(piles.keys().next().value);
+    if (pileStorage) {
+      try { localStorage.setItem(pileStorage, JSON.stringify([...piles.values()])); } catch {}
+    }
+  }
+
+  // Read only the stats the page already has. Limit the bias to 7px so a
+  // substantially larger book still forms the base of a new pile.
+  function bcRecentReading(stats) {
+    const recent = new Map();
+    if (!stats) return recent;
+    const from = parseYmdLocal(stats.today) || new Date();
+    from.setDate(from.getDate() - 29);
+    const cutoff = fmtYmdDate(from);
+    for (const list of [stats.topBooksRecent, stats.books]) {
+      for (const b of list || []) {
+        if (!(b.recentSec > 0)) continue;
+        const days = b.daily?.slice(-30).filter(d => d.date >= cutoff && d.sec > 0).length || 0;
+        recent.set(b.id, Math.min(7, days + Math.log2(1 + b.recentSec / 300)));
+      }
+    }
+    return recent;
+  }
+
+  function bcOrderPile(stack, recent) {
+    const key = bcPileKey(stack.map(item => item.book.id));
+    const order = S.bookcaseSession.piles.get(key);
+    const size = item => item.heightPx - (recent.get(item.book.id) || 0);
+    stack.sort((a, b) => order ? order.indexOf(a.book.id) - order.indexOf(b.book.id)
+      : size(a) - size(b) || (b.book.lastOpened || 0) - (a.book.lastOpened || 0));
+    return key;
+  }
+
+  // Try the fullest row first, taking consecutive books at the selected
+  // position. Leave space for staggered ends and both neighbouring groups.
+  function bcPlanPile(items, start, uprightCount, availW, availH, side, wanted) {
+    const left = items.length - start;
+    const minUpright = left <= wanted ? 0 : 1;
+    for (let n = Math.min(uprightCount, left - 2); n >= minUpright; n--) {
+      const split = side === 0 ? 0 : side === 1 ? n : Math.floor(n / 2);
+      for (let count = Math.min(wanted, left - n); count >= 2; count--) {
+        const standing = items.slice(start, start + n + count);
+        const stack = standing.splice(split, count);
+        if (stack.reduce((sum, b) => sum + b.thicknessPx, 0) > availH - 4) continue;
+        const span = Math.max(...stack.map(b => b.heightPx)) + 6;
+        const used = standing.reduce((sum, b) => sum + b.thicknessPx + 3, span) +
+          (split > 0 ? 3 : 0) + (split < n ? 3 : 0);
+        if (used <= availW) return {standing, stack, split, span, used};
+      }
+    }
+    return null;
+  }
+
+  function bcPlacePile(plan, x) {
+    // Place from bottom up, but keep focus order top to bottom.
+    let y = -2;
+    for (let j = plan.stack.length - 1; j >= 0; j--) {
+      const item = plan.stack[j];
+      const seed = bcHash('pile:' + item.book.id);
+      const offset = seed % 7 - 3;
+      item.projection = 1 + ((seed >>> 6) % 4);
+      bcPlace(item, x + (plan.span - item.heightPx) / 2 + offset, y, -90);
+      y += item.thicknessPx;
+    }
+    return x + plan.span;
+  }
+
+  function bcPackRows(items, availW, availH) {
+    bcLoadPiles();
+    const recent = bcRecentReading(S.readingStats);
     const rows = [];
-    let start = 0;
+    let start = 0, nextPile = 1, lastSide = -1;
     while (start < items.length) {
-      let end = start, used = 0, flat = 0;
-      const mixed = rows.length % 4 === 1 || (items.length - start <= 4 && items.length - start >= 2);
+      let end = start, used = 0;
       while (end < items.length) {
         const next = used + (end === start ? 0 : 3) + items[end].thicknessPx;
         if (end > start && next > availW - 12) break;
-        if (mixed && end > start && bcStackCount(items, end, availW - used) &&
-            !bcStackCount(items, end + 1, availW - next)) break;
         used = next;
         end++;
       }
-      if (mixed) flat = bcStackCount(items, end, availW - used);
-      const standing = items.slice(start, end);
-      const stack = items.slice(end, end + flat);
-      // Remember the order only for this exact pile in this fullscreen session.
-      const pileKey = flat ? JSON.stringify(stack.map(item => item.book.id)) : null;
-      const order = pileKey && S.bookcaseSession.piles.get(pileKey);
-      if (order) stack.sort((a, b) => order.indexOf(a.book.id) - order.indexOf(b.book.id));
-      const free = availW - used - (flat ? Math.max(...stack.map(b => b.heightPx)) + 6 : 0);
+      let plan = null;
+      if (rows.length === nextPile || items.length - start <= 4) {
+        // Stable variation without randomising the layout on every refresh.
+        const seed = bcHash('bay:' + items[start].book.id);
+        let side = seed % 3; // left, right or between two upright groups
+        if (side === lastSide) side = (side + 1 + ((seed >>> 3) % 2)) % 3;
+        plan = bcPlanPile(items, start, end - start, availW, availH, side, 2 + ((seed >>> 11) % 4));
+        if (plan) lastSide = side;
+        nextPile = rows.length + 2 + ((seed >>> 8) % 3);
+      }
+      const standing = plan ? plan.standing : items.slice(start, end);
+      const pileKey = plan ? bcOrderPile(plan.stack, recent) : null;
+      const split = plan ? plan.split : standing.length;
+      const free = availW - (plan ? plan.used : used);
       const lean = standing.length > 1 && free >= 30;
       const leanRight = lean && rows.length % 4 === 2;
       let x = 0;
-      standing.forEach((item, i) => {
+      const rowItems = plan ? [...standing.slice(0, split), ...plan.stack, ...standing.slice(split)] : standing;
+      for (let i = 0; i < standing.length; i++) {
+        if (plan && i === split) {
+          x = bcPlacePile(plan, x + (i ? 6 : 0)) + 6;
+        }
+        const item = standing[i];
         const seed = bcHash('seat:' + item.book.id);
         const tilted = lean && i === (leanRight ? 0 : standing.length - 1);
         const angle = tilted ? (leanRight ? 1 : -1) * (6 + seed % 4) : 0;
-        if (i > 0) x += tilted || (leanRight && i === 1) ? 0 : 1 + seed % 3;
+        if (i > 0 && i !== split) x += tilted || (leanRight && i === 1) ? 0 : 1 + seed % 3;
         x = bcPlace(item, x, -(seed % 4), angle);
-      });
-      // The top book comes first in keyboard and screen reader order.
-      let y = -2;
-      for (let i = stack.length - 1; i >= 0; i--) {
-        const item = stack[i];
-        const offset = bcHash('pile:' + item.book.id) % 6;
-        bcPlace(item, Math.min(availW - item.heightPx, x + 6 + offset), y, -90);
-        y += item.thicknessPx;
       }
-      rows.push({items: standing.concat(stack), pileKey, availW});
-      start = end + flat;
+      if (plan && split === standing.length) bcPlacePile(plan, x + (split ? 6 : 0));
+      rows.push({items: rowItems, pileKey, availW});
+      start += rowItems.length;
     }
     return rows;
   }
@@ -527,6 +618,7 @@
     row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map(item => {
       const { book: b, thicknessPx: width, heightPx: height, angle } = item;
       const flat = angle === -90;
+      const depth = flat ? `;--bc-projection:${item.projection}px` : '';
       const distance = Math.abs((item.left + width / 2) / row.availW - 0.5);
       const light = 1 - 0.78 * bcSmoothstep(0.1, 0.5, distance);
       const pose = flat ? ' is-flat' : angle ? ' is-tilted' : '';
@@ -534,9 +626,9 @@
       const style = bcBaseBindingStyle(b);
       const label = [b.name, b.author].filter(Boolean).join(' · ');
       return `<div class="bc-spine-wrap${pose}" data-book-id="${bcEscape(b.id)}" data-angle="${angle}"
-          style="left:${item.left}px;bottom:${item.bottom}px;width:${width}px;height:${height}px;--bc-angle:${angle}deg"
+          style="left:${item.left}px;bottom:${item.bottom}px;width:${width}px;height:${height}px;--bc-angle:${angle}deg${depth}"
           role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
-        <div class="bc-spine-unit${flat ? ' is-flat' : ''}" style="--bc-light:${light.toFixed(2)}">
+        <div class="bc-spine-unit${flat ? ' is-flat' : ''}" style="--bc-light:${light.toFixed(2)}${depth}">
           <div class="bc-spine style-${style}${flat ? ' is-flat' : ''}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
             ${bcSpineContent(b, width, height, style)}
           </div>
@@ -712,7 +804,7 @@
       const thicknessPx = bcComputeThickness(book, narrow);
       return { book, thicknessPx, heightPx: bcComputeHeight(book, thicknessPx, narrow) };
     });
-    const rows = bcPackRows(items, width - (narrow ? 38 : 54));
+    const rows = bcPackRows(items, width - (narrow ? 38 : 54), narrow ? 174 : 198);
     const rowHeight = narrow ? 216 : 244;
     stage.classList.toggle('is-narrow', narrow);
     stage.style.setProperty('--bc-row-height', rowHeight + 'px');
@@ -958,7 +1050,7 @@
     above[0].wrap.before(item.wrap);
     row.items.splice(index, 1);
     row.items.splice(first, 0, item);
-    S.bookcaseSession.piles.set(row.pileKey, row.items.slice(first).map(entry => entry.book.id));
+    bcRememberPile(row);
     ctx.neighbours = [];
     return true;
   }

@@ -4459,7 +4459,9 @@ html[data-theme="dark"] .bc-ledge-top {
   opacity: var(--bc-contact, 1);
   box-shadow: 0 2px 2px #24100073, 2px 1px 5px #2b16044d, -1px 0 2px #33150033;
 }
-.bc-spine-wrap.is-flat::before { box-shadow: -2px 0 3px #1c0c0080, 2px 0 5px #2b160436; }
+.bc-spine-wrap.is-flat::before {
+  box-shadow: calc(-1 * var(--bc-projection)) 0 4px #1c0c0080, 2px 0 5px #2b160436;
+}
 .bc-spine.is-flat .bc-spine-title,
 .bc-spine.is-flat .bc-spine-author { text-orientation: sideways; }
 .bc-spine-wrap.is-peeking { z-index: 1; }
@@ -4492,7 +4494,7 @@ html[data-theme="dark"] .bc-ledge-top {
   background: linear-gradient(#fff0c433, transparent 22%, transparent 79%, #1609001f);
 }
 .bc-spine-unit.is-flat::after {
-  background: linear-gradient(90deg, #fff0c42b, transparent 25%, transparent 75%, #16090024);
+  background: linear-gradient(90deg, #fff0c448, #fff0c414 var(--bc-projection), transparent 24%, transparent 76%, #16090033);
 }
 
 /* === Base Book Spine (shared by shelf & 3D spine twin!) === */
