@@ -4501,7 +4501,9 @@ html[data-theme="dark"] .bc-ledge-top {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 8px 2px 7px;
+  padding: 13px 2px 8px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   overflow: hidden;
   background: linear-gradient(180deg, var(--sp-bg) 0%, var(--sp-bg2) 100%);
   color: var(--sp-fg);
@@ -4577,48 +4579,58 @@ html[data-theme="dark"] .bc-ledge-top {
 
 .bc-spine-title-box {
   flex-direction: row-reverse;
-  gap: 2px;
+  gap: 1px;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
   position: relative;
   z-index: 3;
   padding: 2px 0;
 }
 
+/* Vertical CJK glyphs can extend past the font's line box. Only the binding
+   clips the ink, never an individual column or an author's last stroke. */
 .bc-spine-title {
   flex-shrink: 0;
   writing-mode: vertical-rl;
   text-orientation: upright;
-  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
-  font-weight: 600;
+  font-family: "Songti SC", "STSong", "Noto Serif CJK SC", "Noto Serif SC", serif;
+  font-weight: 700;
   letter-spacing: var(--bc-tracking);
-  line-height: 1;
+  line-height: var(--bc-leading);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   max-height: 100%;
+  text-shadow: 0 .5px .5px #1709004d;
   user-select: none;
 }
 
-.bc-spine-title.is-volume { font-weight: 500; opacity: .88; }
+.bc-spine .bc-spine-title.is-volume { font-weight: 400; opacity: .86; }
 .bc-spine:not(.is-flat) .bc-volume-number {
   text-combine-upright: all;
   letter-spacing: 0;
 }
-.bc-spine.style-plain .bc-spine-title,
-.bc-spine.style-paper-cap .bc-spine-title {
+.bc-spine.style-plain .bc-spine-title {
   font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  font-weight: 600;
+  text-shadow: none;
+}
+.bc-spine.style-paper-cap .bc-spine-title,
+.bc-spine.style-thread .bc-spine-title {
+  font-family: "Kaiti SC", STKaiti, KaiTi, "FangSong", "Noto Serif CJK SC", serif;
   font-weight: 500;
+  text-shadow: none;
 }
 .bc-spine .bc-spine-title.is-latin {
   text-orientation: sideways;
   font-family: Georgia, "Times New Roman", serif;
+  font-weight: 600;
   letter-spacing: 0;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .bc-spine-foot {
   flex-shrink: 0;
@@ -4634,21 +4646,32 @@ html[data-theme="dark"] .bc-ledge-top {
 
 .bc-spine-author {
   writing-mode: vertical-rl;
-  font: 500 9.5px/1 "PingFang SC", "Noto Sans CJK SC", sans-serif;
-  letter-spacing: .045em;
-  opacity: .88;
+  font: 500 9.5px/1.25 "Songti SC", "STSong", "Noto Serif CJK SC", serif;
+  letter-spacing: .07em;
+  opacity: .91;
   white-space: nowrap;
-  overflow: hidden;
   user-select: none;
 }
 
 .bc-colophon-dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--sp-accent);
-  opacity: 0.45;
+  width: 6px;
+  height: 5px;
+  border: 1px solid var(--sp-accent);
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent 38%, var(--sp-accent) 38% 62%, transparent 62%);
+  opacity: .72;
   flex-shrink: 0;
+}
+.bc-spine.style-gilt .bc-colophon-dot,
+.bc-spine.style-leather .bc-colophon-dot {
+  width: 5px;
+  transform: rotate(45deg);
+  background: radial-gradient(var(--sp-accent) 25%, transparent 30%);
+}
+.bc-spine.style-thread .bc-colophon-dot,
+.bc-spine.style-paper-cap .bc-colophon-dot {
+  border-color: #aa3622;
+  background: linear-gradient(90deg, #aa3622 30%, transparent 30% 55%, #aa3622 55%);
 }
 
 /* Binding materials shared with the 3D preview. */
@@ -4738,14 +4761,11 @@ html[data-theme="dark"] .bc-ledge-top {
 }
 .bc-spine.style-gilt .bc-spine-title,
 .bc-spine.style-leather .bc-spine-title {
-  text-shadow: 0 1px 1px #12060099;
+  text-shadow: 0 -.5px .35px #170700a8, 0 .6px .4px #ffde993d;
 }
 .bc-spine.style-gilt .bc-spine-title {
-  background: linear-gradient(160deg, var(--sp-accent), var(--sp-fg) 35%, var(--sp-accent) 65%, var(--sp-fg));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  text-shadow: none;
+  -webkit-text-fill-color: color-mix(in srgb, var(--sp-accent) 62%, var(--sp-fg));
+  -webkit-text-stroke: .18px currentColor;
 }
 .bc-spine.style-gilt .bc-spine-divider, .bc-spine.style-gilt .bc-spine-band.top {
   background: linear-gradient(100deg, #ad6f22, #ffedbb 38%, #c68a40 82%, #f4bc64);

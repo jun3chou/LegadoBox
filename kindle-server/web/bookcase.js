@@ -7,8 +7,8 @@
   const BC_COLOR_CACHE_MAX = 300;
   const BC_COLOR_CONCURRENCY = 2;
   const ENTER_DURATION_MS = 820;
-  const TURN_PAUSE_MS = 160;
-  const TURN_DURATION_MS = 2200;
+  const TURN_PAUSE_MS = 550;
+  const TURN_DEG_PER_SEC = 20;
   const EXIT_DURATION_MS = 720;
   const MAX_PITCH_DEG = 55;
   const DRAG_DEG_PER_PX = 0.48;
@@ -214,14 +214,21 @@
     const latin = /^[\x20-\x7E\u00C0-\u024F’“”–—]+$/.test(title);
     const chars = Array.from(title);
     const length = latin ? bcLatinWidth(title) : chars.length;
-    const usable = height - 41 - (style === 'paper-cap' ? 10 : 0);
-    const maxFont = bcClamp(width * 0.40, 12.5, 14.5);
-    const minFont = 10.5;
+    const usable = height - (style === 'paper-cap' ? 53 : 47);
+    // Keep the ink inside the raised rules, even on a two-column binding.
+    const inset = style === 'plain' || style === 'paper-cap' ? 4 : 5;
+    const printWidth = width - 2 * inset;
+    const leading = 1.14;
+    const maxFont = bcClamp(width * 0.46, 12.5, 17);
+    const minFont = latin ? 10 : 10.5;
     const author = bcFormatSpineAuthor(b.author);
     const authorCost = Array.from(author).length * 10.5 + 4;
     const volume = /\s(?:第.{1,6}[册部卷辑集篇]|[上中下]册|卷[一二三四五六七八九十0-9]+)$/.test(title);
-    const double = !latin && (volume || length * (minFont + 0.7) > usable) && width >= 29;
+    const minSecondary = volume ? 9.5 : minFont;
+    const double = !latin && (volume || length * (minFont + 0.7) > usable) &&
+      printWidth >= (minFont + minSecondary) * leading + 1;
     const lines = double ? 2 : 1;
+    if (volume && !double && length * (minFont + 0.6) > usable) chars.splice(chars.lastIndexOf(' '), 1);
     const breakAt = volume && double ? chars.lastIndexOf(' ') : -1;
     const longest = breakAt > 0 ? Math.max(breakAt, length - breakAt - 1) : length;
     const showAuthor = author && longest * (minFont + 1) + authorCost <= usable;
@@ -242,19 +249,22 @@
     }
     const parts = [chars.slice(0, middle), chars.slice(middle)].map(c => c.join('').trim()).filter(Boolean);
     const maxLen = latin ? length : Math.max(...parts.map(c => Array.from(c).length));
-    const spacing = latin ? 0 : maxLen <= 5 ? 0.12 : 0.045;
-    const size = bcClamp(Math.min(available / Math.max(1, maxLen) / (1 + spacing),
-      (width - 6) / lines - 1), minFont, maxFont);
+    const spacing = latin ? 0 : maxLen <= 3 ? 0.18 : maxLen <= 5 ? 0.11 : 0.045;
+    const budget = (printWidth - (lines - 1)) / leading;
+    const hasVolumeColumn = double && volume && /^(第|[上中下]册|卷)/.test(parts[1]);
+    const volumeScale = 0.78;
+    const mainWidth = hasVolumeColumn ? Math.min(budget / (1 + volumeScale), budget - minSecondary) : budget / lines;
+    const size = bcClamp(Math.min(available / Math.max(1, maxLen) / (1 + spacing), mainWidth), minFont, maxFont);
     const columns = parts.map((c, idx) => {
-      const secondary = idx && /^(第|上册|下册|卷|增订|修订)/.test(c);
-      const font = secondary ? Math.max(minFont, size - 2) : size;
-      const text = bcEscape(c).replace(/^(第|卷)(\d{2})(?=[册部卷辑集篇]|$)/, '$1<span class="bc-volume-number">$2</span>');
+      const secondary = idx && (hasVolumeColumn || /^(增订|修订)/.test(c));
+      const font = secondary ? Math.max(minSecondary, size * volumeScale) : size;
+      const text = bcEscape(c).replace(/(第|卷)(\d{2})(?=[册部卷辑集篇]|$)/, '$1<span class="bc-volume-number">$2</span>');
       return `<span class="bc-spine-title${latin ? ' is-latin' : ''}${secondary ? ' is-volume' : ''}" style="font-size:${font.toFixed(1)}px">${text}</span>`;
     }).join('');
     return `<span class="bc-spine-grain" aria-hidden="true"></span>
       <span class="bc-spine-cap" aria-hidden="true"></span>
       <span class="bc-spine-band top" aria-hidden="true"></span>
-      <div class="bc-spine-title-box" style="--bc-tracking:${spacing}em">${columns}</div>
+      <div class="bc-spine-title-box" style="--bc-tracking:${spacing}em;--bc-leading:${leading}">${columns}</div>
       <span class="bc-spine-divider" aria-hidden="true"></span>
       <div class="bc-spine-foot">
         ${showAuthor ? `<span class="bc-spine-author">${bcEscape(author)}</span>` : ''}
@@ -1095,6 +1105,12 @@
     bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity);
   }
 
+  function bcHoldTurn(ctx) {
+    ctx.mode = 'idle';
+    ctx.targetYaw = ctx.displayYaw;
+    ctx.targetPitch = ctx.displayPitch;
+  }
+
   function bcStartLoop(ctx) {
     if (ctx.rafId) return;
     ctx.lastTs = performance.now();
@@ -1112,22 +1128,24 @@
           closeBookcaseInspect(false);
           keepRunning = true;
         } else if (u >= 1) {
-          ctx.mode = ctx.bookEl.classList.contains('is-turning') ? 'turn' : 'idle';
-          ctx.animStartTs = ts + TURN_PAUSE_MS;
-          keepRunning = ctx.mode === 'turn';
+          keepRunning = !ctx.touched;
+          ctx.mode = keepRunning ? 'turn' : 'idle';
+          ctx.turnTime = -TURN_PAUSE_MS;
         } else {
           keepRunning = true;
         }
       } else if (ctx.mode === 'turn') {
-        // One revolution, easing at the back and settling on the front.
-        const u = bcClamp((ts - ctx.animStartTs) / TURN_DURATION_MS, 0, 1);
-        const yaw = u === 1 ? 0 : -180 * (bcSmoothstep(0, 0.49, u) + bcSmoothstep(0.51, 1, u));
-        const pitch = -6 * Math.sin(Math.PI * u);
-        bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, pitch, yaw, 1, 1, 1, 1);
-        keepRunning = u < 1;
-        if (!keepRunning) {
-          ctx.mode = 'idle';
-          ctx.bookEl.classList.remove('is-turning');
+        // Integrate only visible frames. Never catch up after a background pause.
+        if (bcReducedMotion()) bcHoldTurn(ctx);
+        else if (!document.hidden) {
+          ctx.turnTime += dt * 1000;
+          if (ctx.turnTime > 0) {
+            const speed = TURN_DEG_PER_SEC * bcSmoothstep(0, 750, ctx.turnTime);
+            const yaw = (ctx.displayYaw - speed * dt) % 360;
+            const pitch = bcLerp(ctx.displayPitch, -4, 1 - Math.exp(-dt * 1.5));
+            bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, pitch, yaw, 1, 1, 1, 1);
+          }
+          keepRunning = true;
         }
       } else if (ctx.mode === 'exit') {
         // A quick dismissal retraces the partial pull, without flashing the other faces.
@@ -1246,8 +1264,9 @@
     caption.querySelector('.bc-progress').textContent = book.finished ? '读完' : started ? '在读' : '未读';
   }
 
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   function bcReducedMotion() {
-    try { return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+    return reducedMotion?.matches === true;
   }
 
   function openBookcaseInspectById(bookId) {
@@ -1398,19 +1417,15 @@
       ctx.mode = 'idle';
       bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1);
     } else {
-      bookEl.classList.add('is-turning');
       bcEvaluateEnter(ctx, 0);
       bcStartLoop(ctx);
     }
 
     overlay.addEventListener('pointerdown', e => {
       if (_bcActive !== ctx || ctx.closeAfterDrop || !e.isPrimary || e.target.closest('button') || ctx.mode === 'exit') return;
-      bookEl.classList.remove('is-turning');
-      if (ctx.mode === 'turn') {
-        ctx.mode = 'idle';
-        ctx.targetYaw = ctx.displayYaw;
-        ctx.targetPitch = ctx.displayPitch;
-      }
+      ctx.touched = true;
+      ctx.resumeOnTap = ctx.mode === 'idle' && !ctx.flinging;
+      if (ctx.mode === 'turn') bcHoldTurn(ctx);
       ctx.pointerId = e.pointerId;
       ctx.pointerDown = true;
       ctx.downX = e.clientX;
@@ -1468,6 +1483,12 @@
 
       if (!wasMoved && !wasOnBook && e.type === 'pointerup' && ctx.mode !== 'exit') {
         closeBookcaseInspect(false);
+        return;
+      }
+      if (!wasMoved && wasOnBook && e.type === 'pointerup' && ctx.resumeOnTap && ctx.mode === 'idle' && !bcReducedMotion()) {
+        ctx.turnTime = 0;
+        ctx.mode = 'turn';
+        bcStartLoop(ctx);
         return;
       }
 
@@ -1545,6 +1566,7 @@
       bcCancelSamples();
     } else if (bcVisible()) {
       renderShelf();
+      if (_bcActive?.mode === 'turn') bcStartLoop(_bcActive);
     }
   });
   window.addEventListener('pagehide', bcCancelSamples);

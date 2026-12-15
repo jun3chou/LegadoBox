@@ -17,8 +17,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function shot(p,name) {
   if (process.env.BOOKCASE_SHOTS) await p.screenshot({path:path.join(process.env.BOOKCASE_SHOTS,name+'.png')});
 }
-async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=false,reduced=false,companion=false}={}) {
-  const ctx = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,
+async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=false,reduced=false,companion=false,deviceScaleFactor=1}={}) {
+  const ctx = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor,
     ...(companion ? {userAgent:'Mozilla/5.0 (Android) LegadoBoxCompanion'} : {}),
     reducedMotion:reduced?'reduce':'no-preference',serviceWorkers:'block'});
   const p = await ctx.newPage();
@@ -75,7 +75,7 @@ const spine = id=>'.bc-spine-wrap[data-book-id="'+id+'"]';
 const ENTER_MS=820, EXIT_MS=720;
 const waitForFront = p=>p.waitForFunction(()=>{
   const book=document.querySelector('.bc-book3d');
-  return book && !book.classList.contains('is-turning') && new DOMMatrixReadOnly(getComputedStyle(book).transform).isIdentity;
+  return book && new DOMMatrixReadOnly(getComputedStyle(book).transform).isIdentity;
 });
 const closed = async p=>{
   await p.locator('#bcInspectOverlay').waitFor({state:'detached'});
@@ -90,7 +90,11 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
     assert.ok((await p.locator(spine(id)+' .bc-spine-title-box').textContent()).includes(vol));
   const english=p.locator(spine('b11')+' .is-latin');
   assert.equal(await english.textContent(),titles[11]);
-  assert.ok(await english.evaluate(e=>e.scrollHeight<=e.clientHeight+1));
+  assert.ok(await english.evaluate(e=>{
+    const range=new Range();
+    range.selectNodeContents(e);
+    return range.getBoundingClientRect().height<=e.getBoundingClientRect().height;
+  }));
   assert.equal(await p.locator(spine('b1')+' .bc-spine-title').first().textContent(),'明朝那些事儿');
   const digits=p.locator('.bc-spine:not(.is-flat) .bc-volume-number').first();
   assert.match(await digits.textContent(),/^\d{2}$/);
@@ -115,6 +119,38 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   await shot(p,'details');
   await p.locator('#shelfAnnBtn').tap();
   await p.waitForFunction(()=>S.shelfAnnBookId==='b1');
+});
+
+test('窄脊、分卷和横放书的字形完整，去掉裁切不改变实际像素',async t=>{
+  const {p}=await box(t,{reduced:true,deviceScaleFactor:2});
+  await p.evaluate(()=>{
+    const names=['锦绣江南 第十二册','银河帝国：基地','国富论 第28卷','苏东坡传','雪国','围城',
+      '理想国','失落的文明：消失的城市与古代世界','平凡的世界 第二部','山海经','晚明','瓦尔登湖',
+      '昨日的世界','钢铁是怎样炼成的','时间简史','三体','人类简史：从动物到上帝'];
+    S.shelf.forEach((b,i)=>Object.assign(b,{name:names[i%names.length],author:'林语堂',
+      wordCount:[34000,48000,37000,210000,380000,82000,350000,85000,39000][i%9]}));
+    renderShelf();
+  });
+  await p.locator(spine('b0')).waitFor();
+  assert.ok(await p.locator('.bc-spine.is-flat').count());
+  assert.ok(await p.locator('.bc-spine-title.is-volume').count());
+  assert.equal(await p.locator(spine('b0')+' .bc-spine-title').count(),1);
+  assert.deepEqual(await p.locator('.bc-spine-title,.bc-spine-author').evaluateAll(els=>els.filter(el=>{
+    const r=el.getBoundingClientRect(),s=el.closest('.bc-spine').getBoundingClientRect();
+    return r.left<s.left+2 || r.right>s.right-2 || el.scrollHeight>el.clientHeight+1;
+  }).map(el=>el.textContent)),[]);
+  // Isolate the ink. Changing the binding's overflow also changes how the
+  // browser composites the grain and the highlights along the edges.
+  await p.addStyleTag({content:`
+    .bc-spine,.bc-spine-unit {background:white!important;box-shadow:none!important}
+    .bc-spine-grain,.bc-spine::before,.bc-spine::after,.bc-spine-unit::after,
+    .bc-spine-cap,.bc-spine-band,.bc-spine-divider,.bc-colophon-dot {visibility:hidden}
+    .bc-spine-title,.bc-spine-author {color:black!important;-webkit-text-fill-color:black!important}`});
+  await p.evaluate(()=>document.fonts.ready);
+  const capture=()=>p.screenshot({animations:'disabled',clip:{x:0,y:0,width:390,height:660}});
+  const original=await capture();
+  await p.addStyleTag({content:'.bc-spine,.bc-spine-title-box,.bc-spine-title,.bc-spine-author{overflow:visible!important}'});
+  assert.ok(original.equals(await capture()),'glyphs extend beyond clipping bounds');
 });
 
 test('明暗主题下书名直接印在书脊上，立体预览也没有白色书名签',async t=>{
@@ -227,8 +263,7 @@ test('转屏重新排版，窄屏传书可见',async t=>{
   await p.touchscreen.tap(10,14);
   await closed(p);
   await p.waitForFunction(()=>document.querySelector('.bc-row-inner')?.childElementCount>8);
-  // The full turn outlasts the three-second toolbar timeout.
-  await p.locator('.bc-ledge').first().tap();
+  if (!await p.locator('#bookcaseExitBtn').isVisible()) await p.locator('.bc-ledge').first().tap();
   await p.locator('#bookcaseExitBtn').tap();
   await p.locator('#shelfSearch').fill('月光');
   for (const width of [320,360,390]) {
@@ -526,7 +561,7 @@ test('六种装帧的书脊与封板齐高，装订边无圆角，纸张收在�
   assert.equal(kinds.size,6);
 });
 
-test('抽出后自动转一周，露出书页、封底和书脊，停在封面，按住可随时接手',async t=>{
+test('慢转跨过一整圈，轻点暂停和续转，拖动接手后保留手选角度',async t=>{
   const {p}=await box(t);
   await freezeBookcase(p);
   const open=()=>p.locator(spine('b4')).evaluate(el=>el.click());
@@ -537,33 +572,67 @@ test('抽出后自动转一周，露出书页、封底和书脊，停在封面�
     return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.bc-3d-face')?.className;
   });
   await open();
-  await p.clock.runFor(ENTER_MS+160);
+  await p.clock.runFor(ENTER_MS+930);
   for(const side of ['pages','back','spine','front']) {
-    await p.clock.runFor(550);
+    await p.clock.runFor(4500);
     assert.ok((await face())?.includes('bc-3d-'+side),side);
     await shot(p,'auto-'+side);
   }
-  await p.clock.runFor(64);
   const front=await pose();
-  await p.clock.runFor(1200);
-  assert.equal(await pose(),front);
-  await p.keyboard.press('Escape');
-  await p.clock.runFor(EXIT_MS+32);
-  await open();
-  await p.clock.runFor(ENTER_MS+510);
+  await p.clock.runFor(1000);
   const held=await pose();
   assert.notEqual(held,front);
+  const angle=()=>book.evaluate(el=>Math.acos(new DOMMatrixReadOnly(getComputedStyle(el).transform).m11)*180/Math.PI);
+  assert.ok(Math.abs(await angle()-20)<2);
   const r=await book.boundingBox();
   await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
   await p.mouse.down();
   await p.clock.runFor(800);
   assert.equal(await pose(),held);
+  await p.mouse.up();
+  await p.clock.runFor(1000);
+  assert.equal(await pose(),held);
+  await p.mouse.click(r.x+r.width/2,r.y+r.height/2);
+  await p.clock.runFor(1200);
+  assert.ok(await angle()>30);
+  await p.mouse.down();
+  const resumed=await pose();
   await p.mouse.move(r.x+r.width/2+50,r.y+r.height/2);
   await p.clock.runFor(100);
-  assert.notEqual(await pose(),held);
+  assert.notEqual(await pose(),resumed);
   await p.mouse.up();
+  await p.clock.runFor(1000);
+  const manual=await pose();
+  await p.clock.runFor(1600);
+  assert.equal(await pose(),manual);
   await p.keyboard.press('Escape');
   await p.clock.runFor(EXIT_MS+32);
+  await closed(p);
+});
+
+test('慢转在页面隐藏时暂停，恢复时不跳角度，切换减少动效时停止',async t=>{
+  const {p}=await box(t);
+  await freezeBookcase(p);
+  const hidden=value=>p.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },value);
+  const pose=()=>p.locator('.bc-book3d').evaluate(el=>el.style.transform);
+  await p.locator(spine('b2')).evaluate(el=>el.click());
+  await p.clock.runFor(ENTER_MS+1900);
+  const turning=await pose();
+  await hidden(true);
+  await p.clock.runFor(6000);
+  assert.equal(await pose(),turning);
+  await hidden(false);
+  await p.clock.runFor(200);
+  assert.notEqual(await pose(),turning);
+  await p.emulateMedia({reducedMotion:'reduce'});
+  await p.clock.runFor(64);
+  const still=await pose();
+  await p.clock.runFor(1800);
+  assert.equal(await pose(),still);
+  await p.keyboard.press('Escape');
   await closed(p);
 });
 
