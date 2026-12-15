@@ -554,6 +554,7 @@
     let y = -2;
     for (let j = plan.stack.length - 1; j >= 0; j--) {
       const item = plan.stack[j];
+      item.pile = plan.stack;
       const seed = bcHash('pile:' + item.book.id);
       const offset = seed % 7 - 3;
       item.projection = 1 + ((seed >>> 6) % 4);
@@ -564,7 +565,6 @@
   }
 
   function bcPackRows(items, availW, availH) {
-    bcLoadPiles();
     const recent = bcRecentReading(S.readingStats);
     const rows = [];
     let start = 0, nextPile = 1, lastSide = -1;
@@ -612,6 +612,147 @@
     return rows;
   }
 
+  // Rows contain upright IDs or arrays of IDs (one pile, top first). Keeping
+  // columns explicit lets two piles touch without merging on the next visit.
+  const resetOrder = document.getElementById('bookcaseResetOrder');
+  function bcReadOrder() {
+    const session = S.bookcaseSession;
+    const device = S.status?.deviceId;
+    const key = device ? 'kd_bookcase_order_v1:' + device : '';
+    if (session.orderKey !== key) {
+      session.orderKey = key;
+      session.order = null;
+      try {
+        const saved = key && JSON.parse(localStorage.getItem(key));
+        if (Array.isArray(saved?.rows) && saved.rows.every(row => Array.isArray(row) &&
+            row.every(col => typeof col === 'string' || (Array.isArray(col) &&
+              col.every(id => typeof id === 'string'))))) session.order = saved;
+      } catch {}
+    }
+    resetOrder.hidden = !session.order;
+    return session.order;
+  }
+
+  function bcWriteOrder(order) {
+    const session = S.bookcaseSession;
+    session.order = order;
+    resetOrder.hidden = !order;
+    if (!session.orderKey) return;
+    try {
+      if (order) localStorage.setItem(session.orderKey, JSON.stringify(order));
+      else localStorage.removeItem(session.orderKey);
+    } catch { toast('浏览器存储不可用，排列仅在本次书柜中生效', 'warn'); }
+  }
+
+  resetOrder.addEventListener('click', () => {
+    const session = S.bookcaseSession;
+    const key = session?.orderKey;
+    openConfirm('恢复自动排列？', '清除这台 Kindle 在本机保存的书柜排列，普通书架保持不变。', '恢复', false, () => {
+      if (!session || session !== S.bookcaseSession || key !== session.orderKey) return;
+      bcWriteOrder(null);
+      session.piles.clear();
+      try { if (session.pileStorage) localStorage.removeItem(session.pileStorage); } catch {}
+      renderShelf();
+      showBookcaseTools();
+    });
+  });
+
+  function bcColumns(row) {
+    const cols = [];
+    for (const item of row.items) {
+      if (!item.pile) cols.push(item.book.id);
+      else if (item === item.pile[0]) cols.push(item.pile.map(i => i.book.id));
+    }
+    return cols;
+  }
+
+  // Replay only IDs present in this view. Pack overflow forward, split piles
+  // at the headroom limit and append new books without disturbing saved ones.
+  function bcManualRows(order, items, availW, availH) {
+    const remaining = new Map(items.map(item => [item.book.id, item]));
+    const rows = [];
+    let row, x, overflow = false;
+    function place(group, flat) {
+      const span = flat ? Math.max(...group.map(i => i.heightPx)) + 6 : group[0].thicknessPx;
+      const gap = flat || row?.items[row.items.length - 1]?.pile ? 6 : 2;
+      if (!row || x + gap + span > availW) {
+        if (row) overflow = true;
+        row = {items: [], availW};
+        rows.push(row);
+        x = 0;
+      } else x += gap;
+      if (flat) x = bcPlacePile({stack:group, span}, x);
+      else x = bcPlace(group[0], x, -(bcHash('seat:' + group[0].book.id) % 4), 0);
+      row.items.push(...group);
+    }
+    for (const cols of order.rows) {
+      if (!overflow && order.width === availW) row = null;
+      overflow = false;
+      for (const col of cols) {
+        const flat = Array.isArray(col);
+        let group = [], height = 0;
+        for (const id of flat ? col : [col]) {
+          const item = remaining.get(id);
+          if (!item) continue;
+          remaining.delete(id);
+          if (height + item.thicknessPx > availH - 4 && group.length) {
+            place(group, flat);
+            group = [];
+            height = 0;
+          }
+          group.push(item);
+          height += item.thicknessPx;
+        }
+        if (group.length) place(group, flat);
+      }
+    }
+    for (const item of remaining.values()) place([item], false);
+    for (const bay of rows) {
+      const last = bay.items[bay.items.length - 1];
+      const seed = bcHash('seat:' + last.book.id);
+      if (!last.pile && bay.items.length > 1 && availW - last.left - last.thicknessPx >= 30) {
+        bcPlace(last, last.left, last.bottom, -(6 + seed % 4));
+      }
+    }
+    return rows;
+  }
+
+  // In a filtered view or partial cache, splice just the moved book into
+  // the full arrangement. Never replace the rest of the library with a subset.
+  function bcSaveOrder(rows, id) {
+    const old = S.bookcaseSession.order;
+    const width = shelf.availW;
+    if (!old || (shelf.items.size === S.shelf.length && S.shelfSnapshotTotal <= S.shelf.length)) {
+      bcWriteOrder({width, rows});
+      return;
+    }
+    const base = old.rows.length ? old.rows : [[]];
+    const full = base.map(cols => bcInsertColumn(cols, id, null));
+    const known = new Set(full.flat(2));
+    for (const b of S.shelf) if (b.id !== id && !known.has(b.id)) full[full.length - 1].push(b.id);
+    const cols = rows.find(r => r.flat().includes(id));
+    const col = cols.find(c => Array.isArray(c) ? c.includes(id) : c === id);
+    const inPile = Array.isArray(col) && col.length > 1;
+    const sequence = inPile ? col : cols;
+    const index = sequence.indexOf(inPile ? id : col);
+    const after = index === sequence.length - 1;
+    const anchor = sequence[index + (after ? -1 : 1)];
+    const target = Array.isArray(anchor) ? anchor[0] : anchor;
+    for (const r of full) {
+      const n = r.findIndex(c => Array.isArray(c) ? c.includes(target) : c === target);
+      if (n < 0) continue;
+      if (inPile) {
+        const pile = Array.isArray(r[n]) ? r[n] : [target];
+        pile.splice(pile.indexOf(target) + Number(after), 0, id);
+        r[n] = pile;
+      } else r.splice(n + Number(after), 0, col);
+      bcWriteOrder({width:old.width, rows:full.filter(r => r.length)});
+      return;
+    }
+    full.push([col]);
+    bcWriteOrder({width:old.width, rows:full.filter(r => r.length)});
+  }
+
   const BC_LEDGE = '<div class="bc-ledge" aria-hidden="true"><div class="bc-ledge-top"></div><div class="bc-ledge-front"></div></div>';
 
   function bcMountRow(row) {
@@ -649,6 +790,12 @@
   }
 
   function bcUnmountRow(row) {
+    // Touch events keep targeting the starting node even after pointer
+    // capture. Detaching it would let a long drag become a native scroll.
+    if (shelf.drag?.item.row === row) {
+      shelf.drag.offscreen = true;
+      return;
+    }
     if (!row.el.firstChild || row.el.contains(document.activeElement) ||
         row.el.contains(_bcActive?.spineWrapEl || null)) return;
     if (shelf.peek && row.el.contains(shelf.peek)) bcEndSweep();
@@ -691,8 +838,246 @@
     bcPeekAt(null);
   }
 
+  // Hit-test the original layout, not the animated neighbours. Otherwise
+  // opening a gap would change the drop target under a stationary finger.
+  function bcDropAt(d) {
+    const {rows, stage, rowHeight, availW} = shelf;
+    const bounds = stage.getBoundingClientRect();
+    const top = rows[0].el.getBoundingClientRect().top;
+    if (d.x < bounds.left || d.x > bounds.right || d.y < top || d.y > bounds.bottom) return null;
+    const index = Math.min(rows.length, Math.floor((d.y - top) / rowHeight));
+    const row = rows[index];
+    const x = d.x - bounds.left - (bounds.width - availW) / 2;
+    const y = top + (index + 1) * rowHeight - 22 - d.y; // from the ledge surface
+    const cols = d.rows[index] || [];
+    let at = 0, end = 0;
+    for (const col of cols) {
+      const pile = Array.isArray(col);
+      const item = shelf.items.get(pile ? col[0] : col);
+      const center = item.left + item.thicknessPx / 2;
+      const half = (pile ? item.heightPx : item.thicknessPx) / 2;
+      if (pile && Math.abs(x - center) < half - 9) {
+        const stack = item.pile;
+        const level = stack.findIndex(b => y >= b.bottom + b.heightPx / 2);
+        return {index, at, level:level < 0 ? stack.length : level, flat:true};
+      }
+      if (x < center) break;
+      end = center + half;
+      at++;
+    }
+    return {index, at, flat:!row || (at === cols.length && x > end + 16)};
+  }
+
+  function bcInsertColumn(cols, id, target) {
+    // Insert a unique marker before removing the source, including when
+    // moving down inside the same pile or forward inside the same row.
+    const marker = {};
+    const copy = cols.slice();
+    if (target) {
+      if (target.level != null) {
+        copy[target.at] = [...copy[target.at]];
+        copy[target.at].splice(target.level, 0, marker);
+      } else copy.splice(target.at, 0, target.flat ? [marker] : marker);
+    }
+    const move = values => values.filter(v => v !== id).map(v => v === marker ? id : v);
+    return move(copy).map(c => Array.isArray(c) ? move(c) : c).filter(c => c.length);
+  }
+
+  function bcClearGap(d) {
+    d.slot.remove();
+    for (const el of d.shifted) {
+      el.style.removeProperty('transform');
+    }
+    d.shifted.clear();
+  }
+
+  function bcPreviewGap(d, target) {
+    bcClearGap(d);
+    d.target = target;
+    if (!target) return;
+    const {index} = target;
+    const {rows, availW, availH, rowHeight} = shelf;
+    const source = Number(d.item.row.el.dataset.row);
+    if (source !== index && d.item.pile) {
+      // Close the old gap under the books that have lost support.
+      for (const above of d.item.pile) {
+        if (above === d.item) break;
+        if (!above.wrap) continue;
+        above.wrap.style.transform = `translateY(${d.item.thicknessPx}px) rotate(-90deg)`;
+        d.shifted.add(above.wrap);
+      }
+    }
+
+    // Only project mounted rows, without re-rendering them or fetching covers.
+    const plan = [bcInsertColumn(d.rows[index] || [], d.item.book.id, target)];
+    for (let i = index + 1; rows[i]?.el.firstChild; i++) {
+      plan.push(i === source ? bcInsertColumn(d.rows[i], d.item.book.id, null) : d.rows[i]);
+    }
+    const items = plan.flat(2).map(id => ({...shelf.items.get(id), pile:null}));
+    const preview = bcManualRows({width:availW, rows:plan}, items, availW, availH);
+    preview.forEach((bay, offset) => {
+      const inner = rows[index + offset]?.el.firstElementChild ||
+        shelf.stage.querySelector('.bc-empty-bays .bc-row-inner');
+      for (const next of bay.items) {
+        const orig = shelf.items.get(next.book.id);
+        if (orig === d.item) {
+          if (!inner) continue;
+          d.slot.style.cssText = `left:${next.left}px;bottom:${next.bottom}px;width:${next.thicknessPx}px;height:${next.heightPx}px;transform:rotate(${next.angle}deg)`;
+          inner.appendChild(d.slot);
+        } else if (orig.wrap) {
+          const dy = (index + offset - Number(orig.row.el.dataset.row)) * rowHeight;
+          orig.wrap.style.transform = `translate(${next.left-orig.left}px,${dy+orig.bottom-next.bottom}px) rotate(${next.angle}deg)`;
+          d.shifted.add(orig.wrap);
+        }
+      }
+    });
+  }
+
+  function bcMoveDrag(d) {
+    if (d !== shelf?.drag) return;
+    d.raf = 0;
+    const {view} = shelf;
+    const rect = view.getBoundingClientRect();
+    const edge = 56;
+    const step = bcClamp(Math.max(0, d.y - rect.bottom + edge) - Math.max(0, rect.top + edge - d.y), -edge, edge);
+    if (step && d.moved) {
+      const before = view.scrollTop;
+      view.scrollTop += Math.sign(step) * Math.ceil(Math.abs(step) / 4);
+      if (view.scrollTop !== before) d.raf = requestAnimationFrame(() => bcMoveDrag(d));
+    }
+    const target = d.moved ? bcDropAt(d) : null;
+    const key = JSON.stringify(target);
+    if (d.key !== key || (target && !d.slot.isConnected)) {
+      d.key = key;
+      bcPreviewGap(d, target);
+    }
+    const angle = (target ? target.flat : d.item.pile) ? -90 : 0;
+    const half = (angle ? d.item.heightPx : d.item.thicknessPx) * 0.54;
+    d.ghost.style.left = bcClamp(d.x, half, innerWidth - half) + 'px';
+    d.ghost.style.top = d.y + 'px';
+    d.ghost.style.transform = `translate(-50%, -50%) translateY(${d.touch ? -38 : -12}px) rotate(${angle}deg) scale(1.07)`;
+    d.ghost.classList.toggle('is-flat', angle === -90);
+    d.ghost.querySelector('.bc-spine').classList.toggle('is-flat', angle === -90);
+  }
+
+  function bcLift(d) {
+    if (shelf?.drag !== d || !bcVisible() || !d.item.wrap?.isConnected || _bcActive || _openModals.size) return;
+    // A timer can race a native scroll or a cancelled touch.
+    try { shelf.stage.setPointerCapture(d.pointer); } catch { return; }
+    bcEndSweep();
+    shelf.swept = true;
+    shelf.touchTarget = null;
+    showBookcaseTools(false);
+    d.rows = shelf.rows.map(bcColumns);
+    d.shifted = new Set();
+    d.slot = document.createElement('div');
+    d.slot.className = 'bc-drop-slot';
+    d.ghost = d.item.wrap.firstElementChild.cloneNode(true);
+    d.ghost.classList.add('bc-drag-book');
+    d.ghost.setAttribute('aria-hidden','true');
+    shelf.stage.classList.add('is-arranging');
+    d.item.wrap.classList.add('is-carried');
+    document.body.appendChild(d.ghost);
+    bcMoveDrag(d);
+  }
+
+  function bcFinishDrag(commit = false) {
+    const d = shelf?.drag;
+    if (!d) return false;
+    shelf.drag = null;
+    clearTimeout(d.timer);
+    if (d.offscreen && !d.item.row.visible) bcUnmountRow(d.item.row);
+    if (!d.ghost) return false;
+    cancelAnimationFrame(d.raf);
+    if (shelf.stage.hasPointerCapture(d.pointer)) shelf.stage.releasePointerCapture(d.pointer);
+    const from = d.ghost.getBoundingClientRect();
+    const angle = (d.target ? d.target.flat : d.item.pile) ? -90 : 0;
+    d.ghost.remove();
+    bcClearGap(d);
+    shelf.stage.classList.remove('is-arranging');
+    d.item.wrap?.classList.remove('is-carried');
+    const id = d.item.book.id;
+    const target = commit && d.moved && bcDropAt(d);
+    if (target) {
+      const rows = d.rows.slice();
+      const source = Number(d.item.row.el.dataset.row);
+      if (source !== target.index) rows[source] = bcInsertColumn(rows[source], id, null);
+      rows[target.index] = bcInsertColumn(rows[target.index] || [], id, target);
+      if (source !== target.index || JSON.stringify(rows[source]) !== JSON.stringify(d.rows[source])) {
+        bcSaveOrder(rows.filter(r => r.length), id);
+        const scroll = shelf.view.scrollTop;
+        renderShelf();
+        if (!shelf) return true;
+        shelf.swept = true;
+        shelf.view.scrollTop = scroll;
+        bookcaseSpineById(id)?.scrollIntoView({block:'nearest', behavior:'instant'});
+        showBookcaseTools();
+      }
+    }
+    const wrap = shelf.items.get(id)?.wrap;
+    if (wrap && !bcReducedMotion()) {
+      const to = wrap.getBoundingClientRect();
+      const x = from.left + from.width/2 - to.left - to.width/2;
+      const y = from.top + from.height/2 - to.top - to.height/2;
+      if (Math.abs(y) < innerHeight && wrap.animate) wrap.animate([
+        {transform:`translate(${x}px,${y}px) rotate(${angle}deg) scale(1.07)`},
+        {transform:`rotate(${wrap.dataset.angle}deg)`}
+      ], {duration:240, easing:'ease-out'});
+    }
+    return true;
+  }
+
+  function bcDragPointer(e) {
+    if (e.type === 'pointerdown') {
+      bcFinishDrag();
+      if (!e.isPrimary || e.button !== 0 || S.shelfSelectedId || _openModals.size) return false;
+      const touch = e.pointerType !== 'mouse';
+      const hit = touch ? document.elementFromPoint(e.clientX, e.clientY) : e.target;
+      const item = shelf.items.get(hit?.closest('.bc-spine-wrap')?.dataset.bookId);
+      if (!item) return false;
+      const d = shelf.drag = {item, touch, pointer:e.pointerId, x:e.clientX, y:e.clientY,
+        startX:e.clientX, startY:e.clientY};
+      if (touch) d.timer = setTimeout(() => bcLift(d), 400);
+      return false;
+    }
+    const d = shelf.drag;
+    if (!d || e.pointerId !== d.pointer) return false;
+    if (e.type === 'pointerleave' && d.ghost) return true;
+    if (e.type === 'pointermove' || e.type === 'pointerup') {
+      d.x = e.clientX;
+      d.y = e.clientY;
+      if (Math.hypot(d.x - d.startX, d.y - d.startY) >= (d.touch ? TOUCH_SLOP_PX : 5)) {
+        d.moved = true;
+        if (!d.ghost) {
+          if (d.touch || e.type === 'pointerup') return bcFinishDrag();
+          bcLift(d);
+        }
+      }
+      if (e.type === 'pointermove') {
+        if (d.ghost && !d.raf) d.raf = requestAnimationFrame(() => bcMoveDrag(d));
+        return !!d.ghost;
+      }
+    }
+    return bcFinishDrag(e.type === 'pointerup');
+  }
+
+  function bcBlockPan(e) {
+    if (shelf?.drag?.ghost && e.cancelable) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }
+
+  function bcLostCapture(e) {
+    if (e.target === shelf?.stage && e.pointerId === shelf.drag?.pointer) bcFinishDrag();
+  }
+
+  function bcBlockCallout(e) {
+    if (shelf?.drag?.touch) e.preventDefault();
+  }
+
   function bcShelfPointer(e) {
-    if (_bcActive) return;
+    if (_bcActive || bcDragPointer(e)) return;
     if (e.type === 'pointerdown') {
       // Mobile browsers may snap a tap on the ledge to a nearby thin spine.
       // Preserve the real contact point before the synthetic click is adjusted.
@@ -767,6 +1152,7 @@
 
   function bcClearRows() {
     if (!shelf) return;
+    bcFinishDrag();
     bcEndSweep();
     const old = shelf;
     shelf = null;
@@ -775,6 +1161,9 @@
     old.resize?.disconnect();
     cancelAnimationFrame(old.raf);
     bcCancelSamples();
+    old.stage.removeEventListener('lostpointercapture', bcLostCapture);
+    old.stage.removeEventListener('touchmove', bcBlockPan);
+    old.stage.removeEventListener('contextmenu', bcBlockCallout);
     old.stage.removeEventListener('click', bcActivateSpine);
     old.stage.removeEventListener('keydown', bcActivateSpine);
     for (const type of bcPointerEvents) old.stage.removeEventListener(type, bcShelfPointer);
@@ -815,8 +1204,12 @@
     view.addEventListener('scroll', state.onScroll, {once: true, passive: true});
     shelf = state;
     const items = list.map(book => bcBookSize(book, narrow));
-    const rows = bcPackRows(items, width - (narrow ? 38 : 54), narrow ? 174 : 198);
+    const availW = width - (narrow ? 38 : 54), availH = narrow ? 174 : 198;
+    bcLoadPiles();
+    const order = bcReadOrder();
+    const rows = order ? bcManualRows(order, items, availW, availH) : bcPackRows(items, availW, availH);
     const rowHeight = narrow ? 216 : 244;
+    Object.assign(state, {rows, rowHeight, availW, availH});
     stage.classList.toggle('is-narrow', narrow);
     stage.style.setProperty('--bc-row-height', rowHeight + 'px');
     const fragment = document.createDocumentFragment();
@@ -840,6 +1233,9 @@
       fragment.appendChild(empty);
     }
     stage.replaceChildren(fragment);
+    stage.addEventListener('lostpointercapture', bcLostCapture);
+    stage.addEventListener('touchmove', bcBlockPan, {passive:false});
+    stage.addEventListener('contextmenu', bcBlockCallout);
     stage.addEventListener('click', bcActivateSpine);
     stage.addEventListener('keydown', bcActivateSpine);
     for (const type of bcPointerEvents) stage.addEventListener(type, bcShelfPointer, {passive: true});
@@ -848,6 +1244,7 @@
         if (shelf !== state || !bcVisible()) return;
         for (const entry of entries) {
           const row = rows[Number(entry.target.dataset.row)];
+          row.visible = entry.isIntersecting;
           if (entry.isIntersecting) bcMountRow(row);
           else bcUnmountRow(row);
         }
@@ -1014,8 +1411,9 @@
     ctx.neighbours = [];
     if (!bcReducedMotion()) {
       if (ctx.rotZ0 === -90) {
-        for (let above = wrap.previousElementSibling; above?.classList.contains('is-flat'); above = above.previousElementSibling) {
-          ctx.neighbours.push({el: above, drop: w});
+        const item = shelf.items.get(book.id);
+        for (const above of item.pile.slice(0, item.pile.indexOf(item))) {
+          ctx.neighbours.push({el: above.wrap, drop: w});
         }
       } else {
         for (const [el, dir] of [[wrap.previousElementSibling, 1], [wrap.nextElementSibling, -1]]) {
@@ -1050,8 +1448,8 @@
     if (ctx.rotZ0 !== -90 || !shelf) return false;
     const item = shelf.items.get(ctx.book.id);
     const row = item?.row;
-    if (!row?.pileKey) return false;
-    const first = row.items.findIndex(entry => entry.angle === -90);
+    if (!item?.pile) return false;
+    const first = row.items.indexOf(item.pile[0]);
     const index = row.items.indexOf(item);
     if (index <= first) return false;
     const above = row.items.slice(first, index);
@@ -1065,7 +1463,10 @@
     above[0].wrap.before(item.wrap);
     row.items.splice(index, 1);
     row.items.splice(first, 0, item);
-    bcRememberPile(row);
+    item.pile.splice(index - first, 1);
+    item.pile.unshift(item);
+    if (S.bookcaseSession.order) bcSaveOrder(shelf.rows.map(bcColumns), item.book.id);
+    else bcRememberPile(row);
     ctx.neighbours = [];
     return true;
   }
@@ -1676,16 +2077,22 @@
     if (_bcActive) bcLayoutPreview(_bcActive);
     else if (shelf && !shelf.resize && bcVisible()) renderShelf();
   });
-  window.addEventListener('blur', bcEndSweep);
+  function bcCancelGesture() {
+    bcFinishDrag();
+    bcEndSweep();
+  }
+  window.addEventListener('blur', bcCancelGesture);
+  window.cancelBookcaseDrag = () => bcFinishDrag();
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      bcEndSweep();
+      bcCancelGesture();
       bcCancelSamples();
     } else if (bcVisible()) {
       renderShelf();
       if (_bcActive?.mode === 'turn') bcStartLoop(_bcActive);
     }
   });
+  window.addEventListener('pagehide', bcCancelGesture);
   window.addEventListener('pagehide', bcCancelSamples);
   window.bookcaseSpineById = bookcaseSpineById;
   window.suspendBookcase = suspendBookcase;

@@ -3626,6 +3626,7 @@ function exitShelfBookcase({ changingTab = false } = {}) {
 
 // Dismiss only the top layer, whether Back comes from a WebView or the keyboard.
 function dismissBookcaseLayer() {
+  if (window.cancelBookcaseDrag?.()) return true;
   const modal = Array.from(_openModals).pop();
   if (modal === 'bcInspectOverlay') {
     window.closeBookcaseInspect(false);

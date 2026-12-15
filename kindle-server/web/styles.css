@@ -4242,6 +4242,35 @@ html.is-bookcase #view1 { padding: 0; }
   content: ""; height: 30px; width: 1px; margin: 0 4px;
   background: #fff3;
 }
+#bookcaseToolbar #bookcaseResetOrder[hidden] { display: none; }
+#bookcaseToolbar #bookcaseResetOrder:not([hidden]) { flex: 0 0 16%; }
+#bookcaseToolbar #bookcaseResetOrder:not([hidden]) + #bookcaseExitBtn { flex-basis: 16%; }
+.bc-spine-wrap { -webkit-touch-callout: none; }
+.bc-spine-wrap.is-carried { visibility: hidden; }
+/* Let a displaced book travel across the next bay's wood backdrop. */
+.bookcase-stage.is-arranging .bc-row { z-index: auto; }
+.bookcase-stage.is-arranging, .bookcase-stage.is-arranging .bc-spine-wrap { cursor: grabbing; }
+.bc-spine-unit.bc-drag-book {
+  position: fixed;
+  pointer-events: none;
+  z-index: 1010;
+  width: max-content;
+  box-shadow: 3px 8px 15px #210e0780, 0 1px 2px #17080070;
+  will-change: transform;
+}
+.bc-drop-slot {
+  position: absolute;
+  pointer-events: none;
+  z-index: 2;
+  border-radius: 2px;
+  background: #ffdf9052;
+  border: 1.5px dashed #fff2c5;
+  box-shadow: 0 0 6px #ffda81a6, inset 0 0 6px #5e2b1440;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bc-drag-book { transition: transform .18s var(--ease); }
+  .bookcase-stage.is-arranging .bc-spine-wrap { transition: transform .15s var(--ease); }
+}
 #bookcaseToolbar #bookcaseExitBtn { order: 1; flex: 0 0 18%; }
 @media (prefers-reduced-motion: no-preference) {
   #bookcaseToolbar { transition: opacity .18s, transform .22s var(--ease), visibility 0s .22s; }
@@ -4260,7 +4289,7 @@ html.bc-switching::view-transition-new(root) { animation: bc-arrive .3s ease bot
 html.bc-switching:not(.is-bookcase)::view-transition-old(root) { animation-name: bc-arrive; animation-direction: reverse; }
 html.bc-switching:not(.is-bookcase)::view-transition-new(root) { animation-name: bc-recede; animation-direction: reverse; }
 
-.bookcase-stage, .bc-inspect-overlay {
+.bookcase-stage, .bc-inspect-overlay, .bc-drag-book {
   --bc-shadow-soft: rgba(66, 40, 16, 0.12);
   --bc-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.18'/%3E%3C/svg%3E");
 }
