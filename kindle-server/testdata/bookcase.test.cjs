@@ -75,7 +75,7 @@ const spine = id=>'.bc-spine-wrap[data-book-id="'+id+'"]';
 const ENTER_MS=820, EXIT_MS=720;
 const waitForFront = p=>p.waitForFunction(()=>{
   const book=document.querySelector('.bc-book3d');
-  return book && new DOMMatrixReadOnly(getComputedStyle(book).transform).isIdentity;
+  return book && !book.classList.contains('is-turning') && new DOMMatrixReadOnly(getComputedStyle(book).transform).isIdentity;
 });
 const closed = async p=>{
   await p.locator('#bcInspectOverlay').waitFor({state:'detached'});
@@ -92,6 +92,9 @@ test('分卷、英文书脊、预览和原有详情操作',async t=>{
   assert.equal(await english.textContent(),titles[11]);
   assert.ok(await english.evaluate(e=>e.scrollHeight<=e.clientHeight+1));
   assert.equal(await p.locator(spine('b1')+' .bc-spine-title').first().textContent(),'明朝那些事儿');
+  const digits=p.locator('.bc-spine:not(.is-flat) .bc-volume-number').first();
+  assert.match(await digits.textContent(),/^\d{2}$/);
+  assert.equal(await digits.evaluate(el=>getComputedStyle(el).textCombineUpright),'all');
   await p.locator(spine('b1')).tap();
   await waitForFront(p);
   await shot(p,'inspect');
@@ -224,6 +227,8 @@ test('转屏重新排版，窄屏传书可见',async t=>{
   await p.touchscreen.tap(10,14);
   await closed(p);
   await p.waitForFunction(()=>document.querySelector('.bc-row-inner')?.childElementCount>8);
+  // The full turn outlasts the three-second toolbar timeout.
+  await p.locator('.bc-ledge').first().tap();
   await p.locator('#bookcaseExitBtn').tap();
   await p.locator('#shelfSearch').fill('月光');
   for (const width of [320,360,390]) {
@@ -489,6 +494,106 @@ function sameBinding(before,after) {
       part.label+' '+JSON.stringify([original,part.rect]));
   }
 }
+
+test('六种装帧的书脊与封板齐高，装订边无圆角，纸张收在封板以内',async t=>{
+  const {p}=await box(t,{reduced:true});
+  await p.evaluate(()=>{
+    ['精装','平装','皮装','古籍','典藏','随笔'].forEach((name,i)=>S.shelf[i].name=name);
+    renderShelf();
+  });
+  await p.locator(spine('b0')).waitFor();
+  assert.equal(await p.locator('.bc-top-lip').count(),0);
+  const kinds=new Set();
+  for(let i=0;i<6;i++) {
+    await p.locator(spine('b'+i)).tap();
+    const book=p.locator('.bc-book3d');
+    kinds.add(await book.getAttribute('data-binding'));
+    assert.ok(await book.evaluate(el=>{
+      const face=name=>el.querySelector('.bc-3d-'+name);
+      const pages=face('pages'),spine=face('spine');
+      const front=getComputedStyle(face('front')),back=getComputedStyle(face('back'));
+      const scale=new DOMMatrixReadOnly(getComputedStyle(spine).transform).m22;
+      const inset=parseFloat(pages.style.top);
+      return getComputedStyle(spine.querySelector('.bc-spine')).borderRadius==='0px' &&
+        [front.borderTopLeftRadius,front.borderBottomLeftRadius,back.borderTopRightRadius,back.borderBottomRightRadius]
+          .every(r=>r==='0px') &&
+        Math.abs(spine.offsetHeight*scale-el.offsetHeight)<0.1 &&
+        inset>0 && inset+pages.offsetHeight<el.offsetHeight;
+    }));
+    await p.keyboard.press('Escape');
+    await closed(p);
+  }
+  assert.equal(kinds.size,6);
+});
+
+test('抽出后自动转一周，露出书页、封底和书脊，停在封面，按住可随时接手',async t=>{
+  const {p}=await box(t);
+  await freezeBookcase(p);
+  const open=()=>p.locator(spine('b4')).evaluate(el=>el.click());
+  const book=p.locator('.bc-book3d');
+  const pose=()=>book.evaluate(el=>el.style.transform);
+  const face=()=>p.locator('.bc-3d-stage').evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.closest('.bc-3d-face')?.className;
+  });
+  await open();
+  await p.clock.runFor(ENTER_MS+160);
+  for(const side of ['pages','back','spine','front']) {
+    await p.clock.runFor(550);
+    assert.ok((await face())?.includes('bc-3d-'+side),side);
+    await shot(p,'auto-'+side);
+  }
+  await p.clock.runFor(64);
+  const front=await pose();
+  await p.clock.runFor(1200);
+  assert.equal(await pose(),front);
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(EXIT_MS+32);
+  await open();
+  await p.clock.runFor(ENTER_MS+510);
+  const held=await pose();
+  assert.notEqual(held,front);
+  const r=await book.boundingBox();
+  await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
+  await p.mouse.down();
+  await p.clock.runFor(800);
+  assert.equal(await pose(),held);
+  await p.mouse.move(r.x+r.width/2+50,r.y+r.height/2);
+  await p.clock.runFor(100);
+  assert.notEqual(await pose(),held);
+  await p.mouse.up();
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(EXIT_MS+32);
+  await closed(p);
+});
+
+test('回架时投影逐渐恢复，交接前后保持一致，静止鼠标不会重新探出书脊',async t=>{
+  const {p}=await box(t);
+  const wrap=p.locator(spine('b1'));
+  await wrap.hover();
+  await freezeBookcase(p);
+  const shadow=()=>wrap.evaluate(el=>{
+    const s=getComputedStyle(el,'::before');
+    return [Number(s.opacity),s.boxShadow];
+  });
+  const rest=await shadow();
+  assert.notEqual(rest[1],'none');
+  await wrap.evaluate(el=>el.click());
+  await p.clock.runFor(ENTER_MS+720);
+  assert.equal((await shadow())[0],0);
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(560);
+  const early=(await shadow())[0];
+  await p.clock.runFor(48);
+  const late=(await shadow())[0];
+  assert.ok(early>0 && early<late && late<1);
+  await p.clock.runFor(EXIT_MS-608-16);
+  assert.deepEqual(await shadow(),rest);
+  await p.clock.runFor(160);
+  await closed(p);
+  assert.deepEqual(await shadow(),rest);
+  assert.equal(await p.locator('.is-peeking').count(),0);
+});
 
 test('抽书和回架的转向分散在整个行程中，最后平缓落位',async t=>{
   const {p}=await box(t);

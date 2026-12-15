@@ -4275,7 +4275,9 @@ html[data-theme="dark"] .bookcase-stage, html[data-theme="dark"] .bc-inspect-ove
   --bc-ledge-front: #ddaf78;
   --bc-ledge-edge: #aa7446;
   --bc-shadow: rgba(71, 36, 13, .34);
-  --bc-spotlight: radial-gradient(ellipse 85% 105% at 50% 4%, #fff1d5e6, transparent 85%);
+  --bc-glow: #ffedc6;
+  --bc-spill: #ffe8b9a6;
+  --bc-diffuser: #fffcef;
   --bc-grain: repeating-linear-gradient(89deg, #481c0412, #481c0400 2px, #fff3df12 4px, transparent 7px, #5226000d 11px);
   --bc-trim: linear-gradient(90deg, var(--bc-ledge-edge), var(--bc-ledge-front) 18%, var(--bc-ledge-top) 26%, var(--bc-ledge-front) 40%, var(--bc-ledge-edge) 90%, #28120299);
   position: relative;
@@ -4294,7 +4296,9 @@ html[data-theme="dark"] .bookcase-stage, html[data-theme="dark"] .bc-inspect-ove
   --bc-ledge-front: #955935;
   --bc-ledge-edge: #522817;
   --bc-shadow: rgba(33, 12, 3, .58);
-  --bc-spotlight: radial-gradient(ellipse 83% 95% at 50% 5%, #eca75cad, transparent 85%);
+  --bc-glow: #ffe4a6;
+  --bc-spill: #ffb56880;
+  --bc-diffuser: #fff6d8;
 }
 
 html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
@@ -4305,7 +4309,9 @@ html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
   --bc-ledge-front: #54362b;
   --bc-ledge-edge: #2d1e1c;
   --bc-shadow: rgba(0, 0, 0, 0.68);
-  --bc-spotlight: radial-gradient(ellipse 72% 66% at 50% 0%, #edad66a1, transparent 89%);
+  --bc-glow: #ffbe77b3;
+  --bc-spill: #e696534d;
+  --bc-diffuser: #ffdc9e;
 }
 
 /* Continuous stiles and a bevelled rail enclose the individually lit bays. */
@@ -4334,7 +4340,10 @@ html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
   position: absolute;
   inset: 0 10px 16px;
   pointer-events: none;
-  background: var(--bc-spotlight), var(--bc-grain), linear-gradient(var(--bc-wall-top), var(--bc-wall) 35%);
+  background:
+    radial-gradient(ellipse 28% 25% at 50% 5px, var(--bc-glow), transparent 92%),
+    radial-gradient(ellipse 61% 98% at 50% 12%, var(--bc-spill), transparent 93%),
+    var(--bc-grain), linear-gradient(var(--bc-wall-top), var(--bc-wall) 48%);
   box-shadow: inset 0 10px 15px -7px var(--bc-shadow), inset 0 -14px 25px -12px var(--bc-shadow),
     inset 12px 0 15px -8px var(--bc-shadow), inset -12px 0 15px -8px var(--bc-shadow);
 }
@@ -4342,10 +4351,17 @@ html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
   content: "";
   position: absolute;
   pointer-events: none;
-  inset: 1px 13% auto;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, #fff0cfe0 20%, #fff0cfe0 80%, transparent);
-  box-shadow: 0 3px 10px #ffd092b0;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34%;
+  height: 7px;
+  border-radius: 3px 3px 6px 6px;
+  background:
+    linear-gradient(90deg, #30201599, transparent 4%, transparent 96%, #30201599),
+    linear-gradient(var(--bc-diffuser), var(--bc-glow)) center bottom / calc(100% - 9px) 3px no-repeat,
+    linear-gradient(#241610, #816751 36%, #d7bc94 49%, #604431 70%);
+  box-shadow: 0 -1px 2px #29170899, 0 2px 5px var(--bc-glow), 0 7px 14px var(--bc-spill);
 }
 
 .bookcase-stage .shelf-mezz:focus:not(:focus-visible) { outline: none; }
@@ -4434,13 +4450,16 @@ html[data-theme="dark"] .bc-ledge-top {
   transform: rotate(var(--bc-angle));
   cursor: pointer;
   outline: none;
-  border-radius: 2px;
 }
-.bc-spine-wrap:not(.is-pulled) {
-  box-shadow: 0 2px 2px #24100073, 3px -1px 6px #2b160436, 0 -2px 9px #33150024;
+.bc-spine-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: var(--bc-contact, 1);
+  box-shadow: 0 2px 2px #24100073, 2px 1px 5px #2b16044d, -1px 0 2px #33150033;
 }
-.bc-spine-wrap.is-flat:not(.is-pulled) { box-shadow: -2px 0 3px #1c0c0080, 3px 0 6px #2b160436; }
-.bc-spine-unit.is-flat .bc-top-lip { display: none; }
+.bc-spine-wrap.is-flat::before { box-shadow: -2px 0 3px #1c0c0080, 2px 0 5px #2b160436; }
 .bc-spine.is-flat .bc-spine-title,
 .bc-spine.is-flat .bc-spine-author { text-orientation: sideways; }
 .bc-spine-wrap.is-peeking { z-index: 1; }
@@ -4457,17 +4476,28 @@ html[data-theme="dark"] .bc-ledge-top {
   }
 }
 .bc-spine-wrap:focus-visible .bc-spine {
-  box-shadow: 0 0 0 2px var(--accent), 0 8px 18px var(--bc-shadow);
+  outline: 2px solid var(--accent);
 }
 
 .bc-spine-unit {
   position: relative;
 }
+.bc-spine-unit::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  pointer-events: none;
+  opacity: calc(var(--bc-light) * var(--bc-wash, 1));
+  background: linear-gradient(#fff0c433, transparent 22%, transparent 79%, #1609001f);
+}
+.bc-spine-unit.is-flat::after {
+  background: linear-gradient(90deg, #fff0c42b, transparent 25%, transparent 75%, #16090024);
+}
 
 /* === Base Book Spine (shared by shelf & 3D spine twin!) === */
 .bc-spine {
   position: relative;
-  border-radius: 3px 3px 1px 1px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -4476,13 +4506,9 @@ html[data-theme="dark"] .bc-ledge-top {
   background: linear-gradient(180deg, var(--sp-bg) 0%, var(--sp-bg2) 100%);
   color: var(--sp-fg);
   box-shadow:
-    -1px 0 3px rgba(0, 0, 0, 0.20),
-    2px 0 6px var(--bc-shadow-soft),
     inset 0 1px 0 rgba(255, 250, 240, 0.28),
     inset 0 -1px 0 rgba(35, 20, 6, 0.22),
     inset 1px 0 0 rgba(255, 250, 240, 0.13);
-  /* A sampled gradient and its text colour must change in the same frame. */
-  transition: box-shadow 0.28s ease;
 }
 
 .bc-spine::before {
@@ -4525,19 +4551,6 @@ html[data-theme="dark"] .bc-ledge-top {
   pointer-events: none;
 }
 
-.bc-top-lip {
-  position: absolute;
-  top: -2px;
-  left: 3px;
-  right: 3px;
-  height: 3px;
-  border-radius: 2px 2px 0 0;
-  background: linear-gradient(90deg, #dfd4c2, #f5efe4 48%, #cec1ab);
-  box-shadow: 0 -1px 1px rgba(0, 0, 0, 0.10);
-  opacity: 0.90;
-  pointer-events: none;
-}
-
 .bc-spine-band.top {
   position: absolute;
   top: 7px;
@@ -4564,7 +4577,7 @@ html[data-theme="dark"] .bc-ledge-top {
 
 .bc-spine-title-box {
   flex-direction: row-reverse;
-  gap: 1px;
+  gap: 2px;
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
@@ -4583,7 +4596,7 @@ html[data-theme="dark"] .bc-ledge-top {
   text-orientation: upright;
   font-family: "Songti SC", "STSong", "Noto Serif CJK SC", Georgia, serif;
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: var(--bc-tracking);
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -4592,8 +4605,17 @@ html[data-theme="dark"] .bc-ledge-top {
   user-select: none;
 }
 
-.bc-spine-title.is-volume { opacity: 0.84; }
-.bc-spine-title.is-latin {
+.bc-spine-title.is-volume { font-weight: 500; opacity: .88; }
+.bc-spine:not(.is-flat) .bc-volume-number {
+  text-combine-upright: all;
+  letter-spacing: 0;
+}
+.bc-spine.style-plain .bc-spine-title,
+.bc-spine.style-paper-cap .bc-spine-title {
+  font-family: "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  font-weight: 500;
+}
+.bc-spine .bc-spine-title.is-latin {
   text-orientation: sideways;
   font-family: Georgia, "Times New Roman", serif;
   letter-spacing: 0;
@@ -4612,10 +4634,9 @@ html[data-theme="dark"] .bc-ledge-top {
 
 .bc-spine-author {
   writing-mode: vertical-rl;
-  font-size: 8.8px;
-  line-height: 1;
-  letter-spacing: 0.02em;
-  opacity: 0.78;
+  font: 500 9.5px/1 "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  letter-spacing: .045em;
+  opacity: .88;
   white-space: nowrap;
   overflow: hidden;
   user-select: none;
@@ -4682,7 +4703,6 @@ html[data-theme="dark"] .bc-ledge-top {
 }
 
 /* Soft covers have square folds, cloth has a crossed weave. */
-.bc-spine.style-plain, .bc-spine.style-paper-cap { border-radius: 1px; }
 .bc-spine.style-plain::before, .bc-spine.style-paper-cap::before {
   background: linear-gradient(90deg, #190d0238, #fff7db33 4%, transparent 9%, transparent 88%, #1f10034d 96%, #fff4ce33);
 }
@@ -4691,7 +4711,6 @@ html[data-theme="dark"] .bc-ledge-top {
   background: repeating-linear-gradient(90deg, #0002, transparent 1px, #fff2 2px),
               repeating-linear-gradient(0deg, #fff2, transparent 1px, #0002 2px);
 }
-.bc-spine.style-leather, .bc-spine.style-gilt { border-radius: 5px 5px 2px 2px; }
 .bc-spine.style-leather {
   background: linear-gradient(105deg, var(--sp-bg), var(--sp-bg2));
 }
@@ -4734,7 +4753,6 @@ html[data-theme="dark"] .bc-ledge-top {
 }
 .bc-spine.style-thread {
   background: linear-gradient(90deg, var(--sp-bg2), var(--sp-bg));
-  border-radius: 1px;
 }
 .bc-spine.style-thread::after {
   content: "";
@@ -4880,14 +4898,13 @@ html[data-theme="dark"] .bc-scrim {
 
 .bc-3d-front {
   background: var(--sp-bg2);
-  border-radius: 2px;
+  border-radius: 0 2px 2px 0;
   overflow: hidden;
   box-shadow:
     inset 7px 0 14px rgba(0, 0, 0, 0.18),
     inset -1.5px 0 0 rgba(255, 250, 240, 0.28),
     inset 0 1px 0 rgba(255, 250, 240, 0.22),
-    inset 0 -1.5px 0 rgba(0, 0, 0, 0.20),
-    0 14px 32px rgba(0, 0, 0, 0.24);
+    inset 0 -1.5px 0 rgba(0, 0, 0, 0.20);
 }
 
 .bc-3d-cover-img {
@@ -5000,7 +5017,7 @@ html[data-theme="dark"] .bc-scrim {
 .bc-3d-back {
   background: linear-gradient(200deg, var(--sp-bg2), var(--sp-bg));
   color: var(--sp-fg);
-  border-radius: 2px;
+  border-radius: 2px 0 0 2px;
   overflow: hidden;
   padding: 15px;
   box-shadow:
@@ -5044,7 +5061,6 @@ html[data-theme="dark"] .bc-scrim {
 .bc-3d-lining {
   background-color: var(--sp-bg);
   inset: 0;
-  border-radius: 2px;
   box-shadow: inset 0 0 0 1px rgba(255, 245, 220, 0.14), inset 0 0 7px rgba(0, 0, 0, 0.5);
 }
 
@@ -5097,12 +5113,6 @@ html[data-theme="dark"] .bc-scrim {
 /* Keep the face unclipped for hit testing at 90°. Only its inner binding clips. */
 .bc-3d-spine { overflow: visible; }
 .bc-3d-spine .bc-spine-unit { pointer-events: none; }
-/* Bound the raised spine's shadow so the lining cannot overlap it in 3D.
-   Restore the full lip and shadow for the shelf handoff. */
-.bc-book3d.is-lifted .bc-spine-unit { overflow: hidden; }
-.bc-3d-spine .bc-3d-sheen, .bc-3d-spine .bc-3d-shade {
-  border-radius: 3px 3px 1px 1px;
-}
 
 .bc-3d-pages {
   --bc-paper-dir: 90deg;

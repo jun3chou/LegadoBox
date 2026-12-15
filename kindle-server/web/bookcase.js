@@ -7,6 +7,8 @@
   const BC_COLOR_CACHE_MAX = 300;
   const BC_COLOR_CONCURRENCY = 2;
   const ENTER_DURATION_MS = 820;
+  const TURN_PAUSE_MS = 160;
+  const TURN_DURATION_MS = 2200;
   const EXIT_DURATION_MS = 720;
   const MAX_PITCH_DEG = 55;
   const DRAG_DEG_PER_PX = 0.48;
@@ -213,10 +215,10 @@
     const chars = Array.from(title);
     const length = latin ? bcLatinWidth(title) : chars.length;
     const usable = height - 41 - (style === 'paper-cap' ? 10 : 0);
-    const maxFont = width < 30 ? 12 : 13;
+    const maxFont = bcClamp(width * 0.40, 12.5, 14.5);
     const minFont = 10.5;
     const author = bcFormatSpineAuthor(b.author);
-    const authorCost = Array.from(author).length * 10 + 4;
+    const authorCost = Array.from(author).length * 10.5 + 4;
     const volume = /\s(?:第.{1,6}[册部卷辑集篇]|[上中下]册|卷[一二三四五六七八九十0-9]+)$/.test(title);
     const double = !latin && (volume || length * (minFont + 0.7) > usable) && width >= 29;
     const lines = double ? 2 : 1;
@@ -240,17 +242,19 @@
     }
     const parts = [chars.slice(0, middle), chars.slice(middle)].map(c => c.join('').trim()).filter(Boolean);
     const maxLen = latin ? length : Math.max(...parts.map(c => Array.from(c).length));
-    const size = bcClamp(Math.min(available / Math.max(1, maxLen) - (latin ? 0.1 : 0.7),
-      (width - 5) / lines - 1), minFont, maxFont);
+    const spacing = latin ? 0 : maxLen <= 5 ? 0.12 : 0.045;
+    const size = bcClamp(Math.min(available / Math.max(1, maxLen) / (1 + spacing),
+      (width - 6) / lines - 1), minFont, maxFont);
     const columns = parts.map((c, idx) => {
       const secondary = idx && /^(第|上册|下册|卷|增订|修订)/.test(c);
       const font = secondary ? Math.max(minFont, size - 2) : size;
-      return `<span class="bc-spine-title${latin ? ' is-latin' : ''}${secondary ? ' is-volume' : ''}" style="font-size:${font.toFixed(1)}px">${bcEscape(c)}</span>`;
+      const text = bcEscape(c).replace(/^(第|卷)(\d{2})(?=[册部卷辑集篇]|$)/, '$1<span class="bc-volume-number">$2</span>');
+      return `<span class="bc-spine-title${latin ? ' is-latin' : ''}${secondary ? ' is-volume' : ''}" style="font-size:${font.toFixed(1)}px">${text}</span>`;
     }).join('');
     return `<span class="bc-spine-grain" aria-hidden="true"></span>
       <span class="bc-spine-cap" aria-hidden="true"></span>
       <span class="bc-spine-band top" aria-hidden="true"></span>
-      <div class="bc-spine-title-box">${columns}</div>
+      <div class="bc-spine-title-box" style="--bc-tracking:${spacing}em">${columns}</div>
       <span class="bc-spine-divider" aria-hidden="true"></span>
       <div class="bc-spine-foot">
         ${showAuthor ? `<span class="bc-spine-author">${bcEscape(author)}</span>` : ''}
@@ -500,7 +504,7 @@
         bcPlace(item, Math.min(availW - item.heightPx, x + 6 + offset), y, -90);
         y += item.thicknessPx;
       }
-      rows.push({items: standing.concat(stack), pileKey});
+      rows.push({items: standing.concat(stack), pileKey, availW});
       start = end + flat;
     }
     return rows;
@@ -513,6 +517,8 @@
     row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map(item => {
       const { book: b, thicknessPx: width, heightPx: height, angle } = item;
       const flat = angle === -90;
+      const distance = Math.abs((item.left + width / 2) / row.availW - 0.5);
+      const light = 1 - 0.78 * bcSmoothstep(0.1, 0.5, distance);
       const pose = flat ? ' is-flat' : angle ? ' is-tilted' : '';
       const pal = bcGetPalette(b);
       const style = bcBaseBindingStyle(b);
@@ -520,8 +526,7 @@
       return `<div class="bc-spine-wrap${pose}" data-book-id="${bcEscape(b.id)}" data-angle="${angle}"
           style="left:${item.left}px;bottom:${item.bottom}px;width:${width}px;height:${height}px;--bc-angle:${angle}deg"
           role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
-        <div class="bc-spine-unit${flat ? ' is-flat' : ''}">
-          <span class="bc-top-lip" aria-hidden="true"></span>
+        <div class="bc-spine-unit${flat ? ' is-flat' : ''}" style="--bc-light:${light.toFixed(2)}">
           <div class="bc-spine style-${style}${flat ? ' is-flat' : ''}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
             ${bcSpineContent(b, width, height, style)}
           </div>
@@ -566,7 +571,7 @@
     return item.wrap;
   }
 
-  const bcPointerEvents = ['pointerover', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave'];
+  const bcPointerEvents = ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerleave'];
 
   function bcPeekAt(target) {
     const wrap = target?.closest('.bc-spine-wrap');
@@ -596,7 +601,8 @@
     }
     if (e.pointerType === 'mouse') {
       if (shelf.sweep) return;
-      if (e.type === 'pointerover') bcPeekAt(e.target);
+      // Closing the dialog can fire pointerover under a stationary mouse.
+      if (e.type === 'pointermove') bcPeekAt(e.target);
       if (e.type === 'pointerleave' || e.type === 'pointercancel') bcEndSweep();
       return;
     }
@@ -878,7 +884,7 @@
       for (const el of bookEl.querySelectorAll('.bc-3d-shade')) ctx.shades[el.dataset.face] = el;
       for (const el of bookEl.querySelectorAll('.bc-3d-sheen')) ctx.sheens[el.dataset.face] = el;
     }
-    // Only the empty slot stays behind. Move the entire original binding, including the lip.
+    // Move the original binding. Its contact shadow stays on the shelf.
     ctx.spineUnitEl?.remove();
     wrap.classList.add('is-pulled');
     bookEl.querySelector('.bc-3d-spine').prepend(unit);
@@ -886,7 +892,6 @@
     ctx.spineWrapEl = wrap;
     ctx.sideOpacity = null;
     ctx.spineUnitEl = unit;
-    ctx.lip = unit.querySelector('.bc-top-lip');
     ctx.rotZ0 = Number(wrap.dataset.angle);
     bcUpdateBlurb(ctx);
     ctx.neighbours = [];
@@ -913,6 +918,8 @@
   function bcSetVacancy(ctx, amount) {
     if (ctx.vacancy === amount) return;
     ctx.vacancy = amount;
+    if (amount) ctx.spineWrapEl.style.setProperty('--bc-contact', (1 - amount).toFixed(3));
+    else ctx.spineWrapEl.style.removeProperty('--bc-contact');
     for (const {el, angle, tip, shift, drop} of ctx.neighbours) {
       if (!amount) el.style.removeProperty('transform');
       else if (drop) el.style.transform = `translateY(${amount * drop}px) rotate(-90deg)`;
@@ -981,13 +988,12 @@
     const sOp = sideOpacity.toFixed(3);
     if (sOp !== ctx.sideOpacity) {
       ctx.sideOpacity = sOp;
-      ctx.bookEl.classList.toggle('is-lifted', sOp === '1.000');
       for (const face of ctx.sideFaces) face.style.opacity = sOp;
     }
 
     // Dissolve 3D directional shade & sheen into static shelf lighting as book enters slot
     const lightFactor = bcSmoothstep(0.06, 0.45, ctx.expandProgress);
-    ctx.lip.style.opacity = (1 - lightFactor).toFixed(3);
+    ctx.spineUnitEl.style.setProperty('--bc-wash', (1 - lightFactor).toFixed(3));
     bcTurntableMatrix3(yaw, pitch, ctx.rotMat);
     const frontL = bcFaceShade(ctx.rotMat, 0, 0, 1);
     const backL = bcFaceShade(ctx.rotMat, 0, 0, -1);
@@ -1106,13 +1112,22 @@
           closeBookcaseInspect(false);
           keepRunning = true;
         } else if (u >= 1) {
-          ctx.expandProgress = 1;
-          ctx.targetYaw = 0;
-          ctx.targetPitch = 0;
-          bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1);
-          ctx.mode = 'idle';
+          ctx.mode = ctx.bookEl.classList.contains('is-turning') ? 'turn' : 'idle';
+          ctx.animStartTs = ts + TURN_PAUSE_MS;
+          keepRunning = ctx.mode === 'turn';
         } else {
           keepRunning = true;
+        }
+      } else if (ctx.mode === 'turn') {
+        // One revolution, easing at the back and settling on the front.
+        const u = bcClamp((ts - ctx.animStartTs) / TURN_DURATION_MS, 0, 1);
+        const yaw = u === 1 ? 0 : -180 * (bcSmoothstep(0, 0.49, u) + bcSmoothstep(0.51, 1, u));
+        const pitch = -6 * Math.sin(Math.PI * u);
+        bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, pitch, yaw, 1, 1, 1, 1);
+        keepRunning = u < 1;
+        if (!keepRunning) {
+          ctx.mode = 'idle';
+          ctx.bookEl.classList.remove('is-turning');
         }
       } else if (ctx.mode === 'exit') {
         // A quick dismissal retraces the partial pull, without flashing the other faces.
@@ -1180,7 +1195,7 @@
       ctx.rafId = 0;
     }
     // Reattach before closing the dialog. No frame has two sets of spine text.
-    ctx.lip.style.opacity = '';
+    ctx.spineUnitEl.style.removeProperty('--bc-wash');
     ctx.spineWrapEl.appendChild(ctx.spineUnitEl);
     ctx.spineWrapEl.classList.remove('is-pulled');
     if (ctx.overlay.open) ctx.overlay.close?.();
@@ -1319,7 +1334,7 @@
       curSpineOffsetZ: -coverW / 2,
       displayYaw: 90,
       displayPitch: 0,
-      targetYaw: 90,
+      targetYaw: 0,
       targetPitch: 0,
       exitStartProgress: 1,
       exitStartTx: 0,
@@ -1383,12 +1398,19 @@
       ctx.mode = 'idle';
       bcApplyPoseAndLighting(ctx, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 1, 1);
     } else {
+      bookEl.classList.add('is-turning');
       bcEvaluateEnter(ctx, 0);
       bcStartLoop(ctx);
     }
 
     overlay.addEventListener('pointerdown', e => {
       if (_bcActive !== ctx || ctx.closeAfterDrop || !e.isPrimary || e.target.closest('button') || ctx.mode === 'exit') return;
+      bookEl.classList.remove('is-turning');
+      if (ctx.mode === 'turn') {
+        ctx.mode = 'idle';
+        ctx.targetYaw = ctx.displayYaw;
+        ctx.targetPitch = ctx.displayPitch;
+      }
       ctx.pointerId = e.pointerId;
       ctx.pointerDown = true;
       ctx.downX = e.clientX;
