@@ -3525,8 +3525,55 @@ function updateBookcaseEntry() {
   const available = S.shelfMode === 'books' && !S.shelfMultiMode &&
     typeof window.renderShelfBookcase === 'function';
   document.getElementById('bookcaseOpenBtn').hidden = !available;
-  document.getElementById('bookcaseThemes').hidden = !available;
 }
+
+// Capture just the two visible views. Older WebViews animate the incoming view directly.
+let bookcaseTransition;
+function transitionBookcase(enter, fromHistory = false) {
+  const change = () => enter ? enterShelfBookcase({fromHistory}) : exitShelfBookcase();
+  bookcaseTransition?.skipTransition();
+  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    change();
+    return;
+  }
+  if (!document.startViewTransition) {
+    change();
+    document.querySelector('.shell').animate?.([
+      { opacity: 0, transform: enter ? 'scale(.97)' : 'scale(1.035)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: 300, easing: 'ease-out' });
+    return;
+  }
+  const root = document.documentElement;
+  root.classList.add('bc-switching');
+  const transition = bookcaseTransition = document.startViewTransition(change);
+  transition.finished.finally(() => {
+    if (bookcaseTransition !== transition) return;
+    bookcaseTransition = null;
+    root.classList.remove('bc-switching');
+  });
+}
+
+const bookcaseToolbar = document.getElementById('bookcaseToolbar');
+function showBookcaseTools(show = true) {
+  const session = S.bookcaseSession;
+  if (!session) return;
+  clearTimeout(session.hideTools);
+  bookcaseToolbar.classList.toggle('is-shown', show);
+  if (!show) return;
+  session.hideTools = setTimeout(() => {
+    if (bookcaseToolbar.querySelector(':focus-visible')) return;
+    showBookcaseTools(false);
+  }, 3000);
+}
+bookcaseToolbar.addEventListener('click', e => {
+  e.stopPropagation();
+  if (e.target.closest('[data-wood]')) showBookcaseTools();
+});
+bookcaseToolbar.addEventListener('focusout', e => {
+  if (bookcaseToolbar.contains(e.relatedTarget) || !bookcaseToolbar.classList.contains('is-shown')) return;
+  showBookcaseTools();
+});
 
 function enterShelfBookcase({ fromHistory = false } = {}) {
   if (useBookcaseView() || S.tab !== 1 || S.shelfMode !== 'books' ||
@@ -3537,7 +3584,7 @@ function enterShelfBookcase({ fromHistory = false } = {}) {
     return;
   }
   const view = document.getElementById('view1');
-  const session = { page: S.shelfPage, scroll: view.scrollTop, native: false };
+  const session = { page: S.shelfPage, scroll: view.scrollTop, native: false, piles: new Map() };
   S.bookcaseSession = session;
   S.shelfPendingInspect = '';
   closeShelfMezzanine();
@@ -3545,7 +3592,8 @@ function enterShelfBookcase({ fromHistory = false } = {}) {
   renderShelf();
   if (!useBookcaseView()) return;
   view.scrollTop = 0;
-  document.getElementById('bookcaseExitBtn').focus({ preventScroll: true });
+  document.getElementById('shelfBookcase').focus({ preventScroll: true });
+  showBookcaseTools();
   if (fromHistory) return;
   pushBookcaseHistory();
   // The viewport layout also works where native fullscreen is unavailable or denied.
@@ -3561,6 +3609,7 @@ function enterShelfBookcase({ fromHistory = false } = {}) {
 function exitShelfBookcase({ changingTab = false } = {}) {
   const session = S.bookcaseSession;
   if (!session) return;
+  showBookcaseTools(false);
   S.bookcaseSession = null;
   S.shelfPendingInspect = '';
   S.shelfPage = session.page;
@@ -3608,24 +3657,31 @@ if (history.state?.bookcase && history.length > 1 && performance.getEntriesByTyp
 document.addEventListener('fullscreenchange', () => {
   if (!S.bookcaseSession?.native || document.fullscreenElement) return;
   S.bookcaseSession.native = false;
-  if (!dismissBookcaseLayer()) exitShelfBookcase();
+  if (!dismissBookcaseLayer()) transitionBookcase(false);
 });
 
 window.addEventListener('popstate', event => {
   if (event.state?.bookcase) {
-    if (S.authenticated) enterShelfBookcase({ fromHistory: true });
+    if (S.authenticated) transitionBookcase(true, true);
   } else if (useBookcaseView()) {
     if (dismissBookcaseLayer()) pushBookcaseHistory();
-    else exitShelfBookcase();
+    else transitionBookcase(false);
   }
 });
 
 // Handle Escape before the document-level shelf menu listener closes a second layer.
 window.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !useBookcaseView()) return;
+  if (!useBookcaseView()) return;
+  if (e.key === 'Tab' && !_openModals.size && !bookcaseToolbar.classList.contains('is-shown')) {
+    e.preventDefault();
+    showBookcaseTools();
+    bookcaseToolbar.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+    return;
+  }
+  if (e.key !== 'Escape') return;
   e.preventDefault();
   e.stopPropagation();
-  if (!e.repeat && !dismissBookcaseLayer()) exitShelfBookcase();
+  if (!e.repeat && !dismissBookcaseLayer()) transitionBookcase(false);
 }, true);
 
 function showShelfBookcaseDetails(id) {

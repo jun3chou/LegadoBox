@@ -22,7 +22,7 @@
     const buttons = Array.from(themes.querySelectorAll('[data-wood]'));
     if (!buttons.some(b => b.dataset.wood === wood)) wood = 'auto';
     document.getElementById('shelfBookcase').dataset.wood = wood;
-    buttons.forEach(b => b.setAttribute('aria-checked', String(b.dataset.wood === wood)));
+    buttons.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.wood === wood)));
   }
   if (themes) {
     let saved;
@@ -33,8 +33,6 @@
       if (!button) return;
       bcSetWood(button.dataset.wood);
       try { localStorage.setItem(WOOD_KEY, button.dataset.wood); } catch {}
-      closeShelfHeadMoreMenu();
-      document.getElementById('shelfHeadMoreBtn').focus({preventScroll: true});
     });
   }
 
@@ -479,6 +477,10 @@
       if (mixed) flat = bcStackCount(items, end, availW - used);
       const standing = items.slice(start, end);
       const stack = items.slice(end, end + flat);
+      // Remember the order only for this exact pile in this fullscreen session.
+      const pileKey = flat ? JSON.stringify(stack.map(item => item.book.id)) : null;
+      const order = pileKey && S.bookcaseSession.piles.get(pileKey);
+      if (order) stack.sort((a, b) => order.indexOf(a.book.id) - order.indexOf(b.book.id));
       const free = availW - used - (flat ? Math.max(...stack.map(b => b.heightPx)) + 6 : 0);
       const lean = standing.length > 1 && free >= 30;
       const leanRight = lean && rows.length % 4 === 2;
@@ -498,7 +500,7 @@
         bcPlace(item, Math.min(availW - item.heightPx, x + 6 + offset), y, -90);
         y += item.thicknessPx;
       }
-      rows.push({items: standing.concat(stack)});
+      rows.push({items: standing.concat(stack), pileKey});
       start = end + flat;
     }
     return rows;
@@ -516,9 +518,8 @@
       const style = bcBaseBindingStyle(b);
       const label = [b.name, b.author].filter(Boolean).join(' · ');
       return `<div class="bc-spine-wrap${pose}" data-book-id="${bcEscape(b.id)}" data-angle="${angle}"
-          style="left:${item.left}px;bottom:${item.bottom}px;--bc-angle:${angle}deg"
+          style="left:${item.left}px;bottom:${item.bottom}px;width:${width}px;height:${height}px;--bc-angle:${angle}deg"
           role="button" tabindex="0" aria-haspopup="dialog" aria-label="${bcEscape(label)}">
-        <div class="bc-slot-gap" style="width:${width}px;height:${height}px"></div>
         <div class="bc-spine-unit${flat ? ' is-flat' : ''}">
           <span class="bc-top-lip" aria-hidden="true"></span>
           <div class="bc-spine style-${style}${flat ? ' is-flat' : ''}" style="width:${width}px;height:${height}px;--sp-bg:${pal.bg};--sp-bg2:${pal.bg2};--sp-fg:${pal.fg};--sp-accent:${pal.accent}">
@@ -542,7 +543,7 @@
   function bcUnmountRow(row) {
     if (!row.el.firstChild || row.el.contains(document.activeElement) ||
         row.el.contains(_bcActive?.spineWrapEl || null)) return;
-    if (shelf.peek && row.el.contains(shelf.peek)) bcPeekAt(null);
+    if (shelf.peek && row.el.contains(shelf.peek)) bcEndSweep();
     for (const item of row.items) {
       const file = item.book.coverFile;
       const targets = shelf.covers.get(file);
@@ -577,6 +578,7 @@
 
   function bcEndSweep() {
     if (!shelf) return;
+    clearTimeout(shelf.sweep?.timer);
     shelf.sweep = null;
     bcPeekAt(null);
   }
@@ -608,18 +610,41 @@
       if (dx <= dy) return bcEndSweep();
     }
     // Touch pointers stay captured by the first spine. Hit-test the current one.
-    bcPeekAt(document.elementFromPoint(e.clientX, e.clientY));
+    const x = e.clientX, y = e.clientY;
+    const prev = shelf.peek;
+    bcPeekAt(document.elementFromPoint(x, y));
+    const target = shelf.peek;
+    if (target === prev && Math.hypot(x - start.x, y - start.y) < TOUCH_SLOP_PX) return;
+    clearTimeout(start.timer);
+    start.x = x;
+    start.y = y;
+    if (!target) return;
+    // Small finger tremors shouldn't reset the dwell. Never trigger on an ordinary press.
+    start.timer = setTimeout(() => {
+      if (shelf?.sweep !== start || !bcVisible() || _bcActive || _openModals.size ||
+          !target.contains(document.elementFromPoint(x, y))) return;
+      bcPullSpine(target);
+    }, 500);
   }
 
   function bcActivateSpine(event) {
     if (event.type === 'keydown' && (event.repeat || !['Enter', ' '].includes(event.key))) return;
+    if (_bcActive || (event.type === 'click' && event.detail && shelf.swept)) return;
     const wrap = event.target.closest('.bc-spine-wrap');
-    const item = wrap && shelf?.items.get(wrap.dataset.bookId);
-    if (!item || _bcActive) return;
+    if (!wrap) {
+      if (event.type === 'click' && !S.shelfSelectedId && !event.target.closest('.shelf-mezz')) {
+        showBookcaseTools(!bookcaseToolbar.classList.contains('is-shown'));
+      }
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
-    // A short swipe may still synthesize a click. A fresh press clears this guard.
-    if (event.type === 'click' && event.detail && shelf.swept) return;
+    bcPullSpine(wrap);
+  }
+
+  function bcPullSpine(wrap) {
+    const item = shelf.items.get(wrap.dataset.bookId);
+    if (!item) return;
     S.shelfPendingInspect = '';
     closeShelfMezzanine();
     openBookcaseInspect(item.book, wrap);
@@ -627,6 +652,7 @@
 
   function bcClearRows() {
     if (!shelf) return;
+    bcEndSweep();
     const old = shelf;
     shelf = null;
     old.observer?.disconnect();
@@ -858,7 +884,6 @@
     bookEl.querySelector('.bc-3d-spine').prepend(unit);
     bcSetPalette(bookEl, bcGetPalette(book));
     ctx.spineWrapEl = wrap;
-    ctx.slot = wrap.querySelector('.bc-slot-gap');
     ctx.sideOpacity = null;
     ctx.spineUnitEl = unit;
     ctx.lip = unit.querySelector('.bc-top-lip');
@@ -893,6 +918,32 @@
       else if (drop) el.style.transform = `translateY(${amount * drop}px) rotate(-90deg)`;
       else el.style.transform = `translateX(${shift * amount}px) rotate(${angle + tip * amount}deg)`;
     }
+  }
+
+  // Commit the drop to the row geometry before aiming the return animation.
+  // The wrapper stays empty and transparent, with the book's original dimensions.
+  function bcReturnOnTop(ctx) {
+    if (ctx.rotZ0 !== -90 || !shelf) return false;
+    const item = shelf.items.get(ctx.book.id);
+    const row = item?.row;
+    if (!row?.pileKey) return false;
+    const first = row.items.findIndex(entry => entry.angle === -90);
+    const index = row.items.indexOf(item);
+    if (index <= first) return false;
+    const above = row.items.slice(first, index);
+    for (const other of above) {
+      other.bottom -= item.thicknessPx;
+      other.wrap.style.bottom = other.bottom + 'px';
+      other.wrap.style.removeProperty('transform');
+      item.bottom += other.thicknessPx;
+    }
+    item.wrap.style.bottom = item.bottom + 'px';
+    above[0].wrap.before(item.wrap);
+    row.items.splice(index, 1);
+    row.items.splice(first, 0, item);
+    S.bookcaseSession.piles.set(row.pileKey, row.items.slice(first).map(entry => entry.book.id));
+    ctx.neighbours = [];
+    return true;
   }
 
   function bcPrepareReturn(ctx) {
@@ -932,7 +983,6 @@
       ctx.sideOpacity = sOp;
       ctx.bookEl.classList.toggle('is-lifted', sOp === '1.000');
       for (const face of ctx.sideFaces) face.style.opacity = sOp;
-      ctx.slot.style.opacity = sOp;
     }
 
     // Dissolve 3D directional shade & sheen into static shelf lighting as book enters slot
@@ -1008,7 +1058,7 @@
     bcApplyPoseAndLighting(ctx, tx, ty, tz, scale, rotZ, spineOffsetZ, pitch, yaw, scrimAlpha, capAlpha, shadowAlpha, sideOpacity);
   }
 
-  /* Return to the original shelf slot. */
+  /* Return to the landing position on the shelf. */
   function bcEvaluateExit(ctx, u) {
     const yawT = bcSmoothstep(0.0, 0.72, u);
     const posT = bcSmoothstep(0.0, 0.79, u);
@@ -1052,7 +1102,10 @@
       if (ctx.mode === 'enter') {
         const u = bcClamp((ts - ctx.animStartTs) / ENTER_DURATION_MS, 0, 1);
         bcEvaluateEnter(ctx, u);
-        if (u >= 1) {
+        if (ctx.closeAfterDrop && ctx.vacancy === 1) {
+          closeBookcaseInspect(false);
+          keepRunning = true;
+        } else if (u >= 1) {
           ctx.expandProgress = 1;
           ctx.targetYaw = 0;
           ctx.targetPitch = 0;
@@ -1127,7 +1180,6 @@
       ctx.rafId = 0;
     }
     // Reattach before closing the dialog. No frame has two sets of spine text.
-    ctx.slot.style.opacity = '';
     ctx.lip.style.opacity = '';
     ctx.spineWrapEl.appendChild(ctx.spineUnitEl);
     ctx.spineWrapEl.classList.remove('is-pulled');
@@ -1336,7 +1388,7 @@
     }
 
     overlay.addEventListener('pointerdown', e => {
-      if (_bcActive !== ctx || !e.isPrimary || e.target.closest('button') || ctx.mode === 'exit') return;
+      if (_bcActive !== ctx || ctx.closeAfterDrop || !e.isPrimary || e.target.closest('button') || ctx.mode === 'exit') return;
       ctx.pointerId = e.pointerId;
       ctx.pointerDown = true;
       ctx.downX = e.clientX;
@@ -1424,12 +1476,19 @@
     const ctx = _bcActive;
     if (ctx.mode === 'exit' && !immediate) return;
     const animate = !immediate && !bcReducedMotion();
-    if (animate && ctx.pendingList && shelf) bcPrepareReturn(ctx);
+    // A lower book must clear the pile before it can return to the top.
+    if (animate && ctx.mode === 'enter' && ctx.rotZ0 === -90 && ctx.neighbours.length && ctx.vacancy < 1) {
+      ctx.closeAfterDrop = true;
+      ctx.pointerDown = false;
+      return;
+    }
+    if (!immediate && ctx.pendingList && shelf) bcPrepareReturn(ctx);
+    const restacked = !immediate && bcReturnOnTop(ctx);
     if (!animate || !bcRefreshAnchorMetrics(ctx)) {
       bcCleanupOverlay(ctx);
       return;
     }
-    ctx.rewindFrom = ctx.mode === 'enter' ? ctx.enterPhase : null;
+    ctx.rewindFrom = !restacked && ctx.mode === 'enter' ? ctx.enterPhase : null;
     ctx.pointerDown = false;
     ctx.dragging = false;
     ctx.flinging = false;

@@ -4196,52 +4196,69 @@ html.is-bookcase #view1 { padding: 0; }
   padding-bottom: calc(9px + var(--safe-bottom));
 }
 .bc-empty-bays { flex: 1 0 0; min-height: 0; overflow: hidden; pointer-events: none; }
-#bookcaseExitBtn {
-  display: none; position: absolute; z-index: 3;
-  right: calc(16px + env(safe-area-inset-right, 0px));
-  top: calc(7px + env(safe-area-inset-top, 0px));
-  width: 32px; height: 32px; padding: 0;
-  align-items: center; justify-content: center; cursor: pointer;
-  color: #fff9ed; background: #35210fd9; border-radius: 50%;
-  border: 1px solid #fcede859; box-shadow: 0 1px 3px #38190920;
+#shelfBookcase:focus { outline: none; }
+#bookcaseToolbar {
+  display: none;
+  position: absolute;
+  z-index: 3;
+  bottom: calc(16px + var(--safe-bottom));
+  left: 50%;
+  width: min(304px, calc(100% - 24px));
+  padding: 5px;
+  border: 1px solid #fbe8cb59;
+  border-radius: 21px;
+  background: rgba(40, 29, 23, .94);
+  color: #fff5e6;
+  box-shadow: inset 0 1px 1px #fff1, 0 5px 20px #20100647;
+  align-items: center;
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translate(-50%, 14px);
 }
-.is-bookcase:not(.is-modal-open) #bookcaseExitBtn { display: flex; }
-#bookcaseExitBtn:active { background: #2f1d0d; }
-
-/* Theme selection lives in the shelf overflow menu. */
-.bc-themes {
-  border-block: 1px solid var(--border);
-  margin: 4px 6px;
-  padding: 8px 0 4px;
+.is-bookcase:not(.is-modal-open) #bookcaseToolbar { display: flex; }
+#bookcaseToolbar.is-shown {
+  opacity: 1; visibility: visible; pointer-events: auto;
+  transform: translate(-50%, 0);
 }
-.bc-themes-label { margin-left: 6px; color: var(--muted); font-size: 12px; }
-.bc-theme-options { display: flex; margin-top: 4px; }
-.bc-theme-options button {
-  flex: 1;
-  background: transparent;
-  border: 0;
-  color: var(--ink);
-  cursor: pointer;
-  padding: 6px 0;
-  font-size: 12px;
-  border-radius: 9px;
-  line-height: 1.4;
+#bookcaseThemes { display: flex; flex: 1; }
+#bookcaseToolbar button {
+  flex: 1; min-width: 0; height: 54px; padding: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+  font-size: 12px; line-height: 15px; cursor: pointer;
+  color: inherit; background: transparent; border: 0; border-radius: 15px;
 }
-.bc-theme-options button[aria-checked="true"] { background: var(--pill-bg); font-weight: 650; }
-.bc-theme-options button::before {
-  content: "";
-  display: block;
-  width: 24px;
-  height: 17px;
-  margin: 0 auto 4px;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px rgba(43, 29, 16, .16);
-  background: linear-gradient(118deg, #f2d4a8 49%, #392825 51%);
+#bookcaseToolbar button[aria-pressed="true"] { background: #fff0d9; color: #412716; font-weight: 600; }
+#bookcaseToolbar button:active { opacity: .7; }
+#bookcaseToolbar button:focus-visible { outline: 2px solid #eeb575; outline-offset: -1px; }
+#bookcaseThemes button::before {
+  content: ""; width: 26px; height: 17px; border-radius: 5px;
+  box-shadow: inset 0 0 0 1px #fff4, 0 0 0 1px #2b1d1026;
+  background: repeating-linear-gradient(4deg, transparent 0 3px, #fff1 4px, #0001 5px), var(--wood);
 }
-.bc-theme-options [data-wood="oak"]::before { background: linear-gradient(160deg, #ffe2bd, #c58e55); }
-.bc-theme-options [data-wood="walnut"]::before { background: linear-gradient(160deg, #ae734d, #532e21); }
-.bc-theme-options [data-wood="night"]::before { background: linear-gradient(160deg, #654439, #18151a); }
-.bc-theme-options button[aria-checked="true"]::before { outline: 1.5px solid currentColor; outline-offset: 2px; }
+#bookcaseThemes [data-wood="auto"] { --wood: linear-gradient(118deg, #f2d4a8 49%, #392825 51%); }
+#bookcaseThemes [data-wood="oak"] { --wood: linear-gradient(160deg, #ffe2bd, #c58e55); }
+#bookcaseThemes [data-wood="walnut"] { --wood: linear-gradient(160deg, #ae734d, #532e21); }
+#bookcaseThemes [data-wood="night"] { --wood: linear-gradient(160deg, #654439, #18151a); }
+#bookcaseToolbar::after {
+  content: ""; height: 30px; width: 1px; margin: 0 4px;
+  background: #fff3;
+}
+#bookcaseToolbar #bookcaseExitBtn { order: 1; flex: 0 0 18%; }
+@media (prefers-reduced-motion: no-preference) {
+  #bookcaseToolbar { transition: opacity .18s, transform .22s var(--ease), visibility 0s .22s; }
+  #bookcaseToolbar.is-shown { transition-delay: 0s; }
+}
+@keyframes bc-arrive {
+  from { opacity: 0; transform: scale(.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes bc-recede {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: scale(1.035); }
+}
+html.bc-switching::view-transition-old(root) { animation: bc-recede .3s ease both; }
+html.bc-switching::view-transition-new(root) { animation: bc-arrive .3s ease both; }
+html.bc-switching:not(.is-bookcase)::view-transition-old(root) { animation-name: bc-arrive; animation-direction: reverse; }
+html.bc-switching:not(.is-bookcase)::view-transition-new(root) { animation-name: bc-recede; animation-direction: reverse; }
 
 .bookcase-stage, .bc-inspect-overlay {
   --bc-shadow-soft: rgba(66, 40, 16, 0.12);
@@ -4259,7 +4276,6 @@ html[data-theme="dark"] .bookcase-stage, html[data-theme="dark"] .bc-inspect-ove
   --bc-ledge-edge: #aa7446;
   --bc-shadow: rgba(71, 36, 13, .34);
   --bc-spotlight: radial-gradient(ellipse 85% 105% at 50% 4%, #fff1d5e6, transparent 85%);
-  --bc-slot-bg: rgba(68, 42, 18, 0.16);
   --bc-grain: repeating-linear-gradient(89deg, #481c0412, #481c0400 2px, #fff3df12 4px, transparent 7px, #5226000d 11px);
   --bc-trim: linear-gradient(90deg, var(--bc-ledge-edge), var(--bc-ledge-front) 18%, var(--bc-ledge-top) 26%, var(--bc-ledge-front) 40%, var(--bc-ledge-edge) 90%, #28120299);
   position: relative;
@@ -4279,7 +4295,6 @@ html[data-theme="dark"] .bookcase-stage, html[data-theme="dark"] .bc-inspect-ove
   --bc-ledge-edge: #522817;
   --bc-shadow: rgba(33, 12, 3, .58);
   --bc-spotlight: radial-gradient(ellipse 83% 95% at 50% 5%, #eca75cad, transparent 85%);
-  --bc-slot-bg: rgba(30, 12, 6, .35);
 }
 
 html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
@@ -4291,7 +4306,6 @@ html[data-theme="dark"] .bookcase-stage[data-wood="auto"],
   --bc-ledge-edge: #2d1e1c;
   --bc-shadow: rgba(0, 0, 0, 0.68);
   --bc-spotlight: radial-gradient(ellipse 72% 66% at 50% 0%, #edad66a1, transparent 89%);
-  --bc-slot-bg: rgba(0, 0, 0, 0.44);
 }
 
 /* Continuous stiles and a bevelled rail enclose the individually lit bays. */
@@ -4444,20 +4458,6 @@ html[data-theme="dark"] .bc-ledge-top {
 }
 .bc-spine-wrap:focus-visible .bc-spine {
   box-shadow: 0 0 0 2px var(--accent), 0 8px 18px var(--bc-shadow);
-}
-
-.bc-slot-gap {
-  position: absolute;
-  inset: 0;
-  border-radius: 3px 3px 1px 1px;
-  background: var(--bc-slot-bg);
-  box-shadow: inset 3px 0 7px rgba(0, 0, 0, 0.28), inset -2px 0 5px rgba(0, 0, 0, 0.16);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.bc-spine-wrap.is-pulled .bc-slot-gap {
-  position: relative;
 }
 
 .bc-spine-unit {
