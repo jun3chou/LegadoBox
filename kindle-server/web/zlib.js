@@ -41,6 +41,8 @@ const ZL = {
   downloadedTotalPages: 0,
   detailCache: {},
   detailBook: null,
+  detailSession: null,
+  commentCache: new Map(),
   expandedMap: {},
   activeTask: null,
   cancelPending: false,
@@ -254,6 +256,11 @@ async function loadZlibStatus(refreshOnline) {
 }
 
 function applyZlibStatusData(d) {
+  if (ZL.statusLoaded && (!d.loggedIn || JSON.stringify(ZL.domains) !== JSON.stringify(d.domains || []))) {
+    if (ZL.detailSession) closeZlibDetailModal();
+    ZL.commentCache.clear();
+    ZL.detailCache = {};
+  }
   const prevCover = ZL.showCover;
   const prevExhausted = isZlibQuotaExhausted();
   ZL.statusLoaded = true;
@@ -628,7 +635,7 @@ function buildZlibListRowsHtml(books, listKind, showExtChip) {
             ${extBadge}
           </div>
           <div class="bs-res-meta">${esc(metaText)}</div>
-          <button type="button" class="zlib-row-detail-link" onclick="event.stopPropagation();openZlibDetailModal(${idx}, '${listKind}')">详情 →</button>
+          <button type="button" class="zlib-row-detail-link" onclick="event.stopPropagation();openZlibDetailModal(${idx}, '${listKind}')">详情与评论 →</button>
         </div>
         <div class="bs-res-actions">${actionHtml}</div>
       </div>
@@ -827,8 +834,136 @@ function renderZlibDetailBody(detail, loadingDesc, errMsg) {
       ${coverHtml}
       <div class="zlib-detail-meta">${lines.join('') || '<div class="zlib-detail-kv">暂无补充信息</div>'}</div>
     </div>
-    ${descHtml}
   `;
+  document.getElementById('zlibDetailIntro').innerHTML = descHtml;
+}
+
+function switchZlibDetailTab(comments) {
+  const session = ZL.detailSession;
+  if (!session) return;
+  const tabs = document.getElementById('zlibDetailTabs');
+  tabs.classList.toggle('show-comments', comments);
+  tabs.querySelectorAll('button').forEach((btn, i) => {
+    const active = (i === 1) === comments;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  document.getElementById('zlibDetailIntro').hidden = comments;
+  document.getElementById('zlibDetailComments').hidden = !comments;
+  if (!comments || session.started) return;
+  session.started = true;
+  if (session.page) renderZlibComments(session);
+  else loadZlibComments();
+}
+
+function zlibCommentHtml(row, replyTo) {
+  const text = row.text;
+  const lines = Array.from(text.slice(0, 220)).slice(0, 110).join('').split('\n', 4).join('\n');
+  const long = lines.length < text.length;
+  const author = esc(row.name || '匿名读者');
+  const name = replyTo ? `${author} 回复 ${esc(replyTo)}` : author;
+  return `<div class="zlib-comment-by"><strong>${name}</strong><time>${esc(row.date)}</time></div>
+    <div class="zlib-comment-text">${esc(lines)}${long ? '<span>…</span><span hidden>' + esc(text.slice(lines.length)) + '</span>' : ''}</div>
+    ${long ? '<button type="button" class="zlib-text-btn" aria-expanded="false" onclick="toggleZlibComment(this)">展开全文</button>' : ''}`;
+}
+
+function toggleZlibComment(btn) {
+  const expand = btn.getAttribute('aria-expanded') !== 'true';
+  const [dots, rest] = btn.previousElementSibling.children;
+  dots.hidden = expand;
+  rest.hidden = !expand;
+  btn.textContent = expand ? '收起' : '展开全文';
+  btn.setAttribute('aria-expanded', String(expand));
+}
+
+function appendZlibReplies(thread) {
+  if (!thread.el || !thread.replies.length) return;
+  let details = thread.el.querySelector('details');
+  if (!details) {
+    details = document.createElement('details');
+    details.appendChild(document.createElement('summary'));
+    thread.el.appendChild(details);
+  }
+  details.firstElementChild.textContent = thread.replies.length + ' 条回复';
+  const added = thread.replies.slice(details.childElementCount - 1);
+  details.insertAdjacentHTML('beforeend', added.map(r =>
+    `<div class="zlib-comment-reply">${zlibCommentHtml(r.row, r.to)}</div>`).join(''));
+}
+
+function renderZlibComments(session) {
+  const { items, nextOffset } = session.page;
+  // Parents precede replies. Append only new rows so loading another page
+  // preserves the expanded text and open replies in existing threads.
+  const changed = new Set();
+  for (const row of items.slice(session.byID.size)) {
+    const parent = session.byID.get(row.parentId);
+    const thread = parent ? parent.thread : { post: row, replies: [] };
+    if (parent) {
+      thread.replies.push({ row, to: parent.name });
+      if (thread.el) changed.add(thread);
+    } else session.threads.push(thread);
+    session.byID.set(row.id, { thread, name: row.name || '匿名读者' });
+  }
+  changed.forEach(appendZlibReplies);
+  document.getElementById('zlibCommentCount').textContent = items.length + (nextOffset ? '+' : '');
+  showMoreZlibComments();
+}
+
+function showMoreZlibComments() {
+  const s = ZL.detailSession;
+  if (!s || !s.page) return;
+  const batch = s.threads.slice(s.shown, s.shown + 5);
+  const list = document.getElementById('zlibCommentList');
+  for (const thread of batch) {
+    thread.el = document.createElement('article');
+    thread.el.className = 'zlib-comment';
+    thread.el.innerHTML = zlibCommentHtml(thread.post);
+    appendZlibReplies(thread);
+    list.appendChild(thread.el);
+  }
+  s.shown += batch.length;
+  const local = s.shown < s.threads.length;
+  const more = local || s.page.nextOffset;
+  document.getElementById('zlibCommentStatus').innerHTML = more
+    ? `<button type="button" class="btn btn-soft btn-sm" onclick="${local ? 'showMoreZlibComments()' : 'loadZlibComments()'}">加载更多评论</button>`
+    : (s.shown ? '' : '暂无评论');
+}
+
+async function loadZlibComments() {
+  const s = ZL.detailSession;
+  if (!s || s.loading) return;
+  const status = document.getElementById('zlibCommentStatus');
+  const offset = s.page?.nextOffset || 0;
+  s.loading = true;
+  status.textContent = '正在加载评论…';
+  try {
+    const r = await fetch('/api/zlib/comments', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: ZL.detailBook.id, offset }), signal: s.controller.signal,
+    });
+    if (s !== ZL.detailSession) return;
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (s !== ZL.detailSession) return;
+    if (!r.ok || !d.ok || !Array.isArray(d.comments)) throw new Error(d.error || '评论加载失败');
+    const added = new Map();
+    for (const row of d.comments) {
+      if (!s.byID.has(row.id)) added.set(row.id, row);
+    }
+    const nextOffset = added.size && d.nextOffset > offset ? d.nextOffset : 0;
+    s.page = { items: (s.page?.items || []).concat(Array.from(added.values())), nextOffset };
+    // Small session-only cache. No persistent storage, avatar requests or refresh timer.
+    ZL.commentCache.delete(s.key);
+    if (s.page.items.length <= 500) ZL.commentCache.set(s.key, s.page);
+    if (ZL.commentCache.size > 6) ZL.commentCache.delete(ZL.commentCache.keys().next().value);
+    renderZlibComments(s);
+  } catch (e) {
+    if (s !== ZL.detailSession) return;
+    status.innerHTML = esc(e.message || '评论加载失败') +
+      '<button type="button" class="btn btn-soft btn-sm" onclick="loadZlibComments()">重试</button>';
+  } finally {
+    s.loading = false;
+  }
 }
 
 function syncZlibDetailButton() {
@@ -868,6 +1003,8 @@ function syncZlibDetailButton() {
 }
 
 function closeZlibDetailModal() {
+  ZL.detailSession?.controller.abort();
+  ZL.detailSession = null;
   ZL.detailBook = null;
   closeModal('zlibDetailModal');
 }
@@ -878,8 +1015,21 @@ async function openZlibDetailModal(idx, listKind) {
   if (!base) return;
   const key = `${base.id}:${base.hash}`;
   const cached = ZL.detailCache[key];
+  ZL.detailSession?.controller.abort();
+  const session = {
+    key, controller: new AbortController(), page: ZL.commentCache.get(key),
+    threads: [], byID: new Map(), shown: 0,
+  };
+  ZL.detailSession = session;
+  document.getElementById('zlibCommentList').textContent = '';
+  document.getElementById('zlibCommentStatus').textContent = '';
+  document.getElementById('zlibCommentCount').textContent = session.page
+    ? session.page.items.length + (session.page.nextOffset ? '+' : '') : '';
+  switchZlibDetailTab(false);
   ZL.detailBook = cached ? Object.assign({}, base, cached, { onShelf: base.onShelf || cached.onShelf }) : Object.assign({}, base);
   renderZlibDetailBody(ZL.detailBook, !cached, '');
+  document.getElementById('zlibDetailBody').scrollTop = 0;
+  document.getElementById('zlibDetailIntro').scrollTop = 0;
   syncZlibDetailButton();
   openModal('zlibDetailModal');
   if (cached) return;
@@ -889,19 +1039,21 @@ async function openZlibDetailModal(idx, listKind) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id: base.id, hash: base.hash }),
+      signal: session.controller.signal,
     });
+    if (session !== ZL.detailSession) return;
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok || !d.book) {
       throw new Error(d.error || '详情加载失败');
     }
+    if (session !== ZL.detailSession) return;
     ZL.detailCache[key] = d.book;
-    if (!ZL.detailBook || ZL.detailBook.id !== base.id || ZL.detailBook.hash !== base.hash) return;
-    ZL.detailBook = Object.assign({}, base, d.book);
+    ZL.detailBook = Object.assign({}, base, d.book, { onShelf: base.onShelf || d.book.onShelf });
     renderZlibDetailBody(ZL.detailBook, false, '');
     syncZlibDetailButton();
   } catch (e) {
-    if (!ZL.detailBook || ZL.detailBook.id !== base.id || ZL.detailBook.hash !== base.hash) return;
+    if (session !== ZL.detailSession) return;
     renderZlibDetailBody(ZL.detailBook, false, e.message || '简介获取失败');
   }
 }

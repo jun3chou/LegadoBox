@@ -165,6 +165,31 @@ test('管理页不再加载搜书设置，发现页搜索后仍可管理书源�
   }
 });
 
+test('没有启用书源时，切换我的书源与 Z-Library 保持最近搜索位置一致', async t => {
+  const { page, tab } = await openBox(t);
+  await page.route(origin + '/api/zlib/status*', route => route.fulfill({
+    json: { configured: true, loggedIn: true },
+  }));
+  await page.evaluate(() => pushDiscoverSearchHistory('山海经'));
+  await tab(2);
+  await page.waitForFunction(() => BS.sourcesLoaded);
+  const historyTop = async () => {
+    const pane = page.locator('#view2 .zlib-switch-pane.is-active');
+    const heading = pane.locator('.zlib-home-head');
+    await heading.waitFor();
+    await pane.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    return (await heading.boundingBox()).y;
+  };
+  const top = await historyTop();
+  for (const label of ['Z-Library', '我的书源']) {
+    await page.locator('#searchEngineSelBtn').tap();
+    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
+    assert.ok(Math.abs(await historyTop() - top) < 1, label + ' 的最近搜索位置发生偏移');
+  }
+  await page.locator('#bookSearchList').getByRole('button', { name: '清空' }).tap();
+  assert.equal(await page.locator('#bookSearchList').evaluate(el => el.offsetHeight), 0);
+});
+
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   await tab(1);
@@ -596,6 +621,140 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     return card.scrollWidth > card.clientWidth + 2;
   });
   assert.equal(srcOverflow, false);
+});
+
+async function openZlibResults(t, { cover = false, detail } = {}) {
+  const { page, tab } = await openBox(t);
+  const books = ['101', '202'].map(id => ({
+    id, hash: 'h' + id, title: '潮汐手记', author: '沈原', year: id === '101' ? '2025' : '2023',
+    publisher: '溪岸出版社', extension: 'EPUB', filesize: '2.8 MB', language: '中文',
+  }));
+  await page.route(origin + '/api/zlib/status*', route => route.fulfill({
+    json: { configured: true, loggedIn: true, showCover: cover, accountLabel: 'test' },
+  }));
+  await page.route(origin + '/api/zlib/search', route => route.fulfill({ json: { ok: true, books } }));
+  await page.route(origin + '/api/zlib/detail', detail || (route => {
+    const book = books.find(b => b.id === route.request().postDataJSON().id);
+    return route.fulfill({ json: { ok: true, book: { ...book, description: '书籍简介', pages: '256', isbn: '9787000012340' } } });
+  }));
+  await tab(2);
+  await page.evaluate(() => switchSearchEngine('zlib'));
+  await page.locator('#zlibReadyBox').waitFor();
+  await page.locator('#discoverQueryInput').fill('潮汐手记');
+  await page.locator('#discoverQueryInput').press('Enter');
+  const rows = page.locator('#zlibResultList .zlib-res-row');
+  await rows.first().waitFor();
+  const modal = page.locator('#zlibDetailModal');
+  const comments = modal.locator('button[aria-controls="zlibDetailComments"]');
+  const intro = modal.locator('button[aria-controls="zlibDetailIntro"]');
+  const close = async () => {
+    await modal.locator('.mini-btn').tap();
+    await modal.waitFor({ state: 'hidden' });
+  };
+  return { page, rows, modal, comments, intro, close };
+}
+
+test('Z-Library 点击评论后才加载，回复、长评、分页和缓存互不干扰', async t => {
+  const { page, rows, modal, comments, intro, close } = await openZlibResults(t);
+  const calls = [];
+  const text = '可跳转。'.repeat(40) + '<img src=x onerror=alert(1)>';
+  const first = Array.from({ length: 6 }, (_, i) => ({
+    id: String(i + 1), name: '小满', date: '2026-12-12', text: i ? '评论 ' + i : text,
+  }));
+  first.push({ id: '7', parentId: '1', name: '<b>甲</b>', text: '目录正常' },
+    { id: '8', parentId: '7', name: '乙', text: '脚注也能跳转' });
+  await page.route(origin + '/api/zlib/comments', route => {
+    const req = route.request().postDataJSON();
+    calls.push(req);
+    const batch = req.offset ? [first[5], { id: '9', text: '末页' }, { id: '10', parentId: '1', text: '跨页回复' }] : first;
+    return route.fulfill({ json: { ok: true, comments: batch, nextOffset: req.offset ? 0 : 8 } });
+  });
+  await rows.first().locator('.bs-res-main').tap();
+  await rows.first().getByText('详情与评论 →').tap();
+  await modal.getByText('书籍简介').waitFor();
+  assert.deepEqual(calls, []);
+  assert.equal(await intro.getAttribute('aria-pressed'), 'true');
+  await comments.tap();
+  const list = modal.locator('.zlib-comment');
+  await list.first().waitFor();
+  assert.equal(await list.count(), 5);
+  assert.equal(await modal.locator('#zlibCommentCount').textContent(), '8+');
+  await list.first().getByText('展开全文').tap();
+  assert.equal(await list.first().locator('.zlib-comment-text').first().innerText(), text);
+  await list.first().getByText('收起').tap();
+  await list.first().locator('summary').tap();
+  assert.equal(await list.first().locator('.zlib-comment-reply').count(), 2);
+  assert.match(await list.first().innerText(), /乙 回复 <b>甲<\/b>/);
+  assert.equal(await modal.locator('#zlibCommentList img, #zlibCommentList b').count(), 0);
+  await intro.tap();
+  await comments.tap();
+  assert.equal(await list.first().locator('details[open]').count(), 1);
+  const more = modal.getByText('加载更多评论');
+  await more.tap();
+  assert.equal(await list.count(), 6);
+  assert.deepEqual(calls, [{ id: '101', offset: 0 }]);
+  await more.tap();
+  await modal.getByText('末页').waitFor();
+  assert.equal(await list.count(), 7);
+  assert.equal(await modal.locator('#zlibCommentCount').textContent(), '10');
+  assert.equal(await list.first().getByText('跨页回复').isVisible(), true);
+  assert.equal(await more.count(), 0);
+  await close();
+  await rows.first().locator('.zlib-row-detail-link').tap();
+  await comments.tap();
+  await list.first().waitFor();
+  assert.deepEqual(calls, [{ id: '101', offset: 0 }, { id: '101', offset: 8 }]);
+  for (const [width, height] of [[320, 568], [740, 360], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    const fit = await modal.evaluate(el => {
+      const panel = el.querySelector('#zlibDetailComments');
+      const footer = el.querySelector('#zlibDetailDlBtn').getBoundingClientRect();
+      return panel.clientHeight > 45 && panel.scrollWidth <= panel.clientWidth + 1 &&
+        panel.getBoundingClientRect().bottom <= footer.top && footer.bottom <= innerHeight;
+    });
+    assert.equal(fit, true, 'comments layout at ' + width);
+  }
+});
+
+test('Z-Library 详情慢响应不抢走评论，切书取消旧请求，失败可重试，下载保持原版本', async t => {
+  let late;
+  const { page, rows, modal, comments, intro, close } = await openZlibResults(t, {
+    cover: true,
+    detail: route => {
+      const req = route.request().postDataJSON();
+      const send = () => route.fulfill({ json: { ok: true, book: { ...req, description: '晚到的简介' } } });
+      if (req.id === '101') { late = send; return; }
+      return send();
+    },
+  });
+  let attempts = 0;
+  await page.route(origin + '/api/zlib/comments', route => {
+    if (route.request().postDataJSON().id === '101') return;
+    if (++attempts === 1) return route.fulfill({ status: 502, json: { ok: false, error: '评论加载失败' } });
+    return route.fulfill({ json: { ok: true, comments: [] } });
+  });
+  await rows.first().locator('.zlib-thumb').tap();
+  const pending = page.waitForRequest(r => r.url().endsWith('/api/zlib/comments'));
+  const aborted = page.waitForEvent('requestfailed', r => r.url().endsWith('/api/zlib/comments'));
+  await comments.tap();
+  await pending;
+  await late();
+  await modal.getByText('晚到的简介').waitFor({ state: 'attached' });
+  assert.equal(await intro.getAttribute('aria-pressed'), 'false');
+  assert.equal(await modal.locator('#zlibDetailDlBtn').isEnabled(), true);
+  await close();
+  await aborted;
+  await rows.last().locator('.zlib-thumb').tap();
+  await comments.tap();
+  await modal.getByText('重试').tap();
+  await modal.getByText('暂无评论').waitFor();
+  assert.equal(attempts, 2);
+  assert.equal(await modal.locator('#zlibCommentCount').textContent(), '0');
+  const download = page.waitForRequest(r => r.url().endsWith('/api/zlib/download'));
+  await page.route(origin + '/api/zlib/download', route => route.fulfill({ json: { ok: true, task: { state: 'done', bookId: '202' } } }));
+  await modal.locator('#zlibDetailDlBtn').tap();
+  assert.deepEqual((await download).postDataJSON(), { id: '202', hash: 'h202', title: '潮汐手记', ext: 'EPUB' });
+  await modal.waitFor({ state: 'hidden' });
 });
 
 test('webdav books multi-source browse, drag reorder, masked password, and download', async t => {

@@ -3740,6 +3740,36 @@
     padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
   }
   .zlib-detail-desc.is-muted { color: var(--muted); }
+  #zlibDetailModal .modal-card { height: min(560px, 85vh); }
+  #zlibDetailModal .modal-actions { flex-shrink: 0; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  #zlibDetailBody { max-height: 30%; overflow: auto; flex: none; }
+  #zlibDetailTabs { margin: 12px 0 0; }
+  #zlibDetailTabs button { min-height: 32px; }
+  #zlibDetailTabs.show-comments .seg-ind { transform: translateX(100%); }
+  #zlibDetailIntro { padding-top: 12px; }
+  #zlibDetailModal .settings-modal-body { overscroll-behavior: contain; }
+  .zlib-comment { padding: 12px 0; overflow-wrap: anywhere; }
+  .zlib-comment + .zlib-comment { border-top: 1px solid var(--border); }
+  .zlib-comment-by { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+  .zlib-comment-by strong { min-width: 0; font-size: 12.5px; font-weight: 600; }
+  .zlib-comment-by time { margin-left: auto; font-size: 12px; color: var(--muted); flex-shrink: 0; }
+  .zlib-comment-text { font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; }
+  .zlib-comment details { margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--border-strong); }
+  .zlib-comment summary, .zlib-comment .zlib-text-btn {
+    font-size: 12.5px; font-weight: 500; color: var(--muted); cursor: pointer; padding: 6px 0;
+  }
+  .zlib-comment-reply { padding: 6px 0; }
+  #zlibCommentStatus { text-align: center; color: var(--muted); font-size: 13px; }
+  #zlibCommentStatus:not(:empty) { padding: 8px 0; }
+  #zlibCommentList:empty + #zlibCommentStatus { padding-top: 32px; }
+  #zlibCommentStatus button { display: block; margin: 8px auto 0; min-height: 36px; }
+  #zlibCommentStatus button:only-child { width: 100%; margin: 0; }
+  @media (max-height: 480px) {
+    #zlibDetailModal .modal-card { padding: 10px 14px; max-height: 94vh; height: 94vh; }
+    #zlibDetailBody { max-height: 19%; }
+    #zlibDetailTabs { margin-top: 6px; }
+    #zlibDetailModal .modal-actions { margin-top: 6px; padding-top: 6px; }
+  }
   .zlib-task-bar {
     padding: 9px 11px; border-radius: 12px; margin-bottom: 10px;
     background: var(--surface); border: 1px solid var(--border);
