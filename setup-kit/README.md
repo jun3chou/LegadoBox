@@ -1,4 +1,4 @@
-# LegadoBox v4.3.0 — 初次安装与跨平台部署包
+# LegadoBox v4.4.0 — 初次安装与跨平台部署包
 
 > **面向人类用户 & AI Agent 的统一安装说明**  
 > 在同一局域网内，用浏览器即可管理 Kindle 上的开源阅读（`kindle-legado`），无需安装 box安卓端。<br>
