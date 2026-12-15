@@ -660,18 +660,6 @@ func TestLegadoAutoStartHookLifecycleAndUpdatePreserve(t *testing.T) {
 		t.Fatal("expected autostart hook preserved across ApplyLegadoUpdate")
 	}
 
-	// 2.5 RollbackLegado restores an older backup without hook -> hook must be preserved automatically
-	backupDir := filepath.Join(root, "kindle-legado-backup", "backup-040", "kindle-legado")
-	_ = os.MkdirAll(backupDir, 0o755)
-	_ = os.WriteFile(filepath.Join(backupDir, "start.sh"), []byte("#!/bin/sh\necho old-backup\n"), 0o755)
-	_ = os.WriteFile(filepath.Join(backupDir, "VERSION"), []byte("0.4.0\n"), 0o644)
-	if _, err := RollbackLegado(root, "backup-040"); err != nil {
-		t.Fatalf("RollbackLegado failed: %v", err)
-	}
-	if !isLegadoAutoStartHookActive(root) {
-		t.Fatal("expected autostart hook preserved across RollbackLegado")
-	}
-
 	// 3. Disable autostart via API -> hook removed cleanly
 	respOff, err := http.Post(ts.URL+"/api/legado/autostart", "application/json", strings.NewReader(`{"enabled":false}`))
 	if err != nil {

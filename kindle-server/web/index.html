@@ -962,7 +962,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <div class="settings-section">
             <div class="settings-sec-title">阅读配置</div>
             <div class="card settings-group">
-              <button type="button" class="settings-row is-clickable" id="dictSettingRow" onclick="openDictModal()">
+              <button type="button" class="settings-row is-clickable" id="dictSettingRow" style="display:none" onclick="openDictModal()">
                 <span class="settings-row-l">
                   <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="14" y2="11"/></svg></span>
                   <span class="settings-label">离线字典</span>
@@ -1151,16 +1151,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <div class="self-up-notes" id="legadoRemoteNotes" style="display:none"></div>
                   </div>
                   <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
-                  <div id="rollbackRow" style="display:none;gap:8px;align-items:center">
-                    <div class="csel is-full align-left drop-up" id="backupSelect">
-                      <button type="button" class="csel-btn" id="backupSelectBtn" title="选择历史备份版本" onclick="toggleCSelect('backupSelect', event)">
-                        <span class="csel-label" id="backupSelectLabel">-</span>
-                        <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                      </button>
-                      <div class="csel-menu" id="backupSelectMenu"></div>
-                    </div>
-                    <button class="btn btn-soft btn-xs" id="rollbackBtn" onclick="confirmRollback()">回退</button>
-                  </div>
                 </div>
               </div>
 
@@ -1209,6 +1199,17 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   </div>
                 </div>
               </div>
+
+              <button type="button" class="settings-row is-clickable" id="legadoStorageRow" style="display:none" onclick="openLegadoStorageModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg></span>
+                  <span class="settings-label">存储与备份</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="settings-val" id="legadoStorageSummary">-</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
 
               <div class="settings-item" id="securityCard">
                 <div class="settings-row">
@@ -1621,7 +1622,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   <div class="modal-card" style="max-width:440px;text-align:left">
     <h3 class="modal-title" style="text-align:center">粘贴或链接导入书源</h3>
     <p class="modal-desc" style="text-align:center;margin-bottom:10px">支持粘贴 Legado JSON 文本或 http/https 订阅链接，将自动合并去重并入库开源阅读</p>
-    <textarea class="input src-text-area" id="srcTextInput" placeholder="https://example.com/sources.json&#10;或直接粘贴 [{&quot;bookSourceUrl&quot;:...}]"></textarea>
+    <textarea class="input src-text-area" id="srcTextInput" placeholder="https://example.com/sources.json&#10;或直接粘贴 [{&quot;bookSourceUrl&quot;:...}]" oninput="syncSrcSubscribeVisibility()"></textarea>
+    <label class="confirm-opt" id="srcSubscribeWrap" style="display:none;margin-top:8px">
+      <input type="checkbox" id="srcSubscribeCheck">
+      <span>设为订阅源（可在开源阅读定时刷新）</span>
+    </label>
     <div class="modal-actions">
       <button class="btn btn-soft" type="button" onclick="closeModal('srcTextModal')">取消</button>
       <button class="btn" type="button" id="srcTextOkBtn" onclick="submitSrcTextImport()">导入</button>
@@ -1878,48 +1883,113 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="fm-menu-backdrop" id="shelfBookMoreBackdrop" onclick="event.stopPropagation();closeShelfBookMoreMenu()"></div>
 <div class="popover shelf-book-popover" id="shelfBookMoreMenu" role="menu" aria-label="书籍更多操作"></div>
 
-<!-- Offline Dictionary Modal -->
+<!-- Offline Dictionary Modal (0.7.0+ Native & Vocabulary) -->
 <div class="modal-backdrop" id="dictModal" onclick="if(event.target===this)closeModal('dictModal')">
   <div class="modal-card settings-modal-card dict-modal-card">
     <div class="fm-preview-head" style="margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
         <h3 class="modal-title fm-preview-title">离线字典</h3>
-        <span class="chip sm" id="dictUsageChip">-</span>
+        <span class="chip sm" id="dictCountChip">-</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-        <button type="button" class="btn btn-xs" id="dictUploadBtn" onclick="document.getElementById('dictFileInput').click()">
+        <button type="button" class="btn btn-xs" id="dictUploadBtn" onclick="document.getElementById('dictNativeFileInput').click()">
           <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>导入</span>
+          <span>上传</span>
         </button>
         <button type="button" class="mini-btn" title="关闭" onclick="closeModal('dictModal')">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
     </div>
-    <input type="file" id="dictFileInput" class="hidden" accept=".tsv,.txt,.json,.zip,.gz" multiple onchange="handleDictFile(this.files); this.value=''">
+    <input type="file" id="dictNativeFileInput" class="hidden" accept=".ifo,.idx,.dict,.dz,.tsv,.tab,.txt,.u8,.zip,.gz" multiple onchange="handleNativeDictFile(this.files); this.value=''">
+    <div class="seg seg-2" id="dictTabSeg" style="margin-bottom:10px;width:100%">
+      <div class="seg-ind" id="dictSegInd"></div>
+      <button type="button" class="active" onclick="setDictTab('packs', 0)">词典</button>
+      <button type="button" onclick="setDictTab('vocab', 1)">生词本</button>
+    </div>
+    <div class="alert-strip" id="dictRunningAlert" style="display:none;margin-bottom:10px">
+      <div class="alert-strip-l">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>开源阅读运行中，索引与词典调整已锁定</span>
+      </div>
+      <button type="button" class="btn btn-soft btn-xs" onclick="stopLegadoApp()">退出</button>
+    </div>
     <div class="prog-wrap" id="dictProgWrap" style="margin-bottom:8px">
-      <div class="prog-meta"><span id="dictProgName">正在处理词库…</span><span id="dictProgPct">0%</span></div>
+      <div class="prog-meta"><span id="dictProgName">正在处理词典…</span><span id="dictProgPct">0%</span></div>
       <div class="bar" id="dictProgTrack" style="margin-top:0"><i id="dictProgBar"></i></div>
     </div>
+    <div class="settings-modal-body stack" id="dictPacksPane" style="gap:10px">
+      <div class="sync-box" id="dictNativeSection">
+        <div class="dict-sec-head">
+          <span class="dav-sub-title">已安装词典</span>
+          <button type="button" class="btn btn-soft btn-xs" id="dictNativeIndexBtn" onclick="runNativeDictAction('auto', '')">索引</button>
+        </div>
+        <div class="sync-tip" id="dictNativePendingTip" style="display:none"></div>
+        <div class="dict-packs-list" id="dictNativeList"></div>
+      </div>
+      <div class="sync-box" id="dictInboxSection" style="display:none">
+        <div class="dict-sec-head">
+          <span class="dav-sub-title">词典收件箱</span>
+          <span class="chip sm" id="dictInboxCountChip">0 项</span>
+        </div>
+        <div class="dict-packs-list" id="dictInboxList"></div>
+      </div>
+    </div>
+    <div class="settings-modal-body stack" id="dictVocabPane" style="display:none;gap:10px">
+      <div class="vocab-toolbar">
+        <div class="clearable-wrap" style="flex:1;min-width:0">
+          <input class="input" id="vocabSearchInput" placeholder="搜索生词、释义或书名…" oninput="renderVocabulary()">
+        </div>
+        <a class="btn btn-soft btn-xs" id="vocabExportTxtBtn" href="/api/vocabulary?format=txt" download="vocabulary.txt">导出 TXT</a>
+        <a class="btn btn-soft btn-xs" id="vocabExportCsvBtn" href="/api/vocabulary?format=csv" download="vocabulary.csv">CSV</a>
+      </div>
+      <div class="dict-packs-list" id="dictVocabList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Legado 0.7.0 Storage & Backup Modal -->
+<div class="modal-backdrop" id="legadoStorageModal" onclick="if(event.target===this)closeModal('legadoStorageModal')">
+  <div class="modal-card settings-modal-card" style="max-width:460px;width:min(460px,94vw)">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <h3 class="modal-title fm-preview-title">存储与备份</h3>
+        <span class="chip sm" id="legadoStorageChip">-</span>
+      </div>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('legadoStorageModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="alert-strip" id="legadoStorageRunningAlert" style="display:none;margin-bottom:10px">
+      <div class="alert-strip-l">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>开源阅读运行中，清理与备份恢复已锁定</span>
+      </div>
+      <button type="button" class="btn btn-soft btn-xs" onclick="stopLegadoApp()">退出</button>
+    </div>
+    <div class="prog-wrap" id="legadoStorageProgWrap" style="margin-bottom:8px">
+      <div class="prog-meta"><span id="legadoStorageProgName">正在处理…</span><span id="legadoStorageProgPct">0s</span></div>
+      <div class="bar" id="legadoStorageProgTrack" style="margin-top:0"><i id="legadoStorageProgBar"></i></div>
+    </div>
     <div class="settings-modal-body stack" style="gap:10px">
-      <div class="inbox-warn" id="dictUnsupportedAlert" style="display:none;margin-bottom:0">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-        <span>当前未检测到开源阅读 0.4.0+ 词库目录，导入后可在「设置 → 开源阅读」升级后再启用</span>
-      </div>
-
+      <div class="storage-grid" id="legadoStorageStats"></div>
       <div class="sync-box">
-        <div class="dict-sec-head">
-          <span class="dav-sub-title">我的词库</span>
-          <button type="button" class="btn btn-soft btn-xs" id="dictRestoreBtn" style="display:none" onclick="restoreBuiltinDict()">恢复原版</button>
+        <div class="dict-sec-head" style="margin-bottom:6px">
+          <span class="dav-sub-title">数据维护</span>
         </div>
-        <div class="dict-packs-list" id="dictPacksList"></div>
+        <div class="storage-actions">
+          <button type="button" class="btn btn-soft btn-xs" id="stClearCacheBtn" onclick="runLegadoStorageAction('clear_cache')">清理缓存</button>
+          <button type="button" class="btn btn-soft btn-xs" id="stClearMetaBtn" onclick="runLegadoStorageAction('clear_metadata')">清理元信息</button>
+          <button type="button" class="btn btn-xs" id="stBackupBtn" onclick="runLegadoStorageAction('backup')">立即备份</button>
+          <button type="button" class="btn btn-soft btn-xs" id="stRestoreBtn" onclick="runLegadoStorageAction('restore')">恢复备份</button>
+          <button type="button" class="btn btn-soft btn-xs btn-span-2" id="stClearBackupBtn" onclick="runLegadoStorageAction('clear_backup')">清理备份</button>
+        </div>
       </div>
-
-      <div class="sync-box" id="dictPresetsSection">
-        <div class="dict-sec-head">
-          <span class="dav-sub-title">推荐中文词库</span>
+      <div class="sync-box" id="legadoExportsSection" style="display:none">
+        <div class="dict-sec-head" style="margin-bottom:6px">
+          <span class="dav-sub-title">导出的阅读笔记</span>
         </div>
-        <div class="dict-presets-list" id="dictPresetsList"></div>
+        <div class="dict-packs-list" id="legadoExportsList"></div>
       </div>
     </div>
   </div>
