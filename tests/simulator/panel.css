@@ -1,0 +1,72 @@
+#simOpen, #simPanel button, #simPanel select {
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  background: var(--pill-bg);
+  border: none;
+  border-radius: 10px;
+  padding: 9px 12px;
+  line-height: 20px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#simOpen {
+  order: 2;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--info-soft);
+  color: var(--info);
+}
+@media (max-width: 370px) { .brand:has(#simOpen) .brand-title { display: none } }
+#simPanel {
+  width: min(426px, 94vw);
+  margin: auto;
+  padding: 0;
+  max-height: 94vh;
+  max-height: 94dvh;
+  border: none;
+  border-radius: 22px;
+  box-shadow: 0 24px 60px #0003;
+  color: var(--ink);
+  background: var(--card);
+  font: 14px/1.45 -apple-system, system-ui, sans-serif;
+}
+#simPanel::backdrop { background: rgb(12 19 30 / 42%); backdrop-filter: blur(4px) }
+#simPanel [hidden] { display: none }
+#simPanel[open], #simPanel form, #simPanel section { display: flex; flex-direction: column; min-height: 0 }
+#simPanel header, #simPanel footer, #simPanel .simLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+#simPanel header { padding: 16px 18px 10px }
+#simPanel h2 { margin: 0; font-size: 19px; font-weight: 650 }
+#simPanel #simClose { padding: 5px; width: 30px; border-radius: 50%; font-size: 19px }
+#simPanel .simScroll { padding: 5px 18px 12px; overflow: auto; overscroll-behavior: contain }
+#simPanel .simGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px }
+#simPanel label { font-size: 12px; color: var(--muted) }
+#simPanel select { width: 100%; margin-top: 5px; padding-inline: 7px; appearance: auto }
+#simPanel input { accent-color: var(--info); vertical-align: middle; margin: 0 }
+#simPanel input[type=range] { width: 100%; display: block; margin-top: 8px }
+#simPanel output { color: var(--ink); float: right; font-variant-numeric: tabular-nums }
+#simPanel .simLine { border-top: 1px solid var(--border); padding-top: 14px; margin: 16px 0 10px }
+#simPanel #simLocal { margin-bottom: 0; padding-top: 9px }
+#simLocal button, #simPanel #simReset { background: transparent; color: var(--muted); padding-inline: 2px }
+#simPanel #simPhone { color: var(--info) }
+#simPanel p { font-size: 12px; color: var(--muted); margin: 10px 0 0 }
+#simPanel #simError { color: #dc5252; padding: 0 18px 8px }
+#simPanel footer { border-top: 1px solid var(--border); padding: 13px 18px }
+#simPanel footer button:first-child { margin-right: auto }
+#simPanel .simPrimary { background: var(--accent); color: var(--accent-fg); min-width: 60px }
+#simPanel button:active { opacity: .65 }
+#simPanel[aria-busy] button { pointer-events: none }
+#simPair img { width: min(230px, 100%); display: block; margin: 10px auto; border-radius: 12px }
+#simPair strong { text-align: center; display: block; font-size: 14px }
+@media (max-width: 360px) {
+  #simPanel .simGrid { gap: 10px }
+  #simPanel footer button { padding-inline: 7px }
+  #simPanel select { font-size: 12px; padding-inline: 4px }
+}

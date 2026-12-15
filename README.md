@@ -41,6 +41,8 @@
 
 [Go 服务端](kindle-server/main.go) 将 [Web 页面](kindle-server/web/index.html) 嵌入同一个程序。[box安卓端](android-app/app/src/main/java/cn/legadobox/companion/MainActivity.java) 在 WebView 中打开设备页面，原生层处理设备发现、安装和遥控。两端通过 [HTTP 接口](kindle-server/handlers.go) 协作。
 
+Mac 上可双击 [box-sim.command](scripts/box-sim.command) 启动[本机模拟器](tests/simulator/README.md)。打开 [localhost:9527](http://localhost:9527/)，点顶栏「模拟」切换书架、设备和更新场景。修改网页后刷新即可，手机连接按需开启。
+
 在仓库根目录按需运行下列检查。普通 Go 单测不需要安装 Node 或浏览器。
 
 | 日常检查 | 环境 | 覆盖范围 |
