@@ -27,7 +27,7 @@ foreach ($req in @($srcBin, $srcStart, $srcExtDir, $srcDocSh)) {
 }
 
 Write-Host "=========================================="
-Write-Host "  LegadoBox v4.4.0 - Kindle 一键安装工具"
+Write-Host "  LegadoBox v4.5.0 - Kindle 一键安装工具"
 Write-Host "  默认端口: 9527 | 默认开启 4 位验证码保护"
 Write-Host "=========================================="
 Write-Host ""
