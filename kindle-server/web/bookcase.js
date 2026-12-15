@@ -1639,8 +1639,11 @@
         <span class="bc-3d-shade" data-face="front"></span>`;
 
     return `
-      <div class="bc-3d-face bc-3d-front" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:translateZ(${half}px)">
-        ${frontInner}
+      <div class="bc-cover-hinge" style="transform-origin:0 50% ${pageDepth/2}px">
+        ${boardFaces(1)}
+        <div class="bc-3d-face bc-3d-front" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:translateZ(${half}px)">
+          ${frontInner}
+        </div>
       </div>
 
       <div class="bc-3d-face bc-3d-back" data-side="1" style="width:${coverW}px;height:${coverH}px;transform:rotateY(180deg) translateZ(${half}px)">
@@ -1654,7 +1657,6 @@
         <span class="bc-3d-shade" data-face="back"></span>
       </div>
 
-      ${boardFaces(1)}
       ${boardFaces(-1)}
       <span class="bc-3d-face bc-3d-lining bc-3d-spine-lining" data-side="1" style="width:${pageDepth}px;height:${coverH}px;left:${(coverW - pageDepth) / 2}px;top:0;transform:rotateY(90deg) translateZ(${boardDepth - coverW / 2}px)"></span>
       <span class="bc-3d-face bc-3d-edge is-spine-top" data-side="1" style="left:0;top:${-pageDepth / 2}px;width:${boardDepth}px;height:${pageDepth}px;transform:rotateX(90deg)"></span>
@@ -1964,9 +1966,16 @@
           keepRunning = !ctx.touched;
           ctx.mode = keepRunning ? 'turn' : 'idle';
           ctx.turnTime = -TURN_PAUSE_MS;
+          if (ctx.openAfterEnter) {
+            ctx.openAfterEnter = false;
+            bcOpenFolio(ctx);
+            keepRunning = true;
+          }
         } else {
           keepRunning = true;
         }
+      } else if (ctx.mode === 'folio') {
+        keepRunning = bcStepFolio(ctx,ts);
       } else if (ctx.mode === 'turn') {
         // Integrate only visible frames. Never catch up after a background pause.
         if (bcReducedMotion()) bcHoldTurn(ctx);
@@ -2085,47 +2094,214 @@
     ctx.holder.style.width = `${ctx.coverW * scale}px`;
     ctx.holder.style.height = `${ctx.coverH * scale}px`;
     bcRefreshAnchorMetrics(ctx);
+    if (ctx.fold) {
+      bcMeasureSpread(ctx);
+      bcDrawFolio(ctx);
+    }
+  }
+
+  function bcReadingSlip(ctx) {
+    const {book, folio} = ctx;
+    const stats = S.readingStats;
+    const stat = [stats?.books, stats?.topBooksTotal, stats?.topBooksRecent]
+      .map(list => list?.find(b => b.id === book.id)).find(Boolean);
+    const validDay = day => typeof day === 'string' && /^\d{8}$/.test(day) &&
+      fmtYmdDate(parseYmdLocal(day)) === day;
+    const days = (stat?.daily || []).filter(d => d?.sec > 0 && validDay(d.date));
+    const dates = [...new Set(days.map(d => d.date))].sort();
+    const count = stat?.activeDays || dates.length;
+    const total = stat?.totalSec || 0;
+    // Snapshots may only have the last 45 days. Imported reading time may
+    // have no dates at all. Neither establishes when this book was started.
+    const complete = count === dates.length && days.reduce((sum,d) => sum + d.sec, 0) === total;
+    const first = complete ? dates[0] : '';
+    const last = validDay(stat?.lastDate) ? stat.lastDate : dates[dates.length-1];
+    const opened = Number(book.lastOpened);
+    const openedDay = opened > 1e9 ? fmtYmdDate(new Date(opened > 1e12 ? opened : opened * 1000)) : '';
+    const date = d => d ? d.slice(0,4) + '.' + d.slice(4,6) + '.' + d.slice(6) : '';
+    const entries = [
+      ['开始阅读', date(first)],
+      last ? ['最近阅读', date(last)] : ['上次翻阅', validDay(openedDay) ? date(openedDay) : ''],
+      ['累计时长', total > 0 ? fmtReadingTime(total) : ''],
+      ['已读天数', count > 0 ? count + ' 天' : ''],
+    ];
+    const history = folio.querySelector('.bc-history');
+    history.replaceChildren();
+    for (const [label, value] of entries) {
+      if (!value) continue;
+      const line = document.createElement('span');
+      const title = document.createElement('span');
+      title.textContent = label;
+      line.append(title, value);
+      history.appendChild(line);
+    }
+    const started = book.progressPct > 0 || book.chapterIndex > 0 || book.context?.trim() || total > 0 || count > 0;
+    const position = book.chapterIndex > 0 && book.chapterTotal > 0
+      ? book.chapterIndex+' / '+book.chapterTotal+(book.pageMode?' 页':' 章') : '';
+    folio.querySelector('.bc-stamp').textContent = book.finished ? '读完' : started ? '在读' : '未读';
+    folio.querySelector('.bc-read-position').textContent = [book.finished ? '100%' :
+      book.progressPct > 0 ? book.progressPct+'%' : '', position].filter(Boolean).join('　');
+    folio.querySelector('.bc-read-chapter').textContent = book.chapterTitle || '';
   }
 
   function bcFillFolio(ctx) {
-    const {book:b, folio, caption} = ctx;
-    const put = (selector, text) => { folio.querySelector(selector).textContent = text || ''; };
-    put('h3', b.name);
-    put('.bc-byline', b.author);
-    put('.bc-intro', ctx.bookEl.querySelector('.bc-3d-blurb')?.textContent);
+    const {book:b, folio} = ctx;
+    folio.querySelector('h3').textContent = b.name;
+    folio.querySelector('.bc-byline').textContent = b.author || '';
+    folio.querySelector('.bc-intro').textContent = ctx.bookEl.querySelector('.bc-3d-blurb')?.textContent || '';
     const meta = [];
     if (b.wordCount > 0) meta.push(Number(b.wordCount).toLocaleString('zh-CN')+' 字');
     if (b.chapterTotal > 0) meta.push(b.chapterTotal + (b.pageMode ? ' 页' : ' 章'));
-    put('.bc-imprint', meta.join('　·　'));
-    put('.bc-stamp', caption.querySelector('.bc-progress').textContent);
-    put('.bc-read-position', [b.finished ? '100%' : b.progressPct > 0 ? b.progressPct+'%' : '',
-      b.chapterTotal > 0 ? (b.chapterIndex || 0)+' / '+b.chapterTotal+(b.pageMode?' 页':' 章') : ''].filter(Boolean).join('　'));
-    put('.bc-read-chapter', b.chapterTitle);
-    const time = Number(b.lastOpened);
-    put('time', time > 1e9 ? '上次翻阅　'+new Date(time > 1e12 ? time : time*1000).toLocaleDateString('zh-CN') : '');
-    folio.style.setProperty('--cloth', bcGetPalette(b).bg);
+    folio.querySelector('.bc-imprint').textContent = meta.join('　·　');
+    bcReadingSlip(ctx);
+  }
+
+  // Fit the spread on wide screens. In portrait keep the title page large
+  // and let the open board extend beyond the left edge of the viewport.
+  function bcMeasureSpread(ctx) {
+    const {holder, overlay, fold} = ctx;
+    holder.style.transform = '';
+    const rect = holder.getBoundingClientRect();
+    const w = overlay.clientWidth, h = overlay.clientHeight;
+    const spread = w >= 590;
+    const width = Math.min(374, Math.max(90, h - 70) / COVER_HEIGHT_RATIO, spread ? (w - 44) / 2 : w * .82);
+    const center = spread ? (w + width) / 2 : w * .95 - width / 2;
+    fold.scale = width / rect.width;
+    fold.x = center - rect.left - rect.width / 2;
+    fold.y = (h - rect.height) / 2 - rect.top;
+  }
+
+  // The guard leaf trails the front board. Adjacent ribbons share both
+  // edge coordinates, so the sheet bends without stretching its outer edge.
+  function bcBendGuard(fold, angle) {
+    // Once flat, use one continuous surface to avoid antialiasing seams.
+    fold.guard.hidden = angle === 0;
+    fold.guard.classList.toggle('is-flat', angle === Math.PI);
+    if (angle === 0 || angle === Math.PI) return;
+    const bend = Math.sin(angle);
+    let x = 0, z = fold.z;
+    const step = fold.pageWidth / fold.strips.length;
+    for (const [i, strip] of fold.strips.entries()) {
+      const t = (i+.5) / fold.strips.length;
+      const a = angle - bend * (.06 + .68*t*t);
+      strip.style.transform = 'translate3d('+x+'px,0,'+z+'px) rotateY('+(-a)+'rad)';
+      strip.style.backgroundColor = 'hsl(39 49% '+(86 - 18*bend*t - 15*Math.exp(-9*t))+'%)';
+      x += Math.cos(a)*step;
+      z += Math.sin(a)*step;
+    }
+  }
+
+  function bcDrawFolio(ctx) {
+    const f = ctx.fold;
+    const move = bcSmoothstep(0, 1, f.u);
+    const open = bcSmoothstep(.04, .97, f.u);
+    const angle = Math.PI * open;
+    const level = f.align ? 1 - bcSmoothstep(0, f.align, f.time) : 0;
+    // Scale inside the 3D scene so the browser rasterizes the text at its
+    // reading size, instead of enlarging a bitmap of the preview.
+    const scale = bcLerp(1,f.scale,move);
+    bcApplyPoseAndLighting(ctx, 0, 0, -f.z * move, scale, 0, 0, f.pitch*level, f.yaw*level,
+      1, 1-bcSmoothstep(0, .34, f.u), 1, 1);
+    ctx.holder.style.transform = 'translate('+f.x*move+'px,'+f.y*move+'px)';
+    ctx.shadowEl.style.opacity = .92 * (1 - move);
+    f.board.style.transform = 'rotateY('+(-angle)+'rad)';
+    ctx.folio.style.setProperty('--bc-page-shade', (.72 * (1-bcSmoothstep(.12,.62,open))).toFixed(3));
+    if (angle > 0) {
+      const shade = Number(ctx.shades.front.style.opacity);
+      ctx.shades.front.style.opacity = (shade + .36 * Math.sin(angle)).toFixed(3);
+    }
+    bcBendGuard(f,angle);
+  }
+
+  const FOLD_MS = 820;
+  function bcStepFolio(ctx, ts) {
+    const f = ctx.fold;
+    const end = f.align + FOLD_MS;
+    f.time = bcReducedMotion() ? (f.closing ? 0 : end)
+      : bcClamp(f.startTime + (ts-f.start) * (f.closing ? -1 : 1), 0, end);
+    f.u = bcClamp((f.time - f.align) / FOLD_MS, 0, 1);
+    bcDrawFolio(ctx);
+    if (f.closing && f.time <= 0) {
+      f.board.style.transform = '';
+      ctx.holder.style.transform = '';
+      f.guard.remove();
+      ctx.folio.remove();
+      ctx.folio = ctx.fold = null;
+      ctx.overlay.classList.remove('is-reading');
+      ctx.caption.inert = false;
+      ctx.closeButton.setAttribute('aria-label','关闭预览');
+      ctx.caption.querySelector('.bc-details').focus({preventScroll:true});
+      bcHoldTurn(ctx);
+      if (f.turn && !bcReducedMotion()) {
+        ctx.mode = 'turn';
+        ctx.turnTime = -TURN_PAUSE_MS;
+        return true;
+      }
+      return false;
+    }
+    if (f.time === end && !f.closing) {
+      ctx.folio.inert = false;
+      ctx.folio.classList.add('is-open');
+      ctx.folio.querySelector('.bc-leaf').focus({preventScroll:true});
+      return false;
+    }
+    return true;
   }
 
   function bcOpenFolio(ctx) {
-    if (ctx.mode === 'exit' || ctx.folio) return;
-    ctx.touched = true;
-    ctx.flinging = false;
-    if (ctx.mode === 'turn') bcHoldTurn(ctx);
+    if (ctx.mode === 'exit' || ctx.folio || ctx.closeAfterDrop) return;
+    if (ctx.mode === 'enter') {
+      ctx.openAfterEnter = true;
+      return;
+    }
+    const board = ctx.bookEl.querySelector('.bc-cover-hinge');
+    const pages = ctx.bookEl.querySelector('.bc-3d-pages');
+    const z = parseFloat(pages.style.width) / 2;
+    const pageWidth = ctx.coverW - parseFloat(pages.style.top);
     const folio = ctx.folio = document.createElement('section');
     folio.className = 'bc-folio';
+    folio.inert = true;
     folio.setAttribute('aria-label','扉页');
-    folio.innerHTML = '<div class="bc-leaf" tabindex="0"><h3></h3><div class="bc-byline"></div>'+
-      '<div class="bc-imprint"></div><div class="bc-intro"></div></div>'+
-      '<button class="bc-slip" aria-expanded="false" type="button"><strong>借 阅 卡</strong>'+
+    const scale = pageWidth / 340;
+    folio.style.top = pages.style.top;
+    folio.style.height = parseFloat(pages.style.height) / scale + 'px';
+    folio.style.transform = 'translateZ('+(z-.35)+'px) scale('+scale+')';
+    folio.innerHTML = '<div class="bc-leaf" tabindex="0"><span class="bc-seal">私人藏书</span>'+
+      '<h3></h3><div class="bc-byline"></div><div class="bc-imprint"></div><div class="bc-intro"></div></div>'+
+      '<button class="bc-slip" aria-expanded="false" type="button"><strong>阅读笺</strong>'+
       '<span class="bc-stamp"></span><span class="bc-read-position"></span>'+
-      '<span class="bc-read-chapter"></span><time></time></button><div class="bc-pocket"></div>';
+      '<span class="bc-read-chapter"></span><span class="bc-history"></span></button><div class="bc-pocket"></div>';
     bcFillFolio(ctx);
-    ctx.overlay.appendChild(folio);
+    const guard = document.createElement('div');
+    guard.className = 'bc-guard';
+    guard.setAttribute('aria-hidden','true');
+    guard.style.top = pages.style.top;
+    guard.style.height = pages.style.height;
+    guard.style.width = pageWidth+'px';
+    guard.style.setProperty('--paper-z', z+'px');
+    const stripCount = 12;
+    const strips = Array.from({length:stripCount}, () => {
+      const strip = document.createElement('i');
+      strip.style.width = pageWidth/stripCount+.72+'px';
+      guard.appendChild(strip);
+      return strip;
+    });
+    const yaw = bcNormalizeAngleDeg(ctx.displayYaw);
+    const pitch = ctx.displayPitch;
+    const align = Math.min(540, Math.hypot(yaw,pitch)*5);
+    ctx.fold = {board, guard, strips, z, pageWidth, yaw, pitch, align, turn:ctx.mode === 'turn',
+      time:0, start:performance.now(), startTime:0, u:0};
+    ctx.mode = 'folio';
+    ctx.flinging = ctx.pointerDown = false;
+    ctx.bookEl.append(folio, guard);
     ctx.overlay.classList.add('is-reading');
     ctx.caption.inert = true;
     ctx.closeButton.setAttribute('aria-label','合上扉页');
     const slip = folio.querySelector('.bc-slip');
-    const pull = open => slip.setAttribute('aria-expanded',String(open));
+    const pull = open => {
+      slip.setAttribute('aria-expanded',String(open));
+      folio.classList.toggle('is-pulled-up',open);
+    };
     let startY, dragged = false;
     slip.onpointerdown = e => {
       startY = e.clientY;
@@ -2140,18 +2316,21 @@
     slip.onclick = e => {
       if (!dragged || !e.detail) pull(slip.getAttribute('aria-expanded') !== 'true');
     };
-    folio.querySelector('.bc-leaf').focus({preventScroll:true});
+    bcMeasureSpread(ctx);
+    if (bcStepFolio(ctx,ctx.fold.start)) bcStartLoop(ctx);
   }
 
   function bcCloseFolio(ctx) {
-    ctx.folio.remove();
-    ctx.folio = null;
-    ctx.overlay.classList.remove('is-reading');
-    ctx.caption.inert = false;
-    ctx.closeButton.setAttribute('aria-label','关闭预览');
-    ctx.caption.querySelector('.bc-details').focus({preventScroll:true});
+    const f = ctx.fold;
+    if (f.closing) return;
+    f.closing = true;
+    f.startTime = f.time;
+    f.start = performance.now();
+    ctx.folio.inert = true;
+    ctx.folio.classList.remove('is-open','is-pulled-up');
+    ctx.folio.querySelector('.bc-slip').setAttribute('aria-expanded','false');
+    if (bcStepFolio(ctx,f.start)) bcStartLoop(ctx);
   }
-
 
   function bcUpdateCaption(ctx) {
     const {book, caption} = ctx;
@@ -2322,6 +2501,10 @@
 
     overlay.addEventListener('pointerdown', e => {
       if (_bcActive !== ctx || ctx.closeAfterDrop || e.target.closest('.bc-folio') || !e.isPrimary || e.target.closest('button') || ctx.mode === 'exit') return;
+      if (ctx.fold) {
+        if (e.target === overlay || e.target === ctx.scrim) bcCloseFolio(ctx);
+        return;
+      }
       ctx.touched = true;
       ctx.resumeOnTap = ctx.mode === 'idle' && !ctx.flinging;
       if (ctx.mode === 'turn') bcHoldTurn(ctx);
@@ -2417,6 +2600,7 @@
     if (!_bcActive) return;
     const ctx = _bcActive;
     if (!immediate && ctx.folio) return bcCloseFolio(ctx);
+    ctx.openAfterEnter = false;
     if (ctx.mode === 'exit' && !immediate) return;
     const animate = !immediate && !bcReducedMotion();
     // A lower book must clear the pile before it can return to the top.
@@ -2476,6 +2660,7 @@
   });
   window.addEventListener('pagehide', bcCancelGesture);
   window.addEventListener('pagehide', bcCancelSamples);
+  window.refreshBookcaseSlip = () => { if (_bcActive?.folio) bcReadingSlip(_bcActive); };
   window.bookcaseSpineById = bookcaseSpineById;
   window.suspendBookcase = suspendBookcase;
   window.renderShelfBookcase = renderShelfBookcase;

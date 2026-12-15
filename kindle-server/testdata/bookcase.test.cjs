@@ -82,7 +82,7 @@ const closed = async p=>{
   assert.equal(await p.locator('.is-pulled,html.is-modal-open').count(),0);
 };
 
-test('分卷、英文书脊、扉页和借阅卡',async t=>{
+test('分卷、英文书脊、扉页和阅读笺',async t=>{
   const {p}=await box(t);
   await p.locator(spine('b1')).waitFor();
   await shot(p,'shelf');
@@ -110,7 +110,8 @@ test('分卷、英文书脊、扉页和借阅卡',async t=>{
   await p.keyboard.press('Tab');
   assert.equal(await p.evaluate(()=>document.activeElement.className),'bc-details');
   await p.locator('.bc-details').tap();
-  const folio=p.locator('.bc-folio');
+  const folio=p.locator('.bc-folio.is-open');
+  await folio.waitFor();
   assert.equal(await folio.locator('h3').textContent(),titles[1]);
   assert.equal(await p.locator('#shelfMezz').count(),0);
   await shot(p,'details');
@@ -127,7 +128,90 @@ test('分卷、英文书脊、扉页和借阅卡',async t=>{
   await slip.tap();
   assert.equal(await slip.getAttribute('aria-expanded'),'false');
   await p.keyboard.press('Escape');
+  await p.locator('.bc-folio').waitFor({state:'detached'});
   assert.ok(await p.locator('.bc-book3d').isVisible());
+  await p.keyboard.press('Escape');
+  await closed(p);
+});
+
+test('原封面先回正，再绕书脊打开，同一本书支持中途合上和原路返回',async t=>{
+  const {p}=await box(t,{companion:true});
+  await freezeBookcase(p);
+  await p.locator(spine('b1')).evaluate(el=>el.click());
+  await p.clock.runFor(ENTER_MS+3300);
+  const front=await p.locator('.bc-3d-front').elementHandle();
+  const open=()=>p.locator('.bc-details').evaluate(el=>el.click());
+  const state=()=>front.evaluate(el=>{
+    const board=el.closest('.bc-cover-hinge'),book=el.closest('.bc-book3d');
+    const matrix=e=>new DOMMatrixReadOnly(getComputedStyle(e).transform);
+    return {visible:el.isConnected && getComputedStyle(el).visibility==='visible',
+      hinge:parseFloat(getComputedStyle(board).transformOrigin),angle:matrix(board).m11,
+      rotation:matrix(book).m13,leaf:!!book.querySelector('.bc-folio'),open:!!book.querySelector('.bc-folio.is-open')};
+  });
+  assert.ok(Math.abs((await state()).rotation)>.5);
+  await open();
+  await p.clock.runFor(130);
+  const turning=await state();
+  assert.ok(turning.visible && turning.leaf && turning.angle===1 && Math.abs(turning.rotation)>.01);
+  await p.clock.runFor(480);
+  const mid=await state();
+  assert.ok(mid.visible && mid.hinge===0 && mid.angle>-.8 && mid.angle<.8 && Math.abs(mid.rotation)<.001);
+  await shot(p,'turning-cover');
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(180);
+  assert.ok((await state()).angle>mid.angle);
+  await p.clock.runFor(550);
+  const back=await state();
+  assert.ok(back.visible && !back.leaf && back.angle===1 && Math.abs(back.rotation)>.5);
+  await open();
+  await p.clock.runFor(1500);
+  const flat=await state();
+  assert.ok(flat.open && flat.visible && flat.angle<-.999);
+  assert.equal(await p.locator('.bc-3d-front').count(),1);
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(410);
+  assert.ok(Math.abs((await state()).angle)<.2);
+  await p.clock.runFor(1100);
+  assert.ok(!(await state()).leaf && (await state()).visible);
+  await p.keyboard.press('Escape');
+  await p.clock.runFor(EXIT_MS+50);
+  await closed(p);
+});
+
+test('阅读笺按书籍 ID 匹配，快照和导入时长不推测开始日期，转屏保留展开状态',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  await p.evaluate(()=>{
+    S.readingStats={books:[{id:'other',name:S.shelf[1].name,totalSec:999999}]};
+  });
+  await p.locator(spine('b1')).tap();
+  await p.locator('.bc-details').tap();
+  const slip=p.locator('.bc-slip');
+  assert.equal(await p.locator('.bc-seal').textContent(),'私人藏书');
+  assert.equal(await slip.locator('strong').textContent(),'阅读笺');
+  assert.equal(await slip.locator('.bc-history').textContent(),'');
+  await slip.tap();
+  const update=async stat=>{
+    await p.evaluate(stat=>{
+      S.readingStats.books=[{id:'b1',...stat}];
+      refreshBookcaseSlip();
+    },stat);
+    return slip.locator('.bc-history').textContent();
+  };
+  const daily=[{date:'20261129',sec:1800},{date:'20261201',sec:2700}];
+  const complete=await update({totalSec:4500,activeDays:2,daily});
+  assert.match(complete,/开始阅读2026\.11\.29最近阅读2026\.12\.01累计时长1 小时 15 分已读天数2 天/);
+  for (const stat of [{totalSec:6100,activeDays:2,daily},{totalSec:4500,activeDays:3,daily},
+    {totalSec:4500,activeDays:0}]) {
+    assert.doesNotMatch(await update(stat),/开始阅读/);
+  }
+  for (const [width,height] of [[844,390],[320,640],[1024,768]]) {
+    await p.setViewportSize({width,height});
+    await p.waitForTimeout(100);
+    const r=await p.locator('.bc-folio').boundingBox();
+    assert.ok(r.x>=0 && r.y>=0 && r.x+r.width<=width && r.y+r.height<=height,JSON.stringify(r));
+    assert.equal(await slip.getAttribute('aria-expanded'),'true');
+  }
+  await p.keyboard.press('Escape');
   await p.keyboard.press('Escape');
   await closed(p);
 });

@@ -2827,6 +2827,7 @@ async function loadReadingStats(force) {
     const data = await r.json();
     if (!data || !data.ok) return;
     S.readingStats = data;
+    window.refreshBookcaseSlip?.();
     renderReadingStatsCard();
     saveUiSnapshotPatch('readingStats', compactReadingStatsForSnap(data));
     return true;
