@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -100,5 +101,142 @@ func TestBatteryHistory24hWindowBounds(t *testing.T) {
 	}
 	if res.WindowEnd != now.Unix() || res.WindowStart != now.Unix()-86400 {
 		t.Fatalf("unexpected 24h bounds: start=%d end=%d now=%d", res.WindowStart, res.WindowEnd, now.Unix())
+	}
+}
+
+func TestWatchBatteryHistoryDelaysWakeSampleUntilSettled(t *testing.T) {
+	root := t.TempDir()
+	origBat := batteryTelemetryFn
+	origReading := isLegadoRunningFn
+	origDelay := batteryWakeSettleDelay
+	defer func() {
+		batteryTelemetryFn = origBat
+		isLegadoRunningFn = origReading
+		batteryWakeSettleDelay = origDelay
+	}()
+
+	var level atomic.Int32
+	level.Store(28)
+	batteryTelemetryFn = func() SystemTelemetry {
+		return SystemTelemetry{BatteryLevel: int(level.Load()), BatteryStatus: "Discharging"}
+	}
+	isLegadoRunningFn = func() bool { return false }
+	batteryWakeSettleDelay = 60 * time.Millisecond
+
+	app := NewApp(root, 9527, "manual", "KindleWake", time.Hour)
+	done := make(chan struct{})
+	go func() {
+		app.watchBatteryHistory()
+		close(done)
+	}()
+	defer func() {
+		app.triggerShutdown()
+		<-done
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		app.batteryMu.Lock()
+		n := len(app.batterySamples)
+		app.batteryMu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	app.setDeviceSleeping(true)
+	// Simulate waking up while sysfs still reports stale pre-sleep level (28%).
+	app.setDeviceSleeping(false)
+	time.Sleep(20 * time.Millisecond)
+
+	app.batteryMu.Lock()
+	midCount := len(app.batterySamples)
+	app.batteryMu.Unlock()
+	if midCount != 1 {
+		t.Fatalf("expected no immediate sample during wake settle window, got %d samples", midCount)
+	}
+
+	// Powerd refreshes sysfs to real post-hibernate level before settle delay expires.
+	level.Store(23)
+
+	settled := false
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		app.batteryMu.Lock()
+		n := len(app.batterySamples)
+		var last int
+		if n > 0 {
+			last = app.batterySamples[n-1].Level
+		}
+		app.batteryMu.Unlock()
+		if n == 2 && last == 23 {
+			settled = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !settled {
+		app.batteryMu.Lock()
+		got := append([]BatterySample(nil), app.batterySamples...)
+		app.batteryMu.Unlock()
+		t.Fatalf("expected settled wake sample at 23%%, got %+v", got)
+	}
+}
+
+func TestWatchBatteryHistoryCancelsWakeSampleOnQuickResleep(t *testing.T) {
+	root := t.TempDir()
+	origBat := batteryTelemetryFn
+	origReading := isLegadoRunningFn
+	origDelay := batteryWakeSettleDelay
+	defer func() {
+		batteryTelemetryFn = origBat
+		isLegadoRunningFn = origReading
+		batteryWakeSettleDelay = origDelay
+	}()
+
+	var level atomic.Int32
+	level.Store(28)
+	batteryTelemetryFn = func() SystemTelemetry {
+		return SystemTelemetry{BatteryLevel: int(level.Load()), BatteryStatus: "Discharging"}
+	}
+	isLegadoRunningFn = func() bool { return false }
+	batteryWakeSettleDelay = 60 * time.Millisecond
+
+	app := NewApp(root, 9527, "manual", "KindleWakeCancel", time.Hour)
+	done := make(chan struct{})
+	go func() {
+		app.watchBatteryHistory()
+		close(done)
+	}()
+	defer func() {
+		app.triggerShutdown()
+		<-done
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		app.batteryMu.Lock()
+		n := len(app.batterySamples)
+		app.batteryMu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	app.setDeviceSleeping(true)
+	app.setDeviceSleeping(false)
+	time.Sleep(15 * time.Millisecond)
+	level.Store(23)
+	// Quickly go back to sleep before wake settle timer fires.
+	app.setDeviceSleeping(true)
+
+	time.Sleep(100 * time.Millisecond)
+	app.batteryMu.Lock()
+	got := append([]BatterySample(nil), app.batterySamples...)
+	app.batteryMu.Unlock()
+	if len(got) != 1 {
+		t.Fatalf("expected pending wake sample cancelled on quick resleep, got %+v", got)
 	}
 }

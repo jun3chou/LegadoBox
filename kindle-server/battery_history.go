@@ -18,7 +18,10 @@ const (
 	batteryFlushMinInterval      = 15 * time.Minute
 )
 
-var batteryTelemetryFn = platformBatteryTelemetry
+var (
+	batteryTelemetryFn     = platformBatteryTelemetry
+	batteryWakeSettleDelay = 8 * time.Second
+)
 
 type BatterySample struct {
 	Timestamp int64   `json:"t"`
@@ -185,16 +188,48 @@ func (a *App) watchBatteryHistory() {
 	a.recordBatterySampleWithReadingFn(batteryTelemetryFn(), isLegadoRunningFn, time.Now())
 	ticker := time.NewTicker(batterySampleMinInterval)
 	defer ticker.Stop()
+
+	var wakeTimer *time.Timer
+	var wakeTimerCh <-chan time.Time
+	stopWakeTimer := func() {
+		if wakeTimer != nil {
+			if !wakeTimer.Stop() {
+				select {
+				case <-wakeTimer.C:
+				default:
+				}
+			}
+			wakeTimer = nil
+		}
+		wakeTimerCh = nil
+	}
+	defer stopWakeTimer()
+
 	for {
 		select {
 		case <-a.shutdownCh:
 			return
 		case <-a.batteryWakeCh:
+			if a.isDeviceSleeping() {
+				stopWakeTimer()
+				continue
+			}
+			if batteryWakeSettleDelay <= 0 {
+				stopWakeTimer()
+				a.recordBatterySampleWithReadingFn(batteryTelemetryFn(), isLegadoRunningFn, time.Now())
+				continue
+			}
+			stopWakeTimer()
+			wakeTimer = time.NewTimer(batteryWakeSettleDelay)
+			wakeTimerCh = wakeTimer.C
+		case <-wakeTimerCh:
+			wakeTimer = nil
+			wakeTimerCh = nil
 			if !a.isDeviceSleeping() {
 				a.recordBatterySampleWithReadingFn(batteryTelemetryFn(), isLegadoRunningFn, time.Now())
 			}
 		case <-ticker.C:
-			if a.isDeviceSleeping() {
+			if a.isDeviceSleeping() || wakeTimer != nil {
 				continue
 			}
 			a.recordBatterySampleWithReadingFn(batteryTelemetryFn(), isLegadoRunningFn, time.Now())

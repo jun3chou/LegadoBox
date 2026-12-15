@@ -357,6 +357,7 @@ func (a *App) setDeviceSleeping(sleeping bool) {
 		cleanupWorkerCacheFn()
 		go a.evictReceiptCachesOnSleep()
 		a.notifySyncLifecycle()
+		notifyChan(a.batteryWakeCh)
 	} else {
 		if mdnsSrv != nil {
 			go mdnsSrv.Resume()
