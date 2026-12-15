@@ -1125,33 +1125,37 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="settings-sec-title">系统与安全</div>
               <button class="btn btn-soft btn-xs" id="settingsBatchUpdateBtn" type="button" style="display:none" onclick="openBatchUpdateModal()">批量更新多台</button>
             </div>
-            <div class="card settings-group">
+            <div class="card settings-group release-group">
               <div class="settings-item" id="sysLegadoItem">
                 <div class="settings-row release-row">
                   <span class="settings-row-l">
                     <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
                     <span class="settings-title-stack">
                       <span class="settings-meta-line"><span class="settings-label">开源阅读</span><span class="chip ok sm" id="upLatestChip" style="display:none">最新</span></span>
-                      <span class="settings-meta-line">
+                      <span class="settings-meta-line release-versions">
                         <span class="settings-ver-tag is-missing" id="upCurVer">-</span>
-                        <button type="button" class="release-link" data-releases="legado" aria-label="开源阅读更新日志" aria-haspopup="dialog">更新日志<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                        <span class="release-next" id="upNextVer" hidden></span>
                       </span>
+                      <button type="button" class="release-link" data-releases="legado" aria-label="开源阅读更新日志" aria-haspopup="dialog">更新日志<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
                     </span>
                   </span>
-                  <span class="settings-row-r">
-                    <button class="btn btn-soft btn-xs" id="upUploadBtn" type="button" onclick="document.getElementById('upInput').click()">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                      <span>本地更新</span>
+                  <div class="settings-row-r update-actions">
+                    <button class="btn btn-soft btn-xs" id="upCheckBtn" type="button" onclick="checkLegadoRemoteUpdate(true)">检查更新</button>
+                    <button class="btn btn-xs" id="upRemoteBtn" type="button" style="display:none" onclick="runRemoteLegadoUpdate()">立即更新</button>
+                    <button class="btn btn-xs update-more" id="upMoreBtn" type="button" aria-label="开源阅读更多更新方式" aria-expanded="false" aria-controls="upUpdateMenu" onclick="toggleUpdateMenu(this)">
+                      <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                     </button>
-                    <button class="btn btn-soft btn-xs" id="upCheckBtn" type="button" onclick="checkLegadoRemoteUpdate(true)">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                      <span>检查更新</span>
-                    </button>
-                    <button class="btn btn-xs" id="upRemoteBtn" type="button" style="display:none" onclick="runRemoteLegadoUpdate()">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                      <span>立即更新</span>
-                    </button>
-                  </span>
+                    <div class="popover update-menu" id="upUpdateMenu" role="group" aria-label="开源阅读更新方式" inert>
+                      <button class="popover-item" id="upUploadBtn" type="button" onclick="document.getElementById('upInput').click()">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                        <span>本地更新</span>
+                      </button>
+                      <button class="popover-item" id="upRecheckBtn" type="button" onclick="checkLegadoRemoteUpdate(true)">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                        <span>重新检查</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
                 <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
                 <div class="settings-sub-area">
@@ -1169,16 +1173,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     </div>
                     <div class="bar" id="upProgTrack" style="margin-top:0"><i id="upProgBar"></i></div>
                   </div>
-                  <div class="self-up-box" id="legadoRemoteBox">
-                    <div class="self-up-head">
-                      <span class="self-up-title" id="legadoRemoteTitle">-</span>
-                      <span class="self-up-meta" id="legadoRemoteMeta" style="display:none"></span>
-                      <button class="mini-btn" id="upRecheckBtn" type="button" title="重新检查更新" aria-label="重新检查更新" style="display:none" onclick="checkLegadoRemoteUpdate(true)">
-                        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                      </button>
-                    </div>
-                    <div class="self-up-notes" id="legadoRemoteNotes" style="display:none"></div>
-                  </div>
+                  <div class="up-result-note is-err" id="upSourceError" role="status"></div>
                   <div class="up-result-note" id="upResultNote" role="status" aria-live="polite"></div>
                 </div>
               </div>
@@ -1189,42 +1184,36 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg></span>
                     <span class="settings-title-stack">
                       <span class="settings-meta-line"><span class="settings-label">LegadoBox</span><span class="chip ok sm" id="selfUpLatestChip" style="display:none">最新</span></span>
-                      <span class="settings-meta-line">
+                      <span class="settings-meta-line release-versions">
                         <span class="settings-ver-tag" id="selfCurVer">v4.5.0</span>
-                        <button type="button" class="release-link" data-releases="box" aria-label="LegadoBox更新日志" aria-haspopup="dialog">更新日志<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                        <span class="release-next" id="selfNextVer" hidden></span>
                       </span>
+                      <button type="button" class="release-link" data-releases="box" aria-label="LegadoBox更新日志" aria-haspopup="dialog">更新日志<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
                     </span>
                   </span>
-                  <span class="settings-row-r">
-                    <button class="btn btn-soft btn-xs" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                      <span>本地更新</span>
+                  <div class="settings-row-r update-actions">
+                    <button class="btn btn-soft btn-xs" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">检查更新</button>
+                    <button class="btn btn-xs" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">立即更新</button>
+                    <button class="btn btn-xs update-more" id="selfMoreBtn" type="button" aria-label="LegadoBox更多更新方式" aria-expanded="false" aria-controls="selfUpdateMenu" onclick="toggleUpdateMenu(this)">
+                      <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                     </button>
-                    <button class="btn btn-soft btn-xs" id="selfCheckBtn" type="button" onclick="checkSelfUpdate()">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                      <span>检查更新</span>
-                    </button>
-                    <button class="btn btn-xs" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                      <span>立即更新</span>
-                    </button>
-                  </span>
+                    <div class="popover update-menu" id="selfUpdateMenu" role="group" aria-label="LegadoBox更新方式" inert>
+                      <button class="popover-item" id="selfUploadBtn" type="button" onclick="document.getElementById('selfUpInput').click()">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                        <span>本地更新</span>
+                      </button>
+                      <button class="popover-item" id="selfRecheckBtn" type="button" onclick="checkSelfUpdate()">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                        <span>重新检查</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
                 <input type="file" id="selfUpInput" class="hidden" accept=".zip" onchange="handleSelfUpdateFile(this.files[0]); this.value=''">
                 <div class="settings-sub-area">
                   <div class="prog-wrap" id="selfUpProgWrap" style="margin-top:0">
                     <div class="prog-meta"><span id="selfUpProgName">正在从加速源下载并校验…</span><span id="selfUpProgPct">进行中</span></div>
                     <div class="bar" id="selfUpProgTrack" style="margin-top:0"><i id="selfUpProgBar"></i></div>
-                  </div>
-                  <div class="self-up-box" id="selfUpdateBox">
-                    <div class="self-up-head">
-                      <span class="self-up-title" id="selfUpTitle">-</span>
-                      <span class="self-up-meta" id="selfUpMeta" style="display:none"></span>
-                      <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" aria-label="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
-                        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                      </button>
-                    </div>
-                    <div class="self-up-notes" id="selfUpNotes" style="display:none"></div>
                   </div>
                 </div>
               </div>
@@ -1318,12 +1307,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
         </button>
         <span class="chip ok sm" id="releaseCurrent">当前版本</span>
+        <span class="chip info sm" id="releaseAvailable" hidden>可更新</span>
         <time id="releaseDate"></time>
       </div>
     </div>
     <div class="release-track" aria-hidden="true"><div id="releaseProgress"></div></div>
     <div class="release-pane">
       <div id="releaseBody" tabindex="0" role="region" aria-labelledby="releaseVersion">
+        <div id="releaseSize" hidden></div>
         <div id="releaseText"></div>
         <button type="button" class="btn btn-soft btn-xs" id="releaseRetry" hidden>重新加载</button>
         <button type="button" id="releaseTop" hidden>

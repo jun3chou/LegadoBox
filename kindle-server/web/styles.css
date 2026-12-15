@@ -1938,39 +1938,6 @@
   .auth-trust-row input { width: 15px; height: 15px; accent-color: var(--ink); cursor: pointer; }
   .auth-err { min-height: 18px; font-size: 12.5px; color: var(--err); margin-bottom: 12px; }
 
-  /* Self-Update Box */
-  .self-up-box {
-    padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
-    display: none; flex-direction: column; gap: 8px;
-    animation: mezzIn 0.22s var(--ease);
-  }
-  .self-up-box.is-open { display: flex; }
-  .self-up-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  }
-  .self-up-title { font-size: 13px; font-weight: 650; color: var(--ink); }
-  .self-up-meta { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
-  .self-up-notes {
-    font-size: 12.5px; color: var(--muted); line-height: 1.55;
-    max-height: 168px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
-  }
-  .self-up-notes .rn-h {
-    font-size: 12.5px; font-weight: 650; color: var(--ink); margin-top: 4px;
-  }
-  .self-up-notes .rn-h:first-child { margin-top: 0; }
-  .self-up-notes .rn-p { word-break: break-word; }
-  .self-up-notes .rn-li {
-    position: relative; padding-left: 12px; word-break: break-word;
-  }
-  .self-up-notes .rn-li::before {
-    content: ""; position: absolute; left: 2px; top: 0.58em;
-    width: 4px; height: 4px; border-radius: 50%; background: var(--muted); opacity: 0.75;
-  }
-  .self-up-notes strong { color: var(--ink); font-weight: 600; }
-  .self-up-notes code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
-    padding: 1px 5px; border-radius: 5px; background: var(--card); border: 1px solid var(--border); color: var(--ink);
-  }
   @keyframes spin360 { to { transform: rotate(360deg); } }
   .is-spinning svg, .is-spin { animation: spin360 0.8s linear infinite; }
   .up-result-note {
@@ -3287,55 +3254,76 @@
   .settings-sub-area { display: flex; flex-direction: column; min-width: 0; }
   .settings-sub-area .prog-wrap.is-open { margin: 0 16px 12px; }
   .settings-sub-area .up-result-note.is-open { margin: 0 16px 12px; }
-  .settings-sub-area .self-up-box.is-open { margin: 0 16px 12px; }
   .settings-sub-area .sec-pin-panel.is-open { margin: 0 16px 12px; }
 
   /* Release history. Keep log links available even when updating is locked. */
-  .release-row {
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center; gap: 6px 9px; padding: 10px 14px 12px;
+  .release-group { overflow: visible; }
+  .release-row { min-height: 68px; gap: 7px; padding: 9px 12px; }
+  .release-row .settings-row-l { gap: 8px; }
+  .release-row .settings-title-stack {
+    display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 3px 7px;
   }
-  .release-row .settings-row-l, .release-row .settings-title-stack { display: contents; }
-  .release-row .settings-ic { grid-area: 1 / 1; }
-  .release-row .settings-meta-line:first-child { grid-area: 1 / 2; }
-  .release-row .settings-meta-line:last-child { grid-area: 2 / 2 / 3 / -1; gap: 10px; }
-  .release-row .settings-ver-tag { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+  .release-row .settings-meta-line:first-child { grid-column: 1 / -1; }
+  .release-versions { gap: 4px; font-size: 12px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+  .release-versions .settings-ver-tag { font-size: inherit; overflow-wrap: anywhere; }
+  .release-next { font-weight: 600; white-space: nowrap; }
+  .release-next::before { content: '→'; font-weight: 400; color: var(--muted); margin-right: 4px; }
   .build-revision { color: var(--ink); font-weight: 700; }
-  @media (max-width: 499px) {
+  @media (max-width: 599px) {
     .release-row .build-detail { display: none; }
     .release-row .build-revision {
-      margin-left: 5px; padding: 1px 5px; border-radius: 5px;
+      margin-left: 4px; padding: 1px 4px; border-radius: 5px;
       background: var(--pill-bg); font-size: 12px; white-space: nowrap;
     }
   }
   .release-link {
-    display: inline-flex; align-items: center; flex-shrink: 0; padding: 6px 0; margin: -6px 0;
+    display: inline-flex; align-items: center; justify-self: start; padding: 6px 0; margin: -6px 0;
     background: none; border: 0; color: var(--info); font-size: 12px; font-weight: 550; cursor: pointer;
+    white-space: nowrap;
   }
-  #upCurVer.is-missing + .release-link, #releaseModal [hidden] { display: none; }
-  .release-row .settings-row-r { grid-area: 1 / 3; max-width: none; gap: 6px; }
-  .release-row .btn-xs {
-    gap: 5px; min-height: 36px; min-width: 86px; padding: 6px 8px;
-    font-size: 12.5px; border: 1px solid transparent; border-radius: 10px;
+  .release-row [hidden], #releaseModal [hidden], .release-row:not(.has-update) .update-menu button + button { display: none; }
+  .update-actions {
+    position: relative; gap: 0; max-width: none;
+    --action-bg: var(--info-soft); --action-fg: var(--info);
   }
-  .release-row .btn-soft { color: var(--ink); background: var(--pill-bg); }
-  .release-row .btn-soft:is(#selfCheckBtn, #upCheckBtn) { color: var(--info); background: var(--info-soft); }
-  .release-row .btn:not(.btn-soft) { color: var(--accent-fg); background: var(--accent); }
-  .self-up-head .self-up-meta { margin-left: auto; }
-  .self-up-head .mini-btn { flex-shrink: 0; width: 32px; height: 32px; }
-  .self-up-head .self-up-title { overflow-wrap: anywhere; }
-  @media (max-width: 405px) {
-    .release-row { gap: 6px 7px; padding-inline: 11px; }
-    .release-row .btn-xs { min-width: 73px; padding-inline: 7px; }
-    .release-row .btn-xs svg { display: none; }
+  .has-update .update-actions { --action-bg: var(--accent); --action-fg: var(--accent-fg); }
+  .update-actions > .btn {
+    position: relative; height: 36px; min-width: 71px; padding: 0 8px;
+    border: none; border-radius: 10px 0 0 10px; color: var(--action-fg); background: var(--action-bg);
   }
-  @media (max-width: 369px) {
-    .release-row { grid-template-columns: 0 minmax(0, 1fr) auto; column-gap: 0; }
+  .update-actions > .btn::after { content: ""; position: absolute; inset: -4px 0; }
+  .update-actions > .update-more { min-width: 33px; border-radius: 0 10px 10px 0; }
+  .update-actions > .update-more::before {
+    content: ""; position: absolute; left: 0; height: 16px; width: 1px; background: currentColor; opacity: .28;
+  }
+  .update-actions > .update-more::after { right: -10px; }
+  .update-more svg { transition: transform 180ms var(--ease); }
+  .update-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .update-menu {
+    top: calc(100% + 6px); width: 150px; padding: 4px; border-radius: 14px;
+    visibility: hidden;
+  }
+  .update-menu.is-open { visibility: visible; }
+  .update-menu.opens-up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; }
+  .update-menu .popover-item { min-height: 44px; justify-content: flex-start; font-size: 13px; }
+  .update-menu .popover-item + .popover-item { border-top: 1px solid var(--border); }
+  .update-menu .ic { color: var(--muted); width: 16px; height: 16px; }
+  @media (max-width: 409px) {
+    .release-row { padding-inline: 11px; gap: 5px; }
+    .release-row.has-build.has-update .settings-meta-line:first-child { grid-column: 1; }
+    .release-row.has-build.has-update .release-link { grid-area: 1 / 2; }
+    .release-row.has-build.has-update .release-versions { grid-column: 1 / -1; }
+  }
+  @media (max-width: 379px) {
     .release-row .settings-ic { display: none; }
-    .release-row .btn-xs { font-size: 12px; min-width: 65px; padding-inline: 5px; }
-    .release-row .settings-row-r { gap: 4px; }
-    .release-row .settings-ver-tag { font-size: 12px; }
+    .update-actions > .btn:not(.update-more) { min-width: 65px; }
+    .release-versions { gap: 3px; }
   }
+  @media (max-width: 339px) {
+    .release-row .settings-title-stack { column-gap: 4px; }
+    .release-versions, .release-link { font-size: 11.5px; }
+  }
+  #releaseSize { margin-bottom: 16px; font-size: 12px; color: var(--muted); }
 
   /* Keep the same controls under the thumb, including for empty test builds.
      Finish the slide before closeModal removes is-visible at 250ms. */

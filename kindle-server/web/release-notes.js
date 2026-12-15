@@ -75,13 +75,19 @@
   }
 
   function showVersion(version) {
-    const { items, current, positions } = session;
+    const { items, current, available, remote, positions } = session;
     const previous = session.selected;
     session.selected = version;
     const entry = items.find(row => row.version === version);
     byId('releaseVersion').textContent = versionLabel(version);
     select.title = 'v' + version;
     byId('releaseCurrent').hidden = version !== current;
+    const badge = byId('releaseAvailable');
+    badge.hidden = version !== available;
+    badge.textContent = current ? '可更新' : '可安装';
+    const size = byId('releaseSize');
+    size.hidden = version !== available || !(remote?.assetSize > 0);
+    size.textContent = size.hidden ? '' : '安装包大小　' + fmtBytes(remote.assetSize);
     byId('releaseDate').textContent = entry.date || '';
     select.disabled = items.length <= 1;
     select.setAttribute('aria-label', '切换版本，当前查看 v' + version);
@@ -93,6 +99,7 @@
       option.setAttribute('aria-current', String(row === entry));
       option.innerHTML = '<span class="release-version">' + esc(versionLabel(row.version)) + '</span>' +
         (row.version === current ? '<span class="chip ok sm">当前版本</span>' : '') +
+        (row.version === available ? '<span class="chip info sm">' + badge.textContent + '</span>' : '') +
         '<time>' + esc(row.date || '') + '</time>' + (row === entry ? '✓' : '');
       option.onclick = () => {
         showMenu(false);
@@ -115,7 +122,7 @@
       full.textContent = 'v' + version;
       text.prepend(full);
     }
-    retry.hidden = !session.failed || version !== current;
+    retry.hidden = !session.failed || !!entry.body;
     layout();
     body.scrollTop = positions.get(version) || 0;
     updateProgress();
@@ -137,7 +144,14 @@
     return { items: [] };
   }
 
-  function merge(current, ...sources) {
+  function saveCache(key, view, saved) {
+    try {
+      const items = view.items.filter(row => row.body);
+      localStorage.setItem(key, JSON.stringify({ current: view.current, items, saved }));
+    } catch {}
+  }
+
+  function merge({ current, available, remote }, ...sources) {
     const versions = new Map();
     for (const rows of sources) {
       for (const row of rows) {
@@ -147,30 +161,44 @@
         versions.set(version, { version, body: row.body, date: String(row.date || '').slice(0, 10) });
       }
     }
-    // Never substitute the newest public release for an older or custom build.
-    const installed = versions.get(current) || { version: current, body: '' };
-    versions.delete(current);
+    // Keep both entries even when the history is full or the check has no notes.
+    const pinned = [];
+    for (const version of [available, current]) {
+      if (!version) continue;
+      const entry = versions.get(version) || { version, body: '' };
+      if (version === available) {
+        if (remote.releaseNotes?.trim()) entry.body = remote.releaseNotes;
+        if (remote.publishedAt) entry.date = remote.publishedAt.slice(0, 10);
+      }
+      pinned.push(entry);
+      versions.delete(version);
+    }
     const rest = [...versions.values()].sort((a, b) =>
       b.version.localeCompare(a.version, 'en', { numeric: true }));
-    return [installed, ...rest.slice(0, 9)];
+    return [...pinned, ...rest].slice(0, 10);
   }
 
   async function load(force) {
     const view = session;
-    const { app, current } = view;
+    const { app, current, available, remote } = view;
     const key = 'kd_release_notes_v1_' + app;
     const cache = readCache(key);
-    const remote = app === 'box' ? S.selfUpdateInfo : S.legadoRemote;
     const latest = { version: remote?.latestVersion, date: remote?.publishedAt, body: remote?.releaseNotes };
     // Box history ships with the binary. Reader history can change independently.
     const fresh = cache.current === current && (app === 'box' || Date.now() - cache.saved < 24 * 60 * 60 * 1000);
-    view.items = merge(current, cache.items, [latest]);
+    view.items = merge(view, cache.items, [latest]);
     view.failed = false;
     view.message = '正在加载更新日志…';
     const cached = !force && fresh && cache.items.length > 0;
     if (cached) view.message = '';
-    showVersion(current);
-    if (cached) return;
+    showVersion(view.selected || available || current);
+    if (cached) {
+      // Remember new notes for offline reading without extending the history TTL.
+      if (available && latest.body && !cache.items.some(row => row?.version === available && row.body === latest.body)) {
+        saveCache(key, view, cache.saved);
+      }
+      return;
+    }
     const controller = new AbortController();
     view.controller = controller;
     const timeout = setTimeout(() => controller.abort(), 12000);
@@ -181,29 +209,29 @@
       const result = await response.json();
       if (session !== view) return;
       if (!response.ok || !result.ok || !Array.isArray(result.items)) throw new Error();
-      view.items = merge(current, result.items, cache.items, [latest]);
+      view.items = merge(view, result.items, cache.items, [latest]);
       view.message = '';
-      try {
-        const items = view.items.filter(row => row.body);
-        localStorage.setItem(key, JSON.stringify({ current, items, saved: Date.now() }));
-      } catch {}
+      saveCache(key, view, Date.now());
     } catch {
       if (session !== view) return;
-      view.failed = !view.items[0].body;
+      view.failed = true;
       view.message = '暂时无法获取此版本的更新日志';
     } finally {
       clearTimeout(timeout);
     }
     if (!menuOpen()) view.positions.set(view.selected, body.scrollTop);
-    showVersion(view.items.some(row => row.version === view.selected) ? view.selected : current);
+    showVersion(view.items.some(row => row.version === view.selected) ? view.selected : available || current);
     if (menuOpen()) showMenu(true);
   }
 
   function open(trigger) {
     const app = trigger.dataset.releases;
     const current = versionOf(app === 'box' ? S.status?.version : S.status?.legadoVersion);
-    if (!current || session) return;
-    session = { trigger, app, current, positions: new Map() };
+    const remote = app === 'box' ? S.selfUpdateInfo : S.legadoRemote;
+    const next = availableReleaseVersion(remote, !!current);
+    const available = next === current ? '' : next;
+    if ((!current && !available) || session) return;
+    session = { trigger, app, current, available, remote, positions: new Map() };
     byId('releaseTitle').textContent = (app === 'box' ? 'LegadoBox' : '开源阅读') + ' 更新日志';
     list.scrollTop = 0;
     openModal(modal.id);

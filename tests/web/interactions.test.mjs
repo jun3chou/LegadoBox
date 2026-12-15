@@ -1109,12 +1109,117 @@ test('升级后保留日志，长内容独立滚动，切换版本可恢复原�
   }, false));
   await page.locator('[data-releases=box]').tap();
   await page.waitForFunction(() => document.querySelectorAll('#releaseList button').length === 10);
+  assert.equal(await page.locator('#releaseVersion').textContent(), 'v99.0.0');
+  assert.equal(await notes.innerText(), '待升级版本说明');
+  assert.ok(await page.locator('#releaseAvailable').isVisible());
+  await picker.tap();
+  await page.locator('#releaseList button', { hasText: '当前版本' }).tap();
   assert.equal(await page.locator('#releaseVersion').textContent(), 'v' + await page.evaluate(() => S.status.version));
   assert.ok(await notes.locator('.rn-h, strong').count() > 0);
   assert.ok(!(await notes.innerText()).includes('待升级版本说明'));
   await close();
-  assert.equal(await page.locator('#selfUpNotes').innerText(), '待升级版本说明');
+  assert.equal(await page.locator('#selfUpNotes, #legadoRemoteNotes').count(), 0);
   assert.ok(await page.locator('#selfRemoteBtn').isVisible());
+});
+
+test('紧凑更新菜单保留本地选包和重新检查，新版说明优先于缓存，不重复检查', async t => {
+  const { page } = await openReleases(t);
+  await page.setViewportSize({ width: 320, height: 700 });
+  for (const [prefix, app, path, version, input] of [
+    ['up', 'legado', '**/api/legado/remote-check*', '0.7.0', 'upInput'],
+    ['self', 'box', '**/api/self-update/check', '9.2.1', 'selfUpInput'],
+  ]) {
+    const button = name => page.locator('#' + prefix + name);
+    const more = button('MoreBtn');
+    const menu = button('UpdateMenu');
+    const releases = page.locator('[data-releases=' + app + ']');
+    let checks = 0;
+    await page.route(path, route => route.fulfill({ json: {
+      ok: true, hasUpdate: ++checks === 1, latestVersion: version, downloadUrl: '/never-download',
+      releaseNotes: '## 新版改动\n- 新版说明 <img src=x>', assetSize: 5242880,
+    } }));
+    await page.evaluate(({ app, version }) => {
+      const current = app === 'box' ? S.status.version : S.status.legadoVersion;
+      localStorage.setItem('kd_release_notes_v1_' + app, JSON.stringify({
+        saved: Date.now(), current, items: [{ version, body: '旧缓存' }, { version: current, body: '当前说明' }],
+      }));
+    }, { app, version });
+    await more.tap();
+    await button('UploadBtn').waitFor();
+    assert.equal(await button('RecheckBtn').isVisible(), false);
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), button('UploadBtn').tap()]);
+    assert.equal(await chooser.element().getAttribute('id'), input);
+    await menu.waitFor({ state: 'hidden' });
+    await button('CheckBtn').tap();
+    await button('RemoteBtn').waitFor();
+    assert.equal(await button('NextVer').innerText(), 'v' + version);
+    await releases.tap();
+    await page.locator('#releaseAvailable').waitFor();
+    assert.equal(await page.locator('#releaseVersion').innerText(), 'v' + version);
+    assert.match(await page.locator('#releaseSize').innerText(), /5\.0 MB/);
+    assert.match(await page.locator('#releaseText').innerText(), /新版说明/);
+    assert.equal(await page.locator('#releaseText img').count(), 0);
+    assert.match(await page.evaluate(app => localStorage.getItem('kd_release_notes_v1_' + app), app), /新版说明/);
+    await page.locator('#releaseSelect').tap();
+    assert.equal(await page.locator('#releaseList button').count(), 2);
+    await page.locator('#releaseList button', { hasText: '当前版本' }).tap();
+    assert.equal(await page.locator('#releaseSize').isVisible(), false);
+    assert.equal(await page.locator('#releaseText').innerText(), '当前说明');
+    await page.locator('#releaseClose').tap();
+    await page.locator('#releaseModal').waitFor({ state: 'hidden' });
+    assert.equal(checks, 1);
+    await more.tap();
+    await button('RecheckBtn').waitFor();
+    await menu.evaluate(el => Promise.allSettled(el.getAnimations().map(a => a.finished)));
+    assert.ok(await menu.evaluate(el => [...el.children].every(b => {
+      const r = b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    })), prefix + ' menu covered');
+    await page.keyboard.press('Escape');
+    assert.equal(await more.getAttribute('aria-expanded'), 'false');
+    await more.tap();
+    await button('RecheckBtn').tap();
+    await button('CheckBtn').waitFor();
+    assert.equal(checks, 2);
+    assert.equal(await button('NextVer').isVisible(), false);
+    assert.equal(await menu.isVisible(), false);
+  }
+});
+
+test('开源阅读运行中仍可查看新版，缺少说明时显示对应空态，本地升级后恢复当前版', async t => {
+  const { page, state } = await openReleases(t);
+  const link = page.locator('[data-releases=legado]');
+  await page.route('**/api/release-notes?app=legado', route => route.fulfill({ json: {
+    ok: true, items: [{ version: '0.6.1', body: '当前版原有说明' }],
+  } }));
+  state.status.legadoRunning = true;
+  await page.evaluate(async () => {
+    await refreshStatus();
+    S.legadoRemote = { hasUpdate: true, latestVersion: '0.7.0', downloadUrl: '/never-download' };
+    renderLegadoRemoteUI();
+  });
+  assert.ok(await page.locator('#upRemoteBtn').isDisabled());
+  await page.locator('#upMoreBtn').tap();
+  assert.ok(await page.locator('#upUploadBtn').isDisabled());
+  await page.keyboard.press('Escape');
+  await link.tap();
+  await page.getByText('暂无此版本的更新日志').waitFor();
+  assert.equal(await page.locator('#releaseVersion').innerText(), 'v0.7.0');
+  assert.ok(await page.locator('#releaseAvailable').isVisible());
+  await page.locator('#releaseSelect').tap();
+  await page.locator('#releaseList button', { hasText: '当前版本' }).tap();
+  assert.equal(await page.locator('#releaseText').innerText(), '当前版原有说明');
+  await page.locator('#releaseClose').tap();
+  await page.locator('#releaseModal').waitFor({ state: 'hidden' });
+  state.status.legadoRunning = false;
+  state.status.legadoVersion = '0.7.0';
+  await page.evaluate(() => refreshStatus());
+  assert.equal(await page.locator('#upNextVer').isVisible(), false);
+  assert.ok(await page.locator('#upCheckBtn').isVisible());
+  await link.tap();
+  await page.locator('#releaseCurrent').waitFor();
+  assert.equal(await page.locator('#releaseVersion').innerText(), 'v0.7.0');
+  assert.equal(await page.locator('#releaseAvailable').isVisible(), false);
 });
 
 test('当前版本没有日志时不冒用新版，未安装时隐藏入口，取回失败可重试', async t => {
@@ -1163,7 +1268,7 @@ test('测试版序号常显，空、短、长日志和版本列表共用固定�
       version: '4.0.' + (10 - i), date: '2026-12-15', body: i === 0 ? '- 书架更新\n'.repeat(120) : '- 修复问题',
     })),
   } }));
-  for (const width of [320, 370, 390, 406, 500]) {
+  for (const width of [320, 360, 370, 380, 390, 406, 410, 440, 500, 600]) {
     await page.setViewportSize({ width, height: 740 });
     await page.evaluate(() => {
       applySelfUpdateResult({ hasUpdate: false, latestVersion: '4.5.0' }, false);
@@ -1180,13 +1285,17 @@ test('测试版序号常显，空、短、长日志和版本列表共用固定�
         const badge = rect('.build-revision');
         const actions = rect('.settings-row-r');
         const controls = [...row.querySelectorAll('button.btn')].map(b => b.getBoundingClientRect()).filter(b => b.width);
-        return row.scrollWidth <= row.clientWidth && controls.length === 2 &&
-          controls.every(b => b.height >= 36) && controls[0].right < controls[1].left &&
-          badge.width > 0 && badge.right < el.getBoundingClientRect().left &&
+        const versions = rect('.release-versions');
+        const link = el.getBoundingClientRect();
+        return row.scrollWidth <= row.clientWidth && row.offsetHeight === 68 && controls.length === 2 &&
+          controls.every(b => b.height >= 36) && controls[0].right === controls[1].left &&
+          badge.width > 0 && versions.right <= actions.left && link.right <= actions.left &&
+          (link.right <= versions.left || link.left >= versions.right || link.top < versions.top) &&
           rect('.settings-label').right < actions.left && rect('.chip').right <= actions.left &&
-          (el.getBoundingClientRect().top >= actions.bottom || el.getBoundingClientRect().right <= actions.left);
+          rect('.release-next').right <= actions.left;
       }), 'version / controls overlap at width ' + width + ', update=' + update);
-      assert.equal(await page.locator('#selfUpdateBox #selfRecheckBtn').isVisible(), update);
+      assert.equal(await page.locator('#selfNextVer').isVisible(), update);
+      assert.equal(await page.locator('#selfRecheckBtn').isVisible(), false);
     }
   }
   await page.setViewportSize({ width: 390, height: 780 });
