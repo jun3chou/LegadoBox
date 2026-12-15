@@ -449,7 +449,10 @@
   }
 
   function bcPumpSampleQueue() {
-    if (!pending.size || !bcVisible() || S.bookcaseSession.overview) return;
+    // Cached palettes are already on the spines. Defer new samples until
+    // the cabinet stops moving so canvas reads and style writes stay off the zoom.
+    if (!pending.size || document.documentElement.classList.contains('bc-switching') ||
+        !bcVisible() || S.bookcaseSession.overview) return;
     while (samples.size < BC_COLOR_CONCURRENCY && pending.size && shelf.sampleBudget > 0) {
       const coverFile = pending.values().next().value;
       pending.delete(coverFile);
@@ -934,7 +937,6 @@
       shelf.covers.get(b.coverFile).add(wrap.querySelector('.bc-spine'));
       if (!bcLoadColorCache()[b.coverFile]) pending.add(b.coverFile);
     });
-    bcPumpSampleQueue();
   }
 
   function bcUnmountRow(row) {
@@ -2667,6 +2669,7 @@
   window.addEventListener('pagehide', bcCancelGesture);
   window.addEventListener('pagehide', bcCancelSamples);
   window.bookcaseSpineById = bookcaseSpineById;
+  window.resumeBookcaseSamples = bcPumpSampleQueue;
   window.suspendBookcase = suspendBookcase;
   window.renderShelfBookcase = renderShelfBookcase;
   window.openBookcaseInspectById = openBookcaseInspectById;

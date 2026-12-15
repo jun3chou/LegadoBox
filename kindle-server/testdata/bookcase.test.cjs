@@ -616,7 +616,10 @@ test('按层加载，离开后停止请求，状态页不取色',async t=>{
   await p.waitForFunction(()=>[...document.querySelectorAll('#shelfGrid img')].every(img=>img.naturalWidth));
   const gridRequests=state.requests.length;
   await p.locator('#bookcaseOpenBtn').tap();
-  await p.waitForTimeout(1100);
+  await p.waitForFunction(()=>document.getAnimations().some(a=>a.animationName==='bc-unfold'));
+  assert.equal(state.requests.length,gridRequests,'进入动画期间不启动封面取色');
+  await p.waitForFunction(()=>!document.documentElement.classList.contains('bc-switching'));
+  await p.waitForTimeout(900);
   const first=state.requests.length-gridRequests;
   const dom=await p.locator('#shelfBookcase *').count();
   console.log({gridRequests,first,dom});
@@ -1564,6 +1567,30 @@ test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复�
   assert.deepEqual(await p.evaluate(()=>getFilteredShelf().map(b=>b.id)),Array.from({length:120},(_,i)=>'b'+i));
 });
 
+test('退出书柜复用未变化的普通书架封面，书籍有更新时刷新卡片',async t=>{
+  const {p}=await box(t,{mode:'grid',covers:true,companion:true});
+  const card=p.locator('#shelfGrid [data-book-id="b0"]');
+  const cover=await card.locator('img').elementHandle();
+  const settle=()=>p.waitForFunction(()=>!document.documentElement.classList.contains('bc-switching'));
+  for (const updated of [false,true]) {
+    await p.locator('#bookcaseOpenBtn').tap();
+    await settle();
+    if (updated) await p.evaluate(()=>{
+      const book=S.shelf.find(b=>b.id==='b0');
+      book.name='更新后的书名';
+      book.progressPct=68;
+      renderShelf();
+    });
+    await p.locator('#bookcaseExitBtn').tap();
+    await settle();
+    if (!updated) assert.ok(await cover.evaluate(el=>el.isConnected && el.complete && !!el.naturalWidth));
+    else {
+      assert.equal(await card.locator('.book-title').textContent(),'更新后的书名');
+      assert.equal(await card.locator('.book-prog i').evaluate(el=>el.style.width),'68%');
+    }
+  }
+});
+
 test('书柜从入口展开并收回，兼容缺少视图过渡接口的浏览器',async t=>{
   const {p}=await box(t,{mode:'grid',companion:true});
   for (const native of [true,false]) {
@@ -1574,11 +1601,20 @@ test('书柜从入口展开并收回，兼容缺少视图过渡接口的浏览�
       const motion=await p.evaluate(()=>{
         const a=document.getAnimations().find(a=>a.animationName==='bc-unfold');
         const style=getComputedStyle(document.documentElement);
-        return [a.effect.getTiming().direction,parseFloat(style.getPropertyValue('--bc-entry-x')),
-          parseFloat(style.getPropertyValue('--bc-entry-y'))];
+        const grid=document.getAnimations().find(anim=>anim.animationName==='bc-grid-depth');
+        return {
+          direction:a.effect.getTiming().direction,
+          origin:['x','y'].map(axis=>parseFloat(style.getPropertyValue('--bc-entry-'+axis))),
+          clips:a.effect.getKeyframes().some(k=>'clipPath' in k),
+          scalesGrid:!!grid?.effect.getKeyframes().some(k=>'transform' in k),
+          buttonTransition:getComputedStyle(document.getElementById('bookcaseOpenBtn')).transitionProperty
+        };
       });
-      assert.equal(motion[0],enter?'normal':'reverse');
-      assert.ok(motion.slice(1).every(value=>value>0 && value<100));
+      assert.equal(motion.direction,enter?'normal':'reverse');
+      assert.ok(motion.origin.every(value=>value>0 && value<100));
+      assert.equal(motion.clips,false);
+      assert.equal(motion.scalesGrid,false);
+      assert.equal(motion.buttonTransition,'none');
       if (native) await shot(p,enter?'entering':'leaving');
       await p.waitForFunction(()=>!document.documentElement.classList.contains('bc-switching') &&
         !document.querySelector('.shell').getAnimations().length);

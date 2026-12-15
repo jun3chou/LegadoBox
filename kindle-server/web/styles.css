@@ -4419,20 +4419,23 @@ html.is-bookcase #view1 { padding: 0; }
   #bookcaseToolbar { transition: opacity .18s, transform .22s var(--ease), visibility 0s .22s; }
   #bookcaseToolbar.is-shown { transition-delay: 0s; }
 }
-/* A single solid cabinet grows out of the toolbar button. The grid stays
-   behind it so the covers never show through the spines during the zoom. */
+/* Keep both snapshots compositable. Animated clipping repaints the full
+   cabinet, and the live toolbar/card transitions compete with the zoom. */
+html.bc-switching #view1 > .stack > .card,
+html.bc-switching #bookcaseOpenBtn,
+html.bc-switching #bookcaseTop,
+html.bc-switching #bookcaseToolbar { transition:none; }
 @keyframes bc-unfold {
   from {
     opacity:0;
-    transform:translate(calc(var(--bc-entry-x, 75%) - 50%),calc(var(--bc-entry-y, 20%) - 50%)) scale(.46);
-    clip-path:inset(calc(50% - 38px) calc(50% - 78px) round 32px);
+    transform:translate(calc(var(--bc-entry-x, 75%) - 50%),calc(var(--bc-entry-y, 20%) - 50%)) scale(.14);
   }
-  9% { opacity:1; }
-  to { opacity:1; transform:none; clip-path:inset(0 round 0); }
+  15% { opacity:1; }
+  to { opacity:1; transform:translate(0,0) scale(1); }
 }
 @keyframes bc-grid-depth {
-  from { opacity:1; transform:none; }
-  to { opacity:.52; transform:scale(.94); }
+  from { opacity:1; }
+  to { opacity:.52; }
 }
 html.bc-switching::view-transition-image-pair(root) { background:#211c19; isolation:isolate; }
 html.bc-switching::view-transition-old(root),

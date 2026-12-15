@@ -3618,6 +3618,7 @@ function transitionBookcase(enter, fromHistory = false, confirmed = false) {
     if (bookcaseTransition !== transition) return;
     bookcaseTransition = null;
     root.classList.remove('bc-switching');
+    if (enter && useBookcaseView()) window.resumeBookcaseSamples?.();
   };
   let transition;
   if (document.startViewTransition) {
@@ -3827,7 +3828,8 @@ function renderShelf() {
   }
   window.suspendBookcase?.();
   if (bookcase) bookcase.style.display = 'none';
-  if (grid) grid.style.display = '';
+  const returningFromBookcase = grid.style.display === 'none';
+  grid.style.display = '';
   grid.classList.remove('is-list');
   grid.classList.toggle('is-multi-mode', !!S.shelfMultiMode);
 
@@ -3864,7 +3866,7 @@ function renderShelf() {
   const selSet = new Set(S.shelfSelectedIds);
 
   S.shelfCols = getShelfGridCols();
-  grid.innerHTML = pageItems.map(b => {
+  const cards = pageItems.map(b => {
     const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
     const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
     const coverHtml = b.hasCover
@@ -3890,6 +3892,19 @@ function renderShelf() {
     </div>`;
   }).join('');
 
+  if (returningFromBookcase) {
+    // Compare in an inert template so unchanged covers stay decoded while
+    // the grid fades back in. Shelf data may have changed behind the cabinet.
+    const template = document.createElement('template');
+    template.innerHTML = cards;
+    const next = template.content.children;
+    if (grid.children.length !== next.length ||
+        Array.from(next).some((card, i) => !card.isEqualNode(grid.children[i]))) {
+      grid.replaceChildren(template.content);
+    }
+  } else {
+    grid.innerHTML = cards;
+  }
   updateShelfBatchBar();
 
   if (!S.shelfMultiMode && S.shelfSelectedId) {
