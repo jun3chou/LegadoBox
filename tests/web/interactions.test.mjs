@@ -118,6 +118,53 @@ test('四个主页面和管理子页可以通过触摸切换和下拉刷新', as
   assert.equal(state.documents, 1);
 });
 
+test('管理页不再加载搜书设置，发现页搜索后仍可管理书源和配置服务', async t => {
+  const { page, state, tab } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.locator('#mgmtPane_settings #webdavSettingRow').waitFor();
+  assert.equal(await page.locator('#view3').getByText(/管理书源|Z-Library|Kmoe/).count(), 0);
+  for (const path of ['/api/sources', '/api/zlib/status', '/api/kmoe/status']) {
+    assert.ok(!state.calls.includes(path), '管理页不应读取 ' + path);
+  }
+
+  await tab(2);
+  const actions = page.locator('#bookSearchActions');
+  const manage = actions.getByRole('button', { name: '管理书源' });
+  await manage.waitFor();
+  const row = await page.locator('#searchEngineSelBtn, #bookSearchActions button').evaluateAll(
+    buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
+  assert.equal(row.length, 3);
+  assert.ok(row.every(r => Math.abs(r.y - row[0].y) < 2 && r.right <= 320));
+  assert.ok(row[0].right <= row[1].left && row[1].right <= row[2].left);
+  await actions.getByRole('button', { name: '链接加书' }).tap();
+  await page.locator('#bookLinkModal button', { hasText: '取消' }).tap();
+  await page.route(origin + '/api/search', route => route.fulfill({
+    json: { ok: true, books: [{ name: '山海经', source: '示例书源', bookUrl: 'local://sample' }] },
+  }));
+  await page.locator('#discoverQueryInput').fill('山海');
+  await page.locator('#discoverSearchGoBtn').tap();
+  const result = page.locator('#bookSearchList .bs-res-title', { hasText: '山海经' });
+  await result.waitFor();
+  await manage.tap();
+  await page.locator('#sourcesManageModal.is-open #srcImportBtn').waitFor();
+  await page.locator('#sourcesManageModal button[title="关闭"]').tap();
+  assert.equal(await page.locator('#discoverQueryInput').inputValue(), '山海');
+  assert.ok(await result.isVisible());
+
+  for (const [engine, label] of [['zlib', 'Z-Library'], ['kmoe', 'Kmoe 漫画']]) {
+    await page.locator('#searchEngineSelBtn').tap();
+    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
+    assert.ok(!await manage.isVisible());
+    const pill = page.locator(`#${engine}QuotaPill`);
+    assert.equal(await pill.locator('svg').count(), 0);
+    await pill.tap();
+    await page.locator(`#${engine}Modal.is-open button[title="关闭"]`).tap();
+    await page.locator(`#${engine}Modal`).waitFor({ state: 'hidden' });
+  }
+});
+
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   await tab(1);
@@ -239,7 +286,8 @@ test('阅读时长趋势按自然周、自然月与自然年渲染并默认高�
 
   // Hover Sunday then mouseleave -> readout must restore to Monday (今日), not Sunday.
   await page.hover('#chartBars .chart-col[data-idx="6"]');
-  await page.dispatchEvent('#chartBars', 'mouseleave');
+  // Move the actual pointer away so re-rendered bars cannot reactivate hover.
+  await page.mouse.move(1, 1);
   const restoredReadout = await page.locator('#chartReadout').textContent();
   assert.match(restoredReadout, /2026-12-14.*今日.*23 分钟/);
 
@@ -288,7 +336,7 @@ test('阅读时长趋势按自然周、自然月与自然年渲染并默认高�
 });
 
 test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async t => {
-  const { page, tab } = await openBox(t);
+  const { page, tab, state, refresh } = await openBox(t);
 
   // 1. 回退入口已移除
   assert.equal(await page.locator('#rollbackRow').count(), 0);
@@ -371,13 +419,11 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   assert.equal(hiddenBefore070.storageHidden, true);
   assert.equal(hiddenBefore070.dictHidden, true);
 
-  await page.evaluate(() => {
-    S.status.legadoVersion = '0.7.0';
-    syncLegadoStorageRow();
-    syncDictSettingRow();
-  });
+  state.status.legadoVersion = '0.7.0';
+  await refresh('刷新成功', '/api/settings/security');
   await page.locator('#legadoStorageRow').waitFor({ state: 'visible' });
   await page.locator('#dictSettingRow').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#dictRowSummary').textContent(), '1 本');
   const orderOk = await page.evaluate(() => {
     const st = document.getElementById('legadoStorageRow');
     const sec = document.getElementById('securityCard');
@@ -413,10 +459,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   assert.equal(await page.locator('#dictPresetsSection').count(), 0);
   assert.equal(await page.locator('#dictRestoreBtn').count(), 0);
   assert.equal(await page.locator('#dictPacksList').count(), 0);
-  await page.evaluate(() => {
-    S.status.legadoVersion = '0.7.0';
-    openDictModal();
-  });
+  await page.locator('#mgmtPane_settings #dictSettingRow').tap();
   await page.locator('#dictModal.is-open').waitFor();
   await page.locator('#dictTabSeg').waitFor({ state: 'visible' });
   await page.locator('#dictInboxSection').waitFor({ state: 'visible' });
@@ -689,3 +732,256 @@ test('Z-Library 详情慢响应不抢走评论，切书取消旧请求，失败�
   await modal.waitFor({ state: 'hidden' });
 });
 
+test('webdav books multi-source browse, drag reorder, masked password, and download', async t => {
+  const mockDavUrl = process.env.BOX_WEBDAV_MOCK_URL;
+  assert.ok(mockDavUrl, 'BOX_WEBDAV_MOCK_URL must be set');
+
+  const context = await browser.newContext({
+    viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true,
+    userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36 LegadoBoxCompanion/1',
+    serviceWorkers: 'block',
+  });
+  const errors = [];
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', err => errors.push(err.message));
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, [], 'uncaught browser errors');
+  });
+
+  await page.route('**/*', async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === '/api/legado/remote-check' || url.pathname === '/api/self-update/check') {
+      return route.fulfill({ json: { ok: true, hasUpdate: false } });
+    }
+    if (url.pathname === '/api/sources' || url.pathname === '/api/search/sources') {
+      return route.fulfill({ json: { ok: true, items: [] } });
+    }
+    return route.continue();
+  });
+
+  await page.goto(origin, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => S.authenticated && S.online);
+
+  // The existing sync configuration is independent of the remote library.
+  await page.locator('#navBar button').nth(3).tap();
+  await page.locator('#mgmtTabSeg button').nth(2).tap();
+  await page.locator('#webdavSettingRow').tap();
+  await page.locator('#webdavModal.is-open').waitFor();
+  assert.equal(await page.locator('#webdavBooksModal').isVisible(), false);
+  await page.locator('#webdavModal button[title="关闭"]').tap();
+  await page.locator('#webdavModal').waitFor({ state: 'hidden' });
+
+  // Switch to Discover -> WebDAV 书库
+  await page.locator('#navBar button').nth(2).tap();
+  await page.locator('#view2.is-active').waitFor();
+  await page.locator('#searchEngineSelBtn').tap();
+  await page.locator('#searchEngineSelMenu .csel-opt', { hasText: 'WebDAV 书库' }).tap();
+  await page.locator('#webdavEmptyBox').waitFor({ state: 'visible' });
+
+  // Open add modal (empty state enters Edit View directly) and save -> closes modal
+  await page.locator('#webdavEmptyBox button').tap();
+  await page.locator('#webdavBooksModal.is-open').waitFor();
+  assert.equal(await page.locator('#wdModalEditView.is-active').count(), 1);
+  assert.equal(await page.locator('#wdSaveBtn').isDisabled(), true, 'save disabled before URL entered');
+
+  await page.locator('#wdNameInput').fill('NAS主库');
+  await page.locator('#wdUrlInput').fill(mockDavUrl + '/nas');
+  await page.locator('#wdUserInput').fill('reader');
+  await page.locator('#wdPassInput').fill('secret123');
+  assert.equal(await page.locator('#wdSaveBtn').isDisabled(), false);
+  await page.locator('#wdSaveBtn').tap();
+  await page.waitForFunction(() => WD.sources.length === 1);
+  await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
+
+  // Reopen via Manage pill -> List View, add second source -> closes modal
+  await page.locator('#webdavManagePill').tap();
+  await page.locator('#webdavBooksModal.is-open').waitFor();
+  await page.locator('#wdModalListView.is-active').waitFor();
+  await page.locator('#wdAddNewBtn').tap();
+  await page.locator('#wdModalEditView.is-active').waitFor();
+
+  await page.locator('#wdNameInput').fill('Alist副库');
+  await page.locator('#wdUrlInput').fill(mockDavUrl + '/alist');
+  await page.locator('#wdUserInput').fill('reader');
+  await page.locator('#wdPassInput').fill('secret123');
+  await page.locator('#wdSaveBtn').tap();
+  await page.waitForFunction(() => WD.sources.length === 2);
+  await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
+
+  // Reopen Manage modal: verify List View has no Save button, delete is trash icon, secondary confirm works
+  await page.locator('#webdavManagePill').tap();
+  await page.locator('#webdavBooksModal.is-open').waitFor();
+  await page.locator('#wdModalListView.is-active').waitFor();
+  assert.equal(await page.locator('#wdSaveBtn').isVisible(), false, 'list view must not show Save button');
+
+  const listCheck = await page.evaluate(() => {
+    const items = Array.from(document.querySelectorAll('#wdSourceList .wd-source-item'));
+    const delBtn = items[0].querySelector('.wd-source-del');
+    return {
+      count: items.length,
+      btnCount: items[0].querySelectorAll('button').length,
+      delAria: delBtn?.getAttribute('aria-label'),
+      hasSvg: !!delBtn?.querySelector('svg'),
+    };
+  });
+  assert.equal(listCheck.count, 2);
+  assert.equal(listCheck.btnCount, 1);
+  assert.equal(listCheck.delAria, '删除');
+  assert.equal(listCheck.hasSvg, true);
+
+  // Tapping trash icon opens confirm modal; canceling preserves both sources
+  await page.locator('#wdSourceList .wd-source-item').first().locator('.wd-source-del').tap();
+  await page.locator('#confirmModal.is-open').waitFor();
+  await page.locator('#confirmModal button', { hasText: '取消' }).tap();
+  await page.waitForFunction(() => !document.querySelector('#confirmModal.is-visible'));
+  assert.equal(await page.locator('#wdSourceList .wd-source-item').count(), 2);
+
+  // Actual touchscreen input on the grip, not mouse emulation over the row.
+  const touchSession = await context.newCDPSession(page);
+  const grip = page.locator('#wdSourceList .wd-grip');
+  const box1 = await grip.nth(0).boundingBox();
+  const box2 = await grip.nth(1).boundingBox();
+  const drag = (type, y) => touchSession.send('Input.dispatchTouchEvent', {
+    type, touchPoints: y ? [{ x: box2.x + box2.width / 2, y }] : [],
+  });
+  const start = box2.y + box2.height / 2;
+  await drag('touchStart', start);
+  for (let step = 1; step <= 6; step++) await drag('touchMove', start + (box1.y + 3 - start) * step / 6);
+  await drag('touchEnd');
+  await page.waitForFunction(() => WD.sources[0]?.name === 'Alist副库' && !WD.savingOrder);
+
+  // Tap NAS主库 to enter Edit View: must NOT auto-focus any input (no keyboard popup)
+  await page.locator('#wdSourceList .wd-source-item', { hasText: 'NAS主库' }).tap();
+  await page.locator('#wdModalEditView.is-active').waitFor();
+  await page.waitForFunction(() => document.getElementById('wdNameInput').value === 'NAS主库');
+  assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), 'INPUT', 'entering edit view must not focus an input');
+  assert.equal(await page.locator('#wdPassInput').inputValue(), '••••••••');
+  assert.equal(await page.locator('#wdSaveBtn').isDisabled(), true, 'save must be disabled when unedited');
+  await page.locator('#wdTestBtn').tap();
+  await page.waitForFunction(() => document.getElementById('wdFormMsg')?.textContent?.includes('连接成功'));
+  await page.locator('#wdModalEditView .ri-collapse-toggle').tap();
+  await page.locator('#wdInsecureSwitch').tap();
+  assert.equal(await page.locator('#wdInsecureSwitch.is-on[aria-checked=true]').count(), 1);
+  assert.equal(await page.locator('#wdFormMsg').isVisible(), false);
+  await page.locator('#wdInsecureSwitch').tap();
+  await page.locator('#wdNameInput').fill('NAS主库2');
+  assert.equal(await page.locator('#wdSaveBtn').isDisabled(), false, 'save enabled after edit');
+  await page.locator('#wdNameInput').fill('NAS主库');
+  assert.equal(await page.locator('#wdSaveBtn').isDisabled(), true, 'save disabled again when reverted');
+
+  // Close modal manually via top-right X
+  await page.locator('#webdavBooksModal .mini-btn[title="关闭"]').tap();
+  await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
+
+  // Switch back to NAS主库 in external selector (which reflects reordered list)
+  await page.locator('#webdavSourceSelBtn').tap();
+  const selOrder = await page.locator('#webdavSourceSelMenu .csel-opt').allTextContents();
+  assert.equal(selOrder[0].trim(), 'Alist副库');
+  await page.locator('#webdavSourceSelMenu .csel-opt', { hasText: 'NAS主库' }).tap();
+  await page.waitForFunction(() => document.getElementById('webdavList')?.textContent?.includes('SlowBook.epub'));
+
+  // Live filter in current directory
+  await page.locator('#discoverQueryInput').fill('Slow');
+  await page.waitForFunction(() => {
+    const txt = document.getElementById('webdavList').textContent;
+    return txt.includes('SlowBook.epub') && !txt.includes('Another.epub');
+  });
+  await page.locator('#discoverQueryClear').tap();
+  await page.waitForFunction(() => document.getElementById('webdavList').textContent.includes('Another.epub'));
+
+  // Start downloading SlowBook.epub: inline row shows progress, top task bar stays HIDDEN while row is visible
+  const slowRow = page.locator('#webdavList .bs-res-row', { hasText: 'SlowBook.epub' });
+  await slowRow.locator('button', { hasText: '下载' }).tap();
+  await page.waitForFunction(() => WD.activeTask && WD.activeTask.state === 'downloading');
+  assert.equal(await page.locator('#webdavActiveTaskBar').isVisible(), false, 'task bar must stay hidden when book row is visible');
+
+  // Navigate into SciFi subfolder where SlowBook is NOT visible -> top task bar MUST appear
+  await page.locator('#webdavList .wd-dir-row', { hasText: 'SciFi' }).tap();
+  await page.waitForFunction(() => document.getElementById('webdavList').textContent.includes('三体.epub'));
+  if (await page.evaluate(() => WD.activeTask && (WD.activeTask.state === 'downloading' || WD.activeTask.state === 'importing'))) {
+    assert.equal(await page.locator('#webdavActiveTaskBar').isVisible(), true, 'task bar must show when active book is not in current view');
+  }
+
+  // Wait for download + auto-import completion
+  await page.waitForFunction(() => WD.activeTask && WD.activeTask.state === 'done', { timeout: 6000 });
+  assert.equal(await page.locator('#webdavActiveTaskBar').isVisible(), false);
+
+  // Return to root via breadcrumb and verify SlowBook shows 已在书架 / 待导入
+  await page.locator('#webdavBreadcrumbs button', { hasText: '根目录' }).tap();
+  await page.waitForFunction(() => document.getElementById('webdavList').textContent.includes('SlowBook.epub'));
+  const doneTag = await page.locator('#webdavList .bs-res-row', { hasText: 'SlowBook.epub' }).locator('.zlib-done-tag').textContent();
+  assert.ok(doneTag === '已在书架' || doneTag === '待导入');
+});
+
+
+test('WebDAV 目录切换、带引号的路径、窄屏书名和书架状态', async t => {
+  const { page, tab, pull } = await openBox(t);
+  const sources = [
+    { id: 'a', name: '家庭共享图书馆与个人电子书收藏', revision: 'one' },
+    { id: 'b', name: '备用书库', revision: 'two' },
+  ];
+  let current = 'a';
+  let loads = 0;
+  let imported = false;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  t.after(() => release());
+  const name = '中国古典文学名著丛书（插图珍藏版）明清小说四大名著全套精装典藏合集 第二册.epub';
+  await page.route('**/api/webdav-books/status', route => route.fulfill({
+    json: { ok: true, configured: true, sources, activeId: current, task: null },
+  }));
+  await page.route('**/api/webdav-books/list?*', async route => {
+    const query = new URL(route.request().url()).searchParams;
+    const id = query.get('id');
+    const path = query.get('path');
+    loads++;
+    if (path === '/slow') await gate;
+    const items = id === 'b' ? [{ type: 'file', path: '/B.txt', name: 'B.txt', ext: 'TXT' }] : [
+      { type: 'dir', name: "O'Reilly", path: "/O'Reilly" },
+      { type: 'dir', name: 'slow', path: '/slow' },
+      { type: 'file', name, path: '/' + name, ext: 'EPUB', pendingImport: !imported, imported },
+    ];
+    await route.fulfill({ json: { ok: true, sourceId: id, revision: query.get('revision'), path, items } });
+  });
+  await page.setViewportSize({ width: 320, height: 640 });
+  await tab(2);
+  await page.evaluate(() => switchSearchEngine('webdav'));
+  const list = page.locator('#webdavList');
+  await list.locator('.wd-book-title').waitFor();
+  assert.equal(await list.locator('.wd-tail').innerText(), '第二册');
+  assert.equal(await list.locator('.zlib-done-tag').innerText(), '待导入');
+  await list.locator('.wd-book-title').tap();
+  assert.equal(await list.locator('.wd-full').innerText(), name);
+  await page.locator('#webdavSourceSelBtn').tap();
+  const box = await page.locator('#webdavSourceSelMenu').boundingBox();
+  assert.ok(box.x >= 0 && box.x + box.width <= 320);
+  await page.locator('#webdavSourceSelBtn').tap();
+  const requested = page.waitForRequest(req => new URL(req.url()).searchParams.get('path') === '/slow');
+  await list.locator('.wd-dir-row', { hasText: 'slow' }).tap();
+  await requested;
+  await list.locator('.wd-dir-row', { hasText: "O'Reilly" }).tap();
+  await page.waitForFunction(() => WD.currentPath === "/O'Reilly" && !WD.loading);
+  release();
+  await page.locator('#webdavBreadcrumbs .is-current').tap();
+  await page.waitForFunction(() => !WD.loading);
+  assert.equal(await page.evaluate(() => WD.currentPath), "/O'Reilly");
+  await page.locator('#wdParent').tap();
+  await page.waitForFunction(() => WD.currentPath === '/' && !WD.loading);
+  const before = loads;
+  imported = true;
+  await pull();
+  await page.waitForFunction(() => document.getElementById('ptrText').textContent === '刷新成功');
+  assert.ok(loads > before);
+  assert.equal(await list.locator('.zlib-done-tag').innerText(), '已在书架');
+  await page.waitForFunction(() => !S.pullRefreshing);
+  current = 'b';
+  await tab(0);
+  await tab(2);
+  await list.locator('.wd-stem', { hasText: 'B' }).waitFor();
+  assert.equal(await list.locator('.wd-dir-row').count(), 0);
+  assert.equal(await page.evaluate(() => WD.items[0].sourceId), 'b');
+});

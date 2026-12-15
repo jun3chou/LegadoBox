@@ -413,9 +413,6 @@ function hydrateUiSnapshot() {
       };
       setSum('dictRowSummary', 'dict');
       setSum('fontsRowSummary', 'fonts');
-      setSum('zlibRowSummary', 'zlib');
-      setSum('kmoeRowSummary', 'kmoe');
-      setSum('sourcesRowSummary', 'sources');
       setSum('readingImportRowSummary', 'readingImport');
       const riChip = document.getElementById('readingImportMatchChip');
       if (riChip && sum.readingImportWarn) {
@@ -661,7 +658,6 @@ function loadTabData(idx) {
   if (idx === 3) {
     setMgmtTab(S.mgmtTab);
     loadWallpapers(); loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig();
-    if (!S.sources.length && !S.sourcesLoading) loadSources(false);
     if (S.mgmtTab !== 'settings') loadSettingsRows(false);
   }
 }
@@ -736,6 +732,7 @@ function switchTab(idx) {
     S.shelfPendingInspect = '';
     exitShelfBookcase({ changingTab: true });
   }
+  if (S.tab === 2 && typeof pauseWebdavBooks === 'function') pauseWebdavBooks();
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
   S.tab = idx;
@@ -5008,12 +5005,6 @@ function updateSourceCountText() {
   if (tabEl) tabEl.textContent = S.sources.length ? `(${en}/${S.sources.length})` : '';
   const el = document.getElementById('srcListCount');
   if (el) el.textContent = S.sources.length ? `(${en}/${S.sources.length})` : '';
-  const rowEl = document.getElementById('sourcesRowSummary');
-  if (rowEl) {
-    const label = S.sources.length ? `${en}/${S.sources.length} 启用` : '未导入';
-    rowEl.textContent = label;
-    saveUiSnapshotSummary('sources', label);
-  }
 }
 
 function openSourcesManageModal() {
@@ -6166,12 +6157,13 @@ function openLegadoStorageModal() {
 async function loadLegadoStorage() {
   try {
     const r = await fetch('/api/legado/storage', { cache: 'no-store' });
-    if (r.status === 401) { showAuthGate(); return; }
+    if (r.status === 401) { showAuthGate(); return false; }
     const d = await r.json().catch(() => null);
-    if (!r.ok || !d || !d.ok) return;
+    if (!r.ok || !d?.ok) return false;
     S.legadoStorage = d;
     renderLegadoStorageModal();
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 function formatBackupTimeLabel(ts) {
@@ -8186,8 +8178,6 @@ function loadSettingsRows(includeReadingImport) {
   if (typeof loadNativeDict === 'function' && isLegadoVersion070Plus()) tasks.push(loadNativeDict(false));
   if (isLegadoVersion070Plus()) tasks.push(loadLegadoStorage());
   if (includeReadingImport && typeof loadReadingImportStatus === 'function') tasks.push(loadReadingImportStatus(false));
-  if (typeof loadZlibStatus === 'function') tasks.push(loadZlibStatus(false));
-  if (typeof loadKmoeStatus === 'function') tasks.push(loadKmoeStatus(false));
   return tasks;
 }
 
@@ -8315,7 +8305,12 @@ function openMgmtTab(name) {
       if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') tasks.push(loadAllNotesHub(true));
       return tasks;
     }
-    if (S.tab === 2) return [loadSources(false)];
+    if (S.tab === 2) {
+      if (typeof ZL !== 'undefined' && ZL.engine === 'webdav' && typeof loadWebdavStatus === 'function') {
+        return [loadWebdavStatus(true)];
+      }
+      return [loadSources(false)];
+    }
     if (S.mgmtTab === 'files') return [loadFilesDir(S.filesPath || '', true)];
     if (S.mgmtTab === 'wallpaper') return [loadWallpapers()];
     return [loadSecuritySettings(), loadSyncPanel(), loadWebdavConfig(), ...loadSettingsRows(true)];

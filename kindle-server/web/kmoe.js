@@ -124,16 +124,11 @@ function renderKmoeQuotaBadges() {
   const pill = document.getElementById('kmoeQuotaPill');
   const pillText = document.getElementById('kmoeQuotaPillText');
   if (pill) {
+    pill.setAttribute('aria-label', `配置 Kmoe 漫画，${text}`);
     pill.classList.toggle('is-ready', KM.configured);
     pill.classList.toggle('is-exhausted', isKmoeQuotaExhausted());
   }
   if (pillText) pillText.textContent = text;
-
-  const rowSum = document.getElementById('kmoeRowSummary');
-  if (rowSum) {
-    rowSum.textContent = text;
-    if (typeof window.saveUiSnapshotSummary === 'function') window.saveUiSnapshotSummary('kmoe', text);
-  }
 }
 
 function renderKmoeEntryState(forceRender) {

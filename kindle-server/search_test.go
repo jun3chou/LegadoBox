@@ -431,7 +431,7 @@ func TestBookSearchAssetsAndUIWiring(t *testing.T) {
 	if versionedPath == "" {
 		t.Fatalf("index.html missing 12-hex-char versioned /assets/book-search.js URL")
 	}
-	for _, marker := range []string{`id="searchEngineSel"`, `id="unifiedSearchBar"`, `id="sourcesSearchPane"`, `id="sourcesSettingRow"`, `id="sourcesManageModal"`, `class="csel discover-engine-sel align-left"`, `id="bookSearchDetailModal"`} {
+	for _, marker := range []string{`id="searchEngineSel"`, `id="unifiedSearchBar"`, `id="sourcesSearchPane"`, `id="bsManageSourcesBtn"`, `id="sourcesManageModal"`, `class="csel discover-engine-sel align-left"`, `id="bookSearchDetailModal"`} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index.html missing %s", marker)
 		}
