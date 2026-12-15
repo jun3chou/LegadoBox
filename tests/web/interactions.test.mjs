@@ -1053,7 +1053,7 @@ test('升级后保留日志，长内容独立滚动，切换版本可恢复原�
         const a = row.querySelector('.settings-row-r').getBoundingClientRect();
         const chip = row.querySelector('.chip').getBoundingClientRect();
         return row.scrollWidth <= row.clientWidth && a.right <= r.right && l.width > 0 &&
-          (l.bottom <= a.top || (l.right <= a.left && chip.right <= a.left));
+          chip.right <= a.left && (l.top >= a.bottom || l.right <= a.left);
       });
     });
     assert.ok(fits, 'update controls overlap at ' + width);
@@ -1137,4 +1137,88 @@ test('当前版本没有日志时不冒用新版，未安装时隐藏入口，�
   state.status.legadoVersion = '';
   await page.evaluate(() => refreshStatus());
   assert.equal(await link.isVisible(), false);
+});
+
+test('测试版序号常显，空、短、长日志和版本列表共用固定空间，切换与关闭动画完整', async t => {
+  const { page, state, tab } = await openBox(t);
+  const version = '4.5.0-release-notes-r151-20261215';
+  state.status.version = version;
+  await page.reload();
+  await page.waitForFunction(v => S.status?.version === v, version);
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  const link = page.locator('[data-releases=box]');
+  const selector = page.locator('#releaseSelect');
+  const modal = page.locator('#releaseModal');
+  const body = page.locator('#releaseBody');
+  const options = page.locator('#releaseList button');
+  const settle = () => modal.evaluate(el => Promise.allSettled(
+    el.getAnimations({ subtree: true }).map(a => a.finished)));
+  const geometry = () => page.evaluate(() => ['releaseSelect', 'releaseClose', 'releaseBody'].map(id => {
+    const { x, y, width, height } = document.getElementById(id).getBoundingClientRect();
+    return [x, y, width, height];
+  }));
+  await page.route('**/api/release-notes?app=box', route => route.fulfill({ json: {
+    ok: true, items: Array.from({ length: 10 }, (_, i) => ({
+      version: '4.0.' + (10 - i), date: '2026-12-15', body: i === 0 ? '- 书架更新\n'.repeat(120) : '- 修复问题',
+    })),
+  } }));
+  for (const width of [320, 370, 390, 406, 500]) {
+    await page.setViewportSize({ width, height: 740 });
+    await page.evaluate(() => {
+      applySelfUpdateResult({ hasUpdate: false, latestVersion: '4.5.0' }, false);
+    });
+    assert.equal(await page.locator('#selfCurVer').textContent(), 'v' + version);
+    assert.equal(await page.locator('#selfCurVer .build-revision').innerText(), 'r151');
+    for (const update of [false, true]) {
+      if (update) await page.evaluate(() => applySelfUpdateResult({
+        hasUpdate: true, latestVersion: '5.0.0', downloadUrl: '/never', assetSize: 5000000,
+      }, false));
+      assert.ok(await link.evaluate(el => {
+        const row = el.closest('.release-row');
+        const rect = sel => row.querySelector(sel).getBoundingClientRect();
+        const badge = rect('.build-revision');
+        const actions = rect('.settings-row-r');
+        const controls = [...row.querySelectorAll('button.btn')].map(b => b.getBoundingClientRect()).filter(b => b.width);
+        return row.scrollWidth <= row.clientWidth && controls.length === 2 &&
+          controls.every(b => b.height >= 36) && controls[0].right < controls[1].left &&
+          badge.width > 0 && badge.right < el.getBoundingClientRect().left &&
+          rect('.settings-label').right < actions.left && rect('.chip').right <= actions.left &&
+          (el.getBoundingClientRect().top >= actions.bottom || el.getBoundingClientRect().right <= actions.left);
+      }), 'version / controls overlap at width ' + width + ', update=' + update);
+      assert.equal(await page.locator('#selfUpdateBox #selfRecheckBtn').isVisible(), update);
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.evaluate(() => applySelfUpdateResult({ hasUpdate: false, latestVersion: '4.5.0' }, false));
+  await link.tap();
+  await page.waitForFunction(() => document.querySelectorAll('#releaseList button').length === 10);
+  await settle();
+  assert.match(await selector.innerText(), /r151/);
+  assert.ok((await body.innerText()).includes(version));
+  const expected = await geometry();
+  assert.ok(expected[2][3] > 500);
+  for (const [index, long] of [[1, true], [2, false]]) {
+    await selector.tap();
+    await settle();
+    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 500));
+    assert.match(await options.first().innerText(), /r151/);
+    await options.nth(index).tap();
+    assert.ok(await body.evaluate(el => el.getAnimations().some(a =>
+      a.effect.getKeyframes().some(frame => frame.transform?.includes('translateX')))), 'animated change');
+    await settle();
+    assert.deepEqual(await geometry(), expected);
+    assert.equal(await body.evaluate(el => el.scrollHeight > el.clientHeight), long);
+  }
+  await modal.evaluate(el => {
+    window.sheetExit = [];
+    for (const name of ['transitionstart', 'transitionend', 'transitioncancel']) {
+      el.addEventListener(name, e => {
+        if (e.target.matches('.release-sheet') && e.propertyName === 'transform') window.sheetExit.push(name);
+      });
+    }
+  });
+  await page.locator('#releaseClose').tap();
+  await modal.waitFor({ state: 'hidden' });
+  assert.deepEqual(await page.evaluate(() => window.sheetExit), ['transitionstart', 'transitionend']);
 });

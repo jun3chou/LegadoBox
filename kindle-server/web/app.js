@@ -1114,6 +1114,26 @@ function isLegadoLocked() {
 function isLegadoInstalled() {
   return !!(S.status && String(S.status.legadoVersion || '').trim());
 }
+// Keep the revision visible even when a narrow screen hides the branch and date.
+function splitTestVersion(version) {
+  return version.match(/^(\d+(?:\.\d+){1,3})(-.*?\b)(r\d+)\b(.*)$/i);
+}
+function renderSettingsVersion(id, version) {
+  const el = document.getElementById(id);
+  const value = String(version || '').trim().replace(/^v/i, '');
+  const full = value ? 'v' + value : '未安装';
+  if (el.textContent === full) return;
+  el.classList.toggle('is-missing', !value);
+  const parts = splitTestVersion(value);
+  el.title = full;
+  if (!parts) {
+    el.textContent = full;
+    return;
+  }
+  const [, base, branch, revision, date] = parts;
+  el.innerHTML = 'v' + esc(base) + '<span class="build-detail">' + esc(branch) + '</span>' +
+    '<strong class="build-revision">' + esc(revision) + '</strong><span class="build-detail">' + esc(date) + '</span>';
+}
 function syncRunningLockUI(running) {
   const retryBtn = document.getElementById('retryImportBtn');
   if (retryBtn) {
@@ -2566,10 +2586,8 @@ function applyStatusData(d, isSnapshot) {
     document.getElementById('chipUptime').textContent = '已运行 ' + fmtUptime(d.uptimeSec);
 
     // Management tab versions
-    if (d.version) document.getElementById('selfCurVer').textContent = 'v' + d.version.replace(/^v/i, '');
-    const upCurVerEl = document.getElementById('upCurVer');
-    upCurVerEl.textContent = d.legadoVersion ? ('v' + d.legadoVersion.replace(/^v/i, '')) : '未安装';
-    upCurVerEl.classList.toggle('is-missing', !d.legadoVersion);
+    if (d.version) renderSettingsVersion('selfCurVer', d.version);
+    renderSettingsVersion('upCurVer', d.legadoVersion);
     syncLegadoMissingNotice(d);
     if (typeof renderLegadoRemoteUI === 'function') renderLegadoRemoteUI();
     const frs = document.getElementById('fontsRowSummary');

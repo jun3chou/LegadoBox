@@ -3291,37 +3291,66 @@
   .settings-sub-area .sec-pin-panel.is-open { margin: 0 16px 12px; }
 
   /* Release history. Keep log links available even when updating is locked. */
-  .release-row .settings-ver-tag { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .release-row {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center; gap: 6px 9px; padding: 10px 14px 12px;
+  }
+  .release-row .settings-row-l, .release-row .settings-title-stack { display: contents; }
+  .release-row .settings-ic { grid-area: 1 / 1; }
+  .release-row .settings-meta-line:first-child { grid-area: 1 / 2; }
+  .release-row .settings-meta-line:last-child { grid-area: 2 / 2 / 3 / -1; gap: 10px; }
+  .release-row .settings-ver-tag { min-width: 0; overflow-wrap: anywhere; line-height: 1.5; }
+  .build-revision { color: var(--ink); font-weight: 700; }
+  @media (max-width: 499px) {
+    .release-row .build-detail { display: none; }
+    .release-row .build-revision {
+      margin-left: 5px; padding: 1px 5px; border-radius: 5px;
+      background: var(--pill-bg); font-size: 12px; white-space: nowrap;
+    }
+  }
   .release-link {
     display: inline-flex; align-items: center; flex-shrink: 0; padding: 6px 0; margin: -6px 0;
     background: none; border: 0; color: var(--info); font-size: 12px; font-weight: 550; cursor: pointer;
   }
   #upCurVer.is-missing + .release-link, #releaseModal [hidden] { display: none; }
-  .release-row .settings-row-r { max-width: none; gap: 6px; }
-  .release-row .btn-xs { gap: 4px; padding-inline: 7px; }
-  @media (max-width: 430px) {
-    .release-row { gap: 6px; padding-inline: 11px; }
-    .release-row .settings-row-l { gap: 7px; }
+  .release-row .settings-row-r { grid-area: 1 / 3; max-width: none; gap: 6px; }
+  .release-row .btn-xs {
+    gap: 5px; min-height: 36px; min-width: 86px; padding: 6px 8px;
+    font-size: 12.5px; border: 1px solid transparent; border-radius: 10px;
+  }
+  .release-row .btn-soft { color: var(--ink); background: var(--pill-bg); }
+  .release-row .btn-soft:is(#selfCheckBtn, #upCheckBtn) { color: var(--info); background: var(--info-soft); }
+  .release-row .btn:not(.btn-soft) { color: var(--accent-fg); background: var(--accent); }
+  .self-up-head .self-up-meta { margin-left: auto; }
+  .self-up-head .mini-btn { flex-shrink: 0; width: 32px; height: 32px; }
+  .self-up-head .self-up-title { overflow-wrap: anywhere; }
+  @media (max-width: 405px) {
+    .release-row { gap: 6px 7px; padding-inline: 11px; }
+    .release-row .btn-xs { min-width: 73px; padding-inline: 7px; }
     .release-row .btn-xs svg { display: none; }
   }
-  @media (max-width: 389px) {
+  @media (max-width: 369px) {
+    .release-row { grid-template-columns: 0 minmax(0, 1fr) auto; column-gap: 0; }
     .release-row .settings-ic { display: none; }
+    .release-row .btn-xs { font-size: 12px; min-width: 65px; padding-inline: 5px; }
     .release-row .settings-row-r { gap: 4px; }
-    .release-row .btn-xs { padding-inline: 5px; }
-  }
-  @media (max-width: 349px) {
-    .release-row { flex-wrap: wrap; }
-    .release-row .settings-row-l { flex-basis: 100%; }
-    .release-row .settings-ic { display: grid; }
-    .release-row .settings-row-r { margin-left: 35px; }
+    .release-row .settings-ver-tag { font-size: 12px; }
   }
 
-  #releaseModal { align-items: flex-end; padding: 0; }
-  .release-sheet {
-    max-width: 520px; max-height: 88%; display: flex; flex-direction: column; overflow: hidden;
-    padding: 0 0 var(--safe-bottom); border: 0; border-radius: 22px 22px 0 0; text-align: left;
-    transform: translateY(32px);
+  /* Keep the same controls under the thumb, including for empty test builds.
+     Finish the slide before closeModal removes is-visible at 250ms. */
+  #releaseModal {
+    align-items: flex-end; padding: 0;
+    transition: opacity 200ms ease-in;
   }
+  #releaseModal.is-open { transition-timing-function: ease-out; }
+  .release-sheet {
+    max-width: 520px; height: 88%; max-height: 840px; display: flex; flex-direction: column; overflow: hidden;
+    padding: 0 0 var(--safe-bottom); border: 0; border-radius: 22px 22px 0 0; text-align: left;
+    transform: translateY(96px); opacity: 1;
+    transition: transform 200ms cubic-bezier(.4, 0, .85, .6);
+  }
+  #releaseModal.is-open .release-sheet { transition-timing-function: var(--ease); }
   .release-header { flex: none; padding: 10px 20px 14px; }
   .release-header::before {
     content: ""; display: block; margin: 0 auto 10px; width: 34px; height: 4px;
@@ -3335,7 +3364,12 @@
     display: flex; align-items: center; gap: 7px; border: none; background: var(--card);
     font-size: 15px; font-weight: 650; color: var(--ink); cursor: pointer;
   }
-  #releaseSelect { min-width: 0; padding: 7px 10px; background: var(--pill-bg); border-radius: 9px; }
+  #releaseSelect {
+    width: 132px; min-width: 0; min-height: 38px; padding: 7px 10px;
+    justify-content: space-between; background: var(--pill-bg); border-radius: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  #releaseSelect svg { transition: transform 160ms var(--ease); }
   #releaseSelect:disabled { cursor: default; }
   #releaseSelect:disabled svg { display: none; }
   #releaseSelect[aria-expanded="true"] svg { transform: rotate(180deg); }
@@ -3344,12 +3378,12 @@
   .release-sheet .chip { flex-shrink: 0; }
   .release-track { flex: none; height: 2px; background: var(--border); }
   #releaseProgress { height: 100%; background: var(--info); transform-origin: left; transform: scaleX(0); }
-  .release-pane { position: relative; display: flex; flex-direction: column; min-height: 0; }
+  .release-pane { position: relative; flex: 1; display: flex; overflow: hidden; flex-direction: column; min-height: 0; }
   #releaseBody, #releaseList { overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
-  #releaseBody { padding: 20px; min-height: 0; scroll-padding: 12px; }
+  #releaseBody { flex: 1; padding: 20px; min-height: 0; scroll-padding: 12px; }
   #releaseBody[inert] { overflow: hidden; }
   #releaseBody:focus-visible { outline-offset: -3px; }
-  #releaseText { min-height: min(124px, 30vh); font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; color: var(--ink); }
+  #releaseText { font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; color: var(--ink); }
   #releaseText > * + * { margin-top: 11px; }
   #releaseText .rn-h { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 650; }
   #releaseText .rn-h svg {
@@ -3368,10 +3402,34 @@
   #releaseText .release-message { font-size: 13px; color: var(--muted); }
   #releaseRetry { margin-top: 12px; }
   #releaseTop { padding: 12px; margin: 12px auto 0; font-size: 13px; font-weight: 500; color: var(--muted); }
-  #releaseMenu { position: absolute; inset: 0; background: var(--backdrop); }
+  #releaseMenu {
+    position: absolute; inset: 0; background: var(--backdrop);
+    transition: opacity 150ms ease, visibility 150ms;
+  }
+  #releaseMenu[aria-hidden="true"] { opacity: 0; visibility: hidden; pointer-events: none; }
+  #releaseMenu[aria-hidden="true"] #releaseList { transform: translateY(-10px); }
+  #releaseMenu #releaseList { transition: transform 150ms var(--ease); }
   #releaseList { max-height: 100%; border-radius: 0 0 16px 16px; background: var(--card); }
   #releaseList button { width: 100%; min-height: 52px; padding: 8px 20px; border-bottom: 1px solid var(--border); }
   #releaseList button[aria-current="true"] { color: var(--info); background: var(--info-soft); }
+  @media (max-width: 360px) {
+    .release-header { padding-inline: 14px; }
+    .release-line { gap: 6px; }
+    #releaseSelect { width: 124px; font-size: 14px; }
+    #releaseList button { padding-inline: 14px; }
+    .release-sheet time { font-size: 12px; }
+  }
+  @media (max-height: 480px) {
+    .release-sheet { height: 96%; }
+    .release-header { padding-block: 8px; }
+    .release-header::before { display: none; }
+    .release-line + .release-line { margin-top: 5px; }
+    #releaseList button { min-height: 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #releaseModal, #releaseModal .release-sheet, #releaseSelect svg,
+    #releaseMenu, #releaseMenu #releaseList { transition: none; }
+  }
   @media (min-width: 600px) {
     #releaseModal { align-items: center; }
     .release-sheet { border-radius: 22px; padding-bottom: 0; }

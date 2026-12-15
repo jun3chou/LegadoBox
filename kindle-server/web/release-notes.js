@@ -10,6 +10,11 @@
   const retry = byId('releaseRetry');
   const top = byId('releaseTop');
   const versionOf = value => String(value || '').trim().replace(/^v/i, '');
+  function versionLabel(version) {
+    const build = splitTestVersion(version);
+    return build ? 'v' + build[1] + ' · ' + build[3] : 'v' + version;
+  }
+  const menuOpen = () => select.getAttribute('aria-expanded') === 'true';
   let session = null;
 
   function updateProgress() {
@@ -26,13 +31,20 @@
 
   function showMenu(visible) {
     if (visible) session.positions.set(session.selected, body.scrollTop);
-    menu.hidden = !visible;
+    menu.setAttribute('aria-hidden', String(!visible));
+    menu.inert = !visible;
     body.inert = visible;
     select.setAttribute('aria-expanded', String(visible));
     if (visible) {
       const active = list.querySelector('[aria-current="true"]');
       active?.focus({ preventScroll: true });
-      if (active) list.scrollTop = active.offsetTop - list.offsetTop;
+      // Preserve the list position when reopening it to pick a nearby version.
+      if (active) {
+        const y = active.offsetTop - list.offsetTop;
+        if (y < list.scrollTop || y + active.offsetHeight > list.scrollTop + list.clientHeight) {
+          list.scrollTop = y - (list.clientHeight - active.offsetHeight) / 2;
+        }
+      }
     } else {
       if (session) body.scrollTop = session.positions.get(session.selected) || 0;
       select.focus({ preventScroll: true });
@@ -64,19 +76,22 @@
 
   function showVersion(version) {
     const { items, current, positions } = session;
+    const previous = session.selected;
     session.selected = version;
     const entry = items.find(row => row.version === version);
-    byId('releaseVersion').textContent = 'v' + version;
+    byId('releaseVersion').textContent = versionLabel(version);
+    select.title = 'v' + version;
     byId('releaseCurrent').hidden = version !== current;
     byId('releaseDate').textContent = entry.date || '';
     select.disabled = items.length <= 1;
     select.setAttribute('aria-label', '切换版本，当前查看 v' + version);
+    const listOffset = list.scrollTop;
     list.replaceChildren();
     for (const row of items) {
       const option = document.createElement('button');
       option.type = 'button';
       option.setAttribute('aria-current', String(row === entry));
-      option.innerHTML = '<span class="release-version">v' + esc(row.version) + '</span>' +
+      option.innerHTML = '<span class="release-version">' + esc(versionLabel(row.version)) + '</span>' +
         (row.version === current ? '<span class="chip ok sm">当前版本</span>' : '') +
         '<time>' + esc(row.date || '') + '</time>' + (row === entry ? '✓' : '');
       option.onclick = () => {
@@ -86,6 +101,7 @@
       list.append(option);
     }
 
+    list.scrollTop = listOffset;
     renderNotes(entry.body);
     if (!text.childElementCount) {
       const message = document.createElement('div');
@@ -93,10 +109,24 @@
       message.textContent = session.message || '暂无此版本的更新日志';
       text.append(message);
     }
+    if (versionLabel(version) !== 'v' + version) {
+      const full = document.createElement('div');
+      full.className = 'release-message';
+      full.textContent = 'v' + version;
+      text.prepend(full);
+    }
     retry.hidden = !session.failed || version !== current;
     layout();
     body.scrollTop = positions.get(version) || 0;
     updateProgress();
+    if (previous && previous !== version && body.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const direction = items.findIndex(row => row.version === previous) < items.indexOf(entry) ? 1 : -1;
+      session.motion?.cancel();
+      session.motion = body.animate([
+        { opacity: 0, transform: 'translateX(' + (direction * 16) + 'px)' },
+        { opacity: 1, transform: 'translateX(0)' },
+      ], { duration: 220, easing: 'cubic-bezier(.22, 1, .36, 1)' });
+    }
   }
 
   function readCache(key) {
@@ -164,9 +194,9 @@
     } finally {
       clearTimeout(timeout);
     }
-    if (menu.hidden) view.positions.set(view.selected, body.scrollTop);
+    if (!menuOpen()) view.positions.set(view.selected, body.scrollTop);
     showVersion(view.items.some(row => row.version === view.selected) ? view.selected : current);
-    if (!menu.hidden) showMenu(true);
+    if (menuOpen()) showMenu(true);
   }
 
   function open(trigger) {
@@ -175,6 +205,7 @@
     if (!current || session) return;
     session = { trigger, app, current, positions: new Map() };
     byId('releaseTitle').textContent = (app === 'box' ? 'LegadoBox' : '开源阅读') + ' 更新日志';
+    list.scrollTop = 0;
     openModal(modal.id);
     load(false);
     byId('releaseClose').focus({ preventScroll: true });
@@ -183,9 +214,10 @@
   function close() {
     if (!session) return;
     const { trigger, controller } = session;
+    session.motion?.cancel();
     session = null;
     controller?.abort();
-    showMenu(false);
+    if (menuOpen()) showMenu(false);
     closeModal(modal.id);
     trigger.focus({ preventScroll: true });
   }
@@ -194,7 +226,7 @@
   byId('releaseClose').onclick = close;
   modal.onclick = event => { if (event.target === modal) close(); };
   menu.onclick = event => { if (event.target === menu) showMenu(false); };
-  select.onclick = () => showMenu(menu.hidden);
+  select.onclick = () => showMenu(!menuOpen());
   retry.onclick = () => load(true);
   top.onclick = () => body.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   body.addEventListener('scroll', updateProgress, { passive: true });
@@ -202,7 +234,7 @@
   modal.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.stopPropagation();
-      if (menu.hidden) close();
+      if (!menuOpen()) close();
       else showMenu(false);
     } else if (event.key === 'Tab') {
       const targets = [...modal.querySelectorAll('button:not(:disabled), [tabindex="0"]')]

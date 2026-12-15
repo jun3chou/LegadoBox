@@ -1147,9 +1147,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                       <span>检查更新</span>
                     </button>
-                    <button class="mini-btn" id="upRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkLegadoRemoteUpdate(true)">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                    </button>
                     <button class="btn btn-xs" id="upRemoteBtn" type="button" style="display:none" onclick="runRemoteLegadoUpdate()">
                       <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                       <span>立即更新</span>
@@ -1176,6 +1173,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <div class="self-up-head">
                       <span class="self-up-title" id="legadoRemoteTitle">-</span>
                       <span class="self-up-meta" id="legadoRemoteMeta" style="display:none"></span>
+                      <button class="mini-btn" id="upRecheckBtn" type="button" title="重新检查更新" aria-label="重新检查更新" style="display:none" onclick="checkLegadoRemoteUpdate(true)">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                      </button>
                     </div>
                     <div class="self-up-notes" id="legadoRemoteNotes" style="display:none"></div>
                   </div>
@@ -1204,9 +1204,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                       <span>检查更新</span>
                     </button>
-                    <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
-                      <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                    </button>
                     <button class="btn btn-xs" id="selfRemoteBtn" type="button" style="display:none" onclick="runRemoteSelfUpdate()">
                       <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                       <span>立即更新</span>
@@ -1223,6 +1220,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <div class="self-up-head">
                       <span class="self-up-title" id="selfUpTitle">-</span>
                       <span class="self-up-meta" id="selfUpMeta" style="display:none"></span>
+                      <button class="mini-btn" id="selfRecheckBtn" type="button" title="重新检查更新" aria-label="重新检查更新" style="display:none" onclick="checkSelfUpdate()">
+                        <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                      </button>
                     </div>
                     <div class="self-up-notes" id="selfUpNotes" style="display:none"></div>
                   </div>
@@ -1330,7 +1330,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 4h14M12 20V8m-6 6 6-6 6 6"/></svg>回到顶部
         </button>
       </div>
-      <div id="releaseMenu" hidden><div id="releaseList" role="group" aria-label="选择版本"></div></div>
+      <div id="releaseMenu" aria-hidden="true" inert><div id="releaseList" role="group" aria-label="选择版本"></div></div>
     </div>
   </section>
 </div>
