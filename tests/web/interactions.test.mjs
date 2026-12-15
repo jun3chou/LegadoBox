@@ -1010,3 +1010,131 @@ test('WebDAV 目录切换、带引号的路径、窄屏书名和书架状态', a
   assert.equal(await list.locator('.wd-dir-row').count(), 0);
   assert.equal(await page.evaluate(() => WD.items[0].sourceId), 'b');
 });
+
+async function openReleases(t) {
+  const box = await openBox(t);
+  const { page, tab } = box;
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.locator('.release-link[data-releases=box]').waitFor();
+  return box;
+}
+
+test('升级后保留日志，长内容独立滚动，切换版本可恢复原位置并离线回看', async t => {
+  const { page, state } = await openReleases(t);
+  const link = page.locator('[data-releases=legado]');
+  const content = page.locator('#releaseBody');
+  const notes = page.locator('#releaseText');
+  const picker = page.locator('#releaseSelect');
+  const modal = page.locator('#releaseModal');
+  const close = async () => {
+    await page.locator('#releaseClose').tap();
+    await modal.waitFor({ state: 'hidden' });
+  };
+  let reads = 0;
+  await page.route('**/api/release-notes?app=legado', route => {
+    reads++;
+    const long = '# Kindle-Legado 0.6.1 更新说明\n## 书架与云端\n' +
+      '- **同步** <img src=x> 书架内容\n'.repeat(90) + '最后一条' + 'x'.repeat(180);
+    return route.fulfill({ json: { ok: true, items: [
+      { version: '0.7.0', date: '2026-12-15', body: '新版说明' },
+      { version: '0.6.1', date: '2026-12-13', body: long },
+      { version: '0.5.0', body: '历史说明' },
+    ] } });
+  });
+  assert.ok(!state.calls.includes('/api/release-notes'));
+  for (const width of [320, 350, 360, 375, 390, 412, 432, 600]) {
+    await page.setViewportSize({ width, height: 740 });
+    const fits = await page.evaluate(() => {
+      for (const id of ['upLatestChip', 'selfUpLatestChip']) document.getElementById(id).style.display = 'inline-flex';
+      return [...document.querySelectorAll('.release-row')].every(row => {
+        const r = row.getBoundingClientRect();
+        const l = row.querySelector('.release-link').getBoundingClientRect();
+        const a = row.querySelector('.settings-row-r').getBoundingClientRect();
+        const chip = row.querySelector('.chip').getBoundingClientRect();
+        return row.scrollWidth <= row.clientWidth && a.right <= r.right && l.width > 0 &&
+          (l.bottom <= a.top || (l.right <= a.left && chip.right <= a.left));
+      });
+    });
+    assert.ok(fits, 'update controls overlap at ' + width);
+  }
+  await page.setViewportSize({ width: 360, height: 720 });
+  await link.tap();
+  await notes.locator('.rn-h').waitFor();
+  assert.equal(await notes.locator('.rn-h').count(), 1);
+  assert.equal(await notes.locator('img').count(), 0);
+  assert.equal(await page.locator('#releaseVersion').textContent(), 'v0.6.1');
+  assert.ok(await page.locator('#releaseCurrent').isVisible());
+  assert.ok(await content.evaluate(el => el.scrollWidth === el.clientWidth && el.scrollHeight > el.clientHeight * 3));
+  await modal.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)));
+  const before = await picker.boundingBox();
+  const input = await page.context().newCDPSession(page);
+  const touch = (type, y) => input.send('Input.dispatchTouchEvent', {
+    type, touchPoints: y ? [{ x: 150, y }] : [],
+  });
+  await touch('touchStart', 600);
+  for (const y of [560, 505, 450, 400, 350]) await touch('touchMove', y);
+  await touch('touchEnd');
+  await page.waitForFunction(() => document.getElementById('releaseBody').scrollTop > 50);
+  // Capture the position at the tap, before any trailing compositor scroll event.
+  await picker.evaluate(el => el.addEventListener('click', () => {
+    window.positionAtTap = document.getElementById('releaseBody').scrollTop;
+  }, { capture: true, once: true }));
+  await picker.tap();
+  const position = await page.evaluate(() => window.positionAtTap);
+  assert.ok(position > 50);
+  assert.equal((await picker.boundingBox()).y, before.y);
+  await page.locator('#releaseList button', { hasText: 'v0.5.0' }).tap();
+  assert.equal(await notes.innerText(), '历史说明');
+  assert.equal(await page.locator('#releaseCurrent').isVisible(), false);
+  assert.equal(await page.locator('#releaseTop').isVisible(), false);
+  await picker.tap();
+  await page.locator('#releaseList button', { hasText: 'v0.6.1' }).tap();
+  assert.equal(await content.evaluate(el => el.scrollTop), position);
+  await page.locator('#releaseTop').tap();
+  await page.waitForFunction(() => document.getElementById('releaseBody').scrollTop === 0);
+  await close();
+  await page.reload();
+  await page.waitForFunction(() => S.authenticated && S.online && S.status?.legadoVersion);
+  await page.locator('#navBar button').nth(3).tap();
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.evaluate(() => document.documentElement.classList.add('is-offline'));
+  await link.tap();
+  await notes.locator('.rn-h').waitFor();
+  assert.equal(reads, 1);
+  await close();
+  await page.evaluate(() => document.documentElement.classList.remove('is-offline'));
+  await page.evaluate(() => applySelfUpdateResult({
+    hasUpdate: true, latestVersion: '99.0.0', downloadUrl: '/never-download', releaseNotes: '待升级版本说明',
+  }, false));
+  await page.locator('[data-releases=box]').tap();
+  await page.waitForFunction(() => document.querySelectorAll('#releaseList button').length === 10);
+  assert.equal(await page.locator('#releaseVersion').textContent(), 'v' + await page.evaluate(() => S.status.version));
+  assert.ok(await notes.locator('.rn-h, strong').count() > 0);
+  assert.ok(!(await notes.innerText()).includes('待升级版本说明'));
+  await close();
+  assert.equal(await page.locator('#selfUpNotes').innerText(), '待升级版本说明');
+  assert.ok(await page.locator('#selfRemoteBtn').isVisible());
+});
+
+test('当前版本没有日志时不冒用新版，未安装时隐藏入口，取回失败可重试', async t => {
+  const { page, state } = await openReleases(t);
+  const link = page.locator('[data-releases=legado]');
+  let failed = true;
+  await page.route('**/api/release-notes?app=legado', route => failed ?
+    route.fulfill({ status: 502, json: { ok: false } }) :
+    route.fulfill({ json: { ok: true, items: [{ version: '0.7.0', body: '新版说明' }] } }));
+  await link.tap();
+  await page.locator('#releaseRetry').waitFor();
+  failed = false;
+  await page.locator('#releaseRetry').tap();
+  await page.getByText('暂无此版本的更新日志').waitFor();
+  await page.locator('#releaseSelect').tap();
+  await page.locator('#releaseList button', { hasText: 'v0.7.0' }).tap();
+  assert.equal(await page.locator('#releaseText').innerText(), '新版说明');
+  await page.keyboard.press('Escape');
+  await page.locator('#releaseModal').waitFor({ state: 'hidden' });
+  state.status.legadoVersion = '';
+  await page.evaluate(() => refreshStatus());
+  assert.equal(await link.isVisible(), false);
+});

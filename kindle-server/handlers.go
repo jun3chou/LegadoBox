@@ -231,6 +231,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/files/rename", a.requireAuth(a.handleFilesRename))
 	mux.HandleFunc("/api/files/move", a.requireAuth(a.handleFilesMove))
 	mux.HandleFunc("/api/files/delete", a.requireAuth(a.handleFilesDelete))
+	mux.HandleFunc("/api/release-notes", a.requireAuth(a.handleReleaseNotes))
 	mux.HandleFunc("/api/self-update/check", a.requireAuth(a.handleSelfUpdateCheck))
 	mux.HandleFunc("/api/self-update", a.requireAuth(a.handleSelfUpdateUpload))
 	mux.HandleFunc("/api/self-update/remote", a.requireAuth(a.handleSelfUpdateRemote))
@@ -270,7 +271,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "legado040.js", "dictionary.js", "bookcase.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -323,7 +324,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "legado040.js", "dictionary.js", "bookcase.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"

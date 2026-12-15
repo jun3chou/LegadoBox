@@ -1,0 +1,217 @@
+// Read-only release history. Neither opening nor switching versions runs an update check.
+(() => {
+  const byId = id => document.getElementById(id);
+  const modal = byId('releaseModal');
+  const body = byId('releaseBody');
+  const text = byId('releaseText');
+  const menu = byId('releaseMenu');
+  const list = byId('releaseList');
+  const select = byId('releaseSelect');
+  const retry = byId('releaseRetry');
+  const top = byId('releaseTop');
+  const versionOf = value => String(value || '').trim().replace(/^v/i, '');
+  let session = null;
+
+  function updateProgress() {
+    const range = body.scrollHeight - body.clientHeight;
+    const fraction = range > 1 ? Math.min(1, Math.max(0, body.scrollTop / range)) : 0;
+    byId('releaseProgress').style.transform = 'scaleX(' + fraction + ')';
+  }
+
+  function layout() {
+    top.hidden = true;
+    top.hidden = body.scrollHeight <= body.clientHeight + 1;
+    updateProgress();
+  }
+
+  function showMenu(visible) {
+    if (visible) session.positions.set(session.selected, body.scrollTop);
+    menu.hidden = !visible;
+    body.inert = visible;
+    select.setAttribute('aria-expanded', String(visible));
+    if (visible) {
+      const active = list.querySelector('[aria-current="true"]');
+      active?.focus({ preventScroll: true });
+      if (active) list.scrollTop = active.offsetTop - list.offsetTop;
+    } else {
+      if (session) body.scrollTop = session.positions.get(session.selected) || 0;
+      select.focus({ preventScroll: true });
+    }
+  }
+
+  // Keep publisher headings and bullets. Box releases usually have bold leads
+  // instead of headings, so give long sections the same visual hierarchy.
+  function renderNotes(raw) {
+    let markdown = raw.replace(/^#\s+[^\r\n]*更新(?:说明|日志|内容)[ \t]*(?:\r?\n|$)/, '');
+    if (!/^#{1,6}\s/m.test(markdown)) {
+      markdown = markdown.replace(/^[-*+] +\*\*([^*\n]{2,26})\*\*[。:：] *(?=\S)/gm, '## $1\n');
+    }
+    text.innerHTML = formatReleaseNotes(markdown);
+    for (const heading of text.querySelectorAll('.rn-h')) {
+      const title = heading.textContent;
+      let symbol = 'M5 3h14v18H5zM9 8h6m-6 4h6m-6 4h3';
+      if (/书柜|书架|分组/.test(title)) symbol = 'M4 4v16m5-16v16m4-15 5 15m-2-16 5 15';
+      else if (/云端|WebDAV/.test(title)) symbol = 'M6 18a4 4 0 1 1 0-8 6 6 0 0 1 11.8-1.4A4.8 4.8 0 1 1 18 18z';
+      else if (/休眠|唤醒/.test(title)) symbol = 'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z';
+      else if (/阅读|词典/.test(title)) symbol = 'M12 6c-3-2-7-2-10-1v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14';
+      else if (/搜书|发现/.test(title)) symbol = 'M10 3a7 7 0 1 0 0 14 7 7 0 1 0 0-14m5 12 6 6';
+      else if (/评论/.test(title)) symbol = 'M4 4h16v13H9l-5 4zM8 9h8m-8 4h5';
+      heading.setAttribute('role', 'heading');
+      heading.setAttribute('aria-level', '3');
+      heading.insertAdjacentHTML('afterbegin', '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="' + symbol + '"/></svg>');
+    }
+  }
+
+  function showVersion(version) {
+    const { items, current, positions } = session;
+    session.selected = version;
+    const entry = items.find(row => row.version === version);
+    byId('releaseVersion').textContent = 'v' + version;
+    byId('releaseCurrent').hidden = version !== current;
+    byId('releaseDate').textContent = entry.date || '';
+    select.disabled = items.length <= 1;
+    select.setAttribute('aria-label', '切换版本，当前查看 v' + version);
+    list.replaceChildren();
+    for (const row of items) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.setAttribute('aria-current', String(row === entry));
+      option.innerHTML = '<span class="release-version">v' + esc(row.version) + '</span>' +
+        (row.version === current ? '<span class="chip ok sm">当前版本</span>' : '') +
+        '<time>' + esc(row.date || '') + '</time>' + (row === entry ? '✓' : '');
+      option.onclick = () => {
+        showMenu(false);
+        if (row !== entry) showVersion(row.version);
+      };
+      list.append(option);
+    }
+
+    renderNotes(entry.body);
+    if (!text.childElementCount) {
+      const message = document.createElement('div');
+      message.className = 'release-message';
+      message.textContent = session.message || '暂无此版本的更新日志';
+      text.append(message);
+    }
+    retry.hidden = !session.failed || version !== current;
+    layout();
+    body.scrollTop = positions.get(version) || 0;
+    updateProgress();
+  }
+
+  function readCache(key) {
+    try {
+      const data = JSON.parse(localStorage.getItem(key));
+      if (Array.isArray(data?.items)) return data;
+    } catch {}
+    return { items: [] };
+  }
+
+  function merge(current, ...sources) {
+    const versions = new Map();
+    for (const rows of sources) {
+      for (const row of rows) {
+        const version = versionOf(row?.version);
+        if (!/^\d+(?:\.\d+){1,3}$/.test(version) || versions.has(version) ||
+            typeof row.body !== 'string' || !row.body.trim()) continue;
+        versions.set(version, { version, body: row.body, date: String(row.date || '').slice(0, 10) });
+      }
+    }
+    // Never substitute the newest public release for an older or custom build.
+    const installed = versions.get(current) || { version: current, body: '' };
+    versions.delete(current);
+    const rest = [...versions.values()].sort((a, b) =>
+      b.version.localeCompare(a.version, 'en', { numeric: true }));
+    return [installed, ...rest.slice(0, 9)];
+  }
+
+  async function load(force) {
+    const view = session;
+    const { app, current } = view;
+    const key = 'kd_release_notes_v1_' + app;
+    const cache = readCache(key);
+    const remote = app === 'box' ? S.selfUpdateInfo : S.legadoRemote;
+    const latest = { version: remote?.latestVersion, date: remote?.publishedAt, body: remote?.releaseNotes };
+    // Box history ships with the binary. Reader history can change independently.
+    const fresh = cache.current === current && (app === 'box' || Date.now() - cache.saved < 24 * 60 * 60 * 1000);
+    view.items = merge(current, cache.items, [latest]);
+    view.failed = false;
+    view.message = '正在加载更新日志…';
+    const cached = !force && fresh && cache.items.length > 0;
+    if (cached) view.message = '';
+    showVersion(current);
+    if (cached) return;
+    const controller = new AbortController();
+    view.controller = controller;
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch('/api/release-notes?app=' + app, { signal: controller.signal, cache: 'no-store' });
+      if (session !== view) return;
+      if (response.status === 401) { close(); showAuthGate(); return; }
+      const result = await response.json();
+      if (session !== view) return;
+      if (!response.ok || !result.ok || !Array.isArray(result.items)) throw new Error();
+      view.items = merge(current, result.items, cache.items, [latest]);
+      view.message = '';
+      try {
+        const items = view.items.filter(row => row.body);
+        localStorage.setItem(key, JSON.stringify({ current, items, saved: Date.now() }));
+      } catch {}
+    } catch {
+      if (session !== view) return;
+      view.failed = !view.items[0].body;
+      view.message = '暂时无法获取此版本的更新日志';
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (menu.hidden) view.positions.set(view.selected, body.scrollTop);
+    showVersion(view.items.some(row => row.version === view.selected) ? view.selected : current);
+    if (!menu.hidden) showMenu(true);
+  }
+
+  function open(trigger) {
+    const app = trigger.dataset.releases;
+    const current = versionOf(app === 'box' ? S.status?.version : S.status?.legadoVersion);
+    if (!current || session) return;
+    session = { trigger, app, current, positions: new Map() };
+    byId('releaseTitle').textContent = (app === 'box' ? 'LegadoBox' : '开源阅读') + ' 更新日志';
+    openModal(modal.id);
+    load(false);
+    byId('releaseClose').focus({ preventScroll: true });
+  }
+
+  function close() {
+    if (!session) return;
+    const { trigger, controller } = session;
+    session = null;
+    controller?.abort();
+    showMenu(false);
+    closeModal(modal.id);
+    trigger.focus({ preventScroll: true });
+  }
+
+  document.querySelectorAll('.release-link').forEach(button => button.onclick = () => open(button));
+  byId('releaseClose').onclick = close;
+  modal.onclick = event => { if (event.target === modal) close(); };
+  menu.onclick = event => { if (event.target === menu) showMenu(false); };
+  select.onclick = () => showMenu(menu.hidden);
+  retry.onclick = () => load(true);
+  top.onclick = () => body.scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  body.addEventListener('scroll', updateProgress, { passive: true });
+  window.addEventListener('resize', () => { if (session) layout(); });
+  modal.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      if (menu.hidden) close();
+      else showMenu(false);
+    } else if (event.key === 'Tab') {
+      const targets = [...modal.querySelectorAll('button:not(:disabled), [tabindex="0"]')]
+        .filter(el => el.getClientRects().length && !el.closest('[inert]'));
+      const first = targets[0], last = targets[targets.length - 1];
+      if (event.shiftKey ? event.target === first : event.target === last) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
+  });
+})();

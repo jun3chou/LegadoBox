@@ -1127,14 +1127,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
             <div class="card settings-group">
               <div class="settings-item" id="sysLegadoItem">
-                <div class="settings-row">
+                <div class="settings-row release-row">
                   <span class="settings-row-l">
                     <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></span>
                     <span class="settings-title-stack">
-                      <span class="settings-label">开源阅读</span>
+                      <span class="settings-meta-line"><span class="settings-label">开源阅读</span><span class="chip ok sm" id="upLatestChip" style="display:none">最新</span></span>
                       <span class="settings-meta-line">
-                        <span class="settings-ver-tag" id="upCurVer">-</span>
-                        <span class="chip ok sm" id="upLatestChip" style="display:none">最新</span>
+                        <span class="settings-ver-tag is-missing" id="upCurVer">-</span>
+                        <button type="button" class="release-link" data-releases="legado" aria-label="开源阅读更新日志" aria-haspopup="dialog">更新日志<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
                       </span>
                     </span>
                   </span>
@@ -1184,14 +1184,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               </div>
 
               <div class="settings-item">
-                <div class="settings-row">
+                <div class="settings-row release-row">
                   <span class="settings-row-l">
                     <span class="settings-ic"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2.5"/><path d="M12 18h.01"/><path d="M8.5 7h7M8.5 11h5"/></svg></span>
                     <span class="settings-title-stack">
-                      <span class="settings-label">LegadoBox</span>
+                      <span class="settings-meta-line"><span class="settings-label">LegadoBox</span><span class="chip ok sm" id="selfUpLatestChip" style="display:none">最新</span></span>
                       <span class="settings-meta-line">
                         <span class="settings-ver-tag" id="selfCurVer">v4.5.0</span>
-                        <span class="chip ok sm" id="selfUpLatestChip" style="display:none">最新</span>
+                        <button type="button" class="release-link" data-releases="box" aria-label="LegadoBox更新日志" aria-haspopup="dialog">更新日志<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
                       </span>
                     </span>
                   </span>
@@ -1301,6 +1301,38 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       退出
     </button>
   </div>
+</div>
+
+<div class="modal-backdrop" id="releaseModal">
+  <section class="modal-card release-sheet" role="dialog" aria-modal="true" aria-labelledby="releaseTitle">
+    <div class="release-header">
+      <div class="release-line">
+        <h2 class="modal-title" id="releaseTitle"></h2>
+        <button type="button" class="mini-btn" id="releaseClose" aria-label="关闭更新日志">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg>
+        </button>
+      </div>
+      <div class="release-line">
+        <button type="button" id="releaseSelect" aria-expanded="false" aria-controls="releaseList">
+          <span id="releaseVersion"></span>
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <span class="chip ok sm" id="releaseCurrent">当前版本</span>
+        <time id="releaseDate"></time>
+      </div>
+    </div>
+    <div class="release-track" aria-hidden="true"><div id="releaseProgress"></div></div>
+    <div class="release-pane">
+      <div id="releaseBody" tabindex="0" role="region" aria-labelledby="releaseVersion">
+        <div id="releaseText"></div>
+        <button type="button" class="btn btn-soft btn-xs" id="releaseRetry" hidden>重新加载</button>
+        <button type="button" id="releaseTop" hidden>
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 4h14M12 20V8m-6 6 6-6 6 6"/></svg>回到顶部
+        </button>
+      </div>
+      <div id="releaseMenu" hidden><div id="releaseList" role="group" aria-label="选择版本"></div></div>
+    </div>
+  </section>
 </div>
 
 <!-- Batch Update Modal (Web / iOS Safari Multi-Kindle Relay) -->
@@ -3096,6 +3128,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
 <script src="/assets/bookcase.js"></script>
 <script src="/assets/app.js"></script>
+<script src="/assets/release-notes.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
 <script src="/assets/reading-import.js"></script>

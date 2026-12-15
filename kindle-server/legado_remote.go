@@ -30,6 +30,8 @@ var (
 )
 
 type LegadoRemoteCheckResult struct {
+	history []releaseNote // Immutable. Only the on-demand notes endpoint returns it.
+
 	OK             bool   `json:"ok"`
 	CurrentVersion string `json:"currentVersion"`
 	Installed      bool   `json:"installed"`
@@ -173,10 +175,9 @@ func cloneLegadoRemoteCheckResult(r *LegadoRemoteCheckResult) *LegadoRemoteCheck
 	return &cp
 }
 
-func CheckLegadoRemoteUpdate(ctx context.Context, currentVersion string) (LegadoRemoteCheckResult, error) {
-	cnbBase := strings.TrimRight(strings.TrimSpace(legadoRemoteCNBBase), "/")
+func fetchLegadoReleases(ctx context.Context, cnbBase string) ([]cnbReleaseDoc, error) {
 	if cnbBase == "" {
-		return LegadoRemoteCheckResult{}, errors.New("未配置 CNB 仓库地址")
+		return nil, errors.New("未配置 CNB 仓库地址")
 	}
 	apiURL := cnbBase + "/" + LegadoRemoteCNBRepo + "/-/releases?page=1&page_size=20"
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -184,7 +185,7 @@ func CheckLegadoRemoteUpdate(ctx context.Context, currentVersion string) (Legado
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, apiURL, nil)
 	if err != nil {
-		return LegadoRemoteCheckResult{}, err
+		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "LegadoBox/"+AppVersion)
@@ -192,18 +193,27 @@ func CheckLegadoRemoteUpdate(ctx context.Context, currentVersion string) (Legado
 	client := newOutboundHTTPClient(8*time.Second, 8*time.Second, legadoRemoteRedirectGuard(5))
 	resp, err := client.Do(req)
 	if err != nil {
-		return LegadoRemoteCheckResult{}, err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return LegadoRemoteCheckResult{}, fmt.Errorf("CNB HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("CNB HTTP %d", resp.StatusCode)
 	}
 	var releases []cnbReleaseDoc
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&releases); err != nil {
-		return LegadoRemoteCheckResult{}, err
+		return nil, err
 	}
 
+	return releases, nil
+}
+
+func CheckLegadoRemoteUpdate(ctx context.Context, currentVersion string) (LegadoRemoteCheckResult, error) {
+	cnbBase := strings.TrimRight(strings.TrimSpace(legadoRemoteCNBBase), "/")
+	releases, err := fetchLegadoReleases(ctx, cnbBase)
+	if err != nil {
+		return LegadoRemoteCheckResult{}, err
+	}
 	var best *LegadoRemoteCheckResult
 	for _, rel := range releases {
 		if rel.Draft {
@@ -267,6 +277,7 @@ func CheckLegadoRemoteUpdate(ctx context.Context, currentVersion string) (Legado
 	if best == nil {
 		return LegadoRemoteCheckResult{}, errors.New("CNB 仓库暂无可用开源阅读安装包")
 	}
+	best.history = legadoReleaseNotes(releases)
 	return refreshLegadoRemoteResultForVersion(*best, currentVersion), nil
 }
 

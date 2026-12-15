@@ -795,7 +795,7 @@
   html.is-offline .wp-film-upload,
   html.is-offline .wp-film-del,
   html.is-offline .wp-del-btn,
-  html.is-offline .settings-item button:not(.csel-btn):not(.mini-btn),
+  html.is-offline .settings-item button:not(.csel-btn):not(.mini-btn):not(.release-link),
   html.is-offline .settings-row[onclick],
   html.is-offline #settingsUpdateBanner button,
   html.is-offline #selfRecheckBtn,
@@ -3289,6 +3289,93 @@
   .settings-sub-area .up-result-note.is-open { margin: 0 16px 12px; }
   .settings-sub-area .self-up-box.is-open { margin: 0 16px 12px; }
   .settings-sub-area .sec-pin-panel.is-open { margin: 0 16px 12px; }
+
+  /* Release history. Keep log links available even when updating is locked. */
+  .release-row .settings-ver-tag { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .release-link {
+    display: inline-flex; align-items: center; flex-shrink: 0; padding: 6px 0; margin: -6px 0;
+    background: none; border: 0; color: var(--info); font-size: 12px; font-weight: 550; cursor: pointer;
+  }
+  #upCurVer.is-missing + .release-link, #releaseModal [hidden] { display: none; }
+  .release-row .settings-row-r { max-width: none; gap: 6px; }
+  .release-row .btn-xs { gap: 4px; padding-inline: 7px; }
+  @media (max-width: 430px) {
+    .release-row { gap: 6px; padding-inline: 11px; }
+    .release-row .settings-row-l { gap: 7px; }
+    .release-row .btn-xs svg { display: none; }
+  }
+  @media (max-width: 389px) {
+    .release-row .settings-ic { display: none; }
+    .release-row .settings-row-r { gap: 4px; }
+    .release-row .btn-xs { padding-inline: 5px; }
+  }
+  @media (max-width: 349px) {
+    .release-row { flex-wrap: wrap; }
+    .release-row .settings-row-l { flex-basis: 100%; }
+    .release-row .settings-ic { display: grid; }
+    .release-row .settings-row-r { margin-left: 35px; }
+  }
+
+  #releaseModal { align-items: flex-end; padding: 0; }
+  .release-sheet {
+    max-width: 520px; max-height: 88%; display: flex; flex-direction: column; overflow: hidden;
+    padding: 0 0 var(--safe-bottom); border: 0; border-radius: 22px 22px 0 0; text-align: left;
+    transform: translateY(32px);
+  }
+  .release-header { flex: none; padding: 10px 20px 14px; }
+  .release-header::before {
+    content: ""; display: block; margin: 0 auto 10px; width: 34px; height: 4px;
+    border-radius: 2px; background: var(--border-strong);
+  }
+  .release-line { display: flex; align-items: center; gap: 9px; }
+  .release-line + .release-line { margin-top: 11px; }
+  .release-line .modal-title { margin: 0; font-size: 18px; }
+  #releaseClose { margin-left: auto; border-radius: 50%; width: 32px; height: 32px; }
+  #releaseSelect, #releaseList button, #releaseTop {
+    display: flex; align-items: center; gap: 7px; border: none; background: var(--card);
+    font-size: 15px; font-weight: 650; color: var(--ink); cursor: pointer;
+  }
+  #releaseSelect { min-width: 0; padding: 7px 10px; background: var(--pill-bg); border-radius: 9px; }
+  #releaseSelect:disabled { cursor: default; }
+  #releaseSelect:disabled svg { display: none; }
+  #releaseSelect[aria-expanded="true"] svg { transform: rotate(180deg); }
+  #releaseVersion, #releaseList .release-version { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .release-sheet time { margin-left: auto; flex: none; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .release-sheet .chip { flex-shrink: 0; }
+  .release-track { flex: none; height: 2px; background: var(--border); }
+  #releaseProgress { height: 100%; background: var(--info); transform-origin: left; transform: scaleX(0); }
+  .release-pane { position: relative; display: flex; flex-direction: column; min-height: 0; }
+  #releaseBody, #releaseList { overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+  #releaseBody { padding: 20px; min-height: 0; scroll-padding: 12px; }
+  #releaseBody[inert] { overflow: hidden; }
+  #releaseBody:focus-visible { outline-offset: -3px; }
+  #releaseText { min-height: min(124px, 30vh); font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; color: var(--ink); }
+  #releaseText > * + * { margin-top: 11px; }
+  #releaseText .rn-h { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 650; }
+  #releaseText .rn-h svg {
+    width: 27px; height: 27px; padding: 5px; border-radius: 8px;
+    color: var(--info); background: var(--info-soft);
+  }
+  #releaseText .rn-h:nth-child(even) svg { color: var(--ok); background: var(--ok-soft); }
+  #releaseText .rn-h:nth-child(3n) svg { color: var(--online-fg); background: var(--online-soft); }
+  #releaseText .rn-h:not(:first-child) { border-top: 1px solid var(--border); margin-top: 21px; padding-top: 18px; }
+  #releaseText .rn-li { position: relative; padding-left: 15px; }
+  #releaseText .rn-li::before {
+    content: ""; position: absolute; top: .74em; left: 1px; width: 4px; height: 4px;
+    border-radius: 50%; background: var(--muted);
+  }
+  #releaseText code { background: var(--pill-bg); padding: 1px 4px; border-radius: 4px; font-size: .92em; }
+  #releaseText .release-message { font-size: 13px; color: var(--muted); }
+  #releaseRetry { margin-top: 12px; }
+  #releaseTop { padding: 12px; margin: 12px auto 0; font-size: 13px; font-weight: 500; color: var(--muted); }
+  #releaseMenu { position: absolute; inset: 0; background: var(--backdrop); }
+  #releaseList { max-height: 100%; border-radius: 0 0 16px 16px; background: var(--card); }
+  #releaseList button { width: 100%; min-height: 52px; padding: 8px 20px; border-bottom: 1px solid var(--border); }
+  #releaseList button[aria-current="true"] { color: var(--info); background: var(--info-soft); }
+  @media (min-width: 600px) {
+    #releaseModal { align-items: center; }
+    .release-sheet { border-radius: 22px; padding-bottom: 0; }
+  }
 
   .settings-modal-card {
     max-width: 470px; width: min(470px, 94vw); max-height: 85vh;
