@@ -4426,11 +4426,12 @@ html.bc-switching #bookcaseOpenBtn,
 html.bc-switching #bookcaseTop,
 html.bc-switching #bookcaseToolbar { transition:none; }
 @keyframes bc-unfold {
-  from {
-    opacity:0;
-    transform:translate(calc(var(--bc-entry-x, 75%) - 50%),calc(var(--bc-entry-y, 20%) - 50%)) scale(.14);
+  /* Keep the first/last visible frames inside the button before moving. */
+  from { opacity:0; }
+  from, 5% {
+    transform:translate(calc(var(--bc-entry-x, 75%) - 50%),calc(var(--bc-entry-y, 20%) - 50%)) scale(var(--bc-entry-scale, .035));
   }
-  15% { opacity:1; }
+  5% { opacity:1; }
   to { opacity:1; transform:translate(0,0) scale(1); }
 }
 @keyframes bc-grid-depth {

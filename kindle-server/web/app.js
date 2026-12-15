@@ -3592,9 +3592,13 @@ let bookcaseTransition;
 function measureBookcaseEntry() {
   const r = document.getElementById('bookcaseOpenBtn').getBoundingClientRect();
   const root = document.documentElement;
-  if (!r.width || r.bottom < 0 || r.top > root.clientHeight) return;
-  root.style.setProperty('--bc-entry-x', (r.left+r.width/2)/root.clientWidth*100+'%');
-  root.style.setProperty('--bc-entry-y', (r.top+r.height/2)/root.clientHeight*100+'%');
+  const w = root.clientWidth, h = root.clientHeight;
+  if (!w || !h || !r.width || !r.height || r.bottom < 0 || r.top > h) return;
+  // Fit the whole cabinet inside the button, including on tall phone screens.
+  const scale = Math.min((r.width - 4) / w, (r.height - 4) / h);
+  root.style.setProperty('--bc-entry-x', (r.left + r.width / 2) / w * 100 + '%');
+  root.style.setProperty('--bc-entry-y', (r.top + r.height / 2) / h * 100 + '%');
+  root.style.setProperty('--bc-entry-scale', String(scale));
 }
 
 function transitionBookcase(enter, fromHistory = false, confirmed = false) {

@@ -1595,23 +1595,33 @@ test('书柜从入口展开并收回，兼容缺少视图过渡接口的浏览�
   const {p}=await box(t,{mode:'grid',companion:true});
   for (const native of [true,false]) {
     if (!native) await p.evaluate(()=>{document.startViewTransition=undefined;});
+    const button=await p.locator('#bookcaseOpenBtn').boundingBox();
     for (const enter of [true,false]) {
       await p.locator(enter?'#bookcaseOpenBtn':'#bookcaseExitBtn').tap();
       await p.waitForFunction(()=>document.getAnimations().some(a=>a.animationName==='bc-unfold'));
       const motion=await p.evaluate(()=>{
         const a=document.getAnimations().find(a=>a.animationName==='bc-unfold');
-        const style=getComputedStyle(document.documentElement);
         const grid=document.getAnimations().find(anim=>anim.animationName==='bc-grid-depth');
+        const {direction,duration}=a.effect.getTiming();
+        // Inspect the visible endpoint, not just the CSS variables on the root.
+        const time=a.currentTime;
+        a.currentTime=duration*(direction==='normal' ? .05 : .95);
+        const style=getComputedStyle(a.effect.target,a.effect.pseudoElement);
+        const m=new DOMMatrixReadOnly(style.transform);
+        const w=parseFloat(style.width), h=parseFloat(style.height);
+        const rect={cx:w/2+m.e,cy:h/2+m.f,width:w*m.a,height:h*m.d,opacity:Number(style.opacity)};
+        a.currentTime=time;
         return {
-          direction:a.effect.getTiming().direction,
-          origin:['x','y'].map(axis=>parseFloat(style.getPropertyValue('--bc-entry-'+axis))),
+          direction,rect,
           clips:a.effect.getKeyframes().some(k=>'clipPath' in k),
           scalesGrid:!!grid?.effect.getKeyframes().some(k=>'transform' in k),
           buttonTransition:getComputedStyle(document.getElementById('bookcaseOpenBtn')).transitionProperty
         };
       });
       assert.equal(motion.direction,enter?'normal':'reverse');
-      assert.ok(motion.origin.every(value=>value>0 && value<100));
+      const {cx,cy,width,height,opacity}=motion.rect;
+      assert.ok(Math.abs(cx-button.x-button.width/2)<1 && Math.abs(cy-button.y-button.height/2)<1);
+      assert.ok(width>0 && width<=button.width && height>0 && height<=button.height && opacity>.95);
       assert.equal(motion.clips,false);
       assert.equal(motion.scalesGrid,false);
       assert.equal(motion.buttonTransition,'none');
