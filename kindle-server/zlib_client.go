@@ -211,6 +211,10 @@ func zlibSameSiteHost(a, b string) bool {
 }
 
 func zlibEAPIRequest(ctx context.Context, proxyURL, domain, method, reqPath string, form url.Values, userID, userKey string) ([]byte, error) {
+	return zlibJSONRequest(ctx, proxyURL, domain, method, reqPath, form, userID, userKey, zlibMaxEAPIBytes)
+}
+
+func zlibJSONRequest(ctx context.Context, proxyURL, domain, method, reqPath string, form url.Values, userID, userKey string, maxBytes int64) ([]byte, error) {
 	client, err := newZLibHTTPClient(proxyURL, zlibEAPITimeout, func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	})
@@ -298,12 +302,12 @@ func zlibEAPIRequest(ctx context.Context, proxyURL, domain, method, reqPath stri
 			continue
 		}
 
-		body, err := io.ReadAll(io.LimitReader(resp.Body, zlibMaxEAPIBytes+1))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		resp.Body.Close()
 		if err != nil {
 			return nil, &zlibFailoverError{Err: fmt.Errorf("读取 %s 响应失败: %w", domain, err), CanFailover: true}
 		}
-		if len(body) > zlibMaxEAPIBytes {
+		if int64(len(body)) > maxBytes {
 			return nil, &zlibFailoverError{Err: fmt.Errorf("%s 返回数据过大", domain), CanFailover: true}
 		}
 

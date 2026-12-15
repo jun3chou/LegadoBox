@@ -168,6 +168,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/zlib/logout", a.requireAuth(a.handleZLibLogout))
 	mux.HandleFunc("/api/zlib/search", a.requireAuth(a.handleZLibSearch))
 	mux.HandleFunc("/api/zlib/detail", a.requireAuth(a.handleZLibDetail))
+	mux.HandleFunc("/api/zlib/comments", a.requireAuth(a.handleZLibComments))
 	mux.HandleFunc("/api/zlib/downloaded", a.requireAuth(a.handleZLibDownloaded))
 	mux.HandleFunc("/api/zlib/download", a.requireAuth(a.handleZLibDownload))
 	mux.HandleFunc("/api/zlib/download/status", a.requireAuth(a.handleZLibDownloadStatus))
