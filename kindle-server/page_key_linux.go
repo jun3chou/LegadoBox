@@ -1,15 +1,19 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
-func init() { sendPageKey = linuxPageKey }
+func init() {
+	sendPageKey = linuxPageKey
+	var directions pageDirectionLog
+	readPageRotation = func() pageRotation {
+		return directions.current("/proc", legadoActiveSession)
+	}
+}
 
 func linuxPageKey(dir string) error {
 	legadoPIDMu.Lock()
@@ -20,16 +24,7 @@ func linuxPageKey(dir string) error {
 	// consult the active session's app.pid without a second process scan.
 	proc := pageReaderProc("/proc", pid)
 	if proc == "" {
-		session, err := os.ReadFile(legadoActiveSession)
-		sessionDir := strings.TrimSpace(string(session))
-		if err != nil || !filepath.IsAbs(sessionDir) {
-			return errPageKeyUnavailable
-		}
-		mainPID, ok := readPIDFile(filepath.Join(sessionDir, "app.pid"))
-		if !ok {
-			return errPageKeyUnavailable
-		}
-		proc = pageReaderProc("/proc", mainPID)
+		_, proc = activePageReader("/proc", legadoActiveSession)
 	}
 	return tryReaderPageKey(proc, "/sys/class/input", func(path string) error {
 		return sendLinuxPageKey(path, dir)

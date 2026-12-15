@@ -71,7 +71,7 @@ func (a *App) blePage(ctx context.Context, dir string) {
 	if !blePowerActive(ctx) || !isLegadoRunningFn() || ctx.Err() != nil || a.isDeviceSleeping() || !a.bleEnabled() {
 		return
 	}
-	if err := a.remotePage(direction, x, y); err != nil {
+	if err := a.remotePage(direction, x, y, false); err != nil {
 		log.Printf("BLE page tap: %v", err)
 		return
 	}

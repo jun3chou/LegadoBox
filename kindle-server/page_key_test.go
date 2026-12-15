@@ -47,7 +47,7 @@ func TestPageKeyRoutes(t *testing.T) {
 		t.Fatal(got)
 	}
 	sendPageKey = func(d string) error { return errors.New("failed") }
-	if a.remotePage("next", .82, .52) == nil || got != "nextprev" {
+	if a.remotePage("next", .82, .52, false) == nil || got != "nextprev" {
 		t.Fatal("unexpected tap")
 	}
 	a.boxCfg.BLETurnEnabled = false
@@ -56,7 +56,7 @@ func TestPageKeyRoutes(t *testing.T) {
 	if w.Code != 200 || !loadBoxConfig(a.root).PageTapOnly {
 		t.Fatal(w.Body)
 	}
-	a.remotePage("next", .82, .52)
+	a.remotePage("next", .82, .52, false)
 	if got != "nextprevtap" {
 		t.Fatal(got)
 	}
@@ -153,7 +153,7 @@ func TestPageKeyFallbackBeforeWriteOnly(t *testing.T) {
 				return nil
 			})
 		}
-		if err := a.remotePage("next", .52, .26); err != writeErr || writes != 2 || taps != 1 {
+		if err := a.remotePage("next", .52, .26, true); err != writeErr || writes != 2 || taps != 1 {
 			t.Fatalf("failure at frame %d: err=%v writes=%d taps=%d", failAt, err, writes, taps)
 		}
 	}

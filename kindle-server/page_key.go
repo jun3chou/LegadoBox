@@ -12,7 +12,8 @@ const (
 )
 
 var (
-	sendPageKey func(string) error
+	sendPageKey      func(string) error
+	readPageRotation func() pageRotation
 	// Only discovery can return this, before any key event was attempted.
 	errPageKeyUnavailable = errors.New("未找到可用的阅读器翻页键")
 )
@@ -24,12 +25,20 @@ func (a *App) pageTapOnly() bool {
 }
 
 // The reader's input device determines key support, independently of BLE.
-func (a *App) remotePage(dir string, x, y float64) error {
-	if sendPageKey != nil && !a.pageTapOnly() && isLegadoRunningFn() {
+func (a *App) remotePage(dir string, x, y float64, swapXY bool) error {
+	if sendPageKey != nil && !a.pageTapOnly() {
+		if !isLegadoRunningFn() {
+			return turnPageFn(dir, x, y)
+		}
 		// A failed press or release may already have turned the page.
 		if err := sendPageKey(dir); err != errPageKeyUnavailable {
 			return err
 		}
+	}
+	// The request already applied left/right reversal and any manual axis swap.
+	// In tap-only mode the log reader validates the active PID without scanning.
+	if !swapXY && readPageRotation != nil {
+		x, y = readPageRotation().tap(x, y)
 	}
 	return turnPageFn(dir, x, y)
 }
