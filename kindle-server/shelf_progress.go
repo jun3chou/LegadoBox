@@ -235,6 +235,32 @@ func clampWeightedPct(readWeight, totalWeight float64, curIdx int, offset int64)
 	return pct
 }
 
+// Use reading_bytes only when it covers all flowing chapters. Fixed inserts
+// contribute no text, so moving past one must not advance by a whole chapter.
+func (m fixedBookMeta) chapterProgress(idx int, offset int64) int {
+	fallback := (idx + 1) * 100 / m.total
+	var total, before, current int64
+	for i, ch := range m.chapters {
+		if len(m.fixedPages) == m.total && m.fixedPages[i] != nil {
+			continue
+		}
+		if ch.ReadingBytes <= 0 || ch.ReadingBytes > math.MaxInt64-total {
+			return fallback
+		}
+		total += ch.ReadingBytes
+		if i < idx {
+			before += ch.ReadingBytes
+		} else if i == idx {
+			current = ch.ReadingBytes
+		}
+	}
+	if total == 0 {
+		return fallback
+	}
+	offset = min(max(offset, 0), current)
+	return clampWeightedPct(float64(before+offset), float64(total), idx, offset)
+}
+
 func resolveEpubChapterWeight(entrySizes map[string]int64, rawPath string) (string, int64) {
 	norm := normalizeZipMemberPath(rawPath)
 	if norm == "" {

@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -234,42 +235,84 @@ func parseLocalChapterIndex(chapter string) (int, bool) {
 	return idx, true
 }
 
-func parseFixedTotalPages(b []byte) int {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
-	if len(trimmed) == 0 {
-		return 0
-	}
-	if trimmed[0] == '[' {
-		var arr []json.RawMessage
-		if json.Unmarshal(trimmed, &arr) == nil {
-			return len(arr)
+// Fixed-layout metadata may store a page count or a list of page descriptors.
+type fixedPageCount int
+
+func (n *fixedPageCount) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '[' {
+		var pages []json.RawMessage
+		if err := json.Unmarshal(data, &pages); err != nil {
+			return err
 		}
-		return 0
+		*n = fixedPageCount(len(pages))
+		return nil
 	}
-	var obj struct {
-		Pages      []json.RawMessage `json:"pages"`
-		Items      []json.RawMessage `json:"items"`
-		PageCount  int               `json:"pageCount"`
-		TotalPages int               `json:"totalPages"`
-		Count      int               `json:"count"`
+	return json.Unmarshal(data, (*int)(n))
+}
+
+type fixedEpubChapter struct {
+	Title        string `json:"title"`
+	ReadingBytes int64  `json:"reading_bytes"`
+}
+
+type fixedBookMeta struct {
+	total    int
+	chapters []fixedEpubChapter
+	// A non-null entry marks a fixed insert, e.g. the cover or title page.
+	fixedPages []*struct{}
+}
+
+func readFixedBookMeta(bDir string) fixedBookMeta {
+	var result fixedBookMeta
+	for _, name := range []string{"fixed.json", "epub-fixed.json"} {
+		data, err := os.ReadFile(filepath.Join(bDir, name))
+		if err != nil {
+			continue
+		}
+		data = bytes.TrimSpace(bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}))
+		var meta struct {
+			Extension  string            `json:"extension"`
+			Pages      fixedPageCount    `json:"pages"`
+			Items      []json.RawMessage `json:"items"`
+			PageCount  int               `json:"pageCount"`
+			TotalPages int               `json:"totalPages"`
+			Count      int               `json:"count"`
+			Epub       struct {
+				Pages []*struct{} `json:"pages"`
+				Comic bool        `json:"comic"`
+			} `json:"epub"`
+			Chapters []fixedEpubChapter `json:"chapters"`
+		}
+		if len(data) > 0 && data[0] == '[' {
+			if json.Unmarshal(data, &meta.Pages) != nil {
+				continue
+			}
+		} else if json.Unmarshal(data, &meta) != nil {
+			continue
+		}
+		if result.total == 0 {
+			for _, count := range []int{int(meta.Pages), meta.PageCount, meta.TotalPages, meta.Count, len(meta.Items)} {
+				if count > 0 {
+					result.total = count
+					break
+				}
+			}
+		}
+		if name == "fixed.json" && result.total > 0 {
+			if meta.Epub.Comic || (meta.Extension != "" && !strings.EqualFold(meta.Extension, "epub")) {
+				return result
+			}
+			result.fixedPages = meta.Epub.Pages
+			if len(result.fixedPages) == result.total && !slices.Contains(result.fixedPages, nil) {
+				return result // Entirely fixed layout.
+			}
+		}
+		if name == "epub-fixed.json" && len(meta.Chapters) > 0 && (result.total == 0 || len(meta.Chapters) == result.total) {
+			result.chapters = meta.Chapters
+			result.total = len(meta.Chapters)
+		}
 	}
-	if json.Unmarshal(trimmed, &obj) != nil {
-		return 0
-	}
-	switch {
-	case len(obj.Pages) > 0:
-		return len(obj.Pages)
-	case obj.PageCount > 0:
-		return obj.PageCount
-	case obj.TotalPages > 0:
-		return obj.TotalPages
-	case obj.Count > 0:
-		return obj.Count
-	case len(obj.Items) > 0:
-		return len(obj.Items)
-	default:
-		return 0
-	}
+	return result
 }
 
 func lookupPdfOutlineTitle(bDir string, curPage0 int) string {
@@ -336,7 +379,7 @@ func loadLocalChapterTitles(bDir string) []string {
 	if bDir == "" {
 		return nil
 	}
-	for _, name := range []string{"epub.json", "index.json"} {
+	for _, name := range []string{"epub.json", "epub-fixed.json", "index.json"} {
 		b, err := os.ReadFile(filepath.Join(bDir, name))
 		if err != nil {
 			continue
@@ -364,23 +407,28 @@ func resolveProgressPageIndex(prog rawProgressEntry) (int, bool) {
 }
 
 func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook, ext string) {
-	// 1. Fixed-layout / PDF / CBZ metadata (fixed.json, epub-fixed.json)
-	for _, fixedName := range []string{"fixed.json", "epub-fixed.json"} {
-		if fb, err := os.ReadFile(filepath.Join(bDir, fixedName)); err == nil {
-			if total := parseFixedTotalPages(fb); total > 0 {
-				book.PageMode = true
-				book.ChapterTotal = total
-				if idx, ok := resolveProgressPageIndex(prog); ok && idx >= 0 {
-					if idx >= total {
-						idx = total - 1
-					}
-					book.ChapterIndex = idx + 1
-					book.ProgressPct = (book.ChapterIndex * 100) / book.ChapterTotal
-					book.ChapterTitle = lookupPdfOutlineTitle(bDir, idx)
-				}
+	// Mixed EPUBs share one index for fixed inserts and flowing chapters.
+	if meta := readFixedBookMeta(bDir); meta.total > 0 {
+		book.ChapterTotal = meta.total
+		book.PageMode = len(meta.chapters) == 0
+		if !book.PageMode {
+			idx, ok := parseLocalChapterIndex(prog.Chapter)
+			if !ok {
+				idx, ok = resolveProgressPageIndex(prog)
+			}
+			if !ok || idx < 0 || idx >= meta.total {
 				return
 			}
+			book.ChapterTitle = strings.TrimSpace(meta.chapters[idx].Title)
+			book.ChapterIndex = idx + 1
+			book.ProgressPct = meta.chapterProgress(idx, prog.Offset)
+		} else if idx, ok := resolveProgressPageIndex(prog); ok && idx >= 0 {
+			idx = min(idx, meta.total-1)
+			book.ChapterIndex = idx + 1
+			book.ProgressPct = int(int64(book.ChapterIndex) * 100 / int64(meta.total))
+			book.ChapterTitle = lookupPdfOutlineTitle(bDir, idx)
 		}
+		return
 	}
 
 	// 2. Reflowable EPUB metadata (epub.json)
@@ -891,12 +939,8 @@ func DeleteShelfBooksBatchWithOptions(root string, ids []string, purge bool) (in
 }
 
 func resolveLocalBookTotalUnits(bDir string) int {
-	for _, fixedName := range []string{"fixed.json", "epub-fixed.json"} {
-		if fb, err := os.ReadFile(filepath.Join(bDir, fixedName)); err == nil {
-			if total := parseFixedTotalPages(fb); total > 0 {
-				return total
-			}
-		}
+	if meta := readFixedBookMeta(bDir); meta.total > 0 {
+		return meta.total
 	}
 	if eb, err := os.ReadFile(filepath.Join(bDir, "epub.json")); err == nil {
 		var meta rawEpubMeta
