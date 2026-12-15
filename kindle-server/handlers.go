@@ -104,6 +104,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/settings/security/clients", a.requireAuth(a.handleSecurityClients))
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
+	mux.HandleFunc("/api/reading-stats/book/delete", a.requireAuth(a.handleDeleteReadingBook))
 	mux.HandleFunc("/api/reading-import/status", a.requireAuth(a.handleReadingImportStatus))
 	mux.HandleFunc("/api/reading-import/preview", a.requireAuth(a.handleReadingImportPreview))
 	mux.HandleFunc("/api/reading-import/apply", a.requireAuth(a.handleReadingImportApply))
