@@ -79,6 +79,7 @@ const S = {
   chartSelectedIdx: -1,
   statsExpandedBookId: null,
   statsExpandedBookShowAll: false,
+  statsRankShowAll: false,
   shelf: [],
   shelfGroups: [],
   shelfGroupId: '',
@@ -3108,7 +3109,7 @@ function renderChartBooks(idx) {
   const unattributed = Math.max(0, (b?.sec || 0) - booksTotal);
   if (!books.length) {
     if ((b?.sec || 0) > 0) {
-      el.innerHTML = `<div class="chart-book-more" style="padding-left:0"><span>未分书时长（外部导入仅含按日总计）</span><span>${fmtReadingTime(b.sec)}</span></div>`;
+      el.innerHTML = `<div class="chart-book-more" style="padding-left:0"><span>未归属书目时长</span><span>${fmtReadingTime(b.sec)}</span></div>`;
       el.classList.add('is-open');
     } else {
       el.innerHTML = '';
@@ -3129,7 +3130,7 @@ function renderChartBooks(idx) {
     html += `<div class="chart-book-more"><span>其余 ${rest.length} 本</span><span>${fmtReadingTime(restSec)}</span></div>`;
   }
   if (unattributed >= 60) {
-    html += `<div class="chart-book-more"><span>未分书时长（含外部导入）</span><span>${fmtReadingTime(unattributed)}</span></div>`;
+    html += `<div class="chart-book-more"><span>未归属书目时长</span><span>${fmtReadingTime(unattributed)}</span></div>`;
   }
   el.innerHTML = html;
   el.classList.add('is-open');
@@ -3192,8 +3193,14 @@ function toggleRankBookShowAll(event) {
   if (S.readingStats) renderStatsRank(S.readingStats);
 }
 
+function toggleStatsRankShowAll() {
+  S.statsRankShowAll = !S.statsRankShowAll;
+  if (S.readingStats) renderStatsRank(S.readingStats);
+}
+
 function switchStatsRankMode(mode, idx) {
   S.statsRankMode = mode;
+  S.statsRankShowAll = false;
   document.getElementById('statsRankInd').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#statsRankSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
   if (S.readingStats) renderStatsRank(S.readingStats);
@@ -3203,18 +3210,28 @@ function renderStatsRank(d) {
   const listEl = document.getElementById('statsRankList');
   if (!listEl) return;
   const isRecent = S.statsRankMode === 'recent';
-  const items = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
-  if (!items.length) {
+  let allItems = [];
+  if (Array.isArray(d.books) && d.books.length) {
+    if (isRecent) {
+      allItems = d.books.filter(b => (b.recentSec || 0) > 0).sort((a, b) => ((b.recentSec || 0) - (a.recentSec || 0)) || String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
+    } else {
+      allItems = d.books;
+    }
+  } else {
+    allItems = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
+  }
+  if (!allItems.length) {
     listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近期暂无阅读记录' : '暂无阅读记录'}</div>`;
     return;
   }
+  const items = S.statsRankShowAll ? allItems : allItems.slice(0, 10);
   if (S.statsExpandedBookId && !items.some(it => it.id === S.statsExpandedBookId)) {
     S.statsExpandedBookId = null;
     S.statsExpandedBookShowAll = false;
   }
   const todayStr = d.today || fmtYmdDate(new Date());
-  const maxSec = Math.max(1, ...items.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
-  listEl.innerHTML = items.map((b, idx) => {
+  const maxSec = Math.max(1, ...allItems.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
+  const rowsHtml = items.map((b, idx) => {
     const val = isRecent ? (b.recentSec || 0) : (b.totalSec || 0);
     const pct = val > 0 ? Math.max(4, Math.round((val / maxSec) * 100)) : 0;
     const coverHtml = b.hasCover && b.coverFile
@@ -3247,6 +3264,7 @@ function renderStatsRank(d) {
       const shelfBtn = b.inShelf
         ? `<button type="button" class="rank-shelf-link" data-book-id="${esc(b.id)}" onclick="event.stopPropagation(); openBookInShelfById(this.dataset.bookId)">在书架查看 ›</button>`
         : '';
+      const delBtn = `<button type="button" class="rank-del-link" data-book-id="${esc(b.id)}" data-book-name="${esc(b.name || b.id)}" onclick="event.stopPropagation(); confirmDeleteReadingBook(this.dataset.bookId, this.dataset.bookName)">删除记录</button>`;
       let daysBodyHtml = '';
       if (days.length > 0) {
         const maxDaySec = Math.max(1, ...days.map(it => it.sec || 0));
@@ -3268,7 +3286,7 @@ function renderStatsRank(d) {
         daysBodyHtml += `<div class="chart-book-more" style="margin-top:6px;padding-left:0"><span>另含外部导入 / 无日期历史时长</span><span>${fmtReadingTime(extraSec)}</span></div>`;
       }
       detailHtml = `<div class="rank-detail">
-        <div class="rank-detail-head"><span>${esc(headSummary)}</span>${shelfBtn}</div>
+        <div class="rank-detail-head"><span>${esc(headSummary)}</span><div class="rank-detail-actions">${shelfBtn}${delBtn}</div></div>
         ${daysBodyHtml}
       </div>`;
     }
@@ -3288,6 +3306,48 @@ function renderStatsRank(d) {
       ${detailHtml}
     </div>`;
   }).join('');
+  const listToggleHtml = allItems.length > 10
+    ? `<button type="button" class="rank-list-toggle" onclick="toggleStatsRankShowAll()">${S.statsRankShowAll ? '收起排行' : `展开全部 ${allItems.length} 本`}</button>`
+    : '';
+  listEl.innerHTML = rowsHtml + listToggleHtml;
+}
+
+function confirmDeleteReadingBook(bookId, bookName) {
+  if (!bookId) return;
+  const label = bookName || bookId;
+  openConfirm(
+    '删除阅读记录',
+    `确定删除「${label}」的阅读记录吗？仅移除该书记录，保留每日与总阅读时长，删除前会自动创建备份快照。`,
+    '删除记录',
+    true,
+    async () => {
+      try {
+        const r = await fetch('/api/reading-stats/book/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bookId, name: bookName || '' })
+        });
+        if (r.status === 401) { showAuthGate(); return; }
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok) {
+          toast(data?.error || '删除阅读记录失败', 'err');
+          return;
+        }
+        S.statsExpandedBookId = null;
+        S.statsExpandedBookShowAll = false;
+        await loadReadingStats(true);
+        if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(true);
+        toast(
+          data.peerResidual
+            ? '已删除本机记录（其他设备的同步记录需在对应设备删除）'
+            : '已删除该书阅读记录，阅读时长已保留',
+          'ok'
+        );
+      } catch {
+        toast('删除阅读记录失败', 'err');
+      }
+    }
+  );
 }
 
 function openFinishedInShelf() {
