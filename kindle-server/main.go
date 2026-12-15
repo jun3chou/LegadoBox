@@ -124,6 +124,11 @@ type App struct {
 	kmoeTask       *KmoeDownloadTask
 	kmoeTaskCancel context.CancelFunc
 
+	webdavBooksMu         sync.Mutex
+	webdavBooksTaskMu     sync.Mutex
+	webdavBooksTask       *WebDavBooksDownloadTask
+	webdavBooksTaskCancel context.CancelFunc
+
 	sysScreensaverMu      sync.Mutex
 	sysScreensaverTimerMu sync.Mutex
 	sysScreensaverTimer   *time.Timer

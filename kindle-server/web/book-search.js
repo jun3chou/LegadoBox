@@ -263,24 +263,29 @@ function syncDiscoverUnifiedBar() {
   const scopeEl = document.getElementById('bookSearchScope');
   const extEl = document.getElementById('zlibExtSel');
   const kmoeFmtEl = document.getElementById('kmoeFormatSel');
+  const wdSrcEl = document.getElementById('webdavSourceSel');
   const engine = typeof ZL !== 'undefined' ? ZL.engine : 'custom';
   const isZlib = engine === 'zlib';
   const isKmoe = engine === 'kmoe';
-  const isCustom = !isZlib && !isKmoe;
+  const isWebdav = engine === 'webdav';
+  const isCustom = !isZlib && !isKmoe && !isWebdav;
   if (bar) {
-    const showBar = isCustom || (isZlib && typeof ZL !== 'undefined' && ZL.configured) || (isKmoe && typeof KM !== 'undefined' && KM.configured);
+    const showBar = isCustom || (isZlib && typeof ZL !== 'undefined' && ZL.configured) || (isKmoe && typeof KM !== 'undefined' && KM.configured) || (isWebdav && typeof WD !== 'undefined' && WD.configured);
     bar.style.display = showBar ? 'flex' : 'none';
   }
   if (scopeEl) scopeEl.style.display = isCustom ? '' : 'none';
   if (extEl) extEl.style.display = isZlib ? '' : 'none';
   if (kmoeFmtEl) kmoeFmtEl.style.display = isKmoe ? '' : 'none';
+  if (wdSrcEl) wdSrcEl.style.display = (isWebdav && typeof WD !== 'undefined' && WD.sources.length >= 2) ? '' : 'none';
   if (inp) {
-    inp.placeholder = isZlib ? '书名、作者、ISBN' : (isKmoe ? '漫画名、作者' : '书名、作者或书籍链接');
+    inp.placeholder = isZlib ? '书名、作者、ISBN' : (isKmoe ? '漫画名、作者' : (isWebdav ? '筛选书名' : '书名、作者或书籍链接'));
   }
   if (isZlib) {
     if (typeof syncZlibSearchButton === 'function') syncZlibSearchButton();
   } else if (isKmoe) {
     if (typeof syncKmoeSearchButton === 'function') syncKmoeSearchButton();
+  } else if (isWebdav) {
+    if (typeof syncWebdavRefreshButton === 'function') syncWebdavRefreshButton();
   } else {
     syncBookSearchButton();
   }
@@ -292,7 +297,8 @@ function enterDiscoverSearchView() {
   if (typeof syncSearchEngineUI === 'function') syncSearchEngineUI();
   if (typeof loadZlibStatus === 'function') loadZlibStatus(false);
   if (typeof loadKmoeStatus === 'function') loadKmoeStatus(false);
-  if (typeof ZL === 'undefined' || (ZL.engine !== 'zlib' && ZL.engine !== 'kmoe')) {
+  if (typeof ZL !== 'undefined' && ZL.engine === 'webdav' && typeof loadWebdavStatus === 'function') loadWebdavStatus(true);
+  if (typeof ZL === 'undefined' || (ZL.engine !== 'zlib' && ZL.engine !== 'kmoe' && ZL.engine !== 'webdav')) {
     loadSearchSources(false);
   }
 }
@@ -313,7 +319,7 @@ function syncBookSearchRunningState() {
 }
 
 function syncBookSearchButton() {
-  if (typeof ZL !== 'undefined' && (ZL.engine === 'zlib' || ZL.engine === 'kmoe')) return;
+  if (typeof ZL !== 'undefined' && (ZL.engine === 'zlib' || ZL.engine === 'kmoe' || ZL.engine === 'webdav')) return;
   const btn = document.getElementById('discoverSearchGoBtn');
   if (!btn) return;
   if (BS.running) {
@@ -333,6 +339,9 @@ function syncBookSearchButton() {
 
 function onDiscoverQueryInput() {
   syncClearBtn('discoverQueryInput', 'discoverQueryClear');
+  if (typeof ZL !== 'undefined' && ZL.engine === 'webdav' && typeof onWebdavFilterInput === 'function') {
+    onWebdavFilterInput();
+  }
 }
 
 function clearDiscoverQueryInput() {
@@ -356,6 +365,11 @@ function clearDiscoverQueryInput() {
       if (typeof setKmoeStatusBanner === 'function') setKmoeStatusBanner('', false);
       if (typeof renderKmoeResults === 'function') renderKmoeResults();
     }
+  } else if (typeof ZL !== 'undefined' && ZL.engine === 'webdav') {
+    if (typeof WD !== 'undefined') {
+      WD.filter = '';
+      if (typeof renderWebdavList === 'function') renderWebdavList();
+    }
   } else {
     BS.query = '';
     if (BS.searched) {
@@ -376,6 +390,8 @@ function onDiscoverSearchGo() {
     if (typeof startZlibSearch === 'function') startZlibSearch(1, false);
   } else if (typeof ZL !== 'undefined' && ZL.engine === 'kmoe') {
     if (typeof startKmoeSearch === 'function') startKmoeSearch(1, false);
+  } else if (typeof ZL !== 'undefined' && ZL.engine === 'webdav') {
+    if (typeof refreshWebdavDir === 'function') refreshWebdavDir();
   } else {
     onBookSearchBtnClick();
   }
@@ -784,12 +800,6 @@ function renderBookSearchIdle() {
     ${topHtml}
     ${histHtml}
     ${emptyPrompt}
-    <div class="zlib-dl-link-wrap">
-      <button type="button" class="zlib-dl-link" id="bsManageSourcesLink" onclick="openSourcesManageModal()">
-        <span>管理书源</span>
-        <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 6 15 12 9 18"/></svg>
-      </button>
-    </div>
   </div>`;
 }
 
