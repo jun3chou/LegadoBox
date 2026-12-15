@@ -11,7 +11,7 @@ function loadZlibSearchHistory() {
 const ZL = {
   engine: (() => {
     const saved = localStorage.getItem('kd_search_engine');
-    return (saved === 'zlib' || saved === 'kmoe') ? saved : 'custom';
+    return (saved === 'zlib' || saved === 'kmoe' || saved === 'webdav') ? saved : 'custom';
   })(),
   statusLoaded: false,
   configured: false,
@@ -80,6 +80,7 @@ function initSearchEngineSelect() {
     { value: 'custom', label: '我的书源' },
     { value: 'zlib', label: 'Z-Library' },
     { value: 'kmoe', label: 'Kmoe 漫画' },
+    { value: 'webdav', label: 'WebDAV 书库' },
   ];
   setCSelectOptions('searchEngineSel', opts, ZL.engine, (val) => {
     switchSearchEngine(val);
@@ -100,36 +101,43 @@ function syncZlibSearchButton() {
 function syncSearchEngineUI() {
   const isZlib = ZL.engine === 'zlib';
   const isKmoe = ZL.engine === 'kmoe';
-  const isCustom = !isZlib && !isKmoe;
+  const isWebdav = ZL.engine === 'webdav';
+  const isCustom = !isZlib && !isKmoe && !isWebdav;
   if (typeof setCSelectValue === 'function') {
     setCSelectValue('searchEngineSel', ZL.engine);
   } else {
     const lbl = document.getElementById('searchEngineSelLabel');
-    if (lbl) lbl.textContent = isZlib ? 'Z-Library' : (isKmoe ? 'Kmoe 漫画' : '我的书源');
+    if (lbl) lbl.textContent = isZlib ? 'Z-Library' : (isKmoe ? 'Kmoe 漫画' : (isWebdav ? 'WebDAV 书库' : '我的书源'));
   }
 
   const customPane = document.getElementById('bsCustomPane');
   const zlibPane = document.getElementById('bsZlibPane');
   const kmoePane = document.getElementById('bsKmoePane');
+  const webdavPane = document.getElementById('bsWebdavPane');
   if (customPane) customPane.classList.toggle('is-active', isCustom);
   if (zlibPane) zlibPane.classList.toggle('is-active', isZlib);
   if (kmoePane) kmoePane.classList.toggle('is-active', isKmoe);
+  if (webdavPane) webdavPane.classList.toggle('is-active', isWebdav);
 
   const customActs = document.getElementById('bookSearchActions');
   const zlibActs = document.getElementById('zlibSearchActions');
   const kmoeActs = document.getElementById('kmoeSearchActions');
+  const webdavActs = document.getElementById('webdavSearchActions');
   if (customActs) customActs.style.display = isCustom ? 'flex' : 'none';
   if (zlibActs) zlibActs.style.display = isZlib ? 'flex' : 'none';
   if (kmoeActs) kmoeActs.style.display = isKmoe ? 'flex' : 'none';
+  if (webdavActs) webdavActs.style.display = isWebdav ? 'flex' : 'none';
 
   renderZlibEntryState();
   if (typeof renderKmoeEntryState === 'function') renderKmoeEntryState();
+  if (typeof renderWebdavEntryState === 'function') renderWebdavEntryState();
   if (typeof syncDiscoverUnifiedBar === 'function') syncDiscoverUnifiedBar();
 }
 
 function switchSearchEngine(engine) {
   const prev = ZL.engine;
-  const next = engine === 'zlib' ? 'zlib' : (engine === 'kmoe' ? 'kmoe' : 'custom');
+  const next = engine === 'zlib' ? 'zlib' : (engine === 'kmoe' ? 'kmoe' : (engine === 'webdav' ? 'webdav' : 'custom'));
+  if (prev === 'webdav' && next !== prev && typeof pauseWebdavBooks === 'function') pauseWebdavBooks();
   ZL.engine = next;
   try { localStorage.setItem('kd_search_engine', next); } catch (_) {}
   if (next !== prev) {
@@ -138,6 +146,7 @@ function switchSearchEngine(engine) {
       let nextVal = '';
       if (next === 'zlib') nextVal = ZL.searched ? (ZL.query || '') : '';
       else if (next === 'kmoe') nextVal = (typeof KM !== 'undefined' && KM.searched) ? (KM.query || '') : '';
+      else if (next === 'webdav') nextVal = (typeof WD !== 'undefined') ? (WD.filter || '') : '';
       else nextVal = (typeof BS !== 'undefined' && BS.searched) ? (BS.query || '') : '';
       inp.value = nextVal;
       if (typeof onDiscoverQueryInput === 'function') onDiscoverQueryInput();
@@ -152,6 +161,8 @@ function switchSearchEngine(engine) {
     if (typeof KM !== 'undefined' && !KM.searched && KM.configured && typeof renderKmoeEmptyHome === 'function') {
       renderKmoeEmptyHome();
     }
+  } else if (next === 'webdav') {
+    if (typeof loadWebdavStatus === 'function') loadWebdavStatus(true);
   } else {
     if (typeof loadSearchSources === 'function') loadSearchSources(false);
     if (typeof BS !== 'undefined' && !BS.searched && typeof renderBookSearchIdle === 'function') {
@@ -188,16 +199,11 @@ function renderZlibQuotaBadges() {
   const pill = document.getElementById('zlibQuotaPill');
   const pillText = document.getElementById('zlibQuotaPillText');
   if (pill) {
+    pill.setAttribute('aria-label', `配置 Z-Library，${text}`);
     pill.classList.toggle('is-ready', ZL.configured);
     pill.classList.toggle('is-exhausted', isZlibQuotaExhausted());
   }
   if (pillText) pillText.textContent = text;
-
-  const rowSum = document.getElementById('zlibRowSummary');
-  if (rowSum) {
-    rowSum.textContent = text;
-    if (typeof window.saveUiSnapshotSummary === 'function') window.saveUiSnapshotSummary('zlib', text);
-  }
 }
 
 function renderZlibEntryState(forceRender) {

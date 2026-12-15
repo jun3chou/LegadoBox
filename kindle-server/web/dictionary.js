@@ -176,17 +176,18 @@ async function deleteNativeDictInbox(name) {
 }
 
 async function loadNativeDict(refreshWorker = false) {
-  if (typeof isLegadoVersion070Plus !== 'function' || !isLegadoVersion070Plus()) return;
+  if (typeof isLegadoVersion070Plus !== 'function' || !isLegadoVersion070Plus()) return false;
   try {
     const url = '/api/dictionary/native' + (refreshWorker ? '?refresh=1' : '');
     const r = await fetch(url, { cache: 'no-store' });
-    if (r.status === 401) { showAuthGate(); return; }
+    if (r.status === 401) { showAuthGate(); return false; }
     const d = await r.json().catch(() => null);
-    if (!r.ok || !d || !d.ok) return;
+    if (!r.ok || !d?.ok) return false;
     S.dictNativeStatus = d;
     updateDictRowSummary(d);
     if (isDictModalOpen()) renderDictNativeSection();
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 function openDictModal() {

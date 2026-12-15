@@ -184,6 +184,16 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/kmoe/download/status", a.requireAuth(a.handleKmoeDownloadStatus))
 	mux.HandleFunc("/api/kmoe/download/cancel", a.requireAuth(a.handleKmoeDownloadCancel))
 	mux.HandleFunc("/api/kmoe/cover", a.requireAuth(a.handleKmoeCover))
+	mux.HandleFunc("/api/webdav-books/status", a.requireAuth(a.handleWebDavBooksStatus))
+	mux.HandleFunc("/api/webdav-books/source/test", a.requireAuth(a.handleWebDavBooksSourceTest))
+	mux.HandleFunc("/api/webdav-books/source/save", a.requireAuth(a.handleWebDavBooksSourceSave))
+	mux.HandleFunc("/api/webdav-books/source/delete", a.requireAuth(a.handleWebDavBooksSourceDelete))
+	mux.HandleFunc("/api/webdav-books/source/reorder", a.requireAuth(a.handleWebDavBooksSourceReorder))
+	mux.HandleFunc("/api/webdav-books/active", a.requireAuth(a.handleWebDavBooksActive))
+	mux.HandleFunc("/api/webdav-books/list", a.requireAuth(a.handleWebDavBooksList))
+	mux.HandleFunc("/api/webdav-books/download", a.requireAuth(a.handleWebDavBooksDownload))
+	mux.HandleFunc("/api/webdav-books/download/status", a.requireAuth(a.handleWebDavBooksDownloadStatus))
+	mux.HandleFunc("/api/webdav-books/download/cancel", a.requireAuth(a.handleWebDavBooksDownloadCancel))
 	mux.HandleFunc("/api/update", a.requireAuth(a.handleUpdate))
 	mux.HandleFunc("/api/update/status", a.requireAuth(a.handleUpdateStatus))
 	mux.HandleFunc("/api/legado/remote-check", a.requireAuth(a.handleLegadoRemoteCheck))
@@ -258,7 +268,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "legado040.js", "dictionary.js", "bookcase.js"}
+		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "legado040.js", "dictionary.js", "bookcase.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -311,7 +321,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "legado040.js", "dictionary.js", "bookcase.js":
+	case "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "legado040.js", "dictionary.js", "bookcase.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"
