@@ -24,9 +24,12 @@ async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=fa
   const p = await ctx.newPage();
   p.setDefaultTimeout(4500);
   const errors=[];
+  const pending=new Set();
   p.on('pageerror',e=>errors.push(e.message));
   t.after(async()=>{
-    // Let any in-flight status mocks finish reading their responses before disposal.
+    // Keep the interceptor installed until delayed replies have completed.
+    // Removing it while several are pending can continue one before fulfill.
+    await Promise.all(pending);
     await p.unrouteAll({behavior:'wait'});
     await ctx.close();
     assert.deepEqual(errors,[]);
@@ -38,7 +41,7 @@ async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=fa
     pinned:i===0,groupIds:i%2?['g1']:[],lastOpened:10000-i,
     hasCover:covers,coverFile:covers?'c'+i+'.png':''
   }))};
-  await p.route('**/*',async r=>{
+  async function reply(r) {
     const u=new URL(r.request().url()),url=u.pathname;
     if (u.origin!==origin || r.request().method()!=='GET') return r.abort();
     if (broken && url==='/assets/bookcase.js') return r.abort();
@@ -58,6 +61,11 @@ async function box(t, {tab='shelf',mode='bookcase',covers=false,slow=0,broken=fa
     if (['/api/legado/remote-check','/api/self-update/check','/api/search/sources','/api/sources'].includes(url))
       return r.fulfill({json:{ok:true,hasUpdate:false,items:[]}});
     return r.continue();
+  }
+  await p.route('**/*',async r=>{
+    const response=reply(r);
+    pending.add(response);
+    try { await response; } finally { pending.delete(response); }
   });
   await p.goto(origin+'/#'+tab);
   await p.waitForFunction(()=>S.authenticated && S.status?.shelfCount===120);
@@ -123,7 +131,7 @@ test('分卷、英文书脊、扉页和阅读笺',async t=>{
   await p.mouse.up();
   assert.equal(await slip.getAttribute('aria-expanded'),'true');
   await p.waitForTimeout(450);
-  assert.match(await slip.textContent(),/29%.*3 \/ 13.*夏日/);
+  assert.equal(await slip.textContent(),'阅读笺29%3 / 13 章');
   await shot(p,'reading-slip');
   await slip.tap();
   assert.equal(await slip.getAttribute('aria-expanded'),'false');
@@ -211,19 +219,16 @@ test('减少动效时扉页关闭键直接回架，横摞底册回顶，阅读�
   const {p}=await box(t,{companion:true,reduced:true});
   const pile=p.locator('.bc-row[data-row="1"] .bc-spine-wrap.is-flat');
   const id=await pile.last().getAttribute('data-book-id');
-  await p.evaluate(id=>{
-    S.readingStats={books:[{id,totalSec:1800,activeDays:1,daily:[{date:'20261206',sec:1800}]}]};
-  },id);
   await pile.last().tap();
   await p.locator('.bc-details').tap();
   await p.locator('.bc-slip').tap();
   const rows=await p.locator('.bc-slip').evaluate(el=>{
     const style=getComputedStyle(el),h=parseFloat(style.getPropertyValue('--ruling'));
     const origin=parseFloat(style.backgroundPositionY.split(',')[0]);
-    return [...el.querySelectorAll('strong,.bc-read-position,.bc-read-chapter,.bc-history > span')].map(row=>
+    return [...el.querySelectorAll('strong,.bc-read-line')].map(row=>
       [row.offsetTop-origin,row.offsetHeight,h]);
   });
-  assert.equal(rows.length,7);
+  assert.equal(rows.length,2);
   rows.forEach(([start,height,h],i)=>assert.deepEqual([start,height],[i*h,h]));
   await p.locator('.bc-close').tap();
   await closed(p);
@@ -262,32 +267,31 @@ test('封面决定纸张、阅读笺和纸袋的色调，线装保留暖黄，�
   assert.ok(sets[4][0][0]-sets[4][0][2]>30);
 });
 
-test('阅读笺按书籍 ID 匹配，快照和导入时长不推测开始日期，转屏保留展开状态',async t=>{
-  const {p}=await box(t,{companion:true,reduced:true});
-  await p.evaluate(()=>{
-    S.readingStats={books:[{id:'other',name:S.shelf[1].name,totalSec:999999}]};
-  });
-  await p.locator(spine('b1')).tap();
-  await p.locator('.bc-details').tap();
+test('扉页停稳后才自动抽笺，手动收回不再自动打开，转屏保留状态',async t=>{
+  const {p}=await box(t,{companion:true});
+  await freezeBookcase(p);
+  const click=selector=>p.locator(selector).evaluate(el=>el.click());
+  await click(spine('b1'));
+  await p.clock.runFor(ENTER_MS+3500);
+  await click('.bc-details');
   const slip=p.locator('.bc-slip');
+  const expanded=()=>slip.getAttribute('aria-expanded');
+  await p.clock.runFor(800);
+  assert.equal(await expanded(),'false');
+  const opened=p.locator('.bc-folio.is-open');
+  for(let i=0;i<12 && !await opened.count();i++) await p.clock.runFor(64);
+  assert.equal(await opened.count(),1);
+  await p.clock.runFor(330);
+  assert.equal(await expanded(),'false');
+  await p.clock.runFor(120);
+  assert.equal(await expanded(),'true');
   assert.equal(await p.locator('.bc-seal').textContent(),'私人藏书');
-  assert.equal(await slip.locator('strong').textContent(),'阅读笺');
-  assert.equal(await slip.locator('.bc-history').textContent(),'');
-  await slip.tap();
-  const update=async stat=>{
-    await p.evaluate(stat=>{
-      S.readingStats.books=[{id:'b1',...stat}];
-      refreshBookcaseSlip();
-    },stat);
-    return slip.locator('.bc-history').textContent();
-  };
-  const daily=[{date:'20261129',sec:1800},{date:'20261201',sec:2700}];
-  const complete=await update({totalSec:4500,activeDays:2,daily});
-  assert.match(complete,/开始阅读2026\.11\.29最近阅读2026\.12\.01累计时长1 小时 15 分已读天数2 天/);
-  for (const stat of [{totalSec:6100,activeDays:2,daily},{totalSec:4500,activeDays:3,daily},
-    {totalSec:4500,activeDays:0}]) {
-    assert.doesNotMatch(await update(stat),/开始阅读/);
-  }
+  assert.equal(await slip.textContent(),'阅读笺29%3 / 13 章');
+  await click('.bc-slip');
+  await p.clock.runFor(1000);
+  assert.equal(await expanded(),'false');
+  await click('.bc-slip');
+  await p.clock.resume();
   for (const [width,height] of [[844,390],[320,640],[1024,768]]) {
     await p.setViewportSize({width,height});
     await p.waitForTimeout(100);
@@ -296,8 +300,34 @@ test('阅读笺按书籍 ID 匹配，快照和导入时长不推测开始日期�
     assert.equal(await slip.getAttribute('aria-expanded'),'true');
   }
   await p.keyboard.press('Escape');
+  await p.locator('.bc-folio').waitFor({state:'detached'});
   await p.keyboard.press('Escape');
   await closed(p);
+});
+
+test('手动开合取消自动抽笺，未读和读完都不留章节名空行',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  await p.evaluate(()=>{
+    Object.assign(S.shelf[0],{progressPct:0,chapterIndex:0,chapterTitle:''});
+    Object.assign(S.shelf[1],{finished:true,chapterTitle:'山路蜿蜒'.repeat(16)});
+    renderShelf();
+  });
+  for (const [id,progress] of [['b0','0%'],['b1','100%3 / 13 章']]) {
+    await p.locator(spine(id)).tap();
+    await p.locator('.bc-details').tap();
+    const slip=p.locator('.bc-slip');
+    await slip.tap();
+    assert.equal(await slip.textContent(),'阅读笺'+progress);
+    assert.equal(await slip.evaluate(el=>el.offsetHeight),80);
+    const end=await slip.locator('.bc-read-line').boundingBox();
+    const pocket=await p.locator('.bc-pocket').boundingBox();
+    assert.ok(end.y+end.height<=pocket.y && pocket.y-end.y-end.height<12);
+    await slip.tap();
+    await p.waitForTimeout(500);
+    assert.equal(await slip.getAttribute('aria-expanded'),'false');
+    await p.locator('.bc-close').tap();
+    await closed(p);
+  }
 });
 
 test('窄脊、分卷和横放书的字形完整，去掉裁切不改变实际像素',async t=>{
@@ -1511,18 +1541,25 @@ test('中间册与底册依次回到顶层，离屏、退出和刷新后恢复�
   assert.deepEqual(await p.evaluate(()=>getFilteredShelf().map(b=>b.id)),Array.from({length:120},(_,i)=>'b'+i));
 });
 
-test('进出书柜双向淡入缩放，兼容缺少视图过渡接口的浏览器',async t=>{
+test('书柜从入口展开并收回，兼容缺少视图过渡接口的浏览器',async t=>{
   const {p}=await box(t,{mode:'grid',companion:true});
   for (const native of [true,false]) {
     if (!native) await p.evaluate(()=>{document.startViewTransition=undefined;});
     for (const enter of [true,false]) {
       await p.locator(enter?'#bookcaseOpenBtn':'#bookcaseExitBtn').tap();
-      await p.waitForFunction(({enter,native})=>useBookcaseView()===enter &&
-        (native ? document.getAnimations().some(a=>a.animationName==='bc-arrive')
-                : document.querySelector('.shell').getAnimations().length>0),{enter,native});
+      await p.waitForFunction(()=>document.getAnimations().some(a=>a.animationName==='bc-unfold'));
+      const motion=await p.evaluate(()=>{
+        const a=document.getAnimations().find(a=>a.animationName==='bc-unfold');
+        const style=getComputedStyle(document.documentElement);
+        return [a.effect.getTiming().direction,parseFloat(style.getPropertyValue('--bc-entry-x')),
+          parseFloat(style.getPropertyValue('--bc-entry-y'))];
+      });
+      assert.equal(motion[0],enter?'normal':'reverse');
+      assert.ok(motion.slice(1).every(value=>value>0 && value<100));
       if (native) await shot(p,enter?'entering':'leaving');
       await p.waitForFunction(()=>!document.documentElement.classList.contains('bc-switching') &&
         !document.querySelector('.shell').getAnimations().length);
+      assert.equal(await p.evaluate(()=>useBookcaseView()),enter);
     }
   }
 });
@@ -1786,6 +1823,7 @@ test('退出提醒可取消或仅留本机，失败留在书柜，主动保存�
   await p.locator('#bcSave').tap();
   await p.waitForFunction(()=>!S.bookcaseSession.dirty);
   assert.equal(writes,2);
+  assert.equal(await p.locator('#bcSave').textContent(),'保存');
   await carry(p,'b1',await slotPoint(p,'b5',.25));
   await dropBook(p);
   const saved=await rowIds(p,0);
@@ -1794,7 +1832,8 @@ test('退出提醒可取消或仅留本机，失败留在书柜，主动保存�
   await p.locator('#bookcaseOpenBtn').waitFor();
   assert.equal(writes,3);
   const {p:other}=await box(t,{companion:true,reduced:true});
-  await other.waitForFunction(()=>S.bookcaseSession.saved);
+  await other.waitForFunction(()=>S.bookcaseSession.order && !S.bookcaseSession.dirty);
+  assert.equal(await other.locator('#bcSave').textContent(),'保存');
   assert.deepEqual(await rowIds(other,0),saved);
   await other.locator('#bookcaseExitBtn').tap();
   await other.locator('#bookcaseOpenBtn').waitFor();

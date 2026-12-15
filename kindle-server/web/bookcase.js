@@ -646,7 +646,7 @@
     resetOrder.hidden = !session.order;
     save.disabled = saveExit.disabled = !!session.saving || !session.orderKey;
     localExit.disabled = !!session.localFailed || !!session.saving;
-    save.textContent = session.saving ? '保存中…' : session.dirty ? '保存 •' : session.saved ? '已保存' : '保存';
+    save.textContent = session.saving ? '保存中…' : session.dirty ? '保存 •' : '保存';
   }
 
   function bcCache(session) {
@@ -694,7 +694,6 @@
       if (S.bookcaseSession !== session || S.status?.deviceId !== device ||
           session.revision !== revision || session.dirty || session.saving) return;
       const changed = JSON.stringify(order) !== JSON.stringify(session.order);
-      session.saved = !!order;
       session.order = order;
       bcSaveState(session);
       if (changed) {
@@ -710,7 +709,7 @@
     const device = S.status?.deviceId;
     const key = device ? 'kd_bookcase_order_v1:' + device : '';
     if (session.orderKey !== key) {
-      Object.assign(session, {orderKey:key, order:null, dirty:false, saved:false, saving:false, localFailed:!key, pendingLayout:false,
+      Object.assign(session, {orderKey:key, order:null, dirty:false, saving:false, localFailed:!key, pendingLayout:false,
         bay:0, overview:false, revision:(session.revision || 0) + 1});
       try {
         const saved = key && JSON.parse(localStorage.getItem(key));
@@ -741,7 +740,7 @@
     try {
       await bcRequest(deviceId, order);
       if (session !== S.bookcaseSession || S.status?.deviceId !== deviceId || revision !== session.revision) return;
-      Object.assign(session, {order, dirty:false, saved:true});
+      Object.assign(session, {order, dirty:false});
       bcCache(session);
       if (exit && _openModals.has('bcExitPrompt')) {
         closeModal('bcExitPrompt');
@@ -2070,6 +2069,7 @@
   }
 
   function bcCleanupOverlay(ctx) {
+    clearTimeout(ctx.fold?.slipTimer);
     bcSetVacancy(ctx, 0);
     if (ctx.rafId) {
       cancelAnimationFrame(ctx.rafId);
@@ -2121,50 +2121,6 @@
     }
   }
 
-  function bcReadingSlip(ctx) {
-    const {book, folio} = ctx;
-    const stats = S.readingStats;
-    const stat = [stats?.books, stats?.topBooksTotal, stats?.topBooksRecent]
-      .map(list => list?.find(b => b.id === book.id)).find(Boolean);
-    const validDay = day => typeof day === 'string' && /^\d{8}$/.test(day) &&
-      fmtYmdDate(parseYmdLocal(day)) === day;
-    const days = (stat?.daily || []).filter(d => d?.sec > 0 && validDay(d.date));
-    const dates = [...new Set(days.map(d => d.date))].sort();
-    const count = stat?.activeDays || dates.length;
-    const total = stat?.totalSec || 0;
-    // Snapshots may only have the last 45 days. Imported reading time may
-    // have no dates at all. Neither establishes when this book was started.
-    const complete = count === dates.length && days.reduce((sum,d) => sum + d.sec, 0) === total;
-    const first = complete ? dates[0] : '';
-    const last = validDay(stat?.lastDate) ? stat.lastDate : dates[dates.length-1];
-    const opened = Number(book.lastOpened);
-    const openedDay = opened > 1e9 ? fmtYmdDate(new Date(opened > 1e12 ? opened : opened * 1000)) : '';
-    const date = d => d ? d.slice(0,4) + '.' + d.slice(4,6) + '.' + d.slice(6) : '';
-    const entries = [
-      ['开始阅读', date(first)],
-      last ? ['最近阅读', date(last)] : ['上次翻阅', validDay(openedDay) ? date(openedDay) : ''],
-      ['累计时长', total > 0 ? fmtReadingTime(total) : ''],
-      ['已读天数', count > 0 ? count + ' 天' : ''],
-    ];
-    const history = folio.querySelector('.bc-history');
-    history.replaceChildren();
-    for (const [label, value] of entries) {
-      if (!value) continue;
-      const line = document.createElement('span');
-      const title = document.createElement('span');
-      title.textContent = label;
-      line.append(title, value);
-      history.appendChild(line);
-    }
-    const started = book.progressPct > 0 || book.chapterIndex > 0 || book.context?.trim() || total > 0 || count > 0;
-    const position = book.chapterIndex > 0 && book.chapterTotal > 0
-      ? book.chapterIndex+' / '+book.chapterTotal+(book.pageMode?' 页':' 章') : '';
-    folio.querySelector('.bc-stamp').textContent = book.finished ? '读完' : started ? '在读' : '未读';
-    folio.querySelector('.bc-read-position').textContent = [book.finished ? '100%' :
-      book.progressPct > 0 ? book.progressPct+'%' : '', position].filter(Boolean).join('　');
-    folio.querySelector('.bc-read-chapter').textContent = book.chapterTitle || '';
-  }
-
   function bcFillFolio(ctx) {
     const {book:b, folio} = ctx;
     folio.querySelector('h3').textContent = b.name;
@@ -2174,7 +2130,11 @@
     if (b.wordCount > 0) meta.push(Number(b.wordCount).toLocaleString('zh-CN')+' 字');
     if (b.chapterTotal > 0) meta.push(b.chapterTotal + (b.pageMode ? ' 页' : ' 章'));
     folio.querySelector('.bc-imprint').textContent = meta.join('　·　');
-    bcReadingSlip(ctx);
+    const percent = b.finished ? 100 : bcClamp(b.progressPct || 0, 0, 100);
+    const position = b.chapterIndex > 0 && b.chapterTotal > 0
+      ? b.chapterIndex+' / '+b.chapterTotal+(b.pageMode?' 页':' 章') : '';
+    folio.querySelector('.bc-read-position').textContent = percent+'%';
+    folio.querySelector('.bc-read-index').textContent = position;
   }
 
   // Fit the spread on wide screens. In portrait keep the title page large
@@ -2239,6 +2199,10 @@
     bcBendGuard(f,angle);
   }
 
+  function bcPullSlip(folio, open) {
+    folio.querySelector('.bc-slip').setAttribute('aria-expanded',String(open));
+  }
+
   const FOLD_MS = 820;
   function bcStepFolio(ctx, ts) {
     const f = ctx.fold;
@@ -2274,6 +2238,10 @@
       ctx.folio.inert = false;
       ctx.folio.classList.add('is-open');
       ctx.folio.querySelector('.bc-leaf').focus({preventScroll:true});
+      // Start the pause only once the book is flat, even after a long alignment.
+      f.slipTimer = setTimeout(() => {
+        if (!document.hidden && ctx.fold === f && !f.closing) bcPullSlip(ctx.folio, true);
+      }, 420);
       return false;
     }
     return true;
@@ -2300,8 +2268,8 @@
     folio.innerHTML = '<div class="bc-leaf" tabindex="0"><span class="bc-seal">私人藏书</span>'+
       '<h3></h3><div class="bc-byline"></div><div class="bc-imprint"></div><div class="bc-intro"></div></div>'+
       '<button class="bc-slip" aria-expanded="false" type="button"><strong>阅读笺</strong>'+
-      '<span class="bc-stamp"></span><span class="bc-read-position"></span>'+
-      '<span class="bc-read-chapter"></span><span class="bc-history"></span></button><div class="bc-pocket"></div>';
+      '<span class="bc-read-line"><b class="bc-read-position"></b><span class="bc-read-index"></span></span>'+
+      '</button><div class="bc-pocket"></div>';
     bcFillFolio(ctx);
     const guard = document.createElement('div');
     guard.className = 'bc-guard';
@@ -2330,10 +2298,11 @@
     ctx.overlay.classList.add('is-reading');
     ctx.caption.inert = true;
     const slip = folio.querySelector('.bc-slip');
-    const pull = open => {
-      slip.setAttribute('aria-expanded',String(open));
-      folio.classList.toggle('is-pulled-up',open);
-    };
+    const fold = ctx.fold;
+    const cancelPull = () => clearTimeout(fold.slipTimer);
+    folio.addEventListener('pointerdown', cancelPull, {once:true});
+    folio.addEventListener('keydown', cancelPull, {once:true});
+    folio.addEventListener('wheel', cancelPull, {once:true, passive:true});
     let startY, dragged = false;
     slip.onpointerdown = e => {
       startY = e.clientY;
@@ -2343,10 +2312,11 @@
     slip.onpointerup = e => {
       if (Math.abs(e.clientY-startY) < 10) return;
       dragged = true;
-      pull(e.clientY < startY);
+      bcPullSlip(folio, e.clientY < startY);
     };
     slip.onclick = e => {
-      if (!dragged || !e.detail) pull(slip.getAttribute('aria-expanded') !== 'true');
+      cancelPull();
+      if (!dragged || !e.detail) bcPullSlip(folio, slip.getAttribute('aria-expanded') !== 'true');
     };
     bcMeasureSpread(ctx);
     if (bcStepFolio(ctx,ctx.fold.start)) bcStartLoop(ctx);
@@ -2362,8 +2332,9 @@
     f.startTime = f.time;
     f.start = performance.now();
     ctx.folio.inert = true;
-    ctx.folio.classList.remove('is-open','is-pulled-up');
-    ctx.folio.querySelector('.bc-slip').setAttribute('aria-expanded','false');
+    clearTimeout(f.slipTimer);
+    ctx.folio.classList.remove('is-open');
+    bcPullSlip(ctx.folio, false);
     if (bcStepFolio(ctx,f.start)) bcStartLoop(ctx);
   }
 
@@ -2698,7 +2669,6 @@
   });
   window.addEventListener('pagehide', bcCancelGesture);
   window.addEventListener('pagehide', bcCancelSamples);
-  window.refreshBookcaseSlip = () => { if (_bcActive?.folio) bcReadingSlip(_bcActive); };
   window.bookcaseSpineById = bookcaseSpineById;
   window.suspendBookcase = suspendBookcase;
   window.renderShelfBookcase = renderShelfBookcase;

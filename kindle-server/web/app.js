@@ -2827,7 +2827,6 @@ async function loadReadingStats(force) {
     const data = await r.json();
     if (!data || !data.ok) return;
     S.readingStats = data;
-    window.refreshBookcaseSlip?.();
     renderReadingStatsCard();
     saveUiSnapshotPatch('readingStats', compactReadingStatsForSnap(data));
     return true;
@@ -3584,8 +3583,17 @@ function updateBookcaseEntry() {
   document.getElementById('bookcaseOpenBtn').hidden = !available;
 }
 
-// Capture just the two visible views. Older WebViews animate the incoming view directly.
+// Keep the cabinet above the grid in both directions. Measure the entry on
+// the grid side of the swap, after scroll restoration when leaving.
 let bookcaseTransition;
+function measureBookcaseEntry() {
+  const r = document.getElementById('bookcaseOpenBtn').getBoundingClientRect();
+  const root = document.documentElement;
+  if (!r.width || r.bottom < 0 || r.top > root.clientHeight) return;
+  root.style.setProperty('--bc-entry-x', (r.left+r.width/2)/root.clientWidth*100+'%');
+  root.style.setProperty('--bc-entry-y', (r.top+r.height/2)/root.clientHeight*100+'%');
+}
+
 function transitionBookcase(enter, fromHistory = false, confirmed = false) {
   if (!enter && !confirmed && S.bookcaseSession?.dirty) {
     pushBookcaseHistory();
@@ -3596,26 +3604,47 @@ function transitionBookcase(enter, fromHistory = false, confirmed = false) {
   }
   const change = () => enter ? enterShelfBookcase({fromHistory}) : exitShelfBookcase();
   bookcaseTransition?.skipTransition();
+  const root = document.documentElement;
   if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     change();
     return;
   }
-  if (!document.startViewTransition) {
-    change();
-    document.querySelector('.shell').animate?.([
-      { opacity: 0, transform: enter ? 'scale(.97)' : 'scale(1.035)' },
-      { opacity: 1, transform: 'none' }
-    ], { duration: 300, easing: 'ease-out' });
-    return;
-  }
-  const root = document.documentElement;
+  if (enter) measureBookcaseEntry();
   root.classList.add('bc-switching');
-  const transition = bookcaseTransition = document.startViewTransition(change);
-  transition.finished.finally(() => {
+  const done = () => {
     if (bookcaseTransition !== transition) return;
     bookcaseTransition = null;
     root.classList.remove('bc-switching');
-  });
+  };
+  let transition;
+  if (document.startViewTransition) {
+    transition = bookcaseTransition = document.startViewTransition(() => {
+      change();
+      if (!enter) measureBookcaseEntry();
+      if (useBookcaseView() !== enter) transition.skipTransition();
+    });
+    // A cancelled transition still performs the swap, but rejects ready.
+    transition.ready.catch(() => {});
+    transition.finished.then(done, done);
+    return;
+  }
+  // Older WebViews only have one live view. Keep the actual cabinet mounted
+  // until its closing animation finishes, including when Back interrupts it.
+  const shell = document.querySelector('.shell');
+  const direction = enter ? 'bc-expand' : 'bc-collapse';
+  const finish = () => {
+    if (bookcaseTransition !== transition) return;
+    shell.classList.remove(direction);
+    done();
+    if (!enter) change();
+  };
+  transition = bookcaseTransition = {skipTransition:finish};
+  if (enter) change();
+  if (!useBookcaseView()) return finish();
+  shell.classList.add(direction);
+  const motion = shell.getAnimations?.().find(a => a.animationName === 'bc-unfold');
+  if (motion) motion.finished.then(finish, finish);
+  else finish();
 }
 
 const bookcaseToolbar = document.getElementById('bookcaseToolbar');
