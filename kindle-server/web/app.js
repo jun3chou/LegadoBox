@@ -31,9 +31,6 @@ function notifyCompanionClientTokenBound(token) {
     }
   } catch {}
 }
-function normalizeShelfViewMode(v) {
-  return v === 'bookcase' ? 'bookcase' : 'grid';
-}
 function normalizePageSize(v) {
   const n = Number(v);
   return [10, 20, 50, 100].includes(n) ? n : 20;
@@ -85,7 +82,7 @@ const S = {
   shelfGroupId: '',
   shelfSupports040: false,
   shelfMode: 'books',
-  shelfViewMode: normalizeShelfViewMode(localStorage.getItem('kd_shelf_view_mode')),
+  bookcaseSession: null,
   shelfMultiMode: false,
   shelfSelectedIds: [],
   shelfFilter: 'all',
@@ -737,7 +734,7 @@ function switchTab(idx) {
   }
   if (S.tab === 1) {
     S.shelfPendingInspect = '';
-    window.suspendBookcase?.();
+    exitShelfBookcase({ changingTab: true });
   }
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
@@ -756,7 +753,7 @@ function switchTab(idx) {
     requestAnimationFrame(() => {
       if (S.tab !== idx) return;
       newV.classList.add('is-active');
-      if (idx === 1 && (S.shelfSelectedId || S.shelfViewMode === 'bookcase')) renderShelf();
+      if (idx === 1 && (S.shelfSelectedId || useBookcaseView())) renderShelf();
     });
   }, 150);
 
@@ -939,6 +936,9 @@ document.addEventListener('click', (e) => {
 const _openModals = new Set();
 let _modalTouchStartY = 0;
 function syncModalScrollLock() {
+  // CSS hides the bars during a preview or prompt. Clear their open state
+  // too, so closing the overlay cannot bring them back.
+  if (_openModals.size && S.bookcaseSession) showBookcaseTools(false);
   document.documentElement.classList.toggle('is-modal-open', _openModals.size > 0);
 }
 function openModal(id) {
@@ -2069,7 +2069,7 @@ function wifiSignalText(dbm) {
 /* Auth Gate & Security Settings */
 function showAuthGate(deviceName) {
   S.shelfPendingInspect = '';
-  window.suspendBookcase?.();
+  exitShelfBookcase();
   S.authenticated = false;
   stopPolling();
   const gate = document.getElementById('authGate');
@@ -2781,6 +2781,7 @@ function openShelfNotesHub() {
 
 function switchShelfMode(mode, idx) {
   const next = mode === 'notes' ? 'notes' : 'books';
+  if (next !== 'books') exitShelfBookcase();
   S.shelfMode = next;
   const ind = document.getElementById('shelfModeInd');
   if (ind) ind.style.transform = `translateX(${(idx !== undefined ? idx : (next === 'notes' ? 1 : 0)) * 100}%)`;
@@ -2790,17 +2791,15 @@ function switchShelfMode(mode, idx) {
   const inboxCard = document.getElementById('inboxCard');
   const upBtn = document.getElementById('shelfUploadBtn');
   const moreWrap = document.getElementById('shelfMoreWrap');
-  const viewBtn = document.getElementById('shelfViewToggleBtn');
   const expBtn = document.getElementById('notesExportBtn');
   if (booksPane) booksPane.style.display = next === 'books' ? 'block' : 'none';
   if (notesPane) notesPane.style.display = next === 'notes' ? 'block' : 'none';
   if (upBtn) upBtn.style.display = next === 'books' ? 'inline-flex' : 'none';
   if (moreWrap) moreWrap.style.display = next === 'books' ? 'inline-flex' : 'none';
-  if (viewBtn) updateShelfViewToggleBtn();
+  updateBookcaseEntry();
   if (next !== 'books') {
     closeShelfHeadMoreMenu();
     S.shelfPendingInspect = '';
-    window.suspendBookcase?.();
   } else if (S.tab === 1 && useBookcaseView()) {
     renderShelf();
   }
@@ -3578,62 +3577,220 @@ function getShelfGridCols() {
 }
 
 function useBookcaseView() {
-  return S.shelfViewMode === 'bookcase' && !S.shelfMultiMode && typeof window.renderShelfBookcase === 'function';
+  return !!S.bookcaseSession;
 }
 
-function updateShelfViewToggleBtn() {
-  const btn = document.getElementById('shelfViewToggleBtn');
-  const icon = document.getElementById('shelfViewToggleIcon');
-  if (!btn) return;
-  const available = typeof window.renderShelfBookcase === 'function';
-  btn.style.display = S.shelfMode === 'books' && !S.shelfMultiMode && available ? 'inline-flex' : 'none';
-  const isBookcase = useBookcaseView();
-  btn.classList.toggle('is-active', isBookcase);
-  btn.setAttribute('aria-pressed', isBookcase ? 'true' : 'false');
-  btn.title = isBookcase ? '切换卡片视图' : '切换拟物书柜';
-  btn.setAttribute('aria-label', btn.title);
-  if (icon) {
-    if (isBookcase) {
-      icon.innerHTML = '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/>';
-    } else {
-      icon.innerHTML = '<rect x="3.5" y="4" width="4" height="16" rx="0.9"/><rect x="9.5" y="5.5" width="4.5" height="14.5" rx="0.9"/><rect x="15.8" y="4.5" width="4.2" height="15.5" rx="0.9" transform="rotate(6 17.9 12.25)"/><line x1="2.5" y1="20.5" x2="21.5" y2="20.5"/>';
-    }
+function updateBookcaseEntry() {
+  const available = S.shelfMode === 'books' && !S.shelfMultiMode &&
+    typeof window.renderShelfBookcase === 'function';
+  document.getElementById('bookcaseOpenBtn').hidden = !available;
+}
+
+// Keep the cabinet above the grid in both directions. Measure the entry on
+// the grid side of the swap, after scroll restoration when leaving.
+let bookcaseTransition;
+function measureBookcaseEntry() {
+  const r = document.getElementById('bookcaseOpenBtn').getBoundingClientRect();
+  const root = document.documentElement;
+  const w = root.clientWidth, h = root.clientHeight;
+  if (!w || !h || !r.width || !r.height || r.bottom < 0 || r.top > h) return;
+  // Fit the whole cabinet inside the button, including on tall phone screens.
+  const scale = Math.min((r.width - 4) / w, (r.height - 4) / h);
+  root.style.setProperty('--bc-entry-x', (r.left + r.width / 2) / w * 100 + '%');
+  root.style.setProperty('--bc-entry-y', (r.top + r.height / 2) / h * 100 + '%');
+  root.style.setProperty('--bc-entry-scale', String(scale));
+}
+
+function transitionBookcase(enter, fromHistory = false, confirmed = false) {
+  if (!enter && !confirmed && S.bookcaseSession?.dirty) {
+    pushBookcaseHistory();
+    document.getElementById('bcExitHint').textContent = '书柜布局有改动，是否保存到 Kindle？';
+    openModal('bcExitPrompt');
+    document.getElementById('bcSaveExit').focus({preventScroll:true});
+    return;
+  }
+  const change = () => enter ? enterShelfBookcase({fromHistory}) : exitShelfBookcase();
+  bookcaseTransition?.skipTransition();
+  const root = document.documentElement;
+  if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    change();
+    return;
+  }
+  if (enter) measureBookcaseEntry();
+  root.classList.add('bc-switching');
+  const done = () => {
+    if (bookcaseTransition !== transition) return;
+    bookcaseTransition = null;
+    root.classList.remove('bc-switching');
+    if (enter && useBookcaseView()) window.resumeBookcaseSamples?.();
+  };
+  let transition;
+  if (document.startViewTransition) {
+    transition = bookcaseTransition = document.startViewTransition(() => {
+      change();
+      if (!enter) measureBookcaseEntry();
+      if (useBookcaseView() !== enter) transition.skipTransition();
+    });
+    // A cancelled transition still performs the swap, but rejects ready.
+    transition.ready.catch(() => {});
+    transition.finished.then(done, done);
+    return;
+  }
+  // Older WebViews only have one live view. Keep the actual cabinet mounted
+  // until its closing animation finishes, including when Back interrupts it.
+  const shell = document.querySelector('.shell');
+  const direction = enter ? 'bc-expand' : 'bc-collapse';
+  const finish = () => {
+    if (bookcaseTransition !== transition) return;
+    shell.classList.remove(direction);
+    done();
+    if (!enter) change();
+  };
+  transition = bookcaseTransition = {skipTransition:finish};
+  if (enter) change();
+  if (!useBookcaseView()) return finish();
+  shell.classList.add(direction);
+  const motion = shell.getAnimations?.().find(a => a.animationName === 'bc-unfold');
+  if (motion) motion.finished.then(finish, finish);
+  else finish();
+}
+
+const bookcaseToolbar = document.getElementById('bookcaseToolbar');
+function showBookcaseTools(show = true) {
+  const session = S.bookcaseSession;
+  if (!session) return;
+  clearTimeout(session.hideTools);
+  bookcaseToolbar.classList.toggle('is-shown', show);
+  document.getElementById('bookcaseTop').classList.toggle('is-shown', show);
+  if (!show) return;
+  session.hideTools = setTimeout(() => {
+    if (document.querySelector('#bookcaseTop :focus-visible, #bookcaseToolbar :focus-visible')) return;
+    showBookcaseTools(false);
+  }, 3000);
+}
+bookcaseToolbar.addEventListener('click', e => {
+  e.stopPropagation();
+  if (e.target.closest('[data-wood]')) showBookcaseTools();
+});
+bookcaseToolbar.addEventListener('focusout', e => {
+  if (bookcaseToolbar.contains(e.relatedTarget) || !bookcaseToolbar.classList.contains('is-shown')) return;
+  showBookcaseTools();
+});
+
+function enterShelfBookcase({ fromHistory = false } = {}) {
+  if (useBookcaseView() || S.tab !== 1 || S.shelfMode !== 'books' ||
+      S.shelfMultiMode || !window.renderShelfBookcase) return;
+  closePopovers();
+  if (!getFilteredShelf().length) {
+    toast(S.shelf.length ? '当前筛选下没有书籍' : '书架暂无藏书', 'warn');
+    return;
+  }
+  const view = document.getElementById('view1');
+  const session = { page: S.shelfPage, scroll: view.scrollTop, native: false, piles: new Map() };
+  S.bookcaseSession = session;
+  S.shelfPendingInspect = '';
+  closeShelfMezzanine();
+  document.documentElement.classList.add('is-bookcase');
+  renderShelf();
+  if (!useBookcaseView()) return;
+  view.scrollTop = 0;
+  document.getElementById('shelfBookcase').focus({ preventScroll: true });
+  showBookcaseTools();
+  if (fromHistory) return;
+  pushBookcaseHistory();
+  // The viewport layout also works where native fullscreen is unavailable or denied.
+  const root = document.documentElement;
+  if (!IS_COMPANION_APP && document.fullscreenEnabled && !document.fullscreenElement && root.requestFullscreen) {
+    root.requestFullscreen().then(() => {
+      if (S.bookcaseSession === session) session.native = true;
+      else if (!useBookcaseView() && document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
+    }).catch(() => {});
   }
 }
 
-function toggleShelfViewMode() {
-  if (S.shelfMultiMode || !window.renderShelfBookcase) return;
+function exitShelfBookcase({ changingTab = false } = {}) {
+  const session = S.bookcaseSession;
+  if (!session) return;
+  showBookcaseTools(false);
+  S.bookcaseSession = null;
   S.shelfPendingInspect = '';
+  S.shelfPage = session.page;
   closeShelfMezzanine();
-  S.shelfViewMode = useBookcaseView() ? 'grid' : 'bookcase';
-  try { localStorage.setItem('kd_shelf_view_mode', S.shelfViewMode); } catch {}
+  document.documentElement.classList.remove('is-bookcase');
+  if (session.native && document.fullscreenElement === document.documentElement) {
+    document.exitFullscreen().catch(() => {});
+  }
+  if (!changingTab && history.state?.bookcase) history.back();
   renderShelf();
+  document.getElementById('view1').scrollTop = session.scroll;
+  if (!changingTab) document.getElementById('bookcaseOpenBtn').focus({ preventScroll: true });
 }
 
-function showShelfBookcaseDetails(id) {
-  if (!useBookcaseView() || !S.shelf.some(b => b.id === id)) return;
-  S.shelfSelectedId = id;
-  S.shelfAnnBookId = null;
-  S.shelfEditingId = null;
-  S.shelfScrollToSelected = true;
-  renderShelfBookcaseDetails();
+// Dismiss only the top layer, whether Back comes from a WebView or the keyboard.
+function dismissBookcaseLayer() {
+  if (window.cancelBookcaseDrag?.()) return true;
+  const modal = Array.from(_openModals).pop();
+  if (modal === 'bcInspectOverlay') {
+    window.closeBookcaseInspect(false);
+  } else if (modal) {
+    closeModal(modal);
+  } else if (document.getElementById('shelfBookMoreMenu')?.classList.contains('is-open')) {
+    closeShelfBookMoreMenu();
+  } else if (S.shelfEditingId) {
+    cancelBookRename();
+  } else if (S.shelfSelectedId) {
+    closeShelfMezzanine();
+  } else {
+    return false;
+  }
+  return true;
 }
 
-function renderShelfBookcaseDetails() {
-  if (!S.shelfSelectedId) return;
-  const wrap = window.bookcaseSpineById?.(S.shelfSelectedId);
-  const book = S.shelf.find(b => b.id === S.shelfSelectedId);
-  if (!wrap || !book) { closeShelfMezzanine(); return; }
-  const row = wrap.closest('.bc-row');
-  const scroll = S.shelfScrollToSelected;
-  S.shelfScrollToSelected = false;
-  insertShelfMezzanine([book], 0, scroll, row);
+function pushBookcaseHistory() {
+  try {
+    if (!history.state?.bookcase) history.pushState({ bookcase: true }, '');
+  } catch {}
 }
+
+// A reload starts on the grid. Consume the temporary same-page entry as on exit.
+if (history.state?.bookcase && history.length > 1 && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
+  history.back();
+}
+
+document.addEventListener('fullscreenchange', () => {
+  if (!S.bookcaseSession?.native || document.fullscreenElement) return;
+  S.bookcaseSession.native = false;
+  if (!dismissBookcaseLayer()) transitionBookcase(false);
+});
+
+window.addEventListener('popstate', event => {
+  if (event.state?.bookcase) {
+    if (S.authenticated) transitionBookcase(true, true);
+  } else if (useBookcaseView()) {
+    if (dismissBookcaseLayer()) pushBookcaseHistory();
+    else transitionBookcase(false);
+  }
+});
+
+// Handle Escape before the document-level shelf menu listener closes a second layer.
+window.addEventListener('keydown', e => {
+  if (!useBookcaseView()) return;
+  if (e.key === 'Tab' && !_openModals.size && !bookcaseToolbar.classList.contains('is-shown')) {
+    e.preventDefault();
+    showBookcaseTools();
+    bookcaseToolbar.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+    return;
+  }
+  if (e.key !== 'Escape') return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat && !dismissBookcaseLayer()) transitionBookcase(false);
+}, true);
 
 function renderShelf() {
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof renderShelfGroupBar === 'function') renderShelfGroupBar();
-  updateShelfViewToggleBtn();
+  updateBookcaseEntry();
   const { list, totalPages, pageItems } = getShelfPageState();
   const grid = document.getElementById('shelfGrid');
   const bookcase = document.getElementById('shelfBookcase');
@@ -3646,7 +3803,8 @@ function renderShelf() {
     : S.shelf.length;
   if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${displayTotal}`;
 
-  if (useBookcaseView() && list.length) {
+  if (useBookcaseView() && !list.length) return exitShelfBookcase();
+  if (useBookcaseView()) {
     if (S.tab !== 1 || S.shelfMode !== 'books' || !document.getElementById('view1')?.classList.contains('is-active')) return;
     try {
       bookcase.style.display = '';
@@ -3658,14 +3816,11 @@ function renderShelf() {
         const id = S.shelfPendingInspect;
         S.shelfPendingInspect = '';
         if (!window.openBookcaseInspectById(id)) toast('书架中未找到这本书', 'warn');
-      } else if (ready) {
-        renderShelfBookcaseDetails();
       }
       return;
     } catch (error) {
       console.warn('书柜加载失败，显示卡片', error);
-      S.shelfViewMode = 'grid';
-      updateShelfViewToggleBtn();
+      return exitShelfBookcase();
     }
   }
   if (!S.shelfLoading && S.shelfPendingInspect && S.tab === 1) {
@@ -3677,7 +3832,8 @@ function renderShelf() {
   }
   window.suspendBookcase?.();
   if (bookcase) bookcase.style.display = 'none';
-  if (grid) grid.style.display = '';
+  const returningFromBookcase = grid.style.display === 'none';
+  grid.style.display = '';
   grid.classList.remove('is-list');
   grid.classList.toggle('is-multi-mode', !!S.shelfMultiMode);
 
@@ -3714,7 +3870,7 @@ function renderShelf() {
   const selSet = new Set(S.shelfSelectedIds);
 
   S.shelfCols = getShelfGridCols();
-  grid.innerHTML = pageItems.map(b => {
+  const cards = pageItems.map(b => {
     const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
     const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
     const coverHtml = b.hasCover
@@ -3740,6 +3896,19 @@ function renderShelf() {
     </div>`;
   }).join('');
 
+  if (returningFromBookcase) {
+    // Compare in an inert template so unchanged covers stay decoded while
+    // the grid fades back in. Shelf data may have changed behind the cabinet.
+    const template = document.createElement('template');
+    template.innerHTML = cards;
+    const next = template.content.children;
+    if (grid.children.length !== next.length ||
+        Array.from(next).some((card, i) => !card.isEqualNode(grid.children[i]))) {
+      grid.replaceChildren(template.content);
+    }
+  } else {
+    grid.innerHTML = cards;
+  }
   updateShelfBatchBar();
 
   if (!S.shelfMultiMode && S.shelfSelectedId) {
@@ -3756,10 +3925,10 @@ function renderShelf() {
 function toggleShelfMultiMode(forceOff) {
   S.shelfPendingInspect = '';
   const next = forceOff ? false : !S.shelfMultiMode;
+  if (next) exitShelfBookcase();
   S.shelfMultiMode = next;
   if (next) {
     closeShelfMezzanine();
-    if (typeof closeBookcaseInspect === 'function') closeBookcaseInspect(true);
   } else {
     S.shelfSelectedIds = [];
   }
@@ -8074,7 +8243,7 @@ function openMgmtTab(name) {
   let pullY = 0;
 
   function pullBlocked() {
-    return S.isBusy || S.restarting || document.hidden ||
+    return useBookcaseView() || S.isBusy || S.restarting || document.hidden ||
       document.documentElement.classList.contains('is-modal-open') ||
       !!document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open');
   }

@@ -616,6 +616,7 @@ func writeJSONAtomic(path string, v any) error {
 }
 
 type workerShelfBookItem struct {
+	shelfIntroFields
 	ID               string   `json:"id"`
 	Binding          string   `json:"binding"`
 	BindingID        string   `json:"bindingId"`
@@ -726,6 +727,9 @@ func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []Shelf
 	groups = wGroups
 	for i := range books {
 		if wb, ok := wBooks[books[i].ID]; ok {
+			if books[i].Intro == "" {
+				books[i].Intro = wb.shortIntro()
+			}
 			if wb.Binding != "" {
 				books[i].Binding = wb.Binding
 			}
