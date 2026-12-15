@@ -134,7 +134,7 @@ test('分卷、英文书脊、扉页和阅读笺',async t=>{
   await closed(p);
 });
 
-test('原封面先回正，再绕书脊打开，同一本书支持中途合上和原路返回',async t=>{
+test('原封面先回正，再绕书脊打开，中途合上停在正面',async t=>{
   const {p}=await box(t,{companion:true});
   await freezeBookcase(p);
   await p.locator(spine('b1')).evaluate(el=>el.click());
@@ -162,7 +162,7 @@ test('原封面先回正，再绕书脊打开，同一本书支持中途合上�
   assert.ok((await state()).angle>mid.angle);
   await p.clock.runFor(550);
   const back=await state();
-  assert.ok(back.visible && !back.leaf && back.angle===1 && Math.abs(back.rotation)>.5);
+  assert.ok(back.visible && !back.leaf && back.angle===1 && Math.abs(back.rotation)<.001);
   await open();
   await p.clock.runFor(1500);
   const flat=await state();
@@ -176,6 +176,90 @@ test('原封面先回正，再绕书脊打开，同一本书支持中途合上�
   await p.keyboard.press('Escape');
   await p.clock.runFor(EXIT_MS+50);
   await closed(p);
+});
+
+test('扉页点空白回到正面停住，点关闭一次连续合书回架，不闪出标题',async t=>{
+  const {p}=await box(t,{companion:true});
+  await freezeBookcase(p);
+  const click=sel=>p.locator(sel).evaluate(el=>el.click());
+  const pose=()=>p.locator('.bc-book3d').evaluate(el=>new DOMMatrixReadOnly(getComputedStyle(el).transform).isIdentity);
+  await click(spine('b2'));
+  await p.clock.runFor(ENTER_MS+3800);
+  assert.ok(!await pose());
+  await click('.bc-details');
+  await p.clock.runFor(1550);
+  await p.touchscreen.tap(12,102);
+  await p.clock.runFor(880);
+  assert.ok(await pose());
+  await p.clock.runFor(2100);
+  assert.ok(await pose());
+  await click('.bc-details');
+  await p.clock.runFor(870);
+  await click('.bc-close');
+  for(const ms of [200,260,160,250]) {
+    await p.clock.runFor(ms);
+    assert.equal(await p.locator('.bc-caption').evaluate(el=>Number(el.style.opacity)),0);
+  }
+  assert.equal(await p.locator('.bc-folio').count(),0);
+  assert.ok(!await pose());
+  await p.clock.runFor(EXIT_MS);
+  await closed(p);
+  assert.ok(await p.locator(spine('b2')+' .bc-spine').isVisible());
+});
+
+test('减少动效时扉页关闭键直接回架，横摞底册回顶，阅读笺每行居中',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  const pile=p.locator('.bc-row[data-row="1"] .bc-spine-wrap.is-flat');
+  const id=await pile.last().getAttribute('data-book-id');
+  await p.evaluate(id=>{
+    S.readingStats={books:[{id,totalSec:1800,activeDays:1,daily:[{date:'20261206',sec:1800}]}]};
+  },id);
+  await pile.last().tap();
+  await p.locator('.bc-details').tap();
+  await p.locator('.bc-slip').tap();
+  const rows=await p.locator('.bc-slip').evaluate(el=>{
+    const style=getComputedStyle(el),h=parseFloat(style.getPropertyValue('--ruling'));
+    const origin=parseFloat(style.backgroundPositionY.split(',')[0]);
+    return [...el.querySelectorAll('strong,.bc-read-position,.bc-read-chapter,.bc-history > span')].map(row=>
+      [row.offsetTop-origin,row.offsetHeight,h]);
+  });
+  assert.equal(rows.length,7);
+  rows.forEach(([start,height,h],i)=>assert.deepEqual([start,height],[i*h,h]));
+  await p.locator('.bc-close').tap();
+  await closed(p);
+  assert.equal(await pile.first().getAttribute('data-book-id'),id);
+});
+
+test('封面决定纸张、阅读笺和纸袋的色调，线装保留暖黄，左右页共用装帧配色',async t=>{
+  const {p}=await box(t,{companion:true,reduced:true});
+  const covers=['#18438a','#196741','#a5512d','#ededed','#18438a'];
+  for(const [i,color] of covers.entries()) {
+    await p.route('**/api/shelf/cover?file=paper'+i+'.svg',route=>route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="138"><rect width="100" height="138" fill="'+color+'"/></svg>'}));
+  }
+  await p.evaluate(n=>{
+    for(let i=0;i<n;i++) Object.assign(S.shelf[i],{
+      name:i===4?'线装':'精装',hasCover:true,coverFile:'paper'+i+'.svg'});
+    renderShelf();
+  },covers.length);
+  await p.waitForFunction(n=>Object.keys(JSON.parse(localStorage.getItem('kd_bookcase_colors_v2')||'{}')).length===n,covers.length);
+  const sets=[];
+  for(let i=0;i<covers.length;i++) {
+    await p.locator(spine('b'+i)).tap();
+    await p.locator('.bc-details').tap();
+    await p.locator('.bc-slip').tap();
+    sets.push(await p.evaluate(()=>['.bc-folio','.bc-guard i','.bc-slip','.bc-pocket'].map(sel=>
+      getComputedStyle(document.querySelector(sel)).backgroundColor.match(/\d+/g).map(Number))));
+    await p.locator('.bc-close').tap();
+    await closed(p);
+  }
+  for(let i=0;i<4;i++){
+    const [blue,green,warm,white,antique]=sets.map(set=>set[i]);
+    assert.ok(blue[2]>blue[0] && green[1]>green[0] && green[1]>green[2]);
+    assert.ok(warm[0]>warm[2] && antique[0]>antique[2]);
+    assert.equal(Math.max(...white)-Math.min(...white),0);
+  }
+  assert.ok(sets[4][0][0]-sets[4][0][2]>30);
 });
 
 test('阅读笺按书籍 ID 匹配，快照和导入时长不推测开始日期，转屏保留展开状态',async t=>{
@@ -1033,8 +1117,10 @@ test('混排与层宽适配，布局稳定，所有书均可命中',async t=>{
       for(const row of document.querySelectorAll('.bc-row-inner')) {
         const r=row.getBoundingClientRect();
         const books=[...row.children].map(el=>el.getBoundingClientRect());
+        const top=row.parentElement.querySelector('.bc-ledge-top').getBoundingClientRect().top;
+        if(books.length && Math.abs(Math.max(...books.map(b=>b.bottom))-top)>.05) wrong.push(['seat',row.parentElement.dataset.row]);
         for(const [i,b] of books.entries()) {
-          if (b.left<r.left-0.5 || b.right>r.right+0.5 || b.bottom>r.bottom+4 || b.top<r.top-3) wrong.push(['bounds',row.parentElement.dataset.row,i]);
+          if (b.left<r.left-0.5 || b.right>r.right+0.5 || b.bottom>r.bottom+.05 || b.top<r.top-3) wrong.push(['bounds',row.parentElement.dataset.row,i]);
           for(const other of books.slice(0,i)) {
             if(Math.min(other.right,b.right)-Math.max(other.left,b.left)>0.5 &&
                Math.min(other.bottom,b.bottom)-Math.max(other.top,b.top)>0.5) wrong.push(['overlap',row.parentElement.dataset.row,i]);

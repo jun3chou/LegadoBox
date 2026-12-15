@@ -361,6 +361,27 @@
 
   function bcSetPalette(el, pal) {
     for (const key of ['bg', 'bg2', 'fg', 'accent']) el.style.setProperty('--sp-' + key, pal[key]);
+    if (!el.classList.contains('bc-book3d')) return;
+
+    // Derive paper from the same sampled colour as the binding. Limit the
+    // chroma so white stays neutral and even vivid covers give legible pages.
+    const rgb = pal.bg.slice(1).match(/../g).map(v => parseInt(v,16));
+    const high = Math.max(...rgb), low = Math.min(...rgb);
+    const tint = Math.min(.27, 20 / Math.max(1, high-low));
+    const antique = el.dataset.binding === 'thread';
+    const warm = rgb[0] > rgb[2] + 12 && rgb[0] >= rgb[1];
+    const paper = antique ? [245,233,202] : rgb.map((c,i) =>
+      248 - (high-c)*tint - (warm && i===2 ? 4 : 0));
+    const dye = antique ? [163,112,59] : rgb;
+    const colour = channels => 'rgb(' + channels.map(Math.round).join(',') + ')';
+    const mix = (a,b,t) => colour(a.map((v,i) => bcLerp(v,b[i],t)));
+    const ink = dye.map(c => 26 + c*.23);
+    const colours = {
+      paper:colour(paper), guard:mix(paper,dye,.09),
+      note:mix(paper,[255,255,255],.56), pocket:mix(paper,dye,.29),
+      ink:colour(ink), rule:mix(paper,ink,.28), imprint:mix(paper,ink,.76)
+    };
+    for (const [key,value] of Object.entries(colours)) el.style.setProperty('--bc-'+key,value);
   }
 
   function bcSampleCover(img, coverFile) {
@@ -551,7 +572,7 @@
 
   function bcPlacePile(plan, x) {
     // Place from bottom up, but keep focus order top to bottom.
-    let y = -2;
+    let y = 0;
     for (let j = plan.stack.length - 1; j >= 0; j--) {
       const item = plan.stack[j];
       item.pile = plan.stack;
@@ -603,7 +624,7 @@
         const tilted = lean && i === (leanRight ? 0 : standing.length - 1);
         const angle = tilted ? (leanRight ? 1 : -1) * (6 + seed % 4) : 0;
         if (i > 0 && i !== split) x += tilted || (leanRight && i === 1) ? 0 : 1 + seed % 3;
-        x = bcPlace(item, x, -(seed % 4), angle);
+        x = bcPlace(item, x, 0, angle);
       }
       if (plan && split === standing.length) bcPlacePile(plan, x + (split ? 6 : 0));
       rows.push({items: rowItems, pileKey, availW});
@@ -785,7 +806,7 @@
         x = 0;
       } else x += gap;
       if (flat) x = bcPlacePile({stack:group, span}, x);
-      else x = bcPlace(group[0], x, -(bcHash('seat:' + group[0].book.id) % 4), 0);
+      else x = bcPlace(group[0], x, 0, 0);
       row.items.push(...group);
     }
     for (const [n, cols] of order.rows.entries()) {
@@ -2174,18 +2195,21 @@
   // The guard leaf trails the front board. Adjacent ribbons share both
   // edge coordinates, so the sheet bends without stretching its outer edge.
   function bcBendGuard(fold, angle) {
-    // Once flat, use one continuous surface to avoid antialiasing seams.
+    // Keep the same sheet throughout. Once the bend has faded out, the
+    // first strip covers the whole page with exactly the same grain.
     fold.guard.hidden = angle === 0;
-    fold.guard.classList.toggle('is-flat', angle === Math.PI);
-    if (angle === 0 || angle === Math.PI) return;
+    if (angle === 0) return;
+    const flat = angle === Math.PI;
+    fold.guard.classList.toggle('is-flat', flat);
     const bend = Math.sin(angle);
     let x = 0, z = fold.z;
     const step = fold.pageWidth / fold.strips.length;
     for (const [i, strip] of fold.strips.entries()) {
+      if (flat && i) break;
       const t = (i+.5) / fold.strips.length;
       const a = angle - bend * (.06 + .68*t*t);
       strip.style.transform = 'translate3d('+x+'px,0,'+z+'px) rotateY('+(-a)+'rad)';
-      strip.style.backgroundColor = 'hsl(39 49% '+(86 - 18*bend*t - 15*Math.exp(-9*t))+'%)';
+      strip.style.setProperty('--bend-shade', (.21*bend*t).toFixed(3));
       x += Math.cos(a)*step;
       z += Math.sin(a)*step;
     }
@@ -2200,8 +2224,10 @@
     // Scale inside the 3D scene so the browser rasterizes the text at its
     // reading size, instead of enlarging a bitmap of the preview.
     const scale = bcLerp(1,f.scale,move);
+    const caption = f.toShelf ? f.exitCaption * (1-bcSmoothstep(0, 130, f.elapsed))
+      : 1-bcSmoothstep(0, .34, f.u);
     bcApplyPoseAndLighting(ctx, 0, 0, -f.z * move, scale, 0, 0, f.pitch*level, f.yaw*level,
-      1, 1-bcSmoothstep(0, .34, f.u), 1, 1);
+      1, caption, 1, 1);
     ctx.holder.style.transform = 'translate('+f.x*move+'px,'+f.y*move+'px)';
     ctx.shadowEl.style.opacity = .92 * (1 - move);
     f.board.style.transform = 'rotateY('+(-angle)+'rad)';
@@ -2217,11 +2243,16 @@
   function bcStepFolio(ctx, ts) {
     const f = ctx.fold;
     const end = f.align + FOLD_MS;
-    f.time = bcReducedMotion() ? (f.closing ? 0 : end)
-      : bcClamp(f.startTime + (ts-f.start) * (f.closing ? -1 : 1), 0, end);
+    // Closing always ends face-on. If interrupted during alignment, finish
+    // that motion without opening the board or replaying the old rotation.
+    const elapsed = f.elapsed = Math.max(0, ts-f.start);
+    if (bcReducedMotion()) f.time = f.closing ? f.align : end;
+    else if (!f.closing) f.time = Math.min(end,elapsed);
+    else if (f.startTime < f.align) f.time = Math.min(f.align, f.startTime + elapsed);
+    else f.time = Math.max(f.align, f.startTime - elapsed * (f.toShelf ? 1.6 : 1));
     f.u = bcClamp((f.time - f.align) / FOLD_MS, 0, 1);
     bcDrawFolio(ctx);
-    if (f.closing && f.time <= 0) {
+    if (f.closing && f.time === f.align) {
       f.board.style.transform = '';
       ctx.holder.style.transform = '';
       f.guard.remove();
@@ -2229,14 +2260,14 @@
       ctx.folio = ctx.fold = null;
       ctx.overlay.classList.remove('is-reading');
       ctx.caption.inert = false;
-      ctx.closeButton.setAttribute('aria-label','关闭预览');
-      ctx.caption.querySelector('.bc-details').focus({preventScroll:true});
       bcHoldTurn(ctx);
-      if (f.turn && !bcReducedMotion()) {
-        ctx.mode = 'turn';
-        ctx.turnTime = -TURN_PAUSE_MS;
-        return true;
+      if (f.toShelf) {
+        // Hand the same book to the return animation in this frame. Keep
+        // the caption hidden and let the normal pile/resize logic run.
+        closeBookcaseInspect(false);
+        return ctx.mode === 'exit';
       }
+      ctx.caption.querySelector('.bc-details').focus({preventScroll:true});
       return false;
     }
     if (f.time === end && !f.closing) {
@@ -2278,25 +2309,26 @@
     guard.style.top = pages.style.top;
     guard.style.height = pages.style.height;
     guard.style.width = pageWidth+'px';
-    guard.style.setProperty('--paper-z', z+'px');
+    guard.style.setProperty('--sheet-width', pageWidth+'px');
     const stripCount = 12;
-    const strips = Array.from({length:stripCount}, () => {
+    const strips = Array.from({length:stripCount}, (_,i) => {
       const strip = document.createElement('i');
-      strip.style.width = pageWidth/stripCount+.72+'px';
+      const offset = i*pageWidth/stripCount;
+      strip.style.setProperty('--strip-width', Math.min(pageWidth-offset, pageWidth/stripCount+.72)+'px');
+      strip.style.backgroundPosition = -offset+'px 0';
       guard.appendChild(strip);
       return strip;
     });
     const yaw = bcNormalizeAngleDeg(ctx.displayYaw);
     const pitch = ctx.displayPitch;
     const align = Math.min(540, Math.hypot(yaw,pitch)*5);
-    ctx.fold = {board, guard, strips, z, pageWidth, yaw, pitch, align, turn:ctx.mode === 'turn',
+    ctx.fold = {board, guard, strips, z, pageWidth, yaw, pitch, align,
       time:0, start:performance.now(), startTime:0, u:0};
     ctx.mode = 'folio';
     ctx.flinging = ctx.pointerDown = false;
     ctx.bookEl.append(folio, guard);
     ctx.overlay.classList.add('is-reading');
     ctx.caption.inert = true;
-    ctx.closeButton.setAttribute('aria-label','合上扉页');
     const slip = folio.querySelector('.bc-slip');
     const pull = open => {
       slip.setAttribute('aria-expanded',String(open));
@@ -2320,9 +2352,12 @@
     if (bcStepFolio(ctx,ctx.fold.start)) bcStartLoop(ctx);
   }
 
-  function bcCloseFolio(ctx) {
+  function bcCloseFolio(ctx, toShelf = false) {
     const f = ctx.fold;
-    if (f.closing) return;
+    if (f.closing && (!toShelf || f.toShelf)) return;
+    // If × is pressed during a normal close, continue from its current pose.
+    f.toShelf = toShelf;
+    f.exitCaption = Number(ctx.caption.style.opacity);
     f.closing = true;
     f.startTime = f.time;
     f.start = performance.now();
@@ -2473,7 +2508,10 @@
     const close = ctx.closeButton;
     const detail = overlay.querySelector('.bc-details');
     close.focus({ preventScroll: true });
-    close.addEventListener('click', () => closeBookcaseInspect(false));
+    close.addEventListener('click', () => {
+      if (ctx.fold) bcCloseFolio(ctx, true);
+      else closeBookcaseInspect(false);
+    });
     detail.addEventListener('click', e => {
       e.stopPropagation();
       bcOpenFolio(ctx);
