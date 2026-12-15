@@ -23,6 +23,10 @@ func shelfRemovedPath(root string) string {
 	return filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf-removed.json")
 }
 
+func shelfManualOrderPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-manual-order.json")
+}
+
 func catalogUpdatesPath(root string) string {
 	return filepath.Join(root, "kindle-legado", "data", "source-state", "catalog-updates")
 }
@@ -70,7 +74,8 @@ func parseGroupEntry(raw any, fallbackID string) (ShelfGroup, bool) {
 	if name == "" {
 		name = id
 	}
-	return ShelfGroup{ID: id, Name: name}, true
+	pinned, _ := m["pinned"].(bool)
+	return ShelfGroup{ID: id, Name: name, Pinned: pinned}, true
 }
 
 func extractMembershipKeys(raw any) []string {
@@ -251,10 +256,93 @@ func readShelfGroupsDisk(root string, knownBookIDs map[string]bool) ([]ShelfGrou
 		rawPins = doc["pinned"]
 	}
 	for _, id := range extractMembershipKeys(rawPins) {
-		pinned[id] = true
+		if knownGroupIDs[id] {
+			for i := range groups {
+				if groups[i].ID == id {
+					groups[i].Pinned = true
+				}
+			}
+		} else {
+			pinned[id] = true
+		}
 	}
+	for _, pinKey := range []string{"groupPins", "pinnedGroups"} {
+		if gp := doc[pinKey]; gp != nil {
+			for _, gid := range extractMembershipKeys(gp) {
+				for i := range groups {
+					if groups[i].ID == gid {
+						groups[i].Pinned = true
+					}
+				}
+			}
+		}
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		return groups[i].Pinned && !groups[j].Pinned
+	})
 
 	return groups, bookGroups, pinned
+}
+
+func readShelfManualOrderDisk(root string) map[string]int {
+	ranks := make(map[string]int)
+	b, err := os.ReadFile(shelfManualOrderPath(root))
+	if err != nil {
+		return ranks
+	}
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
+	if len(trimmed) == 0 {
+		return ranks
+	}
+	parseArr := func(arr []any) {
+		for idx, el := range arr {
+			switch item := el.(type) {
+			case string:
+				if id := strings.TrimSpace(item); id != "" {
+					if _, exists := ranks[id]; !exists {
+						ranks[id] = idx
+					}
+				}
+			case map[string]any:
+				if id := firstNonEmptyStr(item, "id", "bookId", "key"); id != "" {
+					rank := idx
+					if v, ok := item["manualRank"].(float64); ok {
+						rank = int(v)
+					} else if v, ok := item["rank"].(float64); ok {
+						rank = int(v)
+					}
+					ranks[id] = rank
+				}
+			}
+		}
+	}
+	if trimmed[0] == '[' {
+		var arr []any
+		if json.Unmarshal(trimmed, &arr) == nil {
+			parseArr(arr)
+		}
+		return ranks
+	}
+	var doc map[string]any
+	if json.Unmarshal(trimmed, &doc) != nil || doc == nil {
+		return ranks
+	}
+	for _, listKey := range []string{"order", "books", "entries", "items"} {
+		if arr, ok := doc[listKey].([]any); ok {
+			parseArr(arr)
+			return ranks
+		}
+	}
+	for k, v := range doc {
+		id := strings.TrimSpace(k)
+		if id == "" {
+			continue
+		}
+		if num, ok := v.(float64); ok {
+			ranks[id] = int(num)
+		}
+	}
+	return ranks
 }
 
 func readCatalogUpdatesDisk(root string) map[string]int {
@@ -541,6 +629,7 @@ type workerShelfBookItem struct {
 	SkipShelfRefresh bool     `json:"skipShelfRefresh"`
 	CloudOnly        bool     `json:"cloudOnly"`
 	RemoteFile       string   `json:"remoteFile"`
+	ManualRank       *int     `json:"manualRank"`
 }
 
 func fetchWorkerShelfView(ctx context.Context, root string) ([]ShelfGroup, map[string]workerShelfBookItem, error) {
@@ -620,6 +709,9 @@ func fetchWorkerShelfView(ctx context.Context, root string) ([]ShelfGroup, map[s
 	for i := range groups {
 		groups[i].Count = groupCounts[groups[i].ID]
 	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		return groups[i].Pinned && !groups[j].Pinned
+	})
 	return groups, bookMap, nil
 }
 
@@ -655,11 +747,23 @@ func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []Shelf
 			if rf := strings.TrimSpace(wb.RemoteFile); rf != "" {
 				books[i].RemoteFile = rf
 			}
+			if wb.ManualRank != nil {
+				r := *wb.ManualRank
+				books[i].ManualRank = &r
+			}
 		}
 	}
-	sort.Slice(books, func(i, j int) bool {
+	sort.SliceStable(books, func(i, j int) bool {
 		if books[i].Pinned != books[j].Pinned {
 			return books[i].Pinned
+		}
+		if books[i].ManualRank != nil || books[j].ManualRank != nil {
+			if books[i].ManualRank != nil && books[j].ManualRank != nil && *books[i].ManualRank != *books[j].ManualRank {
+				return *books[i].ManualRank < *books[j].ManualRank
+			}
+			if (books[i].ManualRank != nil) != (books[j].ManualRank != nil) {
+				return books[i].ManualRank != nil
+			}
 		}
 		if books[i].LastOpened != books[j].LastOpened {
 			return books[i].LastOpened > books[j].LastOpened
@@ -868,6 +972,8 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		Group   string   `json:"group"`
 		Present bool     `json:"present"`
 		Pinned  bool     `json:"pinned"`
+		ID      string   `json:"id"`
+		Before  string   `json:"before"`
 		IDs     []string `json:"ids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
@@ -944,6 +1050,43 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		editPayload["pinned"] = req.Pinned
 		editPayload["books"] = refs
+	case "set_group_pinned":
+		group := strings.TrimSpace(req.Group)
+		if group == "" {
+			writeJSONError(w, http.StatusBadRequest, "缺少分组 ID")
+			return
+		}
+		editPayload["group"] = group
+		editPayload["pinned"] = req.Pinned
+	case "move_to_group":
+		if len(req.IDs) == 0 {
+			writeJSONError(w, http.StatusBadRequest, "缺少书籍列表")
+			return
+		}
+		refs, err := resolveWorkerBookRefs(r.Context(), a.root, req.IDs)
+		if err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		group := strings.TrimSpace(req.Group)
+		if group == "" {
+			editPayload["group"] = nil
+		} else {
+			editPayload["group"] = group
+		}
+		editPayload["books"] = refs
+	case "move_before":
+		id := strings.TrimSpace(req.ID)
+		if id == "" && len(req.IDs) > 0 {
+			id = strings.TrimSpace(req.IDs[0])
+		}
+		before := strings.TrimSpace(req.Before)
+		if id == "" || before == "" {
+			writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID 或目标位置")
+			return
+		}
+		editPayload["id"] = id
+		editPayload["before"] = before
 	default:
 		writeJSONError(w, http.StatusBadRequest, "不支持的书架编辑操作: "+action)
 		return

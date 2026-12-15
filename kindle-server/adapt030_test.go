@@ -437,28 +437,6 @@ func TestBookPreflightSourceStatsAndBackupOptimizationsP1(t *testing.T) {
 			t.Fatalf("expected %s in storeZipExts", ext)
 		}
 	}
-
-	// P1-8: backupCurrentLegado & RollbackLegado preserve apps/tech.isword.legado/
-	_ = os.MkdirAll(filepath.Join(root, "kindle-legado"), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.3.0\n"), 0o644)
-	_ = os.MkdirAll(filepath.Join(root, "apps", "tech.isword.legado"), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "apps", "tech.isword.legado", "manifest.json"), []byte(`{"v":"0.3.0"}`), 0o644)
-
-	bakDir := filepath.Join(root, "kindle-legado-backup", "0.3.0-20261206-160000")
-	if err := backupCurrentLegado(root, bakDir); err != nil {
-		t.Fatalf("backupCurrentLegado: %v", err)
-	}
-	if !fileExists(filepath.Join(bakDir, "apps", "tech.isword.legado", "manifest.json")) {
-		t.Fatalf("expected apps/tech.isword.legado backed up")
-	}
-	_ = os.WriteFile(filepath.Join(root, "apps", "tech.isword.legado", "manifest.json"), []byte(`{"v":"0.4.0"}`), 0o644)
-	if _, err := RollbackLegado(root, "0.3.0-20261206-160000"); err != nil {
-		t.Fatalf("RollbackLegado: %v", err)
-	}
-	restored, _ := os.ReadFile(filepath.Join(root, "apps", "tech.isword.legado", "manifest.json"))
-	if string(restored) != `{"v":"0.3.0"}` {
-		t.Fatalf("expected apps/tech.isword.legado restored, got %q", string(restored))
-	}
 }
 
 func mustMarshalJSON(t *testing.T, v any) []byte {

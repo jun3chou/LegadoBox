@@ -186,6 +186,12 @@ func platformIsLegadoImportBusy(root string) (bool, string) {
 	if isFlockHeld(filepath.Join(stateDir, "local-books.lock")) {
 		return true, "开源阅读正在导入本地书籍"
 	}
+	if isFlockHeld(filepath.Join(root, "kindle-legado", ".kindle-maintenance.lock")) {
+		return true, "开源阅读正在执行存储备份或清理"
+	}
+	if isFlockHeld(filepath.Join(stateDir, "dictionaries.lock")) {
+		return true, "开源阅读正在构建离线词典索引"
+	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, ""
@@ -1063,7 +1069,9 @@ func platformImportLocalBooks(root string) ImportResult {
 	}
 
 	timeout := 120 * time.Second
-	if pendingTotalBytes > 32<<20 {
+	if pendingTotalBytes > 128<<20 {
+		timeout = 600 * time.Second
+	} else if pendingTotalBytes > 32<<20 {
 		timeout = 300 * time.Second
 	}
 	stdoutBytes, stderrBytes, err := execKindleWorker(binDir, binNames, stateDir, booksDir, progressDir, inboxDir, map[string]string{

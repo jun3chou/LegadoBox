@@ -41,7 +41,6 @@ type StatusResponse struct {
 	IdleTimeoutSec      int64      `json:"idleTimeoutSec"`
 	IdleRemainingSec    int64      `json:"idleRemainingSec"`
 	RequirePin          bool       `json:"requirePin"`
-	Backups             []string   `json:"backups"`
 	SourcesCount        int         `json:"sourcesCount"`
 	ShelfCount            int         `json:"shelfCount"`
 	FinishedCount         int         `json:"finishedCount"`
@@ -104,6 +103,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/settings/security/clients", a.requireAuth(a.handleSecurityClients))
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
+	mux.HandleFunc("/api/reading-stats/book/delete", a.requireAuth(a.handleDeleteReadingBook))
 	mux.HandleFunc("/api/reading-import/status", a.requireAuth(a.handleReadingImportStatus))
 	mux.HandleFunc("/api/reading-import/preview", a.requireAuth(a.handleReadingImportPreview))
 	mux.HandleFunc("/api/reading-import/apply", a.requireAuth(a.handleReadingImportApply))
@@ -188,10 +188,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/update/status", a.requireAuth(a.handleUpdateStatus))
 	mux.HandleFunc("/api/legado/remote-check", a.requireAuth(a.handleLegadoRemoteCheck))
 	mux.HandleFunc("/api/legado/remote-update", a.requireAuth(a.handleLegadoRemoteUpdate))
-	mux.HandleFunc("/api/rollback", a.requireAuth(a.handleRollback))
 	mux.HandleFunc("/api/legado/start", a.requireAuth(a.handleLegadoStart))
 	mux.HandleFunc("/api/legado/stop", a.requireAuth(a.handleLegadoStop))
 	mux.HandleFunc("/api/legado/autostart", a.requireAuth(a.handleLegadoAutoStart))
+	mux.HandleFunc("/api/legado/storage", a.requireAuth(a.handleLegadoStorage))
+	mux.HandleFunc("/api/legado/exports/download", a.requireAuth(a.handleLegadoExportsDownload))
 	mux.HandleFunc("/api/device/light", a.requireAuth(a.handleDeviceLight))
 	mux.HandleFunc("/api/device/refresh", a.requireAuth(a.handleDeviceRefresh))
 	mux.HandleFunc("/api/device/lock", a.requireAuth(a.handleDeviceLock))
@@ -205,12 +206,11 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/wallpapers/system-screensaver", a.requireAuth(a.handleWallpaperSystemScreensaver))
 	mux.HandleFunc("/api/fonts", a.requireAuth(a.handleFonts))
 	mux.HandleFunc("/api/fonts/file", a.requireAuth(a.handleFontFile))
-	mux.HandleFunc("/api/dictionary", a.requireAuth(a.handleDictionary))
-	mux.HandleFunc("/api/dictionary/lookup", a.requireAuth(a.handleDictionaryLookup))
-	mux.HandleFunc("/api/dictionary/import", a.requireAuth(a.handleDictionaryImport))
-	mux.HandleFunc("/api/dictionary/online", a.requireAuth(a.handleDictionaryOnline))
-	mux.HandleFunc("/api/dictionary/activate", a.requireAuth(a.handleDictionaryActivate))
-	mux.HandleFunc("/api/dictionary/restore", a.requireAuth(a.handleDictionaryRestore))
+	mux.HandleFunc("/api/dictionary/native", a.requireAuth(a.handleDictionaryNative))
+	mux.HandleFunc("/api/dictionary/native/upload", a.requireAuth(a.handleDictionaryNativeUpload))
+	mux.HandleFunc("/api/dictionary/native/action", a.requireAuth(a.handleDictionaryNativeAction))
+	mux.HandleFunc("/api/dictionary/native/inbox", a.requireAuth(a.handleDictionaryNativeInbox))
+	mux.HandleFunc("/api/vocabulary", a.requireAuth(a.handleVocabulary))
 	mux.HandleFunc("/api/files", a.requireAuth(a.handleFilesList))
 	mux.HandleFunc("/api/files/mkdir", a.requireAuth(a.handleFilesMkdir))
 	mux.HandleFunc("/api/files/upload", a.requireAuth(a.handleFilesUpload))
@@ -748,6 +748,7 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			"groups":      groups,
 			"supports040": isLegadoAtLeast(a.root, 0, 4, 0) || len(groups) > 0,
 			"supports060": isLegadoAtLeast(a.root, 0, 6, 0),
+			"supports070": isLegadoAtLeast(a.root, 0, 7, 0),
 		})
 	case http.MethodPatch:
 		a.touchActivity()
@@ -1384,9 +1385,10 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		ct := strings.ToLower(r.Header.Get("Content-Type"))
 		if strings.HasPrefix(ct, "application/json") {
 			var req struct {
-				RawJSON string `json:"rawJson"`
-				URL     string `json:"url"`
-				Mode    string `json:"mode"`
+				RawJSON   string `json:"rawJson"`
+				URL       string `json:"url"`
+				Mode      string `json:"mode"`
+				Subscribe bool   `json:"subscribe"`
 			}
 			if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
 				writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -1398,6 +1400,41 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(req.RawJSON) != "" {
 				rawData = []byte(req.RawJSON)
 			} else if strings.TrimSpace(req.URL) != "" {
+				if req.Subscribe && isLegadoAtLeast(a.root, 0, 7, 0) {
+					if isLegadoRunningFn() {
+						writeJSONError(w, http.StatusConflict, "开源阅读运行中，请先退出后再订阅书源链接")
+						return
+					}
+					if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+						writeWorkerOpError(w, err)
+						return
+					}
+					rawRes, wErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+						"op":        "import_sources_url",
+						"url":       strings.TrimSpace(req.URL),
+						"subscribe": true,
+					}, 60*time.Second)
+					a.opMu.Unlock()
+					if wErr != nil {
+						writeWorkerOpError(w, wErr)
+						return
+					}
+					var parsed map[string]any
+					_ = json.Unmarshal(rawRes, &parsed)
+					a.clearCachedWorkerSources()
+					a.invalidateStatusCache()
+					writeJSON(w, http.StatusOK, map[string]any{
+						"ok":           true,
+						"subscribed":   true,
+						"autoImported": true,
+						"added":        readStatInt(parsed, "added", "imported"),
+						"updated":      readStatInt(parsed, "updated"),
+						"skipped":      readStatInt(parsed, "skipped"),
+						"total":        readStatInt(parsed, "total", "count"),
+						"result":       parsed,
+					})
+					return
+				}
 				fetched, fetchErr := fetchBookSourcesURL(r.Context(), req.URL)
 				if fetchErr != nil {
 					writeJSONError(w, http.StatusBadGateway, fetchErr.Error())
@@ -1940,7 +1977,7 @@ func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	a.touchActivity()
 
 	if !a.opMu.TryLock() {
-		writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
+		writeJSONError(w, http.StatusConflict, "已有更新操作正在执行，请稍后再试")
 		return
 	}
 
@@ -2035,35 +2072,6 @@ func (a *App) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		"async": true,
 		"job":   snap,
 	})
-}
-
-func (a *App) handleRollback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
-		return
-	}
-	a.touchActivity()
-
-	if !a.opMu.TryLock() {
-		writeJSONError(w, http.StatusConflict, "已有更新或回退操作正在执行，请稍后再试")
-		return
-	}
-	defer a.opMu.Unlock()
-
-	backupName := r.URL.Query().Get("backup")
-	res, err := RollbackLegado(a.root, backupName)
-	if err != nil {
-		status := http.StatusBadRequest
-		if strings.Contains(err.Error(), "正在运行") {
-			status = http.StatusConflict
-		}
-		writeJSONError(w, status, err.Error())
-		return
-	}
-	platformCleanupWorkerCache()
-	a.invalidateStatusCache()
-	a.touchActivity()
-	writeJSON(w, http.StatusOK, res)
 }
 
 type legadoControlError struct {
@@ -2264,7 +2272,7 @@ func (a *App) handleDeviceTurnPage(w http.ResponseWriter, r *http.Request) {
 	a.deviceCtrlMu.Lock()
 	defer a.deviceCtrlMu.Unlock()
 
-	if err := a.remotePage(dir, xRatio, yRatio); err != nil {
+	if err := a.remotePage(dir, xRatio, yRatio, req.SwapXY); err != nil {
 		writeLegadoControlError(w, err)
 		return
 	}
@@ -3323,6 +3331,14 @@ var storeZipExts = map[string]bool{
 }
 
 func legadoBookLimits(filename string) (maxBytes int64, spaceMultiplier int64, known bool) {
+	return legadoBookLimitsForVersion(false, filename)
+}
+
+func legadoBookLimitsForRoot(root, filename string) (maxBytes int64, spaceMultiplier int64, known bool) {
+	return legadoBookLimitsForVersion(isLegadoAtLeast(root, 0, 7, 0), filename)
+}
+
+func legadoBookLimitsForVersion(is070Plus bool, filename string) (maxBytes int64, spaceMultiplier int64, known bool) {
 	lower := strings.ToLower(strings.TrimSpace(filename))
 	if strings.HasSuffix(lower, ".fb2.zip") {
 		return 16 << 20, 3, true
@@ -3331,8 +3347,16 @@ func legadoBookLimits(filename string) (maxBytes int64, spaceMultiplier int64, k
 	case ".epub", ".pdf", ".cbz":
 		return (4 << 30) - 1, 2, true
 	case ".mobi", ".azw3":
+		if is070Plus {
+			return 512 << 20, 3, true
+		}
 		return 32 << 20, 3, true
-	case ".txt", ".fb2", ".fbz", ".html", ".htm", ".docx", ".rtf":
+	case ".txt":
+		if is070Plus {
+			return 256 << 20, 3, true
+		}
+		return 16 << 20, 3, true
+	case ".fb2", ".fbz", ".html", ".htm", ".docx", ".rtf":
 		return 16 << 20, 3, true
 	default:
 		return 0, 0, false
@@ -3340,12 +3364,17 @@ func legadoBookLimits(filename string) (maxBytes int64, spaceMultiplier int64, k
 }
 
 func validateBookUploadBudget(root, filename string, size int64) (int, string) {
-	maxBytes, spaceMult, known := legadoBookLimits(filename)
+	is070 := isLegadoAtLeast(root, 0, 7, 0)
+	maxBytes, spaceMult, known := legadoBookLimitsForVersion(is070, filename)
 	if !known {
 		return http.StatusBadRequest, fmt.Sprintf("「%s」格式暂不被开源阅读支持", filename)
 	}
 	if size > maxBytes {
-		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读 0.3.0+ 单文件上限（当前 %s，上限 %s）", filename, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))
+		verTag := "0.3.0+"
+		if is070 {
+			verTag = "0.7.0+"
+		}
+		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读 %s 单文件上限（当前 %s，上限 %s）", filename, verTag, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))
 	}
 	if free, _, err := platformDiskUsage(root); err == nil && free > 0 {
 		required := uint64(size)*uint64(spaceMult) + (16 << 20)
@@ -3446,11 +3475,10 @@ func sourceSizeWarning(sz int64) string {
 }
 
 func hasSourceReviewRule(item map[string]any) bool {
-	if u, _ := item["reviewUrl"].(string); strings.TrimSpace(u) != "" {
-		return true
-	}
-	if u, _ := item["chapterReviewUrl"].(string); strings.TrimSpace(u) != "" {
-		return true
+	for _, k := range []string{"reviewUrl", "chapterReviewUrl", "paragraphReviewUrl", "reviewDetailUrl", "reviewSummaryUrl"} {
+		if u, _ := item[k].(string); strings.TrimSpace(u) != "" {
+			return true
+		}
 	}
 	if rr, ok := item["ruleReview"]; ok && rr != nil {
 		switch v := rr.(type) {

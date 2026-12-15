@@ -251,7 +251,8 @@ func isReadOnlyTree(cleanRel string) bool {
 
 func isLegadoDataTree(cleanRel string) bool {
 	low := strings.ToLower(cleanRel)
-	return low == "kindle-legado/data" || strings.HasPrefix(low, "kindle-legado/data/")
+	return low == "kindle-legado/data" || strings.HasPrefix(low, "kindle-legado/data/") ||
+		low == "kindle-legado/backups" || strings.HasPrefix(low, "kindle-legado/backups/")
 }
 
 func canWriteIntoDir(cleanRel string, legadoRunning bool) (int, string) {

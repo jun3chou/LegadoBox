@@ -205,6 +205,55 @@ func humanizeWorkerError(raw string) *workerOpError {
 			Msg:    "请输入有效的搜索关键词",
 			Detail: msg,
 		}
+	case strings.Contains(low, "missing dictionary"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "missing_dictionary",
+			Msg:    "未找到可索引的词典，请先上传词典文件",
+			Detail: msg,
+		}
+	case strings.Contains(low, "expected dictionary directory"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "missing_dictionary_dir",
+			Msg:    "词典收件箱目录不存在，请先上传词典文件",
+			Detail: msg,
+		}
+	case strings.Contains(low, "unknown dictionary operation"):
+		return &workerOpError{
+			Status: http.StatusNotImplemented,
+			Code:   "unsupported_dict_op",
+			Msg:    "当前开源阅读版本不支持该词典操作",
+			Detail: msg,
+		}
+	case strings.Contains(low, "unknown dictionary"):
+		return &workerOpError{
+			Status: http.StatusNotFound,
+			Code:   "unknown_dictionary",
+			Msg:    "未找到指定词典，请刷新后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "no usable entries"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "empty_dictionary",
+			Msg:    "词典文件中未解析到有效词条",
+			Detail: msg,
+		}
+	case strings.Contains(low, "dictionary exceeds limit"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "dictionary_too_large",
+			Msg:    "词典文件超过开源阅读体积限制",
+			Detail: msg,
+		}
+	case strings.Contains(low, "invalid dictionary file") || strings.Contains(low, "unsupported stardict") || strings.Contains(low, "bad stardict header"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "invalid_dictionary",
+			Msg:    "词典文件格式无效或不受开源阅读支持",
+			Detail: msg,
+		}
 	case strings.Contains(low, "rate limit") || strings.Contains(low, "ratelimit"):
 		return &workerOpError{
 			Status: http.StatusTooManyRequests,

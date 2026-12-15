@@ -73,7 +73,7 @@ func workerReqOp(req any) string {
 
 func isLiveAllowedWorkerOp(op string) bool {
 	switch op {
-	case "sources", "set_source", "test_source", "search_sources", "detail", "toc", "add_book", "preview_book_link":
+	case "sources", "set_source", "test_source", "search_sources", "detail", "toc", "add_book", "preview_book_link", "dictionary":
 		return true
 	default:
 		return false
@@ -97,6 +97,28 @@ func checkLiveBookImportGuard(root string) liveWorkerGuard {
 			Blocked: true,
 			Code:    "low_memory",
 			Reason:  fmt.Sprintf("Kindle 可用内存偏低（约 %d MB），已暂存待导入书箱，退出开源阅读后将自动入库", mb),
+		}
+	}
+	return liveWorkerGuard{}
+}
+
+func checkLiveDictGuard(root string) liveWorkerGuard {
+	if !isLegadoRunningFn() {
+		return liveWorkerGuard{}
+	}
+	if busy, detail := liveLegadoImportBusyFn(root); busy {
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "legado_import_busy",
+			Reason:  detail + "，请稍后再试",
+		}
+	}
+	if avail, ok := liveMemAvailableBytesFn(); ok && avail < minLiveImportMemAvailBytes {
+		mb := avail / (1024 * 1024)
+		return liveWorkerGuard{
+			Blocked: true,
+			Code:    "low_memory",
+			Reason:  fmt.Sprintf("Kindle 可用内存偏低（约 %d MB），退出开源阅读后再操作更稳妥", mb),
 		}
 	}
 	return liveWorkerGuard{}
@@ -635,6 +657,20 @@ func humanizeImportError(raw string) string {
 		return "EPUB XML 结构异常"
 	case strings.Contains(low, "missing ncx"):
 		return "EPUB 缺少有效的 NCX 目录"
+	case strings.Contains(low, "mobi non-image records exceed 64 mib"), strings.Contains(low, "oversized mobi content"):
+		return "MOBI/AZW3 文本或索引部分超过 64 MiB 上限"
+	case strings.Contains(low, "oversized mobi image"):
+		return "MOBI/AZW3 内含单张图片超过 32 MiB 上限"
+	case strings.Contains(low, "mobi/azw3 conversion timed out"):
+		return "MOBI/AZW3 大书转换超时"
+	case strings.Contains(low, "oversized epub reading copy"), strings.Contains(low, "oversized epub reading section"), strings.Contains(low, "indivisible large epub chapter"):
+		return "EPUB 章节或阅读副本超出大小上限"
+	case strings.Contains(low, "too many epub sections"):
+		return "EPUB 分段数量超出 4096 节上限"
+	case strings.Contains(low, "too many txt chapters"):
+		return "TXT 章节数量超出 16384 节上限"
+	case strings.Contains(low, "local book exceeds the format size limit"):
+		return "本地书籍超出对应格式的单文件大小上限"
 	default:
 		return truncateStr(s, 140)
 	}

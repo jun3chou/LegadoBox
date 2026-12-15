@@ -76,6 +76,7 @@ const S = {
   chartSelectedIdx: -1,
   statsExpandedBookId: null,
   statsExpandedBookShowAll: false,
+  statsRankShowAll: false,
   shelf: [],
   shelfGroups: [],
   shelfGroupId: '',
@@ -181,7 +182,6 @@ const S = {
   isBusy: false,
   pullRefreshing: false,
   legadoUpdating: false,
-  legadoRollingBack: false,
   inboxImporting: false,
   pollTimer: null,
   toastTimer: null
@@ -267,7 +267,7 @@ function compactStatusForSnap(d) {
     'batteryStatus', 'batteryTempC', 'wifiSsid', 'wifiSignalDbm', 'ip', 'mdnsHost',
     'memTotalBytes', 'memAvailBytes', 'loadAvg', 'totalBytes', 'freeBytes',
     'recentBook', 'readingTime', 'finishedCount', 'shelfCount',
-    'totalAnnotationsCount', 'inboxBooksCount', 'customFontsCount', 'backups',
+    'totalAnnotationsCount', 'inboxBooksCount', 'customFontsCount',
     'selfUpdate', 'version', 'mode', 'idleTimeoutSec', 'idleRemainingSec',
     'knownPeersCount', 'lanSyncEnabled', 'pendingReadingFlush', 'requirePin',
     'kindleScreenSize', 'screenWidth', 'screenHeight', 'legadoFrontlight', 'legadoWarmth'
@@ -1125,7 +1125,7 @@ function syncRunningLockUI(running) {
       retryBtn.innerHTML = '重试解析';
     }
   }
-  const legadoBusy = !!(S.legadoUpdating || S.legadoRollingBack);
+  const legadoBusy = !!S.legadoUpdating;
   const installed = !S.status || isLegadoInstalled();
   const hasRemoteAction = !!(S.legadoRemote && S.legadoRemote.downloadUrl && (!installed || S.legadoRemote.hasUpdate));
   const upBtn = document.getElementById('upUploadBtn');
@@ -1163,17 +1163,6 @@ function syncRunningLockUI(running) {
       upRemoteBtn.innerHTML = `${running ? ICON_LOCK_XS : ICON_DOWNLOAD_XS}<span>${label}</span>`;
     }
   }
-  setCSelectDisabled('backupSelect', running || legadoBusy);
-  const rbBtn = document.getElementById('rollbackBtn');
-  if (rbBtn) {
-    if (S.legadoRollingBack) {
-      rbBtn.disabled = true;
-      rbBtn.innerHTML = '回退中…';
-    } else {
-      rbBtn.disabled = running || legadoBusy || !(CSEL.backupSelect?.options?.length);
-      rbBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>回退</span>` : '回退';
-    }
-  }
   const saveAllBtn = document.getElementById('davCfgSaveAllBtn');
   if (saveAllBtn) {
     saveAllBtn.disabled = isLanSyncEnabled();
@@ -1198,6 +1187,9 @@ function syncRunningLockUI(running) {
   if (typeof syncBookSearchRunningState === 'function') syncBookSearchRunningState(running);
   if (typeof sync040RunningUI === 'function') sync040RunningUI(running);
   if (typeof syncDictRunningUI === 'function') syncDictRunningUI(running);
+  if (S.legadoStorage && document.getElementById('legadoStorageModal')?.classList.contains('is-visible')) {
+    renderLegadoStorageModal();
+  }
   syncLegadoAutoStartUI();
 }
 
@@ -2212,7 +2204,8 @@ async function submitPinAuth() {
     startPolling();
     if (S.tab === 3) {
       loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
-      if (typeof loadDictionary === 'function') loadDictionary(false);
+      if (typeof loadNativeDict === 'function' && isLegadoVersion070Plus()) loadNativeDict(false);
+      if (isLegadoVersion070Plus()) loadLegadoStorage();
     }
   } catch (e) {
     errEl.textContent = (e && e.name === 'AbortError')
@@ -2724,18 +2717,13 @@ function applyStatusData(d, isSnapshot) {
       modeBadge.className = isDaemon ? 'chip sm ok' : 'chip sm';
     }
 
-    // Backups select (hidden when empty)
-    const rbRow = document.getElementById('rollbackRow');
-    const prev = getCSelectValue('backupSelect');
-    const bks = d.backups || [];
-    if (bks.length > 0) {
-      rbRow.style.display = 'flex';
-      setCSelectOptions('backupSelect', bks.map(b => ({ value: b, label: b })), prev, null);
-    } else {
-      rbRow.style.display = 'none';
-      setCSelectOptions('backupSelect', [], '', null);
-    }
     syncRunningLockUI(!!d.legadoRunning);
+    if (typeof syncLegadoStorageRow === 'function') {
+      syncLegadoStorageRow();
+    }
+    if (typeof syncDictSettingRow === 'function') {
+      syncDictSettingRow();
+    }
     if (typeof renderWallpaperShowcase === 'function') {
       renderWallpaperShowcase(false);
     }
@@ -3104,7 +3092,7 @@ function renderChartBooks(idx) {
   const unattributed = Math.max(0, (b?.sec || 0) - booksTotal);
   if (!books.length) {
     if ((b?.sec || 0) > 0) {
-      el.innerHTML = `<div class="chart-book-more" style="padding-left:0"><span>未分书时长（外部导入仅含按日总计）</span><span>${fmtReadingTime(b.sec)}</span></div>`;
+      el.innerHTML = `<div class="chart-book-more" style="padding-left:0"><span>未归属书目时长</span><span>${fmtReadingTime(b.sec)}</span></div>`;
       el.classList.add('is-open');
     } else {
       el.innerHTML = '';
@@ -3125,7 +3113,7 @@ function renderChartBooks(idx) {
     html += `<div class="chart-book-more"><span>其余 ${rest.length} 本</span><span>${fmtReadingTime(restSec)}</span></div>`;
   }
   if (unattributed >= 60) {
-    html += `<div class="chart-book-more"><span>未分书时长（含外部导入）</span><span>${fmtReadingTime(unattributed)}</span></div>`;
+    html += `<div class="chart-book-more"><span>未归属书目时长</span><span>${fmtReadingTime(unattributed)}</span></div>`;
   }
   el.innerHTML = html;
   el.classList.add('is-open');
@@ -3188,8 +3176,14 @@ function toggleRankBookShowAll(event) {
   if (S.readingStats) renderStatsRank(S.readingStats);
 }
 
+function toggleStatsRankShowAll() {
+  S.statsRankShowAll = !S.statsRankShowAll;
+  if (S.readingStats) renderStatsRank(S.readingStats);
+}
+
 function switchStatsRankMode(mode, idx) {
   S.statsRankMode = mode;
+  S.statsRankShowAll = false;
   document.getElementById('statsRankInd').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#statsRankSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
   if (S.readingStats) renderStatsRank(S.readingStats);
@@ -3199,18 +3193,28 @@ function renderStatsRank(d) {
   const listEl = document.getElementById('statsRankList');
   if (!listEl) return;
   const isRecent = S.statsRankMode === 'recent';
-  const items = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
-  if (!items.length) {
+  let allItems = [];
+  if (Array.isArray(d.books) && d.books.length) {
+    if (isRecent) {
+      allItems = d.books.filter(b => (b.recentSec || 0) > 0).sort((a, b) => ((b.recentSec || 0) - (a.recentSec || 0)) || String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
+    } else {
+      allItems = d.books;
+    }
+  } else {
+    allItems = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
+  }
+  if (!allItems.length) {
     listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近期暂无阅读记录' : '暂无阅读记录'}</div>`;
     return;
   }
+  const items = S.statsRankShowAll ? allItems : allItems.slice(0, 10);
   if (S.statsExpandedBookId && !items.some(it => it.id === S.statsExpandedBookId)) {
     S.statsExpandedBookId = null;
     S.statsExpandedBookShowAll = false;
   }
   const todayStr = d.today || fmtYmdDate(new Date());
-  const maxSec = Math.max(1, ...items.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
-  listEl.innerHTML = items.map((b, idx) => {
+  const maxSec = Math.max(1, ...allItems.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
+  const rowsHtml = items.map((b, idx) => {
     const val = isRecent ? (b.recentSec || 0) : (b.totalSec || 0);
     const pct = val > 0 ? Math.max(4, Math.round((val / maxSec) * 100)) : 0;
     const coverHtml = b.hasCover && b.coverFile
@@ -3243,6 +3247,7 @@ function renderStatsRank(d) {
       const shelfBtn = b.inShelf
         ? `<button type="button" class="rank-shelf-link" data-book-id="${esc(b.id)}" onclick="event.stopPropagation(); openBookInShelfById(this.dataset.bookId)">在书架查看 ›</button>`
         : '';
+      const delBtn = `<button type="button" class="rank-del-link" data-book-id="${esc(b.id)}" data-book-name="${esc(b.name || b.id)}" onclick="event.stopPropagation(); confirmDeleteReadingBook(this.dataset.bookId, this.dataset.bookName)">删除记录</button>`;
       let daysBodyHtml = '';
       if (days.length > 0) {
         const maxDaySec = Math.max(1, ...days.map(it => it.sec || 0));
@@ -3264,7 +3269,7 @@ function renderStatsRank(d) {
         daysBodyHtml += `<div class="chart-book-more" style="margin-top:6px;padding-left:0"><span>另含外部导入 / 无日期历史时长</span><span>${fmtReadingTime(extraSec)}</span></div>`;
       }
       detailHtml = `<div class="rank-detail">
-        <div class="rank-detail-head"><span>${esc(headSummary)}</span>${shelfBtn}</div>
+        <div class="rank-detail-head"><span>${esc(headSummary)}</span><div class="rank-detail-actions">${shelfBtn}${delBtn}</div></div>
         ${daysBodyHtml}
       </div>`;
     }
@@ -3284,6 +3289,48 @@ function renderStatsRank(d) {
       ${detailHtml}
     </div>`;
   }).join('');
+  const listToggleHtml = allItems.length > 10
+    ? `<button type="button" class="rank-list-toggle" onclick="toggleStatsRankShowAll()">${S.statsRankShowAll ? '收起排行' : `展开全部 ${allItems.length} 本`}</button>`
+    : '';
+  listEl.innerHTML = rowsHtml + listToggleHtml;
+}
+
+function confirmDeleteReadingBook(bookId, bookName) {
+  if (!bookId) return;
+  const label = bookName || bookId;
+  openConfirm(
+    '删除阅读记录',
+    `确定删除「${label}」的阅读记录吗？仅移除该书记录，保留每日与总阅读时长，删除前会自动创建备份快照。`,
+    '删除记录',
+    true,
+    async () => {
+      try {
+        const r = await fetch('/api/reading-stats/book/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ bookId, name: bookName || '' })
+        });
+        if (r.status === 401) { showAuthGate(); return; }
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || !data.ok) {
+          toast(data?.error || '删除阅读记录失败', 'err');
+          return;
+        }
+        S.statsExpandedBookId = null;
+        S.statsExpandedBookShowAll = false;
+        await loadReadingStats(true);
+        if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(true);
+        toast(
+          data.peerResidual
+            ? '已删除本机记录（其他设备的同步记录需在对应设备删除）'
+            : '已删除该书阅读记录，阅读时长已保留',
+          'ok'
+        );
+      } catch {
+        toast('删除阅读记录失败', 'err');
+      }
+    }
+  );
 }
 
 function openFinishedInShelf() {
@@ -3483,7 +3530,16 @@ function getFilteredShelf() {
     if (!q) return true;
     return (b.name || '').toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q);
   });
-  arr.sort((a, b) => (!!a.pinned !== !!b.pinned ? (a.pinned ? -1 : 1) : ((b.lastOpened - a.lastOpened) || (a.name || '').localeCompare(b.name || '', 'zh-CN'))));
+  arr.sort((a, b) => {
+    if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    const ra = typeof a.manualRank === 'number' ? a.manualRank : null;
+    const rb = typeof b.manualRank === 'number' ? b.manualRank : null;
+    if (ra !== null || rb !== null) {
+      if (ra !== null && rb !== null && ra !== rb) return ra - rb;
+      if (ra !== rb) return ra !== null ? -1 : 1;
+    }
+    return (b.lastOpened - a.lastOpened) || (a.name || '').localeCompare(b.name || '', 'zh-CN');
+  });
   return arr;
 }
 
@@ -4642,9 +4698,11 @@ function getLegadoBookLimit(name) {
   if (low.endsWith('.fb2.zip')) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
   const dot = low.lastIndexOf('.');
   const ext = dot >= 0 ? low.slice(dot) : '';
+  const is070 = isLegadoVersion070Plus();
   if (ext === '.epub' || ext === '.pdf' || ext === '.cbz') return { maxBytes: 4 * 1024 * 1024 * 1024 - 1, mult: 2 };
-  if (ext === '.mobi' || ext === '.azw3') return { maxBytes: 32 * 1024 * 1024, mult: 3 };
-  if (['.txt', '.fb2', '.fbz', '.html', '.htm', '.docx', '.rtf'].includes(ext)) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
+  if (ext === '.mobi' || ext === '.azw3') return { maxBytes: (is070 ? 512 : 32) * 1024 * 1024, mult: 3 };
+  if (ext === '.txt') return { maxBytes: (is070 ? 256 : 16) * 1024 * 1024, mult: 3 };
+  if (['.fb2', '.fbz', '.html', '.htm', '.docx', '.rtf'].includes(ext)) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
   return null;
 }
 
@@ -5212,8 +5270,17 @@ async function handleSourceFile(files) {
   finally { S.isBusy = false; document.getElementById('srcInput').value = ''; }
 }
 
+function syncSrcSubscribeVisibility() {
+  const wrap = document.getElementById('srcSubscribeWrap');
+  const chk = document.getElementById('srcSubscribeCheck');
+  const val = (document.getElementById('srcTextInput')?.value || '').trim();
+  const show = isLegadoVersion070Plus() && /^https?:\/\/\S+$/i.test(val);
+  if (wrap) wrap.style.display = show ? 'flex' : 'none';
+  if (!show && chk) chk.checked = false;
+}
 function openSrcTextModal() {
   document.getElementById('srcImportMenu')?.classList.remove('is-open');
+  syncSrcSubscribeVisibility();
   openModal('srcTextModal');
   setTimeout(() => document.getElementById('srcTextInput')?.focus(), 80);
 }
@@ -5227,7 +5294,8 @@ async function submitSrcTextImport() {
   S.isBusy = true;
   try {
     const isUrl = /^https?:\/\/\S+$/i.test(val);
-    const payload = isUrl ? { url: val, mode: 'merge' } : { rawJson: val, mode: 'merge' };
+    const subscribe = isUrl && isLegadoVersion070Plus() && !!document.getElementById('srcSubscribeCheck')?.checked;
+    const payload = isUrl ? { url: val, mode: 'merge', subscribe } : { rawJson: val, mode: 'merge' };
     const r = await fetch('/api/sources', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -6042,59 +6110,176 @@ async function handleUpdateFile(files) {
     syncRunningLockUI(isLegadoLocked());
   }
 }
-function confirmRollback() {
-  if (S.isBusy) return;
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请退出后再回退', 'warn');
+function syncLegadoStorageRow() {
+  const row = document.getElementById('legadoStorageRow');
+  if (!row) return;
+  const show = isLegadoVersion070Plus();
+  row.style.display = show ? '' : 'none';
+  if (show && S.legadoStorage) {
+    renderLegadoStorageModal();
+  }
+}
+
+function openLegadoStorageModal() {
+  openModal('legadoStorageModal');
+  loadLegadoStorage();
+}
+
+async function loadLegadoStorage() {
+  try {
+    const r = await fetch('/api/legado/storage', { cache: 'no-store' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d || !d.ok) return;
+    S.legadoStorage = d;
+    renderLegadoStorageModal();
+  } catch {}
+}
+
+function formatBackupTimeLabel(ts) {
+  const n = Number(ts || 0);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n * 1000);
+  const pad = v => String(v).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function renderLegadoStorageModal() {
+  const st = S.legadoStorage;
+  const sumEl = document.getElementById('legadoStorageSummary');
+  if (!st || !st.supported) {
+    if (sumEl) sumEl.textContent = '-';
     return;
   }
-  const bk = getCSelectValue('backupSelect');
-  if (!bk) return;
-  const styleWarn = isLegadoVersion050Plus() && /(?:^|[^0-9])0\.[0-4]\./.test(bk)
-    ? '（若在 0.5.0 调整过独立上下边距或超大字号，回退后旧版将使用默认排版）'
-    : '';
-  openConfirm('回退版本', `确定回退到备份 ${bk} 吗？书架与书源数据会保留。${styleWarn}`, '确认回退', false, async () => {
-    if (S.isBusy) return;
-    setLegadoUpdateNote('');
-    S.isBusy = true;
-    S.legadoRollingBack = true;
-    syncRunningLockUI(isLegadoLocked());
+  const dataBytes = st.dataBytes || 0;
+  const backupBytes = st.backupBytes || 0;
+  const totalFootprint = dataBytes + backupBytes;
+  const dataTxt = fmtBytes(dataBytes);
+  const footprintTxt = fmtBytes(totalFootprint);
+  if (sumEl) {
+    if (st.backupReady) {
+      sumEl.textContent = `${footprintTxt} · 已备份`;
+    } else if (st.backupClearable) {
+      sumEl.textContent = `${footprintTxt} · 未完成备份`;
+    } else {
+      sumEl.textContent = `${dataTxt} · 未备份`;
+    }
+  }
 
-    const wrap = document.getElementById('upProgWrap');
-    const nameEl = document.getElementById('upProgName');
-    const pctEl = document.getElementById('upProgPct');
-    const barEl = document.getElementById('upProgBar');
-    const trackEl = document.getElementById('upProgTrack');
-    if (wrap) wrap.classList.add('is-open');
-    if (nameEl) nameEl.textContent = `正在回退到备份 ${bk}…`;
-    if (pctEl) pctEl.textContent = '回退中…';
-    if (barEl) barEl.style.width = '100%';
-    if (trackEl) trackEl.classList.add('is-indeterminate');
-    toast('正在回退版本，请稍候…');
+  const chip = document.getElementById('legadoStorageChip');
+  if (chip) chip.textContent = footprintTxt;
 
+  const running = !!(st.legadoRunning || isLegadoLocked());
+  const busy = !!S.legadoStorageBusy;
+  const alertEl = document.getElementById('legadoStorageRunningAlert');
+  if (alertEl) alertEl.style.display = running ? 'flex' : 'none';
+
+  const statsEl = document.getElementById('legadoStorageStats');
+  if (statsEl) {
+    const hasBackup = !!(st.backupReady || st.backupClearable);
+    const bakLabel = st.backupReady
+      ? fmtBytes(backupBytes)
+      : (st.backupClearable ? `${fmtBytes(backupBytes)}（未完成）` : '暂无备份');
+    const bakTime = hasBackup ? formatBackupTimeLabel(st.backupModTime) : '';
+    const bakSub = bakTime ? `<div class="storage-stat-sub">备份于 ${esc(bakTime)}</div>` : '';
+    statsEl.innerHTML = `
+      <div class="storage-stat"><div class="storage-stat-lbl">阅读数据</div><div class="storage-stat-val">${esc(dataTxt)}</div></div>
+      <div class="storage-stat"><div class="storage-stat-lbl">正文缓存</div><div class="storage-stat-val">${esc(fmtBytes(st.cacheBytes || 0))}</div></div>
+      <div class="storage-stat"><div class="storage-stat-lbl">简介与封面</div><div class="storage-stat-val">${esc(fmtBytes(st.metadataBytes || 0))}</div></div>
+      <div class="storage-stat"><div class="storage-stat-lbl">本机最新备份</div><div class="storage-stat-val">${esc(bakLabel)}</div>${bakSub}</div>`;
+  }
+
+  for (const id of ['stClearCacheBtn', 'stClearMetaBtn', 'stBackupBtn']) {
+    const b = document.getElementById(id);
+    if (b) b.disabled = running || busy;
+  }
+  const resBtn = document.getElementById('stRestoreBtn');
+  if (resBtn) resBtn.disabled = running || busy || !st.backupReady;
+  const clrBakBtn = document.getElementById('stClearBackupBtn');
+  if (clrBakBtn) clrBakBtn.disabled = running || busy || (!st.backupReady && !st.backupClearable);
+
+  const expSec = document.getElementById('legadoExportsSection');
+  const expList = document.getElementById('legadoExportsList');
+  const exports = Array.isArray(st.exports) ? st.exports : [];
+  if (expSec) expSec.style.display = exports.length > 0 ? '' : 'none';
+  if (expList && exports.length > 0) {
+    expList.innerHTML = exports.map(f => `
+      <div class="dict-pack-row">
+        <div class="dict-pack-info">
+          <div class="dict-pack-title"><span>${esc(f.name)}</span></div>
+          <div class="dict-pack-meta">${esc(fmtBytes(f.size || 0))}</div>
+        </div>
+        <a class="btn btn-soft btn-xs" href="/api/legado/exports/download?file=${encodeURIComponent(f.name)}" download="${esc(f.name)}">下载</a>
+      </div>`).join('');
+  }
+}
+
+function runLegadoStorageAction(action) {
+  if (S.legadoStorageBusy || isLegadoLocked()) return;
+  const actionLabels = {
+    clear_cache: '正在清理正文缓存…',
+    clear_metadata: '正在清理元信息缓存…',
+    backup: '正在备份并校验，请勿关机…',
+    restore: '正在校验并恢复，请勿关机…',
+    clear_backup: '正在清理本机备份…',
+  };
+  const execAction = async () => {
+    S.legadoStorageBusy = true;
+    renderLegadoStorageModal();
+    const wrap = document.getElementById('legadoStorageProgWrap');
+    const track = document.getElementById('legadoStorageProgTrack');
+    const nameEl = document.getElementById('legadoStorageProgName');
+    const pctEl = document.getElementById('legadoStorageProgPct');
+    const barEl = document.getElementById('legadoStorageProgBar');
+    const startedAt = Date.now();
+    if (wrap && track && nameEl && pctEl && barEl) {
+      wrap.classList.add('is-open');
+      track.classList.add('is-indeterminate');
+      barEl.style.width = '100%';
+      nameEl.textContent = actionLabels[action] || '正在处理…';
+      pctEl.textContent = '0s';
+    }
+    const timer = setInterval(() => {
+      if (pctEl) pctEl.textContent = `${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s`;
+    }, 1000);
     try {
-      const r = await fetch('/api/rollback?backup=' + encodeURIComponent(bk), { method: 'POST' });
+      const r = await fetch('/api/legado/storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
       if (r.status === 401) { showAuthGate(); return; }
       const d = await r.json().catch(() => ({}));
-      if (!r.ok || !d.ok) throw new Error(d.error || '回退失败');
-      const msg = d.message || `已回退到备份 ${bk}`;
-      toast(msg, 'ok', 4200);
-      setLegadoUpdateNote(msg, 'ok');
-      await refreshStatus();
+      if (!r.ok || !d.ok) {
+        if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+        throw new Error(d.error || '操作失败');
+      }
+      if (d.storage) S.legadoStorage = d.storage;
+      renderLegadoStorageModal();
+      toast(d.message || '操作已完成', 'ok');
+      refreshStatus();
     } catch (e) {
-      const errMsg = e?.message || '回退失败';
-      toast(errMsg, 'err');
-      setLegadoUpdateNote('回退失败：' + errMsg, 'err');
+      toast(e.message || '操作失败', 'err');
     } finally {
-      if (trackEl) trackEl.classList.remove('is-indeterminate');
-      if (wrap) setTimeout(() => {
-        if (!S.legadoUpdating && !S.legadoRollingBack) wrap.classList.remove('is-open');
-      }, 350);
-      S.legadoRollingBack = false;
-      S.isBusy = false;
-      syncRunningLockUI(isLegadoLocked());
+      clearInterval(timer);
+      S.legadoStorageBusy = false;
+      if (track) track.classList.remove('is-indeterminate');
+      if (wrap) wrap.classList.remove('is-open');
+      renderLegadoStorageModal();
     }
-  });
+  };
+
+  if (action === 'clear_cache') {
+    openConfirm('清理正文缓存', '确定清理已缓存的章节正文吗？阅读进度与书架书籍保留。', '清理', true, execAction);
+  } else if (action === 'clear_metadata') {
+    openConfirm('清理元信息缓存', '确定清理书籍简介与封面缓存吗？', '清理', true, execAction);
+  } else if (action === 'restore') {
+    openConfirm('恢复本机备份', '确定从本机最新备份恢复阅读数据吗？当前未备份的变动将被覆盖。', '确认恢复', true, execAction);
+  } else if (action === 'clear_backup') {
+    openConfirm('清理本机备份', '确定删除本机备份文件以释放空间吗？此操作不影响当前阅读数据。', '清理', true, execAction);
+  } else {
+    execAction();
+  }
 }
 
 function renderWallpaperSettingsUI() {
@@ -6613,6 +6798,13 @@ function isLegadoVersion060Plus() {
   if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
   if (p[0] !== 0) return p[0] > 0;
   return p[1] >= 6;
+}
+function isLegadoVersion070Plus() {
+  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
+  const p = v.split('.').map(n => parseInt(n, 10));
+  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
+  if (p[0] !== 0) return p[0] > 0;
+  return p[1] >= 7;
 }
 
 function deleteFont(idx) {
@@ -7953,7 +8145,8 @@ async function runManualWebDavSync(triggerBtn) {
 /* Management Tab 3-Way Sub-Tabs */
 function loadSettingsRows(includeReadingImport) {
   const tasks = [loadFonts()];
-  if (typeof loadDictionary === 'function') tasks.push(loadDictionary());
+  if (typeof loadNativeDict === 'function' && isLegadoVersion070Plus()) tasks.push(loadNativeDict(false));
+  if (isLegadoVersion070Plus()) tasks.push(loadLegadoStorage());
   if (includeReadingImport && typeof loadReadingImportStatus === 'function') tasks.push(loadReadingImportStatus(false));
   if (typeof loadZlibStatus === 'function') tasks.push(loadZlibStatus(false));
   if (typeof loadKmoeStatus === 'function') tasks.push(loadKmoeStatus(false));
