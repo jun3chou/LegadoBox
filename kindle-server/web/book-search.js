@@ -776,31 +776,22 @@ function renderBookSearchIdle() {
   if (moreWrap) moreWrap.style.display = 'none';
   if (!listEl) return;
 
-  let topHtml = '';
+  let content = '';
   if (BS.sourcesError) {
-    topHtml = `<div class="bs-empty-box" style="padding:18px 12px">
+    content = `<div class="bs-empty-box" style="padding:18px 12px">
       <div>${esc(BS.sourcesError)}</div>
       <div class="bs-empty-actions">
         <button type="button" class="btn btn-soft btn-xs" onclick="loadSearchSources(true)">重新检测</button>
       </div>
     </div>`;
-  } else if (BS.sourcesLoaded) {
-    const enabledCount = BS.sources.filter(x => x.enabled).length;
-    if (enabledCount === 0) {
-      topHtml = `<div class="zlib-home-note">开源阅读库内暂无已启用的书源</div>`;
+  } else {
+    content = buildDiscoverHistorySectionHtml();
+    if (!content && !BS.sourcesLoaded) {
+      content = '<div class="zlib-home-note">正在读取开源阅读书源列表…</div>';
     }
   }
 
-  const histHtml = !BS.sourcesError ? buildDiscoverHistorySectionHtml() : '';
-  const emptyPrompt = (!histHtml && !topHtml && !BS.sourcesLoaded)
-    ? `<div class="zlib-home-note">正在读取开源阅读书源列表…</div>`
-    : '';
-
-  listEl.innerHTML = `<div class="zlib-empty-home">
-    ${topHtml}
-    ${histHtml}
-    ${emptyPrompt}
-  </div>`;
+  listEl.innerHTML = content ? `<div class="zlib-empty-home">${content}</div>` : '';
 }
 
 function renderBookSearchMore() {

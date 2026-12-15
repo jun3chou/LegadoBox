@@ -165,6 +165,31 @@ test('管理页不再加载搜书设置，发现页搜索后仍可管理书源�
   }
 });
 
+test('没有启用书源时，切换我的书源与 Z-Library 保持最近搜索位置一致', async t => {
+  const { page, tab } = await openBox(t);
+  await page.route(origin + '/api/zlib/status*', route => route.fulfill({
+    json: { configured: true, loggedIn: true },
+  }));
+  await page.evaluate(() => pushDiscoverSearchHistory('山海经'));
+  await tab(2);
+  await page.waitForFunction(() => BS.sourcesLoaded);
+  const historyTop = async () => {
+    const pane = page.locator('#view2 .zlib-switch-pane.is-active');
+    const heading = pane.locator('.zlib-home-head');
+    await heading.waitFor();
+    await pane.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    return (await heading.boundingBox()).y;
+  };
+  const top = await historyTop();
+  for (const label of ['Z-Library', '我的书源']) {
+    await page.locator('#searchEngineSelBtn').tap();
+    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
+    assert.ok(Math.abs(await historyTop() - top) < 1, label + ' 的最近搜索位置发生偏移');
+  }
+  await page.locator('#bookSearchList').getByRole('button', { name: '清空' }).tap();
+  assert.equal(await page.locator('#bookSearchList').evaluate(el => el.offsetHeight), 0);
+});
+
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   await tab(1);
