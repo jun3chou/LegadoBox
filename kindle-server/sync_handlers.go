@@ -476,23 +476,8 @@ func (a *App) handleApplyLegadoWebDav(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
-	selfID := a.getDeviceID()
-	now := time.Now().Unix()
-
-	known := a.listKnownPeers()
-	knownMap := make(map[string]KnownPeer, len(known))
-	var toProbe []KnownPeer
-	for _, kp := range known {
-		if kp.DeviceID == "" || kp.DeviceID == selfID {
-			continue
-		}
-		knownMap[kp.DeviceID] = kp
-		if kp.IP != "" && kp.Port > 0 {
-			toProbe = append(toProbe, kp)
-		}
-	}
-
+// Keep automatic refresh and sync on the original short probe budgets.
+func (a *App) discoverQuickPeers(ctx context.Context, selfID string, toProbe []KnownPeer) map[string]DiscoveredPeer {
 	onlineMap := make(map[string]DiscoveredPeer)
 	var mu sync.Mutex
 	addPeers := func(peers []DiscoveredPeer) {
@@ -547,6 +532,35 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 	}
 
 	wg.Wait()
+	return onlineMap
+}
+
+func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
+	return a.scanPeerViews(ctx, nil)
+}
+
+func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport) []PeerView {
+	selfID := a.getDeviceID()
+	known := a.listKnownPeers()
+	knownMap := make(map[string]KnownPeer, len(known))
+	var toProbe []KnownPeer
+	for _, kp := range known {
+		if kp.DeviceID == "" || kp.DeviceID == selfID {
+			continue
+		}
+		knownMap[kp.DeviceID] = kp
+		if kp.IP != "" && kp.Port > 0 {
+			toProbe = append(toProbe, kp)
+		}
+	}
+
+	var onlineMap map[string]DiscoveredPeer
+	if manual != nil {
+		onlineMap = a.discoverManualPeers(ctx, selfID, toProbe, manual)
+	} else {
+		onlineMap = a.discoverQuickPeers(ctx, selfID, toProbe)
+	}
+	now := time.Now().Unix()
 
 	for id, on := range onlineMap {
 		if kp, exists := knownMap[id]; exists {
@@ -652,12 +666,17 @@ func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
 func (a *App) handleSyncPeers(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		peers := a.gatherPeerViews(r.Context())
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":    true,
-			"self":  a.buildSelfPeerInfo(),
-			"peers": peers,
-		})
+		var manual *manualScanReport
+		if r.URL.Query().Get("manual") == "1" {
+			manual = &manualScanReport{}
+		}
+		peers := a.scanPeerViews(r.Context(), manual)
+		result := map[string]any{"ok": true, "self": a.buildSelfPeerInfo(), "peers": peers}
+		if manual != nil {
+			result["scan"] = manual
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, result)
 	case http.MethodDelete:
 		a.touchActivity()
 		devID := strings.TrimSpace(r.URL.Query().Get("deviceId"))

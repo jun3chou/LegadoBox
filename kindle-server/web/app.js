@@ -7524,13 +7524,22 @@ async function toggleLanSync() {
   await doToggleLanSync(next);
 }
 
-async function loadSyncPeers(showToast) {
+let syncPeersRequest = null;
+function loadSyncPeers(manual) {
+  if (!syncPeersRequest) {
+    syncPeersRequest = fetchSyncPeers(manual).finally(() => { syncPeersRequest = null; });
+  }
+  return syncPeersRequest;
+}
+
+async function fetchSyncPeers(manual) {
   const btn = document.getElementById('syncScanBtn');
   if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
   S.syncPeersScanning = true;
   renderMenuPeers();
   try {
-    const r = await fetch('/api/sync/peers', { cache: 'no-store' });
+    const url = manual ? '/api/sync/peers?manual=1' : '/api/sync/peers';
+    const r = await fetch(url, { cache: 'no-store' });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '扫描失败');
@@ -7543,13 +7552,13 @@ async function loadSyncPeers(showToast) {
       lanSyncEnabled: isLanSyncEnabled(),
       peers: (S.syncPeers || []).slice(0, 10)
     });
-    if (showToast) {
+    if (manual) {
       const onlineCnt = S.syncPeers.filter(p => p.online).length;
       toast(onlineCnt > 0 ? `发现 ${onlineCnt} 台在线 Kindle` : '暂未发现其他在线 Kindle', onlineCnt > 0 ? 'ok' : '');
     }
     return true;
   } catch (e) {
-    if (showToast) toast(e.message, 'err');
+    if (manual) toast(e.message, 'err');
   } finally {
     S.syncPeersScanning = false;
     if (btn) { btn.disabled = false; btn.textContent = '扫描'; }
@@ -7639,7 +7648,7 @@ function renderMenuPeers() {
           <span class="menu-peer-dot"></span>
           <span class="menu-peer-name">${esc(label)}</span>
         </span>
-        <span class="menu-peer-tag">离线</span>
+        <span class="menu-peer-tag">未发现</span>
       </div>`);
     }
   });
@@ -7681,13 +7690,11 @@ function renderSyncPeers() {
   list.innerHTML = peers.map((p, idx) => {
     const idTag = [p.modelCode, p.serialTail].filter(Boolean).join(' · ');
     const showIdTag = idTag && idTag !== (p.deviceName || '').trim();
-    const metaParts = [esc(p.ip)];
+    const metaParts = [p.online ? esc(p.ip) : `上次地址 ${esc(p.ip)}`];
     if (p.online) {
       metaParts.push(`今日 ${fmtReadingTime(p.todaySec)} / 累计 ${fmtReadingTime(p.totalSec)}`);
     } else if (p.lastSyncStatus) {
       metaParts.push(esc(p.lastSyncStatus));
-    } else {
-      metaParts.push('离线');
     }
 
     let actionHtml = '';
@@ -7696,7 +7703,7 @@ function renderSyncPeers() {
     } else if (p.online) {
       actionHtml = `<button class="btn btn-xs" type="button" onclick="runSyncPeer(${idx},'auto')">同步</button>`;
     } else {
-      actionHtml = `<span class="chip sm">离线</span><button class="btn btn-soft btn-xs" type="button" onclick="removeKnownPeer(${idx})">移除</button>`;
+      actionHtml = `<span class="chip sm">未发现</span><button class="btn btn-soft btn-xs" type="button" onclick="removeKnownPeer(${idx})">移除</button>`;
     }
 
     return `<div class="sync-peer-card">

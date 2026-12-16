@@ -625,6 +625,12 @@ func parseARPNeighbors(raw []byte, localIPs map[string]bool, preferIface string)
 }
 
 func collectSubnetScanTargets() []string {
+	targets, _ := collectSubnetTargetsWithNeighbors()
+	return targets
+}
+
+// The first n entries are current ARP neighbors, ahead of unconfirmed hosts.
+func collectSubnetTargetsWithNeighbors() ([]string, int) {
 	const maxSubnetScanTargets = 512
 
 	localIPs := make(map[string]bool)
@@ -687,13 +693,14 @@ func collectSubnetScanTargets() []string {
 	if rawARP, err := os.ReadFile("/proc/net/arp"); err == nil {
 		appendUnique(parseARPNeighbors(rawARP, localIPs, preferIface))
 	}
+	neighbors := len(targets)
 	for _, ipNet := range targetNets {
 		appendUnique(expandSubnetHosts(ipNet, localIPs))
 		if len(targets) >= maxSubnetScanTargets {
 			break
 		}
 	}
-	return targets
+	return targets, neighbors
 }
 
 // DiscoverSubnetPeersTCP scans ARP neighbors and local /24 subnet hosts over unicast TCP

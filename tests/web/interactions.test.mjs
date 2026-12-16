@@ -8,10 +8,10 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function openBox(t) {
+async function openBox(t, { companion = true } = {}) {
   const context = await browser.newContext({
     viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true,
-    userAgent: 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36 LegadoBoxCompanion/1',
+    userAgent: companion ? 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36 LegadoBoxCompanion/1' : undefined,
     serviceWorkers: 'block',
   });
   const errors = [];
@@ -1330,4 +1330,32 @@ test('测试版序号常显，空、短、长日志和版本列表共用固定�
   await page.locator('#releaseClose').tap();
   await modal.waitFor({ state: 'hidden' });
   assert.deepEqual(await page.evaluate(() => window.sheetExit), ['transitionstart', 'transitionend']);
+});
+
+test('浏览器仅在手动扫描和菜单刷新时加强探测，未发现时标明上次地址', async t => {
+  const { page, tab } = await openBox(t, { companion: false });
+  const scans = [];
+  await page.route('**/api/sync/config', route =>
+    route.fulfill({ json: { ok: true, lanSyncEnabled: true } }));
+  await page.route('**/api/sync/peers*', route => {
+    const query = new URL(route.request().url()).search;
+    scans.push(query);
+    const peer = { deviceId: 'other', deviceName: 'Other', online: !!query,
+      ip: query ? '172.20.10.9' : '192.168.0.5', port: 9527 };
+    return route.fulfill({ json: { ok: true, peers: [peer] } });
+  });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').filter({ hasText: '设置' }).tap();
+  const list = page.locator('#syncPeersList');
+  await list.getByText('未发现', { exact: true }).waitFor();
+  assert.match(await list.innerText(), /上次地址 192\.168\.0\.5/);
+  assert.ok(scans.length && scans.every(q => q === ''));
+  scans.length = 0;
+  await page.locator('#syncScanBtn').tap();
+  await list.getByText(/172\.20\.10\.9/).waitFor();
+  assert.doesNotMatch(await list.innerText(), /上次地址/);
+  await page.locator('#connBtn').tap();
+  await page.locator('#menuSwitchSec .menu-switch-scan').tap();
+  await page.waitForFunction(() => !S.syncPeersScanning);
+  assert.deepEqual(scans, ['?manual=1', '?manual=1']);
 });
