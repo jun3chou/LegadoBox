@@ -5449,7 +5449,7 @@ const GPU = class {
     gl.bindTexture(gl.TEXTURE_2D, face.relief);
     gl.generateMipmap(gl.TEXTURE_2D);
   }
-  draw(m, { size, yaw, pitch, date, stamp, animation }) {
+  draw(m, { size, yaw, pitch, date, stamp, animation, frontOnly }) {
     const gl = this.gl;
     if (gl.canvas.width !== size) gl.canvas.width = gl.canvas.height = size;
     const shapeKey = [m.shape, m.rounding, m.border, m.bevel, !!m.thinFrame].join(':');
@@ -5462,7 +5462,7 @@ const GPU = class {
       this.shapeKey = shapeKey;
     }
     this.prepare(m, false, date, stamp);
-    this.prepare(m, true, date, stamp);
+    if (!frontOnly) this.prepare(m, true, date, stamp);
     gl.viewport(0, 0, size, size);
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0, 0, 0, 0);
@@ -5692,6 +5692,7 @@ function turntable(surface) {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let yaw, pitch, tx, ty, sign, drag, lastTime, model, start, stamp, date;
   let renderer,
+    locked = false,
     frame = 0,
     vx = 0,
     vy = 0,
@@ -5734,7 +5735,7 @@ function turntable(surface) {
     // At both ends of the cycle the relief returns to its resting pose.
     // A still reverse, a hidden page and the CPU fallback need no render loop.
     let animation = null;
-    if (renderer.gpu && !reduced.matches && !facingBack()) {
+    if (!locked && renderer.gpu && !reduced.matches && !facingBack()) {
       start ??= now;
       const t = ((now - start) / 1000) % model.duration;
       const f = Math.max(0, Math.min(1, t / 0.25, (model.duration - t) / 0.42));
@@ -5745,11 +5746,11 @@ function turntable(surface) {
       };
     } else start = null;
     const size = Math.max(840, Math.min(1600, Math.round(surface.clientWidth * Math.max(2, devicePixelRatio))));
-    renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation });
+    renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation, frontOnly: locked });
     const face = facingBack() ? '背面' : '正面';
     if (surface.dataset.face !== face) {
       surface.dataset.face = face;
-      surface.setAttribute('aria-label', face + '，轻点翻面，拖动旋转');
+      if (!locked) surface.setAttribute('aria-label', face + '，轻点翻面，拖动旋转');
     }
     if (moving || animation) frame = requestAnimationFrame(tick);
   }
@@ -5763,7 +5764,7 @@ function turntable(surface) {
     queue();
   }
   surface.onpointerdown = (e) => {
-    if (!model || !e.isPrimary || e.button !== 0) return;
+    if (!model || locked || !e.isPrimary || e.button !== 0) return;
     vx = vy = 0;
     tx = yaw;
     ty = pitch;
@@ -5818,7 +5819,7 @@ function turntable(surface) {
         queue();
       };
   surface.onkeydown = (e) => {
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (model && !locked && (e.key === 'Enter' || e.key === ' ')) {
       e.preventDefault();
       turn();
     }
@@ -5837,11 +5838,16 @@ function turntable(surface) {
   resize.observe(surface);
   return {
     show(item, name, through, back = false) {
+      locked = !item.won;
+      surface.tabIndex = locked ? -1 : 0;
+      surface.setAttribute('role', locked ? 'img' : 'button');
+      surface.setAttribute('aria-label', locked ? '尚未获得' : '轻点翻面，拖动旋转');
+      delete surface.dataset.face;
       model = { ...item.medal, nickname: name };
       date = model.issue || item.date || through;
       stamp = item.date || (item.won ? '已获得' : '待达成');
-      yaw = tx = back ? Math.PI : -0.2;
-      pitch = ty = back ? 0 : 0.07;
+      yaw = tx = locked ? 0 : back ? Math.PI : -0.2;
+      pitch = ty = locked || back ? 0 : 0.07;
       sign = -1;
       drag = null;
       vx = vy = 0;
@@ -5893,7 +5899,7 @@ function medalPeriod(item) {
   const m = item.medal;
   switch (item.family) {
     case 'week':
-      return '第 ' + m.number + ' 周';
+      return '第 ' + Number(m.number) + ' 周';
     case 'month':
       return Number(m.number) + ' 月';
     case 'hours':
@@ -5901,6 +5907,10 @@ function medalPeriod(item) {
     default:
       return eggOf(m).group + '彩蛋';
   }
+}
+function medalTitle(item) {
+  if (item.won) return item.medal.name;
+  return item.family === 'secret' ? '隐藏彩蛋' : medalPeriod(item);
 }
 function medalStatus(item) {
   if (item.won) return item.family === 'month' ? levels[item.state.level - 1].name : '已获得';
@@ -5966,8 +5976,8 @@ function medalGridTitle(item) {
       ' – ' +
       shift(item.medal.issue, 6).slice(5).replace('-', '.')
     );
-  if (item.family === 'month') return item.medal.issue.slice(0, 4) + ' 年 ' + Number(item.medal.number) + ' 月';
-  if (item.step) return item.step.name + ' · ' + medalPeriod(item);
+  if (item.family === 'month') return item.medal.issue.slice(0, 4) + ' 年' + (item.won ? ' ' + medalPeriod(item) : '');
+  if (item.step) return item.step.name + (item.won ? ' · ' + medalPeriod(item) : '');
   return item.medal.issue || medalPeriod(item);
 }
 function medalSection(item) {
@@ -6020,7 +6030,16 @@ function medalTemplate() {
      </div>
      <button data-action="next" aria-label="下一枚">${arrowIcon}</button>
    </div>
-   <div id="mdInfo"></div>
+   <div id="mdInfo">
+     <h2 id="mdMedalName" aria-live="polite"></h2>
+     <small id="mdStatus"></small>
+     <p id="mdMessage"></p>
+     <section class="md-goals">
+       <strong id="mdGoal"></strong>
+       <div class="md-progress" id="mdProgress"><i></i></div>
+       <div id="mdConditions"></div>
+     </section>
+   </div>
  </div></div></section>`;
 }
 export async function openMedals(launcher, target) {
@@ -6188,10 +6207,10 @@ export async function openMedals(launcher, target) {
     const hero = $('Feature');
     hero.replaceChildren();
     if (feature) {
-      const indicator = medalPeriod(feature) + ' · ' + medalStatus(feature);
+      const indicator = (feature.won ? medalPeriod(feature) + ' · ' : '') + medalStatus(feature);
       const info =
         feature.family === 'secret' ? feature.medal.message : medalProgress(feature, data.total).heading;
-      hero.innerHTML = `<button class="md-hero" data-action="feature"><span><small>${indicator}</small><strong>${feature.medal.name}</strong><span>${info}</span></span><canvas width="160" height="160"></canvas></button>`;
+      hero.innerHTML = `<button class="md-hero" data-action="feature"><span><small>${indicator}</small><strong>${medalTitle(feature)}</strong><span>${info}</span></span><canvas width="160" height="160"></canvas></button>`;
       setThumb(hero.querySelector('canvas'), feature);
     } else if (filter === 'secret' && !$('Only').checked) {
       hero.innerHTML = '<div class="md-hero md-empty-secret">每一次翻书，都可能遇见彩蛋</div>';
@@ -6228,11 +6247,10 @@ export async function openMedals(launcher, target) {
             ? item.date.replaceAll('-', '.') || '已获得'
             : '查看线索'
           : medalPeriod(item);
-      btn.innerHTML = `<span class="md-face">${mystery ? '<i>?</i>' : '<canvas width="160" height="160"></canvas>'}${won ? '' : lockIcon}</span><strong>${mystery ? '未发现' : m.name}</strong><small>${label}</small>`;
-      btn.setAttribute(
-        'aria-label',
-        (mystery ? section + '彩蛋' : m.name) + ' ' + label + ' ' + medalStatus(item)
-      );
+      btn.innerHTML = `<span class="md-face">${mystery ? '<i>?</i>' : '<canvas width="160" height="160"></canvas>'}${won ? '' : lockIcon}</span>
+        <strong>${mystery ? '未发现' : medalTitle(item)}</strong><small>${won || mystery ? label : medalStatus(item)}</small>`;
+      const prefix = mystery ? section + '彩蛋 ' : won ? m.name + ' ' : '';
+      btn.setAttribute('aria-label', prefix + label + ' ' + medalStatus(item));
       grid.append(btn);
       if (!mystery) setThumb(btn.querySelector('canvas'), item);
     }
@@ -6241,22 +6259,21 @@ export async function openMedals(launcher, target) {
     schedule();
   }
   function inspect(item, initial = false) {
-    const previous = selected;
+    const entering = !selected;
     selected = item;
-    if (initial) {
-      library.hidden = true;
-      detail.hidden = false;
-    } else if (!previous) changePage(true);
-    else if (previous.medal.id !== item.medal.id) {
-      const offset = visible.indexOf(previous) < visible.indexOf(item) ? '32px' : '-32px';
-      slide($('Stage'), offset);
-      slide($('Info'), offset);
+    if (entering) {
+      if (initial) {
+        library.hidden = true;
+        detail.hidden = false;
+      } else changePage(true);
+      action('back').hidden = false;
+      year.hidden = true;
+      $('Title').textContent = item.medal.series;
+      detail.scrollTop = 0;
+      action('back').focus({ preventScroll: true });
     }
-    action('back').hidden = false;
-    year.hidden = true;
     $('Signature').hidden = true;
     const mystery = item.family === 'secret' && !item.won;
-    $('Title').textContent = item.medal.series;
     $('Stage').classList.toggle('mystery', mystery);
     const index = visible.indexOf(item);
     action('prev').disabled = index <= 0;
@@ -6264,17 +6281,29 @@ export async function openMedals(launcher, target) {
     if (mystery) viewer.stop();
     else viewer.show(item, name, data.today);
     const p = medalProgress(item, data.total);
-    const label = item.won ? (item.date ? item.date.replaceAll('-', '.') + ' 获得' : '已获得') : '尚未获得';
-    $('Info').innerHTML = `<h2>${mystery ? '隐藏彩蛋' : item.medal.name}</h2>
-     <small>${medalGridTitle(item)} · ${label}</small>
-     ${item.won ? '<p>' + item.medal.message + '</p>' : ''}
-     <section class="md-goals">
-      <strong>${p.heading}</strong>
-      ${p.fraction === null ? '' : '<div class="md-progress"><i style="width:' + p.fraction * 100 + '%"></i></div>'}
-      ${p.rows.map(([goal, n, hit]) => `<div class="md-condition ${hit ? 'hit' : ''}"><span>${goal}</span><b>${n}${hit ? ' ✓' : ''}</b></div>`).join('')}
-     </section>`;
-    detail.scrollTop = 0;
-    action('back').focus({ preventScroll: true });
+    // Keep the stage, navigation, scroll position and progress layout in place.
+    $('MedalName').textContent = medalTitle(item);
+    const earned = item.date ? item.date.replaceAll('-', '.') + ' 获得' : '已获得';
+    $('Status').textContent = medalGridTitle(item) + (item.won ? ' · ' + earned : '');
+    $('Message').textContent = item.won ? item.medal.message : '尚未获得';
+    $('Goal').textContent = p.heading;
+    const bar = $('Progress');
+    bar.hidden = p.fraction === null;
+    if (!bar.hidden) bar.firstElementChild.style.width = p.fraction * 100 + '%';
+    const rows = $('Conditions');
+    while (rows.childElementCount > p.rows.length) rows.lastElementChild.remove();
+    p.rows.forEach(([goal, n, hit], i) => {
+      let row = rows.children[i];
+      if (!row) {
+        row = document.createElement('div');
+        row.className = 'md-condition';
+        row.append(document.createElement('span'), document.createElement('b'));
+        rows.append(row);
+      }
+      row.classList.toggle('hit', hit);
+      row.firstElementChild.textContent = goal;
+      row.lastElementChild.textContent = n + (hit ? ' ✓' : '');
+    });
   }
   const more = action('more');
   const bannerToggle = $('BannerToggle');
@@ -6462,7 +6491,7 @@ export async function openMedals(launcher, target) {
       toast('署名仅在本次打开时有效');
     }
     $('Signature').hidden = true;
-    if (selected && !$('Stage').classList.contains('mystery')) viewer.show(selected, name, data.today, true);
+    if (selected?.won) viewer.show(selected, name, data.today, true);
     else toast(name ? '已保存背面署名' : '已清除背面署名');
   };
   $('Only').onchange = () => {

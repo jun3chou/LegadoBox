@@ -427,6 +427,14 @@ html[data-theme='dark'] #medalModal .md-card {
   touch-action: none;
   cursor: grab;
 }
+#mdSurface[role='img'] {
+  cursor: default;
+  touch-action: pan-y;
+  pointer-events: none;
+}
+#mdSurface[role='img'] canvas {
+  filter: grayscale(1) brightness(.88) drop-shadow(0 6px 7px #0004);
+}
 #mdSurface:active {
   cursor: grabbing;
 }
@@ -439,7 +447,7 @@ html[data-theme='dark'] #medalModal .md-card {
 }
 #mdStage.mystery:before {
   content: '?';
-  width: min(90%, 240px);
+  width: min(90%, 240px, 44vh);
   font-size: 64px;
   background: #d9c79c3d;
   color: #fff1cb;
@@ -450,7 +458,8 @@ html[data-theme='dark'] #medalModal .md-card {
   grid-area: 1/1;
 }
 #mdStage.mystery #mdSurface {
-  display: none;
+  visibility: hidden;
+  grid-area: 1/2;
 }
 #mdInfo {
   text-align: center;
@@ -458,9 +467,12 @@ html[data-theme='dark'] #medalModal .md-card {
 }
 #mdInfo h2 {
   font-size: 22px;
+  line-height: 1.4;
   margin: 16px 0 4px;
 }
 #mdInfo small {
+  display: block;
+  line-height: 1.4;
   color: var(--muted);
   font-size: 13px;
 }

@@ -956,7 +956,6 @@
   #openMedalsBtn:focus-visible { outline-offset: -3px; }
   #openMedalsBtn[aria-busy] { opacity: .65; }
   #mbContent { display: flex; align-items: center; flex: 1; gap: 13px; min-width: 0; }
-  #openMedalsBtn > .ic { color: #fff5db; flex: none; margin-bottom: 8px; }
   #mbDots { position: absolute; bottom: 0; right: 5px; display: flex; }
   #mbDots[hidden], .weekly-track[hidden] { display: none; }
   #mbDots button {
@@ -977,7 +976,7 @@
   #mbGems i { width: 7px; height: 7px; border: 1px solid #b3ddd6aa; border-radius: 1px; transform: rotate(45deg); background: #082923; }
   #mbGems i.lit { background: #ffe4a1; border-color: #ffedae; box-shadow: 0 0 5px #ffd47b88; }
   .weekly-track {
-    width: calc(100% - 48px); max-width: 258px; height: 3px; border-radius: 3px;
+    width: calc(100% - 70px); max-width: 258px; height: 3px; border-radius: 3px;
     background: #ffffff29;
   }
   #weeklyFill { display: block; height: 100%; border-radius: inherit; background: var(--medal-bright); }
