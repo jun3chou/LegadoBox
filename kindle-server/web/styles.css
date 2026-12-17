@@ -1012,7 +1012,7 @@
     #mbRating { letter-spacing: 0; }
     #mbGems { gap: 4px; }
     #medalBanner[data-medal-family="hours"] .mb-sub { font-size: 11.5px; }
-    .stats-head-left, .stats-head-left .card-title { gap: 4px; }
+    .stats-head-left { gap: 4px; }
     .stats-badges .chip.sm { padding-inline: 5px; }
     #openReportBtn .ic { display: none; }
   }
@@ -1054,6 +1054,7 @@
   .stats-block-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
+  .stats-head-left .card-title,
   .stats-block-title {
     font-size: 13px; font-weight: 650; color: var(--ink);
     display: flex; align-items: center; gap: 6px;
