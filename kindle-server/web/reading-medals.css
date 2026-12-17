@@ -1,0 +1,465 @@
+/* Reading medals. All gallery styles are fetched on first open. */
+#medalModal {
+  padding: max(12px, env(safe-area-inset-top)) 12px max(12px, var(--safe-bottom));
+}
+#medalModal [hidden] {
+  display: none !important;
+}
+#medalModal .md-card {
+  --jade: #156255;
+  --gilt: #986612;
+  max-width: 690px;
+  height: min(88vh, 840px);
+  height: min(90dvh, 840px);
+  max-height: 100%;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  text-align: left;
+  color: var(--ink);
+}
+html[data-theme='dark'] #medalModal .md-card {
+  --jade: #8bd4b9;
+  --gilt: #efc47e;
+}
+#medalModal button,
+#medalModal select {
+  cursor: pointer;
+  border: 0;
+  font: inherit;
+  background: none;
+  color: inherit;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+#medalModal button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+#medalModal button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+#medalModal svg {
+  width: 19px;
+  height: 19px;
+  vertical-align: middle;
+}
+.md-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 18px 12px;
+}
+#mdTitle {
+  margin-right: auto;
+  font-size: 19px;
+  font-weight: 760;
+}
+#medalModal .md-head button {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface);
+}
+#medalModal select {
+  font-size: 13px;
+  padding: 7px 4px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+#mdSignature {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 18px 16px;
+  font-size: 13px;
+}
+#mdName {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: inherit;
+  font-size: 16px;
+}
+#medalModal #mdSignature button {
+  color: var(--jade);
+  font-weight: 650;
+  padding: 8px;
+}
+#mdLibrary {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.md-tabs {
+  display: flex;
+  flex: none;
+  margin: 0 18px 12px;
+  border-radius: 13px;
+  padding: 4px;
+  background: var(--pill-bg);
+}
+#medalModal .md-tabs button {
+  flex: 1;
+  padding: 9px 0;
+  font-size: 14px;
+  color: var(--muted);
+  font-weight: 550;
+}
+#medalModal .md-tabs [aria-pressed='true'] {
+  border-radius: 10px;
+  background: var(--pill-active);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: var(--shadow-sm);
+}
+.md-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 18px 22px;
+}
+#medalModal .md-hero,
+#mdStage {
+  color: #fff7dd;
+  background:
+    radial-gradient(ellipse at 76% 0, #356962, transparent 75%),
+    linear-gradient(114deg, #0a2925, #123c38 70%, #0d2928);
+  border-radius: 18px;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+}
+#medalModal .md-hero {
+  width: 100%;
+  min-height: 134px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  gap: 8px;
+  padding: 10px 5%;
+}
+.md-hero:after,
+.md-hero:before {
+  content: '';
+  pointer-events: none;
+  width: 94%;
+  height: 120%;
+  border-radius: 50%;
+  border: 1px solid #e9cd8d35;
+  position: absolute;
+  top: 82%;
+  left: 17%;
+  transform: rotate(-12deg);
+  z-index: -1;
+}
+.md-hero:before {
+  top: 88%;
+  transform: rotate(-10deg);
+}
+.md-hero strong {
+  display: block;
+  font:
+    700 25px/1.35 'Songti SC',
+    'STSong',
+    serif;
+  letter-spacing: 2px;
+  margin: 6px 0;
+}
+.md-hero small {
+  color: #ffe1a8;
+  font-size: 12px;
+  letter-spacing: 0.5px;
+}
+.md-hero span span {
+  font-size: 13px;
+  color: #f3f3e4;
+  line-height: 1.6;
+}
+.md-hero canvas {
+  width: clamp(98px, 29vw, 142px);
+  height: auto;
+  filter: drop-shadow(0 7px 7px #031a1880);
+}
+#medalModal .md-empty-secret {
+  justify-content: center;
+  min-height: 90px;
+  font:
+    600 18px 'Songti SC',
+    serif;
+}
+.md-tools {
+  margin: 19px 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+}
+.md-tools label {
+  cursor: pointer;
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+.md-tools input {
+  accent-color: var(--jade);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+#mdGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(99px, 1fr));
+  gap: 10px;
+  padding-top: 6px;
+}
+#mdGrid h3,
+.md-empty {
+  grid-column: 1/-1;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 9px 0 1px;
+}
+.md-empty {
+  text-align: center;
+  padding: 38px 0;
+}
+#medalModal .md-item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 2px;
+  gap: 4px;
+  background: var(--surface);
+  border-radius: 15px;
+  color: var(--muted);
+}
+#medalModal .md-item.current {
+  box-shadow: inset 0 0 0 1.5px var(--jade);
+}
+.md-item strong {
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.md-item.earned strong {
+  color: var(--ink);
+}
+.md-item small {
+  font-size: 11px;
+}
+.md-face {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 88%;
+  max-width: 114px;
+  aspect-ratio: 1;
+}
+.md-face canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  filter: grayscale(0.85) opacity(0.53);
+}
+.earned .md-face canvas {
+  filter: drop-shadow(0 3px 2px #0002);
+}
+#medalModal .md-face svg {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  background: var(--card);
+  width: 20px;
+  height: 20px;
+  padding: 3px;
+  border-radius: 50%;
+}
+.md-face i,
+#mdStage.mystery:before {
+  font:
+    600 34px/1 Georgia,
+    serif;
+  color: var(--muted);
+  background: var(--border);
+  clip-path: polygon(50% 0, 69% 23%, 99% 36%, 89% 65%, 81% 96%, 50% 90%, 19% 96%, 11% 65%, 1% 36%, 31% 23%);
+  width: 94%;
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+#mdStage {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 38px;
+  align-items: center;
+  justify-items: center;
+  padding: 12px 8px;
+}
+#mdStage button {
+  color: #fff3d6;
+  border-radius: 22px;
+  padding: 9px;
+  background: #ffffff12;
+  font-size: 13px;
+}
+#mdStage [data-action='next'] svg {
+  transform: rotate(180deg);
+}
+#mdSurface {
+  width: 100%;
+  max-width: min(44vh, 380px);
+  aspect-ratio: 1;
+  display: grid;
+  touch-action: none;
+  cursor: grab;
+}
+#mdSurface:active {
+  cursor: grabbing;
+}
+#mdSurface canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  filter: drop-shadow(0 6px 7px #0004);
+}
+.md-play {
+  grid-column: 1/-1;
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin-top: 6px;
+}
+#mdStage .md-play button {
+  padding: 9px 17px;
+}
+#mdStage.mystery:before {
+  content: '?';
+  width: min(90%, 240px);
+  font-size: 64px;
+  background: #d9c79c3d;
+  color: #fff1cb;
+  grid-column: 2;
+  grid-row: 1;
+}
+#mdStage.mystery [data-action='prev'] {
+  grid-area: 1/1;
+}
+#mdStage.mystery #mdSurface,
+#mdStage.mystery .md-play {
+  display: none;
+}
+#mdInfo {
+  text-align: center;
+  font-size: 14px;
+}
+#mdInfo h2 {
+  font-size: 22px;
+  margin: 16px 0 4px;
+}
+#mdInfo small {
+  color: var(--muted);
+  font-size: 13px;
+}
+#mdInfo p {
+  font-size: 15px;
+  line-height: 1.6;
+  margin: 10px 0 0;
+}
+.md-goals {
+  text-align: left;
+  background: var(--surface);
+  border-radius: 15px;
+  padding: 16px;
+  margin: 16px auto 0;
+  line-height: 1.55;
+}
+.md-progress {
+  margin: 11px 0;
+  height: 5px;
+  border-radius: 6px;
+  background: var(--border-strong);
+  overflow: hidden;
+}
+.md-progress i {
+  display: block;
+  height: 100%;
+  background: var(--jade);
+  border-radius: 6px;
+}
+.md-condition {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+  margin: 7px 0 0;
+}
+.md-condition b {
+  font-weight: 550;
+}
+.md-condition.hit {
+  color: var(--jade);
+}
+#mdInfo [data-action='reveal'] {
+  margin-top: 14px;
+  padding: 9px 16px;
+  background: var(--pill-bg);
+  border-radius: 12px;
+  font-size: 14px;
+}
+@media (max-width: 550px) {
+  #medalModal {
+    padding-left: 0;
+    padding-right: 0;
+    align-items: flex-end;
+    padding-bottom: 0;
+  }
+  #medalModal .md-card {
+    height: 92vh;
+    height: 92dvh;
+    border-radius: 24px 24px 0 0;
+    padding-bottom: var(--safe-bottom);
+  }
+  #mdGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+@media (max-width: 370px) {
+  .md-scroll {
+    padding-inline: 12px;
+  }
+  .md-tabs {
+    margin-inline: 12px;
+  }
+  #medalModal .md-tabs button {
+    font-size: 12px;
+  }
+  #medalModal .md-head {
+    gap: 4px;
+    padding-inline: 12px;
+  }
+  #mdTitle {
+    font-size: 17px;
+  }
+  .md-item strong {
+    font-size: 12px;
+  }
+}

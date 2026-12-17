@@ -924,6 +924,18 @@
     .stats-head-actions { gap: 4px; }
     .stats-head-actions .btn { padding: 5px 8px; font-size: 11.5px; }
   }
+  #openMedalsBtn svg { color: #af7121; }
+  html[data-theme="dark"] #openMedalsBtn svg { color: #f5c575; }
+  #openMedalsBtn[aria-busy] { opacity: .55; }
+  @media (max-width: 480px) {
+    .stats-head-actions .btn:not(#openMedalsBtn) svg { display: none; }
+    .stats-head-actions .btn { padding-inline: 7px; }
+  }
+  @media (max-width: 359px) {
+    .stats-card-head { flex-wrap: wrap; }
+    .stats-head-actions { width: 100%; }
+    .stats-head-actions .btn { flex: 1; }
+  }
   .stats-kpis {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
   }

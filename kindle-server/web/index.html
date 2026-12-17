@@ -337,6 +337,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="stats-badges" id="statsBadges"></div>
             </div>
             <div class="stats-head-actions">
+              <button class="btn btn-soft btn-xs" id="openMedalsBtn" type="button" onclick="openReadingMedals(this)" aria-haspopup="dialog" aria-label="阅读勋章">
+                <svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="9" r="7"/><path d="M7 14 5 22l7-3 7 3-2-8M9 9l2 2 4-4"/></svg>
+                <span>勋章</span>
+              </button>
               <button class="btn btn-soft btn-xs" id="openReadingImportBtn" type="button" onclick="openReadingImportModal('platforms')" title="从微信读书等外部平台导入阅读记录">
                 <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>导入数据</span>
@@ -3123,6 +3127,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <script src="/assets/release-notes.js"></script>
 <script src="/assets/notes-hub.js"></script>
 <script src="/assets/reading-report.js"></script>
+<script>
+  async function openReadingMedals(button) {
+    if (!S.authenticated || button.disabled) return;
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    try {
+      const medals = await import('/assets/reading-medals.js');
+      if (S.authenticated && S.tab === 0) await medals.openMedals(button);
+    } catch (error) {
+      console.error(error);
+      toast('勋章加载失败，请重试', 'err');
+    } finally {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+</script>
 <script src="/assets/reading-import.js"></script>
 <script src="/assets/receipt-wallpaper.js"></script>
 <script src="/assets/wallpaper-showcase.js"></script>
