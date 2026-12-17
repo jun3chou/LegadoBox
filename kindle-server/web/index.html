@@ -3593,8 +3593,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       const id = 'month-' + current.monthKey;
       const m = {id, period:'month', issue:current.monthKey + '-01', growth:'ladder'};
       const s = evaluate(m, periods.get(current.monthKey) || [], today).current;
-      const period = (index + 1) + ' 月';
-      const card = {family:'month', id, title:s.level ? name + ' · ' + period : period + '阅读挑战', enamel,
+      const title = (s.level ? name : '月纪念章') + ' · ' + (index + 1) + ' 月';
+      const card = {family:'month', id, title, enamel,
         tile:56 + index, date:s.earned, level:s.level, won:s.level > 0};
       const target = levels[s.level];
       if (!target) return {...card, hint:'四星典藏', done:true};

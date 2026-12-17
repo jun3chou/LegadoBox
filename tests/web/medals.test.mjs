@@ -406,7 +406,7 @@ run('smart picks, touch swipes, tab reset, direct navigation and hidden awards',
   await update('20261217', won);
   assert.equal(await family(), 'month');
   assert.equal(await p.innerText('#mbRating'), '☆☆☆☆');
-  assert.equal(await p.innerText('#weeklyName'), '12 月阅读挑战');
+  assert.equal(await p.innerText('#weeklyName'), '月纪念章 · 12 月');
   await update('20261217', [['20261201',3000], ...won]);
   assert.equal(await family(), 'hours');
   assert.equal(await p.innerText('#weeklyName'), '累计阅读 75 小时');
@@ -440,7 +440,9 @@ run('smart picks, touch swipes, tab reset, direct navigation and hidden awards',
   for (const [i, key] of ['week', 'month', 'hours', 'secret'].entries()) {
     await p.locator('#mbDots button').nth(i).tap();
     assert.equal(await family(), key);
-    const title = (await p.innerText('#weeklyName')).split(' · ')[0].replace(/阅读挑战$|^累计阅读 /g, '');
+    const bannerTitle = await p.innerText('#weeklyName');
+    if (key === 'month') assert.equal(bannerTitle, '月纪念章 · 4 月');
+    const title = key === 'month' ? '4 月' : bannerTitle.split(' · ')[0].replace(/阅读挑战$|^累计阅读 /g, '');
     await p.tap('#openMedalsBtn');
     await p.waitForSelector('#mdDetail');
     assert.equal(await p.innerText('#mdInfo h2'), title);
