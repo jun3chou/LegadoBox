@@ -943,51 +943,26 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 <span>可用 <span id="summaryStorage">-</span></span>
               </span>
             </span>
-            <span class="device-more">详情<svg class="ic ic-xs device-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
+            <span class="device-more"><span class="device-expand">详情</span><span class="device-collapse">收起</span><svg class="ic ic-xs device-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
           </summary>
           <div class="dev-metrics">
-            <!-- 1. Battery -->
-            <button type="button" class="dev-metric is-clickable" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
-              <span class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
-                <span class="metric-badge">耗电趋势 ›</span>
-              </span>
-              <span class="metric-val" id="mBat">-</span>
-              <span class="metric-sub"><span id="mBatState">-</span></span>
-              <span class="metric-bar-foot"><span class="bar"><i id="barBat"></i></span></span>
+            <button type="button" class="dev-metric" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
+              <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="17" height="12" rx="3"/><path d="M22 10v4"/><rect x="5" y="9" width="10" height="6" rx="1" fill="currentColor" stroke="none"/></svg>电量<svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+              <strong class="metric-val" id="mBat">-</strong>
+              <span class="bar" aria-hidden="true"><i id="barBat"></i></span>
+              <span class="metric-sub"><span id="mBatState"></span><span class="battery-trend-link">耗电趋势</span></span>
             </button>
-
-            <!-- 2. Wi-Fi -->
-            <button type="button" class="dev-metric is-clickable" id="metricWifiCard" title="点击复制局域网访问地址" onclick="copyWifiLanUrl()">
-              <span class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
-                <span class="metric-badge" id="mSig"></span>
-              </span>
-              <span class="metric-val" id="mWifi">-</span>
-              <span class="metric-sub"><span id="mIp">-</span></span>
-              <span class="metric-bar-foot"><span class="bar"><i id="barWifi"></i></span></span>
+            <button type="button" class="dev-metric" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
+              <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0"/></svg>可用存储<svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+              <strong class="metric-val" id="mFree">-</strong>
+              <span class="bar" aria-hidden="true"><i id="barDisk"></i></span>
+              <span class="metric-sub" id="mDiskUsed">-</span>
             </button>
-
-            <!-- 3. Memory / Load -->
-            <div class="dev-metric">
-              <div class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>内存</span>
-                <span class="metric-badge" id="mLoad"></span>
-              </div>
-              <div class="metric-val" id="mMem">-</div>
-              <div class="metric-sub"><span id="mMemTotal">-</span></div>
-              <div class="metric-bar-foot"><div class="bar"><i id="barMem"></i></div></div>
+            <div class="dev-memory">
+              <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>内存占用</span>
+              <span class="metric-sub" id="mMemTotal">-</span>
+              <strong id="mMem">-</strong>
             </div>
-
-            <!-- 4. Storage -->
-            <button type="button" class="dev-metric is-clickable" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
-              <span class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>可用空间</span>
-              </span>
-              <span class="metric-val" id="mFree">-</span>
-              <span class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></span>
-              <span class="metric-bar-foot"><span class="bar"><i id="barDisk"></i></span></span>
-            </button>
           </div>
         </details>
 

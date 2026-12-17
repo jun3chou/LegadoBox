@@ -1659,15 +1659,6 @@ function syncOfflineLockUI(online) {
 }
 
 /* Status Metric Cards & Battery Trend */
-function copyWifiLanUrl() {
-  if (!S.online) return;
-  const tel = S.status?.telemetry || {};
-  const ip = (tel.ip || '').trim();
-  const port = S.status?.port || 9527;
-  const url = ip ? `http://${ip}:${port}` : location.origin;
-  copyText(url, '已复制局域网访问地址');
-}
-
 function openStorageFiles() {
   if (!S.online) return;
   openMgmtTab('files');
@@ -2082,14 +2073,6 @@ function getMenuCurrentDeviceName(d) {
   if (dn && dn.toLowerCase() !== 'kindle') return dn;
   const code = [d.modelCode, d.serialTail].filter(Boolean).join(' · ');
   return code || d.model || dn || 'Kindle';
-}
-
-function wifiSignalText(dbm) {
-  if (!dbm || dbm === 0) return '';
-  if (dbm >= -55) return '信号极佳';
-  if (dbm >= -68) return '信号良好';
-  if (dbm >= -78) return '信号一般';
-  return '信号较弱';
 }
 
 /* Auth Gate & Security Settings */
@@ -2599,45 +2582,32 @@ function applyStatusData(d, isSnapshot) {
       frs.textContent = d.customFontsCount > 0 ? (d.customFontsCount + ' 套') : '暂无';
     }
 
-    // 1. Battery
-    const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
-    const batteryText = d.batteryLevel >= 0 ? bat + '%' : '';
-    document.getElementById('mBat').textContent = batteryText || '-';
-    document.getElementById('mBatState').textContent = d.batteryStatus === 'Charging' ? '充电中' : '使用电池';
-    const barBat = document.getElementById('barBat');
-    barBat.style.width = bat + '%';
-    if (d.batteryStatus === 'Charging') barBat.style.background = 'var(--ok)';
-    else if (d.batteryLevel >= 0 && d.batteryLevel <= 15) barBat.style.background = 'var(--err)';
-    else if (d.batteryLevel >= 0 && d.batteryLevel <= 25) barBat.style.background = 'var(--warn)';
-    else barBat.style.background = '';
-
-    // 2. Wi-Fi
-    document.getElementById('mWifi').textContent = d.wifiSsid || 'Wi-Fi';
-    document.getElementById('mIp').textContent = d.ip || location.hostname;
-    const signal = wifiSignalText(d.wifiSignalDbm);
-    document.getElementById('mSig').textContent = signal;
-    const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
-    document.getElementById('barWifi').style.width = sigPct + '%';
     renderMenuPeers();
 
-    // 3. Memory / Load
-    const memUsed = Math.max(0, (d.memTotalBytes||0) - (d.memAvailBytes||0));
-    const memPct = d.memTotalBytes > 0 ? Math.round(memUsed * 100 / d.memTotalBytes) : 0;
-    const memoryText = d.memTotalBytes > 0 ? memPct + '%' : '-';
-    document.getElementById('mMem').textContent = memoryText;
-    document.getElementById('mMemTotal').textContent = `${fmtBytes(memUsed)} / ${fmtBytes(d.memTotalBytes)}`;
-    document.getElementById('mLoad').textContent = d.loadAvg ? ('负载 ' + d.loadAvg.split(' ')[0]) : '';
-    document.getElementById('barMem').style.width = memPct + '%';
+    const bat = d.batteryLevel;
+    const hasBattery = Number.isFinite(bat) && bat >= 0;
+    const charging = d.batteryStatus === 'Charging';
+    document.getElementById('mBat').textContent = hasBattery ? bat + '%' : '-';
+    document.getElementById('mBatState').textContent = charging ? '充电中' : '';
+    const barBat = document.getElementById('barBat');
+    barBat.style.width = (hasBattery ? Math.min(100, bat) : 0) + '%';
+    if (!hasBattery || charging || bat > 25) barBat.style.background = '';
+    else barBat.style.background = bat <= 15 ? 'var(--err)' : 'var(--warn)';
 
-    // 4. Storage
-    const usedDisk = Math.max(0, (d.totalBytes||0) - (d.freeBytes||0));
-    const diskPct = d.totalBytes > 0 ? Math.round(usedDisk * 100 / d.totalBytes) : 0;
-    const freeText = fmtBytes(d.freeBytes);
+    const hasDisk = d.totalBytes > 0 && Number.isFinite(d.freeBytes) && d.freeBytes >= 0;
+    const freeText = hasDisk ? fmtBytes(d.freeBytes) : '-';
     document.getElementById('mFree').textContent = freeText;
     document.getElementById('summaryStorage').textContent = freeText;
-    document.getElementById('mDiskUsed').textContent = '已用 ' + fmtBytes(usedDisk);
-    document.getElementById('mDiskTotal').textContent = '共 ' + fmtBytes(d.totalBytes);
-    document.getElementById('barDisk').style.width = diskPct + '%';
+    document.getElementById('mDiskUsed').textContent = hasDisk
+      ? `已用 ${fmtBytes(d.totalBytes - d.freeBytes)} / ${fmtBytes(d.totalBytes)}` : '-';
+    document.getElementById('barDisk').style.width = (hasDisk ? Math.min(100, d.freeBytes * 100 / d.totalBytes) : 0) + '%';
+
+    const hasMemory = d.memTotalBytes > 0 && Number.isFinite(d.memAvailBytes) && d.memAvailBytes >= 0;
+    const memUsed = Math.max(0, d.memTotalBytes - d.memAvailBytes);
+    const memorySize = bytes => fmtBytes(bytes).replace('.0 ', ' ');
+    document.getElementById('mMem').textContent = hasMemory ? Math.round(memUsed * 100 / d.memTotalBytes) + '%' : '-';
+    document.getElementById('mMemTotal').textContent = hasMemory
+      ? `${memorySize(memUsed)} / ${memorySize(d.memTotalBytes)}` : '';
 
     // Reading Time Card
     const rt = d.readingTime || {};

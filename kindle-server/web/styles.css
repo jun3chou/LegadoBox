@@ -26,7 +26,6 @@
     --glass: rgba(255, 255, 255, 0.86);
     --backdrop: rgba(15, 23, 42, 0.28);
     --mezz-bg: #f5f7fa;
-    --bar-fill: rgba(17, 24, 39, 0.56);
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--companion-safe-bottom, 0px));
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -48,7 +47,6 @@
     --accent-fg: #0b0c0e;
     --pill-bg: #222630;
     --pill-active: #2c313e;
-    --bar-fill: rgba(243, 244, 246, 0.46);
     --ok: #22c55e;
     --ok-soft: rgba(34, 197, 94, 0.16);
     --info: #60a5fa;
@@ -549,18 +547,6 @@
     display: flex; align-items: center; gap: 8px;
     font-size: 14px; font-weight: 600; color: var(--muted);
   }
-  .metric-val {
-    font-size: 24px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.15;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .metric-sub {
-    margin-top: 6px; font-size: 12px; color: var(--muted);
-    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
-  }
-  .metric-bar-foot {
-    margin-top: auto; padding-top: 12px;
-  }
-  .metric-bar-foot .bar { margin-top: 0; }
   .bar {
     height: 5px; border-radius: 999px; background: var(--pill-bg);
     overflow: hidden; margin-top: 12px;
@@ -633,9 +619,9 @@
   .device-summary { margin-top: 5px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
   .device-summary > span { white-space: nowrap; }
   .device-summary > span + span::before { content: "·"; padding: 0 6px; }
-  @media (min-width: 740px) {
-    .device-card .dev-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  }
+  .device-card:not([open]) .device-collapse,
+  .device-card[open] .device-expand,
+  .device-card[open] .device-summary > span + span { display: none; }
   @media (max-width: 360px) {
     .hero-name { font-size: 17px; }
     .device-summary { font-size: 11px; }
@@ -652,17 +638,43 @@
   }
   .dev-metrics {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px; margin-top: 12px;
+    column-gap: 12px; margin-top: 15px; font-variant-numeric: tabular-nums;
   }
+  #metricBatCard { --metric-color: #0c9c71; }
+  #deviceCard #metricStoreCard { --metric-color: #4077df; grid-column: 2; }
   .dev-metric {
-    display: flex; flex-direction: column;
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 12px; padding: 9px 11px; min-width: 0;
-    transition: border-color 0.16s var(--ease), background 0.16s var(--ease), transform 0.12s var(--ease);
+    display: flex; flex-direction: column; gap: 9px; min-width: 0;
+    padding: 13px 12px; border: 0; border-radius: 14px; background: var(--surface);
+    cursor: pointer; text-align: left; color: inherit; font: inherit;
+    transition: background .16s var(--ease), transform .12s var(--ease);
   }
-  .dev-metric.is-clickable { cursor: pointer; text-align: left; color: inherit; font: inherit; }
-  .dev-metric.is-clickable:hover { border-color: var(--border-strong); }
-  .dev-metric.is-clickable:active { transform: scale(0.985); }
+  .dev-metric:hover { background: var(--pill-bg); }
+  .dev-metric:active { transform: scale(.985); }
+  .dev-metric-title {
+    display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 550; white-space: nowrap;
+  }
+  .dev-metric-title .ic:first-child { width: 20px; height: 20px; color: var(--metric-color); }
+  .dev-metric-title .ic-sm { margin-left: auto; color: var(--muted); opacity: .75; }
+  #mBatState:not(:empty) + .battery-trend-link::before { content: " · "; }
+  html.is-offline .battery-trend-link, html.is-offline .dev-metric-title .ic-sm { display: none; }
+  .dev-metric .metric-val { font-size: 23px; letter-spacing: -.025em; line-height: 1.2; }
+  .dev-metric .bar { margin: 0; background: var(--border); }
+  .dev-metric .bar > i { background: var(--metric-color); }
+  .metric-sub { font-size: 12px; color: var(--muted); line-height: 1.35; }
+  .dev-memory {
+    --metric-color: #8063ce;
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 12px;
+    margin: 18px 3px 4px; font-size: 14px;
+  }
+  .dev-memory .metric-sub { margin-left: auto; }
+  @media (max-width: 375px) {
+    .dev-metrics { column-gap: 8px; }
+    .dev-metric { padding: 12px 9px; }
+    .dev-metric-title { gap: 5px; }
+    .dev-metric .metric-val { font-size: 21px; }
+    .metric-sub { font-size: 11px; }
+    .dev-memory { gap: 8px; margin-inline: 0; }
+  }
 
   /* Battery Trend Modal */
   .modal-head {
@@ -781,32 +793,6 @@
     pointer-events: auto !important;
     filter: none !important;
   }
-  .dev-metric-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;
-  }
-  .dev-metric-title {
-    display: flex; align-items: center; gap: 5px;
-    font-size: 11.5px; font-weight: 600; color: var(--muted); white-space: nowrap; flex-shrink: 0;
-  }
-  .dev-metric-title svg.ic-sm { width: 13px; height: 13px; }
-  .metric-badge {
-    font-size: 11px; color: var(--muted); white-space: nowrap;
-    overflow: hidden; text-overflow: ellipsis; min-width: 0; text-align: right;
-  }
-  .dev-metric .metric-val { font-size: 18px; letter-spacing: -0.025em; line-height: 1.15; }
-  .dev-metric .metric-sub {
-    margin-top: 2px; font-size: 11px; gap: 6px; flex-wrap: nowrap; white-space: nowrap;
-  }
-  .dev-metric .metric-sub > span { overflow: hidden; text-overflow: ellipsis; }
-  @media (max-width: 359px) {
-    .device-card .dev-metric .metric-val { font-size: 14px; }
-    .dev-metric .metric-sub { flex-wrap: wrap; gap: 1px; font-size: 10px; white-space: normal; }
-    .dev-metric-title svg.ic-sm { display: none; }
-  }
-  .dev-metric .metric-bar-foot { margin-top: auto; padding-top: 7px; }
-  .dev-metric .metric-bar-foot .bar { display: block; height: 3.5px; background: var(--border); }
-  .dev-metric .metric-bar-foot .bar > i { background: var(--bar-fill); }
-
   /* Recent Book Card */
   .reading-hub {
     padding: 13px 15px; display: flex; flex-direction: column; gap: 10px;
@@ -1235,10 +1221,6 @@
   @media (max-width: 560px) {
     .grid-2 { gap: 10px; }
     .card { padding: 14px; border-radius: 16px; }
-    .dev-metrics { gap: 7px; margin-top: 10px; }
-    .dev-metric { padding: 8px 10px; border-radius: 11px; }
-    .metric-val { font-size: 20px; }
-    .dev-metric .metric-val { font-size: 17px; }
     .reading-hub { padding: 12px 13px; gap: 10px; border-radius: 16px; }
     .recent-thumb { width: 52px; border-radius: 9px; }
     .recent-name { font-size: 14.5px; }

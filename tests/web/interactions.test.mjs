@@ -198,6 +198,21 @@ test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', as
   assert.equal(await page.locator('#metricBatCard').isVisible(), false);
   await summary.tap();
   await page.locator('#metricBatCard').waitFor();
+  assert.equal(await summary.locator('.device-more').innerText(), '收起');
+  assert.equal(await summary.locator('#summaryStorage').isVisible(), false);
+  assert.deepEqual(await page.locator('#deviceCard .dev-metric-title').allTextContents(), ['电量', '可用存储', '内存占用']);
+  assert.equal(await page.locator('#deviceCard #metricWifiCard, #deviceCard #mIp').count(), 0);
+  const [battery, storage, memory] = await page.locator('#deviceCard .dev-metrics > *').evaluateAll(
+    rows => rows.map(row => ({ left: row.offsetLeft, top: row.offsetTop })));
+  assert.ok(battery.top === storage.top && battery.left < storage.left && memory.top > storage.top);
+  await page.evaluate(() => applyStatusData({
+    ...S.status, totalBytes: 16 * 1024 ** 3, freeBytes: 9 * 1024 ** 3,
+    memTotalBytes: 512 * 1024 ** 2, memAvailBytes: 280 * 1024 ** 2,
+  }, true));
+  assert.equal(await page.locator('#barDisk').evaluate(el => el.style.width), '56.25%');
+  assert.equal(await page.locator('#mDiskUsed').innerText(), '已用 7.0 GB / 16.0 GB');
+  assert.equal(await page.locator('#mMem').innerText(), '45%');
+  assert.equal(await page.locator('#mMemTotal').innerText(), '232 MB / 512 MB');
   assert.equal(state.calls.includes('/api/battery/history'), false);
   await Promise.all([
     page.waitForRequest(r => new URL(r.url()).pathname === '/api/battery/history'),
