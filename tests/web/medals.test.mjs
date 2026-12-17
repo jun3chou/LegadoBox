@@ -34,7 +34,7 @@ async function setup(t, width = 390, disableGL = false) {
     assert.deepEqual(errors, []);
   });
   await p.goto(base);
-  await p.waitForFunction(() => S.authenticated && S.readingStats?.ok);
+  await p.waitForFunction(() => S.authenticated && S.readingStatsSig && S.readingStats?.ok && !_statsReqLock);
   assert(!requests.some((p) => p.includes('reading-medals')));
   const n = requests.filter((x) => x === '/api/reading-stats').length;
   await p.click('#openMedalsBtn');
@@ -182,7 +182,7 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
   const assets = [];
   page.on('request', (r) => assets.push(new URL(r.url()).pathname));
   await page.goto(base);
-  await page.waitForFunction(() => S.authenticated && S.readingStats?.ok);
+  await page.waitForFunction(() => S.authenticated && S.readingStatsSig && S.readingStats?.ok && !_statsReqLock);
   assert.equal(await page.locator('#statsKpis + #medalBanner #openMedalsBtn').count(), 1);
   assert.equal(await page.locator('.stats-head-actions #openMedalsBtn').count(), 0);
   assert(await page.locator('#openMedalsBtn').evaluate((b) =>
@@ -304,7 +304,7 @@ run('smart picks, touch swipes, tab reset, direct navigation and hidden awards',
   p.on('pageerror', err => errors.push(err.message));
   p.on('request', r => assets.push(new URL(r.url()).pathname));
   await p.goto(base);
-  await p.waitForFunction(() => S.authenticated && S.readingStats?.ok);
+  await p.waitForFunction(() => S.authenticated && S.readingStatsSig && S.readingStats?.ok && !_statsReqLock);
   const banner = p.locator('#medalBanner');
   const family = () => banner.getAttribute('data-medal-family');
   const update = (today, rows, totalHours = 0) => p.evaluate(({today, rows, totalHours}) => {

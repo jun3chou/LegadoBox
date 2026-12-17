@@ -435,88 +435,6 @@ const ICON_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4
 const ICON_MOON = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
 const ICON_AUTO = '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>';
 
-const HERO_WP_SRC_CACHE_KEY = 'kd_hero_wp_src_v1';
-
-function resolveHeroWallpaperSrc() {
-  try {
-    if (typeof S !== 'undefined' && S && S.wpSettings
-        && typeof getShowcaseWallpaperMode === 'function'
-        && typeof buildShowcaseScreenState === 'function') {
-      const mode = getShowcaseWallpaperMode();
-      let src = '';
-      if (mode === 'calendar' || mode === 'receipt' || mode === 'custom') {
-        const scr = buildShowcaseScreenState(mode);
-        if (scr && scr.preloadSrc) src = scr.preloadSrc;
-      }
-      try { localStorage.setItem(HERO_WP_SRC_CACHE_KEY, src); } catch {}
-      return src;
-    }
-    return localStorage.getItem(HERO_WP_SRC_CACHE_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
-function renderHeroKindleIcon(d) {
-  const wrap = document.getElementById('devIconWrap');
-  if (!wrap) return;
-  let profile = { id: 'kt6', shellKind: 'kt6', recessed: true };
-  let color = {
-    id: 'matcha', hi: '#AEC69F', mid: '#96B186', lo: '#7E996D',
-    well: '#5B724E', chin: 'rgba(34,48,28,0.58)', whiteMat: false
-  };
-  if (typeof resolveKindleShellProfile === 'function' && typeof resolveShowcaseAppearance === 'function') {
-    try {
-      const app = resolveShowcaseAppearance(resolveKindleShellProfile());
-      if (app && app.profile) profile = app.profile;
-      if (app && app.color) color = app.color;
-    } catch {
-      // Fallback to default profile/color
-    }
-  }
-  const wpSrc = resolveHeroWallpaperSrc();
-  const kind = profile.shellKind || 'kt6';
-  const sig = `${profile.id}:${color.id}:${wpSrc}`;
-  if (wrap._heroKindleSig === sig && wrap.firstElementChild) return;
-  wrap._heroKindleSig = sig;
-
-  const extraCls = kind === 'oasis' ? ' is-oasis' : (kind === 'scribe' ? (color.whiteMat ? ' is-scribe is-scribe-mat' : ' is-scribe') : '');
-  const vars = [
-    `--bezel-hi:${color.hi}`,
-    `--bezel-mid:${color.mid}`,
-    `--bezel-lo:${color.lo}`,
-    `--well-bg:${color.well || color.lo}`,
-    `--chin-color:${color.chin || 'rgba(255,255,255,0.48)'}`
-  ];
-  if (color.btnLo) vars.push(`--btn-lo:${color.btnLo}`);
-  const screenHtml = `<div class="hmk-screen">
-    <div class="hmk-lines"><i></i><i></i><i></i><i></i></div>
-    ${wpSrc ? `<img class="hmk-cover" src="${esc(wpSrc)}" alt="" onerror="this.remove()">` : ''}
-  </div>`;
-  const innerHtml = profile.recessed ? `<div class="hmk-well">${screenHtml}</div>` : screenHtml;
-  const oasisBtns = kind === 'oasis' ? '<div class="hmk-oasis-btns" aria-hidden="true"><i></i><i></i></div>' : '';
-  wrap.innerHTML = `<div class="hero-mini-kindle${extraCls}" style="${vars.join(';')}">${innerHtml}${oasisBtns}<div class="hmk-chin">kindle</div></div>`;
-}
-
-function getKindleFamilySvg(family) {
-  switch (family) {
-    case 'oasis':
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="24" height="24" rx="3"/><rect x="7" y="7" width="13.5" height="18" rx="1"/><rect x="23" y="10.5" width="2.2" height="4.2" rx="1" fill="currentColor" stroke="none"/><rect x="23" y="17.3" width="2.2" height="4.2" rx="1" fill="currentColor" stroke="none"/></svg>';
-    case 'scribe':
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="19.5" height="24" rx="2.5"/><rect x="6.5" y="6.8" width="14" height="18.4" rx="1"/><path d="M27.5 7v16l-1.5 3-1.5-3V7a1.5 1.5 0 0 1 3 0z"/><path d="M24.5 10.5h3"/></svg>';
-    case 'colorsoft':
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.8"/><rect x="8.8" y="5.5" width="14.4" height="19.5" rx="1"/><circle cx="13" cy="15" r="2.2" fill="#ef4444" stroke="none" opacity="0.85"/><circle cx="16.5" cy="13.5" r="2.2" fill="#22c55e" stroke="none" opacity="0.85"/><circle cx="18.2" cy="17" r="2.2" fill="#3b82f6" stroke="none" opacity="0.85"/><line x1="14" y1="26.8" x2="18" y2="26.8"/></svg>';
-    case 'voyage':
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.4"/><rect x="9.5" y="5.8" width="13" height="19" rx="1"/><line x1="8" y1="12" x2="8" y2="17"/><line x1="24" y1="12" x2="24" y2="17"/><circle cx="8" cy="10" r="0.6" fill="currentColor"/><circle cx="24" cy="10" r="0.6" fill="currentColor"/></svg>';
-    case 'basic':
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="4" width="18" height="24" rx="3.2"/><rect x="9.8" y="7" width="12.4" height="16.5" rx="1"/><line x1="14.2" y1="25.8" x2="17.8" y2="25.8"/></svg>';
-    case 'paperwhite':
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.8"/><rect x="8.8" y="5.5" width="14.4" height="19.5" rx="1"/><path d="M12 11h8M12 14.5h8M12 18h5"/><line x1="14" y1="26.8" x2="18" y2="26.8"/></svg>';
-    default:
-      return '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="19" height="26" rx="2.8"/><rect x="9" y="6" width="14" height="19" rx="1"/><line x1="14" y1="26.8" x2="18" y2="26.8"/></svg>';
-  }
-}
-
 function applyTheme() {
   const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   const resolved = S.themePref === 'auto' ? (sysDark ? 'dark' : 'light') : S.themePref;
@@ -641,7 +559,6 @@ function loadTabData(idx) {
   if (!S.authenticated) return;
   if (idx === 0) {
     loadReadingStats(false);
-    if (!S.wpSettings) loadWallpapers();
   }
   if (idx === 1) {
     loadBooks();
@@ -1654,6 +1571,7 @@ function getTopbarDeviceLabel(d) {
 }
 function syncOfflineLockUI(online) {
   document.documentElement.classList.toggle('is-offline', !online);
+  document.getElementById('deviceState').textContent = online ? '在线' : '离线';
   if (!online) {
     document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   }
@@ -2579,12 +2497,7 @@ function applyStatusData(d, isSnapshot) {
       inboxAlert.style.display = 'none';
     }
 
-    // Hero Device Card
-    if (typeof renderHeroKindleIcon === 'function') {
-      renderHeroKindleIcon(d);
-    } else {
-      document.getElementById('devIconWrap').innerHTML = getKindleFamilySvg(d.modelFamily);
-    }
+    // Device overview
     const modelBase = d.model || d.deviceName || 'Kindle';
     const alias = (d.deviceAlias || '').trim();
     document.getElementById('devModel').textContent = alias || modelBase;
@@ -2609,7 +2522,9 @@ function applyStatusData(d, isSnapshot) {
 
     // 1. Battery
     const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
-    document.getElementById('mBat').textContent = d.batteryLevel >= 0 ? (bat + '%') : '-';
+    const batteryText = d.batteryLevel >= 0 ? bat + '%' : '';
+    document.getElementById('topBattery').textContent = batteryText;
+    document.getElementById('mBat').textContent = batteryText || '-';
     document.getElementById('mBatState').textContent = d.batteryStatus === 'Charging' ? '充电中' : '使用电池';
     const barBat = document.getElementById('barBat');
     barBat.style.width = bat + '%';
@@ -2621,7 +2536,9 @@ function applyStatusData(d, isSnapshot) {
     // 2. Wi-Fi
     document.getElementById('mWifi').textContent = d.wifiSsid || 'Wi-Fi';
     document.getElementById('mIp').textContent = d.ip || location.hostname;
-    document.getElementById('mSig').textContent = wifiSignalText(d.wifiSignalDbm);
+    const signal = wifiSignalText(d.wifiSignalDbm);
+    document.getElementById('mSig').textContent = signal;
+    document.getElementById('summaryWifi').textContent = signal.replace(/^信号/, '') || (d.wifiSsid ? '已连接' : '-');
     const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
     document.getElementById('barWifi').style.width = sigPct + '%';
     renderMenuPeers();
@@ -2629,7 +2546,8 @@ function applyStatusData(d, isSnapshot) {
     // 3. Memory / Load
     const memUsed = Math.max(0, (d.memTotalBytes||0) - (d.memAvailBytes||0));
     const memPct = d.memTotalBytes > 0 ? Math.round(memUsed * 100 / d.memTotalBytes) : 0;
-    document.getElementById('mMem').textContent = memPct + '%';
+    const memoryText = d.memTotalBytes > 0 ? memPct + '%' : '-';
+    document.getElementById('mMem').textContent = memoryText;
     document.getElementById('mMemTotal').textContent = `${fmtBytes(memUsed)} / ${fmtBytes(d.memTotalBytes)}`;
     document.getElementById('mLoad').textContent = d.loadAvg ? ('负载 ' + d.loadAvg.split(' ')[0]) : '';
     document.getElementById('barMem').style.width = memPct + '%';
@@ -2637,7 +2555,9 @@ function applyStatusData(d, isSnapshot) {
     // 4. Storage
     const usedDisk = Math.max(0, (d.totalBytes||0) - (d.freeBytes||0));
     const diskPct = d.totalBytes > 0 ? Math.round(usedDisk * 100 / d.totalBytes) : 0;
-    document.getElementById('mFree').textContent = fmtBytes(d.freeBytes);
+    const freeText = fmtBytes(d.freeBytes);
+    document.getElementById('mFree').textContent = freeText;
+    document.getElementById('summaryStorage').textContent = freeText;
     document.getElementById('mDiskUsed').textContent = '已用 ' + fmtBytes(usedDisk);
     document.getElementById('mDiskTotal').textContent = '共 ' + fmtBytes(d.totalBytes);
     document.getElementById('barDisk').style.width = diskPct + '%';
@@ -8156,6 +8076,7 @@ function setMgmtTab(name, idx) {
   const keys = ['wallpaper', 'files', 'settings'];
   const next = normalizeMgmtTab(name);
   const targetIdx = idx !== undefined ? idx : keys.indexOf(next);
+  document.getElementById('deviceCard').open = false;
   if (S.mgmtTab === 'files' && next !== 'files') {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();

@@ -125,6 +125,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="status-pill-btn" id="connBtn" title="服务状态与控制" onclick="toggleMenu(event)">
         <i class="dot" id="connDot"></i>
         <span id="connText">连接中</span>
+        <span id="topBattery" title="Kindle 电量"></span>
         <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
 
@@ -206,8 +207,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <nav class="nav-bar" id="navBar">
       <div class="nav-indicator" id="navInd"></div>
       <button class="nav-btn active" onclick="switchTab(0)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-        <span>状态</span>
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 6C9 4 5 3.5 2 4.5v14c3-1 7-.5 10 1.5 3-2 7-2.5 10-1.5v-14C19 3.5 15 4 12 6ZM12 6v14"/></svg>
+        <span>阅读</span>
       </button>
       <button class="nav-btn" onclick="switchTab(1)">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
@@ -218,8 +219,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <span>发现</span>
       </button>
       <button class="nav-btn" onclick="switchTab(3)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
-        <span>管理</span>
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4.5" y="2" width="15" height="20" rx="2.5"/><path d="M10.5 18h3"/></svg>
+        <span>设备</span>
         <span class="nav-dot" id="navUpdateDot" title="LegadoBox 有新版本"></span>
       </button>
     </nav>
@@ -235,7 +236,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
   <main class="views">
 
-    <!-- View 0: Status Dashboard -->
+    <!-- View 0: Reading -->
     <section class="view is-visible is-active" id="view0">
       <div class="stack">
         <div class="alert-strip" id="inboxAlert" style="display:none">
@@ -246,74 +247,19 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <button class="btn btn-soft btn-xs" onclick="switchTab(1)">前往书架</button>
         </div>
 
-        <!-- Card 1: Device Overview + 2x2 Hardware Metrics -->
-        <div class="card device-card">
-          <div class="hero">
-            <div class="hero-icon" id="devIconWrap"></div>
-            <div class="hero-meta">
-              <div class="hero-name-row">
-                <div class="hero-name" id="devModel">Kindle</div>
-              </div>
-              <div class="hero-uptime" id="chipUptime">已运行 -</div>
-            </div>
+        <!-- Recent Book -->
+        <div class="card reading-hub" id="readingHubCard">
+          <div class="reading-head">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
             <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="onHeroLegadoAction()"></button>
           </div>
-
-          <div class="dev-metrics">
-            <!-- 1. Battery -->
-            <div class="dev-metric is-clickable" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
-              <div class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
-              </div>
-              <div class="metric-val" id="mBat">-</div>
-              <div class="metric-sub"><span id="mBatState">-</span></div>
-              <div class="metric-bar-foot"><div class="bar"><i id="barBat"></i></div></div>
-            </div>
-
-            <!-- 2. Wi-Fi -->
-            <div class="dev-metric is-clickable" id="metricWifiCard" title="点击复制局域网访问地址" onclick="copyWifiLanUrl()">
-              <div class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
-                <span class="metric-badge" id="mSig"></span>
-              </div>
-              <div class="metric-val" id="mWifi">-</div>
-              <div class="metric-sub"><span id="mIp">-</span></div>
-              <div class="metric-bar-foot"><div class="bar"><i id="barWifi"></i></div></div>
-            </div>
-
-            <!-- 3. Memory / Load -->
-            <div class="dev-metric">
-              <div class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>内存</span>
-                <span class="metric-badge" id="mLoad"></span>
-              </div>
-              <div class="metric-val" id="mMem">-</div>
-              <div class="metric-sub"><span id="mMemTotal">-</span></div>
-              <div class="metric-bar-foot"><div class="bar"><i id="barMem"></i></div></div>
-            </div>
-
-            <!-- 4. Storage -->
-            <div class="dev-metric is-clickable" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
-              <div class="dev-metric-head">
-                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>存储空间</span>
-              </div>
-              <div class="metric-val" id="mFree">-</div>
-              <div class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></div>
-              <div class="metric-bar-foot"><div class="bar"><i id="barDisk"></i></div></div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Card 2: Recent Book -->
-        <div class="card reading-hub" id="readingHubCard">
           <div class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()">
             <div class="recent-thumb" id="recentThumb"></div>
             <div class="recent-info">
               <div class="recent-eyebrow">
-                <span class="recent-label">最近在读</span>
+                <div class="recent-name" id="recentName">-</div>
                 <span class="chip ok sm" id="recentPct" style="display:none"></span>
               </div>
-              <div class="recent-name" id="recentName">-</div>
               <div class="recent-author" id="recentAuthor">-</div>
               <div class="recent-sub" id="recentSub">-</div>
               <div class="bar" id="recentBarWrap" style="margin-top:7px;height:4px"><i id="recentBar" style="background:var(--ok)"></i></div>
@@ -329,7 +275,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
         </div>
 
-        <!-- Card 3: Reading Stats (KPIs, Trend Bar Chart, Reading Rank) -->
+        <!-- Reading Stats (KPIs, Trend Bar Chart, Reading Rank) -->
         <div class="card stats-card" id="readingStatsCard">
           <div class="card-head stats-card-head">
             <div class="stats-head-left">
@@ -894,15 +840,76 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </section>
 
-    <!-- View 3: Management -->
+    <!-- View 3: Device -->
     <section class="view" id="view3">
       <div class="stack">
+        <details class="device-card" id="deviceCard">
+          <summary>
+            <span class="hero-meta">
+              <span class="hero-name-row">
+                <span class="hero-name" id="devModel">Kindle</span>
+                <span class="device-state" id="deviceState">连接中</span>
+              </span>
+              <span class="device-summary">
+                <span id="chipUptime">已运行 -</span>
+                <span>Wi-Fi <span id="summaryWifi">-</span></span>
+                <span>可用 <span id="summaryStorage">-</span></span>
+              </span>
+            </span>
+            <span class="device-more">详情<svg class="ic ic-xs device-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
+          </summary>
+          <div class="dev-metrics">
+            <!-- 1. Battery -->
+            <button type="button" class="dev-metric is-clickable" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
+              <span class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>电池</span>
+                <span class="metric-badge">耗电趋势 ›</span>
+              </span>
+              <span class="metric-val" id="mBat">-</span>
+              <span class="metric-sub"><span id="mBatState">-</span></span>
+              <span class="metric-bar-foot"><span class="bar"><i id="barBat"></i></span></span>
+            </button>
+
+            <!-- 2. Wi-Fi -->
+            <button type="button" class="dev-metric is-clickable" id="metricWifiCard" title="点击复制局域网访问地址" onclick="copyWifiLanUrl()">
+              <span class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>无线网络</span>
+                <span class="metric-badge" id="mSig"></span>
+              </span>
+              <span class="metric-val" id="mWifi">-</span>
+              <span class="metric-sub"><span id="mIp">-</span></span>
+              <span class="metric-bar-foot"><span class="bar"><i id="barWifi"></i></span></span>
+            </button>
+
+            <!-- 3. Memory / Load -->
+            <div class="dev-metric">
+              <div class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>内存</span>
+                <span class="metric-badge" id="mLoad"></span>
+              </div>
+              <div class="metric-val" id="mMem">-</div>
+              <div class="metric-sub"><span id="mMemTotal">-</span></div>
+              <div class="metric-bar-foot"><div class="bar"><i id="barMem"></i></div></div>
+            </div>
+
+            <!-- 4. Storage -->
+            <button type="button" class="dev-metric is-clickable" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
+              <span class="dev-metric-head">
+                <span class="dev-metric-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>可用空间</span>
+              </span>
+              <span class="metric-val" id="mFree">-</span>
+              <span class="metric-sub"><span id="mDiskUsed">-</span><span id="mDiskTotal">-</span></span>
+              <span class="metric-bar-foot"><span class="bar"><i id="barDisk"></i></span></span>
+            </button>
+          </div>
+        </details>
+
         <div class="mgmt-toolbar">
           <div class="seg seg-3" id="mgmtTabSeg">
             <div class="seg-ind" id="mgmtTabInd"></div>
-            <button type="button" class="active" onclick="setMgmtTab('wallpaper', 0)">壁纸</button>
-            <button type="button" onclick="setMgmtTab('files', 1)">文件</button>
-            <button type="button" onclick="setMgmtTab('settings', 2)">设置<span class="seg-dot" id="settingsTabDot"></span></button>
+            <button type="button" class="active" onclick="setMgmtTab('wallpaper', 0)"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="m4 18 5-5 3 3 5-6 4 5"/></svg>壁纸</button>
+            <button type="button" onclick="setMgmtTab('files', 1)"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 9h18"/></svg>文件</button>
+            <button type="button" onclick="setMgmtTab('settings', 2)"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m10 2-.6 2.5-2 .9-2.3-1.2-2.2 3.9 2 1.7v4.4l-2 1.7 2.2 3.9 2.3-1.2 2 .9L10 22h4l.6-2.5 2-.9 2.3 1.2 2.2-3.9-2-1.7V9.8l2-1.7-2.2-3.9-2.3 1.2-2-.9L14 2Z"/><circle cx="12" cy="12" r="3.5"/></svg>设置<span class="seg-dot" id="settingsTabDot"></span></button>
           </div>
         </div>
 
@@ -916,14 +923,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="bar" style="margin-top:0"><i id="wpProgBar"></i></div>
             </div>
 
-            <div class="wp-pill-bar" id="wpModePillBar" role="tablist" aria-label="休眠壁纸模式">
-              <button type="button" role="tab" class="wp-pill" data-wp-tab="system" onclick="selectShowcaseWallpaperMode('system')">系统</button>
-              <button type="button" role="tab" class="wp-pill" data-wp-tab="cover" onclick="selectShowcaseWallpaperMode('cover')">封面</button>
-              <button type="button" role="tab" class="wp-pill" data-wp-tab="receipt" onclick="selectShowcaseWallpaperMode('receipt')">小票</button>
-              <button type="button" role="tab" class="wp-pill" data-wp-tab="calendar" onclick="selectShowcaseWallpaperMode('calendar')">日历</button>
-              <button type="button" role="tab" class="wp-pill" data-wp-tab="custom" onclick="selectShowcaseWallpaperMode('custom')">图库</button>
-            </div>
-
             <div class="wp-stage-wrap">
               <div class="wp-stage" id="wpDeviceStage"><div class="wp-stage-placeholder" aria-hidden="true"></div></div>
               <div class="wp-appearance-bar" id="wpAppearanceBar" style="display:none">
@@ -935,6 +934,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <span class="wp-sheen-val" id="wpSheenVal">26%</span>
                 </label>
               </div>
+            </div>
+
+            <div class="wp-pill-bar" id="wpModePillBar" role="tablist" aria-label="休眠壁纸模式">
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="system" onclick="selectShowcaseWallpaperMode('system')"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="2.5" width="16" height="19" rx="2.5"/><path d="M10 18h4M8 7h8M8 10h5"/></svg>系统</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="cover" onclick="selectShowcaseWallpaperMode('cover')"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19V5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1 0-4h12M9 3v14M12 7h4"/></svg>封面</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="receipt" onclick="selectShowcaseWallpaperMode('receipt')"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2zM9 10h6m-6 4h4"/></svg>小票</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="calendar" onclick="selectShowcaseWallpaperMode('calendar')"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h.1M8 17h1m3 0h1"/></svg>日历</button>
+              <button type="button" role="tab" class="wp-pill" data-wp-tab="custom" onclick="selectShowcaseWallpaperMode('custom')"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3" width="15" height="15" rx="3"/><path d="M3 7v11a3 3 0 0 0 3 3h11M7 15l4-4 2 2 3-4 5 5"/><circle cx="11" cy="8" r="1"/></svg>图库</button>
             </div>
 
             <div class="wp-receipt-dock" id="wpReceiptDock">

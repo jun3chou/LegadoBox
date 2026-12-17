@@ -6134,7 +6134,7 @@ export async function openMedals(entry, target) {
     const next = S.readingStats;
     if (stats === next && data) return;
     if (!next?.ok || !validDay(civilDay(next.today))) {
-      $('Grid').textContent = '暂时没有可用的阅读统计，请刷新状态页。';
+      $('Grid').textContent = '暂时没有可用的阅读统计，请刷新阅读页。';
       return;
     }
     stats = next;

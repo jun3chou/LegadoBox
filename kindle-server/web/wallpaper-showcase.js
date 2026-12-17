@@ -500,9 +500,6 @@ function applyShowcaseAppearanceVars(appearance) {
   const valEl = document.getElementById('wpSheenVal');
   if (slider) slider.value = String(sheenPct);
   if (valEl) valEl.textContent = `${sheenPct}%`;
-  if (typeof renderHeroKindleIcon === 'function' && typeof S !== 'undefined' && S && S.status) {
-    renderHeroKindleIcon(S.status);
-  }
 }
 
 function buildEinkScreenInnerMarkup() {
@@ -1416,9 +1413,6 @@ function renderWallpaperShowcase(animateFade) {
   renderCustomFilmstripDock(activeTab === 'custom');
   renderSystemScreensaverBar(activeTab);
   renderWallpaperManageModal();
-  if (typeof renderHeroKindleIcon === 'function' && typeof S !== 'undefined' && S && S.status) {
-    renderHeroKindleIcon(S.status);
-  }
 }
 
 const SYS_SS_TIP_DISMISSED_KEY = 'kd_sys_ss_cover_tip_dismissed';

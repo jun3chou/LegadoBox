@@ -98,10 +98,10 @@ async function openBox(t, { companion = true } = {}) {
   return { page, state, pull, ready, refresh, tab };
 }
 
-test('四个主页面和管理子页可以通过触摸切换和下拉刷新', async t => {
+test('四个主页面和设备子页可以通过触摸切换和下拉刷新', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   assert.deepEqual(await page.locator('#navBar button > span:not(.nav-dot)').allTextContents(),
-    ['状态', '书架', '发现', '管理']);
+    ['阅读', '书架', '发现', '设备']);
   await refresh('刷新成功', '/api/reading-stats');
   await tab(1);
   await refresh('刷新成功', '/api/shelf');
@@ -118,7 +118,33 @@ test('四个主页面和管理子页可以通过触摸切换和下拉刷新', as
   assert.equal(state.documents, 1);
 });
 
-test('管理页不再加载搜书设置，发现页搜索后仍可管理书源和配置服务', async t => {
+test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', async t => {
+  const { page, tab, state } = await openBox(t);
+  assert.equal(await page.locator('#view0 #readingHubCard #heroLegadoOpenBtn').count(), 1);
+  assert.ok(await page.locator('#view0 #readingStatsCard').isVisible());
+  assert.equal(await page.locator('#view0 .device-card').count(), 0);
+  assert.equal(state.calls.includes('/api/wallpapers'), false);
+  await tab(3);
+  assert.deepEqual(await page.locator('#mgmtTabSeg button').allTextContents(), ['壁纸', '文件', '设置']);
+  const summary = page.locator('#view3 #deviceCard summary');
+  assert.ok(await summary.isVisible());
+  assert.equal(await page.locator('#metricBatCard').isVisible(), false);
+  await summary.tap();
+  await page.locator('#metricBatCard').waitFor();
+  assert.equal(state.calls.includes('/api/battery/history'), false);
+  await Promise.all([
+    page.waitForRequest(r => new URL(r.url()).pathname === '/api/battery/history'),
+    page.locator('#metricBatCard').tap(),
+  ]);
+  await page.locator('#batteryTrendModal.is-open .mini-btn').tap();
+  await page.locator('#metricStoreCard').tap();
+  await page.locator('#mgmtPane_files.is-active').waitFor();
+  assert.equal(await page.locator('#deviceCard').evaluate(el => el.open), false);
+  await page.setViewportSize({ width: 640, height: 360 });
+  assert.ok(await page.locator('#mgmtPane_files .fm-list').evaluate(el => el.clientHeight >= 80));
+});
+
+test('设备页不再加载搜书设置，发现页搜索后仍可管理书源和配置服务', async t => {
   const { page, state, tab } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 700 });
   await tab(3);
@@ -126,7 +152,7 @@ test('管理页不再加载搜书设置，发现页搜索后仍可管理书源�
   await page.locator('#mgmtPane_settings #webdavSettingRow').waitFor();
   assert.equal(await page.locator('#view3').getByText(/管理书源|Z-Library|Kmoe/).count(), 0);
   for (const path of ['/api/sources', '/api/zlib/status', '/api/kmoe/status']) {
-    assert.ok(!state.calls.includes(path), '管理页不应读取 ' + path);
+    assert.ok(!state.calls.includes(path), '设备页不应读取 ' + path);
   }
 
   await tab(2);
