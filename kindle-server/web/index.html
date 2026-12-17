@@ -256,7 +256,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               </div>
               <div class="hero-uptime" id="chipUptime">已运行 -</div>
             </div>
-            <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="onHeroLegadoAction()"></button>
+            <button class="btn action-pill action-read" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="onHeroLegadoAction()"></button>
           </div>
 
           <div class="dev-metrics">
@@ -336,7 +336,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
               <div class="stats-badges" id="statsBadges"></div>
             </div>
-            <button class="btn" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
+            <button class="btn action-pill action-export" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
               <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9m5 11V4m5 16v-6m5 6v-3"/><path d="M18 2q0 6 5 6-5 0-5 6 0-6-5-6 5 0 5-6Z" fill="currentColor"/></svg>
               生成报告
             </button>
@@ -516,13 +516,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   </button>
                 </div>
               </div>
-              <button class="btn btn-sm" id="shelfUploadBtn" onclick="document.getElementById('bookInput').click()">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <button class="btn action-pill action-upload" id="shelfUploadBtn" onclick="document.getElementById('bookInput').click()">
+                <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v5h16v-5M12 15V3m-5 5 5-5 5 5"/></svg>
                 <span>传书</span>
               </button>
-              <a class="btn btn-sm" id="notesExportBtn" href="/api/annotations?format=md" download style="display:none">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>导出</span>
+              <a class="btn action-pill action-export" id="notesExportBtn" href="/api/annotations?format=md" download style="display:none">
+                <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5"/></svg>
+                <span>导出笔记</span>
               </a>
             </div>
           </div>
@@ -679,7 +679,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
             <div class="shelf-head-actions">
               <div id="bookSearchActions" style="display:none">
-                <button type="button" class="btn btn-soft btn-xs" id="bsPreviewLinkBtn" title="粘贴书籍链接加入书架" onclick="openBookLinkModal()">链接加书</button>
+                <button type="button" class="btn action-pill action-upload" id="bsPreviewLinkBtn" title="粘贴书籍链接加入书架" onclick="openBookLinkModal()">
+                  <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14l4-4m-5 1-3 3a4 4 0 0 0 6 6l3-3M9 7l3-3a4 4 0 0 1 6 6l-3 3"/></svg>
+                  <span>链接加书</span>
+                </button>
                 <button type="button" class="btn btn-soft btn-xs" id="bsManageSourcesBtn" onclick="openSourcesManageModal()">管理书源</button>
               </div>
               <div id="zlibSearchActions" style="display:none;gap:8px;align-items:center">
@@ -946,7 +949,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       <span id="rsCurStyleName">在读小票</span>
                       <span class="wp-rs-sub" id="rsCurStyleSub"></span>
                     </div>
-                    <button type="button" class="btn btn-soft btn-xs" id="rsActionBtn" onclick="onReceiptDockQuickAction()">立即刷新</button>
+                    <button type="button" class="btn action-pill action-refresh" id="rsActionBtn" onclick="onReceiptDockQuickAction()">立即刷新</button>
                   </div>
                   <div class="wp-rs-list" id="wpReceiptSettingsList"></div>
                 </div>
@@ -987,8 +990,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <div class="fm-head">
               <div class="fm-crumb" id="fmCrumb"><button type="button" class="fm-crumb-btn is-cur" title="/mnt/us" onclick="loadFilesDir('', true)"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
               <div class="fm-head-actions">
-                <button type="button" class="mini-btn primary" id="fmUploadBtn" title="上传" onclick="toggleFmUploadMenu(event)">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <button type="button" class="btn action-pill action-upload" id="fmUploadBtn" title="上传" onclick="toggleFmUploadMenu(event)">
+                  <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v5h16v-5M12 15V3m-5 5 5-5 5 5"/></svg>
+                  <span>上传</span>
                 </button>
                 <button type="button" class="mini-btn" id="fmMkdirBtn" title="新建文件夹" onclick="openFileMkdirModal()">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
@@ -1780,7 +1784,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <button type="button" id="reportToggleQuoteBtn" onclick="toggleReportQuote()">隐藏书摘</button>
         <button type="button" id="reportNextQuoteBtn" onclick="cycleReportQuote()">换一条</button>
       </div>
-      <button class="btn" type="button" id="reportSaveBtn" onclick="downloadReportPng()" title="保存为 PNG">
+      <button class="btn action-export" type="button" id="reportSaveBtn" onclick="downloadReportPng()" title="保存为 PNG">
         <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         保存长图
       </button>
@@ -1927,7 +1931,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     </div>
     <div class="modal-actions" style="margin-top:14px">
       <button class="btn btn-soft" type="button" onclick="closeModal('bookSearchDetailModal')">关闭</button>
-      <button class="btn" id="bsDetailAddBtn" type="button" onclick="submitBookDetailAdd()">加入书架</button>
+      <button class="btn action-read" id="bsDetailAddBtn" type="button" onclick="submitBookDetailAdd()">加入书架</button>
     </div>
   </div>
 </div>
