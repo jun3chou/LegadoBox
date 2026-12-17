@@ -5981,7 +5981,12 @@ function medalTemplate() {
  <header class="md-head">
    <button type="button" data-action="back" aria-label="返回勋章馆" hidden>${arrowIcon}</button>
    <strong id="mdTitle">阅读勋章</strong>
-   <select aria-label="勋章年份" id="mdYear"></select>
+   <div class="md-year" id="mdYear" hidden>
+     <button type="button" id="mdYearButton" aria-haspopup="listbox" aria-controls="mdYears" aria-expanded="false">
+       <span id="mdYearLabel"></span>${medalIcon('m6 9 6 6 6-6')}
+     </button>
+     <div id="mdYears" role="listbox" aria-label="勋章年份" hidden></div>
+   </div>
    <button type="button" data-action="name" aria-label="设置背面署名" title="设置背面署名">${medalIcon('M4 16l12-12q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4')}</button>
    <div class="md-more">
      <button type="button" data-action="more" aria-label="更多选项" aria-expanded="false" aria-controls="mdBannerToggle">
@@ -6050,7 +6055,9 @@ export async function openMedals(launcher, target) {
   const library = $('Library'),
     detail = $('Detail'),
     shelf = $('Shelf'),
-    year = $('Year');
+    year = $('Year'),
+    yearButton = $('YearButton'),
+    years = $('Years');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   // Both pages share one grid cell, so the old view can slide away without
   // cloning canvas contents or losing the shelf's scroll position.
@@ -6148,7 +6155,6 @@ export async function openMedals(launcher, target) {
       manualYear ??
       (filter === 'week' ? calendar(civilDay(next.today)).year : Number(String(next.today).slice(0, 4)));
     data = collection(next, y);
-    year.replaceChildren(...data.years.map((y) => new Option(y + ' 年', y)));
     const old = selected?.medal.id;
     renderShelf();
     if (old) {
@@ -6161,7 +6167,8 @@ export async function openMedals(launcher, target) {
     if (!data) return;
     stopThumbs();
     host.dataset.medalFamily = filter;
-    year.value = data.year;
+    $('YearLabel').textContent = data.year + ' 年';
+    yearButton.setAttribute('aria-label', '勋章年份，' + data.year + ' 年');
     library.style.setProperty('--tab-x', Object.keys(families).indexOf(filter) * 100 + '%');
     year.hidden = filter === 'hours' || !!selected || data.years.length < 2;
     for (const b of host.querySelectorAll('[data-family]'))
@@ -6282,10 +6289,35 @@ export async function openMedals(launcher, target) {
       more.focus({ preventScroll: true });
     }
   }
+  function showYears(open) {
+    if (open) {
+      showOptions(false);
+      $('Signature').hidden = true;
+      years.replaceChildren(...data.years.map((value) => {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.dataset.year = value;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', String(value === data.year));
+        option.tabIndex = value === data.year ? 0 : -1;
+        option.textContent = value + ' 年';
+        return option;
+      }));
+    }
+    yearButton.setAttribute('aria-expanded', String(open));
+    years.hidden = !open;
+    if (open) {
+      const current = years.querySelector('[aria-selected="true"]');
+      current.focus({ preventScroll: true });
+      current.scrollIntoView({ block: 'nearest' });
+    } else if (years.contains(document.activeElement)) yearButton.focus({ preventScroll: true });
+  }
   host.onfocusin = (e) => {
+    if (!years.hidden && !year.contains(e.target)) showYears(false);
     if (!bannerToggle.hidden && !e.target.closest('.md-more')) showOptions(false);
   };
   function goBack() {
+    if (!years.hidden) return showYears(false);
     if (!bannerToggle.hidden) return showOptions(false);
     if (!$('Signature').hidden) {
       $('Signature').hidden = true;
@@ -6328,8 +6360,8 @@ export async function openMedals(launcher, target) {
     launcher.entry.focus({ preventScroll: true });
   }
   function pop() {
-    if (!bannerToggle.hidden && S.authenticated) {
-      showOptions(false);
+    if ((!years.hidden || !bannerToggle.hidden) && S.authenticated) {
+      goBack();
       push();
     } else if (selected && S.authenticated) {
       $('Signature').hidden = true;
@@ -6349,8 +6381,17 @@ export async function openMedals(launcher, target) {
       goBack();
       return;
     }
+    if (year.contains(e.target) && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault();
+      if (years.hidden) return showYears(true);
+      const list = [...years.children];
+      const step = e.key === 'ArrowDown' ? 1 : -1;
+      const i = e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : list.indexOf(e.target) + step;
+      list[Math.max(0, Math.min(list.length - 1, i))].focus();
+      return;
+    }
     if (e.key === 'Tab') {
-      const nodes = [...host.querySelectorAll('button:enabled,input,select,[tabindex="0"]')].filter(
+      const nodes = [...host.querySelectorAll('button:enabled,input,[tabindex="0"]')].filter(
         (n) => n.getClientRects().length
       );
       const [first, last] = [nodes[0], nodes[nodes.length - 1]];
@@ -6367,6 +6408,18 @@ export async function openMedals(launcher, target) {
       return;
     }
     const b = e.target.closest('button');
+    if (b === yearButton) return showYears(years.hidden);
+    if (!years.hidden) {
+      showYears(false);
+      if (!b?.dataset.year) return;
+      manualYear = Number(b.dataset.year);
+      if (manualYear === data.year) return;
+      const offset = manualYear > data.year ? '32px' : '-32px';
+      data = collection(stats, manualYear);
+      renderShelf();
+      slide(shelf, offset);
+      return;
+    }
     if (b === more) return showOptions(bannerToggle.hidden);
     if (b === bannerToggle) {
       launcher.toggle();
@@ -6411,13 +6464,6 @@ export async function openMedals(launcher, target) {
     $('Signature').hidden = true;
     if (selected && !$('Stage').classList.contains('mystery')) viewer.show(selected, name, data.today, true);
     else toast(name ? '已保存背面署名' : '已清除背面署名');
-  };
-  year.onchange = () => {
-    manualYear = +year.value;
-    const offset = manualYear > data.year ? '32px' : '-32px';
-    data = collection(stats, manualYear);
-    renderShelf();
-    slide(shelf, offset);
   };
   $('Only').onchange = () => {
     renderShelf();

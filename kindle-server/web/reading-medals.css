@@ -47,8 +47,7 @@ html[data-theme='dark'] #medalModal .md-card {
   --jade: #8bd4b9;
   --gilt: #efc47e;
 }
-#medalModal button,
-#medalModal select {
+#medalModal button {
   cursor: pointer;
   border: 0;
   font: inherit;
@@ -109,11 +108,60 @@ html[data-theme='dark'] #medalModal .md-card {
   border-radius: 12px;
   box-shadow: var(--shadow-md);
 }
-#medalModal select {
+.md-year { position: relative; z-index: 2; }
+#medalModal #mdYearButton {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: auto;
+  padding: 0 7px 0 10px;
+  border-radius: 11px;
   font-size: 13px;
-  padding: 7px 4px;
-  border-radius: 10px;
-  background: var(--surface);
+  font-weight: 600;
+  white-space: nowrap;
+}
+#mdYearButton[aria-expanded="true"] { color: var(--jade); }
+#medalModal #mdYearButton svg { width: 14px; height: 14px; }
+#mdYearButton[aria-expanded="true"] svg { transform: rotate(180deg); }
+#mdYears {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 126px;
+  padding: 5px;
+  max-height: min(228px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+}
+#medalModal #mdYears button {
+  width: 100%;
+  height: 42px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  background: transparent;
+  border-radius: 11px;
+}
+#medalModal #mdYears button:is(:hover, :focus-visible) { background: var(--surface); }
+#medalModal #mdYears [aria-selected="true"] {
+  background: var(--pill-bg);
+  color: var(--jade);
+  font-weight: 650;
+}
+#mdYears [aria-selected="true"]::after {
+  content: "";
+  width: 6px;
+  height: 11px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
 }
 #mdSignature {
   flex: none;

@@ -1651,7 +1651,6 @@ function getTopbarDeviceLabel(d) {
 }
 function syncOfflineLockUI(online) {
   document.documentElement.classList.toggle('is-offline', !online);
-  document.getElementById('deviceState').textContent = online ? '在线' : '离线';
   if (!online) {
     document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   }
@@ -2603,7 +2602,6 @@ function applyStatusData(d, isSnapshot) {
     // 1. Battery
     const bat = d.batteryLevel >= 0 ? d.batteryLevel : 0;
     const batteryText = d.batteryLevel >= 0 ? bat + '%' : '';
-    document.getElementById('topBattery').textContent = batteryText;
     document.getElementById('mBat').textContent = batteryText || '-';
     document.getElementById('mBatState').textContent = d.batteryStatus === 'Charging' ? '充电中' : '使用电池';
     const barBat = document.getElementById('barBat');
@@ -2618,7 +2616,6 @@ function applyStatusData(d, isSnapshot) {
     document.getElementById('mIp').textContent = d.ip || location.hostname;
     const signal = wifiSignalText(d.wifiSignalDbm);
     document.getElementById('mSig').textContent = signal;
-    document.getElementById('summaryWifi').textContent = signal.replace(/^信号/, '') || (d.wifiSsid ? '已连接' : '-');
     const sigPct = d.wifiSignalDbm ? Math.max(10, Math.min(100, (d.wifiSignalDbm + 100) * 2)) : 75;
     document.getElementById('barWifi').style.width = sigPct + '%';
     renderMenuPeers();

@@ -125,7 +125,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="status-pill-btn" id="connBtn" title="服务状态与控制" onclick="toggleMenu(event)">
         <i class="dot" id="connDot"></i>
         <span id="connText">连接中</span>
-        <span id="topBattery" title="Kindle 电量"></span>
         <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
       </button>
 
@@ -939,13 +938,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <details class="device-card" id="deviceCard">
           <summary>
             <span class="hero-meta">
-              <span class="hero-name-row">
-                <span class="hero-name" id="devModel">Kindle</span>
-                <span class="device-state" id="deviceState">连接中</span>
-              </span>
+              <span class="hero-name" id="devModel">Kindle</span>
               <span class="device-summary">
                 <span id="chipUptime">已运行 -</span>
-                <span>Wi-Fi <span id="summaryWifi">-</span></span>
                 <span>可用 <span id="summaryStorage">-</span></span>
               </span>
             </span>

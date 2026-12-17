@@ -140,7 +140,14 @@ run('existing stats refresh updates awards and handles an empty ledger', async (
     renderReadingStatsCard();
   });
   await p.waitForSelector('[data-id="week-2026-W01"].earned');
-  await p.selectOption('#mdYear', '2025');
+  await p.click('#mdYearButton');
+  assert.equal(await p.locator('#mdYears [aria-selected=true]').innerText(), '2026 年');
+  await p.keyboard.press('Escape');
+  assert.ok(await p.locator('#mdYears').isHidden());
+  await p.click('#mdYearButton');
+  await p.click('#mdYears [data-year="2025"]');
+  assert.equal(await p.locator('#mdYearLabel').innerText(), '2025 年');
+  await p.waitForSelector('[data-id="week-2025-W01"]');
   await p.click('[data-family=hours]');
   assert.equal(await p.locator('#mdGrid .earned').count(), 2);
   await p.click('[data-id=hours-3]');

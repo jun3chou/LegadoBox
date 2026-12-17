@@ -180,8 +180,6 @@
     transition: transform 0.18s var(--ease), background-color 0.22s var(--ease), border-color 0.22s var(--ease);
   }
   #connText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  #topBattery { padding-left: 7px; border-left: 1px solid var(--border-strong); font-variant-numeric: tabular-nums; }
-  #topBattery:empty, html.is-offline #topBattery { display: none; }
   .status-pill-btn:hover { border-color: var(--border-strong); background: var(--surface); }
   .status-pill-btn:active { transform: scale(0.96); }
   .dot {
@@ -446,13 +444,6 @@
     .top-actions { gap: 4px; }
   }
 
-  @media (max-width: 350px) {
-    .topbar { gap: 4px; }
-    .status-pill-btn { padding: 0 6px; }
-    #topBattery { padding-left: 4px; }
-    #connBtn .ic { display: none; }
-  }
-
   /* View Transitions */
   .views {
     position: relative; z-index: 1;
@@ -630,12 +621,8 @@
   }
   .device-card summary::-webkit-details-marker { display: none; }
   .hero-meta { min-width: 0; }
-  .hero-name-row, .device-summary, .device-more, .device-state { display: flex; align-items: center; }
-  .hero-name-row { gap: 9px; }
-  .hero-name { font-size: 20px; font-weight: 700; letter-spacing: -.025em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .device-state { flex: none; gap: 5px; font-size: 12px; color: var(--ok); }
-  .device-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-  html.is-offline .device-state { color: var(--muted); }
+  .device-summary, .device-more { display: flex; align-items: center; }
+  .hero-name { display: block; font-size: 20px; font-weight: 700; letter-spacing: -.025em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .device-more {
     flex: none; gap: 4px; padding: 7px 10px; border-radius: 18px; background: var(--surface);
     font-size: 12px; font-weight: 550; color: var(--muted);
@@ -652,7 +639,6 @@
   @media (max-width: 360px) {
     .hero-name { font-size: 17px; }
     .device-summary { font-size: 11px; }
-    .device-summary > span:nth-child(2) { display: none; }
   }
   @media (max-height: 650px) {
     #view3 > .stack { gap: 8px; overflow-y: auto; }
