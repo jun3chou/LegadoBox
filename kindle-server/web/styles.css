@@ -2371,7 +2371,14 @@
     display: flex; align-items: center; justify-content: center; gap: 6px;
     padding: 10px 4px 12px; font-size: 14px;
   }
-  #mgmtTabSeg .seg-dot { right: calc(50% - 35px); top: 9px; }
+  #mgmtTabSeg button > .ic {
+    width: 22px; height: 22px; padding: 3px; border-radius: 6px;
+    color: #fff; stroke-width: 2;
+  }
+  #mgmtTabSeg button:nth-of-type(1) > .ic { background: #139d91; }
+  #mgmtTabSeg button:nth-of-type(2) > .ic { background: #df8436; }
+  #mgmtTabSeg button:nth-of-type(3) > .ic { background: #6465d6; }
+  #mgmtTabSeg .seg-dot { right: calc(50% - 39px); top: 9px; }
   #mgmtTabInd {
     top: auto; left: 0; bottom: -1px; height: 3px; width: 33.333%;
     background: none; box-shadow: none;
