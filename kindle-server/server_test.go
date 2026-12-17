@@ -3761,11 +3761,11 @@ func TestReadingReportYearAndBookshelf(t *testing.T) {
 		t.Fatal(err)
 	}
 	htmlStr := string(htmlBytes)
-	if !strings.Contains(htmlStr, `id="reportPeriodSeg"`) || !strings.Contains(htmlStr, "setReportPeriod('year', 0)") || !strings.Contains(htmlStr, "setReportPeriod('all', 1)") {
-		t.Fatal("reportPeriodSeg must offer year/all two-way switch")
+	if strings.Contains(htmlStr, "reportPeriodSeg") || strings.Contains(htmlStr, "setReportPeriod(") {
+		t.Fatal("the annual report should not offer other periods")
 	}
-	if strings.Contains(htmlStr, "setReportPeriod('month'") || strings.Contains(htmlStr, "setReportPeriod('halfYear'") {
-		t.Fatal("legacy month/halfYear buttons must be removed from reportPeriodSeg")
+	if !strings.Contains(htmlStr, `id="reportShowMedals"`) || !strings.Contains(htmlStr, "展示勋章") {
+		t.Fatal("the annual report must offer a medal visibility switch")
 	}
 
 	repBytes, err := os.ReadFile(filepath.Join("web", "reading-report.js"))
@@ -3776,7 +3776,6 @@ func TestReadingReportYearAndBookshelf(t *testing.T) {
 	for _, want := range []string{
 		"READING REPORT",
 		"本年书架",
-		"全部书架",
 		"共读 ",
 		"Kindle Legado × LegadoBox",
 		"layoutReportQuote",
@@ -3785,7 +3784,7 @@ func TestReadingReportYearAndBookshelf(t *testing.T) {
 			t.Fatalf("web/reading-report.js missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"精读排行", "阅读志", "toLocaleDateString"} {
+	for _, forbid := range []string{"精读排行", "阅读志", "toLocaleDateString", "全部阅读报告", "全部书架"} {
 		if strings.Contains(repStr, forbid) {
 			t.Fatalf("web/reading-report.js still contains %q", forbid)
 		}

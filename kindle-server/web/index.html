@@ -1762,12 +1762,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="reportModal" onclick="if(event.target===this)closeModal('reportModal')">
   <div class="modal-card report-modal-card">
     <div class="report-modal-head">
-      <h3 class="modal-title">阅读报告</h3>
-      <div class="seg seg-2" id="reportPeriodSeg">
-        <div class="seg-ind" id="reportPeriodInd"></div>
-        <button type="button" class="active" onclick="setReportPeriod('year', 0)">年度</button>
-        <button type="button" onclick="setReportPeriod('all', 1)">全部</button>
-      </div>
+      <h3 class="modal-title">年度阅读报告</h3>
+      <label class="report-medals-toggle">
+        展示勋章
+        <input type="checkbox" role="switch" class="switch" id="reportShowMedals" checked
+               aria-controls="reportCanvas" onchange="toggleReportMedals(this.checked)">
+      </label>
       <button type="button" class="mini-btn" onclick="closeModal('reportModal')" aria-label="关闭">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
@@ -3568,17 +3568,18 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
     // Reuse banner rules and artwork without downloading the 3D gallery.
     // Yearly reports use actual award dates, including across ISO week boundaries.
-    window.readingReportSummary = (stats, year) => {
+    window.readingReportSummary = (stats) => {
       if (!validDay(civilDay(stats?.today)) || (stats.daily && !Array.isArray(stats.daily)))
-        return {daily:[], awards:[], total:0};
+        return {daily:[], awards:[]};
       const ledger = readingLedger(stats);
+      const year = ledger.today.slice(0, 4);
       const groups = {week: [], month: [], hours: [], secret: []};
       function add(card) {
-        if (card.won && (!year || card.date.startsWith(year))) groups[card.family].push(card);
+        if (card.won && card.date.startsWith(year)) groups[card.family].push(card);
       }
       for (const [key, events] of ledger.periods) {
         const today = events[events.length - 1][0];
-        if (year && !today.startsWith(year)) continue;
+        if (!today.startsWith(year)) continue;
         const period = {today, current:calendar(today), periods:ledger.periods};
         add(key.includes('W') ? weekly(period) : monthly(period));
       }
@@ -3594,7 +3595,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         return {...last, title:last.title.split(' · ')[0], count:group.length};
       });
       const daily = ledger.rows.map(([date, sec]) => ({date:date.replaceAll('-', ''), sec}));
-      return {daily, awards, total:ledger.total};
+      return {daily, awards};
     };
 
     function render(direction = 0) {

@@ -421,11 +421,13 @@ run('report uses earned designs without loading 3D, exports the preview and keep
     S.notesHub = {items:[{quote:'月光落进书里。'}, {quote:'春风又绿江南岸。', note:'江南的春天'}]};
     S.reportQuotes = [];
     S.reportShowQuote = true;
-    S.reportPeriod = 'year';
   });
   await p.click('#openReportBtn');
   await p.waitForSelector('#reportSaveBtn:enabled');
-  const annual = await p.evaluate(() => computeReportData('year'));
+  assert.equal(await p.locator('#reportPeriodSeg').count(), 0);
+  const toggle = p.getByRole('switch', { name: '展示勋章' });
+  assert(await toggle.isChecked());
+  const annual = await p.evaluate(() => computeReportData());
   assert.equal(annual.activeDays, 1);
   assert.equal(annual.periodSec, 3600);
   assert(annual.awards.some(a => a.id === 'week-2026-W53' && a.date === '2027-01-01'));
@@ -437,23 +439,37 @@ run('report uses earned designs without loading 3D, exports the preview and keep
   await p.click('#reportToggleQuoteBtn');
   await p.click('#reportNextQuoteBtn');
   assert.equal(await p.evaluate(() => S.reportQuoteIdx), 1);
-  await p.click('#reportPeriodSeg button:last-child');
-  assert.equal(await p.evaluate(() => computeReportData('all').awards.find(a => a.family === 'hours').count), 2);
+  const withMedals = await height();
+  assert.match(await p.getAttribute('#reportCanvas', 'aria-label'), /枚勋章/);
+  await toggle.tap();
+  assert(!await toggle.isChecked());
+  assert(await height() < withMedals);
+  assert.doesNotMatch(await p.getAttribute('#reportCanvas', 'aria-label'), /勋章/);
+  assert.equal(await p.evaluate(() => S.reportQuoteIdx), 1);
   assert(await p.evaluate(() => {
     const card = document.querySelector('.report-modal-card');
     return card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().bottom <= innerHeight;
   }));
   const [download] = await Promise.all([p.waitForEvent('download'), p.click('#reportSaveBtn')]);
-  assert.equal(download.suggestedFilename(), 'legadobox-report-all.png');
+  assert.equal(download.suggestedFilename(), 'legadobox-report-year.png');
   const { readFile } = await import('node:fs/promises');
   const png = await readFile(await download.path());
   assert.equal(png.readUInt32BE(16), 1080);
   assert.equal(png.readUInt32BE(20), await height());
-  assert.deepEqual(await p.evaluate(() => {
-    const legacy = {today:'20271231', totalSec:3600};
-    return [readingReportSummary(legacy, '2027').awards.length, readingReportSummary(legacy, '').awards.length,
-      readingReportSummary({today:'20271231', daily:[]}, '').awards.length];
-  }), [0, 1, 0]);
+  await p.click('#reportModal .mini-btn');
+  await p.click('#openReportBtn');
+  assert(!await toggle.isChecked());
+  await toggle.tap();
+  assert.equal(await height(), withMedals);
+  assert.match(await p.getAttribute('#reportCanvas', 'aria-label'), /枚勋章/);
+  await p.evaluate(() => {
+    S.readingStats = {today:'20271231', totalSec:3600};
+    renderReadingReport();
+  });
+  assert(await toggle.isDisabled());
+  assert(!await toggle.isChecked());
+  assert.doesNotMatch(await p.getAttribute('#reportCanvas', 'aria-label'), /勋章/);
+  assert.equal(await p.evaluate(() => readingReportSummary({today:'20271231', daily:[]}).awards.length), 0);
   assert.equal(count(), before);
   assert(!requests.some(v => v.includes('reading-medals')));
   await p.click('#reportModal .mini-btn');

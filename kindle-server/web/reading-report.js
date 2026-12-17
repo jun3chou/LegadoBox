@@ -7,8 +7,10 @@ const REPORT_SANS = 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
 const REPORT_SERIF = '"Songti SC", "Noto Serif SC", "SimSun", Georgia, serif';
 const _reportCoverCache = Object.create(null);
 // Covers, quotes and the medal mask can finish loading in any order. Reuse the
-// same dated ledger until the selected period or the source snapshot changes.
+// same dated ledger until the source snapshot changes.
 let reportSummary;
+let showReportMedals = true;
+try { showReportMedals = localStorage.getItem('kd_report_medals') !== 'off'; } catch {}
 
 async function openReportModal() {
   if (!S.online) return;
@@ -17,7 +19,8 @@ async function openReportModal() {
   if (!S.readingStats && typeof loadReadingStats === 'function') {
     await loadReadingStats(true);
   }
-  setReportPeriod(S.reportPeriod);
+  document.querySelector('.report-preview-wrap').scrollTop = 0;
+  renderReadingReport();
   if (!S.reportQuotes.length) loadReportQuotes();
 }
 
@@ -55,17 +58,11 @@ async function loadReportQuotes() {
   } catch {}
 }
 
-function setReportPeriod(period, idx) {
-  document.querySelector('.report-preview-wrap').scrollTop = 0;
-  S.reportPeriod = (period === 'year' || period === 'all') ? period : 'year';
-  const targetIdx = idx !== undefined ? idx : (S.reportPeriod === 'all' ? 1 : 0);
-  const ind = document.getElementById('reportPeriodInd');
-  if (ind) ind.style.transform = `translateX(${targetIdx * 100}%)`;
-  document.querySelectorAll('#reportPeriodSeg button').forEach((b, i) => {
-    b.classList.toggle('active', i === targetIdx);
-    b.setAttribute('aria-pressed', String(i === targetIdx));
-  });
+function toggleReportMedals(show) {
+  showReportMedals = show;
+  try { localStorage.setItem('kd_report_medals', show ? 'on' : 'off'); } catch {}
   renderReadingReport();
+  document.querySelector('.report-preview-wrap').scrollTop = 0;
 }
 
 function cycleReportQuote() {
@@ -208,35 +205,24 @@ function computeStreakFromDaily(items) {
   return best;
 }
 
-function computeReportData(period) {
-  const isYear = period !== 'all';
+function computeReportData() {
   const st = S.status || {};
   const rs = S.readingStats || {};
   const todayStr = String(rs.today || fmtYmdDate(new Date())).replaceAll('-', '');
   const todayDt = parseYmdLocal(todayStr) || new Date();
   const yr = todayStr.slice(0, 4);
-  if (reportSummary?.stats !== rs || reportSummary?.period !== period) {
-    reportSummary = {stats: rs, period, ...window.readingReportSummary(rs, isYear ? yr : '')};
+  if (reportSummary?.stats !== rs) {
+    reportSummary = {stats: rs, ...window.readingReportSummary(rs)};
   }
-  const {daily, awards, total} = reportSummary;
-  const title = isYear ? `${yr} 阅读报告` : '全部阅读报告';
-  const filtered = isYear ? daily.filter(it => it.date.startsWith(yr)) : daily;
+  const {daily, awards} = reportSummary;
+  const title = `${yr} 阅读报告`;
+  const filtered = daily.filter(it => it.date.startsWith(yr));
   const datedSec = filtered.reduce((sum, it) => sum + it.sec, 0);
   const activeDays = filtered.length;
-  let periodSec = datedSec;
-  if (isYear) {
-    const yrStat = (rs.years || []).find(y => String(y.year) === yr);
-    if (yrStat && yrStat.sec > periodSec) periodSec = yrStat.sec;
-  } else {
-    const totalAllSec = Math.max(total, st.readingTime?.totalSec || 0);
-    if (totalAllSec > periodSec) periodSec = totalAllSec;
-  }
-  const avgSec = isYear
-    ? (activeDays > 0 ? Math.round(periodSec / activeDays) : 0)
-    : (activeDays > 0 ? Math.round(datedSec / activeDays) : (rs.avgDailySec || 0));
-  const longestStreak = isYear
-    ? computeStreakFromDaily(filtered)
-    : (rs.longestStreak || computeStreakFromDaily(daily));
+  const yrStat = (rs.years || []).find(y => String(y.year) === yr);
+  const periodSec = Math.max(datedSec, yrStat?.sec || 0);
+  const avgSec = activeDays ? Math.round(periodSec / activeDays) : 0;
+  const longestStreak = computeStreakFromDaily(filtered);
 
   const shelfById = {};
   (S.shelf || []).forEach(b => { shelfById[b.id] = b; });
@@ -247,7 +233,6 @@ function computeReportData(period) {
       id: b.id,
       name: b.name || sb.name || b.id,
       author: b.author || sb.author || '',
-      totalSec: b.totalSec || 0,
       yearSec: b.yearSec || 0,
       lastDate: b.lastDate || '',
       coverFile: b.coverFile || sb.coverFile || '',
@@ -256,21 +241,15 @@ function computeReportData(period) {
     };
   });
 
-  const books = isYear
-    ? enriched
-      .filter(b => b.yearSec > 0 || b.lastDate.startsWith(yr))
-      .sort((a, b) => (b.yearSec - a.yearSec) || b.lastDate.localeCompare(a.lastDate))
-    : enriched
-      .filter(b => b.totalSec > 0)
-      .sort((a, b) => (b.totalSec - a.totalSec) || b.lastDate.localeCompare(a.lastDate));
+  const books = enriched
+    .filter(b => b.yearSec > 0 || b.lastDate.startsWith(yr))
+    .sort((a, b) => (b.yearSec - a.yearSec) || b.lastDate.localeCompare(a.lastDate));
 
   const totalBooksCount = books.length;
-  const periodFinished = books.filter(b => b.finished).length;
-  const finishedBooksCount = isYear ? periodFinished : Math.max(st.finishedCount || 0, periodFinished);
+  const finishedBooksCount = books.filter(b => b.finished).length;
   const annCount = st.totalAnnotationsCount ?? S.notesHub?.total ?? 0;
 
   return {
-    isYear,
     title,
     awards,
     periodSec,
@@ -493,9 +472,9 @@ function drawReportHeatmap(ctx, data, top) {
   }
 }
 
-function drawReportBook(ctx, book, index, top, year) {
+function drawReportBook(ctx, book, index, top) {
   const p = REPORT_PALETTE;
-  const sec = year ? book.yearSec : book.totalSec;
+  const sec = book.yearSec;
   const cover = book.hasCover ? getCoverImageCached(book.coverFile) : null;
   ctx.save();
   ctx.translate(64, top);
@@ -535,17 +514,24 @@ function renderReadingReport() {
   const canvas = document.getElementById('reportCanvas');
   if (!canvas) return;
   const p = REPORT_PALETTE;
-  const data = computeReportData(S.reportPeriod);
+  const data = computeReportData();
+  const toggle = document.getElementById('reportShowMedals');
+  toggle.disabled = !data.awards.length;
+  toggle.checked = showReportMedals && !toggle.disabled;
+  toggle.parentElement.classList.toggle('is-empty', toggle.disabled);
+  toggle.parentElement.title = toggle.disabled ? '本年度暂无已获得的勋章' : '';
+  const awards = toggle.checked ? data.awards : [];
   const books = data.books.slice(0, 5);
-  const atlas = data.awards.length ? getReportAtlas() : null;
+  const atlas = awards.length ? getReportAtlas() : null;
   const quote = S.reportShowQuote && S.reportQuotes[S.reportQuoteIdx];
   document.getElementById('reportSaveBtn').disabled = !!atlas && !atlas.complete;
   document.getElementById('reportQuoteControls').hidden = !S.reportQuotes.length;
   document.getElementById('reportNextQuoteBtn').disabled = S.reportQuotes.length < 2 || !S.reportShowQuote;
   document.getElementById('reportToggleQuoteBtn').textContent = S.reportShowQuote ? '隐藏书摘' : '显示书摘';
-  const count = data.awards.reduce((sum, award) => sum + award.count, 0);
+  const count = awards.reduce((sum, award) => sum + award.count, 0);
   canvas.setAttribute('aria-label', [data.title, fmtReadingTime(data.periodSec),
-    '阅读 ' + data.activeDays + ' 天', '获得 ' + count + ' 枚勋章', '共读 ' + data.totalBooksCount + ' 本'].join('，'));
+    '阅读 ' + data.activeDays + ' 天', count ? '获得 ' + count + ' 枚勋章' : '',
+    '共读 ' + data.totalBooksCount + ' 本'].filter(Boolean).join('，'));
 
   const ctx = canvas.getContext('2d');
   const note = quote?.quote && quote.note;
@@ -567,9 +553,9 @@ function renderReadingReport() {
   if (count) {
     section(top + 83, '勋章收藏', '共获得 ' + count + ' 枚');
     const names = {week:'周章', month:'月章', hours:'累计', secret:'彩蛋'};
-    const step = Math.min(270, 984 / data.awards.length);
-    data.awards.forEach((award, i) => {
-      const center = 540 + (i - (data.awards.length - 1) / 2) * step;
+    const step = Math.min(270, 984 / awards.length);
+    awards.forEach((award, i) => {
+      const center = 540 + (i - (awards.length - 1) / 2) * step;
       drawReportMedal(ctx, award, center, top + 127, atlas);
       reportText(ctx, award.title, center, top + 344, 35, 600, p.ink, 'center', step - 15);
       reportText(ctx, names[award.family] + ' · ' + award.count + ' 枚', center, top + 388, 30, 500, p.muted, 'center');
@@ -585,7 +571,7 @@ function renderReadingReport() {
   drawReportHeatmap(ctx, data, top + 125);
   top += 448;
   if (books.length) {
-    section(top + 70, data.isYear ? '本年书架' : '全部书架',
+    section(top + 70, '本年书架',
       '共读 ' + data.totalBooksCount + ' 本 · 读完 ' + data.finishedBooksCount + ' 本');
     if (data.totalBooksCount > books.length) {
       fillRoundRect(ctx, 268, top + 29, 159, 50, 25, '#e2f0e9');
@@ -593,7 +579,7 @@ function renderReadingReport() {
     }
     top += 112;
     books.forEach((book, i) => {
-      drawReportBook(ctx, book, i, top, data.isYear);
+      drawReportBook(ctx, book, i, top);
       top += 142;
     });
   }
@@ -630,7 +616,7 @@ function downloadReportPng() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `legadobox-report-${S.reportPeriod || 'year'}.png`;
+    a.download = 'legadobox-report-year.png';
     document.body.appendChild(a);
     a.click();
     a.remove();

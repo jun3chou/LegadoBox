@@ -2438,7 +2438,16 @@
   }
   .report-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
   .report-modal-card .report-modal-head, .report-modal-card .modal-title { margin: 0; }
-  #reportPeriodSeg { margin-left: auto; }
+  .report-medals-toggle {
+    display: flex; align-items: center; gap: 8px; min-height: 36px; margin-left: auto;
+    color: var(--ink); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  }
+  #reportShowMedals { appearance: none; -webkit-appearance: none; margin: 0; }
+  #reportShowMedals:checked { background: #107761; border-color: #107761; }
+  #reportShowMedals:checked::after { transform: translateX(16px); background: white; }
+  #reportShowMedals:focus-visible { outline: 2px solid var(--info); outline-offset: 3px; }
+  .report-medals-toggle.is-empty { opacity: .55; cursor: default; }
+  #reportShowMedals:disabled { cursor: default; }
   .report-preview-wrap {
     border-radius: 13px; overflow-y: auto; background: #fafbf7;
     box-shadow: 0 0 0 1px var(--border); scrollbar-width: thin;
@@ -2455,7 +2464,7 @@
   @media (max-width: 359px) {
     .report-modal-card { padding: 10px; gap: 10px; }
     #reportQuoteControls button { padding: 8px 4px; font-size: 12px; }
-    #reportPeriodSeg button { padding-inline: 8px; }
+    .report-modal-card .modal-title { font-size: 16px; }
   }
 
   /* File Manager Pane (Management -> Files) */
