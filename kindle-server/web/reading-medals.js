@@ -5983,6 +5983,12 @@ function medalTemplate() {
    <strong id="mdTitle">阅读勋章</strong>
    <select aria-label="勋章年份" id="mdYear"></select>
    <button type="button" data-action="name" aria-label="设置背面署名" title="设置背面署名">${medalIcon('M4 16l12-12q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4')}</button>
+   <div class="md-more">
+     <button type="button" data-action="more" aria-label="更多选项" aria-expanded="false" aria-controls="mdBannerToggle">
+       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+     </button>
+     <button type="button" id="mdBannerToggle" data-action="banner" hidden></button>
+   </div>
    <button type="button" data-action="close" aria-label="关闭勋章馆">${medalIcon('M6 6l12 12M18 6L6 18')}</button>
  </header>
  <form id="mdSignature" hidden>
@@ -6012,7 +6018,7 @@ function medalTemplate() {
    <div id="mdInfo"></div>
  </div></div></section>`;
 }
-export async function openMedals(entry, target) {
+export async function openMedals(launcher, target) {
   await ensureMedalStyles();
   if (!S.authenticated || S.tab !== 0 || document.getElementById('medalModal')) return;
   const host = document.createElement('div');
@@ -6263,7 +6269,24 @@ export async function openMedals(entry, target) {
     detail.scrollTop = 0;
     action('back').focus({ preventScroll: true });
   }
+  const more = action('more');
+  const bannerToggle = $('BannerToggle');
+  function showOptions(open) {
+    const restoreFocus = document.activeElement === bannerToggle;
+    more.setAttribute('aria-expanded', String(open));
+    bannerToggle.hidden = !open;
+    if (open) {
+      bannerToggle.textContent = launcher.hidden ? '显示勋章横幅' : '隐藏勋章横幅';
+      bannerToggle.focus({ preventScroll: true });
+    } else if (restoreFocus) {
+      more.focus({ preventScroll: true });
+    }
+  }
+  host.onfocusin = (e) => {
+    if (!bannerToggle.hidden && !e.target.closest('.md-more')) showOptions(false);
+  };
   function goBack() {
+    if (!bannerToggle.hidden) return showOptions(false);
     if (!$('Signature').hidden) {
       $('Signature').hidden = true;
       return;
@@ -6302,10 +6325,13 @@ export async function openMedals(entry, target) {
     }
     viewer.dispose();
     host.remove();
-    entry.focus({ preventScroll: true });
+    launcher.entry.focus({ preventScroll: true });
   }
   function pop() {
-    if (selected && S.authenticated) {
+    if (!bannerToggle.hidden && S.authenticated) {
+      showOptions(false);
+      push();
+    } else if (selected && S.authenticated) {
       $('Signature').hidden = true;
       goBack();
       push();
@@ -6341,6 +6367,12 @@ export async function openMedals(entry, target) {
       return;
     }
     const b = e.target.closest('button');
+    if (b === more) return showOptions(bannerToggle.hidden);
+    if (b === bannerToggle) {
+      launcher.toggle();
+      return showOptions(false);
+    }
+    if (!bannerToggle.hidden) showOptions(false);
     if (!b) return;
     const { id, family, action: cmd } = b.dataset;
     if (cmd === 'close') return close();

@@ -882,11 +882,21 @@
   .stats-head-left .card-title { white-space: nowrap; }
   .stats-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .stats-badges:empty { display: none; }
+  .stats-head-actions { display: flex; align-items: center; flex: none; margin-left: auto; gap: 9px; }
+  #medalShortcut {
+    position: relative; width: 25px; height: 25px; padding: 0; border: 0; border-radius: 50%;
+    color: #966014; background: #fff2d6; cursor: pointer;
+  }
+  #medalShortcut:not([hidden]) { display: grid; place-items: center; }
+  #medalShortcut::after { content: ''; position: absolute; inset: -8px -5px; }
+  #medalShortcut .ic { width: 17px; height: 17px; }
+  #medalShortcut:active { transform: scale(.95); }
+  html[data-theme="dark"] #medalShortcut { color: #f6ce7c; background: #3a3021; }
   #openReportBtn, #reportSaveBtn {
     border: 0; color: #fff; background: linear-gradient(115deg, #176585, #107761);
   }
   #openReportBtn {
-    position: relative; flex: none; margin-left: auto; padding: 0 10px; height: 25px; min-height: 0;
+    position: relative; flex: none; padding: 0 10px; height: 25px; min-height: 0;
     font-size: 11.5px; gap: 4px; border-radius: 20px; white-space: nowrap;
   }
   #openReportBtn::after { content: ''; position: absolute; inset: -8px -3px; }
@@ -1018,6 +1028,8 @@
     #mbRating { letter-spacing: 0; }
     #mbGems { gap: 4px; }
     #medalBanner[data-medal-family="hours"] .mb-sub { font-size: 11.5px; }
+    .stats-head-left, .stats-head-left .card-title { gap: 4px; }
+    .stats-badges .chip.sm { padding-inline: 5px; }
     #openReportBtn .ic { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {

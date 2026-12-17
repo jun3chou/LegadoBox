@@ -87,6 +87,28 @@ html[data-theme='dark'] #medalModal .md-card {
   border-radius: 50%;
   background: var(--surface);
 }
+.md-more {
+  position: relative;
+  z-index: 1;
+}
+#medalModal .md-more [aria-expanded="true"] {
+  background: var(--pill-bg);
+}
+#medalModal #mdBannerToggle {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  width: max-content;
+  height: 44px;
+  padding: 0 17px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-md);
+}
 #medalModal select {
   font-size: 13px;
   padding: 7px 4px;

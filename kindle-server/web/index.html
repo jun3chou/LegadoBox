@@ -282,10 +282,19 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
               <div class="stats-badges" id="statsBadges"></div>
             </div>
-            <button class="btn" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
-              <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9m5 11V4m5 16v-6m5 6v-3"/><path d="M18 2q0 6 5 6-5 0-5 6 0-6-5-6 5 0 5-6Z" fill="currentColor"/></svg>
-              生成报告
-            </button>
+            <div class="stats-head-actions">
+              <button type="button" id="medalShortcut" title="勋章馆" aria-label="打开勋章馆" aria-haspopup="dialog" hidden>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M10 9 6 2h5l3 5m0 2 4-7h-4l-2 3"/>
+                  <circle cx="12" cy="15" r="7"/>
+                  <path fill="currentColor" stroke="none" d="m12 10.5 1.4 2.8 3.1.5-2.2 2.1.5 3.1-2.8-1.5L9.2 19l.5-3.1-2.2-2.1 3.1-.5z"/>
+                </svg>
+              </button>
+              <button class="btn" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
+                <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9m5 11V4m5 16v-6m5 6v-3"/><path d="M18 2q0 6 5 6-5 0-5 6 0-6-5-6 5 0 5-6Z" fill="currentColor"/></svg>
+                生成报告
+              </button>
+            </div>
           </div>
 
           <div class="stats-kpis" id="statsKpis">
@@ -315,7 +324,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
           </div>
 
-          <div id="medalBanner" data-medal-family="week" role="group" aria-label="阅读勋章" aria-roledescription="轮播">
+          <div id="medalBanner" hidden data-medal-family="week" role="group" aria-label="阅读勋章" aria-roledescription="轮播">
             <div class="mb-scenes" aria-hidden="true">
               <span data-medal-family="week"></span><span data-medal-family="month"></span>
               <span data-medal-family="hours"></span><span data-medal-family="secret"></span>
@@ -3456,6 +3465,29 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     // END generated medal rules
     const banner = document.getElementById('medalBanner');
     const button = document.getElementById('openMedalsBtn');
+    const shortcut = document.getElementById('medalShortcut');
+    const preference = 'kd_medal_banner';
+    function setBannerHidden(hidden) {
+      banner.hidden = hidden;
+      shortcut.hidden = !hidden;
+    }
+    const launcher = {
+      get hidden() { return banner.hidden; },
+      get entry() { return banner.hidden ? shortcut : button; },
+      toggle() {
+        setBannerHidden(!banner.hidden);
+        if (!banner.hidden) update();
+        try {
+          localStorage.setItem(preference, banner.hidden ? 'off' : 'on');
+        } catch {
+          toast('横幅设置仅本次有效');
+          return;
+        }
+        toast(banner.hidden ? '已隐藏，点「生成报告」旁的勋章可重新开启' : '已显示勋章横幅');
+      }
+    };
+    try { setBannerHidden(localStorage.getItem(preference) === 'off'); }
+    catch { setBannerHidden(false); }
     const content = document.getElementById('mbContent');
     const coin = button.querySelector('.weekly-coin');
     const dots = [...document.querySelectorAll('#mbDots button')];
@@ -3640,6 +3672,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     }
 
     function update() {
+      if (banner.hidden) return;
       const stats = S.readingStats;
       if (lastStats !== stats) {
         lastStats = stats;
@@ -3725,8 +3758,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     };
     button.onclick = e => {
       if (suppressTap && e.detail) return;
-      openReadingMedals(button, cards[active]);
+      openReadingMedals(cards[active]);
     };
+    shortcut.onclick = () => openReadingMedals();
     new MutationObserver(update).observe(document.getElementById('stWeek'), {childList:true});
     const status = document.getElementById('view0');
     new MutationObserver(() => {
@@ -3734,23 +3768,24 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       else update();
     }).observe(status, {attributes:true, attributeFilter:['class']});
     update();
-  })();
 
-  async function openReadingMedals(button, target) {
-    if (!S.authenticated || button.disabled) return;
-    button.disabled = true;
-    button.setAttribute('aria-busy', 'true');
-    try {
-      const medals = await import('/assets/reading-medals.js');
-      if (S.authenticated && S.tab === 0) await medals.openMedals(button, target);
-    } catch (error) {
-      console.error(error);
-      toast('勋章加载失败，请重试', 'err');
-    } finally {
-      button.disabled = false;
-      button.removeAttribute('aria-busy');
+    async function openReadingMedals(target) {
+      const entry = launcher.entry;
+      if (!S.authenticated || entry.disabled) return;
+      entry.disabled = true;
+      entry.setAttribute('aria-busy', 'true');
+      try {
+        const medals = await import('/assets/reading-medals.js');
+        if (S.authenticated && S.tab === 0) await medals.openMedals(launcher, target);
+      } catch (error) {
+        console.error(error);
+        toast('勋章加载失败，请重试', 'err');
+      } finally {
+        entry.disabled = false;
+        entry.removeAttribute('aria-busy');
+      }
     }
-  }
+  })();
 </script>
 <script src="/assets/reading-import.js"></script>
 <script src="/assets/receipt-wallpaper.js"></script>
