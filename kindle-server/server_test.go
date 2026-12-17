@@ -3670,9 +3670,12 @@ func TestInitialTabNoFlashBoot(t *testing.T) {
 	}
 	cssStr := string(cssBytes)
 	for _, want := range []string{
-		"html.is-booting .nav-indicator",
+		"html.is-booting .nav-icon",
 		`html.is-booting[data-init-tab="1"] #view1`,
-		`html.is-booting[data-init-tab="1"] .nav-indicator`,
+		`html.is-booting[data-init-tab="0"] .nav-btn:nth-of-type(1)`,
+		`html.is-booting[data-init-tab="1"] .nav-btn:nth-of-type(2)`,
+		`html.is-booting[data-init-tab="2"] .nav-btn:nth-of-type(3)`,
+		`html.is-booting[data-init-tab="3"] .nav-btn:nth-of-type(4)`,
 		`html.is-booting[data-init-mgmt="files"] #mgmtPane_files`,
 	} {
 		if !strings.Contains(cssStr, want) {

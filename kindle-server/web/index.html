@@ -204,22 +204,101 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </header>
 
   <div class="nav-wrap">
-    <nav class="nav-bar" id="navBar">
-      <div class="nav-indicator" id="navInd"></div>
-      <button class="nav-btn active" onclick="switchTab(0)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 6C9 4 5 3.5 2 4.5v14c3-1 7-.5 10 1.5 3-2 7-2.5 10-1.5v-14C19 3.5 15 4 12 6ZM12 6v14"/></svg>
+    <nav class="nav-bar" id="navBar" aria-label="主导航">
+      <button class="nav-btn active" aria-current="page" onclick="switchTab(0)">
+        <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="navBookGradient" x2=".68" y2="1">
+              <stop stop-color="#27d6ae"/><stop offset="1" stop-color="#00846f"/>
+            </linearGradient>
+          </defs>
+          <g class="nav-outline">
+            <path d="M16 8Q10 4 3 5v20q6-1 13 2 7-3 13-2V5Q22 4 16 8v19"/>
+            <path d="M7 11q3 0 5 1M7 16q3 0 5 1M21 6v8l2-1.5 2 1.5V5" stroke-width="1.8"/>
+          </g>
+          <g class="nav-color">
+            <path fill="#007563" d="M1.5 8q0-2 2-2 7 0 12.5 3 6-3 12.5-3 2 0 2 2v17q0 1.6-2 1.5Q21 25.5 16 29q-5-3.5-12.5-2.5Q1.5 27 1.5 25z"/>
+            <path fill="url(#navBookGradient)" d="M3 5.6Q3 4 5 4q6 0 11 3.3V27Q11 23.5 3 24Z"/>
+            <path fill="#35caae" d="M16 7.3Q21 4 27 4q2 0 2 1.6V24q-8-.5-13 3z"/>
+            <path fill="#03786c" opacity=".4" d="M16 7.3 18 6v20l-2 1z"/>
+            <path d="M6.5 10q3 .2 6 1.7m-6 3q3 .2 6 1.7" fill="none" stroke="#e5fff8" stroke-width="1.8" stroke-linecap="round"/>
+            <path class="nav-leaf" d="M16 7.3Q20 3 26 2.5V22q-6 .6-10 5Z" fill="#c6f9e9"/>
+            <path d="M21 4.2q2-1.1 4-1.4v10.8l-2-1.1-2 2Z" fill="#f69929"/>
+          </g>
+        </svg>
         <span>阅读</span>
       </button>
       <button class="nav-btn" onclick="switchTab(1)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="navCoralGradient" x2=".68" y2="1">
+              <stop stop-color="#ffbb61"/><stop offset="1" stop-color="#f06422"/>
+            </linearGradient>
+          </defs>
+          <g class="nav-outline">
+            <path d="M2 27h28"/>
+            <rect x="3" y="6" width="6" height="20" rx="1.6"/>
+            <rect x="11" y="4" width="6" height="22" rx="1.6"/>
+            <path d="m19 8 6-1 4 18-6 1zM22 20l5-1M4 11h4m4 10h4"/>
+          </g>
+          <g class="nav-color">
+            <rect x="1.2" y="26" width="29.6" height="3" rx="1.5" fill="#b95a2b"/>
+            <g class="nav-spine">
+              <rect x="3" y="6" width="7" height="20" rx="1.9" fill="url(#navCoralGradient)"/><path d="M4.6 10h3.8M4.6 13h3.8" stroke="#fff0ca" stroke-width="1.45"/>
+            </g>
+            <g class="nav-spine">
+              <rect x="11" y="2.8" width="7.6" height="23.2" rx="2" fill="#ec7651"/><path d="M13 21h3.6M13 8h3.6" stroke="#ffe8ce" stroke-width="1.6"/>
+            </g>
+            <g class="nav-lean">
+              <g transform="rotate(-14 26 26)">
+              <rect x="22.5" y="7" width="6.6" height="19" rx="1.7" fill="#eba126"/><path d="M24 11h3.6m-3.6 10h3.6" stroke-width="1.7" stroke="#fff3c9"/>
+              </g>
+            </g>
+          </g>
+        </svg>
         <span>书架</span>
       </button>
       <button class="nav-btn" onclick="switchTab(2)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="navSeaGradient" x2=".68" y2="1">
+              <stop stop-color="#62c5ff"/><stop offset="1" stop-color="#245ee6"/>
+            </linearGradient>
+          </defs>
+          <g class="nav-outline">
+            <circle cx="16" cy="16" r="13"/>
+            <path d="M23 9 18.5 18.5 9 23l4.5-9.5z"/>
+            <path d="M23 9 18 18l-4-4Z" fill="currentColor" stroke-width="1"/>
+          </g>
+          <g class="nav-color">
+            <circle cx="16" cy="16" r="14.2" fill="url(#navSeaGradient)"/><circle cx="16" cy="16" r="11.5" fill="#1763ce" fill-opacity=".28" stroke="#d0f6ff" stroke-width=".9"/>
+            <path d="M16 5v2m0 18v2M5 16h2m18 0h2" stroke="#e4f7ff" stroke-width="1.5"/>
+            <g class="nav-needle">
+              <path d="M23.6 8.4 19 19 8.4 23.6 13 13Z" fill="white"/><path d="M23.6 8.4 19 19l-6-6Z" fill="#ff644e"/><circle cx="16" cy="16" r="1.6" fill="#23529f" stroke="white" stroke-width=".8"/>
+            </g>
+          </g>
+        </svg>
         <span>发现</span>
       </button>
       <button class="nav-btn" onclick="switchTab(3)">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="4.5" y="2" width="15" height="20" rx="2.5"/><path d="M10.5 18h3"/></svg>
+        <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="navReaderGradient" x2=".68" y2="1">
+              <stop stop-color="#b491ff"/><stop offset="1" stop-color="#6942cf"/>
+            </linearGradient>
+          </defs>
+          <g class="nav-outline">
+            <path d="M26 15v11a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h9M15 25h2"/>
+            <path d="M11 11h6m-6 4h9m-9 4h6" stroke-width="1.9"/>
+            <path d="M25 2q.8 4.2 5 5-4.2.8-5 5-.8-4.2-5-5 4.2-.8 5-5Z" fill="currentColor" stroke-width="1.3"/>
+          </g>
+          <g class="nav-color">
+            <rect x="4.4" y="2.2" width="22.4" height="27.6" rx="4" fill="url(#navReaderGradient)"/>
+            <rect x="7.5" y="5.6" width="16.2" height="17.6" rx="1.6" fill="#f1ebff"/>
+            <path class="nav-line" d="M10.5 11h6.5m-6.5 4H20m-9.5 4h5" fill="none" stroke="#9774e7" stroke-linecap="round" stroke-width="1.8"/><path d="M14 26.4h3.2" stroke="white" stroke-width="1.6" stroke-linecap="round"/>
+            <path class="nav-shine" d="M25 1q1.1 5 6 6-4.9 1-6 6-1.1-5-6-6 4.9-1 6-6Z" stroke="white" stroke-width="1.1" fill="#ffd06f"/>
+          </g>
+        </svg>
         <span>设备</span>
         <span class="nav-dot" id="navUpdateDot" title="LegadoBox 有新版本"></span>
       </button>

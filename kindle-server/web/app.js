@@ -578,6 +578,65 @@ function loadTabData(idx) {
     if (S.mgmtTab !== 'settings') loadSettingsRows(false);
   }
 }
+// Keep page changes independent of the optional icon animation.
+const navReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const navAnimations = [];
+function stopNavMotion() {
+  for (const animation of navAnimations) animation.cancel();
+  navAnimations.length = 0;
+}
+navReducedMotion.addEventListener?.('change', stopNavMotion);
+
+function playNavIcon(idx) {
+  stopNavMotion();
+  const icon = document.querySelector('.nav-btn.active .nav-icon');
+  if (navReducedMotion.matches || !icon?.animate || document.hidden) return;
+  function run(selector, frames, duration, delay) {
+    icon.querySelectorAll(selector).forEach((part, i) => {
+      navAnimations.push(part.animate(frames, {
+        duration, delay: delay + i * 60, easing: 'cubic-bezier(.32,.08,.18,1)'
+      }));
+    });
+  }
+  if (idx === 0) {
+    run('.nav-leaf', [
+      { transform: 'scaleX(1)' },
+      { transform: 'scaleX(.2) skewY(-16deg)', offset: .24 },
+      { transform: 'scaleX(-.95) skewY(2deg)', offset: .5 },
+      { transform: 'scaleX(-.95)', opacity: 0, offset: .59 },
+      { transform: 'scaleX(.26)', opacity: .5, offset: .6 },
+      { transform: 'scaleX(1)', opacity: 1 }
+    ], 545, 40);
+  } else if (idx === 1) {
+    run('.nav-spine', [
+      { transform: 'translateY(3px)' }, { transform: 'translateY(-3px)', offset: .45 }, { transform: 'none' }
+    ], 370, 35);
+    run('.nav-lean', [
+      { transform: 'none' }, { transform: 'rotate(-8deg)', offset: .32 },
+      { transform: 'rotate(11deg)', offset: .64 }, { transform: 'none' }
+    ], 410, 105);
+  } else if (idx === 2) {
+    run('.nav-needle', [
+      { transform: 'rotate(-115deg)' }, { transform: 'rotate(14deg)', offset: .66 },
+      { transform: 'rotate(-5deg)', offset: .86 }, { transform: 'none' }
+    ], 530, 25);
+  } else if (idx === 3) {
+    run('.nav-line', [{ transform: 'scaleX(.05)', opacity: 0 }, { transform: 'none', opacity: 1 }], 310, 60);
+    run('.nav-shine', [
+      { transform: 'scale(0) rotate(-40deg)' }, { transform: 'scale(1.4) rotate(5deg)', offset: .63 },
+      { transform: 'none' }
+    ], 395, 140);
+  }
+}
+
+function syncNav(idx) {
+  document.querySelectorAll('.nav-btn').forEach((b, i) => {
+    b.classList.toggle('active', i === idx);
+    if (i === idx) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
+}
+
 let _bootRaf1 = 0;
 let _bootRaf2 = 0;
 function syncInitialTabVisual() {
@@ -593,9 +652,7 @@ function syncInitialTabVisual() {
   de.setAttribute('data-init-mgmt', mgmtKeys[mgmtIdx]);
   de.classList.add('is-booting');
 
-  const ind = document.getElementById('navInd');
-  if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+  syncNav(idx);
   for (let i = 0; i < TAB_KEYS.length; i++) {
     const v = document.getElementById('view' + i);
     if (!v) continue;
@@ -611,7 +668,6 @@ function syncInitialTabVisual() {
     document.getElementById('mgmtPane_' + k)?.classList.toggle('is-active', i === mgmtIdx);
   });
 
-  if (ind) void ind.offsetWidth;
   if (mgmtInd) void mgmtInd.offsetWidth;
 
   _bootRaf1 = requestAnimationFrame(() => {
@@ -640,7 +696,8 @@ function applyInitialTab() {
   loadTabData(S.tab);
 }
 function switchTab(idx) {
-  if (idx === S.tab || idx < 0 || idx >= TAB_KEYS.length) return;
+  if (idx < 0 || idx >= TAB_KEYS.length) return;
+  if (idx === S.tab) return playNavIcon(idx);
   if (S.tab === 3 && S.mgmtTab === 'files') {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
@@ -655,8 +712,8 @@ function switchTab(idx) {
   S.tab = idx;
   persistTab(idx);
   syncFilesViewportLock();
-  document.getElementById('navInd').style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('.nav-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+  syncNav(idx);
+  playNavIcon(idx);
 
   oldV.classList.remove('is-active');
   oldV.classList.add('is-leaving');

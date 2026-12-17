@@ -118,6 +118,40 @@ test('四个主页面和设备子页可以通过触摸切换和下拉刷新', as
   assert.equal(state.documents, 1);
 });
 
+test('导航只点亮并播放当前图标，支持连点、刷新和减少动态效果', async t => {
+  const { page, ready, tab } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(() => !document.documentElement.classList.contains('is-booting'));
+  const bar = page.locator('#navBar');
+  const active = bar.locator('button[aria-current="page"]');
+  const currentParts = await bar.evaluate(el => {
+    const buttons = el.querySelectorAll('button');
+    return [0, 1, 2, 3].map(i => {
+      buttons[i].click();
+      return el.getAnimations({subtree:true})
+        .filter(a => a.effect.target.closest('svg') && !a.transitionProperty)
+        .map(a => a.effect.target.getAttribute('class')).sort();
+    });
+  });
+  assert.deepEqual(currentParts, [
+    ['nav-leaf'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-needle'], ['nav-line', 'nav-shine']
+  ]);
+  await page.locator('#view3.is-active').waitFor();
+  assert.equal(await active.innerText(), '设备');
+  await page.reload();
+  await ready();
+  assert.equal(await active.innerText(), '设备');
+  await page.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'dark' });
+  await tab(1);
+  assert.equal(await active.innerText(), '书架');
+  assert.equal(await bar.evaluate(el => el.getAnimations({subtree:true}).length), 0);
+  assert.equal(await bar.locator('.nav-color:visible').count(), 1);
+  assert.equal(await bar.locator('.nav-outline:visible').count(), 3);
+  assert.ok(await active.locator('.nav-color').isVisible());
+  assert.equal(await bar.locator('.nav-indicator').count(), 0);
+});
+
 test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', async t => {
   const { page, tab, state } = await openBox(t);
   assert.equal(await page.locator('#view0 #readingHubCard #heroLegadoOpenBtn').count(), 1);
