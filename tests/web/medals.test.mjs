@@ -279,7 +279,7 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
     el.getBoundingClientRect().right < document.querySelector('#mbDots').getBoundingClientRect().left
   ));
   await simulate('20261217', days);
-  assert.equal(await page.innerText('#weeklyName'), '第 51 周阅读挑战');
+  assert.equal(await page.innerText('#weeklyName'), '周纪念章 · 第 51 周');
   assert.equal(await page.innerText('#weeklyHint'), '2/3 · 再读 18 分钟');
   assert(Math.abs(await fraction() - 2 / 3) < .001);
   assert.match(await coin.evaluate(el => getComputedStyle(el).filter), /saturate/);
@@ -329,7 +329,7 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
         const remaining = hint.match(/再读 (\d+) 分钟/);
         if (remaining) rows.at(-1)[1] += Number(remaining[1]) * 60;
         const period = '第 ' + n + ' 周';
-        const title = p.won ? m.name + ' · ' + period : period + '阅读挑战';
+        const title = (p.won ? m.name : '周纪念章') + ' · ' + period;
         if (document.querySelector('#weeklyName').textContent !== title ||
             document.querySelector('.weekly-coin').style.getPropertyValue('--enamel') !== m.enamel ||
             !hint.startsWith(p.won ? '✓ 已获得' : p.passed + '/3') ||
@@ -441,8 +441,9 @@ run('smart picks, touch swipes, tab reset, direct navigation and hidden awards',
     await p.locator('#mbDots button').nth(i).tap();
     assert.equal(await family(), key);
     const bannerTitle = await p.innerText('#weeklyName');
+    if (key === 'week') assert.equal(bannerTitle, '周纪念章 · 第 17 周');
     if (key === 'month') assert.equal(bannerTitle, '月纪念章 · 4 月');
-    const title = key === 'month' ? '4 月' : bannerTitle.split(' · ')[0].replace(/阅读挑战$|^累计阅读 /g, '');
+    const title = bannerTitle.replace(/^(周纪念章 · |月纪念章 · |累计阅读 )/, '').split(' · ')[0];
     await p.tap('#openMedalsBtn');
     await p.waitForSelector('#mdDetail');
     assert.equal(await p.innerText('#mdInfo h2'), title);

@@ -3566,7 +3566,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       const period = '第 ' + Number(current.week) + ' 周';
       const card = {
         family: 'week', id, tile: row * 14 + col, enamel: '#' + colors.split(' ')[col],
-        title: won ? names.split(' ')[col] + ' · ' + period : period + '阅读挑战',
+        title: (won ? names.split(' ')[col] : '周纪念章') + ' · ' + period,
         stamp: current.year + ' ✦ W' + current.week, date: state.earned, won,
       };
       if (won) return {...card, hint:'✓ 已获得'};
