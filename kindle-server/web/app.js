@@ -3190,30 +3190,28 @@ function renderStatsRank(d) {
   const listEl = document.getElementById('statsRankList');
   if (!listEl) return;
   const isRecent = S.statsRankMode === 'recent';
-  let allItems = [];
-  if (Array.isArray(d.books) && d.books.length) {
-    if (isRecent) {
-      allItems = d.books.filter(b => (b.recentSec || 0) > 0).sort((a, b) => ((b.recentSec || 0) - (a.recentSec || 0)) || String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
-    } else {
-      allItems = d.books;
-    }
-  } else {
-    allItems = (isRecent ? d.topBooksRecent : d.topBooksTotal) || [];
-  }
-  if (!allItems.length) {
-    listEl.innerHTML = `<div class="stats-notice">${isRecent ? '近期暂无阅读记录' : '暂无阅读记录'}</div>`;
-    return;
+  const seconds = b => isRecent ? b.recentSec : b.totalSec;
+  const hasBooks = Array.isArray(d.books) && d.books.length > 0;
+  const source = hasBooks ? d.books : (isRecent ? d.topBooksRecent : d.topBooksTotal);
+  const allItems = (source || []).filter(b => seconds(b) >= 60);
+  if (isRecent && hasBooks) {
+    allItems.sort((a, b) => seconds(b) - seconds(a) || String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
   }
   const items = S.statsRankShowAll ? allItems : allItems.slice(0, 10);
   if (S.statsExpandedBookId && !items.some(it => it.id === S.statsExpandedBookId)) {
     S.statsExpandedBookId = null;
     S.statsExpandedBookShowAll = false;
   }
+  if (!items.length) {
+    const scope = isRecent ? '近期' : '';
+    listEl.innerHTML = `<div class="stats-notice">${scope}暂无阅读满 1 分钟的书籍</div>`;
+    return;
+  }
   const todayStr = d.today || fmtYmdDate(new Date());
-  const maxSec = Math.max(1, ...allItems.map(b => isRecent ? (b.recentSec || 0) : (b.totalSec || 0)));
+  const maxSec = Math.max(...allItems.map(seconds));
   const rowsHtml = items.map((b, idx) => {
-    const val = isRecent ? (b.recentSec || 0) : (b.totalSec || 0);
-    const pct = val > 0 ? Math.max(4, Math.round((val / maxSec) * 100)) : 0;
+    const val = seconds(b);
+    const pct = Math.max(4, Math.round((val / maxSec) * 100));
     const coverHtml = b.hasCover && b.coverFile
       ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
       : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;

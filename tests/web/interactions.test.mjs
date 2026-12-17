@@ -370,7 +370,51 @@ test('断线重连后仍等待阅读统计，超时不给成功标记', async t 
   assert.equal(await page.evaluate(() => S.online), true);
 });
 
-test('阅读时长趋势按自然周、自然月与自然年渲染并默认高亮今日/本月', async t => {
+test('阅读排行按当前范围过滤不足一分钟的书，过滤后再编号、分页', async t => {
+  const { page } = await openBox(t);
+  await page.waitForFunction(() => !!S.readingStats && !_statsReqLock);
+  await page.setViewportSize({ width: 320, height: 740 });
+  const rows = () => page.locator('#statsRankList .rank-row').evaluateAll(list => list.map(row => row.dataset.bookId));
+  const books = [
+    { id: 'previous', recentSec: 59, totalSec: 240 },
+    { id: 'more', recentSec: 61, totalSec: 120 },
+    { id: 'minute', recentSec: 60, totalSec: 60 },
+    { id: 'short', recentSec: 59, totalSec: 59 },
+  ];
+  await page.evaluate(books => {
+    S.readingStats = { ...S.readingStats, format: 'v2', hasData: true, books };
+    renderReadingStatsCard();
+  }, books);
+  assert.deepEqual(await page.locator('#statsRichBody .stats-block-title').allTextContents(), ['阅读时长', '阅读排行']);
+  assert.equal(await page.locator('.stats-block-title svg.ic-sm').count(), 2);
+  assert.ok(await page.locator('.stats-block-head').evaluateAll(headers => headers.every(h =>
+    h.firstElementChild.getBoundingClientRect().bottom > h.lastElementChild.getBoundingClientRect().top)));
+  assert.deepEqual(await rows(), ['more', 'minute']);
+  assert.deepEqual(await page.locator('#statsRankList .rank-no').allTextContents(), ['1', '2']);
+  await page.evaluate(() => switchStatsRankMode('total', 1));
+  assert.deepEqual(await rows(), ['previous', 'more', 'minute']);
+  assert.deepEqual(await page.evaluate(() => S.readingStats.books), books);
+  await page.evaluate(books => {
+    S.readingStats = { books: [], topBooksRecent: books, topBooksTotal: books };
+    renderStatsRank(S.readingStats);
+  }, books);
+  assert.deepEqual(await rows(), ['previous', 'more', 'minute']);
+  await page.evaluate(() => switchStatsRankMode('recent', 0));
+  assert.deepEqual(await rows(), ['more', 'minute']);
+  await page.evaluate(() => {
+    S.readingStats.books = Array.from({ length: 12 }, (_, i) => ({ id: String(i), recentSec: 59 + i }));
+    renderStatsRank(S.readingStats);
+  });
+  assert.equal((await rows()).length, 10);
+  assert.equal(await page.locator('.rank-list-toggle').innerText(), '展开全部 11 本');
+  await page.evaluate(() => toggleStatsRankShowAll());
+  assert.deepEqual(await rows(), Array.from({ length: 11 }, (_, i) => String(11 - i)));
+  await page.evaluate(() => renderStatsRank({ books: [{ id: 'short', recentSec: 59 }] }));
+  assert.deepEqual(await rows(), []);
+  assert.equal(await page.locator('.rank-list-toggle').count(), 0);
+});
+
+test('阅读时长按自然周、自然月与自然年渲染并默认高亮今日/本月', async t => {
   const { page } = await openBox(t);
   await page.waitForFunction(() => !!S.readingStats);
 
@@ -1186,6 +1230,16 @@ test('升级后保留日志，长内容独立滚动，切换版本可恢复原�
     await page.setViewportSize({ width, height: 740 });
     const fits = await page.evaluate(() => {
       for (const id of ['upLatestChip', 'selfUpLatestChip']) document.getElementById(id).style.display = 'inline-flex';
+      const entries = [...document.querySelectorAll('#mgmtPane_settings .settings-row')].filter(row => row.offsetWidth);
+      const first = entries[0].querySelector('.settings-ic').getBoundingClientRect();
+      const labelX = entries[0].querySelector('.settings-label').getBoundingClientRect().left;
+      if (!entries.every(row => {
+        const icon = row.querySelector('.settings-ic');
+        const rect = icon.getBoundingClientRect();
+        return rect.width > 0 && rect.left === first.left && rect.width === first.width &&
+          getComputedStyle(icon).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+          row.querySelector('.settings-label').getBoundingClientRect().left === labelX;
+      })) return false;
       return [...document.querySelectorAll('.release-row')].every(row => {
         const r = row.getBoundingClientRect();
         const l = row.querySelector('.release-link').getBoundingClientRect();
