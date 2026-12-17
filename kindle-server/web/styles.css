@@ -1024,7 +1024,7 @@
   }
   .stats-kpi {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 12px; padding: 10px 12px; min-width: 0;
+    border-radius: 12px; padding: 10px 12px; min-width: 0; container-type: inline-size;
   }
   .stats-kpi.is-clickable {
     cursor: pointer; transition: border-color 0.18s var(--ease), transform 0.14s var(--ease);
@@ -1041,6 +1041,12 @@
   @media (max-width: 480px) {
     .stats-kpi { padding: 9px 8px; }
     .stats-kpi-v { font-size: 14.5px; letter-spacing: -0.025em; }
+  }
+  .kpi-duration.is-long { font-size: min(1em, 17.5cqi); }
+  .kpi-duration.is-longest { font-size: min(1em, 15cqi); }
+  @container (max-width: 85px) {
+    .kpi-duration .kpi-hour-prefix { display: none; }
+    .kpi-duration { font-size: min(1em, 20cqi); }
   }
   .stats-notice {
     display: flex; align-items: center; gap: 9px; padding: 11px 13px;
@@ -1065,6 +1071,19 @@
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 12px; padding: 12px 12px 10px;
   }
+  #chartPeriod:not([hidden]) {
+    display: flex; align-items: center; margin: -6px -6px 6px;
+    font-size: 13px; font-variant-numeric: tabular-nums;
+  }
+  #chartPeriodLabel { min-width: 100px; text-align: center; font-weight: 600; }
+  #chartPeriod button {
+    display: grid; place-items: center; border: 0; border-radius: 8px; background: transparent;
+    width: 34px; height: 34px; padding: 0; cursor: pointer; color: var(--ink);
+  }
+  #chartPeriod button:disabled { opacity: .3; cursor: default; }
+  #chartPeriod button:active:not(:disabled) { background: var(--pill-bg); }
+  #chartPeriod #chartCurrent { margin-left: auto; width: auto; padding: 0 7px; font-size: 12px; color: var(--info); }
+  #chartPeriod #chartCurrent:disabled { color: var(--muted); opacity: 1; }
   .chart-readout {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     font-size: 12px; color: var(--muted); margin-bottom: 10px; min-height: 18px;
@@ -1075,6 +1094,8 @@
     display: flex; align-items: flex-end; gap: 4px; height: 118px;
     padding-top: 8px;
   }
+  #chartBars { touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; }
+  #chartBars:not(.is-wide) { gap: 0; }
   .chart-bars.is-wide { gap: 8px; }
   .chart-col {
     flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column;
@@ -1089,7 +1110,6 @@
     background: var(--hm-2); transition: height 0.28s var(--ease), background-color 0.16s var(--ease), opacity 0.16s var(--ease);
   }
   .chart-bar.is-zero { background: var(--hm-0); }
-  .chart-col:hover .chart-bar:not(.is-zero),
   .chart-col.is-selected .chart-bar:not(.is-zero) { background: var(--hm-4); }
   .chart-col.is-selected .chart-bar.is-zero { background: var(--border-strong); }
   .chart-lbl {

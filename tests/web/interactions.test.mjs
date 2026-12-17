@@ -405,13 +405,103 @@ test('阅读排行按当前范围过滤不足一分钟的书，过滤后再编�
     S.readingStats.books = Array.from({ length: 12 }, (_, i) => ({ id: String(i), recentSec: 59 + i }));
     renderStatsRank(S.readingStats);
   });
-  assert.equal((await rows()).length, 10);
+  assert.deepEqual(await rows(), ['11', '10', '9', '8', '7']);
   assert.equal(await page.locator('.rank-list-toggle').innerText(), '展开全部 11 本');
   await page.evaluate(() => toggleStatsRankShowAll());
   assert.deepEqual(await rows(), Array.from({ length: 11 }, (_, i) => String(11 - i)));
   await page.evaluate(() => renderStatsRank({ books: [{ id: 'short', recentSec: 59 }] }));
   assert.deepEqual(await rows(), []);
   assert.equal(await page.locator('.rank-list-toggle').count(), 0);
+});
+
+test('阅读日均与窄屏长时长，近30天按设备日期包含首尾且不混入无日期时长', async t => {
+  const { page } = await openBox(t);
+  await page.waitForFunction(() => !!S.readingStats && !_statsReqLock);
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.evaluate(() => {
+    const daily = ['20260130', '20260131', '20260301', '20260302'].map(date => ({ date, sec: 60 }));
+    S.readingStats = {
+      ok: true, format: 'v2', hasData: true, today: '20260301', daily, totalSec: 123 * 3600 + 45 * 60,
+      books: [{ id: 'span', daily, activeDays: 4, recentSec: 180, totalSec: 360 }],
+    };
+    renderReadingStatsCard();
+    toggleRankBookDetail('span');
+  });
+  assert.equal(await page.locator('#mReadTotal').innerText(), '123时45分');
+  assert.equal(await page.locator('.stats-kpi-l:has(+ #stAvg)').innerText(), '阅读日均');
+  assert.equal(await page.locator('#statsRankSeg .active').innerText(), '近30天');
+  assert.equal(await page.locator('.rank-sub').innerText(), '读过 2 天');
+  assert.equal(await page.locator('.rank-dur').innerText(), '2 分钟');
+  assert.match(await page.locator('.rank-detail-head').innerText(), /共读 2 天/);
+  assert.deepEqual(await page.locator('.rank-day-date').allTextContents(), ['今日', '01-31 周六']);
+  assert.equal(await page.locator('.rank-detail .chart-book-more').count(), 0);
+  await page.evaluate(() => switchStatsRankMode('total', 1));
+  assert.equal(await page.locator('.rank-day-date').count(), 4);
+  assert.match(await page.locator('.rank-detail .chart-book-more').innerText(), /无日期历史时长.*2 分钟/s);
+  for (const width of [320, 360, 390, 480]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await page.locator('#mReadTotal').evaluate(el => [123, 999, 1234, 10000].every(h => {
+      el.innerHTML = fmtKpiReadingTimeHtml(h * 3600 + 59 * 60);
+      return el.scrollWidth <= el.clientWidth;
+    })), 'duration fits ' + width);
+  }
+});
+
+test('历史周月年本地切换，闰月滑动和悬停同步选中柱、日期与书目', async t => {
+  const { page, state } = await openBox(t);
+  await page.waitForFunction(() => !!S.readingStats && !_statsReqLock);
+  await page.evaluate(() => {
+    const daily = ['20231231', '20240210', '20240229', '20240304'].map(date => ({ date, sec: 600 }));
+    S.readingStats = {
+      ok: true, format: 'v2', hasData: true, today: '20240304', daily, totalSec: 2400,
+      books: daily.map(day => ({ name: day.date, id: day.date, daily: [day], totalSec: day.sec })),
+    };
+    renderReadingStatsCard();
+  });
+  const calls = () => state.calls.filter(p => p === '/api/reading-stats').length;
+  const before = calls();
+  const next = page.locator('#chartNext'), prev = page.locator('#chartPrev');
+  const bars = page.locator('#chartBars');
+  const check = async (index, date) => {
+    assert.equal(await bars.locator('.is-selected').getAttribute('data-idx'), String(index));
+    assert.equal(await page.locator('#chartBooks .chart-book-name').innerText(), date);
+    assert.ok((await page.locator('#chartReadout').innerText()).replaceAll('-', '').startsWith(date));
+  };
+  assert.ok(await next.isDisabled());
+  await prev.click();
+  await check(3, '20240229');
+  await next.click();
+  await check(0, '20240304');
+  await page.locator('#statsChartSeg button').nth(1).click();
+  await prev.click();
+  assert.equal(await bars.locator('.chart-col').count(), 29);
+  await check(28, '20240229');
+  await bars.locator('[data-idx="9"]').hover();
+  await check(9, '20240210');
+  await page.mouse.move(1, 1);
+  await check(28, '20240229');
+
+  const cdp = await page.context().newCDPSession(page);
+  const box = await bars.boundingBox();
+  const touch = (type, day) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: day ? [{
+    x: box.x + box.width * (day - 0.5) / 29, y: box.y + box.height / 2,
+  }] : [] });
+  await touch('touchStart', 29);
+  await touch('touchMove', 10);
+  await check(9, '20240210');
+  await touch('touchEnd');
+  await check(9, '20240210');
+  assert.equal(await page.evaluate(() => S.chartSelectedIdx), 9);
+  await page.locator('#chartCurrent').click();
+  await check(3, '20240304');
+  assert.ok(await next.isDisabled());
+  await page.locator('#statsChartSeg button').nth(2).click();
+  await prev.click();
+  assert.ok(await prev.isDisabled());
+  assert.match(await page.locator('#chartReadout').innerText(), /2023年12月/);
+  await page.locator('#statsChartSeg button').nth(3).click();
+  assert.ok(await page.locator('#chartPeriod').isHidden());
+  assert.equal(calls(), before);
 });
 
 test('阅读时长按自然周、自然月与自然年渲染并默认高亮今日/本月', async t => {

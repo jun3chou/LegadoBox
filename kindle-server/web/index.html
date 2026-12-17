@@ -394,7 +394,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="stats-kpi-v" id="mReadTotal">-</div>
             </div>
             <div class="stats-kpi">
-              <div class="stats-kpi-l">日均阅读</div>
+              <div class="stats-kpi-l" title="按有阅读记录的天数计算">阅读日均</div>
               <div class="stats-kpi-v" id="stAvg">-</div>
             </div>
             <div class="stats-kpi">
@@ -476,8 +476,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </div>
               </div>
               <div class="chart-panel">
+                <div id="chartPeriod" hidden>
+                  <button type="button" id="chartPrev" onclick="moveChartPeriod(-1)"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+                  <strong id="chartPeriodLabel"></strong>
+                  <button type="button" id="chartNext" onclick="moveChartPeriod(1)"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></button>
+                  <button type="button" id="chartCurrent" onclick="moveChartPeriod(0)"></button>
+                </div>
                 <div class="chart-readout" id="chartReadout"><span>&nbsp;</span></div>
-                <div class="chart-bars" id="chartBars" onmouseleave="restoreStatsBarReadout()">
+                <div class="chart-bars" id="chartBars" role="slider" tabindex="0" aria-label="选择阅读时段" aria-valuemin="0" aria-valuenow="0">
                   <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:26%"></div></div><div class="chart-lbl">&nbsp;</div></div>
                   <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:40%"></div></div><div class="chart-lbl">&nbsp;</div></div>
                   <div class="chart-col"><div class="chart-bar-wrap"><div class="chart-bar is-zero" style="height:30%"></div></div><div class="chart-lbl">&nbsp;</div></div>
@@ -495,7 +501,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 <span class="stats-block-title"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v5a6 6 0 0 1-12 0zM6 5H2v2a5 5 0 0 0 5 5m11-7h4v2a5 5 0 0 1-5 5m-5 2v4m-4 3h8m-6 0 2-3 2 3"/></svg>阅读排行</span>
                 <div class="seg seg-2" id="statsRankSeg">
                   <div class="seg-ind" id="statsRankInd"></div>
-                  <button type="button" class="active" onclick="switchStatsRankMode('recent', 0)">近期</button>
+                  <button type="button" class="active" onclick="switchStatsRankMode('recent', 0)">近30天</button>
                   <button type="button" onclick="switchStatsRankMode('total', 1)">全部</button>
                 </div>
               </div>

@@ -72,6 +72,7 @@ const S = {
   readingImportStatus: null,
   readingImportSig: '',
   statsChartMode: 'week',
+  chartPeriodStart: '',
   statsRankMode: 'recent',
   chartSelectedIdx: -1,
   statsExpandedBookId: null,
@@ -500,8 +501,12 @@ function fmtKpiReadingTimeHtml(sec) {
   const totalMin = Math.floor(sec / 60);
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
-  if (h >= 1000) return m > 0 ? `${h}<span class="kpi-u">时</span>${m}<span class="kpi-u">分</span>` : `${h}<span class="kpi-u">小时</span>`;
-  if (h > 0) return m > 0 ? `${h}<span class="kpi-u">小时</span>${m}<span class="kpi-u">分</span>` : `${h}<span class="kpi-u">小时</span>`;
+  if (h && m) {
+    const size = h >= 10000 ? ' is-longest' : h >= 1000 ? ' is-long' : '';
+    const prefix = h < 1000 ? '<span class="kpi-hour-prefix">小</span>' : '';
+    return `<span class="kpi-duration${size}">${h}<span class="kpi-u">${prefix}时</span>${m}<span class="kpi-u">分</span></span>`;
+  }
+  if (h) return `${h}<span class="kpi-u">小时</span>`;
   return `${m}<span class="kpi-u">分钟</span>`;
 }
 function esc(s) {
@@ -2911,166 +2916,157 @@ function renderReadingStatsCard() {
 
 function switchStatsChartMode(mode, idx) {
   S.statsChartMode = mode;
+  S.chartPeriodStart = '';
   S.chartSelectedIdx = -1;
   document.getElementById('statsChartInd').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#statsChartSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
   if (S.readingStats) renderStatsBarChart(S.readingStats);
 }
 
-function computeBucketBooks(books, matchKey, exact) {
-  const byName = new Map();
-  if (!Array.isArray(books) || !matchKey) return [];
-  for (const bk of books) {
-    const daily = bk && bk.daily;
-    if (!Array.isArray(daily) || !daily.length) continue;
-    let sec = 0;
-    for (const it of daily) {
-      const dt = it && it.date ? String(it.date) : '';
-      if (!dt) continue;
-      if (exact ? dt === matchKey : dt.startsWith(matchKey)) {
-        sec += it.sec || 0;
-      }
-    }
-    if (sec <= 0) continue;
-    const dispName = String(bk.name || bk.id || '').trim();
-    const key = dispName || String(bk.id || '');
-    const prev = byName.get(key);
-    if (prev) {
-      prev.sec += sec;
-      prev.totalSec += (bk.totalSec || 0);
-    } else {
-      byName.set(key, {
-        id: bk.id,
-        name: dispName || bk.id,
-        sec,
-        totalSec: bk.totalSec || 0
-      });
-    }
-  }
-  const out = Array.from(byName.values());
-  out.sort((a, b) => (b.sec - a.sec) || (b.totalSec - a.totalSec));
-  return out;
+// Use the device's calendar day and local calendar arithmetic, including at DST boundaries.
+function chartStart(date, mode, offset = 0) {
+  const year = date.getFullYear(), month = date.getMonth();
+  if (mode === 'year') return new Date(year + offset, 0, 1);
+  if (mode === 'month') return new Date(year, month + offset, 1);
+  return new Date(year, month, date.getDate() - (date.getDay() + 6) % 7 + offset * 7);
 }
 
-function buildChartBuckets(d, mode) {
-  const dailyMap = {};
-  (d.daily || []).forEach(it => { dailyMap[it.date] = it.sec || 0; });
-  const todayStr = d.today || fmtYmdDate(new Date());
-  const today = parseYmdLocal(todayStr) || new Date();
-  const allBooks = (d.books && d.books.length) ? d.books : (d.topBooksTotal || []);
-  const buckets = [];
+function moveChartPeriod(offset) {
+  const d = S.readingStats;
+  if (!d || S.statsChartMode === 'total') return;
+  const start = parseYmdLocal(S.chartPeriodStart || d.today) || new Date();
+  S.chartPeriodStart = offset ? fmtYmdDate(chartStart(start, S.statsChartMode, offset)) : '';
+  S.chartSelectedIdx = -1;
+  renderStatsBarChart(d);
+}
 
+function renderChartPeriod(d, mode) {
+  const controls = document.getElementById('chartPeriod');
+  controls.hidden = mode === 'total';
+  if (controls.hidden) return;
+  const today = parseYmdLocal(d.today) || new Date();
+  const current = fmtYmdDate(chartStart(today, mode));
+  const firstDay = (d.daily || []).reduce((first, day) =>
+    day.sec > 0 && day.date < first ? day.date : first, fmtYmdDate(today));
+  const first = fmtYmdDate(chartStart(parseYmdLocal(firstDay) || today, mode));
+  const requested = S.chartPeriodStart || current;
+  const key = requested < first ? first : requested > current ? current : requested;
+  const start = parseYmdLocal(key);
+  const isCurrent = key === current;
+  S.chartPeriodStart = isCurrent ? '' : key;
+  const unit = { week: '周', month: '月', year: '年' }[mode];
+  const prev = document.getElementById('chartPrev');
+  const next = document.getElementById('chartNext');
+  const reset = document.getElementById('chartCurrent');
+  prev.disabled = key === first;
+  next.disabled = reset.disabled = isCurrent;
+  prev.setAttribute('aria-label', '上一' + unit);
+  next.setAttribute('aria-label', '下一' + unit);
+  reset.textContent = (isCurrent ? '本' : '回本') + unit;
+  let label = start.getFullYear() + ' 年';
   if (mode === 'week') {
-    const wd = today.getDay() === 0 ? 7 : today.getDay();
-    const weekStart = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (wd - 1));
-    const weekLabels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-    for (let i = 0; i < 7; i++) {
-      const dt = new Date(weekStart.getFullYear(), weekStart.getMonth(), weekStart.getDate() + i);
-      const ymd = fmtYmdDate(dt);
-      const isToday = ymd === todayStr;
-      const isFuture = ymd > todayStr;
-      buckets.push({
-        label: weekLabels[i],
-        title: isToday ? `${fmtYmdHuman(ymd)}（今日）` : fmtYmdHuman(ymd),
-        sec: isFuture ? 0 : (dailyMap[ymd] || 0),
-        books: isFuture ? [] : computeBucketBooks(allBooks, ymd, true),
-        isCurrent: isToday
-      });
+    const end = new Date(start);
+    end.setDate(start.getDate() + 6);
+    const md = date => (date.getMonth() + 1) + '.' + String(date.getDate()).padStart(2, '0');
+    label = md(start) + ' – ' + md(end);
+  } else if (mode === 'month') label += ' ' + (start.getMonth() + 1) + ' 月';
+  document.getElementById('chartPeriodLabel').textContent = label;
+  return start;
+}
+
+// Group the visible period once. Scrubbing then only needs to display an existing bucket.
+function fillChartBooks(buckets, books, today) {
+  const groups = new Map(buckets.map(b => [b.key, new Map()]));
+  const length = buckets[0].key.length;
+  for (const book of books) {
+    const name = String(book.name || book.id || '').trim();
+    const sums = new Map();
+    for (const day of book.daily || []) {
+      if (!day?.date || day.date > today || !(day.sec > 0)) continue;
+      const key = day.date.slice(0, length);
+      if (groups.has(key)) sums.set(key, (sums.get(key) || 0) + day.sec);
     }
-  } else if (mode === 'month') {
-    const year = today.getFullYear();
-    const month = today.getMonth();
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-    for (let day = 1; day <= daysInMonth; day++) {
-      const dt = new Date(year, month, day);
-      const ymd = fmtYmdDate(dt);
-      const isToday = ymd === todayStr;
-      const isFuture = ymd > todayStr;
-      const showLbl = day === 1 || day === daysInMonth || (day % 5 === 0 && daysInMonth - day >= 3);
-      buckets.push({
-        label: showLbl ? `${month + 1}/${day}` : '',
-        title: isToday ? `${fmtYmdHuman(ymd)}（今日）` : fmtYmdHuman(ymd),
-        sec: isFuture ? 0 : (dailyMap[ymd] || 0),
-        books: isFuture ? [] : computeBucketBooks(allBooks, ymd, true),
-        isCurrent: isToday
-      });
-    }
-  } else if (mode === 'year') {
-    const curYear = today.getFullYear();
-    const curMonth = today.getMonth();
-    const monthTotals = {};
-    (d.daily || []).forEach(it => {
-      if (it.date && it.date.length >= 6 && it.date <= todayStr) {
-        const ym = it.date.slice(0, 6);
-        monthTotals[ym] = (monthTotals[ym] || 0) + (it.sec || 0);
-      }
-    });
-    for (let m = 0; m < 12; m++) {
-      const ym = `${curYear}${String(m + 1).padStart(2, '0')}`;
-      const isCurMonth = m === curMonth;
-      const isFuture = m > curMonth;
-      buckets.push({
-        label: `${m + 1}月`,
-        title: isCurMonth ? `${curYear}年${m + 1}月（本月）` : `${curYear}年${m + 1}月`,
-        sec: isFuture ? 0 : (monthTotals[ym] || 0),
-        books: isFuture ? [] : computeBucketBooks(allBooks, ym, false),
-        isCurrent: isCurMonth
-      });
-    }
-  } else {
-    const ys = (d.years || []).slice(-10);
-    const curYearKey = String(today.getFullYear());
-    if (!ys.length) {
-      buckets.push({
-        label: curYearKey,
-        title: `${curYearKey}年`,
-        sec: d.totalSec || 0,
-        books: computeBucketBooks(allBooks, curYearKey, false),
-        isCurrent: true
-      });
-    } else {
-      ys.forEach(y => {
-        const yrKey = String(y.year);
-        buckets.push({
-          label: yrKey,
-          title: `${y.year}年`,
-          sec: y.sec || 0,
-          books: computeBucketBooks(allBooks, yrKey, false),
-          isCurrent: yrKey === curYearKey
-        });
-      });
+    for (const [key, sec] of sums) {
+      const group = groups.get(key);
+      const row = group.get(name) || { name, sec: 0, totalSec: 0 };
+      row.sec += sec;
+      row.totalSec += book.totalSec || 0;
+      group.set(name, row);
     }
   }
+  for (const b of buckets) {
+    b.books = [...groups.get(b.key).values()].sort((a, b) => b.sec - a.sec || b.totalSec - a.totalSec);
+  }
+}
+
+function buildChartBuckets(d, mode, start) {
+  const today = d.today || fmtYmdDate(new Date());
+  const buckets = [];
+  if (mode === 'total') {
+    const years = (d.years || []).slice(-10);
+    if (!years.length) years.push({ year: today.slice(0, 4), sec: d.totalSec || 0 });
+    for (const y of years) {
+      const key = String(y.year);
+      buckets.push({ key, label: key, title: key + '年', sec: y.sec, isCurrent: key === today.slice(0, 4) });
+    }
+  } else {
+    const year = start.getFullYear(), month = start.getMonth();
+    const byMonth = mode === 'year';
+    const count = byMonth ? 12 : mode === 'week' ? 7 : new Date(year, month + 1, 0).getDate();
+    const length = byMonth ? 6 : 8;
+    const totals = new Map();
+    for (const day of d.daily || []) {
+      if (!day.date || day.date > today) continue;
+      const key = day.date.slice(0, length);
+      totals.set(key, (totals.get(key) || 0) + day.sec);
+    }
+    for (let i = 0; i < count; i++) {
+      const n = i + 1;
+      const date = byMonth ? new Date(year, i, 1) : new Date(year, month, start.getDate() + i);
+      const key = fmtYmdDate(date).slice(0, length);
+      const isCurrent = key === today.slice(0, length);
+      let label;
+      if (byMonth) label = n + '月';
+      else if (mode === 'week') label = '周' + '一二三四五六日'[i];
+      else label = n === 1 || n === count || (n % 5 === 0 && count - n >= 3) ? (month + 1) + '/' + n : '';
+      const title = byMonth ? year + '年' + label : fmtYmdHuman(key);
+      buckets.push({ key, label, title: title + (isCurrent ? (byMonth ? '（本月）' : '（今日）') : ''),
+        sec: totals.get(key) || 0, isCurrent });
+    }
+  }
+  fillChartBooks(buckets, d.books?.length ? d.books : d.topBooksTotal || [], today);
   return buckets;
 }
 
 function defaultStatsBarIdx(buckets) {
   if (!buckets || !buckets.length) return -1;
   const curIdx = buckets.findIndex(b => b.isCurrent);
-  return curIdx >= 0 ? curIdx : buckets.length - 1;
+  if (curIdx >= 0) return curIdx;
+  for (let i = buckets.length - 1; i >= 0; i--) if (buckets[i].sec > 0) return i;
+  return buckets.length - 1;
 }
 
 let _lastChartBuckets = [];
 function renderStatsBarChart(d) {
-  const buckets = buildChartBuckets(d, S.statsChartMode);
+  const start = renderChartPeriod(d, S.statsChartMode);
+  const buckets = buildChartBuckets(d, S.statsChartMode, start);
   _lastChartBuckets = buckets;
   const maxSec = Math.max(1, ...buckets.map(b => b.sec));
   const barsEl = document.getElementById('chartBars');
   barsEl.classList.toggle('is-wide', buckets.length <= 12);
+  barsEl.setAttribute('aria-valuemax', buckets.length - 1);
 
-  const defIdx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < buckets.length ? S.chartSelectedIdx : defaultStatsBarIdx(buckets);
+  if (S.chartSelectedIdx >= buckets.length) S.chartSelectedIdx = -1;
   barsEl.innerHTML = buckets.map((b, i) => {
     const pct = b.sec > 0 ? Math.max(6, Math.round((b.sec / maxSec) * 100)) : 3;
     const zeroCls = b.sec > 0 ? '' : ' is-zero';
-    const selCls = i === defIdx ? ' is-selected' : '';
-    return `<div class="chart-col${selCls}" data-idx="${i}" title="${esc(b.title)} · ${fmtReadingTime(b.sec)}" onmouseenter="previewStatsBar(${i})" onclick="selectStatsBar(${i})">
+    return `<div class="chart-col" data-idx="${i}" title="${esc(b.title)} · ${fmtReadingTime(b.sec)}">
       <div class="chart-bar-wrap"><div class="chart-bar${zeroCls}" style="height:${pct}%"></div></div>
       <div class="chart-lbl">${esc(b.label)}</div>
     </div>`;
   }).join('');
 
-  updateChartReadout(defIdx);
-  renderChartBooks(defIdx);
+  restoreStatsBarReadout();
 }
 
 function updateChartReadout(idx) {
@@ -3117,25 +3113,73 @@ function renderChartBooks(idx) {
 }
 
 function previewStatsBar(idx) {
-  updateChartReadout(idx);
-}
-
-function restoreStatsBarReadout() {
-  if (!_lastChartBuckets.length) return;
-  const idx = S.chartSelectedIdx >= 0 && S.chartSelectedIdx < _lastChartBuckets.length
-    ? S.chartSelectedIdx
-    : defaultStatsBarIdx(_lastChartBuckets);
-  updateChartReadout(idx);
-}
-
-function selectStatsBar(idx) {
-  S.chartSelectedIdx = idx;
-  document.querySelectorAll('#chartBars .chart-col.is-selected').forEach(el => el.classList.remove('is-selected'));
-  const target = document.querySelector(`#chartBars .chart-col[data-idx="${idx}"]`);
-  if (target) target.classList.add('is-selected');
+  const bars = document.getElementById('chartBars');
+  const col = bars.children[idx];
+  const b = _lastChartBuckets[idx];
+  if (!b || !col || col.classList.contains('is-selected')) return;
+  bars.querySelector('.is-selected')?.classList.remove('is-selected');
+  col.classList.add('is-selected');
+  bars.setAttribute('aria-valuenow', idx);
+  bars.setAttribute('aria-valuetext', b.title + '，' + fmtReadingTime(b.sec));
   updateChartReadout(idx);
   renderChartBooks(idx);
 }
+
+function restoreStatsBarReadout() {
+  previewStatsBar(S.chartSelectedIdx < 0 ? defaultStatsBarIdx(_lastChartBuckets) : S.chartSelectedIdx);
+}
+
+function selectStatsBar(idx) {
+  if (!_lastChartBuckets[idx]) return;
+  S.chartSelectedIdx = idx;
+  previewStatsBar(idx);
+}
+
+(function bindChartSelection(bars) {
+  let drag;
+  function indexAt(x) {
+    const rect = bars.getBoundingClientRect();
+    const count = _lastChartBuckets.length;
+    return Math.max(0, Math.min(count - 1, Math.floor((x - rect.left) * count / rect.width)));
+  }
+  bars.onpointerdown = e => {
+    if (!e.isPrimary || e.button !== 0 || !_lastChartBuckets.length) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moving: false };
+    bars.setPointerCapture(e.pointerId);
+  };
+  bars.onpointermove = e => {
+    if (!drag) {
+      if (e.pointerType === 'mouse' && !e.buttons) previewStatsBar(indexAt(e.clientX));
+      return;
+    }
+    if (drag.id !== e.pointerId) return;
+    if (!drag.moving) {
+      const dx = Math.abs(e.clientX - drag.x);
+      if (dx < 4 || dx < Math.abs(e.clientY - drag.y)) return;
+      drag.moving = true;
+    }
+    previewStatsBar(indexAt(e.clientX));
+  };
+  bars.onpointerup = e => {
+    if (drag?.id !== e.pointerId) return;
+    if (drag.moving || Math.abs(e.clientY - drag.y) < 8) selectStatsBar(indexAt(e.clientX));
+    drag = null;
+  };
+  bars.onpointercancel = bars.onlostpointercapture = e => {
+    if (drag?.id !== e.pointerId) return;
+    drag = null;
+    restoreStatsBarReadout();
+  };
+  bars.onpointerleave = () => { if (!drag) restoreStatsBarReadout(); };
+  bars.onkeydown = e => {
+    const current = Number(bars.getAttribute('aria-valuenow'));
+    const last = _lastChartBuckets.length - 1;
+    const idx = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: last }[e.key];
+    if (idx == null) return;
+    e.preventDefault();
+    selectStatsBar(Math.max(0, Math.min(last, idx)));
+  };
+})(document.getElementById('chartBars'));
 
 function fmtRankDayLabel(ymd, todayStr) {
   if (!ymd || ymd.length !== 8) return '-';
@@ -3181,33 +3225,47 @@ function toggleStatsRankShowAll() {
 function switchStatsRankMode(mode, idx) {
   S.statsRankMode = mode;
   S.statsRankShowAll = false;
+  S.statsExpandedBookShowAll = false;
   document.getElementById('statsRankInd').style.transform = `translateX(${idx * 100}%)`;
   document.querySelectorAll('#statsRankSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
   if (S.readingStats) renderStatsRank(S.readingStats);
 }
 
+const rankPreviewSize = 5;
 function renderStatsRank(d) {
   const listEl = document.getElementById('statsRankList');
   if (!listEl) return;
   const isRecent = S.statsRankMode === 'recent';
+  const todayStr = d.today || fmtYmdDate(new Date());
+  const cutoff = parseYmdLocal(todayStr) || new Date();
+  cutoff.setDate(cutoff.getDate() - 29);
+  const firstDay = fmtYmdDate(cutoff);
+  const inScope = day => day && day.sec > 0 && (!isRecent || (day.date >= firstDay && day.date <= todayStr));
   const seconds = b => isRecent ? b.recentSec : b.totalSec;
   const hasBooks = Array.isArray(d.books) && d.books.length > 0;
   const source = hasBooks ? d.books : (isRecent ? d.topBooksRecent : d.topBooksTotal);
-  const allItems = (source || []).filter(b => seconds(b) >= 60);
+  // The server's recent sum has a lower bound only. Ignore future entries after clock corrections.
+  const allItems = [];
+  for (let book of source || []) {
+    if (isRecent && book.daily?.length && book.daily.at(-1).date > todayStr) {
+      const recentSec = book.daily.reduce((sum, day) => sum + (inScope(day) ? day.sec : 0), 0);
+      book = { ...book, recentSec };
+    }
+    if (seconds(book) >= 60) allItems.push(book);
+  }
   if (isRecent && hasBooks) {
     allItems.sort((a, b) => seconds(b) - seconds(a) || String(b.lastDate || '').localeCompare(String(a.lastDate || '')));
   }
-  const items = S.statsRankShowAll ? allItems : allItems.slice(0, 10);
+  const items = S.statsRankShowAll ? allItems : allItems.slice(0, rankPreviewSize);
   if (S.statsExpandedBookId && !items.some(it => it.id === S.statsExpandedBookId)) {
     S.statsExpandedBookId = null;
     S.statsExpandedBookShowAll = false;
   }
   if (!items.length) {
-    const scope = isRecent ? '近期' : '';
+    const scope = isRecent ? '近30天' : '';
     listEl.innerHTML = `<div class="stats-notice">${scope}暂无阅读满 1 分钟的书籍</div>`;
     return;
   }
-  const todayStr = d.today || fmtYmdDate(new Date());
   const maxSec = Math.max(...allItems.map(seconds));
   const rowsHtml = items.map((b, idx) => {
     const val = seconds(b);
@@ -3215,15 +3273,15 @@ function renderStatsRank(d) {
     const coverHtml = b.hasCover && b.coverFile
       ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="${esc(b.name)}">`
       : `<span>${esc((b.name || '书').slice(0, 2))}</span>`;
-    const subText = b.author || (b.activeDays > 0 ? `读过 ${b.activeDays} 天` : '');
-    const subHtml = subText ? `<div class="rank-sub">${esc(subText)}</div>` : '';
     const expanded = S.statsExpandedBookId === b.id;
+    const days = (expanded || (isRecent && !b.author)) && Array.isArray(b.daily) ? b.daily.filter(inScope) : [];
+    const activeDays = isRecent ? days.length : b.activeDays;
+    const subText = b.author || (activeDays > 0 ? `读过 ${activeDays} 天` : '');
+    const subHtml = subText ? `<div class="rank-sub">${esc(subText)}</div>` : '';
 
     let detailHtml = '';
     if (expanded) {
-      const days = Array.isArray(b.daily)
-        ? [...b.daily].filter(it => it && (it.sec || 0) > 0).sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')))
-        : [];
+      days.sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')));
       const dailySum = days.reduce((acc, it) => acc + (it.sec || 0), 0);
       const extraSec = isRecent ? 0 : Math.max(0, (b.totalSec || 0) - dailySum);
       const todayEntry = days.find(it => it.date === todayStr);
@@ -3284,7 +3342,7 @@ function renderStatsRank(d) {
       ${detailHtml}
     </div>`;
   }).join('');
-  const listToggleHtml = allItems.length > 10
+  const listToggleHtml = allItems.length > rankPreviewSize
     ? `<button type="button" class="rank-list-toggle" onclick="toggleStatsRankShowAll()">${S.statsRankShowAll ? '收起排行' : `展开全部 ${allItems.length} 本`}</button>`
     : '';
   listEl.innerHTML = rowsHtml + listToggleHtml;
