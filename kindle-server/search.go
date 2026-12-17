@@ -58,16 +58,18 @@ type SearchBookItem struct {
 }
 
 type SearchBatchStats struct {
-	Total              int  `json:"total"`
-	Successful         int  `json:"successful"`
-	Failed             int  `json:"failed"`
-	Unfinished         int  `json:"unfinished"`
-	Truncated          bool `json:"truncated"`
-	WebViewRequired    int  `json:"webViewRequired"`
-	JSTimedOut         int  `json:"jsTimedOut"`
-	LoginRequired      int  `json:"loginRequired"`
-	OversizedResponses int  `json:"oversizedResponses"`
-	RateLimited        int  `json:"rateLimited"`
+	Total                int  `json:"total"`
+	Successful           int  `json:"successful"`
+	Failed               int  `json:"failed"`
+	Unfinished           int  `json:"unfinished"`
+	Truncated            bool `json:"truncated"`
+	WebViewRequired      int  `json:"webViewRequired"`
+	JSTimedOut           int  `json:"jsTimedOut"`
+	LoginRequired        int  `json:"loginRequired"`
+	OversizedResponses   int  `json:"oversizedResponses"`
+	RateLimited          int  `json:"rateLimited"`
+	VerificationRequired int  `json:"verificationRequired"`
+	LoginCheckFailed     int  `json:"loginCheckFailed"`
 }
 
 type SearchTocChapter struct {
@@ -203,6 +205,48 @@ func humanizeWorkerError(raw string) *workerOpError {
 			Status: http.StatusBadRequest,
 			Code:   "invalid_query",
 			Msg:    "请输入有效的搜索关键词",
+			Detail: msg,
+		}
+	case strings.Contains(low, "dictionary_syn_missing"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "dictionary_syn_missing",
+			Msg:    "请放入同名 .syn 别名文件后重试",
+			Detail: msg,
+		}
+	case strings.Contains(low, "dictionary_syn_invalid"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "dictionary_syn_invalid",
+			Msg:    ".syn 别名文件损坏或与词典不匹配",
+			Detail: msg,
+		}
+	case strings.Contains(low, "dictionary_entry_limit"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "dictionary_entry_limit",
+			Msg:    "词条和别名合计不能超过 50 万条",
+			Detail: msg,
+		}
+	case strings.Contains(low, "dictionary_integrity"):
+		return &workerOpError{
+			Status: http.StatusBadRequest,
+			Code:   "dictionary_integrity",
+			Msg:    "词典索引校验失败，请重新导入",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_login_check_failed"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_login_check_failed",
+			Msg:    "书源登录检查失败",
+			Detail: msg,
+		}
+	case strings.Contains(low, "source_verification_required"):
+		return &workerOpError{
+			Status: http.StatusBadGateway,
+			Code:   "source_verification_required",
+			Msg:    "书源需要验证码",
 			Detail: msg,
 		}
 	case strings.Contains(low, "missing dictionary"):
@@ -499,6 +543,18 @@ func humanizeWorkerEnvelopeError(env workerEnvelope) *workerOpError {
 
 	var wErr *workerOpError
 	switch code {
+	case "DICTIONARY_SYN_MISSING":
+		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_syn_missing", Msg: "请放入同名 .syn 别名文件后重试"}
+	case "DICTIONARY_SYN_INVALID":
+		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_syn_invalid", Msg: ".syn 别名文件损坏或与词典不匹配"}
+	case "DICTIONARY_ENTRY_LIMIT":
+		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_entry_limit", Msg: "词条和别名合计不能超过 50 万条"}
+	case "DICTIONARY_INTEGRITY":
+		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_integrity", Msg: "词典索引校验失败，请重新导入"}
+	case "SOURCE_LOGIN_CHECK_FAILED":
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "source_login_check_failed", Msg: "书源登录检查失败"}
+	case "SOURCE_VERIFICATION_REQUIRED":
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "source_verification_required", Msg: "书源需要验证码"}
 	case "WEBDAV_AUTH_FAILED":
 		wErr = &workerOpError{Status: http.StatusUnauthorized, Code: "webdav_auth_failed", Msg: "WebDAV 账号或密码验证失败" + httpTag}
 	case "WEBDAV_FORBIDDEN":
@@ -771,19 +827,21 @@ func normalizeRawSearchBook(root string, r rawWorkerSearchBook, fallbackSource s
 
 func parseWorkerSearchBatch(root string, raw json.RawMessage, fallbackSource string, sourceOffset int) ([]SearchBookItem, SearchBatchStats, int, bool, error) {
 	var res struct {
-		Books              []rawWorkerSearchBook `json:"books"`
-		Items              []rawWorkerSearchBook `json:"items"`
-		Total              int                   `json:"total"`
-		Successful         int                   `json:"successful"`
-		Failed             int                   `json:"failed"`
-		Unfinished         int                   `json:"unfinished"`
-		Truncated          bool                  `json:"truncated"`
-		WebViewRequired    int                   `json:"webViewRequired"`
-		JSTimedOut         int                   `json:"jsTimedOut"`
-		LoginRequired      int                   `json:"loginRequired"`
-		OversizedResponses int                   `json:"oversizedResponses"`
-		RateLimited        int                   `json:"rateLimited"`
-		NextSourceOffset   int                   `json:"nextSourceOffset"`
+		Books                []rawWorkerSearchBook `json:"books"`
+		Items                []rawWorkerSearchBook `json:"items"`
+		Total                int                   `json:"total"`
+		Successful           int                   `json:"successful"`
+		Failed               int                   `json:"failed"`
+		Unfinished           int                   `json:"unfinished"`
+		Truncated            bool                  `json:"truncated"`
+		WebViewRequired      int                   `json:"webViewRequired"`
+		JSTimedOut           int                   `json:"jsTimedOut"`
+		LoginRequired        int                   `json:"loginRequired"`
+		OversizedResponses   int                   `json:"oversizedResponses"`
+		RateLimited          int                   `json:"rateLimited"`
+		VerificationRequired int                   `json:"verificationRequired"`
+		LoginCheckFailed     int                   `json:"loginCheckFailed"`
+		NextSourceOffset     int                   `json:"nextSourceOffset"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, SearchBatchStats{}, 0, false, fmt.Errorf("解析搜索结果失败: %w", err)
@@ -804,16 +862,18 @@ func parseWorkerSearchBatch(root string, raw json.RawMessage, fallbackSource str
 	}
 
 	stats := SearchBatchStats{
-		Total:              res.Total,
-		Successful:         res.Successful,
-		Failed:             res.Failed,
-		Unfinished:         res.Unfinished,
-		Truncated:          res.Truncated,
-		WebViewRequired:    res.WebViewRequired,
-		JSTimedOut:         res.JSTimedOut,
-		LoginRequired:      res.LoginRequired,
-		OversizedResponses: res.OversizedResponses,
-		RateLimited:        res.RateLimited,
+		Total:                res.Total,
+		Successful:           res.Successful,
+		Failed:               res.Failed,
+		Unfinished:           res.Unfinished,
+		Truncated:            res.Truncated,
+		WebViewRequired:      res.WebViewRequired,
+		JSTimedOut:           res.JSTimedOut,
+		LoginRequired:        res.LoginRequired,
+		OversizedResponses:   res.OversizedResponses,
+		RateLimited:          res.RateLimited,
+		VerificationRequired: res.VerificationRequired,
+		LoginCheckFailed:     res.LoginCheckFailed,
 	}
 
 	nextOffset := res.NextSourceOffset
@@ -1103,10 +1163,12 @@ func (a *App) handleBookSearchToc(w http.ResponseWriter, r *http.Request) {
 	a.touchActivity()
 
 	var req struct {
-		Source  string `json:"source"`
-		TocURL  string `json:"tocUrl"`
-		BookURL string `json:"bookUrl"`
-		Refresh bool   `json:"refresh"`
+		Source     string `json:"source"`
+		TocURL     string `json:"tocUrl"`
+		BookURL    string `json:"bookUrl"`
+		BookName   string `json:"bookName"`
+		BookAuthor string `json:"bookAuthor"`
+		Refresh    bool   `json:"refresh"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -1146,6 +1208,12 @@ func (a *App) handleBookSearchToc(w http.ResponseWriter, r *http.Request) {
 		"source":   source,
 		"url":      tocURL,
 		"book_url": bookURL,
+	}
+	if bn := strings.TrimSpace(req.BookName); bn != "" {
+		workerReq["book_name"] = bn
+	}
+	if ba := strings.TrimSpace(req.BookAuthor); ba != "" {
+		workerReq["book_author"] = ba
 	}
 	if req.Refresh {
 		workerReq["refresh"] = true

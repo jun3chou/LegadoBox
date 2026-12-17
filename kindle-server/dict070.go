@@ -451,12 +451,52 @@ func (a *App) handleDictionaryNative(w http.ResponseWriter, r *http.Request) {
 
 func isAllowedNativeDictUpload(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
-	for _, ext := range []string{".ifo", ".idx", ".dict", ".dz", ".tsv", ".tab", ".txt", ".u8", ".zip", ".gz"} {
+	for _, ext := range []string{".ifo", ".idx", ".dict", ".dz", ".syn", ".tsv", ".tab", ".txt", ".u8", ".zip", ".gz"} {
 		if strings.HasSuffix(low, ext) {
 			return true
 		}
 	}
 	return false
+}
+
+func isStarDictSidecarOnly(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	for _, ext := range []string{".idx.gz", ".dict.dz", ".syn", ".idx", ".dict", ".dz"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func starDictBaseStem(name string) string {
+	base := filepath.Base(strings.TrimSpace(name))
+	low := strings.ToLower(base)
+	for _, ext := range []string{".idx.gz", ".dict.dz", ".ifo", ".idx", ".dict", ".dz", ".syn"} {
+		if strings.HasSuffix(low, ext) {
+			return strings.ToLower(base[:len(base)-len(ext)])
+		}
+	}
+	return ""
+}
+
+func cleanupStarDictSiblings(inboxDir, name string) {
+	stem := starDictBaseStem(name)
+	if stem == "" {
+		return
+	}
+	entries, err := os.ReadDir(inboxDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		if starDictBaseStem(ent.Name()) == stem {
+			_ = os.Remove(filepath.Join(inboxDir, ent.Name()))
+		}
+	}
 }
 
 func isStarDictZipEntry(name string) bool {
@@ -578,9 +618,12 @@ func (a *App) handleDictionaryNativeUpload(w http.ResponseWriter, r *http.Reques
 	safeName := sanitizeUploadFilename(origName)
 	if safeName == "" || !isAllowedNativeDictUpload(safeName) {
 		_ = os.Remove(tmpUpload)
-		writeJSONError(w, http.StatusBadRequest, "仅支持 StarDict（.ifo/.idx/.dict/.dz/.zip）或 TSV/TXT 词典文件")
+		writeJSONError(w, http.StatusBadRequest, "仅支持 StarDict（.ifo/.idx/.dict/.dz/.syn/.zip）或 TSV/TXT 词典文件")
 		return
 	}
+
+	stageOnly := r.URL.Query().Get("stageOnly") == "1"
+	commitBatch := r.URL.Query().Get("commitBatch") == "1"
 
 	var createdPaths []string
 	if strings.EqualFold(filepath.Ext(safeName), ".zip") {
@@ -613,28 +656,41 @@ func (a *App) handleDictionaryNativeUpload(w http.ResponseWriter, r *http.Reques
 	staged := true
 	msg := "词典文件已上传到收件箱，稍后点击「索引」即可生效"
 	var stOverride *NativeDictStatus
-	if guard := checkLiveDictGuard(a.root); guard.Blocked {
+	if stageOnly || (!commitBatch && !strings.EqualFold(filepath.Ext(safeName), ".zip") && isStarDictSidecarOnly(safeName)) {
+		msg = "已暂存词典配套文件到收件箱，补齐后可自动或手动索引"
+	} else if guard := checkLiveDictGuard(a.root); guard.Blocked {
 		msg = guard.Reason + "（已暂存收件箱，退出开源阅读后点「索引」即可生效）"
 	} else if err := a.acquireOpLock(r.Context(), 2*time.Second); err == nil {
 		installed, pending, imported, idxErr := a.indexPendingNativeDictsLocked(r.Context(), true)
 		a.opMu.Unlock()
 		if idxErr != nil {
-			cleanupCreated()
+			if !commitBatch {
+				cleanupCreated()
+			}
 			a.invalidateStatusCache()
 			writeNativeDictWorkerError(w, a.root, idxErr)
 			return
 		}
 		if imported == 0 && len(installed) == 0 {
-			cleanupCreated()
+			if !commitBatch {
+				cleanupCreated()
+			}
 			a.invalidateStatusCache()
+			errMsg := "未识别到可索引词典，已自动清理上传文件"
+			if commitBatch {
+				errMsg = "未识别到可索引词典，请检查配套文件是否完整"
+			}
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"ok":     false,
-				"error":  "未识别到可索引词典，已自动清理上传文件",
+				"error":  errMsg,
 				"status": readNativeDictStatus(a.root, nil, nil),
 			})
 			return
 		}
 		cleanupCreated()
+		if commitBatch || strings.HasSuffix(strings.ToLower(safeName), ".ifo") || isStarDictSidecarOnly(safeName) {
+			cleanupStarDictSiblings(inboxDir, safeName)
+		}
 		staged = false
 		if imported > 0 {
 			msg = fmt.Sprintf("已上传并完成 %d 本词典索引", imported)

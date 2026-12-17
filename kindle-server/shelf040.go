@@ -1249,15 +1249,18 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 	}
 
 	type catalogResult struct {
-		ID             string `json:"id"`
-		Name           string `json:"name"`
-		Status         string `json:"status"`
-		UnreadChapters int    `json:"unreadChapters"`
-		Error          string `json:"error,omitempty"`
+		ID                string `json:"id"`
+		Name              string `json:"name"`
+		Status            string `json:"status"`
+		UnreadChapters    int    `json:"unreadChapters"`
+		LimitedSource     bool   `json:"limitedSource,omitempty"`
+		RetryAfterSeconds int    `json:"retryAfterSeconds,omitempty"`
+		NextCheckAt       string `json:"nextCheckAt,omitempty"`
+		Error             string `json:"error,omitempty"`
 	}
 	isBatch := req.AllOnline
 	results := make([]catalogResult, 0, len(targets))
-	checked, updated, failed, skipped := 0, 0, 0, 0
+	checked, updated, failed, skipped, limited := 0, 0, 0, 0, 0
 
 	for _, b := range targets {
 		if r.Context().Err() != nil {
@@ -1294,7 +1297,16 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 		_ = json.Unmarshal(rawRes, &parsed)
 		unread := readIntField(parsed, "unreadChapters", "unread", "added")
 		status := firstNonEmptyStr(parsed, "status")
-		if unread > 0 || status == "updated" || status == "refreshed" {
+		limitedSource, _ := parsed["limitedSource"].(bool)
+		retryAfter := readIntField(parsed, "retryAfterSeconds")
+		nextCheckAt := firstNonEmptyStr(parsed, "nextCheckAt")
+		if status == "limited" || status == "rate_limited" {
+			limitedSource = true
+		}
+		if limitedSource {
+			status = "limited"
+			limited++
+		} else if unread > 0 || status == "updated" || status == "refreshed" {
 			if unread > 0 {
 				updated++
 			}
@@ -1303,10 +1315,13 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 			status = "ok"
 		}
 		results = append(results, catalogResult{
-			ID:             b.ID,
-			Name:           b.Name,
-			Status:         status,
-			UnreadChapters: unread,
+			ID:                b.ID,
+			Name:              b.Name,
+			Status:            status,
+			UnreadChapters:    unread,
+			LimitedSource:     limitedSource,
+			RetryAfterSeconds: retryAfter,
+			NextCheckAt:       nextCheckAt,
 		})
 	}
 
@@ -1318,6 +1333,7 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 		"updated": updated,
 		"failed":  failed,
 		"skipped": skipped,
+		"limited": limited,
 		"results": results,
 		"items":   items,
 		"groups":  groups,

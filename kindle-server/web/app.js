@@ -4042,6 +4042,7 @@ function updateShelfBatchBar() {
   const finToggleBtn = document.getElementById('batchFinishToggleBtn');
   const unpinMenuBtn = document.getElementById('batchUnpinBooksMenuBtn');
   const unfinMenuBtn = document.getElementById('batchUnfinishBooksMenuBtn');
+  const rmGrpBtn = document.getElementById('batchRemoveFromGroupBtn');
   const grpBtn = document.getElementById('batchGroupBooksBtn');
   const swBtn = document.getElementById('batchSwitchBooksBtn');
   const moreBtn = document.getElementById('batchMoreBtn');
@@ -4065,6 +4066,11 @@ function updateShelfBatchBar() {
   if (unfinMenuBtn) {
     unfinMenuBtn.style.display = (hasFinished && hasUnfinished) ? 'flex' : 'none';
     unfinMenuBtn.disabled = running;
+  }
+  if (rmGrpBtn) {
+    const inCurrentGroup = !!(S.shelfGroupId && S.shelf.some(b => selSet.has(b.id) && Array.isArray(b.groupIds) && b.groupIds.includes(S.shelfGroupId)));
+    rmGrpBtn.style.display = inCurrentGroup ? 'flex' : 'none';
+    rmGrpBtn.disabled = running;
   }
   if (grpBtn) grpBtn.disabled = count === 0 || running;
   if (swBtn) swBtn.disabled = !hasOnline || running;
@@ -5221,9 +5227,10 @@ function copySourceUrl(index) {
 
 function formatSourceImportToast(d) {
   const skipTxt = (d.skipped || 0) > 0 ? `，跳过 ${d.skipped} 条无效项` : '';
+  const protTxt = (d.protected || 0) > 0 ? `，保留本机修改 ${d.protected} 条` : '';
   if (d.autoImported) {
     return {
-      msg: `已合并保存并入库开源阅读（新增 ${d.added} / 更新 ${d.updated}${skipTxt}）`,
+      msg: `已合并保存并入库开源阅读（新增 ${d.added} / 更新 ${d.updated}${protTxt}${skipTxt}）`,
       kind: d.sizeWarning ? 'warn' : 'ok',
     };
   }

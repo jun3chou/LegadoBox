@@ -1443,6 +1443,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 						"added":        readStatInt(parsed, "added", "imported"),
 						"updated":      readStatInt(parsed, "updated"),
 						"skipped":      readStatInt(parsed, "skipped"),
+						"protected":    readStatInt(parsed, "protected"),
 						"total":        readStatInt(parsed, "total", "count"),
 						"result":       parsed,
 					})

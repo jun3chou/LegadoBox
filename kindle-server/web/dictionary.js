@@ -206,19 +206,22 @@ async function handleNativeDictFile(files) {
   try {
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
-      const d = await xhrPost('/api/dictionary/native/upload', f, 'dictProgWrap', 'dictProgName', 'dictProgPct', 'dictProgBar', {
+      const isMulti = list.length > 1;
+      const isLast = i === list.length - 1;
+      const query = isMulti ? (isLast ? '?commitBatch=1' : '?stageOnly=1') : '';
+      const d = await xhrPost('/api/dictionary/native/upload' + query, f, 'dictProgWrap', 'dictProgName', 'dictProgPct', 'dictProgBar', {
         trackId: 'dictProgTrack',
         displayName: `(${i + 1}/${list.length}) ${f.name}`,
-        parsingText: '正在上传并建立词典索引…',
-        parsingLabel: '索引中…',
-        keepOpen: i < list.length - 1,
+        parsingText: (isMulti && !isLast) ? '正在暂存词典文件…' : '正在上传并建立词典索引…',
+        parsingLabel: (isMulti && !isLast) ? '暂存中…' : '索引中…',
+        keepOpen: !isLast,
       });
       if (d.status) {
         S.dictNativeStatus = d.status;
         updateDictRowSummary(d.status);
       }
-      S.dictIndexFailed = !!(d.staged && !(d.status?.items?.length));
-      if (i === list.length - 1) {
+      S.dictIndexFailed = !!d.staged;
+      if (isLast) {
         toast(d.message || '词典处理完成', d.staged ? 'warn' : 'ok');
       }
     }

@@ -633,12 +633,14 @@ func humanizeImportError(raw string) string {
 		return "检测到加密 EPUB（含 DRM 或残留 META-INF/encryption.xml）"
 	case strings.Contains(low, "invalid epub image path"):
 		return "EPUB 图片路径非法（含 : * 等特殊字符）"
+	case strings.Contains(low, "invalid or oversized epub text"):
+		return "EPUB 正文编码无效或超出 256 MiB 上限"
 	case strings.Contains(low, "oversized epub"):
 		return "EPUB 体积超出解析上限"
 	case strings.Contains(low, "epub index is too large"):
 		return "EPUB 索引过大"
-	case strings.Contains(low, "unsupported epub image"), strings.Contains(low, "not a supported raster member"):
-		return "EPUB 包含不支持的图片格式"
+	case strings.Contains(low, "unsupported epub image"), strings.Contains(low, "not a supported raster member"), strings.Contains(low, "invalid epub raster header"), strings.Contains(low, "unsupported epub raster"):
+		return "EPUB 包含不支持或损坏的图片格式"
 	case strings.Contains(low, "invalid epub encoding"):
 		return "EPUB 编码无效"
 	case strings.Contains(low, "signal: killed"):
@@ -657,8 +659,12 @@ func humanizeImportError(raw string) string {
 		return "EPUB XML 结构异常"
 	case strings.Contains(low, "missing ncx"):
 		return "EPUB 缺少有效的 NCX 目录"
+	case strings.Contains(low, "reflowable epub chapter is missing"):
+		return "EPUB 章节内容缺失"
+	case strings.Contains(low, "inconsistent epub section length"), strings.Contains(low, "duplicate epub section name"), strings.Contains(low, "invalid reading section boundary"):
+		return "EPUB 章节分段结构异常"
 	case strings.Contains(low, "mobi non-image records exceed 64 mib"), strings.Contains(low, "oversized mobi content"):
-		return "MOBI/AZW3 文本或索引部分超过 64 MiB 上限"
+		return "MOBI/AZW3 索引或文本超出转换上限"
 	case strings.Contains(low, "oversized mobi image"):
 		return "MOBI/AZW3 内含单张图片超过 32 MiB 上限"
 	case strings.Contains(low, "mobi/azw3 conversion timed out"):

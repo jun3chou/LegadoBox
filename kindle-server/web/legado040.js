@@ -83,6 +83,7 @@ function setShelfGroupFilter(gid) {
   S.shelfGroupId = gid || '';
   S.shelfPage = 1;
   renderShelf();
+  if (typeof updateShelfBatchBar === 'function') updateShelfBatchBar();
 }
 
 function sync040RunningUI(running) {
@@ -369,24 +370,6 @@ function renderBookGroupsCheckList() {
     box.innerHTML = '<div class="empty" style="padding:14px 8px">暂无分组</div>';
     return;
   }
-  if (typeof isLegadoVersion070Plus === 'function' && isLegadoVersion070Plus()) {
-    const allUngrouped = targets.length > 0 && targets.every(b => !Array.isArray(b.groupIds) || b.groupIds.length === 0);
-    const ungroupedRow = `<label class="grp-check-row">
-      <input type="radio" name="bookGroupSingle" ${allUngrouped ? 'checked' : ''} onchange="moveBooksToGroup('')">
-      <span class="grp-check-name">未分组</span>
-    </label>`;
-    const rows = groups.map(g => {
-      const inCount = targets.filter(b => Array.isArray(b.groupIds) && b.groupIds.includes(g.id)).length;
-      const allIn = targets.length > 0 && inCount === targets.length;
-      return `<label class="grp-check-row">
-        <input type="radio" name="bookGroupSingle" ${allIn ? 'checked' : ''} onchange="moveBooksToGroup('${esc(g.id)}')">
-        <span class="grp-check-name">${esc(g.name)}</span>
-        <span class="chip sm">${g.count || 0} 本</span>
-      </label>`;
-    }).join('');
-    box.innerHTML = ungroupedRow + rows;
-    return;
-  }
   box.innerHTML = groups.map(g => {
     const inCount = targets.filter(b => Array.isArray(b.groupIds) && b.groupIds.includes(g.id)).length;
     const allIn = targets.length > 0 && inCount === targets.length;
@@ -430,6 +413,31 @@ async function toggleBookGroupMembership(gid, present) {
     toast(e.message || '调整分组失败', 'err');
     renderBookGroupsCheckList();
   }
+}
+
+async function removeBooksFromCurrentGroup(bookIds) {
+  const gid = S.shelfGroupId;
+  const ids = (Array.isArray(bookIds) ? bookIds : []).filter(Boolean);
+  if (!gid || !ids.length || isLegadoLocked()) return;
+  const grp = (S.shelfGroups || []).find(g => g.id === gid);
+  try {
+    await postShelfEdit({
+      action: 'set_membership',
+      group: gid,
+      present: false,
+      ids,
+    });
+    if (typeof updateShelfBatchBar === 'function') updateShelfBatchBar();
+    toast(grp?.name ? `已移出当前分组「${grp.name}」` : '已移出当前分组', 'ok');
+  } catch (e) {
+    toast(e.message || '移出分组失败', 'err');
+  }
+}
+
+function batchRemoveFromCurrentGroup() {
+  const ids = (S.shelfSelectedIds || []).slice();
+  if (!ids.length) return;
+  removeBooksFromCurrentGroup(ids);
 }
 
 async function resetShelfBookCover(bookId) {
@@ -493,6 +501,16 @@ async function runCatalogRefresh(payload) {
       const one = (d.results || [])[0];
       if (one && one.status === 'failed') {
         toast(`刷新失败：${one.error || '未知错误'}`, 'warn');
+      } else if (one && (one.status === 'limited' || one.limitedSource)) {
+        let waitTxt = '';
+        if (one.retryAfterSeconds > 0) {
+          waitTxt = one.retryAfterSeconds >= 60
+            ? `（约 ${Math.ceil(one.retryAfterSeconds / 60)} 分钟后可重试）`
+            : `（${one.retryAfterSeconds} 秒后可重试）`;
+        } else if (one.nextCheckAt) {
+          waitTxt = `（限流至 ${one.nextCheckAt}）`;
+        }
+        toast(`书源限流，本次未刷新${waitTxt}`, 'warn');
       } else if (one && one.unreadChapters > 0) {
         toast(`发现 ${one.unreadChapters} 个未读新章`, 'ok');
       } else {
@@ -500,8 +518,9 @@ async function runCatalogRefresh(payload) {
       }
     } else {
       const skipPart = d.skipped ? `，跳过 ${d.skipped} 本` : '';
-      const msg = `已检查 ${d.checked || 0} 本：${d.updated || 0} 本有新章` + (d.failed ? `，${d.failed} 本失败` : '') + skipPart;
-      toast(msg, d.failed ? 'warn' : 'ok');
+      const limitPart = d.limited ? `，${d.limited} 本限流未刷新` : '';
+      const msg = `已检查 ${d.checked || 0} 本：${d.updated || 0} 本有新章` + (d.failed ? `，${d.failed} 本失败` : '') + limitPart + skipPart;
+      toast(msg, (d.failed || d.limited) ? 'warn' : 'ok');
     }
   } catch (e) {
     toast(e.message || '刷新目录失败', 'err');
@@ -1215,8 +1234,14 @@ function toggleShelfBookMoreMenu(e, bookId) {
     );
   }
 
+  const inCurrentGroup = !!(S.shelfGroupId && Array.isArray(b.groupIds) && b.groupIds.includes(S.shelfGroupId));
   parts.push(
     '<div class="popover-sep"></div>',
+    ...(inCurrentGroup ? [
+      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();removeBooksFromCurrentGroup(['${bid}'])">` +
+        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="9" y1="14" x2="15" y2="14"/></svg><span>移出当前分组</span></span>` +
+      `</button>`
+    ] : []),
     ...(b.hasLocalFile && is060 ? [
       `<button type="button" class="popover-item danger" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();confirmDeleteLocalBookCopy('${bid}')">` +
         `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="9" y1="15" x2="15" y2="15"/></svg><span>仅删本地副本（留进度笔记）</span></span>` +

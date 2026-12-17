@@ -529,6 +529,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="rel-wrap">
                 <button type="button" class="btn btn-soft btn-xs" id="batchMoreBtn" aria-expanded="false" onclick="toggleShelfBatchMoreMenu(event)">更多 ▾</button>
                 <div class="popover menu-sm" id="shelfBatchMoreMenu">
+                  <button type="button" class="popover-item" id="batchRemoveFromGroupBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchRemoveFromCurrentGroup()">移出当前分组</button>
                   <button type="button" class="popover-item" id="batchUnpinBooksMenuBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchSetShelfPinned(false)">取消置顶</button>
                   <button type="button" class="popover-item" id="batchUnfinishBooksMenuBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchSetShelfFinished(false)">取消已读完</button>
                   <button type="button" class="popover-item" id="batchSwitchBooksBtn" onclick="closeShelfBatchMoreMenu();openBookSwitchModal(S.shelfSelectedIds)">批量换源</button>
@@ -1988,7 +1989,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         </button>
       </div>
     </div>
-    <input type="file" id="dictNativeFileInput" class="hidden" accept=".ifo,.idx,.dict,.dz,.tsv,.tab,.txt,.u8,.zip,.gz" multiple onchange="handleNativeDictFile(this.files); this.value=''">
+    <input type="file" id="dictNativeFileInput" class="hidden" accept=".ifo,.idx,.dict,.dz,.syn,.tsv,.tab,.txt,.u8,.zip,.gz" multiple onchange="handleNativeDictFile(this.files); this.value=''">
     <div class="seg seg-2" id="dictTabSeg" style="margin-bottom:10px;width:100%">
       <div class="seg-ind" id="dictSegInd"></div>
       <button type="button" class="active" onclick="setDictTab('packs', 0)">词典</button>

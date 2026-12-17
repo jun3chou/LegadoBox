@@ -577,7 +577,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   await page.locator('#shelfGroupsModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#shelfGroupsModal.is-open'));
 
-  // 打开第二本书详情并弹出更多菜单验证「前移一位」与单选分组弹窗
+  // 打开第二本书详情并弹出更多菜单验证「前移一位」与多选分组弹窗（0.7.1 方案 B）
   await page.locator('#view1 .shelf-item').nth(1).tap();
   await page.locator('#shelfMoreBtn').tap();
   await page.locator('#shelfBookMoreMenu.is-open').waitFor();
@@ -586,10 +586,12 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     const r = m.getBoundingClientRect();
     return {
       hasMovePrev: m.textContent.includes('前移一位'),
+      hasRemoveFromGrp: m.textContent.includes('移出当前分组'),
       inViewport: r.left >= 0 && r.right <= window.innerWidth + 1 && r.top >= 0 && r.bottom <= window.innerHeight + 1,
     };
   });
   assert.equal(menuMetrics.hasMovePrev, true);
+  assert.equal(menuMetrics.hasRemoveFromGrp, false);
   assert.equal(menuMetrics.inViewport, true);
 
   await page.evaluate(() => closeShelfBookMoreMenu());
@@ -603,11 +605,38 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
       overflow: card.scrollWidth > card.clientWidth + 2,
     };
   });
-  assert.ok(bookGrpMetrics.radioCount >= 2);
-  assert.equal(bookGrpMetrics.checkboxCount, 0);
+  assert.equal(bookGrpMetrics.radioCount, 0);
+  assert.ok(bookGrpMetrics.checkboxCount >= 2);
   assert.equal(bookGrpMetrics.overflow, false);
   await page.locator('#bookGroupsModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#bookGroupsModal.is-visible'));
+
+  // 分组筛选下，单书菜单与批量更多菜单显示「移出当前分组」且词典上传支持 .syn
+  const dictAccept = await page.locator('#dictNativeFileInput').getAttribute('accept');
+  assert.ok(dictAccept && dictAccept.includes('.syn'));
+  await page.evaluate(() => {
+    if (S.shelf?.length) S.shelf[0].groupIds = ['g1'];
+    setShelfGroupFilter('g1');
+  });
+  await page.locator('#view1 .shelf-item').first().tap();
+  await page.locator('#shelfMoreBtn').tap();
+  await page.locator('#shelfBookMoreMenu.is-open').waitFor();
+  const inGroupHasRemove = await page.evaluate(() =>
+    document.getElementById('shelfBookMoreMenu')?.textContent.includes('移出当前分组')
+  );
+  assert.equal(inGroupHasRemove, true);
+  await page.evaluate(() => {
+    closeShelfBookMoreMenu();
+    toggleShelfMultiMode(false);
+    S.shelfSelectedIds = [S.shelf[0].id];
+    updateShelfBatchBar();
+  });
+  const batchRemoveVisible = await page.locator('#batchRemoveFromGroupBtn').evaluate(el => el.style.display === 'flex');
+  assert.equal(batchRemoveVisible, true);
+  await page.evaluate(() => {
+    toggleShelfMultiMode(true);
+    setShelfGroupFilter('');
+  });
 
   // 5. 书源链接订阅选项仅在 0.7.0+ 且输入 http(s) 链接时显示
   await page.evaluate(() => openSrcTextModal());

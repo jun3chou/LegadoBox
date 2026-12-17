@@ -134,6 +134,8 @@ function bsEmptyStats() {
     loginRequired: 0,
     oversizedResponses: 0,
     rateLimited: 0,
+    verificationRequired: 0,
+    loginCheckFailed: 0,
   };
 }
 
@@ -545,6 +547,8 @@ async function startBookSearch(opts) {
     BS.stats.loginRequired += st.loginRequired || 0;
     BS.stats.oversizedResponses += st.oversizedResponses || 0;
     BS.stats.rateLimited += st.rateLimited || 0;
+    BS.stats.verificationRequired += st.verificationRequired || 0;
+    BS.stats.loginCheckFailed += st.loginCheckFailed || 0;
   };
 
   try {
@@ -755,6 +759,8 @@ function renderBookSearchStatus(stoppedReason) {
   if (st.loginRequired > 0) diag.push(`需登录 ${st.loginRequired}`);
   if (st.jsTimedOut > 0) diag.push(`JS 超时 ${st.jsTimedOut}`);
   if (st.rateLimited > 0) diag.push(`限流 ${st.rateLimited}`);
+  if (st.verificationRequired > 0) diag.push(`需验证码 ${st.verificationRequired}`);
+  if (st.loginCheckFailed > 0) diag.push(`登录检查失败 ${st.loginCheckFailed}`);
   if (st.oversizedResponses > 0) diag.push(`响应过大 ${st.oversizedResponses}`);
   if (st.truncated) diag.push('结果已截断');
 
@@ -1185,6 +1191,8 @@ async function loadBookDetailToc() {
         source: merged.source,
         tocUrl,
         bookUrl: merged.bookUrl,
+        bookName: merged.name || '',
+        bookAuthor: merged.author || '',
         refresh: isRefresh,
       }),
     });
