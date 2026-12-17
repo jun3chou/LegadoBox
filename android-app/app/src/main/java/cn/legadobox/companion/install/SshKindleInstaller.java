@@ -13,7 +13,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -104,51 +103,6 @@ public final class SshKindleInstaller {
         } catch (Exception ignored) {
             return null;
         }
-    }
-
-    public static final class OfflineProbeResult {
-        public static final int STATE_SLEEPING = 0;
-        public static final int STATE_BOX_STOPPED = 1;
-        public static final int STATE_SSH_READY = 2;
-
-        public final int state;
-        public final int sshPort;
-
-        public OfflineProbeResult(int state, int sshPort) {
-            this.state = state;
-            this.sshPort = sshPort;
-        }
-    }
-
-    public static OfflineProbeResult probeOfflineHost(String ip, int preferredPort) {
-        if (ip == null || ip.trim().isEmpty()) {
-            return new OfflineProbeResult(OfflineProbeResult.STATE_SLEEPING, 0);
-        }
-        String host = ip.trim();
-        int[] cands = preferredPort > 0
-                ? new int[]{preferredPort, 2222, 22}
-                : new int[]{2222, 22};
-        for (int i = 0; i < cands.length; i++) {
-            int p = cands[i];
-            boolean dup = false;
-            for (int j = 0; j < i; j++) {
-                if (cands[j] == p) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (dup) continue;
-            if (probeSshBanner(host, p) != null) {
-                return new OfflineProbeResult(OfflineProbeResult.STATE_SSH_READY, p);
-            }
-        }
-        try {
-            if (InetAddress.getByName(host).isReachable(700)) {
-                return new OfflineProbeResult(OfflineProbeResult.STATE_BOX_STOPPED, 0);
-            }
-        } catch (Exception ignored) {
-        }
-        return new OfflineProbeResult(OfflineProbeResult.STATE_SLEEPING, 0);
     }
 
     public static void installViaSsh(
@@ -326,37 +280,6 @@ public final class SshKindleInstaller {
         }
         exec.disconnect();
         return new String(outBos.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    public static void remoteStartLegadoBox(String ip, int port, String customPassword, String mode) throws Exception {
-        if (ip == null || ip.trim().isEmpty()) {
-            throw new IOException("请填写 Kindle 局域网 IP");
-        }
-        int p = port > 0 ? port : 2222;
-        String safeMode = "start-quiet";
-        if ("daemon".equals(mode)) {
-            safeMode = "daemon";
-        } else if ("start".equals(mode)) {
-            safeMode = "start";
-        }
-        Session session = openAuthenticatedSession(ip.trim(), p, customPassword);
-        try {
-            String startPath = REMOTE_ROOT + "/legado-box/start.sh";
-            String cmd = "if [ ! -f " + shellQuote(startPath) + " ]; then echo MISSING_START; exit 2; fi; "
-                    + "chmod +x " + shellQuote(REMOTE_ROOT + "/legado-box/bin/legado-box") + " " + shellQuote(startPath) + " 2>/dev/null || :; "
-                    + "arg=" + shellQuote(safeMode) + "; "
-                    + "if [ \"$arg\" = \"start-quiet\" ] && ! grep -q 'start-quiet)' " + shellQuote(startPath) + " 2>/dev/null; then arg=start; fi; "
-                    + "( trap '' HUP; /bin/sh " + shellQuote(startPath) + " \"$arg\" ) </dev/null >/dev/null 2>&1 &";
-            String out = execCommand(session, cmd, 8000);
-            if (out != null && out.contains("MISSING_START")) {
-                throw new IOException("Kindle 上未安装 LegadoBox，请先通过「安装 LegadoBox」完成部署");
-            }
-        } finally {
-            try {
-                session.disconnect();
-            } catch (Exception ignored) {
-            }
-        }
     }
 
     private static String shellQuote(String path) {

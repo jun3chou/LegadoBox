@@ -85,3 +85,34 @@ if (providers.gradleProperty("remoteUiTests").isPresent) {
         systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     }
 }
+
+// Reuse the Box UI in an isolated, local WebView. Never bootstrap a live
+// connection or hydrate an IP-scoped snapshot before checking the saved device.
+val offlineAssets = layout.buildDirectory.dir("generated/boxOffline")
+val prepareOfflineBox by tasks.registering(Sync::class) {
+    val web = rootProject.file("../kindle-server/web")
+    from(web) {
+        include("*.js", "*.css", "*.html", "*.woff2", "*.png")
+        into("offline")
+    }
+    into(offlineAssets)
+    doLast {
+        val output = destinationDir.resolve("offline")
+        val app = output.resolve("app.js")
+        val source = app.readText()
+        val start = source.indexOf("\nbootstrapApp();\n(function initSnapshotPreHydrate()")
+        val end = source.indexOf("\n})();", start)
+        check(start >= 0 && end > start) { "Check the offline Box startup against the current web UI" }
+        app.writeText(source.removeRange(start, end + "\n})();".length))
+        val index = output.resolve("index.html")
+        val html = index.readText().lineSequence()
+            .filterNot { it.startsWith("<link rel=\"manifest\"") || it.startsWith("<link rel=\"icon\"") }
+            .joinToString("\n")
+        index.writeText(html.replace("</body>", """
+            <script src="/assets/offline-device.js"></script>
+            <script src="/assets/offline-entry.js"></script>
+            </body>""".trimIndent()))
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(offlineAssets)
+tasks.named("preBuild") { dependsOn(prepareOfflineBox) }
