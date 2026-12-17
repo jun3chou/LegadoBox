@@ -104,3 +104,25 @@ test('WebViews without a Chinese calendar keep the same dated festival medals', 
     Intl.DateTimeFormat = original;
   }
 });
+
+test('2027 changes festival and monthly editions before ISO week one, preserving older awards', () => {
+  const rows = [['20260101', 3600], ['20270206', 3600]];
+  const january = collection(stats('20270101', rows));
+  assert.equal(january.current.weekKey, '2026-W53');
+  assert.deepEqual(january.years, [2027, 2026]);
+  const next = collection(stats('20270104', rows));
+  assert.equal(next.current.weekKey, '2027-W01');
+  assert.equal(next.groups.week.length, 52);
+  assert.equal(new Set(next.groups.week.map((w) => w.medal.pattern)).size, 52);
+  assert.equal(next.groups.month.length, 12);
+  assert.equal(next.groups.secret.filter((e) => e.medal.issue).length, 12);
+  assert.equal(next.groups.secret.filter((e) => !e.medal.issue).length, 18);
+  const feb = collection(stats('20270206', rows));
+  const dates = Object.fromEntries(feb.groups.secret.map((e) => [e.medal.name, e.medal.issue]));
+  assert.equal(dates['岁岁有书'], '2027-02-05');
+  assert.equal(dates['开卷大吉'], '2027-02-06');
+  assert.equal(dates['灯火阑珊'], '2027-02-20');
+  assert(feb.groups.secret.find((e) => e.medal.name === '开卷大吉').won);
+  assert(!feb.groups.secret.find((e) => e.medal.name === '新年第一页').won);
+  assert(collection(stats('20270206', rows), 2026).groups.secret.find((e) => e.medal.name === '新年第一页').won);
+});

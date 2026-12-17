@@ -1352,7 +1352,7 @@ const festivalTable = [
   '02-10 06-10 09-17', // 2024
   '01-29 05-31 10-06', // 2025
   '02-17 06-19 09-25', // 2026
-  '02-07 06-09 09-15', // 2027
+  '02-06 06-09 09-15', // 2027
   '01-26 05-28 10-03', // 2028
   '02-13 06-16 09-22', // 2029
   '02-02 06-05 09-12', // 2030
@@ -1370,6 +1370,9 @@ const festivalTable = [
 const festivals = new Map();
 function lunarDates(year) {
   if (festivals.has(year)) return festivals.get(year);
+  // Some ICU builds place the 2027 new moon on Feb 7. Use the published
+  // civil dates (Hong Kong Observatory, 2027 calendar) on every platform.
+  if (year === 2027) return tableDates(year);
   const fmt = new Intl.DateTimeFormat('en-u-ca-chinese', {
     timeZone: 'Asia/Shanghai',
     month: 'numeric',
@@ -1388,18 +1391,20 @@ function lunarDates(year) {
   festivals.set(year, dates);
   return dates;
 }
+function tableDates(year) {
+  const row = festivalTable[year - 2020];
+  if (!row) return {};
+  const [spring, dragon, autumn] = row.split(' ').map((s) => year + '-' + s);
+  const dates = { spring, dragon, autumn, eve: shift(spring, -1), lantern: shift(spring, 14) };
+  festivals.set(year, dates);
+  return dates;
+}
 function hiddenDesigns(year, base2) {
   let dates;
   try {
     dates = lunarDates(year);
   } catch {
-    dates = {};
-    const row = festivalTable[year - 2020];
-    if (row) {
-      const [spring, dragon, autumn] = row.split(' ').map((s) => year + '-' + s);
-      dates = { spring, dragon, autumn, eve: shift(spring, -1), lantern: shift(spring, 14) };
-      festivals.set(year, dates);
-    }
+    dates = tableDates(year);
   }
   return eggs
     .map((e, i) => {
@@ -2920,7 +2925,7 @@ function allowsFrameDecor(m) {
   if (m.period === 'month' && m.ornament) return false;
   return !/^hours-/.test(m.id);
 }
-const animationDefaults = { effect: 'auto', speed: 100, intensity: 80, duration: 5, repeat: 'once' };
+const animationDefaults = { effect: 'auto', speed: 100, intensity: 80, duration: 5 };
 function thinFrameFor(shape) {
   return {
     thinFrame: true,
@@ -5672,7 +5677,7 @@ export function collection(stats, year) {
 
 // One shared 3D surface per open gallery. Keep the texture resolution fixed while
 // moving, and use the same continuous angles and damping as the bookcase.
-function turntable(surface, flip, replay) {
+function turntable(surface) {
   const deg = Math.PI / 180,
     tilt = (x) => Math.min(55 * deg, Math.max(-55 * deg, x));
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -5692,6 +5697,12 @@ function turntable(surface, flip, replay) {
   function tick(now) {
     frame = 0;
     if (!model || disposed || document.hidden) return;
+    // Cap idle relief playback at about 30 fps. Dragging and flipping
+    // still use the display cadence, without lowering the texture resolution.
+    if (start != null && !vx && !vy && yaw === tx && pitch === ty && now - lastTime < 32) {
+      frame = requestAnimationFrame(tick);
+      return;
+    }
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
     if (vx || vy) {
@@ -5711,24 +5722,26 @@ function turntable(surface, flip, replay) {
       yaw = tx;
       pitch = ty;
     }
-    const t = (now - start) / 1000;
-    if (!renderer.gpu || t >= model.duration || (!moving && facingBack())) start = null;
+    // At both ends of the cycle the relief returns to its resting pose.
+    // A still reverse, a hidden page and the CPU fallback need no render loop.
     let animation = null;
-    if (start !== null) {
+    if (renderer.gpu && !reduced.matches && !facingBack()) {
+      start ??= now;
+      const t = ((now - start) / 1000) % model.duration;
       const f = Math.max(0, Math.min(1, t / 0.25, (model.duration - t) / 0.42));
       animation = {
         time: (t * model.speed) / 100,
         span: (model.duration * model.speed) / 100,
         amount: f * f * (3 - 2 * f),
       };
-    }
+    } else start = null;
     const size = Math.max(840, Math.min(1600, Math.round(surface.clientWidth * Math.max(2, devicePixelRatio))));
     renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation });
-    const back = facingBack();
-    const text = back ? '看正面' : '看背面';
-    if (flip.textContent !== text) flip.textContent = text;
-    replay.disabled = !renderer.gpu;
-    replay.title = renderer.gpu ? '重播勋章动效' : '当前浏览器使用静态兼容模式';
+    const face = facingBack() ? '背面' : '正面';
+    if (surface.dataset.face !== face) {
+      surface.dataset.face = face;
+      surface.setAttribute('aria-label', face + '，轻点翻面，拖动旋转');
+    }
     if (moving || animation) frame = requestAnimationFrame(tick);
   }
   function turn() {
@@ -5738,15 +5751,8 @@ function turntable(surface, flip, replay) {
     if (Math.abs(yaw - center) > 3 * deg) sign = Math.sign(yaw - center);
     tx = center + Math.PI * sign;
     ty = 0;
-    start = facingBack() && !reduced.matches ? performance.now() : null;
     queue();
   }
-  flip.onclick = turn;
-  replay.onclick = () => {
-    if (facingBack()) turn();
-    start = performance.now();
-    queue();
-  };
   surface.onpointerdown = (e) => {
     if (!model || !e.isPrimary || e.button !== 0) return;
     vx = vy = 0;
@@ -5817,6 +5823,7 @@ function turntable(surface, flip, replay) {
     queue();
   };
   document.addEventListener('visibilitychange', pause);
+  reduced.addEventListener?.('change', pause);
   const resize = new ResizeObserver(queue);
   resize.observe(surface);
   return {
@@ -5830,7 +5837,7 @@ function turntable(surface, flip, replay) {
       drag = null;
       vx = vy = 0;
       if (!renderer) renderer = new StudioRenderer(surface, queue);
-      start = !back && renderer.gpu && !reduced.matches ? performance.now() : null;
+      start = null;
       queue();
     },
     stop() {
@@ -5842,6 +5849,7 @@ function turntable(surface, flip, replay) {
       pause();
       resize.disconnect();
       document.removeEventListener('visibilitychange', pause);
+      reduced.removeEventListener?.('change', pause);
       renderer?.cpu.clear();
       renderer?.gpu?.gl.getExtension('WEBGL_lose_context')?.loseContext();
       renderer = null;
@@ -5973,6 +5981,7 @@ function medalTemplate() {
    <input id="mdName" maxlength="12" autocomplete="off" placeholder="留空不署名">
    <button type="submit">保存</button>
  </form>
+ <div class="md-pages">
  <div id="mdLibrary">
    <div class="md-tabs">${Object.entries(families)
      .map(([key, [label]]) => `<button data-family="${key}">${label}</button>`)
@@ -5990,10 +5999,9 @@ function medalTemplate() {
        <canvas class="glPreview"></canvas><canvas class="cpuPreview" hidden></canvas>
      </div>
      <button data-action="next" aria-label="下一枚">${arrowIcon}</button>
-     <div class="md-play"><button data-action="flip">看背面</button><button data-action="play">重播动效</button></div>
    </div>
    <div id="mdInfo"></div>
- </div></section>`;
+ </div></div></section>`;
 }
 export async function openMedals(entry) {
   await ensureMedalStyles();
@@ -6005,7 +6013,7 @@ export async function openMedals(entry) {
   document.body.append(host);
   const $ = (id) => host.querySelector('#md' + id);
   const action = (a) => host.querySelector('[data-action="' + a + '"]');
-  const viewer = turntable($('Surface'), action('flip'), action('play'));
+  const viewer = turntable($('Surface'));
   const thumbnails = new MedalRenderer();
   const scopeId = S.status?.deviceId || _pageDeviceId || location.host;
   const storageKey = 'box.medals.name.v1:' + scopeId;
@@ -6028,6 +6036,42 @@ export async function openMedals(entry) {
     detail = $('Detail'),
     shelf = $('Shelf'),
     year = $('Year');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  // Both pages share one grid cell, so the old view can slide away without
+  // cloning canvas contents or losing the shelf's scroll position.
+  function slide(node, offset, leaving = false) {
+    node.getAnimations?.().forEach((a) => a.cancel());
+    if (document.hidden || reduced.matches || !node.animate) {
+      if (leaving) node.hidden = true;
+      return;
+    }
+    const frames = [
+      { transform: 'translateX(' + offset + ')', opacity: 0 },
+      { transform: 'translateX(0)', opacity: 1 },
+    ];
+    const animation = node.animate(leaving ? frames.reverse() : frames, {
+      duration: leaving ? 170 : 265,
+      easing: 'cubic-bezier(.22,.72,.26,1)',
+    });
+    if (leaving) {
+      animation.onfinish = () => {
+        if (node.inert) node.hidden = true;
+      };
+    }
+  }
+  function changePage(forward) {
+    const from = forward ? library : detail;
+    const to = forward ? detail : library;
+    // A descendant animation can retain Chromium's inherited inert state
+    // across a fast return. Cancel it before disabling the outgoing page.
+    from.getAnimations?.({ subtree: true }).forEach((a) => a.cancel());
+    from.inert = true;
+    to.inert = false;
+    to.hidden = false;
+    slide(from, forward ? '-12%' : '22%', true);
+    slide(to, forward ? '22%' : '-12%');
+    slide($('Title'), forward ? '12px' : '-12px');
+  }
   const observer = new IntersectionObserver(
     (entries) => {
       for (const e of entries)
@@ -6099,6 +6143,7 @@ export async function openMedals(entry) {
     if (!data) return;
     stopThumbs();
     year.value = data.year;
+    library.style.setProperty('--tab-x', Object.keys(families).indexOf(filter) * 100 + '%');
     year.hidden = filter === 'hours' || !!selected || data.years.length < 2;
     for (const b of host.querySelectorAll('[data-family]'))
       b.setAttribute('aria-pressed', String(filter === b.dataset.family));
@@ -6169,14 +6214,19 @@ export async function openMedals(entry) {
     shelf.scrollTop = 0;
     schedule();
   }
-  function inspect(item, reveal = false) {
+  function inspect(item) {
+    const previous = selected;
     selected = item;
-    library.hidden = true;
-    detail.hidden = false;
+    if (!previous) changePage(true);
+    else if (previous.medal.id !== item.medal.id) {
+      const offset = visible.indexOf(previous) < visible.indexOf(item) ? '32px' : '-32px';
+      slide($('Stage'), offset);
+      slide($('Info'), offset);
+    }
     action('back').hidden = false;
     year.hidden = true;
     $('Signature').hidden = true;
-    const mystery = item.family === 'secret' && !item.won && !reveal;
+    const mystery = item.family === 'secret' && !item.won;
     $('Title').textContent = item.medal.series;
     $('Stage').classList.toggle('mystery', mystery);
     const index = visible.indexOf(item);
@@ -6193,8 +6243,7 @@ export async function openMedals(entry) {
       <strong>${p.heading}</strong>
       ${p.fraction === null ? '' : '<div class="md-progress"><i style="width:' + p.fraction * 100 + '%"></i></div>'}
       ${p.rows.map(([goal, n, hit]) => `<div class="md-condition ${hit ? 'hit' : ''}"><span>${goal}</span><b>${n}${hit ? ' ✓' : ''}</b></div>`).join('')}
-     </section>
-     ${mystery ? '<button class="btn btn-soft" data-action="reveal">提前看图案</button>' : ''}`;
+     </section>`;
     detail.scrollTop = 0;
     action('back').focus({ preventScroll: true });
   }
@@ -6210,8 +6259,7 @@ export async function openMedals(entry) {
     const last = selected;
     selected = null;
     viewer.stop();
-    detail.hidden = true;
-    library.hidden = false;
+    changePage(false);
     action('back').hidden = true;
     year.hidden = filter === 'hours' || data.years.length < 2;
     $('Title').textContent = '阅读勋章';
@@ -6219,19 +6267,26 @@ export async function openMedals(entry) {
     (host.querySelector('[data-id="' + last.medal.id + '"]') || action('close')).focus({ preventScroll: true });
   }
   const statsChanges = new MutationObserver(updateStats);
-  function close() {
+  async function close() {
     if (closed) return;
     closed = true;
+    host.inert = true;
     statsChanges.disconnect();
     stopThumbs();
-    viewer.dispose();
+    viewer.stop();
     document.removeEventListener('visibilitychange', schedule);
     window.removeEventListener('keydown', keys, true);
     window.removeEventListener('popstate', pop);
+    if (window.history.state?.medals) window.history.back();
     closeModal(host.id);
+    // Keep the canvas intact until the closing transition has finished.
+    if (!document.hidden && !reduced.matches && S.authenticated) {
+      const animations = host.querySelector('.md-card').getAnimations?.() || [];
+      await Promise.allSettled(animations.map((a) => a.finished));
+    }
+    viewer.dispose();
     host.remove();
     entry.focus({ preventScroll: true });
-    if (window.history.state?.medals) window.history.back();
   }
   function pop() {
     if (selected && S.authenticated) {
@@ -6264,6 +6319,7 @@ export async function openMedals(entry) {
     }
   }
   host.onclick = (e) => {
+    if (closed) return;
     if (e.target === host) {
       goBack();
       return;
@@ -6282,14 +6338,17 @@ export async function openMedals(entry) {
     }
     if (!data) return;
     if (family) {
+      if (family === filter) return;
+      const order = Object.keys(families);
+      const offset = order.indexOf(family) > order.indexOf(filter) ? '32px' : '-32px';
       filter = family;
       const targetYear = manualYear ?? (filter === 'week' ? data.current.year : Number(data.today.slice(0, 4)));
       if (targetYear !== data.year) data = collection(stats, targetYear);
       renderShelf();
+      slide(shelf, offset);
     }
     if (id) inspect(visible.find((i) => i.medal.id === id));
     if (cmd === 'feature') inspect(feature);
-    if (cmd === 'reveal') inspect(selected, true);
     if (cmd === 'next' || cmd === 'prev')
       inspect(visible[visible.indexOf(selected) + (cmd === 'next' ? 1 : -1)]);
   };
@@ -6307,10 +6366,15 @@ export async function openMedals(entry) {
   };
   year.onchange = () => {
     manualYear = +year.value;
+    const offset = manualYear > data.year ? '32px' : '-32px';
     data = collection(stats, manualYear);
     renderShelf();
+    slide(shelf, offset);
   };
-  $('Only').onchange = renderShelf;
+  $('Only').onchange = () => {
+    renderShelf();
+    slide($('Grid'), '0px');
+  };
   try {
     updateStats();
     // The week KPI is updated even when there are no streak badges.
@@ -6319,6 +6383,8 @@ export async function openMedals(entry) {
     window.addEventListener('keydown', keys, true);
     window.addEventListener('popstate', pop);
     openModal(host.id);
+    // Commit the offscreen position before openModal toggles is-open.
+    host.getBoundingClientRect();
     push();
     action('close').focus({ preventScroll: true });
   } catch (error) {

@@ -18,6 +18,30 @@
   overflow: hidden;
   text-align: left;
   color: var(--ink);
+  opacity: 1;
+  transform: translateY(calc(50vh + 50%));
+  transition: transform 220ms cubic-bezier(.42, 0, .8, .45);
+}
+#medalModal.is-open .md-card {
+  transform: translateY(0);
+  transition: transform 410ms cubic-bezier(.19, .92, .26, 1.075);
+}
+#medalModal.is-open {
+  transition: opacity 160ms ease-out;
+}
+#medalModal:not(.is-open) {
+  transition: opacity 220ms ease-in;
+}
+.md-pages {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.md-pages > * {
+  grid-area: 1 / 1;
+  min-width: 0;
 }
 html[data-theme='dark'] #medalModal .md-card {
   --jade: #8bd4b9;
@@ -100,6 +124,8 @@ html[data-theme='dark'] #medalModal .md-card {
 }
 .md-tabs {
   display: flex;
+  position: relative;
+  isolation: isolate;
   flex: none;
   margin: 0 18px 12px;
   border-radius: 13px;
@@ -113,12 +139,21 @@ html[data-theme='dark'] #medalModal .md-card {
   color: var(--muted);
   font-weight: 550;
 }
-#medalModal .md-tabs [aria-pressed='true'] {
+.md-tabs::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 8px) / 4);
   border-radius: 10px;
   background: var(--pill-active);
+  box-shadow: var(--shadow-sm);
+  transform: translateX(var(--tab-x, 0%));
+  transition: transform 255ms cubic-bezier(.22, .75, .25, 1);
+}
+#medalModal .md-tabs [aria-pressed='true'] {
   color: var(--ink);
   font-weight: 700;
-  box-shadow: var(--shadow-sm);
 }
 .md-scroll {
   min-height: 0;
@@ -338,16 +373,6 @@ html[data-theme='dark'] #medalModal .md-card {
   min-width: 0;
   filter: drop-shadow(0 6px 7px #0004);
 }
-.md-play {
-  grid-column: 1/-1;
-  display: flex;
-  gap: 12px;
-  justify-content: center;
-  margin-top: 6px;
-}
-#mdStage .md-play button {
-  padding: 9px 17px;
-}
 #mdStage.mystery:before {
   content: '?';
   width: min(90%, 240px);
@@ -360,8 +385,7 @@ html[data-theme='dark'] #medalModal .md-card {
 #mdStage.mystery [data-action='prev'] {
   grid-area: 1/1;
 }
-#mdStage.mystery #mdSurface,
-#mdStage.mystery .md-play {
+#mdStage.mystery #mdSurface {
   display: none;
 }
 #mdInfo {
@@ -417,12 +441,12 @@ html[data-theme='dark'] #medalModal .md-card {
 .md-condition.hit {
   color: var(--jade);
 }
-#mdInfo [data-action='reveal'] {
-  margin-top: 14px;
-  padding: 9px 16px;
-  background: var(--pill-bg);
-  border-radius: 12px;
-  font-size: 14px;
+@media (prefers-reduced-motion: reduce) {
+  #medalModal,
+  #medalModal .md-card,
+  #medalModal .md-tabs::before {
+    transition: none !important;
+  }
 }
 @media (max-width: 550px) {
   #medalModal {
