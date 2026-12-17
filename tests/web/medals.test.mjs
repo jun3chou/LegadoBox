@@ -399,3 +399,67 @@ run('smart picks, touch swipes, tab reset, direct navigation and hidden awards',
   assert.equal(await family(), 'week');
   assert.deepEqual(errors, []);
 });
+
+run('report uses earned designs without loading 3D, exports the preview and keeps management import', async (t) => {
+  const p = await browser.newPage({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+  t.after(() => p.close());
+  const requests = [], errors = [];
+  p.on('request', req => requests.push(new URL(req.url()).pathname));
+  p.on('pageerror', e => errors.push(e.message));
+  p.setDefaultTimeout(6500);
+  const stats = {ok:true, today:'20270101', daily:[
+    {date:'20261230', sec:3600}, {date:'20261231', sec:3600}, {date:'20270101', sec:3600},
+    {date:'2027-01-01', sec:60}, {date:'20270102', sec:3600}
+  ]};
+  await p.route('**/api/reading-stats', route => route.fulfill({json:stats}));
+  await p.goto(new URL('/#status', base).href);
+  await p.waitForFunction(() => S.authenticated && S.readingStats?.today === '20270101' && !_statsReqLock);
+  assert.equal(await p.locator('#readingStatsCard #openReadingImportBtn').count(), 0);
+  const count = () => requests.filter(v => v === '/api/reading-stats').length;
+  const before = count();
+  await p.evaluate(() => {
+    S.notesHub = {items:[{quote:'月光落进书里。'}, {quote:'春风又绿江南岸。', note:'江南的春天'}]};
+    S.reportQuotes = [];
+    S.reportShowQuote = true;
+    S.reportPeriod = 'year';
+  });
+  await p.click('#openReportBtn');
+  await p.waitForSelector('#reportSaveBtn:enabled');
+  const annual = await p.evaluate(() => computeReportData('year'));
+  assert.equal(annual.activeDays, 1);
+  assert.equal(annual.periodSec, 3600);
+  assert(annual.awards.some(a => a.id === 'week-2026-W53' && a.date === '2027-01-01'));
+  assert(annual.awards.some(a => a.id === 'hours-3' && a.count === 1));
+  const height = () => p.locator('#reportCanvas').evaluate(el => el.height);
+  const h = await height();
+  await p.click('#reportToggleQuoteBtn');
+  assert(await height() < h);
+  await p.click('#reportToggleQuoteBtn');
+  await p.click('#reportNextQuoteBtn');
+  assert.equal(await p.evaluate(() => S.reportQuoteIdx), 1);
+  await p.click('#reportPeriodSeg button:last-child');
+  assert.equal(await p.evaluate(() => computeReportData('all').awards.find(a => a.family === 'hours').count), 2);
+  assert(await p.evaluate(() => {
+    const card = document.querySelector('.report-modal-card');
+    return card.scrollWidth <= card.clientWidth && card.getBoundingClientRect().bottom <= innerHeight;
+  }));
+  const [download] = await Promise.all([p.waitForEvent('download'), p.click('#reportSaveBtn')]);
+  assert.equal(download.suggestedFilename(), 'legadobox-report-all.png');
+  const { readFile } = await import('node:fs/promises');
+  const png = await readFile(await download.path());
+  assert.equal(png.readUInt32BE(16), 1080);
+  assert.equal(png.readUInt32BE(20), await height());
+  assert.deepEqual(await p.evaluate(() => {
+    const legacy = {today:'20271231', totalSec:3600};
+    return [readingReportSummary(legacy, '2027').awards.length, readingReportSummary(legacy, '').awards.length,
+      readingReportSummary({today:'20271231', daily:[]}, '').awards.length];
+  }), [0, 1, 0]);
+  assert.equal(count(), before);
+  assert(!requests.some(v => v.includes('reading-medals')));
+  await p.click('#reportModal .mini-btn');
+  await p.click('.nav-btn[onclick="switchTab(3)"]');
+  await p.click('#mgmtTabSeg button:last-child');
+  await p.click('#readingImportSettingRow');
+  await p.waitForSelector('#readingImportModal.is-open .ri-platform-card');
+  assert.deepEqual(errors, []);
+});

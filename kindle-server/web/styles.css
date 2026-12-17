@@ -768,7 +768,6 @@
   html.is-offline #topScreenshotBtn,
   html.is-offline #topDeviceCtrlBtn,
   html.is-offline #serviceMenu > .popover-item,
-  html.is-offline #openReadingImportBtn,
   html.is-offline #openReportBtn,
   html.is-offline #readingImportMatchStrip button,
   html.is-offline #heroLegadoOpenBtn,
@@ -918,12 +917,15 @@
   .stats-head-left .card-title { white-space: nowrap; }
   .stats-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .stats-badges:empty { display: none; }
-  .stats-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto; }
-  .stats-head-actions .btn { white-space: nowrap; }
-  @media (max-width: 400px) {
-    .stats-head-actions { gap: 4px; }
-    .stats-head-actions .btn { padding: 5px 8px; font-size: 11.5px; }
+  #openReportBtn, #reportSaveBtn {
+    border: 0; color: #fff; background: linear-gradient(115deg, #176585, #107761);
   }
+  #openReportBtn {
+    position: relative; flex: none; margin-left: auto; padding: 0 10px; height: 25px; min-height: 0;
+    font-size: 11.5px; gap: 4px; border-radius: 20px; white-space: nowrap;
+  }
+  #openReportBtn::after { content: ''; position: absolute; inset: -8px -3px; }
+  #openReportBtn .ic { width: 12px; height: 12px; }
   /* Shared palette and original linework for the status card, shelf and 3D stage. */
   [data-medal-family="week"] {
     --medal-a: #102944; --medal-b: #20517c; --medal-c: #2a7293;
@@ -1051,7 +1053,7 @@
     #mbRating { letter-spacing: 0; }
     #mbGems { gap: 4px; }
     #medalBanner[data-medal-family="hours"] .mb-sub { font-size: 11.5px; }
-    .stats-head-actions .btn svg { display: none; }
+    #openReportBtn .ic { display: none; }
   }
   @media (prefers-reduced-motion: reduce) {
     .mb-scenes span, #mbDots button::before { transition: none; }
@@ -2429,23 +2431,31 @@
   }
 
   /* Reading Report Modal */
-  .report-modal-card { max-width: 520px; width: min(520px, 95vw); text-align: left; padding: 16px; }
+  #reportModal { padding: 10px; }
+  .report-modal-card {
+    max-width: 480px; max-height: 92vh; max-height: 92dvh; padding: 14px;
+    display: flex; flex-direction: column; gap: 14px; text-align: left; min-width: 0;
+  }
   .report-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
-  .report-controls { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
-  .report-ctrl-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  .report-ctrl-row .seg { flex: 1; min-width: 170px; }
-  .report-quote-ctrl {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
-    padding: 7px 10px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border);
-  }
-  .report-quote-hint { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 280px; }
+  .report-modal-card .report-modal-head, .report-modal-card .modal-title { margin: 0; }
+  #reportPeriodSeg { margin-left: auto; }
   .report-preview-wrap {
-    border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
-    padding: 10px; max-height: 60vh; overflow-y: auto; display: flex; justify-content: center;
+    border-radius: 13px; overflow-y: auto; background: #fafbf7;
+    box-shadow: 0 0 0 1px var(--border); scrollbar-width: thin;
   }
-  #reportCanvas {
-    width: 100%; max-width: 360px; height: auto; border-radius: 10px;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14); display: block;
+  #reportCanvas { width: 100%; height: auto; display: block; }
+  .report-controls { display: flex; align-items: center; gap: 10px; }
+  #reportQuoteControls:not([hidden]) { display: flex; flex: 1; }
+  #reportQuoteControls button {
+    font-weight: 600; border: 0; background: none; color: var(--ink);
+    cursor: pointer; white-space: nowrap; font-size: 13px; padding: 10px 7px;
+  }
+  #reportQuoteControls button:disabled { display: none; }
+  #reportSaveBtn { flex: 1; min-width: 0; white-space: nowrap; border-radius: 12px; }
+  @media (max-width: 359px) {
+    .report-modal-card { padding: 10px; gap: 10px; }
+    #reportQuoteControls button { padding: 8px 4px; font-size: 12px; }
+    #reportPeriodSeg button { padding-inline: 8px; }
   }
 
   /* File Manager Pane (Management -> Files) */

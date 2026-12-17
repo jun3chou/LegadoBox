@@ -336,16 +336,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M3 3v18h18"/><rect x="7" y="10" width="3" height="7" rx="1"/><rect x="12" y="6" width="3" height="11" rx="1"/><rect x="17" y="13" width="3" height="4" rx="1"/></svg>阅读统计</span>
               <div class="stats-badges" id="statsBadges"></div>
             </div>
-            <div class="stats-head-actions">
-              <button class="btn btn-soft btn-xs" id="openReadingImportBtn" type="button" onclick="openReadingImportModal('platforms')" title="从微信读书等外部平台导入阅读记录">
-                <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>导入数据</span>
-              </button>
-              <button class="btn btn-soft btn-xs" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
-                <svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 14l3-3 4 4 3-3"/><circle cx="8.5" cy="8.5" r="1.5"/></svg>
-                <span>生成报告</span>
-              </button>
-            </div>
+            <button class="btn" id="openReportBtn" type="button" onclick="openReportModal()" title="生成阅读报告长图">
+              <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9m5 11V4m5 16v-6m5 6v-3"/><path d="M18 2q0 6 5 6-5 0-5 6 0-6-5-6 5 0 5-6Z" fill="currentColor"/></svg>
+              生成报告
+            </button>
           </div>
 
           <div class="stats-kpis" id="statsKpis">
@@ -1768,31 +1762,28 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="reportModal" onclick="if(event.target===this)closeModal('reportModal')">
   <div class="modal-card report-modal-card">
     <div class="report-modal-head">
-      <h3 class="modal-title" style="margin:0">阅读报告长图</h3>
-      <button type="button" class="mini-btn" onclick="closeModal('reportModal')" title="关闭">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
-    </div>
-    <div class="report-controls">
-      <div class="seg seg-2" id="reportPeriodSeg" style="width:100%">
+      <h3 class="modal-title">阅读报告</h3>
+      <div class="seg seg-2" id="reportPeriodSeg">
         <div class="seg-ind" id="reportPeriodInd"></div>
         <button type="button" class="active" onclick="setReportPeriod('year', 0)">年度</button>
         <button type="button" onclick="setReportPeriod('all', 1)">全部</button>
       </div>
-      <div class="report-quote-ctrl">
-        <span class="report-quote-hint" id="reportQuoteStatus">书摘金句：自动抽取</span>
-        <div style="display:flex;align-items:center;gap:6px">
-          <button type="button" class="btn btn-soft btn-xs" id="reportNextQuoteBtn" onclick="cycleReportQuote()">换一条</button>
-          <button type="button" class="btn btn-soft btn-xs" id="reportToggleQuoteBtn" onclick="toggleReportQuote()">隐藏书摘</button>
-        </div>
+      <button type="button" class="mini-btn" onclick="closeModal('reportModal')" aria-label="关闭">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="report-preview-wrap" tabindex="0" role="region" aria-label="长图预览">
+      <canvas id="reportCanvas" width="1080" height="1600" role="img"></canvas>
+    </div>
+    <div class="report-controls">
+      <div id="reportQuoteControls" hidden>
+        <button type="button" id="reportToggleQuoteBtn" onclick="toggleReportQuote()">隐藏书摘</button>
+        <button type="button" id="reportNextQuoteBtn" onclick="cycleReportQuote()">换一条</button>
       </div>
-    </div>
-    <div class="report-preview-wrap">
-      <canvas id="reportCanvas" width="1080" height="1600"></canvas>
-    </div>
-    <div class="modal-actions" style="margin-top:12px">
-      <button class="btn btn-soft" type="button" onclick="closeModal('reportModal')">关闭</button>
-      <button class="btn" type="button" id="reportSaveBtn" onclick="downloadReportPng()">保存长图 PNG</button>
+      <button class="btn" type="button" id="reportSaveBtn" onclick="downloadReportPng()" title="保存为 PNG">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+        保存长图
+      </button>
     </div>
   </div>
 </div>
@@ -3510,7 +3501,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       const m = {id, period:'month', issue:current.monthKey + '-01', growth:'ladder'};
       const s = evaluate(m, periods.get(current.monthKey) || [], today).current;
       const card = {family:'month', id, title:name + ' · ' + (index + 1) + ' 月', enamel,
-        tile:56 + index, level:s.level, won:s.level > 0};
+        tile:56 + index, date:s.earned, level:s.level, won:s.level > 0};
       const target = levels[s.level];
       if (!target) return {...card, hint:'四星典藏', done:true};
       const days = target.days - s.days, min = target.minutes - s.minutes;
@@ -3538,12 +3529,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       return {...card, fraction:total / (hours * 3600), hint:'累计阅读 · 还差 ' + duration(left)};
     }
 
-    function latestSecret({rows, today, years, total, sum, timeline}) {
-      let latest;
+    function* earnedSecrets({rows, today, years, total, sum, timeline}, latestOnly = false) {
+      let latestDate = '';
       const year = Number(today.slice(0, 4));
       // Lifetime awards span all years. A festival belongs to its own edition.
       for (const y of [...years].sort((a,b) => b - a)) {
-        if (y > year || (latest?.date && latest.date.slice(0, 4) > String(y))) continue;
+        if (y > year || (latestOnly && latestDate.slice(0, 4) > String(y))) continue;
         const designs = hiddenDesigns(y, (family, key, number) =>
           ({id:family + '-' + key, number, period:'life', need:1}));
         for (const m of designs) {
@@ -3556,18 +3547,55 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             date = evaluate(m, rows, today).current.earned;
             if (!date) continue;
           }
-          if (latest && latest.date >= date) continue;
+          if (date > latestDate) latestDate = date;
           // Short-session awards settle after midnight. Keep their original
           // engraving date but feature them on the first day they can be seen.
           const settlesTomorrow = ['fish', 'minute', 'trio', 'six'].includes(eggOf(m).key);
           const fresh = date === today || (settlesTomorrow && date && shift(date, 1) === today);
-          latest = {family:'secret', id:m.id, year:m.issue && y !== year ? y : undefined, tile:103 + m.number - 1,
+          yield {family:'secret', id:m.id, year:m.issue && y !== year ? y : undefined, tile:103 + m.number - 1,
             enamel:m.enamel, title:m.name + ' · 彩蛋', date, fresh, won:true,
             hint:fresh ? '✦ 今天发现' : date ? date.replaceAll('-', '.') + ' 发现' : '✓ 已获得'};
         }
       }
+    }
+
+    function latestSecret(ledger) {
+      let latest;
+      for (const card of earnedSecrets(ledger, true))
+        if (!latest || card.date > latest.date) latest = card;
       return latest || {family:'secret', title:'隐藏彩蛋', hint:'查看线索', mystery:true, enamel:'#704126'};
     }
+
+    // Reuse banner rules and artwork without downloading the 3D gallery.
+    // Yearly reports use actual award dates, including across ISO week boundaries.
+    window.readingReportSummary = (stats, year) => {
+      if (!validDay(civilDay(stats?.today)) || (stats.daily && !Array.isArray(stats.daily)))
+        return {daily:[], awards:[], total:0};
+      const ledger = readingLedger(stats);
+      const groups = {week: [], month: [], hours: [], secret: []};
+      function add(card) {
+        if (card.won && (!year || card.date.startsWith(year))) groups[card.family].push(card);
+      }
+      for (const [key, events] of ledger.periods) {
+        const today = events[events.length - 1][0];
+        if (year && !today.startsWith(year)) continue;
+        const period = {today, current:calendar(today), periods:ledger.periods};
+        add(key.includes('W') ? weekly(period) : monthly(period));
+      }
+      trees.forEach(([hours, name, enamel], index) => {
+        const threshold = hours * 3600;
+        if (ledger.total < threshold) return;
+        const date = ledger.total === ledger.sum ? ledger.timeline.find(([, sec]) => sec >= threshold)[0] : '';
+        add({family:'hours', id:'hours-' + hours, won:true, title:name, enamel, tile:68 + index, date});
+      });
+      for (const card of earnedSecrets(ledger)) add(card);
+      const awards = Object.values(groups).filter(group => group.length).map(group => {
+        const last = group.reduce((a, b) => b.date >= a.date ? b : a);
+        return {...last, title:last.title.split(' · ')[0], count:group.length};
+      });
+      const daily = ledger.rows.map(([date, sec]) => ({date:date.replaceAll('-', ''), sec}));
+      return {daily, awards, total:ledger.total};
+    };
 
     function render(direction = 0) {
       const card = cards[active];

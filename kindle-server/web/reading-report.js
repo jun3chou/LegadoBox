@@ -1,34 +1,24 @@
-/* Editorial Paper & Ink Reading Report Poster (2x HD Canvas) */
+/* One 1080px canvas for both the preview and the saved poster. */
 const REPORT_PALETTE = {
-  paper: '#FAF8F4',
-  paperSoft: '#F2EEE6',
-  ink: '#18181B',
-  inkSoft: '#3F3F46',
-  muted: '#71717A',
-  line: '#DDD7CB',
-  accent: '#9A3412',
-  hm: ['#ECE8DF', '#CBC5B9', '#969187', '#52525B', '#18181B']
+  paper: '#f9faf6', ink: '#132f36', muted: '#607478', line: '#dce6df',
+  accent: '#14766b', hm: ['#e6eeea', '#bbe0ce', '#73c4aa', '#339989', '#12605f']
 };
-
-const _reportCoverCache = {};
+const REPORT_SANS = 'system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
+const REPORT_SERIF = '"Songti SC", "Noto Serif SC", "SimSun", Georgia, serif';
+const _reportCoverCache = Object.create(null);
+// Covers, quotes and the medal mask can finish loading in any order. Reuse the
+// same dated ledger until the selected period or the source snapshot changes.
+let reportSummary;
 
 async function openReportModal() {
   if (!S.online) return;
+  reportSummary = null;
   openModal('reportModal');
-  const pMap = { year: 0, all: 1 };
-  if (!(S.reportPeriod in pMap)) S.reportPeriod = 'year';
-  const pIdx = pMap[S.reportPeriod];
-  const pInd = document.getElementById('reportPeriodInd');
-  if (pInd) pInd.style.transform = `translateX(${pIdx * 100}%)`;
-  document.querySelectorAll('#reportPeriodSeg button').forEach((b, i) => b.classList.toggle('active', i === pIdx));
-
   if (!S.readingStats && typeof loadReadingStats === 'function') {
     await loadReadingStats(true);
   }
-  if (!S.reportQuotes.length) {
-    loadReportQuotes();
-  }
-  renderReadingReport();
+  setReportPeriod(S.reportPeriod);
+  if (!S.reportQuotes.length) loadReportQuotes();
 }
 
 async function loadReportQuotes() {
@@ -66,11 +56,15 @@ async function loadReportQuotes() {
 }
 
 function setReportPeriod(period, idx) {
+  document.querySelector('.report-preview-wrap').scrollTop = 0;
   S.reportPeriod = (period === 'year' || period === 'all') ? period : 'year';
   const targetIdx = idx !== undefined ? idx : (S.reportPeriod === 'all' ? 1 : 0);
   const ind = document.getElementById('reportPeriodInd');
   if (ind) ind.style.transform = `translateX(${targetIdx * 100}%)`;
-  document.querySelectorAll('#reportPeriodSeg button').forEach((b, i) => b.classList.toggle('active', i === targetIdx));
+  document.querySelectorAll('#reportPeriodSeg button').forEach((b, i) => {
+    b.classList.toggle('active', i === targetIdx);
+    b.setAttribute('aria-pressed', String(i === targetIdx));
+  });
   renderReadingReport();
 }
 
@@ -82,11 +76,18 @@ function cycleReportQuote() {
   S.reportQuoteIdx = (S.reportQuoteIdx + 1) % S.reportQuotes.length;
   S.reportShowQuote = true;
   renderReadingReport();
+  showReportExcerpt();
 }
 
 function toggleReportQuote() {
   S.reportShowQuote = !S.reportShowQuote;
   renderReadingReport();
+  if (S.reportShowQuote) showReportExcerpt();
+}
+
+function showReportExcerpt() {
+  const preview = document.querySelector('.report-preview-wrap');
+  preview.scrollTop = preview.scrollHeight;
 }
 
 function roundRectPath(ctx, x, y, w, h, r) {
@@ -146,7 +147,7 @@ function wrapCanvasText(ctx, text, maxW, maxLines) {
 }
 
 function layoutReportQuote(ctx, text, maxW, maxLines, serif) {
-  for (const size of [25, 23, 21]) {
+  for (const size of [40, 38, 36]) {
     ctx.font = `500 ${size}px ${serif}`;
     const lines = wrapCanvasText(ctx, text, maxW, maxLines);
     const lastLen = lines.length ? Array.from(lines[lines.length - 1]).length : 0;
@@ -154,8 +155,8 @@ function layoutReportQuote(ctx, text, maxW, maxLines, serif) {
       return { fontSize: size, lineHeight: Math.round(size * 1.44), lines };
     }
   }
-  ctx.font = `500 25px ${serif}`;
-  return { fontSize: 25, lineHeight: 36, lines: wrapCanvasText(ctx, text, maxW, maxLines) };
+  ctx.font = `500 38px ${serif}`;
+  return { fontSize: 38, lineHeight: 55, lines: wrapCanvasText(ctx, text, maxW, maxLines) };
 }
 
 function getCoverImageCached(coverFile) {
@@ -211,30 +212,23 @@ function computeReportData(period) {
   const isYear = period !== 'all';
   const st = S.status || {};
   const rs = S.readingStats || {};
-  const todayStr = rs.today || fmtYmdDate(new Date());
+  const todayStr = String(rs.today || fmtYmdDate(new Date())).replaceAll('-', '');
   const todayDt = parseYmdLocal(todayStr) || new Date();
   const yr = todayStr.slice(0, 4);
-  const daily = rs.daily || [];
-
+  if (reportSummary?.stats !== rs || reportSummary?.period !== period) {
+    reportSummary = {stats: rs, period, ...window.readingReportSummary(rs, isYear ? yr : '')};
+  }
+  const {daily, awards, total} = reportSummary;
   const title = isYear ? `${yr} 阅读报告` : '全部阅读报告';
-  const subLabel = isYear ? `${yr} 全年` : '全部阅读历程';
-  const filtered = isYear ? daily.filter(it => (it.date || '').startsWith(yr)) : daily;
-
-  let datedSec = 0;
-  let activeDays = 0;
-  filtered.forEach(it => {
-    const s = it.sec || 0;
-    if (s > 0) {
-      datedSec += s;
-      activeDays++;
-    }
-  });
+  const filtered = isYear ? daily.filter(it => it.date.startsWith(yr)) : daily;
+  const datedSec = filtered.reduce((sum, it) => sum + it.sec, 0);
+  const activeDays = filtered.length;
   let periodSec = datedSec;
   if (isYear) {
     const yrStat = (rs.years || []).find(y => String(y.year) === yr);
     if (yrStat && yrStat.sec > periodSec) periodSec = yrStat.sec;
   } else {
-    const totalAllSec = Math.max(rs.totalSec || 0, st.readingTime?.totalSec || 0);
+    const totalAllSec = Math.max(total, st.readingTime?.totalSec || 0);
     if (totalAllSec > periodSec) periodSec = totalAllSec;
   }
   const avgSec = isYear
@@ -273,12 +267,12 @@ function computeReportData(period) {
   const totalBooksCount = books.length;
   const periodFinished = books.filter(b => b.finished).length;
   const finishedBooksCount = isYear ? periodFinished : Math.max(st.finishedCount || 0, periodFinished);
-  const annCount = st.totalAnnotationsCount ?? (S.notesHub ? S.notesHub.total : 0) ?? 0;
+  const annCount = st.totalAnnotationsCount ?? S.notesHub?.total ?? 0;
 
   return {
     isYear,
     title,
-    subLabel,
+    awards,
     periodSec,
     activeDays,
     avgSec,
@@ -286,7 +280,6 @@ function computeReportData(period) {
     totalBooksCount,
     finishedBooksCount,
     annCount,
-    deviceName: st.deviceAlias || st.deviceName || 'Kindle',
     daily,
     todayStr,
     todayDt,
@@ -294,367 +287,336 @@ function computeReportData(period) {
   };
 }
 
+function reportText(ctx, label, x, y, size, weight, color, align = 'left', width) {
+  ctx.font = `${weight} ${size}px ${REPORT_SANS}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.fillText(String(label), x, y, width || 1080);
+  return ctx.measureText(String(label)).width;
+}
+
+function drawReportHero(ctx, data) {
+  const sky = ctx.createLinearGradient(360, 0, 870, 400);
+  sky.addColorStop(0, '#102c42');
+  sky.addColorStop(.62, '#176065');
+  sky.addColorStop(1, '#72b9a0');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, 1080, 518);
+  const fill = (path, color) => {
+    ctx.fillStyle = color;
+    ctx.fill(new Path2D(path));
+  };
+  const moon = ctx.createRadialGradient(850, 162, 60, 850, 162, 230);
+  moon.addColorStop(0, '#ffe7a968');
+  moon.addColorStop(1, '#ffe7a900');
+  ctx.fillStyle = moon;
+  ctx.fillRect(615, 0, 465, 390);
+  for (const radius of [72, 100, 148]) {
+    ctx.beginPath();
+    ctx.arc(850, 162, radius, 0, Math.PI * 2);
+    if (radius === 72) {
+      ctx.fillStyle = '#ffe6aa';
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = '#fff1bc55';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+  }
+  for (let i = 1; i <= 36; i++) {
+    const x = 410 + (i * 419) % 665, y = 20 + (i * i * 17) % 195;
+    if (Math.hypot(x - 850, y - 162) < 85) continue;
+    const r = i % 6 ? 2 : 8;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(r, r);
+    fill('M0 -1L.25 -.25 1 0 .25 .25 0 1 -.25 .25 -1 0 -.25 -.25Z', '#ffe7af');
+    ctx.restore();
+  }
+  // Mountain ridges meet at the fold of an open book.
+  fill('M410 351L625 190 655 205 744 132 820 210 909 165 969 208 1080 120V380H410Z', '#63a49a');
+  fill('M620 246L744 132 820 210 763 172 774 189 737 164Z', '#ffedbb85');
+  fill('M460 365L694 211 733 230 786 193 880 248 982 163 1080 210V400H460Z', '#347e78');
+  fill('M305 369Q570 244 747 301L963 226 1080 174V385H305Z', '#19595a');
+  for (let i = 0; i < 32; i++) {
+    const x = 548 + i * 18, y = 320 - Math.max(0, x - 795) * .35;
+    const h = 12 + (i * i * 13) % 45 + (i > 24 ? 28 : 0);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(h / 80, h / 80);
+    fill('M0 -80L-12 -48H-6L-18 -24H-10L-22 0H22L10 -24H18L6 -48H12Z', '#0f434b');
+    ctx.restore();
+  }
+  fill('M0 290C330 320 455 230 760 323Q932 214 1080 238V518H0Z', '#0f434b');
+  fill('M0 311C330 363 465 249 760 335Q922 232 1080 267V518H0Z', '#0b333f');
+  for (let i = 0; i < 4; i++) {
+    ctx.save();
+    ctx.translate(0, i * 12);
+    ctx.strokeStyle = i ? '#8bcfbc66' : '#ffe4a6';
+    ctx.lineWidth = i ? 1.6 : 3;
+    ctx.stroke(new Path2D('M0 311C330 363 465 249 760 335Q922 232 1080 267'));
+    ctx.restore();
+  }
+  reportText(ctx, data.title, 65, 96, 49, 650, '#fff8e9');
+  ctx.save();
+  ctx.letterSpacing = '5px';
+  reportText(ctx, 'READING REPORT', 68, 141, 23, 550, '#9bd7ce');
+  ctx.restore();
+  const seconds = Math.max(0, Math.floor(data.periodSec));
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const parts = [];
+  if (hours) parts.push([hours, '小时']);
+  if (minutes || !hours) parts.push(seconds > 0 && seconds < 60 ? [seconds, '秒'] : [minutes, '分钟']);
+  // Scale the full time lockup together so long hour totals clear the mountains.
+  ctx.font = '650 116px ' + REPORT_SANS;
+  const digits = parts.reduce((sum, [n]) => sum + ctx.measureText(String(n)).width, 0);
+  ctx.font = '500 36px ' + REPORT_SANS;
+  const units = parts.reduce((sum, [, unit]) => sum + ctx.measureText(unit).width + 34, 0);
+  const scale = Math.min(1, 472 / (digits + units - 24));
+  ctx.save();
+  ctx.translate(62, 268);
+  ctx.scale(scale, scale);
+  let x = 0;
+  for (const [number, unit] of parts) {
+    x += reportText(ctx, number, x, 0, 116, 650, '#fffbed') + 10;
+    x += reportText(ctx, unit, x, -4, 36, 500, '#d4ece6') + 24;
+  }
+  ctx.restore();
+  const stats = [
+    ['阅读天数', data.activeDays + ' 天'], ['最长连续', data.longestStreak + ' 天'],
+    ['日均阅读', fmtReadingTime(data.avgSec)], ['全部笔记', data.annCount + ' 条']
+  ];
+  stats.forEach(([label, value], i) => {
+    const cx = 168 + i * 248;
+    reportText(ctx, label, cx, 422, 31, 500, '#acd2cd', 'center');
+    reportText(ctx, value, cx, 478, 42, 650, '#fffbed', 'center', 224);
+  });
+}
+
+// The banner's local alpha atlas has 14 columns and 10 rows. No 3D assets or
+// network requests are needed to include the actual earned designs in a PNG.
+let reportAtlas;
+function getReportAtlas() {
+  if (!reportAtlas) {
+    const coin = document.querySelector('.weekly-coin');
+    const mask = getComputedStyle(coin, '::before').getPropertyValue('--weekly-mask');
+    const src = mask.match(/data:image\/png;base64,[\w+/=]+/)?.[0];
+    if (!src) return null;
+    reportAtlas = new Image();
+    reportAtlas.onload = reportAtlas.onerror = () => renderReadingReport();
+    reportAtlas.src = src;
+  }
+  return reportAtlas;
+}
+
+function drawReportMedal(ctx, award, center, top, atlas) {
+  ctx.save();
+  ctx.translate(center, top + 84);
+  const sides = {week: 0, month: 8, hours: 6, secret: 10}[award.family];
+  const shape = new Path2D();
+  if (!sides) shape.arc(0, 0, 83, 0, 2 * Math.PI);
+  for (let j = 0; j < sides; j++) {
+    const a = (j * 2 + (sides === 8 ? 1 : 0)) * Math.PI / sides - (sides === 10 ? Math.PI / 2 : 0);
+    const radius = sides === 10 && j % 2 ? 62 : 84;
+    shape.lineTo(radius * Math.cos(a), radius * Math.sin(a));
+  }
+  shape.closePath();
+  const gold = ctx.createLinearGradient(-62, -70, 36, 76);
+  gold.addColorStop(0, '#ffecaf');
+  gold.addColorStop(.5, '#e9aa53');
+  gold.addColorStop(1, '#ffdb93');
+  ctx.shadowBlur = 13;
+  ctx.shadowOffsetY = 7;
+  ctx.shadowColor = '#1c363a36';
+  ctx.fillStyle = award.enamel;
+  ctx.fill(shape);
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = 5;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = gold;
+  ctx.stroke(shape);
+  ctx.clip(shape);
+  const glow = ctx.createLinearGradient(0, -80, 0, 80);
+  glow.addColorStop(0, '#ffffff22');
+  glow.addColorStop(1, '#00000035');
+  ctx.fillStyle = glow;
+  ctx.fill(shape);
+  if (atlas?.naturalWidth) {
+    const layer = document.createElement('canvas');
+    layer.width = layer.height = 168;
+    const mask = layer.getContext('2d');
+    const tile = atlas.naturalWidth / 14;
+    mask.drawImage(atlas, award.tile % 14 * tile, Math.floor(award.tile / 14) * tile, tile, tile, 0, 0, 168, 168);
+    mask.globalCompositeOperation = 'source-in';
+    mask.fillStyle = '#ffe1a1';
+    mask.fillRect(0, 0, 168, 168);
+    ctx.drawImage(layer, -84, -84);
+  } else {
+    reportText(ctx, '✦', 0, 14, 54, 600, gold, 'center');
+  }
+  if (award.family === 'week') {
+    ctx.fillStyle = gold;
+    ctx.fill(new Path2D('M-62 18Q-30 12 0 34Q30 12 62 18L68 49Q34 44 0 65Q-34 44-68 49Z'));
+    ctx.strokeStyle = award.enamel;
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      ctx.stroke(new Path2D('M-58 24Q-30 20 0 40Q30 20 58 24'));
+      ctx.translate(0, 8);
+    }
+  }
+  ctx.restore();
+}
+
+function drawReportHeatmap(ctx, data, top) {
+  const colors = REPORT_PALETTE.hm;
+  const days = new Map(data.daily.map(it => [it.date, it.sec]));
+  const date = new Date(data.todayDt);
+  date.setDate(date.getDate() - (date.getDay() + 6) % 7 - 25 * 7);
+  let month = 0;
+  let labelEnd = 0;
+  for (let week = 0; week < 26; week++) {
+    const x = 63 + week * 37;
+    const m = date.getMonth() + 1;
+    if (m !== month && x >= labelEnd && week < 25) {
+      reportText(ctx, m + '月', x, top + 32, 28, 500, REPORT_PALETTE.muted);
+      month = m;
+      labelEnd = x + 76;
+    }
+    for (let day = 0; day < 7; day++) {
+      const key = fmtYmdDate(date);
+      if (key <= data.todayStr) {
+        fillRoundRect(ctx, x, top + 52 + day * 37, 29, 29, 7, colors[heatmapLevel(days.get(key))]);
+      }
+      date.setDate(date.getDate() + 1);
+    }
+  }
+}
+
+function drawReportBook(ctx, book, index, top, year) {
+  const p = REPORT_PALETTE;
+  const sec = year ? book.yearSec : book.totalSec;
+  const cover = book.hasCover ? getCoverImageCached(book.coverFile) : null;
+  ctx.save();
+  ctx.translate(64, top);
+  roundRectPath(ctx, 0, 0, 80, 108, 7);
+  ctx.clip();
+  if (cover) {
+    const scale = Math.max(80 / cover.width, 108 / cover.height);
+    const w = cover.width * scale, h = cover.height * scale;
+    ctx.drawImage(cover, (80 - w) / 2, (108 - h) / 2, w, h);
+  } else {
+    ctx.fillStyle = ['#276977', '#776387', '#347965', '#b36743', '#40567d'][index];
+    ctx.fillRect(0, 0, 80, 108);
+    ctx.strokeStyle = '#fff2c583';
+    ctx.lineWidth = 2;
+    for (let r = 35; r < 70; r += 8) {
+      ctx.beginPath();
+      ctx.arc(index % 2 ? 72 : 8, 118, r, 0, 2 * Math.PI);
+      ctx.stroke();
+    }
+    reportText(ctx, '0' + (index + 1), 44, 43, 31, 650, '#fff5dc', 'center');
+    ctx.fillStyle = '#0002';
+    ctx.fillRect(6, 0, 4, 108);
+  }
+  ctx.restore();
+  const meta = [book.author, book.finished ? '已读完' : ''].filter(Boolean).join('   ·   ');
+  ctx.font = '600 39px ' + REPORT_SANS;
+  const title = wrapCanvasText(ctx, book.name || '未命名书籍', 580, 1)[0];
+  reportText(ctx, title, 173, top + (meta ? 44 : 68), 39, 600, p.ink);
+  if (meta) {
+    ctx.font = '500 31px ' + REPORT_SANS;
+    reportText(ctx, wrapCanvasText(ctx, meta, 600, 1)[0], 173, top + 90, 31, 500, p.muted);
+  }
+  if (sec) reportText(ctx, fmtReadingTime(sec), 1016, top + 67, 35, 600, p.accent, 'right', 245);
+}
+
 function renderReadingReport() {
   const canvas = document.getElementById('reportCanvas');
   if (!canvas) return;
-
-  const quoteObj = S.reportQuotes.length ? S.reportQuotes[S.reportQuoteIdx % S.reportQuotes.length] : null;
-  const toggleBtn = document.getElementById('reportToggleQuoteBtn');
-  const nextBtn = document.getElementById('reportNextQuoteBtn');
-  const statusEl = document.getElementById('reportQuoteStatus');
-  if (toggleBtn) toggleBtn.textContent = S.reportShowQuote ? '隐藏书摘' : '显示书摘';
-  if (nextBtn) nextBtn.disabled = !S.reportQuotes.length;
-  if (statusEl) {
-    statusEl.textContent = S.reportShowQuote
-      ? (quoteObj ? `书摘 ${S.reportQuoteIdx + 1}/${S.reportQuotes.length} · 《${quoteObj.bookName}》` : '默认阅读寄语')
-      : '书摘已隐藏';
-  }
-
-  const W = 1080;
-  const P = REPORT_PALETTE;
+  const p = REPORT_PALETTE;
   const data = computeReportData(S.reportPeriod);
-  const pad = 76;
-  const innerW = W - pad * 2;
-  const sans = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
-  const serif = '"Songti SC", "Noto Serif SC", "Source Han Serif CN", "SimSun", Georgia, serif';
+  const books = data.books.slice(0, 5);
+  const atlas = data.awards.length ? getReportAtlas() : null;
+  const quote = S.reportShowQuote && S.reportQuotes[S.reportQuoteIdx];
+  document.getElementById('reportSaveBtn').disabled = !!atlas && !atlas.complete;
+  document.getElementById('reportQuoteControls').hidden = !S.reportQuotes.length;
+  document.getElementById('reportNextQuoteBtn').disabled = S.reportQuotes.length < 2 || !S.reportShowQuote;
+  document.getElementById('reportToggleQuoteBtn').textContent = S.reportShowQuote ? '隐藏书摘' : '显示书摘';
+  const count = data.awards.reduce((sum, award) => sum + award.count, 0);
+  canvas.setAttribute('aria-label', [data.title, fmtReadingTime(data.periodSec),
+    '阅读 ' + data.activeDays + ' 天', '获得 ' + count + ' 枚勋章', '共读 ' + data.totalBooksCount + ' 本'].join('，'));
 
-  // Compute heatmap geometry ahead so total canvas height adapts cleanly to bookshelf rows
-  const cols = 26;
-  const gapX = 11;
-  const cellW = Math.floor((innerW - gapX * (cols - 1)) / cols);
-  const stepX = cellW + gapX;
-  const gridLeft = pad + Math.floor((innerW - (cols * cellW + (cols - 1) * gapX)) / 2);
-  const monthY = 558;
-  const gridTop = 574;
-  const gapY = 9;
-  const hmBottom = gridTop + 7 * cellW + 6 * gapY;
-
-  const shelfHeadY = hmBottom + 76;
-  const gridStartY = shelfHeadY + 28;
-  const shownBooks = data.books.slice(0, 12);
-  const covW = 211;
-  const covH = 274;
-  const colGap = 28;
-  const rowGap = 24;
-  const cellH = covH + 46;
-
-  let shelfEndY = gridStartY;
-  if (!shownBooks.length) {
-    shelfEndY = gridStartY + 110;
-  } else {
-    const rows = Math.ceil(shownBooks.length / 4);
-    const gridH = rows * cellH + (rows - 1) * rowGap;
-    const moreNoteH = data.totalBooksCount > 12 ? 38 : 0;
-    shelfEndY = gridStartY + gridH + moreNoteH;
-  }
-
-  const quoteTop = shelfEndY + 22;
-  const qH = 224;
-  const footerTop = S.reportShowQuote ? (quoteTop + qH + 28) : (shelfEndY + 28);
-  const H = footerTop + 78;
-
-  if (canvas.height !== H) canvas.height = H;
-  canvas.style.aspectRatio = `${W} / ${H}`;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  // Background paper
-  ctx.fillStyle = P.paper;
-  ctx.fillRect(0, 0, W, H);
-
-  // Subtle editorial border frame
-  ctx.strokeStyle = P.line;
-  ctx.lineWidth = 2;
-  ctx.strokeRect(26, 26, W - 52, H - 52);
-
-  // 1. Masthead (y = 66 .. 204)
-  drawRule(ctx, pad, 66, W - pad, P.ink, 3);
-
-  ctx.fillStyle = P.accent;
-  ctx.font = `700 20px ${sans}`;
-  ctx.fillText('LEGADOBOX  ·  READING REPORT', pad, 102);
-
-  ctx.fillStyle = P.muted;
-  ctx.font = `600 21px ${sans}`;
-  ctx.textAlign = 'right';
-  ctx.fillText(data.deviceName, W - pad, 102);
-  ctx.textAlign = 'left';
-
-  ctx.fillStyle = P.ink;
-  ctx.font = `700 58px ${serif}`;
-  ctx.fillText(data.title, pad, 174);
-
-  ctx.fillStyle = P.muted;
-  ctx.font = `500 24px ${sans}`;
-  ctx.textAlign = 'right';
-  ctx.fillText(data.subLabel, W - pad, 172);
-  ctx.textAlign = 'left';
-
-  drawRule(ctx, pad, 204, W - pad, P.line, 1.5);
-
-  // 2. Open Hero Stats (y = 236 .. 476)
-  ctx.fillStyle = P.muted;
-  ctx.font = `600 22px ${sans}`;
-  ctx.fillText(data.isYear ? '本年阅读时长' : '累计阅读时长', pad, 254);
-
-  const totalSec = Math.max(0, Math.round(data.periodSec || 0));
-  const hrs = Math.floor(totalSec / 3600);
-  const mins = Math.floor((totalSec % 3600) / 60);
-  let curX = pad;
-  const numY = 338;
-
-  if (hrs > 0) {
-    ctx.fillStyle = P.ink;
-    ctx.font = `800 84px ${sans}`;
-    const hStr = String(hrs);
-    ctx.fillText(hStr, curX, numY);
-    curX += ctx.measureText(hStr).width + 10;
-
-    ctx.fillStyle = P.muted;
-    ctx.font = `500 28px ${sans}`;
-    ctx.fillText('小时', curX, numY - 6);
-    curX += ctx.measureText('小时').width + 22;
+  const note = quote?.quote && quote.note;
+  const excerpt = quote && layoutReportQuote(ctx, quote.quote || quote.note, 814, note ? 2 : 3, REPORT_SERIF);
+  const quoteHeight = excerpt ? 165 + excerpt.lineHeight * excerpt.lines.length + (note ? 50 : 0) : 0;
+  const medalHeight = count ? 414 : 0;
+  const shelfHeight = books.length ? 112 + books.length * 142 : 0;
+  const footTop = 518 + medalHeight + 448 + shelfHeight + quoteHeight;
+  if (canvas.height !== footTop + 102) canvas.height = footTop + 102;
+  ctx.fillStyle = p.paper;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  drawReportHero(ctx, data);
+  function section(y, title, detail) {
+    reportText(ctx, title, 64, y, 45, 700, p.ink);
+    if (detail) reportText(ctx, detail, 1016, y, 32, 500, p.muted, 'right');
   }
-  const mVal = hrs > 0 ? String(mins) : String(totalSec > 0 ? Math.max(1, mins) : 0);
-  ctx.fillStyle = P.ink;
-  ctx.font = `800 84px ${sans}`;
-  ctx.fillText(mVal, curX, numY);
-  curX += ctx.measureText(mVal).width + 10;
 
-  ctx.fillStyle = P.muted;
-  ctx.font = `500 28px ${sans}`;
-  ctx.fillText('分', curX, numY - 6);
-
-  // Clean 4-column summary strip
-  drawRule(ctx, pad, 370, W - pad, P.line, 1.5);
-  const kpis = [
-    { label: '活跃天数', value: `${data.activeDays} 天` },
-    { label: '最长连续', value: `${data.longestStreak} 天` },
-    { label: '日均阅读', value: fmtReadingTime(data.avgSec) },
-    { label: '划线笔记', value: `${data.annCount} 条` }
-  ];
-  const colW = innerW / 4;
-  kpis.forEach((k, idx) => {
-    const kx = pad + idx * colW;
-    ctx.fillStyle = P.muted;
-    ctx.font = `500 21px ${sans}`;
-    ctx.fillText(k.label, kx, 408);
-    ctx.fillStyle = P.ink;
-    ctx.font = `700 30px ${sans}`;
-    ctx.fillText(k.value, kx, 448);
-  });
-  drawRule(ctx, pad, 476, W - pad, P.line, 1.5);
-
-  // 3. 26-Week Monochrome Heatmap
-  ctx.fillStyle = P.ink;
-  ctx.font = `700 25px ${sans}`;
-  ctx.fillText('近期阅读足迹', pad, 522);
-
-  ctx.font = `500 20px ${sans}`;
-  ctx.fillStyle = P.muted;
-  const legRight = W - pad;
-  ctx.textAlign = 'right';
-  ctx.fillText('多', legRight, 521);
-  const legBoxStart = legRight - 34 - 5 * 24;
-  for (let lv = 0; lv < 5; lv++) {
-    fillRoundRect(ctx, legBoxStart + lv * 24, 504, 18, 18, 4, P.hm[lv], null);
-  }
-  ctx.fillText('少', legBoxStart - 10, 521);
-  ctx.textAlign = 'left';
-
-  const dailyMap = {};
-  data.daily.forEach(it => { dailyMap[it.date] = it.sec || 0; });
-  const todayDowMon0 = (data.todayDt.getDay() + 6) % 7;
-  const endSunday = new Date(data.todayDt);
-  endSunday.setDate(data.todayDt.getDate() + (6 - todayDowMon0));
-  const startMonday = new Date(endSunday);
-  startMonday.setDate(endSunday.getDate() - (26 * 7 - 1));
-
-  let prevM = -1;
-  for (let w = 0; w < cols; w++) {
-    const colStart = new Date(startMonday);
-    colStart.setDate(startMonday.getDate() + w * 7);
-    let mLabel = '';
-    for (let d = 0; d < 7; d++) {
-      const dt = new Date(colStart);
-      dt.setDate(colStart.getDate() + d);
-      const ymd = fmtYmdDate(dt);
-      if ((d === 0 || dt.getDate() === 1) && !mLabel && dt <= data.todayDt) {
-        const m = dt.getMonth() + 1;
-        if (m !== prevM) {
-          mLabel = `${m}月`;
-          prevM = m;
-        }
-      }
-      const isFuture = ymd > data.todayStr;
-      const sec = isFuture ? 0 : (dailyMap[ymd] || 0);
-      const lv = isFuture ? 0 : heatmapLevel(sec);
-      const cx = gridLeft + w * stepX;
-      const cy = gridTop + d * (cellW + gapY);
-      ctx.globalAlpha = isFuture ? 0.35 : 1;
-      fillRoundRect(ctx, cx, cy, cellW, cellW, 5, P.hm[lv], null);
-    }
-    if (mLabel) {
-      ctx.globalAlpha = 1;
-      ctx.fillStyle = P.muted;
-      ctx.font = `500 18px ${sans}`;
-      ctx.fillText(mLabel, gridLeft + w * stepX, monthY);
-    }
-  }
-  ctx.globalAlpha = 1;
-
-  drawRule(ctx, pad, hmBottom + 34, W - pad, P.line, 1.5);
-
-  // 4. Reading Bookshelf Cover Grid
-  ctx.fillStyle = P.ink;
-  ctx.font = `700 25px ${sans}`;
-  ctx.fillText(data.isYear ? '本年书架' : '全部书架', pad, shelfHeadY);
-
-  const countText = data.finishedBooksCount > 0
-    ? `共读 ${data.totalBooksCount} 本 · 读完 ${data.finishedBooksCount} 本`
-    : `共读 ${data.totalBooksCount} 本`;
-  ctx.fillStyle = P.muted;
-  ctx.font = `500 20px ${sans}`;
-  ctx.textAlign = 'right';
-  ctx.fillText(countText, W - pad, shelfHeadY);
-  ctx.textAlign = 'left';
-
-  if (!shownBooks.length) {
-    ctx.fillStyle = P.muted;
-    ctx.font = `500 23px ${sans}`;
-    ctx.fillText('本周期暂无阅读书目', pad, gridStartY + 56);
-  } else {
-    shownBooks.forEach((b, idx) => {
-      const col = idx % 4;
-      const row = Math.floor(idx / 4);
-      const bx = pad + col * (covW + colGap);
-      const by = gridStartY + row * (cellH + rowGap);
-
-      ctx.save();
-      ctx.shadowColor = 'rgba(24, 24, 27, 0.10)';
-      ctx.shadowBlur = 14;
-      ctx.shadowOffsetY = 5;
-      fillRoundRect(ctx, bx, by, covW, covH, 10, P.paperSoft, null);
-      ctx.restore();
-
-      const img = b.hasCover ? getCoverImageCached(b.coverFile) : null;
-      if (img) {
-        ctx.save();
-        roundRectPath(ctx, bx, by, covW, covH, 10);
-        ctx.clip();
-        const ir = img.width / Math.max(1, img.height);
-        const cr = covW / covH;
-        let dw = covW, dh = covH, dx = bx, dy = by;
-        if (ir > cr) {
-          dh = covH; dw = dh * ir; dx = bx - (dw - covW) / 2;
-        } else {
-          dw = covW; dh = dw / ir; dy = by - (dh - covH) / 2;
-        }
-        ctx.drawImage(img, dx, dy, dw, dh);
-        ctx.restore();
-        roundRectPath(ctx, bx, by, covW, covH, 10);
-        ctx.strokeStyle = P.line;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      } else {
-        fillRoundRect(ctx, bx, by, covW, covH, 10, P.paperSoft, P.line);
-        ctx.beginPath();
-        ctx.moveTo(bx + 18, by + 16);
-        ctx.lineTo(bx + 18, by + covH - 16);
-        ctx.strokeStyle = P.line;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        ctx.fillStyle = P.ink;
-        ctx.font = `700 22px ${serif}`;
-        const coverLines = wrapCanvasText(ctx, b.name, covW - 48, 4);
-        coverLines.forEach((ln, li) => {
-          ctx.fillText(ln, bx + 30, by + 56 + li * 30);
-        });
-        if (b.author) {
-          ctx.fillStyle = P.muted;
-          ctx.font = `500 16px ${sans}`;
-          const authLines = wrapCanvasText(ctx, b.author, covW - 48, 1);
-          if (authLines[0]) ctx.fillText(authLines[0], bx + 30, by + covH - 24);
-        }
-      }
-
-      if (b.finished) {
-        const badgeTxt = '已读完';
-        ctx.font = `600 15px ${sans}`;
-        const bw = Math.ceil(ctx.measureText(badgeTxt).width) + 18;
-        fillRoundRect(ctx, bx + covW - bw - 8, by + 8, bw, 26, 13, 'rgba(24,24,27,0.82)', null);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.textAlign = 'center';
-        ctx.fillText(badgeTxt, bx + covW - bw / 2 - 8, by + 26);
-        ctx.textAlign = 'left';
-      }
-
-      ctx.fillStyle = P.ink;
-      ctx.font = `600 19px ${sans}`;
-      ctx.textAlign = 'center';
-      const capLines = wrapCanvasText(ctx, b.name, covW - 6, 1);
-      ctx.fillText(capLines[0] || '', bx + covW / 2, by + covH + 28);
-      ctx.textAlign = 'left';
+  let top = 518;
+  if (count) {
+    section(top + 83, '勋章收藏', '共获得 ' + count + ' 枚');
+    const names = {week:'周章', month:'月章', hours:'累计', secret:'彩蛋'};
+    const step = Math.min(270, 984 / data.awards.length);
+    data.awards.forEach((award, i) => {
+      const center = 540 + (i - (data.awards.length - 1) / 2) * step;
+      drawReportMedal(ctx, award, center, top + 127, atlas);
+      reportText(ctx, award.title, center, top + 344, 35, 600, p.ink, 'center', step - 15);
+      reportText(ctx, names[award.family] + ' · ' + award.count + ' 枚', center, top + 388, 30, 500, p.muted, 'center');
     });
-
-    if (data.totalBooksCount > 12) {
-      ctx.fillStyle = P.muted;
-      ctx.font = `500 19px ${sans}`;
-      ctx.textAlign = 'center';
-      ctx.fillText(`… 等共 ${data.totalBooksCount} 本`, W / 2, shelfEndY - 8);
-      ctx.textAlign = 'left';
-    }
+    top += medalHeight;
+    drawRule(ctx, 64, top + 20, 1016, p.line, 2);
   }
 
-  // 5. Literary Excerpt Block (vertically centered, orphan-guarded)
-  if (S.reportShowQuote) {
-    const qY = quoteTop;
-    fillRoundRect(ctx, pad, qY, innerW, qH, 14, P.paperSoft, null);
-    fillRoundRect(ctx, pad + 26, qY + 28, 4, qH - 56, 2, P.accent, null);
-
-    const hasCustom = !!quoteObj;
-    const qText = hasCustom
-      ? (quoteObj.quote || quoteObj.note)
-      : '阅读不是为了雄辩与盲从，而是为了思考与权衡。';
-    const pNote = (hasCustom && quoteObj.quote && quoteObj.note) ? quoteObj.note : '';
-    const srcText = hasCustom ? `—— 《${quoteObj.bookName}》` : '—— 弗朗西斯·培根';
-
-    const qLayout = layoutReportQuote(ctx, qText, innerW - 92, pNote ? 2 : 3, serif);
-    const noteGap = pNote ? 34 : 0;
-    const blockH = qLayout.lines.length * qLayout.lineHeight + noteGap;
-    const contentTop = qY + 26;
-    const bandH = qH - 80;
-    const baseStartY = contentTop + Math.max(0, Math.floor((bandH - blockH) / 2)) + qLayout.fontSize;
-
-    ctx.fillStyle = P.ink;
-    ctx.font = `500 ${qLayout.fontSize}px ${serif}`;
-    qLayout.lines.forEach((ln, li) => {
-      ctx.fillText(ln, pad + 52, baseStartY + li * qLayout.lineHeight);
-    });
-
-    if (pNote) {
-      const noteY = baseStartY + (qLayout.lines.length - 1) * qLayout.lineHeight + 36;
-      ctx.fillStyle = P.inkSoft;
-      ctx.font = `500 21px ${sans}`;
-      const nLines = wrapCanvasText(ctx, `批注：${pNote}`, innerW - 92, 1);
-      if (nLines[0]) ctx.fillText(nLines[0], pad + 52, noteY);
+  section(top + 101, '近 26 周阅读足迹');
+  reportText(ctx, '少', 772, top + 100, 29, 500, p.muted);
+  p.hm.forEach((color, i) => fillRoundRect(ctx, 816 + i * 33, top + 76, 26, 26, 6, color));
+  reportText(ctx, '多', 1016, top + 100, 29, 500, p.muted, 'right');
+  drawReportHeatmap(ctx, data, top + 125);
+  top += 448;
+  if (books.length) {
+    section(top + 70, data.isYear ? '本年书架' : '全部书架',
+      '共读 ' + data.totalBooksCount + ' 本 · 读完 ' + data.finishedBooksCount + ' 本');
+    if (data.totalBooksCount > books.length) {
+      fillRoundRect(ctx, 268, top + 29, 159, 50, 25, '#e2f0e9');
+      reportText(ctx, '时长前 ' + books.length, 347, top + 64, 29, 600, p.accent, 'center');
     }
-
-    ctx.fillStyle = P.muted;
-    ctx.font = `500 21px ${sans}`;
-    ctx.textAlign = 'right';
-    ctx.fillText(srcText, W - pad - 32, qY + qH - 26);
+    top += 112;
+    books.forEach((book, i) => {
+      drawReportBook(ctx, book, i, top, data.isYear);
+      top += 142;
+    });
+  }
+  if (excerpt) {
+    fillRoundRect(ctx, 64, top + 12, 952, quoteHeight - 24, 30, '#e6f1eb');
+    ctx.fillStyle = p.accent;
     ctx.textAlign = 'left';
+    ctx.font = 'bold 98px Georgia, serif';
+    ctx.fillText('“', 97, top + 105);
+    ctx.fillStyle = p.ink;
+    ctx.font = '500 ' + excerpt.fontSize + 'px ' + REPORT_SERIF;
+    excerpt.lines.forEach((line, i) => ctx.fillText(line, 161, top + 88 + i * excerpt.lineHeight));
+    if (note) {
+      ctx.font = '500 31px ' + REPORT_SANS;
+      reportText(ctx, wrapCanvasText(ctx, '批注 · ' + note, 809, 1)[0], 161, top + quoteHeight - 115, 31, 500, p.accent);
+    }
+    ctx.font = '500 30px ' + REPORT_SANS;
+    const source = quote.bookName ? '《' + wrapCanvasText(ctx, quote.bookName, 760, 1)[0] + '》' : '我的书摘';
+    reportText(ctx, source, 971, top + quoteHeight - 53, 30, 500, p.muted, 'right');
   }
-
-  // 6. Footer (no bottom-left timestamp; right brand lockup)
-  drawRule(ctx, pad, H - 78, W - pad, P.line, 1.5);
-  ctx.fillStyle = P.muted;
-  ctx.font = `500 20px ${sans}`;
-  ctx.textAlign = 'right';
-  ctx.fillText('Kindle Legado × LegadoBox', W - pad, H - 44);
-  ctx.textAlign = 'left';
+  drawRule(ctx, 64, footTop + 15, 1016, p.line, 2);
+  reportText(ctx, 'Kindle Legado × LegadoBox', 64, footTop + 70, 28, 600, p.muted);
+  reportText(ctx, fmtYmdHuman(data.todayStr), 1016, footTop + 70, 28, 500, p.muted, 'right');
 }
 
 function downloadReportPng() {
