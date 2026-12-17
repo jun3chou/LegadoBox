@@ -19,18 +19,18 @@
   text-align: left;
   color: var(--ink);
   opacity: 1;
-  transform: translateY(calc(50vh + 50%));
-  transition: transform 220ms cubic-bezier(.42, 0, .8, .45);
+  transform: scale(.965);
+  transition: transform 165ms ease-in;
 }
 #medalModal.is-open .md-card {
-  transform: translateY(0);
-  transition: transform 410ms cubic-bezier(.19, .92, .26, 1.075);
+  transform: none;
+  transition: transform 220ms cubic-bezier(.2, .72, .25, 1);
 }
 #medalModal.is-open {
   transition: opacity 160ms ease-out;
 }
 #medalModal:not(.is-open) {
-  transition: opacity 220ms ease-in;
+  transition: opacity 165ms ease-in;
 }
 .md-pages {
   display: grid;
@@ -460,6 +460,15 @@ html[data-theme='dark'] #medalModal .md-card {
     height: 92dvh;
     border-radius: 24px 24px 0 0;
     padding-bottom: var(--safe-bottom);
+    transform: translateY(100%);
+    transition: transform 220ms cubic-bezier(.42, 0, .8, .45);
+  }
+  #medalModal.is-open .md-card {
+    transform: none;
+    transition: transform 410ms cubic-bezier(.19, .92, .26, 1.075);
+  }
+  #medalModal:not(.is-open) {
+    transition-duration: 220ms;
   }
   #mdGrid {
     grid-template-columns: repeat(3, minmax(0, 1fr));

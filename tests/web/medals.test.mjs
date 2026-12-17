@@ -169,3 +169,104 @@ run('sheet and page transitions, rapid return and reduced motion', async (t) => 
   await p.press('#mdSurface', 'Enter');
   await p.waitForSelector('#mdSurface[data-face="背面"]');
 });
+
+run('weekly banner follows the gallery calendar and the three-of-five progress before lazy loading', async (t) => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 800 }, isMobile: true, hasTouch: true });
+  t.after(() => page.close());
+  const assets = [];
+  page.on('request', (r) => assets.push(new URL(r.url()).pathname));
+  await page.goto(base);
+  await page.waitForFunction(() => S.authenticated && S.readingStats?.ok);
+  assert.equal(await page.locator('#statsKpis + #openMedalsBtn').count(), 1);
+  assert.equal(await page.locator('.stats-head-actions #openMedalsBtn').count(), 0);
+  assert(await page.locator('#openMedalsBtn').evaluate((b) =>
+    b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().bottom <=
+      document.querySelector('#statsRichBody').getBoundingClientRect().top
+  ));
+  const simulate = (today, daily) => page.evaluate(({ today, daily }) => {
+    S.readingStats = { ok: true, format: 'v2', hasData: true, today, daily };
+    renderReadingStatsCard();
+  }, { today, daily });
+  const days = [
+    { date: '20261214', sec: 67 * 60 },
+    { date: '20261215', sec: 66 * 60 },
+    { date: '20261217', sec: 29 * 60 },
+    { date: '20261217', sec: 5 * 60 },
+    { date: '20261218', sec: 180 * 60 },
+  ];
+  await simulate('20261217', days);
+  assert.equal(await page.innerText('#weeklyName'), '冰湖星轨 · 第 51 周');
+  assert.equal(await page.innerText('#weeklyHint'), '2/3 · 再读 18 分钟');
+  await simulate('20261217', [...days, { date: '20261217', sec: 47 * 60 }]);
+  assert.equal(await page.innerText('#weeklyHint'), '已获得 · 查看勋章馆');
+  await simulate('20270101', []);
+  assert.equal(await page.textContent('#weeklyStamp'), '2026 ✦ W53');
+  assert.match(await page.innerText('#weeklyHint'), /^0\/3/);
+  await simulate('20270104', []);
+  assert.equal(await page.textContent('#weeklyStamp'), '2027 ✦ W01');
+  assert(!assets.some((path) => path.includes('reading-medals')));
+  await page.tap('#openMedalsBtn');
+  await page.waitForSelector('#mdFeature button');
+  assert.equal(await page.innerText('#mdFeature strong'), '月落松林');
+
+  // Compare the lightweight status preview to the full catalogue, including
+  // years with a different number of Thursdays in each season.
+  await page.click(act('close'));
+  await page.waitForSelector('#medalModal', { state: 'detached' });
+  const differences = await page.evaluate(async () => {
+    const { edition, shift, evaluate, progress } = await import('/assets/reading-medals.js');
+    const mismatches = [];
+    for (const year of [2025, 2026, 2027, 2028, 2029, 2030]) {
+      for (const m of edition(year).filter((m) => m.period === 'week')) {
+        const n = Number(m.number);
+        const today = shift(m.issue, n % 7);
+        const daily = Array.from({ length: n % 7 + 1 }, (_, i) =>
+          ({ date: shift(m.issue, i), sec: (n * 321 + i * 259) % 4900 }));
+        S.readingStats = { ok: true, today, daily };
+        document.querySelector('#stWeek').textContent = m.number;
+        await Promise.resolve();
+        const hint = document.querySelector('#weeklyHint').textContent;
+        const rows = daily.map(({ date, sec }) => [date, sec]);
+        const p = progress(m, evaluate(m, rows, today).current);
+        const remaining = hint.match(/再读 (\d+) 分钟/);
+        if (remaining) rows.at(-1)[1] += Number(remaining[1]) * 60;
+        if (document.querySelector('#weeklyName').textContent !== m.name + ' · 第 ' + n + ' 周' ||
+            document.querySelector('.weekly-coin').style.getPropertyValue('--enamel') !== m.enamel ||
+            !hint.startsWith(p.won ? '已获得' : p.passed + '/3') ||
+            (remaining && !evaluate(m, rows, today).current.earned)) mismatches.push(m.id);
+      }
+    }
+    return mismatches;
+  });
+  assert.deepEqual(differences, []);
+});
+
+run('only bottom-attached sheets slide vertically, floating dialogs scale in place', async (t) => {
+  const p = await setup(t, 550);
+  const card = p.locator('#medalModal .md-card');
+  for (const width of [550, 551, 1040]) {
+    if (width !== 550) {
+      await p.setViewportSize({ width, height: 810 });
+      await p.click('#openMedalsBtn');
+    }
+    await p.waitForSelector('#medalModal.is-open');
+    const exit = await card.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((animation) => animation.finished));
+      const rect = el.getBoundingClientRect();
+      el.querySelector('[data-action=close]').click();
+      const motion = el.getAnimations().find((a) => a.transitionProperty === 'transform');
+      motion.finish();
+      const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+      return { gap: innerHeight - rect.bottom, height: rect.height, dy: matrix.f, scale: matrix.a };
+    });
+    if (width === 550) {
+      assert(Math.abs(exit.gap) < 1 && Math.abs(exit.dy - exit.height) < 1);
+      assert.equal(exit.scale, 1);
+    } else {
+      assert(exit.gap > 0);
+      assert.equal(exit.dy, 0);
+      assert(exit.scale > .9 && exit.scale < 1);
+    }
+    await p.waitForSelector('#medalModal', { state: 'detached' });
+  }
+});

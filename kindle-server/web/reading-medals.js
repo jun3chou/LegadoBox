@@ -3129,7 +3129,7 @@ function weekStart(year) {
   const jan4 = year + '-01-04';
   return shift(jan4, -calendar(jan4).dow);
 }
-const themes = [
+export const themes = [
   [
     '初雪来信 雾松晨光 冰湖星轨 寒灯照卷 雪夜书屋 月落松林 远山新霁 星海漫游 炉边小记 冬日长歌 微光守夜 松间望月 岁末回声 凛冬序曲',
     'FIRST SNOW|FROST LIGHT|ICE ORBIT|NIGHT LAMP|WINTER TALES|MOON PINES|CLEAR SKY|STAR VOYAGE|BY THE FIRE|WINTER SONG|LAST LIGHT|PALE MOON|YEAR END|OVERTURE',
@@ -6383,7 +6383,7 @@ export async function openMedals(entry) {
     window.addEventListener('keydown', keys, true);
     window.addEventListener('popstate', pop);
     openModal(host.id);
-    // Commit the offscreen position before openModal toggles is-open.
+    // Commit the starting transform before openModal toggles is-open.
     host.getBoundingClientRect();
     push();
     action('close').focus({ preventScroll: true });
