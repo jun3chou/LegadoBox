@@ -573,21 +573,6 @@
   .alert-strip-l { display: flex; align-items: center; gap: 8px; min-width: 0; font-weight: 500; }
   .alert-strip-l svg, .offline-banner-l svg { flex-shrink: 0; }
 
-  .reading-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .reading-head .legado-open-pill {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 6px 12px; border-radius: 999px;
-    font-size: 12px; font-weight: 600; line-height: 1.3;
-    background: var(--accent); color: var(--accent-fg);
-    border: 0; cursor: pointer; white-space: nowrap; flex-shrink: 0;
-    transition: transform 0.16s var(--ease), opacity 0.18s var(--ease);
-  }
-  .reading-head .legado-open-pill.is-running {
-    background: var(--warn-soft); color: var(--warn);
-  }
-  .reading-head .legado-open-pill:hover { opacity: 0.88; }
-  .reading-head .legado-open-pill:active { transform: scale(0.97); }
-  .reading-head .legado-open-pill:disabled { opacity: 0.45; cursor: not-allowed; }
   .chip {
     display: inline-flex; align-items: center; gap: 5px;
     padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
@@ -741,7 +726,6 @@
   html.is-offline #serviceMenu > .popover-item,
   html.is-offline #openReportBtn,
   html.is-offline #readingImportMatchStrip button,
-  html.is-offline #heroLegadoOpenBtn,
   html.is-offline #shelfUploadBtn,
   html.is-offline #shelfHeadMoreBtn,
   html.is-offline #notesExportBtn,
@@ -795,7 +779,7 @@
   }
   /* Recent Book Card */
   .reading-hub {
-    padding: 13px 15px; display: flex; flex-direction: column; gap: 10px;
+    display: flex; flex-direction: column; gap: 12px;
   }
   .recent-empty {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -805,45 +789,41 @@
   .recent-empty:hover { color: var(--ink); }
   .recent-empty-l { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
-  /* Recent Book Row inside Reading Hub */
   .recent-row {
-    display: flex; align-items: center; gap: 13px; padding: 2px 0;
-    border-radius: 10px; cursor: pointer;
-    transition: opacity 0.18s var(--ease), transform 0.18s var(--ease);
+    display: flex; flex-direction: column; gap: 10px; padding: 0; border: 0;
+    background: transparent; color: inherit; font: inherit; text-align: left;
+    border-radius: 10px; cursor: pointer; transition: opacity 0.18s var(--ease);
   }
-  .recent-row:hover { opacity: 0.88; }
-  .recent-row:active { transform: scale(0.99); }
+  .recent-row:active { opacity: 0.75; }
+  .recent-main { display: flex; align-items: center; gap: 13px; }
   .recent-thumb {
-    width: 54px; aspect-ratio: 3 / 4; border-radius: 9px; overflow: hidden; flex-shrink: 0;
-    background: var(--surface); border: 1px solid var(--border);
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.16);
-    display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: var(--muted);
+    width: 56px; aspect-ratio: 3 / 4; border-radius: 4px 8px 8px 4px; overflow: hidden; flex-shrink: 0;
+    background: var(--surface); box-shadow: 0 2px 5px rgba(0, 0, 0, 0.12);
   }
   .recent-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .recent-info { min-width: 0; flex: 1; }
-  .recent-eyebrow {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 3px;
+  .recent-thumb span {
+    width: 100%; height: 100%; padding: 0 6px 0 10px; display: grid; place-items: center;
+    background: linear-gradient(115deg, #224e59, #397c79); box-shadow: inset 5px 0 rgba(0,0,0,.14);
+    color: white; font-size: 14px; line-height: 1.4; font-weight: 600; text-align: center; overflow-wrap: anywhere;
   }
-  #recentPct { flex-shrink: 0; }
-  .recent-name {
-    font-size: 15px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .recent-author {
-    margin-top: 2px; font-size: 12px; color: var(--muted);
+  .recent-info { min-width: 0; flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .recent-name, .recent-author, .recent-sub {
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .recent-sub {
-    margin-top: 3px; font-size: 12px; color: var(--muted);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .recent-quote {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 11px; padding: 9px 12px;
-    font-size: 12px; line-height: 1.5; color: var(--muted); cursor: pointer;
+  .recent-name { font-size: 16px; font-weight: 650; }
+  .recent-meta { display: flex; align-items: center; font-size: 12px; color: var(--muted); }
+  .recent-author { flex-shrink: 0; max-width: 100%; }
+  .recent-meta.has-chapter .recent-author { max-width: 40%; }
+  .recent-sub::before { content: '·'; margin: 0 6px; }
+  .recent-progress:not([hidden]) { display: flex; align-items: center; gap: 10px; }
+  .recent-progress .bar { flex: 1; margin: 0; height: 4px; }
+  #recentBar { background: var(--ok); }
+  #recentPct { color: var(--hm-4); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .recent-quote:not([hidden]) {
+    border-left: 2px solid var(--border-strong); padding-left: 9px;
+    font-size: 12px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-    transition: border-color 0.18s var(--ease);
   }
-  .recent-quote:hover { border-color: var(--border-strong); }
 
   /* Reading Stats Card */
   :root {
@@ -1060,6 +1040,7 @@
   .stats-block-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
   }
+  .reading-hub .card-title,
   .stats-head-left .card-title,
   .stats-block-title {
     font-size: 13px; font-weight: 650; color: var(--ink);
@@ -1242,9 +1223,8 @@
   @media (max-width: 560px) {
     .grid-2 { gap: 10px; }
     .card { padding: 14px; border-radius: 16px; }
-    .reading-hub { padding: 12px 13px; gap: 10px; border-radius: 16px; }
-    .recent-thumb { width: 52px; border-radius: 9px; }
-    .recent-name { font-size: 14.5px; }
+    .recent-thumb { width: 52px; }
+    .recent-name { font-size: 15px; }
     .stats-kpis { gap: 6px; }
     .stats-kpi { padding: 9px 9px; border-radius: 10px; }
     .stats-kpi-l { font-size: 10.5px; }

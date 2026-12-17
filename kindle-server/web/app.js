@@ -1123,7 +1123,7 @@ const ICON_LOCK_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="1
 const ICON_LOCK_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
 const ICON_UPLOAD_SM = '<svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
 const ICON_UPLOAD_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
-const ICON_OPEN_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>';
+
 const ICON_EXIT_XS = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>';
 
 function toggleAcc(id) {
@@ -1244,37 +1244,10 @@ function syncSourcesRunningUI(running) {
   });
 }
 
-function onHeroLegadoAction() {
-  if (isLegadoLocked()) {
-    stopLegadoApp();
-  } else {
-    startLegadoApp();
-  }
-}
-
 function syncLegadoControlUI() {
   const running = isLegadoLocked();
-  const installed = !!(S.status && S.status.legadoVersion);
   const state = S.legadoCtrlState;
   const busy = !!state || !!S.isBusy;
-
-  const openBtn = document.getElementById('heroLegadoOpenBtn');
-  if (openBtn) {
-    const showHeroBtn = installed || running || state === 'starting' || state === 'stopping';
-    openBtn.style.display = showHeroBtn ? 'inline-flex' : 'none';
-    openBtn.disabled = busy;
-    const isStopMode = running || state === 'stopping';
-    openBtn.classList.toggle('is-running', isStopMode);
-    if (state === 'starting') {
-      openBtn.innerHTML = `${ICON_OPEN_XS}<span>打开中…</span>`;
-    } else if (state === 'stopping') {
-      openBtn.innerHTML = `${ICON_EXIT_XS}<span>退出中…</span>`;
-    } else if (running) {
-      openBtn.innerHTML = `${ICON_EXIT_XS}<span>退出阅读</span>`;
-    } else {
-      openBtn.innerHTML = `${ICON_OPEN_XS}<span>打开阅读</span>`;
-    }
-  }
 
   const sysRunningRow = document.getElementById('sysLegadoRunningRow');
   const sysStopBtn = document.getElementById('sysLegadoStopBtn');
@@ -1305,28 +1278,6 @@ function syncLegadoControlUI() {
   if (searchStopBtn) {
     searchStopBtn.disabled = busy;
     searchStopBtn.textContent = state === 'stopping' ? '退出中…' : '退出';
-  }
-}
-
-async function startLegadoApp() {
-  if (S.legadoCtrlState || S.isBusy) return;
-  S.legadoCtrlState = 'starting';
-  syncLegadoControlUI();
-  try {
-    const r = await fetch('/api/legado/start', { method: 'POST' });
-    if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok || d.ok === false) {
-      toast(d.error || '打开开源阅读失败', 'err');
-      return;
-    }
-    toast(d.message || '开源阅读已打开', 'ok');
-  } catch {
-    toast('请求打开开源阅读失败，请检查网络连接', 'err');
-  } finally {
-    S.legadoCtrlState = '';
-    await refreshStatus();
-    syncLegadoControlUI();
   }
 }
 
@@ -2655,60 +2606,7 @@ function applyStatusData(d, isSnapshot) {
       }
     }
 
-    // Recent Book Strip
-    const rb = d.recentBook;
-    const rbCard = document.getElementById('recentBookCard');
-    const rbEmpty = document.getElementById('recentEmptyRow');
-    const rbQuote = document.getElementById('recentQuote');
-    if (rbCard) rbCard.classList.remove('is-placeholder');
-    if (rb && rb.id) {
-      rbCard.style.display = 'flex';
-      rbEmpty.style.display = 'none';
-      document.getElementById('recentThumb').innerHTML = rb.hasCover
-        ? `<img src="/api/shelf/cover?file=${encodeURIComponent(rb.coverFile)}" alt="${esc(rb.name)}">`
-        : `<span>${esc((rb.name || '书').slice(0, 2))}</span>`;
-      const pctEl = document.getElementById('recentPct');
-      if (rb.finished) {
-        pctEl.style.display = 'inline-flex';
-        pctEl.textContent = '已读完';
-      } else if (rb.progressPct > 0) {
-        pctEl.style.display = 'inline-flex';
-        pctEl.textContent = `已读 ${rb.progressPct}%`;
-      } else {
-        pctEl.style.display = 'none';
-      }
-      document.getElementById('recentName').textContent = rb.name || '-';
-      document.getElementById('recentAuthor').textContent = rb.author || (rb.isLocal ? '本地书籍' : '在线书源');
-      const parts = [];
-      if (rb.chapterIndex > 0 && rb.chapterTotal > 0) {
-        parts.push(`第 ${rb.chapterIndex}/${rb.chapterTotal} 章`);
-      }
-      if (rb.chapterTitle) parts.push(rb.chapterTitle);
-      const subEl = document.getElementById('recentSub');
-      if (parts.length > 0) {
-        subEl.style.display = 'block';
-        subEl.textContent = parts.join(' · ');
-      } else {
-        subEl.style.display = 'none';
-      }
-      const rbBar = document.getElementById('recentBarWrap');
-      if (rb.progressPct > 0) {
-        rbBar.style.display = 'block';
-        document.getElementById('recentBar').style.width = rb.progressPct + '%';
-      } else {
-        rbBar.style.display = 'none';
-      }
-      if (rb.context) {
-        rbQuote.style.display = '-webkit-box';
-        rbQuote.textContent = `“${rb.context}”`;
-      } else {
-        rbQuote.style.display = 'none';
-      }
-    } else {
-      rbCard.style.display = 'none';
-      rbEmpty.style.display = 'flex';
-      rbQuote.style.display = 'none';
-    }
+    renderRecentBook(d.recentBook);
 
     // Service menu mode state
     const isDaemon = d.mode === 'daemon';
@@ -2808,6 +2706,49 @@ function switchShelfMode(mode, idx) {
   if (next === 'notes' && typeof loadAllNotesHub === 'function') {
     loadAllNotesHub(false);
   }
+}
+
+function renderRecentBook(book) {
+  const card = document.getElementById('recentBookCard');
+  const hasBook = !!book?.id;
+  card.classList.remove('is-placeholder');
+  card.disabled = !hasBook;
+  card.style.display = hasBook ? 'flex' : 'none';
+  document.getElementById('recentEmptyRow').style.display = hasBook ? 'none' : 'flex';
+  if (!hasBook) return;
+
+  const name = book.name || '未命名书籍';
+  const thumb = document.getElementById('recentThumb');
+  const src = book.hasCover && book.coverFile ? '/api/shelf/cover?file=' + encodeURIComponent(book.coverFile) : '';
+  if (src) {
+    if (thumb.firstElementChild?.getAttribute('src') !== src) {
+      const img = new Image();
+      img.alt = '';
+      img.src = src;
+      thumb.replaceChildren(img);
+    }
+  } else {
+    const initials = Array.from(name).slice(0, 4).join('');
+    if (thumb.textContent !== initials) {
+      const label = document.createElement('span');
+      label.textContent = initials;
+      thumb.replaceChildren(label);
+    }
+  }
+  document.getElementById('recentName').textContent = name;
+  document.getElementById('recentAuthor').textContent = book.author || (book.isLocal ? '本地书籍' : '在线书源');
+  const sub = document.getElementById('recentSub');
+  const chapter = book.chapterIndex > 0 && book.chapterTotal > 0 ? `第 ${book.chapterIndex}/${book.chapterTotal} 章` : '';
+  sub.textContent = book.chapterTitle?.trim() || chapter;
+  sub.hidden = !sub.textContent;
+  sub.parentElement.classList.toggle('has-chapter', !sub.hidden);
+  const progress = book.finished ? 100 : Math.min(100, Math.max(0, book.progressPct || 0));
+  document.getElementById('recentBarWrap').hidden = progress === 0;
+  document.getElementById('recentBar').style.width = progress + '%';
+  document.getElementById('recentPct').textContent = book.finished ? '已读完' : progress + '%';
+  const quote = document.getElementById('recentQuote');
+  quote.textContent = book.context?.trim() || '';
+  quote.hidden = !quote.textContent;
 }
 
 async function openRecentInShelf() {
@@ -2974,6 +2915,8 @@ function renderChartPeriod(d, mode) {
   return start;
 }
 
+const minReadingSeconds = 60;
+
 // Group the visible period once. Scrubbing then only needs to display an existing bucket.
 function fillChartBooks(buckets, books, today) {
   const groups = new Map(buckets.map(b => [b.key, new Map()]));
@@ -2995,7 +2938,12 @@ function fillChartBooks(buckets, books, today) {
     }
   }
   for (const b of buckets) {
-    b.books = [...groups.get(b.key).values()].sort((a, b) => b.sec - a.sec || b.totalSec - a.totalSec);
+    // Apply the threshold after aggregation. Hidden books still account for their time.
+    const booksInPeriod = [...groups.get(b.key).values()];
+    b.unattributed = b.sec - booksInPeriod.reduce((sum, book) => sum + book.sec, 0);
+    b.books = booksInPeriod.filter(book => book.sec >= minReadingSeconds)
+      .sort((a, b) => b.sec - a.sec || b.totalSec - a.totalSec);
+    if (b.sec < minReadingSeconds) b.sec = 0;
   }
 }
 
@@ -3080,19 +3028,8 @@ function renderChartBooks(idx) {
   const el = document.getElementById('chartBooks');
   const b = _lastChartBuckets[idx];
   if (!el) return;
-  const books = b && Array.isArray(b.books) ? b.books : [];
-  const booksTotal = books.reduce((acc, it) => acc + (it.sec || 0), 0);
-  const unattributed = Math.max(0, (b?.sec || 0) - booksTotal);
-  if (!books.length) {
-    if ((b?.sec || 0) > 0) {
-      el.innerHTML = `<div class="chart-book-more" style="padding-left:0"><span>未归属书目时长</span><span>${fmtReadingTime(b.sec)}</span></div>`;
-      el.classList.add('is-open');
-    } else {
-      el.innerHTML = '';
-      el.classList.remove('is-open');
-    }
-    return;
-  }
+  const books = b?.books || [];
+  const unattributed = b?.unattributed || 0;
   const limit = 5;
   const shown = books.slice(0, limit);
   let html = shown.map(bk => `<div class="chart-book-row">
@@ -3105,11 +3042,11 @@ function renderChartBooks(idx) {
     const restSec = rest.reduce((acc, it) => acc + (it.sec || 0), 0);
     html += `<div class="chart-book-more"><span>其余 ${rest.length} 本</span><span>${fmtReadingTime(restSec)}</span></div>`;
   }
-  if (unattributed >= 60) {
+  if (unattributed >= minReadingSeconds) {
     html += `<div class="chart-book-more"><span>未归属书目时长</span><span>${fmtReadingTime(unattributed)}</span></div>`;
   }
   el.innerHTML = html;
-  el.classList.add('is-open');
+  el.classList.toggle('is-open', !!html);
 }
 
 function previewStatsBar(idx) {
@@ -3251,7 +3188,7 @@ function renderStatsRank(d) {
       const recentSec = book.daily.reduce((sum, day) => sum + (inScope(day) ? day.sec : 0), 0);
       book = { ...book, recentSec };
     }
-    if (seconds(book) >= 60) allItems.push(book);
+    if (seconds(book) >= minReadingSeconds) allItems.push(book);
   }
   if (isRecent && hasBooks) {
     allItems.sort((a, b) => seconds(b) - seconds(a) || String(b.lastDate || '').localeCompare(String(a.lastDate || '')));

@@ -332,23 +332,24 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
         <!-- Recent Book -->
         <div class="card reading-hub" id="readingHubCard">
-          <div class="reading-head">
-            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
-            <button class="legado-open-pill" id="heroLegadoOpenBtn" type="button" style="display:none" onclick="onHeroLegadoAction()"></button>
-          </div>
-          <div class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()">
-            <div class="recent-thumb" id="recentThumb"></div>
-            <div class="recent-info">
-              <div class="recent-eyebrow">
-                <div class="recent-name" id="recentName">-</div>
-                <span class="chip ok sm" id="recentPct" style="display:none"></span>
-              </div>
-              <div class="recent-author" id="recentAuthor">-</div>
-              <div class="recent-sub" id="recentSub">-</div>
-              <div class="bar" id="recentBarWrap" style="margin-top:7px;height:4px"><i id="recentBar" style="background:var(--ok)"></i></div>
-            </div>
-          </div>
-          <div class="recent-quote" id="recentQuote" style="display:none" onclick="openRecentInShelf()"></div>
+          <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
+          <button type="button" class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()" disabled>
+            <span class="recent-main">
+              <span class="recent-thumb" id="recentThumb" aria-hidden="true"></span>
+              <span class="recent-info">
+                <span class="recent-name" id="recentName">-</span>
+                <span class="recent-meta">
+                  <span class="recent-author" id="recentAuthor">-</span>
+                  <span class="recent-sub" id="recentSub">-</span>
+                </span>
+                <span class="recent-progress" id="recentBarWrap">
+                  <span class="bar"><i id="recentBar"></i></span>
+                  <span id="recentPct"></span>
+                </span>
+              </span>
+            </span>
+            <span class="recent-quote" id="recentQuote" hidden></span>
+          </button>
           <div class="recent-empty" id="recentEmptyRow" style="display:none" onclick="switchTab(1)">
             <span class="recent-empty-l">
               <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>

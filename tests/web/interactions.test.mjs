@@ -187,7 +187,7 @@ test('主页面按方向同步轻移，快速折返只保留最后一页', async
 
 test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', async t => {
   const { page, tab, state } = await openBox(t);
-  assert.equal(await page.locator('#view0 #readingHubCard #heroLegadoOpenBtn').count(), 1);
+  assert.equal(await page.locator('#view0 #readingHubCard #heroLegadoOpenBtn').count(), 0);
   assert.ok(await page.locator('#view0 #readingStatsCard').isVisible());
   assert.equal(await page.locator('#view0 .device-card').count(), 0);
   assert.equal(state.calls.includes('/api/wallpapers'), false);
@@ -368,6 +368,85 @@ test('断线重连后仍等待阅读统计，超时不给成功标记', async t 
   state.failures.set('/api/reading-stats', 'stall');
   await refresh('刷新超时', '/api/reading-stats');
   assert.equal(await page.evaluate(() => S.online), true);
+});
+
+test('最近在读与阅读统计标题一致，章节不重复，封面、进度和摘录随书切换', async t => {
+  const { page } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 740 });
+  const titleStyle = selector => page.locator(selector).evaluate(el => {
+    const title = getComputedStyle(el), icon = getComputedStyle(el.querySelector('svg'));
+    return [title.fontSize, title.fontWeight, title.color, title.gap, icon.width, icon.height, icon.stroke];
+  });
+  assert.deepEqual(await titleStyle('#readingHubCard .card-title'), await titleStyle('#readingStatsCard .card-title'));
+  const book = {
+    id: 'recent', name: '山海之间', author: '作者', chapterTitle: '第 5 章 · 山海之间',
+    chapterIndex: 5, chapterTotal: 16, progressPct: 31, context: '摘录',
+  };
+  const render = data => page.evaluate(b => renderRecentBook(b), data);
+  await render(book);
+  assert.equal(await page.locator('#recentSub').innerText(), book.chapterTitle);
+  assert.equal(await page.locator('#recentPct').innerText(), '31%');
+  assert.equal(await page.locator('#recentQuote').innerText(), '摘录');
+  assert.equal(await page.locator('#recentThumb').innerText(), book.name);
+  await page.route('**/api/shelf/cover?file=test.png', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="800"/>',
+  }));
+  await render({ ...book, name: '长书名'.repeat(20), author: '作者'.repeat(15), chapterTitle: '',
+    hasCover: true, coverFile: 'test.png', context: '', finished: true });
+  await page.locator('#recentThumb img').evaluate(img => img.decode());
+  assert.ok(await page.locator('#recentThumb img').evaluate(img => img.clientHeight === img.parentElement.clientHeight));
+  assert.ok(await page.locator('#readingHubCard').evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(await page.locator('#recentSub').innerText(), '第 5/16 章');
+  assert.equal(await page.locator('#recentPct').innerText(), '已读完');
+  assert.equal(await page.locator('#recentBar').evaluate(el => el.style.width), '100%');
+  assert.ok(await page.locator('#recentQuote').isHidden());
+  await render({ id: 'new', name: '新书' });
+  assert.ok(await page.locator('#recentBarWrap').isHidden());
+  assert.ok(await page.locator('#recentSub').isHidden());
+  assert.equal(await page.locator('#recentThumb').innerText(), '新书');
+  await render(null);
+  assert.ok(await page.locator('#recentBookCard').isHidden());
+  assert.ok(await page.locator('#recentEmptyRow').isVisible());
+});
+
+test('阅读时长按选中周期过滤不足一分钟的柱和书目，短记录不转入未归属时长', async t => {
+  const { page } = await openBox(t);
+  await page.waitForFunction(() => !!S.readingStats && !_statsReqLock);
+  await page.evaluate(() => {
+    const days = values => values.map((sec, i) => ({ date: '2026121' + (4 + i), sec }));
+    S.readingStats = {
+      ok: true, format: 'v2', hasData: true, today: '20261217',
+      daily: days([59, 119, 120, 60]), totalSec: 358, years: [{ year: 2026, sec: 358 }],
+      books: [
+        { id: 'a', name: '跨日', daily: days([59, 1]) },
+        { id: 'b', name: '刚满', daily: days([0, 60]) },
+        { id: 'c', name: '短时', daily: days([0, 58]) },
+        { id: 'd', name: '半分钟', daily: days([0, 0, 30, 30]) },
+        { id: 'e', name: '另一半', daily: days([0, 0, 30, 30]) },
+      ],
+    };
+    renderReadingStatsCard();
+    selectStatsBar(0);
+  });
+  const names = () => page.locator('#chartBooks .chart-book-name').allTextContents();
+  const more = page.locator('#chartBooks .chart-book-more');
+  assert.ok(await page.locator('#chartBars .is-selected .chart-bar.is-zero').count());
+  assert.equal(await page.locator('.chart-readout-val').innerText(), '0 分钟');
+  assert.ok(await page.locator('#chartBooks').isHidden());
+  await page.evaluate(() => selectStatsBar(1));
+  assert.deepEqual(await names(), ['刚满']);
+  assert.equal(await more.count(), 0);
+  await page.evaluate(() => selectStatsBar(2));
+  assert.deepEqual(await names(), []);
+  assert.match(await more.innerText(), /未归属书目时长\s*1 分钟/);
+  await page.evaluate(() => selectStatsBar(3));
+  assert.ok(await page.locator('#chartBooks').isHidden());
+  for (const [mode, idx] of [['year', 2], ['total', 3]]) {
+    await page.evaluate(([mode, idx]) => switchStatsChartMode(mode, idx), [mode, idx]);
+    assert.deepEqual(await names(), ['跨日', '刚满', '半分钟', '另一半']);
+    assert.match(await more.innerText(), /未归属书目时长\s*1 分钟/);
+  }
+  assert.deepEqual(await page.evaluate(() => S.readingStats.daily.map(d => d.sec)), [59, 119, 120, 60]);
 });
 
 test('阅读排行按当前范围过滤不足一分钟的书，过滤后再编号、分页', async t => {
