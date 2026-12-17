@@ -396,6 +396,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <span class="weekly-copy">
               <strong id="weeklyName">阅读勋章</strong>
               <span id="weeklyHint">查看勋章馆</span>
+              <span class="weekly-track" aria-hidden="true"><span id="weeklyFill"></span></span>
             </span>
             <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
@@ -3167,13 +3168,19 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     const isoDay = (date) => String(date).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
     const ymd = (ms) => new Date(ms).toISOString().slice(0, 10);
 
+    function showStatus(text, passed = null) {
+      button.dataset.weekly = passed === null ? 'unknown' : passed >= 3 ? 'earned' : 'pending';
+      document.getElementById('weeklyFill').style.width = (Math.min(3, passed ?? 0) / 3 * 100) + '%';
+      hint.textContent = text;
+    }
+
     function update() {
       const stats = S.readingStats;
       const day = isoDay(stats?.today);
       const today = Date.parse(day + 'T00:00:00Z');
       if (!stats?.ok || !Number.isFinite(today) || ymd(today) !== day) {
         title.textContent = '阅读勋章';
-        hint.textContent = '查看勋章馆';
+        showStatus('查看勋章馆');
         stamp.textContent = '';
         coin.removeAttribute('style');
         return;
@@ -3200,7 +3207,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
       // The same five goals as the gallery, restricted to seven dated rows.
       if (stats.format === 'v1' && !stats.daily?.length) {
-        hint.textContent = '查看勋章馆';
+        showStatus('查看勋章馆');
         return;
       }
       const dates = new Map();
@@ -3223,7 +3230,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       const passed = [sum >= 180 * 60, count >= 3, peak >= 45 * 60,
                       weekend >= 60 * 60, streak >= 5].filter(Boolean).length;
       if (passed >= 3) {
-        hint.textContent = '已获得 · 查看勋章馆';
+        showStatus('✓ 已获得', passed);
         return;
       }
       // Only suggest a duration when reading that long today really unlocks it.
@@ -3233,8 +3240,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       if (today >= monday + 5 * dayMs && weekend < 60 * 60) targets.push(60 * 60 - weekend);
       if (!dates.get(day) && (count === 2 || (streak < 5 && run === 4))) targets.push(60);
       const minutes = Math.ceil(Math.min(...targets) / 60);
-      hint.textContent = passed + '/3 · ' + (passed === 2 && Number.isFinite(minutes)
-        ? '再读 ' + minutes + ' 分钟' : '还差 ' + (3 - passed) + ' 项');
+      const next = passed === 2 && Number.isFinite(minutes)
+        ? '再读 ' + minutes + ' 分钟' : '还差 ' + (3 - passed) + ' 项';
+      showStatus(passed + '/3 · ' + next, passed);
     }
     new MutationObserver(update).observe(document.getElementById('stWeek'), {childList: true});
     update();

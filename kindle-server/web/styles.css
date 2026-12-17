@@ -936,7 +936,7 @@
   #openMedalsBtn[aria-busy] { opacity: .65; }
   @media (hover: hover) { #openMedalsBtn:hover { filter: brightness(1.1); } }
   #openMedalsBtn > .ic { color: #ffebc2; flex: none; margin-left: auto; }
-  .weekly-copy { display: grid; gap: 4px; line-height: 1.4; min-width: 0; }
+  .weekly-copy { display: grid; flex: 1; gap: 4px; line-height: 1.4; min-width: 0; }
   #weeklyName { font-size: 15px; font-weight: 650; }
   #weeklyHint { color: #d0e6dd; font-size: 12.5px; }
   .weekly-coin {
@@ -945,6 +945,20 @@
     box-shadow: 0 3px 6px #051c1999, 0 1px 0 #b27a33;
     overflow: hidden;
   }
+  .weekly-track {
+    display: none; max-width: 260px; height: 3px; border-radius: 3px;
+    background: #e3fff326;
+  }
+  #weeklyFill {
+    display: block; height: 100%; border-radius: inherit;
+    background: linear-gradient(90deg, #7bc6ad, #b4edd3);
+  }
+  [data-weekly="pending"] .weekly-track { display: block; }
+  [data-weekly="pending"] .weekly-coin { filter: saturate(.32); }
+  [data-weekly="earned"] .weekly-coin {
+    box-shadow: 0 0 6px #ffdc8266, 0 0 16px #ffcb5c57, 0 2px 3px #051c1980;
+  }
+  [data-weekly="earned"] #weeklyHint { color: #ffdb8d; font-weight: 650; }
   .weekly-coin::before, .weekly-coin::after, .weekly-coin svg {
     position: absolute; inset: 0; width: 100%; height: 100%;
   }
@@ -962,6 +976,7 @@
   @media (max-width: 359px) {
     #openMedalsBtn { gap: 9px; padding: 9px 10px; }
     .weekly-coin { width: 46px; height: 46px; }
+    .weekly-copy { gap: 3px; }
     #weeklyName { font-size: 14px; }
     #weeklyHint { font-size: 12px; }
     .stats-head-actions .btn svg { display: none; }

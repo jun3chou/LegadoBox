@@ -194,14 +194,31 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
     { date: '20261217', sec: 5 * 60 },
     { date: '20261218', sec: 180 * 60 },
   ];
+  const progress = page.locator('.weekly-track');
+  const coin = page.locator('.weekly-coin');
+  const fraction = () => progress.evaluate((el) =>
+    el.firstElementChild.getBoundingClientRect().width / el.getBoundingClientRect().width);
+  await simulate('20261217', days.slice(0, 1));
+  assert(Math.abs(await fraction() - 1 / 3) < .001);
   await simulate('20261217', days);
   assert.equal(await page.innerText('#weeklyName'), '冰湖星轨 · 第 51 周');
   assert.equal(await page.innerText('#weeklyHint'), '2/3 · 再读 18 分钟');
+  assert(Math.abs(await fraction() - 2 / 3) < .001);
+  assert.match(await coin.evaluate(el => getComputedStyle(el).filter), /saturate/);
+  const shadow = await coin.evaluate(el => getComputedStyle(el).boxShadow);
+  const height = () => page.locator('#openMedalsBtn').evaluate(el => el.offsetHeight);
+  const pendingHeight = await height();
   await simulate('20261217', [...days, { date: '20261217', sec: 47 * 60 }]);
-  assert.equal(await page.innerText('#weeklyHint'), '已获得 · 查看勋章馆');
+  assert.equal(await page.innerText('#weeklyHint'), '✓ 已获得');
+  assert(await progress.isHidden());
+  assert.equal(await height(), pendingHeight);
+  assert.equal(await coin.evaluate(el => getComputedStyle(el).filter), 'none');
+  assert.notEqual(await coin.evaluate(el => getComputedStyle(el).boxShadow), shadow);
   await simulate('20270101', []);
   assert.equal(await page.textContent('#weeklyStamp'), '2026 ✦ W53');
   assert.match(await page.innerText('#weeklyHint'), /^0\/3/);
+  assert.equal(await fraction(), 0);
+  assert.equal(await coin.evaluate(el => getComputedStyle(el).boxShadow), shadow);
   await simulate('20270104', []);
   assert.equal(await page.textContent('#weeklyStamp'), '2027 ✦ W01');
   assert(!assets.some((path) => path.includes('reading-medals')));
@@ -232,7 +249,7 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
         if (remaining) rows.at(-1)[1] += Number(remaining[1]) * 60;
         if (document.querySelector('#weeklyName').textContent !== m.name + ' · 第 ' + n + ' 周' ||
             document.querySelector('.weekly-coin').style.getPropertyValue('--enamel') !== m.enamel ||
-            !hint.startsWith(p.won ? '已获得' : p.passed + '/3') ||
+            !hint.startsWith(p.won ? '✓ 已获得' : p.passed + '/3') ||
             (remaining && !evaluate(m, rows, today).current.earned)) mismatches.push(m.id);
       }
     }
