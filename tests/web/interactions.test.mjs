@@ -101,7 +101,7 @@ async function openBox(t, { companion = true } = {}) {
 test('四个主页面和设备子页可以通过触摸切换和下拉刷新', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   assert.deepEqual(await page.locator('#navBar button > span:not(.nav-dot)').allTextContents(),
-    ['阅读', '书架', '发现', '设备']);
+    ['阅读', '书架', '找书', '设备']);
   await refresh('刷新成功', '/api/reading-stats');
   await tab(1);
   await refresh('刷新成功', '/api/shelf');
@@ -135,7 +135,7 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
     });
   });
   assert.deepEqual(currentParts, [
-    ['nav-leaf'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-needle'], ['nav-line', 'nav-shine']
+    ['nav-leaf'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line', 'nav-shine']
   ]);
   await page.locator('#view3.is-active').waitFor();
   assert.equal(await active.innerText(), '设备');
@@ -150,6 +150,39 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
   assert.equal(await bar.locator('.nav-outline:visible').count(), 3);
   assert.ok(await active.locator('.nav-color').isVisible());
   assert.equal(await bar.locator('.nav-indicator').count(), 0);
+});
+
+test('主页面按方向同步轻移，快速折返只保留最后一页', async t => {
+  const { page, tab } = await openBox(t);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.waitForFunction(() => !document.documentElement.classList.contains('is-booting'));
+  const views = page.locator('.views');
+  const changes = await views.evaluate(root => {
+    const buttons = document.querySelectorAll('#navBar button');
+    return [2, 1, 2].map(idx => {
+      buttons[idx].click();
+      const from = root.querySelector('.view.is-leaving');
+      const to = root.querySelector('.view.is-active');
+      const exit = from.getAnimations()[0].effect;
+      const enter = to.getAnimations()[0].effect;
+      return [from.id, to.id, from.inert, to.inert, root.querySelectorAll('.view.is-visible').length,
+        exit.getTiming().duration, enter.getTiming().duration,
+        exit.getKeyframes().at(-1).transform, enter.getKeyframes()[0].transform];
+    });
+  });
+  assert.deepEqual(changes, [
+    ['view0', 'view2', true, false, 2, 220, 220, 'translateX(-14px)', 'translateX(14px)'],
+    ['view2', 'view1', true, false, 2, 220, 220, 'translateX(14px)', 'translateX(-14px)'],
+    ['view1', 'view2', true, false, 2, 220, 220, 'translateX(-14px)', 'translateX(14px)']
+  ]);
+  await views.locator('.is-leaving').waitFor({ state: 'detached' });
+  assert.equal(await views.locator('.view.is-visible').getAttribute('id'), 'view2');
+  assert.equal(await views.locator('.view[inert]').count(), 0);
+  assert.equal(new URL(page.url()).hash, '#sources');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await tab(0);
+  assert.equal(await views.locator('.view.is-visible').getAttribute('id'), 'view0');
+  assert.equal(await views.locator('#view0').evaluate(v => v.getAnimations().length), 0);
 });
 
 test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', async t => {
@@ -178,7 +211,7 @@ test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', as
   assert.ok(await page.locator('#mgmtPane_files .fm-list').evaluate(el => el.clientHeight >= 80));
 });
 
-test('设备页不再加载搜书设置，发现页搜索后仍可管理书源和配置服务', async t => {
+test('设备页不再加载搜书设置，找书页搜索后仍可管理书源和配置服务', async t => {
   const { page, state, tab } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 700 });
   await tab(3);
@@ -617,6 +650,8 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
 
   // 4. 书架分组置顶、单选分组与书籍更多菜单前移（不超出 420x860 视口）
   await tab(1);
+  // 切页立即激活，等书架响应写入后再设置测试分组，避免被空分组覆盖。
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length >= 2);
   await page.evaluate(() => {
     S.status.legadoVersion = '0.7.0';
     S.shelfGroups = [

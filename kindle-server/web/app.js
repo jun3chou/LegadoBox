@@ -616,10 +616,12 @@ function playNavIcon(idx) {
       { transform: 'rotate(11deg)', offset: .64 }, { transform: 'none' }
     ], 410, 105);
   } else if (idx === 2) {
-    run('.nav-needle', [
-      { transform: 'rotate(-115deg)' }, { transform: 'rotate(14deg)', offset: .66 },
-      { transform: 'rotate(-5deg)', offset: .86 }, { transform: 'none' }
-    ], 530, 25);
+    run('.nav-lens', [
+      { transform: 'translate(0,0)' },
+      { transform: 'translate(-7px,-4px) scale(1.06)', offset: .36 },
+      { transform: 'translate(1px,-2px)', offset: .8 },
+      { transform: 'none' }
+    ], 510, 0);
   } else if (idx === 3) {
     run('.nav-line', [{ transform: 'scaleX(.05)', opacity: 0 }, { transform: 'none', opacity: 1 }], 310, 60);
     run('.nav-shine', [
@@ -695,6 +697,37 @@ function applyInitialTab() {
   persistTab(S.tab);
   loadTabData(S.tab);
 }
+// Keep the outgoing view out of the flex layout and retire it before another switch.
+let finishTabMotion = null;
+navReducedMotion.addEventListener?.('change', () => finishTabMotion?.());
+
+function transitionTab(oldV, newV, direction) {
+  finishTabMotion?.();
+  oldV.classList.remove('is-active');
+  newV.classList.add('is-visible', 'is-active');
+  if (navReducedMotion.matches || document.hidden || !newV.animate) {
+    oldV.classList.remove('is-visible');
+    return;
+  }
+
+  oldV.classList.add('is-leaving');
+  oldV.inert = true;
+  const options = { duration: 220, easing: 'cubic-bezier(.22,.75,.26,1)' };
+  const centered = { transform: 'translateX(0)', opacity: 1 };
+  const offset = sign => ({ transform: 'translateX(' + sign * 14 + 'px)', opacity: 0 });
+  const exit = oldV.animate([centered, offset(-direction)], options);
+  const enter = newV.animate([offset(direction), centered], options);
+  finishTabMotion = () => {
+    exit.onfinish = null;
+    exit.cancel();
+    enter.cancel();
+    oldV.classList.remove('is-visible', 'is-leaving');
+    oldV.inert = false;
+    finishTabMotion = null;
+  };
+  exit.onfinish = finishTabMotion;
+}
+
 function switchTab(idx) {
   if (idx < 0 || idx >= TAB_KEYS.length) return;
   if (idx === S.tab) return playNavIcon(idx);
@@ -707,6 +740,7 @@ function switchTab(idx) {
     exitShelfBookcase({ changingTab: true });
   }
   if (S.tab === 2 && typeof pauseWebdavBooks === 'function') pauseWebdavBooks();
+  const direction = Math.sign(idx - S.tab);
   const oldV = document.getElementById('view' + S.tab);
   const newV = document.getElementById('view' + idx);
   S.tab = idx;
@@ -715,19 +749,8 @@ function switchTab(idx) {
   syncNav(idx);
   playNavIcon(idx);
 
-  oldV.classList.remove('is-active');
-  oldV.classList.add('is-leaving');
-  setTimeout(() => {
-    oldV.classList.remove('is-visible', 'is-leaving');
-    if (S.tab !== idx) return;
-    newV.classList.add('is-visible');
-    requestAnimationFrame(() => {
-      if (S.tab !== idx) return;
-      newV.classList.add('is-active');
-      if (idx === 1 && (S.shelfSelectedId || useBookcaseView())) renderShelf();
-    });
-  }, 150);
-
+  transitionTab(oldV, newV, direction);
+  if (idx === 1 && (S.shelfSelectedId || useBookcaseView())) renderShelf();
   loadTabData(idx);
 }
 window.addEventListener('hashchange', () => {
