@@ -1399,13 +1399,15 @@ function tableDates(year) {
   festivals.set(year, dates);
   return dates;
 }
-function hiddenDesigns(year, base2) {
-  let dates;
+function festivalDates(year) {
   try {
-    dates = lunarDates(year);
+    return lunarDates(year);
   } catch {
-    dates = tableDates(year);
+    return tableDates(year);
   }
+}
+function hiddenDesigns(year, base2) {
+  const dates = festivalDates(year);
   return eggs
     .map((e, i) => {
       const { key, minutes, label, condition, name, pattern, top, message, enamel, metal } = e;
@@ -1441,6 +1443,9 @@ function hiddenDesigns(year, base2) {
 function findEgg(m, rows, through) {
   const e = eggOf(m);
   if (!e || m.weekend || m.peak || m.minutes) return null;
+  return discoveryDay(e, m.issue, rows, through);
+}
+function discoveryDay(e, issue, rows, through) {
   const exact = { minute: 1, trio: 33, six: 66 }[e.key];
   let previous = '',
     prevSec = 0,
@@ -1448,8 +1453,8 @@ function findEgg(m, rows, through) {
   for (const [day, sec] of rows) {
     if (day > through) break;
     if (e.minutes) {
-      if (day === m.issue && sec >= e.minutes * 60) return day;
-      if (day > m.issue) break;
+      if (day === issue && sec >= e.minutes * 60) return day;
+      if (day > issue) break;
       continue;
     }
     if (exact) {
@@ -5609,7 +5614,7 @@ export {
 // Replay the existing merged reading ledger. Do not persist another copy of the history.
 // A year controls calendar editions only. Trees and non-festival secrets span all years.
 const civilDay = (raw) => String(raw).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-export function collection(stats, year) {
+function readingLedger(stats) {
   const today = civilDay(stats?.today);
   if (!validDay(today)) throw Error('无法确定阅读日期');
   const current = calendar(today);
@@ -5635,6 +5640,10 @@ export function collection(stats, year) {
       ? stats.totalSec - all.slice(rows.length).reduce((n, [, sec]) => n + sec, 0)
       : 0
   );
+  return { today, current, rows, years, periods, sum, timeline, total };
+}
+export function collection(stats, year) {
+  const { today, current, rows, years, periods, sum, timeline, total } = readingLedger(stats);
   const groups = { week: [], month: [], hours: [], secret: [] };
   const selected = years.has(year) ? year : current.year;
   for (const design of edition(selected)) {
@@ -6003,7 +6012,7 @@ function medalTemplate() {
    <div id="mdInfo"></div>
  </div></div></section>`;
 }
-export async function openMedals(entry) {
+export async function openMedals(entry, target) {
   await ensureMedalStyles();
   if (!S.authenticated || S.tab !== 0 || document.getElementById('medalModal')) return;
   const host = document.createElement('div');
@@ -6026,8 +6035,8 @@ export async function openMedals(entry) {
     stats,
     feature,
     selected,
-    manualYear,
-    filter = 'week',
+    manualYear = target?.year,
+    filter = target?.family || 'week',
     visible = [],
     thumbFrame,
     closed = false;
@@ -6087,8 +6096,11 @@ export async function openMedals(entry) {
     if (thumbFrame || !todo.length || selected || closed || document.hidden) return;
     thumbFrame = requestAnimationFrame(() => {
       thumbFrame = 0;
+      // A direct entry can open details between scheduling and painting.
+      // Leave the hero in the queue so it gets drawn on return.
+      if (selected || closed || document.hidden) return;
       const canvas = todo.shift();
-      if (canvas?.isConnected && !selected) {
+      if (canvas?.isConnected) {
         const item = canvas.item;
         thumbnails.draw(canvas, item.medal, {
           size: 160,
@@ -6142,6 +6154,7 @@ export async function openMedals(entry) {
   function renderShelf() {
     if (!data) return;
     stopThumbs();
+    host.dataset.medalFamily = filter;
     year.value = data.year;
     library.style.setProperty('--tab-x', Object.keys(families).indexOf(filter) * 100 + '%');
     year.hidden = filter === 'hours' || !!selected || data.years.length < 2;
@@ -6214,10 +6227,13 @@ export async function openMedals(entry) {
     shelf.scrollTop = 0;
     schedule();
   }
-  function inspect(item) {
+  function inspect(item, initial = false) {
     const previous = selected;
     selected = item;
-    if (!previous) changePage(true);
+    if (initial) {
+      library.hidden = true;
+      detail.hidden = false;
+    } else if (!previous) changePage(true);
     else if (previous.medal.id !== item.medal.id) {
       const offset = visible.indexOf(previous) < visible.indexOf(item) ? '32px' : '-32px';
       slide($('Stage'), offset);
@@ -6377,6 +6393,8 @@ export async function openMedals(entry) {
   };
   try {
     updateStats();
+    const direct = target?.id && visible.find((item) => item.medal.id === target.id);
+    if (direct && (filter !== 'secret' || direct.won)) inspect(direct, true);
     // The week KPI is updated even when there are no streak badges.
     statsChanges.observe(document.getElementById('stWeek'), { childList: true });
     document.addEventListener('visibilitychange', schedule);
@@ -6386,7 +6404,7 @@ export async function openMedals(entry) {
     // Commit the starting transform before openModal toggles is-open.
     host.getBoundingClientRect();
     push();
-    action('close').focus({ preventScroll: true });
+    action(selected ? 'back' : 'close').focus({ preventScroll: true });
   } catch (error) {
     close();
     throw error;

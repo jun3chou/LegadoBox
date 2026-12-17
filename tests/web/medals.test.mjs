@@ -38,7 +38,13 @@ async function setup(t, width = 390, disableGL = false) {
   assert(!requests.some((p) => p.includes('reading-medals')));
   const n = requests.filter((x) => x === '/api/reading-stats').length;
   await p.click('#openMedalsBtn');
+  await p.waitForSelector('#mdDetail');
+  await p.click(act('back'));
   await p.waitForSelector('#mdFeature button');
+  await p.waitForFunction(() => {
+    const canvas = document.querySelector('#mdFeature canvas');
+    return canvas?.getContext('2d').getImageData(80, 80, 1, 1).data[3] > 0;
+  });
   assert.equal(requests.filter((x) => x === '/api/reading-stats').length, n);
   return p;
 }
@@ -163,7 +169,7 @@ run('sheet and page transitions, rapid return and reduced motion', async (t) => 
   await p.waitForSelector('#medalModal', { state: 'detached' });
   await p.emulateMedia({ reducedMotion: 'reduce' });
   await p.click('#openMedalsBtn');
-  await p.click(act('feature'));
+  await p.waitForSelector('#mdDetail');
   assert(await p.isHidden('#mdLibrary'));
   assert.equal(await card.evaluate((el) => el.getAnimations({ subtree: true }).length), 0);
   await p.press('#mdSurface', 'Enter');
@@ -177,7 +183,7 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
   page.on('request', (r) => assets.push(new URL(r.url()).pathname));
   await page.goto(base);
   await page.waitForFunction(() => S.authenticated && S.readingStats?.ok);
-  assert.equal(await page.locator('#statsKpis + #openMedalsBtn').count(), 1);
+  assert.equal(await page.locator('#statsKpis + #medalBanner #openMedalsBtn').count(), 1);
   assert.equal(await page.locator('.stats-head-actions #openMedalsBtn').count(), 0);
   assert(await page.locator('#openMedalsBtn').evaluate((b) =>
     b.scrollWidth <= b.clientWidth && b.getBoundingClientRect().bottom <=
@@ -205,31 +211,33 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
   assert.equal(await page.innerText('#weeklyHint'), '2/3 · 再读 18 分钟');
   assert(Math.abs(await fraction() - 2 / 3) < .001);
   assert.match(await coin.evaluate(el => getComputedStyle(el).filter), /saturate/);
-  const shadow = await coin.evaluate(el => getComputedStyle(el).boxShadow);
+  const pendingFilter = await coin.evaluate(el => getComputedStyle(el).filter);
   const height = () => page.locator('#openMedalsBtn').evaluate(el => el.offsetHeight);
   const pendingHeight = await height();
   await simulate('20261217', [...days, { date: '20261217', sec: 47 * 60 }]);
   assert.equal(await page.innerText('#weeklyHint'), '✓ 已获得');
   assert(await progress.isHidden());
   assert.equal(await height(), pendingHeight);
-  assert.equal(await coin.evaluate(el => getComputedStyle(el).filter), 'none');
-  assert.notEqual(await coin.evaluate(el => getComputedStyle(el).boxShadow), shadow);
+  const earnedFilter = await coin.evaluate(el => getComputedStyle(el).filter);
+  assert(!earnedFilter.includes('saturate'));
+  assert(earnedFilter.includes('drop-shadow'));
   await simulate('20270101', []);
   assert.equal(await page.textContent('#weeklyStamp'), '2026 ✦ W53');
   assert.match(await page.innerText('#weeklyHint'), /^0\/3/);
   assert.equal(await fraction(), 0);
-  assert.equal(await coin.evaluate(el => getComputedStyle(el).boxShadow), shadow);
+  assert.equal(await coin.evaluate(el => getComputedStyle(el).filter), pendingFilter);
   await simulate('20270104', []);
   assert.equal(await page.textContent('#weeklyStamp'), '2027 ✦ W01');
   assert(!assets.some((path) => path.includes('reading-medals')));
   await page.tap('#openMedalsBtn');
-  await page.waitForSelector('#mdFeature button');
-  assert.equal(await page.innerText('#mdFeature strong'), '月落松林');
+  await page.waitForSelector('#mdDetail');
+  assert.equal(await page.innerText('#mdInfo h2'), '月落松林');
 
   // Compare the lightweight status preview to the full catalogue, including
   // years with a different number of Thursdays in each season.
   await page.click(act('close'));
   await page.waitForSelector('#medalModal', { state: 'detached' });
+  await page.click('#mbDots button:first-child');
   const differences = await page.evaluate(async () => {
     const { edition, shift, evaluate, progress } = await import('/assets/reading-medals.js');
     const mismatches = [];
@@ -286,4 +294,108 @@ run('only bottom-attached sheets slide vertically, floating dialogs scale in pla
     }
     await p.waitForSelector('#medalModal', { state: 'detached' });
   }
+});
+
+run('smart picks, touch swipes, tab reset, direct navigation and hidden awards', async (t) => {
+  const p = await browser.newPage({ viewport: { width: 320, height: 780 }, isMobile: true, hasTouch: true });
+  t.after(() => p.close());
+  p.setDefaultTimeout(5000);
+  const errors = [], assets = [];
+  p.on('pageerror', err => errors.push(err.message));
+  p.on('request', r => assets.push(new URL(r.url()).pathname));
+  await p.goto(base);
+  await p.waitForFunction(() => S.authenticated && S.readingStats?.ok);
+  const banner = p.locator('#medalBanner');
+  const family = () => banner.getAttribute('data-medal-family');
+  const update = (today, rows, totalHours = 0) => p.evaluate(({today, rows, totalHours}) => {
+    const daily = rows.map(([date, minutes]) => ({date, sec: minutes * 60}));
+    S.readingStats = {ok:true, today, daily, totalSec:totalHours * 3600, format:'v2', hasData:true};
+    renderReadingStatsCard();
+  }, {today, rows, totalHours});
+  const touch = await p.context().newCDPSession(p);
+  async function swipe(dx) {
+    await banner.evaluate(b => b.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const box = await banner.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + 23;
+    for (let i = 0; i <= 5; i++)
+      await touch.send('Input.dispatchTouchEvent', {
+        type: i === 0 ? 'touchStart' : 'touchMove', touchPoints: [{x: x + dx * i / 5, y}]
+      });
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    assert.equal(await p.locator('#medalModal').count(), 0);
+  }
+  const won = [['20261214',60], ['20261215',60], ['20261216',60]];
+  await update('20261216', won);
+  assert.equal(await family(), 'week');
+  assert.equal(await p.innerText('#weeklyHint'), '✓ 已获得');
+  await update('20261217', won);
+  assert.equal(await family(), 'month');
+  assert.equal(await p.innerText('#mbRating'), '☆☆☆☆');
+  await update('20261217', [['20261201',3000], ...won]);
+  assert.equal(await family(), 'hours');
+  assert.match(await p.innerText('#weeklyName'), /75 小时/);
+  await update('20261217', [['20261201',3000], ...won], 1300);
+  assert.equal(await p.locator('#mbGems .lit').count(), 3);
+  assert.equal(await p.locator('#mbGems i').count(), 5);
+  await update('20261217', [['20261201',3000], ...won], 9900);
+  assert.equal(await p.locator('#mbGems .lit').count(), 9);
+  assert.equal(await p.locator('#mbGems i').count(), 10);
+  assert.equal(await banner.evaluate(el => el.offsetHeight), 68);
+  await update('20261217', [['20261201',3000], ...won], 10000);
+  assert.match(await p.innerText('#weeklyHint'), /最高阶段/);
+  await update('20261217', [['20261216',1]]);
+  assert.equal(await family(), 'secret');
+  assert.match(await p.innerText('#weeklyName'), /极限打卡/);
+  await update('20260423', [['20260423',60]]);
+  assert.equal(await family(), 'secret');
+  assert.match(await p.innerText('#weeklyName'), /以书为友/);
+  await swipe(-90);
+  assert.equal(await family(), 'week');
+  await update('20260423', [['20260423',65]]);
+  assert.equal(await family(), 'week', 'manual selection survives refreshed stats');
+  await swipe(82);
+  assert.equal(await family(), 'secret');
+  assert(!assets.some(path => path.includes('reading-medals')));
+  const close = async () => {
+    await p.click(act('close'));
+    await p.waitForSelector('#medalModal', {state:'detached'});
+  };
+  const palettes = new Set();
+  for (const [i, key] of ['week', 'month', 'hours', 'secret'].entries()) {
+    await p.locator('#mbDots button').nth(i).tap();
+    assert.equal(await family(), key);
+    const title = (await p.innerText('#weeklyName')).split(' · ')[0];
+    await p.tap('#openMedalsBtn');
+    await p.waitForSelector('#mdDetail');
+    assert.equal(await p.innerText('#mdInfo h2'), title);
+    assert.equal(await p.getAttribute('#medalModal', 'data-medal-family'), key);
+    const palette = await p.evaluate(() => ['#medalBanner','#mdStage','#mdFeature button'].map(
+      selector => getComputedStyle(document.querySelector(selector)).getPropertyValue('--medal-a')
+    ));
+    assert.equal(new Set(palette).size, 1);
+    palettes.add(palette[0]);
+    await close();
+  }
+  assert.equal(palettes.size, 4);
+  await update('20261217', []);
+  assert.equal(await family(), 'secret');
+  assert.equal(await p.innerText('#weeklyName'), '隐藏彩蛋');
+  await p.tap('#openMedalsBtn');
+  await p.waitForSelector('#mdLibrary');
+  assert.equal(await p.locator('#mdGrid canvas').count(), 0);
+  await close();
+  await banner.hover();
+  await p.mouse.wheel(64, 0);
+  await p.waitForSelector('#medalBanner[data-medal-family=week]');
+  await p.press('#openMedalsBtn', 'ArrowLeft');
+  assert.equal(await family(), 'secret');
+  await p.press('#openMedalsBtn', 'ArrowLeft');
+  assert.equal(await family(), 'hours');
+  await p.evaluate(() => switchTab(1));
+  await p.waitForSelector('#view1.is-active');
+  await p.evaluate(() => switchTab(0));
+  await p.waitForSelector('#view0.is-active');
+  await update('20261217', []);
+  assert.equal(await family(), 'week');
+  assert.deepEqual(errors, []);
 });

@@ -166,9 +166,7 @@ html[data-theme='dark'] #medalModal .md-card {
 #medalModal .md-hero,
 #mdStage {
   color: #fff7dd;
-  background:
-    radial-gradient(ellipse at 76% 0, #356962, transparent 75%),
-    linear-gradient(114deg, #0a2925, #123c38 70%, #0d2928);
+  background: var(--medal-bg);
   border-radius: 18px;
   position: relative;
   isolation: isolate;
@@ -184,23 +182,19 @@ html[data-theme='dark'] #medalModal .md-card {
   gap: 8px;
   padding: 10px 5%;
 }
-.md-hero:after,
-.md-hero:before {
+.md-hero::before, #mdStage::after {
   content: '';
-  pointer-events: none;
-  width: 94%;
-  height: 120%;
-  border-radius: 50%;
-  border: 1px solid #e9cd8d35;
   position: absolute;
-  top: 82%;
-  left: 17%;
-  transform: rotate(-12deg);
+  inset: 0;
   z-index: -1;
+  pointer-events: none;
+  background: var(--medal-art) right center / auto 100% no-repeat;
+  opacity: .68;
 }
-.md-hero:before {
-  top: 88%;
-  transform: rotate(-10deg);
+#mdStage::after {
+  opacity: .64;
+  background-position: right -42px bottom;
+  background-size: auto 86%;
 }
 .md-hero strong {
   display: block;
