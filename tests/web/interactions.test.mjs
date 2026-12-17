@@ -1105,6 +1105,20 @@ test('升级后保留日志，长内容独立滚动，切换版本可恢复原�
   for (const y of [560, 505, 450, 400, 350]) await touch('touchMove', y);
   await touch('touchEnd');
   await page.waitForFunction(() => document.getElementById('releaseBody').scrollTop > 50);
+  await page.evaluate(() => new Promise(resolve => {
+    const el = document.getElementById('releaseBody');
+    let last = el.scrollTop, stable = 0;
+    const tick = () => {
+      if (el.scrollTop === last) {
+        if (++stable >= 4) return resolve();
+      } else {
+        last = el.scrollTop;
+        stable = 0;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }));
   // Capture the position at the tap, before any trailing compositor scroll event.
   await picker.evaluate(el => el.addEventListener('click', () => {
     window.positionAtTap = document.getElementById('releaseBody').scrollTop;
