@@ -979,6 +979,7 @@ function openModal(id) {
   requestAnimationFrame(() => { if (_openModals.has(id)) el.classList.add('is-open'); });
 }
 function closeModal(id) {
+  if (id === 'bookGroupsModal' && document.getElementById('bookGroupsDone').disabled) return;
   const el = document.getElementById(id);
   _openModals.delete(id);
   syncModalScrollLock();
@@ -3975,6 +3976,7 @@ function reconcileShelfDrop(grid, cards, drop) {
 
 function renderShelf(drop = null) {
   shelfDrag.cancel();
+  if (folderDraft) return;
   if (shelfFolderOpen() && !S.shelfGroupId) return closeShelfFolder(true);
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
@@ -4330,15 +4332,20 @@ function shelfMiniature(book, cls) {
 // A new pocket can show two books even when the current page only freed one
 // image slot. Keep small copies of loaded covers, never request extra images.
 const bagThumbnails = new Map();
+function bagCoverWidth() {
+  // Size for the actual display density, with a bounded cost on high-DPI phones.
+  return Math.min(384, Math.max(192, Math.ceil(112 * (window.devicePixelRatio || 1))));
+}
 function rememberBagCovers(ids) {
   for (const img of activeShelfGrid().querySelectorAll('.book-cover img')) {
     const id = img.closest('[data-book-id]')?.dataset.bookId;
     if (!ids.includes(id) || !img.naturalWidth) continue;
     const canvas = document.createElement('canvas');
-    if (!drawCroppedImageToCanvas(img, canvas, 72, 108)) continue;
+    const w = bagCoverWidth();
+    if (!drawCroppedImageToCanvas(img, canvas, w, w * 1.5)) continue;
     bagThumbnails.delete(id);
     bagThumbnails.set(id, {file:new URL(img.src).searchParams.get('file'), canvas});
-    if (bagThumbnails.size > 36) bagThumbnails.delete(bagThumbnails.keys().next().value);
+    if (bagThumbnails.size > 12) bagThumbnails.delete(bagThumbnails.keys().next().value);
   }
 }
 
@@ -4350,13 +4357,14 @@ function paintShelfMiniatures(container) {
   }
   for (const target of container.querySelectorAll('[data-preview]')) {
     const cached = bagThumbnails.get(target.dataset.preview);
-    const image = images.get(target.dataset.preview) ||
-      (cached && cached.file === target.dataset.coverFile && cached.canvas);
+    const image = (cached && cached.file === target.dataset.coverFile && cached.canvas) ||
+      images.get(target.dataset.preview);
     if (!image) continue;
     const draw = () => {
       if (!target.isConnected || (!image.naturalWidth && image.tagName !== 'CANVAS')) return;
       const canvas = document.createElement('canvas');
-      const w = target.classList.contains('folder-book') ? 72 : 192;
+      const w = target.classList.contains('folder-book') || target.closest('.shelf-drag-ghost, #shelfFolderGrid')
+        ? bagCoverWidth() : 192;
       if (drawCroppedImageToCanvas(image, canvas, w, w * 1.5)) target.replaceChildren(canvas);
     };
     if (image.complete || image.tagName === 'CANVAS') draw();
@@ -4375,6 +4383,7 @@ const folderBody = document.getElementById('shelfFolderBody');
 const folderCard = folderModal.querySelector('.modal-card');
 let folderAnchor = null;
 let folderClosing = false;
+let folderDraft = null;
 function positionShelfFolder() {
   const from = folderAnchor.getBoundingClientRect();
   const to = folderCard.getBoundingClientRect();
@@ -4412,7 +4421,8 @@ function buildBagPreview(anchor = folderAnchor) {
         layer.append(canvas);
       } else {
         const draw = () => {
-          if (image.naturalWidth && drawCroppedImageToCanvas(image, canvas, 192, 288)) layer.append(canvas);
+          const w = bagCoverWidth();
+          if (image.naturalWidth && drawCroppedImageToCanvas(image, canvas, w, w * 1.5)) layer.append(canvas);
         };
         if (image.complete) draw();
         else image.addEventListener('load', draw, {once:true});
@@ -4471,13 +4481,21 @@ folderInput.onkeydown = event => {
 folderInput.onblur = async () => {
   folderName.hidden = false;
   folderInput.hidden = true;
-  const group = S.shelfGroupId;
   const name = folderInput.value.trim();
-  if (!group || !name || name === folderInput.defaultValue || shelfGroupsLocked()) return;
+  if (folderDraft) {
+    folderDraft.name = name || folderDraft.initial;
+    folderName.textContent = folderDraft.name;
+    return;
+  }
+  await renameFolder(S.shelfGroupId, name, folderInput.defaultValue);
+};
+
+async function renameFolder(group, name, original) {
+  if (!group || !name || name === original || shelfGroupsLocked()) return;
   if (S.shelfGroups.some(g => g.id !== group && g.name === name)) return toast('分组名称已存在', 'warn');
   folderName.disabled = true;
   try {
-    const data = await requestShelfEdit({action:'rename',group,name}, folderInput.defaultValue);
+    const data = await requestShelfEdit({action:'rename',group,name}, original);
     if (!data) return;
     // Renaming must not rebuild the grid under a tap or reset the book selection.
     const current = S.shelfGroups.find(g => g.id === group);
@@ -4491,13 +4509,19 @@ folderInput.onblur = async () => {
   } finally {
     folderName.disabled = false;
   }
-};
+}
 
-function openShelfFolder(anchor, naming = false) {
+function setFolderDraft(draft) {
+  folderDraft = draft;
+  folderBody.inert = bagColor.disabled = document.getElementById('shelfFolderSelect').disabled = !!draft;
+  folderModal.setAttribute('aria-busy', String(!!draft));
+}
+
+function openShelfFolder(anchor, draft = null) {
   if (shelfFolderOpen()) return;
   closePopovers();
-  folderAnchor = anchor.querySelector('.folder-pocket');
-  bagColor.dataset.bag = folderAnchor.dataset.bag;
+  folderAnchor = anchor.querySelector(draft ? '.book-cover' : '.folder-pocket');
+  bagColor.dataset.bag = folderAnchor.dataset.bag || 'blue';
   setBagPalette(false);
   // The real controls follow the folder. Keep a non-interactive copy behind
   // the backdrop so typing and filtering inside never change the home view.
@@ -4519,15 +4543,30 @@ function openShelfFolder(anchor, naming = false) {
   const pagerSlot = document.getElementById('shelfPagerSlot');
   pagerSlot.style.height = pagerSlot.offsetHeight + 'px';
   folderBody.append(document.getElementById('shelfPager'));
+  if (draft) {
+    // Reuse the two mounted covers. Nothing is published to the shelf model
+    // until both worker operations have succeeded.
+    S.shelfRootPage = S.shelfPage;
+    setFolderDraft(draft);
+    folderName.textContent = draft.initial;
+    document.getElementById('shelfFolderCount').textContent = '创建中…';
+    document.getElementById('shelfFolderSelect').hidden = false;
+    document.getElementById('shelfPager').style.display = 'none';
+    const grid = document.getElementById('shelfFolderGrid');
+    grid.innerHTML = draft.books.map(book => `<div class="book-card">
+      ${shelfMiniature(book, 'book-cover')}<span class="book-title">${esc(book.name)}</span>
+      <span class="book-author">${esc(book.author || '')}</span></div>`).join('');
+    paintShelfMiniatures(grid);
+  }
   openModal('shelfFolderModal');
-  setShelfGroupFilter(anchor.dataset.groupId);
+  if (draft) editFolderName();
+  else setShelfGroupFilter(anchor.dataset.groupId);
   folderBody.scrollTop = 0;
-  if (naming) editFolderName();
   positionShelfFolder();
   folderModal.classList.add('fold-ready');
   // Commit the collapsed pose before openModal adds is-open on the next frame.
   folderCard.getBoundingClientRect();
-  if (!naming) document.getElementById('shelfFolderBack').focus({preventScroll:true});
+  if (!draft) document.getElementById('shelfFolderBack').focus({preventScroll:true});
   try { history.pushState({shelfFolder:true}, ''); } catch {}
 }
 
@@ -4553,6 +4592,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     pagerSlot.append(document.getElementById('shelfPager'));
     pagerSlot.style.height = '';
     document.getElementById('shelfFolderGrid').replaceChildren();
+    setFolderDraft(null);
     setBagPalette(false);
     folderAnchor = null;
     S.shelfMultiMode = false;
@@ -4691,13 +4731,7 @@ const shelfDrag = (() => {
     if (!valid) folderModal.classList.remove('is-extracting');
     if (valid && !d.group) {
       if (d.target.dataset.groupId) previewInsert(d);
-      else if (!navReducedMotion.matches && d.ghost.animate) {
-        const x = to.left + (to.width - from.width) / 2;
-        const y = to.top + (to.height - from.height) / 2;
-        d.ghost.animate([{transform:d.ghost.style.transform},
-          {transform:`translate(${x}px,${y}px) scale(.92) rotate(15deg)`}],
-          {duration:260, easing:'cubic-bezier(.2,.74,.23,1)', fill:'forwards'});
-      }
+      else d.ghost.style.visibility = 'hidden';
       d.ghost.classList.add('is-pending');
     } else if (navReducedMotion.matches || !d.ghost.animate || !to.width) d.ghost.remove();
     else {
@@ -4748,38 +4782,71 @@ const shelfDrag = (() => {
     }
   }
 
-  function renderDrop(d, group, created) {
+  function renderDrop(d, group) {
+    if (d.draft) {
+      const draft = d.draft;
+      if (folderDraft === draft && !folderClosing) {
+        setFolderDraft(null);
+        const items = shelfHomeItems(getFilteredShelf());
+        const idx = items.findIndex(item => item.group?.id === group);
+        if (idx < 0) return closeShelfFolder(true);
+        if (S.shelfPageSize) S.shelfPage = Math.floor(idx / S.shelfPageSize) + 1;
+        // The backdrop stays mounted. Rebuild the real home grid on close.
+        const template = document.createElement('template');
+        template.innerHTML = shelfFolderCard(items[idx], new Set());
+        const folder = template.content.firstElementChild;
+        d.target.replaceWith(folder);
+        d.card.remove();
+        folderAnchor = folder.querySelector('.folder-pocket');
+        paintShelfMiniatures(folder);
+        setShelfGroupFilter(group);
+        if (!folderInput.hidden) {
+          folderInput.defaultValue = draft.initial;
+          draft.name = '';
+        }
+      } else if (!folderClosing) renderShelf();
+      if (draft.name) renameFolder(group, draft.name, draft.initial);
+      return;
+    }
     if (S.tab !== 1 || shelfFolderOpen() || !d.target.isConnected || S.shelfMultiMode ||
         S.shelfFilter !== 'all' || document.getElementById('shelfSearch').value.trim()) return renderShelf();
-    if (!created) return renderShelf(d);
-    if (S.shelfPageSize) {
-      const idx = shelfHomeItems(getFilteredShelf()).findIndex(item => item.group?.id === group);
-      if (idx >= 0) S.shelfPage = Math.floor(idx / S.shelfPageSize) + 1;
-    }
-    renderShelf();
-    const folder = Array.from(home.children).find(el => el.dataset.groupId === group);
-    if (!folder) return;
-    folder.scrollIntoView({block:'nearest',behavior:'instant'});
-    openShelfFolder(folder, true);
+    renderShelf(d);
   }
 
   async function save(d) {
     saving = true;
+    let confirmed = false;
     if (!d.group) d.target.inert = true;
     d.card.classList.add('is-saving');
     try {
-      const result = await saveShelfDrop(d.id, d.group, d.target.dataset.groupId, d.target.dataset.bookId, d.prior);
-      if (!result) return renderShelf();
+      if (!d.group && d.target.dataset.bookId) {
+        const names = new Set(S.shelfGroups.map(g => g.name));
+        let initial = '新建分组';
+        for (let n = 2; names.has(initial); n++) initial = '新建分组 ' + n;
+        const pair = d.card.compareDocumentPosition(d.target) & Node.DOCUMENT_POSITION_FOLLOWING
+          ? [d.card, d.target] : [d.target, d.card];
+        const books = pair.map(card => S.shelf.find(book => book.id === card.dataset.bookId));
+        if (!books.every(Boolean)) throw new Error('书架已变化，请刷新后重试');
+        rememberBagCovers(books.map(book => book.id));
+        d.draft = {initial, books};
+        openShelfFolder(d.target, d.draft);
+      }
+      const result = await saveShelfDrop(d.id, d.group, d.target.dataset.groupId, d.target.dataset.bookId, d.prior, d.draft?.initial);
+      if (!result) return;
       const {group, name, created} = result;
       if (d.group && S.shelfGroupId === d.group && shelfFolderOpen()) closeShelfFolder();
-      else renderDrop(d, group, created);
+      else renderDrop(d, group);
+      confirmed = true;
       refreshStatus();
       if (d.group) toast('已移出当前分组', 'ok');
       else if (!created && navReducedMotion.matches) toast('已加入「' + name + '」', 'ok');
     } catch (e) {
-      renderShelf();
       toast(e.message || '分组操作失败', 'err');
     } finally {
+      if (!confirmed) {
+        if (d.draft && folderDraft === d.draft) closeShelfFolder(true);
+        else renderShelf();
+      }
       folderModal.classList.remove('is-extracting');
       if (!d.group) d.target.inert = false;
       if (!d.group) d.ghost.remove();

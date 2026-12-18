@@ -1,6 +1,7 @@
 /* Kindle-Legado 0.4.0 Adaptation Helpers (Groups, Pins, Catalog, Switch, Cover Reset, Android Exchange) */
 const L040 = {
   groupTargetIds: [],
+  groupChanges: new Map(),
   groupEditingId: '',
   switchTargetIds: [],
   switchIsSingle: false,
@@ -157,7 +158,7 @@ function sync040RunningUI(running) {
     grpItem.title = grpItem.disabled ? '开源阅读运行中，已锁定' : '管理书架分组';
   }
   for (const btn of document.querySelectorAll('#shelfGroupsManageList .grp-delete')) {
-    btn.disabled = running;
+    btn.classList.toggle('is-locked', running);
     btn.title = running ? '退出开源阅读后可删除分组' : '';
   }
   const refItem = document.getElementById('shelfMoreRefreshItem');
@@ -215,14 +216,12 @@ async function requestShelfEdit(payload, expectedName) {
 
 // Reuse the same edits as the group manager. Creation and membership are
 // separate worker operations. Keep the intermediate empty folder off screen.
-async function saveShelfDrop(id, from, into, other, previous) {
+async function saveShelfDrop(id, from, into, other, previous, initial) {
   let group = from || into;
   let name = S.shelfGroups.find(g => g.id === group)?.name;
   const created = !group;
   if (created) {
-    const names = new Set(S.shelfGroups.map(g => g.name));
-    name = '新建分组';
-    for (let n = 2; names.has(name); n++) name = '新建分组 ' + n;
+    name = initial;
     const data = await requestShelfEdit({action:'create', name});
     if (!data) return;
     const added = data.groups?.find(g => g.name === name && !S.shelfGroups.some(old => old.id === g.id));
@@ -344,9 +343,8 @@ function openShelfGroupsModal() {
   openModal('shelfGroupsModal');
 }
 
-function groupSummary(folder, partial = '') {
-  const {group, members} = folder;
-  const count = group.count ?? members.size;
+function groupSummary(folder, partial = '', count = folder.group.count ?? folder.members.size) {
+  const {group} = folder;
   return `<span class="grp-thumb">${folderPocket(folder)}</span>
     <span class="grp-label"><strong>${esc(group.name)}</strong>
       <small>${count} 本${group.pinned ? ' · 置顶' : ''}${partial ? ' · ' + partial : ''}</small>
@@ -395,7 +393,7 @@ function renderShelfGroupsManageList() {
         <div class="grp-actions">
           <button type="button" onclick="startRenameShelfGroup(this.closest('.grp-row').dataset.groupId)">重命名</button>
           ${canPin ? `<button type="button" onclick="toggleShelfGroupPinned(this.closest('.grp-row').dataset.groupId,${!g.pinned})">${g.pinned ? '取消置顶' : '置顶'}</button>` : ''}
-          <button type="button" class="grp-delete" ${isLegadoLocked() ? 'disabled title="退出开源阅读后可删除分组"' : ''} onclick="deleteShelfGroup(this.closest('.grp-row').dataset.groupId)">删除分组</button>
+          <button type="button" class="grp-delete${isLegadoLocked() ? ' is-locked' : ''}" onclick="deleteShelfGroup(this.closest('.grp-row').dataset.groupId)">删除分组</button>
         </div>
       </div>
     </div>`;
@@ -441,7 +439,11 @@ async function createShelfGroup(forBooks = false) {
   const ids = forBooks ? L040.groupTargetIds.slice() : [];
   const list = document.getElementById(forBooks ? 'bookGroupsCheckList' : 'shelfGroupsManageList');
   btn.disabled = inp.disabled = list.inert = true;
-  if (forBooks) document.getElementById('bookGroupsDone').disabled = true;
+  if (forBooks) {
+    document.getElementById('bookGroupsSecondary').disabled = true;
+    document.getElementById('bookGroupsDone').disabled = true;
+    btn.textContent = '创建中…';
+  }
   let created;
   try {
     const data = await requestShelfEdit({action:'create', name});
@@ -461,7 +463,11 @@ async function createShelfGroup(forBooks = false) {
     toast(created ? `已建「${name}」，请确认书籍是否加入` : e.message || '新建分组失败', 'err');
   } finally {
     btn.disabled = inp.disabled = list.inert = false;
-    if (forBooks) document.getElementById('bookGroupsDone').disabled = false;
+    if (forBooks) {
+      document.getElementById('bookGroupsSecondary').disabled = false;
+      document.getElementById('bookGroupsDone').disabled = false;
+      btn.textContent = '新建并加入';
+    }
     if (created) {
       renderShelf();
       refreshStatus();
@@ -516,19 +522,36 @@ async function toggleShelfGroupPinned(gid, pinned) {
 
 function deleteShelfGroup(gid) {
   const g = (S.shelfGroups || []).find(x => x.id === gid);
-  if (!g || isLegadoLocked()) return;
-  openConfirm('删除书架分组', `确定删除分组「${g.name}」吗？分组内的书籍仍保留在书架中。`, '删除分组', true, async () => {
+  if (!g) return toast('分组已变化，请刷新书架', 'warn');
+  if (isLegadoLocked()) return toast('请先退出开源阅读，再删除分组', 'warn');
+  const expectedName = g.name;
+  openConfirm('删除书架分组', `确定删除分组「${expectedName}」吗？分组内的书籍仍保留在书架中。`, '删除分组', true, async () => {
+    if (isLegadoLocked()) return toast('请先退出开源阅读，再删除分组', 'warn');
+    const current = S.shelfGroups.find(x => x.id === gid);
+    if (!current || current.name !== expectedName) return toast('分组已变化，请重新确认', 'warn');
+    const row = Array.from(document.querySelectorAll('#shelfGroupsManageList .grp-row')).find(el => el.dataset.groupId === gid);
+    const button = row?.querySelector('.grp-delete');
+    if (button) {
+      button.disabled = true;
+      button.textContent = '删除中…';
+    }
     try {
       if (!await postShelfEdit({ action: 'delete', group: gid })) return;
       renderShelfGroupsManageList();
       toast('分组已删除', 'ok');
     } catch (e) {
       toast(e.message || '删除分组失败', 'err');
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = '删除分组';
+      }
     }
   });
 }
 
 function openBookGroupsModal(bookIds) {
+  if (document.getElementById('bookGroupsDone').disabled) return;
   if (shelfGroupsLocked()) {
     toast('开源阅读运行中，请先退出后再调整分组', 'warn');
     return;
@@ -537,6 +560,7 @@ function openBookGroupsModal(bookIds) {
   if (!ids.length) return;
   showGroupCreator(true, false);
   L040.groupTargetIds = ids.slice();
+  L040.groupChanges.clear();
   const titleEl = document.getElementById('bookGroupsModalTitle');
   const target = ids.length === 1 ? S.shelf.find(b => b.id === ids[0])?.name : '';
   titleEl.textContent = '调整分组 · ' + (target || ids.length + ' 本');
@@ -544,7 +568,43 @@ function openBookGroupsModal(bookIds) {
   openModal('bookGroupsModal');
 }
 
-function finishBookGroups() {
+async function finishBookGroups() {
+  const modal = document.getElementById('bookGroupsModal');
+  const done = document.getElementById('bookGroupsDone');
+  if (done.disabled) return;
+  const changes = L040.groupChanges;
+  const ids = L040.groupTargetIds.slice();
+  let changed = false;
+  if (changes.size) {
+    done.disabled = true;
+    done.textContent = '保存中…';
+    modal.querySelector('.modal-card').inert = true;
+    try {
+      // The reader accepts one group per operation. Save additions first so a
+      // failed destination write never removes a book from its original group.
+      const edits = [...changes].sort((a,b) => Number(b[1]) - Number(a[1]));
+      for (const [index, [group, present]] of edits.entries()) {
+        if (edits.length > 1) done.textContent = `保存中 ${index + 1}/${edits.length}`;
+        if (shelfGroupsLocked()) throw new Error('请先退出开源阅读再调整分组');
+        const saved = await saveShelfEdit({action:'set_membership', group, present, ids});
+        if (!saved) return;
+        changed = true;
+        changes.delete(group);
+      }
+    } catch (e) {
+      toast(e.message || '调整分组失败', 'err');
+      renderBookGroupsCheckList();
+      return;
+    } finally {
+      modal.querySelector('.modal-card').inert = false;
+      done.disabled = false;
+      done.textContent = '完成';
+      if (changed) {
+        refreshStatus();
+        if (changes.size || !S.shelfMultiMode) renderShelf();
+      }
+    }
+  }
   closeModal('bookGroupsModal');
   if (S.shelfMultiMode) toggleShelfMultiMode(true);
 }
@@ -555,16 +615,20 @@ function renderBookGroupsCheckList() {
   const folders = shelfHomeItems(S.shelf).filter(item => item.group);
   box.innerHTML = folders.map(folder => {
     const inCount = Array.from(folder.members.keys()).filter(id => targets.has(id)).length;
-    const allIn = inCount === targets.size;
-    const partial = inCount > 0 && !allIn;
+    const change = L040.groupChanges.get(folder.group.id);
+    const checked = change ?? (inCount === targets.size);
+    const partial = inCount > 0 && inCount < targets.size && change === undefined;
+    const total = folder.group.count ?? folder.members.size;
+    const projected = change === undefined ? total : total - inCount + (checked ? targets.size : 0);
     return `<label class="grp-check-row" data-group-id="${esc(folder.group.id)}">
-      ${groupSummary(folder, partial ? inCount + '/' + targets.size + ' 已加入' : '')}
-      <input type="checkbox" ${allIn ? 'checked' : ''} ${partial ? 'data-partial' : ''}
-        onchange="toggleBookGroupMembership(this.parentElement.dataset.groupId, this.checked)">
+      ${groupSummary(folder, partial ? inCount + '/' + targets.size + ' 已加入' : '', projected)}
+      <input type="checkbox" ${checked ? 'checked' : ''} ${partial ? 'data-partial' : ''}
+        data-in-count="${inCount}" data-total="${total}" onchange="toggleBookGroupMembership(this)">
     </label>`;
   }).join('') || '<div class="empty">暂无分组</div>';
   for (const input of box.querySelectorAll('[data-partial]')) input.indeterminate = true;
   fillGroupPreviews(box);
+  syncGroupFooter();
 }
 
 async function moveBooksToGroup(gid) {
@@ -583,18 +647,20 @@ async function moveBooksToGroup(gid) {
   }
 }
 
-async function toggleBookGroupMembership(gid, present) {
-  const list = document.getElementById('bookGroupsCheckList');
-  if (!L040.groupTargetIds.length || shelfGroupsLocked()) return renderBookGroupsCheckList();
-  list.inert = document.getElementById('bookGroupsDone').disabled = true;
-  try {
-    await postShelfEdit({action:'set_membership', group:gid, present:!!present, ids:L040.groupTargetIds});
-  } catch (e) {
-    toast(e.message || '调整分组失败', 'err');
-  } finally {
-    list.inert = document.getElementById('bookGroupsDone').disabled = false;
-    renderBookGroupsCheckList();
-  }
+function syncGroupFooter() {
+  document.getElementById('bookGroupsSecondary').textContent = L040.groupChanges.size ? '取消' : '分组管理';
+}
+
+function toggleBookGroupMembership(input) {
+  const row = input.closest('.grp-check-row');
+  const id = row.dataset.groupId;
+  const count = Number(input.dataset.inCount);
+  const target = input.checked ? L040.groupTargetIds.length : 0;
+  if (count === target) L040.groupChanges.delete(id);
+  else L040.groupChanges.set(id, input.checked);
+  const group = S.shelfGroups.find(g => g.id === id);
+  row.querySelector('small').textContent = (Number(input.dataset.total) + target - count) + ' 本' + (group?.pinned ? ' · 置顶' : '');
+  syncGroupFooter();
 }
 
 async function removeBooksFromCurrentGroup(bookIds, batch = false) {

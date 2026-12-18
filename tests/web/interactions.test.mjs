@@ -8,8 +8,9 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function openBox(t, { companion = true } = {}) {
+async function openBox(t, { companion = true, deviceScaleFactor = 1 } = {}) {
   const context = await browser.newContext({
+    deviceScaleFactor,
     viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true,
     userAgent: companion ? 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/132 Mobile Safari/537.36 LegadoBoxCompanion/1' : undefined,
     serviceWorkers: 'block',
@@ -547,7 +548,9 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   await tap('#shelfHeadMoreBtn');
   await tap('#shelfMoreGroupsItem');
   await tap('#shelfGroupsManageList .grp-summary');
-  assert.ok(await page.locator('.grp-actions .grp-delete').isDisabled());
+  await tap('.grp-actions .grp-delete.is-locked');
+  await page.getByText('请先退出开源阅读，再删除分组').waitFor();
+  assert.ok(await page.locator('#confirmModal').isHidden());
   assert.ok(await page.getByRole('button',{name:'置顶',exact:true}).isEnabled());
   await page.keyboard.press('Escape');
   await page.locator('#shelfGrid [data-book-id]').first().tap();
@@ -630,7 +633,7 @@ test('书架菜单按书籍类型显示，批量导出原地展开并保留两�
 });
 
 test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原书袋', async t => {
-  const {page, tab} = await openBox(t);
+  const {page, tab} = await openBox(t, {deviceScaleFactor:3});
   await tab(1);
   await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
   const items = Array.from({length:13}, (_,i) => ({
@@ -643,10 +646,14 @@ test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原�
     return route.fulfill({contentType:'image/svg+xml', body:
       '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="120"><rect width="80" height="120" fill="'+(colors[i] || 'gray')+'"/></svg>'});
   });
-  let resolveEdit;
+  let resolveEdit, resolveCreate;
   await page.route('**/api/shelf/edit', async route => {
     const edit = route.request().postDataJSON();
-    if (edit.action === 'create') groups.push({id:'g',name:edit.name,count:0});
+    if (edit.action === 'create') {
+      const ok = await new Promise(resolve => { resolveCreate = resolve; });
+      if (!ok) return route.fulfill({status:409,json:{error:'暂时无法建组'}});
+      groups.push({id:'g',name:edit.name,count:0});
+    } else if (edit.action === 'rename') groups[0].name = edit.name;
     else {
       if (edit.ids.length === 1) {
         const ok = await new Promise(resolve => { resolveEdit = resolve; });
@@ -683,8 +690,31 @@ test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原�
     ...el.querySelector('canvas').getContext('2d').getImageData(1,1,1,1).data.slice(0,3)
   ]));
   await card('c1').locator('img').evaluate(img => img.decode());
-  await drag(card('c0'),card('c1'));
-  await page.locator('#shelfFolderNameInput').waitFor();
+  const name = page.locator('#shelfFolderNameInput');
+  for (const ok of [false,true]) {
+    const pending = page.waitForRequest('**/api/shelf/edit');
+    await drag(card('c0'),card('c1'));
+    await pending;
+    await name.waitFor();
+    assert.equal(await page.locator('#shelfFolderGrid canvas').count(),2);
+    assert.equal(await folder.count(),0);
+    await name.fill('图集');
+    await name.press('Enter');
+    if (!ok) {
+      await page.locator('#shelfFolderBack').tap();
+      await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+    }
+    resolveCreate(ok);
+    await page.locator('.shelf-drag-ghost').waitFor({state:'detached'});
+    if (!ok) {
+      await page.getByText('暂时无法建组').waitFor();
+      assert.equal(await folder.count(),0);
+      assert.ok(await card('c0').isVisible());
+    }
+  }
+  await page.locator('#shelfFolderName',{hasText:'图集'}).waitFor();
+  assert.equal(groups[0].name,'图集');
+  assert.ok(await folder.locator('canvas').evaluateAll(els => els.length === 2 && els.every(el => el.width >= 300)));
   const pair = [['c1',0,0,255],['c0',255,0,0]];
   assert.deepEqual(await covers(),pair);
   assert.deepEqual(await page.locator('#shelfFolderGrid .book-cover img').evaluateAll(els =>
@@ -707,6 +737,67 @@ test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原�
   }
 });
 
+test('调整分组暂存勾选，先加后移，失败仅重试剩余项，删除分组保留书', async t => {
+  const {page, tab} = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const items = [{id:'book',name:'游记',groupIds:['a']}];
+  const groups = ['a','b','c'].map(id => ({id,name:'组'+id,count:Number(id==='a')}));
+  const edits = [];
+  let reject = true;
+  await page.route('**/api/shelf/edit', route => {
+    const edit = route.request().postDataJSON();
+    edits.push([edit.action,edit.group]);
+    if (edit.group === 'a' && reject) {
+      reject = false;
+      return route.fulfill({status:409,json:{error:'移出遇忙'}});
+    }
+    const book = items[0];
+    if (edit.action === 'delete') groups.splice(groups.findIndex(g => g.id === edit.group),1);
+    book.groupIds = edit.present ? [...book.groupIds,edit.group] : book.groupIds.filter(id => id !== edit.group);
+    groups.forEach(g => { g.count = Number(book.groupIds.includes(g.id)); });
+    return route.fulfill({json:{ok:true,items,groups}});
+  });
+  await page.evaluate(({items,groups}) => {
+    S.shelf = items;
+    S.shelfGroups = groups;
+    renderShelf();
+    toggleShelfMultiMode();
+    toggleShelfItemSelection('book');
+  },{items,groups});
+  const tap = selector => page.locator(selector).tap();
+  const toggle = id => tap('#bookGroupsCheckList [data-group-id="'+id+'"] input');
+  await tap('#batchGroupBooksBtn');
+  await toggle('a');
+  await tap('#bookGroupsSecondary');
+  await tap('#batchGroupBooksBtn');
+  const input = await page.locator('#bookGroupsCheckList input').first().elementHandle();
+  assert.ok(await input.isChecked());
+  for (const id of ['a','b','c','c']) await toggle(id);
+  assert.deepEqual(edits,[]);
+  assert.ok(await input.evaluate(el => el.isConnected));
+  await tap('#bookGroupsDone');
+  await page.getByText('移出遇忙').waitFor();
+  assert.deepEqual(edits,[['set_membership','b'],['set_membership','a']]);
+  assert.ok(await page.locator('#bookGroupsModal.is-open').isVisible());
+  assert.equal(await page.locator('#bookGroupsCheckList [data-group-id="a"] small').innerText(),'0 本');
+  await tap('#bookGroupsDone');
+  await page.locator('#bookGroupsModal').waitFor({state:'hidden'});
+  assert.equal(edits.length,3);
+  assert.deepEqual(items[0].groupIds,['b']);
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreGroupsItem');
+  const row = page.locator('#shelfGroupsManageList [data-group-id="b"]');
+  await row.locator('.grp-summary').tap();
+  await row.locator('.grp-delete').tap();
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.equal(edits.length,3);
+  await tap('#confirmOkBtn');
+  await row.waitFor({state:'detached'});
+  assert.deepEqual(edits[3],['delete','b']);
+  assert.equal(await page.locator('#shelfGrid [data-book-id="book"]').count(),1);
+});
+
 test('多选跨页保留选择、分组半选、新建并加入与安全移除', async t => {
   const { page, tab } = await openBox(t);
   await tab(1);
@@ -718,14 +809,19 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   const groups = [{id:'a',name:'旅行',count:1}];
   const edits = [];
   let rejectRemoval = true;
-  await page.route('**/api/shelf/edit', route => {
+  let releaseCreate;
+  const creation = new Promise(resolve => { releaseCreate = resolve; });
+  await page.route('**/api/shelf/edit', async route => {
     const edit = route.request().postDataJSON();
     if (edit.present === false && rejectRemoval) {
       rejectRemoval = false;
       return route.fulfill({status:409,json:{error:'移出失败，请重试'}});
     }
     edits.push(edit);
-    if (edit.action === 'create') groups.push({id:'b', name:edit.name, count:0});
+    if (edit.action === 'create') {
+      await creation;
+      groups.push({id:'b', name:edit.name, count:0});
+    }
     if (edit.action === 'set_membership') {
       for (const b of items.filter(b => edit.ids.includes(b.id))) {
         b.groupIds = edit.present ? [...new Set([...b.groupIds,edit.group])] : b.groupIds.filter(id => id !== edit.group);
@@ -778,7 +874,11 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   await tap('#bookGroupsModal .grp-add');
   await page.fill('#bookNewGroupName','读书计划');
   await tap('#bookNewGroupBtn');
+  assert.ok(await page.locator('#bookGroupsSecondary').isDisabled());
+  assert.ok(await page.locator('#bookGroupsDone').isDisabled());
+  releaseCreate();
   await page.locator('#bookGroupsCheckList [data-group-id="b"] input:checked').waitFor();
+  assert.ok(await page.locator('#bookGroupsSecondary').isEnabled());
   assert.deepEqual(edits, [{action:'create',name:'读书计划'},
     {action:'set_membership',group:'b',ids:['b0','b12'],present:true}]);
   assert.deepEqual(items[0].groupIds,['a','b']);

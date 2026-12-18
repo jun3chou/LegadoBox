@@ -3134,6 +3134,9 @@
   .grp-tools .bag-swatches { margin: auto; }
   .grp-actions { display: flex; margin: 4px 6px 0; border-top: 1px solid var(--border); padding-top: 2px; }
   .grp-actions button { flex: 1; min-height: 39px; border-radius: 10px; }
+  .grp-actions .grp-delete.is-locked { color: var(--muted); }
+  .grp-actions .grp-delete.is-locked::before { content: '退出阅读后'; font-size: 11px; display: block; }
+  .grp-check-row input { transition: background-color .14s, border-color .14s; }
   .grp-check-row input {
     appearance: none; display: grid; place-items: center; margin: 0; flex: none;
     width: 21px; height: 21px; border-radius: 50%; cursor: pointer;
