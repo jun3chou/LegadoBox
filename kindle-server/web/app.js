@@ -970,7 +970,7 @@ function openModal(id) {
   _openModals.add(id);
   syncModalScrollLock();
   el.classList.add('is-visible');
-  if (el.classList.contains('shelf-sheet')) {
+  if (id === 'shelfDetail' || el.classList.contains('shelf-sheet')) {
     // Commit the off-screen pose even when the click and the frame share a paint.
     const panel = el.querySelector('.modal-card');
     panel.scrollTop = 0;
@@ -986,8 +986,10 @@ function closeModal(id) {
   el.classList.remove('is-open');
   clearTimeout(modalHideTimers.get(el));
   modalHideTimers.set(el, setTimeout(() => {
-    if (!_openModals.has(id)) el.classList.remove('is-visible');
-  }, 250));
+    if (_openModals.has(id)) return;
+    el.classList.remove('is-visible');
+    if (id === 'shelfDetail') document.getElementById('shelfDetailBody').replaceChildren();
+  }, id === 'shelfDetail' ? (navReducedMotion.matches ? 0 : 300) : 250));
 }
 function findModalScrollableTarget(target, card) {
   let cur = target;
@@ -3949,7 +3951,29 @@ function activeShelfGrid() {
   return document.getElementById(shelfFolderOpen() ? 'shelfFolderGrid' : 'shelfGrid');
 }
 
-function renderShelf() {
+// Keep a running pocket animation attached across the worker reply. A concurrent
+// edit, page change or mismatched cover always wins over the temporary preview.
+function reconcileShelfDrop(grid, cards, drop) {
+  const template = document.createElement('template');
+  template.innerHTML = cards;
+  const next = Array.from(template.content.children);
+  if (!next.some(card => card.dataset.bookId === drop.id)) drop.card.remove();
+  const layers = card => Array.from(card.querySelectorAll('.folder-book:not(.is-retiring)'), el =>
+    [el.dataset.coverId || el.dataset.preview, el.dataset.slot, el.dataset.coverFile]);
+  next.forEach((card, index) => {
+    const old = grid.children[index];
+    if (!old) return grid.append(card);
+    if (old.isEqualNode(card)) return;
+    if (old.classList.contains('shelf-folder') && old.dataset.groupId === card.dataset.groupId &&
+        old.title === card.title && old.firstElementChild.dataset.bag === card.firstElementChild.dataset.bag &&
+        JSON.stringify(layers(old)) === JSON.stringify(layers(card))) {
+      old.querySelector('.book-author').replaceWith(card.querySelector('.book-author'));
+    } else old.replaceWith(card);
+  });
+  while (grid.children.length > next.length) grid.lastElementChild.remove();
+}
+
+function renderShelf(drop = null) {
   shelfDrag.cancel();
   if (shelfFolderOpen() && !S.shelfGroupId) return closeShelfFolder(true);
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
@@ -4072,7 +4096,9 @@ function renderShelf() {
     </button>`;
   }).join('');
 
-  if (restoreGrid) {
+  if (drop?.target?.parentElement === grid) {
+    reconcileShelfDrop(grid, cards, drop);
+  } else if (restoreGrid) {
     // Compare in an inert template so unchanged covers stay decoded while
     // returning from a folder or the cabinet after background edits.
     const template = document.createElement('template');
@@ -4096,17 +4122,17 @@ function renderShelf() {
 function toggleShelfMultiMode(forceOff) {
   S.shelfPendingInspect = '';
   const next = forceOff ? false : !S.shelfMultiMode;
+  const scroller = shelfFolderOpen() ? folderBody : document.getElementById('view1');
+  const query = document.getElementById('shelfSearch').value;
+  const before = S.shelfBeforeMulti;
+  const restore = !next && before && before.group === S.shelfGroupId &&
+    before.filter === S.shelfFilter && before.query === query;
   if (next) {
     exitShelfBookcase();
     setBagPalette(false);
-    S.shelfBeforeMulti = !S.shelfGroupId && S.shelfGroups.length
-      ? {page:S.shelfPage, filter:S.shelfFilter, query:document.getElementById('shelfSearch').value}
-      : null;
+    S.shelfBeforeMulti = {group:S.shelfGroupId, page:S.shelfPage, filter:S.shelfFilter, query, top:scroller.scrollTop};
   } else {
-    const before = S.shelfBeforeMulti;
-    if (before && before.filter === S.shelfFilter && before.query === document.getElementById('shelfSearch').value) {
-      S.shelfPage = before.page;
-    }
+    if (restore) S.shelfPage = before.page;
     S.shelfBeforeMulti = null;
   }
   S.shelfMultiMode = next;
@@ -4116,6 +4142,7 @@ function toggleShelfMultiMode(forceOff) {
     S.shelfSelectedIds = [];
   }
   renderShelf();
+  if (restore) scroller.scrollTop = before.top;
 }
 
 function toggleShelfItemSelection(bookId) {
@@ -4300,6 +4327,21 @@ function shelfMiniature(book, cls) {
   return `<span class="${cls}" aria-hidden="true" data-preview="${esc(book.id)}">${shelfCoverArt(book)}</span>`;
 }
 
+// A new pocket can show two books even when the current page only freed one
+// image slot. Keep small copies of loaded covers, never request extra images.
+const bagThumbnails = new Map();
+function rememberBagCovers(ids) {
+  for (const img of activeShelfGrid().querySelectorAll('.book-cover img')) {
+    const id = img.closest('[data-book-id]')?.dataset.bookId;
+    if (!ids.includes(id) || !img.naturalWidth) continue;
+    const canvas = document.createElement('canvas');
+    if (!drawCroppedImageToCanvas(img, canvas, 72, 108)) continue;
+    bagThumbnails.delete(id);
+    bagThumbnails.set(id, {file:new URL(img.src).searchParams.get('file'), canvas});
+    if (bagThumbnails.size > 36) bagThumbnails.delete(bagThumbnails.keys().next().value);
+  }
+}
+
 function paintShelfMiniatures(container) {
   if (!container || container.hidden || !container.children.length) return;
   const images = new Map();
@@ -4307,15 +4349,17 @@ function paintShelfMiniatures(container) {
     images.set(img.parentElement.dataset.coverId || img.closest('.shelf-item').dataset.bookId, img);
   }
   for (const target of container.querySelectorAll('[data-preview]')) {
-    const image = images.get(target.dataset.preview);
+    const cached = bagThumbnails.get(target.dataset.preview);
+    const image = images.get(target.dataset.preview) ||
+      (cached && cached.file === target.dataset.coverFile && cached.canvas);
     if (!image) continue;
     const draw = () => {
-      if (!target.isConnected || !image.naturalWidth) return;
+      if (!target.isConnected || (!image.naturalWidth && image.tagName !== 'CANVAS')) return;
       const canvas = document.createElement('canvas');
       const w = target.classList.contains('folder-book') ? 72 : 192;
       if (drawCroppedImageToCanvas(image, canvas, w, w * 1.5)) target.replaceChildren(canvas);
     };
-    if (image.complete) draw();
+    if (image.complete || image.tagName === 'CANVAS') draw();
     else image.addEventListener('load', draw, {once:true});
   }
 }
@@ -4498,6 +4542,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
   function finish() {
     clearTimeout(timer);
     folderCard.removeEventListener('transitionend', ended);
+    rememberBagCovers(Array.from(folderAnchor.querySelectorAll('.folder-book'), el => el.dataset.preview || el.dataset.coverId));
     closeModal('shelfFolderModal');
     folderModal.classList.remove('fold-ready','is-visible','is-closing','is-extracting');
     const slot = document.getElementById('shelfFilterSlot');
@@ -4511,6 +4556,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     setBagPalette(false);
     folderAnchor = null;
     S.shelfMultiMode = false;
+    S.shelfBeforeMulti = null;
     S.shelfSelectedIds = [];
     setShelfGroupFilter('');
     folderClosing = false;
@@ -4643,10 +4689,17 @@ const shelfDrag = (() => {
     d.target?.classList.remove('is-drop-target');
     document.body.classList.remove('shelf-dragging');
     if (!valid) folderModal.classList.remove('is-extracting');
-    // Hold the cover at the drop point until the worker confirms membership.
-    // The pocket itself performs the only insert animation.
-    if (valid && !d.group) d.ghost.classList.add('is-pending');
-    else if (navReducedMotion.matches || !d.ghost.animate || !to.width) d.ghost.remove();
+    if (valid && !d.group) {
+      if (d.target.dataset.groupId) previewInsert(d);
+      else if (!navReducedMotion.matches && d.ghost.animate) {
+        const x = to.left + (to.width - from.width) / 2;
+        const y = to.top + (to.height - from.height) / 2;
+        d.ghost.animate([{transform:d.ghost.style.transform},
+          {transform:`translate(${x}px,${y}px) scale(.92) rotate(15deg)`}],
+          {duration:260, easing:'cubic-bezier(.2,.74,.23,1)', fill:'forwards'});
+      }
+      d.ghost.classList.add('is-pending');
+    } else if (navReducedMotion.matches || !d.ghost.animate || !to.width) d.ghost.remove();
     else {
       const x = to.left + (to.width - from.width) / 2;
       const y = to.top + (to.height - from.height) / 2;
@@ -4659,61 +4712,64 @@ const shelfDrag = (() => {
     if (valid) save(d);
   }
 
+  // Only the artwork changes before confirmation. Membership, counts and
+  // saved fan positions still come exclusively from the worker response.
+  function previewInsert(d) {
+    const pocket = d.target.querySelector('.folder-pocket');
+    const previous = Array.from(pocket.querySelectorAll('.folder-book:not(.is-retiring)'));
+    d.prior = previous.map(el => ({id:el.dataset.coverId || el.dataset.preview, slot:Number(el.dataset.slot)}));
+    if (d.prior.some(item => item.id === d.id)) return;
+    const incoming = d.ghost.firstElementChild;
+    const book = S.shelf.find(b => b.id === d.id);
+    incoming.className = 'folder-book';
+    incoming.dataset.coverFile = book?.hasCover && book.coverFile || '';
+    incoming.dataset.slot = previous.length === 3 ? d.prior[0].slot :
+      [0,1,2].find(slot => !d.prior.some(item => item.slot === slot));
+    const motion = !navReducedMotion.matches;
+    const poses = motion && previous.length < 3 ? previous.map(el => getComputedStyle(el).transform) : [];
+    if (previous.length === 3) {
+      const retiring = previous[0];
+      retiring.classList.remove('is-entering');
+      if (motion) {
+        retiring.classList.add('is-retiring');
+        retiring.addEventListener('animationend', () => retiring.remove(), {once:true});
+      } else retiring.remove();
+    }
+    pocket.dataset.size = Math.min(3, previous.length + 1);
+    pocket.querySelector('.bag-lip').before(incoming);
+    for (const [index, transform] of poses.entries()) {
+      const el = previous[index];
+      el.animate?.([{transform}, {transform:getComputedStyle(el).transform}],
+        {duration:260, easing:'cubic-bezier(.2,.74,.23,1)'});
+    }
+    if (motion) {
+      incoming.classList.add('is-entering');
+      incoming.addEventListener('animationend', () => incoming.classList.remove('is-entering'), {once:true});
+    }
+  }
+
   function renderDrop(d, group, created) {
     if (S.tab !== 1 || shelfFolderOpen() || !d.target.isConnected || S.shelfMultiMode ||
         S.shelfFilter !== 'all' || document.getElementById('shelfSearch').value.trim()) return renderShelf();
-    if (created && S.shelfPageSize) {
+    if (!created) return renderShelf(d);
+    if (S.shelfPageSize) {
       const idx = shelfHomeItems(getFilteredShelf()).findIndex(item => item.group?.id === group);
       if (idx >= 0) S.shelfPage = Math.floor(idx / S.shelfPageSize) + 1;
     }
-    const previous = Array.from(d.target.querySelectorAll('.folder-book:not(.is-retiring)'));
-    // Only the first two additions change the spread of the fan.
-    const poses = previous.length < 3 && !navReducedMotion.matches
-      ? previous.map(el => getComputedStyle(el).transform) : [];
     renderShelf();
     const folder = Array.from(home.children).find(el => el.dataset.groupId === group);
     if (!folder) return;
-    if (created) {
-      folder.scrollIntoView({block:'nearest',behavior:'instant'});
-      openShelfFolder(folder, true);
-      return;
-    }
-    if (navReducedMotion.matches) return;
-    // In a full pocket only the retiring and entering covers move.
-    // Keep the two surviving covers in place, including their canvases.
-    const pocket = folder.querySelector('.folder-pocket');
-    const key = el => el.dataset.coverId || el.dataset.preview;
-    const current = Array.from(pocket.querySelectorAll('.folder-book'));
-    const entering = current.find(el => key(el) === d.id);
-    if (!entering) return;
-    for (const [index, old] of previous.entries()) {
-      const same = current.find(el => key(el) === key(old));
-      if (same) {
-        same.replaceWith(old);
-        old.classList.remove('is-entering');
-        if (poses[index]) {
-          old.animate?.([{transform:poses[index]}, {transform:getComputedStyle(old).transform}],
-            {duration:260, easing:'cubic-bezier(.2,.74,.23,1)'});
-        }
-      } else {
-        pocket.prepend(old);
-        old.classList.remove('is-entering');
-        old.classList.add('is-retiring');
-        old.addEventListener('animationend', () => old.remove(), {once:true});
-      }
-    }
-    const canvas = d.ghost.querySelector('canvas');
-    if (canvas && !entering.querySelector('img')) entering.replaceChildren(canvas);
-    entering.classList.add('is-entering');
-    entering.addEventListener('animationend', () => entering.classList.remove('is-entering'), {once:true});
+    folder.scrollIntoView({block:'nearest',behavior:'instant'});
+    openShelfFolder(folder, true);
   }
 
   async function save(d) {
     saving = true;
+    if (!d.group) d.target.inert = true;
     d.card.classList.add('is-saving');
     try {
-      const result = await saveShelfDrop(d.id, d.group, d.target.dataset.groupId, d.target.dataset.bookId);
-      if (!result) return;
+      const result = await saveShelfDrop(d.id, d.group, d.target.dataset.groupId, d.target.dataset.bookId, d.prior);
+      if (!result) return renderShelf();
       const {group, name, created} = result;
       if (d.group && S.shelfGroupId === d.group && shelfFolderOpen()) closeShelfFolder();
       else renderDrop(d, group, created);
@@ -4725,6 +4781,7 @@ const shelfDrag = (() => {
       toast(e.message || '分组操作失败', 'err');
     } finally {
       folderModal.classList.remove('is-extracting');
+      if (!d.group) d.target.inert = false;
       if (!d.group) d.ghost.remove();
       d.card.classList.remove('is-saving');
       saving = false;
@@ -4858,9 +4915,6 @@ function closeShelfMezzanine() {
     shelfHistoryClosing = true;
     history.back();
   }
-  setTimeout(() => {
-    if (!_openModals.has('shelfDetail')) document.getElementById('shelfDetailBody').replaceChildren();
-  }, 250);
 }
 
 function dismissShelfDetailLayer() {
@@ -5270,6 +5324,7 @@ async function handleShelfCoverFile(files) {
     const r = await fetch('/api/shelf/cover?id=' + encodeURIComponent(bookId), { method: 'POST', body: fd });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '上传封面失败');
+    bagThumbnails.delete(bookId);
     const idx = S.shelf.findIndex(x => x.id === bookId);
     if (idx >= 0 && d.book) S.shelf[idx] = d.book;
     toast('封面已更新', 'ok');

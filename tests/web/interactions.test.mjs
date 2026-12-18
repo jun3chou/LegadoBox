@@ -370,6 +370,13 @@ test('详情开合时封面留在原位，快速改选与减少动态效果不�
   assert.ok(staysInPlace);
   await page.waitForFunction(() => !shelfHistoryClosing);
   assert.equal(await page.locator('#shelfDetail.is-open .mezz-title').innerText(), '山海笔记');
+  const timing = await page.locator('#shelfDetail').evaluate(el => ({
+    backdrop:getComputedStyle(el).transitionProperty,
+    duration:getComputedStyle(el).transitionDuration,
+    card:getComputedStyle(el.querySelector('.modal-card')).transitionDuration,
+  }));
+  assert.match(timing.backdrop, /backdrop-filter/);
+  assert.ok(parseFloat(timing.duration) >= .35 && parseFloat(timing.card) >= .35);
   assert.equal(await page.locator('.detail-cover').count(), 1);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.locator('#shelfDetailClose').tap();
@@ -622,6 +629,84 @@ test('书架菜单按书籍类型显示，批量导出原地展开并保留两�
   assert.deepEqual(actions[1],{action:'exportBooks',ids:['other','local']});
 });
 
+test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原书袋', async t => {
+  const {page, tab} = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const items = Array.from({length:13}, (_,i) => ({
+    id:'c'+i, name:'画册'+i, lastOpened:20-i, groupIds:[], hasCover:true, coverFile:i+'.png'
+  }));
+  const groups = [];
+  const colors = ['red','blue','lime'];
+  await page.route('**/api/shelf/cover?*', route => {
+    const i = parseInt(new URL(route.request().url()).searchParams.get('file'));
+    return route.fulfill({contentType:'image/svg+xml', body:
+      '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="120"><rect width="80" height="120" fill="'+(colors[i] || 'gray')+'"/></svg>'});
+  });
+  let resolveEdit;
+  await page.route('**/api/shelf/edit', async route => {
+    const edit = route.request().postDataJSON();
+    if (edit.action === 'create') groups.push({id:'g',name:edit.name,count:0});
+    else {
+      if (edit.ids.length === 1) {
+        const ok = await new Promise(resolve => { resolveEdit = resolve; });
+        if (!ok) return route.fulfill({status:409,json:{error:'忙碌'}});
+      }
+      items.filter(b => edit.ids.includes(b.id)).forEach(b => b.groupIds = ['g']);
+      groups[0].count += edit.ids.length;
+    }
+    return route.fulfill({json:{ok:true,items,groups}});
+  });
+  await page.evaluate(books => {
+    S.shelf = books;
+    S.shelfPageSize = 12;
+    S.shelfSupports040 = true;
+    renderShelf();
+  }, items);
+  const grid = page.locator('#shelfGrid');
+  const card = id => grid.locator('[data-book-id="'+id+'"]');
+  const folder = grid.locator('.shelf-folder');
+  const drag = async (from,to) => {
+    await from.locator('img').evaluate(img => img.decode());
+    const point = async el => {
+      const b = await el.boundingBox();
+      return [b.x+b.width/2,b.y+b.height*.4];
+    };
+    await page.mouse.move(...await point(from));
+    await page.mouse.down();
+    await page.locator('.shelf-drag-ghost').waitFor();
+    await page.mouse.move(...await point(to));
+    await page.mouse.up();
+  };
+  const covers = () => folder.locator('.folder-book').evaluateAll(els => els.map(el => [
+    el.dataset.preview || el.dataset.coverId,
+    ...el.querySelector('canvas').getContext('2d').getImageData(1,1,1,1).data.slice(0,3)
+  ]));
+  await card('c1').locator('img').evaluate(img => img.decode());
+  await drag(card('c0'),card('c1'));
+  await page.locator('#shelfFolderNameInput').waitFor();
+  const pair = [['c1',0,0,255],['c0',255,0,0]];
+  assert.deepEqual(await covers(),pair);
+  assert.deepEqual(await page.locator('#shelfFolderGrid .book-cover img').evaluateAll(els =>
+    els.map(img => new URL(img.src).searchParams.get('file')).sort()),['0.png','1.png']);
+  await page.locator('#shelfFolderBack').tap();
+  await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  assert.deepEqual(await covers(),pair);
+  for (const ok of [false,true]) {
+    const pending = page.waitForRequest('**/api/shelf/edit');
+    await drag(card('c2'),folder);
+    await pending;
+    await folder.locator('[data-preview="c2"].is-entering').waitFor();
+    assert.deepEqual(await page.evaluate(() => S.shelfGroups[0].count),2);
+    const pocket = await folder.locator('.folder-pocket').elementHandle();
+    resolveEdit(ok);
+    await page.locator('.shelf-drag-ghost').waitFor({state:'hidden'});
+    assert.equal(await card('c2').count(),ok ? 0 : 1);
+    assert.deepEqual(await covers(),ok ? [...pair,['c2',0,255,0]] : pair);
+    if (ok) assert.ok(await pocket.evaluate(el => el.isConnected));
+  }
+});
+
 test('多选跨页保留选择、分组半选、新建并加入与安全移除', async t => {
   const { page, tab } = await openBox(t);
   await tab(1);
@@ -632,8 +717,13 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   }));
   const groups = [{id:'a',name:'旅行',count:1}];
   const edits = [];
+  let rejectRemoval = true;
   await page.route('**/api/shelf/edit', route => {
     const edit = route.request().postDataJSON();
+    if (edit.present === false && rejectRemoval) {
+      rejectRemoval = false;
+      return route.fulfill({status:409,json:{error:'移出失败，请重试'}});
+    }
     edits.push(edit);
     if (edit.action === 'create') groups.push({id:'b', name:edit.name, count:0});
     if (edit.action === 'set_membership') {
@@ -656,6 +746,9 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   const buttons = () => page.locator('#shelfBatchActions button:visible').allTextContents();
   assert.deepEqual(await buttons(), ['分组','置顶','标为读完','更多']);
   assert.ok(await page.locator('#batchMoreBtn').isDisabled());
+  await tap('#shelfGrid [data-book-id="b0"]');
+  await tap('#shelfBatchClear');
+  assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 0 本');
   await tap('#shelfGrid [data-book-id="b0"]');
   await tap('#shelfNextBtn');
   await tap('#shelfPageAll');
@@ -690,9 +783,8 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
     {action:'set_membership',group:'b',ids:['b0','b12'],present:true}]);
   assert.deepEqual(items[0].groupIds,['a','b']);
   await tap('#bookGroupsModal footer button:last-child');
-  await tap('#shelfBatchClear');
-  assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 0 本');
-  await tap('#shelfBatchDoneBtn');
+  assert.deepEqual(await page.evaluate(() => [S.shelfMultiMode,S.shelfSelectedIds,S.shelfPage]), [false,[],1]);
+  assert.ok(await page.locator('#shelfBatchActions').isHidden());
   await tap('#shelfGrid .shelf-folder[data-group-id="b"]');
   await tap('#shelfFolderSelect');
   await tap('#shelfPageAll');
@@ -702,7 +794,13 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   await page.locator('#shelfBatchMoreMenu').waitFor({state:'hidden'});
   assert.ok(await page.locator('#shelfFolderModal.is-open').isVisible());
   await tap('#batchRemoveFromGroupBtn');
+  await page.getByText('移出失败，请重试').waitFor();
+  assert.deepEqual(await page.evaluate(() => [S.shelfMultiMode,S.shelfSelectedIds]), [true,['b0','b12']]);
+  await tap('#batchRemoveFromGroupBtn');
   await page.waitForFunction(() => S.shelfSelectedIds.length === 0);
+  assert.deepEqual(await page.evaluate(() => [S.shelfMultiMode,S.shelfGroupId,shelfFolderOpen()]), [false,'b',true]);
+  assert.ok(await page.locator('#shelfBatchActions').isHidden());
+  assert.ok(await page.locator('#shelfFolderGrid .empty').isVisible());
   assert.deepEqual(items[0].groupIds,['a']);
   assert.equal(items.length,13);
   assert.deepEqual(edits[2],{action:'set_membership',group:'b',ids:['b0','b12'],present:false});

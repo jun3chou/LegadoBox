@@ -1579,6 +1579,7 @@
   @media (prefers-reduced-motion: no-preference) {
     .shelf-item, .shelf-drag-ghost .book-cover { transition: opacity .16s, transform .18s var(--ease); }
     .shelf-drag-ghost .book-cover { animation: shelfLift .16s var(--ease); }
+    .shelf-drag-ghost { transition: opacity .22s ease; }
     .shelf-item:not(.shelf-folder).is-drop-target { transform: scale(1.045); }
     .shelf-drop-hint { animation: shelfHint .15s ease-out; transition: background .14s, color .14s; }
   }
@@ -1718,8 +1719,15 @@
   .book-row-chev { color: var(--muted); transition: transform 0.2s var(--ease); }
   .book-row.is-selected .book-row-chev { transform: rotate(90deg); color: var(--ink); }
   /* Separate details from the grid so browsing never reflows around a selection. */
-  #shelfDetail { z-index: 56; transition-duration: .2s; }
-  #shelfDetail .modal-card { transform: translateY(12px); opacity: 1; transition: transform .2s var(--ease); }
+  #shelfDetail {
+    z-index: 56; -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0);
+    transition: opacity .28s ease-in-out, -webkit-backdrop-filter .28s ease-in-out, backdrop-filter .28s ease-in-out;
+  }
+  #shelfDetail.is-open { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition-duration: .4s; }
+  #shelfDetail .modal-card { transform: translateY(24px); opacity: 1; transition: transform .28s ease-in-out; }
+  @media (prefers-reduced-motion: no-preference) {
+    #shelfDetail.is-open .modal-card { transition: transform .4s cubic-bezier(.22,.68,.26,1); }
+  }
   #shelfDetail.is-open .modal-card { transform: none; }
   #shelfDetail:not(.is-open) { pointer-events: none; }
   #shelfDetail .modal-card { position: relative; padding: 0; max-width: 440px; text-align: left; overflow: hidden; }

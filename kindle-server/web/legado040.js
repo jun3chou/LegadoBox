@@ -74,7 +74,7 @@ function bagOrder(previous, members, added = []) {
   }
   return order;
 }
-function updateBagOrder(edit, books) {
+function updateBagOrder(edit, books, previous) {
   const {group, action, ids} = edit;
   if (action === 'delete') {
     try { localStorage.removeItem(bagStoreKey(group)); } catch {}
@@ -86,9 +86,10 @@ function updateBagOrder(edit, books) {
   const existing = new Set(S.shelf.filter(b => b.groupIds?.includes(group)).map(b => b.id));
   const added = ids.filter(id => !existing.has(id) && members.has(id));
   const anchor = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === group);
-  const prior = anchor ? Array.from(anchor.querySelectorAll('.folder-book:not(.is-retiring)'), el =>
-    ({id:el.dataset.coverId || el.dataset.preview,slot:Number(el.dataset.slot)})) : bag.order;
+  const prior = previous || (anchor ? Array.from(anchor.querySelectorAll('.folder-book:not(.is-retiring)'), el =>
+    ({id:el.dataset.coverId || el.dataset.preview,slot:Number(el.dataset.slot)})) : bag.order);
   bag.order = bagOrder(prior, members, added);
+  if (added.length) rememberBagCovers(bag.order.map(item => item.id));
   writeBag(group, bag);
 }
 
@@ -115,8 +116,9 @@ function folderPocket({members, bag}, available = new Set()) {
   const order = bagOrder(bag.order, new Set(members.keys()));
   const covers = order.map(({id,slot}) => {
     const b = members.get(id);
-    const direct = available.delete(id);
-    return `<span class="folder-book" data-slot="${slot}" ${direct ? 'data-cover-id' : 'data-preview'}="${esc(id)}">${shelfCoverArt(b)}${direct ? shelfCoverImage(b) : ''}</span>`;
+    const file = b.hasCover && b.coverFile || '';
+    const direct = available.delete(id) && bagThumbnails.get(id)?.file !== file;
+    return `<span class="folder-book" data-slot="${slot}" data-cover-file="${esc(file)}" ${direct ? 'data-cover-id' : 'data-preview'}="${esc(id)}">${shelfCoverArt(b)}${direct ? shelfCoverImage(b) : ''}</span>`;
   }).join('');
   return `<span class="folder-pocket" aria-hidden="true" data-bag="${bag.color}" data-size="${order.length}">${covers}<span class="bag-lip"></span></span>`;
 }
@@ -213,7 +215,7 @@ async function requestShelfEdit(payload, expectedName) {
 
 // Reuse the same edits as the group manager. Creation and membership are
 // separate worker operations. Keep the intermediate empty folder off screen.
-async function saveShelfDrop(id, from, into, other) {
+async function saveShelfDrop(id, from, into, other, previous) {
   let group = from || into;
   let name = S.shelfGroups.find(g => g.id === group)?.name;
   const created = !group;
@@ -231,10 +233,7 @@ async function saveShelfDrop(id, from, into, other) {
   const ids = created ? [other, id] : [id];
   try {
     const edit = {action:'set_membership', group, ids, present:!from};
-    const data = await requestShelfEdit(edit);
-    if (!data) return;
-    updateBagOrder(edit, data.items);
-    apply040ShelfPayload(data);
+    if (!await saveShelfEdit(edit, undefined, previous)) return;
     return {group, name, created};
   } catch (error) {
     // A lost response may have succeeded. Never delete a possibly populated group.
@@ -243,11 +242,17 @@ async function saveShelfDrop(id, from, into, other) {
   }
 }
 
-async function postShelfEdit(payload, expectedName) {
+async function saveShelfEdit(payload, expectedName, previous) {
   const d = await requestShelfEdit(payload, expectedName);
   if (!d) return null;
-  updateBagOrder(payload, d.items);
+  updateBagOrder(payload, d.items, previous);
   apply040ShelfPayload(d);
+  return d;
+}
+
+async function postShelfEdit(payload, expectedName) {
+  const d = await saveShelfEdit(payload, expectedName);
+  if (!d) return null;
   renderShelf();
   refreshStatus();
   return d;
@@ -432,10 +437,11 @@ async function createShelfGroup(forBooks = false) {
   if (!name) { toast('请输入分组名称', 'warn'); inp.focus(); return; }
   if (S.shelfGroups.some(g => g.name === name)) return toast('分组名称已存在', 'warn');
   const btn = document.getElementById(forBooks ? 'bookNewGroupBtn' : 'createGroupBtn');
-  if (btn.disabled) return;
+  if (btn.disabled || (forBooks && document.getElementById('bookGroupsDone').disabled)) return;
   const ids = forBooks ? L040.groupTargetIds.slice() : [];
   const list = document.getElementById(forBooks ? 'bookGroupsCheckList' : 'shelfGroupsManageList');
   btn.disabled = inp.disabled = list.inert = true;
+  if (forBooks) document.getElementById('bookGroupsDone').disabled = true;
   let created;
   try {
     const data = await requestShelfEdit({action:'create', name});
@@ -455,6 +461,7 @@ async function createShelfGroup(forBooks = false) {
     toast(created ? `已建「${name}」，请确认书籍是否加入` : e.message || '新建分组失败', 'err');
   } finally {
     btn.disabled = inp.disabled = list.inert = false;
+    if (forBooks) document.getElementById('bookGroupsDone').disabled = false;
     if (created) {
       renderShelf();
       refreshStatus();
@@ -537,6 +544,11 @@ function openBookGroupsModal(bookIds) {
   openModal('bookGroupsModal');
 }
 
+function finishBookGroups() {
+  closeModal('bookGroupsModal');
+  if (S.shelfMultiMode) toggleShelfMultiMode(true);
+}
+
 function renderBookGroupsCheckList() {
   const box = document.getElementById('bookGroupsCheckList');
   const targets = new Set(L040.groupTargetIds);
@@ -574,40 +586,49 @@ async function moveBooksToGroup(gid) {
 async function toggleBookGroupMembership(gid, present) {
   const list = document.getElementById('bookGroupsCheckList');
   if (!L040.groupTargetIds.length || shelfGroupsLocked()) return renderBookGroupsCheckList();
-  list.inert = true;
+  list.inert = document.getElementById('bookGroupsDone').disabled = true;
   try {
     await postShelfEdit({action:'set_membership', group:gid, present:!!present, ids:L040.groupTargetIds});
   } catch (e) {
     toast(e.message || '调整分组失败', 'err');
   } finally {
-    list.inert = false;
+    list.inert = document.getElementById('bookGroupsDone').disabled = false;
     renderBookGroupsCheckList();
   }
 }
 
-async function removeBooksFromCurrentGroup(bookIds) {
+async function removeBooksFromCurrentGroup(bookIds, batch = false) {
   const gid = S.shelfGroupId;
   const ids = (Array.isArray(bookIds) ? bookIds : []).filter(Boolean);
   if (!gid || !ids.length || shelfGroupsLocked()) return;
   const grp = (S.shelfGroups || []).find(g => g.id === gid);
+  const before = S.shelfBeforeMulti;
+  const button = document.getElementById('batchRemoveFromGroupBtn');
+  if (batch) button.disabled = true;
   try {
-    await postShelfEdit({
+    const saved = await saveShelfEdit({
       action: 'set_membership',
       group: gid,
       present: false,
       ids,
     });
-    if (typeof updateShelfBatchBar === 'function') updateShelfBatchBar();
+    if (!saved) return;
+    if (batch && S.shelfMultiMode && S.shelfBeforeMulti === before && S.shelfGroupId === gid) {
+      toggleShelfMultiMode(true);
+    } else renderShelf();
+    refreshStatus();
     toast(grp?.name ? `已移出当前分组「${grp.name}」` : '已移出当前分组', 'ok');
   } catch (e) {
     toast(e.message || '移出分组失败', 'err');
+  } finally {
+    if (batch && S.shelfMultiMode) updateShelfBatchBar();
   }
 }
 
 function batchRemoveFromCurrentGroup() {
   const ids = (S.shelfSelectedIds || []).slice();
   if (!ids.length) return;
-  removeBooksFromCurrentGroup(ids);
+  removeBooksFromCurrentGroup(ids, true);
 }
 
 async function resetShelfBookCover(bookId) {
@@ -622,6 +643,7 @@ async function resetShelfBookCover(bookId) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) throw new Error(d.error || '恢复原封面失败');
+    bagThumbnails.delete(bookId);
     if (d.book) {
       const idx = S.shelf.findIndex(x => x.id === bookId);
       if (idx >= 0) S.shelf[idx] = d.book;
