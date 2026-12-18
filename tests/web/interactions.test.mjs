@@ -345,31 +345,32 @@ test('书架搜索、清空和收件箱失败时保留书架', async t => {
   await refresh('部分数据未刷新', '/api/annotations');
 });
 
-test('书架开合动效原位衔接，快速改选与减少动态效果不残留浮层', async t => {
+test('详情开合时封面留在原位，快速改选与减少动态效果不残留浮层', async t => {
   const { page, tab } = await openBox(t);
   await tab(1);
   await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
-  const endpoints = await page.evaluate(() => {
+  const staysInPlace = await page.evaluate(() => {
     const [first, second] = document.querySelectorAll('.shelf-item');
-    const from = first.querySelector('.book-cover').getBoundingClientRect();
+    const cover = first.querySelector('.book-cover');
+    const initial = cover.getBoundingClientRect();
+    const unchanged = () => {
+      const rect = cover.getBoundingClientRect();
+      return rect.left === initial.left && rect.top === initial.top &&
+        getComputedStyle(cover).visibility === 'visible' &&
+        !document.querySelector('body > .detail-cover') &&
+        !document.querySelector('#shelfDetail .detail-cover').getAnimations().length;
+    };
     first.click();
-    const copy = document.querySelector('.shelf-flight');
-    const flight = copy.getAnimations()[0];
-    flight.pause();
-    flight.currentTime = 0;
-    const start = copy.getBoundingClientRect();
-    flight.currentTime = flight.effect.getTiming().duration / 2;
-    const midway = copy.getBoundingClientRect();
+    const opened = unchanged();
     closeShelfMezzanine();
-    const reverse = document.querySelector('.shelf-flight').getBoundingClientRect();
+    const closed = unchanged();
     second.click();
-    return [Math.abs(from.left - start.left), Math.abs(from.top - start.top),
-      Math.abs(midway.left - reverse.left), Math.abs(midway.top - reverse.top)];
+    return opened && closed;
   });
-  assert.ok(endpoints.every(delta => delta < 1), JSON.stringify(endpoints));
+  assert.ok(staysInPlace);
   await page.waitForFunction(() => !shelfMotion.size && !shelfHistoryClosing);
   assert.equal(await page.locator('#shelfDetail.is-open .mezz-title').innerText(), '山海笔记');
-  assert.equal(await page.locator('.shelf-flight').count(), 0);
+  assert.equal(await page.locator('.detail-cover').count(), 1);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.locator('#shelfDetailClose').tap();
   await page.waitForFunction(() => !shelfHistoryClosing);

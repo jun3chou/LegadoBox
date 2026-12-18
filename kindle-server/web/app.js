@@ -4206,8 +4206,7 @@ function paintShelfMiniatures(container) {
   }
 }
 
-// Keep motion local to the tapped book or folder. Cancel synchronously on
-// another gesture so a previous animation cannot hide a new selection.
+// Finish folder transitions before a new selection or a viewport change.
 const shelfMotion = new Set();
 function finishShelfMotion() {
   for (const stop of shelfMotion) stop();
@@ -4215,13 +4214,12 @@ function finishShelfMotion() {
 navReducedMotion.addEventListener?.('change', finishShelfMotion);
 window.addEventListener('resize', finishShelfMotion);
 
-function shelfAnimate(el, frames, duration, done) {
+function shelfAnimate(el, frames, duration) {
   const animation = el.animate(frames, {duration, easing:'cubic-bezier(.22,.74,.22,1)'});
   const stop = () => {
     animation.onfinish = null;
     animation.cancel();
     shelfMotion.delete(stop);
-    done?.();
   };
   animation.onfinish = stop;
   shelfMotion.add(stop);
@@ -4243,42 +4241,6 @@ function animateShelfFolder(folderRect, returning) {
     const dx = (x - rect.left - rect.width / 2) * .12 * sign;
     const dy = returning ? 14 : -24;
     shelfAnimate(el, [{ opacity:0, transform:`translate(${dx}px,${dy}px) scale(.92)` }, rest], 220 + i * 9);
-  });
-}
-
-function animateShelfDetail(card, opening) {
-  const moving = document.querySelector('.shelf-flight');
-  const previous = moving?.dataset.preview === card?.dataset.bookId ? moving?.getBoundingClientRect() : null;
-  finishShelfMotion();
-  const panel = document.querySelector('#shelfDetail .modal-card');
-  if (navReducedMotion.matches || document.hidden || !panel.animate) return;
-  const cover = panel.querySelector('.detail-cover');
-  const origin = card?.querySelector('.book-cover');
-  const gridBox = origin?.getBoundingClientRect();
-  const detailBox = cover?.getBoundingClientRect();
-  const panelTop = panel.getBoundingClientRect().top;
-  const offset = window.innerWidth < 600 ? 44 : 14;
-  const duration = opening ? 290 : 215;
-  const rest = {transform:'translateY(0)', opacity:1};
-  const shifted = {transform:`translateY(${offset}px)`, opacity:0};
-  shelfAnimate(panel, opening ? [shifted, rest] : [rest, shifted], duration);
-  if (!gridBox?.width || !detailBox?.width || gridBox.bottom < 0 || gridBox.top > innerHeight ||
-      detailBox.top < panelTop - 1) return;
-
-  // Copy the small, already painted preview. Cloning the grid image could
-  // trigger a new request, and moving it would disturb lazy loading.
-  const flight = cover.cloneNode(true);
-  const canvas = cover.querySelector('canvas');
-  if (canvas) flight.querySelector('canvas').getContext('2d').drawImage(canvas, 0, 0);
-  flight.classList.add('shelf-flight');
-  document.body.appendChild(flight);
-  cover.style.visibility = origin.style.visibility = 'hidden';
-  const frame = rect => ({
-    transform:`translate(${rect.left}px,${rect.top}px) scale(${rect.width / detailBox.width},${rect.height / detailBox.height})`
-  });
-  shelfAnimate(flight, [frame(previous || (opening ? gridBox : detailBox)), frame(opening ? detailBox : gridBox)], duration, () => {
-    flight.remove();
-    cover.style.visibility = origin.style.visibility = '';
   });
 }
 
@@ -4310,13 +4272,12 @@ function showShelfDetail(book) {
   const body = document.getElementById('shelfDetailBody');
   const opening = !_openModals.has('shelfDetail');
   if (!opening && S.shelfEditingId && body.querySelector('#renameInput')) return;
-  if (!opening) finishShelfMotion();
+  finishShelfMotion();
   body.innerHTML = `<div id="shelfMezz">${buildShelfMezzHtml(book)}</div>`;
   paintShelfMiniatures(body);
   if (!opening) return;
   body.scrollTop = 0;
   openModal('shelfDetail');
-  animateShelfDetail(card, true);
   document.getElementById('shelfDetailClose').focus({preventScroll:true});
   pushShelfDetailHistory();
 }
@@ -4337,7 +4298,6 @@ function closeShelfMezzanine() {
   S.shelfScrollToSelected = S.shelfJumpToSelected = false;
   card?.classList.remove('is-selected');
   if (!_openModals.has('shelfDetail')) return;
-  animateShelfDetail(card, false);
   closeModal('shelfDetail');
   if (!_openModals.size) card?.focus({preventScroll:true});
   if (history.state?.shelfDetail && !shelfHistoryClosing) {
@@ -4505,7 +4465,6 @@ async function toggleShelfAnnotations(bookId) {
   S.shelfAnnBookId = bookId;
   if (btn) btn.classList.add('is-on');
 
-  finishShelfMotion();
   const prevCached = S.shelfAnnCache[bookId];
   if (panel) panel.innerHTML = buildShelfAnnContentHtml(bookId);
   if (collapse) {
@@ -4566,7 +4525,6 @@ function clearField(inputId, btnId) {
 function startBookRename() {
   if (!S.shelfSelectedId || isLegadoLocked()) return;
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
-  finishShelfMotion();
   S.shelfEditingId = S.shelfSelectedId;
   const mezz = document.getElementById('shelfMezz');
   const b = S.shelf.find(x => x.id === S.shelfSelectedId);

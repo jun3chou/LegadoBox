@@ -1588,11 +1588,8 @@
   .book-row.is-selected .book-row-chev { transform: rotate(90deg); color: var(--ink); }
   /* Separate details from the grid so browsing never reflows around a selection. */
   #shelfDetail { z-index: 56; transition-duration: .2s; }
-  #shelfDetail .modal-card, #shelfDetail.is-open .modal-card { transform: none; transition: none; opacity: 1; }
-  .detail-cover.shelf-flight {
-    position: fixed; top: 0; left: 0; z-index: 57; pointer-events: none;
-    transform-origin: top left; box-shadow: 0 8px 20px #14213a30;
-  }
+  #shelfDetail .modal-card { transform: translateY(12px); opacity: 1; transition: transform .2s var(--ease); }
+  #shelfDetail.is-open .modal-card { transform: none; }
   #shelfDetail:not(.is-open) { pointer-events: none; }
   #shelfDetail .modal-card { position: relative; padding: 0; max-width: 440px; text-align: left; overflow: hidden; }
   #shelfDetailClose { position: absolute; z-index: 1; right: 14px; top: 14px; width: 34px; height: 34px; border: none; background: var(--surface); border-radius: 50%; }
