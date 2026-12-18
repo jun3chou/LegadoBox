@@ -4858,6 +4858,7 @@
 .is-bookcase #shelfBooksPane > :not(#shelfBookcase),
 .is-bookcase #inboxCard { display: none !important; }
 html.is-bookcase #view1 { padding: 0; }
+.is-bookcase #shelfBooksPane { overflow: hidden; background: #211c19; }
 .is-bookcase #view1 > .stack > .card {
   padding: 0; border: 0; border-radius: 0; box-shadow: none;
 }
@@ -4981,7 +4982,8 @@ html.is-bookcase #view1 { padding: 0; }
   opacity: 1; visibility: visible; pointer-events: auto;
   transform: translate(-50%, 0);
 }
-#bookcaseThemes { display: flex; flex: 1; }
+#bookcaseToolbar:has(#bookcaseFullscreenBtn:not([hidden])) { width: min(364px, calc(100% - 16px)); }
+#bookcaseThemes { display: flex; flex: 4; min-width: 0; }
 #bookcaseToolbar button {
   flex: 1; min-width: 0; height: 54px; padding: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
@@ -5004,9 +5006,17 @@ html.is-bookcase #view1 { padding: 0; }
   content: ""; height: 30px; width: 1px; margin: 0 4px;
   background: #fff3;
 }
-#bookcaseToolbar #bookcaseResetOrder[hidden] { display: none; }
-#bookcaseToolbar #bookcaseResetOrder:not([hidden]) { flex: 0 0 16%; }
-#bookcaseToolbar #bookcaseResetOrder:not([hidden]) + #bookcaseExitBtn { flex-basis: 16%; }
+#bookcaseToolbar button[hidden] { display: none; }
+#bookcaseFullscreenBtn, #bookcaseExitBtn { order: 1; }
+#bookcaseFullscreenBtn path { transform-origin: center; }
+#bookcaseFullscreenBtn:not(.is-fullscreen) path:last-child,
+#bookcaseFullscreenBtn.is-fullscreen path:first-child { opacity: 0; transform: scale(.65); }
+@media (prefers-reduced-motion: no-preference) {
+  #bookcaseFullscreenBtn path { transition: opacity .16s, transform .22s var(--ease); }
+}
+@media (hover: hover) {
+  #bookcaseToolbar button:not([aria-pressed="true"]):hover { background: #fff1df1c; }
+}
 .bc-spine-wrap { -webkit-touch-callout: none; }
 .bc-spine-wrap.is-carried { visibility: hidden; }
 /* Let a displaced book travel across the next bay's wood backdrop. */
@@ -5033,7 +5043,6 @@ html.is-bookcase #view1 { padding: 0; }
   .bc-drag-book { transition: transform .18s var(--ease); }
   .bookcase-stage.is-arranging .bc-spine-wrap { transition: transform .15s var(--ease); }
 }
-#bookcaseToolbar #bookcaseExitBtn { order: 1; flex: 0 0 18%; }
 @media (prefers-reduced-motion: no-preference) {
   #bookcaseToolbar { transition: opacity .18s, transform .22s var(--ease), visibility 0s .22s; }
   #bookcaseToolbar.is-shown { transition-delay: 0s; }

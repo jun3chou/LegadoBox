@@ -3642,13 +3642,21 @@ function measureBookcaseEntry() {
   root.style.setProperty('--bc-entry-scale', String(scale));
 }
 
-function transitionBookcase(enter, fromHistory = false, confirmed = false) {
+async function transitionBookcase(enter, fromHistory = false, confirmed = false) {
   if (!enter && !confirmed && S.bookcaseSession?.dirty) {
     pushBookcaseHistory();
     document.getElementById('bcExitHint').textContent = '书柜布局有改动，是否保存到 Kindle？';
     openModal('bcExitPrompt');
     document.getElementById('bcSaveExit').focus({preventScroll:true});
     return;
+  }
+  // Let the viewport settle before measuring the return to the shelf button.
+  const session = S.bookcaseSession;
+  if (!enter && session?.native && document.fullscreenElement === document.documentElement) {
+    if (session.closing) return;
+    session.closing = true;
+    await document.exitFullscreen().catch(() => {});
+    if (S.bookcaseSession !== session) return;
   }
   const change = () => enter ? enterShelfBookcase({fromHistory}) : exitShelfBookcase();
   bookcaseTransition?.skipTransition();
@@ -3718,6 +3726,60 @@ bookcaseToolbar.addEventListener('focusout', e => {
   showBookcaseTools();
 });
 
+const bookcaseFullscreenBtn = document.getElementById('bookcaseFullscreenBtn');
+function syncBookcaseFullscreen() {
+  const root = document.documentElement;
+  const active = S.bookcaseSession?.native && document.fullscreenElement === root;
+  bookcaseFullscreenBtn.hidden = IS_COMPANION_APP || !document.fullscreenEnabled ||
+    !root.requestFullscreen || !document.exitFullscreen || (!!document.fullscreenElement && !active);
+  bookcaseFullscreenBtn.classList.toggle('is-fullscreen', active);
+  bookcaseFullscreenBtn.title = active ? '退出全屏' : '进入全屏';
+  bookcaseFullscreenBtn.setAttribute('aria-label', bookcaseFullscreenBtn.title);
+  bookcaseFullscreenBtn.querySelector('span').textContent = active ? '缩小' : '全屏';
+}
+
+async function toggleBookcaseFullscreen() {
+  const session = S.bookcaseSession;
+  if (!session || session.closing || session.pendingFullscreen || bookcaseFullscreenBtn.hidden) return;
+  showBookcaseTools();
+  session.pendingFullscreen = true;
+  const root = document.documentElement;
+  try {
+    if (session.native && document.fullscreenElement === root) {
+      await document.exitFullscreen();
+    } else if (!document.fullscreenElement) {
+      session.native = true;
+      await root.requestFullscreen();
+      if (S.bookcaseSession !== session && document.fullscreenElement === root) await document.exitFullscreen();
+    }
+  } catch {
+    session.native = document.fullscreenElement === root;
+    if (S.bookcaseSession === session) toast(session.native ? '请按 Esc 退出全屏' : '浏览器未允许全屏', 'warn');
+  } finally {
+    session.pendingFullscreen = false;
+    if (S.bookcaseSession === session) syncBookcaseFullscreen();
+  }
+}
+bookcaseFullscreenBtn.addEventListener('click', toggleBookcaseFullscreen);
+
+// Browser Esc and the window controls leave the cabinet and its history entry intact.
+document.addEventListener('fullscreenchange', () => {
+  const session = S.bookcaseSession;
+  if (!session || session.closing) return;
+  const owned = session.native;
+  session.native = owned && document.fullscreenElement === document.documentElement;
+  syncBookcaseFullscreen();
+  if (!owned || _openModals.size) return;
+  showBookcaseTools();
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const stage = document.getElementById('shelfBookcase');
+  session.zoom?.cancel();
+  session.zoom = stage.animate?.([
+    { transform: session.native ? 'scale(.985)' : 'scale(1.015)', opacity: .78 },
+    { transform: 'scale(1)', opacity: 1 }
+  ], { duration: 260, easing: 'cubic-bezier(.2,.75,.25,1)' });
+});
+
 function enterShelfBookcase({ fromHistory = false } = {}) {
   if (useBookcaseView() || S.tab !== 1 || S.shelfMode !== 'books' ||
       S.shelfMultiMode || !window.renderShelfBookcase) return;
@@ -3736,23 +3798,16 @@ function enterShelfBookcase({ fromHistory = false } = {}) {
   if (!useBookcaseView()) return;
   view.scrollTop = 0;
   document.getElementById('shelfBookcase').focus({ preventScroll: true });
+  syncBookcaseFullscreen();
   showBookcaseTools();
-  if (fromHistory) return;
-  pushBookcaseHistory();
-  // The viewport layout also works where native fullscreen is unavailable or denied.
-  const root = document.documentElement;
-  if (!IS_COMPANION_APP && document.fullscreenEnabled && !document.fullscreenElement && root.requestFullscreen) {
-    root.requestFullscreen().then(() => {
-      if (S.bookcaseSession === session) session.native = true;
-      else if (!useBookcaseView() && document.fullscreenElement === root) document.exitFullscreen().catch(() => {});
-    }).catch(() => {});
-  }
+  if (!fromHistory) pushBookcaseHistory();
 }
 
 function exitShelfBookcase({ changingTab = false } = {}) {
   const session = S.bookcaseSession;
   if (!session) return;
   showBookcaseTools(false);
+  session.zoom?.cancel();
   S.bookcaseSession = null;
   S.shelfPendingInspect = '';
   S.shelfPage = session.page;
@@ -3797,12 +3852,6 @@ function pushBookcaseHistory() {
 if (history.state?.bookcase && history.length > 1 && performance.getEntriesByType('navigation')[0]?.type === 'reload') {
   history.back();
 }
-
-document.addEventListener('fullscreenchange', () => {
-  if (!S.bookcaseSession?.native || document.fullscreenElement) return;
-  S.bookcaseSession.native = false;
-  if (!dismissBookcaseLayer()) transitionBookcase(false);
-});
 
 window.addEventListener('popstate', event => {
   if (shelfHistoryClosing && !event.state?.shelfDetail) {
@@ -3881,7 +3930,9 @@ window.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   e.preventDefault();
   e.stopPropagation();
-  if (!e.repeat && !dismissBookcaseLayer()) transitionBookcase(false);
+  if (e.repeat) return;
+  if (S.bookcaseSession.native) toggleBookcaseFullscreen();
+  else if (!dismissBookcaseLayer()) transitionBookcase(false);
 }, true);
 
 function shelfCoverImage(b) {
