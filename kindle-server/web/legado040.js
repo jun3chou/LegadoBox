@@ -40,9 +40,61 @@ function apply040ShelfPayload(d) {
   }
 }
 
+// The worker exposes membership, but not the order in which books were added.
+// Keep just three ids and their fan positions per folder, local to this device.
+const bagColors = {blue:'雾蓝',mint:'青瓷',honey:'蜂蜜',clay:'陶土',rose:'蔷薇',iris:'鸢尾',slate:'青灰'};
+function bagStoreKey(id) {
+  return 'kd_bag_v1:' + JSON.stringify([_pageDeviceId || S.status?.deviceId || S.status?.serialTail || location.host, id]);
+}
+function readBag(id) {
+  try {
+    const v = JSON.parse(localStorage.getItem(bagStoreKey(id)));
+    if (v && Object.hasOwn(bagColors, v.color) && Array.isArray(v.order) && v.order.length <= 3 &&
+        v.order.every(item => typeof item?.id === 'string' && [0,1,2].includes(item.slot))) return v;
+  } catch {}
+  return {color:'blue',order:[]};
+}
+function writeBag(id, bag) {
+  try { localStorage.setItem(bagStoreKey(id), JSON.stringify(bag)); } catch {}
+}
+
+// Reuse the vacated position at the front of the stack. The two remaining
+// covers keep their own angles and coordinates, even after a reload.
+function bagOrder(previous, members, added = []) {
+  const order = previous.filter(item => members.has(item.id) && !added.includes(item.id));
+  const vacant = () => [0,1,2].find(slot => !order.some(item => item.slot === slot));
+  for (const id of members) {
+    if (order.length === 3) break;
+    if (!added.includes(id) && !order.some(item => item.id === id)) order.push({id, slot:vacant()});
+  }
+  for (const id of added) {
+    if (!members.has(id)) continue;
+    const slot = order.length === 3 ? order.shift().slot : vacant();
+    order.push({id, slot});
+  }
+  return order;
+}
+function updateBagOrder(edit, books) {
+  const {group, action, ids} = edit;
+  if (action === 'delete') {
+    try { localStorage.removeItem(bagStoreKey(group)); } catch {}
+    return;
+  }
+  if (!group || !['set_membership','move_to_group'].includes(action)) return;
+  const bag = readBag(group);
+  const members = new Set(books.filter(b => b.groupIds?.includes(group)).map(b => b.id));
+  const existing = new Set(S.shelf.filter(b => b.groupIds?.includes(group)).map(b => b.id));
+  const added = ids.filter(id => !existing.has(id) && members.has(id));
+  const anchor = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === group);
+  const prior = anchor ? Array.from(anchor.querySelectorAll('.folder-book:not(.is-retiring)'), el =>
+    ({id:el.dataset.coverId || el.dataset.preview,slot:Number(el.dataset.slot)})) : bag.order;
+  bag.order = bagOrder(prior, members, added);
+  writeBag(group, bag);
+}
+
 // A book can live in several folders. Unknown group ids must never hide it.
 function shelfHomeItems(books) {
-  const folders = new Map(S.shelfGroups.map(group => [group.id, {group, preview:[], count:0}]));
+  const folders = new Map(S.shelfGroups.map(group => [group.id, {group, members:new Map(), bag:readBag(group.id)}]));
   const pins = [], loose = [];
   for (const book of books) {
     let grouped = false;
@@ -50,8 +102,7 @@ function shelfHomeItems(books) {
       const folder = folders.get(id);
       if (!folder) continue;
       grouped = true;
-      folder.count++;
-      if (folder.preview.length < 3) folder.preview.push(book);
+      folder.members.set(book.id, book);
     }
     if (book.pinned) pins.push(book);
     else if (!grouped) loose.push(book);
@@ -60,16 +111,18 @@ function shelfHomeItems(books) {
   return pins.concat(sorted, loose);
 }
 
-function shelfFolderCard({group, preview, count}, available) {
-  const covers = preview.map(b => {
-    if (!available.delete(b.id)) return shelfMiniature(b, 'folder-book');
-    return `<span class="folder-book" aria-hidden="true" data-cover-id="${esc(b.id)}">${shelfCoverArt(b)}${shelfCoverImage(b)}</span>`;
+function shelfFolderCard({group, members, bag}, available) {
+  const order = bagOrder(bag.order, new Set(members.keys()));
+  const covers = order.map(({id,slot}) => {
+    const b = members.get(id);
+    const direct = available.delete(id);
+    return `<span class="folder-book" data-slot="${slot}" ${direct ? 'data-cover-id' : 'data-preview'}="${esc(id)}">${shelfCoverArt(b)}${direct ? shelfCoverImage(b) : ''}</span>`;
   }).join('');
   return `<button type="button" class="book-card shelf-item shelf-folder" data-group-id="${esc(group.id)}"
     title="${esc(group.name)}" aria-haspopup="dialog" onclick="openShelfFolder(this)">
-    <span class="folder-pocket" aria-hidden="true">${covers}</span>
+    <span class="folder-pocket" aria-hidden="true" data-bag="${bag.color}" data-size="${order.length}">${covers}<span class="bag-lip"></span></span>
     <span class="book-title">${esc(group.name)}</span>
-    <span class="book-author"><span>${group.count ?? count} 本</span>${group.pinned ? '<strong>置顶</strong>' : ''}</span>
+    <span class="book-author"><span>${group.count ?? members.size} 本</span>${group.pinned ? '<strong>置顶</strong>' : ''}</span>
   </button>`;
 }
 
@@ -172,8 +225,10 @@ async function saveShelfDrop(id, from, into, other) {
   }
   const ids = created ? [other, id] : [id];
   try {
-    const data = await requestShelfEdit({action:'set_membership', group, ids, present:!from});
+    const edit = {action:'set_membership', group, ids, present:!from};
+    const data = await requestShelfEdit(edit);
     if (!data) return;
+    updateBagOrder(edit, data.items);
     apply040ShelfPayload(data);
     return {group, name, created};
   } catch (error) {
@@ -186,6 +241,7 @@ async function saveShelfDrop(id, from, into, other) {
 async function postShelfEdit(payload) {
   const d = await requestShelfEdit(payload);
   if (!d) return null;
+  updateBagOrder(payload, d.items);
   apply040ShelfPayload(d);
   renderShelf();
   refreshStatus();

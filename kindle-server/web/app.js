@@ -4267,10 +4267,118 @@ function positionShelfFolder() {
   folderCard.style.setProperty('--fold', `translate(${x}px,${y}px) scale(${scale})`);
 }
 
-function openShelfFolder(anchor) {
+const folderName = document.getElementById('shelfFolderName');
+const folderInput = document.getElementById('shelfFolderNameInput');
+const bagColor = document.getElementById('shelfBagColor');
+const bagPalette = document.getElementById('shelfBagPalette');
+// Draw from the mounted card, including its cached thumbnails. Opening
+// the color picker must never request a new cover from the reader.
+function buildBagPreview() {
+  const preview = document.createElement('div');
+  preview.className = 'folder-pocket';
+  preview.dataset.size = folderAnchor.dataset.size;
+  preview.dataset.bag = bagColor.dataset.bag;
+  preview.setAttribute('aria-hidden','true');
+  for (const src of folderAnchor.querySelectorAll('.folder-book:not(.is-retiring)')) {
+    const layer = document.createElement('span');
+    layer.className = 'folder-book';
+    layer.dataset.slot = src.dataset.slot;
+    const image = src.querySelector('img, canvas');
+    const art = src.querySelector('.shelf-art');
+    if (art) layer.append(art.cloneNode(true));
+    if (image) {
+      const canvas = document.createElement('canvas');
+      if (image.tagName === 'CANVAS') {
+        canvas.width = image.width;
+        canvas.height = image.height;
+        canvas.getContext('2d').drawImage(image, 0, 0);
+        layer.append(canvas);
+      } else {
+        const draw = () => {
+          if (image.naturalWidth && drawCroppedImageToCanvas(image, canvas, 192, 288)) layer.append(canvas);
+        };
+        if (image.complete) draw();
+        else image.addEventListener('load', draw, {once:true});
+      }
+    }
+    preview.append(layer);
+  }
+  preview.append(folderAnchor.querySelector('.bag-lip').cloneNode());
+  return preview;
+}
+
+function setBagPalette(open) {
+  bagPalette.hidden = !open;
+  bagColor.setAttribute('aria-expanded', String(open));
+  if (!open) {
+    bagPalette.replaceChildren();
+    return;
+  }
+  bagPalette.innerHTML = '<div class="bag-swatches">' + Object.entries(bagColors).map(([key,label]) =>
+    `<button type="button" class="bag-color" data-bag="${key}" title="${label}" aria-label="${label}" aria-pressed="${key === bagColor.dataset.bag}"></button>`
+  ).join('') + '</div>';
+  bagPalette.prepend(buildBagPreview());
+}
+bagColor.onclick = () => setBagPalette(bagPalette.hidden);
+bagPalette.onclick = event => {
+  const color = event.target.closest('button')?.dataset.bag;
+  if (!color || !S.shelfGroupId) return;
+  writeBag(S.shelfGroupId, {...readBag(S.shelfGroupId), color});
+  folderAnchor.dataset.bag = bagColor.dataset.bag = color;
+  bagPalette.querySelector('.folder-pocket').dataset.bag = color;
+  for (const button of bagPalette.querySelectorAll('button')) {
+    button.setAttribute('aria-pressed', String(button.dataset.bag === color));
+  }
+};
+function editFolderName() {
+  if (isLegadoLocked()) return toast('请先退出开源阅读再重命名', 'warn');
+  setBagPalette(false);
+  folderName.hidden = true;
+  folderInput.hidden = false;
+  folderInput.value = folderName.textContent;
+  folderInput.focus({preventScroll:true});
+  folderInput.select();
+}
+folderName.onclick = editFolderName;
+folderInput.onkeydown = event => {
+  if (event.isComposing || !['Enter','Escape'].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') folderInput.value = '';
+  folderInput.blur();
+  folderName.focus({preventScroll:true});
+};
+folderInput.onblur = async () => {
+  folderName.hidden = false;
+  folderInput.hidden = true;
+  const group = S.shelfGroupId;
+  const name = folderInput.value.trim();
+  if (!group || !name || name === folderName.textContent || isLegadoLocked()) return;
+  if (S.shelfGroups.some(g => g.id !== group && g.name === name)) return toast('分组名称已存在', 'warn');
+  folderName.disabled = true;
+  try {
+    const data = await requestShelfEdit({action:'rename',group,name});
+    if (!data) return;
+    // Renaming must not rebuild the grid under a tap or reset the book selection.
+    const current = S.shelfGroups.find(g => g.id === group);
+    if (!current) return;
+    current.name = data.groups?.find(g => g.id === group)?.name || name;
+    if (S.shelfGroupId === group) folderName.textContent = current.name;
+    const card = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === group);
+    if (card) card.title = card.querySelector('.book-title').textContent = current.name;
+  } catch (e) {
+    toast(e.message || '重命名失败', 'err');
+  } finally {
+    folderName.disabled = false;
+  }
+};
+
+function openShelfFolder(anchor, naming = false) {
   if (shelfFolderOpen()) return;
   closePopovers();
   folderAnchor = anchor.querySelector('.folder-pocket');
+  bagColor.dataset.bag = folderAnchor.dataset.bag;
+  setBagPalette(false);
   const slot = document.getElementById('shelfFilterSlot');
   slot.style.height = slot.offsetHeight + 'px';
   folderBody.prepend(slot.firstElementChild, document.getElementById('shelfBatchBar'));
@@ -4280,11 +4388,12 @@ function openShelfFolder(anchor) {
   openModal('shelfFolderModal');
   setShelfGroupFilter(anchor.dataset.groupId);
   folderBody.scrollTop = 0;
+  if (naming) editFolderName();
   positionShelfFolder();
   folderModal.classList.add('fold-ready');
   // Commit the collapsed pose before openModal adds is-open on the next frame.
   folderCard.getBoundingClientRect();
-  document.getElementById('shelfFolderBack').focus({preventScroll:true});
+  if (!naming) document.getElementById('shelfFolderBack').focus({preventScroll:true});
   try { history.pushState({shelfFolder:true}, ''); } catch {}
 }
 
@@ -4292,6 +4401,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
   if (!shelfFolderOpen() || folderClosing) return;
   shelfDrag.cancel();
   folderClosing = true;
+  folderInput.blur();
   closePopovers();
   const id = S.shelfGroupId;
   if (!fromHistory && history.state?.shelfFolder) history.back();
@@ -4308,6 +4418,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     pagerSlot.append(document.getElementById('shelfPager'));
     pagerSlot.style.height = '';
     document.getElementById('shelfFolderGrid').replaceChildren();
+    setBagPalette(false);
     folderAnchor = null;
     S.shelfMultiMode = false;
     S.shelfSelectedIds = [];
@@ -4443,7 +4554,10 @@ const shelfDrag = (() => {
     d.target?.classList.remove('is-drop-target');
     document.body.classList.remove('shelf-dragging');
     if (!valid) folderModal.classList.remove('is-extracting');
-    if (navReducedMotion.matches || !d.ghost.animate || !to.width) d.ghost.remove();
+    // Hold the cover at the drop point until the worker confirms membership.
+    // The pocket itself performs the only insert animation.
+    if (valid && !d.group) d.ghost.classList.add('is-pending');
+    else if (navReducedMotion.matches || !d.ghost.animate || !to.width) d.ghost.remove();
     else {
       const x = to.left + (to.width - from.width) / 2;
       const y = to.top + (to.height - from.height) / 2;
@@ -4457,28 +4571,45 @@ const shelfDrag = (() => {
   }
 
   function renderDrop(d, group, created) {
-    if (navReducedMotion.matches || !home.animate || S.tab !== 1 || shelfFolderOpen()) return renderShelf();
-    // Follow visible neighbors into their new slots, including a folder
-    // taking the place of the book that received the drop.
-    const key = el => el.dataset.groupId ? 'group:' + el.dataset.groupId : 'book:' + el.dataset.bookId;
-    const before = new Map();
-    for (const el of home.children) {
-      const r = el.getBoundingClientRect();
-      if (r.top > innerHeight) break;
-      if (r.bottom > 0) before.set(key(el), r);
+    if (S.tab !== 1 || shelfFolderOpen() || !d.target.isConnected || S.shelfMultiMode ||
+        S.shelfFilter !== 'all' || document.getElementById('shelfSearch').value.trim()) return renderShelf();
+    if (created && S.shelfPageSize) {
+      const idx = shelfHomeItems(getFilteredShelf()).findIndex(item => item.group?.id === group);
+      if (idx >= 0) S.shelfPage = Math.floor(idx / S.shelfPageSize) + 1;
     }
-    if (created) before.set('group:' + group, before.get(key(d.target)));
+    const previous = Array.from(d.target.querySelectorAll('.folder-book:not(.is-retiring)'));
     renderShelf();
-    for (const el of home.children) {
-      const old = before.get(key(el));
-      if (!old) continue;
-      const r = el.getBoundingClientRect();
-      const x = old.left - r.left, y = old.top - r.top;
-      const folder = el.dataset.groupId === group;
-      if (!x && !y && !folder) continue;
-      el.animate([{transform:`translate(${x}px,${y}px) scale(${folder ? .9 : 1})`}, {transform:'none'}],
-        {duration:270, easing:'cubic-bezier(.2,.8,.22,1)'});
+    const folder = Array.from(home.children).find(el => el.dataset.groupId === group);
+    if (!folder) return;
+    if (created) {
+      folder.scrollIntoView({block:'nearest',behavior:'instant'});
+      openShelfFolder(folder, true);
+      return;
     }
+    if (navReducedMotion.matches) return;
+    // The stack is isolated under the pocket lip. Only its back and front
+    // covers animate. Surviving covers retain their slots, including canvases.
+    const pocket = folder.querySelector('.folder-pocket');
+    const key = el => el.dataset.coverId || el.dataset.preview;
+    const current = Array.from(pocket.querySelectorAll('.folder-book'));
+    const entering = current.find(el => key(el) === d.id);
+    if (!entering) return;
+    for (const old of previous) {
+      const same = current.find(el => key(el) === key(old));
+      if (same) {
+        same.replaceWith(old);
+        old.classList.remove('is-entering');
+      } else {
+        pocket.prepend(old);
+        old.classList.remove('is-entering');
+        old.classList.add('is-retiring');
+        old.addEventListener('animationend', () => old.remove(), {once:true});
+      }
+    }
+    const canvas = d.ghost.querySelector('canvas');
+    if (canvas && !entering.querySelector('img')) entering.replaceChildren(canvas);
+    entering.classList.add('is-entering');
+    entering.addEventListener('animationend', () => entering.classList.remove('is-entering'), {once:true});
   }
 
   async function save(d) {
@@ -4491,12 +4622,14 @@ const shelfDrag = (() => {
       if (d.group && S.shelfGroupId === d.group && shelfFolderOpen()) closeShelfFolder();
       else renderDrop(d, group, created);
       refreshStatus();
-      toast(d.group ? '已移出当前分组' : created ? '已创建「' + name + '」' : '已加入「' + name + '」', 'ok');
+      if (d.group) toast('已移出当前分组', 'ok');
+      else if (!created && navReducedMotion.matches) toast('已加入「' + name + '」', 'ok');
     } catch (e) {
       renderShelf();
       toast(e.message || '分组操作失败', 'err');
     } finally {
       folderModal.classList.remove('is-extracting');
+      if (!d.group) d.ghost.remove();
       d.card.classList.remove('is-saving');
       saving = false;
     }
@@ -7573,7 +7706,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (Array.from(_openModals).pop() === 'shelfFolderModal') {
-    if (S.shelfMultiMode) toggleShelfMultiMode(true);
+    if (!bagPalette.hidden) setBagPalette(false);
+    else if (S.shelfMultiMode) toggleShelfMultiMode(true);
     else closeShelfFolder();
   } else if (S.tab === 1 && S.shelfMode === 'books' && S.shelfGroupId && !_openModals.size && !S.shelfMultiMode) setShelfGroupFilter('');
 });

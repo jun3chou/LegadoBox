@@ -2012,13 +2012,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="shelfFolderModal" onclick="if(event.target===this)closeShelfFolder()">
   <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelfFolderName">
     <header class="folder-head">
-      <strong id="shelfFolderName"></strong>
+      <button type="button" id="shelfFolderName" title="点击重命名"></button>
+      <input class="input" id="shelfFolderNameInput" maxlength="40" aria-label="分组名称" enterkeyhint="done" autocomplete="off" hidden>
       <span id="shelfFolderCount"></span>
+      <button type="button" id="shelfBagColor" class="bag-color" title="书袋颜色" aria-label="书袋颜色" aria-expanded="false" aria-controls="shelfBagPalette"></button>
       <button type="button" id="shelfFolderSelect" class="btn btn-soft btn-xs" onclick="toggleShelfMultiMode()">多选</button>
       <button type="button" id="shelfFolderBack" class="mini-btn" aria-label="收起文件夹" onclick="closeShelfFolder()">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
       </button>
     </header>
+    <div id="shelfBagPalette" role="group" aria-label="选择书袋颜色" hidden></div>
     <div id="shelfFolderBody">
       <div class="shelf-grid" id="shelfFolderGrid"></div>
     </div>

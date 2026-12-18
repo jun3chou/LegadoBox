@@ -396,6 +396,7 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
     const data = route.request().postDataJSON();
     edits.push(data);
     if (data.action === 'create') groups.push({id:'g', name:data.name, count:0});
+    if (data.action === 'rename') groups[0].name = data.name;
     if (data.action === 'set_membership') {
       for (const b of items.filter(b => data.ids.includes(b.id))) {
         b.groupIds = data.present ? [...b.groupIds, data.group] : b.groupIds.filter(id => id !== data.group);
@@ -450,22 +451,65 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
   assert.equal(await cards.count(),10);
   assert.deepEqual(edits[0], {action:'create',name:'新建分组'});
   assert.deepEqual(edits[1], {action:'set_membership', group:'g', ids:['b1','b0'], present:true});
+  const name = page.locator('#shelfFolderNameInput');
+  const close = async () => {
+    await page.locator('#shelfFolderBack').tap();
+    await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  };
+  await name.waitFor();
+  assert.ok(await name.evaluate(el => document.activeElement === el && el.selectionEnd === el.value.length));
+  await name.fill('旅行');
+  await name.press('Enter');
+  await page.locator('#shelfFolderName', {hasText:'旅行'}).waitFor();
+  await page.locator('#shelfBagColor').tap();
+  const palette = page.locator('#shelfBagPalette');
+  assert.equal(await palette.locator('.folder-book').count(), 2);
+  for (const color of ['iris','clay','mint']) {
+    await palette.locator('button[data-bag="' + color + '"]').tap();
+    assert.ok(await palette.isVisible());
+    assert.equal(await palette.locator('.folder-pocket').getAttribute('data-bag'), color);
+    assert.equal(await palette.locator('button[aria-pressed=true]').getAttribute('data-bag'), color);
+  }
+  assert.equal(edits.length, 3);
+  await close();
+  assert.equal(await folder.locator('.folder-pocket').getAttribute('data-bag'), 'mint');
+  assert.deepEqual(edits[2], {action:'rename',group:'g',name:'旅行'});
   await hold(cards.first());
   await release(await center(folder));
   assert.equal(await cards.count(),9);
-  assert.deepEqual(edits[2], {action:'set_membership',group:'g',ids:['b2'],present:true});
+  assert.deepEqual(edits[3], {action:'set_membership',group:'g',ids:['b2'],present:true});
+  await page.locator('.is-entering').waitFor({state:'hidden'});
+  const stack = () => folder.locator('.folder-book:not(.is-retiring)').evaluateAll(els =>
+    els.map(el => [el.dataset.preview || el.dataset.coverId, el.dataset.slot]));
+  const previous = await stack();
+  await page.evaluate(() => {
+    window.bagMotion = [];
+    document.getElementById('shelfGrid').addEventListener('animationstart', e =>
+      window.bagMotion.push([e.animationName,e.target.dataset.preview]));
+  });
+  await hold(cards.first());
+  await release(await center(folder));
+  await page.locator('.is-entering').waitFor({state:'hidden'});
+  assert.deepEqual(await stack(), [...previous.slice(1), ['b3', previous[0][1]]]);
+  assert.deepEqual(await page.evaluate(() => window.bagMotion), [['bagRetire','b1'],['bagInsert','b3']]);
+  assert.equal(await folder.locator('.folder-pocket').getAttribute('data-bag'), 'mint');
   await folder.tap();
+  await page.locator('#shelfFolderName').tap();
+  await name.fill('旅行笔记');
+  await name.press('Enter');
+  await page.locator('#shelfFolderName', {hasText:'旅行笔记'}).waitFor();
+  assert.deepEqual(edits[5], {action:'rename',group:'g',name:'旅行笔记'});
   const member = page.locator('#shelfFolderGrid [data-book-id="b2"]');
   await member.waitFor();
   await hold(member);
   await release({x:8,y:80});
   await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
-  assert.deepEqual(edits[3], {action:'set_membership',group:'g',ids:['b2'],present:false});
-  assert.equal(await cards.count(),10);
+  assert.deepEqual(edits[6], {action:'set_membership',group:'g',ids:['b2'],present:false});
+  assert.equal(await cards.count(),9);
   assert.equal(await page.locator('.is-lifted,.is-saving,.shelf-drop-hint,.is-extracting,.is-drop-target').count(),0);
   await cards.first().tap();
   await page.locator('#shelfDetail.is-open').waitFor();
-  assert.equal(edits.length,4);
+  assert.equal(edits.length,7);
 });
 
 test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、详情保留位置', async t => {
