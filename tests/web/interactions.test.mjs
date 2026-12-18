@@ -119,6 +119,39 @@ test('四个主页面和设备子页可以通过触摸切换和下拉刷新', as
   assert.equal(state.documents, 1);
 });
 
+test('壁纸、文件和设置沿用书架子页的方向和时长，折返、离开与减少动态效果不残留', async t => {
+  const {page, tab} = await openBox(t);
+  await tab(3);
+  await page.waitForFunction(() => !finishTabMotion);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const views = await page.evaluate(() => {
+    const buttons = document.querySelectorAll('#mgmtTabSeg button');
+    const panes = [...document.querySelectorAll('.mgmt-pane')];
+    return [1,2,0,2,1].map(i => {
+      buttons[i].click();
+      const animations = panes.flatMap(pane => pane.getAnimations());
+      const effect = animations[0].effect;
+      return [animations.length, effect.target === panes[i], effect.getTiming().duration,
+        effect.getKeyframes()[0].transform, getComputedStyle(panes[i]).animationName,
+        getComputedStyle(document.getElementById('mgmtTabInd')).transitionDuration,
+        document.documentElement.classList.contains('fm-viewport-lock')];
+    });
+  });
+  for (const [i, view] of views.entries()) {
+    assert.deepEqual(view, [1,true,240,[2,4].includes(i) ? 'translateX(-12px)' : 'translateX(12px)',
+      'none','0.24s',[0,4].includes(i)]);
+  }
+  await page.evaluate(() => switchTab(1));
+  const motions = () => page.locator('.mgmt-pane').evaluateAll(xs => xs.flatMap(x => x.getAnimations()).length);
+  assert.equal(await motions(), 0);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').last().tap();
+  assert.equal(await motions(), 0);
+  assert.equal(await page.locator('#mgmtTabInd').evaluate(el => el.getAnimations().length), 0);
+  assert.ok(await page.locator('#mgmtPane_settings').isVisible());
+});
+
 test('短时折返复用阅读和书架，过期才重取，数据未变保留卡片和封面', async t => {
   const { page, tab, state } = await openBox(t);
   await page.waitForFunction(() => S.readingStats && !_statsReqLock);
@@ -596,7 +629,14 @@ test('笔记按书籍、类型和正文组合筛选，保留分页、导出与�
   assert.ok(await first.evaluate(el => el.isConnected));
   await page.locator('#notesSearchClear').tap();
   assert.equal(await cards.count(),6);
-  await cards.first().locator('.notes-hub-book-btn').tap();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const original = await page.locator('#shelfGrid [data-book-id="b1"]').elementHandle();
+  const paneMotions = await cards.first().locator('.notes-hub-book-btn').evaluate(el => {
+    el.click();
+    return document.getElementById('shelfBooksPane').getAnimations().length;
+  });
+  assert.equal(paneMotions, 0);
+  assert.ok(await original.evaluate(el => el.isConnected));
   await page.locator('#shelfDetail.is-open').waitFor();
   assert.equal(await page.evaluate(() => S.shelfSelectedId),'b1');
 });
@@ -633,26 +673,26 @@ test('详情开合时封面留在原位，快速改选与减少动态效果不�
       const rect = cover.getBoundingClientRect();
       return rect.left === initial.left && rect.top === initial.top &&
         getComputedStyle(cover).visibility === 'visible' &&
-        !document.querySelector('body > .detail-cover') &&
-        !document.querySelector('#shelfDetail .detail-cover').getAnimations().length;
+        !document.querySelector('body > .detail-cover');
     };
     first.click();
-    const opened = unchanged();
+    const opened = unchanged() && !document.querySelector('#shelfDetail .detail-cover').getAnimations().length;
+    // Closing before the first frame has no transition to wait for.
     closeShelfMezzanine();
-    const closed = unchanged();
+    const closed = unchanged() && !document.querySelector('#shelfDetail .detail-cover');
     second.click();
     return opened && closed;
   });
   assert.ok(staysInPlace);
   await page.waitForFunction(() => !shelfHistoryClosing);
   assert.equal(await page.locator('#shelfDetail.is-open .mezz-title').innerText(), '山海笔记');
-  const timing = await page.locator('#shelfDetail').evaluate(el => ({
-    backdrop:getComputedStyle(el).transitionProperty,
-    duration:getComputedStyle(el).transitionDuration,
-    card:getComputedStyle(el.querySelector('.modal-card')).transitionDuration,
-  }));
-  assert.match(timing.backdrop, /backdrop-filter/);
-  assert.ok(parseFloat(timing.duration) >= .35 && parseFloat(timing.card) >= .35);
+  const timing = await page.locator('#shelfDetail').evaluate(el => {
+    const backdrop = getComputedStyle(el);
+    const card = getComputedStyle(el.querySelector('.modal-card'));
+    return [backdrop.backdropFilter, backdrop.opacity, backdrop.transitionDuration,
+      card.opacity, card.transitionProperty, card.transitionDuration];
+  });
+  assert.deepEqual(timing, ['none','1','0s','1','transform','0.44s']);
   assert.equal(await page.locator('.detail-cover').count(), 1);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.locator('#shelfDetailClose').tap();
@@ -661,6 +701,8 @@ test('详情开合时封面留在原位，快速改选与减少动态效果不�
     document.querySelector('.shelf-item').click();
     return document.querySelector('#shelfDetail .detail-cover').getAnimations().length;
   }), 0);
+  await page.locator('#shelfDetail.is-open').waitFor();
+  assert.equal(await page.locator('#shelfDetail .modal-card').evaluate(el => el.getAnimations().length), 0);
   await page.keyboard.press('Escape');
   await page.locator('#shelfDetail').waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.shelf-item .book-cover:visible').count(), 2);
@@ -1238,6 +1280,8 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   assert.ok(!await page.locator('#confirmOptCheck').isChecked());
   await page.keyboard.press('Escape');
   await page.locator('#confirmModal').waitFor({state:'hidden'});
+  // Escape may dismiss the confirmation before the underlying sheet has finished.
+  await page.locator('#shelfBatchMoreMenu').waitFor({state:'hidden'});
   assert.deepEqual(await page.evaluate(() => window.moreMotion), [true, false]);
   await tap('#batchGroupBooksBtn');
   assert.ok(await page.locator('#bookGroupsCheckList input').evaluate(el => el.indeterminate));

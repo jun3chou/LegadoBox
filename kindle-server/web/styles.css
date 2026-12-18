@@ -1511,7 +1511,7 @@
     #shelfBagPalette:not([hidden]) { animation: showBagColors .16s ease-out; }
     @keyframes showBagColors { from { opacity:0; transform:translateY(-4px); } }
   }
-  #shelfFolderModal { z-index: 48; padding: 14px; transition: opacity .21s ease; }
+  #shelfFolderModal { z-index: 48; padding: 14px; }
   #shelfFolderModal .modal-card {
     display: flex; flex-direction: column; max-width: 620px; max-height: 84vh; max-height: 84dvh;
     padding: 0; text-align: left; transform: none; opacity: 1; transition: none;
@@ -1728,16 +1728,7 @@
   .book-row-chev { color: var(--muted); transition: transform 0.2s var(--ease); }
   .book-row.is-selected .book-row-chev { transform: rotate(90deg); color: var(--ink); }
   /* Separate details from the grid so browsing never reflows around a selection. */
-  #shelfDetail {
-    z-index: 56; -webkit-backdrop-filter: blur(0); backdrop-filter: blur(0);
-    transition: opacity .28s ease-in-out, -webkit-backdrop-filter .28s ease-in-out, backdrop-filter .28s ease-in-out;
-  }
-  #shelfDetail.is-open { -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); transition-duration: .4s; }
-  #shelfDetail .modal-card { transform: translateY(24px); opacity: 1; transition: transform .28s ease-in-out; }
-  @media (prefers-reduced-motion: no-preference) {
-    #shelfDetail.is-open .modal-card { transition: transform .4s cubic-bezier(.22,.68,.26,1); }
-  }
-  #shelfDetail.is-open .modal-card { transform: none; }
+  #shelfDetail { z-index: 56; --dialog-enter: 440ms; --dialog-exit: 300ms; }
   #shelfDetail:not(.is-open) { pointer-events: none; }
   #shelfDetail .modal-card { position: relative; padding: 0; max-width: 440px; text-align: left; overflow: hidden; }
   #shelfDetailClose { position: absolute; z-index: 1; right: 14px; top: 14px; width: 34px; height: 34px; border: none; background: var(--surface); border-radius: 50%; }
@@ -1757,12 +1748,12 @@
   #shelfDetail .mezz-prog { margin-top: 18px; }
   #shelfDetail .mezz-quote { background: var(--surface); border: none; padding: 12px; font-size: 13px; -webkit-line-clamp: 3; }
   @media (max-width: 599px) {
-    #shelfDetail { padding: 0; align-items: flex-end; }
+    #shelfDetail { padding: 0; align-items: flex-end; --dialog-offset: 100%; }
     #shelfDetail .modal-card { max-width: none; border-radius: 24px 24px 0 0; }
     #shelfDetailBody { padding-bottom: calc(18px + var(--safe-bottom)); }
   }
   @media (prefers-reduced-motion: reduce) {
-    #shelfFolderModal, #shelfDetail, #shelfDetail .modal-card, #shelfDetail .ann-collapse, .shelf-folder, .book-card { transition: none; }
+    #shelfDetail .ann-collapse, .shelf-folder, .book-card { transition: none; }
     #shelfGrid .book-card { transform: none; }
   }
   .src-badge {
@@ -2246,9 +2237,8 @@
   /* Modals */
   .modal-backdrop {
     position: fixed; inset: 0; z-index: 60;
-    background: var(--backdrop); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+    background: var(--backdrop); overflow: hidden;
     display: none; align-items: center; justify-content: center; padding: 18px;
-    opacity: 0; transition: opacity 0.24s var(--ease);
     overscroll-behavior: contain; touch-action: none;
   }
   html.is-modal-open,
@@ -2283,15 +2273,22 @@
   }
   #confirmModal { z-index: 70; }
   .modal-backdrop.is-visible { display: flex; }
-  .modal-backdrop.is-open { opacity: 1; }
   .modal-card {
     width: 100%; max-width: 380px; background: var(--card);
     border: 1px solid var(--border); border-radius: 22px; padding: 20px;
     box-shadow: var(--shadow-lg); text-align: center;
-    transform: translateY(14px) scale(0.95); opacity: 0;
-    transition: transform 0.28s var(--ease), opacity 0.24s var(--ease);
   }
-  .modal-backdrop.is-open .modal-card { transform: translateY(0) scale(1); opacity: 1; }
+  /* Keep the scrim and text opaque throughout. Only the panel travels. */
+  @media (prefers-reduced-motion: no-preference) {
+    .modal-card {
+      transform: translateY(var(--dialog-offset, 18px));
+      transition: transform var(--dialog-exit, 200ms) cubic-bezier(.4,0,.8,.55);
+    }
+    .modal-backdrop.is-open .modal-card {
+      transform: none;
+      transition: transform var(--dialog-enter, 340ms) cubic-bezier(.24,.68,.28,1);
+    }
+  }
   .modal-title { font-size: 17px; font-weight: 700; margin: 0 0 8px; }
   .modal-desc { font-size: 13px; color: var(--muted); margin: 0 0 16px; line-height: 1.5; }
   .modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
@@ -2644,7 +2641,7 @@
   }
   #mgmtTabInd::after { content: ""; display: block; margin: auto; width: 40px; height: 100%; border-radius: 3px; background: var(--ink); }
   .mgmt-pane { display: none; }
-  .mgmt-pane.is-active { display: flex; animation: mezzIn 0.2s var(--ease); }
+  .mgmt-pane.is-active { display: flex; }
   #mgmtPane_wallpaper.is-active,
   #mgmtPane_settings.is-active,
   html.is-booting[data-init-mgmt="wallpaper"] #mgmtPane_wallpaper,
@@ -3079,23 +3076,11 @@
   .sync-tip { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 
   /* Dim the backdrop independently so it never fades the moving panel twice. */
-  .shelf-sheet {
-    background: transparent; opacity: 1; transition: none; overflow: hidden;
-    -webkit-backdrop-filter: none; backdrop-filter: none;
-  }
-  .shelf-sheet::before {
-    content: ""; position: absolute; inset: 0; background: var(--backdrop);
-    -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
-    opacity: 0; transition: opacity .19s ease;
-  }
-  .shelf-sheet.is-open::before { opacity: 1; }
+  .shelf-sheet { --dialog-enter: 380ms; --dialog-exit: 260ms; }
   .shelf-sheet .modal-card {
     position: relative; padding: 16px; max-width: 430px; max-height: 86vh; max-height: 86dvh;
     display: flex; flex-direction: column; text-align: left; overflow-y: auto; overscroll-behavior: contain;
-    touch-action: pan-y; transform: translateY(14px); transition: transform .18s ease-in, opacity .16s ease;
-  }
-  .shelf-sheet.is-open .modal-card {
-    transform: translateY(0); transition: transform .26s var(--ease), opacity .17s ease-out;
+    touch-action: pan-y;
   }
   .shelf-sheet header, .shelf-sheet footer { display: flex; align-items: center; gap: 12px; flex: none; }
   .shelf-sheet header { margin-bottom: 10px; justify-content: space-between; }
@@ -3223,16 +3208,13 @@
     .grp-summary:hover, .grp-check-row:hover, .grp-actions button:hover, .grp-add:hover { background: var(--pill-bg); }
   }
   @media(max-width:640px) {
-    .shelf-sheet { padding: 0; align-items: flex-end; }
+    .shelf-sheet { padding: 0; align-items: flex-end; --dialog-offset: 100%; }
     .shelf-sheet .modal-card {
       max-width: none; border-radius: 24px 24px 0 0; padding-bottom: max(18px,var(--safe-bottom));
-      opacity: 1; transform: translateY(100%);
     }
-    .shelf-sheet:not(.is-open) .modal-card { transition: transform .2s cubic-bezier(.4,0,.7,.4); }
   }
   @media(prefers-reduced-motion:reduce) {
-    .shelf-sheet::before, .shelf-sheet .modal-card, .shelf-sheet.is-open .modal-card,
-    .shelf-sheet:not(.is-open) .modal-card, .grp-summary svg, .shelf-batch-actions button, .book-check { transition: none; }
+    .grp-summary svg, .shelf-batch-actions button, .book-check { transition: none; }
   }
 
   .switch-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
@@ -3866,18 +3848,11 @@
 
   /* Keep the same controls under the thumb, including for empty test builds.
      Finish the slide before closeModal removes is-visible at 250ms. */
-  #releaseModal {
-    align-items: flex-end; padding: 0;
-    transition: opacity 200ms ease-in;
-  }
-  #releaseModal.is-open { transition-timing-function: ease-out; }
+  #releaseModal { align-items: flex-end; padding: 0; --dialog-offset: 100%; }
   .release-sheet {
     max-width: 520px; height: 88%; max-height: 840px; display: flex; flex-direction: column; overflow: hidden;
     padding: 0 0 var(--safe-bottom); border: 0; border-radius: 22px 22px 0 0; text-align: left;
-    transform: translateY(96px); opacity: 1;
-    transition: transform 200ms cubic-bezier(.4, 0, .85, .6);
   }
-  #releaseModal.is-open .release-sheet { transition-timing-function: var(--ease); }
   .release-header { flex: none; padding: 10px 20px 14px; }
   .release-header::before {
     content: ""; display: block; margin: 0 auto 10px; width: 34px; height: 4px;
@@ -3958,7 +3933,7 @@
     #releaseMenu, #releaseMenu #releaseList { transition: none; }
   }
   @media (min-width: 600px) {
-    #releaseModal { align-items: center; }
+    #releaseModal { align-items: center; --dialog-offset: 18px; }
     .release-sheet { border-radius: 22px; padding-bottom: 0; }
   }
 
@@ -4989,9 +4964,10 @@
   max-width: calc(100% - 144px);
   min-width: 0; flex-shrink: 1; background: none; border: 0; padding: 0; gap: var(--tab-gap);
 }
+#mgmtTabSeg .seg-ind, #shelfModeSeg .seg-ind { transition: transform 240ms cubic-bezier(.32,.12,.26,1); }
 #shelfModeSeg .seg-ind {
   left: 0; top: auto; bottom: 0; width: calc((100% + var(--tab-gap)) / 2); height: 3px;
-  background: none; box-shadow: none; transition: transform 240ms cubic-bezier(.32,.12,.26,1);
+  background: none; box-shadow: none;
 }
 #shelfModeInd::before { content: ""; display: block; width: 24px; height: 100%; margin-left: 3px; border-radius: 3px; background: #ed842c; }
 #shelfModeSeg button {
@@ -5001,7 +4977,7 @@
 #shelfModeSeg button.active { font-weight: 700; }
 #shelfModeSeg .seg-cnt { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 @media (prefers-reduced-motion: reduce) {
-  #shelfModeSeg .seg-ind, #shelfModeSeg button { transition: none; }
+  #mgmtTabSeg .seg-ind, #mgmtTabSeg button, #shelfModeSeg .seg-ind, #shelfModeSeg button { transition: none; }
 }
 #view1 .shelf-head-actions .mini-btn {
   width: 36px; height: 36px; color: var(--ink); border: none; box-shadow: none; background: none;

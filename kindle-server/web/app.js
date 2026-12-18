@@ -756,12 +756,12 @@ function transitionTab(oldV, newV, direction) {
 function switchTab(idx) {
   if (idx < 0 || idx >= TAB_KEYS.length) return;
   if (idx === S.tab) return playNavIcon(idx);
+  subPaneMotion?.cancel();
   if (S.tab === 3 && S.mgmtTab === 'files') {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   }
   if (S.tab === 1) {
-    shelfModeMotion?.cancel();
     shelfDrag.cancel();
     if (S.shelfSelectedId) closeShelfMezzanine();
     if (shelfFolderOpen()) closeShelfFolder(true);
@@ -976,7 +976,7 @@ document.addEventListener('click', (e) => {
 
 /* Modals with Open/Close Animation & Background Scroll Lock */
 const _openModals = new Set();
-const modalHideTimers = new WeakMap();
+const modalExits = new WeakMap();
 let _modalTouchStartY = 0;
 function syncModalScrollLock() {
   // CSS hides the bars during a preview or prompt. Clear their open state
@@ -987,17 +987,19 @@ function syncModalScrollLock() {
 function openModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
-  clearTimeout(modalHideTimers.get(el));
+  modalExits.delete(el);
   _openModals.add(id);
   syncModalScrollLock();
   el.classList.add('is-visible');
   if (id === 'shelfDetail' || el.classList.contains('shelf-sheet')) {
-    // Commit the off-screen pose even when the click and the frame share a paint.
-    const panel = el.querySelector('.modal-card');
-    panel.scrollTop = 0;
-    panel.getBoundingClientRect();
+    el.querySelector('.modal-card').scrollTop = 0;
   }
-  requestAnimationFrame(() => { if (_openModals.has(id)) el.classList.add('is-open'); });
+  requestAnimationFrame(() => {
+    if (!_openModals.has(id)) return;
+    // Establish the starting position even when open and paint share a frame.
+    el.querySelector('.modal-card')?.getBoundingClientRect();
+    el.classList.add('is-open');
+  });
 }
 function closeModal(id) {
   if (id === 'shelfGroupsModal' && L040.groupBusy) return;
@@ -1007,12 +1009,20 @@ function closeModal(id) {
   syncModalScrollLock();
   if (!el) return;
   el.classList.remove('is-open');
-  clearTimeout(modalHideTimers.get(el));
-  modalHideTimers.set(el, setTimeout(() => {
-    if (_openModals.has(id)) return;
+  // Let the panel finish its actual travel, including interrupted openings.
+  // An older exit must never clear a reopened dialog or its replacement.
+  const panel = el.querySelector('.modal-card');
+  const exit = panel?.getAnimations?.().find(a => a.transitionProperty === 'transform');
+  const hide = () => {
+    if (modalExits.get(el) !== hide) return;
+    modalExits.delete(el);
     el.classList.remove('is-visible');
     if (id === 'shelfDetail') document.getElementById('shelfDetailBody').replaceChildren();
-  }, id === 'shelfDetail' ? (navReducedMotion.matches ? 0 : 300) : 250));
+  };
+  modalExits.set(el, hide);
+  if (exit) exit.finished.then(hide, hide);
+  else if (panel && !panel.getAnimations && !navReducedMotion.matches) setTimeout(hide, 300);
+  else hide();
 }
 function findModalScrollableTarget(target, card) {
   let cur = target;
@@ -2718,13 +2728,21 @@ async function retryConnection() {
 let shelfInspectTimer;
 function openBookInShelfById(bookId) {
   if (!bookId) return;
-  if (S.shelfMode !== 'books') switchShelfMode('books');
+  const fromNotes = S.tab === 1 && S.shelfMode === 'notes';
+  if (S.shelfMode !== 'books') switchShelfMode('books', { animate: false });
   if (S.shelfMultiMode) toggleShelfMultiMode(true);
   S.shelfFilter = 'all';
   document.getElementById('shelfSearch').value = '';
   syncClearBtn('shelfSearch', 'shelfSearchClear');
   setCSelectValue('shelfType', 'all');
   S.shelfGroupId = '';
+  // Reuse the current page and its decoded covers for a note on this page.
+  // Folded books, other pages, changed filters and in-flight loads need normal lookup.
+  if (fromNotes && !S.shelfLoading && renderedShelf?.items === S.shelf &&
+      renderedShelf.key === shelfViewKey() && selectedShelfCard(bookId)) {
+    S.shelfScrollToSelected = true;
+    return toggleShelfBook(bookId);
+  }
   // A partial snapshot may not include the target. Navigation cancels the lookup.
   S.shelfPendingInspect = bookId;
   S.shelfSelectedId = S.shelfEditingId = null;
@@ -2737,16 +2755,22 @@ function openShelfNotesHub() {
   if (S.tab !== 1) switchTab(1);
 }
 
-let shelfModeMotion;
-navReducedMotion.addEventListener?.('change', () => shelfModeMotion?.cancel());
+let subPaneMotion;
+navReducedMotion.addEventListener?.('change', () => subPaneMotion?.cancel());
 
-function switchShelfMode(mode) {
+function animateSubPane(pane, direction) {
+  subPaneMotion?.cancel();
+  if (!direction || navReducedMotion.matches || document.hidden || !pane?.animate) return;
+  subPaneMotion = pane.animate([
+    { transform: `translateX(${direction * 12}px)`, opacity: .28 },
+    { transform: 'translateX(0)', opacity: 1 }
+  ], { duration: 240, easing: 'cubic-bezier(.32,.12,.26,1)' });
+}
+
+function switchShelfMode(mode, { animate = true } = {}) {
   const next = mode === 'notes' ? 'notes' : 'books';
   const changed = S.shelfMode !== next;
-  if (changed) {
-    shelfModeMotion?.cancel();
-    closeAllCSelects();
-  }
+  if (changed) closeAllCSelects();
   if (next !== 'books' && S.shelfMultiMode) toggleShelfMultiMode(true);
   if (next !== 'books') exitShelfBookcase();
   S.shelfMode = next;
@@ -2781,12 +2805,7 @@ function switchShelfMode(mode) {
     loadAllNotesHub(false);
   }
   const pane = next === 'notes' ? notesPane : booksPane;
-  if (changed && S.tab === 1 && !navReducedMotion.matches && !document.hidden && pane?.animate) {
-    shelfModeMotion = pane.animate([
-      { transform: `translateX(${activeIndex ? 12 : -12}px)`, opacity: .28 },
-      { transform: 'translateX(0)', opacity: 1 }
-    ], { duration: 240, easing: 'cubic-bezier(.32,.12,.26,1)' });
-  }
+  if (changed && S.tab === 1) animateSubPane(pane, animate ? (activeIndex ? 1 : -1) : 0);
 }
 
 function renderRecentDuration(book) {
@@ -4998,9 +5017,9 @@ function toggleShelfBook(bookId, ev) {
   showShelfDetail(book);
 }
 
-function selectedShelfCard() {
+function selectedShelfCard(id = S.shelfSelectedId) {
   return Array.from(activeShelfGrid().querySelectorAll('.shelf-item'))
-    .find(card => card.dataset.bookId === S.shelfSelectedId);
+    .find(card => card.dataset.bookId === id);
 }
 
 function showShelfDetail(book) {
@@ -9001,6 +9020,7 @@ function setMgmtTab(name, idx) {
   const keys = ['wallpaper', 'files', 'settings'];
   const next = normalizeMgmtTab(name);
   const targetIdx = idx !== undefined ? idx : keys.indexOf(next);
+  const direction = Math.sign(targetIdx - keys.indexOf(S.mgmtTab));
   document.getElementById('deviceCard').open = false;
   if (S.mgmtTab === 'files' && next !== 'files') {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
@@ -9015,6 +9035,7 @@ function setMgmtTab(name, idx) {
   keys.forEach(k => {
     document.getElementById('mgmtPane_' + k)?.classList.toggle('is-active', k === next);
   });
+  if (direction && S.tab === 3) animateSubPane(document.getElementById('mgmtPane_' + next), direction);
   if (next === 'files' && typeof loadFilesDir === 'function') {
     loadFilesDir(S.filesPath || '', false);
   }

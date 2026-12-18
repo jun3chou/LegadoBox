@@ -395,7 +395,7 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
   assert.deepEqual(differences, []);
 });
 
-run('only bottom-attached sheets slide vertically, floating dialogs scale in place', async (t) => {
+run('medal dialogs slide without blur or scale and bottom sheets travel their full height', async (t) => {
   const p = await setup(t, 550);
   const card = p.locator('#medalModal .md-card');
   for (const width of [550, 551, 1040]) {
@@ -411,15 +411,18 @@ run('only bottom-attached sheets slide vertically, floating dialogs scale in pla
       const motion = el.getAnimations().find((a) => a.transitionProperty === 'transform');
       motion.finish();
       const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
-      return { gap: innerHeight - rect.bottom, height: rect.height, dy: matrix.f, scale: matrix.a };
+      const backdrop = getComputedStyle(el.parentElement);
+      return { gap: innerHeight - rect.bottom, height: rect.height, dy: matrix.f, scale: matrix.a,
+        blur: backdrop.backdropFilter, fade: backdrop.transitionDuration };
     });
+    assert.equal(exit.blur, 'none');
+    assert.equal(exit.fade, '0s');
+    assert.equal(exit.scale, 1);
     if (width === 550) {
       assert(Math.abs(exit.gap) < 1 && Math.abs(exit.dy - exit.height) < 1);
-      assert.equal(exit.scale, 1);
     } else {
       assert(exit.gap > 0);
-      assert.equal(exit.dy, 0);
-      assert(exit.scale > .9 && exit.scale < 1);
+      assert.equal(exit.dy, 18);
     }
     await p.waitForSelector('#medalModal', { state: 'detached' });
   }
