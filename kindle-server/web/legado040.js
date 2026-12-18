@@ -40,67 +40,51 @@ function apply040ShelfPayload(d) {
   }
 }
 
-// Groups are shortcuts, not exclusive containers. Keep the complete library
-// searchable, and never fetch a cover solely to draw a folder.
-function renderShelfGroupBar(pageItems, query) {
-  const folders = document.getElementById('shelfFolders');
-  const back = document.getElementById('shelfFolderBack');
-  const groups = S.shelfGroups;
-  const current = groups.find(g => g.id === S.shelfGroupId);
-  back.hidden = !current;
-  if (current) back.querySelector('strong').textContent = current.name;
-  folders.hidden = !!current || !groups.length || !!query || S.shelfFilter !== 'all' || S.shelfMultiMode;
-  if (folders.hidden) return;
-  const previews = new Map(groups.map(g => [g.id, []]));
-  const onPage = new Set(pageItems.map(b => b.id));
-  function collect(book) {
+// A book can live in several folders. Unknown group ids must never hide it.
+function shelfHomeItems(books) {
+  const folders = new Map(S.shelfGroups.map(group => [group.id, {group, preview:[], count:0}]));
+  const pins = [], loose = [];
+  for (const book of books) {
+    let grouped = false;
     for (const id of book.groupIds || []) {
-      const preview = previews.get(id);
-      if (preview && preview.length < 3) preview.push(book);
+      const folder = folders.get(id);
+      if (!folder) continue;
+      grouped = true;
+      folder.count++;
+      if (folder.preview.length < 3) folder.preview.push(book);
     }
+    if (book.pinned) pins.push(book);
+    else if (!grouped) loose.push(book);
   }
-  pageItems.filter(b => b.hasCover).forEach(collect);
-  pageItems.filter(b => !b.hasCover).forEach(collect);
-  for (const book of S.shelf) if (!onPage.has(book.id)) collect(book);
-  const scroll = folders.scrollLeft;
-  folders.innerHTML = groups.map(g => {
-    const books = previews.get(g.id);
-    const covers = books.map(b => shelfMiniature(b, 'folder-book')).join('');
-    return `<button type="button" class="shelf-folder" data-group-id="${esc(g.id)}"
-      title="${esc(g.name)}" onclick="setShelfGroupFilter(this.dataset.groupId)">
-      <span class="folder-pocket" aria-hidden="true">${covers}</span>
-      <span class="folder-label"><span>${esc(g.name)}</span><small>${g.count || 0}</small></span>
-    </button>`;
+  const sorted = Array.from(folders.values()).sort((a,b) => Number(!!b.group.pinned) - Number(!!a.group.pinned));
+  return pins.concat(sorted, loose);
+}
+
+function shelfFolderCard({group, preview, count}, available) {
+  const covers = preview.map(b => {
+    if (!available.delete(b.id)) return shelfMiniature(b, 'folder-book');
+    return `<span class="folder-book" aria-hidden="true" data-cover-id="${esc(b.id)}">${shelfCoverArt(b)}${shelfCoverImage(b)}</span>`;
   }).join('');
-  folders.scrollLeft = scroll;
+  return `<button type="button" class="book-card shelf-item shelf-folder" data-group-id="${esc(group.id)}"
+    title="${esc(group.name)}" aria-haspopup="dialog" onclick="openShelfFolder(this)">
+    <span class="folder-pocket" aria-hidden="true">${covers}</span>
+    <span class="book-title">${esc(group.name)}</span>
+    <span class="book-author"><span>${group.count ?? count} 本</span>${group.pinned ? '<strong>置顶</strong>' : ''}</span>
+  </button>`;
 }
 
 function setShelfGroupFilter(gid) {
   S.shelfPendingInspect = '';
   if (S.shelfSelectedId) closeShelfMezzanine();
-  const leaving = S.shelfGroupId && !gid;
-  const group = gid || S.shelfGroupId;
-  const folders = document.getElementById('shelfFolders');
-  const folder = () => Array.from(folders.children).find(el => el.dataset.groupId === group);
-  finishShelfMotion();
-  const rect = folder()?.getBoundingClientRect();
-  if (!S.shelfGroupId && gid) {
-    S.shelfRootPage = S.shelfPage;
-    S.shelfFolderScroll = folders.scrollLeft;
-  }
+  if (gid && !S.shelfGroupId) S.shelfRootPage = S.shelfPage;
   S.shelfGroupId = gid || '';
-  S.shelfPage = leaving ? (S.shelfRootPage || 1) : 1;
-  if (leaving) {
+  S.shelfPage = gid ? 1 : S.shelfRootPage;
+  if (!gid) {
     S.shelfFilter = 'all';
     document.getElementById('shelfSearch').value = '';
     syncClearBtn('shelfSearch', 'shelfSearchClear');
   }
   renderShelf();
-  if (useBookcaseView() || S.tab !== 1) return;
-  if (leaving) folders.scrollLeft = S.shelfFolderScroll || 0;
-  const target = leaving ? folder() : document.getElementById('shelfFolderBack');
-  target?.focus({preventScroll:true});
-  animateShelfFolder(leaving ? target?.getBoundingClientRect() : rect, leaving);
 }
 
 function sync040RunningUI(running) {
@@ -1212,8 +1196,8 @@ function toggleShelfBookMoreMenu(e, bookId) {
   }
 
   const finishLabel = b.finished ? '取消已读完' : '标记为已读完';
-  if (is070 && typeof getFilteredShelf === 'function') {
-    const ordered = getFilteredShelf();
+  if (is070 && typeof getShelfPageState === 'function') {
+    const ordered = getShelfPageState().list.filter(item => !item.group);
     const curIdx = ordered.findIndex(x => x.id === b.id);
     if (curIdx > 0) {
       const firstId = ordered[0]?.id || '';

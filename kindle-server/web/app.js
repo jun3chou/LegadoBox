@@ -98,7 +98,7 @@ const S = {
   shelfCoverTargetId: null,
   shelfEditingId: null,
   shelfRootPage: 1,
-  shelfFolderScroll: 0,
+  shelfInspectPage: null,
   shelfSnapshotTotal: null,
   mgmtTab: normalizeMgmtTab(localStorage.getItem('kd_mgmt_tab')),
   notesHub: null,
@@ -742,7 +742,7 @@ function switchTab(idx) {
   }
   if (S.tab === 1) {
     if (S.shelfSelectedId) closeShelfMezzanine();
-    finishShelfMotion();
+    if (shelfFolderOpen()) closeShelfFolder(true);
     S.shelfPendingInspect = '';
     exitShelfBookcase({ changingTab: true });
   }
@@ -3526,15 +3526,15 @@ function onShelfPageSizeChange(val) {
   renderShelf();
 }
 function setShelfPage(delta) {
-  const list = getFilteredShelf();
-  const totalPages = S.shelfPageSize > 0 ? Math.max(1, Math.ceil(list.length / S.shelfPageSize)) : 1;
+  const { totalPages } = getShelfPageState();
   const next = Math.max(1, Math.min(totalPages, S.shelfPage + delta));
   if (next === S.shelfPage) return;
   S.shelfPage = next;
   S.shelfSelectedId = null;
   S.shelfEditingId = null;
   renderShelf();
-  document.getElementById('view1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (shelfFolderOpen()) document.getElementById('shelfFolderBody').scrollTop = 0;
+  else document.getElementById('view1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function getFilteredShelf() {
@@ -3561,7 +3561,13 @@ function getFilteredShelf() {
 }
 
 function getShelfPageState() {
-  const list = getFilteredShelf();
+  const books = getFilteredShelf();
+  // Search, management, recent-book lookup and the read-only offline snapshot
+  // need the complete, deduplicated list. Only the home grid folds books away.
+  const home = S.shelfGroups.length && !S.shelfGroupId && S.shelfFilter === 'all' &&
+    !document.getElementById('shelfSearch').value.trim() && !S.shelfMultiMode &&
+    !useBookcaseView() && S.shelfInspectPage === null && typeof savedDevice === 'undefined';
+  const list = home ? shelfHomeItems(books) : books;
   if (S.shelfJumpToSelected && S.shelfSelectedId && S.shelf.length > 0) {
     const idx = list.findIndex(b => b.id === S.shelfSelectedId);
     if (idx >= 0 && S.shelfPageSize > 0) {
@@ -3574,7 +3580,18 @@ function getShelfPageState() {
   if (S.shelfPage < 1) S.shelfPage = 1;
   const start = S.shelfPageSize > 0 ? (S.shelfPage - 1) * S.shelfPageSize : 0;
   const pageItems = S.shelfPageSize > 0 ? list.slice(start, start + S.shelfPageSize) : list;
-  return { list, totalPages, pageItems, start };
+  // Reuse only the cover slots of books folded away on this page.
+  const available = new Set();
+  if (home) {
+    const hasImage = b => b.hasCover && b.coverFile;
+    const originals = books.slice(start, start + (S.shelfPageSize || books.length)).filter(hasImage);
+    const visible = new Set(pageItems.filter(hasImage).map(b => b.id));
+    for (const b of originals) {
+      if (available.size + visible.size >= originals.length) break;
+      if (!visible.has(b.id)) available.add(b.id);
+    }
+  }
+  return { list, totalPages, pageItems, start, available };
 }
 
 function getShelfGridCols() {
@@ -3788,6 +3805,10 @@ window.addEventListener('popstate', event => {
     if (_openModals.has('shelfDetail')) pushShelfDetailHistory();
     return;
   }
+  if (shelfFolderOpen() && !event.state?.shelfFolder) {
+    closeShelfFolder(false, true);
+    return;
+  }
   if (event.state?.bookcase) {
     if (S.authenticated) transitionBookcase(true, true);
   } else if (useBookcaseView()) {
@@ -3798,7 +3819,7 @@ window.addEventListener('popstate', event => {
 
 // Handle Escape before the document-level shelf menu listener closes a second layer.
 window.addEventListener('keydown', e => {
-  if (_openModals.has('shelfDetail') && e.key === 'Tab') {
+  if ((_openModals.has('shelfDetail') || shelfFolderOpen()) && e.key === 'Tab') {
     const menu = document.querySelector('#shelfBookMoreMenu.is-open');
     const layer = menu || document.getElementById(Array.from(_openModals).pop());
     const buttons = Array.from(layer.querySelectorAll('button:enabled, a[href], input:enabled, textarea:enabled'))
@@ -3829,13 +3850,23 @@ window.addEventListener('keydown', e => {
   if (!e.repeat && !dismissBookcaseLayer()) transitionBookcase(false);
 }, true);
 
+function shelfCoverImage(b) {
+  return b.hasCover && b.coverFile
+    ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="" onerror="this.hidden=true">` : '';
+}
+
+function activeShelfGrid() {
+  return document.getElementById(shelfFolderOpen() ? 'shelfFolderGrid' : 'shelfGrid');
+}
+
 function renderShelf() {
+  if (shelfFolderOpen() && !S.shelfGroupId) return closeShelfFolder(true);
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
   setCSelectValue('shelfType', S.shelfFilter);
   updateBookcaseEntry();
-  const { list, totalPages, pageItems } = getShelfPageState();
-  const grid = document.getElementById('shelfGrid');
+  const { list, totalPages, pageItems, available } = getShelfPageState();
+  const grid = activeShelfGrid();
   const bookcase = document.getElementById('shelfBookcase');
   const pager = document.getElementById('shelfPager');
   const q = (document.getElementById('shelfSearch').value || '').trim();
@@ -3844,7 +3875,16 @@ function renderShelf() {
   const displayTotal = (!isFiltered && typeof S.shelfSnapshotTotal === 'number' && S.shelfSnapshotTotal > S.shelf.length)
     ? S.shelfSnapshotTotal
     : S.shelf.length;
-  if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${displayTotal}`;
+  if (shelfFolderOpen()) {
+    const group = S.shelfGroups.find(g => g.id === S.shelfGroupId);
+    document.getElementById('shelfFolderName').textContent = group?.name || '';
+    document.getElementById('shelfFolderCount').textContent = list.length + ' 本';
+    document.getElementById('shelfFolderSelect').hidden = S.shelfMultiMode || !list.length;
+    if (S.shelfSelectedIds.length) {
+      const members = new Set(S.shelf.filter(b => b.groupIds?.includes(S.shelfGroupId)).map(b => b.id));
+      S.shelfSelectedIds = S.shelfSelectedIds.filter(id => members.has(id));
+    }
+  } else if (tabCntEl) tabCntEl.textContent = isFiltered ? `${list.length}/${S.shelf.length}` : `${displayTotal}`;
 
   if (useBookcaseView() && !list.length) return exitShelfBookcase();
   if (useBookcaseView()) {
@@ -3869,7 +3909,8 @@ function renderShelf() {
   if (!S.shelfLoading && S.shelfPendingInspect && S.tab === 1) {
     const target = S.shelfPendingInspect;
     S.shelfPendingInspect = '';
-    if (list.some(b => b.id === target)) {
+    if (S.shelf.some(b => b.id === target)) {
+      if (!list.some(b => b.id === target)) S.shelfInspectPage = S.shelfPage;
       S.shelfSelectedId = target;
       S.shelfJumpToSelected = S.shelfScrollToSelected = true;
       return renderShelf();
@@ -3878,16 +3919,15 @@ function renderShelf() {
   }
   window.suspendBookcase?.();
   if (bookcase) bookcase.style.display = 'none';
-  const returningFromBookcase = grid.style.display === 'none';
+  const restoreGrid = grid.style.display === 'none' || folderClosing;
   grid.style.display = '';
   grid.classList.remove('is-list');
   grid.classList.toggle('is-multi-mode', !!S.shelfMultiMode);
 
-  if (typeof renderShelfGroupBar === 'function') renderShelfGroupBar(pageItems, q);
   if (S.shelfSelectedId && !pageItems.some(b => b.id === S.shelfSelectedId)) {
     closeShelfMezzanine();
   }
-  if (!S.shelf.length) {
+  if (!S.shelf.length && !list.length && !S.shelfGroupId) {
     grid.innerHTML = '<div class="empty" style="grid-column:1/-1">点击右上角「＋」传书，或直接拖入电子书</div>';
     if (pager) pager.style.display = 'none';
     updateShelfBatchBar();
@@ -3916,11 +3956,10 @@ function renderShelf() {
   const selSet = new Set(S.shelfSelectedIds);
 
   const cards = pageItems.map(b => {
+    if (b.group) return shelfFolderCard(b, available);
     const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
     const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
-    const coverHtml = b.hasCover && b.coverFile
-      ? `<img src="/api/shelf/cover?file=${encodeURIComponent(b.coverFile)}" loading="lazy" alt="" onerror="this.hidden=true">`
-      : '';
+    const coverHtml = shelfCoverImage(b);
     const progress = b.finished ? '已读完' : b.progressPct > 0 ? `${Math.min(100, b.progressPct)}%` : '';
     const pills = [];
     if (b.pinned) pills.push('<span class="book-pill is-pin">置顶</span>');
@@ -3942,9 +3981,9 @@ function renderShelf() {
     </button>`;
   }).join('');
 
-  if (returningFromBookcase) {
+  if (restoreGrid) {
     // Compare in an inert template so unchanged covers stay decoded while
-    // the grid fades back in. Shelf data may have changed behind the cabinet.
+    // returning from a folder or the cabinet after background edits.
     const template = document.createElement('template');
     template.innerHTML = cards;
     const next = template.content.children;
@@ -3956,7 +3995,7 @@ function renderShelf() {
     grid.innerHTML = cards;
   }
   updateShelfBatchBar();
-  paintShelfMiniatures(document.getElementById('shelfFolders'));
+  if (grid.querySelector('.folder-book[data-preview]')) paintShelfMiniatures(grid);
   if (!S.shelfMultiMode && S.tab === 1 && S.shelfSelectedId) {
     const book = pageItems.find(b => b.id === S.shelfSelectedId);
     if (book) showShelfDetail(book);
@@ -3982,7 +4021,7 @@ function toggleShelfItemSelection(bookId) {
   const idx = S.shelfSelectedIds.indexOf(bookId);
   if (idx >= 0) S.shelfSelectedIds.splice(idx, 1);
   else S.shelfSelectedIds.push(bookId);
-  const grid = document.getElementById('shelfGrid');
+  const grid = activeShelfGrid();
   if (grid) {
     const selSet = new Set(S.shelfSelectedIds);
     grid.querySelectorAll('.shelf-item').forEach(el => {
@@ -4189,8 +4228,8 @@ function shelfMiniature(book, cls) {
 function paintShelfMiniatures(container) {
   if (!container || container.hidden || !container.children.length) return;
   const images = new Map();
-  for (const img of document.querySelectorAll('#shelfGrid .book-cover img')) {
-    images.set(img.closest('.shelf-item').dataset.bookId, img);
+  for (const img of activeShelfGrid().querySelectorAll('.book-cover img, .folder-book img')) {
+    images.set(img.parentElement.dataset.coverId || img.closest('.shelf-item').dataset.bookId, img);
   }
   for (const target of container.querySelectorAll('[data-preview]')) {
     const image = images.get(target.dataset.preview);
@@ -4206,42 +4245,83 @@ function paintShelfMiniatures(container) {
   }
 }
 
-// Finish folder transitions before a new selection or a viewport change.
-const shelfMotion = new Set();
-function finishShelfMotion() {
-  for (const stop of shelfMotion) stop();
-}
-navReducedMotion.addEventListener?.('change', finishShelfMotion);
-window.addEventListener('resize', finishShelfMotion);
-
-function shelfAnimate(el, frames, duration) {
-  const animation = el.animate(frames, {duration, easing:'cubic-bezier(.22,.74,.22,1)'});
-  const stop = () => {
-    animation.onfinish = null;
-    animation.cancel();
-    shelfMotion.delete(stop);
-  };
-  animation.onfinish = stop;
-  shelfMotion.add(stop);
+function shelfFolderOpen() {
+  return _openModals.has('shelfFolderModal');
 }
 
-function animateShelfFolder(folderRect, returning) {
-  if (!folderRect?.width || navReducedMotion.matches || document.hidden || !Element.prototype.animate) return;
-  const header = document.getElementById(returning ? 'shelfFolders' : 'shelfFolderBack');
-  const grid = document.getElementById('shelfGrid');
-  const x = folderRect.left + folderRect.width / 2;
-  const sign = returning ? -1 : 1;
-  const rest = { opacity:1, transform:'translate(0,0) scale(1)' };
-  shelfAnimate(header, [{ opacity:0, transform:`translateY(${sign * 8}px) scale(.98)` }, rest], 200);
-  // Only animate the first two rows, even in the unpaginated library.
-  const cards = Array.from(grid.children).slice(0, getShelfGridCols() * 2);
-  const boxes = cards.map(el => el.getBoundingClientRect());
-  cards.forEach((el, i) => {
-    const rect = boxes[i];
-    const dx = (x - rect.left - rect.width / 2) * .12 * sign;
-    const dy = returning ? 14 : -24;
-    shelfAnimate(el, [{ opacity:0, transform:`translate(${dx}px,${dy}px) scale(.92)` }, rest], 220 + i * 9);
-  });
+// Keep the home grid mounted. Share the controls, including page size and
+// multi-select, so edits in a folder use the same actions as the main shelf.
+const folderModal = document.getElementById('shelfFolderModal');
+const folderBody = document.getElementById('shelfFolderBody');
+const folderCard = folderModal.querySelector('.modal-card');
+let folderAnchor = null;
+let folderClosing = false;
+function positionShelfFolder() {
+  const from = folderAnchor.getBoundingClientRect();
+  const to = folderCard.getBoundingClientRect();
+  const x = from.left + from.width / 2 - to.left - to.width / 2;
+  const y = from.top + from.height / 2 - to.top - to.height / 2;
+  const scale = Math.min(.55, from.width / to.width);
+  folderCard.style.setProperty('--fold', `translate(${x}px,${y}px) scale(${scale})`);
+}
+
+function openShelfFolder(anchor) {
+  if (shelfFolderOpen()) return;
+  closePopovers();
+  folderAnchor = anchor.querySelector('.folder-pocket');
+  const slot = document.getElementById('shelfFilterSlot');
+  slot.style.height = slot.offsetHeight + 'px';
+  folderBody.prepend(slot.firstElementChild, document.getElementById('shelfBatchBar'));
+  const pagerSlot = document.getElementById('shelfPagerSlot');
+  pagerSlot.style.height = pagerSlot.offsetHeight + 'px';
+  folderBody.append(document.getElementById('shelfPager'));
+  openModal('shelfFolderModal');
+  setShelfGroupFilter(anchor.dataset.groupId);
+  folderBody.scrollTop = 0;
+  positionShelfFolder();
+  folderModal.classList.add('fold-ready');
+  // Commit the collapsed pose before openModal adds is-open on the next frame.
+  folderCard.getBoundingClientRect();
+  document.getElementById('shelfFolderBack').focus({preventScroll:true});
+  try { history.pushState({shelfFolder:true}, ''); } catch {}
+}
+
+function closeShelfFolder(immediate = false, fromHistory = false) {
+  if (!shelfFolderOpen() || folderClosing) return;
+  folderClosing = true;
+  closePopovers();
+  const id = S.shelfGroupId;
+  if (!fromHistory && history.state?.shelfFolder) history.back();
+  function finish() {
+    clearTimeout(timer);
+    folderCard.removeEventListener('transitionend', ended);
+    closeModal('shelfFolderModal');
+    folderModal.classList.remove('fold-ready','is-visible','is-closing');
+    const slot = document.getElementById('shelfFilterSlot');
+    slot.append(folderBody.querySelector('.shelf-filter-bar'));
+    slot.style.height = '';
+    slot.after(document.getElementById('shelfBatchBar'));
+    const pagerSlot = document.getElementById('shelfPagerSlot');
+    pagerSlot.append(document.getElementById('shelfPager'));
+    pagerSlot.style.height = '';
+    document.getElementById('shelfFolderGrid').replaceChildren();
+    folderAnchor = null;
+    S.shelfMultiMode = false;
+    S.shelfSelectedIds = [];
+    document.getElementById('shelfMoreMultiLbl').textContent = '多选管理';
+    setShelfGroupFilter('');
+    folderClosing = false;
+    const target = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === id);
+    target?.focus({preventScroll:true});
+  }
+  const ended = e => { if (e.target === folderCard && e.propertyName === 'transform') finish(); };
+  let timer;
+  if (immediate || navReducedMotion.matches || document.hidden || !folderModal.classList.contains('is-open')) return finish();
+  if (!folderCard.getAnimations?.().length) positionShelfFolder();
+  folderModal.classList.add('is-closing');
+  folderCard.addEventListener('transitionend', ended);
+  timer = setTimeout(finish, 280);
+  folderModal.classList.remove('is-open');
 }
 
 function toggleShelfBook(bookId, ev) {
@@ -4257,7 +4337,7 @@ function toggleShelfBook(bookId, ev) {
 }
 
 function selectedShelfCard() {
-  return Array.from(document.querySelectorAll('#shelfGrid .shelf-item'))
+  return Array.from(activeShelfGrid().querySelectorAll('.shelf-item'))
     .find(card => card.dataset.bookId === S.shelfSelectedId);
 }
 
@@ -4272,7 +4352,6 @@ function showShelfDetail(book) {
   const body = document.getElementById('shelfDetailBody');
   const opening = !_openModals.has('shelfDetail');
   if (!opening && S.shelfEditingId && body.querySelector('#renameInput')) return;
-  finishShelfMotion();
   body.innerHTML = `<div id="shelfMezz">${buildShelfMezzHtml(book)}</div>`;
   paintShelfMiniatures(body);
   if (!opening) return;
@@ -4299,7 +4378,12 @@ function closeShelfMezzanine() {
   card?.classList.remove('is-selected');
   if (!_openModals.has('shelfDetail')) return;
   closeModal('shelfDetail');
-  if (!_openModals.size) card?.focus({preventScroll:true});
+  if (!_openModals.size || shelfFolderOpen()) card?.focus({preventScroll:true});
+  if (S.shelfInspectPage !== null) {
+    S.shelfPage = S.shelfInspectPage;
+    S.shelfInspectPage = null;
+    renderShelf();
+  }
   if (history.state?.shelfDetail && !shelfHistoryClosing) {
     shelfHistoryClosing = true;
     history.back();
@@ -7247,7 +7331,10 @@ window.addEventListener('keydown', (e) => {
     closePopovers();
     return;
   }
-  if (S.tab === 1 && S.shelfMode === 'books' && S.shelfGroupId && !_openModals.size && !S.shelfMultiMode) setShelfGroupFilter('');
+  if (Array.from(_openModals).pop() === 'shelfFolderModal') {
+    if (S.shelfMultiMode) toggleShelfMultiMode(true);
+    else closeShelfFolder();
+  } else if (S.tab === 1 && S.shelfMode === 'books' && S.shelfGroupId && !_openModals.size && !S.shelfMultiMode) setShelfGroupFilter('');
 });
 
 /* Visibility-aware Polling (Battery Saver) */

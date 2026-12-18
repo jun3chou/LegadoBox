@@ -576,6 +576,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
 
           <div id="shelfBooksPane">
+          <div id="shelfFilterSlot">
           <div class="filter-bar shelf-filter-bar">
             <div class="clearable-wrap shelf-search-wrap" id="shelfSearchWrap">
               <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
@@ -592,12 +593,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="csel-menu" id="shelfTypeMenu"></div>
             </div>
           </div>
-          <div id="shelfFolders" aria-label="书架分组" role="group" hidden></div>
-          <button type="button" id="shelfFolderBack" onclick="setShelfGroupFilter('')" hidden>
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg>
-            <span>全部书籍</span><strong></strong>
-          </button>
-
+          </div>
           <div class="shelf-batch-bar" id="shelfBatchBar" style="display:none">
             <div class="shelf-batch-info">
               <span class="shelf-batch-cnt" id="shelfBatchCount">已选 0 本</span>
@@ -635,6 +631,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
           <div class="shelf-grid" id="shelfGrid"></div>
           <div class="bookcase-stage" id="shelfBookcase" tabindex="-1" role="region" aria-label="拟物书柜" style="display:none"></div>
+          <div id="shelfPagerSlot">
           <div class="pager" id="shelfPager" style="display:none">
             <div class="csel is-sm align-left drop-up" id="shelfPageSize">
               <button type="button" class="csel-btn" id="shelfPageSizeBtn" title="每页显示本数" onclick="toggleCSelect('shelfPageSize', event)">
@@ -655,6 +652,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
           </div>
 
+          </div>
           <div id="shelfNotesPane" style="display:none">
             <div class="filter-bar notes-filter-bar">
               <div class="seg seg-3" id="notesKindSeg">
@@ -2009,6 +2007,22 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="btn" id="bsDetailAddBtn" type="button" onclick="submitBookDetailAdd()">加入书架</button>
     </div>
   </div>
+</div>
+
+<div class="modal-backdrop" id="shelfFolderModal" onclick="if(event.target===this)closeShelfFolder()">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelfFolderName">
+    <header class="folder-head">
+      <strong id="shelfFolderName"></strong>
+      <span id="shelfFolderCount"></span>
+      <button type="button" id="shelfFolderSelect" class="btn btn-soft btn-xs" onclick="toggleShelfMultiMode()">多选</button>
+      <button type="button" id="shelfFolderBack" class="mini-btn" aria-label="收起文件夹" onclick="closeShelfFolder()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </header>
+    <div id="shelfFolderBody">
+      <div class="shelf-grid" id="shelfFolderGrid"></div>
+    </div>
+  </section>
 </div>
 
 <!-- Book detail stays outside the scrollable grid and below management dialogs. -->
