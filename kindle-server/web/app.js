@@ -756,6 +756,7 @@ function transitionTab(oldV, newV, direction) {
 function switchTab(idx) {
   if (idx < 0 || idx >= TAB_KEYS.length) return;
   if (idx === S.tab) return playNavIcon(idx);
+  cancelPendingMedal();
   subPaneMotion?.cancel();
   if (S.tab === 3 && S.mgmtTab === 'files') {
     if (typeof saveFilesViewMemory === 'function') saveFilesViewMemory();
@@ -2098,6 +2099,7 @@ function getMenuCurrentDeviceName(d) {
 
 /* Auth Gate & Security Settings */
 function showAuthGate(deviceName) {
+  cancelPendingMedal();
   resetTabReads();
   S.shelfPendingInspect = '';
   exitShelfBookcase();
@@ -8111,7 +8113,77 @@ setCSelectOptions('srcPageSize', [
 
 initPinInputs();
 
+// WebView can drop click before the banner's 30px swipe threshold. Only
+// replace the compatibility click for a short, horizontal single touch.
+(function initMedalTouch() {
+  const button = document.getElementById('openMedalsBtn');
+  const swipeDistance = 30;
+  let start;
+  const reset = () => { start = null; };
+  button.addEventListener('touchstart', e => {
+    start = e.touches.length === 1 && !button.disabled
+      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, time: e.timeStamp } : null;
+  }, { passive: true });
+  button.addEventListener('pointercancel', reset);
+  button.addEventListener('touchcancel', reset);
+  button.addEventListener('touchmove', e => {
+    if (!start) return;
+    const dx = Math.abs(e.touches[0].clientX - start.x);
+    const dy = Math.abs(e.touches[0].clientY - start.y);
+    if (e.touches.length !== 1 || dx >= swipeDistance || (dy > 8 && dy >= dx)) reset();
+  }, { passive: true });
+  button.addEventListener('touchend', e => {
+    const from = start;
+    reset();
+    if (!from || e.touches.length || e.defaultPrevented || e.timeStamp - from.time > 500) return;
+    const dx = Math.abs(e.changedTouches[0].clientX - from.x);
+    const dy = Math.abs(e.changedTouches[0].clientY - from.y);
+    if (dx <= 8 || dx >= swipeDistance || dx <= dy || S.tab !== 0 || document.hidden) return;
+    // Chromium marks touchend non-cancelable once it has dropped click.
+    if (e.cancelable) e.preventDefault();
+    button.click();
+  }, { passive: false });
+})();
+
+let pendingMedalEntry = null;
+function cancelPendingMedal() {
+  pendingMedalEntry?.removeAttribute('aria-busy');
+  pendingMedalEntry = null;
+}
+
+// The initial snapshot can be interactive before auth returns. Replay only
+// the latest intent through the normal launcher, once its card is ready.
 async function bootstrapApp() {
+  const entries = ['openMedalsBtn', 'medalShortcut'].map(id => document.getElementById(id));
+  function remember(e) {
+    if (S.authenticated || S.tab !== 0 || document.hidden) return;
+    cancelPendingMedal();
+    pendingMedalEntry = e.currentTarget;
+    pendingMedalEntry.setAttribute('aria-busy', 'true');
+  }
+  entries.forEach(entry => entry.addEventListener('click', remember));
+  document.addEventListener('pointerdown', cancelPendingMedal, true);
+  document.addEventListener('keydown', cancelPendingMedal, true);
+  document.addEventListener('visibilitychange', cancelPendingMedal);
+  window.addEventListener('pagehide', cancelPendingMedal);
+  let entry;
+  try {
+    const verified = await authenticateAndStart();
+    if (!verified || !pendingMedalEntry) return;
+    if (!S.readingStats?.ok) await _statsReqLock;
+    entry = pendingMedalEntry;
+  } finally {
+    entries.forEach(el => el.removeEventListener('click', remember));
+    document.removeEventListener('pointerdown', cancelPendingMedal, true);
+    document.removeEventListener('keydown', cancelPendingMedal, true);
+    document.removeEventListener('visibilitychange', cancelPendingMedal);
+    window.removeEventListener('pagehide', cancelPendingMedal);
+    cancelPendingMedal();
+  }
+  if (entry && S.authenticated && S.tab === 0 && !document.hidden) entry.click();
+}
+
+async function authenticateAndStart() {
   const params = new URLSearchParams(location.search || '');
   const pairCode = (params.get('pair') || '').trim();
   const handoffTicket = (params.get('ticket') || '').trim();
@@ -8124,6 +8196,7 @@ async function bootstrapApp() {
   }
 
   let authErrHint = '';
+  let verified = false;
   const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
   const abortTimer = ctrl ? setTimeout(() => ctrl.abort(), 10000) : null;
   try {
@@ -8148,7 +8221,7 @@ async function bootstrapApp() {
         refreshStatus();
         startPolling();
         toast('已绑定此设备，后续免输验证码', 'ok');
-        return;
+        return true;
       }
       authErrHint = pd.error || '绑定码已失效，请输入 4 位验证码';
     } else if (handoffTicket) {
@@ -8169,7 +8242,7 @@ async function bootstrapApp() {
         applyInitialTab();
         refreshStatus();
         startPolling();
-        return;
+        return true;
       }
       authErrHint = td.error || '跳转票据已失效，请输入 4 位验证码';
     }
@@ -8183,6 +8256,7 @@ async function bootstrapApp() {
     if (d.ok && d.deviceId) _pageDeviceId = d.deviceId;
     S.requirePin = !!d.requirePin;
     S.authenticated = !!d.authenticated;
+    verified = r.ok && d.ok && S.authenticated;
     if (S.requirePin && !S.authenticated) {
       showAuthGate(d.deviceName || '');
       if (authErrHint) {
@@ -8199,6 +8273,7 @@ async function bootstrapApp() {
   applyInitialTab();
   refreshStatus();
   startPolling();
+  return verified;
 }
 syncInitialTabVisual();
 bootstrapApp();
