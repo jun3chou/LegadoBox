@@ -5701,12 +5701,21 @@ function turntable(surface) {
   function queue() {
     if (!frame && model && !document.hidden && !disposed) {
       lastTime = performance.now() - 16;
-      frame = requestAnimationFrame(tick);
+      // Give openModal a paint before compiling shaders. Keep all pending
+      // work under the same cancellable frame handle as normal animation.
+      frame = renderer ? requestAnimationFrame(tick) : requestAnimationFrame(() => {
+        frame = requestAnimationFrame(tick);
+      });
     }
   }
   function tick(now) {
     frame = 0;
     if (!model || disposed || document.hidden) return;
+    if (!renderer) {
+      renderer = new StudioRenderer(surface, queue);
+      queue();
+      return;
+    }
     // Cap idle relief playback at about 30 fps. Dragging and flipping
     // still use the display cadence, without lowering the texture resolution.
     if (start != null && !vx && !vy && yaw === tx && pitch === ty && now - lastTime < 32) {
@@ -5746,7 +5755,9 @@ function turntable(surface) {
       };
     } else start = null;
     const size = Math.max(840, Math.min(1600, Math.round(surface.clientWidth * Math.max(2, devicePixelRatio))));
-    renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation, frontOnly: locked });
+    // Prepare the reverse on the first turn, not on every direct banner open.
+    const frontOnly = locked || (!moving && !facingBack());
+    renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation, frontOnly });
     const face = facingBack() ? '背面' : '正面';
     if (surface.dataset.face !== face) {
       surface.dataset.face = face;
@@ -5851,7 +5862,6 @@ function turntable(surface) {
       sign = -1;
       drag = null;
       vx = vy = 0;
-      if (!renderer) renderer = new StudioRenderer(surface, queue);
       start = null;
       queue();
     },
@@ -5872,23 +5882,6 @@ function turntable(surface) {
   };
 }
 
-let cssReady;
-function ensureMedalStyles() {
-  if (!cssReady)
-    cssReady = new Promise((resolve, reject) => {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = '/assets/reading-medals.css';
-      link.onload = resolve;
-      link.onerror = () => {
-        link.remove();
-        cssReady = null;
-        reject(Error('勋章样式未加载'));
-      };
-      document.head.append(link);
-    });
-  return cssReady;
-}
 const medalIcon = (path) =>
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
   path +
@@ -6042,8 +6035,10 @@ function medalTemplate() {
    </div>
  </div></div></section>`;
 }
+let closingMedals;
 export async function openMedals(launcher, target) {
-  await ensureMedalStyles();
+  // A tap can reach the banner while the previous, inert sheet is sliding out.
+  if (closingMedals) await closingMedals;
   if (!S.authenticated || S.tab !== 0 || document.getElementById('medalModal')) return;
   const host = document.createElement('div');
   host.id = 'medalModal';
@@ -6382,7 +6377,9 @@ export async function openMedals(launcher, target) {
     // Keep the canvas intact until the closing transition has finished.
     if (!document.hidden && !reduced.matches && S.authenticated) {
       const animations = host.querySelector('.md-card').getAnimations?.() || [];
-      await Promise.allSettled(animations.map((a) => a.finished));
+      closingMedals = Promise.allSettled(animations.map((a) => a.finished));
+      await closingMedals;
+      closingMedals = null;
     }
     viewer.dispose();
     host.remove();

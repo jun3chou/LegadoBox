@@ -517,6 +517,42 @@ test('书籍和笔记等高，横向切换可中断，减少动态效果时直�
   assert.equal(await page.locator('#notesExportBtn').getAttribute('href'), null);
 });
 
+test('全部、笔记、划线的选中底色和列表跟随切换，连续点击可中断', async t => {
+  const {page, tab, state} = await openBox(t);
+  await tab(1);
+  await page.locator('#shelfModeSeg button').last().tap();
+  await page.waitForFunction(() => S.notesHub);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  const seg = page.locator('#notesKindSeg');
+  const views = await seg.evaluate(el => {
+    const list = document.getElementById('notesHubList');
+    const buttons = el.querySelectorAll('button');
+    const marker = () => getComputedStyle(el, '::before');
+    const size = parseFloat(marker().width);
+    return [1,2,0,2].map(i => {
+      buttons[i].click();
+      const active = el.querySelector('[aria-pressed=true]');
+      const motions = list.getAnimations();
+      const effect = motions[0].effect;
+      return [active === buttons[i], Math.abs(size - active.getBoundingClientRect().width) < 1,
+        marker().transitionProperty, motions.length, effect.getKeyframes()[0].transform];
+    });
+  });
+  for (const [i, row] of views.entries()) {
+    assert.deepEqual(row, [true,true,'transform',1,i === 2 ? 'translateX(-8px)' : 'translateX(8px)']);
+  }
+  await seg.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
+  assert.ok(await seg.evaluate(el => {
+    const x = new DOMMatrix(getComputedStyle(el, '::before').transform).m41;
+    return Math.abs(x - el.querySelector('[aria-pressed=true]').offsetLeft) < 1;
+  }));
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await seg.locator('button').first().tap();
+  assert.equal(await seg.evaluate(el => el.getAnimations({subtree:true}).length), 0);
+  assert.equal(await page.locator('#notesHubList').evaluate(el => el.getAnimations().length), 0);
+  assert.equal(state.calls.filter(p => p === '/api/annotations').length, 1);
+});
+
 test('笔记按书籍、类型和正文组合筛选，保留分页、导出与回书架定位', async t => {
   const {page, tab} = await openBox(t);
   const books = [

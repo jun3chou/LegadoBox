@@ -541,7 +541,7 @@ html[data-theme='dark'] #medalModal .md-card {
   }
   #medalModal.is-open .md-card {
     transform: none;
-    transition: transform 410ms cubic-bezier(.19, .92, .26, 1.075);
+    transition: transform 310ms cubic-bezier(.22, .75, .25, 1);
   }
   #medalModal:not(.is-open) {
     transition-duration: 220ms;

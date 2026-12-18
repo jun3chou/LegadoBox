@@ -212,6 +212,60 @@ run('existing stats refresh updates awards and handles an empty ledger', async (
   assert.match(await p.innerText('#mdInfo'), /2025.12.31/);
 });
 
+run('first tap, slight drift after a swipe, and reopening a closing medal sheet', async t => {
+  const p = await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  t.after(() => p.close());
+  p.setDefaultTimeout(5000);
+  const requests = [];
+  p.on('request', r => requests.push(new URL(r.url()).pathname));
+  await p.goto(base);
+  await p.waitForFunction(() => S.readingStats?.ok && !_statsReqLock);
+  await p.evaluate(() => {
+    window.contextStarts = [];
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+      if (type === 'webgl2' && this.closest('#mdSurface')) {
+        window.contextStarts.push(!!this.closest('#medalModal.is-open'));
+      }
+      return get.call(this, type, ...args);
+    };
+  });
+  const stats = () => requests.filter(path => path === '/api/reading-stats').length;
+  const before = stats();
+  const button = p.locator('#openMedalsBtn');
+  const cdp = await p.context().newCDPSession(p);
+  const touch = async dx => {
+    const box = await button.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + 24;
+    const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', {type,touchPoints});
+    await send('touchStart', [{x,y}]);
+    await send('touchMove', [{x:x+dx,y}]);
+    await send('touchEnd', []);
+  };
+  assert(!requests.some(path => path.includes('reading-medals')));
+  await touch(11);
+  await p.waitForSelector('#mdSurface[data-face]');
+  assert.deepEqual(await p.evaluate(() => window.contextStarts), [true]);
+  await p.click(act('close'));
+  await p.waitForSelector('#medalModal', {state:'detached'});
+  const family = () => p.getAttribute('#medalBanner', 'data-medal-family');
+  const old = await family();
+  await touch(-80);
+  assert.notEqual(await family(), old);
+  assert.equal(await p.locator('#medalModal').count(), 0);
+  await touch(-11);
+  await p.waitForSelector('#medalModal.is-open');
+  assert.equal(await p.getAttribute('#medalModal', 'data-medal-family'), await family());
+  await p.locator('#medalModal .md-card').evaluate(async el => {
+    await Promise.all(el.getAnimations().map(a => a.finished));
+    el.querySelector('[data-action=close]').click();
+    document.getElementById('openMedalsBtn').click();
+  });
+  await p.waitForSelector('#medalModal.is-open');
+  assert.equal(await p.locator('#medalModal').count(), 1);
+  assert.equal(stats(), before);
+});
+
 run('sheet and page transitions, rapid return and reduced motion', async (t) => {
   const p = await setup(t);
   const card = p.locator('#medalModal .md-card');

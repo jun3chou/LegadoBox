@@ -49,11 +49,27 @@ async function loadAllNotesHub(force) {
   }
 }
 
+let notesKindMotion;
+navReducedMotion.addEventListener?.('change', () => notesKindMotion?.cancel());
+
 function setNotesKindFilter(kind, idx) {
+  const seg = document.getElementById('notesKindSeg');
+  const buttons = [...seg.querySelectorAll('button')];
+  const previous = buttons.findIndex(b => b.getAttribute('aria-pressed') === 'true');
+  if (previous === idx) return;
+  notesKindMotion?.cancel();
+  seg.style.setProperty('--kind-index', idx);
   S.notesKind = kind || 'all';
   S.notesPage = 1;
-  document.querySelectorAll('#notesKindSeg button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === idx)));
+  buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === idx)));
   renderNotesHub();
+  const list = document.getElementById('notesHubList');
+  if (!navReducedMotion.matches && !document.hidden && list.animate) {
+    notesKindMotion = list.animate([
+      { transform: 'translateX(' + (idx > previous ? 8 : -8) + 'px)', opacity: .45 },
+      { transform: 'translateX(0)', opacity: 1 }
+    ], { duration: 200, easing: 'cubic-bezier(.22,.75,.25,1)' });
+  }
 }
 
 function onNotesSearchInput() {

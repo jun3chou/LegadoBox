@@ -946,7 +946,7 @@
   }
   #openMedalsBtn:focus-visible { outline-offset: -3px; }
   #openMedalsBtn[aria-busy] { opacity: .65; }
-  #mbContent { display: flex; align-items: center; flex: 1; gap: 13px; min-width: 0; }
+  #mbContent { pointer-events: none; display: flex; align-items: center; flex: 1; gap: 13px; min-width: 0; }
   #mbDots { position: absolute; bottom: 0; right: 5px; display: flex; }
   #mbDots[hidden], .weekly-track[hidden] { display: none; }
   #mbDots button {
@@ -2571,13 +2571,29 @@
   #notesBookMenu { width: min(76vw, 280px); }
   #notesBook:not(.is-open) .csel-menu { visibility: hidden; }
   #notesBookMenu .csel-opt-t { white-space: normal; overflow-wrap: anywhere; }
-  #notesKindSeg { display: flex; gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+  .notes-kind-bar { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+  #notesKindSeg {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
+    width: max-content; max-width: 100%; position: relative; isolation: isolate;
+  }
+  #notesKindSeg::before, #notesKindSeg button::before {
+    content: ''; position: absolute; inset: 0; border-radius: 16px; pointer-events: none;
+  }
+  #notesKindSeg::before {
+    grid-area: 1 / 1 / 2 / 2; z-index: -1; background: var(--ink);
+    transform: translateX(calc(var(--kind-index, 0) * (100% + 6px)));
+  }
+  #notesKindSeg button::before { z-index: -2; background: var(--surface); }
   #notesKindSeg button {
-    display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0;
-    height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: var(--surface);
+    position: relative; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0;
+    height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: transparent;
     font-size: 13px; font-weight: 550; color: var(--muted); white-space: nowrap; cursor: pointer;
   }
-  #notesKindSeg button[aria-pressed="true"] { background: var(--ink); color: var(--card); }
+  #notesKindSeg button[aria-pressed="true"] { color: var(--card); }
+  @media (prefers-reduced-motion: no-preference) {
+    #notesKindSeg::before { transition: transform 210ms cubic-bezier(.22,.75,.25,1); }
+    #notesKindSeg button { transition: color 150ms ease; }
+  }
   #notesKindSeg span { font-variant-numeric: tabular-nums; font-size: 12px; opacity: .85; overflow: hidden; text-overflow: ellipsis; }
   @media (max-width: 360px) {
     #notesKindSeg button { padding-inline: 8px; }

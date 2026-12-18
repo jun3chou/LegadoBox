@@ -656,10 +656,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 <div class="csel-menu" id="notesBookMenu"></div>
               </div>
             </div>
-            <div id="notesKindSeg" role="group" aria-label="标注类型">
-              <button type="button" aria-pressed="true" onclick="setNotesKindFilter('all', 0)">全部<span id="notesAllCnt">0</span></button>
-              <button type="button" aria-pressed="false" onclick="setNotesKindFilter('note', 1)">笔记<span id="notesOnlyCnt">0</span></button>
-              <button type="button" aria-pressed="false" onclick="setNotesKindFilter('highlight', 2)">划线<span id="hlOnlyCnt">0</span></button>
+            <div class="notes-kind-bar">
+              <div id="notesKindSeg" role="group" aria-label="标注类型">
+                <button type="button" aria-pressed="true" onclick="setNotesKindFilter('all', 0)">全部<span id="notesAllCnt">0</span></button>
+                <button type="button" aria-pressed="false" onclick="setNotesKindFilter('note', 1)">笔记<span id="notesOnlyCnt">0</span></button>
+                <button type="button" aria-pressed="false" onclick="setNotesKindFilter('highlight', 2)">划线<span id="hlOnlyCnt">0</span></button>
+              </div>
             </div>
             <div class="notes-hub-list" id="notesHubList"></div>
             <div class="pager" id="notesPager" style="display:none">
@@ -3885,6 +3887,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         select(active + step, step);
       }
     }, {passive:false});
+    // Let the browser decide whether a small drift is still a tap.
+    const swipeDistance = 30;
     let drag, suppressTap = false;
     button.onpointerdown = e => {
       if (!e.isPrimary || e.button !== 0 || button.disabled) return;
@@ -3896,7 +3900,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       if (drag?.id !== e.pointerId) return;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy)) return;
-      suppressTap = true;
+      if (Math.abs(dx) >= swipeDistance) suppressTap = true;
       if (!reduced.matches) content.style.transform = 'translateX(' + Math.max(-36, Math.min(36, dx * .32)) + 'px)';
     };
     button.onpointerup = button.onpointercancel = button.onlostpointercapture = e => {
@@ -3904,9 +3908,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       drag = null;
       content.style.transform = '';
-      if (e.type !== 'pointerup' || Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+      if (e.type !== 'pointerup' || Math.abs(dy) >= swipeDistance) suppressTap = true;
+      if (e.type !== 'pointerup' || Math.abs(dx) < swipeDistance || Math.abs(dx) < Math.abs(dy) * 1.25) return;
       suppressTap = true;
-      if (Math.abs(dx) < 30 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
       const step = dx < 0 ? 1 : -1;
       select(active + step, step);
     };
@@ -3923,13 +3927,30 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     }).observe(status, {attributes:true, attributeFilter:['class']});
     update();
 
+    let cssReady;
+    function ensureMedalStyles() {
+      if (!cssReady)
+        cssReady = new Promise((resolve, reject) => {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = '/assets/reading-medals.css';
+          link.onload = resolve;
+          link.onerror = () => {
+            link.remove();
+            cssReady = null;
+            reject(Error('勋章样式未加载'));
+          };
+          document.head.append(link);
+        });
+      return cssReady;
+    }
     async function openReadingMedals(target) {
       const entry = launcher.entry;
       if (!S.authenticated || entry.disabled) return;
       entry.disabled = true;
       entry.setAttribute('aria-busy', 'true');
       try {
-        const medals = await import('/assets/reading-medals.js');
+        const [medals] = await Promise.all([import('/assets/reading-medals.js'), ensureMedalStyles()]);
         if (S.authenticated && S.tab === 0) await medals.openMedals(launcher, target);
       } catch (error) {
         console.error(error);
