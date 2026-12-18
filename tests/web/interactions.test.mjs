@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
 import { after, before, test } from 'node:test';
 import { chromium } from 'playwright';
 
@@ -210,34 +211,44 @@ test('收件箱未响应时书架可用，折返不重复请求，失败后只�
 
 test('收件箱先到可见，强制刷新覆盖旧书架请求，状态变更使书架缓存失效', async t => {
   const { page, tab } = await openBox(t);
-  const replies = [];
-  await page.route('**/api/shelf', route => { replies.push(route); });
+  // The request event can precede the route callback. Wait for the actual
+  // intercepted route before fulfilling it, including on a slow runner.
+  const routes = new EventEmitter();
+  await page.route('**/api/shelf', route => { routes.emit('shelf', route); });
+  async function interceptShelf(trigger) {
+    const next = once(routes, 'shelf', { signal: AbortSignal.timeout(8000) });
+    const [[route]] = await Promise.all([next, trigger()]);
+    return route;
+  }
   await page.route('**/api/books?target=legado', route =>
     route.fulfill({json:{ok:true,items:[{name:'先到.epub',size:42}]}}));
-  await tab(1);
+  const initial = await interceptShelf(() => tab(1));
   await page.locator('#inboxCard').waitFor();
   assert.ok(await page.evaluate(() => S.shelfLoading));
   const respond = (route, name) => route.fulfill({json:{ok:true,items:[{id:'b',name}]}});
-  await page.evaluate(() => { window.oldRead = shelfData.pending; window.newRead = loadBooks(); });
+  const refresh = await interceptShelf(() => page.evaluate(() => {
+    window.oldRead = shelfData.pending;
+    window.newRead = loadBooks();
+  }));
   await page.waitForFunction(() => !inboxData.pending);
-  await respond(replies[1], '新书');
+  await respond(refresh, '新书');
   assert.ok(await page.evaluate(() => window.newRead));
-  await respond(replies[0], '旧书');
+  await respond(initial, '旧书');
   assert.equal(await page.evaluate(() => window.oldRead), false);
   assert.equal(await page.locator('#shelfGrid .book-title').innerText(), '新书');
   await tab(0);
   await page.evaluate(() => applyStatusData({...S.status, shelfCount: S.status.shelfCount + 1}, false));
-  await Promise.all([page.waitForRequest('**/api/shelf'), tab(1)]);
-  await respond(replies[2], '同步后');
+  const sync = await interceptShelf(() => tab(1));
+  await respond(sync, '同步后');
   await page.waitForFunction(() => !S.shelfLoading);
   assert.equal(await page.locator('#shelfGrid .book-title').innerText(), '同步后');
 
-  await Promise.all([page.waitForRequest('**/api/shelf'), page.evaluate(() => {
+  const beforeEdit = await interceptShelf(() => page.evaluate(() => {
     window.beforeEdit = loadBooks();
     apply040ShelfPayload({items:[{id:'b',name:'编辑后'}], groups:[]});
     renderShelf();
-  })]);
-  await respond(replies[3], '旧内容');
+  }));
+  await respond(beforeEdit, '旧内容');
   assert.equal(await page.evaluate(() => window.beforeEdit), false);
   assert.equal(await page.locator('#shelfGrid .book-title').innerText(), '编辑后');
 });
