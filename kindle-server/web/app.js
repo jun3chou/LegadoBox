@@ -93,8 +93,7 @@ const S = {
   shelfJumpToSelected: false,
   shelfScrollToSelected: false,
   shelfPendingInspect: '',
-  shelfLoading: false,
-  shelfRequest: 0,
+  get shelfLoading() { return !!shelfData.pending; },
   shelfSelectedId: null,
   shelfCoverTargetId: null,
   shelfEditingId: null,
@@ -561,13 +560,33 @@ function persistTab(idx) {
     history.replaceState(null, '', targetHash);
   }
 }
-function loadTabData(idx) {
+// Only navigation reuses successful live reads. A snapshot never starts the clock.
+const TAB_FRESH_MS = 30000;
+const TAB_MOTION_MS = 290;
+const shelfData = {}, inboxData = {};
+let statsFreshUntil = 0;
+
+// A stalled connection must not keep subsequent visits tied to the same read.
+function fetchTabData(url) {
+  return fetch(url, { cache: 'no-store', signal: window.AbortSignal?.timeout?.(30000) });
+}
+
+function resetTabReads() {
+  statsFreshUntil = 0;
+  _statsReqLock = null;
+  for (const section of [shelfData, inboxData]) {
+    section.pending = null;
+    section.until = 0;
+  }
+}
+
+function loadTabData(idx, reuse = false) {
   if (!S.authenticated) return;
-  if (idx === 0) {
+  if (idx === 0 && (!reuse || Date.now() >= statsFreshUntil)) {
     loadReadingStats(false);
   }
   if (idx === 1) {
-    loadBooks();
+    loadBooks({ reuse });
     if (S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') loadAllNotesHub(false);
   }
   if (idx === 2) {
@@ -718,9 +737,9 @@ function transitionTab(oldV, newV, direction) {
 
   oldV.classList.add('is-leaving');
   oldV.inert = true;
-  const options = { duration: 220, easing: 'cubic-bezier(.22,.75,.26,1)' };
+  const options = { duration: TAB_MOTION_MS, easing: 'cubic-bezier(.32,.12,.26,1)' };
   const centered = { transform: 'translateX(0)', opacity: 1 };
-  const offset = sign => ({ transform: 'translateX(' + sign * 14 + 'px)', opacity: 0 });
+  const offset = sign => ({ transform: 'translateX(' + sign * 20 + 'px)', opacity: 0 });
   const exit = oldV.animate([centered, offset(-direction)], options);
   const enter = newV.animate([offset(direction), centered], options);
   finishTabMotion = () => {
@@ -746,6 +765,7 @@ function switchTab(idx) {
     if (S.shelfSelectedId) closeShelfMezzanine();
     if (shelfFolderOpen()) closeShelfFolder(true);
     S.shelfPendingInspect = '';
+    clearTimeout(shelfInspectTimer);
     exitShelfBookcase({ changingTab: true });
   }
   if (S.tab === 2 && typeof pauseWebdavBooks === 'function') pauseWebdavBooks();
@@ -760,7 +780,7 @@ function switchTab(idx) {
 
   transitionTab(oldV, newV, direction);
   if (idx === 1 && (S.shelfSelectedId || useBookcaseView())) renderShelf();
-  loadTabData(idx);
+  loadTabData(idx, true);
 }
 window.addEventListener('hashchange', () => {
   const h = (location.hash || '').replace(/^#/, '').toLowerCase();
@@ -1640,6 +1660,7 @@ function getTopbarDeviceLabel(d) {
 function syncOfflineLockUI(online) {
   document.documentElement.classList.toggle('is-offline', !online);
   if (!online) {
+    resetTabReads();
     document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
     syncLegadoControlUI();
   }
@@ -2066,6 +2087,7 @@ function getMenuCurrentDeviceName(d) {
 
 /* Auth Gate & Security Settings */
 function showAuthGate(deviceName) {
+  resetTabReads();
   S.shelfPendingInspect = '';
   exitShelfBookcase();
   S.authenticated = false;
@@ -2502,6 +2524,11 @@ function applyStatusData(d, isSnapshot) {
   connLog(`applyStatus snapshot=${!!isSnapshot} wasOnline=${S.online}`);
   if (!isSnapshot) {
     const wasOffline = !S.online;
+    if (S.status) {
+      if (S.status.shelfCount !== d.shelfCount || S.status.finishedCount !== d.finishedCount ||
+          S.status.recentBook?.id !== d.recentBook?.id) shelfData.until = 0;
+      if (S.status.inboxBooksCount !== d.inboxBooksCount) inboxData.until = 0;
+    }
     S.statusFailStreak = 0;
     S.online = true;
     syncOfflineLockUI(true);
@@ -2576,6 +2603,7 @@ function applyStatusData(d, isSnapshot) {
     const bat = d.batteryLevel;
     const hasBattery = Number.isFinite(bat) && bat >= 0;
     const charging = d.batteryStatus === 'Charging';
+    document.getElementById('topBattery').textContent = hasBattery ? bat + '%' : '';
     document.getElementById('mBat').textContent = hasBattery ? bat + '%' : '-';
     document.getElementById('mBatState').textContent = charging ? '充电中' : '';
     const barBat = document.getElementById('barBat');
@@ -2629,8 +2657,10 @@ function applyStatusData(d, isSnapshot) {
     }
     if (!isSnapshot) {
       if (!S.readingStats || S.readingStatsSig !== rtSig) {
+        const changed = S.readingStatsSig && S.readingStatsSig !== rtSig;
         S.readingStatsSig = rtSig;
-        if (!(S.pullRefreshing && S.tab === 0)) loadReadingStats(false);
+        if (changed) statsFreshUntil = 0;
+        if (!(S.pullRefreshing && S.tab === 0) && Date.now() >= statsFreshUntil) loadReadingStats(false);
       }
       const riSig = `${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}|${d.legadoRunning ? 1 : 0}`;
       if (!S.readingImportStatus || S.readingImportSig !== riSig) {
@@ -2684,6 +2714,7 @@ async function retryConnection() {
   }
 }
 
+let shelfInspectTimer;
 function openBookInShelfById(bookId) {
   if (!bookId) return;
   if (S.shelfMode !== 'books') switchShelfMode('books', 0);
@@ -2693,8 +2724,7 @@ function openBookInShelfById(bookId) {
   syncClearBtn('shelfSearch', 'shelfSearchClear');
   setCSelectValue('shelfType', 'all');
   S.shelfGroupId = '';
-  // A cached page may not include the target. Wait for the regular shelf
-  // response when coming from another tab, and let navigation cancel it.
+  // A partial snapshot may not include the target. Navigation cancels the lookup.
   S.shelfPendingInspect = bookId;
   S.shelfSelectedId = S.shelfEditingId = null;
   if (S.tab === 1) renderShelf();
@@ -2805,25 +2835,28 @@ async function openRecentInShelf() {
 }
 
 /* Reading Stats (KPIs, Trend Chart, Reading Rank) */
-let _statsReqLock = false;
+let _statsReqLock = null;
 async function loadReadingStats(force) {
-  if (!S.authenticated) return;
-  if (_statsReqLock && !force) return;
-  _statsReqLock = true;
-  try {
-    const r = await fetch('/api/reading-stats', { cache: 'no-store' });
-    if (r.status === 401) { showAuthGate(); return; }
-    if (!r.ok) return;
-    const data = await r.json();
-    if (!data || !data.ok) return;
-    S.readingStats = data;
-    renderReadingStatsCard();
-    saveUiSnapshotPatch('readingStats', compactReadingStatsForSnap(data));
+  if (!S.authenticated) return false;
+  if (_statsReqLock && !force) return _statsReqLock;
+  statsFreshUntil = 0;
+  const request = fetchTabData('/api/reading-stats').then(async r => {
+    if (request !== _statsReqLock) return false;
+    if (r.status === 401) { showAuthGate(); return false; }
+    const data = r.ok && await r.json();
+    if (!data?.ok || request !== _statsReqLock) return false;
+    if (JSON.stringify(S.readingStats) !== JSON.stringify(data)) {
+      S.readingStats = data;
+      renderReadingStatsCard();
+      saveUiSnapshotPatch('readingStats', compactReadingStatsForSnap(data));
+    }
+    statsFreshUntil = Date.now() + TAB_FRESH_MS;
     return true;
-  } catch {
-  } finally {
-    _statsReqLock = false;
-  }
+  }).catch(() => false).finally(() => {
+    if (_statsReqLock === request) _statsReqLock = null;
+  });
+  _statsReqLock = request;
+  return request;
 }
 
 function parseYmdLocal(ymd) {
@@ -3985,6 +4018,12 @@ function reconcileShelfDrop(grid, cards, drop) {
   while (grid.children.length > next.length) grid.lastElementChild.remove();
 }
 
+// A shortcut can change the filter or page while the shelf is hidden.
+let renderedShelf;
+function shelfViewKey() {
+  return JSON.stringify([S.shelfFilter, S.shelfGroupId, S.shelfPage, document.getElementById('shelfSearch').value]);
+}
+
 function renderShelf(drop = null) {
   shelfDrag.cancel();
   if (folderDraft) return;
@@ -3994,6 +4033,7 @@ function renderShelf(drop = null) {
   setCSelectValue('shelfType', S.shelfFilter);
   updateBookcaseEntry();
   const { list, totalPages, pageItems, available } = getShelfPageState();
+  renderedShelf = { items: S.shelf, key: shelfViewKey() };
   const grid = activeShelfGrid();
   const bookcase = document.getElementById('shelfBookcase');
   const pager = document.getElementById('shelfPager');
@@ -5439,20 +5479,67 @@ function confirmDeleteShelfBook() {
   }, { label: '同时彻底删除本地原书、阅读进度与笔记', checked: false });
 }
 
-async function loadBooks() {
-  const request = ++S.shelfRequest;
-  S.shelfLoading = true;
-  const [shelfResp, inboxResp] = await Promise.all([
-    fetch('/api/shelf', { cache: 'no-store' }).catch(() => null),
-    fetch('/api/books?target=legado', { cache: 'no-store' }).catch(() => null)
-  ]);
+// Each section can paint, fail and retry independently. A forced read supersedes
+// an older response even if it arrives while the new response is being parsed.
+function readShelfSection(section, url, reuse, apply) {
+  if (reuse && section.pending) return section.pending;
+  if (reuse && Date.now() < section.until) return Promise.resolve(true);
+  section.until = 0;
+  // Local group operations replace the arrays, and cover/rename edits replace
+  // individual books. Do not roll back a completed edit with an older GET.
+  const books = section === shelfData ? S.shelf.slice() : null;
+  const groups = S.shelfGroups;
+  const request = fetchTabData(url).then(async r => {
+    if (request !== section.pending) return false;
+    if (r.status === 401) { showAuthGate(); return false; }
+    return r.ok && r.json();
+  }).catch(() => null).then(data => {
+    if (request !== section.pending) return false;
+    section.pending = null;
+    if (!data?.ok || !Array.isArray(data.items)) return false;
+    if (books && (groups !== S.shelfGroups || books.length !== S.shelf.length ||
+        books.some((book, i) => book !== S.shelf[i]))) return false;
+    apply(data);
+    section.until = Date.now() + TAB_FRESH_MS;
+    return true;
+  });
+  section.pending = request;
+  return request;
+}
 
-  const sd = shelfResp?.ok ? await shelfResp.json().catch(() => null) : null;
-  if (request !== S.shelfRequest) return false;
-  S.shelfLoading = false;
-  if (shelfResp?.status === 401 || inboxResp?.status === 401) { showAuthGate(); return false; }
-  const shelfOK = !!sd?.ok && Array.isArray(sd.items);
-  if (shelfOK) {
+async function loadBooks({ reuse = false } = {}) {
+  const target = S.shelfPendingInspect;
+  if (target && !S.shelf.some(b => b.id === target)) shelfData.until = 0;
+  const shelf = readShelfSection(shelfData, '/api/shelf', reuse, applyShelfData);
+  const inbox = readShelfSection(inboxData, '/api/books?target=legado', reuse, applyInboxData);
+  if (reuse && target && !S.shelfLoading) {
+    // Keep the nav tappable during the transition, including a brief chance
+    // to cancel an accidental shortcut when motion is disabled.
+    clearTimeout(shelfInspectTimer);
+    shelfInspectTimer = setTimeout(() => {
+      if (S.tab === 1 && S.shelfPendingInspect === target && !S.shelfLoading) renderShelf();
+    }, navReducedMotion.matches ? 150 : TAB_MOTION_MS);
+  } else if (reuse && renderedShelf && renderedShelf.key !== shelfViewKey()) {
+    renderShelf();
+  }
+  const ok = await shelf;
+  if (!ok && !S.shelfLoading && S.shelfPendingInspect && S.authenticated) {
+    if (S.shelf.some(b => b.id === S.shelfPendingInspect)) renderShelf();
+    else {
+      S.shelfPendingInspect = '';
+      toast('书架未加载，请重试', 'warn');
+    }
+  }
+  // Pull-to-refresh reports the combined result even though painting is independent.
+  return (await inbox) && ok;
+}
+
+function applyShelfData(sd) {
+  const unchanged = renderedShelf?.items === S.shelf && S.shelfSnapshotTotal === null &&
+    S.shelfSupports040 === !!sd.supports040 &&
+    JSON.stringify(S.shelf) === JSON.stringify(sd.items) &&
+    JSON.stringify(S.shelfGroups) === JSON.stringify(sd.groups || []);
+  if (!unchanged) {
     S.shelfSnapshotTotal = null;
     S.shelf = sd.items || [];
     S.shelfGroups = Array.isArray(sd.groups) ? sd.groups : [];
@@ -5471,45 +5558,38 @@ async function loadBooks() {
       groups: S.shelfGroups,
       supports040: S.shelfSupports040
     });
-    if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
+  } else if (S.shelfPendingInspect || renderedShelf.key !== shelfViewKey()) {
+    renderShelf();
   }
+  if (typeof loadReadingImportStatus === 'function') loadReadingImportStatus(false);
+}
 
-  if (!shelfOK && S.shelfPendingInspect) {
-    if (S.shelf.some(b => b.id === S.shelfPendingInspect)) renderShelf();
-    else {
-      S.shelfPendingInspect = '';
-      toast('书架未加载，请重试', 'warn');
-    }
+function applyInboxData(idata) {
+  if (JSON.stringify(S.inboxItems) === JSON.stringify(idata.items)) return;
+  S.inboxItems = idata.items;
+  const card = document.getElementById('inboxCard');
+  if (!S.inboxItems.length) {
+    card.style.display = 'none';
+  } else {
+    card.style.display = S.shelfMode === 'notes' ? 'none' : 'block';
+    document.getElementById('booksListCount').textContent = S.inboxItems.length + ' 本';
+    document.getElementById('booksList').innerHTML = S.inboxItems.map((it, idx) => `
+      <div class="list-row">
+        <div class="list-main">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <div class="list-name">${esc(it.name)}</div>
+        </div>
+        <div class="row-actions">
+          <span class="list-meta">${fmtBytes(it.size)}</span>
+          <a class="mini-btn" title="下载" href="/api/books/download?target=legado&name=${encodeURIComponent(it.name)}">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </a>
+          <button class="mini-btn del" title="删除" onclick="deleteBook(${idx})">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          </button>
+        </div>
+      </div>`).join('');
   }
-  if (inboxResp?.ok) {
-    const idata = await inboxResp.json().catch(() => null);
-    if (!idata?.ok || request !== S.shelfRequest) return false;
-    S.inboxItems = idata.items || [];
-    const card = document.getElementById('inboxCard');
-    if (!S.inboxItems.length) {
-      card.style.display = 'none';
-    } else {
-      card.style.display = 'block';
-      document.getElementById('booksListCount').textContent = S.inboxItems.length + ' 本';
-      document.getElementById('booksList').innerHTML = S.inboxItems.map((it, idx) => `
-        <div class="list-row">
-          <div class="list-main">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-            <div class="list-name">${esc(it.name)}</div>
-          </div>
-          <div class="row-actions">
-            <span class="list-meta">${fmtBytes(it.size)}</span>
-            <a class="mini-btn" title="下载" href="/api/books/download?target=legado&name=${encodeURIComponent(it.name)}">
-              <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            </a>
-            <button class="mini-btn del" title="删除" onclick="deleteBook(${idx})">
-              <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
-            </button>
-          </div>
-        </div>`).join('');
-    }
-  }
-  return shelfOK && !!inboxResp?.ok;
 }
 
 function getLegadoBookLimit(name) {

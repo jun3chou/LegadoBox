@@ -119,6 +119,96 @@ test('四个主页面和设备子页可以通过触摸切换和下拉刷新', as
   assert.equal(state.documents, 1);
 });
 
+test('短时折返复用阅读和书架，过期才重取，数据未变保留卡片和封面', async t => {
+  const { page, tab, state } = await openBox(t);
+  await page.waitForFunction(() => S.readingStats && !_statsReqLock);
+  const now = Date.now();
+  await page.clock.setFixedTime(now);
+  await tab(1);
+  await page.waitForFunction(() => S.shelf.length && !S.shelfLoading && !inboxData.pending);
+  const first = await page.locator('#shelfGrid .book-card').first().elementHandle();
+  const calls = () => state.calls.filter(path => ['/api/reading-stats', '/api/books', '/api/shelf'].includes(path)).sort();
+  state.calls.length = 0;
+  await page.clock.setFixedTime(now + 20000);
+  await tab(0);
+  await tab(1);
+  await page.waitForFunction(() => !finishTabMotion);
+  assert.deepEqual(calls(), []);
+  await page.clock.setFixedTime(now + 31000);
+  await tab(0);
+  await tab(1);
+  await page.waitForFunction(() => !finishTabMotion && !S.shelfLoading && !inboxData.pending && !_statsReqLock);
+  assert.deepEqual(calls(), ['/api/books', '/api/reading-stats', '/api/shelf']);
+  assert.ok(await first.evaluate(el => el.isConnected));
+  await tab(0);
+  await page.evaluate(() => openFinishedInShelf());
+  await page.locator('#shelfGrid .empty').waitFor();
+  await tab(0);
+  await page.evaluate(() => openBookInShelfById('b1'));
+  await page.locator('#shelfDetail.is-open').waitFor();
+  assert.equal(await page.evaluate(() => S.shelfSelectedId), 'b1');
+  assert.equal(calls().length, 3);
+});
+
+test('收件箱未响应时书架可用，折返不重复请求，失败后只重试收件箱', async t => {
+  const { page, tab, state } = await openBox(t);
+  let pending;
+  let count = 0;
+  await page.route('**/api/books?target=legado', route => {
+    count++;
+    if (count === 1) { pending = route; return; }
+    return route.fulfill({json: {ok:true, items:[{name:'书箱.epub', size:120}]}});
+  });
+  await tab(1);
+  await page.locator('#shelfGrid [data-book-id="b1"]').waitFor();
+  assert.equal(await page.evaluate(() => S.shelfLoading), false);
+  await tab(0);
+  await tab(1);
+  await page.waitForFunction(() => !finishTabMotion);
+  assert.equal(count, 1);
+  await pending.fulfill({status:503, json:{ok:false}});
+  await page.waitForFunction(() => !inboxData.pending);
+  await tab(0);
+  await tab(1);
+  await page.locator('#inboxCard').waitFor();
+  assert.equal(count, 2);
+  assert.equal(state.calls.filter(path => path === '/api/shelf').length, 1);
+});
+
+test('收件箱先到可见，强制刷新覆盖旧书架请求，状态变更使书架缓存失效', async t => {
+  const { page, tab } = await openBox(t);
+  const replies = [];
+  await page.route('**/api/shelf', route => { replies.push(route); });
+  await page.route('**/api/books?target=legado', route =>
+    route.fulfill({json:{ok:true,items:[{name:'先到.epub',size:42}]}}));
+  await tab(1);
+  await page.locator('#inboxCard').waitFor();
+  assert.ok(await page.evaluate(() => S.shelfLoading));
+  const respond = (route, name) => route.fulfill({json:{ok:true,items:[{id:'b',name}]}});
+  await page.evaluate(() => { window.oldRead = shelfData.pending; window.newRead = loadBooks(); });
+  await page.waitForFunction(() => !inboxData.pending);
+  await respond(replies[1], '新书');
+  assert.ok(await page.evaluate(() => window.newRead));
+  await respond(replies[0], '旧书');
+  assert.equal(await page.evaluate(() => window.oldRead), false);
+  assert.equal(await page.locator('#shelfGrid .book-title').innerText(), '新书');
+  await tab(0);
+  await page.evaluate(() => applyStatusData({...S.status, shelfCount: S.status.shelfCount + 1}, false));
+  await Promise.all([page.waitForRequest('**/api/shelf'), tab(1)]);
+  await respond(replies[2], '同步后');
+  await page.waitForFunction(() => !S.shelfLoading);
+  assert.equal(await page.locator('#shelfGrid .book-title').innerText(), '同步后');
+
+  await Promise.all([page.waitForRequest('**/api/shelf'), page.evaluate(() => {
+    window.beforeEdit = loadBooks();
+    apply040ShelfPayload({items:[{id:'b',name:'编辑后'}], groups:[]});
+    renderShelf();
+  })]);
+  await respond(replies[3], '旧内容');
+  assert.equal(await page.evaluate(() => window.beforeEdit), false);
+  assert.equal(await page.locator('#shelfGrid .book-title').innerText(), '编辑后');
+});
+
 test('导航只点亮并播放当前图标，支持连点、刷新和减少动态效果', async t => {
   const { page, ready, tab } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 640 });
@@ -172,9 +262,9 @@ test('主页面按方向同步轻移，快速折返只保留最后一页', async
     });
   });
   assert.deepEqual(changes, [
-    ['view0', 'view2', true, false, 2, 220, 220, 'translateX(-14px)', 'translateX(14px)'],
-    ['view2', 'view1', true, false, 2, 220, 220, 'translateX(14px)', 'translateX(-14px)'],
-    ['view1', 'view2', true, false, 2, 220, 220, 'translateX(-14px)', 'translateX(14px)']
+    ['view0', 'view2', true, false, 2, 290, 290, 'translateX(-20px)', 'translateX(20px)'],
+    ['view2', 'view1', true, false, 2, 290, 290, 'translateX(20px)', 'translateX(-20px)'],
+    ['view1', 'view2', true, false, 2, 290, 290, 'translateX(-20px)', 'translateX(20px)']
   ]);
   await views.locator('.is-leaving').waitFor({ state: 'detached' });
   assert.equal(await views.locator('.view.is-visible').getAttribute('id'), 'view2');
@@ -184,6 +274,34 @@ test('主页面按方向同步轻移，快速折返只保留最后一页', async
   await tab(0);
   assert.equal(await views.locator('.view.is-visible').getAttribute('id'), 'view0');
   assert.equal(await views.locator('#view0').evaluate(v => v.getAnimations().length), 0);
+});
+
+test('顶栏随常驻和倒计时显示电量，窄屏无遮挡，离线或未知时隐藏', async t => {
+  const { page, state } = await openBox(t);
+  const battery = page.locator('#connBtn #topBattery');
+  const set = (batteryLevel, mode = 'daemon') => page.evaluate(({batteryLevel, mode}) =>
+    applyStatusData({...S.status, batteryLevel, mode, idleRemainingSec:900}, true), {batteryLevel, mode});
+  await set(100);
+  for (const width of [320, 351, 390, 420]) {
+    await page.setViewportSize({width, height:740});
+    assert.equal(await battery.innerText(), '100%');
+    assert.equal(await page.locator('#connText').innerText(), '常驻');
+    assert.ok(await page.evaluate(() => {
+      const text = document.querySelector('#connText');
+      return text.scrollWidth <= text.clientWidth &&
+        document.querySelector('.brand-title').getBoundingClientRect().right <=
+        document.querySelector('.top-actions').getBoundingClientRect().left;
+    }), 'width ' + width);
+  }
+  await set(0, 'manual');
+  assert.equal(await battery.innerText(), '0%');
+  assert.equal(await page.locator('#connText').innerText(), '15m');
+  await set(-1);
+  assert.ok(await battery.isHidden());
+  await set(57);
+  await page.evaluate(() => markStatusOffline());
+  assert.ok(await battery.isHidden());
+  assert.ok(!state.calls.includes('/api/battery/history'));
 });
 
 test('顶栏单色按钮保留主题循环、截图和快捷控制', async t => {
