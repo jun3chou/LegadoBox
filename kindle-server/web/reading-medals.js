@@ -5054,7 +5054,7 @@ const MedalRenderer = class {
   clear() {
     this.cache.clear();
   }
-  draw(canvas, m, { yaw = 0, pitch = 0, zoom = 1, size = 840, date, stamp }) {
+  draw(canvas, m, { yaw = 0, pitch = 0, zoom = 1, size = 840, date, stamp, locked = false }) {
     const axes = basis(yaw, pitch),
       { u, v, normal, sign } = axes;
     const reverse = sign < 0;
@@ -5086,6 +5086,16 @@ const MedalRenderer = class {
     if (size < res) c.imageSmoothingQuality = 'high';
     c.drawImage(this.texture, -1, -1, 2, 2);
     c.restore();
+    // Only the still, locked front needs this pass in the Canvas fallback.
+    if (locked) {
+      const image = c.getImageData(0, 0, size, size);
+      const pixels = image.data;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const gray = .88 * (.2126 * pixels[i] + .7152 * pixels[i + 1] + .0722 * pixels[i + 2]);
+        pixels[i] = pixels[i + 1] = pixels[i + 2] = gray;
+      }
+      c.putImageData(image, 0, 0);
+    }
   }
 };
 
@@ -5162,7 +5172,7 @@ uniform vec2 sun;
 uniform vec3 metal, engraving, enamel, accent, accentLow, accentHigh;
 uniform float depth, brightness, roughness, reflection, gloss, opacity, face;
 uniform int finish, edge;
-uniform bool simplified, thinFrame, weekly, shaped;
+uniform bool simplified, thinFrame, weekly, shaped, locked;
 uniform vec3 rimMetal;
 uniform float artScale;
 ${motionGLSL}
@@ -5267,7 +5277,9 @@ void main(){
   vec3 rgb;
   if(data.z<.5)rgb=plate();
   else rgb=edgeLight();
-  frag=vec4(brightness*rgb,coverage);
+  rgb*=brightness;
+  if(locked) rgb=vec3(.88*dot(clamp(rgb,0.,1.),vec3(.2126,.7152,.0722)));
+  frag=vec4(rgb,coverage);
 }`;
 function mesh(points, m) {
   const vertices = [];
@@ -5449,7 +5461,7 @@ const GPU = class {
     gl.bindTexture(gl.TEXTURE_2D, face.relief);
     gl.generateMipmap(gl.TEXTURE_2D);
   }
-  draw(m, { size, yaw, pitch, date, stamp, animation, frontOnly }) {
+  draw(m, { size, yaw, pitch, date, stamp, animation, frontOnly, locked = false }) {
     const gl = this.gl;
     if (gl.canvas.width !== size) gl.canvas.width = gl.canvas.height = size;
     const shapeKey = [m.shape, m.rounding, m.border, m.bevel, !!m.thinFrame].join(':');
@@ -5476,6 +5488,8 @@ const GPU = class {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, face.relief);
     gl.uniform1i(u.die, 0);
+    // Set both states on every draw. Never put a gray CSS filter on the shared canvas.
+    gl.uniform1i(u.locked, locked);
     gl.uniform1i(u.simplified, !!m.previewDie);
     gl.uniform1i(u.weekly, axes.sign > 0 && weeklyFace(m));
     gl.uniform1i(u.thinFrame, !!m.thinFrame);
@@ -5757,7 +5771,7 @@ function turntable(surface) {
     const size = Math.max(840, Math.min(1600, Math.round(surface.clientWidth * Math.max(2, devicePixelRatio))));
     // Prepare the reverse on the first turn, not on every direct banner open.
     const frontOnly = locked || (!moving && !facingBack());
-    renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation, frontOnly });
+    renderer.draw(model, { date, stamp, size, yaw, pitch, moving, animation, frontOnly, locked });
     const face = facingBack() ? '背面' : '正面';
     if (surface.dataset.face !== face) {
       surface.dataset.face = face;
@@ -5941,24 +5955,22 @@ function medalProgress(item, total) {
     };
   }
   if (family === 'hours') {
-    const target = won && step.next ? step.next : step.hours;
-    const remain = Math.max(0, Math.ceil((target * 3600 - total) / 60));
+    const target = won ? hourSteps.find((h) => h * 3600 > total) : step.hours;
+    const heading = (won ? '已达成 ' : '目标 ') + step.hours + ' 小时';
     const rows = [
-      ['累计阅读', Math.floor(total / 3600) + ' 小时 ' + Math.floor((total / 60) % 60) + ' 分钟', won],
+      ['累计阅读', Math.floor(total / 3600) + ' 小时 ' + Math.floor((total / 60) % 60) + ' 分钟', false],
     ];
     if (won && step.slots)
       rows.push(['每 100 小时点亮一颗宝石', s.gems + ' / ' + step.slots, s.gems === step.slots]);
-    return {
-      heading: remain
-        ? '距 ' +
-          target +
-          ' 小时还差 ' +
-          (remain >= 60 ? Math.floor(remain / 60) + ' 小时' : '') +
-          (remain % 60 ? ' ' + (remain % 60) + ' 分钟' : '')
-        : '已达成 ' + target + ' 小时',
-      fraction: Math.min(1, total / (target * 3600)),
-      rows,
-    };
+    if (!target) return { heading, fraction: null, rows };
+    const minutes = Math.ceil((target * 3600 - total) / 60);
+    const remaining = [
+      minutes >= 60 && Math.floor(minutes / 60) + ' 小时',
+      minutes % 60 && (minutes % 60) + ' 分钟',
+    ].filter(Boolean).join(' ');
+    const gap = '还差 ' + remaining;
+    rows.push([won ? '下一枚 · ' + target + ' 小时' : '距离达成', gap, false, 'target']);
+    return { heading, summary: '距 ' + target + ' 小时' + gap, fraction: total / (target * 3600), rows };
   }
   return { heading: m.description, fraction: null, rows: [] };
 }
@@ -6203,8 +6215,8 @@ export async function openMedals(launcher, target) {
     hero.replaceChildren();
     if (feature) {
       const indicator = (feature.won ? medalPeriod(feature) + ' · ' : '') + medalStatus(feature);
-      const info =
-        feature.family === 'secret' ? feature.medal.message : medalProgress(feature, data.total).heading;
+      const p = medalProgress(feature, data.total);
+      const info = feature.family === 'secret' ? feature.medal.message : p.summary || p.heading;
       hero.innerHTML = `<button class="md-hero" data-action="feature"><span><small>${indicator}</small><strong>${medalTitle(feature)}</strong><span>${info}</span></span><canvas width="160" height="160"></canvas></button>`;
       setThumb(hero.querySelector('canvas'), feature);
     } else if (filter === 'secret' && !$('Only').checked) {
@@ -6281,13 +6293,15 @@ export async function openMedals(launcher, target) {
     const earned = item.date ? item.date.replaceAll('-', '.') + ' 获得' : '已获得';
     $('Status').textContent = medalGridTitle(item) + (item.won ? ' · ' + earned : '');
     $('Message').textContent = item.won ? item.medal.message : '尚未获得';
+    $('Info').classList.toggle('md-hours', item.family === 'hours');
+    $('Info').classList.toggle('earned', item.won);
     $('Goal').textContent = p.heading;
     const bar = $('Progress');
     bar.hidden = p.fraction === null;
     if (!bar.hidden) bar.firstElementChild.style.width = p.fraction * 100 + '%';
     const rows = $('Conditions');
     while (rows.childElementCount > p.rows.length) rows.lastElementChild.remove();
-    p.rows.forEach(([goal, n, hit], i) => {
+    p.rows.forEach(([goal, n, hit, kind], i) => {
       let row = rows.children[i];
       if (!row) {
         row = document.createElement('div');
@@ -6296,6 +6310,7 @@ export async function openMedals(launcher, target) {
         rows.append(row);
       }
       row.classList.toggle('hit', hit);
+      row.classList.toggle('md-target', kind === 'target');
       row.firstElementChild.textContent = goal;
       row.lastElementChild.textContent = n + (hit ? ' ✓' : '');
     });

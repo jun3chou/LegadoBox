@@ -49,6 +49,29 @@ async function setup(t, width = 390, disableGL = false) {
   return p;
 }
 const act = (name) => '#medalModal [data-action="' + name + '"]';
+// Check pixels as well as CSS, since a shared surface can retain an old frame.
+async function checkMedalColor(p, won) {
+  await p.waitForSelector('#mdSurface[role=' + (won ? 'button' : 'img') + '][data-face="正面"]');
+  const { filter, spread, opaque } = await p.locator('#mdSurface canvas:visible').evaluate((canvas) => {
+    const sample = document.createElement('canvas');
+    sample.width = sample.height = 64;
+    const ctx = sample.getContext('2d');
+    ctx.drawImage(canvas, 0, 0, 64, 64);
+    const pixels = ctx.getImageData(0, 0, 64, 64).data;
+    let spread = 0, opaque = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] < 250) continue;
+      opaque++;
+      const [r, g, b] = pixels.subarray(i, i + 3);
+      spread = Math.max(spread, Math.max(r, g, b) - Math.min(r, g, b));
+    }
+    return { filter: getComputedStyle(canvas).filter, spread, opaque };
+  });
+  assert.doesNotMatch(filter, /grayscale/);
+  assert(opaque > 1000, 'front is drawn');
+  assert(won ? spread > 30 : spread <= 2, 'unexpected color spread ' + spread);
+}
+
 run('lazy collection, drag, flip, signature and return without a new stats request', async (t) => {
   const p = await setup(t);
   assert.equal(await p.locator('#medalModal [data-family]').count(), 4);
@@ -108,7 +131,7 @@ run('locked medals stay grey and still while arrows update the detail in place',
   await p.waitForSelector('#mdSurface[role=img][data-face="正面"]');
   assert.equal(await p.innerText('#mdInfo h2'), '第 2 周');
   const canvas = p.locator('#mdSurface canvas:visible');
-  assert.match(await canvas.evaluate(c => getComputedStyle(c).filter), /grayscale\(1\)/);
+  await checkMedalColor(p, false);
   const frame = () => canvas.evaluate(c => c.toDataURL());
   const first = await frame();
   const rect = await canvas.boundingBox();
@@ -140,11 +163,51 @@ run('locked medals stay grey and still while arrows update the detail in place',
   assert.deepEqual(layout, { scroll: 36, stable: true, animations: 0, focused: true });
   await p.waitForSelector('#mdSurface[role=button][data-face="正面"]');
   assert.equal(await p.innerText('#mdInfo h2'), '月落松林');
-  assert.doesNotMatch(await canvas.evaluate(c => getComputedStyle(c).filter), /grayscale/);
+  await checkMedalColor(p, true);
   await p.click(act('prev'));
   await p.waitForSelector('#mdSurface[role=img][data-face="正面"]');
   assert.ok((await frame()) === first, 'returning to the locked medal restores its still front');
 });
+
+for (const disableGL of [false, true]) {
+  run('hour details separate earned and upcoming goals, ' + (disableGL ? 'Canvas' : 'WebGL'), async (t) => {
+    const p = await setup(t, disableGL ? 320 : 393, disableGL);
+    if (disableGL) await p.evaluate(() => document.documentElement.dataset.theme = 'dark');
+    const setTotal = (totalSec) => p.evaluate((totalSec) => {
+      S.readingStats = { ok: true, today: '20261218', format: 'v2', hasData: true, totalSec, daily: [] };
+      renderReadingStatsCard();
+    }, totalSec);
+    await setTotal(45 * 3600 + 26 * 60);
+    await p.click('[data-family=hours]');
+    await p.click('[data-id=hours-20]');
+    await checkMedalColor(p, true);
+    assert.equal(await p.getAttribute('#mdSurface', 'data-renderer'), disableGL ? 'canvas2d' : 'webgl2');
+    assert.equal(await p.innerText('#mdGoal'), '已达成 20 小时');
+    assert.match(await p.innerText('#mdConditions'), /45 小时 26 分钟/);
+    assert.deepEqual(await p.locator('.md-target > *').allTextContents(), ['下一枚 · 50 小时', '还差 4 小时 34 分钟']);
+    const width = await p.locator('#mdProgress i').evaluate(el => parseFloat(el.style.width));
+    assert(Math.abs(width - 90.8667) < 0.001);
+    assert(await p.locator('.md-goals').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await p.click(act('next'));
+    assert.equal(await p.innerText('#mdGoal'), '已达成 30 小时');
+    await p.click(act('next'));
+    await checkMedalColor(p, false);
+    assert.equal(await p.innerText('#mdMedalName'), '50 小时');
+    assert.equal(await p.innerText('#mdGoal'), '目标 50 小时');
+    await p.click(act('prev'));
+    await checkMedalColor(p, true);
+    await p.click(act('next'));
+    await checkMedalColor(p, false);
+    await setTotal(50 * 3600);
+    await checkMedalColor(p, true);
+    assert.equal(await p.innerText('#mdGoal'), '已达成 50 小时');
+    assert.deepEqual(await p.locator('.md-target > *').allTextContents(), ['下一枚 · 75 小时', '还差 25 小时']);
+    await setTotal(10000 * 3600);
+    await p.waitForSelector('#mdProgress', { state: 'hidden' });
+    assert.equal(await p.locator('.md-target').count(), 0);
+    assert.equal(await p.innerText('#mdGoal'), '已达成 50 小时');
+  });
+}
 
 run('320px, dark theme, Canvas fallback, all four families and locked artwork', async (t) => {
   const p = await setup(t, 320, true);
