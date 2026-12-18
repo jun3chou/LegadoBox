@@ -741,6 +741,7 @@ function switchTab(idx) {
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   }
   if (S.tab === 1) {
+    shelfDrag.cancel();
     if (S.shelfSelectedId) closeShelfMezzanine();
     if (shelfFolderOpen()) closeShelfFolder(true);
     S.shelfPendingInspect = '';
@@ -3860,6 +3861,7 @@ function activeShelfGrid() {
 }
 
 function renderShelf() {
+  shelfDrag.cancel();
   if (shelfFolderOpen() && !S.shelfGroupId) return closeShelfFolder(true);
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
@@ -4288,6 +4290,7 @@ function openShelfFolder(anchor) {
 
 function closeShelfFolder(immediate = false, fromHistory = false) {
   if (!shelfFolderOpen() || folderClosing) return;
+  shelfDrag.cancel();
   folderClosing = true;
   closePopovers();
   const id = S.shelfGroupId;
@@ -4296,7 +4299,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     clearTimeout(timer);
     folderCard.removeEventListener('transitionend', ended);
     closeModal('shelfFolderModal');
-    folderModal.classList.remove('fold-ready','is-visible','is-closing');
+    folderModal.classList.remove('fold-ready','is-visible','is-closing','is-extracting');
     const slot = document.getElementById('shelfFilterSlot');
     slot.append(folderBody.querySelector('.shelf-filter-bar'));
     slot.style.height = '';
@@ -4317,12 +4320,247 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
   const ended = e => { if (e.target === folderCard && e.propertyName === 'transform') finish(); };
   let timer;
   if (immediate || navReducedMotion.matches || document.hidden || !folderModal.classList.contains('is-open')) return finish();
-  if (!folderCard.getAnimations?.().length) positionShelfFolder();
+  if (!folderModal.classList.contains('is-extracting') && !folderCard.getAnimations?.().length) positionShelfFolder();
+  folderModal.classList.remove('is-extracting');
   folderModal.classList.add('is-closing');
   folderCard.addEventListener('transitionend', ended);
   timer = setTimeout(finish, 280);
   folderModal.classList.remove('is-open');
 }
+
+// Only claim a gesture after the hold. Until then the browser owns scrolling,
+// and a short press still uses the card's ordinary click/keyboard action.
+const shelfDrag = (() => {
+  const home = document.getElementById('shelfGrid');
+  const view = document.getElementById('view1');
+  const grids = [home, document.getElementById('shelfFolderGrid')];
+  let drag, saving = false, suppressClick = false;
+
+  function allowed(card) {
+    return !saving && !S.shelfMultiMode && !S.shelfLoading && !isLegadoLocked() &&
+      S.online && S.authenticated && !S.pullRefreshing && !useBookcaseView() &&
+      (S.shelfSupports040 || S.shelfGroups.length || isLegadoVersion040Plus()) &&
+      card.isConnected && card.parentElement === activeShelfGrid() &&
+      (shelfFolderOpen() ? !folderClosing && _openModals.size === 1 :
+        !_openModals.size && S.shelfFilter === 'all' && !document.getElementById('shelfSearch').value.trim());
+  }
+
+  function start(event, point, pointer) {
+    const card = event.target.closest('.shelf-item[data-book-id]');
+    if (!card || !allowed(card) || drag) return;
+    const d = drag = {card, pointer, group:S.shelfGroupId, id:card.dataset.bookId,
+      x:point.clientX, y:point.clientY, startX:point.clientX, startY:point.clientY};
+    d.timer = setTimeout(() => {
+      // Inertial scrolling may have moved another book beneath a stationary finger.
+      if (!allowed(card) || !card.contains(document.elementFromPoint(d.x, d.y))) return cancel();
+      closePopovers();
+      if (pointer != null) {
+        try { card.setPointerCapture(pointer); } catch { return cancel(); }
+      }
+      const book = S.shelf.find(b => b.id === d.id);
+      if (!book) return cancel();
+      const box = card.querySelector('.book-cover').getBoundingClientRect();
+      d.width = Math.min(100, box.width * .88);
+      d.ghost = document.createElement('div');
+      d.ghost.className = 'shelf-drag-ghost';
+      d.ghost.style.width = d.width + 'px';
+      d.ghost.setAttribute('aria-hidden', 'true');
+      d.ghost.innerHTML = shelfMiniature(book, 'book-cover');
+      document.body.append(d.ghost);
+      paintShelfMiniatures(d.ghost);
+      d.hint = document.createElement('div');
+      d.hint.className = 'shelf-drop-hint';
+      d.hint.setAttribute('role', 'status');
+      document.body.append(d.hint);
+      card.classList.add('is-lifted');
+      document.body.classList.add('shelf-dragging');
+      if (d.group) folderModal.classList.add('is-extracting');
+      position(d);
+    }, 360);
+  }
+
+  function position(d) {
+    const left = Math.max(3, Math.min(innerWidth - d.width - 3, d.x - d.width / 2));
+    const top = Math.max(3, d.y - d.width * 1.12);
+    d.ghost.style.transform = `translate3d(${left}px,${top}px,0)`;
+    let target = null;
+    if (d.group) {
+      const r = folderCard.getBoundingClientRect();
+      if (d.moved && (d.x < r.left || d.x > r.right || d.y < r.top || d.y > r.bottom)) target = folderModal;
+    } else {
+      const hit = document.elementFromPoint(d.x, d.y)?.closest('#shelfGrid > .shelf-item');
+      if (hit && hit !== d.card) target = hit;
+    }
+    if (target === d.target) return;
+    d.target?.classList.remove('is-drop-target');
+    d.target = target;
+    target?.classList.add('is-drop-target');
+    d.ghost.classList.toggle('can-drop', !!target);
+    d.hint.classList.toggle('can-drop', !!target);
+    d.hint.textContent = d.group ? (target ? '松开移出分组' : '拖到文件夹外移出') :
+      !target ? '拖到另一本书或文件夹' : target.dataset.groupId ? '加入「' + target.title + '」' : '松开新建分组';
+  }
+
+  // Scroll the shelf only while a held cover is near a scrollable edge.
+  function scroll(d) {
+    d.raf = 0;
+    const rect = view.getBoundingClientRect();
+    const edge = d.y - rect.top < 48 ? -1 : rect.bottom - d.y < 66 ? 1 : 0;
+    if (!edge) return;
+    const prev = view.scrollTop;
+    view.scrollTop += edge * 6;
+    if (prev === view.scrollTop) return;
+    position(d);
+    d.raf = requestAnimationFrame(() => scroll(d));
+  }
+
+  function move(point) {
+    const d = drag;
+    d.x = point.clientX;
+    d.y = point.clientY;
+    if (Math.hypot(d.x - d.startX, d.y - d.startY) > 9) d.moved = true;
+    if (!d.ghost) {
+      if (d.moved) cancel();
+      return;
+    }
+    position(d);
+    if (d.moved && !d.group && !d.raf) d.raf = requestAnimationFrame(() => scroll(d));
+  }
+
+  function finish(drop) {
+    const d = drag;
+    if (!d) return;
+    drag = null;
+    clearTimeout(d.timer);
+    if (!d.ghost) return;
+    cancelAnimationFrame(d.raf);
+    suppressClick = true;
+    const valid = drop && d.target && d.moved && allowed(d.card) && d.group === S.shelfGroupId;
+    const dest = valid ? (d.group ? d.hint : d.target.firstElementChild) : d.card.querySelector('.book-cover');
+    const from = d.ghost.getBoundingClientRect(), to = dest.getBoundingClientRect();
+    d.hint.remove();
+    d.card.classList.remove('is-lifted');
+    d.target?.classList.remove('is-drop-target');
+    document.body.classList.remove('shelf-dragging');
+    if (!valid) folderModal.classList.remove('is-extracting');
+    if (navReducedMotion.matches || !d.ghost.animate || !to.width) d.ghost.remove();
+    else {
+      const x = to.left + (to.width - from.width) / 2;
+      const y = to.top + (to.height - from.height) / 2;
+      const anim = d.ghost.animate([
+        {transform:d.ghost.style.transform, opacity:1},
+        {transform:`translate(${x}px,${y}px) scale(${valid ? .36 : to.width/from.width})`, opacity:0}
+      ], {duration:180,easing:'cubic-bezier(.2,.72,.24,1)'});
+      anim.onfinish = anim.oncancel = () => d.ghost.remove();
+    }
+    if (valid) save(d);
+  }
+
+  function renderDrop(d, group, created) {
+    if (navReducedMotion.matches || !home.animate || S.tab !== 1 || shelfFolderOpen()) return renderShelf();
+    // Follow visible neighbors into their new slots, including a folder
+    // taking the place of the book that received the drop.
+    const key = el => el.dataset.groupId ? 'group:' + el.dataset.groupId : 'book:' + el.dataset.bookId;
+    const before = new Map();
+    for (const el of home.children) {
+      const r = el.getBoundingClientRect();
+      if (r.top > innerHeight) break;
+      if (r.bottom > 0) before.set(key(el), r);
+    }
+    if (created) before.set('group:' + group, before.get(key(d.target)));
+    renderShelf();
+    for (const el of home.children) {
+      const old = before.get(key(el));
+      if (!old) continue;
+      const r = el.getBoundingClientRect();
+      const x = old.left - r.left, y = old.top - r.top;
+      const folder = el.dataset.groupId === group;
+      if (!x && !y && !folder) continue;
+      el.animate([{transform:`translate(${x}px,${y}px) scale(${folder ? .9 : 1})`}, {transform:'none'}],
+        {duration:270, easing:'cubic-bezier(.2,.8,.22,1)'});
+    }
+  }
+
+  async function save(d) {
+    saving = true;
+    d.card.classList.add('is-saving');
+    try {
+      const result = await saveShelfDrop(d.id, d.group, d.target.dataset.groupId, d.target.dataset.bookId);
+      if (!result) return;
+      const {group, name, created} = result;
+      if (d.group && S.shelfGroupId === d.group && shelfFolderOpen()) closeShelfFolder();
+      else renderDrop(d, group, created);
+      refreshStatus();
+      toast(d.group ? '已移出当前分组' : created ? '已创建「' + name + '」' : '已加入「' + name + '」', 'ok');
+    } catch (e) {
+      renderShelf();
+      toast(e.message || '分组操作失败', 'err');
+    } finally {
+      folderModal.classList.remove('is-extracting');
+      d.card.classList.remove('is-saving');
+      saving = false;
+    }
+  }
+
+  function cancel() { finish(false); }
+  for (const grid of grids) {
+    grid.addEventListener('lostpointercapture', e => { if (drag?.pointer === e.pointerId) cancel(); });
+    grid.addEventListener('dragstart', e => e.preventDefault());
+    grid.addEventListener('contextmenu', e => { if (drag) e.preventDefault(); });
+    grid.addEventListener('pointerdown', e => {
+      if (e.pointerType !== 'touch' && e.isPrimary && e.button === 0) start(e, e, e.pointerId);
+    });
+    grid.addEventListener('touchstart', e => {
+      if (e.touches.length === 1) start(e, e.touches[0], null);
+    }, {passive:true});
+    grid.addEventListener('touchmove', e => {
+      if (drag?.pointer !== null || e.touches.length !== 1) return;
+      if (drag.ghost) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      move(e.touches[0]);
+    }, {passive:false});
+    grid.addEventListener('touchend', e => {
+      if (drag?.pointer !== null) return;
+      if (drag.ghost) {
+        e.preventDefault();
+        move(e.changedTouches[0]);
+      }
+      finish(true);
+    }, {passive:false});
+    grid.addEventListener('touchcancel', cancel);
+  }
+  window.addEventListener('pointerdown', e => {
+    suppressClick = false;
+    if (!e.isPrimary) cancel();
+  }, true);
+  window.addEventListener('pointermove', e => { if (drag?.pointer === e.pointerId) move(e); });
+  window.addEventListener('pointerup', e => {
+    if (drag?.pointer !== e.pointerId) return;
+    move(e);
+    finish(true);
+  });
+  window.addEventListener('pointercancel', e => {
+    if (drag?.pointer === e.pointerId || (drag?.pointer === null && e.pointerType === 'touch')) cancel();
+  });
+  window.addEventListener('click', e => {
+    if (!suppressClick || !e.detail) return;
+    suppressClick = false;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+  window.addEventListener('keydown', e => {
+    if (drag && e.key === 'Escape') {
+      e.stopImmediatePropagation();
+      cancel();
+    }
+  }, true);
+  window.addEventListener('blur', cancel);
+  window.addEventListener('resize', cancel);
+  document.addEventListener('visibilitychange', cancel);
+  return {cancel};
+})();
 
 function toggleShelfBook(bookId, ev) {
   ev?.stopPropagation();
@@ -4347,6 +4585,9 @@ function showShelfDetail(book) {
   if (S.shelfScrollToSelected) {
     card.scrollIntoView({block:'center', behavior:'instant'});
     S.shelfScrollToSelected = false;
+  }
+  for (const animation of activeShelfGrid().getAnimations({subtree:true})) {
+    if (animation.effect?.target?.classList.contains('shelf-item')) animation.cancel();
   }
   card.classList.add('is-selected');
   const body = document.getElementById('shelfDetailBody');

@@ -138,7 +138,7 @@ function sync040RunningUI(running) {
   }
 }
 
-async function postShelfEdit(payload) {
+async function requestShelfEdit(payload) {
   const r = await fetch('/api/shelf/edit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -150,6 +150,42 @@ async function postShelfEdit(payload) {
     if (r.status === 409 && d.code === 'legado_running') refreshStatus();
     throw new Error(d.error || '操作失败');
   }
+  return d;
+}
+
+// Reuse the same edits as the group manager. Creation and membership are
+// separate worker operations. Keep the intermediate empty folder off screen.
+async function saveShelfDrop(id, from, into, other) {
+  let group = from || into;
+  let name = S.shelfGroups.find(g => g.id === group)?.name;
+  const created = !group;
+  if (created) {
+    const names = new Set(S.shelfGroups.map(g => g.name));
+    name = '新建分组';
+    for (let n = 2; names.has(name); n++) name = '新建分组 ' + n;
+    const data = await requestShelfEdit({action:'create', name});
+    if (!data) return;
+    const added = data.groups?.find(g => g.name === name && !S.shelfGroups.some(old => old.id === g.id));
+    apply040ShelfPayload(data);
+    if (!added) throw new Error('未能确认新分组，请刷新书架');
+    group = added.id;
+  }
+  const ids = created ? [other, id] : [id];
+  try {
+    const data = await requestShelfEdit({action:'set_membership', group, ids, present:!from});
+    if (!data) return;
+    apply040ShelfPayload(data);
+    return {group, name, created};
+  } catch (error) {
+    // A lost response may have succeeded. Never delete a possibly populated group.
+    if (created) throw new Error('已建「' + name + '」，请刷新确认书籍是否加入');
+    throw error;
+  }
+}
+
+async function postShelfEdit(payload) {
+  const d = await requestShelfEdit(payload);
+  if (!d) return null;
   apply040ShelfPayload(d);
   renderShelf();
   refreshStatus();

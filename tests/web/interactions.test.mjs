@@ -383,6 +383,91 @@ test('详情开合时封面留在原位，快速改选与减少动态效果不�
   assert.equal(await page.locator('.shelf-item .book-cover:visible').count(), 2);
 });
 
+test('长按叠书建组、拖入与移出只改目标组，滚动和取消不写入', async t => {
+  const {page, tab} = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const edits = [];
+  const items = Array.from({length:12}, (_,i) => ({
+    id:'b'+i, name:'书目'+i, lastOpened:20-i, groupIds:[], isLocal:true
+  }));
+  const groups = [];
+  await page.route('**/api/shelf/edit', route => {
+    const data = route.request().postDataJSON();
+    edits.push(data);
+    if (data.action === 'create') groups.push({id:'g', name:data.name, count:0});
+    if (data.action === 'set_membership') {
+      for (const b of items.filter(b => data.ids.includes(b.id))) {
+        b.groupIds = data.present ? [...b.groupIds, data.group] : b.groupIds.filter(id => id !== data.group);
+      }
+      groups[0].count = items.filter(b => b.groupIds.includes('g')).length;
+    }
+    return route.fulfill({json:{ok:true,items,groups}});
+  });
+  await page.evaluate(books => {
+    S.shelf = books;
+    S.shelfSupports040 = true;
+    renderShelf();
+  }, items);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, pt) => cdp.send('Input.dispatchTouchEvent', {type,touchPoints:pt ? [pt] : []});
+  const center = async locator => {
+    const b = await locator.boundingBox();
+    return {x:b.x + b.width/2, y:b.y + b.height*.4};
+  };
+  const cards = page.locator('#shelfGrid > [data-book-id]');
+  const folder = page.locator('#shelfGrid > .shelf-folder');
+  const ghost = page.locator('.shelf-drag-ghost');
+  const hold = async el => {
+    await el.click({trial:true});
+    await touch('touchStart', await center(el));
+    await ghost.waitFor();
+  };
+  const release = async point => {
+    await touch('touchMove', point);
+    await page.locator('.shelf-drop-hint.can-drop').waitFor();
+    await touch('touchEnd');
+    await ghost.waitFor({state:'hidden'});
+    assert.equal(await page.locator('#shelfDetail.is-open').count(),0);
+  };
+  await page.evaluate(() => {
+    const view = document.getElementById('view1');
+    window.scrollSettled = new Promise(resolve => view.addEventListener('scrollend', () => resolve(view.scrollTop), {once:true}));
+  });
+  const pt = await center(cards.nth(4));
+  await touch('touchStart', pt);
+  await touch('touchMove', {...pt, y:pt.y-100});
+  await touch('touchEnd');
+  assert.ok(await page.evaluate(() => window.scrollSettled) > 0);
+  await page.evaluate(() => document.getElementById('view1').scrollTop = 0);
+  await hold(cards.first());
+  await touch('touchCancel');
+  await ghost.waitFor({state:'hidden'});
+  assert.equal(edits.length,0);
+  await hold(cards.first());
+  await release(await center(cards.nth(1)));
+  await folder.waitFor();
+  assert.equal(await cards.count(),10);
+  assert.deepEqual(edits[0], {action:'create',name:'新建分组'});
+  assert.deepEqual(edits[1], {action:'set_membership', group:'g', ids:['b1','b0'], present:true});
+  await hold(cards.first());
+  await release(await center(folder));
+  assert.equal(await cards.count(),9);
+  assert.deepEqual(edits[2], {action:'set_membership',group:'g',ids:['b2'],present:true});
+  await folder.tap();
+  const member = page.locator('#shelfFolderGrid [data-book-id="b2"]');
+  await member.waitFor();
+  await hold(member);
+  await release({x:8,y:80});
+  await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  assert.deepEqual(edits[3], {action:'set_membership',group:'g',ids:['b2'],present:false});
+  assert.equal(await cards.count(),10);
+  assert.equal(await page.locator('.is-lifted,.is-saving,.shelf-drop-hint,.is-extracting,.is-drop-target').count(),0);
+  await cards.first().tap();
+  await page.locator('#shelfDetail.is-open').waitFor();
+  assert.equal(edits.length,4);
+});
+
 test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、详情保留位置', async t => {
   const { page, tab } = await openBox(t);
   const covers = [];
@@ -392,7 +477,7 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="120"><rect width="80" height="120" fill="navy"/></svg>' });
   });
   await tab(1);
-  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
   await page.setViewportSize({ width: 320, height: 640 });
   await page.evaluate(() => {
     S.shelfGroups = [{ id: 'a', name: '长分组'.repeat(10), count: 2 },
