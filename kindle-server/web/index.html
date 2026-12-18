@@ -106,6 +106,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   <span class="ptr-text" id="ptrText">继续下拉刷新</span>
 </div>
 
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <path id="shelfGroupIcon" d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/>
+</defs></svg>
 <div class="shell">
   <header class="topbar">
     <div class="brand">
@@ -535,6 +538,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <section class="view" id="view1">
       <div class="stack">
         <div class="card">
+          <div class="shelf-batch-bar" id="shelfBatchBar" hidden>
+            <button id="shelfPageAll" type="button" onclick="shelfSelectPageAll()">全选本页</button>
+            <button id="shelfBatchClear" type="button" onclick="shelfClearSelection()" title="清空选择">
+              <span aria-live="polite" id="shelfBatchCount">已选 0 本</span>
+              <svg class="ic ic-xs" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 9 6 6m0-6-6 6"/></svg>
+            </button>
+            <button type="button" id="shelfBatchDoneBtn" onclick="toggleShelfMultiMode(true)">完成</button>
+          </div>
           <div class="card-head shelf-card-head">
             <div class="seg seg-2" id="shelfModeSeg">
               <div class="seg-ind" id="shelfModeInd"></div>
@@ -542,42 +553,32 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <button type="button" onclick="switchShelfMode('notes', 1)">笔记<span class="seg-cnt" id="notesTabCount">0</span></button>
             </div>
             <div class="shelf-head-actions">
-              <button type="button" class="mini-btn" id="bookcaseOpenBtn" title="全屏展示书柜" aria-label="打开全屏书柜" aria-controls="shelfBookcase" onclick="transitionBookcase(true)" hidden>
-                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <rect x="2.1" y="4.6" width="5" height="14.5" rx="1.2" fill="#955239"/>
-                  <rect x="8.05" y="2.3" width="4.85" height="16.8" rx="1.15" fill="#39615b"/>
-                  <g transform="rotate(-16 18.55 18.55)">
-                    <rect x="16.8" y="5.45" width="4.75" height="13.3" rx="1.1" fill="#be813c"/>
-                    <path d="M17.9 8h2.55M17.9 16h2.55" stroke="#ffe1a2"/>
-                  </g>
-                  <path d="M3.2 7h2.6m-2.6 9.6h2.6M9.2 5h2.5m-2.5 2.3h2.5m-2.5 9.2h2.5" stroke="#ffe8b8" stroke-width="1.05"/>
-                  <rect x=".75" y="20.1" width="22.5" height="1.9" rx=".95" fill="#82502e"/>
-                </svg>
+              <button type="button" class="mini-btn" id="bookcaseOpenBtn" title="打开书柜" aria-label="打开书柜" aria-controls="shelfBookcase" onclick="transitionBookcase(true)" hidden>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h5v16H3zM8 6h5v14H8zM14 5l4-1 4 15-4 1zM3 8h5M8 16h5"/></svg>
                 <span>书柜</span>
               </button>
+              <button type="button" class="mini-btn" title="传书" aria-label="传书" id="shelfUploadBtn" onclick="document.getElementById('bookInput').click()">
+                <svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              </button>
               <div class="rel-wrap" id="shelfMoreWrap">
-                <button type="button" class="mini-btn" id="shelfHeadMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfHeadMoreMenu(event)">
+                <button type="button" class="mini-btn" id="shelfHeadMoreBtn" title="更多操作" aria-label="书架更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfHeadMoreMenu(event)">
                   <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></svg>
                 </button>
-                <div class="popover menu-sm" id="shelfHeadMoreMenu" role="menu">
+                <div class="popover" id="shelfHeadMoreMenu" role="menu" aria-label="书架操作">
                   <button type="button" class="popover-item" id="shelfMoreMultiItem" role="menuitem" onclick="closeShelfHeadMoreMenu();toggleShelfMultiMode()">
-                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span id="shelfMoreMultiLbl">多选管理</span></span>
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="13" height="13" rx="3"/><path d="M4 8a3 3 0 0 0-1 2.2V18a3 3 0 0 0 3 3h8a3 3 0 0 0 2.2-1"/></svg>
+                    <span>多选书籍</span>
                   </button>
                   <button type="button" class="popover-item" id="shelfMoreGroupsItem" role="menuitem" onclick="closeShelfHeadMoreMenu();openShelfGroupsModal()">
-                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>管理书架分组</span></span>
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#shelfGroupIcon"/></svg>
+                    <span>分组管理</span>
                   </button>
                   <button type="button" class="popover-item" id="shelfMoreRefreshItem" role="menuitem" onclick="closeShelfHeadMoreMenu();refreshAllShelfCatalog()">
-                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span id="shelfMoreRefreshLbl">刷新在线书目录</span></span>
-                  </button>
-                  <button type="button" class="popover-item" id="shelfMoreAndroidBooksItem" role="menuitem" style="display:none" onclick="closeShelfHeadMoreMenu();openAndroidBooksModal()">
-                    <span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg><span>云端书库</span></span>
+                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5M4.5 9a8 8 0 0 1 15.2.5M19.5 15a8 8 0 0 1-15.2-.5"/></svg>
+                    <span id="shelfMoreRefreshLbl">刷新目录</span>
                   </button>
                 </div>
               </div>
-              <button class="btn btn-sm" id="shelfUploadBtn" onclick="document.getElementById('bookInput').click()">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>传书</span>
-              </button>
               <a class="btn btn-sm" id="notesExportBtn" href="/api/annotations?format=md" download style="display:none">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>导出</span>
@@ -586,59 +587,28 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
 
           <div id="shelfBooksPane">
+          <div id="shelfFilterSlot">
           <div class="filter-bar shelf-filter-bar">
-            <div class="seg seg-4" id="shelfFilterSeg">
-              <div class="seg-ind" id="shelfSegInd"></div>
-              <button class="active" onclick="setShelfFilter('all', 0)">全部</button>
-              <button onclick="setShelfFilter('local', 1)">本地</button>
-              <button onclick="setShelfFilter('online', 2)">在线</button>
-              <button onclick="setShelfFilter('finished', 3)">已读完</button>
-            </div>
             <div class="clearable-wrap shelf-search-wrap" id="shelfSearchWrap">
-              <input class="input" id="shelfSearch" placeholder="搜索书名或作者…" oninput="onShelfSearchInput()">
+              <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
+              <input class="input" id="shelfSearch" aria-label="搜索书名或作者" placeholder="搜索书名或作者" oninput="onShelfSearchInput()">
               <button type="button" class="input-clear" id="shelfSearchClear" title="清空搜索" onclick="clearShelfSearch()">
                 <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
             </div>
-            <div class="csel" id="shelfGroupFilter" style="display:none;min-width:84px;max-width:160px">
-              <button type="button" class="csel-btn" id="shelfGroupFilterBtn" title="筛选书架分组" onclick="toggleCSelect('shelfGroupFilter', event)">
-                <span class="csel-label" id="shelfGroupFilterLabel">全部</span>
-                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            <div class="csel" id="shelfType">
+              <button type="button" class="csel-btn" id="shelfTypeBtn" title="筛选书籍" onclick="closeShelfHeadMoreMenu();toggleCSelect('shelfType',event)">
+                <svg class="ic ic-sm" id="shelfSegInd" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
+                <span class="csel-label" id="shelfTypeLabel">全部</span>
               </button>
-              <div class="csel-menu" id="shelfGroupFilterMenu"></div>
+              <div class="csel-menu" id="shelfTypeMenu"></div>
             </div>
           </div>
-
-          <div class="shelf-batch-bar" id="shelfBatchBar" style="display:none">
-            <div class="shelf-batch-info">
-              <span class="shelf-batch-cnt" id="shelfBatchCount">已选 0 本</span>
-              <button type="button" class="btn btn-soft btn-xs" onclick="shelfSelectPageAll()">本页全选</button>
-              <button type="button" class="btn btn-soft btn-xs" onclick="shelfClearSelection()">清空</button>
-              <button type="button" class="btn btn-xs" id="shelfBatchDoneBtn" style="margin-left:auto" onclick="toggleShelfMultiMode(true)">完成</button>
-            </div>
-            <div class="shelf-batch-actions">
-              <button type="button" class="btn btn-soft btn-xs" id="batchGroupBooksBtn" onclick="openBookGroupsModal(S.shelfSelectedIds)">分组</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchPinToggleBtn" onclick="batchToggleShelfPinned()">置顶</button>
-              <button type="button" class="btn btn-soft btn-xs" id="batchFinishToggleBtn" onclick="batchToggleShelfFinished()">标为已读完</button>
-              <div class="rel-wrap">
-                <button type="button" class="btn btn-soft btn-xs" id="batchMoreBtn" aria-expanded="false" onclick="toggleShelfBatchMoreMenu(event)">更多 ▾</button>
-                <div class="popover menu-sm" id="shelfBatchMoreMenu">
-                  <button type="button" class="popover-item" id="batchRemoveFromGroupBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchRemoveFromCurrentGroup()">移出当前分组</button>
-                  <button type="button" class="popover-item" id="batchUnpinBooksMenuBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchSetShelfPinned(false)">取消置顶</button>
-                  <button type="button" class="popover-item" id="batchUnfinishBooksMenuBtn" style="display:none" onclick="closeShelfBatchMoreMenu();batchSetShelfFinished(false)">取消已读完</button>
-                  <button type="button" class="popover-item" id="batchSwitchBooksBtn" onclick="closeShelfBatchMoreMenu();openBookSwitchModal(S.shelfSelectedIds)">批量换源</button>
-                  <button type="button" class="popover-item" id="batchExportBooksBtn" onclick="closeShelfBatchMoreMenu();batchExportShelfBooks()">导出图书 ZIP</button>
-                  <button type="button" class="popover-item" id="batchExportNotesBtn" onclick="closeShelfBatchMoreMenu();batchExportShelfNotes()">导出笔记 ZIP</button>
-                </div>
-              </div>
-              <button type="button" class="btn btn-danger btn-xs" id="batchDeleteBooksBtn" style="margin-left:auto" onclick="batchDeleteShelfBooks()">移除</button>
-            </div>
           </div>
-
           <input type="file" id="bookInput" class="hidden" multiple accept=".txt,.epub,.azw3,.mobi,.pdf,.fb2,.fbz,.fb2.zip,.html,.htm,.docx,.rtf,.cbz" onchange="handleBookFiles(this.files)">
           <input type="file" id="shelfCoverInput" class="hidden" accept="image/png,image/jpeg,image/webp" onchange="handleShelfCoverFile(this.files)">
 
-          <div class="prog-wrap" id="bookProgWrap" style="margin-bottom:12px">
+          <div class="prog-wrap" id="bookProgWrap">
             <div class="prog-meta"><span id="bookProgName">上传中…</span><span id="bookProgPct">0%</span></div>
             <div class="bar" id="bookProgTrack" style="margin-top:0"><i id="bookProgBar"></i></div>
           </div>
@@ -646,6 +616,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
           <div class="shelf-grid" id="shelfGrid"></div>
           <div class="bookcase-stage" id="shelfBookcase" tabindex="-1" role="region" aria-label="拟物书柜" style="display:none"></div>
+          <div id="shelfPagerSlot">
           <div class="pager" id="shelfPager" style="display:none">
             <div class="csel is-sm align-left drop-up" id="shelfPageSize">
               <button type="button" class="csel-btn" id="shelfPageSizeBtn" title="每页显示本数" onclick="toggleCSelect('shelfPageSize', event)">
@@ -666,6 +637,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
           </div>
 
+          </div>
           <div id="shelfNotesPane" style="display:none">
             <div class="filter-bar notes-filter-bar">
               <div class="seg seg-3" id="notesKindSeg">
@@ -1394,6 +1366,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </section>
   </main>
+  <div class="shelf-batch-actions" id="shelfBatchActions" role="group" aria-label="批量操作" hidden>
+    <button type="button" id="batchGroupBooksBtn" onclick="openBookGroupsModal(S.shelfSelectedIds)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#shelfGroupIcon"/></svg><span>分组</span></button>
+    <button type="button" id="batchPinToggleBtn" onclick="batchToggleShelfPinned()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 8 4 4v1H5v-1l4-4-1-8Zm4 13v6"/></svg><span>置顶</span></button>
+    <button type="button" id="batchRemoveFromGroupBtn" onclick="batchRemoveFromCurrentGroup()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8M9 12h12m-5-5 5 5-5 5"/></svg><span>移出分组</span></button>
+    <button type="button" id="batchFinishToggleBtn" onclick="batchToggleShelfFinished()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10M9 11l4 4 8-9"/></svg><span>标为读完</span></button>
+    <button type="button" id="batchMoreBtn" onclick="openShelfBatchMenu()" aria-haspopup="dialog"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1M12 12h.1M19 12h.1"/></svg><span>更多</span></button>
+  </div>
   <div id="bookcaseTop" role="group" aria-label="书柜布局">
     <button type="button" id="bcOverview" aria-pressed="false">全览</button>
     <button type="button" id="bcPrev" aria-label="上一柜">‹</button>
@@ -1412,8 +1391,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
       复位
     </button>
-    <button type="button" id="bookcaseExitBtn" aria-label="退出全屏书柜" onclick="transitionBookcase(false)">
-      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h6V3m0 6L3 3m18 12h-6v6m0-6 6 6M3 15h6v6m0-6-6 6M21 9h-6V3m0 6 6-6"/></svg>
+    <button type="button" id="bookcaseFullscreenBtn" title="进入全屏" aria-label="进入全屏" hidden>
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5"/>
+        <path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/>
+      </svg>
+      <span>全屏</span>
+    </button>
+    <button type="button" id="bookcaseExitBtn" title="退出书柜" aria-label="退出书柜" onclick="transitionBookcase(false)">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>
       退出
     </button>
   </div>
@@ -2022,38 +2008,93 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
-<!-- Shelf Groups Manager Modal -->
-<div class="modal-backdrop" id="shelfGroupsModal" onclick="if(event.target===this)closeModal('shelfGroupsModal')">
-  <div class="modal-card" style="max-width:420px;text-align:left">
-    <div class="fm-preview-head" style="margin-bottom:10px">
-      <h3 class="modal-title fm-preview-title">书架分组管理</h3>
-      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('shelfGroupsModal')">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+<div class="modal-backdrop" id="shelfFolderModal" onclick="if(event.target===this)closeShelfFolder()">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelfFolderName">
+    <header class="folder-head">
+      <button type="button" id="shelfFolderName" title="点击重命名"></button>
+      <input class="input" id="shelfFolderNameInput" maxlength="40" aria-label="分组名称" enterkeyhint="done" autocomplete="off" hidden>
+      <span id="shelfFolderCount"></span>
+      <button type="button" id="shelfBagColor" class="bag-color" title="书袋颜色" aria-label="书袋颜色" aria-expanded="false" aria-controls="shelfBagPalette"></button>
+      <button type="button" id="shelfFolderSelect" class="btn btn-soft btn-xs" onclick="toggleShelfMultiMode()">多选</button>
+      <button type="button" id="shelfFolderBack" class="mini-btn" aria-label="收起文件夹" onclick="closeShelfFolder()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
       </button>
+    </header>
+    <div id="shelfBagPalette" role="group" aria-label="选择书袋颜色" hidden></div>
+    <div id="shelfFolderBody">
+      <div class="shelf-grid" id="shelfFolderGrid"></div>
     </div>
-    <div class="grp-create-row">
-      <input class="input" id="newGroupNameInput" maxlength="40" placeholder="输入新分组名称…" onkeydown="if(event.key==='Enter'){event.preventDefault();createShelfGroup();}">
-      <button class="btn btn-sm" id="createGroupBtn" type="button" onclick="createShelfGroup()">新建</button>
-    </div>
-    <div class="grp-list" id="shelfGroupsManageList"></div>
-  </div>
+  </section>
 </div>
 
-<!-- Book Group Membership Modal -->
-<div class="modal-backdrop" id="bookGroupsModal" onclick="if(event.target===this)closeModal('bookGroupsModal')">
-  <div class="modal-card" style="max-width:380px;text-align:left">
-    <div class="fm-preview-head" style="margin-bottom:10px">
-      <h3 class="modal-title fm-preview-title" id="bookGroupsModalTitle">调整所属分组</h3>
-      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('bookGroupsModal')">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-      </button>
+<!-- Book detail stays outside the scrollable grid and below management dialogs. -->
+<div class="modal-backdrop" id="shelfDetail" onclick="if(event.target===this)closeShelfMezzanine()">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-label="书籍详情">
+    <button type="button" class="mini-btn" id="shelfDetailClose" aria-label="关闭书籍详情" onclick="closeShelfMezzanine()">
+      <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+    </button>
+    <div id="shelfDetailBody"></div>
+  </section>
+</div>
+
+<!-- Shelf Groups Manager Modal -->
+<div class="modal-backdrop shelf-sheet" id="shelfBatchMoreMenu" onclick="if(event.target===this)closeModal('shelfBatchMoreMenu')">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelfBatchMoreMenuTitle">
+    <header>
+      <h3 class="modal-title" id="shelfBatchMoreMenuTitle">更多操作</h3>
+      <button class="mini-btn" type="button" title="关闭" onclick="closeModal('shelfBatchMoreMenu')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </header>
+    <button type="button" id="batchFolderPinBtn" onclick="closeModal('shelfBatchMoreMenu');batchToggleShelfPinned()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 8 4 4v1H5v-1l4-4-1-8Zm4 13v6"/></svg><span>置顶</span></button>
+    <button type="button" id="batchUnpinBooksMenuBtn" onclick="closeModal('shelfBatchMoreMenu');batchSetShelfPinned(false)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 8 4 4v1H5v-1l4-4-1-8Zm4 13v6"/></svg><span>取消置顶</span></button>
+    <button type="button" id="batchUnfinishBooksMenuBtn" onclick="closeModal('shelfBatchMoreMenu');batchSetShelfFinished(false)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h10M9 11l4 4 8-9"/></svg><span>取消读完</span></button>
+    <button type="button" id="batchSwitchBooksBtn" onclick="closeModal('shelfBatchMoreMenu');openBookSwitchModal(S.shelfSelectedIds)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18l-4-4m4 12H3l4 4"/></svg><span>批量换源</span></button>
+    <button type="button" id="batchExportToggle" aria-expanded="false" aria-controls="batchExportChoices" onclick="setBatchExportOpen(this.getAttribute('aria-expanded') !== 'true')">
+      <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M12 3v12m-5-5 5 5 5-5"/></svg>
+      <span>批量导出</span>
+      <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+    <div id="batchExportChoices" role="group" aria-label="选择导出内容" inert>
+      <div>
+        <button type="button" id="batchExportBooksBtn" onclick="closeModal('shelfBatchMoreMenu');batchExportShelfBooks()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v16H4zM13 5l5-1 3 15-5 1z"/></svg><span>原书</span></button>
+        <button type="button" id="batchExportNotesBtn" onclick="closeModal('shelfBatchMoreMenu');batchExportShelfNotes()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v13l-5 5H5zM14 21v-5h5M9 8h6M9 12h4"/></svg><span>笔记</span></button>
+      </div>
     </div>
-    <div class="grp-check-list" id="bookGroupsCheckList"></div>
-    <div class="modal-actions" style="margin-top:12px">
-      <button class="btn btn-soft" type="button" onclick="closeModal('bookGroupsModal');openShelfGroupsModal()">管理/新建分组</button>
-      <button class="btn" type="button" onclick="closeModal('bookGroupsModal')">完成</button>
+    <button type="button" id="batchDeleteBooksBtn" onclick="closeModal('shelfBatchMoreMenu');batchDeleteShelfBooks()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg><span>从书架移除</span></button>
+  </section>
+</div>
+
+<div class="modal-backdrop shelf-sheet" id="shelfGroupsModal" onclick="if(event.target===this)closeModal('shelfGroupsModal')">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelfGroupsModalTitle">
+    <header>
+      <h3 class="modal-title" id="shelfGroupsModalTitle">分组管理</h3>
+      <button class="mini-btn" type="button" title="关闭" onclick="closeModal('shelfGroupsModal')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </header>
+    <button type="button" class="grp-add" aria-expanded="false" onclick="showGroupCreator(false,true)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>新建分组</button>
+    <div class="grp-create-row" hidden>
+      <input class="input" id="newGroupNameInput" maxlength="40" aria-label="新分组名称" placeholder="分组名称" onkeydown="if(event.key==='Enter'&&!event.isComposing){event.preventDefault();createShelfGroup(false)}">
+      <button class="btn btn-soft btn-xs" type="button" onclick="showGroupCreator(false,false)">取消</button>
+      <button class="btn btn-xs" id="createGroupBtn" type="button" onclick="createShelfGroup(false)">新建</button>
     </div>
-  </div>
+    <div class="grp-list" id="shelfGroupsManageList"></div>
+  </section>
+</div>
+
+<div class="modal-backdrop shelf-sheet" id="bookGroupsModal" onclick="if(event.target===this)closeModal('bookGroupsModal')">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="bookGroupsModalTitle">
+    <header>
+      <h3 class="modal-title" id="bookGroupsModalTitle">调整分组</h3>
+      <button class="mini-btn" type="button" title="关闭" onclick="closeModal('bookGroupsModal')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </header>
+    <button type="button" class="grp-add" aria-expanded="false" onclick="showGroupCreator(true,true)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>新建分组</button>
+    <div class="grp-create-row" hidden>
+      <input class="input" id="bookNewGroupName" maxlength="40" aria-label="新分组名称" placeholder="分组名称" onkeydown="if(event.key==='Enter'&&!event.isComposing){event.preventDefault();createShelfGroup(true)}">
+      <button class="btn btn-soft btn-xs" type="button" onclick="showGroupCreator(true,false)">取消</button>
+      <button class="btn btn-xs" id="bookNewGroupBtn" type="button" onclick="createShelfGroup(true)">新建并加入</button>
+    </div>
+    <div class="grp-list" id="bookGroupsCheckList"></div>
+    <footer><button class="btn btn-soft btn-sm" type="button" onclick="closeModal('bookGroupsModal');openShelfGroupsModal()">分组管理</button>
+      <button class="btn btn-sm" type="button" onclick="closeModal('bookGroupsModal')">完成</button></footer>
+  </section>
 </div>
 
 <!-- Switch Book Source Modal -->

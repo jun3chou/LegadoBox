@@ -345,6 +345,472 @@ test('书架搜索、清空和收件箱失败时保留书架', async t => {
   await refresh('部分数据未刷新', '/api/annotations');
 });
 
+test('详情开合时封面留在原位，快速改选与减少动态效果不残留浮层', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const staysInPlace = await page.evaluate(() => {
+    const [first, second] = document.querySelectorAll('.shelf-item');
+    const cover = first.querySelector('.book-cover');
+    const initial = cover.getBoundingClientRect();
+    const unchanged = () => {
+      const rect = cover.getBoundingClientRect();
+      return rect.left === initial.left && rect.top === initial.top &&
+        getComputedStyle(cover).visibility === 'visible' &&
+        !document.querySelector('body > .detail-cover') &&
+        !document.querySelector('#shelfDetail .detail-cover').getAnimations().length;
+    };
+    first.click();
+    const opened = unchanged();
+    closeShelfMezzanine();
+    const closed = unchanged();
+    second.click();
+    return opened && closed;
+  });
+  assert.ok(staysInPlace);
+  await page.waitForFunction(() => !shelfHistoryClosing);
+  assert.equal(await page.locator('#shelfDetail.is-open .mezz-title').innerText(), '山海笔记');
+  assert.equal(await page.locator('.detail-cover').count(), 1);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('#shelfDetailClose').tap();
+  await page.waitForFunction(() => !shelfHistoryClosing);
+  assert.equal(await page.evaluate(() => {
+    document.querySelector('.shelf-item').click();
+    return document.querySelector('#shelfDetail .detail-cover').getAnimations().length;
+  }), 0);
+  await page.keyboard.press('Escape');
+  await page.locator('#shelfDetail').waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.shelf-item .book-cover:visible').count(), 2);
+});
+
+for (const running of [false, true]) test((running ? '阅读中 ' : '') + '长按叠书建组、拖入与移出只改目标组，滚动和取消不写入', async t => {
+  const {page, tab, state} = await openBox(t);
+  if (running) {
+    state.status = {legadoVersion:'0.7.1', legadoRunning:true};
+    await page.evaluate(st => Object.assign(S.status,st), state.status);
+  }
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const edits = [];
+  const items = Array.from({length:12}, (_,i) => ({
+    id:'b'+i, name:'书目'+i, lastOpened:20-i, groupIds:[], isLocal:true
+  }));
+  const groups = [];
+  await page.route('**/api/shelf/edit', route => {
+    const data = route.request().postDataJSON();
+    edits.push(data);
+    if (data.action === 'create') groups.push({id:'g', name:data.name, count:0});
+    if (data.action === 'rename') groups[0].name = data.name;
+    if (data.action === 'set_membership') {
+      for (const b of items.filter(b => data.ids.includes(b.id))) {
+        b.groupIds = data.present ? [...b.groupIds, data.group] : b.groupIds.filter(id => id !== data.group);
+      }
+      groups[0].count = items.filter(b => b.groupIds.includes('g')).length;
+    }
+    return route.fulfill({json:{ok:true,items,groups}});
+  });
+  await page.evaluate(books => {
+    S.shelf = books;
+    S.shelfSupports040 = true;
+    renderShelf();
+  }, items);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, pt) => cdp.send('Input.dispatchTouchEvent', {type,touchPoints:pt ? [pt] : []});
+  const center = async locator => {
+    const b = await locator.boundingBox();
+    return {x:b.x + b.width/2, y:b.y + b.height*.4};
+  };
+  const cards = page.locator('#shelfGrid > [data-book-id]');
+  const folder = page.locator('#shelfGrid > .shelf-folder');
+  const ghost = page.locator('.shelf-drag-ghost');
+  const hold = async el => {
+    await el.click({trial:true});
+    await touch('touchStart', await center(el));
+    await ghost.waitFor();
+  };
+  const release = async point => {
+    await touch('touchMove', point);
+    await page.locator('.shelf-drop-hint.can-drop').waitFor();
+    await touch('touchEnd');
+    await ghost.waitFor({state:'hidden'});
+    assert.equal(await page.locator('#shelfDetail.is-open').count(),0);
+  };
+  await page.evaluate(() => {
+    const view = document.getElementById('view1');
+    window.scrollSettled = new Promise(resolve => view.addEventListener('scrollend', () => resolve(view.scrollTop), {once:true}));
+  });
+  const pt = await center(cards.nth(4));
+  await touch('touchStart', pt);
+  await touch('touchMove', {...pt, y:pt.y-100});
+  await touch('touchEnd');
+  assert.ok(await page.evaluate(() => window.scrollSettled) > 0);
+  await page.evaluate(() => document.getElementById('view1').scrollTop = 0);
+  await hold(cards.first());
+  await touch('touchCancel');
+  await ghost.waitFor({state:'hidden'});
+  assert.equal(edits.length,0);
+  await hold(cards.first());
+  await release(await center(cards.nth(1)));
+  await folder.waitFor();
+  assert.equal(await cards.count(),10);
+  assert.deepEqual(edits[0], {action:'create',name:'新建分组'});
+  assert.deepEqual(edits[1], {action:'set_membership', group:'g', ids:['b1','b0'], present:true});
+  const name = page.locator('#shelfFolderNameInput');
+  const close = async () => {
+    await page.locator('#shelfFolderBack').tap();
+    await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  };
+  await name.waitFor();
+  assert.ok(await name.evaluate(el => document.activeElement === el && el.selectionEnd === el.value.length));
+  await name.fill('旅行');
+  await name.press('Enter');
+  await page.locator('#shelfFolderName', {hasText:'旅行'}).waitFor();
+  await page.locator('#shelfBagColor').tap();
+  const palette = page.locator('#shelfBagPalette');
+  assert.equal(await palette.locator('.folder-book').count(), 2);
+  const spine = el => getComputedStyle(el,'::after').backgroundImage;
+  const shading = await palette.locator('.folder-book').first().evaluate(spine);
+  assert.match(shading, /linear-gradient/);
+  assert.equal(await folder.locator('.folder-book').first().evaluate(spine), shading);
+  for (const color of ['iris','clay','mint']) {
+    await palette.locator('button[data-bag="' + color + '"]').tap();
+    assert.ok(await palette.isVisible());
+    assert.equal(await palette.locator('.folder-pocket').getAttribute('data-bag'), color);
+    assert.equal(await palette.locator('button[aria-pressed=true]').getAttribute('data-bag'), color);
+  }
+  assert.equal(edits.length, 3);
+  await close();
+  assert.equal(await folder.locator('.folder-pocket').getAttribute('data-bag'), 'mint');
+  assert.deepEqual(edits[2], {action:'rename',group:'g',name:'旅行',...(running ? {expectedName:'新建分组'} : {})});
+  await hold(cards.first());
+  await release(await center(folder));
+  assert.equal(await cards.count(),9);
+  assert.deepEqual(edits[3], {action:'set_membership',group:'g',ids:['b2'],present:true});
+  await page.locator('.is-entering').waitFor({state:'hidden'});
+  const stack = () => folder.locator('.folder-book:not(.is-retiring)').evaluateAll(els =>
+    els.map(el => [el.dataset.preview || el.dataset.coverId, el.dataset.slot]));
+  const previous = await stack();
+  await page.evaluate(() => {
+    window.bagMotion = [];
+    document.getElementById('shelfGrid').addEventListener('animationstart', e =>
+      window.bagMotion.push([e.animationName,e.target.dataset.preview]));
+  });
+  await hold(cards.first());
+  await release(await center(folder));
+  await page.locator('.is-entering').waitFor({state:'hidden'});
+  assert.deepEqual(await stack(), [...previous.slice(1), ['b3', previous[0][1]]]);
+  assert.deepEqual(await page.evaluate(() => window.bagMotion), [['bagRetire','b1'],['bagInsert','b3']]);
+  assert.equal(await folder.locator('.folder-pocket').getAttribute('data-bag'), 'mint');
+  await folder.tap();
+  await page.locator('#shelfFolderName').tap();
+  await name.fill('旅行笔记');
+  await name.press('Enter');
+  await page.locator('#shelfFolderName', {hasText:'旅行笔记'}).waitFor();
+  assert.deepEqual(edits[5], {action:'rename',group:'g',name:'旅行笔记',...(running ? {expectedName:'旅行'} : {})});
+  const member = page.locator('#shelfFolderGrid [data-book-id="b2"]');
+  await member.waitFor();
+  await hold(member);
+  await release({x:8,y:80});
+  await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  assert.deepEqual(edits[6], {action:'set_membership',group:'g',ids:['b2'],present:false});
+  assert.equal(await cards.count(),9);
+  assert.equal(await page.locator('.is-lifted,.is-saving,.shelf-drop-hint,.is-extracting,.is-drop-target').count(),0);
+  await cards.first().tap();
+  await page.locator('#shelfDetail.is-open').waitFor();
+  assert.equal(edits.length,7);
+});
+
+
+test('运行中只对已验证版本开放分组和置顶，保留进度和删除限制', async t => {
+  const {page, tab, state} = await openBox(t);
+  state.status = {legadoVersion:'0.7.1', legadoRunning:true};
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const apply = st => page.evaluate(status => {
+    Object.assign(S.status,status);
+    syncRunningLockUI(S.status.legadoRunning);
+  }, st);
+  await apply(state.status);
+  const tap = selector => page.locator(selector).tap();
+  await page.evaluate(() => {
+    S.shelfGroups = [{id:'g',name:'旅行'}];
+    S.shelfSupports040 = true;
+    renderShelf();
+  });
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreGroupsItem');
+  await tap('#shelfGroupsManageList .grp-summary');
+  assert.ok(await page.locator('.grp-actions .grp-delete').isDisabled());
+  assert.ok(await page.getByRole('button',{name:'置顶',exact:true}).isEnabled());
+  await page.keyboard.press('Escape');
+  await page.locator('#shelfGrid [data-book-id]').first().tap();
+  const controls = page.locator('#shelfDetail [data-shelf-group]:enabled');
+  assert.equal(await controls.count(),2);
+  await apply({legadoVersion:'0.7.0'});
+  assert.equal(await controls.count(),0);
+  assert.ok(await page.locator('#shelfMoreGroupsItem').isDisabled());
+  await apply(state.status);
+  assert.equal(await controls.count(),2);
+  await page.keyboard.press('Escape');
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreMultiItem');
+  await page.locator('#shelfGrid [data-book-id]').first().tap();
+  assert.ok(await page.locator('#batchPinToggleBtn').isEnabled());
+  assert.ok(await page.locator('#batchGroupBooksBtn').isEnabled());
+  assert.ok(await page.locator('#batchFinishToggleBtn').isDisabled());
+  assert.ok(await page.locator('#batchDeleteBooksBtn').isDisabled());
+  await apply({legadoVersion:'0.7.0'});
+  assert.ok(await page.locator('#batchPinToggleBtn').isDisabled());
+  assert.ok(await page.locator('#batchGroupBooksBtn').isDisabled());
+  await apply({legadoRunning:false});
+  assert.ok(await page.locator('#batchFinishToggleBtn').isEnabled());
+});
+
+test('书架菜单按书籍类型显示，批量导出原地展开并保留两种下载', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.setViewportSize({width:320,height:640});
+  const tap = selector => page.locator(selector).tap();
+  const actions = [];
+  await page.route('**/api/shelf/batch', route => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({contentType:'application/zip', body:Buffer.from('PK')});
+  });
+  await page.evaluate(() => {
+    S.shelfSupports040 = true;
+    S.shelf = [
+      {id:'local', name:'原书', isLocal:true, hasLocalFile:true, lastOpened:2},
+      {id:'other', name:'无文件', isLocal:true, hasLocalFile:false, lastOpened:1}
+    ];
+    renderShelf();
+  });
+  const menu = page.locator('#shelfHeadMoreMenu button:visible');
+  await tap('#shelfHeadMoreBtn');
+  assert.deepEqual(await menu.allInnerTexts(), ['多选书籍','分组管理']);
+  assert.equal(await page.locator('#shelfMoreGroupsItem use').getAttribute('href'),
+    await page.locator('#batchGroupBooksBtn use').getAttribute('href'));
+  await page.evaluate(() => {
+    S.shelf[1].isLocal = false;
+    sync040RunningUI(false);
+  });
+  assert.deepEqual(await menu.allInnerTexts(), ['多选书籍','分组管理','刷新目录']);
+  await tap('#shelfMoreMultiItem');
+  await tap('[data-book-id="other"]');
+  const choices = page.locator('#batchExportChoices');
+  const openExports = async () => {
+    await tap('#batchMoreBtn');
+    assert.equal(await page.locator('#batchExportToggle').getAttribute('aria-expanded'),'false');
+    await tap('#batchExportToggle');
+    await choices.locator('#batchExportNotesBtn').waitFor();
+    return choices.locator('button:visible').allInnerTexts();
+  };
+  assert.deepEqual(await openExports(),['笔记']);
+  assert.equal(actions.length,0);
+  await tap('#batchExportNotesBtn');
+  await page.locator('#shelfBatchMoreMenu').waitFor({state:'hidden'});
+  assert.deepEqual(actions,[{action:'exportAnnotations',ids:['other']}]);
+  await tap('[data-book-id="local"]');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.deepEqual(await openExports(),['原书','笔记']);
+  assert.equal(await choices.evaluate(el => el.getAnimations().length),0);
+  await tap('#batchExportToggle');
+  assert.ok(await choices.isHidden());
+  await tap('#batchExportToggle');
+  await tap('#batchExportBooksBtn');
+  await page.waitForFunction(() => !document.querySelector('#shelfBatchMoreMenu.is-visible'));
+  assert.deepEqual(actions[1],{action:'exportBooks',ids:['other','local']});
+});
+
+test('多选跨页保留选择、分组半选、新建并加入与安全移除', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.setViewportSize({width:320,height:640});
+  const items = Array.from({length:13}, (_,i) => ({
+    id:'b'+i, name:'书目'+i, lastOpened:20-i, groupIds:i ? [] : ['a'], isLocal:true
+  }));
+  const groups = [{id:'a',name:'旅行',count:1}];
+  const edits = [];
+  await page.route('**/api/shelf/edit', route => {
+    const edit = route.request().postDataJSON();
+    edits.push(edit);
+    if (edit.action === 'create') groups.push({id:'b', name:edit.name, count:0});
+    if (edit.action === 'set_membership') {
+      for (const b of items.filter(b => edit.ids.includes(b.id))) {
+        b.groupIds = edit.present ? [...new Set([...b.groupIds,edit.group])] : b.groupIds.filter(id => id !== edit.group);
+      }
+      groups.find(g => g.id === edit.group).count = items.filter(b => b.groupIds.includes(edit.group)).length;
+    }
+    return route.fulfill({json:{ok:true,items,groups}});
+  });
+  await page.evaluate(({items,groups}) => {
+    S.shelf = items;
+    S.shelfGroups = groups;
+    S.shelfPageSize = 12;
+    renderShelf();
+  }, {items,groups});
+  const tap = selector => page.locator(selector).tap();
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreMultiItem');
+  const buttons = () => page.locator('#shelfBatchActions button:visible').allTextContents();
+  assert.deepEqual(await buttons(), ['分组','置顶','标为读完','更多']);
+  assert.ok(await page.locator('#batchMoreBtn').isDisabled());
+  await tap('#shelfGrid [data-book-id="b0"]');
+  await tap('#shelfNextBtn');
+  await tap('#shelfPageAll');
+  assert.equal(await page.locator('#shelfPageAll').textContent(), '取消本页');
+  assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 2 本');
+  await tap('#shelfPageAll');
+  assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), ['b0']);
+  await tap('#shelfPageAll');
+  await page.evaluate(() => {
+    window.moreMotion = [];
+    document.querySelector('#shelfBatchMoreMenu .modal-card').addEventListener('transitionrun', e => {
+      if (e.target === e.currentTarget && e.propertyName === 'transform')
+        window.moreMotion.push(e.target.parentElement.classList.contains('is-open'));
+    });
+  });
+  await tap('#batchMoreBtn');
+  assert.ok(await page.locator('#batchDeleteBooksBtn').isVisible());
+  assert.ok(await page.locator('#batchSwitchBooksBtn').isHidden());
+  await tap('#batchDeleteBooksBtn');
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.ok(!await page.locator('#confirmOptCheck').isChecked());
+  await page.keyboard.press('Escape');
+  await page.locator('#confirmModal').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(() => window.moreMotion), [true, false]);
+  await tap('#batchGroupBooksBtn');
+  assert.ok(await page.locator('#bookGroupsCheckList input').evaluate(el => el.indeterminate));
+  await tap('#bookGroupsModal .grp-add');
+  await page.fill('#bookNewGroupName','读书计划');
+  await tap('#bookNewGroupBtn');
+  await page.locator('#bookGroupsCheckList [data-group-id="b"] input:checked').waitFor();
+  assert.deepEqual(edits, [{action:'create',name:'读书计划'},
+    {action:'set_membership',group:'b',ids:['b0','b12'],present:true}]);
+  assert.deepEqual(items[0].groupIds,['a','b']);
+  await tap('#bookGroupsModal footer button:last-child');
+  await tap('#shelfBatchClear');
+  assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 0 本');
+  await tap('#shelfBatchDoneBtn');
+  await tap('#shelfGrid .shelf-folder[data-group-id="b"]');
+  await tap('#shelfFolderSelect');
+  await tap('#shelfPageAll');
+  assert.deepEqual(await buttons(), ['分组','移出分组','标为读完','更多']);
+  await tap('#batchMoreBtn');
+  await page.goBack();
+  await page.locator('#shelfBatchMoreMenu').waitFor({state:'hidden'});
+  assert.ok(await page.locator('#shelfFolderModal.is-open').isVisible());
+  await tap('#batchRemoveFromGroupBtn');
+  await page.waitForFunction(() => S.shelfSelectedIds.length === 0);
+  assert.deepEqual(items[0].groupIds,['a']);
+  assert.equal(items.length,13);
+  assert.deepEqual(edits[2],{action:'set_membership',group:'b',ids:['b0','b12'],present:false});
+});
+
+test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、详情保留位置', async t => {
+  const { page, tab } = await openBox(t);
+  const covers = [];
+  await page.route('**/api/shelf/cover?*', route => {
+    covers.push(new URL(route.request().url()).searchParams.get('file'));
+    return route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="120"><rect width="80" height="120" fill="navy"/></svg>' });
+  });
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => {
+    S.shelfGroups = [{ id: 'a', name: '长分组'.repeat(10), count: 2 },
+      { id: 'b', name: '另一个组', count: 1 }, { id: 'c', name: '空组', count: 0 }];
+    S.shelf = Array.from({ length: 13 }, (_, i) => ({
+      id: 's' + i, name: '藏书' + i, author: '作者', isLocal: true, lastOpened: 13 - i,
+      pinned: i === 0, groupIds: i === 0 ? ['a', 'b'] : i === 12 ? ['a'] : ['stale'],
+      hasCover: i === 0 || i === 12, coverFile: i + '.png', progressPct: 18
+    }));
+    renderShelf();
+  });
+  await page.locator('.shelf-folder canvas').nth(1).waitFor();
+  assert.equal(await page.locator('.folder-book .shelf-art').count(), 1);
+  assert.equal(await page.locator('#view1').evaluate(v => v.scrollWidth <= v.clientWidth), true);
+  assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 12);
+  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 3);
+  assert.equal(await page.locator('#shelfGrid > [data-book-id="s12"]').count(), 0);
+  const card = page.locator('#shelfGrid > [data-book-id]').first();
+  assert.equal(await card.getAttribute('data-book-id'), 's0');
+  const layout = () => page.evaluate(() => [document.getElementById('view1').scrollTop,
+    document.getElementById('shelfGrid').offsetHeight, document.querySelectorAll('.shelf-item')[3].offsetTop]);
+  const initial = await layout();
+  await card.tap();
+  await page.locator('#shelfDetail.is-open .detail-cover canvas').waitFor();
+  assert.deepEqual(await layout(), initial);
+  assert.deepEqual(covers, ['0.png']);
+  await page.locator('#shelfMoreBtn').tap();
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('#shelfDetail.is-open').isVisible());
+  await page.goBack();
+  await page.locator('#shelfDetail').waitFor({ state: 'hidden' });
+  assert.deepEqual(await layout(), initial);
+  const modal = page.locator('#shelfFolderModal');
+  const closed = () => modal.waitFor({ state: 'hidden' });
+  const contents = page.locator('#shelfFolderGrid .shelf-item');
+  await page.evaluate(() => {
+    window.foldTransitions = [];
+    document.querySelector('#shelfFolderModal .modal-card').addEventListener('transitionrun', e => {
+      if (e.target === e.currentTarget && e.propertyName === 'transform')
+        window.foldTransitions.push(e.target.parentElement.classList.contains('is-open'));
+    });
+  });
+  await page.locator('.shelf-folder').nth(2).tap();
+  assert.match(await page.locator('#shelfFolderGrid').innerText(), /暂无书籍/);
+  await page.locator('#shelfFolderBack').tap();
+  await closed();
+  assert.deepEqual(await page.evaluate(() => window.foldTransitions), [true, false]);
+  assert.deepEqual(await layout(), initial);
+  const backgroundSearch = page.locator('#shelfFilterSlot input');
+  const originalSearch = await backgroundSearch.boundingBox();
+  await page.locator('.shelf-folder').first().tap();
+  assert.equal(await contents.count(), 2);
+  assert.deepEqual(await backgroundSearch.boundingBox(), originalSearch);
+  assert.equal(await page.locator('#shelfSearch').count(), 1);
+  assert.equal(await backgroundSearch.evaluate(el => !!el.closest('[inert]')), true);
+  await page.locator('#shelfSearch').fill('藏书12');
+  assert.equal(await backgroundSearch.inputValue(), '');
+  assert.equal(await contents.count(), 1);
+  await page.locator('#shelfTypeBtn').tap();
+  await page.locator('#shelfTypeMenu button', { hasText: '在线' }).tap();
+  assert.equal(await contents.count(), 0);
+  await page.touchscreen.tap(5, 10);
+  await closed();
+  assert.deepEqual(await page.evaluate(() => [S.shelfGroupId, S.shelfPage, S.shelfFilter]), ['', 1, 'all']);
+  assert.equal(await page.locator('#shelfSearch').inputValue(), '');
+  assert.equal(await backgroundSearch.evaluate(el => !!el.closest('[inert]')), false);
+  await page.locator('#shelfSearch').fill('藏书12');
+  assert.equal(await card.getAttribute('data-book-id'), 's12');
+  await page.locator('#shelfSearchClear').tap();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('.shelf-folder').first().tap();
+  assert.equal(await modal.evaluate(el => el.getAnimations({subtree:true}).filter(a => a.transitionProperty === 'transform').length), 0);
+  await contents.first().tap();
+  await page.locator('#shelfDetail.is-open').waitFor();
+  await page.goBack();
+  await page.locator('#shelfDetail').waitFor({ state: 'hidden' });
+  assert.ok(await modal.isVisible());
+  await page.locator('#shelfFolderSelect').tap();
+  await contents.nth(1).tap();
+  assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), ['s12']);
+  assert.equal(await page.locator('#shelfFolderSelect').isVisible(), false);
+  await page.evaluate(() => {
+    S.shelf[12].groupIds = [];
+    renderShelf();
+  });
+  assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), []);
+  await page.locator('#shelfBatchDoneBtn').tap();
+  await page.goBack();
+  await closed();
+  await page.evaluate(() => setShelfPage(1));
+  assert.equal(await page.locator('#shelfGrid > [data-book-id="s12"]').count(), 1);
+});
+
 for (const [key, next] of [['version', '9.9.9-test'], ['uiHash', '1234567890abcdef12345678']]) {
   test(key + ' 变化时轮询保留页面，下拉重载一次并保留分页', async t => {
     const { page, tab, ready, pull, refresh, state } = await openBox(t);
@@ -987,16 +1453,25 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   await page.locator('#shelfGroupsModal.is-open').waitFor();
   const grpMetrics = await page.evaluate(() => {
     const card = document.querySelector('#shelfGroupsModal .modal-card');
-    const pinOn = card.querySelectorAll('.row-actions .mini-btn.is-on').length;
+    const pinOn = [...card.querySelectorAll('.grp-label small')].filter(el => el.textContent.includes('置顶')).length;
     return { pinOn, overflow: card.scrollWidth > card.clientWidth + 2 };
   });
   assert.equal(grpMetrics.pinOn, 1);
   assert.equal(grpMetrics.overflow, false);
+  const firstGroup = page.locator('#shelfGroupsManageList .grp-row').first();
+  assert.equal(await firstGroup.locator('.grp-summary').evaluate(el => getComputedStyle(el).borderRadius), '14px');
+  await firstGroup.locator('.grp-summary').tap();
+  assert.ok(await firstGroup.getByText('取消置顶').isVisible());
+  await firstGroup.locator('.bag-color[data-bag="mint"]').tap();
+  assert.equal(await firstGroup.locator('.folder-pocket').getAttribute('data-bag'), 'mint');
+  assert.equal(await page.locator('#shelfGrid [data-group-id="g1"] .folder-pocket').getAttribute('data-bag'), 'mint');
+  await page.locator('#shelfGroupsManageList .grp-summary').last().tap();
+  assert.ok(await firstGroup.locator('.grp-tools').isHidden());
   await page.locator('#shelfGroupsModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#shelfGroupsModal.is-open'));
 
   // 打开第二本书详情并弹出更多菜单验证「前移一位」与多选分组弹窗（0.7.1 方案 B）
-  await page.locator('#view1 .shelf-item').nth(1).tap();
+  await page.locator('#view1 .shelf-item[data-book-id]').nth(1).tap();
   await page.locator('#shelfMoreBtn').tap();
   await page.locator('#shelfBookMoreMenu.is-open').waitFor();
   const menuMetrics = await page.evaluate(() => {
@@ -1013,7 +1488,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   assert.equal(menuMetrics.inViewport, true);
 
   await page.evaluate(() => closeShelfBookMoreMenu());
-  await page.locator('#view1 button[title="调整分组"]').tap();
+  await page.locator('#shelfDetail button[title="调整分组"]').tap();
   await page.locator('#bookGroupsModal.is-open').waitFor();
   const bookGrpMetrics = await page.evaluate(() => {
     const card = document.querySelector('#bookGroupsModal .modal-card');
@@ -1029,7 +1504,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   await page.locator('#bookGroupsModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#bookGroupsModal.is-visible'));
 
-  // 分组筛选下，单书菜单与批量更多菜单显示「移出当前分组」且词典上传支持 .syn
+  // 分组筛选下，单书菜单与批量操作栏显示「移出当前分组」且词典上传支持 .syn
   const dictAccept = await page.locator('#dictNativeFileInput').getAttribute('accept');
   assert.ok(dictAccept && dictAccept.includes('.syn'));
   await page.evaluate(() => {
@@ -1049,7 +1524,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     S.shelfSelectedIds = [S.shelf[0].id];
     updateShelfBatchBar();
   });
-  const batchRemoveVisible = await page.locator('#batchRemoveFromGroupBtn').evaluate(el => el.style.display === 'flex');
+  const batchRemoveVisible = await page.locator('#batchRemoveFromGroupBtn').isVisible();
   assert.equal(batchRemoveVisible, true);
   await page.evaluate(() => {
     toggleShelfMultiMode(true);
