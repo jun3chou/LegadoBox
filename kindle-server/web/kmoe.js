@@ -133,6 +133,7 @@ function renderKmoeQuotaBadges() {
 
 function renderKmoeEntryState(forceRender) {
   renderKmoeQuotaBadges();
+  positionDiscoverAccount('kmoe', KM.configured, KM.statusLoaded);
   const emptyBox = document.getElementById('kmoeEmptyBox');
   const readyBox = document.getElementById('kmoeReadyBox');
   if (!emptyBox || !readyBox) return;
@@ -387,38 +388,38 @@ function renderKmoeResults() {
     return;
   }
 
-  listEl.innerHTML = KM.books.map((b, idx) => {
+  listEl.innerHTML = discoverCount(KM.books.length) + KM.books.map((b, idx) => {
     const metaParts = [];
     if (b.author) metaParts.push(b.author);
     if (b.latest) metaParts.push(b.latest);
-    if (b.updatedAt) metaParts.push(b.updatedAt);
+    if (!b.latest && b.updatedAt) metaParts.push(b.updatedAt);
     const metaText = metaParts.join(' · ') || '点击查看分卷';
 
     let badge = '';
     const marks = Array.isArray(b.marks) ? b.marks : [];
-    if (marks.includes('完結')) badge = '<span class="chip sm">完結</span>';
+    if (marks.includes('完結') || marks.includes('完结')) badge = '<span class="chip sm">完结</span>';
     else if (marks.includes('停更')) badge = '<span class="chip sm">停更</span>';
     else if (b.language) badge = `<span class="chip sm">${esc(b.language)}</span>`;
 
     let coverHtml = '';
     if (KM.showCover) {
       const imgTag = b.cover ? `<img class="zlib-cover-img" data-cover-src="${esc(kmoeCoverSrc(b.cover))}" alt="">` : '';
-      const clickAttr = b.cover ? `onclick="event.stopPropagation();openKmoeCoverPreview(${idx})"` : '';
+      const clickAttr = b.cover ? `onclick="openKmoeCoverPreview(${idx})"` : `onclick="openKmoeComicModal(${idx})"`;
       const zoomCls = b.cover ? ' kmoe-thumb-zoom' : '';
       const titleAttr = b.cover ? 'title="点击查看大图"' : '';
       coverHtml = `<div class="zlib-thumb${zoomCls}" ${titleAttr} ${clickAttr}>${KMOE_COVER_FALLBACK_SVG}${imgTag}</div>`;
     }
 
     return `
-      <div class="bs-res-row zlib-res-row kmoe-res-row" onclick="openKmoeComicModal(${idx})">
+      <div class="bs-res-row zlib-res-row kmoe-res-row">
         ${coverHtml}
-        <div class="bs-res-main">
-          <div class="bs-res-head">
+        <button type="button" class="bs-res-main bs-open" onclick="openKmoeComicModal(${idx})">
+          <span class="bs-res-head">
             <span class="bs-res-title">${esc(b.title)}</span>
             ${badge}
-          </div>
-          <div class="bs-res-meta">${esc(metaText)}</div>
-        </div>
+          </span>
+          <span class="bs-res-meta">${esc(metaText)}</span>
+        </button>
       </div>`;
   }).join('');
 
@@ -636,7 +637,6 @@ function renderKmoeComicModalBody() {
     metaEl.className = 'kmoe-comic-head';
     metaEl.style.marginBottom = '8px';
     metaEl.innerHTML = `
-      <strong>${esc(d.title)}</strong>
       <div>${esc([d.author, ...statParts].filter(Boolean).join(' · '))}</div>`;
   }
 

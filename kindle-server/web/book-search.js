@@ -51,6 +51,157 @@ const BS_ICON_STOP = '<svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="6" y="6
 const DISCOVER_HISTORY_KEY = 'kd_zlib_history';
 const DISCOVER_HISTORY_MAX = 6;
 
+// Shared by the four channels. Keep the stylesheet in the versioned search
+// asset so opening the page doesn't require a second request to the reader.
+function initDiscoverLayout() {
+  const style = document.createElement('style');
+  style.textContent = `
+    #view2 .shelf-card-head { margin-bottom:12px }
+    #searchEngineSel { min-width:0 }
+    #searchEngineSelBtn {
+      font-size:16px; font-weight:650; border:0; width:auto; background:none;
+      padding:0; gap:5px; box-shadow:none;
+    }
+    #searchEngineSelBtn svg { width:16px; height:16px; color:var(--ink) }
+    #bookSearchActions { gap:15px }
+    #srcImportMenu { right:min(0px, calc(100vw - 380px)) }
+    #bookSearchActions button {
+      background:none; border:0; padding:0; font-size:12.5px;
+      font-weight:500; gap:4px; box-shadow:none;
+    }
+    #bookSearchActions svg { width:16px; height:16px }
+    #unifiedSearchBar { gap:8px; margin-bottom:0 }
+    #view2 .bs-controls-row { gap:7px }
+    #discoverQueryInputWrap .input, #view2 .bs-controls-row .csel-btn {
+      height:38px; border:0; border-radius:11px; background:var(--surface);
+      font-size:13px; box-shadow:none;
+    }
+    #discoverQueryInputWrap .input:focus { box-shadow:inset 0 0 0 1px var(--info) }
+    #view2 .bs-controls-row .csel-btn { font-size:12px }
+    #discoverSearchGoBtn:not(.is-stop) { background:var(--info); color:var(--bg) }
+    #discoverSearchGoBtn { width:38px; height:38px; border:0; box-shadow:none }
+    #discoverSearchGoBtn svg { width:17px; height:17px }
+    #view2 .zlib-switch-pane { padding-top:10px }
+    #view2 .bs-res-row { border-radius:0; padding:12px 0; gap:9px }
+    #view2 .bs-res-row:last-child { padding-bottom:4px }
+    #view2 .bs-res-head { flex-wrap:nowrap; align-items:center }
+    #view2 .bs-res-row:not(.is-expanded) :is(.bs-res-title,.bs-res-meta) {
+      display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+    #view2 .bs-res-meta { margin-top:4px }
+    #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
+      color:var(--info); background:var(--info-soft); border:0; box-shadow:none;
+      min-width:64px; height:32px; padding:0 9px; border-radius:10px;
+    }
+    #view2 .bs-res-actions .btn.bs-on-shelf {
+      background:none; color:var(--ok); padding:0 4px; gap:2px;
+    }
+    .bs-open, .bs-edition {
+      font:inherit; text-align:left; color:inherit; padding:0; border:0;
+      background:none; cursor:pointer; min-width:0; width:100%;
+    }
+    .zlib-edition { flex:1; min-width:0 }
+    .zlib-edition .bs-open { display:flex }
+    .bs-edition { display:block }
+    .bs-edition[aria-expanded=false] .zlib-edition-extra { display:none }
+    .zlib-res-row .bs-edition { font-size:12px; color:var(--muted) }
+    .bs-edition[aria-expanded=true] { overflow-wrap:anywhere }
+    #bookSearchStatus:not(.is-err) { padding:0; border:0; background:none; margin:5px 0 2px }
+    #bookSearchStatus .bs-status-top { align-items:baseline; flex-wrap:wrap }
+    #bookSearchStatusText { font-weight:600; color:var(--ink); font-size:13px }
+    #bookSearchStatus.is-err #bookSearchStatusText { color:var(--err) }
+    .bs-summary {
+      margin:5px 0 2px; font-size:13px; color:var(--ink); font-weight:600;
+    }
+    #bsDiagnostics {
+      cursor:pointer; border:0; background:none; color:var(--muted);
+      padding:6px 0; margin:-6px 0; display:flex; align-items:center; gap:4px; font-size:12px;
+    }
+    #bsDiagnostics::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--warn) }
+    #bsDiagnostics[aria-expanded=true] svg { transform:rotate(90deg) }
+    #bookSearchDiagChips { background:var(--surface); padding:10px; border-radius:10px; font-size:12px; color:var(--muted) }
+    #view2 .zlib-home-head { color:var(--ink); font-size:13px; padding:0 }
+    #view2 .zlib-home-head span { display:flex; align-items:center; gap:6px }
+    #view2 .zlib-hist-chip { border:0; border-radius:10px; padding:7px 11px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+    #view2 .zlib-hist-chips { gap:8px }
+    #view2 .zlib-empty-home { padding:8px 0 3px }
+    #view2 .zlib-empty-box { padding:18px 4px 11px; gap:12px }
+    #view2 .zlib-empty-box button { background:var(--info-soft); color:var(--info); border:0; box-shadow:none; border-radius:10px; min-height:34px; padding:0 14px }
+    #view2 .zlib-empty-icon { background:var(--surface); border:0; width:48px; height:48px; border-radius:16px }
+    #view2 .zlib-empty-icon svg { width:24px; height:24px }
+    #view2 .zlib-quota-pill { border:0 }
+    #view2 .zlib-empty-box .zlib-quota-dot { display:none }
+    #view2 .wd-dir-icon { background:var(--info-soft); color:var(--info) }
+    #view2 .wd-dir-row { border-radius:0; padding-inline:0 }
+    #view2 .wd-dir-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+    :is(#bookSearchDetailModal,#zlibDetailModal,#kmoeComicModal) .modal-title {
+      font-size:16px; font-weight:650; line-height:1.4; min-width:0;
+    }
+    #bsDetailAddBtn, #zlibDetailDlBtn, #kmoeBatchDlBtn { background:var(--info); color:var(--bg); border:0 }
+    .bs-detail-card .bs-detail-scroll { min-height:0; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y }
+    #bsDetailBadges .chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; display:block }
+    #bsDetailAuthor, #kmoeComicMeta { overflow-wrap:anywhere }
+    @media (max-width:360px) {
+      #bookSearchActions { gap:12px }
+      #bookSearchActions button { font-size:12px }
+      #bookSearchActions svg { display:none }
+      #unifiedSearchBar, #view2 .bs-controls-row { gap:5px }
+      #view2 .bs-controls-row .csel-btn { padding:0 7px }
+      #discoverQueryInputWrap .input:placeholder-shown { padding-right:4px }
+    }
+  `;
+  document.head.append(style);
+
+  document.getElementById('bsPreviewLinkBtn').insertAdjacentHTML('afterbegin',
+    '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l4-4a5 5 0 0 0-7-7l-2.4 2.4 M14 11a5 5 0 0 0-7-.5l-4 4a5 5 0 0 0 7 7l2.4-2.4"/></svg>');
+  document.getElementById('bsManageSourcesBtn').insertAdjacentHTML('afterbegin',
+    '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h4v16H3zM9 4h4v16H9zM15 5l4-1 3 15-4 1z"/></svg>');
+
+  document.getElementById('bookSearchStatusText').setAttribute('role', 'status');
+  const input = document.getElementById('discoverQueryInput');
+  input.onkeydown = event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (ZL.engine === 'webdav') input.blur();
+    else onDiscoverSearchGo();
+  };
+  // Keep header and actions reachable when a long book title or the keyboard
+  // leaves little vertical space.
+  const top = document.querySelector('#bookSearchDetailModal .bs-detail-top');
+  const body = document.createElement('div');
+  body.className = 'bs-detail-scroll';
+  top.before(body);
+  body.append(top, document.querySelector('.bs-detail-intro-wrap'), document.querySelector('.bs-detail-toc-wrap'));
+
+  for (const [id, name] of [['zlib','Z-Library'], ['kmoe','Kmoe 漫画'], ['webdav','WebDAV 书库']]) {
+    const empty = document.getElementById(id + 'EmptyBox');
+    empty.querySelector('.zlib-empty-title').textContent = '连接 ' + name;
+    empty.querySelector('.zlib-empty-sub').remove();
+    if (id !== 'webdav') empty.querySelector('button').remove();
+  }
+  document.getElementById('bookSearchList').insertAdjacentHTML('afterend',
+    '<div id="bsSourceGuide" class="bs-empty-box zlib-empty-box" style="display:none"></div>');
+}
+
+initDiscoverLayout();
+
+// A single account button moves from the setup prompt to the toolbar on login.
+function positionDiscoverAccount(id, configured, loaded) {
+  const pill = document.getElementById(id + 'QuotaPill');
+  const setup = loaded && !configured;
+  const parent = document.getElementById(id + (setup ? 'EmptyBox' : 'SearchActions'));
+  if (pill.parentElement !== parent) parent.append(pill);
+  if (setup) {
+    document.getElementById(id + 'QuotaPillText').textContent = '前往配置';
+    pill.setAttribute('aria-label', '前往配置');
+  }
+}
+
+function discoverCount(count) {
+  return `<div class="bs-summary">${count} 条结果</div>`;
+}
+
+
 function loadDiscoverSearchHistory() {
   try {
     const raw = JSON.parse(localStorage.getItem(DISCOVER_HISTORY_KEY) || '[]');
@@ -113,7 +264,7 @@ function buildDiscoverHistorySectionHtml() {
   return `
     <div class="zlib-home-sec">
       <div class="zlib-home-head">
-        <span>最近搜索</span>
+        <span><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9 9 0 0 0-8 5M3 3v5h5M12 7v5l3 2"/></svg>最近搜索</span>
         <button type="button" class="zlib-text-btn" onclick="clearDiscoverSearchHistory()">清空</button>
       </div>
       <div class="zlib-hist-chips">${chips}</div>
@@ -275,12 +426,13 @@ function syncDiscoverUnifiedBar() {
     const showBar = isCustom || (isZlib && typeof ZL !== 'undefined' && ZL.configured) || (isKmoe && typeof KM !== 'undefined' && KM.configured) || (isWebdav && typeof WD !== 'undefined' && WD.configured);
     bar.style.display = showBar ? 'flex' : 'none';
   }
-  if (scopeEl) scopeEl.style.display = isCustom ? '' : 'none';
+  if (scopeEl) scopeEl.style.display = isCustom && (!BS.sourcesLoaded || BS.enabledList.length) ? '' : 'none';
   if (extEl) extEl.style.display = isZlib ? '' : 'none';
   if (kmoeFmtEl) kmoeFmtEl.style.display = isKmoe ? '' : 'none';
   if (wdSrcEl) wdSrcEl.style.display = (isWebdav && typeof WD !== 'undefined' && WD.sources.length >= 2) ? '' : 'none';
   if (inp) {
-    inp.placeholder = isZlib ? '书名、作者、ISBN' : (isKmoe ? '漫画名、作者' : (isWebdav ? '筛选书名' : '书名、作者或书籍链接'));
+    inp.enterKeyHint = isWebdav ? 'done' : 'search';
+    inp.placeholder = isZlib ? '书名、作者、ISBN' : (isKmoe ? '漫画名、作者' : (isWebdav ? '筛选当前目录' : '书名、作者或链接'));
   }
   if (isZlib) {
     if (typeof syncZlibSearchButton === 'function') syncZlibSearchButton();
@@ -373,7 +525,9 @@ function clearDiscoverQueryInput() {
       if (typeof renderWebdavList === 'function') renderWebdavList();
     }
   } else {
+    if (BS.running) stopBookSearch(true);
     BS.query = '';
+    BS.stats = null;
     if (BS.searched) {
       BS.searched = false;
       BS.results = [];
@@ -478,6 +632,7 @@ function stopBookSearch(silent) {
   BS.running = false;
   syncBookSearchButton();
   renderBookSearchStatus(wasRunning && !silent ? '已停止搜索' : '');
+  if (wasRunning) renderBookSearchResults();
   renderBookSearchMore();
 }
 
@@ -518,6 +673,7 @@ async function startBookSearch(opts) {
   }
 
   BS.searched = true;
+  renderSourceGuide();
   BS.errorMsg = '';
   BS.lastPageAdded = 0;
   BS.running = true;
@@ -691,7 +847,6 @@ async function startBookSearch(opts) {
       aborted = true;
     } else if (BS.searchGen === myGen) {
       BS.errorMsg = e.message || '搜书失败';
-      toast(BS.errorMsg, e.toastTone || 'err');
     }
   } finally {
     if (BS.searchGen === myGen) {
@@ -725,35 +880,25 @@ function renderBookSearchStatus(stoppedReason) {
     return;
   }
 
+  const st = BS.stats || bsEmptyStats();
+  const count = BS.results.length;
   box.style.display = 'block';
   box.classList.toggle('is-err', !!BS.errorMsg);
-
-  const st = BS.stats || bsEmptyStats();
+  bar.style.display = BS.running ? 'block' : 'none';
   if (BS.errorMsg) {
     txt.textContent = BS.errorMsg;
-    bar.style.display = 'none';
   } else if (BS.running) {
-    bar.style.display = 'block';
-    const enabledTotal = BS.activeScopes.length > 0 ? BS.activeScopes.length : (BS.sourcesLoaded ? BS.sources.filter(x => x.enabled).length : st.total);
-    if (st.batches === 0) {
-      txt.textContent = BS.activeScopes.length === 1
-        ? '正在搜索所选书源…'
-        : (BS.activeScopes.length > 1 ? `正在搜索所选 ${BS.activeScopes.length} 个书源…` : '正在调用开源阅读书源分批搜索…');
-    } else if (enabledTotal > 0) {
-      txt.textContent = `正在搜索（已扫描 ${Math.min(st.scanned, enabledTotal)}/${enabledTotal} 源 · 命中 ${BS.results.length} 条）…`;
-    } else {
-      txt.textContent = `正在搜索（已完成 ${st.batches} 批 · 命中 ${BS.results.length} 条）…`;
-    }
+    const total = BS.activeScopes.length || BS.enabledList.length || st.total;
+    const progress = total ? ` ${Math.min(st.scanned, total)}/${total}` : '…';
+    txt.textContent = `正在搜索${progress}${count ? ' · ' + count + ' 条结果' : ''}`;
   } else {
-    bar.style.display = 'none';
-    const prefix = stoppedReason ? `${stoppedReason} · ` : '';
-    const parts = [];
-    if (st.scanned > 0) parts.push(`扫描 ${st.scanned} 源`);
-    if (st.successful > 0 || st.failed > 0) parts.push(`成功 ${st.successful} / 失败 ${st.failed}`);
-    parts.push(`共 ${BS.results.length} 条结果`);
-    txt.textContent = prefix + parts.join(' · ');
+    txt.textContent = (stoppedReason ? stoppedReason + ' · ' : '') + count + ' 条结果';
   }
 
+  document.getElementById('bsDiagnostics')?.remove();
+  chips.style.display = 'none';
+  chips.replaceChildren();
+  if (BS.running) return;
   const diag = [];
   if (st.webViewRequired > 0) diag.push(`需 WebView ${st.webViewRequired}`);
   if (st.loginRequired > 0) diag.push(`需登录 ${st.loginRequired}`);
@@ -764,21 +909,46 @@ function renderBookSearchStatus(stoppedReason) {
   if (st.oversizedResponses > 0) diag.push(`响应过大 ${st.oversizedResponses}`);
   if (st.truncated) diag.push('结果已截断');
 
-  if (diag.length > 0) {
-    chips.style.display = 'flex';
-    chips.innerHTML = diag.map(label => `<span class="chip sm">${esc(label)}</span>`).join('');
-  } else {
-    chips.style.display = 'none';
-    chips.innerHTML = '';
-  }
+  if (st.unfinished) diag.push(`未完成 ${st.unfinished}`);
+  if (!st.failed && !diag.length) return;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.id = 'bsDiagnostics';
+  button.setAttribute('aria-controls', chips.id);
+  button.setAttribute('aria-expanded', 'false');
+  button.textContent = st.failed ? `${st.failed} 个书源失败` : '查看搜索详情';
+  button.insertAdjacentHTML('beforeend', '<svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>');
+  chips.textContent = [`扫描 ${st.scanned} 源`, `成功 ${st.successful}`, `失败 ${st.failed}`, ...diag].join(' · ');
+  button.onclick = () => {
+    const open = button.getAttribute('aria-expanded') !== 'true';
+    button.setAttribute('aria-expanded', String(open));
+    chips.style.display = open ? 'block' : 'none';
+  };
+  txt.after(button);
+}
+
+function renderSourceGuide() {
+  const guide = document.getElementById('bsSourceGuide');
+  const empty = BS.sourcesLoaded && !BS.sourcesError && !BS.enabledList.length && !BS.searched;
+  guide.style.display = empty ? 'flex' : 'none';
+  if (!empty) return;
+  const disabled = BS.sources.length > 0;
+  guide.innerHTML = `
+    <div class="zlib-empty-icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/></svg></div>
+    <div class="zlib-empty-title">${disabled ? '书源均未启用' : '还没有可用书源'}</div>
+    <button type="button" class="btn btn-sm">${disabled ? '启用书源' : '导入书源'}</button>`;
+  guide.querySelector('button').onclick = event => {
+    openSourcesManageModal();
+    if (!disabled) toggleSrcImportMenu(event);
+  };
 }
 
 function renderBookSearchIdle() {
+  syncDiscoverUnifiedBar();
+  renderSourceGuide();
   if (BS.searched) return;
   const listEl = document.getElementById('bookSearchList');
-  const metaRow = document.getElementById('bookSearchMetaRow');
   const moreWrap = document.getElementById('bookSearchMoreWrap');
-  if (metaRow) metaRow.style.display = 'none';
   if (moreWrap) moreWrap.style.display = 'none';
   if (!listEl) return;
 
@@ -821,65 +991,38 @@ function renderBookSearchResults() {
     return;
   }
 
-  const metaRow = document.getElementById('bookSearchMetaRow');
-  const metaTxt = document.getElementById('bookSearchMetaText');
   const listEl = document.getElementById('bookSearchList');
   if (!listEl) return;
-
-  if (BS.results.length === 0) {
-    if (metaRow) metaRow.style.display = 'none';
+  if (!BS.results.length) {
     if (BS.running) {
-      listEl.innerHTML = '<div class="empty">正在检索书源结果…</div>';
+      listEl.replaceChildren();
     } else if (BS.errorMsg) {
-      listEl.innerHTML = `<div class="bs-empty-box">
-        <div>${esc(BS.errorMsg)}</div>
-        <div class="bs-empty-actions">
-          <button type="button" class="btn btn-soft btn-xs" onclick="startBookSearch({appendNextPage:false})">重试</button>
-        </div>
-      </div>`;
+      listEl.innerHTML = '<div class="bs-empty-box"><button type="button" class="btn btn-soft btn-xs" onclick="startBookSearch({appendNextPage:false})">重试</button></div>';
+    } else if (BS.sourcesLoaded && !BS.enabledList.length && !BS.sourcesError) {
+      listEl.innerHTML = '<div class="bs-empty-box">暂无可用书源<button type="button" class="btn btn-soft btn-xs" onclick="openSourcesManageModal()">管理书源</button></div>';
     } else {
-      listEl.innerHTML = '<div class="empty">未搜索到相关书籍，可尝试更换关键词或检查书源</div>';
+      const allFailed = BS.stats?.failed && !BS.stats.successful;
+      listEl.innerHTML = allFailed
+        ? '<div class="bs-empty-box">书源未返回结果<button type="button" class="btn btn-soft btn-xs" onclick="startBookSearch()">重试</button></div>'
+        : '<div class="empty">未找到相关书籍，试试其他关键词或书源</div>';
     }
     return;
-  }
-
-  if (metaRow && metaTxt) {
-    metaRow.style.display = 'flex';
-    let scopeLbl = '全部启用书源';
-    if (BS.activeScopes.length === 1) {
-      scopeLbl = BS.sources.find(s => s.source === BS.activeScopes[0])?.name || BS.activeScopes[0];
-    } else if (BS.activeScopes.length > 1) {
-      scopeLbl = `已选 ${BS.activeScopes.length} 个书源`;
-    }
-    metaTxt.textContent = `“${BS.query}” · ${scopeLbl} · ${BS.results.length} 条`;
   }
 
   listEl.innerHTML = BS.results.map((b, idx) => {
     const k = bsBookKey(b);
     const adding = BS.addingKeys.has(k);
-    const metaParts = [];
-    metaParts.push(b.author || '未知作者');
-    metaParts.push(b.sourceName || b.source || '未知书源');
-    if (b.kind) metaParts.push(b.kind);
-    if (b.wordCount) metaParts.push(b.wordCount);
-
-    let actHtml;
-    if (b.onShelf) {
-      actHtml = `<button type="button" class="btn btn-soft btn-xs" onclick="event.stopPropagation();jumpToShelfFromSearch(${idx})">去书架</button>`;
-    } else {
-      actHtml = `<button type="button" class="btn btn-xs" ${adding ? 'disabled' : ''} onclick="event.stopPropagation();quickAddSearchBook(${idx})">${adding ? '加入中…' : '+ 书架'}</button>`;
-    }
-
-    return `<div class="bs-res-row" onclick="openBookSearchDetail(${idx})">
-      <div class="bs-res-main">
-        <div class="bs-res-head">
-          <span class="bs-res-title">${esc(b.name || '未命名')}</span>
-          ${b.onShelf ? '<span class="chip ok sm">已在书架</span>' : ''}
-        </div>
-        <div class="bs-res-meta">${esc(metaParts.join(' · '))}</div>
-        ${b.lastChapter ? `<div class="bs-res-chap">最新：${esc(b.lastChapter)}</div>` : ''}
-      </div>
-      <div class="bs-res-actions">${actHtml}</div>
+    const meta = [b.author || '未知作者', b.sourceName || b.source || '未知书源'];
+    // The shelf dismisses its detail on document clicks outside the shelf.
+    const action = b.onShelf
+      ? `<button type="button" class="btn btn-xs bs-on-shelf" onclick="event.stopPropagation();jumpToShelfFromSearch(${idx})">去书架 <svg class="ic ic-xs" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>`
+      : `<button type="button" class="btn btn-xs" ${adding ? 'disabled' : ''} onclick="quickAddSearchBook(${idx})">${adding ? '加入中…' : '加入书架'}</button>`;
+    return `<div class="bs-res-row">
+      <button type="button" class="bs-res-main bs-open" onclick="openBookSearchDetail(${idx})">
+        <span class="bs-res-title">${esc(b.name || '未命名')}</span>
+        <span class="bs-res-meta">${esc(meta.join(' · '))}</span>
+      </button>
+      <div class="bs-res-actions">${action}</div>
     </div>`;
   }).join('');
 }
@@ -1083,7 +1226,7 @@ function renderBookDetailModal() {
   const k = bsBookKey(raw);
   const item = BS.detailCache[k] ? bsMergeBookData({ ...raw }, BS.detailCache[k]) : raw;
 
-  document.getElementById('bsModalHeaderTitle').textContent = item.name || '书籍详情';
+  document.getElementById('bsModalHeaderTitle').textContent = '书籍详情';
   document.getElementById('bsDetailName').textContent = item.name || '未命名';
   document.getElementById('bsDetailAuthor').textContent = item.author || '未知作者';
 
@@ -1132,6 +1275,8 @@ async function openBookSearchDetail(idx) {
   const hasCached = !!BS.detailCache[k];
   BS.modalDetailLoading = !hasCached;
   renderBookDetailModal();
+  document.querySelector('#bookSearchDetailModal .bs-detail-scroll').scrollTop = 0;
+  document.getElementById('bsDetailIntro').scrollTop = 0;
   openModal('bookSearchDetailModal');
 
   if (hasCached) return;
@@ -1273,13 +1418,11 @@ async function previewBookLinkText(text, fromModal) {
       bsMergeBookData(BS.results[idx], book);
     }
     BS.searched = true;
+    BS.errorMsg = '';
+    renderSourceGuide();
+    renderBookSearchStatus();
     renderBookSearchResults();
-    BS.modalIdx = idx;
-    BS.modalTocExpanded = false;
-    BS.modalTocLoading = false;
-    BS.modalDetailLoading = false;
-    renderBookDetailModal();
-    openModal('bookSearchDetailModal');
+    openBookSearchDetail(idx);
   } catch (e) {
     toast(e.message || '链接解析失败', e.toastTone || 'err');
   } finally {

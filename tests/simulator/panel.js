@@ -168,3 +168,131 @@
     });
   }
 })();
+
+// Opt-in visual fixture for the Mac simulator. Never shipped in web assets.
+// Library references exist only for this page. No actual transfers or logins.
+(() => {
+  const scene = new URLSearchParams(location.search).get('find');
+  if (!['demo', 'empty', 'disabled', 'webdav'].includes(scene)) return;
+  const library = { id: 'sample', name: '家庭书库' };
+  const device = { revision: 'sample-device', url: 'https://dav.example.test/Books', username: 'reader' };
+  const libraries = { sources: scene === 'demo' ? [library] : [], activeId: scene === 'demo' ? library.id : '' };
+  const sources = ['青山书库', '知远阅读', '古籍书屋', '山水文库', '远山读书', '藏书楼',
+    '墨池书屋', '竹简', '行旅', '南风书屋', '知新', '读书集'].map((name, i) =>
+    ({ source: 'demo-' + i, name, enabled: scene === 'demo' }));
+  const novels = [
+    ['山海经', '佚名'], ['山海之间', '陈野'], ['山海经', '佚名'], ['山海经图鉴', '徐客'],
+    ['山海经译注', '林青'], ['山海经笺疏', '郝懿行'], ['山海异兽录', '程夏'], ['山海经校注', '袁珂'],
+    ['沿河散步', '林青'], ['天文台的来信', '程夏'],
+  ].map(([name, author], i) => ({
+    name, author, bookUrl: 'local://sample/' + i, source: sources[i % 9].source,
+    sourceName: sources[i % 9].name, wordCount: '12 万字', kind: i === 1 ? '旅行' : '文学',
+    lastChapter: i === 1 ? '第十二章 · 海岸' : '卷十八 · 海内经',
+    onShelf: i === 1, shelfId: i === 1 ? 'demo-001' : '',
+    intro: '模拟书籍简介。沿着古地图上的山脉和河流，探访传说中的草木、鸟兽与远方的城池。',
+  }));
+  const comics = ['山海漫游记', '山海图志', '山海之间'].map((title, i) => ({
+    title, author: ['周舟', '一川', '陈野'][i], key: 'comic-' + i,
+    marks: i === 1 ? ['完結'] : [], latest: '第 ' + (i + 3) + ' 卷',
+  }));
+  const matches = (book, q) => [book.name, book.title, book.author].some(v => v?.includes(q));
+  const response = data => Response.json({ ok: true, ...data });
+  const original = window.fetch.bind(window);
+  window.fetch = async (url, opts) => {
+    if (typeof url !== 'string' || !url.startsWith('/api/')) return original(url, opts);
+    const { pathname, searchParams } = new URL(url, location.href);
+    if (pathname === '/api/search/sources' || pathname === '/api/sources') {
+      return response({ items: scene === 'empty' ? [] : sources, backing: 'worker' });
+    }
+    if (scene !== 'demo' && scene !== 'webdav') return original(url, opts);
+    switch (pathname) {
+      case '/api/search': {
+        const { key, source, page } = JSON.parse(opts.body);
+        const books = page > 1 ? [] : novels.filter(b => (!source || b.source === source) && matches(b, key));
+        return response({ books, stats: source ? { successful: 1 } :
+          { total: 12, successful: 9, failed: 3, webViewRequired: 1, jsTimedOut: 2 } });
+      }
+      case '/api/search/detail':
+        return response({ book: novels.find(b => b.bookUrl === JSON.parse(opts.body).bookUrl) });
+      case '/api/search/toc':
+        return response({ total: 3, chapters: ['南山经', '西山经', '北山经'].map(title => ({ title })) });
+      case '/api/zlib/status':
+        return response({ configured: true, loggedIn: true, quota: { known: true, limit: 10, remaining: 8, updatedAt: Date.now()/1000 } });
+      case '/api/zlib/search':
+      case '/api/zlib/downloaded': {
+        const { query, ext } = opts?.body ? JSON.parse(opts.body) : { query: '山海之间' };
+        const books = novels.map((b, i) => ({
+          title: b.name, author: b.author, id: String(i + 1), hash: 'sample-' + i, year: String(2025 - i),
+          extension: ext === 'kindle' ? 'MOBI' : ext === 'pdf' || (ext === 'all' && i % 2) ? 'PDF' : 'EPUB',
+          publisher: '远山出版社', language: '中文', filesize: (2.8 + i * 1.5).toFixed(1) + ' MB', onShelf: b.onShelf,
+        })).filter(b => matches(b, query));
+        return response({ books });
+      }
+      case '/api/zlib/detail':
+        return response({ book: { description: novels[0].intro, pages: 268 } });
+      case '/api/zlib/comments':
+        return response({ comments: [{ id: '1', name: '一川', text: '这个版本的插图很细致。' }] });
+      case '/api/kmoe/status':
+        return response({ configured: true, loggedIn: true, account: {
+          updatedAt: Date.now()/1000, freeQuota: { known: true, remainingMb: 512 },
+        } });
+      case '/api/kmoe/search':
+        return response({ books: comics.filter(b => matches(b, searchParams.get('q'))) });
+      case '/api/kmoe/comic': {
+        const book = comics.find(b => b.key === searchParams.get('key'));
+        const volumes = Array.from({ length: comics.indexOf(book) + 3 }, (_, i) => ({
+          id: String(i + 1), name: '第 ' + (i + 1) + ' 卷', pages: 128, type: 'volume', epubMb: 18 + i, mobiMb: 20 + i,
+        }));
+        return response({ comic: { ...book, bookId: book.key, description: novels[0].intro, volumes } });
+      }
+      case '/api/webdav-books/status':
+        return response(searchParams.has('device') ? device : libraries);
+      case '/api/webdav-books/source/save':
+      case '/api/webdav-books/source/test': {
+        const req = JSON.parse(opts.body);
+        if (req.deviceRevision !== device.revision) return original(url, opts);
+        if (pathname.endsWith('/test')) return response({ count: 4 });
+        const id = req.id || 'linked-' + Date.now();
+        const src = { name: req.name || '设备 WebDAV', id, useDevice: true, revision: device.revision };
+        libraries.sources = libraries.sources.filter(s => s.id !== id).concat(src);
+        libraries.activeId = id;
+        return response({ ...libraries, savedId: id });
+      }
+      case '/api/webdav-books/active':
+        libraries.activeId = JSON.parse(opts.body).id;
+        return response(libraries);
+      case '/api/webdav-books/source/delete': {
+        const id = JSON.parse(opts.body).id;
+        libraries.sources = libraries.sources.filter(s => s.id !== id);
+        if (id === libraries.activeId) libraries.activeId = libraries.sources[0]?.id || '';
+        return response(libraries);
+      }
+      case '/api/webdav-books/list': {
+        const path = searchParams.get('path');
+        const items = (path === '/' ? novels.slice(0, 3) : novels.slice(3, 8)).map(b => ({
+          type: 'file', name: b.name + '.epub', path: path + '/' + b.bookUrl.split('/').pop() + '.epub',
+          ext: 'EPUB', sizeText: '2.8 MB', imported: b.onShelf,
+        }));
+        if (path === '/') items.unshift({ type: 'dir', name: '古籍', path: '/古籍' });
+        return response({ items, path, sourceId: searchParams.get('id'), revision: searchParams.get('revision') });
+      }
+      default: return original(url, opts);
+    }
+  };
+
+  // Enter only on a direct preview link. Never auto-search an external catalog.
+  window.addEventListener('load', () => {
+    if (S.tab !== 2) return;
+    if (scene === 'webdav') {
+      switchSearchEngine('webdav');
+      openWebdavBooksModal('add');
+      return;
+    }
+    switchSearchEngine('custom');
+    bsSyncFromManageSources(scene === 'empty' ? [] : sources);
+    if (scene !== 'demo') return;
+    document.getElementById('discoverQueryInput').value = '山海';
+    onDiscoverQueryInput();
+    startBookSearch();
+  }, { once: true });
+})();

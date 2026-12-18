@@ -145,11 +145,14 @@ function switchSearchEngine(engine) {
   if (next !== prev) {
     const inp = document.getElementById('discoverQueryInput');
     if (inp) {
+      // Keep an unfinished query when switching to an unused search channel.
+      // Directory filters and shared book URLs must never become catalog queries.
+      const draft = prev === 'webdav' || /https?:\/\//i.test(inp.value) ? '' : inp.value;
       let nextVal = '';
-      if (next === 'zlib') nextVal = ZL.searched ? (ZL.query || '') : '';
-      else if (next === 'kmoe') nextVal = (typeof KM !== 'undefined' && KM.searched) ? (KM.query || '') : '';
+      if (next === 'zlib') nextVal = ZL.searched ? (ZL.query || '') : draft;
+      else if (next === 'kmoe') nextVal = (typeof KM !== 'undefined' && KM.searched) ? (KM.query || '') : draft;
       else if (next === 'webdav') nextVal = (typeof WD !== 'undefined') ? (WD.filter || '') : '';
-      else nextVal = (typeof BS !== 'undefined' && BS.searched) ? (BS.query || '') : '';
+      else nextVal = (typeof BS !== 'undefined' && BS.searched) ? (BS.query || '') : draft;
       inp.value = nextVal;
       if (typeof onDiscoverQueryInput === 'function') onDiscoverQueryInput();
     }
@@ -210,6 +213,7 @@ function renderZlibQuotaBadges() {
 
 function renderZlibEntryState(forceRender) {
   renderZlibQuotaBadges();
+  positionDiscoverAccount('zlib', ZL.configured, ZL.statusLoaded);
   const emptyBox = document.getElementById('zlibEmptyBox');
   const readyBox = document.getElementById('zlibReadyBox');
   if (!emptyBox || !readyBox) return;
@@ -433,6 +437,7 @@ function toggleZlibRowExpand(bookId) {
   rows.forEach(row => {
     if (row.getAttribute('data-book-id') === bookId) {
       row.classList.toggle('is-expanded', !!ZL.expandedMap[bookId]);
+      row.querySelector('.bs-edition')?.setAttribute('aria-expanded', String(!!ZL.expandedMap[bookId]));
     }
   });
 }
@@ -612,8 +617,7 @@ function buildZlibListRowsHtml(books, listKind, showExtChip) {
     if (b.author) metaParts.push(b.author);
     if (b.year) metaParts.push(b.year);
     if (b.filesize) metaParts.push(b.filesize);
-    if (b.language) metaParts.push(b.language);
-    if (b.publisher) metaParts.push(b.publisher);
+    const extras = [b.language, b.publisher].filter(Boolean).join(' · ');
     const metaText = metaParts.join(' · ') || '电子书';
 
     let coverHtml = '';
@@ -629,12 +633,15 @@ function buildZlibListRowsHtml(books, listKind, showExtChip) {
     return `
       <div class="bs-res-row zlib-res-row${expandedCls}" data-book-id="${esc(b.id)}">
         ${coverHtml}
-        <div class="bs-res-main" onclick="toggleZlibRowExpand('${esc(b.id)}')">
-          <div class="bs-res-head">
+        <div class="zlib-edition">
+          <button type="button" class="bs-open bs-res-head" onclick="openZlibDetailModal(${idx}, '${listKind}')">
             <span class="bs-res-title">${esc(b.title || '未命名书籍')}</span>
             ${extBadge}
-          </div>
-          <div class="bs-res-meta">${esc(metaText)}</div>
+          </button>
+          <button type="button" class="bs-res-main bs-res-meta bs-edition" title="展开版本信息"
+            aria-expanded="${!!ZL.expandedMap[b.id]}" onclick="toggleZlibRowExpand(this.closest('[data-book-id]').dataset.bookId)">
+            ${esc(metaText)}${extras ? `<span class="zlib-edition-extra"> · ${esc(extras)}</span>` : ''}
+          </button>
           <button type="button" class="zlib-row-detail-link" onclick="event.stopPropagation();openZlibDetailModal(${idx}, '${listKind}')">详情与评论 →</button>
         </div>
         <div class="bs-res-actions">${actionHtml}</div>
@@ -780,7 +787,7 @@ function renderZlibResults() {
 
   const effExt = ZL.resultExt || ZL.ext;
   const showExtChip = effExt === 'all' || effExt === 'kindle';
-  list.innerHTML = buildZlibListRowsHtml(ZL.books, 'search', showExtChip);
+  list.innerHTML = discoverCount(ZL.books.length) + buildZlibListRowsHtml(ZL.books, 'search', showExtChip);
 
   enqueueZlibVisibleCovers();
 

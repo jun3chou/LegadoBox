@@ -28,6 +28,9 @@ const WD = {
   // Modal state
   modalView: 'list',
   editingId: '',
+  useDevice: false,
+  deviceRevision: '',
+  deviceSeq: 0,
   pwdDirty: false,
   pwdCleared: false,
   advOpen: false,
@@ -144,7 +147,10 @@ function switchWebdavActiveSource(id) {
 function renderWebdavManagePill() {
   const pill = document.getElementById('webdavManagePill');
   const txt = document.getElementById('webdavManagePillText');
-  if (pill) pill.classList.toggle('is-ready', WD.configured);
+  if (pill) {
+    pill.classList.toggle('is-ready', WD.configured);
+    pill.style.display = WD.statusLoaded && !WD.configured ? 'none' : '';
+  }
   if (txt) txt.textContent = WD.configured ? `管理 (${WD.sources.length})` : '未配置';
 }
 
@@ -392,7 +398,7 @@ function renderWebdavList() {
     return;
   }
   if (visible.length === 0) {
-    listEl.innerHTML = `<div class="zlib-home-note">${WD.filter ? '当前目录未匹配到相关书名' : '该目录下暂无支持的电子书'}</div>`;
+    listEl.innerHTML = `<div class="zlib-home-note">${WD.filter ? '当前目录没有匹配项' : '该目录下暂无支持的电子书'}</div>`;
     return;
   }
 
@@ -561,9 +567,17 @@ function openWebdavBooksModal(mode) {
   }
 }
 
-function closeWebdavBooksModal() {
+function resetWebdavEditSession() {
+  WD.deviceSeq++;
+  WD.useDevice = false;
+  WD.deviceRevision = '';
+  document.getElementById('wdDeviceInfo')?.replaceChildren();
   invalidateWebdavTest();
   document.getElementById('wdPassInput').value = '';
+}
+
+function closeWebdavBooksModal() {
+  resetWebdavEditSession();
   if (typeof closeModal === 'function') {
     closeModal('webdavBooksModal');
   } else {
@@ -574,8 +588,7 @@ function closeWebdavBooksModal() {
 }
 
 function showWebdavModalListView() {
-  invalidateWebdavTest();
-  document.getElementById('wdPassInput').value = '';
+  resetWebdavEditSession();
   WD.modalView = 'list';
   cancelWebdavDrag();
   const titleEl = document.getElementById('wdModalTitle');
@@ -618,6 +631,7 @@ function openWebdavEditView(id) {
   } else {
     startAddWebdavSource();
   }
+  setupWebdavConnectionMode(getWebdavSourceById(id));
 }
 
 function renderWebdavModalSourceList() {
@@ -632,7 +646,7 @@ function renderWebdavModalSourceList() {
       ${WD.sources.length > 1 ? '<span class="wd-grip" title="拖动排序" aria-label="拖动排序，可用上下键移动" role="button" tabindex="0"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M5 8h14M5 12h14M5 16h14"/></svg></span>' : ''}
       <div class="wd-source-meta" role="button" tabindex="0" aria-label="编辑${escWd(s.name)}">
         <div class="wd-source-name">${escWd(s.name)}</div>
-        <div class="wd-source-url">${escWd(s.hostHint || s.url)}</div>
+        <div class="wd-source-url">${s.useDevice ? '引用设备页配置' : escWd(s.hostHint || s.url)}</div>
       </div>
       ${WD.activeId === s.id ? '<svg class="ic ic-sm wd-picked" aria-label="当前书库" viewBox="0 0 24 24"><polyline points="5 12 10 17 19 7"/></svg>' : ''}
       <button type="button" class="wd-source-del" title="删除" aria-label="删除">
@@ -733,7 +747,7 @@ function invalidateWebdavTest() {
   WD.testSeq++;
   WD.modalTesting = false;
   const btn = document.getElementById('wdTestBtn');
-  btn.disabled = false;
+  syncWebdavSaveBtnState();
   btn.textContent = '测试连接';
   setWebdavFormMsg('');
 }
@@ -750,6 +764,80 @@ function setWebdavFormMsg(msg, tone) {
   el.style.display = 'block';
   el.className = 'wd-form-msg' + (tone === 'ok' ? ' is-ok' : (tone === 'err' ? ' is-err' : ''));
   el.textContent = msg;
+}
+
+// Manual credentials stay in their own fields. A linked library only submits
+// the revision shown here, never a second copy of the device credentials.
+function setupWebdavConnectionMode(source) {
+  const form = document.querySelector('#wdModalEditView .sync-box');
+  if (!document.getElementById('wdDeviceRow')) {
+    form.insertAdjacentHTML('afterbegin', `
+      <div class="dav-toggle-row" id="wdDeviceRow">
+        <label for="wdDeviceSwitch">使用设备页 WebDAV 配置</label>
+        <button type="button" class="switch" role="switch" aria-label="使用设备页 WebDAV 配置"
+          aria-checked="false" id="wdDeviceSwitch"></button>
+      </div>
+      <div class="wd-form-msg" id="wdDeviceInfo" role="status" style="overflow-wrap:anywhere"></div>`);
+    document.getElementById('wdDeviceSwitch').onclick = () => setWebdavDeviceMode(!WD.useDevice);
+  }
+  // Existing accounts keep their connection type. Switching types must not
+  // overwrite an independently configured source or expose a stored password.
+  document.getElementById('wdDeviceRow').style.display = source ? 'none' : '';
+  setWebdavDeviceMode(!!source?.useDevice);
+}
+
+async function setWebdavDeviceMode(enabled) {
+  const seq = ++WD.deviceSeq;
+  invalidateWebdavTest();
+  WD.useDevice = enabled;
+  WD.deviceRevision = '';
+  const toggle = document.getElementById('wdDeviceSwitch');
+  toggle.classList.toggle('is-on', enabled);
+  toggle.setAttribute('aria-checked', String(enabled));
+  const info = document.getElementById('wdDeviceInfo');
+  info.replaceChildren();
+  info.style.display = enabled ? 'block' : 'none';
+  const name = document.getElementById('wdNameInput');
+  if (!name.dataset.manualHint) name.dataset.manualHint = name.placeholder;
+  name.placeholder = enabled ? '设备 WebDAV' : name.dataset.manualHint;
+  const fields = [
+    document.getElementById('wdUrlInput').closest('.dav-field'),
+    document.getElementById('wdUserInput').closest('.wd-form-grid'),
+    document.getElementById('wdAdvCollapse').parentElement,
+  ];
+  for (const el of fields) el.style.display = enabled ? 'none' : '';
+  document.getElementById('wdSaveBtn').textContent = '保存';
+  syncWebdavSaveBtnState();
+  if (!enabled) return;
+  info.textContent = '正在读取设备配置…';
+  try {
+    const res = await fetch('/api/webdav-books/status?device=1', { cache: 'no-store' });
+    const data = await res.json();
+    if (seq !== WD.deviceSeq) return;
+    if (res.status === 401) { showAuthGate(); return; }
+    if (!res.ok || !data.ok || !data.revision || !data.url) {
+      throw new Error(data.error || '未能读取设备 WebDAV 配置');
+    }
+    WD.deviceRevision = data.revision;
+    const changed = WD.editingId && WD.initialSnap?.revision !== data.revision;
+    info.textContent = changed ? '地址或账号已变更，请确认新配置' : (WD.editingId ? '引用设备页配置' : '');
+    for (const value of [data.url, data.username ? '账号 · ' + data.username : '匿名访问']) {
+      const line = document.createElement('div');
+      line.textContent = value;
+      info.append(line);
+    }
+    if (changed) document.getElementById('wdSaveBtn').textContent = '确认变更';
+  } catch (e) {
+    if (seq !== WD.deviceSeq) return;
+    info.textContent = e.message || '暂时无法读取设备配置';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-soft btn-xs';
+    retry.textContent = '重试';
+    retry.onclick = () => setWebdavDeviceMode(true);
+    info.append(' ', retry);
+  }
+  syncWebdavSaveBtnState();
 }
 
 function captureWebdavFormSnapshot() {
@@ -782,7 +870,17 @@ function isWebdavFormDirty() {
 function syncWebdavSaveBtnState() {
   const btn = document.getElementById('wdSaveBtn');
   if (!btn) return;
-  btn.disabled = WD.modalSaving || !document.getElementById('wdUrlInput').value.trim() || !isWebdavFormDirty();
+  const test = document.getElementById('wdTestBtn');
+  if (WD.useDevice) {
+    const changed = WD.editingId && WD.deviceRevision !== WD.initialSnap?.revision;
+    test.disabled = WD.modalTesting || WD.modalSaving || !WD.deviceRevision || !!changed;
+    btn.disabled = WD.modalSaving || !WD.deviceRevision || !(changed || !WD.editingId || isWebdavFormDirty());
+  } else {
+    test.disabled = WD.modalTesting || WD.modalSaving;
+    btn.disabled = WD.modalSaving || !document.getElementById('wdUrlInput').value.trim() || !isWebdavFormDirty();
+  }
+  const toggle = document.getElementById('wdDeviceSwitch');
+  if (toggle) toggle.disabled = WD.modalSaving;
 }
 
 function startAddWebdavSource() {
@@ -904,6 +1002,7 @@ function syncWebdavInsecureSwitch() {
 }
 
 function webdavPasswordNeedsReset() {
+  if (WD.useDevice) return false;
   const source = getWebdavSourceById(WD.editingId);
   if (!source?.hasPassword || WD.pwdDirty) return false;
   const form = captureWebdavFormSnapshot();
@@ -917,6 +1016,13 @@ function webdavPasswordNeedsReset() {
 }
 
 function collectWebdavFormPayload() {
+  if (WD.useDevice) {
+    return {
+      id: WD.editingId, revision: WD.initialSnap?.revision || '',
+      name: document.getElementById('wdNameInput').value.trim(),
+      deviceRevision: WD.deviceRevision,
+    };
+  }
   const passEl = document.getElementById('wdPassInput');
   const keepPassword = !!(WD.editingId && !WD.pwdDirty && !webdavPasswordNeedsReset());
   return {
@@ -939,7 +1045,7 @@ async function testWebdavSourceForm() {
     return;
   }
   const payload = collectWebdavFormPayload();
-  if (!payload.url) {
+  if (WD.useDevice ? !payload.deviceRevision : !payload.url) {
     setWebdavFormMsg('请先填写 WebDAV 地址', 'err');
     return;
   }
@@ -979,13 +1085,14 @@ async function saveWebdavSourceForm() {
     return;
   }
   const payload = collectWebdavFormPayload();
-  if (!payload.url) {
+  if (WD.useDevice ? !payload.deviceRevision : !payload.url) {
     setWebdavFormMsg('请填写 WebDAV 地址', 'err');
     return;
   }
   const btn = document.getElementById('wdSaveBtn');
   invalidateWebdavTest();
   WD.modalSaving = true;
+  syncWebdavSaveBtnState();
   if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
   setWebdavFormMsg('');
   try {
@@ -1011,7 +1118,9 @@ async function saveWebdavSourceForm() {
   } finally {
     WD.modalSaving = false;
     syncWebdavSaveBtnState();
-    if (btn && btn.textContent === '保存中…') btn.textContent = '保存';
+    if (btn && btn.textContent === '保存中…') {
+      btn.textContent = WD.useDevice && WD.editingId && WD.initialSnap?.revision !== WD.deviceRevision ? '确认变更' : '保存';
+    }
   }
 }
 
@@ -1020,7 +1129,8 @@ function deleteWebdavSource(id) {
   const s = getWebdavSourceById(id);
   const label = s ? (s.name || s.hostHint || '该书库') : '该书库';
   if (typeof openConfirm === 'function') {
-    openConfirm('删除书库', `确定删除「${label}」吗？`, '删除', true, () => {
+    const message = s?.useDevice ? `移除「${label}」的引用？设备页配置将保留。` : `确定删除「${label}」吗？`;
+    openConfirm('删除书库', message, '删除', true, () => {
       performDeleteWebdavSource(id);
     });
     return;
