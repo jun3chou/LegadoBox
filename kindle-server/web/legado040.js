@@ -40,50 +40,67 @@ function apply040ShelfPayload(d) {
   }
 }
 
-function renderShelfGroupBar() {
-  const wrap = document.getElementById('shelfGroupFilter');
-  const groups = S.shelfGroups || [];
-  if (wrap) {
-    if (!groups.length) {
-      wrap.style.display = 'none';
-      if (typeof setCSelectOptions === 'function') {
-        setCSelectOptions('shelfGroupFilter', [{ value: '', label: '全部' }], '', onShelfGroupFilterSelect);
-      }
-    } else {
-      wrap.style.display = 'inline-flex';
-      const opts = [{ value: '', label: '全部' }];
-      for (const g of groups) {
-        opts.push({
-          value: g.id,
-          label: g.count > 0 ? `${g.name} (${g.count})` : g.name,
-        });
-      }
-      if (!isLegadoLocked()) {
-        opts.push({ value: '__manage__', label: '管理分组…' });
-      }
-      if (typeof setCSelectOptions === 'function') {
-        setCSelectOptions('shelfGroupFilter', opts, S.shelfGroupId || '', onShelfGroupFilterSelect);
-      }
+// Groups are shortcuts, not exclusive containers. Keep the complete library
+// searchable, and never fetch a cover solely to draw a folder.
+function renderShelfGroupBar(pageItems, query) {
+  const folders = document.getElementById('shelfFolders');
+  const back = document.getElementById('shelfFolderBack');
+  const groups = S.shelfGroups;
+  const current = groups.find(g => g.id === S.shelfGroupId);
+  back.hidden = !current;
+  if (current) back.querySelector('strong').textContent = current.name;
+  folders.hidden = !!current || !groups.length || !!query || S.shelfFilter !== 'all' || S.shelfMultiMode;
+  if (folders.hidden) return;
+  const previews = new Map(groups.map(g => [g.id, []]));
+  const onPage = new Set(pageItems.map(b => b.id));
+  function collect(book) {
+    for (const id of book.groupIds || []) {
+      const preview = previews.get(id);
+      if (preview && preview.length < 3) preview.push(book);
     }
   }
-  sync040RunningUI(isLegadoLocked());
-}
-
-function onShelfGroupFilterSelect(val) {
-  if (val === '__manage__') {
-    if (typeof setCSelectValue === 'function') setCSelectValue('shelfGroupFilter', S.shelfGroupId || '');
-    openShelfGroupsModal();
-    return;
-  }
-  setShelfGroupFilter(val);
+  pageItems.filter(b => b.hasCover).forEach(collect);
+  pageItems.filter(b => !b.hasCover).forEach(collect);
+  for (const book of S.shelf) if (!onPage.has(book.id)) collect(book);
+  const scroll = folders.scrollLeft;
+  folders.innerHTML = groups.map(g => {
+    const books = previews.get(g.id);
+    const covers = books.map(b => shelfMiniature(b, 'folder-book')).join('');
+    return `<button type="button" class="shelf-folder" data-group-id="${esc(g.id)}"
+      title="${esc(g.name)}" onclick="setShelfGroupFilter(this.dataset.groupId)">
+      <span class="folder-pocket" aria-hidden="true">${covers}</span>
+      <span class="folder-label"><span>${esc(g.name)}</span><small>${g.count || 0}</small></span>
+    </button>`;
+  }).join('');
+  folders.scrollLeft = scroll;
 }
 
 function setShelfGroupFilter(gid) {
   S.shelfPendingInspect = '';
+  if (S.shelfSelectedId) closeShelfMezzanine();
+  const leaving = S.shelfGroupId && !gid;
+  const group = gid || S.shelfGroupId;
+  const folders = document.getElementById('shelfFolders');
+  const folder = () => Array.from(folders.children).find(el => el.dataset.groupId === group);
+  finishShelfMotion();
+  const rect = folder()?.getBoundingClientRect();
+  if (!S.shelfGroupId && gid) {
+    S.shelfRootPage = S.shelfPage;
+    S.shelfFolderScroll = folders.scrollLeft;
+  }
   S.shelfGroupId = gid || '';
-  S.shelfPage = 1;
+  S.shelfPage = leaving ? (S.shelfRootPage || 1) : 1;
+  if (leaving) {
+    S.shelfFilter = 'all';
+    document.getElementById('shelfSearch').value = '';
+    syncClearBtn('shelfSearch', 'shelfSearchClear');
+  }
   renderShelf();
-  if (typeof updateShelfBatchBar === 'function') updateShelfBatchBar();
+  if (useBookcaseView() || S.tab !== 1) return;
+  if (leaving) folders.scrollLeft = S.shelfFolderScroll || 0;
+  const target = leaving ? folder() : document.getElementById('shelfFolderBack');
+  target?.focus({preventScroll:true});
+  animateShelfFolder(leaving ? target?.getBoundingClientRect() : rect, leaving);
 }
 
 function sync040RunningUI(running) {
@@ -266,16 +283,22 @@ function renderShelfGroupsManageList() {
   }).join('');
 }
 
-async function createShelfGroup() {
-  const inp = document.getElementById('newGroupNameInput');
+async function createShelfGroup(forBooks = false) {
+  if (isLegadoLocked()) return;
+  const inp = document.getElementById(forBooks ? 'bookNewGroupName' : 'newGroupNameInput');
   const name = (inp ? inp.value : '').trim();
   if (!name) { toast('请输入分组名称', 'warn'); inp?.focus(); return; }
-  const btn = document.getElementById('createGroupBtn');
+  const btn = document.getElementById(forBooks ? 'bookNewGroupBtn' : 'createGroupBtn');
+  if (btn?.disabled) return;
   if (btn) btn.disabled = true;
   try {
     await postShelfEdit({ action: 'create', name });
     if (inp) inp.value = '';
-    renderShelfGroupsManageList();
+    if (forBooks) {
+      renderBookGroupsCheckList();
+      const list = document.getElementById('bookGroupsCheckList');
+      list.scrollTop = list.scrollHeight;
+    } else renderShelfGroupsManageList();
     toast(`已新建分组「${name}」`, 'ok');
   } catch (e) {
     toast(e.message || '新建分组失败', 'err');
@@ -342,11 +365,7 @@ function openBookGroupsModal(bookIds) {
   }
   const ids = (Array.isArray(bookIds) ? bookIds : []).filter(Boolean);
   if (!ids.length) return;
-  if (!(S.shelfGroups || []).length) {
-    openShelfGroupsModal();
-    toast('请先新建一个分组', 'warn');
-    return;
-  }
+  document.getElementById('bookNewGroupName').value = '';
   L040.groupTargetIds = ids.slice();
   const titleEl = document.getElementById('bookGroupsModalTitle');
   if (titleEl) {
@@ -367,7 +386,7 @@ function renderBookGroupsCheckList() {
   const targets = L040.groupTargetIds.map(id => S.shelf.find(b => b.id === id)).filter(Boolean);
   const groups = S.shelfGroups || [];
   if (!groups.length) {
-    box.innerHTML = '<div class="empty" style="padding:14px 8px">暂无分组</div>';
+    box.innerHTML = '<div class="empty" style="padding:14px 8px">新建分组后，勾选即可加入</div>';
     return;
   }
   box.innerHTML = groups.map(g => {
@@ -1220,19 +1239,9 @@ function toggleShelfBookMoreMenu(e, bookId) {
       `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>${finishLabel}</span></span>` +
     `</button>`,
     `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();startBookRename()">` +
-      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书名与作者</span></span>` +
-    `</button>`,
-    `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();triggerShelfCoverUpload()">` +
-      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><span>更换封面</span></span>` +
+      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书籍与封面</span></span>` +
     `</button>`
   );
-  if (b.hasCover || !b.isLocal) {
-    parts.push(
-      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();resetShelfBookCover('${bid}')">` +
-        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg><span>恢复原封面</span></span>` +
-      `</button>`
-    );
-  }
 
   const inCurrentGroup = !!(S.shelfGroupId && Array.isArray(b.groupIds) && b.groupIds.includes(S.shelfGroupId));
   parts.push(
@@ -1262,9 +1271,10 @@ function toggleShelfBookMoreMenu(e, bookId) {
   }
 
   menu.innerHTML = parts.join('');
+  menu.scrollTop = 0;
 
   const rect = anchor.getBoundingClientRect();
-  const menuW = 196;
+  const menuW = Math.min(232, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, rect.right - menuW));
   menu.style.left = left + 'px';
   menu.style.right = 'auto';
@@ -1272,16 +1282,12 @@ function toggleShelfBookMoreMenu(e, bookId) {
   menu.style.maxHeight = Math.min(Math.floor(window.innerHeight * 0.68), 420) + 'px';
 
   const menuH = Math.max(menu.offsetHeight || 0, 140);
-  const spaceBelow = window.innerHeight - rect.bottom - 90;
-  if (spaceBelow < menuH && rect.top > menuH + 12) {
-    menu.style.top = 'auto';
-    menu.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
-    menu.style.transformOrigin = 'bottom right';
-  } else {
-    menu.style.bottom = 'auto';
-    menu.style.top = (rect.bottom + 6) + 'px';
-    menu.style.transformOrigin = 'top right';
-  }
+  // The action row can be near the bottom edge, especially in landscape.
+  const above = rect.top > window.innerHeight - rect.bottom;
+  const preferred = above ? rect.top - menuH - 6 : rect.bottom + 6;
+  menu.style.top = Math.max(10, Math.min(preferred, window.innerHeight - menuH - 10)) + 'px';
+  menu.style.bottom = 'auto';
+  menu.style.transformOrigin = above ? 'bottom right' : 'top right';
 
   menu.classList.add('is-open');
   if (backdrop) backdrop.classList.add('is-open');
