@@ -761,6 +761,7 @@ function switchTab(idx) {
     if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   }
   if (S.tab === 1) {
+    shelfModeMotion?.cancel();
     shelfDrag.cancel();
     if (S.shelfSelectedId) closeShelfMezzanine();
     if (shelfFolderOpen()) closeShelfFolder(true);
@@ -2717,7 +2718,7 @@ async function retryConnection() {
 let shelfInspectTimer;
 function openBookInShelfById(bookId) {
   if (!bookId) return;
-  if (S.shelfMode !== 'books') switchShelfMode('books', 0);
+  if (S.shelfMode !== 'books') switchShelfMode('books');
   if (S.shelfMultiMode) toggleShelfMultiMode(true);
   S.shelfFilter = 'all';
   document.getElementById('shelfSearch').value = '';
@@ -2732,18 +2733,30 @@ function openBookInShelfById(bookId) {
 }
 
 function openShelfNotesHub() {
-  switchShelfMode('notes', 1);
+  switchShelfMode('notes');
   if (S.tab !== 1) switchTab(1);
 }
 
-function switchShelfMode(mode, idx) {
+let shelfModeMotion;
+navReducedMotion.addEventListener?.('change', () => shelfModeMotion?.cancel());
+
+function switchShelfMode(mode) {
   const next = mode === 'notes' ? 'notes' : 'books';
+  const changed = S.shelfMode !== next;
+  if (changed) {
+    shelfModeMotion?.cancel();
+    closeAllCSelects();
+  }
   if (next !== 'books' && S.shelfMultiMode) toggleShelfMultiMode(true);
   if (next !== 'books') exitShelfBookcase();
   S.shelfMode = next;
   const ind = document.getElementById('shelfModeInd');
-  if (ind) ind.style.transform = `translateX(${(idx !== undefined ? idx : (next === 'notes' ? 1 : 0)) * 100}%)`;
-  document.querySelectorAll('#shelfModeSeg button').forEach((b, i) => b.classList.toggle('active', (next === 'books' && i === 0) || (next === 'notes' && i === 1)));
+  const activeIndex = next === 'notes' ? 1 : 0;
+  if (ind) ind.style.transform = `translateX(${activeIndex * 100}%)`;
+  document.querySelectorAll('#shelfModeSeg button').forEach((b, i) => {
+    b.classList.toggle('active', i === activeIndex);
+    b.setAttribute('aria-pressed', String(i === activeIndex));
+  });
   const booksPane = document.getElementById('shelfBooksPane');
   const notesPane = document.getElementById('shelfNotesPane');
   const inboxCard = document.getElementById('inboxCard');
@@ -2766,6 +2779,13 @@ function switchShelfMode(mode, idx) {
   else if (inboxCard && next === 'books') inboxCard.style.display = S.inboxItems.length ? 'block' : 'none';
   if (next === 'notes' && typeof loadAllNotesHub === 'function') {
     loadAllNotesHub(false);
+  }
+  const pane = next === 'notes' ? notesPane : booksPane;
+  if (changed && S.tab === 1 && !navReducedMotion.matches && !document.hidden && pane?.animate) {
+    shelfModeMotion = pane.animate([
+      { transform: `translateX(${activeIndex ? 12 : -12}px)`, opacity: .28 },
+      { transform: 'translateX(0)', opacity: 1 }
+    ], { duration: 240, easing: 'cubic-bezier(.32,.12,.26,1)' });
   }
 }
 
@@ -3406,7 +3426,7 @@ function confirmDeleteReadingBook(bookId, bookName) {
 
 function openFinishedInShelf() {
   S.shelfPendingInspect = '';
-  if (S.shelfMode !== 'books') switchShelfMode('books', 0);
+  if (S.shelfMode !== 'books') switchShelfMode('books');
   if (S.shelfMultiMode) toggleShelfMultiMode(true);
   S.shelfFilter = 'finished';
   S.shelfPage = 1;

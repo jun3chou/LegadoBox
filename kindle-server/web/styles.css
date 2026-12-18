@@ -2489,7 +2489,6 @@
   /* Bookshelf Card Single-Row Header & Batch Actions */
   .shelf-card-head { flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
   .shelf-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-  #shelfModeSeg button { padding: 5px 12px; font-size: 13px; }
   .seg-cnt { font-size: 11px; opacity: 0.68; margin-left: 4px; font-weight: 500; font-variant-numeric: tabular-nums; }
   /* Selection takes the place of the current header. The actions stay within thumb reach. */
   .shelf-batch-bar[hidden], .shelf-batch-actions[hidden], .shelf-batch-actions [hidden],
@@ -2565,49 +2564,45 @@
   .book-row.is-multi-sel { border-color: var(--ink); background: var(--surface); }
 
   /* All-shelf Notes Hub */
-  .notes-filter-bar { margin-bottom: 8px; gap: 8px; }
-  #notesKindSeg button { padding: 5px 10px; font-size: 12.5px; }
-  .notes-search-wrap { flex: 1; min-width: 170px; }
-  .notes-book-pills {
-    display: flex; align-items: center; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px;
-    scrollbar-width: thin;
+  .notes-filter-bar { flex-wrap: nowrap; margin-bottom: 12px; }
+  #notesBook { max-width: 40%; }
+  #notesBook[hidden] { display: none; }
+  #notesBookBtn { min-width: 0; }
+  #notesBookMenu { width: min(76vw, 280px); }
+  #notesBook:not(.is-open) .csel-menu { visibility: hidden; }
+  #notesBookMenu .csel-opt-t { white-space: normal; overflow-wrap: anywhere; }
+  #notesKindSeg { display: flex; gap: 6px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+  #notesKindSeg button {
+    display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0;
+    height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: var(--surface);
+    font-size: 13px; font-weight: 550; color: var(--muted); white-space: nowrap; cursor: pointer;
   }
-  .notes-book-pill {
-    flex-shrink: 0; border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-    border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 500; cursor: pointer;
-    display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
-    transition: background-color 0.16s var(--ease), color 0.16s var(--ease), border-color 0.16s var(--ease);
+  #notesKindSeg button[aria-pressed="true"] { background: var(--ink); color: var(--card); }
+  #notesKindSeg span { font-variant-numeric: tabular-nums; font-size: 12px; opacity: .85; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 360px) {
+    #notesKindSeg button { padding-inline: 8px; }
   }
-  .notes-book-pill:hover { border-color: var(--border-strong); color: var(--ink); }
-  .notes-book-pill.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
-  .notes-hub-list { display: flex; flex-direction: column; gap: 8px; }
-  .notes-hub-card {
-    padding: 12px 13px; border-radius: 13px; background: var(--surface); border: 1px solid var(--border);
-    display: flex; flex-direction: column; gap: 7px; transition: border-color 0.18s var(--ease);
-  }
-  .notes-hub-card:hover { border-color: var(--border-strong); }
-  .notes-hub-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .notes-hub-book-btn {
-    border: 0; background: transparent; padding: 0; color: var(--ink); font-size: 13px; font-weight: 650;
-    cursor: pointer; display: inline-flex; align-items: center; gap: 4px; text-align: left; min-width: 0;
-  }
-  .notes-hub-book-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .notes-hub-book-btn:hover { text-decoration: underline; }
-  .notes-hub-loc { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
-  .notes-kind-badge {
-    font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; flex-shrink: 0;
-    background: var(--card); border: 1px solid var(--border); color: var(--muted);
-  }
-  .notes-kind-badge.is-note { background: var(--info-soft); border-color: transparent; color: var(--info); }
-  .notes-kind-badge.is-highlight { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .notes-hub-card { padding: 18px 0 14px; overflow-wrap: anywhere; }
+  .notes-hub-card + .notes-hub-card { border-top: 1px solid var(--border); }
   .notes-hub-quote {
-    padding-left: 10px; border-left: 2.5px solid var(--border-strong);
-    color: var(--ink); font-size: 13px; line-height: 1.58; word-break: break-word;
+    margin: 0; padding: 0 2px 0 12px; border-left: 3px solid #edb963;
+    color: var(--ink); font-size: 15px; line-height: 1.75; white-space: pre-wrap;
   }
   .notes-hub-note {
-    padding-top: 6px; border-top: 1px dashed var(--border);
-    color: var(--ink); font-size: 12.5px; font-weight: 500; line-height: 1.55; word-break: break-word;
+    display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.65;
+    color: var(--ink); white-space: pre-wrap;
   }
+  .notes-hub-quote + .notes-hub-note { margin-top: 10px; }
+  .notes-hub-note svg { margin-top: 4px; color: var(--online-fg); }
+  .notes-hub-book-btn {
+    display: flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; margin-top: 7px;
+    border: 0; background: none; color: var(--muted); padding: 0; cursor: pointer;
+    font-size: 12px; line-height: 1.5; text-align: left;
+  }
+  .notes-hub-book-btn:hover { color: var(--ink); }
+  .notes-hub-title, .notes-hub-loc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .notes-hub-title { font-weight: 550; }
+  .notes-hub-title:not(:last-of-type) { max-width: 58%; }
 
   /* Management Tab Sub-Panes */
   .mgmt-toolbar { display: flex; align-items: center; flex-shrink: 0; }
@@ -4973,22 +4968,38 @@
 /* Shelf header */
 #view1 .shelf-card-head { gap: 4px; flex-wrap: nowrap; margin-bottom: 14px; }
 #view1 .shelf-head-actions { gap: 2px; }
-#shelfModeSeg { display: flex; min-width: 0; background: none; border: 0; padding: 0; gap: clamp(10px, 4vw, 22px); }
-#shelfModeSeg .seg-ind { display: none; }
+#shelfModeSeg {
+  --tab-gap: clamp(10px, 4vw, 22px);
+  max-width: calc(100% - 144px);
+  min-width: 0; flex-shrink: 1; background: none; border: 0; padding: 0; gap: var(--tab-gap);
+}
+#shelfModeSeg .seg-ind {
+  left: 0; top: auto; bottom: 0; width: calc((100% + var(--tab-gap)) / 2); height: 3px;
+  background: none; box-shadow: none; transition: transform 240ms cubic-bezier(.32,.12,.26,1);
+}
+#shelfModeInd::before { content: ""; display: block; width: 24px; height: 100%; margin-left: 3px; border-radius: 3px; background: #ed842c; }
 #shelfModeSeg button {
-  display: flex; align-items: baseline; min-width: 0; padding: 6px 0; font-size: 16px; font-weight: 500;
+  display: flex; align-items: baseline; min-width: 0; height: 36px; padding: 5px 0 7px;
+  line-height: 24px; font-size: 16px; font-weight: 500; touch-action: manipulation;
 }
 #shelfModeSeg button.active { font-weight: 700; }
 #shelfModeSeg .seg-cnt { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  #shelfModeSeg .seg-ind, #shelfModeSeg button { transition: none; }
+}
 #view1 .shelf-head-actions .mini-btn {
   width: 36px; height: 36px; color: var(--ink); border: none; box-shadow: none; background: none;
 }
 #view1 .shelf-head-actions .mini-btn:hover { background: var(--surface); }
 #view1 .shelf-head-actions .mini-btn svg { width: 20px; height: 20px; }
 #bookcaseOpenBtn[hidden] { display: none; }
-#view1 #bookcaseOpenBtn:not([hidden]) { display: inline-flex; width: auto; padding: 0 6px; gap: 4px; font-size: 12px; }
+#view1 #notesExportBtn, #view1 #bookcaseOpenBtn:not([hidden]) { display: inline-flex; width: auto; padding: 0 6px; gap: 4px; font-size: 12px; }
+#view1 #notesExportBtn { padding-right: 2px; text-decoration: none; font-size: 13px; }
+#view1 #notesExportBtn svg { width: 17px; height: 17px; }
+#notesExportBtn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
 @media (max-width: 365px) {
   #bookcaseOpenBtn span { display: none; }
+  #shelfModeSeg { max-width: calc(100% - 116px); }
   #shelfModeSeg button { font-size: 14px; }
 }
 

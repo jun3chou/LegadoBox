@@ -548,10 +548,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <button type="button" id="shelfBatchDoneBtn" onclick="toggleShelfMultiMode(true)">完成</button>
           </div>
           <div class="card-head shelf-card-head">
-            <div class="seg seg-2" id="shelfModeSeg">
+            <div class="seg seg-2" id="shelfModeSeg" role="group" aria-label="书架视图">
               <div class="seg-ind" id="shelfModeInd"></div>
-              <button type="button" class="active" onclick="switchShelfMode('books', 0)">书籍<span class="seg-cnt" id="shelfTabCount">0</span></button>
-              <button type="button" onclick="switchShelfMode('notes', 1)">笔记<span class="seg-cnt" id="notesTabCount">0</span></button>
+              <button type="button" class="active" aria-pressed="true" aria-controls="shelfBooksPane" onclick="switchShelfMode('books')">书籍<span class="seg-cnt" id="shelfTabCount">0</span></button>
+              <button type="button" aria-pressed="false" aria-controls="shelfNotesPane" onclick="switchShelfMode('notes')">笔记<span class="seg-cnt" id="notesTabCount">0</span></button>
             </div>
             <div class="shelf-head-actions">
               <button type="button" class="mini-btn" id="bookcaseOpenBtn" title="打开书柜" aria-label="打开书柜" aria-controls="shelfBookcase" onclick="transitionBookcase(true)" hidden>
@@ -580,7 +580,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   </button>
                 </div>
               </div>
-              <a class="btn btn-sm" id="notesExportBtn" href="/api/annotations?format=md" download style="display:none">
+              <a class="mini-btn" id="notesExportBtn" title="导出阅读笔记" aria-disabled="true" download style="display:none">
                 <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                 <span>导出</span>
               </a>
@@ -640,21 +640,27 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
           </div>
           <div id="shelfNotesPane" style="display:none">
-            <div class="filter-bar notes-filter-bar">
-              <div class="seg seg-3" id="notesKindSeg">
-                <div class="seg-ind" id="notesKindInd"></div>
-                <button type="button" class="active" onclick="setNotesKindFilter('all', 0)">全部<span class="seg-cnt" id="notesAllCnt">0</span></button>
-                <button type="button" onclick="setNotesKindFilter('note', 1)">笔记<span class="seg-cnt" id="notesOnlyCnt">0</span></button>
-                <button type="button" onclick="setNotesKindFilter('highlight', 2)">划线<span class="seg-cnt" id="hlOnlyCnt">0</span></button>
-              </div>
-              <div class="clearable-wrap notes-search-wrap">
-                <input class="input" id="notesSearch" placeholder="检索划线、笔记或书名…" oninput="onNotesSearchInput()">
-                <button type="button" class="input-clear" id="notesSearchClear" title="清空检索" onclick="clearNotesSearch()">
-                  <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            <div class="filter-bar shelf-filter-bar notes-filter-bar">
+              <div class="clearable-wrap shelf-search-wrap">
+                <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></svg>
+                <input class="input" id="notesSearch" aria-label="搜索笔记、划线、书名、作者或章节" placeholder="搜索笔记或划线" oninput="onNotesSearchInput()">
+                <button type="button" class="input-clear" id="notesSearchClear" title="清空搜索" onclick="clearNotesSearch()">
+                  <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
                 </button>
               </div>
+              <div class="csel" id="notesBook" hidden>
+                <button type="button" class="csel-btn" id="notesBookBtn" title="按书籍筛选" onclick="toggleCSelect('notesBook',event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
+                  <span class="csel-label" id="notesBookLabel">全部书籍</span>
+                </button>
+                <div class="csel-menu" id="notesBookMenu"></div>
+              </div>
             </div>
-            <div class="notes-book-pills" id="notesBookPills" style="display:none"></div>
+            <div id="notesKindSeg" role="group" aria-label="标注类型">
+              <button type="button" aria-pressed="true" onclick="setNotesKindFilter('all', 0)">全部<span id="notesAllCnt">0</span></button>
+              <button type="button" aria-pressed="false" onclick="setNotesKindFilter('note', 1)">笔记<span id="notesOnlyCnt">0</span></button>
+              <button type="button" aria-pressed="false" onclick="setNotesKindFilter('highlight', 2)">划线<span id="hlOnlyCnt">0</span></button>
+            </div>
             <div class="notes-hub-list" id="notesHubList"></div>
             <div class="pager" id="notesPager" style="display:none">
               <div class="csel is-sm align-left drop-up" id="notesPageSize">

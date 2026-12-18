@@ -473,6 +473,98 @@ test('同步书籍在最近在读、书架、详情和筛选中统一显示为�
   }
 });
 
+test('书籍和笔记等高，横向切换可中断，减少动态效果时直接显示', async t => {
+  const {page, tab, state} = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !finishTabMotion && S.shelf.length);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  for (const width of [320, 390, 420]) {
+    await page.setViewportSize({width,height:780});
+    const views = await page.evaluate(() => {
+      const buttons = document.querySelectorAll('#shelfModeSeg button');
+      const rect = el => {
+        const r = el.getBoundingClientRect();
+        return [r.y, r.height];
+      };
+      return [1,0,1,0].map(i => {
+        buttons[i].click();
+        const pane = document.getElementById(buttons[i].getAttribute('aria-controls'));
+        const action = document.getElementById(i ? 'notesExportBtn' : 'shelfUploadBtn');
+        const effect = pane.getAnimations()[0].effect;
+        return {
+          header:[...buttons,action].map(rect), content:pane.getBoundingClientRect().y,
+          active:buttons[i].getAttribute('aria-pressed'), duration:effect.getTiming().duration,
+          start:effect.getKeyframes()[0].transform,
+          old:document.getElementById(buttons[1-i].getAttribute('aria-controls')).getAnimations().length
+        };
+      });
+    });
+    for (const [i, view] of views.entries()) {
+      assert.ok(view.header.every(([y,h]) => y === views[0].header[0][0] && h === 36));
+      assert.equal(view.content, views[0].content);
+      assert.equal(view.active, 'true');
+      assert.equal(view.duration, 240);
+      assert.equal(view.start, i % 2 ? 'translateX(-12px)' : 'translateX(12px)');
+      assert.equal(view.old, 0);
+    }
+  }
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('#shelfModeSeg button').last().tap();
+  await page.waitForFunction(() => S.notesHub);
+  assert.equal(await page.locator('#shelfNotesPane').evaluate(el => el.getAnimations().length), 0);
+  assert.equal(state.calls.filter(p => p === '/api/annotations').length, 1);
+  assert.ok(await page.locator('#notesHubList .empty').isVisible());
+  assert.equal(await page.locator('#notesExportBtn').getAttribute('href'), null);
+});
+
+test('笔记按书籍、类型和正文组合筛选，保留分页、导出与回书架定位', async t => {
+  const {page, tab} = await openBox(t);
+  const books = [
+    {bookId:'b1',bookName:'江南游记',notes:6,highlights:5},
+    {bookId:'b2',bookName:'书名'.repeat(80),notes:0,highlights:1}
+  ];
+  const items = Array.from({length:12}, (_,i) => ({
+    ...books[Number(i===11)], chapterTitle:'第一章', kind:i%2?'highlight':'note',
+    quote:i===11?'很长的摘录'.repeat(30):'江南'+i, note:i%2?'':'想法 <test> '+i
+  }));
+  let calls = 0;
+  await page.route('**/api/annotations', route => {
+    calls++;
+    return route.fulfill({json:{ok:true,books,items}});
+  });
+  await page.setViewportSize({width:320,height:740});
+  await page.emulateMedia({colorScheme:'dark', reducedMotion:'reduce'});
+  await tab(1);
+  const modes = page.locator('#shelfModeSeg button');
+  await modes.last().tap();
+  const cards = page.locator('.notes-hub-card');
+  await cards.first().waitFor();
+  assert.equal(await cards.count(),10);
+  assert.equal(await cards.first().locator('.notes-hub-note span').innerText(),'想法 <test> 0');
+  await page.locator('#notesNextBtn').evaluate(btn => btn.click());
+  assert.equal(await cards.count(),2);
+  assert.ok(await page.locator('#shelfNotesPane').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.locator('#notesBookBtn').tap();
+  await page.locator('#notesBookMenu .csel-opt').nth(1).tap();
+  assert.equal(await page.locator('#notesPageInfo').textContent(),'1 / 2');
+  assert.equal(await page.locator('#notesExportBtn').getAttribute('href'),'/api/annotations?format=md&ids=b1');
+  await page.locator('#notesKindSeg button').nth(1).tap();
+  assert.equal(await cards.count(),6);
+  await page.locator('#notesSearch').fill('江南2');
+  assert.equal(await cards.count(),1);
+  assert.deepEqual(await page.locator('#notesKindSeg span').allTextContents(),['1','1','0']);
+  const first = await cards.first().elementHandle();
+  await modes.first().tap();
+  await modes.last().tap();
+  assert.equal(calls,1);
+  assert.ok(await first.evaluate(el => el.isConnected));
+  await page.locator('#notesSearchClear').tap();
+  assert.equal(await cards.count(),6);
+  await cards.first().locator('.notes-hub-book-btn').tap();
+  await page.locator('#shelfDetail.is-open').waitFor();
+  assert.equal(await page.evaluate(() => S.shelfSelectedId),'b1');
+});
+
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   await tab(1);

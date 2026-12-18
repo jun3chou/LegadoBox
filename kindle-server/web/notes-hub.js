@@ -1,5 +1,6 @@
 /* All-Shelf Notes & Highlights Hub (Bookmarks Excluded, Paginated) */
-let _notesHubLock = false;
+let _notesHubLock = null;
+let displayedNotesHub;
 
 function normalizeNotesPageSize(v) {
   if (v === null || v === undefined || v === '') return 10;
@@ -23,35 +24,35 @@ async function loadAllNotesHub(force) {
   if (!S.authenticated) return;
   if (_notesHubLock && !force) return;
   if (S.notesHub && !force) {
-    renderNotesHub();
+    if (displayedNotesHub !== S.notesHub) renderNotesHub();
     return;
   }
-  _notesHubLock = true;
+  const request = _notesHubLock = fetch('/api/annotations', { cache: 'no-store' });
   const listEl = document.getElementById('notesHubList');
   if (listEl && !S.notesHub) {
     listEl.innerHTML = '<div class="empty">正在汇总全书架笔记…</div>';
   }
   try {
-    const r = await fetch('/api/annotations', { cache: 'no-store' });
+    const r = await request;
+    if (request !== _notesHubLock) return;
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
+    if (request !== _notesHubLock) return;
     if (!r.ok || !d.ok) throw new Error(d.error || '加载全书架笔记失败');
     S.notesHub = d;
     renderNotesHub();
     return true;
   } catch (e) {
-    if (listEl) listEl.innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
+    if (request === _notesHubLock && listEl && !S.notesHub) listEl.innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
   } finally {
-    _notesHubLock = false;
+    if (request === _notesHubLock) _notesHubLock = null;
   }
 }
 
 function setNotesKindFilter(kind, idx) {
   S.notesKind = kind || 'all';
   S.notesPage = 1;
-  const ind = document.getElementById('notesKindInd');
-  if (ind) ind.style.transform = `translateX(${(idx || 0) * 100}%)`;
-  document.querySelectorAll('#notesKindSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
+  document.querySelectorAll('#notesKindSeg button').forEach((b, i) => b.setAttribute('aria-pressed', String(i === idx)));
   renderNotesHub();
 }
 
@@ -72,7 +73,7 @@ function clearNotesSearch() {
 }
 
 function selectNotesBookFilter(bookId) {
-  S.notesBookId = S.notesBookId === bookId ? '' : (bookId || '');
+  S.notesBookId = bookId;
   S.notesPage = 1;
   renderNotesHub();
 }
@@ -87,11 +88,10 @@ function onNotesPageSizeChange(val) {
 
 function getFilteredNotesItems() {
   const hub = S.notesHub;
-  if (!hub) return { items: [], filtered: [] };
+  if (!hub) return { items: [], matches: [], filtered: [] };
   const items = (hub.items || []).filter(it => it.kind === 'note' || it.kind === 'highlight');
   const q = (document.getElementById('notesSearch')?.value || '').trim().toLowerCase();
-  const filtered = items.filter(it => {
-    if (S.notesKind !== 'all' && it.kind !== S.notesKind) return false;
+  const matches = items.filter(it => {
     if (S.notesBookId && it.bookId !== S.notesBookId) return false;
     if (!q) return true;
     return (it.bookName || '').toLowerCase().includes(q)
@@ -100,7 +100,8 @@ function getFilteredNotesItems() {
       || (it.quote || '').toLowerCase().includes(q)
       || (it.note || '').toLowerCase().includes(q);
   });
-  return { items, filtered };
+  const filtered = S.notesKind === 'all' ? matches : matches.filter(it => it.kind === S.notesKind);
+  return { items, matches, filtered };
 }
 
 function setNotesPage(delta) {
@@ -117,47 +118,33 @@ function renderNotesHub() {
   const hub = S.notesHub;
   if (!hub) return;
 
-  const { items, filtered } = getFilteredNotesItems();
-  const notesCnt = items.filter(it => it.kind === 'note').length;
-  const hlCnt = items.filter(it => it.kind === 'highlight').length;
-  const totalCnt = items.length;
+  if (displayedNotesHub !== hub) {
+    const books = (hub.books || []).filter(b => b.notes || b.highlights);
+    if (books.length < 2 || !books.some(b => b.bookId === S.notesBookId)) S.notesBookId = '';
+    setCSelectOptions('notesBook', [
+      { value: '', label: '全部书籍' },
+      ...books.map(b => ({
+        value: b.bookId,
+        label: (b.bookName || b.bookId) + ' · ' + ((b.notes || 0) + (b.highlights || 0))
+      }))
+    ], S.notesBookId, selectNotesBookFilter);
+    document.getElementById('notesBook').hidden = books.length < 2;
+    displayedNotesHub = hub;
+  }
 
-  const setText = (id, text) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = text;
-  };
-  setText('notesTabCount', String(totalCnt));
-  setText('notesAllCnt', String(totalCnt));
-  setText('notesOnlyCnt', String(notesCnt));
-  setText('hlOnlyCnt', String(hlCnt));
+  const { items, matches, filtered } = getFilteredNotesItems();
+  const notesCnt = matches.filter(it => it.kind === 'note').length;
+  document.getElementById('notesTabCount').textContent = items.length;
+  document.getElementById('notesAllCnt').textContent = matches.length;
+  document.getElementById('notesOnlyCnt').textContent = notesCnt;
+  document.getElementById('hlOnlyCnt').textContent = matches.length - notesCnt;
 
   const expBtn = document.getElementById('notesExportBtn');
-  if (expBtn) {
-    const idsParam = S.notesBookId ? `&ids=${encodeURIComponent(S.notesBookId)}` : '';
-    expBtn.href = `/api/annotations?format=md${idsParam}`;
-    expBtn.style.pointerEvents = totalCnt > 0 ? '' : 'none';
-    expBtn.style.opacity = totalCnt > 0 ? '' : '0.45';
-  }
-
-  const books = (hub.books || []).filter(b => ((b.notes || 0) + (b.highlights || 0)) > 0);
-  if (S.notesBookId && !books.some(b => b.bookId === S.notesBookId)) {
-    S.notesBookId = '';
-  }
-  const pillsEl = document.getElementById('notesBookPills');
-  if (pillsEl) {
-    if (books.length <= 1) {
-      pillsEl.style.display = 'none';
-      pillsEl.innerHTML = '';
-    } else {
-      pillsEl.style.display = 'flex';
-      const allBtn = `<button type="button" class="notes-book-pill${!S.notesBookId ? ' active' : ''}" onclick="selectNotesBookFilter('')">全部 (${totalCnt})</button>`;
-      const bookBtns = books.map(b => {
-        const bCnt = (b.notes || 0) + (b.highlights || 0);
-        return `<button type="button" class="notes-book-pill${S.notesBookId === b.bookId ? ' active' : ''}" data-book-id="${esc(b.bookId)}" onclick="selectNotesBookFilter(this.dataset.bookId)">${esc(b.bookName || b.bookId)} · ${bCnt}</button>`;
-      }).join('');
-      pillsEl.innerHTML = allBtn + bookBtns;
-    }
-  }
+  const idsParam = S.notesBookId ? `&ids=${encodeURIComponent(S.notesBookId)}` : '';
+  if (items.length) expBtn.href = `/api/annotations?format=md${idsParam}`;
+  else expBtn.removeAttribute('href');
+  expBtn.title = S.notesBookId ? '导出本书全部笔记和划线' : '导出全书架笔记和划线';
+  expBtn.setAttribute('aria-disabled', String(!items.length));
 
   const listEl = document.getElementById('notesHubList');
   const pager = document.getElementById('notesPager');
@@ -192,21 +179,20 @@ function renderNotesHub() {
   }
 
   listEl.innerHTML = pageItems.map(it => {
-    const loc = it.chapterTitle || (it.page > 0 ? `第 ${it.page} 页` : `#${it.index}`);
-    const kindLbl = it.kind === 'note' ? '笔记' : '划线';
-    const quoteHtml = it.quote ? `<div class="notes-hub-quote">${esc(it.quote)}</div>` : '';
-    const noteHtml = it.note ? `<div class="notes-hub-note">${esc(it.note)}</div>` : '';
-    return `<div class="notes-hub-card">
-      <div class="notes-hub-head">
-        <button type="button" class="notes-hub-book-btn" data-book-id="${esc(it.bookId)}" onclick="openBookInShelfById(this.dataset.bookId)" title="定位到书架书籍">
-          <span>《${esc(it.bookName || it.bookId)}》</span>
-          <svg class="ic ic-xs" style="flex-shrink:0;color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
-        <span class="notes-kind-badge is-${esc(it.kind)}">${kindLbl}</span>
-      </div>
-      ${loc ? `<div class="notes-hub-loc">${esc(loc)}</div>` : ''}
-      ${quoteHtml}
-      ${noteHtml}
-    </div>`;
+    const loc = it.chapterTitle || (it.page > 0 ? `第 ${it.page} 页` : '');
+    const title = it.bookName || it.bookId;
+    const quote = it.quote ? `<blockquote class="notes-hub-quote">${esc(it.quote)}</blockquote>` : '';
+    const note = it.note ? `<div class="notes-hub-note">
+      <svg class="ic ic-sm" viewBox="0 0 24 24" aria-label="笔记" role="img"><path d="M4 16 16.5 3.5a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4M13 21h8"/></svg>
+      <span>${esc(it.note)}</span></div>` : '';
+    return `<article class="notes-hub-card" aria-label="${it.kind === 'note' ? '笔记' : '划线'}">
+      ${quote}${note}
+      <button type="button" class="notes-hub-book-btn" data-book-id="${esc(it.bookId)}" onclick="openBookInShelfById(this.dataset.bookId)" title="在书架查看《${esc(title)}》">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 6 4 2 5v14q5-2 10 1 5-3 10-1V5q-6-1.5-10 1v14"/></svg>
+        <span class="notes-hub-title">${esc(title)}</span>
+        ${loc ? `<span aria-hidden="true">·</span><span class="notes-hub-loc">${esc(loc)}</span>` : ''}
+        <svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </article>`;
   }).join('');
 }
