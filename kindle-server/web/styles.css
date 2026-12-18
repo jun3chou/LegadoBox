@@ -1713,7 +1713,6 @@
   #shelfDetail .ann-list { max-height: none; overflow: visible; }
   #bookProgWrap.is-open { margin-bottom: 12px; }
   #bookGroupsCheckList, #shelfGroupsManageList { max-height: min(280px, 45dvh); }
-  .grp-check-name { overflow-wrap: anywhere; }
   #shelfDetail .mezz-prog { margin-top: 18px; }
   #shelfDetail .mezz-quote { background: var(--surface); border: none; padding: 12px; font-size: 13px; -webkit-line-clamp: 3; }
   @media (max-width: 599px) {
@@ -2228,7 +2227,6 @@
   .bs-detail-intro,
   .bs-toc-list,
   .grp-list,
-  .grp-check-list,
   .switch-list,
   .report-preview-wrap,
   .ri-code-pre,
@@ -2452,18 +2450,60 @@
   .shelf-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
   #shelfModeSeg button { padding: 5px 12px; font-size: 13px; }
   .seg-cnt { font-size: 11px; opacity: 0.68; margin-left: 4px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  /* Selection takes the place of the current header. The actions stay within thumb reach. */
+  .shelf-batch-bar[hidden], .shelf-batch-actions[hidden], .shelf-batch-actions [hidden],
+  .shelf-sheet [hidden], .shelf-batch-bar:not([hidden]) + :is(.shelf-card-head,.folder-head),
+  .shell:not(:has(#view1.is-active)) > #shelfBatchActions { display: none; }
   .shelf-batch-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-    margin-bottom: 12px; padding: 9px 12px; border-radius: 13px;
-    background: var(--surface); border: 1px solid var(--border-strong);
-    animation: mezzIn 0.2s var(--ease);
+    position: sticky; top: 0; z-index: 8; display: grid; align-items: center;
+    grid-template-columns: 1fr auto 1fr; margin-bottom: 14px; background: var(--card);
   }
-  .shelf-batch-info { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1 1 220px; }
-  .shelf-batch-cnt { font-size: 12.5px; font-weight: 700; color: var(--ink); margin-right: 4px; }
-  .shelf-batch-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .shelf-batch-bar button, .shelf-batch-actions button, .grp-summary, .grp-add,
+  .grp-actions button, #shelfBatchMoreMenu .modal-card > button {
+    color: var(--ink); background: none; border: 0; cursor: pointer;
+    font: inherit; font-size: 13px; font-weight: 550; padding: 0;
+  }
+  .shelf-batch-bar button { height: 36px; min-width: 44px; }
+  #shelfPageAll { justify-self: start; color: var(--muted); }
+  #shelfBatchDoneBtn { justify-self: end; text-align: right; font-weight: 650; font-size: 14px; }
+  #shelfBatchClear { display: flex; align-items: center; gap: 5px; font-size: 15px; font-weight: 650; }
+  #shelfBatchClear svg { color: var(--muted); width: 16px; height: 16px; }
+  #shelfBatchClear:disabled svg { display: none; }
+  .shelf-batch-actions {
+    display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); background: var(--card);
+    padding: 4px; flex: none; border-top: 1px solid var(--border);
+  }
+  .shell > .shelf-batch-actions {
+    z-index: 40; width: 100%; max-width: 480px; align-self: center; border: 1px solid var(--border);
+    box-shadow: 0 5px 22px #142c4614; margin-bottom: max(12px,calc(var(--safe-bottom) + 4px)); border-radius: 20px;
+  }
+  .shelf-batch-actions button {
+    display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px;
+    min-height: 54px; font-size: 12px; border-radius: 16px; transition: background-color .15s, color .15s;
+  }
+  .shelf-batch-actions svg { width: 21px; height: 21px; }
+  #batchMoreBtn svg { stroke-width: 3.5; }
+  .shelf-batch-actions button:disabled, #shelfBatchMoreMenu button:disabled { opacity: .36; cursor: default; }
+  #shelfFolderModal .shelf-batch-bar { margin: 0; padding: 14px 16px; border-radius: 22px 22px 0 0; }
+  #shelfFolderModal .shelf-batch-actions { border-radius: 0 0 22px 22px; }
+  #shelfFolderModal .shelf-batch-bar:not([hidden]) ~ #shelfFolderBody { padding-bottom: 12px; }
+  .shelf-grid.is-multi-mode .book-cover-pills { max-width: calc(100% - 36px); }
+  @media(max-width:640px) {
+    .shell:has(#view1.is-active #shelfBatchBar:not([hidden])) .nav-wrap { display: none; }
+    .shell > .shelf-batch-actions { position: absolute; bottom: 0; width: calc(100% - 26px); max-width: none; }
+  }
+  @media(max-height:480px) {
+    #shelfFolderModal .shelf-batch-bar { padding-block: 6px; }
+    .shelf-batch-actions button { min-height: 38px; flex-direction: row; }
+  }
+  @media(prefers-reduced-motion:no-preference) {
+    .shelf-batch-actions { animation: shelfDockIn .22s var(--ease); }
+    .shelf-batch-bar, .grp-tools, .grp-edit, .grp-create-row { animation: showBagColors .18s ease-out; }
+    @keyframes shelfDockIn { from { transform: translateY(10px); opacity: 0; } }
+  }
 
   .book-check {
-    position: absolute; top: 7px; left: 7px; z-index: 4;
+    position: absolute; bottom: 7px; right: 6px; z-index: 4;
     width: 22px; height: 22px; border-radius: 999px;
     border: 1.5px solid rgba(255,255,255,0.85);
     background: rgba(15, 23, 42, 0.36); color: #fff;
@@ -2473,6 +2513,12 @@
   }
   .shelf-grid.is-multi-mode .book-check { display: inline-flex; }
   .book-row .book-check { position: static; flex-shrink: 0; border-color: var(--border-strong); background: var(--surface); color: transparent; box-shadow: none; }
+  .shelf-item:not(.is-multi-sel) .book-check svg { opacity: 0; }
+  .shelf-item.is-multi-sel .book-check svg { width: 15px; height: 15px; stroke-width: 2.5; }
+  @media(prefers-reduced-motion:no-preference) {
+    .shelf-item.is-multi-sel .book-check svg { animation: shelfTick .16s var(--ease); }
+    @keyframes shelfTick { from { transform: scale(.55); opacity: 0; } }
+  }
   .shelf-item.is-multi-sel .book-check { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); transform: scale(1.04); }
   .book-card.is-multi-sel .book-cover { box-shadow: 0 0 0 2.5px var(--ink), var(--shadow-sm); }
   .book-row.is-multi-sel { border-color: var(--ink); background: var(--surface); }
@@ -2980,21 +3026,78 @@
   .chip.sm.warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
   .sync-tip { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
 
-  .grp-create-row { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
-  .grp-create-row .input { flex: 1; min-width: 0; }
-  .grp-list, .grp-check-list, .switch-list {
-    display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto;
+  .shelf-sheet .modal-card {
+    padding: 16px; max-width: 430px; max-height: 86vh; max-height: 86dvh;
+    display: flex; flex-direction: column; text-align: left; overflow-y: auto; overscroll-behavior: contain;
+    touch-action: pan-y; transform: translateY(18px); transition: transform .24s var(--ease), opacity .18s;
   }
-  .grp-row, .grp-check-row, .switch-row {
+  .shelf-sheet header, .shelf-sheet footer { display: flex; align-items: center; gap: 12px; flex: none; }
+  .shelf-sheet header { margin-bottom: 10px; justify-content: space-between; }
+  .shelf-sheet header .mini-btn { border-radius: 50%; flex: none; width: 32px; height: 32px; }
+  .shelf-sheet .modal-title { margin: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .shelf-sheet footer { border-top: 1px solid var(--border); padding-top: 12px; }
+  .shelf-sheet footer button { flex: 1; min-height: 40px; }
+  #shelfBatchMoreMenu .modal-card > button:not([hidden]), .grp-add {
+    flex: none; display: flex; align-items: center; gap: 12px; min-height: 46px;
+    padding: 0 12px; border-radius: 12px; font-size: 14px;
+  }
+  #shelfBatchMoreMenu #batchDeleteBooksBtn, .grp-actions .grp-delete { color: var(--err); }
+  #shelfBatchMoreMenu #batchDeleteBooksBtn { background: var(--err-soft); margin-top: 8px; }
+  .grp-add { background: var(--surface); }
+  .grp-list { max-height: 52dvh; overflow-y: auto; min-height: 54px; margin-top: 6px; }
+  .grp-list .empty { padding: 24px 0; }
+  .grp-create-row, .grp-edit { display: flex; align-items: center; gap: 6px; min-height: 50px; flex: none; }
+  .grp-create-row .input, .grp-edit .input { min-width: 0; flex: 1; height: 38px; font-size: 14px; padding: 0 9px; }
+  .grp-create-row button, .grp-edit button { min-height: 36px; }
+  .grp-row + .grp-row, .grp-check-row + .grp-check-row { border-top: 1px solid var(--border); }
+  .grp-summary, .grp-check-row {
+    display: flex; align-items: center; gap: 14px; width: 100%; min-width: 0; text-align: left;
+    padding: 8px 6px; cursor: pointer;
+  }
+  .grp-thumb { flex: none; width: 32px; }
+  .grp-label { flex: 1; min-width: 0; display: grid; gap: 3px; }
+  .grp-label strong { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .grp-label small { font-size: 12px; font-weight: 400; color: var(--muted); }
+  .grp-summary svg { color: var(--muted); transition: transform .18s var(--ease); }
+  .grp-summary[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .grp-tools { margin-bottom: 8px; padding: 6px 0 2px; background: var(--surface); border-radius: 14px; }
+  .grp-tools .bag-swatches { margin: auto; }
+  .grp-actions { display: flex; margin: 4px 6px 0; border-top: 1px solid var(--border); padding-top: 2px; }
+  .grp-actions button { flex: 1; min-height: 39px; border-radius: 10px; }
+  .grp-check-row input {
+    appearance: none; display: grid; place-items: center; margin: 0; flex: none;
+    width: 21px; height: 21px; border-radius: 50%; cursor: pointer;
+    background: transparent; border: 1.5px solid var(--muted);
+  }
+  .grp-check-row input:is(:checked,:indeterminate) { background: var(--accent); border-color: var(--accent); }
+  .grp-check-row input:checked::before {
+    content: ""; width: 5px; height: 10px; transform: translateY(-1px) rotate(45deg);
+    border: solid var(--accent-fg); border-width: 0 2px 2px 0;
+  }
+  .grp-check-row input:indeterminate::before {
+    content: ""; width: 10px; height: 2px; border-radius: 2px; background: var(--accent-fg);
+  }
+  @media(forced-colors:active) { .grp-check-row input { appearance: auto; } }
+  @media(hover:hover) {
+    .shelf-batch-actions button:enabled:hover, #shelfBatchMoreMenu .modal-card > button:hover,
+    .grp-summary:hover, .grp-check-row:hover, .grp-actions button:hover, .grp-add:hover { background: var(--pill-bg); }
+  }
+  @media(max-width:640px) {
+    .shelf-sheet { padding: 0; align-items: flex-end; }
+    .shelf-sheet .modal-card { max-width: none; border-radius: 24px 24px 0 0; padding-bottom: max(18px,var(--safe-bottom)); }
+  }
+  @media(prefers-reduced-motion:reduce) {
+    .shelf-sheet, .shelf-sheet .modal-card, .grp-summary svg, .shelf-batch-actions button, .book-check { transition: none; }
+  }
+
+  .switch-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; }
+  .switch-row {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 8px 10px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border);
   }
-  .grp-check-row { cursor: pointer; justify-content: flex-start; }
-  .grp-check-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 550; }
-  .grp-row-main, .switch-row-main { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; overflow: hidden; }
-  .grp-row .chip, .grp-check-row .chip { white-space: nowrap; flex-shrink: 0; }
+  .switch-row-main { min-width: 0; flex: 1; display: flex; align-items: center; gap: 8px; overflow: hidden; }
   .switch-row-main { flex-direction: column; align-items: flex-start; gap: 2px; }
-  .grp-row-name, .switch-row-name {
+  .switch-row-name {
     font-size: 13px; font-weight: 600; color: var(--ink);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
   }
@@ -3002,7 +3105,6 @@
     font-size: 11.5px; color: var(--muted);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;
   }
-  .grp-edit-inp { flex: 1; min-width: 0; height: 30px; padding: 0 8px; font-size: 13px; }
 
   .ex-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
   .ex-btn-grid {

@@ -85,6 +85,7 @@ const S = {
   shelfMode: 'books',
   bookcaseSession: null,
   shelfMultiMode: false,
+  shelfBeforeMulti: null,
   shelfSelectedIds: [],
   shelfFilter: 'all',
   shelfPage: 1,
@@ -848,7 +849,7 @@ function toggleShelfHeadMoreMenu(e) {
   document.getElementById('srcBatchMenu')?.classList.remove('is-open');
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
   const lbl = document.getElementById('shelfMoreMultiLbl');
-  if (lbl) lbl.textContent = S.shelfMultiMode ? '退出多选' : '多选管理';
+  if (lbl) lbl.textContent = S.shelfMultiMode ? '退出多选' : '多选';
   const menu = document.getElementById('shelfHeadMoreMenu');
   if (!menu) return;
   const open = menu.classList.toggle('is-open');
@@ -947,9 +948,6 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('#shelfHeadMoreBtn') && !e.target.closest('#shelfHeadMoreMenu')) {
     closeShelfHeadMoreMenu();
   }
-  if (!e.target.closest('#batchMoreBtn') && !e.target.closest('#shelfBatchMoreMenu')) {
-    closeShelfBatchMoreMenu();
-  }
   if (!e.target.closest('#fmUploadBtn') && !e.target.closest('#fmUploadMenu')
     && !e.target.closest('#fmMoreBtn') && !e.target.closest('#fmMoreMenu')
     && !e.target.closest('#fileRowMenu') && !e.target.closest('.fm-row-actions')) {
@@ -984,7 +982,8 @@ function closeModal(id) {
 }
 function findModalScrollableTarget(target, card) {
   let cur = target;
-  while (cur && cur !== card) {
+  const boundary = card.parentElement.classList.contains('shelf-sheet') ? card.parentElement : card;
+  while (cur && cur !== boundary) {
     const st = getComputedStyle(cur);
     const oy = st.overflowY;
     const ox = st.overflowX;
@@ -2691,6 +2690,7 @@ function openShelfNotesHub() {
 
 function switchShelfMode(mode, idx) {
   const next = mode === 'notes' ? 'notes' : 'books';
+  if (next !== 'books' && S.shelfMultiMode) toggleShelfMultiMode(true);
   if (next !== 'books') exitShelfBookcase();
   S.shelfMode = next;
   const ind = document.getElementById('shelfModeInd');
@@ -3806,8 +3806,14 @@ window.addEventListener('popstate', event => {
     if (_openModals.has('shelfDetail')) pushShelfDetailHistory();
     return;
   }
-  if (shelfFolderOpen() && !event.state?.shelfFolder) {
-    closeShelfFolder(false, true);
+  if (shelfFolderOpen() && !folderClosing && !event.state?.shelfFolder) {
+    const top = Array.from(_openModals).pop();
+    if (top !== 'shelfFolderModal' || S.shelfMultiMode || !bagPalette.hidden) {
+      if (top !== 'shelfFolderModal') closeModal(top);
+      else if (S.shelfMultiMode) toggleShelfMultiMode(true);
+      else setBagPalette(false);
+      try { history.pushState({shelfFolder:true}, ''); } catch {}
+    } else closeShelfFolder(false, true);
     return;
   }
   if (event.state?.bookcase) {
@@ -3820,7 +3826,7 @@ window.addEventListener('popstate', event => {
 
 // Handle Escape before the document-level shelf menu listener closes a second layer.
 window.addEventListener('keydown', e => {
-  if ((_openModals.has('shelfDetail') || shelfFolderOpen()) && e.key === 'Tab') {
+  if (e.key === 'Tab' && (_openModals.has('shelfDetail') || shelfFolderOpen() || document.querySelector('.shelf-sheet.is-open'))) {
     const menu = document.querySelector('#shelfBookMoreMenu.is-open');
     const layer = menu || document.getElementById(Array.from(_openModals).pop());
     const buttons = Array.from(layer.querySelectorAll('button:enabled, a[href], input:enabled, textarea:enabled'))
@@ -3831,6 +3837,24 @@ window.addEventListener('keydown', e => {
       buttons[e.shiftKey ? buttons.length - 1 : 0].focus();
     }
     return;
+  }
+  if (e.key === 'Escape' && !e.isComposing) {
+    const top = Array.from(_openModals).pop();
+    const sheet = top && document.getElementById(top);
+    if (sheet?.classList.contains('shelf-sheet')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (top === 'shelfGroupsModal' && L040.groupEditingId) cancelRenameShelfGroup();
+      else if (sheet.querySelector('.grp-create-row:not([hidden])')) showGroupCreator(top === 'bookGroupsModal', false);
+      else closeModal(top);
+      return;
+    }
+    if (S.tab === 1 && S.shelfMultiMode && !top && !document.querySelector('.csel.is-open')) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleShelfMultiMode(true);
+      return;
+    }
   }
   if (_openModals.has('shelfDetail') && e.key === 'Escape') {
     e.preventDefault();
@@ -4007,7 +4031,19 @@ function renderShelf() {
 function toggleShelfMultiMode(forceOff) {
   S.shelfPendingInspect = '';
   const next = forceOff ? false : !S.shelfMultiMode;
-  if (next) exitShelfBookcase();
+  if (next) {
+    exitShelfBookcase();
+    setBagPalette(false);
+    S.shelfBeforeMulti = !S.shelfGroupId && S.shelfGroups.length
+      ? {page:S.shelfPage, filter:S.shelfFilter, query:document.getElementById('shelfSearch').value}
+      : null;
+  } else {
+    const before = S.shelfBeforeMulti;
+    if (before && before.filter === S.shelfFilter && before.query === document.getElementById('shelfSearch').value) {
+      S.shelfPage = before.page;
+    }
+    S.shelfBeforeMulti = null;
+  }
   S.shelfMultiMode = next;
   if (next) {
     closeShelfMezzanine();
@@ -4015,7 +4051,7 @@ function toggleShelfMultiMode(forceOff) {
     S.shelfSelectedIds = [];
   }
   const lbl = document.getElementById('shelfMoreMultiLbl');
-  if (lbl) lbl.textContent = next ? '退出多选' : '多选管理';
+  if (lbl) lbl.textContent = next ? '退出多选' : '多选';
   renderShelf();
 }
 
@@ -4023,6 +4059,10 @@ function toggleShelfItemSelection(bookId) {
   const idx = S.shelfSelectedIds.indexOf(bookId);
   if (idx >= 0) S.shelfSelectedIds.splice(idx, 1);
   else S.shelfSelectedIds.push(bookId);
+  syncShelfSelection();
+}
+
+function syncShelfSelection() {
   const grid = activeShelfGrid();
   if (grid) {
     const selSet = new Set(S.shelfSelectedIds);
@@ -4044,96 +4084,54 @@ function shelfSelectPageAll() {
     pageItems.forEach(b => sel.add(b.id));
   }
   S.shelfSelectedIds = Array.from(sel);
-  renderShelf();
+  syncShelfSelection();
 }
 
 function shelfClearSelection() {
   S.shelfSelectedIds = [];
-  renderShelf();
-}
-
-function closeShelfBatchMoreMenu() {
-  const menu = document.getElementById('shelfBatchMoreMenu');
-  if (menu) menu.classList.remove('is-open');
-  const btn = document.getElementById('batchMoreBtn');
-  if (btn) btn.setAttribute('aria-expanded', 'false');
-}
-
-function toggleShelfBatchMoreMenu(e) {
-  if (e) e.stopPropagation();
-  const menu = document.getElementById('shelfBatchMoreMenu');
-  const btn = document.getElementById('batchMoreBtn');
-  if (!menu) return;
-  const next = !menu.classList.contains('is-open');
-  closeAllCSelects();
-  closeShelfHeadMoreMenu();
-  menu.classList.toggle('is-open', next);
-  if (btn) btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+  syncShelfSelection();
 }
 
 function updateShelfBatchBar() {
-  const bar = document.getElementById('shelfBatchBar');
-  if (!bar) return;
+  const byId = id => document.getElementById(id);
+  const bar = byId('shelfBatchBar');
+  const dock = byId('shelfBatchActions');
+  bar.hidden = dock.hidden = !S.shelfMultiMode;
   if (!S.shelfMultiMode) {
-    closeShelfBatchMoreMenu();
-    bar.style.display = 'none';
+    if (_openModals.has('shelfBatchMoreMenu')) closeModal('shelfBatchMoreMenu');
     return;
   }
-  bar.style.display = 'flex';
+
   const count = S.shelfSelectedIds.length;
-  const cntEl = document.getElementById('shelfBatchCount');
-  if (cntEl) cntEl.textContent = `已选 ${count} 本`;
-  const running = isLegadoLocked();
-  const selSet = new Set(S.shelfSelectedIds);
-  const hasOnline = S.shelf.some(b => selSet.has(b.id) && !b.isLocal);
-  const hasUnpinned = S.shelf.some(b => selSet.has(b.id) && !b.pinned);
-  const hasPinned = S.shelf.some(b => selSet.has(b.id) && !!b.pinned);
-  const hasUnfinished = S.shelf.some(b => selSet.has(b.id) && !b.finished);
-  const hasFinished = S.shelf.some(b => selSet.has(b.id) && b.finished);
+  const cards = activeShelfGrid().querySelectorAll('[data-book-id]');
+  const all = cards.length && Array.from(cards).every(el => el.classList.contains('is-multi-sel'));
+  byId('shelfPageAll').disabled = !cards.length;
+  byId('shelfPageAll').textContent = all ? '取消本页' : '全选本页';
+  byId('shelfBatchCount').textContent = `已选 ${count} 本`;
+  byId('shelfBatchClear').disabled = !count;
+  byId('shelfBatchClear').setAttribute('aria-label', count ? `已选 ${count} 本，清空选择` : '已选 0 本');
 
-  const delBtn = document.getElementById('batchDeleteBooksBtn');
-  const expBookBtn = document.getElementById('batchExportBooksBtn');
-  const expNoteBtn = document.getElementById('batchExportNotesBtn');
-  const pinToggleBtn = document.getElementById('batchPinToggleBtn');
-  const finToggleBtn = document.getElementById('batchFinishToggleBtn');
-  const unpinMenuBtn = document.getElementById('batchUnpinBooksMenuBtn');
-  const unfinMenuBtn = document.getElementById('batchUnfinishBooksMenuBtn');
-  const rmGrpBtn = document.getElementById('batchRemoveFromGroupBtn');
-  const grpBtn = document.getElementById('batchGroupBooksBtn');
-  const swBtn = document.getElementById('batchSwitchBooksBtn');
-  const moreBtn = document.getElementById('batchMoreBtn');
-
-  if (moreBtn) moreBtn.disabled = count === 0;
-  if (expBookBtn) expBookBtn.disabled = count === 0;
-  if (expNoteBtn) expNoteBtn.disabled = count === 0;
-  if (pinToggleBtn) {
-    pinToggleBtn.disabled = count === 0 || running;
-    pinToggleBtn.textContent = (count > 0 && !hasUnpinned) ? '取消置顶' : '置顶';
+  const ids = new Set(S.shelfSelectedIds);
+  const selected = S.shelf.filter(b => ids.has(b.id));
+  const unpinned = selected.some(b => !b.pinned);
+  const unfinished = selected.some(b => !b.finished);
+  const inGroup = !!S.shelfGroupId;
+  const locked = isLegadoLocked();
+  for (const button of document.querySelectorAll('#shelfBatchActions button, #shelfBatchMoreMenu button[id]')) {
+    const readOnly = ['batchExportBooksBtn','batchExportNotesBtn','batchMoreBtn'].includes(button.id);
+    button.disabled = !count || (locked && !readOnly);
   }
-  if (finToggleBtn) {
-    finToggleBtn.disabled = count === 0 || running;
-    finToggleBtn.textContent = (count > 0 && !hasUnfinished) ? '取消已读完' : '标为已读完';
-    finToggleBtn.title = running ? '开源阅读运行中，已锁定修改已读完状态' : '切换所选书籍的已读完状态';
-  }
-  if (unpinMenuBtn) {
-    unpinMenuBtn.style.display = (hasPinned && hasUnpinned) ? 'flex' : 'none';
-    unpinMenuBtn.disabled = running;
-  }
-  if (unfinMenuBtn) {
-    unfinMenuBtn.style.display = (hasFinished && hasUnfinished) ? 'flex' : 'none';
-    unfinMenuBtn.disabled = running;
-  }
-  if (rmGrpBtn) {
-    const inCurrentGroup = !!(S.shelfGroupId && S.shelf.some(b => selSet.has(b.id) && Array.isArray(b.groupIds) && b.groupIds.includes(S.shelfGroupId)));
-    rmGrpBtn.style.display = inCurrentGroup ? 'flex' : 'none';
-    rmGrpBtn.disabled = running;
-  }
-  if (grpBtn) grpBtn.disabled = count === 0 || running;
-  if (swBtn) swBtn.disabled = !hasOnline || running;
-  if (delBtn) {
-    delBtn.disabled = count === 0 || running;
-    delBtn.title = running ? '开源阅读运行中，已锁定批量移除' : '从书架批量移除所选书籍';
-  }
+  const pinText = !count || unpinned ? '置顶' : '取消置顶';
+  byId('batchPinToggleBtn').hidden = inGroup;
+  byId('batchFolderPinBtn').hidden = !inGroup;
+  byId('batchPinToggleBtn').querySelector('span').textContent = pinText;
+  byId('batchFolderPinBtn').querySelector('span').textContent = pinText;
+  byId('batchRemoveFromGroupBtn').hidden = !inGroup;
+  byId('batchFinishToggleBtn').querySelector('span').textContent = !count || unfinished ? '标为读完' : '取消读完';
+  byId('batchUnpinBooksMenuBtn').hidden = !(unpinned && selected.some(b => b.pinned));
+  byId('batchUnfinishBooksMenuBtn').hidden = !(unfinished && selected.some(b => b.finished));
+  byId('batchSwitchBooksBtn').hidden = !selected.some(b => !b.isLocal);
+  byId('shelfBatchMoreMenuTitle').textContent = `已选 ${count} 本`;
 }
 
 function batchToggleShelfPinned() {
@@ -4206,7 +4204,7 @@ function batchDeleteShelfBooks() {
       S.shelfSelectedIds = [];
       S.shelfMultiMode = false;
       const lbl = document.getElementById('shelfMoreMultiLbl');
-      if (lbl) lbl.textContent = '多选管理';
+      if (lbl) lbl.textContent = '多选';
       loadBooks();
       refreshStatus();
       toast(purge ? `已移出并彻底清理 ${d.deleted || ids.length} 本书籍` : `已从书架移出 ${d.deleted || ids.length} 本书籍（进度与原书已保留）`, 'ok');
@@ -4273,13 +4271,13 @@ const bagColor = document.getElementById('shelfBagColor');
 const bagPalette = document.getElementById('shelfBagPalette');
 // Draw from the mounted card, including its cached thumbnails. Opening
 // the color picker must never request a new cover from the reader.
-function buildBagPreview() {
+function buildBagPreview(anchor = folderAnchor) {
   const preview = document.createElement('div');
   preview.className = 'folder-pocket';
-  preview.dataset.size = folderAnchor.dataset.size;
-  preview.dataset.bag = bagColor.dataset.bag;
+  preview.dataset.size = anchor.dataset.size;
+  preview.dataset.bag = anchor.dataset.bag;
   preview.setAttribute('aria-hidden','true');
-  for (const src of folderAnchor.querySelectorAll('.folder-book:not(.is-retiring)')) {
+  for (const src of anchor.querySelectorAll('.folder-book:not(.is-retiring)')) {
     const layer = document.createElement('span');
     layer.className = 'folder-book';
     layer.dataset.slot = src.dataset.slot;
@@ -4303,10 +4301,15 @@ function buildBagPreview() {
     }
     preview.append(layer);
   }
-  preview.append(folderAnchor.querySelector('.bag-lip').cloneNode());
+  preview.append(anchor.querySelector('.bag-lip').cloneNode());
   return preview;
 }
 
+function bagSwatches(color) {
+  return '<div class="bag-swatches">' + Object.entries(bagColors).map(([key,label]) =>
+    `<button type="button" class="bag-color" data-bag="${key}" title="${label}" aria-label="${label}" aria-pressed="${key === color}"></button>`
+  ).join('') + '</div>';
+}
 function setBagPalette(open) {
   bagPalette.hidden = !open;
   bagColor.setAttribute('aria-expanded', String(open));
@@ -4314,9 +4317,7 @@ function setBagPalette(open) {
     bagPalette.replaceChildren();
     return;
   }
-  bagPalette.innerHTML = '<div class="bag-swatches">' + Object.entries(bagColors).map(([key,label]) =>
-    `<button type="button" class="bag-color" data-bag="${key}" title="${label}" aria-label="${label}" aria-pressed="${key === bagColor.dataset.bag}"></button>`
-  ).join('') + '</div>';
+  bagPalette.innerHTML = bagSwatches(bagColor.dataset.bag);
   bagPalette.prepend(buildBagPreview());
 }
 bagColor.onclick = () => setBagPalette(bagPalette.hidden);
@@ -4381,7 +4382,9 @@ function openShelfFolder(anchor, naming = false) {
   setBagPalette(false);
   const slot = document.getElementById('shelfFilterSlot');
   slot.style.height = slot.offsetHeight + 'px';
-  folderBody.prepend(slot.firstElementChild, document.getElementById('shelfBatchBar'));
+  folderBody.prepend(slot.firstElementChild);
+  folderCard.prepend(document.getElementById('shelfBatchBar'));
+  folderCard.append(document.getElementById('shelfBatchActions'));
   const pagerSlot = document.getElementById('shelfPagerSlot');
   pagerSlot.style.height = pagerSlot.offsetHeight + 'px';
   folderBody.append(document.getElementById('shelfPager'));
@@ -4413,7 +4416,8 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     const slot = document.getElementById('shelfFilterSlot');
     slot.append(folderBody.querySelector('.shelf-filter-bar'));
     slot.style.height = '';
-    slot.after(document.getElementById('shelfBatchBar'));
+    document.querySelector('#view1 .shelf-card-head').before(document.getElementById('shelfBatchBar'));
+    document.querySelector('main.views').after(document.getElementById('shelfBatchActions'));
     const pagerSlot = document.getElementById('shelfPagerSlot');
     pagerSlot.append(document.getElementById('shelfPager'));
     pagerSlot.style.height = '';
@@ -4422,7 +4426,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     folderAnchor = null;
     S.shelfMultiMode = false;
     S.shelfSelectedIds = [];
-    document.getElementById('shelfMoreMultiLbl').textContent = '多选管理';
+    document.getElementById('shelfMoreMultiLbl').textContent = '多选';
     setShelfGroupFilter('');
     folderClosing = false;
     const target = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === id);
