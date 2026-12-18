@@ -781,6 +781,18 @@
   .reading-hub {
     display: flex; flex-direction: column; gap: 12px;
   }
+  .recent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  #heroLegadoOpenBtn {
+    position: relative; padding: 0 10px; height: 26px; border: 0; border-radius: 20px;
+    color: #0c7064; background: #e6f5f1; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  #heroLegadoOpenBtn:not([hidden]) { display: inline-flex; align-items: center; gap: 5px; }
+  #heroLegadoOpenBtn::after { content: ''; position: absolute; inset: -8px -4px; }
+  #heroLegadoOpenBtn .ic { width: 14px; height: 14px; }
+  html[data-theme="dark"] #heroLegadoOpenBtn { color: #7bdfc9; background: #14332f; }
+  html #heroLegadoOpenBtn.is-running { color: var(--warn); background: var(--warn-soft); }
+  #heroLegadoOpenBtn:active { opacity: .75; }
+  #heroLegadoOpenBtn:disabled { opacity: .5; cursor: default; }
   .recent-empty {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 4px 2px; color: var(--muted); font-size: 12.5px; cursor: pointer;
@@ -815,7 +827,13 @@
   .recent-author { flex-shrink: 0; max-width: 100%; }
   .recent-meta.has-chapter .recent-author { max-width: 40%; }
   .recent-sub::before { content: '·'; margin: 0 6px; }
-  .recent-progress:not([hidden]) { display: flex; align-items: center; gap: 10px; }
+  .recent-metrics { display: flex; align-items: center; gap: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .recent-metrics:has(> [hidden] + [hidden]) { display: none; }
+  #recentDuration { white-space: nowrap; color: var(--ink); }
+  .recent-progress:not([hidden]) { flex: 1; display: flex; align-items: center; gap: 8px; }
+  @media (max-width: 360px) {
+    .recent-metrics { gap: 7px; font-size: 11px; }
+  }
   .recent-progress .bar { flex: 1; margin: 0; height: 4px; }
   #recentBar { background: var(--ok); }
   #recentPct { color: var(--hm-4); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }

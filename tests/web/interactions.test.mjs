@@ -185,9 +185,36 @@ test('主页面按方向同步轻移，快速折返只保留最后一页', async
   assert.equal(await views.locator('#view0').evaluate(v => v.getAnimations().length), 0);
 });
 
+test('顶栏单色按钮保留主题循环、截图和快捷控制', async t => {
+  const { page } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 740 });
+  const buttons = page.locator('.top-actions > .icon-btn');
+  assert.equal(await buttons.count(), 3);
+  const modes = new Set();
+  for (let i = 0; i < 3; i++) {
+    await page.locator('#themeBtn').tap();
+    modes.add(await page.locator('#themeBtn').getAttribute('title'));
+    assert.ok(await buttons.evaluateAll(nodes => nodes.every(btn => {
+      const icon = btn.querySelector('svg');
+      return getComputedStyle(icon).stroke === getComputedStyle(btn).color &&
+        btn.offsetWidth === btn.offsetHeight && btn.offsetWidth >= 32;
+    })));
+  }
+  assert.equal(modes.size, 3);
+  await page.locator('#topDeviceCtrlBtn').tap();
+  assert.ok(await page.locator('#deviceCtrlMenu').isVisible());
+  await page.locator('#topDeviceCtrlBtn').tap();
+  await page.route('**/api/screenshot?*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="120"/>',
+  }));
+  await page.locator('#topScreenshotBtn').tap();
+  await page.locator('#screenshotImg').waitFor();
+  assert.ok(await page.locator('#screenshotModal').isVisible());
+});
+
 test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', async t => {
   const { page, tab, state } = await openBox(t);
-  assert.equal(await page.locator('#view0 #readingHubCard #heroLegadoOpenBtn').count(), 0);
+  assert.equal(await page.locator('#view0 #readingHubCard #heroLegadoOpenBtn').count(), 1);
   assert.ok(await page.locator('#view0 #readingStatsCard').isVisible());
   assert.equal(await page.locator('#view0 .device-card').count(), 0);
   assert.equal(state.calls.includes('/api/wallpapers'), false);
@@ -407,6 +434,74 @@ test('最近在读与阅读统计标题一致，章节不重复，封面、进�
   await render(null);
   assert.ok(await page.locator('#recentBookCard').isHidden());
   assert.ok(await page.locator('#recentEmptyRow').isVisible());
+});
+
+test('最近在读匹配单书累计时长，统计晚到、切书和同名记录不串时长', async t => {
+  const { page } = await openBox(t);
+  await page.waitForFunction(() => S.readingStats && !_statsReqLock);
+  await page.setViewportSize({ width: 320, height: 740 });
+  const duration = page.locator('#recentDuration');
+  await page.evaluate(() => {
+    S.status.recentBook = { id: 'b', name: '同名', author: '乙', progressPct: 31 };
+    renderRecentBook(S.status.recentBook);
+    S.readingStats = { ok: true, hasData: true, format: 'v2', totalSec: 50000, books: [
+      { id: 'a', name: '同名', author: '甲', totalSec: 60 },
+      { id: 'b', name: '同名', author: '乙', totalSec: 31140, recentSec: 90 },
+    ] };
+    renderReadingStatsCard();
+  });
+  assert.equal(await duration.innerText(), '累计 8 小时 39 分');
+  assert.equal(await page.locator('#recentPct').innerText(), '31%');
+  await page.evaluate(() => renderRecentBook({ id: 'import', name: '同名', author: '甲' }));
+  assert.equal(await duration.innerText(), '累计 1 分钟');
+  assert.ok(await page.locator('#recentBarWrap').isHidden());
+  await page.evaluate(() => renderRecentBook({ id: 'other', name: '同名' }));
+  assert.ok(await duration.isHidden());
+  await page.evaluate(() => {
+    S.readingStats.books[1].totalSec = 10000 * 3600 + 59 * 60;
+    renderRecentBook({ ...S.status.recentBook, finished: true });
+  });
+  assert.ok(await page.locator('#readingHubCard').evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(await page.locator('#recentPct').innerText(), '已读完');
+  await page.evaluate(() => {
+    S.readingStats = { ok: true, hasData: false };
+    renderReadingStatsCard();
+  });
+  assert.ok(await duration.isHidden());
+});
+
+test('打开阅读只响应主动操作，不重复启动，退出保留确认，离线和未安装不可启动', async t => {
+  const { page, state } = await openBox(t);
+  const button = page.locator('#heroLegadoOpenBtn');
+  const posts = [];
+  state.status = { legadoVersion: '0.7.1', legadoRunning: false };
+  await page.route('**/api/legado/{start,stop}', async route => {
+    const action = new URL(route.request().url()).pathname.split('/').pop();
+    posts.push([route.request().method(), action]);
+    state.status.legadoRunning = action === 'start';
+    await route.fulfill({ json: { ok: true } });
+  });
+  await page.evaluate(() => refreshStatus());
+  assert.equal(await button.innerText(), '打开阅读');
+  assert.deepEqual(posts, []);
+  await button.evaluate(btn => { btn.click(); btn.click(); });
+  await page.waitForFunction(() => S.status.legadoRunning && !S.legadoCtrlState);
+  assert.deepEqual(posts, [['POST', 'start']]);
+  assert.equal(await button.innerText(), '退出阅读');
+  assert.equal(await page.evaluate(() => S.tab), 0);
+  await button.tap();
+  await page.locator('#confirmModal button').first().tap();
+  assert.equal(posts.length, 1);
+  await button.tap();
+  await page.locator('#confirmOkBtn').tap();
+  await page.waitForFunction(() => !S.status.legadoRunning && !S.legadoCtrlState);
+  assert.equal(await button.innerText(), '打开阅读');
+  await page.evaluate(() => { markStatusOffline(); onHeroLegadoAction(); });
+  assert.ok(await button.isDisabled());
+  state.status.legadoVersion = '';
+  await page.evaluate(() => refreshStatus());
+  assert.ok(await button.isHidden());
+  assert.deepEqual(posts, [['POST', 'start'], ['POST', 'stop']]);
 });
 
 test('阅读时长按选中周期过滤不足一分钟的柱和书目，短记录不转入未归属时长', async t => {

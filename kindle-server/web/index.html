@@ -113,14 +113,19 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     </div>
 
     <div class="top-actions">
-      <button class="icon-btn" id="themeBtn" title="切换主题" onclick="cycleTheme()">
-        <svg class="ic" id="themeIcon" viewBox="0 0 24 24"></svg>
+      <button type="button" class="icon-btn" id="themeBtn" title="切换主题" onclick="cycleTheme()">
+        <svg class="ic" id="themeIcon" viewBox="0 0 24 24" aria-hidden="true"></svg>
       </button>
-      <button class="icon-btn" id="topScreenshotBtn" title="截取 Kindle 屏幕" onclick="captureKindleScreenshot()">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+      <button type="button" class="icon-btn" id="topScreenshotBtn" title="截取 Kindle 屏幕" onclick="captureKindleScreenshot()">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>
+          <circle cx="12" cy="12" r="4"/>
+        </svg>
       </button>
-      <button class="icon-btn" id="topDeviceCtrlBtn" title="Kindle 快捷控制" onclick="toggleDeviceCtrlMenu(event)">
-        <svg class="ic" viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2.2" fill="var(--card)"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="15" cy="17" r="2.2" fill="var(--card)"/></svg>
+      <button type="button" class="icon-btn" id="topDeviceCtrlBtn" title="Kindle 快捷控制" onclick="toggleDeviceCtrlMenu(event)">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
+        </svg>
       </button>
       <button class="status-pill-btn" id="connBtn" title="服务状态与控制" onclick="toggleMenu(event)">
         <i class="dot" id="connDot"></i>
@@ -332,7 +337,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
         <!-- Recent Book -->
         <div class="card reading-hub" id="readingHubCard">
-          <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
+          <div class="recent-head">
+            <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
+            <button id="heroLegadoOpenBtn" type="button" onclick="onHeroLegadoAction()" hidden>
+              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
+              <span>打开阅读</span>
+            </button>
+          </div>
           <button type="button" class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()" disabled>
             <span class="recent-main">
               <span class="recent-thumb" id="recentThumb" aria-hidden="true"></span>
@@ -342,9 +353,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <span class="recent-author" id="recentAuthor">-</span>
                   <span class="recent-sub" id="recentSub">-</span>
                 </span>
-                <span class="recent-progress" id="recentBarWrap">
-                  <span class="bar"><i id="recentBar"></i></span>
-                  <span id="recentPct"></span>
+                <span class="recent-metrics">
+                  <span id="recentDuration" hidden></span>
+                  <span class="recent-progress" id="recentBarWrap">
+                    <span class="bar"><i id="recentBar"></i></span>
+                    <span id="recentPct"></span>
+                  </span>
                 </span>
               </span>
             </span>

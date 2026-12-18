@@ -1249,6 +1249,13 @@ function syncLegadoControlUI() {
   const state = S.legadoCtrlState;
   const busy = !!state || !!S.isBusy;
 
+  const launch = document.getElementById('heroLegadoOpenBtn');
+  launch.hidden = !isLegadoInstalled() && !running && !state;
+  launch.disabled = busy || S.legadoUpdating || !S.online || !_statusEverOk;
+  launch.classList.toggle('is-running', running && state !== 'starting');
+  launch.querySelector('span').textContent = state === 'starting' ? '打开中…'
+    : state === 'stopping' ? '退出中…' : running ? '退出阅读' : '打开阅读';
+
   const sysRunningRow = document.getElementById('sysLegadoRunningRow');
   const sysStopBtn = document.getElementById('sysLegadoStopBtn');
   const showSysStop = running || state === 'stopping';
@@ -1281,35 +1288,43 @@ function syncLegadoControlUI() {
   }
 }
 
+function onHeroLegadoAction() {
+  if (isLegadoLocked()) stopLegadoApp();
+  else if (isLegadoInstalled()) runLegadoControl(true);
+}
+
 function stopLegadoApp() {
-  if (S.legadoCtrlState || S.isBusy) return;
+  if (S.legadoCtrlState || S.isBusy || !S.online) return;
   openConfirm(
     '退出开源阅读',
     '将安全退出 Kindle 上的开源阅读，当前阅读进度与时长会自动保存并返回原厂主页。确定退出吗？',
     '确认退出',
     false,
-    async () => {
-      if (S.legadoCtrlState || S.isBusy) return;
-      S.legadoCtrlState = 'stopping';
-      syncLegadoControlUI();
-      try {
-        const r = await fetch('/api/legado/stop', { method: 'POST' });
-        if (r.status === 401) { showAuthGate(); return; }
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok || d.ok === false) {
-          toast(d.error || '退出开源阅读失败', 'err');
-          return;
-        }
-        toast(d.message || '开源阅读已安全退出', 'ok');
-      } catch {
-        toast('请求退出开源阅读失败，请检查网络连接', 'err');
-      } finally {
-        S.legadoCtrlState = '';
-        await refreshStatus();
-        syncLegadoControlUI();
-      }
-    }
+    () => runLegadoControl(false)
   );
+}
+
+async function runLegadoControl(start) {
+  if (S.legadoCtrlState || S.isBusy || !S.online || !_statusEverOk || (start && S.legadoUpdating)) return;
+  const action = start ? '打开' : '退出';
+  S.legadoCtrlState = start ? 'starting' : 'stopping';
+  syncLegadoControlUI();
+  try {
+    const r = await fetch(start ? '/api/legado/start' : '/api/legado/stop', { method: 'POST' });
+    if (r.status === 401) { showAuthGate(); return; }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      toast(d.error || action + '开源阅读失败', 'err');
+      return;
+    }
+    toast(d.message || (start ? '开源阅读已打开' : '开源阅读已安全退出'), 'ok');
+  } catch {
+    toast('请求' + action + '开源阅读失败，请检查网络连接', 'err');
+  } finally {
+    await refreshStatus();
+    S.legadoCtrlState = '';
+    syncLegadoControlUI();
+  }
 }
 
 function renderFrontlightIcon(val) {
@@ -1609,6 +1624,7 @@ function syncOfflineLockUI(online) {
   document.documentElement.classList.toggle('is-offline', !online);
   if (!online) {
     document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
+    syncLegadoControlUI();
   }
   syncLegadoAutoStartUI();
   renderMenuPeers();
@@ -2708,11 +2724,27 @@ function switchShelfMode(mode, idx) {
   }
 }
 
+function renderRecentDuration(book) {
+  const stats = S.readingStats;
+  const duration = document.getElementById('recentDuration');
+  const books = stats?.books?.length ? stats.books : stats?.topBooksTotal || [];
+  let match = book?.id && books.find(b => b.id === book.id);
+  // Imported or merged editions can have a different ID. A title alone is ambiguous.
+  if (!match && book?.name && book.author?.trim()) {
+    const candidates = books.filter(b => b.name?.trim() === book.name.trim() && b.author?.trim() === book.author.trim());
+    if (candidates.length === 1) match = candidates[0];
+  }
+  const seconds = match?.totalSec || 0;
+  duration.hidden = !(seconds > 0);
+  duration.textContent = seconds > 0 ? '累计 ' + fmtReadingTime(seconds) : '';
+}
+
 function renderRecentBook(book) {
   const card = document.getElementById('recentBookCard');
   const hasBook = !!book?.id;
   card.classList.remove('is-placeholder');
   card.disabled = !hasBook;
+  renderRecentDuration(book);
   card.style.display = hasBook ? 'flex' : 'none';
   document.getElementById('recentEmptyRow').style.display = hasBook ? 'none' : 'flex';
   if (!hasBook) return;
@@ -2810,6 +2842,7 @@ function renderReadingStatsCard() {
   const card = document.getElementById('readingStatsCard');
   const d = S.readingStats;
   if (!card || !d) return;
+  renderRecentDuration(S.status?.recentBook);
   card.style.display = 'flex';
 
   const badges = [];
