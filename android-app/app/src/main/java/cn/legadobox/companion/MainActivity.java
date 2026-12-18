@@ -101,7 +101,7 @@ import cn.legadobox.companion.install.ApkInstallResultReceiver;
 import cn.legadobox.companion.install.AppSelfUpdateManager;
 import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
-import cn.legadobox.companion.install.SshKindleInstaller;
+import cn.legadobox.companion.ui.OfflineBoxView;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
 import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
 import cn.legadobox.companion.remote.RemotePrefs;
@@ -158,8 +158,6 @@ public class MainActivity extends Activity {
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
 
     private final Map<String, DiscoveredDevice> onlineMap = new LinkedHashMap<>();
-    private final Map<String, SshKindleInstaller.OfflineProbeResult> offlineProbeMap = new java.util.concurrent.ConcurrentHashMap<>();
-    private volatile long offlineProbeGen = 0L;
     private final Map<String, KindleSilhouetteView> activeSilhouetteViews = new HashMap<>();
     private final Set<String> wallpaperFetching = new HashSet<>();
     private final Set<String> firmwareFallbackTried = Collections.synchronizedSet(new HashSet<String>());
@@ -266,6 +264,7 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout webContainer;
+    private FrameLayout webStage;
     private LinearLayout webNativeTopBar;
     private View webStatusDot;
     private TextView webDevicePillText;
@@ -448,6 +447,10 @@ public class MainActivity extends Activity {
             return;
         }
         if (webContainer.getVisibility() == View.VISIBLE && webView != null) {
+            if (webView instanceof OfflineBoxView local) {
+                local.back();
+                return;
+            }
             if (webView.canGoBack()) {
                 webView.goBack();
                 return;
@@ -1060,14 +1063,8 @@ public class MainActivity extends Activity {
         webContainer.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
 
-        FrameLayout webStage = new FrameLayout(this);
-        webView = new WebView(this);
-        webView.setFocusable(true);
-        webView.setFocusableInTouchMode(true);
-        webView.setBackgroundColor(isDarkTheme ? Color.parseColor("#0B0C0E") : Color.parseColor("#FFFFFF"));
-        configureWebView(webView);
-        webStage.addView(webView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        webStage = new FrameLayout(this);
+        prepareWebView(null);
 
         // Offline / Error Recovery Overlay
         webErrorOverlay = new LinearLayout(this);
@@ -1120,6 +1117,30 @@ public class MainActivity extends Activity {
 
         webContainer.addView(webStage, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    // The offline WebView never inherits the live page's bridge, history or requests.
+    private void prepareWebView(BoundDevice offline) {
+        if (webView != null) {
+            if (offline == null && !(webView instanceof OfflineBoxView)) return;
+            webStage.removeView(webView);
+            webView.destroy();
+        }
+        if (offline == null) {
+            webView = new WebView(this);
+            configureWebView(webView);
+        } else {
+            webView = new OfflineBoxView(this, offline, this::showHubView, () -> {
+                webPageReady = true;
+                pushSafeAreaInsetToWeb();
+                completeWebRevealIfPending();
+            });
+        }
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
+        webView.setBackgroundColor(isDarkTheme ? Color.parseColor("#0B0C0E") : Color.parseColor("#FFFFFF"));
+        webStage.addView(webView, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     private void configureWebView(WebView wv) {
@@ -1194,6 +1215,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageCommitVisible(WebView view, String url) {
+                if (view != webView) return;
                 super.onPageCommitVisible(view, url);
                 completeWebRevealIfPending();
                 if (webView != null && webView.getAlpha() < 1f) {
@@ -1203,6 +1225,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (view != webView) return;
                 super.onPageFinished(view, url);
                 webPageReady = true;
                 pushSafeAreaInsetToWeb();
@@ -1225,7 +1248,7 @@ public class MainActivity extends Activity {
                     view.postDelayed(new Runnable() {
                         @Override
                         public void run() {
-                            if (activeDevice != null && !webBridgeAcked
+                            if (view == webView && activeDevice != null && !webBridgeAcked
                                     && webErrorOverlay != null
                                     && webErrorOverlay.getVisibility() != View.VISIBLE
                                     && webNativeTopBar != null) {
@@ -1238,7 +1261,7 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame()) {
+                if (view == webView && request != null && request.isForMainFrame()) {
                     completeWebRevealIfPending();
                     if (webNativeTopBar != null) webNativeTopBar.setVisibility(View.VISIBLE);
                     webErrorOverlay.setVisibility(View.VISIBLE);
@@ -1527,7 +1550,6 @@ public class MainActivity extends Activity {
                     onlineMap.clear();
                     onlineMap.putAll(filtered);
                 }
-                probeOfflineDevicesAsync(saved, filtered.keySet());
 
                 long elapsed = System.currentTimeMillis() - scanStartedAtMs;
                 long delay = (!autoOpen && elapsed < 650L) ? (650L - elapsed) : 0L;
@@ -1779,15 +1801,10 @@ public class MainActivity extends Activity {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 labelBox.addView(nameTv, nLp);
 
-                final SshKindleInstaller.OfflineProbeResult offProbe = !isOnline && bound != null
-                        ? offlineProbeMap.get(bound.deviceId)
-                        : null;
-                final boolean boxStopped = offProbe != null && (offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY
-                        || offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_BOX_STOPPED);
                 String statusStr = !isOnline
-                        ? (boxStopped ? "未启动" : (offProbe != null ? "已休眠/离线" : "离线"))
+                        ? "离线"
                         : (dev.legadoRunning ? "阅读中" : "在线");
-                int capColor = !isOnline ? (boxStopped ? cWarn : dangerColor)
+                int capColor = !isOnline ? dangerColor
                         : (dev.legadoRunning ? cWarn : (bound == null ? infoColor : cMuted));
                 if (isOnline && dev.batteryLevel >= 0) {
                     LinearLayout capRow = new LinearLayout(this);
@@ -1835,11 +1852,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         userInteractedHub = true;
-                        if (isOnline) {
-                            connectToDiscovered(resolveConnectTarget(dev, bound), null, null);
-                        } else {
-                            showRemoteStartSshDialog(bound);
-                        }
+                        enterHubDevice(dev, bound, null, null);
                     }
                 };
                 View.OnClickListener inspect3DClick = new View.OnClickListener() {
@@ -2383,14 +2396,8 @@ public class MainActivity extends Activity {
         statusChip.setGravity(Gravity.CENTER_VERTICAL);
         statusChip.setPadding(dp(8), dp(3), dp(9), dp(3));
         GradientDrawable stBg = new GradientDrawable();
-        final SshKindleInstaller.OfflineProbeResult offProbe = !isOnline && bound != null
-                ? offlineProbeMap.get(bound.deviceId)
-                : null;
-        final boolean boxStopped = offProbe != null && (offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY
-                || offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_BOX_STOPPED);
-        final boolean sshReady = offProbe != null && offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY;
-        final int stColor = !isOnline ? (boxStopped ? cWarn : dangerColor) : (dev.legadoRunning ? cWarn : cOk);
-        final int stFill = !isOnline ? (boxStopped ? warnSoft : dangerSoft) : (dev.legadoRunning ? warnSoft : okSoft);
+        final int stColor = !isOnline ? dangerColor : (dev.legadoRunning ? cWarn : cOk);
+        final int stFill = !isOnline ? dangerSoft : (dev.legadoRunning ? warnSoft : okSoft);
         stBg.setColor(stFill);
         stBg.setCornerRadius(dp(99));
         statusChip.setBackground(stBg);
@@ -2405,7 +2412,7 @@ public class MainActivity extends Activity {
         statusChip.addView(stDot, stDotLp);
 
         TextView stText = new TextView(this);
-        stText.setText(!isOnline ? (boxStopped ? "未启动" : (offProbe != null ? "已休眠/离线" : "离线")) : (dev.legadoRunning ? "阅读中" : "在线"));
+        stText.setText(!isOnline ? "离线" : (dev.legadoRunning ? "阅读中" : "在线"));
         stText.setTextColor(stColor);
         stText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         stText.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2606,25 +2613,9 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 userInteractedHub = true;
-                connectToDiscovered(resolveConnectTarget(dev, bound), pill, actionLabel);
+                enterHubDevice(dev, bound, pill, actionLabel);
             }
         });
-        if (!isOnline) {
-            pill.setText("远程启动");
-            pill.setTextColor(sshReady ? cPrimaryText : cMuted);
-            pill.setBackground(makeRippleRoundedBg(
-                    sshReady ? cPrimary : softFill,
-                    Color.TRANSPARENT,
-                    sshReady ? (isDarkTheme ? 0x26111827 : 0x33FFFFFF) : rippleColor,
-                    dp(99)));
-            pill.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    userInteractedHub = true;
-                    showRemoteStartSshDialog(bound);
-                }
-            });
-        }
         bottomRow.addView(pill);
         info.addView(bottomRow);
 
@@ -2745,11 +2736,6 @@ public class MainActivity extends Activity {
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(nameTv);
 
-        final SshKindleInstaller.OfflineProbeResult offProbe = !isOnline && bound != null
-                ? offlineProbeMap.get(bound.deviceId)
-                : null;
-        final boolean boxStopped = offProbe != null && (offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY
-                || offProbe.state == SshKindleInstaller.OfflineProbeResult.STATE_BOX_STOPPED);
 
         String fwLabel = DeviceModels.formatFirmwareLabel(firmware);
         if (fwLabel.isEmpty() && !model.isEmpty()) {
@@ -2757,7 +2743,7 @@ public class MainActivity extends Activity {
         }
         StringBuilder subSb = new StringBuilder();
         if (!isOnline) {
-            subSb.append(boxStopped ? "未启动" : (offProbe != null ? "已休眠/离线" : "离线"));
+            subSb.append("离线");
         }
         if (!fwLabel.isEmpty()) {
             if (subSb.length() > 0) subSb.append(" · ");
@@ -2822,224 +2808,15 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private android.content.SharedPreferences getSavedSshPrefs() {
-        return getSharedPreferences("legadobox_ssh_remote", MODE_PRIVATE);
-    }
-
-    private static String resolveSavedSshIp(android.content.SharedPreferences prefs, String devKey, BoundDevice bound) {
-        String prefIp = prefs.getString("ip_" + devKey, "");
-        if (!prefIp.isEmpty()) return prefIp;
-        return bound != null && bound.lastIp != null ? bound.lastIp : "";
-    }
-
-    private static int resolveSavedSshPort(
-            android.content.SharedPreferences prefs,
-            String devKey,
-            SshKindleInstaller.OfflineProbeResult probe
-    ) {
-        if (prefs.contains("port_" + devKey)) {
-            int p = prefs.getInt("port_" + devKey, 2222);
-            if (p > 0) return p;
-        }
-        if (probe != null && probe.sshPort > 0) {
-            return probe.sshPort;
-        }
-        int lastPort = prefs.getInt("last_port", 2222);
-        return lastPort > 0 ? lastPort : 2222;
-    }
-
-    private static String resolveSavedSshPass(android.content.SharedPreferences prefs, String devKey) {
-        if (prefs.contains("pass_" + devKey)) {
-            return prefs.getString("pass_" + devKey, "");
-        }
-        return prefs.getString("last_pass", "");
-    }
-
-    private void probeOfflineDevicesAsync(final List<BoundDevice> saved, final Set<String> onlineIds) {
-        final long gen = ++offlineProbeGen;
-        for (String oid : onlineIds) {
-            offlineProbeMap.remove(oid);
-        }
-        if (saved == null || saved.isEmpty()) return;
-        final android.content.SharedPreferences prefs = getSavedSshPrefs();
-        for (final BoundDevice b : saved) {
-            if (b == null || b.deviceId == null || onlineIds.contains(b.deviceId)) continue;
-            final String devId = b.deviceId;
-            final String ip = resolveSavedSshIp(prefs, devId, b).trim();
-            if (ip.isEmpty()) {
-                offlineProbeMap.put(devId, new SshKindleInstaller.OfflineProbeResult(
-                        SshKindleInstaller.OfflineProbeResult.STATE_SLEEPING, 0));
-                continue;
-            }
-            final int prefPort = resolveSavedSshPort(prefs, devId, null);
-            bgExecutor.execute(new Runnable() {
-                @Override
-                public void run() {
-                    final SshKindleInstaller.OfflineProbeResult res = SshKindleInstaller.probeOfflineHost(ip, prefPort);
-                    if (gen != offlineProbeGen) return;
-                    offlineProbeMap.put(devId, res);
-                    uiHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (gen == offlineProbeGen && activeDevice == null) {
-                                renderHubList();
-                            }
-                        }
-                    });
-                }
-            });
+    private void enterHubDevice(DiscoveredDevice online, BoundDevice saved, TextView pill, String label) {
+        if (online != null) {
+            connectToDiscovered(online, pill, label);
+        } else if (saved != null) {
+            openDeviceInWebView(savedTarget(saved), "", saved);
         }
     }
 
-    private TextView makeSheetFieldLabel(String text, boolean dark) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(dark ? Color.parseColor("#9CA3AF") : Color.parseColor("#6B7280"));
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        return tv;
-    }
-
-    private void showRemoteStartSshDialog(final BoundDevice bound) {
-        final android.content.SharedPreferences prefs = getSavedSshPrefs();
-        final String devKey = bound != null && bound.deviceId != null ? bound.deviceId : "default";
-        final SshKindleInstaller.OfflineProbeResult probe = bound != null ? offlineProbeMap.get(bound.deviceId) : null;
-        final boolean dark = activeBarDark;
-
-        String savedIp = resolveSavedSshIp(prefs, devKey, bound);
-        int savedPort = resolveSavedSshPort(prefs, devKey, probe);
-        String savedPass = resolveSavedSshPass(prefs, devKey);
-
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-
-        TextView ipLbl = makeSheetFieldLabel("Kindle IP 地址", dark);
-        body.addView(ipLbl);
-        final EditText ipInput = makeModernSheetInput("例如 192.168.1.50", InputType.TYPE_CLASS_TEXT, 64, dark);
-        ipInput.setText(savedIp);
-        LinearLayout.LayoutParams fLp1 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp1.topMargin = dp(6);
-        body.addView(ipInput, fLp1);
-
-        TextView portLbl = makeSheetFieldLabel("SSH 端口", dark);
-        LinearLayout.LayoutParams lLp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lLp2.topMargin = dp(12);
-        body.addView(portLbl, lLp2);
-        final EditText portInput = makeModernSheetInput("SSH 端口，如 2222 或 22", InputType.TYPE_CLASS_NUMBER, 5, dark);
-        portInput.setText(String.valueOf(savedPort));
-        LinearLayout.LayoutParams fLp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp2.topMargin = dp(6);
-        body.addView(portInput, fLp2);
-
-        TextView passLbl = makeSheetFieldLabel("SSH 密码", dark);
-        LinearLayout.LayoutParams lLp3 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lLp3.topMargin = dp(12);
-        body.addView(passLbl, lLp3);
-        final EditText passInput = makeModernSheetInput(
-                "SSH 密码（留空则免密）",
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD,
-                128,
-                dark);
-        passInput.setText(savedPass);
-        LinearLayout.LayoutParams fLp3 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp3.topMargin = dp(6);
-        body.addView(passInput, fLp3);
-
-        final String subtitle;
-        if (probe != null && probe.state == SshKindleInstaller.OfflineProbeResult.STATE_SSH_READY) {
-            subtitle = "检测到 SSH (" + probe.sshPort + ") 可达，将静默拉起 LegadoBox";
-        } else if (probe != null && probe.state == SshKindleInstaller.OfflineProbeResult.STATE_SLEEPING) {
-            subtitle = "未探测到设备响应，请确认 Kindle 已唤醒并联网";
-        } else {
-            subtitle = "通过 Wi-Fi SSH 静默拉起 Kindle 上的 LegadoBox";
-        }
-
-        showModernModalSheet(
-                "SSH 远程启动",
-                subtitle,
-                body,
-                "立即启动",
-                false,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        final String ip = ipInput.getText().toString().trim();
-                        int portVal = 2222;
-                        try {
-                            portVal = Integer.parseInt(portInput.getText().toString().trim());
-                        } catch (Exception ignored) {
-                        }
-                        final int port = portVal > 0 ? portVal : 2222;
-                        final String pass = passInput.getText().toString();
-                        if (ip.isEmpty()) {
-                            toast("请填写 Kindle IP 地址");
-                            return;
-                        }
-                        prefs.edit()
-                                .putString("ip_" + devKey, ip)
-                                .putInt("port_" + devKey, port)
-                                .putString("pass_" + devKey, pass)
-                                .putInt("last_port", port)
-                                .putString("last_pass", pass)
-                                .apply();
-                        dismissModernModalSheet(null);
-                        toast("正在通过 SSH 启动 LegadoBox…");
-                        bgExecutor.execute(new Runnable() {
-                            @Override
-                            public void run() {
-                                try {
-                                    SshKindleInstaller.remoteStartLegadoBox(ip, port, pass, "start-quiet");
-                                    uiHandler.post(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            toast("启动指令已发送，正在重连…");
-                                            uiHandler.postDelayed(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    startDiscovery(true);
-                                                }
-                                            }, 2200L);
-                                            uiHandler.postDelayed(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    if (activeDevice == null) {
-                                                        startDiscovery(true);
-                                                    }
-                                                }
-                                            }, 4800L);
-                                        }
-                                    });
-                                } catch (final Exception e) {
-                                    uiHandler.post(new Runnable() {
-                                        @Override
-                                        public void run() {
-                                            toast("远程启动失败：" + (e.getMessage() != null ? e.getMessage() : "连接错误"));
-                                        }
-                                    });
-                                }
-                            }
-                        });
-                    }
-                },
-                "取消",
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        dismissModernModalSheet(null);
-                    }
-                },
-                savedIp.isEmpty() ? ipInput : null
-        );
-    }
-
-    private DiscoveredDevice resolveConnectTarget(DiscoveredDevice dev, BoundDevice bound) {
-        if (dev != null) return dev;
-        if (bound == null) return null;
+    private static DiscoveredDevice savedTarget(BoundDevice bound) {
         DiscoveredDevice fallback = new DiscoveredDevice();
         fallback.deviceId = bound.deviceId;
         fallback.deviceAlias = bound.deviceAlias;
@@ -3119,31 +2896,19 @@ public class MainActivity extends Activity {
     }
 
     private void openDeviceInWebView(DiscoveredDevice dev, String clientToken) {
-        openDeviceInWebView(dev, clientToken, true);
+        openDeviceInWebView(dev, clientToken, null);
     }
 
-    private void openDeviceInWebView(DiscoveredDevice dev, String clientToken, boolean markOnline) {
+    private void openDeviceInWebView(DiscoveredDevice dev, String clientToken, BoundDevice offline) {
+        final boolean markOnline = offline == null;
+        stopActiveDeviceWatch();
+        prepareWebView(offline);
         activeDevice = dev;
         activeBaseUrl = dev.baseUrl();
         if (markOnline) {
             store.upsertDiscovered(dev, true);
+            configureDeviceCookies(clientToken);
         }
-
-        final CookieManager cm = CookieManager.getInstance();
-        cm.setAcceptCookie(true);
-        cm.setAcceptThirdPartyCookies(webView, true);
-        if (clientToken != null && !clientToken.trim().isEmpty()) {
-            cm.setCookie(activeBaseUrl, "lb_trust=" + clientToken.trim() + "; Path=/; Max-Age=15552000; SameSite=Lax");
-        }
-        bgExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    cm.flush();
-                } catch (Throwable ignored) {
-                }
-            }
-        });
 
         webDevicePillText.setText(dev.displayName() + " ▾");
         activeProbeGeneration++;
@@ -3177,11 +2942,33 @@ public class MainActivity extends Activity {
             portalTransition.startEnter(anchorRect, accentColor, isDarkTheme, cachedWp, null);
         } else {
             webContainer.setVisibility(View.VISIBLE);
-            if (webView != null) webView.setAlpha(0.35f);
+            if (webView != null) webView.setAlpha(markOnline ? 0.35f : 1f);
         }
 
-        webView.loadUrl(activeBaseUrl);
-        startActiveDeviceWatch(false);
+        if (webView instanceof OfflineBoxView local) {
+            local.open();
+        } else {
+            webView.loadUrl(activeBaseUrl);
+            startActiveDeviceWatch(false);
+        }
+    }
+
+    private void configureDeviceCookies(String clientToken) {
+        final CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(webView, true);
+        if (clientToken != null && !clientToken.trim().isEmpty()) {
+            cm.setCookie(activeBaseUrl, "lb_trust=" + clientToken.trim() + "; Path=/; Max-Age=15552000; SameSite=Lax");
+        }
+        bgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    cm.flush();
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     private void completeWebRevealIfPending() {
@@ -3198,7 +2985,7 @@ public class MainActivity extends Activity {
 
     private void showHubView() {
         final DiscoveredDevice exitingDev = activeDevice;
-        if (exitingDev != null && webView != null && webPageReady) {
+        if (exitingDev != null && webView != null && !(webView instanceof OfflineBoxView) && webPageReady) {
             syncShellColorFromWebView(exitingDev);
         }
         activeDevice = null;
@@ -3257,6 +3044,7 @@ public class MainActivity extends Activity {
     }
 
     private void startActiveDeviceWatch(boolean immediate) {
+        if (webView instanceof OfflineBoxView) return;
         if (activeDevice == null || isFinishing() || isDestroyed()) return;
         uiHandler.removeCallbacks(activeProbeTask);
         if (immediate) {
@@ -3278,6 +3066,7 @@ public class MainActivity extends Activity {
     }
 
     private void triggerActiveDeviceProbe() {
+        if (webView instanceof OfflineBoxView) return;
         final DiscoveredDevice target = activeDevice;
         if (target == null || webContainer == null || webContainer.getVisibility() != View.VISIBLE
                 || appWentBackground || isFinishing() || isDestroyed()) {
@@ -3359,6 +3148,7 @@ public class MainActivity extends Activity {
     }
 
     private void pushWebConnectionState(boolean online) {
+        if (webView instanceof OfflineBoxView) return;
         android.util.Log.i("LBNative", "pushWebConnectionState online=" + online + " pageReady=" + webPageReady);
         if (webView == null || !webPageReady) return;
         final String js;
@@ -3427,6 +3217,7 @@ public class MainActivity extends Activity {
             public void run() {
                 if (isFinishing() || isDestroyed() || appWentBackground) return;
                 if (webContainer != null && webContainer.getVisibility() == View.VISIBLE && activeDevice != null) {
+                    if (webView instanceof OfflineBoxView) return;
                     uiHandler.removeCallbacks(activeProbeTask);
                     uiHandler.postDelayed(activeProbeTask, 300L);
                 } else if (hubView != null && hubView.getVisibility() == View.VISIBLE) {
