@@ -144,7 +144,10 @@ function switchWebdavActiveSource(id) {
 function renderWebdavManagePill() {
   const pill = document.getElementById('webdavManagePill');
   const txt = document.getElementById('webdavManagePillText');
-  if (pill) pill.classList.toggle('is-ready', WD.configured);
+  if (pill) {
+    pill.classList.toggle('is-ready', WD.configured);
+    pill.style.display = WD.statusLoaded && !WD.configured ? 'none' : '';
+  }
   if (txt) txt.textContent = WD.configured ? `管理 (${WD.sources.length})` : '未配置';
 }
 
@@ -392,7 +395,7 @@ function renderWebdavList() {
     return;
   }
   if (visible.length === 0) {
-    listEl.innerHTML = `<div class="zlib-home-note">${WD.filter ? '当前目录未匹配到相关书名' : '该目录下暂无支持的电子书'}</div>`;
+    listEl.innerHTML = `<div class="zlib-home-note">${WD.filter ? '当前目录没有匹配项' : '该目录下暂无支持的电子书'}</div>`;
     return;
   }
 
