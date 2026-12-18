@@ -554,6 +554,13 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   await tap('#shelfPageAll');
   assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), ['b0']);
   await tap('#shelfPageAll');
+  await page.evaluate(() => {
+    window.moreMotion = [];
+    document.querySelector('#shelfBatchMoreMenu .modal-card').addEventListener('transitionrun', e => {
+      if (e.target === e.currentTarget && e.propertyName === 'transform')
+        window.moreMotion.push(e.target.parentElement.classList.contains('is-open'));
+    });
+  });
   await tap('#batchMoreBtn');
   assert.ok(await page.locator('#batchDeleteBooksBtn').isVisible());
   assert.ok(await page.locator('#batchSwitchBooksBtn').isHidden());
@@ -562,6 +569,7 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   assert.ok(!await page.locator('#confirmOptCheck').isChecked());
   await page.keyboard.press('Escape');
   await page.locator('#confirmModal').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(() => window.moreMotion), [true, false]);
   await tap('#batchGroupBooksBtn');
   assert.ok(await page.locator('#bookGroupsCheckList input').evaluate(el => el.indeterminate));
   await tap('#bookGroupsModal .grp-add');
@@ -648,9 +656,15 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   await closed();
   assert.deepEqual(await page.evaluate(() => window.foldTransitions), [true, false]);
   assert.deepEqual(await layout(), initial);
+  const backgroundSearch = page.locator('#shelfFilterSlot input');
+  const originalSearch = await backgroundSearch.boundingBox();
   await page.locator('.shelf-folder').first().tap();
   assert.equal(await contents.count(), 2);
+  assert.deepEqual(await backgroundSearch.boundingBox(), originalSearch);
+  assert.equal(await page.locator('#shelfSearch').count(), 1);
+  assert.equal(await backgroundSearch.evaluate(el => !!el.closest('[inert]')), true);
   await page.locator('#shelfSearch').fill('藏书12');
+  assert.equal(await backgroundSearch.inputValue(), '');
   assert.equal(await contents.count(), 1);
   await page.locator('#shelfTypeBtn').tap();
   await page.locator('#shelfTypeMenu button', { hasText: '在线' }).tap();
@@ -659,6 +673,7 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   await closed();
   assert.deepEqual(await page.evaluate(() => [S.shelfGroupId, S.shelfPage, S.shelfFilter]), ['', 1, 'all']);
   assert.equal(await page.locator('#shelfSearch').inputValue(), '');
+  assert.equal(await backgroundSearch.evaluate(el => !!el.closest('[inert]')), false);
   await page.locator('#shelfSearch').fill('藏书12');
   assert.equal(await card.getAttribute('data-book-id'), 's12');
   await page.locator('#shelfSearchClear').tap();
@@ -1334,6 +1349,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   assert.equal(grpMetrics.pinOn, 1);
   assert.equal(grpMetrics.overflow, false);
   const firstGroup = page.locator('#shelfGroupsManageList .grp-row').first();
+  assert.equal(await firstGroup.locator('.grp-summary').evaluate(el => getComputedStyle(el).borderRadius), '14px');
   await firstGroup.locator('.grp-summary').tap();
   assert.ok(await firstGroup.getByText('取消置顶').isVisible());
   await firstGroup.locator('.bag-color[data-bag="mint"]').tap();

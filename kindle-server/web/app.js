@@ -957,6 +957,7 @@ document.addEventListener('click', (e) => {
 
 /* Modals with Open/Close Animation & Background Scroll Lock */
 const _openModals = new Set();
+const modalHideTimers = new WeakMap();
 let _modalTouchStartY = 0;
 function syncModalScrollLock() {
   // CSS hides the bars during a preview or prompt. Clear their open state
@@ -967,9 +968,16 @@ function syncModalScrollLock() {
 function openModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
+  clearTimeout(modalHideTimers.get(el));
   _openModals.add(id);
   syncModalScrollLock();
   el.classList.add('is-visible');
+  if (el.classList.contains('shelf-sheet')) {
+    // Commit the off-screen pose even when the click and the frame share a paint.
+    const panel = el.querySelector('.modal-card');
+    panel.scrollTop = 0;
+    panel.getBoundingClientRect();
+  }
   requestAnimationFrame(() => { if (_openModals.has(id)) el.classList.add('is-open'); });
 }
 function closeModal(id) {
@@ -978,7 +986,10 @@ function closeModal(id) {
   syncModalScrollLock();
   if (!el) return;
   el.classList.remove('is-open');
-  setTimeout(() => { if (!_openModals.has(id)) el.classList.remove('is-visible'); }, 250);
+  clearTimeout(modalHideTimers.get(el));
+  modalHideTimers.set(el, setTimeout(() => {
+    if (!_openModals.has(id)) el.classList.remove('is-visible');
+  }, 250));
 }
 function findModalScrollableTarget(target, card) {
   let cur = target;
@@ -4380,9 +4391,21 @@ function openShelfFolder(anchor, naming = false) {
   folderAnchor = anchor.querySelector('.folder-pocket');
   bagColor.dataset.bag = folderAnchor.dataset.bag;
   setBagPalette(false);
+  // The real controls follow the folder. Keep a non-interactive copy behind
+  // the backdrop so typing and filtering inside never change the home view.
   const slot = document.getElementById('shelfFilterSlot');
-  slot.style.height = slot.offsetHeight + 'px';
-  folderBody.prepend(slot.firstElementChild);
+  const filters = slot.firstElementChild;
+  const backdrop = filters.cloneNode(true);
+  backdrop.inert = true;
+  backdrop.setAttribute('aria-hidden', 'true');
+  backdrop.querySelector('.csel-menu').remove();
+  for (const el of backdrop.querySelectorAll('[id], [onclick], [oninput]')) {
+    el.removeAttribute('id');
+    el.removeAttribute('onclick');
+    el.removeAttribute('oninput');
+  }
+  slot.replaceChildren(backdrop);
+  folderBody.prepend(filters);
   folderCard.prepend(document.getElementById('shelfBatchBar'));
   folderCard.append(document.getElementById('shelfBatchActions'));
   const pagerSlot = document.getElementById('shelfPagerSlot');
@@ -4414,8 +4437,7 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     closeModal('shelfFolderModal');
     folderModal.classList.remove('fold-ready','is-visible','is-closing','is-extracting');
     const slot = document.getElementById('shelfFilterSlot');
-    slot.append(folderBody.querySelector('.shelf-filter-bar'));
-    slot.style.height = '';
+    slot.replaceChildren(folderBody.querySelector('.shelf-filter-bar'));
     document.querySelector('#view1 .shelf-card-head').before(document.getElementById('shelfBatchBar'));
     document.querySelector('main.views').after(document.getElementById('shelfBatchActions'));
     const pagerSlot = document.getElementById('shelfPagerSlot');
