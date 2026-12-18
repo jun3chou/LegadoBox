@@ -63,7 +63,7 @@ function setDictTab(tab) {
   if (countChip) countChip.style.display = targetIdx === 0 ? '' : 'none';
   card.classList.toggle('show-vocab', targetIdx === 1);
   vocabExport.open = false;
-  vocabExport.hidden = true;
+  vocabExport.hidden = !targetIdx || !S.vocabItems.length;
   if (targetIdx === 1) loadVocabulary();
   if (animate && previousHeight !== card.offsetHeight) {
     dictResize = card.animate(
@@ -327,6 +327,20 @@ const vocabList = document.getElementById('dictVocabList');
 let vocabStatus = 'all';
 let vocabMatches = [];
 let vocabLoading = false;
+let vocabSaving = false;
+const vocabMask = document.getElementById('vocabMask');
+const vocabNotice = document.getElementById('vocabNotice');
+
+vocabMask.addEventListener('click', () => {
+  const masked = vocabList.classList.toggle('masked');
+  vocabMask.setAttribute('aria-pressed', String(masked));
+  vocabMask.textContent = masked ? '显示释义' : '隐藏释义';
+  if (masked) {
+    for (const toggle of vocabList.querySelectorAll('[aria-expanded="true"]')) {
+      setVocabExpanded(toggle, false);
+    }
+  }
+});
 
 document.getElementById('dictModal').addEventListener('click', e => {
   if (!e.target.closest('#vocabExport summary')) vocabExport.open = false;
@@ -346,8 +360,10 @@ vocabFilters.addEventListener('click', e => {
 });
 
 async function loadVocabulary() {
-  if (vocabLoading) return;
+  if (vocabLoading || vocabSaving) return;
   vocabLoading = true;
+  vocabExport.hidden = true;
+  vocabNotice.hidden = true;
   vocabStatus = 'all';
   vocabSearch.value = '';
   vocabSearch.disabled = true;
@@ -370,7 +386,9 @@ async function loadVocabulary() {
   }
 }
 
-function renderVocabulary() {
+function renderVocabulary(keepPosition = false) {
+  const scroll = keepPosition ? vocabList.scrollTop : 0;
+  const loaded = keepPosition ? vocabList.querySelectorAll('.vocab-row').length : 0;
   const q = vocabSearch.value.trim().toLowerCase();
   const matches = q ? S.vocabItems.filter(it =>
     [it.term, it.meaning, it.book, it.example].some(s => s?.toLowerCase().includes(q))
@@ -392,22 +410,28 @@ function renderVocabulary() {
     vocabList.innerHTML = `<div class="empty" role="status">${text}</div>`;
     return;
   }
-  appendVocabulary(0);
+  appendVocabulary(0, Math.max(50, loaded));
+  vocabList.scrollTop = scroll;
 }
 
-function appendVocabulary(start) {
-  const end = Math.min(start + 50, vocabMatches.length);
-  const rows = vocabMatches.slice(start, end).map(it => `
-    <div class="vocab-row">
+function appendVocabulary(start, size = 50) {
+  const end = Math.min(start + size, vocabMatches.length);
+  const rows = vocabMatches.slice(start, end).map((it, i) => `
+    <div class="vocab-row" data-index="${start + i}">
       <button type="button" class="vocab-toggle" aria-expanded="false">
         <span class="vocab-term">${esc(it.term)}</span>
         <span class="vocab-state${it.mastered ? ' mastered' : ''}">${it.mastered ? '已掌握' : '待复习'}</span>
         <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        <span class="vocab-reveal">查看释义</span>
         <span class="vocab-meaning">${esc(it.meaning || '暂无释义')}</span>
       </button>
-      <div class="vocab-detail" aria-hidden="true"><div>
+      <div class="vocab-detail" aria-hidden="true" inert><div>
         ${it.example ? `<blockquote>${esc(it.example)}</blockquote>` : ''}
         <div class="vocab-meta">${it.book ? `<span>${esc(it.book)}</span>` : ''}<span>查询 ${Number(it.hits) || 1} 次</span></div>
+        ${it.revision ? `<div class="vocab-actions">
+          <button type="button" class="btn btn-sm btn-danger" data-action="remove">移除</button>
+          <button type="button" class="btn btn-sm" data-action="${it.mastered ? 'review' : 'master'}">${it.mastered ? '恢复待复习' : '标记已掌握'}</button>
+        </div>` : '<div class="vocab-readonly">此词条仅供查看</div>'}
       </div></div>
     </div>`).join('');
   vocabList.insertAdjacentHTML('beforeend', rows);
@@ -420,10 +444,82 @@ function appendVocabulary(start) {
   }
 }
 
+function setVocabExpanded(toggle, open) {
+  toggle.setAttribute('aria-expanded', String(open));
+  const detail = toggle.nextElementSibling;
+  detail.setAttribute('aria-hidden', String(!open));
+  detail.toggleAttribute('inert', !open);
+}
+
 vocabList.addEventListener('click', e => {
   const toggle = e.target.closest('.vocab-toggle');
-  if (!toggle) return;
-  const open = toggle.getAttribute('aria-expanded') !== 'true';
-  toggle.setAttribute('aria-expanded', String(open));
-  toggle.nextElementSibling.setAttribute('aria-hidden', String(!open));
+  if (toggle) {
+    setVocabExpanded(toggle, toggle.getAttribute('aria-expanded') !== 'true');
+    return;
+  }
+  const button = e.target.closest('[data-action]');
+  if (!button || vocabSaving) return;
+  const row = button.closest('.vocab-row');
+  const item = vocabMatches[Number(row.dataset.index)];
+  const action = button.dataset.action;
+  if (action === 'remove') {
+    openConfirm('移出生词本', `确定从开源阅读移除「${item.term}」及其查询记录？此操作无法撤销。`, '移除', true,
+      () => editVocabulary(item, action));
+  } else {
+    editVocabulary(item, action);
+  }
 });
+
+function showVocabNotice(text, label, onClick) {
+  vocabNotice.querySelector('span').textContent = text;
+  const button = vocabNotice.querySelector('button');
+  button.hidden = !label;
+  button.onclick = onClick || null;
+  button.textContent = label || '';
+  vocabNotice.hidden = false;
+}
+
+async function editVocabulary(item, action, undo = false) {
+  if (vocabSaving || vocabLoading || !S.vocabItems.includes(item)) return;
+  vocabSaving = true;
+  vocabNotice.hidden = true;
+  vocabList.setAttribute('aria-busy', 'true');
+  const { term, revision, mastered } = item;
+  try {
+    const r = await fetch('/api/vocabulary', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ term, revision, mastered, action }),
+    });
+    if (r.status === 401) { showAuthGate(); return; }
+    const data = await r.json();
+    if (!r.ok || !data.ok) {
+      showVocabNotice(data.error || '操作未完成', '刷新', loadVocabulary);
+      return;
+    }
+    const removing = action === 'remove';
+    const index = vocabMatches.indexOf(item);
+    const row = vocabList.querySelector(`.vocab-row[data-index="${index}"]`);
+    if (row && (removing || vocabStatus !== 'all') && row.animate &&
+        !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      await row.animate([
+        { height: row.offsetHeight + 'px', opacity: 1, overflow: 'hidden' },
+        { height: '0px', opacity: 0, overflow: 'hidden' },
+      ], { duration: 240, easing: 'cubic-bezier(.3,0,.2,1)' }).finished.catch(() => {});
+    }
+    if (removing) S.vocabItems = S.vocabItems.filter(it => it !== item);
+    else item.mastered = action === 'master';
+    renderVocabulary(true);
+    vocabExport.hidden = S.dictTab !== 'vocab' || !S.vocabItems.length;
+    if (removing || undo) {
+      showVocabNotice(removing ? `已移除「${term}」` : '已撤销');
+    } else {
+      showVocabNotice(`「${term}」${item.mastered ? '已掌握' : '已恢复待复习'}`, '撤销',
+        () => editVocabulary(item, item.mastered ? 'review' : 'master', true));
+    }
+  } catch {
+    showVocabNotice('未能确认操作结果', '刷新', loadVocabulary);
+  } finally {
+    vocabList.removeAttribute('aria-busy');
+    vocabSaving = false;
+  }
+}

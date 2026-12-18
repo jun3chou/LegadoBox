@@ -63,6 +63,30 @@ func TestShelfRemoteFileCompatibility(t *testing.T) {
 	}
 }
 
+func TestGroupDeleteSnapshot(t *testing.T) {
+	root := t.TempDir()
+	path := shelfGroupsPath(root)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, members := range []string{`{"g":["a","b"]}`, `{"a":["g"],"b":["g"]}`} {
+		data := `{"groups":[{"id":"g","name":"Trip"},{"id":"empty","name":"Empty"}],"members":` + members + `}`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if !currentGroupMatches(root, "g", "Trip", []string{"b", "a"}) ||
+			!currentGroupMatches(root, "empty", "Empty", []string{}) ||
+			currentGroupMatches(root, "empty", "Empty", nil) {
+			t.Fatal("invalid group confirmation", members)
+		}
+		for _, ids := range [][]string{{}, {"a"}, {"a", "a"}, {"a", "c"}} {
+			if currentGroupMatches(root, "g", "Trip", ids) {
+				t.Fatal("accepted stale selection", members, ids)
+			}
+		}
+	}
+}
+
 func TestLiveShelfGroups(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "kindle-legado", "data", "source-state")

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,7 @@ type VocabularyItem struct {
 	Example  string `json:"example,omitempty"`
 	Hits     int    `json:"hits"`
 	Mastered bool   `json:"mastered"`
+	Revision string `json:"revision,omitempty"`
 }
 
 func nativeDictIndexPath(root string) string {
@@ -1041,7 +1043,8 @@ func readVocabularyItems(root string) ([]VocabularyItem, error) {
 	// Kindle-Legado passes data/source-state to the reader. Only fall back
 	// when the native directory is missing, so deleted words stay deleted.
 	data := filepath.Join(root, "kindle-legado", "data")
-	dir := filepath.Join(data, "source-state", "vocabulary")
+	native := filepath.Join(data, "source-state", "vocabulary")
+	dir := native
 	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 		dir = filepath.Join(data, "vocabulary")
 	}
@@ -1062,6 +1065,7 @@ func readVocabularyItems(root string) ([]VocabularyItem, error) {
 			it.Hits = 1
 		}
 		if prev, ok := merged[it.Term]; ok {
+			prev.Revision = "" // A merged row is not a single editable native record.
 			prev.Mastered = prev.Mastered || it.Mastered
 			if it.Hits > prev.Hits {
 				prev.Hits = it.Hits
@@ -1121,12 +1125,18 @@ func readVocabularyItems(root string) ([]VocabularyItem, error) {
 				return nil
 			}
 			for _, it := range arr {
+				it.Revision = ""
 				addItem(it, ext)
 			}
 			return nil
 		}
 		var single VocabularyItem
 		if ext != ".jsonl" && json.Unmarshal(trimmed, &single) == nil {
+			single.Revision = ""
+			if filepath.Dir(path) == native && single.Term == strings.TrimSpace(single.Term) &&
+				name == vocabFilename(single.Term, ext == ".done") && !single.Mastered && len(raw) <= maxVocabRecord {
+				single.Revision = vocabRevision(raw)
+			}
 			addItem(single, ext)
 			return nil
 		}
@@ -1142,6 +1152,7 @@ func readVocabularyItems(root string) ([]VocabularyItem, error) {
 				invalid = true
 				continue
 			}
+			item.Revision = ""
 			addItem(item, ext)
 		}
 		if scanner.Err() != nil {
@@ -1170,8 +1181,12 @@ func readVocabularyItems(root string) ([]VocabularyItem, error) {
 }
 
 func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		a.editVocabulary(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 POST")
 		return
 	}
 	items, err := readVocabularyItems(a.root)
@@ -1249,4 +1264,92 @@ func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
 		"total":     len(items),
 		"items":     items,
 	})
+}
+
+// Native records use the UTF-8 bytes of the term as a lowercase hex basename.
+// Only the suffix changes when the reader toggles mastery.
+const maxVocabRecord = 32 << 10
+
+func vocabFilename(term string, mastered bool) string {
+	ext := ".json"
+	if mastered {
+		ext = ".done"
+	}
+	return fmt.Sprintf("%x%s", term, ext)
+}
+
+func vocabRevision(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("%x", sum[:16])
+}
+
+type vocabularyEdit struct {
+	Term     string `json:"term"`
+	Revision string `json:"revision"`
+	Mastered bool   `json:"mastered"`
+	Action   string `json:"action"`
+}
+
+func (a *App) editVocabulary(w http.ResponseWriter, r *http.Request) {
+	var req vocabularyEdit
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") ||
+		json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil ||
+		req.Term == "" || len(req.Term) > 80 || req.Term != strings.TrimSpace(req.Term) ||
+		len(req.Revision) != 32 || !(req.Action == "remove" || req.Action == "master" && !req.Mastered || req.Action == "review" && req.Mastered) {
+		writeJSONError(w, http.StatusBadRequest, "无效的生词操作")
+		return
+	}
+	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	defer a.opMu.Unlock()
+	if !isLegadoAtLeast(a.root, 0, 7, 0) {
+		writeJSONError(w, http.StatusBadRequest, "需要开源阅读 0.7.0 或更高版本")
+		return
+	}
+	if guard := checkLiveDictGuard(a.root); guard.Blocked {
+		writeJSONError(w, http.StatusConflict, guard.Reason)
+		return
+	}
+	conflict := func() {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "vocabulary_changed", "error": "词条已变化，请刷新后再试"})
+	}
+	// No client paths, symlinks, legacy collections or cross-directory moves.
+	dir := a.root
+	for _, part := range []string{"kindle-legado", "data", "source-state", "vocabulary"} {
+		dir = filepath.Join(dir, part)
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			conflict()
+			return
+		}
+	}
+	src := filepath.Join(dir, vocabFilename(req.Term, req.Mastered))
+	dst := filepath.Join(dir, vocabFilename(req.Term, !req.Mastered))
+	info, err := os.Lstat(src)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxVocabRecord {
+		conflict()
+		return
+	}
+	raw, err := os.ReadFile(src)
+	var record VocabularyItem
+	if err != nil || vocabRevision(raw) != req.Revision ||
+		json.Unmarshal(bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf}), &record) != nil || record.Term != req.Term {
+		conflict()
+		return
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+		conflict()
+		return
+	}
+	if req.Action == "remove" {
+		err = os.Remove(src)
+	} else {
+		err = os.Rename(src, dst)
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, "操作未完成，请刷新后再试")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

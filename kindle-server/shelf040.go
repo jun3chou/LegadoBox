@@ -242,7 +242,9 @@ func readShelfGroupsDisk(root string, knownBookIDs map[string]bool) ([]ShelfGrou
 				for _, bookID := range refs {
 					bookGroups[bookID] = appendUniqueStr(bookGroups[bookID], key)
 				}
-			} else if knownBookIDs[key] {
+			} else if knownBookIDs == nil || knownBookIDs[key] {
+				// A delete preflight has no shelf index. Still count reverse
+				// book-to-group references so a new member cannot look absent.
 				for _, groupID := range refs {
 					if knownGroupIDs[groupID] {
 						bookGroups[key] = appendUniqueStr(bookGroups[key], groupID)

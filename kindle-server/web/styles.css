@@ -3998,7 +3998,26 @@
   .vocab-formats small { color: var(--muted); font-weight: 500; }
   .vocab-formats a:is(:hover, :focus-visible) { background: var(--surface); }
   #dictVocabPane { overflow: hidden; padding-right: 0; gap: 0; }
-  .vocab-search { display: block; position: relative; flex: none; }
+  .vocab-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+  .vocab-search { display: block; position: relative; flex: 1; min-width: 0; }
+  #vocabMask { min-height: 38px; flex: none; }
+  #vocabMask[aria-pressed="true"] { color: var(--accent-fg); background: var(--accent); }
+  .vocab-reveal, .masked .vocab-toggle[aria-expanded="false"] .vocab-meaning { display: none; }
+  .masked .vocab-toggle[aria-expanded="false"] .vocab-reveal {
+    display: block; grid-column: 1 / -1; color: var(--info); font-size: 12px; line-height: 1.65;
+  }
+  .vocab-actions { display: flex; gap: 8px; justify-content: space-between; margin: 0 6px 12px; }
+  .vocab-actions button { min-height: 35px; }
+  .vocab-readonly { margin: 0 6px 12px; font-size: 12px; color: var(--muted); }
+  #dictVocabList[aria-busy] .vocab-actions { opacity: .55; pointer-events: none; }
+  #vocabNotice:not([hidden]) {
+    flex: none; display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 6px 8px 6px 12px;
+    border-radius: 12px; background: var(--surface); color: var(--ink); font-size: 13px;
+  }
+  #vocabNotice span { min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #vocabNotice button[hidden] { display: none; }
+  .vocab-dismiss { padding: 4px; border: none; background: transparent; color: var(--muted); font-size: 20px; cursor: pointer; }
+  .vocab-detail[aria-hidden="true"] { visibility: hidden; }
   .vocab-search svg { position: absolute; left: 11px; top: calc(50% - 7.5px); color: var(--muted); }
   .vocab-search input { padding-left: 33px; height: 38px; }
   #vocabFilters:not([hidden]) {
@@ -4050,7 +4069,8 @@
   @media (hover: hover) { .vocab-toggle:hover { background: var(--surface); } }
   @media (prefers-reduced-motion: no-preference) {
     .vocab-toggle svg, #vocabFilters button::after { transition: transform .22s var(--ease); }
-    .vocab-detail { transition: grid-template-rows .26s var(--ease), opacity .2s ease; }
+    .vocab-detail { transition: grid-template-rows .26s var(--ease), opacity .2s ease, visibility .26s; }
+    #vocabNotice:not([hidden]) { animation: vocabMenuIn .18s var(--ease); }
     .vocab-formats { animation: vocabMenuIn .18s var(--ease); }
   }
   @keyframes vocabMenuIn { from { opacity: 0; transform: translateY(-4px) scale(.97); } }

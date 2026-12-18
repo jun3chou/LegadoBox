@@ -2208,16 +2208,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </div>
     <div class="settings-modal-body stack" id="dictVocabPane" style="display:none">
-      <label class="vocab-search">
-        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
-        <input class="input" id="vocabSearchInput" type="search" aria-label="搜索生词" placeholder="搜索生词、释义、例句或书名" oninput="renderVocabulary()">
-      </label>
+      <div class="vocab-tools">
+        <label class="vocab-search">
+          <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+          <input class="input" id="vocabSearchInput" type="search" aria-label="搜索生词、释义、例句或书名" placeholder="搜索生词或书名" oninput="renderVocabulary()">
+        </label>
+        <button type="button" class="btn btn-soft btn-sm" id="vocabMask" aria-pressed="false">隐藏释义</button>
+      </div>
       <div id="vocabFilters" role="group" aria-label="掌握状态">
         <button type="button" data-status="all" aria-pressed="true">全部 <span></span></button>
         <button type="button" data-status="review" aria-pressed="false">待复习 <span></span></button>
         <button type="button" data-status="mastered" aria-pressed="false">已掌握 <span></span></button>
       </div>
       <div id="dictVocabList" aria-label="生词列表"></div>
+      <div id="vocabNotice" role="status" hidden>
+        <span></span><button type="button" class="btn btn-xs"></button>
+        <button type="button" class="vocab-dismiss" aria-label="关闭提示" onclick="this.parentElement.hidden=true">×</button>
+      </div>
     </div>
   </div>
 </div>
