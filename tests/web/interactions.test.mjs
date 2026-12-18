@@ -2917,3 +2917,55 @@ test('浏览器仅在手动扫描和菜单刷新时加强探测，未发现时�
   await page.waitForFunction(() => !S.syncPeersScanning);
   assert.deepEqual(scans, ['?manual=1', '?manual=1']);
 });
+
+test('单书上传显示同步目标，区分重复、同名冲突、原书缺失和未知结果', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.evaluate(() => {
+    S.status.legadoVersion = '0.7.1';
+    S.status.legadoRunning = false;
+    S.syncCfg = { lanSyncEnabled: false };
+    S.shelf = [{ id: 'local', name: '原书', isLocal: true, hasLocalFile: true }];
+    renderShelf();
+  });
+  const target = 'dav.example.org · 阅读/books/';
+  let response, uploads = 0;
+  await page.route('**/api/android-books/upload', route => {
+    assert.equal(route.request().method(), 'POST');
+    assert.deepEqual(route.request().postDataJSON(), { id: 'local' });
+    uploads++;
+    return route.fulfill(response);
+  });
+  const toast = page.locator('#toastWrap .toast');
+  const send = async (status, json, label, message, type) => {
+    response = { status, json };
+    const before = uploads;
+    await page.locator('#shelfMoreBtn').tap();
+    const item = page.locator('#shelfBookMoreMenu').getByRole('menuitem', { name: label });
+    await item.tap();
+    await page.waitForFunction(() => !L040.bookUploadBusy);
+    assert.equal(uploads, before + 1);
+    assert.match(await toast.innerText(), message);
+    assert.equal((await toast.getAttribute('class')).replace('is-open', '').trim(), ('toast ' + type).trim());
+    assert.ok(await toast.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+  };
+  await page.locator('#shelfGrid [data-book-id="local"]').first().tap();
+  const external = '上传到WebDAV 同步书库';
+  await send(200, { ok: true, target, result: { status: 'uploaded' } }, external,
+    /已上传到 dav\.example\.org · 阅读\/books\//, 'ok');
+  await send(200, { ok: true, target, result: { status: 'already_uploaded' } }, external, /已有相同文件，无需重复上传/, '');
+  await send(409, { ok: false, target, result: { status: 'name_conflict' } }, external, /同名文件.*未覆盖/, 'warn');
+  // Existing Kindle versions can return ok:true for all of these.
+  for (const [status, msg] of [['original_missing', /找不到本地原书/], ['changed', /刷新书架/], ['other', /未能确认/]]) {
+    await send(200, { ok: true, result: { status } }, external, msg, 'err');
+  }
+  await send(502, { ok: false, error: 'WebDAV 空间不足' }, external, /WebDAV 空间不足/, 'err');
+  await page.evaluate(() => { S.syncCfg.lanSyncEnabled = true; });
+  await send(200, { ok: true, target: 'Kindle 本机书库 · legado/books/', result: { status: 'uploaded' } },
+    '上传到Kindle 本机书库', /已上传到 Kindle 本机书库 · legado\/books\//, 'ok');
+  const before = uploads;
+  await page.evaluate(() => Promise.all([uploadBookToAndroidWebDav('local'), uploadBookToAndroidWebDav('local')]));
+  assert.equal(uploads, before + 1);
+});

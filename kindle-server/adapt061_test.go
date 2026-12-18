@@ -39,6 +39,8 @@ func TestWebDavWorkerOpsPassConfigPathString061(t *testing.T) {
 		switch op {
 		case "shelf_view":
 			return []byte(`{"ok":true,"result":{"books":[{"id":"b1","name":"Book1","binding":"bind-1"}]}}`), nil, nil
+		case "upload_android_book":
+			return []byte(`{"ok":true,"result":{"status":"uploaded","file":"Book1.txt"}}`), nil, nil
 		case "list_android_books":
 			return []byte(`{"ok":true,"result":{"entries":[],"hasMore":false}}`), nil, nil
 		default:
