@@ -587,6 +587,8 @@ func TestSyncCrossVersion060SkipsLegacyReadingMerge(t *testing.T) {
 	setupKindleData(t, rootB, `[{"id":"b1","name":"新版书","source":"local-book","bookUrl":"local://b1"}]`, v2B)
 	_ = os.WriteFile(filepath.Join(rootB, "kindle-legado", "VERSION"), []byte("0.6.0\n"), 0o644)
 	appB := newTestAppNoPin(rootB, 0, "daemon", "Kindle060", 0)
+	enableTestLAN(t, appA)
+	enableTestLAN(t, appB)
 	tsB := httptest.NewServer(appB.routes())
 	defer tsB.Close()
 	uB, _ := url.Parse(tsB.URL)
@@ -597,6 +599,7 @@ func TestSyncCrossVersion060SkipsLegacyReadingMerge(t *testing.T) {
 	out := appA.syncSinglePeer(context.Background(), PeerView{
 		DeviceID:      appB.getDeviceID(),
 		DeviceName:    "Kindle060",
+		LANProtocol:   lanProtocol,
 		IP:            uB.Hostname(),
 		Port:          pB,
 		LegadoVersion: "0.6.0",

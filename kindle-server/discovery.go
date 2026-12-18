@@ -52,6 +52,7 @@ type DiscoveryResponse struct {
 	SerialTail     string `json:"serialTail,omitempty"`
 	MdnsHost       string `json:"mdnsHost,omitempty"`
 	RequirePin     bool   `json:"requirePin,omitempty"`
+	LANProtocol    int    `json:"lanProtocol,omitempty"`
 	WebDavRev      int64  `json:"webdavRev,omitempty"`
 	ReadingRev     int64  `json:"readingRev,omitempty"`
 	ShelfCount     int    `json:"shelfCount,omitempty"`
@@ -78,6 +79,7 @@ type DiscoveredPeer struct {
 	LegadoVersion  string `json:"legadoVersion,omitempty"`
 	LegadoRunning  bool   `json:"legadoRunning"`
 	RequirePin     bool   `json:"requirePin,omitempty"`
+	LANProtocol    int    `json:"lanProtocol,omitempty"`
 	WebDavRev      int64  `json:"webdavRev,omitempty"`
 	ReadingRev     int64  `json:"readingRev,omitempty"`
 	ShelfCount     int    `json:"shelfCount,omitempty"`
@@ -289,6 +291,7 @@ func (a *App) buildDiscoveryResponse(nonce string) DiscoveryResponse {
 		SerialTail:     a.getSerialTail(),
 		MdnsHost:       a.mdnsHostName(),
 		RequirePin:     a.isPinRequired(),
+		LANProtocol:    a.lanProtocol(),
 		WebDavRev:      a.getWebDavRev(),
 		ReadingRev:     a.getReadingRev(),
 		ShelfCount:     st.ShelfCount,
@@ -396,6 +399,7 @@ func addDiscoveryReplyPeer(peersByKey map[string]DiscoveredPeer, resp DiscoveryR
 		LegadoVersion:  resp.LegadoVersion,
 		LegadoRunning:  resp.LegadoRunning,
 		RequirePin:     resp.RequirePin,
+		LANProtocol:    resp.LANProtocol,
 		WebDavRev:      resp.WebDavRev,
 		ReadingRev:     resp.ReadingRev,
 		ShelfCount:     resp.ShelfCount,

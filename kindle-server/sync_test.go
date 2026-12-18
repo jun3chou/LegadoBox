@@ -95,6 +95,8 @@ func TestWebDavProtocolAndStrongETag(t *testing.T) {
 	remoteAuthReq := httptest.NewRequest(http.MethodOptions, "/webdav/", nil)
 	remoteAuthReq.RemoteAddr = "192.168.1.55:43210"
 	remoteAuthReq.Header.Set(syncPeerTokenHeader, peerTok)
+	enableTestLAN(t, app)
+	defer waitLANIdle(t, app)
 	remoteAuthRec := httptest.NewRecorder()
 	handler.ServeHTTP(remoteAuthRec, remoteAuthReq)
 	if remoteAuthRec.Code != http.StatusOK {
@@ -251,7 +253,7 @@ func TestWebDavProtocolAndStrongETag(t *testing.T) {
 	}
 }
 
-func TestWebDavLANProxyAndLoopPrevention(t *testing.T) {
+func TestWebDavLocalFirstAndDisabledPeer(t *testing.T) {
 	origDiscover := discoverLANPeersFn
 	discoverLANPeersFn = func(_ int, _ string, _ time.Duration) ([]DiscoveredPeer, error) {
 		return nil, nil
@@ -284,23 +286,24 @@ func TestWebDavLANProxyAndLoopPrevention(t *testing.T) {
 	nodeTS := httptest.NewServer(nodeApp.routes())
 	defer nodeTS.Close()
 	defer nodeApp.triggerShutdown()
+	defer waitLANIdle(t, nodeApp)
 
-	// Normal PUT to Node auto-proxies to Hub (since Hub has higher WebDavRev).
+	// An unrelated file cannot make a disabled peer the write destination.
 	req, _ := http.NewRequest(http.MethodPut, nodeTS.URL+"/webdav/test.txt", strings.NewReader("hello-hub"))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated || resp.Header.Get("X-LegadoBox-Proxy-Target") == "" {
-		t.Fatalf("expected proxied 201 to Hub, got status=%d proxyTarget=%q", resp.StatusCode, resp.Header.Get("X-LegadoBox-Proxy-Target"))
+	if resp.StatusCode != http.StatusCreated || resp.Header.Get("X-LegadoBox-Proxy-Target") != "" {
+		t.Fatalf("expected local 201 to Hub, got status=%d proxyTarget=%q", resp.StatusCode, resp.Header.Get("X-LegadoBox-Proxy-Target"))
 	}
 
-	if _, _, exists, _ := hubApp.readWebDavLocalFile("test.txt"); !exists {
-		t.Fatalf("expected test.txt on Hub store")
+	if _, _, exists, _ := hubApp.readWebDavLocalFile("test.txt"); exists {
+		t.Fatalf("unexpected test.txt on disabled peer")
 	}
-	if _, _, exists, _ := nodeApp.readWebDavLocalFile("test.txt"); exists {
-		t.Fatalf("did not expect test.txt on Node local store")
+	if _, _, exists, _ := nodeApp.readWebDavLocalFile("test.txt"); !exists {
+		t.Fatalf("expected test.txt on Node local store")
 	}
 
 	// Request carrying X-LegadoBox-Proxy-Hop must NOT be proxied again (loop guard).
@@ -481,6 +484,7 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 		fmt.Sprintf("1 300\n%s 300\nyears\n%s 300\nbooks\na1 300 \"百年孤独\"\t%s:300\n", today, year, today),
 	)
 	appA := newTestAppNoPin(rootA, 0, "daemon", "KindleA", 0)
+	enableTestLAN(t, appA)
 	tsA := httptest.NewServer(appA.routes())
 	defer tsA.Close()
 	uA, _ := url.Parse(tsA.URL)
@@ -496,6 +500,7 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 		fmt.Sprintf("1 500\n%s 500\nyears\n%s 500\nbooks\nb1 500 \"百年孤独\"\t%s:500\n", today, year, today),
 	)
 	appB := newTestAppNoPin(rootB, 0, "daemon", "KindleB", 0)
+	enableTestLAN(t, appB)
 	tsB := httptest.NewServer(appB.routes())
 	defer tsB.Close()
 	uB, _ := url.Parse(tsB.URL)
@@ -557,6 +562,7 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 		fmt.Sprintf("1 200\n%s 200\nyears\n%s 200\nbooks\nc1 200 \"百年孤独\"\t%s:200\n", today, year, today),
 	)
 	appC := NewApp(rootC, 0, "daemon", "KindleC", 0)
+	enableTestLAN(t, appC)
 	tsC := httptest.NewServer(appC.routes())
 	defer tsC.Close()
 	uC, _ := url.Parse(tsC.URL)
@@ -1443,7 +1449,7 @@ func TestWebDavGet404CrossPeerFallbackAndLocalHeal(t *testing.T) {
 		t.Fatalf("expected book4.mobi cached locally on Kindle B, exists=%v body=%q", exists, string(healed))
 	}
 
-	// 2. Kindle A proxies GET book5.mobi to Hub Kindle B (which 404s) -> falls back to Kindle A's local copy.
+	// 2. A local GET must use the local copy regardless of a peer’s aggregate revision.
 	respA, err := http.Get(tsA.URL + "/webdav/kindle-legado/legado/files_v1/book5.mobi")
 	if err != nil {
 		t.Fatal(err)
@@ -1499,6 +1505,7 @@ func TestWebDavPutAutoMirrorsToOnlinePeerAndIfNewerGuard(t *testing.T) {
 	// Make Kindle A have slightly higher WebDavRev so PUT goes to A and mirrors to B.
 	_ = appA.writeWebDavLocalFile("kindle-legado/legado/seed.txt", []byte("seed"), time.Now().Unix()+10)
 
+	defer waitLANIdle(t, appA)
 	putReq, _ := http.NewRequest(http.MethodPut, tsA.URL+"/webdav/kindle-legado/legado/files_v1/auto.mobi", strings.NewReader("auto-mirrored-mobi"))
 	putResp, err := http.DefaultClient.Do(putReq)
 	if err != nil {
@@ -1534,14 +1541,10 @@ func TestWebDavPutAutoMirrorsToOnlinePeerAndIfNewerGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var staleRes struct {
-		OK      bool `json:"ok"`
-		Skipped bool `json:"skipped"`
-	}
-	_ = json.NewDecoder(staleResp.Body).Decode(&staleRes)
 	staleResp.Body.Close()
-	if staleResp.StatusCode != http.StatusOK || !staleRes.OK || !staleRes.Skipped {
-		t.Fatalf("expected 200 ok skipped=true on stale ifNewer=1 PUT, got status=%d %+v", staleResp.StatusCode, staleRes)
+	// Legacy peers cannot prove the target revision. Fail closed.
+	if staleResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected legacy write rejection, got %d", staleResp.StatusCode)
 	}
 	cur, _, _, _ := appB.readWebDavLocalFile("kindle-legado/legado/library_v1.json")
 	if string(cur) != `{"version":"newer"}` {

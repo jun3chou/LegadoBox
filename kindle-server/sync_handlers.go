@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +35,7 @@ type PeerView struct {
 	LegadoRunning  bool   `json:"legadoRunning"`
 	RequirePin     bool   `json:"requirePin"`
 	NeedsPin       bool   `json:"needsPin"`
+	LANProtocol    int    `json:"lanProtocol,omitempty"`
 	WebDavRev      int64  `json:"webdavRev,omitempty"`
 	ReadingRev     int64  `json:"readingRev,omitempty"`
 	ShelfCount     int    `json:"shelfCount,omitempty"`
@@ -88,6 +89,7 @@ func (a *App) buildSelfPeerInfo() DiscoveredPeer {
 		LegadoVersion:   st.LegadoVersion,
 		LegadoRunning:   st.LegadoRunning,
 		RequirePin:      a.isPinRequired(),
+		LANProtocol:     a.lanProtocol(),
 		WebDavRev:       a.getWebDavRev(),
 		ReadingRev:      a.getReadingRev(),
 		ShelfCount:      st.ShelfCount,
@@ -202,6 +204,11 @@ func (a *App) handlePeerPair(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
+	if !a.isLanSyncEnabled() || a.isDeviceSleeping() {
+		writeJSONError(w, 403, "局域网同步已暂停")
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
@@ -268,72 +275,6 @@ func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
 		"pendingFlush": merged.PendingFlush,
 		"ledger":       exportable,
 	})
-}
-
-func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
-		return
-	}
-	a.touchActivity()
-	items, err := a.listWebDavManifest()
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"webdavRev": a.getWebDavRev(),
-		"items":     items,
-	})
-}
-
-func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
-	a.touchActivity()
-	relPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	if relPath == "" {
-		writeJSONError(w, http.StatusBadRequest, "缺少 path 参数")
-		return
-	}
-
-	switch r.Method {
-	case http.MethodGet:
-		f, info, exists, err := a.openWebDavLocalFile(relPath)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if !exists {
-			writeJSONError(w, http.StatusNotFound, "文件不存在")
-			return
-		}
-		defer f.Close()
-		if mtime := info.ModTime().Unix(); mtime > 0 {
-			w.Header().Set("X-LegadoBox-MTime", strconv.FormatInt(mtime, 10))
-		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.Copy(w, f)
-	case http.MethodPut:
-		var mtime int64
-		if ms := strings.TrimSpace(r.URL.Query().Get("mtime")); ms != "" {
-			mtime, _ = strconv.ParseInt(ms, 10, 64)
-		}
-		ifNewer := r.URL.Query().Get("ifNewer") == "1"
-		written, err := a.writeWebDavLocalFileFromReader(relPath, r.Body, mtime, ifNewer)
-		if err != nil {
-			if errors.Is(err, errWebDavPayloadTooLarge) {
-				writeJSONError(w, http.StatusRequestEntityTooLarge, "文件过大")
-				return
-			}
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "skipped": !written})
-	default:
-		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 PUT")
-	}
 }
 
 func (a *App) buildSyncConfigPayload() map[string]any {
@@ -443,12 +384,12 @@ func (a *App) handleApplyLegadoWebDav(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		a.stopLANTransfers()
 		if saved != nil && strings.TrimSpace(saved.URL) != "" {
 			restoredExternal = true
 		}
 	}
 
-	a.clearProxyHubCache()
 	a.invalidateStatusCache()
 	a.notifySyncLifecycle()
 	st := ReadLegadoWebDavStatus(a.root, a.port)
@@ -616,6 +557,7 @@ func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport) []Pee
 			pv.LegadoVersion = on.LegadoVersion
 			pv.LegadoRunning = on.LegadoRunning
 			pv.RequirePin = on.RequirePin
+			pv.LANProtocol = on.LANProtocol
 			pv.WebDavRev = on.WebDavRev
 			pv.ReadingRev = on.ReadingRev
 			pv.ShelfCount = on.ShelfCount
@@ -688,7 +630,7 @@ func (a *App) handleSyncPeers(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		a.clearProxyHubCache()
+
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 DELETE")
@@ -775,7 +717,6 @@ func (a *App) handleSyncPairPeer(w http.ResponseWriter, r *http.Request) {
 			LastSeenUnix: time.Now().Unix(),
 		})
 	}
-	a.clearProxyHubCache()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":   true,
@@ -795,6 +736,10 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 		DeviceName: target.DeviceName,
 		IP:         target.IP,
 		Port:       target.Port,
+	}
+	if !a.isLanSyncEnabled() || target.LANProtocol != lanProtocol {
+		out.Error = "请在两台设备上升级并开启局域网同步"
+		return out
 	}
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(target.IP, strconv.Itoa(target.Port)))
 	peerToken := a.getPeerToken(target.DeviceID)
@@ -858,13 +803,13 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 		out.PendingFlush = a.isPendingReadingFlush()
 	}
 
-	davRes, err := a.syncWebDavStoreWithPeer(ctx, baseURL, peerToken, direction)
+	davRes, err := a.syncLAN(ctx, baseURL, peerToken, target.DeviceID, direction, nil)
 	if err != nil {
 		if strings.Contains(err.Error(), "HTTP 401") {
 			a.clearPeerToken(target.DeviceID)
 			out.NeedsPin = true
 		}
-		out.Error = fmt.Sprintf("进度同步失败: %v", err)
+		out.Error = fmt.Sprintf("同步失败，%v", err)
 		return out
 	}
 	out.PulledFiles = davRes.PulledFiles
@@ -899,172 +844,12 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	return out
 }
 
-func (a *App) syncWebDavStoreWithPeer(ctx context.Context, baseURL, peerToken, direction string) (WebDavSyncResult, error) {
-	var res WebDavSyncResult
-	metaClient := &http.Client{Timeout: 15 * time.Second}
-	fileClient := newWebDavStreamClient(45 * time.Second)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/sync/peer/webdav-manifest", nil)
-	if err != nil {
-		return res, err
-	}
-	a.setPeerAuthHeaders(req, peerToken)
-	resp, err := metaClient.Do(req)
-	if err != nil {
-		return res, err
-	}
-	mBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	resp.Body.Close()
-
-	var mRes struct {
-		OK    bool                 `json:"ok"`
-		Error string               `json:"error"`
-		Items []WebDavManifestItem `json:"items"`
-	}
-	if err := json.Unmarshal(mBytes, &mRes); err != nil || resp.StatusCode != http.StatusOK || !mRes.OK {
-		msg := mRes.Error
-		if msg == "" {
-			msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		}
-		return res, fmt.Errorf("%s (HTTP %d)", msg, resp.StatusCode)
-	}
-
-	localItems, err := a.listWebDavManifest()
-	if err != nil {
-		return res, err
-	}
-
-	localMap := make(map[string]WebDavManifestItem, len(localItems))
-	for _, it := range localItems {
-		localMap[it.RelPath] = it
-	}
-	remoteMap := make(map[string]WebDavManifestItem, len(mRes.Items))
-	for _, it := range mRes.Items {
-		remoteMap[it.RelPath] = it
-	}
-
-	allPathsMap := make(map[string]bool, len(localMap)+len(remoteMap))
-	for p := range localMap {
-		allPathsMap[p] = true
-	}
-	for p := range remoteMap {
-		allPathsMap[p] = true
-	}
-	allPaths := make([]string, 0, len(allPathsMap))
-	for p := range allPathsMap {
-		allPaths = append(allPaths, p)
-	}
-	sort.Strings(allPaths)
-
-	dir := strings.ToLower(strings.TrimSpace(direction))
-	if dir != "pull" && dir != "push" {
-		dir = "auto"
-	}
-
-	for _, rel := range allPaths {
-		lItem, hasL := localMap[rel]
-		rItem, hasR := remoteMap[rel]
-		if hasL && hasR && lItem.SHA256 == rItem.SHA256 {
-			res.SkippedFiles++
-			continue
-		}
-
-		action := ""
-		switch dir {
-		case "pull":
-			if hasR {
-				action = "pull"
-			}
-		case "push":
-			if hasL {
-				action = "push"
-			}
-		default:
-			if hasR && !hasL {
-				action = "pull"
-			} else if hasL && !hasR {
-				action = "push"
-			} else if rItem.ModTimeUnix > lItem.ModTimeUnix {
-				action = "pull"
-			} else if lItem.ModTimeUnix > rItem.ModTimeUnix {
-				action = "push"
-			} else if rItem.SHA256 > lItem.SHA256 {
-				action = "pull"
-			} else {
-				action = "push"
-			}
-		}
-
-		switch action {
-		case "pull":
-			fURL := baseURL + "/api/sync/peer/webdav-file?path=" + url.QueryEscape(rel)
-			fReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fURL, nil)
-			if err != nil {
-				return res, err
-			}
-			a.setPeerAuthHeaders(fReq, peerToken)
-			fResp, err := fileClient.Do(fReq)
-			if err != nil {
-				return res, err
-			}
-			if fResp.StatusCode != http.StatusOK {
-				_, _ = io.Copy(io.Discard, io.LimitReader(fResp.Body, 4096))
-				fResp.Body.Close()
-				return res, fmt.Errorf("下载 %s 失败 (HTTP %d)", rel, fResp.StatusCode)
-			}
-			mtime := rItem.ModTimeUnix
-			if mh := fResp.Header.Get("X-LegadoBox-MTime"); mh != "" {
-				if parsed, err := strconv.ParseInt(mh, 10, 64); err == nil && parsed > 0 {
-					mtime = parsed
-				}
-			}
-			_, writeErr := a.writeWebDavLocalFileFromReader(rel, fResp.Body, mtime, false)
-			fResp.Body.Close()
-			if writeErr != nil {
-				return res, writeErr
-			}
-			res.PulledFiles++
-		case "push":
-			f, info, exists, err := a.openWebDavLocalFile(rel)
-			if err != nil {
-				return res, err
-			}
-			if !exists {
-				continue
-			}
-			mtime := info.ModTime().Unix()
-			fURL := baseURL + "/api/sync/peer/webdav-file?path=" + url.QueryEscape(rel)
-			if mtime > 0 {
-				fURL += "&mtime=" + strconv.FormatInt(mtime, 10)
-			}
-			var body io.Reader = f
-			if info.Size() == 0 {
-				body = http.NoBody
-			}
-			fReq, err := http.NewRequestWithContext(ctx, http.MethodPut, fURL, body)
-			if err != nil {
-				_ = f.Close()
-				return res, err
-			}
-			fReq.ContentLength = info.Size()
-			a.setPeerAuthHeaders(fReq, peerToken)
-			fResp, err := fileClient.Do(fReq)
-			_ = f.Close()
-			if err != nil {
-				return res, err
-			}
-			_, _ = io.Copy(io.Discard, fResp.Body)
-			fResp.Body.Close()
-			if fResp.StatusCode != http.StatusOK {
-				return res, fmt.Errorf("推送 %s 失败 (HTTP %d)", rel, fResp.StatusCode)
-			}
-			res.PushedFiles++
-		}
-	}
-	return res, nil
-}
-
 func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
+	if !a.isLanSyncEnabled() || a.isDeviceSleeping() {
+		writeJSONError(w, 403, "局域网同步已暂停")
+		return
+	}
+
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
@@ -1075,9 +860,21 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		Direction string   `json:"direction"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req)
+		if err := json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req); err != nil {
+			writeJSONError(w, 400, "无效同步请求")
+			return
+		}
 	}
 
+	if req.Direction != "" && req.Direction != "auto" && req.Direction != "pull" && req.Direction != "push" {
+		writeJSONError(w, 400, "无效的同步方向")
+		return
+	}
+	if !a.lan.run.TryLock() {
+		writeJSONError(w, 409, "正在同步，请稍后再试")
+		return
+	}
+	defer a.lan.run.Unlock()
 	peers := a.gatherPeerViews(r.Context())
 	wantSet := make(map[string]bool, len(req.DeviceIDs))
 	for _, id := range req.DeviceIDs {
@@ -1086,8 +883,13 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if len(req.DeviceIDs) > 0 && len(wantSet) == 0 {
+		writeJSONError(w, 400, "无效的目标设备")
+		return
+	}
 	var targets []PeerView
 	onlineNeedsPin := 0
+	incompatible := 0
 	for _, p := range peers {
 		if !p.Online {
 			continue
@@ -1097,6 +899,10 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 				targets = append(targets, p)
 			}
 		} else {
+			if p.LANProtocol != lanProtocol {
+				incompatible++
+				continue
+			}
 			if p.NeedsPin {
 				onlineNeedsPin++
 				continue
@@ -1110,20 +916,74 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusUnauthorized, "发现的 Kindle 开启了验证码，请先点击设备旁的「输入 PIN 同步」")
 			return
 		}
+		if incompatible > 0 {
+			writeJSONError(w, 409, "请在对端升级 LegadoBox 并开启局域网同步")
+			return
+		}
 		writeJSONError(w, http.StatusNotFound, "未发现其他在线 Kindle，请确认对方已开启 LegadoBox 且在同一 Wi-Fi 下")
 		return
 	}
 
 	outcomes := make([]SyncPeerOutcome, 0, len(targets))
-	okCount := 0
 	for _, target := range targets {
-		res := a.syncSinglePeer(r.Context(), target, req.Direction)
-		if res.OK {
+		delete(wantSet, target.DeviceID)
+		outcomes = append(outcomes, a.syncSinglePeer(r.Context(), target, req.Direction))
+	}
+	for id := range wantSet {
+		outcomes = append(outcomes, SyncPeerOutcome{DeviceID: id, Error: "目标设备离线"})
+	}
+	if len(targets) > 1 && (req.Direction == "" || req.Direction == "auto") {
+		revisit := 0
+		for i, o := range outcomes {
+			if o.OK && o.PulledFiles > 0 {
+				revisit = i
+			}
+		}
+		// Propagate changes learned from later peers back to earlier peers, then
+		// verify a stable set. A concurrent edit must not be reported as success.
+		for i, target := range targets {
+			if !outcomes[i].OK || i >= revisit {
+				continue
+			}
+			base := "http://" + net.JoinHostPort(target.IP, strconv.Itoa(target.Port))
+			more, e := a.syncLAN(r.Context(), base, a.getPeerToken(target.DeviceID), target.DeviceID, req.Direction, nil)
+			if e != nil {
+				outcomes[i].OK = false
+				outcomes[i].Error = e.Error()
+				continue
+			}
+			outcomes[i].PulledFiles += more.PulledFiles
+			outcomes[i].PushedFiles += more.PushedFiles
+			outcomes[i].Summary = fmt.Sprintf("拉取 %d / 推送 %d", outcomes[i].PulledFiles, outcomes[i].PushedFiles)
+		}
+		for i, target := range targets {
+			if !outcomes[i].OK {
+				continue
+			}
+			base := "http://" + net.JoinHostPort(target.IP, strconv.Itoa(target.Port))
+			if e := a.verifyLAN(r.Context(), base, a.getPeerToken(target.DeviceID), target.DeviceID, nil); e != nil {
+				outcomes[i].OK = false
+				outcomes[i].Error = e.Error()
+			}
+		}
+	}
+	okCount := 0
+	for _, o := range outcomes {
+		if o.OK {
 			okCount++
 		}
-		outcomes = append(outcomes, res)
 	}
-	a.clearProxyHubCache()
+	for i := 0; i < onlineNeedsPin; i++ {
+		outcomes = append(outcomes, SyncPeerOutcome{NeedsPin: true, Error: "另有设备需要配对"})
+	}
+	if okCount > 0 && okCount < len(outcomes) {
+		for i := range outcomes {
+			if !outcomes[i].OK {
+				outcomes[i].Error = fmt.Sprintf("仅同步 %d/%d 台，%s", okCount, len(outcomes), outcomes[i].Error)
+				break
+			}
+		}
+	}
 	a.invalidateStatusCache()
 	a.notifyReceiptWatch()
 	a.notifySyncLifecycle()
@@ -1133,9 +993,9 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusUnauthorized
 	}
 	writeJSON(w, status, map[string]any{
-		"ok":                  okCount > 0,
+		"ok":                  okCount > 0 && okCount == len(outcomes),
 		"syncedPeers":         okCount,
-		"totalTargets":        len(targets),
+		"totalTargets":        len(outcomes),
 		"outcomes":            outcomes,
 		"pendingReadingFlush": a.isPendingReadingFlush(),
 	})

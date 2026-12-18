@@ -65,9 +65,7 @@ type App struct {
 	webdavMu            sync.RWMutex
 	webdavRev           int64
 	webdavETagCache     map[string]webdavETagEntry
-	activeProxyHubMu    sync.Mutex
-	activeProxyHubURL   string
-	activeProxyHubUntil time.Time
+	lan                 lanStore
 	webdavMirrorMu      sync.Mutex
 	webdavMirrorPending map[string]bool
 	webdavMirrorRunning bool
@@ -352,6 +350,7 @@ func (a *App) setDeviceSleeping(sleeping bool) {
 	a.mdnsMu.Unlock()
 
 	if sleeping {
+		a.stopLANTransfers()
 		if mdnsSrv != nil {
 			mdnsSrv.Suspend()
 		}
@@ -434,6 +433,7 @@ func (a *App) notifySyncLifecycle() { notifyChan(a.syncWakeCh) }
 func (a *App) triggerShutdown() {
 	a.shutdownOnce.Do(func() {
 		close(a.shutdownCh)
+		a.stopLANTransfers()
 		a.syncBLETurn()
 		a.sysScreensaverTimerMu.Lock()
 		if a.sysScreensaverTimer != nil {
