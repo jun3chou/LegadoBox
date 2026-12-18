@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,24 +14,50 @@ import (
 	"time"
 )
 
-func resolveLegadoWebDavConfigPath(root string) (string, error) {
+func readLegadoWebDavConfig(root string) (string, map[string]any, error) {
 	p := legadoWebDavConfigPath(root)
 	b, err := os.ReadFile(p)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", errors.New("请先在「管理 → 设置 → WebDAV」中配置连接信息")
+			return "", nil, errors.New("请先在「设备 → 设置 → WebDAV 同步」中配置连接信息")
 		}
-		return "", fmt.Errorf("读取 WebDAV 配置失败: %w", err)
+		return "", nil, fmt.Errorf("读取 WebDAV 配置失败: %w", err)
 	}
 	var cfg map[string]any
 	if err := json.Unmarshal(b, &cfg); err != nil || cfg == nil {
-		return "", errors.New("WebDAV 配置无效，请重新保存")
+		return "", nil, errors.New("WebDAV 配置无效，请重新保存")
 	}
 	u, _ := cfg["url"].(string)
 	if strings.TrimSpace(u) == "" {
-		return "", errors.New("请先在「管理 → 设置 → WebDAV」中配置连接信息")
+		return "", nil, errors.New("请先在「设备 → 设置 → WebDAV 同步」中配置连接信息")
 	}
-	return p, nil
+	return p, cfg, nil
+}
+
+func resolveLegadoWebDavConfigPath(root string) (string, error) {
+	p, _, err := readLegadoWebDavConfig(root)
+	return p, err
+}
+
+// The worker uses androidProgress.directory relative to the sync endpoint.
+// Only display the host and book subdirectory, never credentials or URL tokens.
+func bookUploadTarget(cfg map[string]any) string {
+	raw, _ := cfg["url"].(string)
+	name := "WebDAV 同步书库"
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Hostname() != "" {
+		switch strings.ToLower(u.Hostname()) {
+		case "127.0.0.1", "localhost", "::1":
+			name = "Kindle 本机书库"
+		default:
+			name = u.Host
+		}
+	}
+	ap, _ := cfg["androidProgress"].(map[string]any)
+	dir, _ := ap["directory"].(string)
+	if dir = strings.TrimSpace(dir); dir == "" {
+		dir = "legado"
+	}
+	return name + " · " + dir + "/books/"
 }
 
 func (a *App) handleShelfSetRefreshSkip(w http.ResponseWriter, r *http.Request) {
@@ -352,11 +379,11 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
 			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再上传到手机书库",
+			"error": "开源阅读运行中，请先退出后再上传到同步书库",
 		})
 		return
 	}
-	cfgPath, err := resolveLegadoWebDavConfigPath(a.root)
+	cfgPath, cfg, err := readLegadoWebDavConfig(a.root)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -388,10 +415,36 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var parsed map[string]any
-	_ = json.Unmarshal(rawRes, &parsed)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"result": parsed,
+	// The worker can finish successfully without writing a file. Never retry
+	// a name conflict or treat an unfamiliar result as a completed upload.
+	var result struct {
+		Status string `json:"status"`
+		File   string `json:"file,omitempty"`
+		OK     *bool  `json:"ok,omitempty"`
+	}
+	if err := json.Unmarshal(rawRes, &result); err != nil || (result.OK != nil && !*result.OK) {
+		result.Status = ""
+	}
+	target := bookUploadTarget(cfg)
+	status := http.StatusConflict
+	var message string
+	switch result.Status {
+	case "uploaded", "already_uploaded":
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result, "target": target})
+		return
+	case "name_conflict":
+		message = "同名文件内容不同，已保留原文件，未覆盖"
+	case "changed":
+		message = "书籍信息已变化，请刷新书架后重试"
+	case "original_missing":
+		status = http.StatusNotFound
+		message = "找不到本地原书，请检查书籍文件"
+	default:
+		status = http.StatusBadGateway
+		result.Status = "upload_unconfirmed"
+		message = "未能确认上传结果，请检查同步书库"
+	}
+	writeJSON(w, status, map[string]any{
+		"ok": false, "code": result.Status, "error": message, "target": target, "result": result,
 	})
 }

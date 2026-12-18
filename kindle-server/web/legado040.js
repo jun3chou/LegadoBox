@@ -24,6 +24,7 @@ const L040 = {
   catalogBusy: false,
   androidBooksFolder: '',
   androidBooksBusy: false,
+  bookUploadBusy: false,
 };
 
 function apply040ShelfPayload(d) {
@@ -1614,7 +1615,7 @@ function toggleShelfBookMoreMenu(e, bookId) {
     if (is050) {
       topActs.push(
         `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();uploadBookToAndroidWebDav('${bid}')">` +
-          `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>上传到云端书库</span></span>` +
+          `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>上传到${bookUploadLibrary()}</span></span>` +
         `</button>`
       );
     }
@@ -1803,9 +1804,16 @@ async function exportCachedBook(bookId, format) {
   }
 }
 
+function bookUploadLibrary() {
+  return (S.syncCfg?.lanSyncEnabled ?? S.status?.lanSyncEnabled) ? 'Kindle 本机书库' : 'WebDAV 同步书库';
+}
+
 async function uploadBookToAndroidWebDav(bookId) {
   if (!bookId || isLegadoLocked()) return;
-  toast('正在上传到手机 WebDAV 书库…');
+  if (L040.bookUploadBusy) return toast('正在上传书籍，请稍候');
+  L040.bookUploadBusy = true;
+  const library = bookUploadLibrary();
+  toast(`正在上传到${library}…`);
   try {
     const r = await fetch('/api/android-books/upload', {
       method: 'POST',
@@ -1814,13 +1822,25 @@ async function uploadBookToAndroidWebDav(bookId) {
     });
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
-    if (!r.ok || !d.ok) {
-      if (r.status === 409 && d.code === 'legado_running') refreshStatus();
-      throw new Error(d.error || '上传失败');
+    if (r.status === 409 && d.code === 'legado_running') refreshStatus();
+    const target = d.target || library;
+    const status = d.result?.status;
+    // Older servers return HTTP 200 even for conflicts and missing originals.
+    if (status === 'name_conflict') {
+      toast(`${target} 已有同名文件，内容不同，未覆盖`, 'warn', 5000);
+      return;
     }
-    toast('已上传到手机书库', 'ok');
+    if (status === 'original_missing') throw new Error('找不到本地原书，请检查书籍文件');
+    if (status === 'changed') throw new Error('书籍信息已变化，请刷新书架后重试');
+    if (r.ok && d.ok === true && d.result?.ok !== false) {
+      if (status === 'uploaded') return toast(`已上传到 ${target}`, 'ok', 3600);
+      if (status === 'already_uploaded') return toast(`${target} 已有相同文件，无需重复上传`, '', 4200);
+    }
+    throw new Error(d.error || `未能确认上传结果，请检查 ${target}`);
   } catch (e) {
     toast(e.message || '上传失败', 'err');
+  } finally {
+    L040.bookUploadBusy = false;
   }
 }
 
