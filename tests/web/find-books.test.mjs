@@ -145,6 +145,9 @@ test('加入书架只改变选中书源，去书架后保留选中详情', async
   assert.equal(calls.includes('/api/search/detail'), false);
   await jump.tap();
   await page.locator('#view1.is-active .shelf-item.is-selected[data-book-id="book-1"]').waitFor();
+  assert.equal(await page.locator('#shelfDetail.is-open .mezz-title').innerText(), '山海经');
+  await page.getByRole('button', { name: '关闭书籍详情' }).tap();
+  await page.locator('#shelfDetail').waitFor({ state: 'hidden' });
   await page.locator('#navBar button').nth(2).tap();
   assert.equal(await input.inputValue(), '山海');
   assert.equal(await list.locator('.bs-res-row').count(), 2);
