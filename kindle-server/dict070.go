@@ -262,14 +262,66 @@ func computePendingDictNames(candidates, installed []NativeDictItem) []string {
 	return pending
 }
 
-func filterPendingFilesAgainstInstalled(rawFiles []string, installed []NativeDictItem) []string {
+func readStarDictBookname(ifoPath string) string {
+	f, err := os.Open(ifoPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 64*1024))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+		if idx := strings.IndexByte(line, '='); idx > 0 {
+			if strings.EqualFold(strings.TrimSpace(line[:idx]), "bookname") {
+				return strings.TrimSpace(line[idx+1:])
+			}
+		}
+	}
+	return ""
+}
+
+func resolveInstalledNativeDicts(root string, workerRaw []byte) []NativeDictItem {
+	if len(workerRaw) > 0 {
+		if items := parseNativeDictItemsFromJSON(workerRaw, true); len(items) > 0 {
+			return items
+		}
+	}
+	if b, err := os.ReadFile(nativeDictIndexPath(root)); err == nil {
+		if items := parseNativeDictItemsFromJSON(b, true); items != nil {
+			return items
+		}
+	}
+	return nil
+}
+
+func filterPendingFilesAgainstInstalled(inboxDir string, rawFiles []string, installed []NativeDictItem) []string {
 	if len(rawFiles) == 0 {
 		return []string{}
 	}
-	instNames := make(map[string]bool, len(installed))
+	instNames := make(map[string]bool, len(installed)*2)
 	for _, it := range installed {
 		if n := strings.ToLower(strings.TrimSpace(it.Name)); n != "" {
 			instNames[n] = true
+		}
+		if id := strings.ToLower(strings.TrimSpace(it.ID)); id != "" {
+			instNames[id] = true
+		}
+	}
+	stemBooknames := make(map[string]string)
+	if inboxDir != "" {
+		if entries, err := os.ReadDir(inboxDir); err == nil {
+			for _, ent := range entries {
+				if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".ifo") {
+					continue
+				}
+				if stem := starDictBaseStem(ent.Name()); stem != "" {
+					if bn := strings.ToLower(readStarDictBookname(filepath.Join(inboxDir, ent.Name()))); bn != "" {
+						stemBooknames[stem] = bn
+					}
+				}
+			}
 		}
 	}
 	var out []string
@@ -278,6 +330,11 @@ func filterPendingFilesAgainstInstalled(rawFiles []string, installed []NativeDic
 		baseNoExt := strings.TrimSuffix(base, filepath.Ext(base))
 		if instNames[strings.ToLower(base)] || instNames[strings.ToLower(baseNoExt)] {
 			continue
+		}
+		if stem := starDictBaseStem(base); stem != "" {
+			if bn := stemBooknames[stem]; bn != "" && instNames[bn] {
+				continue
+			}
 		}
 		out = append(out, f)
 	}
@@ -313,7 +370,7 @@ func readNativeDictStatus(root string, workerRaw []byte, pendingOverride []strin
 	if pendingOverride != nil {
 		st.PendingFiles = pendingOverride
 	} else {
-		st.PendingFiles = filterPendingFilesAgainstInstalled(listPendingNativeDictFiles(root), st.Items)
+		st.PendingFiles = filterPendingFilesAgainstInstalled(nativeDictInboxDir(root), listPendingNativeDictFiles(root), st.Items)
 	}
 	return st
 }
@@ -495,6 +552,46 @@ func cleanupStarDictSiblings(inboxDir, name string) {
 		}
 		if starDictBaseStem(ent.Name()) == stem {
 			_ = os.Remove(filepath.Join(inboxDir, ent.Name()))
+		}
+	}
+}
+
+func cleanupInstalledStarDictInInbox(inboxDir string, installed []NativeDictItem) {
+	if inboxDir == "" || len(installed) == 0 {
+		return
+	}
+	instKeys := make(map[string]bool, len(installed)*2)
+	for _, it := range installed {
+		if n := strings.ToLower(strings.TrimSpace(it.Name)); n != "" {
+			instKeys[n] = true
+		}
+		if id := strings.ToLower(strings.TrimSpace(it.ID)); id != "" {
+			instKeys[id] = true
+		}
+	}
+	entries, err := os.ReadDir(inboxDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		low := strings.ToLower(name)
+		if strings.HasSuffix(low, ".ifo") {
+			stem := starDictBaseStem(name)
+			bn := strings.ToLower(readStarDictBookname(filepath.Join(inboxDir, name)))
+			if (stem != "" && instKeys[stem]) || (bn != "" && instKeys[bn]) {
+				cleanupStarDictSiblings(inboxDir, name)
+			}
+			continue
+		}
+		if isPlainDictZipEntry(name) {
+			baseNoExt := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+			if instKeys[low] || instKeys[baseNoExt] {
+				_ = os.Remove(filepath.Join(inboxDir, name))
+			}
 		}
 	}
 }
@@ -691,6 +788,9 @@ func (a *App) handleDictionaryNativeUpload(w http.ResponseWriter, r *http.Reques
 		if commitBatch || strings.HasSuffix(strings.ToLower(safeName), ".ifo") || isStarDictSidecarOnly(safeName) {
 			cleanupStarDictSiblings(inboxDir, safeName)
 		}
+		if commitBatch || imported > 0 {
+			cleanupInstalledStarDictInInbox(inboxDir, installed)
+		}
 		staged = false
 		if imported > 0 {
 			msg = fmt.Sprintf("已上传并完成 %d 本词典索引", imported)
@@ -793,6 +893,9 @@ func (a *App) handleDictionaryNativeAction(w http.ResponseWriter, r *http.Reques
 			})
 			return
 		}
+		if imported > 0 {
+			cleanupInstalledStarDictInInbox(nativeDictInboxDir(a.root), installed)
+		}
 		a.invalidateStatusCache()
 		msg := "收件箱中的词典均已建立索引"
 		if imported > 0 {
@@ -840,7 +943,7 @@ func (a *App) handleDictionaryNativeAction(w http.ResponseWriter, r *http.Reques
 		"action": "browse",
 		"id":     "",
 	}, 20*time.Second); browseErr == nil {
-		installed := parseNativeDictItemsFromJSON(raw, true)
+		installed := resolveInstalledNativeDicts(a.root, raw)
 		pendingOverride = computePendingDictNames(parseNativeDictItemsFromJSON(browseRaw, false), installed)
 	}
 
@@ -916,7 +1019,7 @@ func (a *App) handleDictionaryNativeInbox(w http.ResponseWriter, r *http.Request
 			"action": "browse",
 			"id":     "",
 		}, 20*time.Second); browseErr == nil {
-			installed := parseNativeDictItemsFromJSON(workerRaw, true)
+			installed := resolveInstalledNativeDicts(a.root, workerRaw)
 			pendingOverride = computePendingDictNames(parseNativeDictItemsFromJSON(browseRaw, false), installed)
 		}
 	}

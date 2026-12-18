@@ -1,9 +1,11 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -293,5 +295,110 @@ func TestImportErrors071Humanize(t *testing.T) {
 	}
 	if got := humanizeImportError("invalid EPUB raster header"); !strings.Contains(got, "不支持或损坏的图片") {
 		t.Fatalf("unexpected EPUB raster error msg: %q", got)
+	}
+}
+
+func makeTestStarDictZipBytes(stem, bookname string) []byte {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	wIfo, _ := zw.Create(stem + ".ifo")
+	_, _ = wIfo.Write([]byte("StarDict's dict ifo file\nversion=2.4.2\nbookname=" + bookname + "\nsametypesequence=m\n"))
+	wIdx, _ := zw.Create(stem + ".idx")
+	_, _ = wIdx.Write([]byte("idx-data"))
+	wDict, _ := zw.Create(stem + ".dict")
+	_, _ = wDict.Write([]byte("dict-data"))
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func TestDict071BatchZipCleanupAndPreferPending(t *testing.T) {
+	root := t.TempDir()
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox", "dictionaries")
+	dictDataDir := filepath.Join(root, "kindle-legado", "data", "dictionaries")
+	_ = os.MkdirAll(inboxDir, 0o755)
+	_ = os.MkdirAll(dictDataDir, 0o755)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.7.1\n"), 0o644)
+
+	origRunning := isLegadoRunningFn
+	origWorker := runWorkerOpFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() {
+		isLegadoRunningFn = origRunning
+		runWorkerOpFn = origWorker
+	}()
+
+	installedJSON := `{"ok":true,"result":{"items":[{"id":"d-hy","name":"汉语成语词典","format":"StarDict","count":12995,"preferred":true},{"id":"d-cy","name":"中华成语大词典","format":"StarDict","count":49452,"preferred":false}]}}`
+	browseMode := "normal"
+	preferResp := installedJSON
+
+	runWorkerOpFn = func(_ context.Context, _ string, rawPayload any, _ time.Duration) ([]byte, []byte, error) {
+		p := decodeTestWorkerPayload(rawPayload)
+		act, _ := p["action"].(string)
+		switch act {
+		case "browse":
+			if browseMode == "error" {
+				return nil, nil, errors.New("browse unavailable")
+			}
+			return []byte(`{"ok":true,"result":{"items":[{"id":"d-hy","name":"汉语成语词典","count":12995},{"id":"d-cy","name":"中华成语大词典","count":49452}]}}`), nil, nil
+		case "import", "list":
+			return []byte(installedJSON), nil, nil
+		case "prefer":
+			return []byte(preferResp), nil, nil
+		}
+		return []byte(`{"ok":true,"result":{}}`), nil, nil
+	}
+
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. 两个 .zip 按 stageOnly=1 -> commitBatch=1 批量上传时，索引成功后必须清理全部两个包解压的源文件
+	z1 := makeTestStarDictZipBytes("hanyuchengyucidian", "汉语成语词典")
+	z2 := makeTestStarDictZipBytes("chengyuda", "中华成语大词典")
+
+	r1, b1 := uploadMultipartDictFile(t, ts.URL, "?stageOnly=1", "汉语成语词典.zip", z1)
+	if r1.StatusCode != http.StatusOK || b1["staged"] != true {
+		t.Fatalf("expected stageOnly zip1 ok, status=%d body=%+v", r1.StatusCode, b1)
+	}
+	r2, b2 := uploadMultipartDictFile(t, ts.URL, "?commitBatch=1", "中华成语大词典.zip", z2)
+	if r2.StatusCode != http.StatusOK || b2["staged"] != false {
+		t.Fatalf("expected commitBatch zip2 ok, status=%d body=%+v", r2.StatusCode, b2)
+	}
+	rem, _ := os.ReadDir(inboxDir)
+	if len(rem) != 0 {
+		t.Fatalf("expected inbox/dictionaries completely cleaned after batch zip commit, remaining=%v", rem)
+	}
+	if stMap, ok := b2["status"].(map[string]any); !ok || len(stMap["inboxEntries"].([]any)) != 0 || len(stMap["pendingFiles"].([]any)) != 0 {
+		t.Fatalf("expected empty inboxEntries & pendingFiles in response, got %+v", b2["status"])
+	}
+
+	// 2. 即使收件箱存在已安装词典的英文前缀残留文件，prefer 返回空 result 或 browse 失败时也不能误判为待索引
+	_ = os.WriteFile(filepath.Join(dictDataDir, "index.json"), []byte(`{"items":[{"id":"d-hy","name":"汉语成语词典","format":"StarDict","count":12995,"preferred":true},{"id":"d-cy","name":"中华成语大词典","format":"StarDict","count":49452}]}`), 0o644)
+	_ = os.WriteFile(filepath.Join(inboxDir, "hanyuchengyucidian.ifo"), []byte("StarDict's dict ifo file\nbookname=汉语成语词典\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(inboxDir, "hanyuchengyucidian.idx"), []byte("idx"), 0o644)
+	_ = os.WriteFile(filepath.Join(inboxDir, "hanyuchengyucidian.dict"), []byte("dict"), 0o644)
+
+	preferResp = `{"ok":true,"result":{}}`
+	for _, mode := range []string{"normal", "error"} {
+		browseMode = mode
+		resp, err := http.Post(ts.URL+"/api/dictionary/native/action", "application/json", strings.NewReader(`{"action":"prefer","id":"d-cy"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var actRes struct {
+			OK     bool             `json:"ok"`
+			Status NativeDictStatus `json:"status"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&actRes)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !actRes.OK {
+			t.Fatalf("prefer mode=%s failed: status=%d res=%+v", mode, resp.StatusCode, actRes)
+		}
+		if len(actRes.Status.Items) != 2 {
+			t.Fatalf("prefer mode=%s expected fallback to 2 installed items, got %+v", mode, actRes.Status.Items)
+		}
+		if len(actRes.Status.PendingFiles) != 0 {
+			t.Fatalf("prefer mode=%s expected 0 pendingFiles, got %v", mode, actRes.Status.PendingFiles)
+		}
 	}
 }

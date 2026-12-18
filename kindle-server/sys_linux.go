@@ -165,17 +165,25 @@ func platformMemAvailableBytes() (uint64, bool) {
 	return avail, ok
 }
 
-func isFlockHeld(lockPath string) bool {
+func isFlockModeBlocked(lockPath string, probeMode int) bool {
 	f, err := os.OpenFile(lockPath, os.O_RDONLY, 0)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := syscall.Flock(int(f.Fd()), probeMode|syscall.LOCK_NB); err != nil {
 		return errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 	return false
+}
+
+func isFlockHeld(lockPath string) bool {
+	return isFlockModeBlocked(lockPath, syscall.LOCK_EX)
+}
+
+func isExclusiveFlockHeld(lockPath string) bool {
+	return isFlockModeBlocked(lockPath, syscall.LOCK_SH)
 }
 
 func platformIsLegadoImportBusy(root string) (bool, string) {
@@ -186,7 +194,7 @@ func platformIsLegadoImportBusy(root string) (bool, string) {
 	if isFlockHeld(filepath.Join(stateDir, "local-books.lock")) {
 		return true, "开源阅读正在导入本地书籍"
 	}
-	if isFlockHeld(filepath.Join(root, "kindle-legado", ".kindle-maintenance.lock")) {
+	if isExclusiveFlockHeld(filepath.Join(root, "kindle-legado", ".kindle-maintenance.lock")) {
 		return true, "开源阅读正在执行存储备份或清理"
 	}
 	if isFlockHeld(filepath.Join(stateDir, "dictionaries.lock")) {

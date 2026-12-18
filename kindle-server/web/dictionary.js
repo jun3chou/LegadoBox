@@ -201,19 +201,20 @@ function openDictModal() {
 async function handleNativeDictFile(files) {
   const list = Array.from(files || []);
   if (!list.length || S.dictBusy) return;
+  const hasStarDictSidecars = list.length > 1 && list.some(f => /\.(ifo|idx|idx\.gz|dict|dict\.dz|dz|syn)$/i.test(f.name || ''));
   S.dictBusy = true;
   if (isDictModalOpen()) renderDictNativeSection();
   try {
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
-      const isMulti = list.length > 1;
       const isLast = i === list.length - 1;
-      const query = isMulti ? (isLast ? '?commitBatch=1' : '?stageOnly=1') : '';
+      const stageBatch = hasStarDictSidecars && !isLast;
+      const query = hasStarDictSidecars ? (isLast ? '?commitBatch=1' : '?stageOnly=1') : '';
       const d = await xhrPost('/api/dictionary/native/upload' + query, f, 'dictProgWrap', 'dictProgName', 'dictProgPct', 'dictProgBar', {
         trackId: 'dictProgTrack',
         displayName: `(${i + 1}/${list.length}) ${f.name}`,
-        parsingText: (isMulti && !isLast) ? '正在暂存词典文件…' : '正在上传并建立词典索引…',
-        parsingLabel: (isMulti && !isLast) ? '暂存中…' : '索引中…',
+        parsingText: stageBatch ? '正在暂存词典文件…' : '正在上传并建立词典索引…',
+        parsingLabel: stageBatch ? '暂存中…' : '索引中…',
         keepOpen: !isLast,
       });
       if (d.status) {
