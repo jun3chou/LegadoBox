@@ -1379,6 +1379,25 @@
   }
 
   /* Shelf browsing */
+  #shelfHeadMoreMenu {
+    top: calc(100% + 5px); width: 152px; padding: 5px; border-radius: 17px;
+    visibility: hidden; transform: translateY(-5px) scale(.96);
+    transition: visibility 0s .16s, opacity .14s ease, transform .16s var(--ease);
+  }
+  #shelfHeadMoreMenu.is-open {
+    visibility: visible; opacity: 1; transform: none; transition-delay: 0s;
+  }
+  #shelfHeadMoreMenu .popover-item {
+    min-height: 44px; justify-content: flex-start; gap: 13px; padding: 0 14px;
+    border-radius: 12px; font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap;
+  }
+  #shelfHeadMoreMenu .popover-item svg { width: 19px; height: 19px; }
+  #shelfHeadMoreMenu .popover-item:enabled:hover { background: var(--pill-bg); }
+  #shelfHeadMoreMenu .popover-item:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+  @media(prefers-reduced-motion:reduce) {
+    #shelfHeadMoreMenu, #shelfHeadMoreMenu .popover-item { transition: none; }
+  }
+
   .shelf-filter-bar .shelf-search-wrap > svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
   .shelf-filter-bar .shelf-search-wrap .input { height: 38px; padding-left: 35px; border-color: transparent; }
   .shelf-filter-bar .shelf-search-wrap .input:focus { border-color: var(--border-strong); }
@@ -1412,7 +1431,8 @@
   }
   .folder-book {
     position: absolute; width: 72%; left: 14%; bottom: 16%; transform-origin: center 90%;
-    border-radius: 2% 5% 5% 2%; box-shadow: 0 2cqw 4.5cqw -1cqw #24334348,0 0 0 .45cqw #0b15211f;
+    border-radius: 2% 5% 5% 2%;
+    box-shadow: -.65cqw .55cqw 0 #18263a55, 0 2cqw 4.5cqw -1cqw #24334350, 0 0 0 .45cqw #0b15211f;
   }
   .folder-book[data-slot="0"] { transform: translateY(-12%) rotate(-11deg); }
   .folder-book[data-slot="1"] { transform: translateY(-6%); }
@@ -1574,9 +1594,13 @@
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 4px 0 10px rgba(255, 255, 255, 0.04);
   }
   .folder-book canvas, .folder-book img:not([hidden]), .book-cover img:not([hidden]), [data-preview] canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-  .book-cover::after, .detail-cover::after {
-    content: ""; position: absolute; inset: 0; pointer-events: none;
-    background: linear-gradient(90deg, #0003, #fff2 3%, #0001 5%, transparent 8%);
+  /* Keep the rounded spine and hinge above artwork, images and cached canvases.
+     The overlay belongs to the cover so it follows the fan and drag motion. */
+  .book-cover::after, .detail-cover::after, .folder-book::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    background: linear-gradient(90deg, #101c2d54, #ffffff61 3%, #49322330 5.5%,
+      #ffffff12 7%, transparent 10%, transparent 96%, #101c2d1c);
+    box-shadow: inset 0 1px 1px #ffffff40, inset 0 -1px 1px #101c2d20;
   }
   .shelf-art {
     position: absolute; inset: 0; isolation: isolate; overflow: hidden; background: var(--paper);
@@ -3054,6 +3078,26 @@
   #shelfBatchMoreMenu .modal-card > button:not([hidden]), .grp-add {
     flex: none; display: flex; align-items: center; gap: 12px; min-height: 46px;
     padding: 0 12px; border-radius: 12px; font-size: 14px;
+  }
+  #batchExportToggle .ic-sm { margin-left: auto; color: var(--muted); }
+  #batchExportToggle[aria-expanded="true"] .ic-sm { transform: rotate(180deg); }
+  #batchExportChoices {
+    display: grid; grid-template-rows: 0fr; flex: none; opacity: 0; visibility: hidden;
+  }
+  #batchExportChoices:not([inert]) { grid-template-rows: 1fr; opacity: 1; visibility: visible; }
+  #batchExportChoices > div { display: flex; min-height: 0; gap: 8px; overflow: hidden; }
+  #batchExportChoices button:not([hidden]) {
+    display: flex; flex: 1; align-items: center; justify-content: center; gap: 7px;
+    height: 44px; margin: 2px 0 6px; font: inherit; font-size: 14px; font-weight: 500;
+    border: none; background: var(--surface); color: var(--ink); border-radius: 12px; cursor: pointer;
+  }
+  #batchExportChoices button:hover { background: var(--pill-bg); }
+  #batchExportChoices button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+  @media(prefers-reduced-motion:no-preference) {
+    .shelf-sheet.is-open #batchExportToggle .ic-sm { transition: transform .2s var(--ease); }
+    .shelf-sheet.is-open #batchExportChoices {
+      transition: grid-template-rows .22s var(--ease), opacity .14s ease, visibility .22s;
+    }
   }
   #shelfBatchMoreMenu #batchDeleteBooksBtn, .grp-actions .grp-delete { color: var(--err); }
   #shelfBatchMoreMenu #batchDeleteBooksBtn { background: var(--err-soft); margin-top: 8px; }

@@ -848,8 +848,6 @@ function toggleShelfHeadMoreMenu(e) {
   document.getElementById('srcImportMenu')?.classList.remove('is-open');
   document.getElementById('srcBatchMenu')?.classList.remove('is-open');
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
-  const lbl = document.getElementById('shelfMoreMultiLbl');
-  if (lbl) lbl.textContent = S.shelfMultiMode ? '退出多选' : '多选';
   const menu = document.getElementById('shelfHeadMoreMenu');
   if (!menu) return;
   const open = menu.classList.toggle('is-open');
@@ -3841,7 +3839,7 @@ window.addEventListener('keydown', e => {
     const menu = document.querySelector('#shelfBookMoreMenu.is-open');
     const layer = menu || document.getElementById(Array.from(_openModals).pop());
     const buttons = Array.from(layer.querySelectorAll('button:enabled, a[href], input:enabled, textarea:enabled'))
-      .filter(el => el.getClientRects().length);
+      .filter(el => !el.closest('[inert]') && el.getClientRects().length);
     const idx = buttons.indexOf(document.activeElement);
     if (buttons.length && (idx < 0 || (e.shiftKey ? idx === 0 : idx === buttons.length - 1))) {
       e.preventDefault();
@@ -4061,8 +4059,6 @@ function toggleShelfMultiMode(forceOff) {
   } else {
     S.shelfSelectedIds = [];
   }
-  const lbl = document.getElementById('shelfMoreMultiLbl');
-  if (lbl) lbl.textContent = next ? '退出多选' : '多选';
   renderShelf();
 }
 
@@ -4103,6 +4099,18 @@ function shelfClearSelection() {
   syncShelfSelection();
 }
 
+function openShelfBatchMenu() {
+  setBatchExportOpen(false);
+  openModal('shelfBatchMoreMenu');
+}
+
+function setBatchExportOpen(open) {
+  const button = document.getElementById('batchExportToggle');
+  const options = document.getElementById('batchExportChoices');
+  button.setAttribute('aria-expanded', String(open));
+  options.inert = !open;
+}
+
 function updateShelfBatchBar() {
   const byId = id => document.getElementById(id);
   const bar = byId('shelfBatchBar');
@@ -4129,7 +4137,7 @@ function updateShelfBatchBar() {
   const inGroup = !!S.shelfGroupId;
   const locked = isLegadoLocked();
   for (const button of document.querySelectorAll('#shelfBatchActions button, #shelfBatchMoreMenu button[id]')) {
-    const readOnly = ['batchExportBooksBtn','batchExportNotesBtn','batchMoreBtn'].includes(button.id);
+    const readOnly = ['batchExportToggle','batchExportBooksBtn','batchExportNotesBtn','batchMoreBtn'].includes(button.id);
     button.disabled = !count || (locked && !readOnly);
   }
   const pinText = !count || unpinned ? '置顶' : '取消置顶';
@@ -4142,6 +4150,7 @@ function updateShelfBatchBar() {
   byId('batchUnpinBooksMenuBtn').hidden = !(unpinned && selected.some(b => b.pinned));
   byId('batchUnfinishBooksMenuBtn').hidden = !(unfinished && selected.some(b => b.finished));
   byId('batchSwitchBooksBtn').hidden = !selected.some(b => !b.isLocal);
+  byId('batchExportBooksBtn').hidden = !selected.some(b => b.hasLocalFile);
   byId('shelfBatchMoreMenuTitle').textContent = `已选 ${count} 本`;
 }
 
@@ -4214,8 +4223,6 @@ function batchDeleteShelfBooks() {
       S.shelf = S.shelf.filter(b => !removedSet.has(b.id));
       S.shelfSelectedIds = [];
       S.shelfMultiMode = false;
-      const lbl = document.getElementById('shelfMoreMultiLbl');
-      if (lbl) lbl.textContent = '多选';
       loadBooks();
       refreshStatus();
       toast(purge ? `已移出并彻底清理 ${d.deleted || ids.length} 本书籍` : `已从书架移出 ${d.deleted || ids.length} 本书籍（进度与原书已保留）`, 'ok');
@@ -4448,7 +4455,6 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     folderAnchor = null;
     S.shelfMultiMode = false;
     S.shelfSelectedIds = [];
-    document.getElementById('shelfMoreMultiLbl').textContent = '多选';
     setShelfGroupFilter('');
     folderClosing = false;
     const target = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === id);
@@ -4604,6 +4610,9 @@ const shelfDrag = (() => {
       if (idx >= 0) S.shelfPage = Math.floor(idx / S.shelfPageSize) + 1;
     }
     const previous = Array.from(d.target.querySelectorAll('.folder-book:not(.is-retiring)'));
+    // Only the first two additions change the spread of the fan.
+    const poses = previous.length < 3 && !navReducedMotion.matches
+      ? previous.map(el => getComputedStyle(el).transform) : [];
     renderShelf();
     const folder = Array.from(home.children).find(el => el.dataset.groupId === group);
     if (!folder) return;
@@ -4613,18 +4622,22 @@ const shelfDrag = (() => {
       return;
     }
     if (navReducedMotion.matches) return;
-    // The stack is isolated under the pocket lip. Only its back and front
-    // covers animate. Surviving covers retain their slots, including canvases.
+    // In a full pocket only the retiring and entering covers move.
+    // Keep the two surviving covers in place, including their canvases.
     const pocket = folder.querySelector('.folder-pocket');
     const key = el => el.dataset.coverId || el.dataset.preview;
     const current = Array.from(pocket.querySelectorAll('.folder-book'));
     const entering = current.find(el => key(el) === d.id);
     if (!entering) return;
-    for (const old of previous) {
+    for (const [index, old] of previous.entries()) {
       const same = current.find(el => key(el) === key(old));
       if (same) {
         same.replaceWith(old);
         old.classList.remove('is-entering');
+        if (poses[index]) {
+          old.animate?.([{transform:poses[index]}, {transform:getComputedStyle(old).transform}],
+            {duration:260, easing:'cubic-bezier(.2,.74,.23,1)'});
+        }
       } else {
         pocket.prepend(old);
         old.classList.remove('is-entering');
@@ -4866,7 +4879,7 @@ function buildShelfMezzHtml(b) {
   const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看划线与笔记" onclick="toggleShelfAnnotations(S.shelfSelectedId)"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg><span>笔记${b.annotationsCount ? ' ' + b.annotationsCount : ''}</span></button>`;
   const pinBtnTitle = b.pinned ? '取消置顶' : '置顶书籍';
   const pinBtnHtml = `<button class="mezz-ic-btn${b.pinned ? ' is-on' : ''}" data-lock-title="${pinBtnTitle}" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : `title="${pinBtnTitle}"`} onclick="toggleBookPinned(S.shelfSelectedId, ${!b.pinned})"><svg class="ic" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>${b.pinned ? '取消置顶' : '置顶'}</span></button>`;
-  const grpBtnHtml = `<button class="mezz-ic-btn" data-lock-title="调整分组" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="调整分组"'} onclick="openBookGroupsModal([S.shelfSelectedId])"><svg class="ic" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg><span>分组</span></button>`;
+  const grpBtnHtml = `<button class="mezz-ic-btn" data-lock-title="调整分组" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="调整分组"'} onclick="openBookGroupsModal([S.shelfSelectedId])"><svg class="ic" viewBox="0 0 24 24"><use href="#shelfGroupIcon"/></svg><span>分组</span></button>`;
   const moreBtnHtml = `<button type="button" class="mezz-ic-btn" id="shelfMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfBookMoreMenu(event, S.shelfSelectedId)"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg><span>更多</span></button>`;
 
   return `<div class="detail-summary">

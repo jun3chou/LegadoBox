@@ -464,6 +464,10 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
   await page.locator('#shelfBagColor').tap();
   const palette = page.locator('#shelfBagPalette');
   assert.equal(await palette.locator('.folder-book').count(), 2);
+  const spine = el => getComputedStyle(el,'::after').backgroundImage;
+  const shading = await palette.locator('.folder-book').first().evaluate(spine);
+  assert.match(shading, /linear-gradient/);
+  assert.equal(await folder.locator('.folder-book').first().evaluate(spine), shading);
   for (const color of ['iris','clay','mint']) {
     await palette.locator('button[data-bag="' + color + '"]').tap();
     assert.ok(await palette.isVisible());
@@ -510,6 +514,62 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
   await cards.first().tap();
   await page.locator('#shelfDetail.is-open').waitFor();
   assert.equal(edits.length,7);
+});
+
+test('书架菜单按书籍类型显示，批量导出原地展开并保留两种下载', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.setViewportSize({width:320,height:640});
+  const tap = selector => page.locator(selector).tap();
+  const actions = [];
+  await page.route('**/api/shelf/batch', route => {
+    actions.push(route.request().postDataJSON());
+    return route.fulfill({contentType:'application/zip', body:Buffer.from('PK')});
+  });
+  await page.evaluate(() => {
+    S.shelfSupports040 = true;
+    S.shelf = [
+      {id:'local', name:'原书', isLocal:true, hasLocalFile:true, lastOpened:2},
+      {id:'other', name:'无文件', isLocal:true, hasLocalFile:false, lastOpened:1}
+    ];
+    renderShelf();
+  });
+  const menu = page.locator('#shelfHeadMoreMenu button:visible');
+  await tap('#shelfHeadMoreBtn');
+  assert.deepEqual(await menu.allInnerTexts(), ['多选书籍','分组管理']);
+  assert.equal(await page.locator('#shelfMoreGroupsItem use').getAttribute('href'),
+    await page.locator('#batchGroupBooksBtn use').getAttribute('href'));
+  await page.evaluate(() => {
+    S.shelf[1].isLocal = false;
+    sync040RunningUI(false);
+  });
+  assert.deepEqual(await menu.allInnerTexts(), ['多选书籍','分组管理','刷新目录']);
+  await tap('#shelfMoreMultiItem');
+  await tap('[data-book-id="other"]');
+  const choices = page.locator('#batchExportChoices');
+  const openExports = async () => {
+    await tap('#batchMoreBtn');
+    assert.equal(await page.locator('#batchExportToggle').getAttribute('aria-expanded'),'false');
+    await tap('#batchExportToggle');
+    await choices.locator('#batchExportNotesBtn').waitFor();
+    return choices.locator('button:visible').allInnerTexts();
+  };
+  assert.deepEqual(await openExports(),['笔记']);
+  assert.equal(actions.length,0);
+  await tap('#batchExportNotesBtn');
+  await page.locator('#shelfBatchMoreMenu').waitFor({state:'hidden'});
+  assert.deepEqual(actions,[{action:'exportAnnotations',ids:['other']}]);
+  await tap('[data-book-id="local"]');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.deepEqual(await openExports(),['原书','笔记']);
+  assert.equal(await choices.evaluate(el => el.getAnimations().length),0);
+  await tap('#batchExportToggle');
+  assert.ok(await choices.isHidden());
+  await tap('#batchExportToggle');
+  await tap('#batchExportBooksBtn');
+  await page.waitForFunction(() => !document.querySelector('#shelfBatchMoreMenu.is-visible'));
+  assert.deepEqual(actions[1],{action:'exportBooks',ids:['other','local']});
 });
 
 test('多选跨页保留选择、分组半选、新建并加入与安全移除', async t => {

@@ -158,9 +158,9 @@ function sync040RunningUI(running) {
   const refLbl = document.getElementById('shelfMoreRefreshLbl');
   if (refItem) {
     const hasOnline = (S.shelf || []).some(b => !b.isLocal);
-    refItem.style.display = can040 ? 'flex' : 'none';
+    refItem.style.display = can040 && hasOnline ? 'flex' : 'none';
     refItem.disabled = running || L040.catalogBusy || !hasOnline;
-    if (refLbl) refLbl.textContent = L040.catalogBusy ? '正在刷新目录…' : '刷新在线书目录';
+    if (refLbl) refLbl.textContent = L040.catalogBusy ? '刷新中…' : '刷新目录';
     refItem.title = running ? '开源阅读运行中，已锁定' : (hasOnline ? '刷新在线书目录' : '书架暂无在线书籍');
   }
   const exUp = document.getElementById('exchangeUploadBtn');
@@ -183,11 +183,6 @@ function sync040RunningUI(running) {
   if (exExpHist) {
     exExpHist.style.display = can060 ? 'inline-flex' : 'none';
     exExpHist.disabled = running || L040.exchangeBusy;
-  }
-  const abItem = document.getElementById('shelfMoreAndroidBooksItem');
-  if (abItem) {
-    abItem.style.display = can050 ? 'flex' : 'none';
-    abItem.disabled = false;
   }
   const abAllBtn = document.getElementById('androidBooksDownloadAllBtn');
   if (abAllBtn) {
