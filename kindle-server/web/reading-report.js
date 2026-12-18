@@ -389,9 +389,10 @@ function getReportAtlas() {
   return reportAtlas;
 }
 
-function drawReportMedal(ctx, award, center, top, atlas) {
+function drawReportMedal(ctx, award, center, top, atlas, mask) {
   ctx.save();
   ctx.translate(center, top + 84);
+  ctx.scale(.94, .94);
   const sides = {week: 0, month: 8, hours: 6, secret: 10}[award.family];
   const shape = new Path2D();
   if (!sides) shape.arc(0, 0, 83, 0, 2 * Math.PI);
@@ -421,16 +422,14 @@ function drawReportMedal(ctx, award, center, top, atlas) {
   glow.addColorStop(1, '#00000035');
   ctx.fillStyle = glow;
   ctx.fill(shape);
-  if (atlas?.naturalWidth) {
-    const layer = document.createElement('canvas');
-    layer.width = layer.height = 168;
-    const mask = layer.getContext('2d');
+  if (mask) {
     const tile = atlas.naturalWidth / 14;
+    mask.globalCompositeOperation = 'copy';
     mask.drawImage(atlas, award.tile % 14 * tile, Math.floor(award.tile / 14) * tile, tile, tile, 0, 0, 168, 168);
     mask.globalCompositeOperation = 'source-in';
     mask.fillStyle = '#ffe1a1';
     mask.fillRect(0, 0, 168, 168);
-    ctx.drawImage(layer, -84, -84);
+    ctx.drawImage(mask.canvas, -84, -84);
   } else {
     reportText(ctx, '✦', 0, 14, 54, 600, gold, 'center');
   }
@@ -445,6 +444,52 @@ function drawReportMedal(ctx, award, center, top, atlas) {
     }
   }
   ctx.restore();
+}
+
+const REPORT_MEDAL_GROUPS = {
+  week: ['周纪念章', '#225d80'], month: ['月纪念章', '#865033'],
+  hours: ['累计阅读', '#176557'], secret: ['隐藏彩蛋', '#824262']
+};
+const REPORT_MEDAL_COLUMNS = 4, REPORT_MEDAL_ROW = 286;
+
+function layoutReportMedals(awards) {
+  let height = awards.length ? 110 : 0;
+  const groups = awards.map(group => {
+    const offset = height;
+    height += 102 + Math.ceil(group.count / REPORT_MEDAL_COLUMNS) * REPORT_MEDAL_ROW;
+    return {group, offset};
+  });
+  return {groups, height:height ? height + 24 : 0};
+}
+
+function drawReportMedals(ctx, groups, top, atlas) {
+  const p = REPORT_PALETTE;
+  const step = 984 / REPORT_MEDAL_COLUMNS;
+  // Reuse one scratch surface for every design, including long collections.
+  const layer = document.createElement('canvas');
+  layer.width = layer.height = 168;
+  const mask = atlas?.naturalWidth ? layer.getContext('2d') : null;
+  for (const {group, offset} of groups) {
+    const [name, tone] = REPORT_MEDAL_GROUPS[group.family];
+    const y = top + offset;
+    fillRoundRect(ctx, 64, y + 21, 8, 35, 4, tone);
+    reportText(ctx, name, 91, y + 51, 36, 650, tone);
+    drawRule(ctx, 261, y + 38, 900, p.line, 2);
+    reportText(ctx, group.count + ' 枚', 1016, y + 50, 32, 550, tone, 'right');
+    const columns = Math.min(group.count, REPORT_MEDAL_COLUMNS);
+    group.items.forEach((award, i) => {
+      const x = 540 + (i % REPORT_MEDAL_COLUMNS - (columns - 1) / 2) * step;
+      const row = y + 92 + Math.floor(i / REPORT_MEDAL_COLUMNS) * REPORT_MEDAL_ROW;
+      const [title, period] = award.title.split(' · ');
+      let detail = period;
+      if (award.family === 'month') detail += '  ' + '★'.repeat(award.level);
+      if (award.family === 'hours') detail = award.hours + ' 小时';
+      if (award.family === 'secret') detail = Number(award.date.slice(5, 7)) + ' 月 ' + Number(award.date.slice(8)) + ' 日';
+      drawReportMedal(ctx, award, x, row, atlas, mask);
+      reportText(ctx, title, x, row + 213, 36, 600, p.ink, 'center', step - 15);
+      reportText(ctx, detail, x, row + 254, 30, 500, award.family === 'month' ? '#956526' : p.muted, 'center', step - 14);
+    });
+  }
 }
 
 function drawReportHeatmap(ctx, data, top) {
@@ -537,9 +582,9 @@ function renderReadingReport() {
   const note = quote?.quote && quote.note;
   const excerpt = quote && layoutReportQuote(ctx, quote.quote || quote.note, 814, note ? 2 : 3, REPORT_SERIF);
   const quoteHeight = excerpt ? 165 + excerpt.lineHeight * excerpt.lines.length + (note ? 50 : 0) : 0;
-  const medalHeight = count ? 414 : 0;
+  const medals = layoutReportMedals(awards);
   const shelfHeight = books.length ? 112 + books.length * 142 : 0;
-  const footTop = 518 + medalHeight + 448 + shelfHeight + quoteHeight;
+  const footTop = 518 + medals.height + 448 + shelfHeight + quoteHeight;
   if (canvas.height !== footTop + 102) canvas.height = footTop + 102;
   ctx.fillStyle = p.paper;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -552,15 +597,8 @@ function renderReadingReport() {
   let top = 518;
   if (count) {
     section(top + 83, '勋章收藏', '共获得 ' + count + ' 枚');
-    const names = {week:'周章', month:'月章', hours:'累计', secret:'彩蛋'};
-    const step = Math.min(270, 984 / awards.length);
-    awards.forEach((award, i) => {
-      const center = 540 + (i - (awards.length - 1) / 2) * step;
-      drawReportMedal(ctx, award, center, top + 127, atlas);
-      reportText(ctx, award.title, center, top + 344, 35, 600, p.ink, 'center', step - 15);
-      reportText(ctx, names[award.family] + ' · ' + award.count + ' 枚', center, top + 388, 30, 500, p.muted, 'center');
-    });
-    top += medalHeight;
+    drawReportMedals(ctx, medals.groups, top, atlas);
+    top += medals.height;
     drawRule(ctx, 64, top + 20, 1016, p.line, 2);
   }
 

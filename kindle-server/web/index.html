@@ -3782,12 +3782,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         const threshold = hours * 3600;
         if (ledger.total < threshold) return;
         const date = ledger.total === ledger.sum ? ledger.timeline.find(([, sec]) => sec >= threshold)[0] : '';
-        add({family:'hours', id:'hours-' + hours, won:true, title:name, enamel, tile:68 + index, date});
+        add({family:'hours', id:'hours-' + hours, hours, won:true, title:name, enamel, tile:68 + index, date});
       });
       for (const card of earnedSecrets(ledger)) add(card);
-      const awards = Object.values(groups).filter(group => group.length).map(group => {
-        const last = group.reduce((a, b) => b.date >= a.date ? b : a);
-        return {...last, title:last.title.split(' · ')[0], count:group.length};
+      const awards = Object.values(groups).filter(group => group.length).map(items => {
+        items.sort((a, b) => a.date.localeCompare(b.date));
+        // Keep the latest award summary alongside the full chronological collection.
+        const last = items[items.length - 1];
+        return {...last, title:last.title.split(' · ')[0], count:items.length, items};
       });
       const daily = ledger.rows.map(([date, sec]) => ({date:date.replaceAll('-', ''), sec}));
       return {daily, awards};
