@@ -2489,7 +2489,10 @@
   .seg-cnt { font-size: 11px; opacity: 0.68; margin-left: 4px; font-weight: 500; font-variant-numeric: tabular-nums; }
   /* Selection takes the place of the current header. The actions stay within thumb reach. */
   .shelf-batch-bar[hidden], .shelf-batch-actions[hidden], .shelf-batch-actions [hidden],
-  .shelf-sheet [hidden], .shelf-batch-bar:not([hidden]) + :is(.shelf-card-head,.folder-head),
+  .shelf-sheet [hidden] { display: none; }
+  .shelf-batch-bar:not([hidden]) + .shelf-card-head,
+  .shelf-batch-bar:not([hidden]) + .folder-head { display: none; }
+  /* Keep :has() separate so older WebViews still apply the hidden rules above. */
   .shell:not(:has(#view1.is-active)) > #shelfBatchActions { display: none; }
   .shelf-batch-bar {
     position: sticky; top: 0; z-index: 8; display: grid; align-items: center;
