@@ -6,12 +6,12 @@
 
 ## 选哪个版本
 
-下表列出 2026-12-14 的正式版。后续版本以下载中心为准。
+下表列出 2026-12-18 的正式版。后续版本以下载中心为准。
 
 | 组件 | 安装文件 | 使用条件 |
 | --- | --- | --- |
-| [Kindle 服务端 v4.3.0](https://github.com/legadobox/releases/releases/tag/v4.3.0) | `legado-box-kindle-v4.3.0.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
-| [box安卓端 v1.2.0](https://github.com/legadobox/releases/releases/tag/android-v1.2.0) | `legado-box-android-v1.2.0.apk` | 可选，Android 8.0 及以上 |
+| [Kindle 服务端 v5.0.0](https://github.com/legadobox/releases/releases/tag/v5.0.0) | `legado-box-kindle-v5.0.0.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
+| [box安卓端 v1.3.0](https://github.com/legadobox/releases/releases/tag/android-v1.3.0) | `legado-box-android-v1.3.0.apk` | 可选，Android 8.0 及以上 |
 | 开源阅读 | `kindle-legado`，已适配到 `0.6.1` | 阅读器和工具箱独立更新，书架、搜书和阅读统计依赖阅读器数据 |
 
 ## 第一次连接
