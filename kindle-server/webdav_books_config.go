@@ -17,9 +17,11 @@ import (
 const maxWebDavBookSources = 10
 
 type WebDavBookSource struct {
+	// A reference pins the approved server and account, never their credentials.
+	DeviceRevision     string `json:"deviceRevision,omitempty"`
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
-	URL                string `json:"url"`
+	URL                string `json:"url,omitempty"`
 	Username           string `json:"username,omitempty"`
 	Password           string `json:"password,omitempty"`
 	InsecureSkipVerify bool   `json:"insecureSkipVerify,omitempty"`
@@ -34,6 +36,7 @@ type WebDavBooksConfig struct {
 }
 
 type WebDavBookSourcePublic struct {
+	UseDevice          bool   `json:"useDevice,omitempty"`
 	Revision           string `json:"revision"`
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
@@ -116,6 +119,9 @@ func validateWebDavProxyURL(raw string) (string, error) {
 
 // The root and account identify a directory listing. Do not include the password.
 func (s WebDavBookSource) revision() string {
+	if s.DeviceRevision != "" {
+		return s.DeviceRevision
+	}
 	return stableBookHash12(s.URL, s.Username)
 }
 
@@ -161,6 +167,14 @@ func loadWebDavBooksConfig(root string) WebDavBooksConfig {
 			s.ID = newWebDavBookSourceID()
 		}
 		if seen[s.ID] {
+			continue
+		}
+		if s.DeviceRevision != "" {
+			seen[s.ID] = true
+			validSources = append(validSources, s.referenceOnly())
+			if len(validSources) >= maxWebDavBookSources {
+				break
+			}
 			continue
 		}
 		// Older configurations could store credentials inside the URL.
@@ -212,7 +226,19 @@ func loadWebDavBooksConfig(root string) WebDavBooksConfig {
 	return cfg
 }
 
+// Never serialize or return a resolved device account, even during a download.
+func (s WebDavBookSource) referenceOnly() WebDavBookSource {
+	if s.DeviceRevision == "" {
+		return s
+	}
+	return WebDavBookSource{ID: s.ID, Name: s.Name, DeviceRevision: s.DeviceRevision}
+}
+
 func saveWebDavBooksConfig(root string, cfg WebDavBooksConfig) error {
+	cfg.Sources = append([]WebDavBookSource(nil), cfg.Sources...)
+	for i, src := range cfg.Sources {
+		cfg.Sources[i] = src.referenceOnly()
+	}
 	p := webdavBooksConfigFilePath(root)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return fmt.Errorf("创建配置目录失败: %w", err)
@@ -240,9 +266,11 @@ func saveWebDavBooksConfig(root string, cfg WebDavBooksConfig) error {
 func buildWebDavBooksPublicStatus(cfg WebDavBooksConfig) WebDavBooksPublicStatus {
 	sources := make([]WebDavBookSourcePublic, 0, len(cfg.Sources))
 	for _, s := range cfg.Sources {
+		s = s.referenceOnly()
 		safeURL, _ := normalizeWebDavBookURL(s.URL)
 		safeProxy, _ := validateWebDavProxyURL(s.ProxyURL)
 		sources = append(sources, WebDavBookSourcePublic{
+			UseDevice:          s.DeviceRevision != "",
 			Revision:           s.revision(),
 			ID:                 s.ID,
 			Name:               s.Name,

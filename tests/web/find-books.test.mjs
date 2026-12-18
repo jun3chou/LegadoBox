@@ -149,3 +149,53 @@ test('加入书架只改变选中书源，去书架后保留选中详情', async
   assert.equal(await input.inputValue(), '山海');
   assert.equal(await list.locator('.bs-res-row').count(), 2);
 });
+
+test('WebDAV 只在选择引用时读取设备配置，测试与保存不携带手填凭据，变更需确认', async t => {
+  const { page, channel } = await openFind(t);
+  let revision = 'device-a', reads = 0, saved = [];
+  const submissions = [];
+  await page.route(origin + '/api/webdav-books/**', route => {
+    const req = route.request(), url = new URL(req.url());
+    const reply = data => route.fulfill({ json: { ok: true, ...data } });
+    if (url.searchParams.get('device') === '1') {
+      reads++;
+      return reply({ revision, url: 'https://dav.example.test/Books', username: revision });
+    }
+    if (url.pathname.endsWith('/status')) return reply({ sources: saved });
+    if (url.pathname.endsWith('/list')) return reply({ sourceId: 'linked', revision, path: '/', items: [] });
+    const payload = req.postDataJSON();
+    submissions.push(payload);
+    if (url.pathname.endsWith('/test')) return reply({ count: 2 });
+    if (url.pathname.endsWith('/save')) {
+      saved = [{ id: 'linked', name: '设备 WebDAV', useDevice: true, revision }];
+      return reply({ sources: saved, activeId: 'linked', savedId: 'linked' });
+    }
+    return route.abort();
+  });
+  await channel('WebDAV');
+  await page.locator('#webdavEmptyBox button').tap();
+  await page.locator('#wdUserInput').fill('manual');
+  await page.locator('#wdPassInput').fill('manual-dummy');
+  assert.equal(reads, 0);
+  await page.locator('#wdDeviceSwitch').tap();
+  const info = page.locator('#wdDeviceInfo');
+  await info.getByText('https://dav.example.test/Books').waitFor();
+  assert.equal(await page.locator('#wdPassInput').isVisible(), false);
+  await page.locator('#wdTestBtn').tap();
+  await page.locator('#wdFormMsg', { hasText: '连接成功' }).waitFor();
+  await page.locator('#wdSaveBtn').tap();
+  await page.locator('#webdavBooksModal').waitFor({ state: 'hidden' });
+  const expected = { id: '', name: '', revision: '', deviceRevision: revision };
+  assert.deepEqual(submissions, [expected, expected]);
+  assert.equal(reads, 1);
+  revision = 'device-b';
+  await page.locator('#webdavManagePill').tap();
+  await page.locator('.wd-source-meta').tap();
+  await info.getByText('账号 · device-b').waitFor();
+  assert.equal(await page.locator('#wdTestBtn').isDisabled(), true);
+  await page.locator('#wdSaveBtn', { hasText: '确认变更' }).tap();
+  await page.locator('#webdavBooksModal').waitFor({ state: 'hidden' });
+  assert.deepEqual(submissions[2], {
+    id: 'linked', name: '设备 WebDAV', revision: 'device-a', deviceRevision: 'device-b',
+  });
+});

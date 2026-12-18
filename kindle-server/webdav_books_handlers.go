@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -69,9 +70,59 @@ func (a *App) snapshotWebDavBooksTask() *WebDavBooksDownloadTask {
 	return &cp
 }
 
+// Only called on explicit setup or use of a linked library. Normal status and
+// task progress requests do not read the device configuration.
+func (a *App) deviceBookSource() (WebDavBookSource, error) {
+	snap := ReadRawExternalWebDav(a.root, a.port)
+	if snap == nil {
+		return WebDavBookSource{}, errors.New("请先在「设备 → 设置 → WebDAV 同步」配置外部 WebDAV")
+	}
+	u, err := url.Parse(snap.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Scheme != "https" && !(u.Scheme == "http" && snap.AllowHttp)) {
+		return WebDavBookSource{}, errors.New("请在设备页检查 WebDAV 地址和 HTTP 设置")
+	}
+	root, err := normalizeWebDavBookURL(snap.URL)
+	if err != nil {
+		return WebDavBookSource{}, err
+	}
+	// Password rotation is transparent. Changes to the root or user require
+	// a new confirmation and must not carry over old download markers.
+	rev := sha256.Sum256([]byte(root + "\x00" + snap.Username))
+	return WebDavBookSource{DeviceRevision: "device-" + hex.EncodeToString(rev[:]),
+		URL: root, Username: snap.Username, Password: snap.Password}, nil
+}
+
+func (a *App) resolveBookConnection(src WebDavBookSource) (WebDavBookSource, error) {
+	if src.DeviceRevision == "" {
+		return src, nil
+	}
+	current, err := a.deviceBookSource()
+	if err != nil {
+		return WebDavBookSource{}, err
+	}
+	if current.DeviceRevision != src.DeviceRevision {
+		return WebDavBookSource{}, errors.New("设备 WebDAV 已变更，请在「管理」中编辑书库并重新确认")
+	}
+	current.ID, current.Name = src.ID, src.Name
+	return current, nil
+}
+
 func (a *App) handleWebDavBooksStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	if r.URL.Query().Get("device") == "1" {
+		src, err := a.deviceBookSource()
+		w.Header().Set("Cache-Control", "no-store")
+		if err != nil {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "revision": src.DeviceRevision, "url": src.URL, "username": src.Username,
+		})
 		return
 	}
 	cfg := a.getWebDavBooksConfig()
@@ -86,6 +137,7 @@ func (a *App) handleWebDavBooksStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 type webdavBookSourcePayload struct {
+	DeviceRevision     string `json:"deviceRevision"`
 	Revision           string `json:"revision"`
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
@@ -98,6 +150,23 @@ type webdavBookSourcePayload struct {
 }
 
 func resolveSourceFromPayload(cfg WebDavBooksConfig, req webdavBookSourcePayload) (WebDavBookSource, error) {
+	if req.DeviceRevision != "" {
+		if req.URL != "" || req.Username != "" || req.Password != "" || req.KeepPassword ||
+			req.ProxyURL != "" || req.InsecureSkipVerify {
+			return WebDavBookSource{}, errors.New("设备引用不能覆盖连接参数")
+		}
+		if req.ID != "" {
+			old, ok := findWebDavBookSource(cfg, req.ID)
+			if !ok || old.DeviceRevision == "" || old.revision() != req.Revision {
+				return WebDavBookSource{}, errors.New("书库已变更，请刷新后重试")
+			}
+		}
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
+			name = "设备 WebDAV"
+		}
+		return WebDavBookSource{ID: req.ID, Name: name, DeviceRevision: req.DeviceRevision}, nil
+	}
 	normURL, err := normalizeWebDavBookURL(req.URL)
 	if err != nil {
 		return WebDavBookSource{}, err
@@ -113,7 +182,7 @@ func resolveSourceFromPayload(cfg WebDavBooksConfig, req webdavBookSourcePayload
 	password := req.Password
 	if strings.TrimSpace(req.ID) != "" {
 		existing, ok := findWebDavBookSource(cfg, req.ID)
-		if !ok || (req.Revision != "" && req.Revision != existing.revision()) {
+		if !ok || existing.DeviceRevision != "" || (req.Revision != "" && req.Revision != existing.revision()) {
 			return WebDavBookSource{}, errors.New("书库已变更，请刷新后重试")
 		}
 		if req.KeepPassword && existing.Password != "" {
@@ -153,6 +222,15 @@ func (a *App) handleWebDavBooksSourceTest(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if src.ID != "" && src.DeviceRevision != "" && req.Revision != src.DeviceRevision {
+		writeJSONError(w, http.StatusConflict, "请先确认设备 WebDAV 的变更")
+		return
+	}
+	src, err = a.resolveBookConnection(src)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	count, err := testWebDavBookSource(ctx, a.root, src)
@@ -181,6 +259,9 @@ func (a *App) handleWebDavBooksSourceSave(w http.ResponseWriter, r *http.Request
 	updated, err := a.updateWebDavBooksConfig(func(cfg *WebDavBooksConfig) error {
 		src, err := resolveSourceFromPayload(*cfg, req)
 		if err != nil {
+			return err
+		}
+		if _, err := a.resolveBookConnection(src); err != nil {
 			return err
 		}
 		if src.ID != "" {
@@ -404,6 +485,11 @@ func (a *App) handleWebDavBooksList(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "书库已变更，请刷新后重试")
 		return
 	}
+	src, err := a.resolveBookConnection(src)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
 	relPath := r.URL.Query().Get("path")
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
@@ -472,6 +558,11 @@ func (a *App) handleWebDavBooksDownload(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.Revision != "" && req.Revision != src.revision() {
 		writeJSONError(w, http.StatusConflict, "书库已变更，请刷新后重试")
+		return
+	}
+	src, err := a.resolveBookConnection(src)
+	if err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
 	cleanRel, err := sanitizeWebDavRelPath(req.Path)

@@ -170,10 +170,13 @@
 })();
 
 // Opt-in visual fixture for the Mac simulator. Never shipped in web assets.
-// Only serve sample reads here. Downloads, edits and logins remain unsupported.
+// Library references exist only for this page. No actual transfers or logins.
 (() => {
   const scene = new URLSearchParams(location.search).get('find');
-  if (!['demo', 'empty', 'disabled'].includes(scene)) return;
+  if (!['demo', 'empty', 'disabled', 'webdav'].includes(scene)) return;
+  const library = { id: 'sample', name: '家庭书库' };
+  const device = { revision: 'sample-device', url: 'https://dav.example.test/Books', username: 'reader' };
+  const libraries = { sources: scene === 'demo' ? [library] : [], activeId: scene === 'demo' ? library.id : '' };
   const sources = ['青山书库', '知远阅读', '古籍书屋', '山水文库', '远山读书', '藏书楼',
     '墨池书屋', '竹简', '行旅', '南风书屋', '知新', '读书集'].map((name, i) =>
     ({ source: 'demo-' + i, name, enabled: scene === 'demo' }));
@@ -201,7 +204,7 @@
     if (pathname === '/api/search/sources' || pathname === '/api/sources') {
       return response({ items: scene === 'empty' ? [] : sources, backing: 'worker' });
     }
-    if (scene !== 'demo') return original(url, opts);
+    if (scene !== 'demo' && scene !== 'webdav') return original(url, opts);
     switch (pathname) {
       case '/api/search': {
         const { key, source, page } = JSON.parse(opts.body);
@@ -243,7 +246,27 @@
         return response({ comic: { ...book, bookId: book.key, description: novels[0].intro, volumes } });
       }
       case '/api/webdav-books/status':
-        return response({ sources: [{ id: 'sample', name: '家庭书库' }], activeId: 'sample' });
+        return response(searchParams.has('device') ? device : libraries);
+      case '/api/webdav-books/source/save':
+      case '/api/webdav-books/source/test': {
+        const req = JSON.parse(opts.body);
+        if (req.deviceRevision !== device.revision) return original(url, opts);
+        if (pathname.endsWith('/test')) return response({ count: 4 });
+        const id = req.id || 'linked-' + Date.now();
+        const src = { name: req.name || '设备 WebDAV', id, useDevice: true, revision: device.revision };
+        libraries.sources = libraries.sources.filter(s => s.id !== id).concat(src);
+        libraries.activeId = id;
+        return response({ ...libraries, savedId: id });
+      }
+      case '/api/webdav-books/active':
+        libraries.activeId = JSON.parse(opts.body).id;
+        return response(libraries);
+      case '/api/webdav-books/source/delete': {
+        const id = JSON.parse(opts.body).id;
+        libraries.sources = libraries.sources.filter(s => s.id !== id);
+        if (id === libraries.activeId) libraries.activeId = libraries.sources[0]?.id || '';
+        return response(libraries);
+      }
       case '/api/webdav-books/list': {
         const path = searchParams.get('path');
         const items = (path === '/' ? novels.slice(0, 3) : novels.slice(3, 8)).map(b => ({
@@ -251,7 +274,7 @@
           ext: 'EPUB', sizeText: '2.8 MB', imported: b.onShelf,
         }));
         if (path === '/') items.unshift({ type: 'dir', name: '古籍', path: '/古籍' });
-        return response({ items, path, sourceId: 'sample' });
+        return response({ items, path, sourceId: searchParams.get('id'), revision: searchParams.get('revision') });
       }
       default: return original(url, opts);
     }
@@ -260,6 +283,11 @@
   // Enter only on a direct preview link. Never auto-search an external catalog.
   window.addEventListener('load', () => {
     if (S.tab !== 2) return;
+    if (scene === 'webdav') {
+      switchSearchEngine('webdav');
+      openWebdavBooksModal('add');
+      return;
+    }
     switchSearchEngine('custom');
     bsSyncFromManageSources(scene === 'empty' ? [] : sources);
     if (scene !== 'demo') return;
