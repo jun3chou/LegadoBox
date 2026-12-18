@@ -56,6 +56,58 @@ func TestMacSimHTTP(t *testing.T) {
 	if got := call(local, "GET", "/api/release-notes?app=box", nil, 200)["items"].([]any); len(got) < 2 || len(got[0].(map[string]any)["body"].(string)) < 1000 {
 		t.Fatal("missing history")
 	}
+	// Exercise the same route as the page, including a fresh GET after edits.
+	edit := func(body map[string]any, status int) map[string]any {
+		t.Helper()
+		return call(local, "POST", "/api/shelf/edit", body, status)
+	}
+	shelf := func() map[string]any { return call(local, "GET", "/api/shelf", nil, 200) }
+	firstGroup := func(resp map[string]any) map[string]any {
+		t.Helper()
+		groups := resp["groups"].([]any)
+		if len(groups) == 0 {
+			t.Fatal("missing shelf group")
+		}
+		return groups[0].(map[string]any)
+	}
+	create := map[string]any{"action": "create", "name": "  旅行  "}
+	group := firstGroup(edit(create, 200))
+	id := group["id"].(string)
+	if id == "" || group["name"] != "旅行" || group["count"] != float64(0) {
+		t.Fatal("bad initial group", group)
+	}
+	edit(create, 400)
+	edit(map[string]any{"action": "create", "name": "随笔"}, 200)
+	edit(map[string]any{"action": "rename", "group": id, "name": "游记"}, 200)
+	edit(map[string]any{"action": "set_group_pinned", "group": id, "pinned": true}, 200)
+	membership := map[string]any{"action": "set_membership", "group": id, "present": true, "ids": []string{"demo-001", "demo-002", "demo-001"}}
+	edit(membership, 200)
+	group = firstGroup(shelf())
+	if group["count"] != float64(2) || group["name"] != "游记" || group["pinned"] != true {
+		t.Fatal("group did not survive refresh", group)
+	}
+	membership["ids"] = []string{"demo-001", "bad-id"}
+	membership["present"] = false
+	edit(membership, 400)
+	if firstGroup(shelf())["count"] != float64(2) {
+		t.Fatal("partial write on invalid batch")
+	}
+	membership["ids"] = []string{"demo-001"}
+	if firstGroup(edit(membership, 200))["count"] != float64(1) {
+		t.Fatal("remove from group")
+	}
+	edit(map[string]any{"action": "delete", "group": id, "expectedName": "游记", "expectedMembers": []string{"demo-002"}}, 200)
+	updated := shelf()
+	if firstGroup(updated)["name"] != "随笔" || len(updated["items"].([]any)) != 8 {
+		t.Fatal("deleting a group must preserve the books and other groups")
+	}
+	for _, item := range updated["items"].([]any) {
+		if item.(map[string]any)["groupIds"] != nil {
+			t.Fatal("orphan membership")
+		}
+	}
+	edit(membership, 404)
+	edit(map[string]any{"action": "unsupported"}, 501)
 	call(local, "POST", "/api/self-update", nil, 501)
 	call(local, "POST", "/api/sync/run", nil, 501)
 	call(local, "POST", "/api/self-update/remote", nil, 200)
@@ -68,6 +120,7 @@ func TestMacSimHTTP(t *testing.T) {
 	c.Network = "fail"
 	call(local, "POST", "/__sim/config", c, 200)
 	call(local, "POST", "/api/legado/remote-update", nil, 502)
+	edit(create, 409)
 	st = call(local, "GET", "/api/status", nil, 200)
 	if st["legadoVersion"] != "" || st["shelfCount"] != float64(0) {
 		t.Fatal("failed update mutated state")
@@ -78,9 +131,31 @@ func TestMacSimHTTP(t *testing.T) {
 	call(local, "POST", "/__sim/config", c, 200)
 	call(local, "POST", "/api/legado/remote-update", nil, 200)
 	call(local, "POST", "/api/legado/start", nil, 200)
+	liveGroup := firstGroup(edit(create, 200))["id"].(string)
+	edit(map[string]any{"action": "rename", "group": liveGroup, "expectedName": "旧名", "name": "新版"}, 409)
+	edit(map[string]any{"action": "rename", "group": liveGroup, "expectedName": "旅行", "name": "游记"}, 200)
+	edit(map[string]any{"action": "set_membership", "group": liveGroup, "present": true, "ids": []string{"demo-001"}}, 200)
+	edit(map[string]any{"action": "set_group_pinned", "group": liveGroup, "pinned": true}, 200)
+	edit(map[string]any{"action": "set_pinned", "ids": []string{"demo-001"}, "pinned": true}, 200)
+	edit(map[string]any{"action": "delete", "group": liveGroup}, 409)
+	if g := firstGroup(shelf()); g["name"] != "游记" || g["count"] != float64(1) || g["pinned"] != true {
+		t.Fatal("live group", g)
+	}
+	remove := map[string]any{"action": "delete", "group": liveGroup, "expectedName": "游记", "expectedMembers": []string{"demo-002"}}
+	edit(remove, 409)
+	remove["expectedMembers"] = []string{"demo-001"}
+	if result := edit(remove, 200); len(result["groups"].([]any)) != 0 || len(result["items"].([]any)) != 60 {
+		t.Fatal("live delete did not preserve all books")
+	}
 	st = call(local, "GET", "/api/status", nil, 200)
 	if st["legadoRunning"] != true || st["shelfCount"] != float64(60) || st["modelCode"] != "PW6" {
 		t.Fatal("reader or large shelf")
+	}
+	c.Reader = "running"
+	c.ReaderUpdate = "update"
+	call(local, "POST", "/__sim/config", c, 200)
+	if edit(create, 409)["code"] != "legado_running" {
+		t.Fatal("old reader must stay locked")
 	}
 	c.Network = "offline"
 	call(local, "POST", "/__sim/config", c, 200)

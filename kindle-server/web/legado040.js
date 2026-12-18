@@ -1,7 +1,10 @@
 /* Kindle-Legado 0.4.0 Adaptation Helpers (Groups, Pins, Catalog, Switch, Cover Reset, Android Exchange) */
 const L040 = {
   groupTargetIds: [],
+  groupChanges: new Map(),
   groupEditingId: '',
+  groupSelection: null,
+  groupBusy: false,
   switchTargetIds: [],
   switchIsSingle: false,
   switchItems: [],
@@ -40,50 +43,111 @@ function apply040ShelfPayload(d) {
   }
 }
 
-function renderShelfGroupBar() {
-  const wrap = document.getElementById('shelfGroupFilter');
-  const groups = S.shelfGroups || [];
-  if (wrap) {
-    if (!groups.length) {
-      wrap.style.display = 'none';
-      if (typeof setCSelectOptions === 'function') {
-        setCSelectOptions('shelfGroupFilter', [{ value: '', label: '全部' }], '', onShelfGroupFilterSelect);
-      }
-    } else {
-      wrap.style.display = 'inline-flex';
-      const opts = [{ value: '', label: '全部' }];
-      for (const g of groups) {
-        opts.push({
-          value: g.id,
-          label: g.count > 0 ? `${g.name} (${g.count})` : g.name,
-        });
-      }
-      if (!isLegadoLocked()) {
-        opts.push({ value: '__manage__', label: '管理分组…' });
-      }
-      if (typeof setCSelectOptions === 'function') {
-        setCSelectOptions('shelfGroupFilter', opts, S.shelfGroupId || '', onShelfGroupFilterSelect);
-      }
-    }
-  }
-  sync040RunningUI(isLegadoLocked());
+// The worker exposes membership, but not the order in which books were added.
+// Keep just three ids and their fan positions per folder, local to this device.
+const bagColors = {blue:'雾蓝',mint:'青瓷',honey:'蜂蜜',clay:'陶土',rose:'蔷薇',iris:'鸢尾',slate:'青灰'};
+function bagStoreKey(id) {
+  return 'kd_bag_v1:' + JSON.stringify([_pageDeviceId || S.status?.deviceId || S.status?.serialTail || location.host, id]);
+}
+function readBag(id) {
+  try {
+    const v = JSON.parse(localStorage.getItem(bagStoreKey(id)));
+    if (v && Object.hasOwn(bagColors, v.color) && Array.isArray(v.order) && v.order.length <= 3 &&
+        v.order.every(item => typeof item?.id === 'string' && [0,1,2].includes(item.slot))) return v;
+  } catch {}
+  return {color:'blue',order:[]};
+}
+function writeBag(id, bag) {
+  try { localStorage.setItem(bagStoreKey(id), JSON.stringify(bag)); } catch {}
 }
 
-function onShelfGroupFilterSelect(val) {
-  if (val === '__manage__') {
-    if (typeof setCSelectValue === 'function') setCSelectValue('shelfGroupFilter', S.shelfGroupId || '');
-    openShelfGroupsModal();
+// Reuse the vacated position at the front of the stack. The two remaining
+// covers keep their own angles and coordinates, even after a reload.
+function bagOrder(previous, members, added = []) {
+  const order = previous.filter(item => members.has(item.id) && !added.includes(item.id));
+  const vacant = () => [0,1,2].find(slot => !order.some(item => item.slot === slot));
+  for (const id of members) {
+    if (order.length === 3) break;
+    if (!added.includes(id) && !order.some(item => item.id === id)) order.push({id, slot:vacant()});
+  }
+  for (const id of added) {
+    if (!members.has(id)) continue;
+    const slot = order.length === 3 ? order.shift().slot : vacant();
+    order.push({id, slot});
+  }
+  return order;
+}
+function updateBagOrder(edit, books, previous) {
+  const {group, action, ids} = edit;
+  if (action === 'delete') {
+    try { localStorage.removeItem(bagStoreKey(group)); } catch {}
     return;
   }
-  setShelfGroupFilter(val);
+  if (!group || !['set_membership','move_to_group'].includes(action)) return;
+  const bag = readBag(group);
+  const members = new Set(books.filter(b => b.groupIds?.includes(group)).map(b => b.id));
+  const existing = new Set(S.shelf.filter(b => b.groupIds?.includes(group)).map(b => b.id));
+  const added = ids.filter(id => !existing.has(id) && members.has(id));
+  const anchor = Array.from(document.querySelectorAll('#shelfGrid .shelf-folder')).find(el => el.dataset.groupId === group);
+  const prior = previous || (anchor ? Array.from(anchor.querySelectorAll('.folder-book:not(.is-retiring)'), el =>
+    ({id:el.dataset.coverId || el.dataset.preview,slot:Number(el.dataset.slot)})) : bag.order);
+  bag.order = bagOrder(prior, members, added);
+  if (added.length) rememberBagCovers(bag.order.map(item => item.id));
+  writeBag(group, bag);
+}
+
+// A book can live in several folders. Unknown group ids must never hide it.
+function shelfHomeItems(books) {
+  const folders = new Map(S.shelfGroups.map(group => [group.id, {group, members:new Map(), bag:readBag(group.id)}]));
+  const pins = [], loose = [];
+  for (const book of books) {
+    let grouped = false;
+    for (const id of book.groupIds || []) {
+      const folder = folders.get(id);
+      if (!folder) continue;
+      grouped = true;
+      folder.members.set(book.id, book);
+    }
+    if (book.pinned) pins.push(book);
+    else if (!grouped) loose.push(book);
+  }
+  const sorted = Array.from(folders.values()).sort((a,b) => Number(!!b.group.pinned) - Number(!!a.group.pinned));
+  return pins.concat(sorted, loose);
+}
+
+function folderPocket({members, bag}, available = new Set()) {
+  const order = bagOrder(bag.order, new Set(members.keys()));
+  const covers = order.map(({id,slot}) => {
+    const b = members.get(id);
+    const file = b.hasCover && b.coverFile || '';
+    const direct = available.delete(id) && bagThumbnails.get(id)?.file !== file;
+    return `<span class="folder-book" data-slot="${slot}" data-cover-file="${esc(file)}" ${direct ? 'data-cover-id' : 'data-preview'}="${esc(id)}">${shelfCoverArt(b)}${direct ? shelfCoverImage(b) : ''}</span>`;
+  }).join('');
+  return `<span class="folder-pocket" aria-hidden="true" data-bag="${bag.color}" data-size="${order.length}">${covers}<span class="bag-lip"></span></span>`;
+}
+
+function shelfFolderCard(folder, available) {
+  const {group, members} = folder;
+  return `<button type="button" class="book-card shelf-item shelf-folder" data-group-id="${esc(group.id)}"
+    title="${esc(group.name)}" aria-haspopup="dialog" onclick="openShelfFolder(this)">
+    ${folderPocket(folder, available)}
+    <span class="book-title">${esc(group.name)}</span>
+    <span class="book-author"><span>${group.count ?? members.size} 本</span>${group.pinned ? '<strong>置顶</strong>' : ''}</span>
+  </button>`;
 }
 
 function setShelfGroupFilter(gid) {
   S.shelfPendingInspect = '';
+  if (S.shelfSelectedId) closeShelfMezzanine();
+  if (gid && !S.shelfGroupId) S.shelfRootPage = S.shelfPage;
   S.shelfGroupId = gid || '';
-  S.shelfPage = 1;
+  S.shelfPage = gid ? 1 : S.shelfRootPage;
+  if (!gid) {
+    S.shelfFilter = 'all';
+    document.getElementById('shelfSearch').value = '';
+    syncClearBtn('shelfSearch', 'shelfSearchClear');
+  }
   renderShelf();
-  if (typeof updateShelfBatchBar === 'function') updateShelfBatchBar();
 }
 
 function sync040RunningUI(running) {
@@ -92,16 +156,20 @@ function sync040RunningUI(running) {
   const grpItem = document.getElementById('shelfMoreGroupsItem');
   if (grpItem) {
     grpItem.style.display = can040 ? 'flex' : 'none';
-    grpItem.disabled = running;
-    grpItem.title = running ? '开源阅读运行中，已锁定' : '管理书架分组';
+    grpItem.disabled = shelfGroupsLocked(running);
+    grpItem.title = grpItem.disabled ? '开源阅读运行中，已锁定' : '管理书架分组';
+  }
+  for (const btn of document.querySelectorAll('#shelfGroupsManageList .grp-delete')) {
+    btn.classList.toggle('is-locked', shelfGroupsLocked(running));
+    btn.title = shelfGroupsLocked(running) ? '退出开源阅读后可删除分组' : '';
   }
   const refItem = document.getElementById('shelfMoreRefreshItem');
   const refLbl = document.getElementById('shelfMoreRefreshLbl');
   if (refItem) {
     const hasOnline = (S.shelf || []).some(b => !b.isLocal);
-    refItem.style.display = can040 ? 'flex' : 'none';
+    refItem.style.display = can040 && hasOnline ? 'flex' : 'none';
     refItem.disabled = running || L040.catalogBusy || !hasOnline;
-    if (refLbl) refLbl.textContent = L040.catalogBusy ? '正在刷新目录…' : '刷新在线书目录';
+    if (refLbl) refLbl.textContent = L040.catalogBusy ? '刷新中…' : '刷新目录';
     refItem.title = running ? '开源阅读运行中，已锁定' : (hasOnline ? '刷新在线书目录' : '书架暂无在线书籍');
   }
   const exUp = document.getElementById('exchangeUploadBtn');
@@ -125,11 +193,6 @@ function sync040RunningUI(running) {
     exExpHist.style.display = can060 ? 'inline-flex' : 'none';
     exExpHist.disabled = running || L040.exchangeBusy;
   }
-  const abItem = document.getElementById('shelfMoreAndroidBooksItem');
-  if (abItem) {
-    abItem.style.display = can050 ? 'flex' : 'none';
-    abItem.disabled = false;
-  }
   const abAllBtn = document.getElementById('androidBooksDownloadAllBtn');
   if (abAllBtn) {
     abAllBtn.style.display = can060 ? 'inline-flex' : 'none';
@@ -137,7 +200,8 @@ function sync040RunningUI(running) {
   }
 }
 
-async function postShelfEdit(payload) {
+async function requestShelfEdit(payload, expectedName) {
+  if (payload.action === 'rename' && isLegadoLocked()) payload = {...payload, expectedName};
   const r = await fetch('/api/shelf/edit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -147,16 +211,56 @@ async function postShelfEdit(payload) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok || !d.ok) {
     if (r.status === 409 && d.code === 'legado_running') refreshStatus();
-    throw new Error(d.error || '操作失败');
+    throw Object.assign(new Error(d.error || '操作失败'), {code:d.code, status:r.status});
   }
+  return d;
+}
+
+// Reuse the same edits as the group manager. Creation and membership are
+// separate worker operations. Keep the intermediate empty folder off screen.
+async function saveShelfDrop(id, from, into, other, previous, initial) {
+  let group = from || into;
+  let name = S.shelfGroups.find(g => g.id === group)?.name;
+  const created = !group;
+  if (created) {
+    name = initial;
+    const data = await requestShelfEdit({action:'create', name});
+    if (!data) return;
+    const added = data.groups?.find(g => g.name === name && !S.shelfGroups.some(old => old.id === g.id));
+    apply040ShelfPayload(data);
+    if (!added) throw new Error('未能确认新分组，请刷新书架');
+    group = added.id;
+  }
+  const ids = created ? [other, id] : [id];
+  try {
+    const edit = {action:'set_membership', group, ids, present:!from};
+    if (!await saveShelfEdit(edit, undefined, previous)) return;
+    return {group, name, created};
+  } catch (error) {
+    // A lost response may have succeeded. Never delete a possibly populated group.
+    if (created) throw new Error('已建「' + name + '」，请刷新确认书籍是否加入');
+    throw error;
+  }
+}
+
+async function saveShelfEdit(payload, expectedName, previous) {
+  const d = await requestShelfEdit(payload, expectedName);
+  if (!d) return null;
+  updateBagOrder(payload, d.items, previous);
   apply040ShelfPayload(d);
+  return d;
+}
+
+async function postShelfEdit(payload, expectedName) {
+  const d = await saveShelfEdit(payload, expectedName);
+  if (!d) return null;
   renderShelf();
   refreshStatus();
   return d;
 }
 
 async function toggleBookPinned(bookId, pinned) {
-  if (!bookId || isLegadoLocked()) return;
+  if (!bookId || shelfGroupsLocked()) return;
   try {
     await postShelfEdit({ action: 'set_pinned', pinned: !!pinned, ids: [bookId] });
     toast(pinned ? '已置顶书籍' : '已取消置顶', 'ok');
@@ -167,7 +271,7 @@ async function toggleBookPinned(bookId, pinned) {
 
 async function batchSetShelfPinned(pinned) {
   const ids = (S.shelfSelectedIds || []).slice();
-  if (!ids.length || isLegadoLocked()) return;
+  if (!ids.length || shelfGroupsLocked()) return;
   try {
     await postShelfEdit({ action: 'set_pinned', pinned: !!pinned, ids });
     toast(pinned ? `已置顶 ${ids.length} 本书籍` : `已取消 ${ids.length} 本书籍置顶`, 'ok');
@@ -218,73 +322,176 @@ async function batchSetShelfFinished(finished) {
   }
 }
 
-function openShelfGroupsModal() {
-  if (isLegadoLocked()) {
-    toast('开源阅读运行中，请先退出后再管理分组', 'warn');
-    return;
+function showGroupCreator(forBooks, open) {
+  const modal = document.getElementById(forBooks ? 'bookGroupsModal' : 'shelfGroupsModal');
+  const add = modal.querySelector('.grp-add');
+  const row = modal.querySelector('.grp-create-row');
+  add.hidden = open;
+  add.setAttribute('aria-expanded', String(open));
+  row.hidden = !open;
+  const input = row.querySelector('input');
+  input.value = '';
+  if (open) {
+    if (!forBooks && L040.groupEditingId) cancelRenameShelfGroup();
+    input.focus();
   }
+}
+
+function openShelfGroupsModal() {
+  if (L040.groupBusy) return;
+  L040.groupSelection = null;
+  if (shelfGroupsLocked()) return toast('开源阅读运行中，请先退出后再管理分组', 'warn');
   L040.groupEditingId = '';
-  const inp = document.getElementById('newGroupNameInput');
-  if (inp) inp.value = '';
+  showGroupCreator(false, false);
   renderShelfGroupsManageList();
   openModal('shelfGroupsModal');
 }
 
-function renderShelfGroupsManageList() {
-  const box = document.getElementById('shelfGroupsManageList');
-  if (!box) return;
-  const groups = S.shelfGroups || [];
-  if (!groups.length) {
-    box.innerHTML = '<div class="empty" style="padding:16px 8px">暂无书架分组，上方输入名称即可新建</div>';
-    return;
-  }
-  const is070 = typeof isLegadoVersion070Plus === 'function' && isLegadoVersion070Plus();
-  box.innerHTML = groups.map(g => {
-    if (L040.groupEditingId === g.id) {
-      return `<div class="grp-row">
-        <input class="input grp-edit-inp" id="grpRenameInput" value="${esc(g.name)}" maxlength="40" onkeydown="if(event.key==='Enter'){event.preventDefault();saveRenameShelfGroup('${esc(g.id)}');}if(event.key==='Escape'){cancelRenameShelfGroup();}">
-        <div class="row-actions">
-          <button type="button" class="btn btn-soft btn-xs" onclick="cancelRenameShelfGroup()">取消</button>
-          <button type="button" class="btn btn-xs" onclick="saveRenameShelfGroup('${esc(g.id)}')">保存</button>
-        </div>
-      </div>`;
-    }
-    const pinBtn = is070
-      ? `<button type="button" class="mini-btn${g.pinned ? ' is-on' : ''}" title="${g.pinned ? '取消置顶分组' : '置顶分组'}" onclick="toggleShelfGroupPinned('${esc(g.id)}', ${!g.pinned})"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button>`
-      : '';
-    return `<div class="grp-row">
-      <div class="grp-row-main">
-        <span class="grp-row-name">${esc(g.name)}</span>
-        <span class="chip sm">${g.count || 0} 本</span>
-      </div>
-      <div class="row-actions">
-        ${pinBtn}
-        <button type="button" class="mini-btn" title="重命名" onclick="startRenameShelfGroup('${esc(g.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg></button>
-        <button type="button" class="mini-btn del" title="删除分组" onclick="deleteShelfGroup('${esc(g.id)}')"><svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>
-      </div>
-    </div>`;
-  }).join('');
+function groupSummary(folder, partial = '', count = folder.group.count ?? folder.members.size) {
+  const {group} = folder;
+  return `<span class="grp-thumb">${folderPocket(folder)}</span>
+    <span class="grp-label"><strong>${esc(group.name)}</strong>
+      <small>${count} 本${group.pinned ? ' · 置顶' : ''}${partial ? ' · ' + partial : ''}</small>
+    </span>`;
 }
 
-async function createShelfGroup() {
-  const inp = document.getElementById('newGroupNameInput');
-  const name = (inp ? inp.value : '').trim();
-  if (!name) { toast('请输入分组名称', 'warn'); inp?.focus(); return; }
-  const btn = document.getElementById('createGroupBtn');
-  if (btn) btn.disabled = true;
+// Use mounted artwork when available, and locally typeset covers elsewhere.
+function fillGroupPreviews(list) {
+  const cards = new Map(Array.from(document.querySelectorAll('#shelfGrid .shelf-folder'),
+    el => [el.dataset.groupId, el.querySelector('.folder-pocket')]));
+  const ids = pocket => Array.from(pocket.querySelectorAll('.folder-book:not(.is-retiring)'),
+    layer => layer.dataset.coverId || layer.dataset.preview);
+  for (const row of list.children) {
+    const anchor = cards.get(row.dataset.groupId);
+    const thumb = row.querySelector('.grp-thumb');
+    if (!thumb || !anchor) continue;
+    const covers = ids(anchor);
+    if (covers.length === Number(thumb.firstElementChild.dataset.size) &&
+        ids(thumb).every((id, index) => covers[index] === id)) {
+      thumb.replaceChildren(buildBagPreview(anchor));
+    }
+  }
+}
+
+function renderShelfGroupsManageList() {
+  const box = document.getElementById('shelfGroupsManageList');
+  const folders = shelfHomeItems(S.shelf).filter(item => item.group);
+  const canPin = isLegadoVersion070Plus();
+  box.innerHTML = folders.map(folder => {
+    const g = folder.group;
+    if (L040.groupEditingId === g.id) {
+      return `<div class="grp-row grp-edit" data-group-id="${esc(g.id)}">
+        <input class="input" id="grpRenameInput" aria-label="分组名称" value="${esc(g.name)}" maxlength="40"
+          onkeydown="if(event.key==='Enter'&&!event.isComposing)saveRenameShelfGroup(L040.groupEditingId)">
+        <button type="button" class="btn btn-soft btn-xs" onclick="cancelRenameShelfGroup()">取消</button>
+        <button type="button" class="btn btn-xs" onclick="saveRenameShelfGroup(L040.groupEditingId)">保存</button>
+      </div>`;
+    }
+    return `<div class="grp-row" data-group-id="${esc(g.id)}">
+      <button type="button" class="grp-summary" aria-expanded="false" onclick="expandGroupRow(this)">
+        ${groupSummary(folder)}
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <div class="grp-tools" hidden>
+        ${bagSwatches(folder.bag.color)}
+        <div class="grp-actions">
+          <button type="button" onclick="startRenameShelfGroup(this.closest('.grp-row').dataset.groupId)">重命名</button>
+          ${canPin ? `<button type="button" onclick="toggleShelfGroupPinned(this.closest('.grp-row').dataset.groupId,${!g.pinned})">${g.pinned ? '取消置顶' : '置顶'}</button>` : ''}
+          <button type="button" class="grp-delete${shelfGroupsLocked() ? ' is-locked' : ''}" onclick="deleteShelfGroup(this.closest('.grp-row').dataset.groupId)">删除分组</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('') || '<div class="empty">暂无分组</div>';
+  fillGroupPreviews(box);
+  syncGroupSelection();
+}
+
+function expandGroupRow(button) {
+  if (L040.groupBusy) return;
+  if (L040.groupSelection) {
+    const id = button.parentElement.dataset.groupId;
+    if (!L040.groupSelection.delete(id)) L040.groupSelection.add(id);
+    syncGroupSelection();
+    return;
+  }
+  const tools = button.nextElementSibling;
+  const open = tools.hidden;
+  for (const other of document.querySelectorAll('#shelfGroupsManageList .grp-summary[aria-expanded="true"]')) {
+    other.setAttribute('aria-expanded','false');
+    other.nextElementSibling.hidden = true;
+  }
+  if (!open) return;
+  button.setAttribute('aria-expanded','true');
+  tools.hidden = false;
+  tools.querySelector('.bag-swatches').onclick = event => {
+    const color = event.target.closest('button')?.dataset.bag;
+    if (!color) return;
+    const id = button.parentElement.dataset.groupId;
+    writeBag(id, {...readBag(id), color});
+    button.querySelector('.folder-pocket').dataset.bag = color;
+    for (const swatch of tools.querySelectorAll('.bag-color')) {
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.bag === color));
+    }
+    for (const card of document.querySelectorAll('#shelfGrid .shelf-folder')) {
+      if (card.dataset.groupId === id) card.querySelector('.folder-pocket').dataset.bag = color;
+    }
+    if (shelfFolderOpen() && S.shelfGroupId === id) bagColor.dataset.bag = color;
+  };
+  button.parentElement.scrollIntoView({block:'nearest'});
+}
+
+async function createShelfGroup(forBooks = false) {
+  if (shelfGroupsLocked()) return;
+  const inp = document.getElementById(forBooks ? 'bookNewGroupName' : 'newGroupNameInput');
+  const name = inp.value.trim();
+  if (!name) { toast('请输入分组名称', 'warn'); inp.focus(); return; }
+  if (S.shelfGroups.some(g => g.name === name)) return toast('分组名称已存在', 'warn');
+  const btn = document.getElementById(forBooks ? 'bookNewGroupBtn' : 'createGroupBtn');
+  if (btn.disabled || (forBooks && document.getElementById('bookGroupsDone').disabled)) return;
+  const ids = forBooks ? L040.groupTargetIds.slice() : [];
+  const list = document.getElementById(forBooks ? 'bookGroupsCheckList' : 'shelfGroupsManageList');
+  btn.disabled = inp.disabled = list.inert = true;
+  if (forBooks) {
+    document.getElementById('bookGroupsSecondary').disabled = true;
+    document.getElementById('bookGroupsDone').disabled = true;
+    btn.textContent = '创建中…';
+  }
+  let created;
   try {
-    await postShelfEdit({ action: 'create', name });
-    if (inp) inp.value = '';
-    renderShelfGroupsManageList();
-    toast(`已新建分组「${name}」`, 'ok');
+    const data = await requestShelfEdit({action:'create', name});
+    if (!data) return;
+    created = data.groups?.find(g => g.name === name && !S.shelfGroups.some(old => old.id === g.id));
+    apply040ShelfPayload(data);
+    showGroupCreator(forBooks, false);
+    if (forBooks) {
+      if (!created) throw new Error('未能确认新分组，请刷新书架');
+      const edit = {action:'set_membership', group:created.id, present:true, ids};
+      const result = await requestShelfEdit(edit);
+      if (!result) return;
+      updateBagOrder(edit, result.items);
+      apply040ShelfPayload(result);
+    }
   } catch (e) {
-    toast(e.message || '新建分组失败', 'err');
+    toast(created ? `已建「${name}」，请确认书籍是否加入` : e.message || '新建分组失败', 'err');
   } finally {
-    if (btn) btn.disabled = false;
+    btn.disabled = inp.disabled = list.inert = false;
+    if (forBooks) {
+      document.getElementById('bookGroupsSecondary').disabled = false;
+      document.getElementById('bookGroupsDone').disabled = false;
+      btn.textContent = '新建并加入';
+    }
+    if (created) {
+      renderShelf();
+      refreshStatus();
+      if (forBooks) renderBookGroupsCheckList();
+      else renderShelfGroupsManageList();
+      Array.from(list.children).find(row => row.dataset.groupId === created.id)?.scrollIntoView({block:'nearest'});
+    }
   }
 }
 
 function startRenameShelfGroup(gid) {
+  showGroupCreator(false, false);
   L040.groupEditingId = gid;
   renderShelfGroupsManageList();
   const inp = document.getElementById('grpRenameInput');
@@ -298,88 +505,327 @@ function cancelRenameShelfGroup() {
 
 async function saveRenameShelfGroup(gid) {
   const inp = document.getElementById('grpRenameInput');
-  const name = (inp ? inp.value : '').trim();
-  if (!name) { toast('分组名称不能为空', 'warn'); inp?.focus(); return; }
+  if (!inp || inp.disabled || shelfGroupsLocked()) return;
+  const name = inp.value.trim();
+  if (!name) { toast('分组名称不能为空', 'warn'); inp.focus(); return; }
+  if (S.shelfGroups.some(g => g.id !== gid && g.name === name)) return toast('分组名称已存在', 'warn');
+  if (S.shelfGroups.find(g => g.id === gid)?.name === name) return cancelRenameShelfGroup();
+  inp.disabled = true;
   try {
-    await postShelfEdit({ action: 'rename', group: gid, name });
-    L040.groupEditingId = '';
-    renderShelfGroupsManageList();
-    toast('分组已重命名', 'ok');
+    if (!await postShelfEdit({ action: 'rename', group: gid, name }, inp.defaultValue)) return;
+    cancelRenameShelfGroup();
   } catch (e) {
     toast(e.message || '重命名失败', 'err');
+  } finally {
+    inp.disabled = false;
   }
 }
 
-async function toggleShelfGroupPinned(gid, pinned) {
-  if (!gid || isLegadoLocked()) return;
-  try {
-    await postShelfEdit({ action: 'set_group_pinned', group: gid, pinned: !!pinned });
-    renderShelfGroupsManageList();
-    toast(pinned ? '已置顶分组' : '已取消置顶分组', 'ok');
-  } catch (e) {
-    toast(e.message || '置顶分组失败', 'err');
+const groupManager = document.getElementById('shelfGroupsModal');
+const groupRows = document.getElementById('shelfGroupsManageList');
+
+function syncGroupSelection() {
+  const selected = L040.groupSelection;
+  const groups = S.shelfGroups;
+  const multi = !!selected;
+  const picking = document.getElementById('grpSelect');
+  const all = document.getElementById('grpAll');
+  groupManager.classList.toggle('is-picking', multi);
+  groupManager.querySelector('.mini-btn').hidden = multi;
+  groupManager.querySelector('.grp-add').inert = multi;
+  picking.hidden = !groups.length || !!L040.groupEditingId;
+  picking.textContent = multi ? '取消' : '多选';
+  all.hidden = !multi;
+  document.getElementById('grpBatch').inert = !multi;
+  document.getElementById('shelfGroupsModalTitle').textContent = multi ? '已选 ' + selected.size + ' 个' : '分组管理';
+  for (const row of groupRows.children) {
+    const btn = row.querySelector('.grp-summary');
+    if (!btn) continue;
+    if (multi) {
+      btn.removeAttribute('aria-expanded');
+      btn.setAttribute('aria-pressed', String(selected.has(row.dataset.groupId)));
+      btn.nextElementSibling.hidden = true;
+    } else {
+      btn.removeAttribute('aria-pressed');
+      btn.setAttribute('aria-expanded', 'false');
+    }
   }
+  if (!multi) return;
+  all.textContent = selected.size === groups.length ? '取消全选' : '全选';
+  for (const [id, pin] of [['grpPin', true], ['grpUnpin', false]]) {
+    const button = document.getElementById(id);
+    button.hidden = !isLegadoVersion070Plus();
+    button.disabled = !groups.some(g => selected.has(g.id) && !!g.pinned !== pin);
+  }
+  document.getElementById('grpRemove').disabled = !selected.size;
+}
+
+function setGroupSelection(active, id) {
+  if (L040.groupBusy || groupRows.inert || L040.groupEditingId) return;
+  showGroupCreator(false, false);
+  L040.groupSelection = active ? new Set(id ? [id] : []) : null;
+  syncGroupSelection();
+}
+
+function selectAllGroups() {
+  if (L040.groupBusy || !L040.groupSelection) return;
+  L040.groupSelection = new Set(L040.groupSelection.size === S.shelfGroups.length ? [] : S.shelfGroups.map(g => g.id));
+  syncGroupSelection();
+}
+
+// Keep native vertical scrolling. Suppress only the click generated by the hold.
+{
+  let hold, held = false;
+  function cancelHold() {
+    clearTimeout(hold?.timer);
+    hold = null;
+  }
+  groupManager.addEventListener('pointerdown', e => {
+    cancelHold();
+    held = false;
+    const btn = e.target.closest('.grp-summary');
+    if (!btn || e.button !== 0 || !e.isPrimary || L040.groupSelection || L040.groupBusy) return;
+    hold = {id:e.pointerId, x:e.clientX, y:e.clientY, timer:setTimeout(() => {
+      hold = null;
+      if (!btn.isConnected || !groupManager.classList.contains('is-open')) return;
+      held = true;
+      setGroupSelection(true, btn.parentElement.dataset.groupId);
+    }, 450)};
+  });
+  groupRows.addEventListener('pointermove', e => {
+    if (hold && (hold.id !== e.pointerId || Math.hypot(e.clientX-hold.x,e.clientY-hold.y) > 9)) cancelHold();
+  }, {passive:true});
+  for (const event of ['pointerup','pointercancel','pointerleave']) groupRows.addEventListener(event, cancelHold);
+  window.addEventListener('blur', cancelHold);
+  groupRows.addEventListener('scroll', cancelHold, {passive:true});
+  groupRows.addEventListener('contextmenu', e => {
+    if (e.target.closest('.grp-summary')) e.preventDefault();
+  });
+  // The footer slides under the finger. A synthesized tap may land on a
+  // different row or a toolbar action, so guard the entire sheet until release.
+  groupManager.addEventListener('touchend', e => {
+    if (held && e.cancelable) e.preventDefault();
+  }, {passive:false});
+  groupManager.addEventListener('click', e => {
+    if (held && e.detail) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    held = false;
+  }, true);
+}
+
+function toggleShelfGroupPinned(group, pinned) {
+  return editManagedGroups([{action:'set_group_pinned',group,pinned}]);
+}
+
+function pinSelectedGroups(pinned) {
+  const edits = S.shelfGroups.filter(g => L040.groupSelection?.has(g.id) && !!g.pinned !== pinned)
+    .map(g => ({action:'set_group_pinned',group:g.id,pinned}));
+  return editManagedGroups(edits);
 }
 
 function deleteShelfGroup(gid) {
-  const g = (S.shelfGroups || []).find(x => x.id === gid);
-  if (!g) return;
-  openConfirm('删除书架分组', `确定删除分组「${g.name}」吗？分组内的书籍仍保留在书架中。`, '删除分组', true, async () => {
-    try {
-      await postShelfEdit({ action: 'delete', group: gid });
-      renderShelfGroupsManageList();
-      toast('分组已删除', 'ok');
-    } catch (e) {
-      toast(e.message || '删除分组失败', 'err');
+  if (L040.groupBusy) return;
+  if (shelfGroupsLocked()) return toast('请先退出开源阅读，再删除分组', 'warn');
+  const chosen = gid ? new Set([gid]) : L040.groupSelection;
+  if (!chosen?.size) return;
+  const groups = S.shelfGroups.filter(g => chosen.has(g.id));
+  const members = new Map(groups.map(g => [g.id, []]));
+  const affected = new Set();
+  for (const book of S.shelf) {
+    for (const id of book.groupIds || []) {
+      if (!members.has(id)) continue;
+      members.get(id).push(book.id);
+      affected.add(book.id);
     }
-  });
+  }
+  if (groups.length !== chosen.size || S.shelfLoading || S.shelfSnapshotTotal > S.shelf.length ||
+      groups.some(g => g.count != null && g.count !== members.get(g.id).length)) {
+    return toast('分组已变化，请刷新书架后重试', 'warn');
+  }
+  // Freeze the exact membership shown to the user, even if the shelf refreshes
+  // between confirmation and a later operation in this batch.
+  const edits = groups.map(g => ({action:'delete',group:g.id,expectedName:g.name,expectedMembers:members.get(g.id)}));
+  const target = groups.length === 1 ? '分组「' + groups[0].name + '」' : '这 ' + groups.length + ' 个分组';
+  const summary = affected.size ? '涉及的 ' + affected.size + ' 本书将保留在书架中，其他分组不受影响。' : '不会删除书架中的书籍。';
+  openConfirm('删除分组', '确定删除' + target + '吗？' + summary, '删除分组', true, () => editManagedGroups(edits));
+}
+
+async function animateGroupChanges(removed) {
+  const motion = !navReducedMotion.matches && groupRows.animate && !document.hidden;
+  const before = new Map();
+  if (motion && removed.size) {
+    const exits = [];
+    for (const row of groupRows.children) {
+      if (!removed.has(row.dataset.groupId)) continue;
+      const height = row.offsetHeight;
+      row.style.overflow = 'hidden';
+      exits.push(row.animate([
+        {height:height+'px', opacity:1, transform:'scale(1)'},
+        {height:height+'px', opacity:0, transform:'scale(.94)', offset:.42},
+        {height:'0px', opacity:0, transform:'scale(.94)'}
+      ], {duration:340,easing:'ease-in-out',fill:'forwards'}).finished);
+    }
+    await Promise.allSettled(exits);
+  } else if (motion) {
+    for (const row of groupRows.children) before.set(row.dataset.groupId, row.offsetTop);
+  }
+  renderShelfGroupsManageList();
+  if (before.size) {
+    for (const row of groupRows.children) {
+      const dy = before.get(row.dataset.groupId) - row.offsetTop;
+      if (dy) row.animate([{transform:'translateY('+dy+'px)'},{transform:'none'}],
+        {duration:300,easing:'cubic-bezier(.2,.8,.25,1)'});
+    }
+  }
+}
+
+async function editManagedGroups(edits) {
+  if (L040.groupBusy || !edits.length || !groupManager.classList.contains('is-open')) return;
+  const card = groupManager.querySelector('.modal-card');
+  const title = document.getElementById('shelfGroupsModalTitle');
+  const removed = new Set();
+  const action = edits[0].action === 'delete' ? '删除' : edits[0].pinned ? '置顶' : '取消置顶';
+  let done = 0;
+  L040.groupBusy = card.inert = true;
+  card.setAttribute('aria-busy','true');
+  try {
+    for (const edit of edits) {
+      if (shelfGroupsLocked()) throw new Error('请先退出开源阅读再管理分组');
+      title.textContent = action + '中…' + (edits.length > 1 ? ' ' + (done+1) + '/' + edits.length : '');
+      const more = done + 1 < edits.length;
+      const result = await requestShelfEdit(more ? {...edit,deferRefresh:true} : edit);
+      if (!result || (!more && (!Array.isArray(result.items) || !Array.isArray(result.groups)))) {
+        throw new Error('未能确认结果，请刷新书架');
+      }
+      if (edit.action === 'delete') {
+        removed.add(edit.group);
+        updateBagOrder(edit);
+      }
+      L040.groupSelection?.delete(edit.group);
+      done++;
+      if (!more) apply040ShelfPayload(result);
+    }
+    L040.groupSelection = null;
+  } catch (e) {
+    // The last request might have committed despite a lost response. Read once,
+    // never replay it automatically or roll back another device's newer edit.
+    if (done || e.code === 'group_changed' || !e.status || e.status >= 500) {
+      const fresh = await fetch('/api/shelf', {cache:'no-store'}).then(r => r.ok && r.json()).catch(() => null);
+      if (fresh?.ok && Array.isArray(fresh.items) && Array.isArray(fresh.groups)) {
+        apply040ShelfPayload(fresh);
+        if (L040.groupSelection) {
+          const ids = new Set(fresh.groups.map(g => g.id));
+          for (const id of L040.groupSelection) if (!ids.has(id)) L040.groupSelection.delete(id);
+          if (!L040.groupSelection.size) L040.groupSelection = null;
+        }
+      } else {
+        // Keep acknowledged changes if connectivity fails between steps.
+        S.shelfGroups = S.shelfGroups.filter(g => !removed.has(g.id));
+        for (const book of S.shelf) {
+          if (book.groupIds && removed.size) book.groupIds = book.groupIds.filter(id => !removed.has(id));
+        }
+        for (const edit of edits.slice(0, done)) {
+          const g = S.shelfGroups.find(g => g.id === edit.group);
+          if (g) g.pinned = edit.pinned;
+        }
+        toast('未能核对操作结果，请刷新书架', 'warn');
+        return;
+      }
+    }
+    toast((done ? '已完成 ' + done + ' 个，' : '') + (e.message || '操作失败'), 'err');
+  } finally {
+    try {
+      renderShelf();
+      if (done) refreshStatus();
+      await animateGroupChanges(removed);
+    } finally {
+      card.removeAttribute('aria-busy');
+      L040.groupBusy = card.inert = false;
+    }
+  }
 }
 
 function openBookGroupsModal(bookIds) {
-  if (isLegadoLocked()) {
+  if (document.getElementById('bookGroupsDone').disabled) return;
+  if (shelfGroupsLocked()) {
     toast('开源阅读运行中，请先退出后再调整分组', 'warn');
     return;
   }
   const ids = (Array.isArray(bookIds) ? bookIds : []).filter(Boolean);
   if (!ids.length) return;
-  if (!(S.shelfGroups || []).length) {
-    openShelfGroupsModal();
-    toast('请先新建一个分组', 'warn');
-    return;
-  }
+  showGroupCreator(true, false);
   L040.groupTargetIds = ids.slice();
+  L040.groupChanges.clear();
   const titleEl = document.getElementById('bookGroupsModalTitle');
-  if (titleEl) {
-    if (ids.length === 1) {
-      const b = S.shelf.find(x => x.id === ids[0]);
-      titleEl.textContent = `调整分组 · ${b ? b.name : ''}`;
-    } else {
-      titleEl.textContent = `批量调整分组（${ids.length} 本）`;
-    }
-  }
+  const target = ids.length === 1 ? S.shelf.find(b => b.id === ids[0])?.name : '';
+  titleEl.textContent = '调整分组 · ' + (target || ids.length + ' 本');
   renderBookGroupsCheckList();
   openModal('bookGroupsModal');
 }
 
+async function finishBookGroups() {
+  const modal = document.getElementById('bookGroupsModal');
+  const done = document.getElementById('bookGroupsDone');
+  if (done.disabled) return;
+  const changes = L040.groupChanges;
+  const ids = L040.groupTargetIds.slice();
+  let changed = false;
+  if (changes.size) {
+    done.disabled = true;
+    done.textContent = '保存中…';
+    modal.querySelector('.modal-card').inert = true;
+    try {
+      // The reader accepts one group per operation. Save additions first so a
+      // failed destination write never removes a book from its original group.
+      const edits = [...changes].sort((a,b) => Number(b[1]) - Number(a[1]));
+      for (const [index, [group, present]] of edits.entries()) {
+        if (edits.length > 1) done.textContent = `保存中 ${index + 1}/${edits.length}`;
+        if (shelfGroupsLocked()) throw new Error('请先退出开源阅读再调整分组');
+        const saved = await saveShelfEdit({action:'set_membership', group, present, ids});
+        if (!saved) return;
+        changed = true;
+        changes.delete(group);
+      }
+    } catch (e) {
+      toast(e.message || '调整分组失败', 'err');
+      renderBookGroupsCheckList();
+      return;
+    } finally {
+      modal.querySelector('.modal-card').inert = false;
+      done.disabled = false;
+      done.textContent = '完成';
+      if (changed) {
+        refreshStatus();
+        if (changes.size || !S.shelfMultiMode) renderShelf();
+      }
+    }
+  }
+  closeModal('bookGroupsModal');
+  if (S.shelfMultiMode) toggleShelfMultiMode(true);
+}
+
 function renderBookGroupsCheckList() {
   const box = document.getElementById('bookGroupsCheckList');
-  if (!box) return;
-  const targets = L040.groupTargetIds.map(id => S.shelf.find(b => b.id === id)).filter(Boolean);
-  const groups = S.shelfGroups || [];
-  if (!groups.length) {
-    box.innerHTML = '<div class="empty" style="padding:14px 8px">暂无分组</div>';
-    return;
-  }
-  box.innerHTML = groups.map(g => {
-    const inCount = targets.filter(b => Array.isArray(b.groupIds) && b.groupIds.includes(g.id)).length;
-    const allIn = targets.length > 0 && inCount === targets.length;
-    const partial = inCount > 0 && inCount < targets.length;
-    return `<label class="grp-check-row">
-      <input type="checkbox" ${allIn ? 'checked' : ''} onchange="toggleBookGroupMembership('${esc(g.id)}', this.checked)">
-      <span class="grp-check-name">${esc(g.name)}</span>
-      <span class="chip sm">${partial ? `${inCount}/${targets.length} 已在` : `${g.count || 0} 本`}</span>
+  const targets = new Set(L040.groupTargetIds);
+  const folders = shelfHomeItems(S.shelf).filter(item => item.group);
+  box.innerHTML = folders.map(folder => {
+    const inCount = Array.from(folder.members.keys()).filter(id => targets.has(id)).length;
+    const change = L040.groupChanges.get(folder.group.id);
+    const checked = change ?? (inCount === targets.size);
+    const partial = inCount > 0 && inCount < targets.size && change === undefined;
+    const total = folder.group.count ?? folder.members.size;
+    const projected = change === undefined ? total : total - inCount + (checked ? targets.size : 0);
+    return `<label class="grp-check-row" data-group-id="${esc(folder.group.id)}">
+      ${groupSummary(folder, partial ? inCount + '/' + targets.size + ' 已加入' : '', projected)}
+      <input type="checkbox" ${checked ? 'checked' : ''} ${partial ? 'data-partial' : ''}
+        data-in-count="${inCount}" data-total="${total}" onchange="toggleBookGroupMembership(this)">
     </label>`;
-  }).join('');
+  }).join('') || '<div class="empty">暂无分组</div>';
+  for (const input of box.querySelectorAll('[data-partial]')) input.indeterminate = true;
+  fillGroupPreviews(box);
+  syncGroupFooter();
 }
 
 async function moveBooksToGroup(gid) {
@@ -398,46 +844,54 @@ async function moveBooksToGroup(gid) {
   }
 }
 
-async function toggleBookGroupMembership(gid, present) {
-  if (!L040.groupTargetIds.length || isLegadoLocked()) return;
-  try {
-    await postShelfEdit({
-      action: 'set_membership',
-      group: gid,
-      present: !!present,
-      ids: L040.groupTargetIds,
-    });
-    renderBookGroupsCheckList();
-    toast(present ? '已加入分组' : '已移出分组', 'ok');
-  } catch (e) {
-    toast(e.message || '调整分组失败', 'err');
-    renderBookGroupsCheckList();
-  }
+function syncGroupFooter() {
+  document.getElementById('bookGroupsSecondary').textContent = L040.groupChanges.size ? '取消' : '分组管理';
 }
 
-async function removeBooksFromCurrentGroup(bookIds) {
+function toggleBookGroupMembership(input) {
+  const row = input.closest('.grp-check-row');
+  const id = row.dataset.groupId;
+  const count = Number(input.dataset.inCount);
+  const target = input.checked ? L040.groupTargetIds.length : 0;
+  if (count === target) L040.groupChanges.delete(id);
+  else L040.groupChanges.set(id, input.checked);
+  const group = S.shelfGroups.find(g => g.id === id);
+  row.querySelector('small').textContent = (Number(input.dataset.total) + target - count) + ' 本' + (group?.pinned ? ' · 置顶' : '');
+  syncGroupFooter();
+}
+
+async function removeBooksFromCurrentGroup(bookIds, batch = false) {
   const gid = S.shelfGroupId;
   const ids = (Array.isArray(bookIds) ? bookIds : []).filter(Boolean);
-  if (!gid || !ids.length || isLegadoLocked()) return;
+  if (!gid || !ids.length || shelfGroupsLocked()) return;
   const grp = (S.shelfGroups || []).find(g => g.id === gid);
+  const before = S.shelfBeforeMulti;
+  const button = document.getElementById('batchRemoveFromGroupBtn');
+  if (batch) button.disabled = true;
   try {
-    await postShelfEdit({
+    const saved = await saveShelfEdit({
       action: 'set_membership',
       group: gid,
       present: false,
       ids,
     });
-    if (typeof updateShelfBatchBar === 'function') updateShelfBatchBar();
+    if (!saved) return;
+    if (batch && S.shelfMultiMode && S.shelfBeforeMulti === before && S.shelfGroupId === gid) {
+      toggleShelfMultiMode(true);
+    } else renderShelf();
+    refreshStatus();
     toast(grp?.name ? `已移出当前分组「${grp.name}」` : '已移出当前分组', 'ok');
   } catch (e) {
     toast(e.message || '移出分组失败', 'err');
+  } finally {
+    if (batch && S.shelfMultiMode) updateShelfBatchBar();
   }
 }
 
 function batchRemoveFromCurrentGroup() {
   const ids = (S.shelfSelectedIds || []).slice();
   if (!ids.length) return;
-  removeBooksFromCurrentGroup(ids);
+  removeBooksFromCurrentGroup(ids, true);
 }
 
 async function resetShelfBookCover(bookId) {
@@ -452,6 +906,7 @@ async function resetShelfBookCover(bookId) {
     if (r.status === 401) { showAuthGate(); return; }
     const d = await r.json().catch(() => ({}));
     if (!r.ok || !d.ok) throw new Error(d.error || '恢复原封面失败');
+    bagThumbnails.delete(bookId);
     if (d.book) {
       const idx = S.shelf.findIndex(x => x.id === bookId);
       if (idx >= 0) S.shelf[idx] = d.book;
@@ -1193,8 +1648,8 @@ function toggleShelfBookMoreMenu(e, bookId) {
   }
 
   const finishLabel = b.finished ? '取消已读完' : '标记为已读完';
-  if (is070 && typeof getFilteredShelf === 'function') {
-    const ordered = getFilteredShelf();
+  if (is070 && typeof getShelfPageState === 'function') {
+    const ordered = getShelfPageState().list.filter(item => !item.group);
     const curIdx = ordered.findIndex(x => x.id === b.id);
     if (curIdx > 0) {
       const firstId = ordered[0]?.id || '';
@@ -1220,25 +1675,15 @@ function toggleShelfBookMoreMenu(e, bookId) {
       `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>${finishLabel}</span></span>` +
     `</button>`,
     `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();startBookRename()">` +
-      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书名与作者</span></span>` +
-    `</button>`,
-    `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();triggerShelfCoverUpload()">` +
-      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg><span>更换封面</span></span>` +
+      `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书籍与封面</span></span>` +
     `</button>`
   );
-  if (b.hasCover || !b.isLocal) {
-    parts.push(
-      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();resetShelfBookCover('${bid}')">` +
-        `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg><span>恢复原封面</span></span>` +
-      `</button>`
-    );
-  }
 
   const inCurrentGroup = !!(S.shelfGroupId && Array.isArray(b.groupIds) && b.groupIds.includes(S.shelfGroupId));
   parts.push(
     '<div class="popover-sep"></div>',
     ...(inCurrentGroup ? [
-      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();removeBooksFromCurrentGroup(['${bid}'])">` +
+      `<button type="button" class="popover-item" role="menuitem" ${shelfGroupsLocked() ? disAttr : ''} onclick="closeShelfBookMoreMenu();removeBooksFromCurrentGroup(['${bid}'])">` +
         `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><line x1="9" y1="14" x2="15" y2="14"/></svg><span>移出当前分组</span></span>` +
       `</button>`
     ] : []),
@@ -1256,15 +1701,16 @@ function toggleShelfBookMoreMenu(e, bookId) {
     parts.push(
       '<div class="popover-note">' +
         '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>' +
-        '<span>开源阅读运行中，编辑与移除已锁定</span>' +
+        '<span>开源阅读运行中，书籍编辑与删除已锁定</span>' +
       '</div>'
     );
   }
 
   menu.innerHTML = parts.join('');
+  menu.scrollTop = 0;
 
   const rect = anchor.getBoundingClientRect();
-  const menuW = 196;
+  const menuW = Math.min(232, window.innerWidth - 24);
   const left = Math.max(12, Math.min(window.innerWidth - menuW - 12, rect.right - menuW));
   menu.style.left = left + 'px';
   menu.style.right = 'auto';
@@ -1272,16 +1718,12 @@ function toggleShelfBookMoreMenu(e, bookId) {
   menu.style.maxHeight = Math.min(Math.floor(window.innerHeight * 0.68), 420) + 'px';
 
   const menuH = Math.max(menu.offsetHeight || 0, 140);
-  const spaceBelow = window.innerHeight - rect.bottom - 90;
-  if (spaceBelow < menuH && rect.top > menuH + 12) {
-    menu.style.top = 'auto';
-    menu.style.bottom = (window.innerHeight - rect.top + 6) + 'px';
-    menu.style.transformOrigin = 'bottom right';
-  } else {
-    menu.style.bottom = 'auto';
-    menu.style.top = (rect.bottom + 6) + 'px';
-    menu.style.transformOrigin = 'top right';
-  }
+  // The action row can be near the bottom edge, especially in landscape.
+  const above = rect.top > window.innerHeight - rect.bottom;
+  const preferred = above ? rect.top - menuH - 6 : rect.bottom + 6;
+  menu.style.top = Math.max(10, Math.min(preferred, window.innerHeight - menuH - 10)) + 'px';
+  menu.style.bottom = 'auto';
+  menu.style.transformOrigin = above ? 'bottom right' : 'top right';
 
   menu.classList.add('is-open');
   if (backdrop) backdrop.classList.add('is-open');

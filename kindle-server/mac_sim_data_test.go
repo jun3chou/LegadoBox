@@ -122,7 +122,7 @@ func (c simConfig) version(reader bool) string {
 			return ""
 		}
 		if c.ReaderUpdate == "latest" || c.ReaderUpdate == "installed" {
-			return "0.7.0"
+			return "0.7.1"
 		}
 		return "0.6.1"
 	}
@@ -144,7 +144,7 @@ func simNextBox() string {
 func (c simConfig) release(reader bool) SelfUpdateCheckResult {
 	which, version, name := c.BoxUpdate, simNextBox(), "LegadoBox"
 	if reader {
-		which, version, name = c.ReaderUpdate, "0.7.0", "开源阅读"
+		which, version, name = c.ReaderUpdate, "0.7.1", "开源阅读"
 	}
 	if which == "latest" && !reader {
 		version = AppVersion

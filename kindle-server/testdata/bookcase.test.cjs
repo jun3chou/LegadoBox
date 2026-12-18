@@ -588,17 +588,46 @@ test('单本书补空层且不滚动，减少动效时扉页和预览逐层返�
   assert.equal(await p.locator('#shelfSearch').inputValue(),'荔枝');
 });
 
-test('浏览器原生全屏、Esc 和被拒绝时的网页全屏均可正常进退',async t=>{
+test('书柜默认铺满网页，手动全屏、缩小或浏览器退出全屏均保留当前柜位',async t=>{
+  const {p}=await box(t);
+  const toggle=p.locator('#bookcaseFullscreenBtn');
+  const native=()=>p.evaluate(()=>document.fullscreenElement===document.documentElement);
+  assert.equal(await native(),false);
+  assert.equal(await toggle.innerText(),'全屏');
+  await p.locator('#bcNext').tap();
+  const count=await p.locator('#bcCount').innerText();
+  assert.match(count,/^2 /);
+  for (const exit of ['button','browser','Escape']) {
+    await toggle.tap();
+    await p.locator('#bookcaseFullscreenBtn[aria-label="退出全屏"]').waitFor();
+    assert.ok(await native());
+    if (exit==='button') await toggle.tap();
+    if (exit==='browser') await p.evaluate(()=>document.exitFullscreen());
+    if (exit==='Escape') await p.keyboard.press('Escape');
+    await p.locator('#bookcaseFullscreenBtn[aria-label="进入全屏"]').waitFor();
+    assert.equal(await native(),false);
+    assert.equal(await p.locator('#bcCount').innerText(),count);
+    assert.ok(await p.evaluate(()=>history.state?.bookcase));
+  }
+  await toggle.tap();
+  await p.locator('#bookcaseFullscreenBtn.is-fullscreen').waitFor();
+  await p.locator('#bookcaseExitBtn').tap();
+  await p.locator('#bookcaseOpenBtn').waitFor();
+  await p.waitForFunction(()=>!history.state?.bookcase);
+  assert.equal(await native(),false);
+  await p.goForward();
+  await toggle.waitFor();
+  assert.equal(await native(),false);
+});
+
+test('浏览器拒绝全屏时仍可使用网页书柜，Esc 返回书架，加载失败恢复网格',async t=>{
   const {p}=await box(t,{mode:'grid'});
   const enter=p.locator('#bookcaseOpenBtn');
-  await enter.tap();
-  await p.waitForFunction(()=>document.fullscreenElement===document.documentElement);
-  await p.evaluate(()=>document.exitFullscreen());
-  await enter.waitFor();
-  await p.waitForFunction(()=>!history.state?.bookcase);
   await p.evaluate(()=>document.documentElement.requestFullscreen=()=>Promise.reject(new Error('denied')));
   await enter.tap();
   await p.locator(spine('b0')).waitFor();
+  await p.locator('#bookcaseFullscreenBtn').tap();
+  await p.getByText('浏览器未允许全屏').waitFor();
   assert.equal(await p.evaluate(()=>!!document.fullscreenElement),false);
   await p.keyboard.press('Escape');
   await enter.waitFor();
