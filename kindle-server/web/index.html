@@ -2066,7 +2066,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop shelf-sheet" id="shelfGroupsModal" onclick="if(event.target===this)closeModal('shelfGroupsModal')">
   <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="shelfGroupsModalTitle">
     <header>
-      <h3 class="modal-title" id="shelfGroupsModalTitle">分组管理</h3>
+      <h3 class="modal-title" id="shelfGroupsModalTitle" aria-live="polite">分组管理</h3>
+      <button type="button" class="grp-mode" id="grpAll" hidden onclick="selectAllGroups()">全选</button>
+      <button type="button" class="grp-mode" id="grpSelect" onclick="setGroupSelection(!L040.groupSelection)">多选</button>
       <button class="mini-btn" type="button" title="关闭" onclick="closeModal('shelfGroupsModal')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
     </header>
     <button type="button" class="grp-add" aria-expanded="false" onclick="showGroupCreator(false,true)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>新建分组</button>
@@ -2076,6 +2078,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="btn btn-xs" id="createGroupBtn" type="button" onclick="createShelfGroup(false)">新建</button>
     </div>
     <div class="grp-list" id="shelfGroupsManageList"></div>
+    <div id="grpBatch" role="toolbar" aria-label="批量管理分组" inert>
+      <div>
+        <button type="button" id="grpPin" onclick="pinSelectedGroups(true)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5M6 3h12v3l-2 2v4l3 3v2H5v-2l3-3V8L6 6Z"/></svg>置顶</button>
+        <button type="button" id="grpUnpin" onclick="pinSelectedGroups(false)"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5M9 3h9v3l-2 2v4l3 3M8 8v4l-3 3v2h12M3 3l18 18"/></svg>取消置顶</button>
+        <button type="button" id="grpRemove" onclick="deleteShelfGroup()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>删除</button>
+      </div>
+    </div>
   </section>
 </div>
 

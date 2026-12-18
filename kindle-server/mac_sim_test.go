@@ -452,6 +452,8 @@ func (s *macSim) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "task": nil})
 	case "GET /api/sources", "GET /api/search/sources":
 		writeJSON(w, 200, map[string]any{"ok": true, "items": []any{}, "sources": []any{}})
+	case "POST /api/shelf/edit":
+		s.editShelfGroups(w, r)
 	case "GET /api/settings/security":
 		writeJSON(w, 200, map[string]any{"ok": true, "requirePin": true, "trustedClients": []any{}})
 	// Never forward arbitrary routes. Device controls, actual downloads, LAN

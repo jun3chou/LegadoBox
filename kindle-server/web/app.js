@@ -979,6 +979,7 @@ function openModal(id) {
   requestAnimationFrame(() => { if (_openModals.has(id)) el.classList.add('is-open'); });
 }
 function closeModal(id) {
+  if (id === 'shelfGroupsModal' && L040.groupBusy) return;
   if (id === 'bookGroupsModal' && document.getElementById('bookGroupsDone').disabled) return;
   const el = document.getElementById(id);
   _openModals.delete(id);
@@ -1151,7 +1152,7 @@ function isLegadoLocked() {
   return !!(S.status && S.status.legadoRunning);
 }
 // Keep book edits locked. Only the version with verified shelf locking can
-// update group membership, names and pins while the reader is open.
+// manage groups and pins while the reader is open.
 function shelfGroupsLocked(running = isLegadoLocked()) {
   return running && S.status?.legadoVersion !== '0.7.1';
 }
@@ -3919,7 +3920,8 @@ window.addEventListener('keydown', e => {
     if (sheet?.classList.contains('shelf-sheet')) {
       e.preventDefault();
       e.stopPropagation();
-      if (top === 'shelfGroupsModal' && L040.groupEditingId) cancelRenameShelfGroup();
+      if (top === 'shelfGroupsModal' && L040.groupSelection) setGroupSelection(false);
+      else if (top === 'shelfGroupsModal' && L040.groupEditingId) cancelRenameShelfGroup();
       else if (sheet.querySelector('.grp-create-row:not([hidden])')) showGroupCreator(top === 'bookGroupsModal', false);
       else closeModal(top);
       return;

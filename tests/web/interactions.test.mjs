@@ -558,7 +558,7 @@ for (const running of [false, true]) test((running ? '阅读中 ' : '') + '长�
 });
 
 
-test('运行中只对已验证版本开放分组和置顶，保留进度和删除限制', async t => {
+test('运行中只对已验证版本开放分组和置顶，保留进度和删除书籍限制', async t => {
   const {page, tab, state} = await openBox(t);
   state.status = {legadoVersion:'0.7.1', legadoRunning:true};
   await tab(1);
@@ -577,9 +577,12 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   await tap('#shelfHeadMoreBtn');
   await tap('#shelfMoreGroupsItem');
   await tap('#shelfGroupsManageList .grp-summary');
+  assert.equal(await page.locator('.grp-actions .grp-delete.is-locked').count(), 0);
+  await apply({legadoVersion:'0.7.0'});
   await tap('.grp-actions .grp-delete.is-locked');
   await page.getByText('请先退出开源阅读，再删除分组').waitFor();
   assert.ok(await page.locator('#confirmModal').isHidden());
+  await apply(state.status);
   assert.ok(await page.getByRole('button',{name:'置顶',exact:true}).isEnabled());
   await page.keyboard.press('Escape');
   await page.locator('#shelfGrid [data-book-id]').first().tap();
@@ -832,6 +835,91 @@ test('调整分组暂存勾选，先加后移，失败仅重试剩余项，删�
   await row.waitFor({state:'detached'});
   assert.deepEqual(edits[3],['delete','b']);
   assert.equal(await page.locator('#shelfGrid [data-book-id="book"]').count(),1);
+});
+
+test('阅读中长按分组、多选置顶与删除，冲突停止并保留剩余选择', async t => {
+  const {page,tab,state} = await openBox(t);
+  state.status = {legadoVersion:'0.7.1',legadoRunning:true};
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const items = [{id:'x',name:'甲',groupIds:['a','b']},{id:'y',name:'乙',groupIds:['b','c']}];
+  const groups = ['a','b','c'].map(id => ({id,name:'组'+id,count:id==='b'?2:1,pinned:id==='a'}));
+  const requests = [];
+  let conflict = true;
+  await page.route('**/api/shelf', route => route.fulfill({json:{ok:true,items,groups,supports040:true}}));
+  await page.route('**/api/shelf/edit', async route => {
+    const e = route.request().postDataJSON();
+    requests.push(e);
+    const g = groups.find(g => g.id === e.group);
+    if (e.action === 'delete') {
+      if (conflict && g.id === 'b') {
+        conflict = false;
+        g.name = '新名称';
+        return route.fulfill({status:409,json:{code:'group_changed',error:'分组已变化，请重新确认'}});
+      }
+      groups.splice(groups.indexOf(g),1);
+      items.forEach(b => { b.groupIds = b.groupIds.filter(id => id !== g.id); });
+    } else g.pinned = e.pinned;
+    await route.fulfill({json:e.deferRefresh ? {ok:true} : {ok:true,items,groups}});
+  });
+  await page.evaluate(({items,groups,status}) => {
+    Object.assign(S.status,status);
+    Object.assign(S,{shelf:items,shelfGroups:groups,shelfSupports040:true});
+    renderShelf();
+    openShelfGroupsModal();
+  }, {items,groups,status:state.status});
+  const tap = s => page.locator(s).tap();
+  const row = id => page.locator('#shelfGroupsManageList [data-group-id="'+id+'"] .grp-summary');
+  const settle = () => page.waitForFunction(() => !L040.groupBusy);
+  assert.ok(await page.locator('#grpAll').isHidden());
+  await row('b').hover();
+  const bounds = await row('b').boundingBox();
+  const input = await page.context().newCDPSession(page);
+  await input.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:bounds.x+50,y:bounds.y+30}]});
+  await page.locator('#shelfGroupsModal.is-picking').waitFor();
+  await page.locator('#grpBatch').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  await input.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  assert.equal(await page.locator('.grp-summary[aria-pressed=true]').count(),1);
+  assert.equal(await row('b').getAttribute('aria-pressed'),'true');
+  await tap('#grpAll');
+  assert.equal(await page.locator('#grpAll').innerText(),'取消全选');
+  await tap('#grpAll');
+  assert.ok(await page.locator('#grpRemove').isDisabled());
+  await tap('#grpSelect');
+  await tap('#grpSelect');
+  await tap('#grpAll');
+  assert.equal(requests.length,0);
+  await tap('#grpPin');
+  await settle();
+  assert.deepEqual(requests.map(e => [e.group,!!e.deferRefresh]),[['b',true],['c',false]]);
+  assert.equal(await page.locator('#grpSelect').innerText(),'多选');
+  await tap('#grpSelect');
+  await tap('#grpAll');
+  await tap('#grpUnpin');
+  await settle();
+  assert.equal(groups.some(g => g.pinned),false);
+  requests.length = 0;
+  await tap('#grpSelect');
+  await tap('#grpAll');
+  await tap('#grpRemove');
+  assert.match(await page.locator('#confirmDesc').innerText(),/3 个分组.*2 本书/);
+  assert.equal(requests.length,0);
+  await tap('#confirmOkBtn');
+  await settle();
+  assert.deepEqual(requests.map(e => e.group),['a','b']);
+  assert.equal(requests[1].expectedName,'组b');
+  assert.deepEqual(requests[1].expectedMembers,['x','y']);
+  assert.equal(await page.locator('#shelfGroupsModalTitle').innerText(),'已选 2 个');
+  assert.match(await row('b').innerText(),/新名称/);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await tap('#grpRemove');
+  await tap('#confirmOkBtn');
+  await settle();
+  assert.deepEqual(requests.map(e => e.group),['a','b','b','c']);
+  assert.equal(requests[2].expectedName,'新名称');
+  assert.equal(await page.locator('#shelfGroupsManageList .empty').innerText(),'暂无分组');
+  assert.ok(await page.locator('#grpSelect').isHidden());
+  assert.equal(await page.locator('#shelfGrid > [data-book-id]').count(),2);
 });
 
 test('多选跨页保留选择、分组半选、新建并加入与安全移除', async t => {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -965,7 +966,7 @@ type liveShelfEditKey struct{}
 
 func liveGroupAction(action string) bool {
 	switch action {
-	case "create", "rename", "set_membership", "set_pinned", "set_group_pinned":
+	case "create", "rename", "delete", "set_membership", "set_pinned", "set_group_pinned":
 		return true
 	}
 	return false
@@ -992,6 +993,45 @@ func checkLiveShelfWorker(ctx context.Context, root string, req any) error {
 	return nil
 }
 
+// Compare the confirmation against the current group, including replacements
+// with the same count. A missing snapshot is not an empty group.
+func groupDeleteMatches(expectedName string, expectedMembers []string, name string, members []string) bool {
+	if name == "" || name != expectedName || expectedMembers == nil || len(members) != len(expectedMembers) {
+		return false
+	}
+	remaining := make(map[string]bool, len(members))
+	for _, id := range members {
+		remaining[id] = true
+	}
+	for _, id := range expectedMembers {
+		if !remaining[id] {
+			return false
+		}
+		delete(remaining, id)
+	}
+	return true
+}
+
+func currentGroupMatches(root, id, name string, expected []string) bool {
+	groups, membership, _ := readShelfGroupsDisk(root, nil)
+	for _, g := range groups {
+		if g.ID == id {
+			var members []string
+			for book, ids := range membership {
+				if slices.Contains(ids, id) {
+					members = append(members, book)
+				}
+			}
+			return groupDeleteMatches(name, expected, g.Name, members)
+		}
+	}
+	return false
+}
+
+func groupChanged(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "group_changed", "error": "分组已变化，请重新确认"})
+}
+
 func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
@@ -1000,15 +1040,17 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	a.touchActivity()
 
 	var req struct {
-		Action       string   `json:"action"`
-		ExpectedName string   `json:"expectedName"`
-		Name         string   `json:"name"`
-		Group        string   `json:"group"`
-		Present      bool     `json:"present"`
-		Pinned       bool     `json:"pinned"`
-		ID           string   `json:"id"`
-		Before       string   `json:"before"`
-		IDs          []string `json:"ids"`
+		Action          string   `json:"action"`
+		ExpectedName    string   `json:"expectedName"`
+		ExpectedMembers []string `json:"expectedMembers"`
+		DeferRefresh    bool     `json:"deferRefresh"`
+		Name            string   `json:"name"`
+		Group           string   `json:"group"`
+		Present         bool     `json:"present"`
+		Pinned          bool     `json:"pinned"`
+		ID              string   `json:"id"`
+		Before          string   `json:"before"`
+		IDs             []string `json:"ids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -1072,6 +1114,12 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		group := strings.TrimSpace(req.Group)
 		if group == "" {
 			writeJSONError(w, http.StatusBadRequest, "缺少分组 ID")
+			return
+		}
+		// Hold the Box operation lock across validation and the worker call.
+		// The reader uses its own lock and has no conditional delete API.
+		if !currentGroupMatches(a.root, group, req.ExpectedName, req.ExpectedMembers) {
+			groupChanged(w)
 			return
 		}
 		editPayload["group"] = group
@@ -1152,6 +1200,12 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.invalidateStatusCache()
+	// Intermediate group edits only need an acknowledgement. Avoid rebuilding
+	// the entire shelf (and launching shelf_view) for every selected group.
+	if req.DeferRefresh && (action == "delete" || action == "set_group_pinned") {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
 	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,

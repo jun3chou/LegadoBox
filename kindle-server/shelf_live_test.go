@@ -104,6 +104,9 @@ func TestLiveShelfGroups(t *testing.T) {
 		}
 		edit := req["edit"].(map[string]any)
 		action := edit["action"].(string)
+		if action == "delete" && (edit["group"] != "g" || len(edit) != 2) {
+			t.Fatalf("unsafe delete payload: %v", edit)
+		}
 		if action == "set_membership" || action == "set_pinned" {
 			refs := edit["books"].([]map[string]string)
 			if len(refs) != 1 || refs[0]["binding"] != "binding" {
@@ -137,6 +140,12 @@ func TestLiveShelfGroups(t *testing.T) {
 	post(`{"action":"set_pinned","ids":["b"],"pinned":true}`, "view,set_pinned")
 	post(`{"action":"set_membership","ids":["b"],"group":"g","present":true}`, "view,set_membership")
 	post(`{"action":"set_membership","ids":["b"],"group":"g","present":false}`, "view,set_membership")
+	remove := `{"action":"delete","group":"g","expectedName":"Trip","expectedMembers":["b"],"deferRefresh":true}`
+	post(strings.Replace(remove, "Trip", "Old", 1), "")
+	post(strings.Replace(remove, `["b"]`, `["other"]`, 1), "")
+	post(strings.Replace(remove, `["b"]`, `[]`, 1), "")
+	post(strings.Replace(remove, `"g"`, `"other"`, 1), "")
+	post(remove, "delete")
 	for _, act := range []string{"delete", "remove", "move_to_group", "move_before", "unknown"} {
 		post(`{"action":"`+act+`","group":"g","ids":["b"]}`, "")
 	}
@@ -154,9 +163,11 @@ func TestLiveShelfGroups(t *testing.T) {
 		t.Fatal("worker view allowed outside an edit")
 	}
 	busy = true
+	post(remove, "")
 	post(create, "")
 	busy = false
 	available = 32 << 20
+	post(remove, "")
 	post(create, "")
 	known = false
 	available = 80 << 20
@@ -164,6 +175,7 @@ func TestLiveShelfGroups(t *testing.T) {
 	known = true
 	for _, v := range []string{"", "0.7.0", "0.7.2"} {
 		write(version, v)
+		post(remove, "")
 		post(create, "")
 	}
 }
