@@ -1147,6 +1147,11 @@ function restoreAccState(id, defaultOpen) {
 function isLegadoLocked() {
   return !!(S.status && S.status.legadoRunning);
 }
+// Keep book edits locked. Only the version with verified shelf locking can
+// update group membership, names and pins while the reader is open.
+function shelfGroupsLocked(running = isLegadoLocked()) {
+  return running && S.status?.legadoVersion !== '0.7.1';
+}
 function isLegadoInstalled() {
   return !!(S.status && String(S.status.legadoVersion || '').trim());
 }
@@ -1213,8 +1218,8 @@ function syncRunningLockUI(running) {
   const mezz = document.getElementById('shelfMezz');
   if (mezz) {
     mezz.querySelectorAll('[data-lock-title]').forEach(btn => {
-      btn.disabled = running;
-      btn.title = running ? '开源阅读运行中，已锁定' : btn.dataset.lockTitle;
+      btn.disabled = btn.hasAttribute('data-shelf-group') ? shelfGroupsLocked(running) : running;
+      btn.title = btn.disabled ? '开源阅读运行中，已锁定' : btn.dataset.lockTitle;
     });
     const saveBtn = mezz.querySelector('#renameSaveBtn');
     if (saveBtn) {
@@ -4189,7 +4194,8 @@ function updateShelfBatchBar() {
   const locked = isLegadoLocked();
   for (const button of document.querySelectorAll('#shelfBatchActions button, #shelfBatchMoreMenu button[id]')) {
     const readOnly = ['batchExportToggle','batchExportBooksBtn','batchExportNotesBtn','batchMoreBtn'].includes(button.id);
-    button.disabled = !count || (locked && !readOnly);
+    const groupAction = ['batchGroupBooksBtn','batchPinToggleBtn','batchFolderPinBtn','batchUnpinBooksMenuBtn','batchRemoveFromGroupBtn'].includes(button.id);
+    button.disabled = !count || (!readOnly && (groupAction ? shelfGroupsLocked() : locked));
   }
   const pinText = !count || unpinned ? '置顶' : '取消置顶';
   byId('batchPinToggleBtn').hidden = inGroup;
@@ -4206,7 +4212,7 @@ function updateShelfBatchBar() {
 }
 
 function batchToggleShelfPinned() {
-  if (!S.shelfSelectedIds.length || isLegadoLocked()) return;
+  if (!S.shelfSelectedIds.length || shelfGroupsLocked()) return;
   const selSet = new Set(S.shelfSelectedIds);
   const hasUnpinned = S.shelf.some(b => selSet.has(b.id) && !b.pinned);
   batchSetShelfPinned(hasUnpinned);
@@ -4401,11 +4407,11 @@ bagPalette.onclick = event => {
   }
 };
 function editFolderName() {
-  if (isLegadoLocked()) return toast('请先退出开源阅读再重命名', 'warn');
+  if (shelfGroupsLocked()) return toast('请先退出开源阅读再重命名', 'warn');
   setBagPalette(false);
   folderName.hidden = true;
   folderInput.hidden = false;
-  folderInput.value = folderName.textContent;
+  folderInput.value = folderInput.defaultValue = folderName.textContent;
   folderInput.focus({preventScroll:true});
   folderInput.select();
 }
@@ -4423,11 +4429,11 @@ folderInput.onblur = async () => {
   folderInput.hidden = true;
   const group = S.shelfGroupId;
   const name = folderInput.value.trim();
-  if (!group || !name || name === folderName.textContent || isLegadoLocked()) return;
+  if (!group || !name || name === folderInput.defaultValue || shelfGroupsLocked()) return;
   if (S.shelfGroups.some(g => g.id !== group && g.name === name)) return toast('分组名称已存在', 'warn');
   folderName.disabled = true;
   try {
-    const data = await requestShelfEdit({action:'rename',group,name});
+    const data = await requestShelfEdit({action:'rename',group,name}, folderInput.defaultValue);
     if (!data) return;
     // Renaming must not rebuild the grid under a tap or reset the book selection.
     const current = S.shelfGroups.find(g => g.id === group);
@@ -4531,7 +4537,7 @@ const shelfDrag = (() => {
   let drag, saving = false, suppressClick = false;
 
   function allowed(card) {
-    return !saving && !S.shelfMultiMode && !S.shelfLoading && !isLegadoLocked() &&
+    return !saving && !S.shelfMultiMode && !S.shelfLoading && !shelfGroupsLocked() &&
       S.online && S.authenticated && !S.pullRefreshing && !useBookcaseView() &&
       (S.shelfSupports040 || S.shelfGroups.length || isLegadoVersion040Plus()) &&
       card.isConnected && card.parentElement === activeShelfGrid() &&
@@ -4929,8 +4935,8 @@ function buildShelfMezzHtml(b) {
   if (groups.length) meta.push(groups.join('、'));
   const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看划线与笔记" onclick="toggleShelfAnnotations(S.shelfSelectedId)"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg><span>笔记${b.annotationsCount ? ' ' + b.annotationsCount : ''}</span></button>`;
   const pinBtnTitle = b.pinned ? '取消置顶' : '置顶书籍';
-  const pinBtnHtml = `<button class="mezz-ic-btn${b.pinned ? ' is-on' : ''}" data-lock-title="${pinBtnTitle}" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : `title="${pinBtnTitle}"`} onclick="toggleBookPinned(S.shelfSelectedId, ${!b.pinned})"><svg class="ic" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>${b.pinned ? '取消置顶' : '置顶'}</span></button>`;
-  const grpBtnHtml = `<button class="mezz-ic-btn" data-lock-title="调整分组" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="调整分组"'} onclick="openBookGroupsModal([S.shelfSelectedId])"><svg class="ic" viewBox="0 0 24 24"><use href="#shelfGroupIcon"/></svg><span>分组</span></button>`;
+  const pinBtnHtml = `<button class="mezz-ic-btn${b.pinned ? ' is-on' : ''}" data-shelf-group data-lock-title="${pinBtnTitle}" ${shelfGroupsLocked() ? 'disabled title="开源阅读运行中，已锁定"' : `title="${pinBtnTitle}"`} onclick="toggleBookPinned(S.shelfSelectedId, ${!b.pinned})"><svg class="ic" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg><span>${b.pinned ? '取消置顶' : '置顶'}</span></button>`;
+  const grpBtnHtml = `<button class="mezz-ic-btn" data-shelf-group data-lock-title="调整分组" ${shelfGroupsLocked() ? 'disabled title="开源阅读运行中，已锁定"' : 'title="调整分组"'} onclick="openBookGroupsModal([S.shelfSelectedId])"><svg class="ic" viewBox="0 0 24 24"><use href="#shelfGroupIcon"/></svg><span>分组</span></button>`;
   const moreBtnHtml = `<button type="button" class="mezz-ic-btn" id="shelfMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfBookMoreMenu(event, S.shelfSelectedId)"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg><span>更多</span></button>`;
 
   return `<div class="detail-summary">

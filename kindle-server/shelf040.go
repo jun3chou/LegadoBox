@@ -959,6 +959,39 @@ func resolveWorkerBookRefs(ctx context.Context, root string, ids []string) ([]ma
 	return refs, nil
 }
 
+// Only this handler may grant live worker access. Other operations also use
+// shelf_edit (including book removal) and must stay locked while reading.
+type liveShelfEditKey struct{}
+
+func liveGroupAction(action string) bool {
+	switch action {
+	case "create", "rename", "set_membership", "set_pinned", "set_group_pinned":
+		return true
+	}
+	return false
+}
+
+// The 0.7.1 worker exclusively locks kindle-shelf.lock before reloading
+// groups. Its own lock and binding validation are authoritative, not this
+// preflight. Never take that lock across a worker call.
+func checkLiveShelfWorker(ctx context.Context, root string, req any) error {
+	action, _ := ctx.Value(liveShelfEditKey{}).(string)
+	payload, _ := req.(map[string]any)
+	edit, _ := payload["edit"].(map[string]any)
+	view := payload["op"] == "shelf_view" && (action == "set_membership" || action == "set_pinned")
+	if !liveGroupAction(action) || (!view && (payload["op"] != "shelf_edit" || edit["action"] != action)) ||
+		ReadLegadoVersion(root) != "0.7.1" {
+		return &workerOpError{Status: http.StatusConflict, Code: "legado_running", Msg: "请先退出开源阅读后再使用该功能"}
+	}
+	if avail, ok := liveMemAvailableBytesFn(); !ok || avail < minLiveImportMemAvailBytes {
+		return &workerOpError{Status: http.StatusConflict, Code: "low_memory", Msg: "Kindle 可用内存不足或无法确认，请稍后再试"}
+	}
+	if busy, detail := liveLegadoImportBusyFn(root); busy {
+		return &workerOpError{Status: http.StatusConflict, Code: "legado_import_busy", Msg: detail + "，请稍后再试"}
+	}
+	return nil
+}
+
 func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
@@ -967,14 +1000,15 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	a.touchActivity()
 
 	var req struct {
-		Action  string   `json:"action"`
-		Name    string   `json:"name"`
-		Group   string   `json:"group"`
-		Present bool     `json:"present"`
-		Pinned  bool     `json:"pinned"`
-		ID      string   `json:"id"`
-		Before  string   `json:"before"`
-		IDs     []string `json:"ids"`
+		Action       string   `json:"action"`
+		ExpectedName string   `json:"expectedName"`
+		Name         string   `json:"name"`
+		Group        string   `json:"group"`
+		Present      bool     `json:"present"`
+		Pinned       bool     `json:"pinned"`
+		ID           string   `json:"id"`
+		Before       string   `json:"before"`
+		IDs          []string `json:"ids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -985,19 +1019,36 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "缺少操作类型 action")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再管理书架分组或置顶",
-		})
-		return
-	}
 	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
 	defer a.opMu.Unlock()
+
+	ctx := r.Context()
+	if isLegadoRunningFn() {
+		if !liveGroupAction(action) || ReadLegadoVersion(a.root) != "0.7.1" {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "legado_running", "error": "请先退出开源阅读后再进行此操作"})
+			return
+		}
+		// A second editor may have changed the name since the input opened.
+		// Do not silently apply a stale rename to the newly named group.
+		if action == "rename" {
+			groups, _, _ := readShelfGroupsDisk(a.root, nil)
+			current := ""
+			for _, group := range groups {
+				if group.ID == strings.TrimSpace(req.Group) {
+					current = group.Name
+					break
+				}
+			}
+			if current == "" || current != req.ExpectedName {
+				writeJSONError(w, http.StatusConflict, "分组已变化，请刷新书架后重试")
+				return
+			}
+		}
+		ctx = context.WithValue(ctx, liveShelfEditKey{}, action)
+	}
 
 	editPayload := map[string]any{"action": action}
 	switch action {
@@ -1030,7 +1081,7 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "缺少分组或书籍列表")
 			return
 		}
-		refs, err := resolveWorkerBookRefs(r.Context(), a.root, req.IDs)
+		refs, err := resolveWorkerBookRefs(ctx, a.root, req.IDs)
 		if err != nil {
 			writeWorkerOpError(w, err)
 			return
@@ -1043,7 +1094,7 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "请选择要置顶或取消置顶的书籍")
 			return
 		}
-		refs, err := resolveWorkerBookRefs(r.Context(), a.root, req.IDs)
+		refs, err := resolveWorkerBookRefs(ctx, a.root, req.IDs)
 		if err != nil {
 			writeWorkerOpError(w, err)
 			return
@@ -1063,7 +1114,7 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "缺少书籍列表")
 			return
 		}
-		refs, err := resolveWorkerBookRefs(r.Context(), a.root, req.IDs)
+		refs, err := resolveWorkerBookRefs(ctx, a.root, req.IDs)
 		if err != nil {
 			writeWorkerOpError(w, err)
 			return
@@ -1092,7 +1143,7 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+	if _, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 		"op":   "shelf_edit",
 		"edit": editPayload,
 	}, 20*time.Second); err != nil {

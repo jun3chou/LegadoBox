@@ -383,8 +383,12 @@ test('详情开合时封面留在原位，快速改选与减少动态效果不�
   assert.equal(await page.locator('.shelf-item .book-cover:visible').count(), 2);
 });
 
-test('长按叠书建组、拖入与移出只改目标组，滚动和取消不写入', async t => {
-  const {page, tab} = await openBox(t);
+for (const running of [false, true]) test((running ? '阅读中 ' : '') + '长按叠书建组、拖入与移出只改目标组，滚动和取消不写入', async t => {
+  const {page, tab, state} = await openBox(t);
+  if (running) {
+    state.status = {legadoVersion:'0.7.1', legadoRunning:true};
+    await page.evaluate(st => Object.assign(S.status,st), state.status);
+  }
   await tab(1);
   await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
   const edits = [];
@@ -477,7 +481,7 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
   assert.equal(edits.length, 3);
   await close();
   assert.equal(await folder.locator('.folder-pocket').getAttribute('data-bag'), 'mint');
-  assert.deepEqual(edits[2], {action:'rename',group:'g',name:'旅行'});
+  assert.deepEqual(edits[2], {action:'rename',group:'g',name:'旅行',...(running ? {expectedName:'新建分组'} : {})});
   await hold(cards.first());
   await release(await center(folder));
   assert.equal(await cards.count(),9);
@@ -502,7 +506,7 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
   await name.fill('旅行笔记');
   await name.press('Enter');
   await page.locator('#shelfFolderName', {hasText:'旅行笔记'}).waitFor();
-  assert.deepEqual(edits[5], {action:'rename',group:'g',name:'旅行笔记'});
+  assert.deepEqual(edits[5], {action:'rename',group:'g',name:'旅行笔记',...(running ? {expectedName:'旅行'} : {})});
   const member = page.locator('#shelfFolderGrid [data-book-id="b2"]');
   await member.waitFor();
   await hold(member);
@@ -514,6 +518,52 @@ test('长按叠书建组、拖入与移出只改目标组，滚动和取消不�
   await cards.first().tap();
   await page.locator('#shelfDetail.is-open').waitFor();
   assert.equal(edits.length,7);
+});
+
+
+test('运行中只对已验证版本开放分组和置顶，保留进度和删除限制', async t => {
+  const {page, tab, state} = await openBox(t);
+  state.status = {legadoVersion:'0.7.1', legadoRunning:true};
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const apply = st => page.evaluate(status => {
+    Object.assign(S.status,status);
+    syncRunningLockUI(S.status.legadoRunning);
+  }, st);
+  await apply(state.status);
+  const tap = selector => page.locator(selector).tap();
+  await page.evaluate(() => {
+    S.shelfGroups = [{id:'g',name:'旅行'}];
+    S.shelfSupports040 = true;
+    renderShelf();
+  });
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreGroupsItem');
+  await tap('#shelfGroupsManageList .grp-summary');
+  assert.ok(await page.locator('.grp-actions .grp-delete').isDisabled());
+  assert.ok(await page.getByRole('button',{name:'置顶',exact:true}).isEnabled());
+  await page.keyboard.press('Escape');
+  await page.locator('#shelfGrid [data-book-id]').first().tap();
+  const controls = page.locator('#shelfDetail [data-shelf-group]:enabled');
+  assert.equal(await controls.count(),2);
+  await apply({legadoVersion:'0.7.0'});
+  assert.equal(await controls.count(),0);
+  assert.ok(await page.locator('#shelfMoreGroupsItem').isDisabled());
+  await apply(state.status);
+  assert.equal(await controls.count(),2);
+  await page.keyboard.press('Escape');
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreMultiItem');
+  await page.locator('#shelfGrid [data-book-id]').first().tap();
+  assert.ok(await page.locator('#batchPinToggleBtn').isEnabled());
+  assert.ok(await page.locator('#batchGroupBooksBtn').isEnabled());
+  assert.ok(await page.locator('#batchFinishToggleBtn').isDisabled());
+  assert.ok(await page.locator('#batchDeleteBooksBtn').isDisabled());
+  await apply({legadoVersion:'0.7.0'});
+  assert.ok(await page.locator('#batchPinToggleBtn').isDisabled());
+  assert.ok(await page.locator('#batchGroupBooksBtn').isDisabled());
+  await apply({legadoRunning:false});
+  assert.ok(await page.locator('#batchFinishToggleBtn').isEnabled());
 });
 
 test('书架菜单按书籍类型显示，批量导出原地展开并保留两种下载', async t => {

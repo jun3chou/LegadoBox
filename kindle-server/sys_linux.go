@@ -854,7 +854,7 @@ func fbHashRegion(rx, ry, rw, rh, rowStep int, fullScreen bool) (uint64, bool) {
 	}
 
 	xByteStart := ((int(vinfo.Xoffset) + x0) * bpp) / 8
-	xByteEnd := ((int(vinfo.Xoffset) + x1)*bpp + 7) / 8
+	xByteEnd := ((int(vinfo.Xoffset)+x1)*bpp + 7) / 8
 	rowBytes := xByteEnd - xByteStart
 	if xByteStart < 0 || rowBytes <= 0 || xByteEnd > stride {
 		return 0, false
@@ -1390,10 +1390,12 @@ func platformRunWorkerOp(ctx context.Context, root string, req any, timeout time
 			}
 		}
 	} else if isLegadoRunningFn() {
-		return nil, nil, &workerOpError{
-			Status: http.StatusConflict,
-			Code:   "legado_running",
-			Msg:    "开源阅读运行中，请先退出开源阅读后再使用该功能",
+		if err := checkLiveShelfWorker(ctx, root, req); err != nil {
+			return nil, nil, err
+		}
+		stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+		if isFlockHeld(filepath.Join(stateDir, "kindle-shelf.lock")) || isFlockHeld(filepath.Join(stateDir, "reader-init.lock")) {
+			return nil, nil, &workerOpError{Status: http.StatusConflict, Code: "busy", Msg: "开源阅读正在更新书架，请稍后再试"}
 		}
 	}
 
