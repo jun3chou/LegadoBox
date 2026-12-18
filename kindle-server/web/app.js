@@ -2782,7 +2782,7 @@ function renderRecentBook(book) {
     }
   }
   document.getElementById('recentName').textContent = name;
-  document.getElementById('recentAuthor').textContent = book.author || (book.isLocal ? '本地书籍' : '在线书源');
+  document.getElementById('recentAuthor').textContent = shelfAuthorLabel(book);
   const sub = document.getElementById('recentSub');
   const chapter = book.chapterIndex > 0 && book.chapterTotal > 0 ? `第 ${book.chapterIndex}/${book.chapterTotal} 章` : '';
   sub.textContent = book.chapterTitle?.trim() || chapter;
@@ -3555,11 +3555,20 @@ function setShelfPage(delta) {
   else document.getElementById('view1')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
+// Local imports can be cloud-only on this device after a LAN sync.
+// Keep source information intact for the reader's source-specific actions.
+function shelfBookType(book) {
+  return book.cloudOnly ? 'cloud' : book.isLocal ? 'local' : 'online';
+}
+
+function shelfAuthorLabel(book) {
+  return book.author || {cloud:'云端书籍', local:'本地书籍', online:'在线书源'}[shelfBookType(book)];
+}
+
 function getFilteredShelf() {
   const q = (document.getElementById('shelfSearch').value || '').trim().toLowerCase();
   const arr = S.shelf.filter(b => {
-    if (S.shelfFilter === 'local' && !b.isLocal) return false;
-    if (S.shelfFilter === 'online' && b.isLocal) return false;
+    if (S.shelfFilter !== 'all' && S.shelfFilter !== 'finished' && S.shelfFilter !== shelfBookType(b)) return false;
     if (S.shelfFilter === 'finished' && !b.finished) return false;
     if (S.shelfGroupId && (!Array.isArray(b.groupIds) || !b.groupIds.includes(S.shelfGroupId))) return false;
     if (!q) return true;
@@ -4080,10 +4089,10 @@ function renderShelf(drop = null) {
     const progress = b.finished ? '已读完' : b.progressPct > 0 ? `${Math.min(100, b.progressPct)}%` : '';
     const pills = [];
     if (b.pinned) pills.push('<span class="book-pill is-pin">置顶</span>');
-    if (b.cloudOnly) pills.push('<span class="book-pill is-cloud">云端</span>');
+    if (shelfBookType(b) === 'cloud') pills.push('<span class="book-pill is-cloud">云端</span>');
     if (b.unreadChapters > 0) pills.push(`<span class="book-pill is-unread">+${b.unreadChapters}新章</span>`);
     const pillsHtml = pills.length ? `<div class="book-cover-pills">${pills.join('')}</div>` : '';
-    const author = b.author || (b.cloudOnly ? '云端书籍' : b.isLocal ? '本地书籍' : '在线书源');
+    const author = shelfAuthorLabel(b);
     const state = S.shelfMultiMode ? `aria-pressed="${isMultiSel}"` : 'aria-haspopup="dialog"';
     return `<button type="button" class="book-card shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}${isMultiSel ? ' is-multi-sel' : ''}" data-book-id="${esc(b.id)}" ${state} onclick="toggleShelfBook(this.dataset.bookId, event)">
       <span class="book-cover">
@@ -5050,8 +5059,9 @@ function buildShelfMezzHtml(b) {
   }
 
   const groups = (b.groupIds || []).map(id => S.shelfGroups.find(g => g.id === id)?.name).filter(Boolean);
-  const meta = [b.cloudOnly ? '云端' : b.isLocal ? '本地' : '在线'];
-  if (!b.isLocal && b.skipShelfRefresh) meta.push('免刷新');
+  const type = shelfBookType(b);
+  const meta = [{cloud:'云端', local:'本地', online:'在线'}[type]];
+  if (type === 'online' && b.skipShelfRefresh) meta.push('免刷新');
   if (b.unreadChapters > 0) meta.push(`${b.unreadChapters} 新章`);
   if (groups.length) meta.push(groups.join('、'));
   const annBtnHtml = `<button class="mezz-ic-btn${S.shelfAnnBookId === b.id ? ' is-on' : ''}" id="shelfAnnBtn" title="查看划线与笔记" onclick="toggleShelfAnnotations(S.shelfSelectedId)"><svg class="ic" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><line x1="8" y1="9" x2="16" y2="9"/><line x1="8" y1="13" x2="13" y2="13"/></svg><span>笔记${b.annotationsCount ? ' ' + b.annotationsCount : ''}</span></button>`;
@@ -7961,6 +7971,7 @@ window.addEventListener('offline', () => {
 setCSelectOptions('shelfType', [
   { value: 'all', label: '全部' },
   { value: 'local', label: '本地' },
+  { value: 'cloud', label: '云端' },
   { value: 'online', label: '在线' },
   { value: 'finished', label: '已读完' }
 ], S.shelfFilter, setShelfFilter);

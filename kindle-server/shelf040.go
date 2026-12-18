@@ -617,19 +617,19 @@ func writeJSONAtomic(path string, v any) error {
 
 type workerShelfBookItem struct {
 	shelfIntroFields
-	ID               string   `json:"id"`
-	Binding          string   `json:"binding"`
-	BindingID        string   `json:"bindingId"`
-	Pinned           bool     `json:"pinned"`
-	GroupMask        uint64   `json:"groupMask"`
-	Groups           []string `json:"groups"`
-	GroupIDs         []string `json:"groupIds"`
-	Unread           int      `json:"unread"`
-	UnreadChap       int      `json:"unreadChapters"`
-	SkipShelfRefresh bool     `json:"skipShelfRefresh"`
-	CloudOnly        bool     `json:"cloudOnly"`
-	RemoteFile       string   `json:"remoteFile"`
-	ManualRank       *int     `json:"manualRank"`
+	ID               string          `json:"id"`
+	Binding          string          `json:"binding"`
+	BindingID        string          `json:"bindingId"`
+	Pinned           bool            `json:"pinned"`
+	GroupMask        uint64          `json:"groupMask"`
+	Groups           []string        `json:"groups"`
+	GroupIDs         []string        `json:"groupIds"`
+	Unread           int             `json:"unread"`
+	UnreadChap       int             `json:"unreadChapters"`
+	SkipShelfRefresh bool            `json:"skipShelfRefresh"`
+	CloudOnly        bool            `json:"cloudOnly"`
+	RemoteFile       shelfRemoteFile `json:"remoteFile"`
+	ManualRank       *int            `json:"manualRank"`
 }
 
 func fetchWorkerShelfView(ctx context.Context, root string) ([]ShelfGroup, map[string]workerShelfBookItem, error) {
@@ -744,7 +744,7 @@ func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []Shelf
 			if wb.CloudOnly {
 				books[i].CloudOnly = true
 			}
-			if rf := strings.TrimSpace(wb.RemoteFile); rf != "" {
+			if rf := strings.TrimSpace(string(wb.RemoteFile)); rf != "" {
 				books[i].RemoteFile = rf
 			}
 			if wb.ManualRank != nil {

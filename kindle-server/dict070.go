@@ -45,11 +45,12 @@ type NativeDictStatus struct {
 }
 
 type VocabularyItem struct {
-	Term    string `json:"term"`
-	Meaning string `json:"meaning"`
-	Book    string `json:"book,omitempty"`
-	Example string `json:"example,omitempty"`
-	Hits    int    `json:"hits"`
+	Term     string `json:"term"`
+	Meaning  string `json:"meaning"`
+	Book     string `json:"book,omitempty"`
+	Example  string `json:"example,omitempty"`
+	Hits     int    `json:"hits"`
+	Mastered bool   `json:"mastered"`
 }
 
 func nativeDictIndexPath(root string) string {
@@ -126,8 +127,11 @@ func listNativeDictInboxEntries(root string) []NativeDictInboxEntry {
 	return out
 }
 
-func vocabularyDir(root string) string {
-	return filepath.Join(root, "kindle-legado", "data", "vocabulary")
+func (it VocabularyItem) statusLabel() string {
+	if it.Mastered {
+		return "已掌握"
+	}
+	return "待复习"
 }
 
 func parseNativeDictItemsFromJSON(raw []byte, isInstalled bool) []NativeDictItem {
@@ -1033,18 +1037,24 @@ func (a *App) handleDictionaryNativeInbox(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func readVocabularyItems(root string) []VocabularyItem {
-	dir := vocabularyDir(root)
-	if !dirExists(dir) {
-		return []VocabularyItem{}
+func readVocabularyItems(root string) ([]VocabularyItem, error) {
+	// Kindle-Legado passes data/source-state to the reader. Only fall back
+	// when the native directory is missing, so deleted words stay deleted.
+	data := filepath.Join(root, "kindle-legado", "data")
+	dir := filepath.Join(data, "source-state", "vocabulary")
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		dir = filepath.Join(data, "vocabulary")
 	}
-
 	merged := make(map[string]VocabularyItem)
-	addItem := func(it VocabularyItem) {
+	var invalid bool
+	addItem := func(it VocabularyItem, ext string) {
 		it.Term = strings.TrimSpace(it.Term)
 		if it.Term == "" {
+			invalid = true
 			return
 		}
+		// The reader stores the same JSON record under both extensions.
+		it.Mastered = ext == ".done" || it.Mastered
 		it.Meaning = strings.TrimSpace(it.Meaning)
 		it.Book = strings.TrimSpace(it.Book)
 		it.Example = strings.TrimSpace(it.Example)
@@ -1052,6 +1062,7 @@ func readVocabularyItems(root string) []VocabularyItem {
 			it.Hits = 1
 		}
 		if prev, ok := merged[it.Term]; ok {
+			prev.Mastered = prev.Mastered || it.Mastered
 			if it.Hits > prev.Hits {
 				prev.Hits = it.Hits
 			}
@@ -1070,21 +1081,34 @@ func readVocabularyItems(root string) []VocabularyItem {
 		merged[it.Term] = it
 	}
 
-	_ = filepath.Walk(dir, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil || info == nil || info.IsDir() {
-			return nil
+	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
 		}
-		name := info.Name()
+		if path == dir && !entry.IsDir() {
+			return errors.New("invalid vocabulary directory")
+		}
+		name := entry.Name()
 		if strings.HasPrefix(name, ".") || isJunkSyncName(name) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(name))
-		if ext != ".json" && ext != ".jsonl" {
+		if !entry.Type().IsRegular() || (ext != ".json" && ext != ".jsonl" && ext != ".done") {
 			return nil
 		}
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return nil
+			// A word can be renamed between listing and reading it.
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
 		}
 		trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
 		if len(trimmed) == 0 {
@@ -1092,34 +1116,45 @@ func readVocabularyItems(root string) []VocabularyItem {
 		}
 		if trimmed[0] == '[' {
 			var arr []VocabularyItem
-			if json.Unmarshal(trimmed, &arr) == nil {
-				for _, it := range arr {
-					addItem(it)
-				}
+			if json.Unmarshal(trimmed, &arr) != nil {
+				invalid = true
 				return nil
 			}
+			for _, it := range arr {
+				addItem(it, ext)
+			}
+			return nil
 		}
 		var single VocabularyItem
-		if trimmed[0] == '{' && !bytes.ContainsRune(trimmed, '\n') {
-			if json.Unmarshal(trimmed, &single) == nil && single.Term != "" {
-				addItem(single)
-				return nil
-			}
+		if ext != ".jsonl" && json.Unmarshal(trimmed, &single) == nil {
+			addItem(single, ext)
+			return nil
 		}
 		scanner := bufio.NewScanner(bytes.NewReader(trimmed))
 		scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
 		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" {
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
 				continue
 			}
 			var item VocabularyItem
-			if json.Unmarshal([]byte(line), &item) == nil && item.Term != "" {
-				addItem(item)
+			if json.Unmarshal(line, &item) != nil {
+				invalid = true
+				continue
 			}
+			addItem(item, ext)
+		}
+		if scanner.Err() != nil {
+			invalid = true
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	if invalid && len(merged) == 0 {
+		return nil, errors.New("invalid vocabulary records")
+	}
 
 	out := make([]VocabularyItem, 0, len(merged))
 	for _, it := range merged {
@@ -1131,7 +1166,7 @@ func readVocabularyItems(root string) []VocabularyItem {
 		}
 		return out[i].Term < out[j].Term
 	})
-	return out
+	return out, nil
 }
 
 func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
@@ -1139,7 +1174,11 @@ func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	items := readVocabularyItems(a.root)
+	items, err := readVocabularyItems(a.root)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "生词本读取失败")
+		return
+	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	switch format {
 	case "txt":
@@ -1155,7 +1194,7 @@ func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
 				b.WriteString(it.Book)
 				b.WriteByte(']')
 			}
-			b.WriteByte('\n')
+			fmt.Fprintf(&b, "\t%s\n", it.statusLabel())
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="vocabulary.txt"`)
@@ -1166,9 +1205,9 @@ func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
 		var buf bytes.Buffer
 		buf.Write([]byte{0xEF, 0xBB, 0xBF})
 		cw := csv.NewWriter(&buf)
-		_ = cw.Write([]string{"词条", "释义", "来源书籍", "例句", "查询次数"})
+		_ = cw.Write([]string{"词条", "释义", "来源书籍", "例句", "查询次数", "状态"})
 		for _, it := range items {
-			_ = cw.Write([]string{it.Term, it.Meaning, it.Book, it.Example, fmt.Sprintf("%d", it.Hits)})
+			_ = cw.Write([]string{it.Term, it.Meaning, it.Book, it.Example, fmt.Sprintf("%d", it.Hits), it.statusLabel()})
 		}
 		cw.Flush()
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
@@ -1195,7 +1234,7 @@ func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
 				b.WriteString(it.Book)
 				b.WriteString("*")
 			}
-			b.WriteByte('\n')
+			fmt.Fprintf(&b, " · %s\n", it.statusLabel())
 		}
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="vocabulary.md"`)

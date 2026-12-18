@@ -44,19 +44,34 @@ func (f shelfIntroFields) shortIntro() string {
 	return ""
 }
 
+// Synced shelves may report remoteFile as a flag instead of a filename.
+// Only a real filename can override disk metadata. cloudOnly separately
+// identifies a book whose contents are not available on the reader.
+type shelfRemoteFile string
+
+func (f *shelfRemoteFile) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true", "false", "null":
+		*f = ""
+		return nil
+	default:
+		return json.Unmarshal(data, (*string)(f))
+	}
+}
+
 type rawShelfEntry struct {
 	shelfIntroFields
-	ID               string `json:"id"`
-	Source           string `json:"source"`
-	BookURL          string `json:"bookUrl"`
-	TocURL           string `json:"tocUrl"`
-	Name             string `json:"name"`
-	Author           string `json:"author"`
-	LastOpened       int64  `json:"lastOpened"`
-	CoverFile        string `json:"coverFile"`
-	SkipShelfRefresh bool   `json:"skipShelfRefresh"`
-	CloudOnly        bool   `json:"cloudOnly"`
-	RemoteFile       string `json:"remoteFile"`
+	ID               string          `json:"id"`
+	Source           string          `json:"source"`
+	BookURL          string          `json:"bookUrl"`
+	TocURL           string          `json:"tocUrl"`
+	Name             string          `json:"name"`
+	Author           string          `json:"author"`
+	LastOpened       int64           `json:"lastOpened"`
+	CoverFile        string          `json:"coverFile"`
+	SkipShelfRefresh bool            `json:"skipShelfRefresh"`
+	CloudOnly        bool            `json:"cloudOnly"`
+	RemoteFile       shelfRemoteFile `json:"remoteFile"`
 }
 
 type rawProgressEntry struct {
@@ -179,7 +194,7 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 			UnreadChapters:   unreadMap[trimID],
 			SkipShelfRefresh: entry.SkipShelfRefresh,
 			CloudOnly:        entry.CloudOnly,
-			RemoteFile:       strings.TrimSpace(entry.RemoteFile),
+			RemoteFile:       strings.TrimSpace(string(entry.RemoteFile)),
 		}
 		if rank, ok := manualOrderMap[trimID]; ok {
 			r := rank

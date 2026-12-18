@@ -326,6 +326,35 @@ test('没有启用书源时，切换我的书源与 Z-Library 保持最近搜索
   assert.equal(await page.locator('#bookSearchList').evaluate(el => el.offsetHeight), 0);
 });
 
+test('同步书籍在最近在读、书架、详情和筛选中统一显示为云端', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.evaluate(() => {
+    S.shelf = [
+      { id:'lan', name:'同步书', isLocal:true, cloudOnly:true, finished:true },
+      { id:'local', name:'本地书', isLocal:true, remoteFile:'file.epub' },
+      { id:'online', name:'在线书', isLocal:false, author:'作者' },
+    ];
+    renderShelf();
+    renderRecentBook(S.shelf[0]);
+  });
+  assert.equal(await page.locator('#recentAuthor').textContent(), '云端书籍');
+  const cards = page.locator('#shelfGrid > [data-book-id]');
+  const sync = page.locator('#shelfGrid > [data-book-id="lan"]');
+  assert.equal(await sync.locator('.is-cloud').innerText(), '云端');
+  assert.equal(await sync.locator('.book-author span').innerText(), '云端书籍');
+  await sync.tap();
+  assert.equal(await page.locator('#shelfDetail.is-open .detail-meta').innerText(), '云端');
+  await page.locator('#shelfDetailClose').tap();
+  await page.waitForFunction(() => !shelfHistoryClosing);
+  for (const [label, id] of [['本地','local'], ['云端','lan'], ['在线','online'], ['已读完','lan']]) {
+    await page.locator('#shelfTypeBtn').tap();
+    await page.locator('#shelfTypeMenu button', { hasText: label }).tap();
+    assert.deepEqual(await cards.evaluateAll(els => els.map(el => el.dataset.bookId)), [id]);
+  }
+});
+
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   await tab(1);
@@ -673,8 +702,15 @@ test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原�
   const grid = page.locator('#shelfGrid');
   const card = id => grid.locator('[data-book-id="'+id+'"]');
   const folder = grid.locator('.shelf-folder');
+  // Lazy images can reject decode() before Chromium starts loading the source.
+  const readyCover = async card => {
+    const img = card.locator('img');
+    await img.waitFor({ state:'visible' });
+    await page.waitForFunction(el => el.complete && el.naturalWidth > 0, await img.elementHandle());
+    await img.evaluate(el => el.decode());
+  };
   const drag = async (from,to) => {
-    await from.locator('img').evaluate(img => img.decode());
+    await readyCover(from);
     const point = async el => {
       const b = await el.boundingBox();
       return [b.x+b.width/2,b.y+b.height*.4];
@@ -689,7 +725,7 @@ test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原�
     el.dataset.preview || el.dataset.coverId,
     ...el.querySelector('canvas').getContext('2d').getImageData(1,1,1,1).data.slice(0,3)
   ]));
-  await card('c1').locator('img').evaluate(img => img.decode());
+  await readyCover(card('c1'));
   const name = page.locator('#shelfFolderNameInput');
   for (const ok of [false,true]) {
     const pending = page.waitForRequest('**/api/shelf/edit');

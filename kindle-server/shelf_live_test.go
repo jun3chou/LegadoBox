@@ -11,6 +11,58 @@ import (
 	"time"
 )
 
+func TestShelfRemoteFileCompatibility(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(state, "kindle-shelf.json")
+	const disk = `[
+		{"id":"sync","source":"local-book","cloudOnly":true,"remoteFile":" original.epub "},
+		{"id":"local","source":"local-book","remoteFile":true},
+		{"id":"flag","remoteFile":false},
+		{"id":"empty","remoteFile":null},
+		{"id":"missing"}
+	]`
+	if err := os.WriteFile(path, []byte(disk), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldRunning, oldWorker := isLegadoRunningFn, runWorkerOpFn
+	defer func() { isLegadoRunningFn, runWorkerOpFn = oldRunning, oldWorker }()
+	isLegadoRunningFn = func() bool { return false }
+	runWorkerOpFn = func(context.Context, string, any, time.Duration) ([]byte, []byte, error) {
+		return []byte(`{"ok":true,"result":{"books":[` +
+			`{"id":"sync","bindingId":"remote","remoteFile":true},` +
+			`{"id":"local","bindingId":"device","remoteFile":" local.epub "},` +
+			`{"id":"flag","cloudOnly":true,"remoteFile":false},` +
+			`{"id":"empty","remoteFile":null}` +
+			`]}}`), nil, nil
+	}
+	ctx := context.Background()
+	books, _ := ReadLegadoShelfLive(ctx, root)
+	byID := make(map[string]ShelfBook)
+	for _, b := range books {
+		byID[b.ID] = b
+	}
+	for id, want := range map[string]string{"sync": "original.epub", "local": "local.epub", "flag": "", "empty": "", "missing": ""} {
+		b, ok := byID[id]
+		if !ok || b.RemoteFile != want || b.CloudOnly != (id == "sync" || id == "flag") {
+			t.Fatalf("%s: present=%t remoteFile=%q cloudOnly=%t", id, ok, b.RemoteFile, b.CloudOnly)
+		}
+	}
+	refs, err := resolveWorkerBookRefs(ctx, root, []string{"sync", "local"})
+	if err != nil || len(refs) != 2 || refs[0]["binding"] != "remote" || refs[1]["binding"] != "device" {
+		t.Fatalf("refs=%v err=%v", refs, err)
+	}
+	if _, err := resolveWorkerBookRefs(ctx, root, []string{"flag"}); err == nil {
+		t.Fatal("missing binding accepted")
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != disk {
+		t.Fatalf("disk shelf changed or unreadable: %v", err)
+	}
+}
+
 func TestLiveShelfGroups(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "kindle-legado", "data", "source-state")
@@ -45,7 +97,10 @@ func TestLiveShelfGroups(t *testing.T) {
 		req := raw.(map[string]any)
 		if req["op"] == "shelf_view" {
 			calls = append(calls, "view")
-			return []byte(`{"ok":true,"result":{"books":[{"id":"b","bindingId":"binding"}]}}`), nil, nil
+			return []byte(`{"ok":true,"result":{"books":[` +
+				`{"id":"b","bindingId":"binding","remoteFile":false},` +
+				`{"id":"sync","bindingId":"sync-ref","cloudOnly":true,"remoteFile":true}` +
+				`]}}`), nil, nil
 		}
 		edit := req["edit"].(map[string]any)
 		action := edit["action"].(string)

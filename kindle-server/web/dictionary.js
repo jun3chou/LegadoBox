@@ -41,7 +41,13 @@ function updateDictRowSummary(st) {
   }
 }
 
-function setDictTab(tab, idx) {
+let dictResize;
+function setDictTab(tab) {
+  const card = document.querySelector('#dictModal .dict-modal-card');
+  const switching = isDictModalOpen() && tab !== S.dictTab;
+  const animate = switching && card.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const previousHeight = animate ? card.offsetHeight : 0;
+  if (switching) dictResize?.cancel();
   S.dictTab = tab === 'vocab' ? 'vocab' : 'packs';
   const targetIdx = S.dictTab === 'vocab' ? 1 : 0;
   const ind = document.getElementById('dictSegInd');
@@ -55,7 +61,16 @@ function setDictTab(tab, idx) {
   const countChip = document.getElementById('dictCountChip');
   if (uploadBtn) uploadBtn.style.display = targetIdx === 0 ? '' : 'none';
   if (countChip) countChip.style.display = targetIdx === 0 ? '' : 'none';
+  card.classList.toggle('show-vocab', targetIdx === 1);
+  vocabExport.open = false;
+  vocabExport.hidden = true;
   if (targetIdx === 1) loadVocabulary();
+  if (animate && previousHeight !== card.offsetHeight) {
+    dictResize = card.animate(
+      [{ height: previousHeight + 'px' }, { height: card.offsetHeight + 'px' }],
+      { duration: 280, easing: 'cubic-bezier(.22,1,.36,1)' }
+    );
+  }
 }
 
 function syncDictRunningUI() {
@@ -192,7 +207,7 @@ async function loadNativeDict(refreshWorker = false) {
 
 function openDictModal() {
   S.dictIndexFailed = false;
-  setDictTab(S.dictTab || 'packs', S.dictTab === 'vocab' ? 1 : 0);
+  setDictTab(S.dictTab || 'packs');
   renderDictNativeSection();
   openModal('dictModal');
   loadNativeDict(true);
@@ -305,43 +320,110 @@ async function runNativeDictAction(action, id) {
   }
 }
 
-async function loadVocabulary() {
-  const listEl = document.getElementById('dictVocabList');
-  if (listEl && !S.vocabItems.length) {
-    listEl.innerHTML = '<div class="empty" style="padding:14px 8px">正在加载生词本…</div>';
+const vocabExport = document.getElementById('vocabExport');
+const vocabFilters = document.getElementById('vocabFilters');
+const vocabSearch = document.getElementById('vocabSearchInput');
+const vocabList = document.getElementById('dictVocabList');
+let vocabStatus = 'all';
+let vocabMatches = [];
+let vocabLoading = false;
+
+document.getElementById('dictModal').addEventListener('click', e => {
+  if (!e.target.closest('#vocabExport summary')) vocabExport.open = false;
+});
+vocabExport.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && vocabExport.open) {
+    e.stopPropagation();
+    vocabExport.open = false;
+    vocabExport.querySelector('summary').focus();
   }
+});
+vocabFilters.addEventListener('click', e => {
+  const button = e.target.closest('button');
+  if (!button || button.dataset.status === vocabStatus) return;
+  vocabStatus = button.dataset.status;
+  renderVocabulary();
+});
+
+async function loadVocabulary() {
+  if (vocabLoading) return;
+  vocabLoading = true;
+  vocabStatus = 'all';
+  vocabSearch.value = '';
+  vocabSearch.disabled = true;
+  vocabFilters.hidden = true;
+  vocabList.innerHTML = '<div class="empty" role="status">正在读取生词本…</div>';
   try {
     const r = await fetch('/api/vocabulary', { cache: 'no-store' });
     if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json().catch(() => null);
-    if (!r.ok || !d || !d.ok) return;
-    S.vocabItems = Array.isArray(d.items) ? d.items : [];
+    const d = await r.json();
+    if (!r.ok || !d?.ok || !Array.isArray(d.items)) throw new Error();
+    S.vocabItems = d.items;
+    vocabFilters.hidden = false;
+    vocabSearch.disabled = false;
+    vocabExport.hidden = S.dictTab !== 'vocab' || !d.items.length;
     renderVocabulary();
-  } catch {}
+  } catch {
+    vocabList.innerHTML = '<div class="empty" role="alert">生词本读取失败 <button type="button" class="btn btn-soft btn-xs" onclick="loadVocabulary()">重试</button></div>';
+  } finally {
+    vocabLoading = false;
+  }
 }
 
 function renderVocabulary() {
-  const listEl = document.getElementById('dictVocabList');
-  if (!listEl) return;
-  const q = (document.getElementById('vocabSearchInput')?.value || '').trim().toLowerCase();
-  const filtered = (S.vocabItems || []).filter(it => {
-    if (!q) return true;
-    return (it.term || '').toLowerCase().includes(q) ||
-      (it.meaning || '').toLowerCase().includes(q) ||
-      (it.book || '').toLowerCase().includes(q);
-  });
-  if (!filtered.length) {
-    listEl.innerHTML = `<div class="empty" style="padding:16px 8px">${q ? '没有匹配的生词记录' : '暂无生词记录，在开源阅读长按查词后将自动收录'}</div>`;
+  const q = vocabSearch.value.trim().toLowerCase();
+  const matches = q ? S.vocabItems.filter(it =>
+    [it.term, it.meaning, it.book, it.example].some(s => s?.toLowerCase().includes(q))
+  ) : S.vocabItems;
+  const mastered = matches.filter(it => it.mastered).length;
+  const counts = { all: matches.length, review: matches.length - mastered, mastered };
+  for (const button of vocabFilters.querySelectorAll('button')) {
+    const status = button.dataset.status;
+    button.setAttribute('aria-pressed', String(status === vocabStatus));
+    button.querySelector('span').textContent = counts[status];
+  }
+  vocabMatches = vocabStatus === 'all' ? matches :
+    matches.filter(it => Boolean(it.mastered) === (vocabStatus === 'mastered'));
+  vocabList.replaceChildren();
+  vocabList.scrollTop = 0;
+  if (!vocabMatches.length) {
+    const text = q ? '没有匹配的生词' : vocabStatus === 'review' ? '暂无待复习的生词' :
+      vocabStatus === 'mastered' ? '暂无已掌握的生词' : '在开源阅读中查词后，点「加入生词本」';
+    vocabList.innerHTML = `<div class="empty" role="status">${text}</div>`;
     return;
   }
-  listEl.innerHTML = filtered.slice(0, 200).map(it => {
-    const hitsChip = it.hits > 1 ? `<span class="chip sm">${it.hits} 次</span>` : '';
-    const bookChip = it.book ? `<span class="chip sm">${esc(it.book)}</span>` : '';
-    return `<div class="vocab-row">
-      <div class="vocab-main">
-        <div class="vocab-head"><span class="vocab-term">${esc(it.term)}</span>${hitsChip}${bookChip}</div>
-        ${it.meaning ? `<div class="vocab-meaning">${esc(it.meaning)}</div>` : ''}
-      </div>
-    </div>`;
-  }).join('');
+  appendVocabulary(0);
 }
+
+function appendVocabulary(start) {
+  const end = Math.min(start + 50, vocabMatches.length);
+  const rows = vocabMatches.slice(start, end).map(it => `
+    <div class="vocab-row">
+      <button type="button" class="vocab-toggle" aria-expanded="false">
+        <span class="vocab-term">${esc(it.term)}</span>
+        <span class="vocab-state${it.mastered ? ' mastered' : ''}">${it.mastered ? '已掌握' : '待复习'}</span>
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        <span class="vocab-meaning">${esc(it.meaning || '暂无释义')}</span>
+      </button>
+      <div class="vocab-detail" aria-hidden="true"><div>
+        ${it.example ? `<blockquote>${esc(it.example)}</blockquote>` : ''}
+        <div class="vocab-meta">${it.book ? `<span>${esc(it.book)}</span>` : ''}<span>查询 ${Number(it.hits) || 1} 次</span></div>
+      </div></div>
+    </div>`).join('');
+  vocabList.insertAdjacentHTML('beforeend', rows);
+  if (end < vocabMatches.length) {
+    vocabList.insertAdjacentHTML('beforeend', `<button type="button" class="btn btn-soft btn-sm vocab-more">加载更多 · 还有 ${vocabMatches.length - end} 个</button>`);
+    vocabList.lastElementChild.onclick = e => {
+      e.currentTarget.remove();
+      appendVocabulary(end);
+    };
+  }
+}
+
+vocabList.addEventListener('click', e => {
+  const toggle = e.target.closest('.vocab-toggle');
+  if (!toggle) return;
+  const open = toggle.getAttribute('aria-expanded') !== 'true';
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.nextElementSibling.setAttribute('aria-hidden', String(!open));
+});

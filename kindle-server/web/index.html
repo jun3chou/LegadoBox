@@ -2144,6 +2144,17 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <span class="chip sm" id="dictCountChip">-</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+        <details id="vocabExport" hidden>
+          <summary class="btn btn-soft btn-xs">
+            <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>导出
+          </summary>
+          <div class="vocab-formats">
+            <span>导出全部生词</span>
+            <a id="vocabExportTxtBtn" href="/api/vocabulary?format=txt" download="vocabulary.txt">纯文本 <small>TXT</small></a>
+            <a id="vocabExportCsvBtn" href="/api/vocabulary?format=csv" download="vocabulary.csv">表格 <small>CSV</small></a>
+            <a href="/api/vocabulary?format=md" download="vocabulary.md">Markdown <small>MD</small></a>
+          </div>
+        </details>
         <button type="button" class="btn btn-xs" id="dictUploadBtn" onclick="document.getElementById('dictNativeFileInput').click()">
           <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>上传</span>
@@ -2156,8 +2167,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <input type="file" id="dictNativeFileInput" class="hidden" accept=".ifo,.idx,.dict,.dz,.syn,.tsv,.tab,.txt,.u8,.zip,.gz" multiple onchange="handleNativeDictFile(this.files); this.value=''">
     <div class="seg seg-2" id="dictTabSeg" style="margin-bottom:10px;width:100%">
       <div class="seg-ind" id="dictSegInd"></div>
-      <button type="button" class="active" onclick="setDictTab('packs', 0)">词典</button>
-      <button type="button" onclick="setDictTab('vocab', 1)">生词本</button>
+      <button type="button" class="active" onclick="setDictTab('packs')">词典</button>
+      <button type="button" onclick="setDictTab('vocab')">生词本</button>
     </div>
     <div class="alert-strip" id="dictRunningAlert" style="display:none;margin-bottom:10px">
       <div class="alert-strip-l">
@@ -2187,15 +2198,17 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="dict-packs-list" id="dictInboxList"></div>
       </div>
     </div>
-    <div class="settings-modal-body stack" id="dictVocabPane" style="display:none;gap:10px">
-      <div class="vocab-toolbar">
-        <div class="clearable-wrap" style="flex:1;min-width:0">
-          <input class="input" id="vocabSearchInput" placeholder="搜索生词、释义或书名…" oninput="renderVocabulary()">
-        </div>
-        <a class="btn btn-soft btn-xs" id="vocabExportTxtBtn" href="/api/vocabulary?format=txt" download="vocabulary.txt">导出 TXT</a>
-        <a class="btn btn-soft btn-xs" id="vocabExportCsvBtn" href="/api/vocabulary?format=csv" download="vocabulary.csv">CSV</a>
+    <div class="settings-modal-body stack" id="dictVocabPane" style="display:none">
+      <label class="vocab-search">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+        <input class="input" id="vocabSearchInput" type="search" aria-label="搜索生词" placeholder="搜索生词、释义、例句或书名" oninput="renderVocabulary()">
+      </label>
+      <div id="vocabFilters" role="group" aria-label="掌握状态">
+        <button type="button" data-status="all" aria-pressed="true">全部 <span></span></button>
+        <button type="button" data-status="review" aria-pressed="false">待复习 <span></span></button>
+        <button type="button" data-status="mastered" aria-pressed="false">已掌握 <span></span></button>
       </div>
-      <div class="dict-packs-list" id="dictVocabList"></div>
+      <div id="dictVocabList" aria-label="生词列表"></div>
     </div>
   </div>
 </div>
