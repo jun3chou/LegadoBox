@@ -69,6 +69,26 @@ run('touch drift below the swipe threshold activates the displayed card exactly 
   }
 });
 
+run('an immediate stationary tap after a swipe opens the new card without a browser click', async t => {
+  const { page, button, gesture } = await setup(t);
+  const family = () => page.getAttribute('#medalBanner', 'data-medal-family');
+  const before = await family();
+  // Android can deliver the next touch sequence without a compatibility click.
+  // Desktop Chromium normally sends it, so suppress that event at capture time.
+  await button.evaluate(el => {
+    el.addEventListener('click', e => {
+      if (e.isTrusted) e.stopImmediatePropagation();
+    }, true);
+  });
+  await gesture([[-35], [-80], [-105]]);
+  await gesture([]);
+  const selected = await family();
+  assert.notEqual(selected, before);
+  await page.waitForSelector('#medalModal.is-open');
+  assert.equal(await page.getAttribute('#medalModal', 'data-medal-family'), selected);
+  assert.equal(await page.evaluate(() => window.activations), 1);
+});
+
 run('swipe, drag back, cancellation and vertical scroll do not load medals', async t => {
   const { page, gesture, assets } = await setup(t);
   const family = () => page.getAttribute('#medalBanner', 'data-medal-family');

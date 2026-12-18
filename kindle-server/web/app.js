@@ -8113,13 +8113,18 @@ setCSelectOptions('srcPageSize', [
 
 initPinInputs();
 
-// WebView can drop click before the banner's 30px swipe threshold. Only
-// replace the compatibility click for a short, horizontal single touch.
+// Android can omit click even for a stationary tap immediately after a swipe.
+// Activate short taps on touchend and leave swipes to the banner's pointer handlers.
 (function initMedalTouch() {
   const button = document.getElementById('openMedalsBtn');
   const swipeDistance = 30;
   let start;
   const reset = () => { start = null; };
+  function isDrag(from, point) {
+    const dx = Math.abs(point.clientX - from.x);
+    const dy = Math.abs(point.clientY - from.y);
+    return dx >= swipeDistance || (dy > 8 && dy >= dx);
+  }
   button.addEventListener('touchstart', e => {
     start = e.touches.length === 1 && !button.disabled
       ? { x: e.touches[0].clientX, y: e.touches[0].clientY, time: e.timeStamp } : null;
@@ -8127,19 +8132,14 @@ initPinInputs();
   button.addEventListener('pointercancel', reset);
   button.addEventListener('touchcancel', reset);
   button.addEventListener('touchmove', e => {
-    if (!start) return;
-    const dx = Math.abs(e.touches[0].clientX - start.x);
-    const dy = Math.abs(e.touches[0].clientY - start.y);
-    if (e.touches.length !== 1 || dx >= swipeDistance || (dy > 8 && dy >= dx)) reset();
+    if (start && (e.touches.length !== 1 || isDrag(start, e.touches[0]))) reset();
   }, { passive: true });
   button.addEventListener('touchend', e => {
     const from = start;
     reset();
     if (!from || e.touches.length || e.defaultPrevented || e.timeStamp - from.time > 500) return;
-    const dx = Math.abs(e.changedTouches[0].clientX - from.x);
-    const dy = Math.abs(e.changedTouches[0].clientY - from.y);
-    if (dx <= 8 || dx >= swipeDistance || dx <= dy || S.tab !== 0 || document.hidden) return;
-    // Chromium marks touchend non-cancelable once it has dropped click.
+    if (isDrag(from, e.changedTouches[0]) || S.tab !== 0 || document.hidden) return;
+    // Suppress the native follow-up click when the browser would still send one.
     if (e.cancelable) e.preventDefault();
     button.click();
   }, { passive: false });
