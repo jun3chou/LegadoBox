@@ -19,8 +19,13 @@ import org.json.JSONObject;
 
 /** A separate, bridge-free renderer. The saved origin is used only for DOM storage. */
 public final class OfflineBoxView extends WebView {
+    public interface BookOpener {
+        void open(String bookId);
+    }
+
     private final String origin;
     private final Runnable leave;
+    private final BookOpener openBook;
 
     static String originFor(BoundDevice device) {
         String ip = device.lastIp;
@@ -55,11 +60,21 @@ public final class OfflineBoxView extends WebView {
 
     @SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready) {
+        this(context, saved, leave, ready, null, null);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook) {
         super(context);
         origin = originFor(saved);
         this.leave = leave;
+        this.openBook = openBook;
         final AssetManager assets = context.getAssets();
-        final byte[] metadata = ("const savedDevice = " + summary(saved) + ";").getBytes(StandardCharsets.UTF_8);
+        final String libLiteral = (offlineLibraryJson != null && !offlineLibraryJson.trim().isEmpty())
+                ? offlineLibraryJson.trim()
+                : "{\"books\":{}}";
+        final byte[] metadata = ("const savedDevice = " + summary(saved) + ";\nconst offlineLibrary = " + libLiteral + ";")
+                .getBytes(StandardCharsets.UTF_8);
         getSettings().setJavaScriptEnabled(true);
         getSettings().setDomStorageEnabled(true);
         getSettings().setAllowFileAccess(false);
@@ -82,7 +97,9 @@ public final class OfflineBoxView extends WebView {
                                     assets.open("offline/index.html"));
                         }
                         if ("/assets/offline-device.js".equals(path)) {
-                            return new WebResourceResponse("application/javascript", "UTF-8",
+                            Map<String, String> headers = new HashMap<>();
+                            headers.put("Cache-Control", "no-store");
+                            return new WebResourceResponse("application/javascript", "UTF-8", 200, "OK", headers,
                                     new ByteArrayInputStream(metadata));
                         }
                         if (path != null && path.matches("/assets/[a-z0-9-]+\\.(js|css|woff2)")) {
@@ -101,7 +118,19 @@ public final class OfflineBoxView extends WebView {
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (request.isForMainFrame() && "box:devices".equals(request.getUrl().toString())) leave.run();
+                if (request.isForMainFrame()) {
+                    Uri u = request.getUrl();
+                    String urlStr = u != null ? u.toString() : "";
+                    if ("box:devices".equals(urlStr)) {
+                        leave.run();
+                    } else if ((urlStr.startsWith("box:read?") || urlStr.startsWith("box://read?"))
+                            && OfflineBoxView.this.openBook != null) {
+                        String bookId = parseReadBookId(u);
+                        if (!bookId.isEmpty()) {
+                            OfflineBoxView.this.openBook.open(bookId);
+                        }
+                    }
+                }
                 return true;
             }
 
@@ -114,6 +143,31 @@ public final class OfflineBoxView extends WebView {
 
     public void open() {
         loadUrl(origin + "/#status");
+    }
+
+    static String parseReadBookId(Uri uri) {
+        if (uri == null) return "";
+        try {
+            String raw = uri.toString();
+            if (raw.startsWith("box://read?") && uri.isHierarchical()) {
+                String id = uri.getQueryParameter("id");
+                return id != null ? id.trim() : "";
+            }
+            if (raw.startsWith("box:read?") || raw.startsWith("box://read?")) {
+                int q = raw.indexOf('?');
+                if (q >= 0 && q + 1 < raw.length()) {
+                    String query = raw.substring(q + 1);
+                    for (String pair : query.split("&")) {
+                        if (pair.startsWith("id=")) {
+                            String decoded = Uri.decode(pair.substring(3));
+                            return decoded != null ? decoded.trim() : "";
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
     }
 
     public void back() {

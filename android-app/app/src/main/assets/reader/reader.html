@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-paper="pure">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>阅读</title>
+<link rel="stylesheet" href="reader.css">
+</head>
+<body>
+<div id="readerApp" class="rb-app is-paged">
+  <div class="rb-running-head" id="runningHead">
+    <span id="runningChap" class="rb-running-chap"></span>
+    <span id="runningSys" class="rb-running-sys">
+      <svg id="sysWifiIcon" class="rb-sys-wifi" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
+        <path d="M1.42 9a16 16 0 0 1 21.16 0"/>
+        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
+        <circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>
+      </svg>
+      <span class="rb-sys-bat" id="sysBatWrap">
+        <span class="rb-bat-shell" id="sysBatBox"><span class="rb-bat-fill" id="sysBatFill"></span></span>
+        <span id="sysBatPct"></span>
+      </span>
+    </span>
+  </div>
+
+  <main class="rb-viewport" id="viewport">
+    <div class="rb-stage" id="stage">
+      <div class="rb-chapter-head" id="chapHead"></div>
+      <article class="rb-content" id="content"></article>
+      <div class="rb-scroll-nav" id="scrollNav" hidden>
+        <button type="button" class="rb-btn-soft" id="prevChapBtn">上一章</button>
+        <button type="button" class="rb-btn-soft" id="nextChapBtn">下一章</button>
+      </div>
+    </div>
+    <div class="rb-curl-leaf" id="curlLeaf" aria-hidden="true"></div>
+  </main>
+
+  <footer class="rb-status-strip" id="statusStrip">
+    <span id="statusClock" class="rb-status-clock"></span>
+    <button type="button" id="statusRight" class="rb-status-right" aria-label="切换进度显示">
+      <span id="statusProg" class="rb-status-prog"></span>
+    </button>
+  </footer>
+
+  <!-- Floating Top HUD -->
+  <header class="rb-top-bar" id="topBar" aria-hidden="true">
+    <button type="button" class="rb-icon-btn" id="backBtn" aria-label="返回">
+      <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="rb-top-title">
+      <div id="bookTitle" class="rb-book-title">加载中…</div>
+      <div id="chapSub" class="rb-chap-sub"></div>
+    </div>
+    <button type="button" class="rb-sync-pill" id="syncBtn">
+      <span class="rb-sync-dot" id="syncDot"></span>
+      <span id="syncText">同步</span>
+    </button>
+  </header>
+
+  <!-- Unified Bottom HUD Panel + 4-Tab Dock -->
+  <section class="rb-bottom-hud" id="bottomHud" aria-hidden="true">
+    <div class="rb-hud-body">
+      <!-- Panel 1: Progress -->
+      <div class="rb-hud-panel is-active" id="panelProgress" data-panel="progress">
+        <div class="rb-stat-strip">
+          <div class="rb-stat-cell">
+            <strong id="statPct">0%</strong>
+            <span id="statChapPos">第 1 / 1 章</span>
+          </div>
+          <div class="rb-stat-cell">
+            <strong id="statReadMin">0 分钟</strong>
+            <span>本书阅读时长</span>
+          </div>
+          <button type="button" class="rb-stat-cell rb-stat-btn" id="statNotesBtn">
+            <strong id="statAnnCount">0 条</strong>
+            <span>划线与笔记</span>
+          </button>
+        </div>
+
+        <div class="rb-prog-preview" id="progPreview" hidden></div>
+
+        <div class="rb-prog-row">
+          <button type="button" class="rb-step-icon" id="hudPrevBtn" aria-label="上一章">
+            <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <div class="rb-cap-slider rb-cap-progress" id="chapTrack" role="slider" aria-label="章节进度" tabindex="0">
+            <div class="rb-cap-fill" id="chapFill"></div>
+            <div class="rb-cap-thumb" id="chapThumb"></div>
+          </div>
+          <button type="button" class="rb-step-icon" id="hudNextBtn" aria-label="下一章">
+            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <div class="rb-jump-back-row" id="jumpBackRow" hidden>
+          <button type="button" class="rb-jump-back-chip" id="jumpBackBtn">回到上次位置</button>
+        </div>
+
+        <div class="rb-quick-actions">
+          <button type="button" class="rb-quick-pill" id="quickSyncBtn">
+            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 20v-4h4"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 4v4h-4"/></svg>
+            <span id="quickSyncLabel">同步 Kindle</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Panel 2: Appearance (Brightness, Theme, Paper Texture) -->
+      <div class="rb-hud-panel" id="panelAppearance" data-panel="appearance" hidden>
+        <div class="rb-bright-row">
+          <div class="rb-cap-slider rb-cap-bright" id="brightTrack" role="slider" aria-label="屏幕亮度" tabindex="0">
+            <div class="rb-cap-fill" id="brightFill"></div>
+            <span class="rb-cap-inner-ic" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+            </span>
+            <span class="rb-cap-end-val" id="brightPct">50%</span>
+            <div class="rb-cap-thumb" id="brightThumb"></div>
+          </div>
+        </div>
+
+        <div class="rb-sec-block">
+          <div class="rb-sec-label">主题色卡</div>
+          <div class="rb-theme-grid" id="themeSwatches">
+            <button type="button" data-theme-val="light" class="rb-theme-card is-light">
+              <span class="rb-theme-aa">Aa</span>
+              <span class="rb-theme-name">素白</span>
+            </button>
+            <button type="button" data-theme-val="sepia" class="rb-theme-card is-sepia">
+              <span class="rb-theme-aa">Aa</span>
+              <span class="rb-theme-name">暖纸</span>
+            </button>
+            <button type="button" data-theme-val="green" class="rb-theme-card is-green">
+              <span class="rb-theme-aa">Aa</span>
+              <span class="rb-theme-name">青笺</span>
+            </button>
+            <button type="button" data-theme-val="dark" class="rb-theme-card is-dark">
+              <span class="rb-theme-aa">Aa</span>
+              <span class="rb-theme-name">墨夜</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="rb-sec-block">
+          <div class="rb-sec-label">纸面质感</div>
+          <div class="rb-paper-grid" id="paperSwatches">
+            <button type="button" data-paper-val="pure" class="rb-paper-chip">
+              <span class="rb-paper-dot is-pure"></span>
+              <span>纯净</span>
+            </button>
+            <button type="button" data-paper-val="paper" class="rb-paper-chip">
+              <span class="rb-paper-dot is-paper"></span>
+              <span>宣纸</span>
+            </button>
+            <button type="button" data-paper-val="linen" class="rb-paper-chip">
+              <span class="rb-paper-dot is-linen"></span>
+              <span>素麻</span>
+            </button>
+            <button type="button" data-paper-val="mist" class="rb-paper-chip">
+              <span class="rb-paper-dot is-mist"></span>
+              <span>微光</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Panel 3: Typography (Font Size, Margin, Line Height, Font, Indent, More) -->
+      <div class="rb-hud-panel" id="panelTypography" data-panel="typography" hidden>
+        <div class="rb-typo-row">
+          <div class="rb-cap-slider rb-cap-font" id="fontTrack" role="slider" aria-label="字号" tabindex="0">
+            <div class="rb-cap-fill" id="fontFill"></div>
+            <button type="button" class="rb-cap-end-btn is-left" id="fontDecBtn" aria-label="减小字号">A-</button>
+            <button type="button" class="rb-cap-end-btn is-right" id="fontIncBtn" aria-label="增大字号">A+</button>
+            <div class="rb-cap-thumb" id="fontThumb">19</div>
+          </div>
+        </div>
+
+        <div class="rb-typo-pair">
+          <div class="rb-cap-slider rb-cap-compact" id="mgTrack" role="slider" aria-label="页边距" tabindex="0">
+            <div class="rb-cap-fill" id="mgFill"></div>
+            <button type="button" class="rb-cap-end-btn is-left" id="mgDecBtn">窄</button>
+            <button type="button" class="rb-cap-end-btn is-right" id="mgIncBtn">宽</button>
+            <div class="rb-cap-thumb" id="mgThumb">边距</div>
+          </div>
+          <div class="rb-cap-slider rb-cap-compact" id="lhTrack" role="slider" aria-label="行距" tabindex="0">
+            <div class="rb-cap-fill" id="lhFill"></div>
+            <button type="button" class="rb-cap-end-btn is-left" id="lhDecBtn">紧</button>
+            <button type="button" class="rb-cap-end-btn is-right" id="lhIncBtn">松</button>
+            <div class="rb-cap-thumb" id="lhThumb">行距</div>
+          </div>
+        </div>
+
+        <div class="rb-typo-pills">
+          <button type="button" class="rb-typo-pill" id="openFontSheetBtn">
+            <span id="curFontLabel">系统黑体</span>
+            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+          <button type="button" class="rb-typo-pill" id="indentToggleBtn" aria-pressed="true">
+            <span>首行缩进</span>
+          </button>
+          <button type="button" class="rb-typo-pill" id="openMoreSheetBtn">
+            <span>阅读设置</span>
+            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <nav class="rb-dock-bar" aria-label="阅读工具栏">
+      <button type="button" class="rb-dock-btn" id="dockTocBtn">
+        <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h11"/></svg>
+        <span>目录</span>
+      </button>
+      <button type="button" class="rb-dock-btn is-active" id="dockProgressBtn" data-panel="progress">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>进度</span>
+      </button>
+      <button type="button" class="rb-dock-btn" id="dockAppearanceBtn" data-panel="appearance">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
+        <span>外观</span>
+      </button>
+      <button type="button" class="rb-dock-btn" id="dockTypographyBtn" data-panel="typography">
+        <svg viewBox="0 0 24 24"><path d="M4 20L10 4l6 16M6.5 14h7"/><path d="M16 11h5m-2.5-2.5v5"/></svg>
+        <span>排版</span>
+      </button>
+    </nav>
+  </section>
+
+  <!-- Brightness Edge Drag HUD -->
+  <div class="rb-brightness-hud" id="brightHud" aria-hidden="true"></div>
+
+  <!-- Selection Action Capsule -->
+  <div class="rb-sel-bar" id="selBar" aria-hidden="true">
+    <button type="button" id="selHighlightBtn">划线</button>
+    <button type="button" id="selNoteBtn">写想法</button>
+    <button type="button" id="selCopyBtn">复制</button>
+  </div>
+
+  <!-- Font Picker Sheet -->
+  <div class="rb-sheet-backdrop" id="fontSheet" aria-hidden="true">
+    <section class="rb-sheet rb-sheet-compact" role="dialog" aria-label="选择阅读字体">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <div>
+          <strong>阅读字体</strong>
+          <div class="rb-sheet-sub">平铺选择，支持复用 Kindle `/fonts` 字体</div>
+        </div>
+        <button type="button" class="rb-close-btn" data-close="fontSheet">完成</button>
+      </div>
+      <div class="rb-font-list" id="fontList"></div>
+    </section>
+  </div>
+
+  <!-- More Reading Settings Sheet -->
+  <div class="rb-sheet-backdrop" id="moreSheet" aria-hidden="true">
+    <section class="rb-sheet" role="dialog" aria-label="阅读设置">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <strong>阅读设置</strong>
+        <button type="button" class="rb-close-btn" data-close="moreSheet">完成</button>
+      </div>
+      <div class="rb-setting-row">
+        <span>翻页方式</span>
+        <div class="rb-seg" id="pageModeSeg">
+          <button type="button" data-mode="paged" class="is-active">平移</button>
+          <button type="button" data-mode="curl">模拟翻页</button>
+          <button type="button" data-mode="scroll">上下滚动</button>
+        </div>
+      </div>
+      <div class="rb-setting-row">
+        <span>音量键翻页</span>
+        <button type="button" class="rb-switch" id="volTurnSwitch" role="switch" aria-checked="true"></button>
+      </div>
+      <div class="rb-setting-row">
+        <span>阅读时保持屏幕常亮</span>
+        <button type="button" class="rb-switch" id="keepScreenSwitch" role="switch" aria-checked="true"></button>
+      </div>
+      <div class="rb-setting-row">
+        <span>点击左侧翻下一页</span>
+        <button type="button" class="rb-switch" id="tapLeftNextSwitch" role="switch" aria-checked="false"></button>
+      </div>
+    </section>
+  </div>
+
+  <!-- TOC / Notes Drawer -->
+  <div class="rb-sheet-backdrop" id="drawerSheet" aria-hidden="true">
+    <section class="rb-sheet rb-drawer" role="dialog" aria-label="目录与笔记">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-drawer-head">
+        <div class="rb-drawer-tabs">
+          <button type="button" id="tabTocBtn" class="is-active">目录</button>
+          <button type="button" id="tabAnnBtn">划线与笔记</button>
+        </div>
+        <button type="button" class="rb-close-btn" data-close="drawerSheet">关闭</button>
+      </div>
+      <div class="rb-drawer-list" id="drawerList"></div>
+    </section>
+  </div>
+
+  <!-- Note Editor / Viewer Modal -->
+  <div class="rb-sheet-backdrop" id="noteModal" aria-hidden="true">
+    <section class="rb-sheet rb-modal-card" role="dialog" aria-label="想法笔记">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <strong id="noteModalTitle">写想法</strong>
+        <button type="button" class="rb-close-btn" data-close="noteModal">取消</button>
+      </div>
+      <blockquote class="rb-note-quote" id="noteQuotePreview"></blockquote>
+      <textarea class="rb-note-input" id="noteTextarea" rows="4" placeholder="写下你的想法…"></textarea>
+      <div class="rb-note-actions">
+        <button type="button" class="rb-btn-danger" id="noteDeleteBtn" hidden>删除划线</button>
+        <button type="button" class="rb-btn-primary" id="noteSaveBtn">保存</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Footnote Popup Sheet -->
+  <div class="rb-sheet-backdrop" id="footnoteSheet" aria-hidden="true">
+    <section class="rb-sheet rb-modal-card" role="dialog" aria-label="注释详情">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <strong id="footnoteTitle">注释</strong>
+        <button type="button" class="rb-close-btn" data-close="footnoteSheet">关闭</button>
+      </div>
+      <div class="rb-footnote-body" id="footnoteBody"></div>
+    </section>
+  </div>
+
+  <!-- Sync Conflict Modal -->
+  <div class="rb-sheet-backdrop" id="conflictModal" aria-hidden="true">
+    <section class="rb-sheet rb-modal-card" role="dialog" aria-label="进度冲突">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <strong>发现双端进度更新</strong>
+      </div>
+      <p class="rb-conflict-desc">手机和 Kindle 均有独立阅读推进，请选择要保留的进度（双端时长与划线都会保留）：</p>
+      <div class="rb-conflict-cards">
+        <button type="button" class="rb-conflict-card" id="chooseLocalBtn">
+          <strong>使用手机进度</strong>
+          <span id="conflictLocalInfo"></span>
+        </button>
+        <button type="button" class="rb-conflict-card" id="chooseRemoteBtn">
+          <strong>使用 Kindle 进度</strong>
+          <span id="conflictRemoteInfo"></span>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <div class="rb-toast" id="toast" aria-hidden="true"></div>
+</div>
+<script src="reader.js"></script>
+</body>
+</html>

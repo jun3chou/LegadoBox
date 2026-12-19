@@ -2867,7 +2867,51 @@ function renderRecentBook(book) {
   const quote = document.getElementById('recentQuote');
   quote.textContent = book.context?.trim() || '';
   quote.hidden = !quote.textContent;
+
+  const phoneBtn = document.getElementById('heroPhoneReadBtn');
+  if (phoneBtn) {
+    const canPhoneRead = !!(window.LegadoCompanion?.openLocalReader && book.isLocal && book.hasLocalFile && !book.pageMode);
+    phoneBtn.hidden = !canPhoneRead;
+    if (canPhoneRead && window.LegadoCompanion?.notifyRecentLocalBook) {
+      try { window.LegadoCompanion.notifyRecentLocalBook(book.id); } catch (_) {}
+    }
+  }
 }
+
+function getLocalReaderState() {
+  try {
+    if (window.LegadoCompanion?.getLocalReaderStateJson) {
+      return JSON.parse(window.LegadoCompanion.getLocalReaderStateJson() || '{}').books || {};
+    }
+  } catch (_) {}
+  return {};
+}
+
+function openRecentOnPhone() {
+  const rb = S.status?.recentBook;
+  if (rb?.id) openBookOnPhone(rb.id);
+}
+
+function openBookOnPhone(bookId) {
+  if (bookId && window.LegadoCompanion?.openLocalReader) {
+    window.LegadoCompanion.openLocalReader(bookId);
+  }
+}
+
+function cacheBookOnPhone(bookId) {
+  if (bookId && window.LegadoCompanion?.cacheBookForOffline) {
+    window.LegadoCompanion.cacheBookForOffline(bookId);
+  }
+}
+
+window.onLocalReaderStateChanged = function() {
+  if (S.shelfSelectedId && _openModals.has('shelfDetail')) {
+    const b = S.shelf.find(x => x.id === S.shelfSelectedId);
+    if (b) {
+      document.getElementById('shelfDetailBody').innerHTML = buildShelfMezzHtml(b);
+    }
+  }
+};
 
 async function openRecentInShelf() {
   const rb = S.status?.recentBook;
@@ -5153,6 +5197,17 @@ function buildShelfMezzHtml(b) {
   const grpBtnHtml = `<button class="mezz-ic-btn" data-shelf-group data-lock-title="调整分组" ${shelfGroupsLocked() ? 'disabled title="开源阅读运行中，已锁定"' : 'title="调整分组"'} onclick="openBookGroupsModal([S.shelfSelectedId])"><svg class="ic" viewBox="0 0 24 24"><use href="#shelfGroupIcon"/></svg><span>分组</span></button>`;
   const moreBtnHtml = `<button type="button" class="mezz-ic-btn" id="shelfMoreBtn" title="更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfBookMoreMenu(event, S.shelfSelectedId)"><svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.8" fill="currentColor" stroke="none"/></svg><span>更多</span></button>`;
 
+  const canPhoneRead = !!(window.LegadoCompanion?.openLocalReader && b.isLocal && b.hasLocalFile && !b.pageMode);
+  let phoneBarHtml = '';
+  if (canPhoneRead) {
+    const cachedInfo = getLocalReaderState()[b.id];
+    const cacheBtnLabel = cachedInfo ? '更新离线缓存' : '缓存到手机';
+    phoneBarHtml = `<div class="mezz-reader-bar">
+      <button type="button" class="btn" onclick="openBookOnPhone('${esc(b.id)}')">手机阅读</button>
+      <button type="button" class="btn btn-soft" onclick="cacheBookOnPhone('${esc(b.id)}')">${cacheBtnLabel}</button>
+    </div>`;
+  }
+
   return `<div class="detail-summary">
       ${shelfMiniature(b, 'detail-cover')}
       <div class="detail-info">
@@ -5163,6 +5218,7 @@ function buildShelfMezzHtml(b) {
     </div>
     ${progHtml}
     ${quoteHtml}
+    ${phoneBarHtml}
     <div class="mezz-actions">${annBtnHtml}${grpBtnHtml}${pinBtnHtml}${moreBtnHtml}</div>
     ${buildShelfAnnPanelHtml(b.id)}`;
 }

@@ -2,16 +2,34 @@ package cn.legadobox.companion;
 
 import static org.junit.Assert.*;
 import static org.robolectric.util.ReflectionHelpers.*;
+import android.net.Uri;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebViewClient;
 import android.widget.TextView;
+import cn.legadobox.companion.model.DeviceModels.BoundDevice;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
+import cn.legadobox.companion.reader.LocalLibraryStore;
+import cn.legadobox.companion.reader.ReaderModels;
 import cn.legadobox.companion.store.DeviceStore;
 import cn.legadobox.companion.ui.OfflineBoxView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
 @RunWith(RobolectricTestRunner.class)
@@ -30,6 +48,91 @@ public class OfflineEntryUiTest {
 
     @Test public void cardOpensLocalPage() { checkOfflineEntry(false); }
     @Test public void gridOpensLocalPage() { checkOfflineEntry(true); }
+
+    @Test
+    public void offlineReadUriDoesNotCrashOnOpaqueOrHierarchicalUrl() {
+        var ctx = RuntimeEnvironment.getApplication();
+        BoundDevice dev = new BoundDevice();
+        dev.deviceId = "offline-uri-test";
+        dev.lastIp = "192.0.2.7";
+        dev.port = 9527;
+        List<String> opened = new ArrayList<>();
+        OfflineBoxView view = new OfflineBoxView(ctx, dev, () -> {}, () -> {}, "{\"books\":{}}", opened::add);
+        WebViewClient client = Shadows.shadowOf(view).getWebViewClient();
+        assertNotNull(client);
+
+        for (final String urlStr : new String[]{"box:read?id=local_abc%201", "box://read?id=local_xyz"}) {
+            final Uri uri = Uri.parse(urlStr);
+            WebResourceRequest req = new WebResourceRequest() {
+                @Override public Uri getUrl() { return uri; }
+                @Override public boolean isForMainFrame() { return true; }
+                @Override public boolean isRedirect() { return false; }
+                @Override public boolean hasGesture() { return true; }
+                @Override public String getMethod() { return "GET"; }
+                @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+            };
+            assertTrue(client.shouldOverrideUrlLoading(view, req));
+        }
+        assertEquals(List.of("local_abc 1", "local_xyz"), opened);
+    }
+
+    @Test
+    public void offlineDeviceJsUsesNoStoreAndReflectsSavedLocalProgress() throws Exception {
+        var ctx = RuntimeEnvironment.getApplication();
+        File tmpRoot = new File(ctx.getCacheDir(), "offline_prog_test_" + System.nanoTime());
+        LocalLibraryStore store = new LocalLibraryStore(tmpRoot);
+        String devId = "offline-prog-dev";
+        String bookId = "book_prog_1";
+        File bookFile = store.getBookFile(devId, bookId, "txt");
+        bookFile.getParentFile().mkdirs();
+        try (FileOutputStream fos = new FileOutputStream(bookFile)) {
+            fos.write("章节内容占位".getBytes(StandardCharsets.UTF_8));
+        }
+        ReaderModels.ReadingProgress initProg = new ReaderModels.ReadingProgress("0", 0, 0, "初始", false, 100);
+        ReaderModels.CachedBookMeta meta = new ReaderModels.CachedBookMeta(
+                bookId, "测试进度书", "作者", "txt", "original.txt", bookFile.length(), "etag1", false,
+                Arrays.asList(
+                        new ReaderModels.ChapterEntry(0, "第一章", "", 0, 10, 10),
+                        new ReaderModels.ChapterEntry(1, "第二章", "", 10, 20, 10),
+                        new ReaderModels.ChapterEntry(2, "第三章", "", 20, 30, 10),
+                        new ReaderModels.ChapterEntry(3, "第四章", "", 30, 40, 10)
+                ),
+                initProg, initProg, initProg, false, false, 100, 100
+        );
+        store.saveBookMeta(devId, meta);
+        store.saveLocalProgress(devId, bookId,
+                new ReaderModels.ReadingProgress("3", 3, 420, "第四章离线进度上下文", false, 200));
+
+        String libJson = store.buildOfflineLibraryJson(devId);
+        JSONObject bookObj = new JSONObject(libJson).getJSONObject("books").getJSONObject(bookId);
+        assertEquals(4, bookObj.getInt("chapterIndex"));
+        assertEquals("第四章离线进度上下文", bookObj.getString("context"));
+        assertTrue(bookObj.getBoolean("dirty"));
+
+        BoundDevice dev = new BoundDevice();
+        dev.deviceId = devId;
+        dev.lastIp = "192.0.2.7";
+        dev.port = 9527;
+        OfflineBoxView view = new OfflineBoxView(ctx, dev, () -> {}, () -> {}, libJson, id -> {});
+        WebViewClient client = Shadows.shadowOf(view).getWebViewClient();
+        assertNotNull(client);
+
+        final Uri jsUri = Uri.parse(dev.baseUrl() + "/assets/offline-device.js");
+        WebResourceRequest req = new WebResourceRequest() {
+            @Override public Uri getUrl() { return jsUri; }
+            @Override public boolean isForMainFrame() { return false; }
+            @Override public boolean isRedirect() { return false; }
+            @Override public boolean hasGesture() { return false; }
+            @Override public String getMethod() { return "GET"; }
+            @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+        };
+        WebResourceResponse resp = client.shouldInterceptRequest(view, req);
+        assertNotNull(resp);
+        assertNotNull(resp.getResponseHeaders());
+        assertEquals("no-store", resp.getResponseHeaders().get("Cache-Control"));
+        String body = new String(resp.getData().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(body.contains("第四章离线进度上下文"));
+    }
 
     private void checkOfflineEntry(boolean grid) {
         // Build the hub without onCreate's LAN discovery and update checks.

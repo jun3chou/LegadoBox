@@ -343,10 +343,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="card reading-hub" id="readingHubCard">
           <div class="recent-head">
             <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
-            <button id="heroLegadoOpenBtn" type="button" onclick="onHeroLegadoAction()" hidden>
-              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
-              <span>打开阅读</span>
-            </button>
+            <div class="recent-head-actions">
+              <button id="heroPhoneReadBtn" type="button" onclick="openRecentOnPhone()" hidden>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
+                <span>手机续读</span>
+              </button>
+              <button id="heroLegadoOpenBtn" type="button" onclick="onHeroLegadoAction()" hidden>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
+                <span>打开阅读</span>
+              </button>
+            </div>
           </div>
           <button type="button" class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()" disabled>
             <span class="recent-main">
