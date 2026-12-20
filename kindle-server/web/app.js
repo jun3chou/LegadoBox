@@ -1003,6 +1003,7 @@ function openModal(id) {
   });
 }
 function closeModal(id) {
+  if (id === 'batteryTrendModal') batteryDetails.close();
   if (id === 'shelfGroupsModal' && L040.groupBusy) return;
   if (id === 'bookGroupsModal' && document.getElementById('bookGroupsDone').disabled) return;
   const el = document.getElementById(id);
@@ -1687,325 +1688,469 @@ function openStorageFiles() {
 }
 
 function openBatteryTrendModal() {
-  if (!S.online) return;
-  openModal('batteryTrendModal');
-  loadBatteryHistory('since_charge', 0);
+  if (S.online) batteryDetails.open();
 }
 
-let _batHistoryReqSeq = 0;
-async function loadBatteryHistory(range = 'since_charge', idx = 0) {
-  const reqSeq = ++_batHistoryReqSeq;
-  const ind = document.getElementById('batRangeInd');
-  if (ind) ind.style.transform = `translateX(${idx * 100}%)`;
-  document.querySelectorAll('#batRangeSeg button').forEach((b, i) => b.classList.toggle('active', i === idx));
-  const wrap = document.getElementById('batChartWrap');
-  if (wrap) {
-    if (wrap.querySelector('#batChartSvg')) {
-      wrap.classList.add('is-loading');
-    } else {
-      wrap.innerHTML = '<div class="empty" style="padding:36px 0">正在加载耗电记录…</div>';
-    }
+const batteryDetails = (() => {
+  const panel = document.getElementById('batteryTrendModal');
+  const $ = (sel) => panel.querySelector(sel);
+  const plot = $('#batPlot'),
+    svg = $('#batGraph');
+  const ranges = ['since_charge', '24h', '7d'];
+  let history = null,
+    seq = 0,
+    live = null,
+    points = [],
+    current = -1,
+    pressed = false;
+  const gapSeconds = 9000;
+  const bolt =
+    '<svg viewBox="0 0 16 20" aria-hidden="true"><path fill="currentColor" d="M9.7.8 1 11h5.6l-1 8.2L15 7.7H9.1Z"/></svg>';
+  const check = '<svg class="ic" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>';
+  function metric(label, num, unit = '', cl = '') {
+    return (
+      '<div class="measure"><span>' +
+      label +
+      '</span><b class="' +
+      cl +
+      '">' +
+      num +
+      (unit ? '<small>' + unit + '</small>' : '') +
+      '</b></div>'
+    );
   }
-  try {
-    const r = await fetch('/api/battery/history?range=' + encodeURIComponent(range), { cache: 'no-store' });
-    if (reqSeq !== _batHistoryReqSeq) return;
-    if (r.status === 401) { showAuthGate(); return; }
-    const d = await r.json().catch(() => ({}));
-    if (reqSeq !== _batHistoryReqSeq) return;
-    if (!r.ok || !d.ok) throw new Error(d.error || '加载耗电记录失败');
-    wrap?.classList.remove('is-loading');
-    renderBatteryTrendChart(d);
-  } catch (e) {
-    if (reqSeq !== _batHistoryReqSeq) return;
-    wrap?.classList.remove('is-loading');
-    if (wrap) wrap.innerHTML = `<div class="empty" style="padding:36px 0">${esc(e.message || '加载失败')}</div>`;
+  function fact(icon, label, value) {
+    return (
+      '<div class="fact"><span class="metriclabel"><svg class="ic" viewBox="0 0 24 24">' +
+      icon +
+      '</svg>' +
+      label +
+      '</span><b>' +
+      value +
+      '</b></div>'
+    );
   }
-}
 
-function formatDurationShort(sec) {
-  if (typeof sec !== 'number' || sec < 0) return '-';
-  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} 分钟`;
-  const h = sec / 3600;
-  if (h < 24) return `${h.toFixed(1)} 小时`;
-  return `${(h / 24).toFixed(1)} 天`;
-}
-
-function downsampleBatterySamples(samples, maxPts = 96) {
-  if (!Array.isArray(samples) || samples.length <= maxPts || maxPts < 4) return samples || [];
-  const lastIdx = samples.length - 1;
-  const keep = new Set([0, lastIdx]);
-  for (let i = 1; i < samples.length; i++) {
-    if (samples[i].charging !== samples[i - 1].charging) {
-      keep.add(i - 1);
-      keep.add(i);
-    }
+  const isCharging = (d) => String(d.batteryStatus).toLowerCase() === 'charging';
+  const isFull = (d) => String(d.batteryStatus).toLowerCase() === 'full';
+  const validLevel = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
+  const watts = (d) =>
+    isCharging(d) && Number.isFinite(d.batteryCurrentMa) && d.batteryVoltageMv > 0
+      ? ((d.batteryCurrentMa * d.batteryVoltageMv) / 1e6).toFixed(2)
+      : null;
+  const pad = (v) => String(v).padStart(2, '0');
+  function stamp(t, format) {
+    const date = new Date(t * 1000);
+    const day = date.getMonth() + 1 + '/' + date.getDate();
+    const time = pad(date.getHours()) + ':' + pad(date.getMinutes());
+    return format === 'day'
+      ? day
+      : format === 'time'
+        ? time
+        : format === 'short'
+          ? date.getDate() + '日' + pad(date.getHours()) + '时'
+          : day + ' ' + time;
   }
-  const innerCount = Math.max(1, maxPts - keep.size);
-  const bucketSize = Math.max(1, Math.ceil((samples.length - 2) / Math.max(1, Math.floor(innerCount / 2))));
-  for (let start = 1; start < lastIdx; start += bucketSize) {
-    const end = Math.min(lastIdx - 1, start + bucketSize - 1);
-    let minI = start, maxI = start;
-    for (let j = start + 1; j <= end; j++) {
-      if (samples[j].pct < samples[minI].pct) minI = j;
-      if (samples[j].pct > samples[maxI].pct) maxI = j;
-    }
-    keep.add(minI);
-    if (keep.size < maxPts) keep.add(maxI);
-    if (keep.size >= maxPts) break;
+  function duration(sec) {
+    if (!(sec >= 0)) return '—';
+    if (sec < 60) return '不足 1 分钟';
+    const d = Math.floor(sec / 86400),
+      h = Math.floor(sec / 3600) % 24,
+      m = Math.floor(sec / 60) % 60;
+    const unit = (n, label) => (n ? n + '<small>' + label + '</small>' : '');
+    return d ? unit(d, '天') + unit(h, '小时') : unit(h, '小时') + unit(m, '分钟');
   }
-  let idxs = Array.from(keep).sort((a, b) => a - b);
-  if (idxs.length > maxPts) {
-    const interior = idxs.filter(i => i !== 0 && i !== lastIdx);
-    const keepInteriorCount = Math.max(0, maxPts - 2);
-    const picked = [0];
-    if (keepInteriorCount > 0 && interior.length > 0) {
-      const step = interior.length / keepInteriorCount;
-      for (let k = 0; k < keepInteriorCount; k++) {
-        picked.push(interior[Math.min(interior.length - 1, Math.floor(k * step))]);
-      }
-    }
-    picked.push(lastIdx);
-    idxs = Array.from(new Set(picked)).sort((a, b) => a - b);
+  function renderSummary(d) {
+    const w = watts(d);
+    document.getElementById('batPower').innerHTML = w !== null ? bolt + w + ' W' : '';
+    document.getElementById('mBatState').textContent = isFull(d) ? '已充满' : isCharging(d) ? '充电中' : '';
   }
-  return idxs.map(i => samples[i]);
-}
+  const historyTime = d => d.windowEnd + Math.floor((performance.now() - d.receivedAt) / 1000);
 
-function renderBatteryTrendChart(d) {
-  const wrap = document.getElementById('batChartWrap');
-  const drainEl = document.getElementById('batStatDrain');
-  const midLabelEl = document.getElementById('batStatMidLabel');
-  const fullEl = document.getElementById('batStatFull');
-  const estEl = document.getElementById('batStatEst');
-  const heroPct = document.getElementById('batHeroPct');
-  const heroBadge = document.getElementById('batHeroBadge');
-  const heroSummary = document.getElementById('batHeroSummary');
-
-  const isSinceCharge = d.range !== '24h' && d.range !== '7d';
-  const samples = Array.isArray(d.samples) ? d.samples : [];
-
-  if (heroPct) heroPct.textContent = d.currentLevel >= 0 ? `${d.currentLevel}%` : '-';
-  if (heroBadge) {
-    heroBadge.textContent = d.currentCharging ? '充电中' : '使用电池';
-    heroBadge.className = d.currentCharging ? 'chip sm ok' : 'chip sm';
-  }
-  if (heroSummary) {
-    if (isSinceCharge) {
-      if (d.currentCharging) {
-        heroSummary.textContent = `充电中 · 当前 ${d.currentLevel}%`;
-      } else if (d.hasChargeRecord) {
-        heroSummary.textContent = `充至 ${d.lastChargeLevel}% · 已耗 ${d.periodDropPct || 0}%`;
+  // While the dialog is open, reuse status updates. Never poll history, or
+  // persist the browser's observations as Kindle samples.
+  function advanceSession(status) {
+    const d = history;
+    if (!d || !validLevel(status.batteryLevel)) return;
+    const now = historyTime(d);
+    const connected = isCharging(status) || isFull(status);
+    if (connected !== d.currentCharging) {
+      if (connected) {
+        d.chargeStartAt = now;
+        d.chargeStartLevel = status.batteryLevel;
+        d.chargeFullAt = 0;
       } else {
-        heroSummary.textContent = '暂无充电记录，展示全部样本';
+        d.hasChargeRecord = true;
+        d.lastChargeAt = now;
+        d.lastChargeLevel = status.batteryLevel;
       }
-    } else {
-      if ((d.periodDeltaPct || 0) > 0 && (d.periodDropPct || 0) === 0) {
-        heroSummary.textContent = `近 24h 充入 +${d.periodDeltaPct}%`;
-      } else {
-        heroSummary.textContent = `近 24h 耗电 ${d.periodDropPct || 0}%`;
+      d.currentCharging = connected;
+    }
+    if (isFull(status) && !d.chargeFullAt && !isFull(live)) d.chargeFullAt = now;
+  }
+  function update(d, fromHistory = false) {
+    renderSummary(d);
+    if (!_openModals.has('batteryTrendModal')) return;
+    if (!fromHistory) advanceSession(d);
+    live = d;
+    const active = isCharging(d),
+      full = isFull(d),
+      w = watts(d);
+    $('.hero').dataset.mode = active || full ? 'charge' : 'use';
+    $('#batLevel').innerHTML = validLevel(d.batteryLevel) ? d.batteryLevel + '<small>%</small>' : '—';
+    $('.pill').innerHTML = active
+      ? bolt + '充电中'
+      : full
+        ? check + '已充满'
+        : String(d.batteryStatus).toLowerCase() === 'discharging'
+          ? '使用电池'
+          : '未充电';
+    $('.therm').hidden = !(Number.isFinite(d.batteryTempC) && (d.batteryTempValid || d.batteryTempC !== 0));
+    $('#batTemp').textContent = d.batteryTempC + ' °C';
+    const ma = d.batteryCurrentMa,
+      mv = d.batteryVoltageMv;
+    $('#batReadings').hidden = !active;
+    $('#batReadings').innerHTML = active
+      ? [
+          w !== null ? metric('功率', w, 'W', 'powerVal') : '',
+          Number.isFinite(ma)
+            ? metric('电流', Math.round(ma), 'mA')
+            : metric('电流', '暂无读数', '', 'unavailable'),
+          mv > 0 ? metric('电压', (mv / 1000).toFixed(2), 'V') : metric('电压', '暂无读数', '', 'unavailable'),
+        ].join('')
+      : '';
+    stats();
+  }
+  function stats() {
+    const d = history;
+    const connected = isCharging(live) || isFull(live);
+    $('.footer').hidden = !d || connected !== d.currentCharging;
+    if ($('.footer').hidden) return;
+    const now = historyTime(d),
+      level = live.batteryLevel;
+    const footer = $('#batStats'),
+      context = $('#batContext');
+    footer.className = connected ? 'chargeStats' : 'useStats';
+    $('h3').textContent = connected ? '本次充电' : '续航统计';
+    $('#batExplain').textContent = '';
+    if (connected) {
+      const start = d.chargeStartAt,
+        initial = d.chargeStartLevel,
+        full = isFull(live);
+      const end = full ? d.chargeFullAt : now;
+      const known = start > 0 && validLevel(initial);
+      context.textContent = known ? stamp(start, 'time') + ' 开始' : '起始时间未知';
+      footer.innerHTML =
+        metric('起始电量', known ? initial + '<small>%</small>' : '—') +
+        metric(
+          '充入电量',
+          known && validLevel(level) && level >= initial ? '+' + (level - initial) + '<small>%</small>' : '—',
+        ) +
+        metric('充电时长', known && end >= start ? duration(end - start) : '—');
+      if (!full && watts(live) === null) $('#batExplain').textContent = '读数不完整，暂时无法计算功率。';
+      else if (known) $('#batExplain').textContent = '起始电量与时长按采样记录估算';
+      return;
+    }
+    // The summary always describes the discharge cycle, even when the chart range changes.
+    const has = d.hasChargeRecord && d.lastChargeAt > 0 && validLevel(d.lastChargeLevel);
+    const elapsed = has ? now - d.lastChargeAt : -1;
+    const drop = has && validLevel(level) && level <= d.lastChargeLevel ? d.lastChargeLevel - level : null;
+    const daily = elapsed >= 14400 && drop >= 2 ? (drop * 86400) / elapsed : 0;
+    const days = daily > 0 ? level / daily : 0;
+    context.textContent = has ? '自上次充至 ' + d.lastChargeLevel + '%' : '暂无充电记录';
+    footer.innerHTML =
+      fact('<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>', '已使用', duration(elapsed)) +
+      fact(
+        '<path d="M3 5l7 7 4-4 7 9M14 17h7v-7"/>',
+        '累计耗电',
+        drop === null ? '—' : drop + '<small>%</small>',
+      ) +
+      fact(
+        '<path d="M4 20V9m8 11V4m8 16v-7"/>',
+        '日均耗电',
+        daily ? daily.toFixed(1) + '<small>%</small>' : '—',
+      ) +
+      fact(
+        '<rect x="2" y="6" width="17" height="12" rx="3"/><path d="M22 10v4M6 10v4m4-4v4"/>',
+        '预计可用',
+        days > 0 ? '约 ' + (days >= 1 ? days.toFixed(1) + '<small>天</small>' : duration(days * 86400)) : '—',
+      );
+    if (!daily && has) $('#batExplain').textContent = '记录不足，暂不估算续航';
+  }
+  function message(text) {
+    $('#batMessage').hidden = !text;
+    $('#batMessage').textContent = text;
+    $('.legend').hidden = plot.hidden = !!text;
+  }
+  async function load(i) {
+    const request = ++seq;
+    panel.querySelectorAll('#batRange button').forEach((el, k) => el.setAttribute('aria-pressed', k === i));
+    history = null;
+    stats();
+    message('正在加载电量记录…');
+    try {
+      const r = await fetch('/api/battery/history?range=' + ranges[i], { cache: 'no-store' });
+      if (request !== seq) return;
+      if (r.status === 401) {
+        showAuthGate();
+        return;
       }
+      const d = await r.json();
+      if (request !== seq) return;
+      if (!r.ok || !d.ok) throw new Error();
+      d.samples = (d.samples || []).filter(p => validLevel(p.pct) && Number.isFinite(p.t) && p.t >= d.windowStart && p.t <= d.windowEnd);
+      history = d;
+      d.receivedAt = performance.now();
+      update({
+        batteryLevel: d.currentLevel,
+        batteryStatus: d.currentStatus,
+        batteryTempC: d.currentTempC,
+        batteryTempValid: d.currentTempValid,
+        batteryCurrentMa: d.currentMa,
+        batteryVoltageMv: d.currentVoltageMv,
+      }, true);
+      draw();
+    } catch (e) {
+      if (request === seq) message('加载失败，点按时间范围重试');
     }
   }
-
-  if (drainEl) {
-    drainEl.textContent = d.avgDrainPerDay > 0
-      ? `${d.avgDrainPerDay}%/天`
-      : (d.avgDrainPerHour > 0 ? `${d.avgDrainPerHour}%/时` : '样本不足');
+  function open() {
+    openModal('batteryTrendModal');
+    $('.settings-modal-body').scrollTop = 0;
+    history = null;
+    update(S.status);
+    load(isCharging(live) || isFull(live) ? 1 : 0);
   }
-  if (midLabelEl && fullEl) {
-    if (isSinceCharge) {
-      midLabelEl.textContent = '距上次充电';
-      fullEl.textContent = d.sinceLastChargeSec >= 0 ? `${formatDurationShort(d.sinceLastChargeSec)}前` : '暂无记录';
-    } else {
-      midLabelEl.textContent = '24h 净变化';
-      const delta = d.periodDeltaPct || 0;
-      fullEl.textContent = samples.length >= 2 ? `${delta > 0 ? '+' : ''}${delta}%` : '-';
+  function close() {
+    ++seq;
+    history = null;
+    live = null;
+    points = [];
+    pressed = false;
+  }
+  panel.querySelectorAll('#batRange button').forEach((el, i) => (el.onclick = () => load(i)));
+  window.addEventListener('resize', () => {
+    if (history) draw();
+  });
+  function draw() {
+    const { samples: data, windowStart: start, windowEnd: end } = history;
+    points = [];
+    if (!Array.isArray(data) || data.length < 2 || !(end > start)) {
+      message('电量记录不足，稍后再来看看');
+      return;
     }
-  }
-  if (estEl) {
-    estEl.textContent = d.currentCharging
-      ? '充电中'
-      : (d.estRemainingHours > 0 ? `约 ${formatDurationShort(d.estRemainingHours * 3600)}` : '-');
+    message('');
+    current = -1;
+    $('#batBubble').hidden = true;
+    const span = end - start;
+    const runs = [];
+    for (let i = 1; i < data.length; i++) {
+      const a = data[i - 1],
+        b = data[i];
+      if (b.t - a.t > gapSeconds || (!a.reading && !b.reading)) continue;
+      const prev = runs[runs.length - 1];
+      if (prev && prev[1] === a.t) prev[1] = b.t;
+      else runs.push([a.t, b.t]);
+    }
+    const W = plot.clientWidth;
+    if (!W) return;
+    const H = window.innerHeight < 660 ? 154 : 184,
+      L = 35,
+      R = W - 8,
+      T = 13,
+      B = H - 43;
+    const low = Math.min(...data.map((p) => p.pct)),
+      high = Math.max(...data.map((p) => p.pct));
+    const step = [2, 3, 4, 5, 10, 15, 20, 25].find((s) => s * 4 >= high - low + 2) || 25;
+    const top = Math.max(
+        4 * step,
+        Math.min(
+          100,
+          Math.max(high, Math.min(low + 4 * step, Math.round(((high + low) / 2 + 2 * step) / step) * step)),
+        ),
+      ),
+      bottom = top - 4 * step;
+    const X = (t) => L + ((R - L) * (t - start)) / span,
+      Y = (v) => T + ((top - v) * (B - T)) / (top - bottom);
+    points = data.map((p) => ({
+      t: p.t,
+      v: p.pct,
+      charge: !!p.charging,
+      read: !!p.reading,
+      full: p.full,
+      x: X(p.t),
+      y: Y(p.pct),
+    }));
+    svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+    svg.setAttribute('height', H);
+    const gradient = color => `<linearGradient id="bat${color}" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="var(--${color})" stop-opacity=".20"/>
+      <stop offset="1" stop-color="var(--${color})" stop-opacity=".015"/>
+    </linearGradient>`;
+    let out = `<defs>${gradient('line')}${gradient('electric')}</defs>`;
+    const line = (x, y, x2, y2, color, width, extra = '') =>
+      `<line x1="${x}" y1="${y}" x2="${x2}" y2="${y2}" stroke="${color}" stroke-width="${width}" ${extra}/>`;
+    const label = (x, y, value, anchor) =>
+      `<text x="${x}" y="${y}" fill="var(--muted)" font-size="10.5" text-anchor="${anchor}">${value}</text>`;
+    for (let i = 0; i <= 4; i++) {
+      const v = top - i * step,
+        y = Y(v);
+      out +=
+        line(L, y, R, y, 'var(--bgline)', 1, i === 4 ? '' : 'stroke-dasharray="3 3"') +
+        label(L - 7, y + 3.5, v + '%', 'end');
+    }
+    const count = span < 240 ? 2 : W < 295 || (span > 86400 && span < 345600) ? 4 : 5;
+    for (let i = 0; i < count; i++) {
+      const t = start + (span * i) / (count - 1);
+      const fmt = span >= 86400 * Math.max(2, count - 1) ? 'day' : span > 86400 ? 'short' : 'time';
+      const txt = i === count - 1 ? '现在' : stamp(t, fmt);
+      out += label(X(t), H - 4, txt, i === 0 ? 'start' : i === count - 1 ? 'end' : 'middle');
+    }
+    let segs = [],
+      hasGap = false,
+      hasCharge = false;
+    for (let i = 1; i < points.length; i++) {
+      const p = points[i - 1],
+        q = points[i],
+        gap = q.t - p.t > gapSeconds,
+        c = gap ? 'gap' : q.charge && (p.charge || q.v > p.v) ? 'electric' : 'line';
+      hasGap = hasGap || gap;
+      hasCharge = hasCharge || c === 'electric';
+      if (gap || !segs.length || segs[segs.length - 1].c !== c) segs.push({ c, pts: [p] });
+      segs[segs.length - 1].pts.push(q);
+    }
+    for (const { c, pts } of segs) {
+      const a = pts[0],
+        b = pts[pts.length - 1];
+      if (c === 'gap') {
+        out += line(a.x, a.y, b.x, b.y, 'var(--muted)', 1.5, 'stroke-dasharray="3 4"');
+        continue;
+      }
+      const clean = pts.filter(
+        (p, i) => !i || i === pts.length - 1 || pts[i - 1].v !== p.v || pts[i + 1].v !== p.v,
+      );
+      const d = 'M' + clean.map((p) => p.x.toFixed(2) + ' ' + p.y.toFixed(2)).join(' L');
+      out += `<path d="${d} L${b.x} ${B} H${a.x}Z" fill="url(#bat${c})"/>
+        <path d="${d}" stroke="var(--${c})" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.25"/>`;
+    }
+    out += line(L, B + 11, R, B + 11, 'var(--bgline)', 3, 'stroke-linecap="round"');
+    for (const [a, b] of runs)
+      out += line(X(a), B + 11, X(b), B + 11, 'var(--gold)', 4, 'stroke-linecap="round"');
+    const last = points[points.length - 1],
+      endColor = last.charge ? 'var(--electric)' : 'var(--line)';
+    svg.innerHTML = out + `
+      <circle cx="${last.x}" cy="${last.y}" r="7" opacity=".16" fill="${endColor}"/>
+      <circle cx="${last.x}" cy="${last.y}" r="4.5" stroke="var(--card)" stroke-width="1.6" fill="${endColor}"/>
+      <g id="batMarker" visibility="hidden">
+        <line y1="${T}" y2="${B + 14}" stroke="var(--text2)" stroke-dasharray="3 3" opacity=".65"/>
+        <circle r="5" stroke="var(--card)" stroke-width="2"/>
+      </g>`;
+    const key = (name, color) =>
+      `<span class="key"><i ${color ? 'style="background:var(--' + color + ')"' : 'class="missing"'}></i>${name}</span>`;
+    $('.legend').innerHTML =
+      key('电量', 'line') +
+      (hasCharge ? key('充电', 'electric') : '') +
+      (runs.length ? key('阅读', 'gold') : '') +
+      (hasGap ? key('无记录') : '');
+    plot.setAttribute('aria-valuemin', '0');
+    plot.setAttribute('aria-valuemax', points.length - 1);
+    reset();
   }
 
-  if (!wrap) return;
-  if (samples.length < 2) {
-    wrap.innerHTML = `<div class="empty" style="padding:40px 12px">暂无足够采样点（当前 ${samples.length} 条），后台每 15 分钟监测并在电量变化时自动记录。</div>`;
-    return;
+  function reset() {
+    if (!points.length) return;
+    current = -1;
+    $('#batBubble').hidden = true;
+    $('#batMarker')?.setAttribute('visibility', 'hidden');
+    plot.setAttribute('aria-valuenow', points.length - 1);
+    plot.setAttribute(
+      'aria-valuetext',
+      stamp(points[points.length - 1].t) + ' ' + points[points.length - 1].v + '%',
+    );
   }
-
-  const displaySamples = downsampleBatterySamples(samples, 100);
-  const W = 420, H = 162, PL = 30, PR = 12, PT = 10, PB = 26;
-  const gw = W - PL - PR, gh = H - PT - PB;
-  const minT = d.windowStart > 0 ? d.windowStart : displaySamples[0].t;
-  const maxT = Math.max(minT + 60, d.windowEnd > 0 ? d.windowEnd : displaySamples[displaySamples.length - 1].t);
-  const spanT = maxT - minT;
-
-  const pts = displaySamples.map((s) => {
-    const ratio = Math.max(0, Math.min(1, (s.t - minT) / spanT));
-    const x = PL + ratio * gw;
-    const y = PT + (1 - Math.max(0, Math.min(100, s.pct)) / 100) * gh;
-    return { x, y, s };
+  function show(i) {
+    const p = points[i];
+    if (!p) return;
+    current = i;
+    const mark = $('#batMarker'),
+      bubble = $('#batBubble');
+    mark.setAttribute('visibility', 'visible');
+    mark.setAttribute('transform', 'translate(' + p.x + ' 0)');
+    mark.lastElementChild.removeAttribute('visibility');
+    mark.lastElementChild.setAttribute('cy', p.y);
+    mark.lastElementChild.setAttribute('fill', p.charge ? 'var(--electric)' : 'var(--line)');
+    const state = (p.charge ? (p.full ? ' · 已充满' : ' · 充电') : '') + (p.read ? ' · 阅读' : '');
+    bubble.innerHTML = stamp(p.t) + '<b>' + p.v + '%' + state + '</b>';
+    bubble.hidden = false;
+    bubble.style.left =
+      Math.max(0, Math.min(plot.clientWidth - bubble.offsetWidth, p.x - bubble.offsetWidth / 2)) + 'px';
+    bubble.style.top = (p.y < 48 ? p.y + 12 : p.y - 42) + 'px';
+    plot.setAttribute('aria-valuenow', i);
+    plot.setAttribute('aria-valuetext', bubble.textContent);
+  }
+  function pick(e) {
+    if (!points.length) return;
+    const x = e.clientX - plot.getBoundingClientRect().left;
+    let i = points.findIndex((p) => p.x >= x);
+    if (i < 0) i = points.length - 1;
+    if (i > 0 && points[i].t - points[i - 1].t > gapSeconds && x - points[i - 1].x > 2 && points[i].x - x > 2) {
+      const a = points[i - 1],
+        b = points[i],
+        t = a.t + ((b.t - a.t) * (x - a.x)) / (b.x - a.x);
+      const bubble = $('#batBubble'),
+        mark = $('#batMarker');
+      mark.setAttribute('visibility', 'visible');
+      mark.setAttribute('transform', 'translate(' + x + ' 0)');
+      mark.lastElementChild.setAttribute('visibility', 'hidden');
+      bubble.hidden = false;
+      bubble.innerHTML = stamp(t) + '<b>无记录</b>';
+      bubble.style.left =
+        Math.max(0, Math.min(plot.clientWidth - bubble.offsetWidth, x - bubble.offsetWidth / 2)) + 'px';
+      bubble.style.top = '4px';
+      current = i;
+      plot.setAttribute('aria-valuenow', i);
+      plot.setAttribute('aria-valuetext', bubble.textContent);
+      return;
+    }
+    if (i > 0 && x - points[i - 1].x < points[i].x - x) i--;
+    show(i);
+  }
+  plot.onpointerdown = (e) => {
+    pressed = true;
+    try { plot.setPointerCapture(e.pointerId); } catch {}
+    pick(e);
+  };
+  plot.onpointermove = (e) => {
+    if (pressed || e.pointerType === 'mouse') pick(e);
+  };
+  plot.onpointerup = () => (pressed = false);
+  plot.onpointercancel = () => {
+    pressed = false;
+    reset();
+  };
+  plot.onpointerleave = (e) => {
+    if (!pressed && e.pointerType === 'mouse') reset();
+  };
+  plot.onkeydown = (e) => {
+    if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
+      e.preventDefault();
+      const last = points.length - 1,
+        index = current === -1 ? last : current;
+      show(
+        e.key === 'End'
+          ? last
+          : e.key === 'Home'
+            ? 0
+            : Math.max(0, Math.min(last, index + (e.key === 'ArrowLeft' ? -1 : 1))),
+      );
+    }
+  };
+  panel.addEventListener('pointerdown', (e) => {
+    if (!plot.contains(e.target)) reset();
   });
 
-  const GAP_THRESHOLD_SEC = 9000;
-  let hasChargingSeg = false;
-  let hasReadingSeg = false;
-  let hasGapSeg = false;
-  const bgBands = [];
-  const areaPaths = [];
-  const linePaths = [];
-  const readingBars = [];
-  const baseBottomY = (PT + gh).toFixed(1);
-
-  for (let i = 1; i < pts.length; i++) {
-    const a = pts[i - 1], b = pts[i];
-    const dt = b.s.t - a.s.t;
-    const isGap = dt > GAP_THRESHOLD_SEC;
-    const isCharge = !isGap && ((a.s.charging && b.s.charging) || (b.s.charging && b.s.pct > a.s.pct));
-
-    if (isGap) {
-      hasGapSeg = true;
-      linePaths.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4,4" opacity="0.65"/>`);
-    } else if (isCharge) {
-      hasChargingSeg = true;
-      const bw = Math.max(2, b.x - a.x);
-      bgBands.push(`<rect x="${a.x.toFixed(1)}" y="${PT}" width="${bw.toFixed(1)}" height="${gh}" fill="var(--ok)" opacity="0.09"/>`);
-      areaPaths.push(`<path d="M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)} L ${b.x.toFixed(1)} ${baseBottomY} L ${a.x.toFixed(1)} ${baseBottomY} Z" fill="url(#batChargeGrad)"/>`);
-      linePaths.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--ok)" stroke-width="2.2" stroke-linecap="round"/>`);
-    } else {
-      areaPaths.push(`<path d="M ${a.x.toFixed(1)} ${a.y.toFixed(1)} L ${b.x.toFixed(1)} ${b.y.toFixed(1)} L ${b.x.toFixed(1)} ${baseBottomY} L ${a.x.toFixed(1)} ${baseBottomY} Z" fill="url(#batDrainGrad)"/>`);
-      linePaths.push(`<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--info)" stroke-width="2.2" stroke-linecap="round"/>`);
-    }
-
-    if (!isGap && (a.s.reading || b.s.reading)) {
-      hasReadingSeg = true;
-      const rw = Math.max(3, b.x - a.x);
-      readingBars.push(`<rect x="${a.x.toFixed(1)}" y="${(PT + gh - 3.5).toFixed(1)}" width="${rw.toFixed(1)}" height="3.5" rx="1.7" fill="var(--warn)" opacity="0.82"/>`);
-    }
-  }
-
-  const fmtAxis = (ts, isLast) => {
-    if (isLast) return '现在';
-    const dt = new Date(ts * 1000);
-    if (!isSinceCharge || spanT < 86400) {
-      return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-    }
-    return `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')}`;
-  };
-  const tickCount = 5;
-  const xTicksHtml = [];
-  for (let k = 0; k < tickCount; k++) {
-    const ratio = k / (tickCount - 1);
-    const tx = PL + ratio * gw;
-    const tVal = minT + ratio * spanT;
-    const anchor = k === 0 ? 'start' : (k === tickCount - 1 ? 'end' : 'middle');
-    xTicksHtml.push(`<text x="${tx.toFixed(1)}" y="${H - 6}" font-size="9.5" fill="var(--muted)" text-anchor="${anchor}">${fmtAxis(tVal, k === tickCount - 1)}</text>`);
-  }
-
-  const legendItems = [`<span class="bat-legend-item"><i class="bat-legend-dot" style="background:var(--info)"></i>电量</span>`];
-  if (hasChargingSeg) legendItems.push(`<span class="bat-legend-item"><i class="bat-legend-dot" style="background:var(--ok)"></i>充电</span>`);
-  if (hasReadingSeg) legendItems.push(`<span class="bat-legend-item"><i class="bat-legend-bar" style="background:var(--warn)"></i>阅读</span>`);
-  if (hasGapSeg) legendItems.push(`<span class="bat-legend-item"><i class="bat-legend-dash"></i>休眠</span>`);
-
-  window._batChartPts = pts;
-  wrap.innerHTML = `<div class="bat-chart-head">
-      <div class="bat-chart-tip" id="batChartTip">-</div>
-      <div class="bat-legend">${legendItems.join('')}</div>
-    </div>
-    <svg class="bat-chart-svg" id="batChartSvg" viewBox="0 0 ${W} ${H}">
-      <defs>
-        <linearGradient id="batDrainGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="var(--info)" stop-opacity="0.22"/>
-          <stop offset="100%" stop-color="var(--info)" stop-opacity="0.01"/>
-        </linearGradient>
-        <linearGradient id="batChargeGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="var(--ok)" stop-opacity="0.24"/>
-          <stop offset="100%" stop-color="var(--ok)" stop-opacity="0.02"/>
-        </linearGradient>
-      </defs>
-      <line x1="${PL}" y1="${PT}" x2="${W - PR}" y2="${PT}" stroke="var(--border)" stroke-dasharray="3,3"/>
-      <line x1="${PL}" y1="${PT + gh / 2}" x2="${W - PR}" y2="${PT + gh / 2}" stroke="var(--border)" stroke-dasharray="3,3"/>
-      <line x1="${PL}" y1="${PT + gh}" x2="${W - PR}" y2="${PT + gh}" stroke="var(--border)"/>
-      <text x="2" y="${PT + 4}" font-size="9.5" fill="var(--muted)">100%</text>
-      <text x="8" y="${PT + gh / 2 + 3}" font-size="9.5" fill="var(--muted)">50%</text>
-      <text x="14" y="${PT + gh + 3}" font-size="9.5" fill="var(--muted)">0%</text>
-      ${bgBands.join('')}
-      ${areaPaths.join('')}
-      ${linePaths.join('')}
-      ${readingBars.join('')}
-      ${xTicksHtml.join('')}
-      <line id="batCrosshair" x1="0" y1="${PT}" x2="0" y2="${PT + gh}" stroke="var(--ink)" stroke-width="1" stroke-dasharray="3,3" opacity="0.45" style="display:none"/>
-      <circle id="batActiveHalo" cx="0" cy="0" r="7" fill="var(--info)" opacity="0.2" style="display:none"/>
-      <circle id="batActiveDot" cx="0" cy="0" r="3.8" fill="var(--info)" stroke="var(--card)" stroke-width="1.8" style="display:none"/>
-      <rect id="batHitRect" x="${PL}" y="${PT}" width="${gw}" height="${gh}" fill="transparent" style="cursor:crosshair"/>
-    </svg>`;
-
-  const hit = document.getElementById('batHitRect');
-  const svg = document.getElementById('batChartSvg');
-  if (hit && svg) {
-    const pickFromClientX = (clientX) => {
-      const rect = svg.getBoundingClientRect();
-      if (!rect.width) return;
-      const svgX = ((clientX - rect.left) / rect.width) * W;
-      let bestIdx = 0;
-      let bestDist = Infinity;
-      for (let i = 0; i < pts.length; i++) {
-        const dist = Math.abs(pts[i].x - svgX);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestIdx = i;
-        }
-      }
-      showBatTip(bestIdx);
-    };
-    hit.addEventListener('pointerdown', (e) => {
-      try { hit.setPointerCapture(e.pointerId); } catch {}
-      pickFromClientX(e.clientX);
-    });
-    hit.addEventListener('pointermove', (e) => {
-      if (e.pointerType === 'mouse' || e.buttons > 0) {
-        pickFromClientX(e.clientX);
-      }
-    });
-    hit.addEventListener('touchmove', (e) => {
-      if (e.touches && e.touches[0]) pickFromClientX(e.touches[0].clientX);
-    }, { passive: true });
-  }
-  showBatTip(pts.length - 1);
-}
-
-function showBatTip(idx) {
-  const pts = window._batChartPts || [];
-  const p = pts[idx];
-  const el = document.getElementById('batChartTip');
-  if (!p || !el) return;
-  const s = p.s;
-  const dt = new Date(s.t * 1000);
-  const tStr = `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
-  el.textContent = `${tStr} · ${s.pct}%${s.charging ? ' · 充电中' : ''}${s.reading ? ' · 阅读中' : ''}`;
-
-  const color = s.charging ? 'var(--ok)' : 'var(--info)';
-  const cross = document.getElementById('batCrosshair');
-  const halo = document.getElementById('batActiveHalo');
-  const dot = document.getElementById('batActiveDot');
-  if (cross) {
-    cross.setAttribute('x1', p.x.toFixed(1));
-    cross.setAttribute('x2', p.x.toFixed(1));
-    cross.style.display = '';
-  }
-  if (halo) {
-    halo.setAttribute('cx', p.x.toFixed(1));
-    halo.setAttribute('cy', p.y.toFixed(1));
-    halo.setAttribute('fill', color);
-    halo.style.display = '';
-  }
-  if (dot) {
-    dot.setAttribute('cx', p.x.toFixed(1));
-    dot.setAttribute('cy', p.y.toFixed(1));
-    dot.setAttribute('fill', color);
-    dot.style.display = '';
-  }
-}
+  return { open, close, update };
+})();
 
 function syncLegadoAutoStartUI() {
   const item = document.getElementById('legadoAutoStartItem');
@@ -2432,6 +2577,7 @@ let _statusEverOk = false;
 // Only trust the live page's device, never a snapshot cached for this IP.
 let _pageDeviceId = '';
 function markStatusOffline() {
+  if (_openModals.has('batteryTrendModal')) closeModal('batteryTrendModal');
   S.online = false;
   syncOfflineLockUI(false);
   document.getElementById('connDot').classList.remove('warn');
@@ -2618,7 +2764,7 @@ function applyStatusData(d, isSnapshot) {
     const charging = d.batteryStatus === 'Charging';
     document.getElementById('topBattery').textContent = hasBattery ? bat + '%' : '';
     document.getElementById('mBat').textContent = hasBattery ? bat + '%' : '-';
-    document.getElementById('mBatState').textContent = charging ? '充电中' : '';
+    batteryDetails.update(d);
     const barBat = document.getElementById('barBat');
     barBat.style.width = (hasBattery ? Math.min(100, bat) : 0) + '%';
     if (!hasBattery || charging || bat > 25) barBat.style.background = '';

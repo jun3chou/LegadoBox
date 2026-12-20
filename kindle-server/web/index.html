@@ -954,11 +954,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <span class="device-more"><span class="device-expand">详情</span><span class="device-collapse">收起</span><svg class="ic ic-xs device-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
           </summary>
           <div class="dev-metrics">
-            <button type="button" class="dev-metric" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
+            <button type="button" class="dev-metric" id="metricBatCard" title="查看电池详情" onclick="openBatteryTrendModal()">
               <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="17" height="12" rx="3"/><path d="M22 10v4"/><rect x="5" y="9" width="10" height="6" rx="1" fill="currentColor" stroke="none"/></svg>电量<svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
-              <strong class="metric-val" id="mBat">-</strong>
+              <span class="battery-number"><strong class="metric-val" id="mBat">-</strong><strong id="batPower"></strong></span>
               <span class="bar" aria-hidden="true"><i id="barBat"></i></span>
-              <span class="metric-sub"><span id="mBatState"></span><span class="battery-trend-link">耗电趋势</span></span>
+              <span class="metric-sub"><span id="mBatState"></span><span class="battery-trend-link">电池详情</span></span>
             </button>
             <button type="button" class="dev-metric" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
               <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0"/></svg>可用存储<svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
@@ -3299,37 +3299,51 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 </div>
 
 <!-- Battery Trend Modal -->
-<div class="modal-backdrop" id="batteryTrendModal" onclick="if(event.target===this)closeModal('batteryTrendModal')">
-  <div class="modal-card settings-modal-card" style="max-width:480px">
-    <div class="modal-head">
-      <h3 class="modal-title fm-preview-title">电池与耗电</h3>
-      <div style="display:flex;align-items:center;gap:8px">
-        <div class="seg seg-2" id="batRangeSeg" style="min-width:146px">
-          <div class="seg-ind" id="batRangeInd"></div>
-          <button type="button" class="active" onclick="loadBatteryHistory('since_charge', 0)">上次充电</button>
-          <button type="button" onclick="loadBatteryHistory('24h', 1)">24 小时</button>
+<div class="modal-backdrop" id="batteryTrendModal" onclick="if (event.target === this) closeModal('batteryTrendModal');">
+  <section class="modal-card settings-modal-card" role="dialog" aria-labelledby="batTitle" aria-modal="true">
+    <div class="row">
+      <h2 id="batTitle">电池详情</h2>
+      <button class="close mini-btn" onclick="closeModal('batteryTrendModal')" aria-label="关闭">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
+    </div>
+    <div class="settings-modal-body">
+      <div class="hero row">
+        <div class="soc">
+          <strong id="batLevel"></strong>
+          <span class="pill"></span>
         </div>
-        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('batteryTrendModal')">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
+        <span class="therm" title="电池温度">
+          <svg class="ic" viewBox="0 0 24 24">
+            <path d="M9 14.3V5a3 3 0 1 1 6 0v9.3a5 5 0 1 1-6 0Z" />
+            <path d="M12 9v8" />
+            <circle cx="12" cy="18" r="1.25" />
+          </svg>
+          <span id="batTemp"></span>
+        </span>
+      </div>
+      <div id="batReadings" hidden aria-label="当前电池读数"></div>
+      <div id="batRange" class="group" role="group" aria-label="电量趋势范围">
+        <button>上次充电</button>
+        <button>24 小时</button>
+        <button>7 天</button>
+      </div>
+      <div class="empty" id="batMessage" hidden></div>
+      <div id="batPlot" tabindex="0" role="slider" aria-label="电量趋势，左右键查看记录">
+        <div id="batBubble" hidden></div>
+        <svg id="batGraph" aria-hidden="true"></svg>
+      </div>
+      <div class="legend"></div>
+      <div class="footer">
+        <div class="row">
+          <h3></h3>
+          <span id="batContext"></span>
+        </div>
+        <div id="batStats"></div>
+        <p id="batExplain"></p>
       </div>
     </div>
-    <div class="settings-modal-body stack" style="gap:10px">
-      <div class="bat-hero" id="batHeroBar">
-        <div class="bat-hero-l">
-          <strong class="bat-hero-pct" id="batHeroPct">-</strong>
-          <span class="chip sm" id="batHeroBadge">-</span>
-        </div>
-        <div class="bat-hero-r" id="batHeroSummary">-</div>
-      </div>
-      <div class="bat-chart-wrap" id="batChartWrap"></div>
-      <div class="bat-stats-grid" id="batStatsGrid">
-        <div class="bat-stat-cell"><span class="bat-stat-k">平均耗电</span><strong class="bat-stat-v" id="batStatDrain">-</strong></div>
-        <div class="bat-stat-cell"><span class="bat-stat-k" id="batStatMidLabel">距上次充电</span><strong class="bat-stat-v" id="batStatFull">-</strong></div>
-        <div class="bat-stat-cell"><span class="bat-stat-k">预估可用</span><strong class="bat-stat-v" id="batStatEst">-</strong></div>
-      </div>
-    </div>
-  </div>
+  </section>
 </div>
 
 <!-- Mandatory Legado Not Installed Guide Modal -->

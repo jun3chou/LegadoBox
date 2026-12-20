@@ -440,12 +440,23 @@ func readBatteryTelemetry(t *SystemTelemetry) {
 					t.BatteryLevel = v
 				}
 			}
+			// Never combine voltage, status or current from different supplies.
+			if t.BatteryLevel > 100 {
+				t.BatteryLevel = -1
+			}
+			if t.BatteryLevel < 0 && !strings.EqualFold(typeStr, "Battery") {
+				continue
+			}
+			t.BatteryStatus, t.BatteryVoltageMv = "", 0
+			t.BatteryTempC, t.BatteryTempValid = 0, false
+			t.batterySupplyDir = base
 			if stB, err := os.ReadFile(filepath.Join(base, "status")); err == nil {
 				t.BatteryStatus = strings.TrimSpace(string(stB))
 			}
 			if tempB, err := os.ReadFile(filepath.Join(base, "temp")); err == nil {
 				if v, err := strconv.Atoi(strings.TrimSpace(string(tempB))); err == nil {
 					t.BatteryTempC = parseBatteryTempC(d.Name(), v)
+					t.BatteryTempValid = true
 				}
 			}
 			if voltB, err := os.ReadFile(filepath.Join(base, "voltage_now")); err == nil {

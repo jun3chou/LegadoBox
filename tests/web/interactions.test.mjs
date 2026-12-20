@@ -2995,3 +2995,74 @@ test('单书上传显示同步目标，区分重复、同名冲突、原书缺�
   await page.evaluate(() => Promise.all([uploadBookToAndroidWebDav('local'), uploadBookToAndroidWebDav('local')]));
   assert.equal(uploads, before + 1);
 });
+
+test('电池详情按需加载，充电功率、缺失读数、充满和续航随状态变化', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(3);
+  await page.locator('#deviceCard summary').tap();
+  const requests = [];
+  const now = 1800000000;
+  const payload = {
+    ok: true, currentLevel: 68, currentStatus: 'Charging', currentCharging: true,
+    currentTempC: 29, currentVoltageMv: 3920, currentMa: 820, chargeStartAt: now - 2700, chargeStartLevel: 52,
+    windowStart: now - 86400, windowEnd: now, samples: [
+      { t: now - 86400, pct: 65 }, { t: now - 84000, pct: 64, reading: true },
+      { t: now - 2700, pct: 52, charging: true }, { t: now, pct: 68, charging: true },
+    ],
+  };
+  await page.route('**/api/battery/history?*', route => {
+    requests.push(new URL(route.request().url()).searchParams.get('range'));
+    return route.fulfill({ json: payload });
+  });
+  const apply = (status, current, level = 68) => page.evaluate(([batteryStatus, batteryCurrentMa, batteryLevel]) =>
+    applyStatusData({ ...S.status, batteryStatus, batteryCurrentMa, batteryLevel, batteryVoltageMv: 3920 }, true),
+    [status, current, level]);
+  await apply('Charging', 820);
+  const text = sel => page.locator(sel).innerText();
+  assert.equal(await text('#batPower'), '3.21 W');
+  assert.equal(requests.length, 0);
+  await page.locator('#metricBatCard').tap();
+  await page.locator('#batGraph path').first().waitFor();
+  assert.deepEqual(requests, ['24h']);
+  assert.match(await text('#batStats'), /45\s*分钟/);
+  assert.match(await text('#batReadings'), /820\s*mA/);
+  assert.match(await text('#batReadings'), /3\.92\s*V/);
+  assert.match(await text('#batteryTrendModal .legend'), /无记录/);
+  await page.locator('#batPlot').tap();
+  assert.match(await text('#batBubble'), /无记录/);
+  await page.locator('#batPlot').press('End');
+  assert.match(await text('#batBubble'), /68%/);
+  await apply('Charging', 0);
+  assert.equal(await text('#batPower'), '0.00 W');
+  await apply('Charging', null);
+  assert.equal(await text('#batPower'), '');
+  assert.match(await text('#batReadings'), /暂无读数/);
+  await apply('Full', 820, 100);
+  assert.equal(await text('#batteryTrendModal .pill'), '已充满');
+  assert.equal(await page.isVisible('#batReadings'), false);
+  await apply('Discharging', null);
+  assert.equal(await text('#batteryTrendModal h3'), '续航统计');
+  assert.ok(await page.isVisible('#batStats'));
+  await apply('Charging', 820);
+  assert.equal(await text('#batteryTrendModal h3'), '本次充电');
+  assert.match(await text('#batStats'), /不足 1 分钟/);
+  await apply('Discharging', null);
+  assert.equal(requests.length, 1);
+  await page.locator('#batteryTrendModal .close').tap();
+  Object.assign(payload, { currentCharging: false, currentStatus: 'Discharging', hasChargeRecord: true,
+    lastChargeLevel: 96, lastChargeAt: now - 91 * 3600 });
+  await page.locator('#metricBatCard').tap();
+  await page.locator('.useStats').waitFor();
+  assert.match(await text('#batStats'), /9\.2/);
+  await page.locator('#batRange button').last().tap();
+  await page.locator('#batGraph path').first().waitFor();
+  assert.deepEqual(requests, ['24h', 'since_charge', '7d']);
+  for (const width of [393, 320]) {
+    await page.setViewportSize({ width, height: 650 });
+    assert.ok(await page.locator('#batteryTrendModal .settings-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  }
+  Object.assign(payload, { lastChargeAt: now - 600, samples: [] });
+  await page.locator('#batRange button').first().tap();
+  await page.getByText('电量记录不足，稍后再来看看').waitFor();
+  assert.doesNotMatch(await text('#batStats'), /约/);
+});

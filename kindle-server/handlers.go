@@ -413,6 +413,7 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	a.maybeTriggerAutoSelfUpdate()
 	initWebAssets()
 	status := a.snapshotStatus()
+	status.readChargingCurrent()
 	status.UIHash = webUIHash
 	writeJSON(w, http.StatusOK, status)
 }

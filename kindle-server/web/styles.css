@@ -687,58 +687,92 @@
   .modal-head {
     display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px;
   }
-  #batRangeSeg button { padding: 4px 10px; font-size: 11.5px; white-space: nowrap; }
-  .bat-hero {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 10px 12px; border-radius: 12px;
-    background: var(--surface); border: 1px solid var(--border);
+
+  #batteryTrendModal, #metricBatCard { --green: #007b59; --line: #4078ee; --electric: #079773; --gold: #e8a033; --soft: #eaf1ff; --text2: #566174; --bgline: #e5eaf1; --tint: #eef9f5; --dim: #497366; }
+  html[data-theme=dark] #batteryTrendModal, html[data-theme=dark] #metricBatCard { --green: #53dfab; --line: #78a5ff; --electric: #46d5a9; --gold: #efb055; --soft: #14243c; --text2: #b8c2d0; --bgline: #29323e; --tint: #102a23; --dim: #a2c8bb; }
+  .battery-number { display: flex; align-items: baseline; justify-content: space-between; width: 100%; gap: 2px; flex-wrap: wrap; }
+  #batPower,#mBatState { color: var(--green); font-weight: 600; }
+  #batPower { font-size: 15px; letter-spacing: -.3px; white-space: nowrap; display: flex; align-items: center; }
+  #batPower svg { width: 13px; height: 15px; margin-right: 2px; }
+  html.is-offline #batPower,#batteryTrendModal [hidden] { display: none!important; }
+  #batteryTrendModal { padding: 12px; }
+  #batteryTrendModal .modal-card { width: 100%; max-width: 420px; max-height: calc(100% - 4px); padding: 17px 18px 19px; border-radius: 24px; font-variant-numeric: tabular-nums; line-height: 1.4; }
+  #batteryTrendModal .settings-modal-body { padding: 0; flex: 0 1 auto; }
+  #batteryTrendModal h2,#batteryTrendModal h3,#batteryTrendModal p { margin: 0; }
+  #batteryTrendModal h2 { font-size: 19px; letter-spacing: -.4px; }
+  #batteryTrendModal .close { width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--surface); color: var(--text2); justify-content: center; cursor: pointer; padding: 0; }
+  #batteryTrendModal .close:hover { background: var(--pill-bg); }
+  #batMessage { padding: 42px 0; }
+  #batteryTrendModal .measure small:not(:last-child) { margin-right: 3px; }
+  #batteryTrendModal .row, #batteryTrendModal .group, #batteryTrendModal .pill, #batteryTrendModal .therm, #batteryTrendModal .key, #batteryTrendModal .legend, #batteryTrendModal .metriclabel, #batteryTrendModal .close { display: flex; align-items: center; }
+  #batteryTrendModal .row { justify-content: space-between; }
+  #batteryTrendModal .group { background: var(--pill-bg); padding: 3px; gap: 2px; border-radius: 12px; }
+  #batteryTrendModal .group button { background: none; border: none; font-family: inherit; cursor: pointer; flex: 1; font-weight: 550; border-radius: 9px; color: var(--muted); font-size: 13px; min-height: 33px; white-space: nowrap; }
+  #batteryTrendModal .group button[aria-pressed=true] { background: var(--pill-active); color: var(--ink); box-shadow: 0 1px 4px #13283d14; }
+  #batteryTrendModal .hero { margin: 17px 0 18px; }
+  #batteryTrendModal .soc { display: flex; align-items: center; gap: 11px; }
+  #batteryTrendModal #batLevel { font-size: 44px; font-weight: 690; line-height: 1; letter-spacing: -1.9px; }
+  #batteryTrendModal #batLevel small { font-size: 26px; letter-spacing: -1px; margin-left: 2px; }
+  #batteryTrendModal .pill { border-radius: 24px; padding: 5px 10px; font-weight: 600; line-height: 1.3; color: var(--green); background: var(--tint); font-size: 12px; gap: 3px; }
+  #batteryTrendModal .pill svg { width: 12px; height: 14px; }
+  #batteryTrendModal .hero[data-mode="use"] .pill { background: var(--soft); color: var(--line); }
+  #batteryTrendModal .therm { font-size: 14px; gap: 4px; font-weight: 550; color: var(--text2); }
+  #batteryTrendModal .therm svg.ic { width: 17px; height: 17px; }
+  #batteryTrendModal #batReadings, #batteryTrendModal .chargeStats { display: flex; border-radius: 15px; padding: 14px 0; background: var(--tint); }
+  #batteryTrendModal #batReadings { margin-bottom: 21px; }
+  #batteryTrendModal .measure { display: grid; justify-items: center; gap: 5px; flex: 1; position: relative; }
+  #batteryTrendModal .measure+.measure:before { content: ''; width: 1px; height: 29px; position: absolute; top: 50%; left: 0; transform: translateY(-50%); background: var(--border); }
+  #batteryTrendModal .measure span, #batteryTrendModal .metriclabel { font-size: 12px; color: var(--text2); }
+  #batteryTrendModal .measure b, #batteryTrendModal .fact b { font-weight: 650; line-height: 1.2; font-size: 20px; letter-spacing: -.6px; white-space: nowrap; }
+  #batteryTrendModal .measure small, #batteryTrendModal .fact small { font-size: 12px; margin-left: 3px; font-weight: 500; letter-spacing: 0; }
+  #batteryTrendModal .measure b.powerVal { color: var(--green); }
+  #batteryTrendModal #batReadings .unavailable { font-size: 16px; color: var(--muted); align-self: center; }
+  #batteryTrendModal #batReadings .measure span { color: var(--dim); }
+  #batteryTrendModal #batRange { margin: 0 0 13px; }
+  #batteryTrendModal #batRange button { font-size: 12.5px; }
+  #batteryTrendModal #batPlot { position: relative; touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; border-radius: 10px; }
+  #batteryTrendModal #batPlot svg { display: block; width: 100%; overflow: visible; }
+  #batteryTrendModal #batBubble { position: absolute; pointer-events: none; top: 0; white-space: nowrap; background: var(--ink); color: var(--bg); border-radius: 9px; box-shadow: var(--shadow-md); padding: 7px 10px; font-size: 11px; z-index: 2; }
+  #batteryTrendModal #batBubble b { margin-left: 7px; font-size: 12px; }
+  #batteryTrendModal .legend { justify-content: center; gap: 20px; margin: 9px 0 19px; color: var(--text2); font-size: 11.5px; }
+  #batteryTrendModal .key { gap: 5px; }
+  #batteryTrendModal .key i { display: inline-block; height: 3px; width: 13px; border-radius: 2px; }
+  #batteryTrendModal .key .missing { border-top: 1.5px dashed var(--muted); height: 0; border-radius: 0; }
+  #batteryTrendModal .footer { padding-top: 17px; border-top: 1px solid var(--border); }
+  #batteryTrendModal h3 { font-size: 15px; letter-spacing: -.25px; }
+  #batteryTrendModal .chargeStats { background: var(--surface); margin-top: 12px; }
+  #batteryTrendModal .chargeStats b { font-size: 18px; }
+  #batteryTrendModal #batContext { color: var(--muted); font-size: 12px; }
+  #batteryTrendModal .useStats { display: grid; grid-template-columns: 1fr 1fr; background: var(--surface); border-radius: 16px; margin-top: 12px; position: relative; padding: 4px 0; }
+  #batteryTrendModal .fact { display: flex; flex-direction: column; gap: 6px; padding: 11px 16px; }
+  #batteryTrendModal .metriclabel { gap: 5px; }
+  #batteryTrendModal .metriclabel .ic { width: 15px; height: 15px; }
+  #batteryTrendModal .fact b { font-size: 18px; }
+  #batteryTrendModal .fact:last-child b { color: var(--line); }
+  #batteryTrendModal .fact b small:not(:last-child) { margin-right: 5px; }
+  #batteryTrendModal #batExplain { font-size: 12px; color: var(--muted); margin-top: 10px; text-align: center; }
+  #batteryTrendModal #batExplain:empty { display: none; }
+
+  @media (max-width: 370px) {
+    #batteryTrendModal .modal-card { padding: 13px 14px 16px; }
+    #batteryTrendModal .legend { gap: 11px; font-size: 11px; }
+    #batteryTrendModal .measure b { font-size: 16px; }
+    #batteryTrendModal .measure small { font-size: 11px; }
+    #batteryTrendModal .fact { padding: 10px 11px; }
+    #batteryTrendModal #batLevel { font-size: 38px; }
+    #batteryTrendModal .hero { margin: 13px 0; }
+    #batteryTrendModal #batReadings { margin-bottom: 16px; }
+    #batPower { font-size: 13px; }
+    #batPower svg { display: none; }
   }
-  .bat-hero-l { display: flex; align-items: center; gap: 7px; min-width: 0; }
-  .bat-hero-pct {
-    font-size: 22px; font-weight: 700; line-height: 1; color: var(--ink);
-    font-variant-numeric: tabular-nums;
+  @media (max-height: 660px) {
+    #batteryTrendModal .hero { margin: 11px 0 13px; }
+    #batteryTrendModal #batReadings { margin-bottom: 14px; padding: 10px 0; }
+    #batteryTrendModal .legend { margin: 5px 0 12px; }
+    #batteryTrendModal .footer { padding-top: 11px; }
+    #batteryTrendModal .fact { padding-block: 8px; }
+    #batteryTrendModal .chargeStats { padding-block: 11px; }
   }
-  .bat-hero-r {
-    font-size: 12px; color: var(--muted); text-align: right;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .bat-chart-wrap {
-    position: relative; background: var(--surface); border: 1px solid var(--border);
-    border-radius: 12px; padding: 10px 10px 8px; min-height: 206px;
-    display: flex; flex-direction: column; justify-content: center;
-    transition: opacity 0.15s var(--ease);
-  }
-  .bat-chart-wrap.is-loading { opacity: 0.55; }
-  .bat-chart-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    height: 20px; min-height: 20px; margin-bottom: 6px; flex-wrap: nowrap;
-  }
-  .bat-chart-tip {
-    font-size: 11.5px; color: var(--ink); font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .bat-legend {
-    display: inline-flex; align-items: center; gap: 9px; margin-left: auto; flex-shrink: 0;
-    font-size: 10.5px; color: var(--muted);
-  }
-  .bat-legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
-  .bat-legend-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-  .bat-legend-bar { width: 10px; height: 3px; border-radius: 2px; flex-shrink: 0; }
-  .bat-legend-dash { width: 12px; height: 0; border-top: 1.5px dashed var(--muted); flex-shrink: 0; }
-  .bat-chart-svg {
-    width: 100%; height: auto; aspect-ratio: 420 / 162; display: block;
-    touch-action: none; user-select: none; -webkit-user-select: none;
-  }
-  .bat-stats-grid {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
-  }
-  .bat-stat-cell {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px;
-  }
-  .bat-stat-k { font-size: 11px; color: var(--muted); }
-  .bat-stat-v { font-size: 14px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
 
   /* Global Offline Read-Only Lock */
   html.is-offline .switch,
