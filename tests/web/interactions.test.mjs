@@ -3055,14 +3055,84 @@ test('电池详情按需加载，充电功率、缺失读数、充满和续航�
   await page.locator('.useStats').waitFor();
   assert.match(await text('#batStats'), /9\.2/);
   await page.locator('#batRange button').last().tap();
-  await page.locator('#batGraph path').first().waitFor();
+  await page.locator('#batRange button:last-child[aria-pressed=true]').waitFor();
   assert.deepEqual(requests, ['24h', 'since_charge', '7d']);
   for (const width of [393, 320]) {
     await page.setViewportSize({ width, height: 650 });
     assert.ok(await page.locator('#batteryTrendModal .settings-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   }
   Object.assign(payload, { lastChargeAt: now - 600, samples: [] });
-  await page.locator('#batRange button').first().tap();
+  await page.locator('#batRange button').nth(1).tap();
   await page.getByText('电量记录不足，稍后再来看看').waitFor();
   assert.doesNotMatch(await text('#batStats'), /约/);
+});
+
+test('电池详情慢响应整帧打开，切换时保留图表，关闭不被迟到的请求打断', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(3);
+  await page.locator('#deviceCard summary').tap();
+  await page.evaluate(() => applyStatusData({ ...S.status, batteryStatus: 'Discharging', batteryLevel: 68 }, true));
+  const modal = page.locator('#batteryTrendModal');
+  const card = page.locator('#metricBatCard');
+  const range = page.locator('#batRange button');
+  const history = /\/api\/battery\/history\?/;
+  const pending = [];
+  await page.route(history, route => {
+    pending.push(route);
+  });
+  const request = async el => {
+    const count = pending.length;
+    await Promise.all([page.waitForRequest(history), el.tap()]);
+    assert.equal(pending.length, count + 1);
+    return pending[count];
+  };
+  const reply = (route, pct) => route.fulfill({ json: {
+    ok: true, currentLevel: 68, currentStatus: 'Discharging', currentCharging: false,
+    windowStart: 1000, windowEnd: 5000, samples: [{ t: 1000, pct }, { t: 5000, pct: 68 }],
+  } });
+  const geometry = () => modal.evaluate(el => {
+    const height = selector => el.querySelector(selector).offsetHeight;
+    return [height('.modal-card'), height('#batPlot'), height('#batStats')];
+  });
+  const initial = await request(card);
+  assert.equal(await modal.isVisible(), false);
+  await page.evaluate(() => {
+    const el = document.getElementById('batteryTrendModal');
+    window.batOpening = new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!el.classList.contains('is-visible')) return;
+        observer.disconnect();
+        resolve(!!el.querySelector('#batGraph path') && el.querySelector('#batStats').offsetHeight > 0);
+      });
+      observer.observe(el, { attributes: true, attributeFilter: ['class'] });
+    });
+  });
+  await reply(initial, 70);
+  assert.ok(await page.evaluate(() => window.batOpening));
+  await page.locator('#batteryTrendModal.is-open').waitFor();
+  const ready = await geometry();
+  const previous = await page.locator('#batGraph').innerHTML();
+  const week = await request(range.last());
+  assert.equal(await range.first().getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#batGraph').innerHTML(), previous);
+  assert.deepEqual(await geometry(), ready);
+  await reply(week, 98);
+  await page.locator('#batRange button:last-child[aria-pressed=true]').waitFor();
+  assert.notEqual(await page.locator('#batGraph').innerHTML(), previous);
+  assert.deepEqual(await geometry(), ready);
+  await range.first().tap();
+  assert.equal(await range.first().getAttribute('aria-pressed'), 'true');
+  assert.equal(pending.length, 2);
+  const stale = await request(range.nth(1));
+  await modal.locator('.close').tap();
+  await modal.waitFor({ state: 'hidden' });
+  await reply(stale, 80);
+  assert.equal(await modal.isVisible(), false);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reopen = await request(card);
+  await reply(reopen, 74);
+  await page.locator('#batteryTrendModal.is-open').waitFor();
+  assert.equal(await modal.locator('.modal-card').evaluate(el => el.getAnimations().length), 0);
+  await page.keyboard.press('Escape');
+  await modal.waitFor({ state: 'hidden' });
 });

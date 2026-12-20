@@ -3328,12 +3328,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <button>24 小时</button>
         <button>7 天</button>
       </div>
-      <div class="empty" id="batMessage" hidden></div>
-      <div id="batPlot" tabindex="0" role="slider" aria-label="电量趋势，左右键查看记录">
-        <div id="batBubble" hidden></div>
-        <svg id="batGraph" aria-hidden="true"></svg>
+      <div id="batChart">
+        <div class="empty" id="batMessage" hidden></div>
+        <div id="batPlot" tabindex="0" role="slider" aria-label="电量趋势，左右键查看记录">
+          <div id="batBubble" hidden></div>
+          <svg id="batGraph" aria-hidden="true"></svg>
+        </div>
+        <div class="legend"></div>
       </div>
-      <div class="legend"></div>
       <div class="footer">
         <div class="row">
           <h3></h3>

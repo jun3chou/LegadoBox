@@ -1698,7 +1698,6 @@ const batteryDetails = (() => {
     svg = $('#batGraph');
   const ranges = ['since_charge', '24h', '7d'];
   let history = null,
-    seq = 0,
     live = null,
     points = [],
     current = -1,
@@ -1882,25 +1881,83 @@ const batteryDetails = (() => {
     $('#batMessage').textContent = text;
     $('.legend').hidden = plot.hidden = !!text;
   }
-  async function load(i) {
-    const request = ++seq;
-    panel.querySelectorAll('#batRange button').forEach((el, k) => el.setAttribute('aria-pressed', k === i));
-    history = null;
-    stats();
-    message('正在加载电量记录…');
+  const card = document.getElementById('metricBatCard');
+  const buttons = Array.from(panel.querySelectorAll('#batRange button'));
+  const charts = new Map();
+  let pending = null;
+  let selected = -1;
+  let motion = null;
+
+  function cancelRequest() {
+    if (!pending) return;
+    const { controller } = pending;
+    finishRequest();
+    controller.abort();
+  }
+
+  function finishRequest() {
+    clearTimeout(pending.delay);
+    clearTimeout(pending.timeout);
+    pending.target.removeAttribute('aria-busy');
+    pending = null;
+  }
+
+  // Keep the current frame intact until both the next range and its points are ready.
+  function present(i, chart, opening) {
+    const changed = i !== selected;
+    selected = i;
+    $('#batRange').style.setProperty('--range-index', i);
+    buttons.forEach((el, k) => el.setAttribute('aria-pressed', k === i));
+    motion?.cancel();
+    draw(chart);
+    if (!opening && changed && !navReducedMotion.matches && !document.hidden) {
+      motion = $('#batChart').animate?.([
+        { transform: 'scale(.985)', opacity: 0.78 },
+        { transform: 'scale(1)', opacity: 1 }
+      ], { duration: 180, easing: 'cubic-bezier(.22,1,.36,1)' });
+    }
+  }
+
+  async function load(i, opening = false) {
+    if (pending?.index === i) return;
+    cancelRequest();
+    // Only reuse plot data within this dialog. Live readings never roll back on a cache hit.
+    const chart = charts.get(i);
+    if (chart && performance.now() - chart.receivedAt < 30000 && chart.samples.length >= 2 &&
+        chart.currentLevel === live?.batteryLevel && chart.currentStatus === live?.batteryStatus) {
+      if (i !== selected) present(i, chart, false);
+      return;
+    }
+    const target = opening ? card : buttons[i];
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const delay = setTimeout(() => target.setAttribute('aria-busy', 'true'), 150);
+    const request = { index: i, target, controller, timeout, delay };
+    pending = request;
     try {
-      const r = await fetch('/api/battery/history?range=' + ranges[i], { cache: 'no-store' });
-      if (request !== seq) return;
+      const r = await fetch('/api/battery/history?range=' + ranges[i], {
+        cache: 'no-store', signal: controller.signal
+      });
+      if (pending !== request) return;
       if (r.status === 401) {
         showAuthGate();
         return;
       }
+      if (!r.ok) throw new Error();
       const d = await r.json();
-      if (request !== seq) return;
-      if (!r.ok || !d.ok) throw new Error();
+      if (pending !== request || !S.online) return;
+      if (!d.ok) throw new Error();
+      if (opening && (S.tab !== 3 || !card.closest('details').open || _openModals.size || document.hidden)) return;
       d.samples = (d.samples || []).filter(p => validLevel(p.pct) && Number.isFinite(p.t) && p.t >= d.windowStart && p.t <= d.windowEnd);
-      history = d;
       d.receivedAt = performance.now();
+      history = d;
+      charts.set(i, d);
+      // openModal schedules the entrance for the next frame. Measure and draw
+      // synchronously before that frame, including after a rapid close/reopen.
+      if (opening) {
+        openModal('batteryTrendModal');
+        $('.settings-modal-body').scrollTop = 0;
+      }
       update({
         batteryLevel: d.currentLevel,
         batteryStatus: d.currentStatus,
@@ -1909,31 +1966,45 @@ const batteryDetails = (() => {
         batteryCurrentMa: d.currentMa,
         batteryVoltageMv: d.currentVoltageMv,
       }, true);
-      draw();
+      present(i, d, opening);
     } catch (e) {
-      if (request === seq) message('加载失败，点按时间范围重试');
+      if (pending === request) toast('电量记录加载失败，请重试', 'warn');
+    } finally {
+      if (pending === request) finishRequest();
     }
   }
   function open() {
-    openModal('batteryTrendModal');
-    $('.settings-modal-body').scrollTop = 0;
-    history = null;
-    update(S.status);
-    load(isCharging(live) || isFull(live) ? 1 : 0);
+    if (pending || _openModals.has('batteryTrendModal')) return;
+    load(isCharging(S.status) || isFull(S.status) ? 1 : 0, true);
   }
   function close() {
-    ++seq;
+    cancelRequest();
+    charts.clear();
+    selected = -1;
     history = null;
     live = null;
     points = [];
     pressed = false;
   }
-  panel.querySelectorAll('#batRange button').forEach((el, i) => (el.onclick = () => load(i)));
+  buttons.forEach((el, i) => (el.onclick = () => load(i)));
+  // A tap elsewhere while the initial request is pending must not open a late dialog.
+  document.addEventListener('pointerdown', e => {
+    if (pending?.target === card && !card.contains(e.target)) cancelRequest();
+  }, true);
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (pending?.target === card) cancelRequest();
+    else if (Array.from(_openModals).pop() === panel.id) {
+      e.stopPropagation();
+      closeModal(panel.id);
+    }
+  }, true);
   window.addEventListener('resize', () => {
-    if (history) draw();
+    const chart = charts.get(selected);
+    if (chart) draw(chart);
   });
-  function draw() {
-    const { samples: data, windowStart: start, windowEnd: end } = history;
+  function draw(chart) {
+    const { samples: data, windowStart: start, windowEnd: end } = chart;
     points = [];
     if (!Array.isArray(data) || data.length < 2 || !(end > start)) {
       message('电量记录不足，稍后再来看看');
