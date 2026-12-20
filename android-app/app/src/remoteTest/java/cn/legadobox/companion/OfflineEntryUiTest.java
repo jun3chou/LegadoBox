@@ -77,6 +77,33 @@ public class OfflineEntryUiTest {
     }
 
     @Test
+    public void offlineReconnectUriTriggersCallback() {
+        var ctx = RuntimeEnvironment.getApplication();
+        BoundDevice dev = new BoundDevice();
+        dev.deviceId = "offline-reconnect-test";
+        dev.lastIp = "192.0.2.7";
+        dev.port = 9527;
+        int[] calls = {0};
+        OfflineBoxView view = new OfflineBoxView(ctx, dev, () -> {}, () -> {}, "{\"books\":{}}", id -> {}, () -> calls[0]++);
+        WebViewClient client = Shadows.shadowOf(view).getWebViewClient();
+        assertNotNull(client);
+
+        for (final String urlStr : new String[]{"box:reconnect", "box://reconnect"}) {
+            final Uri uri = Uri.parse(urlStr);
+            WebResourceRequest req = new WebResourceRequest() {
+                @Override public Uri getUrl() { return uri; }
+                @Override public boolean isForMainFrame() { return true; }
+                @Override public boolean isRedirect() { return false; }
+                @Override public boolean hasGesture() { return true; }
+                @Override public String getMethod() { return "GET"; }
+                @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+            };
+            assertTrue(client.shouldOverrideUrlLoading(view, req));
+        }
+        assertEquals(2, calls[0]);
+    }
+
+    @Test
     public void offlineDeviceJsUsesNoStoreAndReflectsSavedLocalProgress() throws Exception {
         var ctx = RuntimeEnvironment.getApplication();
         File tmpRoot = new File(ctx.getCacheDir(), "offline_prog_test_" + System.nanoTime());
@@ -132,6 +159,80 @@ public class OfflineEntryUiTest {
         assertEquals("no-store", resp.getResponseHeaders().get("Cache-Control"));
         String body = new String(resp.getData().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(body.contains("第四章离线进度上下文"));
+    }
+
+    @Test
+    public void offlineCoverRouteAndCacheDeleteUrisWork() throws Exception {
+        var ctx = RuntimeEnvironment.getApplication();
+        File tmpRoot = new File(ctx.getCacheDir(), "offline_cov_test_" + System.nanoTime());
+        LocalLibraryStore store = new LocalLibraryStore(tmpRoot);
+        String devId = "offline-cov-dev";
+        String bookId = "book_cov_1";
+        byte[] fakePng = new byte[]{(byte) 0x89, 'P', 'N', 'G', 1, 2, 3, 4};
+        File savedCover = store.saveCoverBytes(devId, bookId, fakePng, "png");
+        assertNotNull(savedCover);
+
+        BoundDevice dev = new BoundDevice();
+        dev.deviceId = devId;
+        dev.lastIp = "192.0.2.7";
+        dev.port = 9527;
+        List<String> delBooks = new ArrayList<>();
+        List<String> delFonts = new ArrayList<>();
+        OfflineBoxView view = new OfflineBoxView(
+                ctx, dev, () -> {}, () -> {}, "{\"books\":{}}",
+                id -> {}, () -> {},
+                id -> store.ensureLocalCoverFile(devId, id),
+                new OfflineBoxView.CacheActionHandler() {
+                    @Override public void deleteBook(String id) { delBooks.add(id); }
+                    @Override public void deleteFont(String name) { delFonts.add(name); }
+                }
+        );
+        WebViewClient client = Shadows.shadowOf(view).getWebViewClient();
+        assertNotNull(client);
+
+        // Existing offline cover -> 200 image/png
+        WebResourceRequest covReq = new WebResourceRequest() {
+            @Override public Uri getUrl() { return Uri.parse(dev.baseUrl() + "/api/shelf/cover?file=offline%3A" + bookId); }
+            @Override public boolean isForMainFrame() { return false; }
+            @Override public boolean isRedirect() { return false; }
+            @Override public boolean hasGesture() { return false; }
+            @Override public String getMethod() { return "GET"; }
+            @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+        };
+        WebResourceResponse covResp = client.shouldInterceptRequest(view, covReq);
+        assertNotNull(covResp);
+        assertEquals(200, covResp.getStatusCode());
+        assertEquals("image/png", covResp.getMimeType());
+        assertEquals(fakePng.length, covResp.getData().readAllBytes().length);
+
+        // Missing cover -> 404
+        WebResourceRequest missReq = new WebResourceRequest() {
+            @Override public Uri getUrl() { return Uri.parse(dev.baseUrl() + "/api/shelf/cover?file=offline%3Amissing_book"); }
+            @Override public boolean isForMainFrame() { return false; }
+            @Override public boolean isRedirect() { return false; }
+            @Override public boolean hasGesture() { return false; }
+            @Override public String getMethod() { return "GET"; }
+            @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+        };
+        WebResourceResponse missResp = client.shouldInterceptRequest(view, missReq);
+        assertNotNull(missResp);
+        assertEquals(404, missResp.getStatusCode());
+
+        // Delete cache/font URIs route cleanly
+        for (final String urlStr : new String[]{"box://delete-cache?id=book_cov_1", "box://delete-font?name=LXGW.ttf"}) {
+            final Uri uri = Uri.parse(urlStr);
+            WebResourceRequest req = new WebResourceRequest() {
+                @Override public Uri getUrl() { return uri; }
+                @Override public boolean isForMainFrame() { return true; }
+                @Override public boolean isRedirect() { return false; }
+                @Override public boolean hasGesture() { return true; }
+                @Override public String getMethod() { return "GET"; }
+                @Override public Map<String, String> getRequestHeaders() { return Collections.emptyMap(); }
+            };
+            assertTrue(client.shouldOverrideUrlLoading(view, req));
+        }
+        assertEquals(List.of("book_cov_1"), delBooks);
+        assertEquals(List.of("LXGW.ttf"), delFonts);
     }
 
     private void checkOfflineEntry(boolean grid) {

@@ -11,32 +11,63 @@ import cn.legadobox.companion.reader.ReaderModels.SyncConflict;
 import cn.legadobox.companion.reader.ReaderModels.SyncResult;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.NoRouteToHostException;
+import java.net.ProtocolException;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class ReaderSyncManager {
     private static final long AUTO_PRECACHE_MAX_BYTES = 100L * 1024L * 1024L;
+    private static final long SUPERSEDED_REMOTE_TTL_SEC = 24L * 3600L;
+    private static final ConcurrentHashMap<String, Object> BOOK_SYNC_LOCKS = new ConcurrentHashMap<>();
+    private static final long[] DEFAULT_BUSY_RETRY_DELAYS_MS = new long[]{650L, 1100L};
 
     private final LocalLibraryStore store;
     private final String clientId;
     private final String clientName;
+    private volatile long[] busyRetryDelaysMs = DEFAULT_BUSY_RETRY_DELAYS_MS;
 
     public ReaderSyncManager(LocalLibraryStore store, String clientId, String clientName) {
         this.store = store;
         this.clientId = clientId != null && !clientId.trim().isEmpty() ? clientId.trim() : "android-reader";
         this.clientName = clientName != null ? clientName : "Android";
+    }
+
+    private static Object lockForBook(String deviceId, String bookId) {
+        String key = (deviceId != null ? deviceId.trim() : "") + "|" + (bookId != null ? bookId.trim() : "");
+        Object existing = BOOK_SYNC_LOCKS.get(key);
+        if (existing != null) return existing;
+        Object created = new Object();
+        Object prev = BOOK_SYNC_LOCKS.putIfAbsent(key, created);
+        return prev != null ? prev : created;
+    }
+
+    public void setBusyRetryDelaysMs(long... delaysMs) {
+        this.busyRetryDelaysMs = delaysMs != null ? delaysMs : new long[0];
+    }
+
+    private static boolean isBusyConflict(HttpJsonResp resp) {
+        if (resp == null || resp.code != 409) return false;
+        return resp.json == null || !"legado_running".equals(resp.json.optString("code"));
     }
 
     public static final class CacheResult {
@@ -51,6 +82,59 @@ public final class ReaderSyncManager {
             this.error = error != null ? error : "";
             this.meta = meta;
         }
+    }
+
+    public static boolean isNetworkUnreachable(Throwable e) {
+        if (e == null) return false;
+        Throwable cur = e;
+        int depth = 0;
+        while (cur != null && depth++ < 6) {
+            if (cur instanceof ConnectException
+                    || cur instanceof SocketTimeoutException
+                    || cur instanceof UnknownHostException
+                    || cur instanceof NoRouteToHostException
+                    || cur instanceof SocketException
+                    || cur instanceof EOFException
+                    || cur instanceof InterruptedIOException
+                    || cur instanceof ProtocolException) {
+                return true;
+            }
+            String m = cur.getMessage();
+            if (m != null) {
+                String low = m.toLowerCase();
+                if (low.contains("failed to connect")
+                        || low.contains("timed out")
+                        || low.contains("timeout")
+                        || low.contains("ehostunreach")
+                        || low.contains("enetunreach")
+                        || low.contains("econnrefused")
+                        || low.contains("econnreset")
+                        || low.contains("network is unreachable")
+                        || low.contains("connection refused")
+                        || low.contains("unexpected end of stream")
+                        || low.contains("broken pipe")
+                        || low.contains("connection reset")
+                        || low.contains("stream was reset")
+                        || low.contains("software caused connection abort")
+                        || low.contains("network is down")
+                        || low.contains("socket closed")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    public static String formatFriendlyError(Throwable e) {
+        if (isNetworkUnreachable(e)) {
+            return "Kindle 当前离线，进度已暂存本地";
+        }
+        String msg = e != null && e.getMessage() != null ? e.getMessage().trim() : "";
+        if (msg.isEmpty() || msg.matches(".*\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b.*")) {
+            return "同步暂时失败，进度已保存在本地";
+        }
+        return "同步出错：" + msg;
     }
 
     public CacheResult cacheBookFromKindle(DiscoveredDevice dev, String token, String bookId) {
@@ -77,6 +161,7 @@ public final class ReaderSyncManager {
             saveFontsFromBundle(resp.json.optJSONArray("fonts"));
 
             CachedBookMeta existing = store.getBookMeta(dev.deviceId, bookId);
+            long remoteSec = resp.json.optLong("bookTotalReadingSec", existing != null ? existing.remoteReadingSec : 0L);
             File targetFile = store.getBookFile(dev.deviceId, bookId, format);
             String prevEtag = (existing != null && targetFile.isFile() && targetFile.length() > 0) ? existing.fileEtag : "";
 
@@ -108,15 +193,32 @@ public final class ReaderSyncManager {
                     progDirty,
                     annDirty,
                     now,
-                    existing != null && existing.cachedAt > 0 ? existing.cachedAt : now
+                    existing != null && existing.cachedAt > 0 ? existing.cachedAt : now,
+                    existing != null ? existing.supersededRemote : null,
+                    existing != null ? existing.supersededAt : 0L,
+                    remoteSec,
+                    existing != null ? existing.lastOpenedAt : 0L
             );
             store.saveBookMeta(dev.deviceId, meta);
             if (!annDirty) {
                 store.replaceAnnotations(dev.deviceId, bookId, remoteAnns, false);
             }
+            cacheCoverForBook(
+                    dev, token, bookId,
+                    bookObj != null ? bookObj.optString("coverFile", "") : "",
+                    bookObj != null && bookObj.optBoolean("hasCover", false),
+                    format,
+                    false
+            );
             return new CacheResult(true, false, "", meta);
         } catch (Throwable e) {
+            if (isNetworkUnreachable(e)) {
+                return new CacheResult(false, false, "Kindle 当前离线或未在同一 Wi-Fi，暂无法缓存书籍", null);
+            }
             String msg = e.getMessage() != null && !e.getMessage().isEmpty() ? e.getMessage() : e.getClass().getSimpleName();
+            if (msg.matches(".*\\b\\d{1,3}(?:\\.\\d{1,3}){3}\\b.*")) {
+                return new CacheResult(false, false, "缓存失败，请确认 Kindle 在线后重试", null);
+            }
             return new CacheResult(false, false, "缓存失败：" + msg, null);
         }
     }
@@ -137,15 +239,30 @@ public final class ReaderSyncManager {
                 if (!existing.progressDirty && !existing.annotationsDirty) {
                     ReadingProgress remoteProg = ReadingProgress.fromJson(resp.json.optJSONObject("progress"));
                     List<ReaderAnnotation> remoteAnns = parseAnnotations(resp.json.optJSONArray("annotations"));
+                    boolean sameRemote = existing.remoteProgress != null && remoteProg.samePosition(existing.remoteProgress);
+                    ReadingProgress nextSr = sameRemote ? existing.supersededRemote : null;
+                    long nextSrAt = sameRemote ? existing.supersededAt : 0L;
+                    long remoteSec = resp.json.optLong("bookTotalReadingSec", existing.remoteReadingSec);
                     CachedBookMeta refreshed = new CachedBookMeta(
                             existing.bookId, existing.name, existing.author, existing.format, existing.fileName,
                             existing.fileSize, existing.fileEtag, existing.hasCover,
                             parseChapters(resp.json.optJSONArray("chapters")),
                             remoteProg, remoteProg, remoteProg,
-                            false, false, System.currentTimeMillis() / 1000L, existing.cachedAt
+                            false, false, System.currentTimeMillis() / 1000L, existing.cachedAt,
+                            nextSr, nextSrAt, remoteSec, existing.lastOpenedAt
                     );
                     store.saveBookMeta(dev.deviceId, refreshed);
                     store.replaceAnnotations(dev.deviceId, recentBookId, remoteAnns, false);
+                }
+                if (store.getCoverFile(dev.deviceId, recentBookId) == null) {
+                    JSONObject bookObj = resp.json.optJSONObject("book");
+                    cacheCoverForBook(
+                            dev, token, recentBookId,
+                            bookObj != null ? bookObj.optString("coverFile", "") : "",
+                            bookObj != null && bookObj.optBoolean("hasCover", false),
+                            existing.format,
+                            false
+                    );
                 }
                 return;
             }
@@ -183,16 +300,31 @@ public final class ReaderSyncManager {
     }
 
     public SyncResult syncBookWithKindle(DiscoveredDevice dev, String token, String bookId, String resolution) {
+        return syncBookWithKindle(dev, token, bookId, resolution, false);
+    }
+
+    public SyncResult syncBookWithKindle(DiscoveredDevice dev, String token, String bookId, String resolution, boolean pushOnly) {
         if (dev == null || dev.ip == null || dev.ip.trim().isEmpty()) {
-            return new SyncResult(false, false, false, null, "设备离线，已保留本地记录", 0);
+            return new SyncResult(false, false, false, null, "Kindle 当前离线，进度已暂存本地", 0, true);
         }
+        synchronized (lockForBook(dev.deviceId, bookId)) {
+            return syncBookWithKindleLocked(dev, token, bookId, resolution, pushOnly);
+        }
+    }
+
+    private SyncResult syncBookWithKindleLocked(DiscoveredDevice dev, String token, String bookId, String resolution, boolean pushOnly) {
         CachedBookMeta meta = store.getBookMeta(dev.deviceId, bookId);
         if (meta == null) {
             return new SyncResult(false, false, false, null, "本地未找到该书缓存", 0);
         }
+        boolean hasDirtyTime = store.hasDirtyReadingTime(dev.deviceId, bookId);
+        boolean localHasDirtyPos = meta.progressDirty && !meta.localProgress.samePosition(meta.baseProgress);
+        if (pushOnly && !localHasDirtyPos && !meta.annotationsDirty && !hasDirtyTime) {
+            return new SyncResult(true, false, false, null, "", 0);
+        }
         try {
             String encId = URLEncoder.encode(bookId, StandardCharsets.UTF_8.name());
-            HttpJsonResp bundleResp = getJson(dev.ip, dev.port, "/api/reader/bundle?id=" + encId, token, 3500, 8000);
+            HttpJsonResp bundleResp = getJson(dev.ip, dev.port, "/api/reader/bundle?id=" + encId, token, 2500, 8000);
             if (bundleResp.code == 401) {
                 return new SyncResult(false, false, true, null, "需要重新验证 Kindle", 0);
             }
@@ -201,50 +333,78 @@ public final class ReaderSyncManager {
                 return new SyncResult(false, false, false, null, err, 0);
             }
 
-            if (bundleResp.json.optBoolean("legadoRunning", false)) {
-                return new SyncResult(false, true, false, null, "Kindle 正在运行开源阅读，请退出后再同步", 0);
-            }
+            final boolean legadoRunning = bundleResp.json.optBoolean("legadoRunning", false);
+            long bundleRemoteSec = bundleResp.json.optLong("bookTotalReadingSec", meta.remoteReadingSec);
+            long nowSec = System.currentTimeMillis() / 1000L;
 
             ReadingProgress remoteProg = ReadingProgress.fromJson(bundleResp.json.optJSONObject("progress"));
+            boolean validSuperseded = meta.supersededRemote != null
+                    && (meta.supersededAt <= 0 || nowSec - meta.supersededAt <= SUPERSEDED_REMOTE_TTL_SEC);
+            boolean staleRemoteFlush = validSuperseded
+                    && remoteProg.samePosition(meta.supersededRemote)
+                    && !meta.localProgress.samePosition(remoteProg);
             boolean localChanged = meta.progressDirty && !meta.localProgress.samePosition(meta.baseProgress);
-            boolean remoteChanged = !remoteProg.samePosition(meta.baseProgress);
+            boolean remoteChanged = !staleRemoteFlush && !remoteProg.samePosition(meta.baseProgress);
 
             String chosen = resolution;
             if (chosen == null) {
-                if (localChanged && remoteChanged && !meta.localProgress.samePosition(remoteProg)) {
-                    int localPct = meta.computeProgressPct();
-                    int remotePct = computePctFor(meta.chapters, remoteProg);
+                if (staleRemoteFlush) {
+                    // Kindle exited an already-open reading page and flushed back the old position we overrode.
+                    chosen = "local";
+                } else if (localChanged && remoteChanged && !meta.localProgress.samePosition(remoteProg)) {
+                    File bookFile = store.getBookFileIfPresent(dev.deviceId, bookId);
+                    LocalBookEngine.ProgressEstimate localEst = LocalBookEngine.computeWeightedProgress(
+                            bookFile, meta.format, meta.chapters, meta.localProgress);
+                    LocalBookEngine.ProgressEstimate remoteEst = LocalBookEngine.computeWeightedProgress(
+                            bookFile, meta.format, meta.chapters, remoteProg);
                     String lTitle = titleFor(meta.chapters, meta.localProgress);
                     String rTitle = titleFor(meta.chapters, remoteProg);
-                    SyncConflict conflict = new SyncConflict(bookId, meta.name, meta.localProgress, remoteProg, lTitle, rTitle, localPct, remotePct);
+                    SyncConflict conflict = new SyncConflict(
+                            bookId, meta.name, meta.localProgress, remoteProg,
+                            lTitle, rTitle, localEst.bookPct, remoteEst.bookPct,
+                            localEst.chapterPct, remoteEst.chapterPct);
                     return new SyncResult(false, false, false, conflict, "两端均有新进度", 0);
+                } else {
+                    chosen = localChanged ? "local" : "remote";
                 }
-                chosen = localChanged ? "local" : "remote";
             }
 
-            boolean applyProgress = "local".equals(chosen) && (localChanged || "local".equals(resolution));
+            boolean applyProgress = "local".equals(chosen) && (localChanged || staleRemoteFlush || "local".equals(resolution));
             boolean hasDirtyAnns = meta.annotationsDirty;
             Map<String, Long> timeMap = store.getBookReadingTime(dev.deviceId, bookId);
-            boolean hasDirtyTime = store.hasDirtyReadingTime(dev.deviceId, bookId);
 
             if (!applyProgress && !hasDirtyAnns && !hasDirtyTime) {
-                // Only pull remote progress & annotations down to local.
-                List<ReaderAnnotation> remoteAnns = parseAnnotations(bundleResp.json.optJSONArray("annotations"));
+                if (pushOnly) {
+                    return new SyncResult(true, legadoRunning, false, null, "", 0);
+                }
+                // Only pull remote progress & annotations down to local (safe even while kindle-legado is running).
                 ReadingProgress finalProg = "remote".equals(chosen) ? remoteProg : meta.localProgress;
+                ReadingProgress nextSuperseded = null;
+                long nextSupersededAt = 0L;
+                if ("remote".equals(chosen) && remoteChanged) {
+                    nextSuperseded = null;
+                    nextSupersededAt = 0L;
+                } else if (validSuperseded && legadoRunning) {
+                    nextSuperseded = meta.supersededRemote;
+                    nextSupersededAt = meta.supersededAt;
+                }
                 CachedBookMeta updated = new CachedBookMeta(
                         meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
                         meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                         finalProg, finalProg, remoteProg,
-                        false, false, System.currentTimeMillis() / 1000L, meta.cachedAt
+                        false, false, nowSec, meta.cachedAt,
+                        nextSuperseded, nextSupersededAt, bundleRemoteSec, meta.lastOpenedAt
                 );
                 store.saveBookMeta(dev.deviceId, updated);
+                List<ReaderAnnotation> remoteAnns = parseAnnotations(bundleResp.json.optJSONArray("annotations"));
                 store.replaceAnnotations(dev.deviceId, bookId, remoteAnns, false);
-                return new SyncResult(true, false, false, null, "已与 Kindle 同步最新进度", 0);
+                return new SyncResult(true, legadoRunning, false, null, "已更新到 Kindle 最新进度", 0);
             }
 
             JSONObject payload = new JSONObject();
             payload.put("bookId", bookId);
             payload.put("clientId", clientId);
+            payload.put("clientName", clientName);
             payload.put("applyProgress", applyProgress);
             if (applyProgress) {
                 payload.put("progress", meta.localProgress.toJson());
@@ -265,6 +425,20 @@ public final class ReaderSyncManager {
             }
 
             HttpJsonResp syncResp = postJson(dev.ip, dev.port, "/api/reader/sync", token, payload, 4000, 12000);
+            long[] delays = busyRetryDelaysMs;
+            int attempt = 0;
+            while (isBusyConflict(syncResp) && attempt < delays.length) {
+                long waitMs = delays[attempt++];
+                if (waitMs > 0) {
+                    try {
+                        Thread.sleep(waitMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                syncResp = postJson(dev.ip, dev.port, "/api/reader/sync", token, payload, 4000, 12000);
+            }
             if (syncResp.code == 401) {
                 return new SyncResult(false, false, true, null, "需要重新验证 Kindle", 0);
             }
@@ -276,25 +450,70 @@ public final class ReaderSyncManager {
                 return new SyncResult(false, false, false, null, err, 0);
             }
 
+            boolean respLegadoRunning = syncResp.json.optBoolean("legadoRunning", legadoRunning);
             ReadingProgress mergedProg = ReadingProgress.fromJson(syncResp.json.optJSONObject("progress"));
             List<ReaderAnnotation> mergedAnns = parseAnnotations(syncResp.json.optJSONArray("annotations"));
             long deltaSec = syncResp.json.optLong("readingTimeDeltaSec", 0);
+            long syncRemoteSec = syncResp.json.optLong("bookTotalReadingSec", bundleRemoteSec);
+
+            if (pushOnly && !applyProgress) {
+                // Exit sync pushed annotations/readingTime only; never drag localProgress backward to mergedProg.
+                CachedBookMeta updated = new CachedBookMeta(
+                        meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
+                        meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
+                        meta.baseProgress, meta.localProgress, mergedProg,
+                        meta.progressDirty, false, nowSec, meta.cachedAt,
+                        meta.supersededRemote, meta.supersededAt, syncRemoteSec, meta.lastOpenedAt
+                );
+                store.saveBookMeta(dev.deviceId, updated);
+                if (hasDirtyAnns) {
+                    store.replaceAnnotations(dev.deviceId, bookId, mergedAnns, false);
+                }
+                if (hasDirtyTime) {
+                    store.clearReadingTimeDirty(dev.deviceId, bookId);
+                }
+                return new SyncResult(true, respLegadoRunning, false, null, "", deltaSec);
+            }
+
+            ReadingProgress nextSuperseded = null;
+            long nextSupersededAt = 0L;
+            if (applyProgress && respLegadoRunning && !remoteProg.samePosition(mergedProg)) {
+                nextSuperseded = remoteProg;
+                nextSupersededAt = nowSec;
+            } else if (staleRemoteFlush && respLegadoRunning) {
+                nextSuperseded = meta.supersededRemote;
+                nextSupersededAt = nowSec;
+            } else if (!applyProgress && "remote".equals(chosen)) {
+                nextSuperseded = null;
+                nextSupersededAt = 0L;
+            } else if (validSuperseded && respLegadoRunning && remoteProg.samePosition(mergedProg)) {
+                nextSuperseded = meta.supersededRemote;
+                nextSupersededAt = meta.supersededAt;
+            }
 
             CachedBookMeta updated = new CachedBookMeta(
                     meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
                     meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                     mergedProg, mergedProg, mergedProg,
-                    false, false, System.currentTimeMillis() / 1000L, meta.cachedAt
+                    false, false, nowSec, meta.cachedAt,
+                    nextSuperseded, nextSupersededAt, syncRemoteSec, meta.lastOpenedAt
             );
             store.saveBookMeta(dev.deviceId, updated);
             store.replaceAnnotations(dev.deviceId, bookId, mergedAnns, false);
             if (hasDirtyTime) {
                 store.clearReadingTimeDirty(dev.deviceId, bookId);
             }
-            return new SyncResult(true, false, false, null, "已与 Kindle 同步", deltaSec);
+            String okMsg;
+            if (staleRemoteFlush && applyProgress) {
+                okMsg = "已自动恢复手机进度";
+            } else if (respLegadoRunning && applyProgress) {
+                okMsg = "已同步，Kindle 退回书架重进生效";
+            } else {
+                okMsg = "已同步最新进度";
+            }
+            return new SyncResult(true, respLegadoRunning, false, null, okMsg, deltaSec);
         } catch (Throwable e) {
-            String msg = e.getMessage() != null && !e.getMessage().isEmpty() ? e.getMessage() : e.getClass().getSimpleName();
-            return new SyncResult(false, false, false, null, "同步出错：" + msg, 0);
+            return new SyncResult(false, false, false, null, formatFriendlyError(e), 0, isNetworkUnreachable(e));
         }
     }
 
@@ -326,13 +545,6 @@ public final class ReaderSyncManager {
         if (!fonts.isEmpty()) {
             store.saveFontIndex(fonts);
         }
-    }
-
-    private static int computePctFor(List<ChapterEntry> chapters, ReadingProgress p) {
-        if (p != null && p.finished) return 100;
-        if (chapters == null || chapters.isEmpty() || p == null) return 0;
-        int idx = Math.max(0, Math.min(chapters.size() - 1, p.chapterIndex));
-        return Math.max(0, Math.min(100, ((idx + 1) * 100) / chapters.size()));
     }
 
     private static String titleFor(List<ChapterEntry> chapters, ReadingProgress p) {
@@ -450,6 +662,70 @@ public final class ReaderSyncManager {
             conn.setRequestProperty("Authorization", "Bearer " + clientToken.trim());
         }
         return conn;
+    }
+
+    private void cacheCoverForBook(DiscoveredDevice dev, String token, String bookId, String coverFileName,
+                                   boolean hasCover, String format, boolean forceRefresh) {
+        try {
+            if (!forceRefresh && store.getCoverFile(dev.deviceId, bookId) != null) return;
+            if (hasCover && coverFileName != null && !coverFileName.trim().isEmpty()) {
+                String encCover = URLEncoder.encode(coverFileName.trim(), StandardCharsets.UTF_8.name());
+                HttpURLConnection conn = openConn(
+                        "http://" + dev.ip.trim() + ":" + dev.port + "/api/shelf/cover?file=" + encCover,
+                        "GET", 3500, 10000, token);
+                try {
+                    int code = conn.getResponseCode();
+                    String ct = conn.getContentType();
+                    if (code == 200 && ct != null && ct.toLowerCase(java.util.Locale.US).startsWith("image/")) {
+                        byte[] bytes = readStreamLimited(conn.getInputStream(), 4 * 1024 * 1024);
+                        if (bytes != null && bytes.length > 0) {
+                            store.saveCoverBytes(dev.deviceId, bookId, bytes, inferCoverExt(ct, coverFileName));
+                            return;
+                        }
+                    }
+                } finally {
+                    conn.disconnect();
+                }
+            }
+            if ("epub".equalsIgnoreCase(format)) {
+                store.ensureLocalCoverFile(dev.deviceId, bookId);
+            }
+        } catch (Throwable ignored) {
+            if ("epub".equalsIgnoreCase(format)) {
+                try {
+                    store.ensureLocalCoverFile(dev.deviceId, bookId);
+                } catch (Throwable ignored2) {
+                }
+            }
+        }
+    }
+
+    private static byte[] readStreamLimited(InputStream in, int maxBytes) throws IOException {
+        if (in == null) return null;
+        try (InputStream is = in; ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) return null;
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
+        }
+    }
+
+    private static String inferCoverExt(String contentType, String fileName) {
+        String ct = contentType != null ? contentType.toLowerCase(java.util.Locale.US) : "";
+        if (ct.contains("png")) return "png";
+        if (ct.contains("webp")) return "webp";
+        if (ct.contains("gif")) return "gif";
+        if (ct.contains("jpeg") || ct.contains("jpg")) return "jpg";
+        String fn = fileName != null ? fileName.toLowerCase(java.util.Locale.US) : "";
+        if (fn.endsWith(".png")) return "png";
+        if (fn.endsWith(".webp")) return "webp";
+        if (fn.endsWith(".gif")) return "gif";
+        return "jpg";
     }
 
     private static String readStream(InputStream in) throws IOException {

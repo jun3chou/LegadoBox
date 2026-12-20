@@ -23,8 +23,26 @@
       keepScreenOn: true,
       firstLineIndent: true,
       paperStyle: 'pure',
-      tapLeftNext: false
+      tapLeftNext: false,
+      followSystemDark: false,
+      bionicReading: false,
+      showTopStatus: true,
+      showClock: true,
+      showProgress: true,
+      fontWeight: 400
     },
+    syncStatus: 'offline',
+    lastSyncError: '',
+    syncedAnchor: null,
+    pendingBackJumpAction: null,
+    systemDark: false,
+    lastDayTheme: 'light',
+    readingSecIsTotal: false,
+    progSliderMode: 'chapter',
+    tocReversed: false,
+    searchQuery: '',
+    searchResults: [],
+    searchLoading: false,
     chapterIndex: 0,
     pageIndex: 0,
     totalPages: 1,
@@ -34,16 +52,20 @@
     normToPlain: [],
     textMap: [],
     hudOpen: false,
+    hudPanelOpen: null,
     activePanel: 'progress',
     drawerTab: 'toc',
     pendingSel: null,
     draftNoteTarget: null,
     editingAnnId: null,
     bookReadingSec: 0,
+    phoneReadingSec: 0,
     activeSeconds: 0,
     lastActivityMs: Date.now(),
     brightness: 0.5,
     lastJumpFrom: null,
+    progressTouched: false,
+    bionicWrapped: false,
     statusMode: (() => {
       try { return localStorage.getItem('rb_status_mode') === 'book' ? 'book' : 'chapter'; } catch (_) { return 'chapter'; }
     })()
@@ -54,10 +76,85 @@
   let brightTimer = null;
   let selCheckTimer = null;
   let flashTimer = null;
+  let syncAnchorTimer = null;
+  let pendingSyncFlash = false;
   let chapAnimSeq = 0;
   let initialRestoreAnchor = null;
+  let ignoreScrollUntilMs = 0;
   let lastHapticMs = 0;
+  let nativeCurlSeq = 0;
+  let nativeCurlActive = false;
+  let nativeCurlOrigin = null;
+  let nativeCurlTarget = null;
+  let nativeCurlWatchdog = null;
+  let searchTimer = null;
+  let preloadTimer = null;
+  let lookupReqSeq = 0;
+  let lookupTargetQuery = '';
+  let lookupSearchMode = false;
+  let lookupSearchLoading = false;
+  let aiReqSeq = 0;
+  let aiStreaming = false;
+  let aiHistory = [];
+  let aiTargetSel = null;
+  let aiContextSnippet = '';
+  let aiPendingPromptAfterSave = null;
+  let aiConfigCache = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat' };
+  const AI_PRESETS = {
+    deepseek: { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    qwen:     { label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+    zhipu:    { label: '智谱', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+    openai:   { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    custom:   { label: '自定义', baseUrl: '', model: '' }
+  };
   const loadedFontFaces = new Set();
+  const chapterCache = new Map();
+
+  function formatReadingDuration(totalSec) {
+    const sec = Math.max(0, Number(totalSec || 0));
+    if (sec <= 0) return '0 分钟';
+    const mins = Math.max(1, Math.round(sec / 60));
+    if (mins < 60) return `${mins} 分钟`;
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return rem > 0 ? `${hrs} 小时 ${rem} 分` : `${hrs} 小时`;
+  }
+
+  function loadChapterCached(idx) {
+    if (chapterCache.has(idx)) {
+      const val = chapterCache.get(idx);
+      chapterCache.delete(idx);
+      chapterCache.set(idx, val);
+      return val;
+    }
+    if (!bridge || !bridge.loadChapter) return null;
+    const res = JSON.parse(bridge.loadChapter(idx));
+    if (res && res.ok) {
+      chapterCache.set(idx, res);
+      if (chapterCache.size > 3) {
+        const oldest = chapterCache.keys().next().value;
+        chapterCache.delete(oldest);
+      }
+    }
+    return res;
+  }
+
+  function scheduleAdjacentPreload() {
+    clearTimeout(preloadTimer);
+    if (state.settings.pageMode === 'scroll') return;
+    const nearEnd = state.totalPages <= 3 || state.pageIndex >= state.totalPages - 2;
+    const nearStart = state.pageIndex <= 1;
+    let target = -1;
+    if (nearEnd && state.chapterIndex + 1 < state.chapters.length && !chapterCache.has(state.chapterIndex + 1)) {
+      target = state.chapterIndex + 1;
+    } else if (nearStart && state.chapterIndex > 0 && !chapterCache.has(state.chapterIndex - 1)) {
+      target = state.chapterIndex - 1;
+    }
+    if (target < 0) return;
+    preloadTimer = setTimeout(() => {
+      try { loadChapterCached(target); } catch (_) {}
+    }, 180);
+  }
 
   function triggerHapticTick() {
     const now = Date.now();
@@ -76,14 +173,61 @@
     el.setAttribute('aria-hidden', 'false');
   }
 
+  let lastEditableFocused = false;
+  function isEditableTarget(node) {
+    if (!node) return false;
+    const el = node.nodeType === 1 ? node : node.parentElement;
+    if (!el || !el.closest) return false;
+    const target = el.closest('input, textarea, [contenteditable="true"], [contenteditable=""]');
+    if (!target) return false;
+    return !target.disabled && !target.readOnly;
+  }
+  function syncEditableFocus(focused) {
+    const next = !!focused;
+    if (next === lastEditableFocused) return;
+    lastEditableFocused = next;
+    if (bridge && typeof bridge.setEditableFocused === 'function') {
+      try { bridge.setEditableFocused(next); } catch (_) {}
+    }
+  }
+  document.addEventListener('touchstart', (e) => {
+    if (isEditableTarget(e.target)) syncEditableFocus(true);
+  }, { capture: true, passive: true });
+  document.addEventListener('pointerdown', (e) => {
+    if (isEditableTarget(e.target)) syncEditableFocus(true);
+  }, { capture: true, passive: true });
+  document.addEventListener('focusin', (e) => {
+    syncEditableFocus(isEditableTarget(e.target));
+  }, true);
+  document.addEventListener('focusout', () => {
+    setTimeout(() => syncEditableFocus(isEditableTarget(document.activeElement)), 0);
+  }, true);
+
   function closeSheet(id) {
     const el = $(id);
     if (!el) return;
+    if (document.activeElement && el.contains(document.activeElement)) {
+      try { document.activeElement.blur(); } catch (_) {}
+      syncEditableFocus(false);
+    }
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     if (id === 'noteModal') {
       state.editingAnnId = null;
       state.draftNoteTarget = null;
+    }
+    if (id === 'drawerSheet' && state.hudOpen && !state.hudPanelOpen) {
+      $('topBar').classList.remove('is-faded');
+    }
+    if (id === 'drawerSheet') {
+      syncSystemBars();
+    }
+    if (id === 'aiSheet' && aiStreaming) {
+      aiStreaming = false;
+      if (bridge && bridge.cancelAi) bridge.cancelAi();
+    }
+    if (id === 'lookupSheet') {
+      lookupSearchMode = false;
     }
   }
 
@@ -92,16 +236,21 @@
     return !!(el && el.classList.contains('is-open'));
   }
 
-  function showToast(msg) {
+  function showToast(msg, type) {
     const el = $('toast');
+    if (!el || !msg) return;
     el.textContent = msg;
+    el.classList.remove('is-ok', 'is-warn', 'is-err');
+    if (type === 'ok' || type === 'warn' || type === 'err') {
+      el.classList.add('is-' + type);
+    }
     el.classList.add('is-open');
     el.setAttribute('aria-hidden', 'false');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.classList.remove('is-open');
       el.setAttribute('aria-hidden', 'true');
-    }, 2200);
+    }, 2400);
   }
 
   function touchActivity() {
@@ -120,17 +269,20 @@
     const wifiEl = $('sysWifiIcon');
     const batWrap = $('sysBatWrap');
     const batFill = $('sysBatFill');
-    const batPct = $('sysBatPct');
     if (wifiEl) {
       wifiEl.classList.toggle('is-off', !ds.wifi);
     }
     const pct = typeof ds.batteryPct === 'number' ? ds.batteryPct : -1;
-    if (pct >= 0 && batWrap && batFill && batPct) {
+    if (pct >= 0 && batWrap && batFill) {
+      const charging = !!ds.charging;
+      const low = !charging && pct <= 15;
+      const powerSave = !charging && !low && !!ds.powerSave;
       batWrap.hidden = false;
       batFill.style.width = `${Math.max(8, Math.min(100, pct))}%`;
-      batWrap.classList.toggle('is-charging', !!ds.charging);
-      batWrap.classList.toggle('is-low', !ds.charging && pct <= 15);
-      batPct.textContent = `${pct}%`;
+      batWrap.classList.toggle('is-charging', charging);
+      batWrap.classList.toggle('is-low', low);
+      batWrap.classList.toggle('is-powersave', powerSave);
+      batWrap.setAttribute('aria-label', charging ? `充电中 ${pct}%` : (powerSave ? `省电模式 ${pct}%` : `电量 ${pct}%`));
     } else if (batWrap) {
       batWrap.hidden = true;
     }
@@ -145,8 +297,35 @@
     loadedFontFaces.add(fileName);
     const cssName = fontCssName(fileName);
     const style = document.createElement('style');
-    style.textContent = `@font-face{font-family:"${cssName}";src:url("https://reader.local/fonts/${encodeURIComponent(fileName)}");font-display:swap;}`;
+    style.textContent = `@font-face{font-family:"${cssName}";src:url("https://reader.local/fonts/${encodeURIComponent(fileName)}");font-display:block;}`;
     document.head.appendChild(style);
+  }
+
+  function isCustomFont(fontId) {
+    return !!(fontId && fontId !== 'system-sans' && fontId !== 'system-serif');
+  }
+
+  function waitForCustomFont(fileName, timeoutMs) {
+    if (!isCustomFont(fileName)) return Promise.resolve();
+    ensureFontFace(fileName);
+    if (!document.fonts || !document.fonts.load) return Promise.resolve();
+    const cssName = fontCssName(fileName);
+    return Promise.race([
+      document.fonts.load(`16px "${cssName}"`).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, timeoutMs || 450))
+    ]);
+  }
+
+  function relayoutAfterFontChange(fontName) {
+    if (!isCustomFont(fontName)) return;
+    waitForCustomFont(fontName, 450).then(() => {
+      const anchor = initialRestoreAnchor || computeCurrentPosition();
+      layoutPages();
+      if (anchor && (anchor.offset > 0 || anchor.context)) {
+        jumpToProgress(anchor);
+      }
+      syncSlidersToState();
+    });
   }
 
   function resolveFontDisplayName(id) {
@@ -255,7 +434,9 @@
 
   function applySettingsToDom() {
     const s = state.settings;
-    document.documentElement.setAttribute('data-theme', s.theme || 'light');
+    if (s.theme && s.theme !== 'dark') state.lastDayTheme = s.theme;
+    const effTheme = (s.followSystemDark && state.systemDark) ? 'dark' : (s.theme || 'light');
+    document.documentElement.setAttribute('data-theme', effTheme);
     document.documentElement.setAttribute('data-paper', s.paperStyle || 'pure');
 
     const root = document.documentElement.style;
@@ -271,6 +452,8 @@
       ff = `"${fontCssName(s.fontFamily)}", -apple-system, "PingFang SC", sans-serif`;
     }
     root.setProperty('--rb-font-family', ff);
+    const fw = Number(s.fontWeight) || 400;
+    root.setProperty('--rb-font-weight', String(fw));
 
     const app = $('readerApp');
     const mode = (s.pageMode === 'scroll' || s.pageMode === 'curl') ? s.pageMode : 'paged';
@@ -279,8 +462,30 @@
     app.classList.toggle('is-paged', !isScroll);
     app.classList.toggle('is-curl', mode === 'curl');
     app.classList.toggle('is-no-indent', !s.firstLineIndent);
+    app.classList.toggle('is-bionic', !!s.bionicReading);
+    app.classList.toggle('is-custom-font', isCustomFont(s.fontFamily));
+    app.classList.toggle('is-weight-500', fw === 500);
+    app.classList.toggle('is-weight-700', fw >= 700);
+    const showTop = s.showTopStatus !== false;
+    const showClock = s.showClock !== false;
+    const showProgress = s.showProgress !== false;
+    app.classList.toggle('is-hide-top-status', !showTop);
+    app.classList.toggle('is-hide-clock', !showClock);
+    app.classList.toggle('is-hide-progress', !showProgress);
+    app.classList.toggle('is-hide-bottom-bar', !showClock && !showProgress);
     $('scrollNav').hidden = !isScroll;
 
+    const bioBtn = $('bionicBtn');
+    if (bioBtn) {
+      bioBtn.classList.toggle('is-active', !!s.bionicReading);
+      bioBtn.setAttribute('aria-pressed', String(!!s.bionicReading));
+    }
+    const bioSw = $('bionicSwitch');
+    if (bioSw) bioSw.setAttribute('aria-checked', String(!!s.bionicReading));
+
+    document.querySelectorAll('#fontWeightSeg button').forEach(btn => {
+      btn.classList.toggle('is-active', Number(btn.dataset.weight) === fw);
+    });
     document.querySelectorAll('#pageModeSeg button').forEach(btn => {
       btn.classList.toggle('is-active', btn.dataset.mode === mode);
     });
@@ -288,6 +493,14 @@
     $('volTurnSwitch').setAttribute('aria-checked', String(!!s.volumeTurn));
     $('keepScreenSwitch').setAttribute('aria-checked', String(!!s.keepScreenOn));
     $('tapLeftNextSwitch').setAttribute('aria-checked', String(!!s.tapLeftNext));
+    const sysDarkSw = $('followSysDarkSwitch');
+    if (sysDarkSw) sysDarkSw.setAttribute('aria-checked', String(!!s.followSystemDark));
+    const showTopSw = $('showTopStatusSwitch');
+    if (showTopSw) showTopSw.setAttribute('aria-checked', String(s.showTopStatus !== false));
+    const showClockSw = $('showClockSwitch');
+    if (showClockSw) showClockSw.setAttribute('aria-checked', String(s.showClock !== false));
+    const showProgSw = $('showProgressSwitch');
+    if (showProgSw) showProgSw.setAttribute('aria-checked', String(s.showProgress !== false));
     $('indentToggleBtn').setAttribute('aria-pressed', String(!!s.firstLineIndent));
     $('curFontLabel').textContent = resolveFontDisplayName(s.fontFamily);
 
@@ -308,9 +521,23 @@
     setCapsuleVisual('mgTrack', 'mgFill', 'mgThumb', (s.marginH - 12) / (40 - 12), '边距');
     setCapsuleVisual('lhTrack', 'lhFill', 'lhThumb', (s.lineHeight - 1.4) / (2.4 - 1.4), '行距');
 
-    const totalCh = Math.max(1, state.chapters.length);
-    const chRatio = totalCh > 1 ? state.chapterIndex / (totalCh - 1) : 1;
-    setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', chRatio, '');
+    const isPageMode = state.progSliderMode === 'page' && s.pageMode !== 'scroll';
+    if (isPageMode) {
+      const totalP = Math.max(1, state.totalPages);
+      const pRatio = totalP > 1 ? state.pageIndex / (totalP - 1) : 1;
+      setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', pRatio, `${state.pageIndex + 1}`);
+    } else {
+      const totalCh = Math.max(1, state.chapters.length);
+      const chRatio = totalCh > 1 ? state.chapterIndex / (totalCh - 1) : 1;
+      setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', chRatio, '');
+    }
+
+    const progModeBtn = $('progModeBtn');
+    const progModeLabel = $('progModeLabel');
+    if (progModeBtn && progModeLabel) {
+      progModeBtn.classList.toggle('is-active', isPageMode);
+      progModeLabel.textContent = isPageMode ? '按页调节' : '按章调节';
+    }
 
     const br = Math.max(0.02, Math.min(1, state.brightness));
     setCapsuleVisual('brightTrack', 'brightFill', 'brightThumb', (br - 0.02) / 0.98, '');
@@ -657,13 +884,244 @@
     return best;
   }
 
-  function jumpToProgress(prog) {
+  function utf8ByteLen(str, endIdx) {
+    if (!str) return 0;
+    const limit = Math.max(0, Math.min(str.length, endIdx == null ? str.length : endIdx));
+    let bytes = 0;
+    for (let i = 0; i < limit; i++) {
+      const code = str.charCodeAt(i);
+      if (code < 0x80) {
+        bytes += 1;
+      } else if (code < 0x800) {
+        bytes += 2;
+      } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < limit) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  function utf8ByteOffsetToCharIndex(str, byteOffset) {
+    if (!str || !byteOffset || byteOffset <= 0) return 0;
+    let bytes = 0;
+    for (let i = 0; i < str.length; i++) {
+      if (bytes >= byteOffset) return i;
+      const code = str.charCodeAt(i);
+      let step = 3;
+      let charStep = 1;
+      if (code < 0x80) {
+        step = 1;
+      } else if (code < 0x800) {
+        step = 2;
+      } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < str.length) {
+        const next = str.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          step = 4;
+          charStep = 2;
+        }
+      }
+      if (bytes + step > byteOffset) return i;
+      bytes += step;
+      if (charStep === 2) i++;
+    }
+    return str.length;
+  }
+
+  function isSkippedContextNode(node) {
+    const parent = node && node.parentElement;
+    return !!(parent && parent.closest('rt,rp,aside,sup,script,style'));
+  }
+
+  function getEnclosingTextBlock(node) {
+    const content = $('content');
+    const blockRe = /^(P|H1|H2|H3|H4|H5|H6|LI|BLOCKQUOTE|PRE|TD|TH|DT|DD|FIGCAPTION)$/;
+    let el = node && node.parentElement;
+    while (el && el !== content) {
+      if (blockRe.test(el.tagName)) return el;
+      if (el.tagName === 'DIV' && !hasBlockChild(el)) return el;
+      el = el.parentElement;
+    }
+    return content;
+  }
+
+  function hasBreakBetween(block, nodeA, nodeB) {
+    if (!block || !nodeA || !nodeB || nodeA === nodeB) return false;
+    try {
+      const r = document.createRange();
+      r.setStartAfter(nodeA);
+      r.setEndBefore(nodeB);
+      const frag = r.cloneContents();
+      return !!(frag && frag.querySelector && frag.querySelector('br,hr'));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function extractBlockSnippet(segIdx, localCharIdx) {
+    const firstSeg = state.textMap[segIdx];
+    if (!firstSeg) return { charOffset: 0, context: '', nonWsLen: 0 };
+    const block = getEnclosingTextBlock(firstSeg.node);
+    const startLocal = Math.max(0, localCharIdx || 0);
+    let raw = (firstSeg.node.nodeValue || '').slice(startLocal);
+    let prevNode = firstSeg.node;
+    let baseCharOffset = firstSeg.start + startLocal;
+    for (let j = segIdx + 1; j < state.textMap.length && raw.length < 64; j++) {
+      const nextSeg = state.textMap[j];
+      if (isSkippedContextNode(nextSeg.node)) continue;
+      if (getEnclosingTextBlock(nextSeg.node) !== block) break;
+      if (hasBreakBetween(block, prevNode, nextSeg.node)) break;
+      raw += (nextSeg.node.nodeValue || '');
+      prevNode = nextSeg.node;
+    }
+    // Skip leading whitespace while keeping charOffset aligned to the first verbatim char.
+    const leadMatch = raw.match(/^[ \t\r\n\u3000\u00A0]+/);
+    if (leadMatch) {
+      baseCharOffset += leadMatch[0].length;
+      raw = raw.slice(leadMatch[0].length);
+    }
+    // Collapse ASCII whitespace only so ideographic spaces (\u3000) remain intact.
+    const collapsed = raw.replace(/[ \t\r\n]+/g, ' ');
+    const snippet = collapsed.slice(0, 20).replace(/[ \t\r\n\u3000\u00A0]+$/, '');
+    const nonWsLen = snippet.replace(/[ \t\r\n\u3000\u00A0]+/g, '').length;
+    return { charOffset: baseCharOffset, context: snippet, nonWsLen, block };
+  }
+
+  function clearSyncAnchorHighlights() {
+    clearTimeout(syncAnchorTimer);
+    syncAnchorTimer = null;
+    const vp = $('viewport');
+    if (vp) vp.querySelectorAll('.rb-sync-anchor-hl, .rb-sync-anchor-tag').forEach(el => el.remove());
+    const appEl = $('readerApp');
+    if (appEl) appEl.querySelectorAll('.rb-sync-anchor-tag').forEach(el => el.remove());
+  }
+
+  function clampAnchorEndToSameBlock(startOff, endOff) {
+    const map = state.textMap;
+    if (!map || !map.length || endOff <= startOff) return endOff;
+    let startIdx = -1;
+    for (let i = 0; i < map.length; i++) {
+      if (startOff < map[i].end) {
+        startIdx = i;
+        break;
+      }
+    }
+    if (startIdx < 0) return endOff;
+    const startSeg = map[startIdx];
+    const block = getEnclosingTextBlock(startSeg.node);
+    let clampedEnd = Math.min(endOff, startSeg.end);
+    let prevNode = startSeg.node;
+    for (let i = startIdx + 1; i < map.length && map[i].start < endOff; i++) {
+      const seg = map[i];
+      if (isSkippedContextNode(seg.node)) continue;
+      if (getEnclosingTextBlock(seg.node) !== block) break;
+      if (hasBreakBetween(block, prevNode, seg.node)) break;
+      clampedEnd = Math.min(endOff, seg.end);
+      prevNode = seg.node;
+    }
+    return Math.max(startOff + 1, clampedEnd);
+  }
+
+  function flashSyncAnchorRange(startOff, endOff) {
+    clearSyncAnchorHighlights();
+    const vp = $('viewport');
+    if (!vp || endOff <= startOff) return;
+    const safeEnd = clampAnchorEndToSameBlock(startOff, endOff);
+    requestAnimationFrame(() => {
+      const range = resolveRangeFromOffsets(startOff, safeEnd);
+      if (!range) return;
+      const vpRect = vp.getBoundingClientRect();
+      const rects = range.getClientRects();
+      const lines = [];
+      for (let i = 0; i < rects.length; i++) {
+        const rc = rects[i];
+        if (rc.width <= 0 || rc.height <= 0) continue;
+        if (rc.right < vpRect.left + 2 || rc.left > vpRect.right - 2) continue;
+        if (rc.bottom < vpRect.top + 2 || rc.top > vpRect.bottom - 2) continue;
+        const visLeft = Math.max(rc.left, vpRect.left + 2);
+        const visRight = Math.min(rc.right, vpRect.right - 2);
+        if (visRight <= visLeft) continue;
+        const last = lines.length > 0 ? lines[lines.length - 1] : null;
+        if (last && Math.abs(last.top - rc.top) <= Math.max(6, rc.height * 0.45)) {
+          last.left = Math.min(last.left, visLeft);
+          last.right = Math.max(last.right, visRight);
+          last.top = Math.min(last.top, rc.top);
+          last.bottom = Math.max(last.bottom, rc.bottom);
+        } else {
+          lines.push({ left: visLeft, top: rc.top, right: visRight, bottom: rc.bottom });
+        }
+      }
+      const shown = lines.slice(0, 2);
+      if (!shown.length) return;
+      for (const ln of shown) {
+        const hl = document.createElement('div');
+        hl.className = 'rb-sync-anchor-hl';
+        hl.style.left = Math.round(ln.left - vpRect.left + vp.scrollLeft - 2) + 'px';
+        hl.style.top = Math.round(ln.top - vpRect.top + vp.scrollTop - 1) + 'px';
+        hl.style.width = Math.round((ln.right - ln.left) + 4) + 'px';
+        hl.style.height = Math.round((ln.bottom - ln.top) + 2) + 'px';
+        vp.appendChild(hl);
+      }
+
+      const appEl = $('readerApp') || vp;
+      const appRect = appEl.getBoundingClientRect();
+      const tag = document.createElement('div');
+      tag.className = 'rb-sync-anchor-tag';
+      tag.textContent = '上次读到这里';
+      appEl.appendChild(tag);
+      const tagW = tag.offsetWidth || 82;
+      const tagH = tag.offsetHeight || 22;
+      const firstLn = shown[0];
+      const topGap = firstLn.top - vpRect.top;
+      const anchorX = firstLn.left - appRect.left + Math.min(20, (firstLn.right - firstLn.left) / 2);
+      let tagLeft;
+      let tagTop;
+      if (topGap >= tagH + 10) {
+        tagLeft = Math.max(10, Math.min(appRect.width - tagW - 10, anchorX - 18));
+        tagTop = firstLn.top - appRect.top - tagH - 6;
+      } else {
+        const chapEl = $('runningChap');
+        const sysEl = $('runningSys');
+        const minX = (!appEl.classList.contains('is-chap-top') && chapEl && chapEl.offsetWidth > 0)
+          ? Math.round(chapEl.getBoundingClientRect().right - appRect.left + 8)
+          : 12;
+        const maxX = (sysEl && sysEl.offsetWidth > 0)
+          ? Math.round(sysEl.getBoundingClientRect().left - appRect.left - 8)
+          : Math.round(appRect.width - 12);
+        const avail = maxX - minX;
+        if (avail >= tagW) {
+          tagLeft = Math.max(minX, Math.min(maxX - tagW, anchorX - 18));
+        } else {
+          tagLeft = Math.max(10, Math.min(appRect.width - tagW - 10, minX + (avail - tagW) / 2));
+        }
+        tagTop = Math.max(4, firstLn.top - appRect.top - tagH - 6);
+      }
+      const arrowX = Math.max(10, Math.min(tagW - 10, anchorX - tagLeft));
+      tag.style.left = Math.round(tagLeft) + 'px';
+      tag.style.top = Math.round(tagTop) + 'px';
+      tag.style.setProperty('--rb-tag-arrow-x', Math.round(arrowX) + 'px');
+
+      syncAnchorTimer = setTimeout(clearSyncAnchorHighlights, 5150);
+    });
+  }
+
+  function jumpToProgress(prog, opts) {
+    clearSyncAnchorHighlights();
     chapAnimSeq++;
     if (!prog) return;
     const stage = $('stage');
     stage.style.transition = 'none';
     void stage.offsetWidth;
     let rect = null;
+    let targetOffset = 0;
+    let matchLen = 0;
     if (prog.annId) {
       const marks = document.querySelectorAll('mark.rb-hl[data-ann-id]');
       const hitMarks = [];
@@ -681,17 +1139,23 @@
       }
     }
     if (!rect) {
-      let targetOffset = prog.offset || 0;
+      // prog.offset is a UTF-8 byte offset aligned with kindle-legado.
+      targetOffset = utf8ByteOffsetToCharIndex(state.plainText, prog.offset || 0);
+      matchLen = Math.min(20, Math.max(1, state.plainText.length - targetOffset));
       if (prog.context && state.plainText) {
         const ctx = prog.context.trim();
         let idx = findClosestIndex(state.plainText, ctx, targetOffset);
-        if (idx < 0 && ctx.length > 14) {
+        if (idx >= 0) {
+          matchLen = Math.max(6, Math.min(ctx.length, 32));
+        } else if (ctx.length > 14) {
           idx = findClosestIndex(state.plainText, ctx.slice(0, 14), targetOffset);
+          if (idx >= 0) matchLen = Math.max(6, Math.min(ctx.length, 32));
         }
         if (idx < 0 && state.normText) {
           const nctx = ctx.replace(/\s+/g, '');
           const nNeedle = nctx.slice(0, Math.min(18, nctx.length));
           idx = findClosestNormPlainIndex(nNeedle, targetOffset);
+          if (idx >= 0) matchLen = Math.max(6, Math.min(nNeedle.length, 28));
         }
         if (idx >= 0) targetOffset = idx;
       }
@@ -711,11 +1175,234 @@
       setStageX(-state.pageIndex * state.colStep, false);
     }
     updateStatusStrip();
+    if (opts && opts.flashAnchor && !prog.annId && state.plainText && matchLen > 0) {
+      const appEl = $('readerApp');
+      if (appEl && appEl.classList.contains('is-font-loading')) {
+        pendingSyncFlash = true;
+      } else {
+        flashSyncAnchorRange(targetOffset, Math.min(state.plainText.length, targetOffset + matchLen));
+      }
+    }
+  }
+
+  const BIONIC_STOPWORDS = new Set([
+    '的','了','着','过','地','得','在','和','与','及','或','而','但','却','也','都','就','又','再','才',
+    '把','被','给','向','从','到','为','以','于','之','啊','呢','吧','吗','呀','哦','嘛','哈','啦','么',
+    '这','那','个','只','些','很','更','最','不','没','有','是','我','你','他','她','它','们','们',
+    '一个','这种','那种','这个','那个','什么','怎么','因为','所以','但是','可是','如果','时候','已经',
+    '就是','还是','或者','而且','并且','只是','不过','虽然','然而','于是','然后','觉得','知道','可以',
+    '不会','没有','不是','自己','我们','他们','她们','它们','你们','里边','里面','上面','下面','旁边',
+    '这里','那里','这么','那么','那样','这样','起来','出来','过来','进去','下去','一些','一样','一定',
+    '一直','正在','曾经','为了','由于','关于','按照','通过','似乎','好像','仿佛','大概','也许','可能'
+  ]);
+  const bionicSegmenter = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+    ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
+    : null;
+  const BIONIC_FALLBACK_RE = /[A-Za-z][A-Za-z0-9'’-]*|[\u4e00-\u9fff]+|[^A-Za-z\u4e00-\u9fff]+/g;
+
+  function unwrapBionicSpans() {
+    const content = $('content');
+    if (!content) {
+      state.bionicWrapped = false;
+      return;
+    }
+    const bolds = content.querySelectorAll('b.rb-bio-b');
+    if (!bolds.length) {
+      state.bionicWrapped = false;
+      return;
+    }
+    const stage = $('stage');
+    const prevDisplay = stage ? stage.style.display : '';
+    if (stage) stage.style.display = 'none';
+    bolds.forEach(b => {
+      const parent = b.parentNode;
+      if (!parent) return;
+      while (b.firstChild) parent.insertBefore(b.firstChild, b);
+      parent.removeChild(b);
+    });
+    content.normalize();
+    if (stage) stage.style.display = prevDisplay;
+    state.bionicWrapped = false;
+  }
+
+  function appendBionicPrefix(frag, word, boldLen) {
+    if (boldLen <= 0 || boldLen >= word.length) {
+      const el = document.createElement('b');
+      el.className = 'rb-bio-b';
+      el.textContent = word;
+      frag.appendChild(el);
+      return;
+    }
+    const el = document.createElement('b');
+    el.className = 'rb-bio-b';
+    el.textContent = word.slice(0, boldLen);
+    frag.appendChild(el);
+    frag.appendChild(document.createTextNode(word.slice(boldLen)));
+  }
+
+  function buildBionicFragment(text) {
+    const frag = document.createDocumentFragment();
+    let changed = false;
+    let charsSinceAnchor = 99;
+    const handleToken = (s, isWord) => {
+      if (!s) return;
+      if (!isWord) {
+        frag.appendChild(document.createTextNode(s));
+        if (/[，。！？；：、.!?;:\n]/.test(s)) charsSinceAnchor = 99;
+        return;
+      }
+      const ch = s.charCodeAt(0);
+      if (ch >= 0x4e00 && ch <= 0x9fff) {
+        const len = s.length;
+        if (len === 1) {
+          frag.appendChild(document.createTextNode(s));
+          charsSinceAnchor += 1;
+        } else if (BIONIC_STOPWORDS.has(s) || (len === 2 && /[着了过]$/.test(s))) {
+          frag.appendChild(document.createTextNode(s));
+          charsSinceAnchor += len;
+        } else if (charsSinceAnchor >= 4) {
+          const boldLen = len <= 3 ? len : (len === 4 ? 2 : Math.ceil(len * 0.45));
+          appendBionicPrefix(frag, s, boldLen);
+          changed = true;
+          charsSinceAnchor = 0;
+        } else {
+          frag.appendChild(document.createTextNode(s));
+          charsSinceAnchor += len;
+        }
+      } else if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+        const len = s.length;
+        if (len <= 1) {
+          frag.appendChild(document.createTextNode(s));
+        } else {
+          const boldLen = len <= 3 ? 1 : Math.ceil(len * 0.45);
+          appendBionicPrefix(frag, s, boldLen);
+          changed = true;
+        }
+        charsSinceAnchor = 0;
+      } else {
+        frag.appendChild(document.createTextNode(s));
+      }
+    };
+
+    if (bionicSegmenter) {
+      for (const seg of bionicSegmenter.segment(text)) {
+        handleToken(seg.segment, !!seg.isWordLike);
+      }
+    } else {
+      BIONIC_FALLBACK_RE.lastIndex = 0;
+      let m;
+      while ((m = BIONIC_FALLBACK_RE.exec(text)) !== null) {
+        const s = m[0];
+        const ch = s.charCodeAt(0);
+        const isWord = (ch >= 0x4e00 && ch <= 0x9fff) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+        handleToken(s, isWord);
+      }
+    }
+    return changed ? frag : null;
+  }
+
+  function buildFragmentFromRanges(text, rangeSpec) {
+    if (!text || !rangeSpec) return null;
+    const parts = rangeSpec.split(';');
+    const frag = document.createDocumentFragment();
+    let cursor = 0;
+    let changed = false;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const comma = p.indexOf(',');
+      if (comma <= 0) continue;
+      const st = parseInt(p.slice(0, comma), 10);
+      const en = parseInt(p.slice(comma + 1), 10);
+      if (isNaN(st) || isNaN(en) || st < cursor || en <= st || en > text.length) continue;
+      if (st > cursor) {
+        frag.appendChild(document.createTextNode(text.slice(cursor, st)));
+      }
+      const el = document.createElement('b');
+      el.className = 'rb-bio-b';
+      el.textContent = text.slice(st, en);
+      frag.appendChild(el);
+      cursor = en;
+      changed = true;
+    }
+    if (!changed) return null;
+    if (cursor < text.length) {
+      frag.appendChild(document.createTextNode(text.slice(cursor)));
+    }
+    return frag;
+  }
+
+  function applyBionicToChapter() {
+    const content = $('content');
+    if (!content) return;
+    if (state.bionicWrapped) return;
+    const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const stage = $('stage');
+    const prevDisplay = stage ? stage.style.display : '';
+    if (stage) stage.style.display = 'none';
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null);
+    const targets = [];
+    let node;
+    while ((node = walker.nextNode())) {
+      const val = node.nodeValue || '';
+      if (!val || !/[A-Za-z\u4e00-\u9fff]/.test(val)) continue;
+      const parent = node.parentElement;
+      if (!parent) continue;
+      if (parent.closest('h1,h2,h3,h4,h5,h6,rt,rp,script,style,code,pre,b.rb-bio-b')) continue;
+      targets.push(node);
+    }
+    if (bridge && bridge.segmentBionicBatch && targets.length > 0) {
+      const joined = targets.map(n => (n.nodeValue || '').replace(/\u0001/g, ' ')).join('\u0001');
+      let specs = [];
+      try {
+        const raw = bridge.segmentBionicBatch(joined) || '';
+        specs = raw.split('|');
+      } catch (_) {
+        specs = [];
+      }
+      for (let i = 0; i < targets.length; i++) {
+        const textNode = targets[i];
+        const spec = i < specs.length ? specs[i] : '';
+        if (!spec) continue;
+        const frag = buildFragmentFromRanges(textNode.nodeValue || '', spec);
+        if (frag && textNode.parentNode) {
+          textNode.parentNode.replaceChild(frag, textNode);
+        }
+      }
+    } else {
+      for (const textNode of targets) {
+        const frag = buildBionicFragment(textNode.nodeValue || '');
+        if (frag && textNode.parentNode) {
+          textNode.parentNode.replaceChild(frag, textNode);
+        }
+      }
+    }
+    if (stage) stage.style.display = prevDisplay;
+    state.bionicWrapped = true;
+    const t1 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    try { console.log('[bionic] wrapMs=' + Math.round(t1 - t0) + ' nodes=' + targets.length); } catch (_) {}
+  }
+
+  function toggleBionicInPlace() {
+    const next = !state.settings.bionicReading;
+    const needWrap = next && !state.bionicWrapped;
+    const anchor = needWrap ? (initialRestoreAnchor || computeCurrentPosition()) : null;
+    state.settings.bionicReading = next;
+    persistSettings();
+    if (needWrap) {
+      applyBionicToChapter();
+      buildTextMap();
+      layoutPages();
+      if (anchor && (anchor.offset > 0 || anchor.context)) {
+        jumpToProgress(anchor);
+      }
+    }
+    showToast(next ? '已开启仿生阅读' : '已关闭仿生阅读');
   }
 
   function refreshChapterMarksInPlace() {
     const content = $('content');
     if (!content) return;
+    unwrapBionicSpans();
     const marks = content.querySelectorAll('mark.rb-hl');
     marks.forEach(m => {
       const parent = m.parentNode;
@@ -726,6 +1413,11 @@
     content.normalize();
     buildTextMap();
     applyAnnotationsToChapter();
+    state.bionicWrapped = false;
+    if (state.settings.bionicReading) {
+      applyBionicToChapter();
+      buildTextMap();
+    }
     updateStatusStrip();
   }
 
@@ -762,6 +1454,31 @@
     return ans;
   }
 
+  function findCharIndexAtScrollTop(textNode, minBottom) {
+    const str = textNode.nodeValue || '';
+    const len = str.length;
+    if (len <= 1) return 0;
+    let lo = 0, hi = len - 1, ans = 0;
+    const cr = document.createRange();
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      cr.setStart(textNode, mid);
+      cr.setEnd(textNode, Math.min(len, mid + 1));
+      const rc = firstNonZeroRect(cr.getClientRects());
+      if (!rc) {
+        lo = mid + 1;
+        continue;
+      }
+      if (rc.bottom >= minBottom) {
+        ans = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    return ans;
+  }
+
   function computeCurrentPosition() {
     const vpRect = $('viewport').getBoundingClientRect();
     const isScroll = state.settings.pageMode === 'scroll';
@@ -769,29 +1486,51 @@
     const stageLeft = stageEl ? stageEl.getBoundingClientRect().left : 0;
     const pageStart = state.pageIndex * state.colStep;
     const pageEnd = pageStart + Math.max(100, state.colStep - 4);
-    let firstTextSeg = null;
+    let firstTextIdx = -1;
+    let bestCand = null;
 
-    for (const seg of state.textMap) {
+    for (let i = 0; i < state.textMap.length; i++) {
+      const seg = state.textMap[i];
+      if (isSkippedContextNode(seg.node)) continue;
       const txt = seg.node.nodeValue || '';
       if (!/\S/.test(txt)) continue;
-      if (!firstTextSeg) firstTextSeg = seg;
+      if (firstTextIdx < 0) firstTextIdx = i;
       const r = document.createRange();
       r.selectNodeContents(seg.node);
       const rects = r.getClientRects();
       if (isScroll) {
-        for (let i = 0; i < rects.length; i++) {
-          const rc = rects[i];
+        let firstRc = null;
+        let hit = false;
+        const minBottom = vpRect.top + 8;
+        for (let k = 0; k < rects.length; k++) {
+          const rc = rects[k];
           if (rc.width <= 0 && rc.height <= 0) continue;
-          if (rc.bottom >= vpRect.top + 8 && rc.top < vpRect.bottom) {
-            const ctx = state.plainText.slice(seg.start, seg.start + 32).replace(/\s+/g, ' ').trim();
-            return { offset: seg.start, context: ctx };
+          if (!firstRc) firstRc = rc;
+          if (rc.bottom >= minBottom && rc.top < vpRect.bottom) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit && firstRc) {
+          let localIdx = 0;
+          if (firstRc.bottom < minBottom) {
+            localIdx = findCharIndexAtScrollTop(seg.node, minBottom);
+          }
+          const cand = extractBlockSnippet(i, localIdx);
+          if (cand.nonWsLen >= 6) {
+            return { offset: utf8ByteLen(state.plainText, cand.charOffset), context: cand.context };
+          }
+          if (!bestCand) {
+            bestCand = cand;
+          } else if (cand.block !== bestCand.block && cand.nonWsLen > bestCand.nonWsLen) {
+            bestCand = cand;
           }
         }
       } else {
         let firstRc = null;
         let hit = false;
-        for (let i = 0; i < rects.length; i++) {
-          const rc = rects[i];
+        for (let k = 0; k < rects.length; k++) {
+          const rc = rects[k];
           if (rc.width <= 0 && rc.height <= 0) continue;
           if (!firstRc) firstRc = rc;
           const localLeft = rc.left - stageLeft;
@@ -802,17 +1541,30 @@
           }
         }
         if (hit && firstRc) {
-          let offset = seg.start;
+          let localIdx = 0;
           if (firstRc.left - stageLeft < pageStart - 4) {
-            offset = seg.start + findCharIndexAtColStart(seg.node, stageLeft, pageStart);
+            localIdx = findCharIndexAtColStart(seg.node, stageLeft, pageStart);
           }
-          const ctx = state.plainText.slice(offset, offset + 32).replace(/\s+/g, ' ').trim();
-          return { offset, context: ctx };
+          const cand = extractBlockSnippet(i, localIdx);
+          if (cand.nonWsLen >= 6) {
+            return { offset: utf8ByteLen(state.plainText, cand.charOffset), context: cand.context };
+          }
+          if (!bestCand) {
+            bestCand = cand;
+          } else if (cand.block !== bestCand.block && cand.nonWsLen > bestCand.nonWsLen) {
+            bestCand = cand;
+          }
         }
       }
     }
-    const fbOff = firstTextSeg ? firstTextSeg.start : 0;
-    return { offset: fbOff, context: state.plainText.slice(fbOff, fbOff + 32).replace(/\s+/g, ' ').trim() };
+    if (bestCand && bestCand.context) {
+      return { offset: utf8ByteLen(state.plainText, bestCand.charOffset), context: bestCand.context };
+    }
+    if (firstTextIdx >= 0) {
+      const fb = extractBlockSnippet(firstTextIdx, 0);
+      return { offset: utf8ByteLen(state.plainText, fb.charOffset), context: fb.context };
+    }
+    return { offset: 0, context: '' };
   }
 
   function scheduleSaveProgress() {
@@ -820,12 +1572,59 @@
     saveTimer = setTimeout(flushProgressNow, 350);
   }
 
+  let syncedResetTimer = null;
+
+  function setKindleSyncStatus(status) {
+    clearTimeout(syncedResetTimer);
+    syncedResetTimer = null;
+    const allowed = { offline: 1, online: 1, synced: 1, pending: 1, syncing: 1, error: 1 };
+    const next = allowed[status] ? status : (state.online ? 'online' : 'offline');
+    state.syncStatus = next;
+    const el = $('sysKindleSync');
+    if (!el) return;
+    el.classList.remove('is-offline', 'is-online', 'is-synced', 'is-pending', 'is-syncing', 'is-error');
+    el.classList.add('is-' + next);
+    const labelMap = {
+      offline: 'Kindle 离线',
+      online: 'Kindle 在线',
+      synced: '已与 Kindle 同步',
+      pending: '有未同步进度',
+      syncing: '正在与 Kindle 同步',
+      error: '同步异常'
+    };
+    const nextLabel = (next === 'error' && state.lastSyncError)
+      ? ('同步异常：' + state.lastSyncError)
+      : (labelMap[next] || 'Kindle 同步状态');
+    el.setAttribute('aria-label', nextLabel);
+    if (next === 'synced') {
+      syncedResetTimer = setTimeout(() => {
+        if (state.syncStatus === 'synced') {
+          setKindleSyncStatus(state.online ? 'online' : 'offline');
+        }
+      }, 2500);
+    }
+  }
+
+  function markSyncPendingIfOnline() {
+    if (state.online && (state.syncStatus === 'online' || state.syncStatus === 'synced')) {
+      setKindleSyncStatus('pending');
+    }
+  }
+
   function flushProgressNow() {
-    if (!bridge || !bridge.saveProgress) return;
+    if (!bridge || !bridge.saveProgress || !state.progressTouched) return;
     const pos = computeCurrentPosition();
     const finished = state.chapterIndex >= Math.max(0, state.chapters.length - 1)
       && (state.settings.pageMode === 'scroll' || state.pageIndex >= state.totalPages - 1);
     bridge.saveProgress(currentChapterKey(), state.chapterIndex, pos.offset, pos.context, finished);
+    state.progress = {
+      chapter: currentChapterKey(),
+      chapterIndex: state.chapterIndex,
+      offset: pos.offset,
+      context: pos.context,
+      finished
+    };
+    markSyncPendingIfOnline();
   }
 
   function chapterWeight(ch) {
@@ -878,7 +1677,7 @@
     const st = computeBookPageStats();
 
     $('runningChap').textContent = chapTitle;
-    $('chapSub').textContent = `${chapTitle} · 第 ${st.chapIdx + 1}/${st.totalCh} 章`;
+    $('chapSub').textContent = `${chapTitle} · 第 ${st.chapIdx + 1}/${st.totalCh} 章 · ${st.bookPct}%`;
 
     if (state.statusMode === 'book') {
       $('statusProg').textContent = `${st.bookCurPage}/${st.bookTotalPages}·${st.bookPct}%`;
@@ -893,22 +1692,24 @@
       : $('viewport').scrollTop < 48;
     $('readerApp').classList.toggle('is-chap-top', isChapTop);
 
-    $('statPct').textContent = `${st.bookPct}%`;
-    $('statChapPos').textContent = `第 ${st.chapIdx + 1} / ${st.totalCh} 章`;
-
-    const totalSec = state.bookReadingSec + state.activeSeconds;
-    const mins = totalSec > 0 ? Math.max(1, Math.round(totalSec / 60)) : 0;
-    $('statReadMin').textContent = `${mins} 分钟`;
+    const phoneSec = state.phoneReadingSec + state.activeSeconds;
+    const totalSec = Math.max(state.bookReadingSec + state.activeSeconds, phoneSec);
+    $('statReadMin').textContent = formatReadingDuration(totalSec);
+    const readLabelEl = $('statReadLabel');
+    if (readLabelEl) readLabelEl.textContent = '本书累计时长';
+    const phoneEl = $('statPhoneMin');
+    if (phoneEl) phoneEl.textContent = formatReadingDuration(phoneSec);
 
     const activeAnnCnt = state.annotations.filter(a => !a.deleted).length;
     $('statAnnCount').textContent = `${activeAnnCnt} 条`;
 
-    $('syncBtn').classList.toggle('is-online', !!state.online);
-    $('syncText').textContent = state.online ? '同步' : '离线';
-    $('quickSyncLabel').textContent = state.online ? '同步 Kindle' : '离线已暂存';
+    const quickSyncBtn = $('quickSyncBtn');
+    if (quickSyncBtn) quickSyncBtn.classList.toggle('is-online', !!state.online);
+    $('quickSyncLabel').textContent = !state.online ? '离线暂存' : (state.syncStatus === 'error' ? '重试同步' : '同步进度');
     $('jumpBackRow').hidden = !state.lastJumpFrom;
 
     syncSlidersToState();
+    scheduleAdjacentPreload();
   }
 
   function recordJumpOrigin() {
@@ -918,12 +1719,14 @@
     };
   }
 
-  function openChapter(index, restoreProg, startAtEnd, turnDir) {
+  function openChapter(index, restoreProg, startAtEnd, turnDir, opts) {
+    clearSyncAnchorHighlights();
+    if (!(opts && opts.fromNativeCurl)) cancelNativeCurlIfActive();
     if (!bridge || !bridge.loadChapter) return;
     const idx = Math.max(0, Math.min(Math.max(0, state.chapters.length - 1), index));
-    const res = JSON.parse(bridge.loadChapter(idx));
+    const res = loadChapterCached(idx);
     if (!res || !res.ok) {
-      showToast((res && res.error) || '加载章节失败');
+      showToast((res && res.error) || '加载章节失败', 'err');
       return;
     }
     state.chapterIndex = res.index;
@@ -936,16 +1739,24 @@
     $('viewport').scrollTop = 0;
     buildTextMap();
     applyAnnotationsToChapter();
+    state.bionicWrapped = false;
+    if (state.settings.bionicReading) {
+      applyBionicToChapter();
+      buildTextMap();
+    }
     layoutPages();
     if (restoreProg) {
+      ignoreScrollUntilMs = Date.now() + 200;
       initialRestoreAnchor = restoreProg;
-      jumpToProgress(restoreProg);
+      jumpToProgress(restoreProg, opts);
     } else if (startAtEnd && state.settings.pageMode !== 'scroll') {
+      state.progressTouched = true;
       initialRestoreAnchor = null;
       state.pageIndex = Math.max(0, state.totalPages - 1);
       setStageX(-state.pageIndex * state.colStep, false);
       scheduleSaveProgress();
     } else {
+      state.progressTouched = true;
       initialRestoreAnchor = null;
       scheduleSaveProgress();
     }
@@ -977,61 +1788,233 @@
     updateStatusStrip();
   }
 
-  function playCurlLeaf(dir) {
-    const leaf = $('curlLeaf');
-    if (!leaf) return;
-    leaf.classList.remove('is-curl-next', 'is-curl-prev');
-    void leaf.offsetWidth;
-    leaf.classList.add(dir > 0 ? 'is-curl-next' : 'is-curl-prev');
+  function canUseNativeCurl() {
+    return state.settings.pageMode === 'curl'
+      && !!(bridge && typeof bridge.beginNativeCurl === 'function'
+        && typeof bridge.onNativeCurlTargetReady === 'function'
+        && typeof bridge.hideNativeCurl === 'function');
   }
 
-  function turnPage(dir) {
+  function canTurnDirection(dir) {
+    if (dir > 0) {
+      return (state.pageIndex + 1 < state.totalPages) || (state.chapterIndex + 1 < state.chapters.length);
+    }
+    return (state.pageIndex > 0) || (state.chapterIndex > 0);
+  }
+
+  function cancelNativeCurlIfActive() {
+    if (!nativeCurlActive) return;
+    clearTimeout(nativeCurlWatchdog);
+    nativeCurlWatchdog = null;
+    const seq = nativeCurlSeq;
+    nativeCurlActive = false;
+    nativeCurlOrigin = null;
+    nativeCurlTarget = null;
+    if (bridge && typeof bridge.hideNativeCurl === 'function') {
+      try { bridge.hideNativeCurl(seq); } catch (_) {}
+    }
+  }
+
+  function startNativeCurl(dir, startX, startY, curX, curY, interactive) {
+    if (!canUseNativeCurl()) return false;
+    if (!canTurnDirection(dir)) {
+      if (!interactive) showToast(dir > 0 ? '已经是最后一页' : '已经是第一页');
+      return false;
+    }
+    if (nativeCurlActive) return true;
+
+    const vw = window.innerWidth || 390;
+    const vh = window.innerHeight || 844;
+    const vpEl = $('viewport');
+    const vpRect = vpEl ? vpEl.getBoundingClientRect() : { top: 0, bottom: vh };
+    const topRatio = Math.max(0, Math.min(0.4, vpRect.top / vh));
+    const bottomRatio = Math.max(0.6, Math.min(1, vpRect.bottom / vh));
+
+    const seq = ++nativeCurlSeq;
+    nativeCurlActive = true;
+    nativeCurlOrigin = { chapterIndex: state.chapterIndex, pageIndex: state.pageIndex };
+    nativeCurlTarget = { seq, dir, interactive: !!interactive };
+
+    const sx = Math.max(0, Math.min(1, (Number.isFinite(startX) ? startX : (dir > 0 ? vw * 0.92 : vw * 0.12)) / vw));
+    const sy = Math.max(0, Math.min(1, (Number.isFinite(startY) ? startY : vh * 0.72) / vh));
+    const cx = Math.max(0, Math.min(1, (Number.isFinite(curX) ? curX : (dir > 0 ? vw * 0.92 : vw * 0.12)) / vw));
+    const cy = Math.max(0, Math.min(1, (Number.isFinite(curY) ? curY : vh * 0.72) / vh));
+
+    try {
+      // Step 1 of 2-step handshake: Java captures curBitmap FIRST, then calls __rbOnCurlCurCaptured(seq).
+      bridge.beginNativeCurl(seq, dir, sx, sy, cx, cy, !!interactive, state.settings.theme || 'light', topRatio, bottomRatio);
+    } catch (_) {
+      nativeCurlActive = false;
+      nativeCurlOrigin = null;
+      nativeCurlTarget = null;
+      return false;
+    }
+
+    clearTimeout(nativeCurlWatchdog);
+    nativeCurlWatchdog = setTimeout(() => {
+      if (nativeCurlSeq === seq && nativeCurlActive) {
+        cancelNativeCurlIfActive();
+        state.progressTouched = true;
+        updateStatusStrip();
+        scheduleSaveProgress();
+      }
+    }, 1500);
+    return true;
+  }
+
+  window.__rbOnCurlCurCaptured = (seq) => {
+    if (seq !== nativeCurlSeq || !nativeCurlActive || !nativeCurlTarget || nativeCurlTarget.seq !== seq) return;
+    const dir = nativeCurlTarget.dir;
+    nativeCurlTarget = null;
+
+    // Step 2: curBitmap is safely captured on screen — now switch WebView underneath to target page/chapter.
+    const next = state.pageIndex + dir;
+    if (next >= 0 && next < state.totalPages) {
+      state.pageIndex = next;
+      setStageX(-state.pageIndex * state.colStep, false);
+      updateStatusStrip();
+    } else if (dir > 0 && state.chapterIndex + 1 < state.chapters.length) {
+      openChapter(state.chapterIndex + 1, null, false, 0, { fromNativeCurl: true });
+    } else if (dir < 0 && state.chapterIndex > 0) {
+      openChapter(state.chapterIndex - 1, null, true, 0, { fromNativeCurl: true });
+    }
+
+    const st = $('stage');
+    if (st) void st.offsetWidth;
+    requestAnimationFrame(() => {
+      if (nativeCurlSeq !== seq || !nativeCurlActive) return;
+      try { bridge.onNativeCurlTargetReady(seq); } catch (_) { cancelNativeCurlIfActive(); }
+    });
+  };
+
+  window.__rbOnCurlFinish = (seq, committed) => {
+    if (seq !== nativeCurlSeq) return;
+    clearTimeout(nativeCurlWatchdog);
+    nativeCurlWatchdog = null;
+    const origin = nativeCurlOrigin;
+    nativeCurlActive = false;
+    nativeCurlOrigin = null;
+    nativeCurlTarget = null;
+
+    if (committed) {
+      state.progressTouched = true;
+      updateStatusStrip();
+      scheduleSaveProgress();
+      return;
+    }
+
+    if (origin) {
+      if (origin.chapterIndex !== state.chapterIndex) {
+        openChapter(origin.chapterIndex, null, false, 0, { fromNativeCurl: true });
+      }
+      state.pageIndex = Math.max(0, Math.min(Math.max(0, state.totalPages - 1), origin.pageIndex));
+      setStageX(-state.pageIndex * state.colStep, false);
+      updateStatusStrip();
+      const st = $('stage');
+      if (st) void st.offsetWidth;
+    }
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (bridge && typeof bridge.hideNativeCurl === 'function') {
+          try { bridge.hideNativeCurl(seq); } catch (_) {}
+        }
+      });
+    });
+  };
+
+  function turnPage(dir, tapX, tapY) {
+    clearSyncAnchorHighlights();
     touchActivity();
     initialRestoreAnchor = null;
     chapAnimSeq++;
     if (state.settings.pageMode === 'scroll') return;
-    const isCurl = state.settings.pageMode === 'curl';
+    if (canUseNativeCurl()) {
+      const vw = window.innerWidth || 390;
+      const vh = window.innerHeight || 844;
+      const defX = dir > 0 ? vw * 0.92 : vw * 0.12;
+      const defY = vh * 0.72;
+      startNativeCurl(dir, tapX !== undefined ? tapX : defX, tapY !== undefined ? tapY : defY,
+        tapX !== undefined ? tapX : defX, tapY !== undefined ? tapY : defY, false);
+      return;
+    }
     const next = state.pageIndex + dir;
     if (next >= 0 && next < state.totalPages) {
+      state.progressTouched = true;
       state.pageIndex = next;
-      setStageX(-state.pageIndex * state.colStep, !isCurl);
-      if (isCurl) playCurlLeaf(dir);
+      setStageX(-state.pageIndex * state.colStep, true);
       updateStatusStrip();
       scheduleSaveProgress();
     } else if (dir > 0 && state.chapterIndex + 1 < state.chapters.length) {
       openChapter(state.chapterIndex + 1, null, false, 1);
-      if (isCurl) playCurlLeaf(1);
     } else if (dir < 0 && state.chapterIndex > 0) {
       openChapter(state.chapterIndex - 1, null, true, -1);
-      if (isCurl) playCurlLeaf(-1);
     } else {
       showToast(dir > 0 ? '已经是最后一页' : '已经是第一页');
     }
   }
 
-  function setHud(open, panel) {
-    state.hudOpen = open;
-    $('topBar').classList.toggle('is-open', open);
-    $('topBar').setAttribute('aria-hidden', String(!open));
-    $('bottomHud').classList.toggle('is-open', open);
-    $('bottomHud').setAttribute('aria-hidden', String(!open));
-    if (open) {
-      switchHudPanel(panel || state.activePanel || 'progress');
-    }
-    if (bridge && bridge.setHudVisible) bridge.setHudVisible(open);
+  function syncHudHeightVar() {
+    const hud = $('bottomHud');
+    const appEl = $('readerApp');
+    if (!hud || !appEl) return;
+    const bottomGap = parseFloat(window.getComputedStyle(hud).bottom) || 0;
+    const h = (hud.offsetHeight || 290) + bottomGap;
+    appEl.style.setProperty('--rb-hud-h', Math.round(h) + 'px');
   }
 
-  function switchHudPanel(panel) {
-    state.activePanel = panel;
+  function syncSystemBars() {
+    if (bridge && bridge.setHudVisible) bridge.setHudVisible(false);
+  }
+
+  function setHud(open, panel) {
+    if (open) cancelNativeCurlIfActive();
+    state.hudOpen = open;
+    const appEl = $('readerApp');
+    const topBar = $('topBar');
+    const bottomHud = $('bottomHud');
+    if (appEl) appEl.classList.toggle('is-hud-open', open);
+    topBar.classList.toggle('is-open', open);
+    topBar.setAttribute('aria-hidden', String(!open));
+    bottomHud.classList.toggle('is-open', open);
+    bottomHud.setAttribute('aria-hidden', String(!open));
+    if (open) {
+      openHudPanel(panel || null);
+      syncHudHeightVar();
+      requestAnimationFrame(syncHudHeightVar);
+    } else {
+      state.hudPanelOpen = null;
+      topBar.classList.remove('is-faded');
+      bottomHud.classList.remove('is-panel-open');
+      document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => btn.classList.remove('is-active'));
+      syncSystemBars();
+    }
+  }
+
+  function openHudPanel(panel) {
+    const next = panel || null;
+    state.hudPanelOpen = next;
+    if (next) state.activePanel = next;
+    const topBar = $('topBar');
+    const bottomHud = $('bottomHud');
+    if (bottomHud) bottomHud.classList.toggle('is-panel-open', !!next);
+    if (topBar) topBar.classList.toggle('is-faded', !!next);
     document.querySelectorAll('.rb-hud-panel').forEach(el => {
-      const match = el.dataset.panel === panel;
+      const match = !!next && el.dataset.panel === next;
       el.hidden = !match;
       el.classList.toggle('is-active', match);
     });
     document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => {
-      btn.classList.toggle('is-active', btn.dataset.panel === panel);
+      btn.classList.toggle('is-active', !!next && btn.dataset.panel === next);
     });
-    requestAnimationFrame(syncSlidersToState);
+    syncSystemBars();
+    requestAnimationFrame(() => {
+      if (next) syncSlidersToState();
+      if (state.hudOpen) syncHudHeightVar();
+    });
+  }
+
+  function switchHudPanel(panel) {
+    openHudPanel(panel);
   }
 
   function renderFontList(fonts) {
@@ -1052,11 +2035,16 @@
       list.appendChild(btn);
     }
     for (const f of state.fonts) {
+      const checkName = `${f.displayName || ''} ${f.name || ''}`;
+      if (/emoji|symbol|dingbat|wingding|webding|marlett/i.test(checkName) && state.settings.fontFamily !== f.name) {
+        continue;
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       const active = state.settings.fontFamily === f.name;
       btn.className = 'rb-font-item' + (active ? ' is-active' : '');
-      const status = active ? '使用中' : (f.downloaded ? '已缓存' : (state.online ? '点击下载' : '需连 Kindle'));
+      const sizeStr = (!f.downloaded && f.size > 0) ? ` ${(f.size / 1048576).toFixed(1)}M` : '';
+      const status = active ? '使用中' : (f.downloaded ? '已缓存' : (state.online ? `下载${sizeStr}` : '需连 Kindle'));
       let nameStyle = '';
       if (f.downloaded) {
         ensureFontFace(f.name);
@@ -1068,11 +2056,12 @@
           state.settings.fontFamily = f.name;
           persistSettings();
           renderFontList();
+          relayoutAfterFontChange(f.name);
         } else if (state.online && bridge && bridge.downloadKindleFont) {
           showToast('正在下载字体…');
           bridge.downloadKindleFont(f.name);
         } else {
-          showToast('连接 Kindle 后可下载该字体');
+          showToast('连接 Kindle 后可下载该字体', 'warn');
         }
       };
       list.appendChild(btn);
@@ -1080,15 +2069,70 @@
     $('curFontLabel').textContent = resolveFontDisplayName(state.settings.fontFamily);
   }
 
-  function openDrawer(tab) {
-    state.drawerTab = tab;
-    $('tabTocBtn').classList.toggle('is-active', tab === 'toc');
-    $('tabAnnBtn').classList.toggle('is-active', tab === 'ann');
+  function highlightSnippetHtml(snippet, query) {
+    const safe = escHtml(snippet || '');
+    const q = String(query || '').trim();
+    if (!q) return safe;
+    const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    try {
+      return safe.replace(new RegExp(escapedQ, 'gi'), (m) => `<mark class="rb-search-hit">${m}</mark>`);
+    } catch (_) {
+      return safe;
+    }
+  }
+
+  function renderDrawerList() {
     const list = $('drawerList');
+    if (!list) return;
     list.innerHTML = '';
-    if (tab === 'toc') {
+    const q = (state.searchQuery || '').trim();
+    const sortBtn = $('tocSortBtn');
+    if (sortBtn) {
+      sortBtn.hidden = !(state.drawerTab === 'toc' && !q);
+      sortBtn.textContent = state.tocReversed ? '正序' : '倒序';
+    }
+    const clearBtn = $('drawerSearchClear');
+    if (clearBtn) clearBtn.hidden = !q;
+
+    if (q) {
+      if (state.searchLoading) {
+        const loading = document.createElement('div');
+        loading.style.cssText = 'padding:36px 20px;text-align:center;color:var(--rb-muted);font-size:13.5px';
+        loading.textContent = '正在搜索本书…';
+        list.appendChild(loading);
+        return;
+      }
+      if (!state.searchResults.length) {
+        const empty = document.createElement('div');
+        empty.style.cssText = 'padding:36px 20px;text-align:center;color:var(--rb-muted);font-size:13.5px';
+        empty.textContent = `未找到包含“${q}”的内容`;
+        list.appendChild(empty);
+        return;
+      }
+      for (const hit of state.searchResults) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rb-search-row';
+        const chLabel = hit.chapterTitle || `第 ${(hit.chapterIndex || 0) + 1} 章`;
+        btn.innerHTML = `<div class="rb-search-chap">${escHtml(chLabel)}</div><div class="rb-search-snip">${highlightSnippetHtml(hit.snippet, hit.query || q)}</div>`;
+        btn.onclick = () => {
+          closeSheet('drawerSheet');
+          recordJumpOrigin();
+          setHud(false);
+          state.progressTouched = true;
+          openChapter(hit.chapterIndex || 0, { offset: hit.offset || 0, context: hit.query || q }, false, 0, { flashAnchor: true });
+        };
+        list.appendChild(btn);
+      }
+      return;
+    }
+
+    if (state.drawerTab === 'toc') {
       let curEl = null;
-      state.chapters.forEach((ch, idx) => {
+      const indices = state.chapters.map((_, i) => i);
+      if (state.tocReversed) indices.reverse();
+      for (const idx of indices) {
+        const ch = state.chapters[idx];
         const btn = document.createElement('button');
         btn.type = 'button';
         const isCur = idx === state.chapterIndex;
@@ -1102,7 +2146,7 @@
           openChapter(idx, null);
         };
         list.appendChild(btn);
-      });
+      }
       if (curEl) {
         requestAnimationFrame(() => {
           try { curEl.scrollIntoView({ block: 'center' }); } catch (_) {}
@@ -1120,20 +2164,44 @@
           const btn = document.createElement('button');
           btn.type = 'button';
           btn.className = 'rb-ann-row';
-          btn.innerHTML = `<div class="rb-ann-quote">${escHtml(a.quote || '')}</div>${a.note ? `<div class="rb-ann-note">${escHtml(a.note)}</div>` : ''}`;
+          const resolved = resolveAnnotationChapterIndex(a);
+          const chObj = resolved >= 0 ? state.chapters[resolved] : null;
+          const chName = (chObj && chObj.title) ? chObj.title : '';
+          const isNote = !!(a.note && a.note.trim());
+          const metaHtml = `<div class="rb-ann-meta"><span>${escHtml(chName || '正文')}</span><span class="rb-ann-badge${isNote ? ' is-note' : ''}">${isNote ? '想法' : '划线'}</span></div>`;
+          btn.innerHTML = `${metaHtml}<div class="rb-ann-quote">${escHtml(a.quote || '')}</div>${isNote ? `<div class="rb-ann-note">${escHtml(a.note)}</div>` : ''}`;
           btn.onclick = () => {
             closeSheet('drawerSheet');
             recordJumpOrigin();
             setHud(false);
-            const resolved = resolveAnnotationChapterIndex(a);
             const idx = resolved >= 0 ? resolved : state.chapterIndex;
+            state.progressTouched = true;
             openChapter(idx, { offset: a.start || 0, context: a.quote || '', annId: a.id });
           };
           list.appendChild(btn);
         }
       }
     }
+  }
+
+  function openDrawer(tab, focusSearch) {
+    state.drawerTab = tab;
+    $('tabTocBtn').classList.toggle('is-active', tab === 'toc');
+    $('tabAnnBtn').classList.toggle('is-active', tab === 'ann');
+    if (!focusSearch) {
+      state.searchQuery = '';
+      state.searchResults = [];
+      state.searchLoading = false;
+      const inp = $('drawerSearchInput');
+      if (inp) inp.value = '';
+    }
+    renderDrawerList();
     openSheet('drawerSheet');
+    if (state.hudOpen) $('topBar').classList.add('is-faded');
+    syncSystemBars();
+    if (focusSearch) {
+      setTimeout(() => $('drawerSearchInput')?.focus(), 180);
+    }
   }
 
   function hideSelectionBar() {
@@ -1146,34 +2214,107 @@
     const bar = $('selBar');
     const vw = window.innerWidth || 390;
     const vh = window.innerHeight || 844;
-    const cx = Math.max(92, Math.min(vw - 92, (rect.left + rect.right) / 2));
-    let top = rect.top - 52;
-    if (top < 68) {
-      top = Math.min(vh - 96, rect.bottom + 14);
+    const barW = bar.offsetWidth || 210;
+    const barH = bar.offsetHeight || 40;
+    const selCx = (rect.left + rect.right) / 2;
+    const cx = Math.max(barW / 2 + 12, Math.min(vw - barW / 2 - 12, selCx));
+    const arrowX = Math.max(18, Math.min(barW - 18, selCx - (cx - barW / 2)));
+    const safeTop = parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue('--rb-safe-top')) || 0;
+    let top = rect.top - barH - 12;
+    let isBelow = false;
+    if (top < safeTop + 14) {
+      isBelow = true;
+      top = Math.min(vh - barH - 24, rect.bottom + 28);
     }
-    bar.style.left = `${cx}px`;
-    bar.style.top = `${Math.max(48, top)}px`;
+    bar.style.setProperty('--rb-sel-arrow-x', `${Math.round(arrowX)}px`);
+    bar.style.left = `${Math.round(cx)}px`;
+    bar.style.top = `${Math.round(Math.max(12, top))}px`;
+    bar.classList.toggle('is-below', isBelow);
     bar.classList.add('is-open');
     bar.setAttribute('aria-hidden', 'false');
   }
 
+  let lastSelKey = '';
+  let lastSelectionActiveSent = false;
+  let jsTouchDown = false;
+
+  function syncSelectionActive(active) {
+    const next = !!active;
+    if (next === lastSelectionActiveSent) return;
+    lastSelectionActiveSent = next;
+    if (bridge && typeof bridge.setSelectionActive === 'function') {
+      try { bridge.setSelectionActive(next); } catch (_) {}
+    }
+  }
+
+  function isUserTouching() {
+    if (jsTouchDown) return true;
+    if (bridge && typeof bridge.isTouchDown === 'function') {
+      try { return !!bridge.isTouchDown(); } catch (_) {}
+    }
+    return false;
+  }
+
+  function getContentSelectionKey() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return '';
+    const range = sel.getRangeAt(0);
+    const contentEl = $('content');
+    if (!contentEl || !contentEl.contains(range.commonAncestorContainer)) return '';
+    const quote = sel.toString().trim();
+    if (!quote) return '';
+    const start = computeRangeCharOffset(range.startContainer, range.startOffset, false);
+    const end = computeRangeCharOffset(range.endContainer, range.endOffset, true);
+    const first = quote.charAt(0);
+    const last = quote.charAt(quote.length - 1);
+    return `${start}:${end}:${quote.length}:${first}:${last}`;
+  }
+
+  function scheduleSelectionBarShow(delayMs) {
+    clearTimeout(selCheckTimer);
+    if (isUserTouching()) return;
+    selCheckTimer = setTimeout(() => {
+      if (!isUserTouching()) handleSelectionCheck();
+    }, delayMs);
+  }
+
+  window.__rbOnTouchEnd = () => {
+    jsTouchDown = false;
+    if (isSheetOpen('selBar')) return;
+    const key = getContentSelectionKey();
+    if (key) scheduleSelectionBarShow(160);
+  };
+
+  document.addEventListener('touchstart', () => { jsTouchDown = true; }, { capture: true, passive: true });
+  document.addEventListener('mousedown', () => { jsTouchDown = true; }, { capture: true, passive: true });
+  document.addEventListener('touchend', () => { jsTouchDown = false; }, { capture: true, passive: true });
+  document.addEventListener('touchcancel', () => { jsTouchDown = false; }, { capture: true, passive: true });
+  document.addEventListener('mouseup', () => { jsTouchDown = false; }, { capture: true, passive: true });
+
   function handleSelectionCheck() {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      lastSelKey = '';
+      syncSelectionActive(false);
       hideSelectionBar();
       state.pendingSel = null;
       return;
     }
     const range = sel.getRangeAt(0);
     if (!$('content').contains(range.commonAncestorContainer)) {
+      lastSelKey = '';
+      syncSelectionActive(false);
       hideSelectionBar();
       return;
     }
     const quote = sel.toString().trim();
     if (!quote) {
+      lastSelKey = '';
+      syncSelectionActive(false);
       hideSelectionBar();
       return;
     }
+    if (isUserTouching()) return;
     const start = computeRangeCharOffset(range.startContainer, range.startOffset, false);
     const end = computeRangeCharOffset(range.endContainer, range.endOffset, true);
     let s = Math.min(start, end);
@@ -1250,7 +2391,8 @@
     window.getSelection()?.removeAllRanges();
     hideSelectionBar();
     refreshChapterMarksInPlace();
-    showToast(kind === 'note' ? '想法已保存' : '已划线');
+    markSyncPendingIfOnline();
+    showToast(kind === 'note' ? '想法已保存' : '已划线', 'ok');
   }
 
   function findElementByIdOrName(root, id) {
@@ -1299,7 +2441,7 @@
       if (text) {
         showFootnotePopup(title, text);
       } else {
-        showToast('未在本章找到对应注释');
+        showToast('未在本章找到对应注释', 'warn');
       }
       return true;
     }
@@ -1341,7 +2483,7 @@
         }
       }
       if (frag) {
-        showToast('未找到对应注释内容');
+        showToast('未找到对应注释内容', 'warn');
         return true;
       }
     }
@@ -1352,8 +2494,9 @@
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  // Touch & Tap gestures
+  // Touch & Tap gestures (drag-follow paged + cover slide + anti-conflict brightness)
   let touchStartX = 0, touchStartY = 0, touchTime = 0, draggingBright = false, brightStart = 0.5;
+  let brightCandidate = false, dragAxis = '', pageDragging = false, lastDragDx = 0;
   let selActiveBeforeTap = false, selDismissedAt = 0;
 
   function hasActiveSelection() {
@@ -1363,6 +2506,8 @@
 
   function dismissActiveSelection(recordCooldown) {
     clearTimeout(selCheckTimer);
+    lastSelKey = '';
+    syncSelectionActive(false);
     state.pendingSel = null;
     selDismissedAt = recordCooldown ? Date.now() : 0;
     const sel = window.getSelection();
@@ -1378,23 +2523,48 @@
     touchActivity();
     initialRestoreAnchor = null;
     selActiveBeforeTap = hasActiveSelection();
+    draggingBright = false;
+    brightCandidate = false;
+    dragAxis = '';
+    pageDragging = false;
+    lastDragDx = 0;
     if (e.touches.length !== 1) return;
     const t = e.touches[0];
     touchStartX = t.clientX;
     touchStartY = t.clientY;
     touchTime = Date.now();
-    draggingBright = t.clientX < 36 && !selActiveBeforeTap;
-    if (draggingBright && bridge && bridge.getBrightness) {
+    // Avoid Xiaomi/Android system edge-back gesture zone (<22px) and require vertical lock before dragging brightness.
+    brightCandidate = t.clientX >= 22 && t.clientX <= 64 && !selActiveBeforeTap && !state.hudOpen;
+    if (brightCandidate && bridge && bridge.getBrightness) {
       brightStart = bridge.getBrightness();
       state.brightness = brightStart;
     }
   }, { passive: true });
 
   $('viewport').addEventListener('touchmove', (e) => {
-    if (!draggingBright || e.touches.length !== 1) return;
-    const dy = touchStartY - e.touches[0].clientY;
-    if (Math.abs(dy) > 12 && bridge && bridge.setBrightness) {
-      const next = Math.max(0.02, Math.min(1, brightStart + dy / 320));
+    if (e.touches.length !== 1 || selActiveBeforeTap || state.hudOpen) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+
+    if (!dragAxis) {
+      if (brightCandidate && Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.8) {
+        dragAxis = 'bright';
+        draggingBright = true;
+      } else if (state.settings.pageMode !== 'scroll' && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        dragAxis = 'page';
+        pageDragging = true;
+        clearSyncAnchorHighlights();
+      } else if (Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        dragAxis = 'scroll';
+      }
+    }
+
+    if (draggingBright && bridge && bridge.setBrightness) {
+      e.preventDefault();
+      const next = Math.max(0.02, Math.min(1, brightStart - dy / 320));
       state.brightness = next;
       bridge.setBrightness(next);
       syncSlidersToState();
@@ -1407,10 +2577,37 @@
         hud.classList.remove('is-open');
         hud.setAttribute('aria-hidden', 'true');
       }, 900);
+      return;
     }
-  }, { passive: true });
+
+    if (pageDragging && state.settings.pageMode !== 'scroll') {
+      e.preventDefault();
+      lastDragDx = dx;
+      const vpW = $('viewport').clientWidth || window.innerWidth || 390;
+      const dir = dx < 0 ? 1 : -1;
+      const atEdge = (dir < 0 && state.pageIndex === 0 && state.chapterIndex === 0)
+        || (dir > 0 && state.pageIndex >= state.totalPages - 1 && state.chapterIndex + 1 >= state.chapters.length);
+      const dampedDx = atEdge ? dx * 0.25 : dx;
+
+      if (state.settings.pageMode === 'curl') {
+        if (canUseNativeCurl() && canTurnDirection(dir)) {
+          startNativeCurl(dir, touchStartX, touchStartY, t.clientX, t.clientY, true);
+          pageDragging = false;
+          dragAxis = '';
+        }
+        return;
+      } else {
+        const stage = $('stage');
+        if (stage) {
+          stage.style.transition = 'none';
+          stage.style.transform = `translateX(${-state.pageIndex * state.colStep + dampedDx}px)`;
+        }
+      }
+    }
+  }, { passive: false });
 
   $('viewport').addEventListener('touchend', (e) => {
+    if (nativeCurlActive) return;
     if (e.changedTouches.length !== 1) return;
     const sel = window.getSelection();
     if (selActiveBeforeTap) {
@@ -1418,19 +2615,47 @@
       return;
     }
     if (sel && !sel.isCollapsed) {
-      setTimeout(handleSelectionCheck, 40);
+      scheduleSelectionBarShow(160);
+      return;
+    }
+    if (draggingBright) {
+      draggingBright = false;
+      brightCandidate = false;
+      dragAxis = '';
       return;
     }
     const t = e.changedTouches[0];
     const dx = t.clientX - touchStartX;
-    const dy = t.clientY - touchStartY;
     const dt = Date.now() - touchTime;
+    const vpW = $('viewport').clientWidth || window.innerWidth || 390;
+    const threshold = Math.min(84, vpW * 0.22);
+    const velocity = Math.abs(dx) / Math.max(1, dt);
+    const commit = Math.abs(dx) > threshold || (Math.abs(dx) > 28 && velocity > 0.45);
+
+    if (pageDragging && state.settings.pageMode !== 'scroll') {
+      pageDragging = false;
+      dragAxis = '';
+      const dir = dx < 0 ? 1 : -1;
+      if (state.settings.pageMode === 'curl') {
+        if (commit) turnPage(dir, touchStartX, touchStartY);
+        return;
+      }
+      if (commit) {
+        turnPage(dir, touchStartX, touchStartY);
+      } else {
+        setStageX(-state.pageIndex * state.colStep, true);
+      }
+      return;
+    }
+
+    const dy = t.clientY - touchStartY;
     if (state.settings.pageMode !== 'scroll' && Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 500) {
-      turnPage(dx < 0 ? 1 : -1);
+      turnPage(dx < 0 ? 1 : -1, touchStartX, touchStartY);
     }
   }, { passive: true });
 
   $('viewport').addEventListener('click', (e) => {
+    if (nativeCurlActive) return;
     touchActivity();
     if (selActiveBeforeTap || state.pendingSel || (selDismissedAt && Date.now() - selDismissedAt < 350)) {
       selActiveBeforeTap = false;
@@ -1466,23 +2691,40 @@
       return;
     }
     if (state.settings.pageMode !== 'scroll') {
-      if (x < w * 0.3) { turnPage(state.settings.tapLeftNext ? 1 : -1); return; }
-      if (x > w * 0.7) { turnPage(1); return; }
+      if (x < w * 0.3) { turnPage(state.settings.tapLeftNext ? 1 : -1, e.clientX, e.clientY); return; }
+      if (x > w * 0.7) { turnPage(1, e.clientX, e.clientY); return; }
     }
-    setHud(true, state.activePanel);
+    setHud(true, null);
   });
 
   $('viewport').addEventListener('scroll', () => {
     touchActivity();
     if (state.settings.pageMode === 'scroll') {
+      if (Date.now() >= ignoreScrollUntilMs) {
+        clearSyncAnchorHighlights();
+        state.progressTouched = true;
+        scheduleSaveProgress();
+      }
       updateStatusStrip();
-      scheduleSaveProgress();
     }
   }, { passive: true });
 
   document.addEventListener('selectionchange', () => {
     clearTimeout(selCheckTimer);
-    selCheckTimer = setTimeout(handleSelectionCheck, 50);
+    const key = getContentSelectionKey();
+    if (!key) {
+      lastSelKey = '';
+      syncSelectionActive(false);
+      hideSelectionBar();
+      state.pendingSel = null;
+      return;
+    }
+    syncSelectionActive(true);
+    if (key !== lastSelKey) {
+      lastSelKey = key;
+      hideSelectionBar();
+    }
+    scheduleSelectionBarShow(450);
   });
 
   // Top & Dock controls
@@ -1499,41 +2741,190 @@
     });
   }
 
-  $('backBtn').onclick = () => {
+  function currentProgressSnapshot() {
+    const pos = computeCurrentPosition();
+    const finished = state.chapterIndex >= Math.max(0, state.chapters.length - 1)
+      && (state.settings.pageMode === 'scroll' || state.pageIndex >= state.totalPages - 1);
+    return {
+      chapter: currentChapterKey(),
+      chapterIndex: state.chapterIndex,
+      offset: pos.offset || 0,
+      context: pos.context || '',
+      finished
+    };
+  }
+
+  function computeWeightedPercentForProgress(p) {
+    if (!p) return 0;
+    if (p.finished) return 100;
+    const totalCh = Math.max(1, state.chapters.length);
+    const chapIdx = Math.max(0, Math.min(totalCh - 1, Number(p.chapterIndex || 0)));
+    const curW = chapterWeight(state.chapters[chapIdx]);
+    let hasAllWeights = curW > 0;
+    let totalWeight = 0;
+    let beforeWeight = 0;
+    if (hasAllWeights) {
+      for (let i = 0; i < state.chapters.length; i++) {
+        const w = chapterWeight(state.chapters[i]);
+        if (w <= 0) { hasAllWeights = false; break; }
+        totalWeight += w;
+        if (i < chapIdx) beforeWeight += w;
+      }
+    }
+    if (hasAllWeights && totalWeight > 0) {
+      const ratio = Math.max(0, Math.min(1, Number(p.offset || 0) / curW));
+      return Math.max(0, Math.min(100, Math.round(((beforeWeight + curW * ratio) / totalWeight) * 100)));
+    }
+    return Math.max(0, Math.min(100, Math.round((chapIdx / totalCh) * 100)));
+  }
+
+  function formatProgressSummary(p) {
+    if (!p) return '未知位置';
+    const chapIdx = Number(p.chapterIndex || 0);
+    const ch = state.chapters[chapIdx];
+    const title = (ch && ch.title) ? ch.title : `第 ${chapIdx + 1} 章`;
+    const total = state.chapters.length || 1;
+    const pct = computeWeightedPercentForProgress(p);
+    return `${title} · 第 ${chapIdx + 1}/${total} 章 · ${pct}%`;
+  }
+
+  function detectLargeBackwardJump(cur, ref) {
+    if (!cur || !ref) return false;
+    const curIdx = Number(cur.chapterIndex || 0);
+    const refIdx = Number(ref.chapterIndex || 0);
+    if (refIdx < curIdx) return false;
+    if (refIdx - curIdx >= 2) return true;
+    const curOff = Number(cur.offset || 0);
+    const refOff = Number(ref.offset || 0);
+    if (refIdx - curIdx === 1) {
+      const prevLen = chapterWeight(state.chapters[curIdx]) || 0;
+      const rollback = (prevLen > 0 ? Math.max(0, prevLen - curOff) : 3000) + refOff;
+      return rollback >= 3000;
+    }
+    return (refOff - curOff) >= 9000;
+  }
+
+  function openBackJumpModal(mode, cur, ref) {
+    state.pendingBackJumpAction = { mode, cur, ref };
+    const descEl = $('backJumpDesc');
+    const curMetaEl = $('backJumpCurMeta');
+    const refMetaEl = $('backJumpRefMeta');
+    const localOnlyEl = $('backJumpLocalOnlyMeta');
+    const restoreTitleEl = $('backJumpRestoreTitle');
+    if (descEl) {
+      descEl.textContent = mode === 'exit'
+        ? '你当前位置明显早于上次已同步进度，退出前是否用它覆盖双端？'
+        : '你当前位置明显早于上次已同步进度，是否确认将双端都同步回这里？';
+    }
+    if (curMetaEl) curMetaEl.textContent = formatProgressSummary(cur);
+    if (refMetaEl) refMetaEl.textContent = formatProgressSummary(ref);
+    if (localOnlyEl) localOnlyEl.textContent = mode === 'exit' ? '保留当前浏览位置并退出，暂不覆盖 Kindle' : '取消本次同步，仅保留本地位置';
+    if (restoreTitleEl) restoreTitleEl.textContent = '回到上次位置';
+    if (state.hudOpen) setHud(false);
+    openSheet('backJumpModal');
+  }
+
+  function executeCloseReader(skipSync) {
     flushProgressNow();
     if (bridge && bridge.recordReadingSeconds && state.activeSeconds > 0) {
       bridge.recordReadingSeconds(state.activeSeconds);
       state.activeSeconds = 0;
     }
-    if (bridge && bridge.closeReader) bridge.closeReader();
-  };
+    if (bridge && bridge.closeReaderWithOptions) {
+      bridge.closeReaderWithOptions(!!skipSync);
+    } else if (bridge && bridge.closeReader) {
+      bridge.closeReader();
+    }
+  }
 
-  function triggerSyncNow() {
+  function executeSyncNow() {
     flushProgressNow();
+    if (state.hudOpen) setHud(false);
     if (bridge && bridge.recordReadingSeconds && state.activeSeconds > 0) {
       bridge.recordReadingSeconds(state.activeSeconds);
       state.bookReadingSec += state.activeSeconds;
+      state.phoneReadingSec += state.activeSeconds;
       state.activeSeconds = 0;
     }
     if (bridge && bridge.syncNow) {
-      showToast('正在与 Kindle 同步…');
+      setKindleSyncStatus('syncing');
+      showToast('正在同步…');
       bridge.syncNow('');
     }
   }
-  $('syncBtn').onclick = triggerSyncNow;
+
+  $('backBtn').onclick = () => {
+    const cur = currentProgressSnapshot();
+    if (state.online && state.progressTouched && detectLargeBackwardJump(cur, state.syncedAnchor)) {
+      openBackJumpModal('exit', cur, state.syncedAnchor);
+      return;
+    }
+    executeCloseReader(false);
+  };
+
+  function triggerSyncNow() {
+    const cur = currentProgressSnapshot();
+    if (state.online && detectLargeBackwardJump(cur, state.syncedAnchor)) {
+      openBackJumpModal('sync', cur, state.syncedAnchor);
+      return;
+    }
+    executeSyncNow();
+  }
+  const bionicBtn = $('bionicBtn');
+  if (bionicBtn) bionicBtn.onclick = toggleBionicInPlace;
   $('quickSyncBtn').onclick = triggerSyncNow;
+  const progModeBtn = $('progModeBtn');
+  if (progModeBtn) {
+    progModeBtn.onclick = () => {
+      if (state.settings.pageMode === 'scroll') {
+        showToast('上下滚动模式下仅支持按章调节', 'warn');
+        return;
+      }
+      state.progSliderMode = state.progSliderMode === 'page' ? 'chapter' : 'page';
+      syncSlidersToState();
+    };
+  }
+  const quickSearchBtn = $('quickSearchBtn');
+  if (quickSearchBtn) {
+    quickSearchBtn.onclick = () => openDrawer('toc', true);
+  }
 
   $('statNotesBtn').onclick = () => openDrawer('ann');
   $('dockTocBtn').onclick = () => openDrawer('toc');
   document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => {
-    btn.onclick = () => switchHudPanel(btn.dataset.panel);
+    btn.onclick = () => {
+      const p = btn.dataset.panel;
+      openHudPanel(state.hudPanelOpen === p ? null : p);
+    };
+  });
+  document.querySelectorAll('#fontWeightSeg button').forEach(btn => {
+    btn.onclick = () => {
+      const anchor = initialRestoreAnchor || computeCurrentPosition();
+      state.settings.fontWeight = Number(btn.dataset.weight) || 400;
+      persistSettings();
+      layoutPages();
+      if (anchor && (anchor.offset > 0 || anchor.context)) {
+        jumpToProgress(anchor);
+      }
+      syncSlidersToState();
+    };
   });
 
   $('hudPrevBtn').onclick = () => {
-    if (state.chapterIndex > 0) openChapter(state.chapterIndex - 1, null);
+    if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
+      turnPage(-1);
+      syncSlidersToState();
+    } else if (state.chapterIndex > 0) {
+      openChapter(state.chapterIndex - 1, null);
+    }
   };
   $('hudNextBtn').onclick = () => {
-    if (state.chapterIndex + 1 < state.chapters.length) openChapter(state.chapterIndex + 1, null);
+    if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
+      turnPage(1);
+      syncSlidersToState();
+    } else if (state.chapterIndex + 1 < state.chapters.length) {
+      openChapter(state.chapterIndex + 1, null);
+    }
   };
   $('prevChapBtn').onclick = () => openChapter(state.chapterIndex - 1, null);
   $('nextChapBtn').onclick = () => openChapter(state.chapterIndex + 1, null);
@@ -1541,6 +2932,7 @@
     if (!state.lastJumpFrom) return;
     const target = state.lastJumpFrom;
     state.lastJumpFrom = null;
+    state.progressTouched = true;
     openChapter(target.chapterIndex, target.progress);
   };
 
@@ -1548,6 +2940,18 @@
   let lastDragChapIdx = -1;
   bindCapsuleSlider('chapTrack', {
     onInput: (ratio) => {
+      if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
+        const total = Math.max(1, state.totalPages);
+        const pIdx = Math.round(ratio * (total - 1));
+        if (lastDragChapIdx !== pIdx) {
+          lastDragChapIdx = pIdx;
+          triggerHapticTick();
+        }
+        setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', ratio, `${pIdx + 1}`);
+        $('progPreview').textContent = `本章第 ${pIdx + 1} / ${total} 页`;
+        $('progPreview').hidden = false;
+        return;
+      }
       const total = Math.max(1, state.chapters.length);
       const idx = Math.round(ratio * (total - 1));
       if (lastDragChapIdx !== idx) {
@@ -1562,6 +2966,18 @@
     onCommit: (ratio) => {
       lastDragChapIdx = -1;
       $('progPreview').hidden = true;
+      if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
+        const total = Math.max(1, state.totalPages);
+        const pIdx = Math.round(ratio * (total - 1));
+        if (pIdx !== state.pageIndex) {
+          state.progressTouched = true;
+          state.pageIndex = pIdx;
+          setStageX(-state.pageIndex * state.colStep, true);
+          updateStatusStrip();
+          scheduleSaveProgress();
+        }
+        return;
+      }
       const total = Math.max(1, state.chapters.length);
       const idx = Math.round(ratio * (total - 1));
       if (idx !== state.chapterIndex) {
@@ -1680,16 +3096,125 @@
   $('volTurnSwitch').onclick = () => { state.settings.volumeTurn = !state.settings.volumeTurn; persistSettings(); };
   $('keepScreenSwitch').onclick = () => { state.settings.keepScreenOn = !state.settings.keepScreenOn; persistSettings(); };
   $('tapLeftNextSwitch').onclick = () => { state.settings.tapLeftNext = !state.settings.tapLeftNext; persistSettings(); };
+  const bindChromeSwitch = (id, key) => {
+    const sw = $(id);
+    if (!sw) return;
+    sw.onclick = () => {
+      const anchor = initialRestoreAnchor || computeCurrentPosition();
+      state.settings[key] = state.settings[key] === false;
+      persistSettings();
+      layoutPages();
+      if (anchor && (anchor.offset > 0 || anchor.context)) {
+        jumpToProgress(anchor);
+      }
+      syncSlidersToState();
+    };
+  };
+  bindChromeSwitch('showTopStatusSwitch', 'showTopStatus');
+  bindChromeSwitch('showClockSwitch', 'showClock');
+  bindChromeSwitch('showProgressSwitch', 'showProgress');
+  const bionicSwitch = $('bionicSwitch');
+  if (bionicSwitch) bionicSwitch.onclick = toggleBionicInPlace;
+  const followSysDarkSwitch = $('followSysDarkSwitch');
+  if (followSysDarkSwitch) {
+    followSysDarkSwitch.onclick = () => {
+      state.settings.followSystemDark = !state.settings.followSystemDark;
+      persistSettings();
+    };
+  }
 
   // Drawer & Modal controls
-  $('tabTocBtn').onclick = () => openDrawer('toc');
-  $('tabAnnBtn').onclick = () => openDrawer('ann');
+  $('tabTocBtn').onclick = () => openDrawer('toc', !!state.searchQuery);
+  $('tabAnnBtn').onclick = () => openDrawer('ann', false);
+  const tocSortBtn = $('tocSortBtn');
+  if (tocSortBtn) {
+    tocSortBtn.onclick = () => {
+      state.tocReversed = !state.tocReversed;
+      renderDrawerList();
+    };
+  }
+  const drawerSearchInput = $('drawerSearchInput');
+  if (drawerSearchInput) {
+    drawerSearchInput.addEventListener('input', () => {
+      const q = drawerSearchInput.value.trim();
+      state.searchQuery = q;
+      clearTimeout(searchTimer);
+      if (!q) {
+        state.searchResults = [];
+        state.searchLoading = false;
+        renderDrawerList();
+        return;
+      }
+      state.searchLoading = true;
+      renderDrawerList();
+      searchTimer = setTimeout(() => {
+        if (bridge && bridge.searchBook) {
+          bridge.searchBook(q);
+        }
+      }, 220);
+    });
+  }
+  const drawerSearchClear = $('drawerSearchClear');
+  if (drawerSearchClear) {
+    drawerSearchClear.onclick = () => {
+      clearTimeout(searchTimer);
+      state.searchQuery = '';
+      state.searchResults = [];
+      state.searchLoading = false;
+      if (drawerSearchInput) drawerSearchInput.value = '';
+      renderDrawerList();
+    };
+  }
+
+  function bindSheetSwipeClose(backdropId) {
+    const bd = $(backdropId);
+    const sheet = bd ? bd.querySelector('.rb-sheet') : null;
+    if (!bd || !sheet) return;
+    let startY = 0, lastDy = 0, tracking = false;
+    sheet.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
+      const scrollEl = sheet.querySelector('.rb-drawer-list, .rb-font-list, .rb-footnote-body, .rb-ai-body, .rb-ai-config, .rb-lookup-body');
+      const inScrollable = scrollEl && scrollEl.contains(e.target) && scrollEl.scrollTop > 0;
+      const grabberHit = !!(e.target.closest && e.target.closest('.rb-sheet-grabber, .rb-sheet-head, .rb-drawer-head'));
+      if (!grabberHit && (inScrollable || sheet.scrollTop > 0)) return;
+      tracking = true;
+      startY = e.touches[0].clientY;
+      lastDy = 0;
+    }, { passive: true });
+    sheet.addEventListener('touchmove', (e) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy <= 0) {
+        if (lastDy > 0) {
+          sheet.style.transform = '';
+          lastDy = 0;
+        }
+        return;
+      }
+      lastDy = dy;
+      sheet.classList.add('is-dragging');
+      sheet.style.transform = `translateY(${dy}px)`;
+    }, { passive: true });
+    function finishDrag() {
+      if (!tracking) return;
+      tracking = false;
+      sheet.classList.remove('is-dragging');
+      const shouldClose = lastDy > 90;
+      sheet.style.transform = '';
+      lastDy = 0;
+      if (shouldClose) closeSheet(backdropId);
+    }
+    sheet.addEventListener('touchend', finishDrag, { passive: true });
+    sheet.addEventListener('touchcancel', finishDrag, { passive: true });
+  }
+  ['fontSheet', 'moreSheet', 'drawerSheet', 'noteModal', 'footnoteSheet', 'conflictModal', 'backJumpModal', 'lookupSheet', 'aiSheet'].forEach(bindSheetSwipeClose);
   document.querySelectorAll('[data-close]').forEach(btn => {
     btn.onclick = () => closeSheet(btn.dataset.close);
   });
   document.querySelectorAll('.rb-sheet-backdrop').forEach(bd => {
     bd.addEventListener('click', (e) => {
-      if (e.target === bd && bd.id !== 'conflictModal') closeSheet(bd.id);
+      if (e.target === bd) closeSheet(bd.id);
     });
   });
 
@@ -1720,12 +3245,492 @@
       if (!copied && navigator.clipboard) {
         navigator.clipboard.writeText(text).catch(() => {});
       }
-      showToast('已复制');
+      showToast('已复制', 'ok');
     }
     state.pendingSel = null;
     window.getSelection()?.removeAllRanges();
     hideSelectionBar();
   };
+
+  function escapeTextHtml(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function renderAiMarkdownSafe(raw) {
+    const src = String(raw || '').replace(/\r\n/g, '\n');
+    const blocks = src.split(/\n{2,}/);
+    const fmtInline = (t) => escapeTextHtml(t)
+      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    return blocks.map(blk => {
+      const lines = blk.split('\n').filter(l => l.trim().length > 0);
+      if (!lines.length) return '';
+      if (lines.every(l => /^\s*[-*•]\s+/.test(l))) {
+        return '<ul>' + lines.map(l => '<li>' + fmtInline(l.replace(/^\s*[-*•]\s+/, '')) + '</li>').join('') + '</ul>';
+      }
+      return '<p>' + lines.map(fmtInline).join('<br>') + '</p>';
+    }).join('');
+  }
+
+  function extractSelectionContext(sel) {
+    const plain = state.plainText || '';
+    if (!sel || !plain) return '';
+    const s = Math.max(0, Number(sel.start || 0) - 100);
+    const e = Math.min(plain.length, Number(sel.end || 0) + 100);
+    return plain.slice(s, e).replace(/\s+/g, ' ').trim();
+  }
+
+  function syncAiConfigSummary() {
+    const configured = !!(aiConfigCache && aiConfigCache.baseUrl && aiConfigCache.apiKey && aiConfigCache.model);
+    const sumEl = $('aiConfigSummary');
+    if (sumEl) sumEl.textContent = configured ? aiConfigCache.model : '未配置';
+    const chipEl = $('aiModelChip');
+    if (chipEl) chipEl.textContent = configured ? aiConfigCache.model : '点击配置';
+  }
+
+  function loadAiConfigFromBridge() {
+    if (bridge && bridge.getAiConfig) {
+      try {
+        const obj = JSON.parse(bridge.getAiConfig() || '{}');
+        if (obj && typeof obj === 'object') {
+          aiConfigCache = {
+            provider: obj.provider || 'deepseek',
+            baseUrl: obj.baseUrl || '',
+            apiKey: obj.apiKey || '',
+            model: obj.model || ''
+          };
+        }
+      } catch (_) {}
+    }
+    syncAiConfigSummary();
+    return aiConfigCache;
+  }
+
+  function showAiConfigPane(show) {
+    const cfgPane = $('aiConfigPane');
+    const chatPane = $('aiChatPane');
+    if (cfgPane) cfgPane.hidden = !show;
+    if (chatPane) chatPane.hidden = show;
+    if (show) {
+      const cfg = loadAiConfigFromBridge();
+      const baseEl = $('aiBaseUrlInput');
+      const keyEl = $('aiApiKeyInput');
+      const modelEl = $('aiModelInput');
+      if (baseEl) baseEl.value = cfg.baseUrl || '';
+      if (keyEl) keyEl.value = cfg.apiKey || '';
+      if (modelEl) modelEl.value = cfg.model || '';
+      document.querySelectorAll('#aiPresets button').forEach(btn => {
+        btn.classList.toggle('is-active', btn.dataset.provider === (cfg.provider || 'custom'));
+      });
+    }
+  }
+
+  function switchLookupTab(tab) {
+    const isSearch = tab === 'search';
+    lookupSearchMode = isSearch;
+    $('lookupTabDict').classList.toggle('is-active', !isSearch);
+    $('lookupTabSearch').classList.toggle('is-active', isSearch);
+    $('lookupDictPane').hidden = isSearch;
+    $('lookupSearchPane').hidden = !isSearch;
+    if (isSearch && lookupTargetQuery) {
+      runLookupBookSearch(lookupTargetQuery);
+    }
+  }
+
+  function runLookupBookSearch(q) {
+    const clean = String(q || '').trim();
+    const listEl = $('lookupSearchList');
+    if (!clean || !listEl) return;
+    lookupSearchLoading = true;
+    state.searchQuery = clean;
+    listEl.innerHTML = '<div class="rb-lookup-empty">正在检索本书…</div>';
+    if (bridge && bridge.searchBook) {
+      bridge.searchBook(clean);
+    }
+  }
+
+  function renderLookupSearchHits(q, results) {
+    const listEl = $('lookupSearchList');
+    if (!listEl) return;
+    lookupSearchLoading = false;
+    const hits = Array.isArray(results) ? results : [];
+    if (!hits.length) {
+      listEl.innerHTML = `<div class="rb-lookup-empty">书中未找到「${escapeTextHtml(q)}」</div>`;
+      return;
+    }
+    listEl.replaceChildren();
+    hits.slice(0, 20).forEach(hit => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rb-search-row';
+      const chap = document.createElement('div');
+      chap.className = 'rb-search-chap';
+      chap.textContent = hit.chapterTitle || `第 ${(hit.chapterIndex || 0) + 1} 章`;
+      const snip = document.createElement('div');
+      snip.className = 'rb-search-snip';
+      const raw = String(hit.snippet || '');
+      const hitQ = String(hit.query || q);
+      const pos = raw.toLowerCase().indexOf(hitQ.toLowerCase());
+      if (pos >= 0) {
+        snip.append(
+          document.createTextNode(raw.slice(0, pos)),
+          Object.assign(document.createElement('mark'), { className: 'rb-search-hit', textContent: raw.slice(pos, pos + hitQ.length) }),
+          document.createTextNode(raw.slice(pos + hitQ.length))
+        );
+      } else {
+        snip.textContent = raw;
+      }
+      btn.append(chap, snip);
+      btn.onclick = () => {
+        closeSheet('lookupSheet');
+        recordJumpOrigin();
+        setHud(false);
+        state.progressTouched = true;
+        openChapter(hit.chapterIndex || 0, { offset: hit.offset || 0, context: hitQ }, false, 0, { flashAnchor: true });
+      };
+      listEl.append(btn);
+    });
+  }
+
+  function renderLookupDictResult(res) {
+    const body = $('lookupDictBody');
+    const phEl = $('lookupPhonetic');
+    if (!body) return;
+    if (res && res.phonetic) {
+      phEl.textContent = res.phonetic;
+      phEl.hidden = false;
+    } else if (phEl) {
+      phEl.hidden = true;
+    }
+    if (!res || !res.ok) {
+      body.innerHTML = `<div class="rb-lookup-empty">${escapeTextHtml((res && res.message) || '暂无释义')}</div>`;
+      return;
+    }
+    const parts = [];
+    if (Array.isArray(res.glosses) && res.glosses.length) {
+      parts.push('<div class="rb-lookup-sec"><div class="rb-lookup-sec-title">简明释义</div>'
+        + res.glosses.map(g => `<div class="rb-lookup-gloss"><strong>${escapeTextHtml(g.entry)}</strong>${escapeTextHtml(g.explain)}</div>`).join('')
+        + '</div>');
+    }
+    if (Array.isArray(res.definitions) && res.definitions.length) {
+      parts.push('<div class="rb-lookup-sec"><div class="rb-lookup-sec-title">英英释义</div>'
+        + res.definitions.map(d => `<div class="rb-lookup-gloss">${d.pos ? `<span class="rb-lookup-pos">${escapeTextHtml(d.pos)}</span>` : ''}${escapeTextHtml(d.text)}${d.example ? `<div class="rb-lookup-example">${escapeTextHtml(d.example)}</div>` : ''}</div>`).join('')
+        + '</div>');
+    }
+    if (res.baike && res.baike.summary) {
+      parts.push('<div class="rb-lookup-sec"><div class="rb-lookup-sec-title">百科参考</div>'
+        + `<div class="rb-lookup-baike-summary">${escapeTextHtml(res.baike.summary)}</div></div>`);
+    }
+    body.innerHTML = parts.length ? parts.join('') : '<div class="rb-lookup-empty">暂无释义</div>';
+  }
+
+  function openLookupForText(rawText) {
+    const clean = String(rawText || '').trim();
+    if (!clean) return;
+    lookupTargetQuery = clean;
+    $('lookupWordTitle').textContent = clean.length > 22 ? clean.slice(0, 22) + '…' : clean;
+    $('lookupPhonetic').hidden = true;
+    $('lookupGoSearchLabel').textContent = `在本书中搜索「${clean.length > 10 ? clean.slice(0, 10) + '…' : clean}」`;
+    $('lookupOpenDrawerLabel').textContent = `在完整搜索中打开「${clean.length > 10 ? clean.slice(0, 10) + '…' : clean}」`;
+    $('lookupDictBody').innerHTML = '<div class="rb-lookup-empty">正在查询词典…</div>';
+    switchLookupTab('dict');
+    openSheet('lookupSheet');
+    const reqId = ++lookupReqSeq;
+    if (bridge && bridge.lookupWord) {
+      bridge.lookupWord(reqId, clean);
+    } else {
+      renderLookupDictResult({ ok: false, message: '词典查询仅支持在 box安卓端内使用' });
+    }
+  }
+
+  function renderAiMessages() {
+    const box = $('aiMessages');
+    if (!box) return;
+    const shown = aiHistory.filter(m => m.role !== 'system');
+    if (!shown.length) {
+      box.innerHTML = '<div class="rb-lookup-empty">点上方快捷问法，或直接输入问题。</div>';
+      $('aiActions').hidden = true;
+      return;
+    }
+    box.replaceChildren();
+    let hasAssistant = false;
+    shown.forEach((m, idx) => {
+      const div = document.createElement('div');
+      div.className = 'rb-ai-msg ' + (m.role === 'user' ? 'is-user' : (m.error ? 'is-err' : 'is-assistant'));
+      if (m.role === 'user') {
+        div.textContent = m.displayText || m.content;
+      } else if (m.error) {
+        div.textContent = m.content;
+      } else {
+        hasAssistant = hasAssistant || !!m.content;
+        div.innerHTML = renderAiMarkdownSafe(m.content) + (aiStreaming && idx === shown.length - 1 ? '<span class="rb-ai-cursor"></span>' : '');
+      }
+      box.append(div);
+    });
+    $('aiActions').hidden = !hasAssistant || aiStreaming;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function setAiStreamingState(active) {
+    aiStreaming = active;
+    $('aiSendBtn').hidden = active;
+    $('aiStopBtn').hidden = !active;
+  }
+
+  function sendAiPrompt(userText, displayLabel) {
+    const clean = String(userText || '').trim();
+    if (!clean) return;
+    const cfg = loadAiConfigFromBridge();
+    if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) {
+      aiPendingPromptAfterSave = { userText: clean, displayLabel };
+      showAiConfigPane(true);
+      return;
+    }
+    if (!aiHistory.length) {
+      const chapTitle = (state.chapters[state.chapterIndex] && state.chapters[state.chapterIndex].title) || '';
+      const sysParts = ['你是一位克制、准确的阅读助手，回答尽量简洁清晰，使用中文。'];
+      if (state.name) sysParts.push(`当前书籍：《${state.name}》${state.author ? '（' + state.author + '）' : ''}。`);
+      if (chapTitle) sysParts.push(`当前章节：${chapTitle}。`);
+      if (aiTargetSel && aiTargetSel.quote) sysParts.push(`用户选中原文：「${aiTargetSel.quote}」`);
+      if (aiContextSnippet) sysParts.push(`上下文语境：${aiContextSnippet}`);
+      aiHistory.push({ role: 'system', content: sysParts.join('\n') });
+    }
+    aiHistory.push({ role: 'user', content: clean, displayText: displayLabel || clean });
+    aiHistory.push({ role: 'assistant', content: '' });
+    setAiStreamingState(true);
+    renderAiMessages();
+    const reqId = ++aiReqSeq;
+    const payload = aiHistory.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
+    if (bridge && bridge.askAi) {
+      bridge.askAi(reqId, JSON.stringify(payload));
+    } else {
+      aiHistory[aiHistory.length - 1] = { role: 'assistant', content: 'AI 问答仅支持在 box安卓端内使用', error: true };
+      setAiStreamingState(false);
+      renderAiMessages();
+    }
+  }
+
+  function openAiForSelection(sel, autoExplain) {
+    aiTargetSel = sel ? { ...sel } : null;
+    aiContextSnippet = sel ? extractSelectionContext(sel) : '';
+    aiHistory = [];
+    aiPendingPromptAfterSave = null;
+    const qEl = $('aiQuotePreview');
+    if (aiTargetSel && aiTargetSel.quote) {
+      qEl.textContent = aiTargetSel.quote;
+      qEl.hidden = false;
+    } else {
+      qEl.hidden = true;
+    }
+    const cfg = loadAiConfigFromBridge();
+    const configured = !!(cfg.baseUrl && cfg.apiKey && cfg.model);
+    setAiStreamingState(false);
+    openSheet('aiSheet');
+    if (!configured) {
+      aiPendingPromptAfterSave = autoExplain && aiTargetSel
+        ? { userText: `请结合语境简要解释这段选文：「${aiTargetSel.quote}」`, displayLabel: '解释含义' }
+        : null;
+      showAiConfigPane(true);
+      return;
+    }
+    showAiConfigPane(false);
+    renderAiMessages();
+    if (autoExplain && aiTargetSel && aiTargetSel.quote) {
+      sendAiPrompt(`请结合语境简要解释这段选文：「${aiTargetSel.quote}」`, '解释含义');
+    }
+  }
+
+  if ($('selLookupBtn')) {
+    $('selLookupBtn').onclick = () => {
+      const sel = state.pendingSel;
+      if (!sel || !sel.quote) return;
+      aiTargetSel = { ...sel };
+      state.pendingSel = null;
+      window.getSelection()?.removeAllRanges();
+      hideSelectionBar();
+      openLookupForText(sel.quote);
+    };
+  }
+  if ($('selAiBtn')) {
+    $('selAiBtn').onclick = () => {
+      const sel = state.pendingSel;
+      if (!sel || !sel.quote) return;
+      state.pendingSel = null;
+      window.getSelection()?.removeAllRanges();
+      hideSelectionBar();
+      openAiForSelection(sel, true);
+    };
+  }
+  if ($('lookupTabDict')) $('lookupTabDict').onclick = () => switchLookupTab('dict');
+  if ($('lookupTabSearch')) $('lookupTabSearch').onclick = () => switchLookupTab('search');
+  if ($('lookupGoSearchBtn')) $('lookupGoSearchBtn').onclick = () => switchLookupTab('search');
+  if ($('lookupOpenDrawerBtn')) {
+    $('lookupOpenDrawerBtn').onclick = () => {
+      const q = lookupTargetQuery;
+      closeSheet('lookupSheet');
+      openDrawer('toc', false);
+      const inp = $('drawerSearchInput');
+      if (inp) {
+        inp.value = q;
+        $('drawerSearchClear').hidden = !q;
+        state.searchQuery = q;
+        state.searchLoading = true;
+        renderDrawerList();
+        bridge && bridge.searchBook && bridge.searchBook(q);
+      }
+    };
+  }
+  if ($('lookupAskAiBtn')) {
+    $('lookupAskAiBtn').onclick = () => {
+      const sel = aiTargetSel || { quote: lookupTargetQuery, start: 0, end: 0 };
+      closeSheet('lookupSheet');
+      openAiForSelection(sel, true);
+    };
+  }
+  if ($('openAiConfigRow')) {
+    $('openAiConfigRow').onclick = () => {
+      closeSheet('moreSheet');
+      aiTargetSel = null;
+      aiContextSnippet = '';
+      aiPendingPromptAfterSave = null;
+      $('aiQuotePreview').hidden = true;
+      openSheet('aiSheet');
+      showAiConfigPane(true);
+    };
+  }
+  if ($('aiModelChip')) $('aiModelChip').onclick = () => showAiConfigPane(true);
+  if ($('aiConfigToggleBtn')) {
+    $('aiConfigToggleBtn').onclick = () => showAiConfigPane($('aiConfigPane').hidden);
+  }
+  if ($('aiConfigCancelBtn')) {
+    $('aiConfigCancelBtn').onclick = () => {
+      const cfg = loadAiConfigFromBridge();
+      if (cfg.baseUrl && cfg.apiKey && cfg.model) showAiConfigPane(false);
+      else closeSheet('aiSheet');
+    };
+  }
+  document.querySelectorAll('#aiPresets button').forEach(btn => {
+    btn.onclick = () => {
+      const p = btn.dataset.provider;
+      const preset = AI_PRESETS[p];
+      if (!preset) return;
+      document.querySelectorAll('#aiPresets button').forEach(b => b.classList.toggle('is-active', b === btn));
+      if (preset.baseUrl) $('aiBaseUrlInput').value = preset.baseUrl;
+      if (preset.model) $('aiModelInput').value = preset.model;
+    };
+  });
+  if ($('aiKeyToggleBtn')) {
+    $('aiKeyToggleBtn').onclick = () => {
+      const inp = $('aiApiKeyInput');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      $('aiKeyToggleBtn').textContent = show ? '隐藏' : '显示';
+    };
+  }
+  if ($('aiConfigSaveBtn')) {
+    $('aiConfigSaveBtn').onclick = () => {
+      const activePresetBtn = document.querySelector('#aiPresets button.is-active');
+      const cfg = {
+        provider: activePresetBtn ? activePresetBtn.dataset.provider : 'custom',
+        baseUrl: ($('aiBaseUrlInput').value || '').trim(),
+        apiKey: ($('aiApiKeyInput').value || '').trim(),
+        model: ($('aiModelInput').value || '').trim()
+      };
+      if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) {
+        showToast('请完整填写 Base URL、API Key 和模型名', 'warn');
+        return;
+      }
+      if (bridge && bridge.saveAiConfig) bridge.saveAiConfig(JSON.stringify(cfg));
+      aiConfigCache = cfg;
+      syncAiConfigSummary();
+      showToast('AI 配置已保存', 'ok');
+      showAiConfigPane(false);
+      if (aiPendingPromptAfterSave) {
+        const next = aiPendingPromptAfterSave;
+        aiPendingPromptAfterSave = null;
+        sendAiPrompt(next.userText, next.displayLabel);
+      } else {
+        renderAiMessages();
+      }
+    };
+  }
+  document.querySelectorAll('#aiQuickPrompts button').forEach(btn => {
+    btn.onclick = () => {
+      if (aiStreaming) return;
+      const q = aiTargetSel && aiTargetSel.quote ? `：「${aiTargetSel.quote}」` : '';
+      const kind = btn.dataset.prompt;
+      if (kind === 'explain') sendAiPrompt(`请简要解释这段文字的含义${q}`, '解释含义');
+      else if (kind === 'context') sendAiPrompt(`请结合当前上下文分析这段文字的作用或深意${q}`, '结合语境');
+      else if (kind === 'translate') sendAiPrompt(`请把这段文字自然地翻译成中文（若是中文则译为英文）${q}`, '翻译');
+      else if (kind === 'background') sendAiPrompt(`请简述这段文字涉及的人物、典故或背景知识${q}`, '人物/背景');
+    };
+  });
+  if ($('aiSendBtn')) {
+    $('aiSendBtn').onclick = () => {
+      const inp = $('aiFollowInput');
+      const val = (inp.value || '').trim();
+      if (!val || aiStreaming) return;
+      inp.value = '';
+      sendAiPrompt(val, val);
+    };
+  }
+  if ($('aiFollowInput')) {
+    $('aiFollowInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        $('aiSendBtn').click();
+      }
+    });
+  }
+  if ($('aiStopBtn')) {
+    $('aiStopBtn').onclick = () => {
+      if (bridge && bridge.cancelAi) bridge.cancelAi();
+      setAiStreamingState(false);
+      renderAiMessages();
+    };
+  }
+  if ($('aiCopyBtn')) {
+    $('aiCopyBtn').onclick = () => {
+      const last = [...aiHistory].reverse().find(m => m.role === 'assistant' && !m.error && m.content);
+      if (!last) return;
+      if (bridge && bridge.copyText) bridge.copyText(last.content);
+      else if (navigator.clipboard) navigator.clipboard.writeText(last.content).catch(() => {});
+      showToast('已复制回答', 'ok');
+    };
+  }
+  if ($('aiSaveNoteBtn')) {
+    $('aiSaveNoteBtn').onclick = () => {
+      const last = [...aiHistory].reverse().find(m => m.role === 'assistant' && !m.error && m.content);
+      if (!last) return;
+      if (!aiTargetSel || !aiTargetSel.quote) {
+        showToast('当前没有关联的原文选段', 'warn');
+        return;
+      }
+      saveSelectedAnnotation('note', last.content, '', {
+        chapter: currentChapterKey(),
+        quote: aiTargetSel.quote,
+        start: aiTargetSel.start || 0,
+        end: aiTargetSel.end || 0
+      });
+      showToast('已存为想法笔记', 'ok');
+      closeSheet('aiSheet');
+    };
+  }
+  const noteCopyBtn = $('noteCopyBtn');
+  if (noteCopyBtn) {
+    noteCopyBtn.onclick = () => {
+      const text = ($('noteQuotePreview') && $('noteQuotePreview').textContent) || '';
+      if (!text) return;
+      let copied = false;
+      if (bridge && bridge.copyText) {
+        try { copied = !!bridge.copyText(text); } catch (_) {}
+      }
+      if (!copied && navigator.clipboard) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+      showToast('已复制原文', 'ok');
+    };
+  }
   $('noteSaveBtn').onclick = () => {
     const note = $('noteTextarea').value.trim();
     const kind = note ? 'note' : 'highlight';
@@ -1740,16 +3745,55 @@
     state.annotations = updated;
     closeSheet('noteModal');
     refreshChapterMarksInPlace();
+    markSyncPendingIfOnline();
   };
 
-  $('chooseLocalBtn').onclick = () => { closeSheet('conflictModal'); bridge && bridge.syncNow('local'); };
-  $('chooseRemoteBtn').onclick = () => { closeSheet('conflictModal'); bridge && bridge.syncNow('remote'); };
+  $('chooseLocalBtn').onclick = () => { closeSheet('conflictModal'); setKindleSyncStatus('syncing'); bridge && bridge.syncNow('local'); };
+  $('chooseRemoteBtn').onclick = () => { closeSheet('conflictModal'); setKindleSyncStatus('syncing'); bridge && bridge.syncNow('remote'); };
+
+  const bjOverwrite = $('backJumpOverwriteBtn');
+  if (bjOverwrite) {
+    bjOverwrite.onclick = () => {
+      const act = state.pendingBackJumpAction;
+      state.pendingBackJumpAction = null;
+      closeSheet('backJumpModal');
+      if (!act) return;
+      if (act.mode === 'exit') executeCloseReader(false);
+      else executeSyncNow();
+    };
+  }
+  const bjRestore = $('backJumpRestoreBtn');
+  if (bjRestore) {
+    bjRestore.onclick = () => {
+      const act = state.pendingBackJumpAction;
+      state.pendingBackJumpAction = null;
+      closeSheet('backJumpModal');
+      if (!act || !act.ref) return;
+      openChapter(act.ref.chapterIndex || 0, act.ref, false, 0, { flashAnchor: true });
+      state.progressTouched = false;
+      showToast('已回到上次位置', 'ok');
+    };
+  }
+  const bjLocalOnly = $('backJumpLocalOnlyBtn');
+  if (bjLocalOnly) {
+    bjLocalOnly.onclick = () => {
+      const act = state.pendingBackJumpAction;
+      state.pendingBackJumpAction = null;
+      closeSheet('backJumpModal');
+      if (!act) return;
+      if (act.mode === 'exit') executeCloseReader(true);
+    };
+  }
 
   // Native callbacks
   window.onBoxReaderVolumeKey = (dir) => {
     turnPage(dir === 'prev' ? -1 : 1);
   };
   window.onBoxReaderBack = () => {
+    if (isSheetOpen('aiSheet')) { closeSheet('aiSheet'); return; }
+    if (isSheetOpen('lookupSheet')) { closeSheet('lookupSheet'); return; }
+    if (isSheetOpen('backJumpModal')) { state.pendingBackJumpAction = null; closeSheet('backJumpModal'); return; }
+    if (isSheetOpen('conflictModal')) { closeSheet('conflictModal'); return; }
     if (isSheetOpen('footnoteSheet')) { closeSheet('footnoteSheet'); return; }
     if (isSheetOpen('fontSheet')) { closeSheet('fontSheet'); return; }
     if (isSheetOpen('moreSheet')) { closeSheet('moreSheet'); return; }
@@ -1763,11 +3807,76 @@
     if (bridge && bridge.recordReadingSeconds && state.activeSeconds > 0) {
       bridge.recordReadingSeconds(state.activeSeconds);
       state.bookReadingSec += state.activeSeconds;
+      state.phoneReadingSec += state.activeSeconds;
       state.activeSeconds = 0;
     }
   };
   window.onBoxReaderFontsLoaded = (fonts) => {
     renderFontList(fonts);
+  };
+  window.onBoxReaderSearchResults = (query, results) => {
+    if (String(query || '').trim() !== String(state.searchQuery || '').trim()) return;
+    if (isSheetOpen('lookupSheet') && lookupSearchMode) {
+      renderLookupSearchHits(query, results);
+      return;
+    }
+    state.searchLoading = false;
+    state.searchResults = Array.isArray(results) ? results : [];
+    renderDrawerList();
+  };
+  window.onBoxReaderLookupResult = (reqId, res) => {
+    if (reqId !== lookupReqSeq) return;
+    renderLookupDictResult(res);
+  };
+  window.onBoxReaderAiDelta = (reqId, chunk) => {
+    if (reqId !== aiReqSeq || !aiStreaming) return;
+    const last = aiHistory[aiHistory.length - 1];
+    if (last && last.role === 'assistant') {
+      last.content += String(chunk || '');
+      renderAiMessages();
+    }
+  };
+  window.onBoxReaderAiDone = (reqId) => {
+    if (reqId !== aiReqSeq) return;
+    setAiStreamingState(false);
+    const last = aiHistory[aiHistory.length - 1];
+    if (last && last.role === 'assistant' && !last.content) {
+      last.content = '（未收到回答内容）';
+      last.error = true;
+    }
+    renderAiMessages();
+  };
+  window.onBoxReaderAiError = (reqId, msg) => {
+    if (reqId !== aiReqSeq) return;
+    setAiStreamingState(false);
+    const last = aiHistory[aiHistory.length - 1];
+    if (last && last.role === 'assistant') {
+      last.content = msg || '请求失败';
+      last.error = true;
+    } else {
+      aiHistory.push({ role: 'assistant', content: msg || '请求失败', error: true });
+    }
+    renderAiMessages();
+  };
+  window.onBoxReaderSystemThemeChanged = (isDark) => {
+    const next = !!isDark;
+    if (state.systemDark !== next) {
+      state.systemDark = next;
+      if (state.settings.followSystemDark) applySettingsToDom();
+    }
+  };
+  window.onBoxReaderOnlineChanged = (online) => {
+    state.online = !!online;
+    if (state.online) {
+      if (state.syncStatus === 'offline' || state.syncStatus === 'error') {
+        state.lastSyncError = '';
+        setKindleSyncStatus(state.progressTouched ? 'pending' : 'online');
+      }
+    } else {
+      state.lastSyncError = '';
+      setKindleSyncStatus('offline');
+    }
+    updateStatusStrip();
   };
   window.onBoxReaderFontReady = (name, ok) => {
     if (ok) {
@@ -1775,28 +3884,139 @@
       for (const f of state.fonts) if (f.name === name) f.downloaded = true;
       persistSettings();
       renderFontList();
-      showToast('字体已下载并应用');
+      relayoutAfterFontChange(name);
+      showToast('字体已下载并应用', 'ok');
     } else {
-      showToast('字体下载失败');
+      showToast('字体下载失败', 'err');
     }
   };
   window.onBoxReaderSyncResult = (res) => {
     if (!res) return;
+    if (typeof res.online === 'boolean') {
+      state.online = res.online;
+    }
+    if (typeof res.bookReadingSec === 'number' && res.bookReadingSec >= 0) {
+      state.bookReadingSec = res.bookReadingSec;
+    }
+    if (typeof res.readingSecIsTotal === 'boolean') {
+      state.readingSecIsTotal = res.readingSecIsTotal;
+    }
+    if (typeof res.phoneReadingSec === 'number' && res.phoneReadingSec >= 0) {
+      state.phoneReadingSec = res.phoneReadingSec;
+    } else if (!state.readingSecIsTotal && typeof res.bookReadingSec === 'number' && res.bookReadingSec >= 0) {
+      state.phoneReadingSec = res.bookReadingSec;
+    }
+    updateStatusStrip();
     if (res.conflict) {
-      $('conflictLocalInfo').textContent = `${res.conflict.localChapterTitle || '本地'} · ${res.conflict.localPct}%`;
-      $('conflictRemoteInfo').textContent = `${res.conflict.remoteChapterTitle || 'Kindle'} · ${res.conflict.remotePct}%`;
+      state.lastSyncError = '';
+      setKindleSyncStatus('pending');
+      const c = res.conflict;
+      const fmtMeta = (title, fallback, bookPct, chapPct) => {
+        const base = `${title || fallback} · ${bookPct}%`;
+        return (typeof chapPct === 'number' && chapPct >= 0) ? `${base}（本章 ${chapPct}%）` : base;
+      };
+      $('conflictLocalInfo').textContent = fmtMeta(c.localChapterTitle, '本地', c.localPct, c.localChapterPct);
+      $('conflictRemoteInfo').textContent = fmtMeta(c.remoteChapterTitle, 'Kindle', c.remotePct, c.remoteChapterPct);
+      const localCtx = (c.localProgress && typeof c.localProgress.context === 'string') ? c.localProgress.context.trim() : '';
+      const remoteCtx = (c.remoteProgress && typeof c.remoteProgress.context === 'string') ? c.remoteProgress.context.trim() : '';
+      const lq = $('conflictLocalQuote');
+      const rq = $('conflictRemoteQuote');
+      if (lq) {
+        lq.textContent = localCtx ? `“${localCtx}”` : '';
+        lq.hidden = !localCtx;
+      }
+      if (rq) {
+        rq.textContent = remoteCtx ? `“${remoteCtx}”` : '';
+        rq.hidden = !remoteCtx;
+      }
       openSheet('conflictModal');
       return;
     }
-    if (res.ok) {
-      if (Array.isArray(res.annotations)) state.annotations = res.annotations;
-      if (res.progress) {
-        state.progress = res.progress;
-        openChapter(res.progress.chapterIndex || 0, res.progress);
+    if (res.silent) {
+      if (!res.ok) {
+        if (res.unreachable) {
+          state.lastSyncError = '';
+          setKindleSyncStatus('offline');
+          updateStatusStrip();
+          return;
+        }
+        state.lastSyncError = res.message || '同步未完成';
+        setKindleSyncStatus('error');
+        updateStatusStrip();
+        if (res.needsAuth) {
+          showToast(res.message || '需要重新验证 Kindle', 'warn');
+        }
+        return;
       }
-      showToast(res.readingTimeDeltaSec > 0 ? `已同步（+${Math.ceil(res.readingTimeDeltaSec / 60)} 分钟时长）` : '已与 Kindle 同步');
+      state.lastSyncError = '';
+      setKindleSyncStatus('synced');
+      if (Array.isArray(res.annotations)) state.annotations = res.annotations;
+      const prev = state.progress || {};
+      const next = res.progress;
+      const posChanged = !!(next && (
+        (next.chapterIndex || 0) !== (prev.chapterIndex || 0)
+        || (next.offset || 0) !== (prev.offset || 0)
+        || !!next.finished !== !!prev.finished
+      ));
+      if (next) {
+        state.progress = next;
+        state.syncedAnchor = { ...next };
+      }
+      if (posChanged) {
+        if (state.hudOpen) setHud(false);
+        openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true });
+        state.progressTouched = false;
+        showToast('已更新到 Kindle 最新进度', 'ok');
+      }
+      return;
+    }
+    if (res.ok) {
+      state.lastSyncError = '';
+      setKindleSyncStatus('synced');
+      const annsChanged = Array.isArray(res.annotations)
+        && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
+      if (annsChanged) state.annotations = res.annotations;
+      if (res.progress) {
+        const prev = state.progress || {};
+        const next = res.progress;
+        const posChanged = !!(
+          (next.chapterIndex || 0) !== (prev.chapterIndex || 0)
+          || (next.offset || 0) !== (prev.offset || 0)
+          || !!next.finished !== !!prev.finished
+        );
+        state.progress = next;
+        state.syncedAnchor = { ...next };
+        if (posChanged) {
+          if (state.hudOpen) setHud(false);
+          if ((next.chapterIndex || 0) === state.chapterIndex) {
+            if (annsChanged) refreshChapterMarksInPlace();
+            jumpToProgress(next, { flashAnchor: true });
+          } else {
+            openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true });
+          }
+        } else if (annsChanged) {
+          refreshChapterMarksInPlace();
+        }
+        state.progressTouched = false;
+      } else if (annsChanged) {
+        refreshChapterMarksInPlace();
+      }
+      updateStatusStrip();
+      if (res.legadoRunning) {
+        showToast('已同步，Kindle 退回书架重进生效', 'ok');
+      } else {
+        showToast(res.message || '已同步最新进度', 'ok');
+      }
+    } else if (res.unreachable) {
+      state.lastSyncError = '';
+      setKindleSyncStatus('offline');
+      updateStatusStrip();
+      showToast(res.message || 'Kindle 当前离线，进度已暂存本地', 'warn');
     } else {
-      showToast(res.message || '同步未完成');
+      state.lastSyncError = res.message || '同步未完成';
+      setKindleSyncStatus('error');
+      updateStatusStrip();
+      showToast(res.message || '同步未完成', 'err');
     }
   };
 
@@ -1810,6 +4030,7 @@
       if (state.activeSeconds >= 30 && bridge && bridge.recordReadingSeconds) {
         bridge.recordReadingSeconds(state.activeSeconds);
         state.bookReadingSec += state.activeSeconds;
+        state.phoneReadingSec += state.activeSeconds;
         state.activeSeconds = 0;
       }
     }
@@ -1842,10 +4063,23 @@
       state.format = init.format;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
+      if (init.aiModel) {
+        aiConfigCache.provider = init.aiProvider || aiConfigCache.provider;
+        aiConfigCache.model = init.aiModel;
+        if (!init.aiConfigured) aiConfigCache.apiKey = '';
+      }
+      syncAiConfigSummary();
       state.progress = init.progress || state.progress;
+      state.syncedAnchor = init.remoteProgress || (init.progress ? { ...init.progress } : null);
       state.annotations = init.annotations || [];
+      setKindleSyncStatus(!state.online ? 'offline' : (init.hasUnsynced ? 'pending' : 'online'));
       state.fonts = init.fonts || [];
       state.bookReadingSec = Number(init.bookReadingSec || 0);
+      state.readingSecIsTotal = !!init.readingSecIsTotal;
+      state.phoneReadingSec = typeof init.phoneReadingSec === 'number'
+        ? Math.max(0, init.phoneReadingSec)
+        : (state.readingSecIsTotal ? 0 : state.bookReadingSec);
+      state.systemDark = !!init.systemDark;
       if (typeof init.brightness === 'number' && init.brightness >= 0) {
         state.brightness = init.brightness;
       }
@@ -1860,14 +4094,41 @@
       }
       state.settings = { ...state.settings, ...(init.settings || {}) };
       $('bookTitle').textContent = state.name || '阅读';
+      const customFont = isCustomFont(state.settings.fontFamily) ? state.settings.fontFamily : '';
+      const appEl = $('readerApp');
+      if (customFont && appEl) {
+        appEl.classList.add('is-font-loading');
+      }
       applySettingsToDom();
-      openChapter(state.progress.chapterIndex || 0, state.progress);
+      const hasResumeAnchor = !!(
+        (state.progress.chapterIndex || 0) > 0
+        || (state.progress.offset || 0) > 0
+        || (state.progress.context && state.progress.context.trim())
+      );
+      openChapter(state.progress.chapterIndex || 0, state.progress, false, 0, hasResumeAnchor ? { flashAnchor: true } : undefined);
+      state.progressTouched = false;
+      if (customFont) {
+        waitForCustomFont(customFont, 450).then(() => {
+          layoutPages();
+          if (appEl) appEl.classList.remove('is-font-loading');
+          const doFlash = pendingSyncFlash;
+          pendingSyncFlash = false;
+          if (initialRestoreAnchor) {
+            jumpToProgress(initialRestoreAnchor, doFlash ? { flashAnchor: true } : undefined);
+          }
+        });
+      }
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(() => {
           if (!initialRestoreAnchor) return;
+          const keepFlash = !!syncAnchorTimer && !(appEl && appEl.classList.contains('is-font-loading'));
           layoutPages();
-          jumpToProgress(initialRestoreAnchor);
+          jumpToProgress(initialRestoreAnchor, keepFlash ? { flashAnchor: true } : undefined);
         });
+      }
+      if (state.online && bridge && bridge.syncOnOpen) {
+        setKindleSyncStatus('syncing');
+        bridge.syncOnOpen();
       }
     }
   }

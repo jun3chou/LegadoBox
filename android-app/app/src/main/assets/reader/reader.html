@@ -11,15 +11,31 @@
   <div class="rb-running-head" id="runningHead">
     <span id="runningChap" class="rb-running-chap"></span>
     <span id="runningSys" class="rb-running-sys">
+      <span id="sysKindleSync" class="rb-sys-kindle is-offline" aria-label="Kindle 同步状态">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="2.5" width="14" height="19" rx="2.4"/>
+          <path d="M9.5 18.5h5"/>
+          <g class="rb-ks-g rb-ks-slash"><path d="M3.5 3.5l17 17"/></g>
+          <g class="rb-ks-g rb-ks-ok"><path d="M8.8 10.5l2.2 2.2 4.2-4.4"/></g>
+          <g class="rb-ks-g rb-ks-pend"><path d="M12 13.5V7.5M9.2 10.2L12 7.5l2.8 2.7"/></g>
+          <g class="rb-ks-g rb-ks-spin"><path d="M15.2 10.5a3.3 3.3 0 1 1-1.2-2.6"/><path d="M14.2 6.3v2.3h-2.3"/></g>
+          <g class="rb-ks-g rb-ks-err"><path d="M12 7.3v4.2"/><circle cx="12" cy="14.2" r="0.9" fill="currentColor" stroke="none"/></g>
+        </svg>
+      </span>
       <svg id="sysWifiIcon" class="rb-sys-wifi" viewBox="0 0 24 24" aria-hidden="true">
         <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
         <path d="M1.42 9a16 16 0 0 1 21.16 0"/>
         <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
         <circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>
+        <path class="rb-wifi-slash" d="M3.5 3.5l17 17"/>
       </svg>
-      <span class="rb-sys-bat" id="sysBatWrap">
-        <span class="rb-bat-shell" id="sysBatBox"><span class="rb-bat-fill" id="sysBatFill"></span></span>
-        <span id="sysBatPct"></span>
+      <span class="rb-sys-bat" id="sysBatWrap" aria-label="电量">
+        <span class="rb-bat-shell" id="sysBatBox">
+          <span class="rb-bat-fill" id="sysBatFill"></span>
+          <svg class="rb-bat-bolt" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M13.5 2L5.5 13h5.5l-1 9 8.5-11.5H13l.5-8.5Z"/>
+          </svg>
+        </span>
       </span>
     </span>
   </div>
@@ -33,7 +49,6 @@
         <button type="button" class="rb-btn-soft" id="nextChapBtn">下一章</button>
       </div>
     </div>
-    <div class="rb-curl-leaf" id="curlLeaf" aria-hidden="true"></div>
   </main>
 
   <footer class="rb-status-strip" id="statusStrip">
@@ -52,25 +67,30 @@
       <div id="bookTitle" class="rb-book-title">加载中…</div>
       <div id="chapSub" class="rb-chap-sub"></div>
     </div>
-    <button type="button" class="rb-sync-pill" id="syncBtn">
-      <span class="rb-sync-dot" id="syncDot"></span>
-      <span id="syncText">同步</span>
-    </button>
+    <div class="rb-top-actions">
+      <button type="button" class="rb-icon-btn" id="bionicBtn" aria-label="仿生阅读" aria-pressed="false" title="仿生阅读">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 18h5.2a3.3 3.3 0 0 0 .3-6.6A3 3 0 0 0 10 6H5v12Z" stroke-width="2.1"/>
+          <path d="M5 11.5h5" stroke-width="2.1"/>
+          <path d="M16 14h3.5M16 18h3.5M16 10h2.5" stroke-width="1.6" opacity="0.5"/>
+        </svg>
+      </button>
+    </div>
   </header>
 
   <!-- Unified Bottom HUD Panel + 4-Tab Dock -->
   <section class="rb-bottom-hud" id="bottomHud" aria-hidden="true">
     <div class="rb-hud-body">
       <!-- Panel 1: Progress -->
-      <div class="rb-hud-panel is-active" id="panelProgress" data-panel="progress">
+      <div class="rb-hud-panel" id="panelProgress" data-panel="progress" hidden>
         <div class="rb-stat-strip">
           <div class="rb-stat-cell">
-            <strong id="statPct">0%</strong>
-            <span id="statChapPos">第 1 / 1 章</span>
+            <strong id="statReadMin">0 分钟</strong>
+            <span id="statReadLabel">本书累计时长</span>
           </div>
           <div class="rb-stat-cell">
-            <strong id="statReadMin">0 分钟</strong>
-            <span>本书阅读时长</span>
+            <strong id="statPhoneMin">0 分钟</strong>
+            <span>手机阅读时长</span>
           </div>
           <button type="button" class="rb-stat-cell rb-stat-btn" id="statNotesBtn">
             <strong id="statAnnCount">0 条</strong>
@@ -98,9 +118,17 @@
         </div>
 
         <div class="rb-quick-actions">
+          <button type="button" class="rb-quick-pill" id="progModeBtn">
+            <svg viewBox="0 0 24 24"><path d="M4 7h10M4 17h16"/><circle cx="17" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg>
+            <span id="progModeLabel">按章调节</span>
+          </button>
+          <button type="button" class="rb-quick-pill" id="quickSearchBtn">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+            <span>书内搜索</span>
+          </button>
           <button type="button" class="rb-quick-pill" id="quickSyncBtn">
-            <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 20v-4h4"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 4v4h-4"/></svg>
-            <span id="quickSyncLabel">同步 Kindle</span>
+            <span class="rb-sync-dot" id="quickSyncDot"></span>
+            <span id="quickSyncLabel">同步进度</span>
           </button>
         </div>
       </div>
@@ -189,6 +217,16 @@
           </div>
         </div>
 
+        <div class="rb-weight-row">
+          <span class="rb-weight-label">字重</span>
+          <div class="rb-seg rb-weight-seg" id="fontWeightSeg">
+            <button type="button" data-weight="300">细</button>
+            <button type="button" data-weight="400" class="is-active">标准</button>
+            <button type="button" data-weight="500">中粗</button>
+            <button type="button" data-weight="700">加粗</button>
+          </div>
+        </div>
+
         <div class="rb-typo-pills">
           <button type="button" class="rb-typo-pill" id="openFontSheetBtn">
             <span id="curFontLabel">系统黑体</span>
@@ -210,7 +248,7 @@
         <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h11"/></svg>
         <span>目录</span>
       </button>
-      <button type="button" class="rb-dock-btn is-active" id="dockProgressBtn" data-panel="progress">
+      <button type="button" class="rb-dock-btn" id="dockProgressBtn" data-panel="progress">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
         <span>进度</span>
       </button>
@@ -228,11 +266,29 @@
   <!-- Brightness Edge Drag HUD -->
   <div class="rb-brightness-hud" id="brightHud" aria-hidden="true"></div>
 
-  <!-- Selection Action Capsule -->
+  <!-- Selection Action Bubble -->
   <div class="rb-sel-bar" id="selBar" aria-hidden="true">
-    <button type="button" id="selHighlightBtn">划线</button>
-    <button type="button" id="selNoteBtn">写想法</button>
-    <button type="button" id="selCopyBtn">复制</button>
+    <button type="button" id="selHighlightBtn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      <span>划线</span>
+    </button>
+    <button type="button" id="selNoteBtn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/></svg>
+      <span>想法</span>
+    </button>
+    <button type="button" id="selCopyBtn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      <span>复制</span>
+    </button>
+    <button type="button" id="selLookupBtn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+      <span>查询</span>
+    </button>
+    <button type="button" id="selAiBtn">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.9 5.3L19.5 10l-5.6 1.7L12 17l-1.9-5.3L4.5 10l5.6-1.7Z"/></svg>
+      <span>问AI</span>
+    </button>
+    <span class="rb-sel-arrow" aria-hidden="true"></span>
   </div>
 
   <!-- Font Picker Sheet -->
@@ -242,7 +298,7 @@
       <div class="rb-sheet-head">
         <div>
           <strong>阅读字体</strong>
-          <div class="rb-sheet-sub">平铺选择，支持复用 Kindle `/fonts` 字体</div>
+          <div class="rb-sheet-sub">点击即切，支持复用 Kindle 字体</div>
         </div>
         <button type="button" class="rb-close-btn" data-close="fontSheet">完成</button>
       </div>
@@ -262,9 +318,17 @@
         <span>翻页方式</span>
         <div class="rb-seg" id="pageModeSeg">
           <button type="button" data-mode="paged" class="is-active">平移</button>
-          <button type="button" data-mode="curl">模拟翻页</button>
+          <button type="button" data-mode="curl">仿真翻页</button>
           <button type="button" data-mode="scroll">上下滚动</button>
         </div>
+      </div>
+      <div class="rb-setting-row">
+        <span>仿生阅读</span>
+        <button type="button" class="rb-switch" id="bionicSwitch" role="switch" aria-checked="false"></button>
+      </div>
+      <div class="rb-setting-row">
+        <span>深色模式跟随系统</span>
+        <button type="button" class="rb-switch" id="followSysDarkSwitch" role="switch" aria-checked="false"></button>
       </div>
       <div class="rb-setting-row">
         <span>音量键翻页</span>
@@ -278,6 +342,22 @@
         <span>点击左侧翻下一页</span>
         <button type="button" class="rb-switch" id="tapLeftNextSwitch" role="switch" aria-checked="false"></button>
       </div>
+      <div class="rb-setting-row">
+        <span>显示顶部状态栏</span>
+        <button type="button" class="rb-switch" id="showTopStatusSwitch" role="switch" aria-checked="true"></button>
+      </div>
+      <div class="rb-setting-row">
+        <span>显示底部时间</span>
+        <button type="button" class="rb-switch" id="showClockSwitch" role="switch" aria-checked="true"></button>
+      </div>
+      <div class="rb-setting-row">
+        <span>显示底部进度</span>
+        <button type="button" class="rb-switch" id="showProgressSwitch" role="switch" aria-checked="true"></button>
+      </div>
+      <button type="button" class="rb-setting-row rb-setting-link" id="openAiConfigRow">
+        <span>AI 问答配置</span>
+        <span class="rb-setting-val"><span id="aiConfigSummary">未配置</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+      </button>
     </section>
   </div>
 
@@ -291,6 +371,14 @@
           <button type="button" id="tabAnnBtn">划线与笔记</button>
         </div>
         <button type="button" class="rb-close-btn" data-close="drawerSheet">关闭</button>
+      </div>
+      <div class="rb-drawer-search">
+        <div class="rb-search-box">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+          <input type="search" id="drawerSearchInput" placeholder="搜索本书关键词…" enterkeyhint="search" autocomplete="off">
+          <button type="button" id="drawerSearchClear" class="rb-search-clear" hidden aria-label="清空搜索">×</button>
+        </div>
+        <button type="button" id="tocSortBtn" class="rb-sort-chip">倒序</button>
       </div>
       <div class="rb-drawer-list" id="drawerList"></div>
     </section>
@@ -308,6 +396,7 @@
       <textarea class="rb-note-input" id="noteTextarea" rows="4" placeholder="写下你的想法…"></textarea>
       <div class="rb-note-actions">
         <button type="button" class="rb-btn-danger" id="noteDeleteBtn" hidden>删除划线</button>
+        <button type="button" class="rb-btn-soft" id="noteCopyBtn">复制</button>
         <button type="button" class="rb-btn-primary" id="noteSaveBtn">保存</button>
       </div>
     </section>
@@ -325,22 +414,174 @@
     </section>
   </div>
 
+  <!-- Lookup Sheet (Dictionary default + Search in book entry) -->
+  <div class="rb-sheet-backdrop" id="lookupSheet" aria-hidden="true">
+    <section class="rb-sheet rb-modal-card rb-lookup-sheet" role="dialog" aria-label="查询">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-drawer-head">
+        <div class="rb-drawer-tabs">
+          <button type="button" id="lookupTabDict" class="is-active">词典</button>
+          <button type="button" id="lookupTabSearch">书内搜索</button>
+        </div>
+        <button type="button" class="rb-close-btn" data-close="lookupSheet">关闭</button>
+      </div>
+      <div class="rb-lookup-term-row">
+        <div class="rb-lookup-term-meta">
+          <strong id="lookupWordTitle"></strong>
+          <span id="lookupPhonetic" class="rb-lookup-phonetic" hidden></span>
+        </div>
+        <button type="button" class="rb-lookup-ai-btn" id="lookupAskAiBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 1.9 5.3L19.5 10l-5.6 1.7L12 17l-1.9-5.3L4.5 10l5.6-1.7Z"/></svg>
+          <span>问AI</span>
+        </button>
+      </div>
+      <div id="lookupDictPane" class="rb-lookup-pane">
+        <div id="lookupDictBody" class="rb-lookup-body"></div>
+        <button type="button" class="rb-lookup-search-cta" id="lookupGoSearchBtn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+          <span id="lookupGoSearchLabel">在本书中搜索</span>
+          <svg class="rb-cta-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </div>
+      <div id="lookupSearchPane" class="rb-lookup-pane" hidden>
+        <div id="lookupSearchList" class="rb-lookup-search-list"></div>
+        <button type="button" class="rb-lookup-search-cta" id="lookupOpenDrawerBtn">
+          <span id="lookupOpenDrawerLabel">在完整搜索中打开</span>
+          <svg class="rb-cta-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <!-- In-app Floating AI Q&A Sheet -->
+  <div class="rb-sheet-backdrop" id="aiSheet" aria-hidden="true">
+    <section class="rb-sheet rb-modal-card rb-ai-sheet" role="dialog" aria-label="问 AI">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <div class="rb-ai-title-wrap">
+          <strong>问 AI</strong>
+          <button type="button" class="rb-ai-model-chip" id="aiModelChip">未配置</button>
+        </div>
+        <div class="rb-ai-head-actions">
+          <button type="button" class="rb-ai-icon-btn" id="aiConfigToggleBtn" aria-label="AI 配置" title="AI 配置">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 2-.6 2.5-2 .9-2.3-1.2-2.2 3.9 2 1.7v4.4l-2 1.7 2.2 3.9 2.3-1.2 2 .9L10 22h4l.6-2.5 2-.9 2.3 1.2 2.2-3.9-2-1.7V9.8l2-1.7-2.2-3.9-2.3 1.2-2-.9L14 2Z"/><circle cx="12" cy="12" r="3.5"/></svg>
+          </button>
+          <button type="button" class="rb-close-btn" data-close="aiSheet">关闭</button>
+        </div>
+      </div>
+
+      <div id="aiConfigPane" class="rb-ai-config-pane" hidden>
+        <div class="rb-ai-config-note">使用 OpenAI 兼容接口，Key 仅保存在手机本地。</div>
+        <div class="rb-ai-presets" id="aiPresets">
+          <button type="button" data-provider="deepseek">DeepSeek</button>
+          <button type="button" data-provider="qwen">通义千问</button>
+          <button type="button" data-provider="zhipu">智谱</button>
+          <button type="button" data-provider="openai">OpenAI</button>
+          <button type="button" data-provider="custom">自定义</button>
+        </div>
+        <label class="rb-ai-field">
+          <span>Base URL</span>
+          <input type="url" id="aiBaseUrlInput" placeholder="https://api.deepseek.com/v1" autocomplete="off">
+        </label>
+        <label class="rb-ai-field">
+          <span>API Key</span>
+          <div class="rb-ai-key-wrap">
+            <input type="password" id="aiApiKeyInput" placeholder="sk-..." autocomplete="off">
+            <button type="button" class="rb-ai-key-eye" id="aiKeyToggleBtn">显示</button>
+          </div>
+        </label>
+        <label class="rb-ai-field">
+          <span>模型名</span>
+          <input type="text" id="aiModelInput" placeholder="deepseek-chat" autocomplete="off">
+        </label>
+        <div class="rb-note-actions">
+          <button type="button" class="rb-btn-soft" id="aiConfigCancelBtn">取消</button>
+          <button type="button" class="rb-btn-primary" id="aiConfigSaveBtn">保存</button>
+        </div>
+      </div>
+
+      <div id="aiChatPane" class="rb-ai-chat-pane">
+        <blockquote class="rb-note-quote rb-ai-quote" id="aiQuotePreview" hidden></blockquote>
+        <div class="rb-ai-quick-row" id="aiQuickPrompts">
+          <button type="button" data-prompt="explain">解释含义</button>
+          <button type="button" data-prompt="context">结合语境</button>
+          <button type="button" data-prompt="translate">翻译</button>
+          <button type="button" data-prompt="background">人物/背景</button>
+        </div>
+        <div class="rb-ai-messages" id="aiMessages"></div>
+        <div class="rb-ai-input-row">
+          <input type="text" id="aiFollowInput" placeholder="继续追问…" enterkeyhint="send" autocomplete="off">
+          <button type="button" class="rb-btn-primary rb-ai-send-btn" id="aiSendBtn">发送</button>
+          <button type="button" class="rb-btn-soft rb-ai-send-btn" id="aiStopBtn" hidden>停止</button>
+        </div>
+        <div class="rb-ai-actions" id="aiActions" hidden>
+          <button type="button" class="rb-btn-soft" id="aiCopyBtn">复制回答</button>
+          <button type="button" class="rb-btn-primary" id="aiSaveNoteBtn">存为想法</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
   <!-- Sync Conflict Modal -->
   <div class="rb-sheet-backdrop" id="conflictModal" aria-hidden="true">
     <section class="rb-sheet rb-modal-card" role="dialog" aria-label="进度冲突">
       <div class="rb-sheet-grabber"></div>
       <div class="rb-sheet-head">
         <strong>发现双端进度更新</strong>
+        <button type="button" class="rb-close-btn" data-close="conflictModal">稍后处理</button>
       </div>
       <p class="rb-conflict-desc">手机和 Kindle 均有独立阅读推进，请选择要保留的进度（双端时长与划线都会保留）：</p>
       <div class="rb-conflict-cards">
-        <button type="button" class="rb-conflict-card" id="chooseLocalBtn">
-          <strong>使用手机进度</strong>
-          <span id="conflictLocalInfo"></span>
+        <button type="button" class="rb-conflict-card is-local" id="chooseLocalBtn">
+          <div class="rb-conflict-top">
+            <strong>使用手机进度</strong>
+            <span class="rb-conflict-tag">手机</span>
+          </div>
+          <span class="rb-conflict-meta" id="conflictLocalInfo"></span>
+          <span class="rb-conflict-quote" id="conflictLocalQuote" hidden></span>
         </button>
         <button type="button" class="rb-conflict-card" id="chooseRemoteBtn">
-          <strong>使用 Kindle 进度</strong>
-          <span id="conflictRemoteInfo"></span>
+          <div class="rb-conflict-top">
+            <strong>使用 Kindle 进度</strong>
+            <span class="rb-conflict-tag">Kindle</span>
+          </div>
+          <span class="rb-conflict-meta" id="conflictRemoteInfo"></span>
+          <span class="rb-conflict-quote" id="conflictRemoteQuote" hidden></span>
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Large Backward-Jump Confirmation Modal -->
+  <div class="rb-sheet-backdrop" id="backJumpModal" aria-hidden="true">
+    <section class="rb-sheet rb-modal-card" role="dialog" aria-label="进度回退提醒">
+      <div class="rb-sheet-grabber"></div>
+      <div class="rb-sheet-head">
+        <strong>进度回退提醒</strong>
+        <button type="button" class="rb-close-btn" data-close="backJumpModal">取消</button>
+      </div>
+      <p class="rb-conflict-desc" id="backJumpDesc"></p>
+      <div class="rb-conflict-cards">
+        <button type="button" class="rb-conflict-card is-local" id="backJumpOverwriteBtn">
+          <div class="rb-conflict-top">
+            <strong>覆盖同步当前位置</strong>
+            <span class="rb-conflict-tag">同步</span>
+          </div>
+          <span class="rb-conflict-meta" id="backJumpCurMeta"></span>
+        </button>
+        <button type="button" class="rb-conflict-card" id="backJumpRestoreBtn">
+          <div class="rb-conflict-top">
+            <strong id="backJumpRestoreTitle">回到上次位置</strong>
+            <span class="rb-conflict-tag">恢复</span>
+          </div>
+          <span class="rb-conflict-meta" id="backJumpRefMeta"></span>
+        </button>
+        <button type="button" class="rb-conflict-card" id="backJumpLocalOnlyBtn">
+          <div class="rb-conflict-top">
+            <strong>仅留本地不同步</strong>
+            <span class="rb-conflict-tag">本地</span>
+          </div>
+          <span class="rb-conflict-meta" id="backJumpLocalOnlyMeta"></span>
         </button>
       </div>
     </section>

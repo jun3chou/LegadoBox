@@ -201,16 +201,38 @@ public final class ReaderModels {
         public final boolean firstLineIndent;
         public final String paperStyle;
         public final boolean tapLeftNext;
+        public final boolean followSystemDark;
+        public final boolean bionicReading;
+        public final boolean showTopStatus;
+        public final boolean showClock;
+        public final boolean showProgress;
+        public final int fontWeight;
 
         public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn) {
-            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, true, "pure", false);
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, true, "pure", false, false, false, true, true, true, 400);
         }
 
         public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle) {
-            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, firstLineIndent, paperStyle, false);
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, firstLineIndent, paperStyle, false, false, false, true, true, true, 400);
         }
 
         public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle, boolean tapLeftNext) {
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, firstLineIndent, paperStyle, tapLeftNext, false, false, true, true, true, 400);
+        }
+
+        public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle, boolean tapLeftNext, boolean followSystemDark) {
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, firstLineIndent, paperStyle, tapLeftNext, followSystemDark, false, true, true, true, 400);
+        }
+
+        public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle, boolean tapLeftNext, boolean followSystemDark, boolean bionicReading) {
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, firstLineIndent, paperStyle, tapLeftNext, followSystemDark, bionicReading, true, true, true, 400);
+        }
+
+        public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle, boolean tapLeftNext, boolean followSystemDark, boolean bionicReading, boolean showTopStatus, boolean showClock, boolean showProgress) {
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, firstLineIndent, paperStyle, tapLeftNext, followSystemDark, bionicReading, showTopStatus, showClock, showProgress, 400);
+        }
+
+        public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle, boolean tapLeftNext, boolean followSystemDark, boolean bionicReading, boolean showTopStatus, boolean showClock, boolean showProgress, int fontWeight) {
             this.theme = theme != null && !theme.isEmpty() ? theme : "light";
             this.fontSize = Math.max(12, Math.min(32, fontSize));
             this.lineHeight = Math.max(1.2, Math.min(2.6, lineHeight));
@@ -222,10 +244,16 @@ public final class ReaderModels {
             this.firstLineIndent = firstLineIndent;
             this.paperStyle = ("paper".equals(paperStyle) || "linen".equals(paperStyle) || "mist".equals(paperStyle)) ? paperStyle : "pure";
             this.tapLeftNext = tapLeftNext;
+            this.followSystemDark = followSystemDark;
+            this.bionicReading = bionicReading;
+            this.showTopStatus = showTopStatus;
+            this.showClock = showClock;
+            this.showProgress = showProgress;
+            this.fontWeight = Math.max(300, Math.min(700, fontWeight));
         }
 
         public static ReaderSettings defaults() {
-            return new ReaderSettings("light", 19, 1.82, 22, "system-sans", "paged", true, true, true, "pure", false);
+            return new ReaderSettings("light", 19, 1.82, 22, "system-sans", "paged", true, true, true, "pure", false, false, false, true, true, true, 400);
         }
 
         public JSONObject toJson() throws JSONException {
@@ -241,6 +269,12 @@ public final class ReaderModels {
             o.put("firstLineIndent", firstLineIndent);
             o.put("paperStyle", paperStyle);
             o.put("tapLeftNext", tapLeftNext);
+            o.put("followSystemDark", followSystemDark);
+            o.put("bionicReading", bionicReading);
+            o.put("showTopStatus", showTopStatus);
+            o.put("showClock", showClock);
+            o.put("showProgress", showProgress);
+            o.put("fontWeight", fontWeight);
             return o;
         }
 
@@ -257,7 +291,54 @@ public final class ReaderModels {
                     o.optBoolean("keepScreenOn", true),
                     o.optBoolean("firstLineIndent", true),
                     o.optString("paperStyle", "pure"),
-                    o.optBoolean("tapLeftNext", false)
+                    o.optBoolean("tapLeftNext", false),
+                    o.optBoolean("followSystemDark", false),
+                    o.optBoolean("bionicReading", false),
+                    o.optBoolean("showTopStatus", true),
+                    o.optBoolean("showClock", true),
+                    o.optBoolean("showProgress", true),
+                    o.optInt("fontWeight", 400)
+            );
+        }
+    }
+
+    public static final class AiConfig {
+        public final String provider;
+        public final String baseUrl;
+        public final String apiKey;
+        public final String model;
+
+        public AiConfig(String provider, String baseUrl, String apiKey, String model) {
+            this.provider = (provider != null && !provider.trim().isEmpty()) ? provider.trim() : "custom";
+            this.baseUrl = baseUrl != null ? baseUrl.trim() : "";
+            this.apiKey = apiKey != null ? apiKey.trim() : "";
+            this.model = model != null ? model.trim() : "";
+        }
+
+        public boolean isConfigured() {
+            return !baseUrl.isEmpty() && !apiKey.isEmpty() && !model.isEmpty();
+        }
+
+        public static AiConfig defaults() {
+            return new AiConfig("deepseek", "https://api.deepseek.com/v1", "", "deepseek-chat");
+        }
+
+        public JSONObject toJson() throws JSONException {
+            JSONObject o = new JSONObject();
+            o.put("provider", provider);
+            o.put("baseUrl", baseUrl);
+            o.put("apiKey", apiKey);
+            o.put("model", model);
+            return o;
+        }
+
+        public static AiConfig fromJson(JSONObject o) {
+            if (o == null) return defaults();
+            return new AiConfig(
+                    o.optString("provider", "deepseek"),
+                    o.optString("baseUrl", "https://api.deepseek.com/v1"),
+                    o.optString("apiKey", ""),
+                    o.optString("model", "deepseek-chat")
             );
         }
     }
@@ -279,12 +360,52 @@ public final class ReaderModels {
         public final boolean annotationsDirty;
         public final long lastSyncedAt;
         public final long cachedAt;
+        public final ReadingProgress supersededRemote;
+        public final long supersededAt;
+        public final long remoteReadingSec;
+        public final long lastOpenedAt;
 
         public CachedBookMeta(
                 String bookId, String name, String author, String format, String fileName,
                 long fileSize, String fileEtag, boolean hasCover, List<ChapterEntry> chapters,
                 ReadingProgress baseProgress, ReadingProgress localProgress, ReadingProgress remoteProgress,
                 boolean progressDirty, boolean annotationsDirty, long lastSyncedAt, long cachedAt
+        ) {
+            this(bookId, name, author, format, fileName, fileSize, fileEtag, hasCover, chapters,
+                    baseProgress, localProgress, remoteProgress, progressDirty, annotationsDirty,
+                    lastSyncedAt, cachedAt, null, 0L, 0L, 0L);
+        }
+
+        public CachedBookMeta(
+                String bookId, String name, String author, String format, String fileName,
+                long fileSize, String fileEtag, boolean hasCover, List<ChapterEntry> chapters,
+                ReadingProgress baseProgress, ReadingProgress localProgress, ReadingProgress remoteProgress,
+                boolean progressDirty, boolean annotationsDirty, long lastSyncedAt, long cachedAt,
+                ReadingProgress supersededRemote, long supersededAt
+        ) {
+            this(bookId, name, author, format, fileName, fileSize, fileEtag, hasCover, chapters,
+                    baseProgress, localProgress, remoteProgress, progressDirty, annotationsDirty,
+                    lastSyncedAt, cachedAt, supersededRemote, supersededAt, 0L, 0L);
+        }
+
+        public CachedBookMeta(
+                String bookId, String name, String author, String format, String fileName,
+                long fileSize, String fileEtag, boolean hasCover, List<ChapterEntry> chapters,
+                ReadingProgress baseProgress, ReadingProgress localProgress, ReadingProgress remoteProgress,
+                boolean progressDirty, boolean annotationsDirty, long lastSyncedAt, long cachedAt,
+                ReadingProgress supersededRemote, long supersededAt, long remoteReadingSec
+        ) {
+            this(bookId, name, author, format, fileName, fileSize, fileEtag, hasCover, chapters,
+                    baseProgress, localProgress, remoteProgress, progressDirty, annotationsDirty,
+                    lastSyncedAt, cachedAt, supersededRemote, supersededAt, remoteReadingSec, 0L);
+        }
+
+        public CachedBookMeta(
+                String bookId, String name, String author, String format, String fileName,
+                long fileSize, String fileEtag, boolean hasCover, List<ChapterEntry> chapters,
+                ReadingProgress baseProgress, ReadingProgress localProgress, ReadingProgress remoteProgress,
+                boolean progressDirty, boolean annotationsDirty, long lastSyncedAt, long cachedAt,
+                ReadingProgress supersededRemote, long supersededAt, long remoteReadingSec, long lastOpenedAt
         ) {
             this.bookId = bookId != null ? bookId : "";
             this.name = name != null ? name : "";
@@ -302,6 +423,10 @@ public final class ReaderModels {
             this.annotationsDirty = annotationsDirty;
             this.lastSyncedAt = lastSyncedAt;
             this.cachedAt = cachedAt;
+            this.supersededRemote = supersededRemote;
+            this.supersededAt = supersededRemote != null ? supersededAt : 0L;
+            this.remoteReadingSec = Math.max(0L, remoteReadingSec);
+            this.lastOpenedAt = Math.max(0L, lastOpenedAt);
         }
 
         public int computeProgressPct() {
@@ -339,6 +464,16 @@ public final class ReaderModels {
             o.put("annotationsDirty", annotationsDirty);
             o.put("lastSyncedAt", lastSyncedAt);
             o.put("cachedAt", cachedAt);
+            if (supersededRemote != null) {
+                o.put("supersededRemote", supersededRemote.toJson());
+                o.put("supersededAt", supersededAt);
+            }
+            if (remoteReadingSec > 0) {
+                o.put("remoteReadingSec", remoteReadingSec);
+            }
+            if (lastOpenedAt > 0) {
+                o.put("lastOpenedAt", lastOpenedAt);
+            }
             return o;
         }
 
@@ -351,6 +486,9 @@ public final class ReaderModels {
                     chs.add(ChapterEntry.fromJson(arr.optJSONObject(i), i));
                 }
             }
+            JSONObject srObj = o.optJSONObject("supersededRemote");
+            ReadingProgress sr = srObj != null ? ReadingProgress.fromJson(srObj) : null;
+            long srAt = sr != null ? o.optLong("supersededAt", 0) : 0L;
             return new CachedBookMeta(
                     o.optString("bookId", ""),
                     o.optString("name", ""),
@@ -367,7 +505,11 @@ public final class ReaderModels {
                     o.optBoolean("progressDirty", false),
                     o.optBoolean("annotationsDirty", false),
                     o.optLong("lastSyncedAt", 0),
-                    o.optLong("cachedAt", 0)
+                    o.optLong("cachedAt", 0),
+                    sr,
+                    srAt,
+                    o.optLong("remoteReadingSec", 0),
+                    o.optLong("lastOpenedAt", 0)
             );
         }
     }
@@ -381,12 +523,24 @@ public final class ReaderModels {
         public final String remoteChapterTitle;
         public final int localPct;
         public final int remotePct;
+        public final int localChapterPct;
+        public final int remoteChapterPct;
 
         public SyncConflict(
                 String bookId, String bookName,
                 ReadingProgress localProgress, ReadingProgress remoteProgress,
                 String localChapterTitle, String remoteChapterTitle,
                 int localPct, int remotePct
+        ) {
+            this(bookId, bookName, localProgress, remoteProgress, localChapterTitle, remoteChapterTitle, localPct, remotePct, -1, -1);
+        }
+
+        public SyncConflict(
+                String bookId, String bookName,
+                ReadingProgress localProgress, ReadingProgress remoteProgress,
+                String localChapterTitle, String remoteChapterTitle,
+                int localPct, int remotePct,
+                int localChapterPct, int remoteChapterPct
         ) {
             this.bookId = bookId;
             this.bookName = bookName;
@@ -396,6 +550,8 @@ public final class ReaderModels {
             this.remoteChapterTitle = remoteChapterTitle != null ? remoteChapterTitle : "";
             this.localPct = localPct;
             this.remotePct = remotePct;
+            this.localChapterPct = localChapterPct;
+            this.remoteChapterPct = remoteChapterPct;
         }
     }
 
@@ -406,14 +562,20 @@ public final class ReaderModels {
         public final SyncConflict conflict;
         public final String message;
         public final long readingTimeDeltaSec;
+        public final boolean unreachable;
 
         public SyncResult(boolean ok, boolean legadoRunning, boolean needsAuth, SyncConflict conflict, String message, long readingTimeDeltaSec) {
+            this(ok, legadoRunning, needsAuth, conflict, message, readingTimeDeltaSec, false);
+        }
+
+        public SyncResult(boolean ok, boolean legadoRunning, boolean needsAuth, SyncConflict conflict, String message, long readingTimeDeltaSec, boolean unreachable) {
             this.ok = ok;
             this.legadoRunning = legadoRunning;
             this.needsAuth = needsAuth;
             this.conflict = conflict;
             this.message = message != null ? message : "";
             this.readingTimeDeltaSec = readingTimeDeltaSec;
+            this.unreachable = unreachable;
         }
     }
 }

@@ -99,13 +99,13 @@ val prepareOfflineBox by tasks.registering(Sync::class) {
     doLast {
         val output = destinationDir.resolve("offline")
         val app = output.resolve("app.js")
-        val source = app.readText()
+        val source = app.readText().replace("\r\n", "\n")
         val start = source.indexOf("\nbootstrapApp();\n(function initSnapshotPreHydrate()")
         val end = source.indexOf("\n})();", start)
         check(start >= 0 && end > start) { "Check the offline Box startup against the current web UI" }
         app.writeText(source.removeRange(start, end + "\n})();".length))
         val index = output.resolve("index.html")
-        val html = index.readText().lineSequence()
+        val html = index.readText().replace("\r\n", "\n").lineSequence()
             .filterNot { it.startsWith("<link rel=\"manifest\"") || it.startsWith("<link rel=\"icon\"") }
             .joinToString("\n")
         index.writeText(html.replace("</body>", """

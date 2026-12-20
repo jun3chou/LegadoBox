@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.AssetManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -18,6 +19,10 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.ActionMode;
@@ -25,6 +30,8 @@ import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -41,8 +48,12 @@ import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import cn.legadobox.companion.R;
+import cn.legadobox.companion.model.DeviceModels;
 import cn.legadobox.companion.model.DeviceModels.BoundDevice;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
+import cn.legadobox.companion.net.KindleBoxApi;
+import cn.legadobox.companion.net.LanDiscoveryEngine;
+import cn.legadobox.companion.reader.ReaderModels.AiConfig;
 import cn.legadobox.companion.reader.ReaderModels.CachedBookMeta;
 import cn.legadobox.companion.reader.ReaderModels.CachedFont;
 import cn.legadobox.companion.reader.ReaderModels.ChapterEntry;
@@ -61,10 +72,12 @@ import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -76,12 +89,17 @@ public final class ReaderActivity extends Activity {
     public static final String EXTRA_CLIENT_TOKEN = "client_token";
     public static final String EXTRA_DEVICE_NAME = "device_name";
     public static final String EXTRA_ONLINE = "online";
+    public static final String EXTRA_RESULT_BOOK_ID = "result_book_id";
+    public static final String EXTRA_SKIP_EXIT_SYNC = "skip_exit_sync";
 
-    private WebView webView;
+    private ReaderWebView webView;
+    private PageCurlOverlayView curlOverlay;
     private LocalLibraryStore libraryStore;
     private DeviceStore deviceStore;
     private ReaderSyncManager syncManager;
     private ExecutorService bgExecutor;
+    private ExecutorService netExecutor;
+    private volatile ReaderAiClient.ActiveStream activeAiStream;
 
     private String deviceId;
     private String bookId;
@@ -100,6 +118,15 @@ public final class ReaderActivity extends Activity {
     private int insetTopPx = 0;
     private int insetBottomPx = 0;
     private boolean launchedOnline = false;
+    private boolean hasPausedOnce = false;
+    private long lastAutoSyncMs = 0L;
+    private volatile boolean closingFromReader = false;
+    private volatile boolean skipExitSync = false;
+    private static final long OFFLINE_PROBE_INTERVAL_MS = 15000L;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean isForeground = false;
+    private final AtomicBoolean offlineProbeInFlight = new AtomicBoolean(false);
+    private final Runnable offlineProbeRunnable = this::runOfflineProbe;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -114,10 +141,12 @@ public final class ReaderActivity extends Activity {
         clientToken = strExtra(intent, EXTRA_CLIENT_TOKEN);
         deviceName = strExtra(intent, EXTRA_DEVICE_NAME);
         launchedOnline = intent != null && intent.getBooleanExtra(EXTRA_ONLINE, !deviceIp.isEmpty());
+        lastAutoSyncMs = SystemClock.uptimeMillis();
 
         libraryStore = new LocalLibraryStore(getApplicationContext());
         deviceStore = new DeviceStore(getApplicationContext());
         bgExecutor = Executors.newSingleThreadExecutor();
+        netExecutor = Executors.newCachedThreadPool();
 
         if ((deviceIp.isEmpty() || clientToken.isEmpty()) && !deviceId.isEmpty()) {
             BoundDevice bound = deviceStore.findById(deviceId);
@@ -128,8 +157,7 @@ public final class ReaderActivity extends Activity {
                 if (deviceName.isEmpty()) deviceName = bound.displayName();
             }
         }
-        String phoneName = Build.MODEL != null && !Build.MODEL.trim().isEmpty() ? Build.MODEL.trim() : "Android";
-        syncManager = new ReaderSyncManager(libraryStore, deviceStore.getOrCreateClientKey(), phoneName);
+        syncManager = new ReaderSyncManager(libraryStore, deviceStore.getOrCreateClientKey(), resolvePhoneDeviceName());
 
         bookMeta = libraryStore.getBookMeta(deviceId, bookId);
         bookFile = libraryStore.getBookFileIfPresent(deviceId, bookId);
@@ -146,7 +174,7 @@ public final class ReaderActivity extends Activity {
             rootLayout = root;
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                     insetTopPx = bars.top;
                     insetBottomPx = bars.bottom;
                 } else {
@@ -206,7 +234,9 @@ public final class ReaderActivity extends Activity {
                             File fontFile = libraryStore.getFontFile(fontName);
                             if (fontFile != null) {
                                 InputStream fis = new FileInputStream(fontFile);
-                                return new WebResourceResponse(LocalBookEngine.guessMimeType(fontName), null, fis);
+                                Map<String, String> headers = new HashMap<>();
+                                headers.put("Cache-Control", "public, max-age=31536000, immutable");
+                                return new WebResourceResponse(LocalBookEngine.guessMimeType(fontName), null, 200, "OK", headers, fis);
                             }
                         }
                     } catch (Throwable t) {
@@ -223,6 +253,21 @@ public final class ReaderActivity extends Activity {
             });
 
             root.addView(webView, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            curlOverlay = new PageCurlOverlayView(this);
+            curlOverlay.setVisibility(View.GONE);
+            curlOverlay.setCallback((seq, committed) -> {
+                if (committed && curlOverlay != null) {
+                    curlOverlay.hideNow(seq);
+                }
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.__rbOnCurlFinish && window.__rbOnCurlFinish(" + seq + "," + committed + ");",
+                            null);
+                }
+            });
+            webView.setCurlOverlay(curlOverlay);
+            root.addView(curlOverlay, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             setContentView(root);
             applyThemeFlags(currentSettings);
@@ -243,8 +288,36 @@ public final class ReaderActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        isForeground = true;
+        closingFromReader = false;
+        skipExitSync = false;
+        applySystemUi(false);
         if (webView != null) {
             webView.onResume();
+        }
+        if (webPageReady) {
+            applyThemeFlags(currentSettings);
+            webView.evaluateJavascript(
+                    "window.onBoxReaderSystemThemeChanged && window.onBoxReaderSystemThemeChanged(" + isSystemDark() + ");",
+                    null);
+        }
+        if (hasPausedOnce && launchedOnline && webPageReady && buildOnlineDevice() != null) {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastAutoSyncMs >= 3000L) {
+                lastAutoSyncMs = now;
+                dispatchSync(null, true);
+            }
+        }
+        if (!launchedOnline) {
+            scheduleOfflineProbe(4000L);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applySystemUi(false);
         }
     }
 
@@ -279,32 +352,70 @@ public final class ReaderActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        isForeground = false;
+        cancelOfflineProbe();
+        hasPausedOnce = true;
+        final DiscoveredDevice dev = buildOnlineDevice();
+        final ReaderSyncManager mgr = syncManager;
+        final String tok = clientToken;
+        final String bid = bookId;
+        final Runnable submitExitSync = () -> {
+            if (!skipExitSync && launchedOnline && dev != null && bookMeta != null && mgr != null && bgExecutor != null && !bgExecutor.isShutdown()) {
+                try {
+                    bgExecutor.submit(() -> mgr.syncBookWithKindle(dev, tok, bid, null, true));
+                } catch (Throwable ignored) {
+                }
+            }
+        };
         final WebView wv = webView;
         if (wv != null) {
-            wv.evaluateJavascript("window.onBoxReaderFlush && window.onBoxReaderFlush();", value -> {
-                if (wv == webView) {
-                    wv.onPause();
-                }
-            });
-        }
-        final DiscoveredDevice dev = buildOnlineDevice();
-        if (launchedOnline && dev != null && bookMeta != null && syncManager != null && bgExecutor != null && !bgExecutor.isShutdown()) {
-            try {
-                bgExecutor.submit(() -> syncManager.syncBookWithKindle(dev, clientToken, bookId, null));
-            } catch (Throwable ignored) {
+            if (closingFromReader || isFinishing()) {
+                // Returning to MainActivity: hand off exit sync to MainActivity.onActivityResult so it runs once and shows a unified toast.
+                wv.evaluateJavascript("window.onBoxReaderFlush && window.onBoxReaderFlush();", value -> {
+                    if (wv == webView) {
+                        wv.onPause();
+                    }
+                });
+            } else {
+                wv.evaluateJavascript("window.onBoxReaderFlush && window.onBoxReaderFlush();", value -> {
+                    if (wv == webView) {
+                        wv.onPause();
+                    }
+                    submitExitSync.run();
+                });
             }
+        } else if (!closingFromReader && !isFinishing()) {
+            submitExitSync.run();
         }
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void finish() {
+        Intent res = new Intent();
+        res.putExtra(EXTRA_RESULT_BOOK_ID, bookId != null ? bookId : "");
+        res.putExtra(EXTRA_SKIP_EXIT_SYNC, skipExitSync);
+        setResult(RESULT_OK, res);
         super.finish();
         overridePendingTransition(R.anim.remote_parent_in, R.anim.remote_exit);
     }
 
     @Override
+    protected void onStop() {
+        super.onStop();
+        if (curlOverlay != null) {
+            curlOverlay.releaseBitmapsIfIdle();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        isForeground = false;
+        cancelOfflineProbe();
+        if (curlOverlay != null) {
+            curlOverlay.release();
+            curlOverlay = null;
+        }
         if (webView != null) {
             try {
                 ViewParent parent = webView.getParent();
@@ -316,8 +427,15 @@ public final class ReaderActivity extends Activity {
             }
             webView = null;
         }
+        if (activeAiStream != null) {
+            activeAiStream.cancel();
+            activeAiStream = null;
+        }
+        if (netExecutor != null) {
+            netExecutor.shutdownNow();
+        }
         if (bgExecutor != null) {
-            bgExecutor.shutdownNow();
+            bgExecutor.shutdown();
         }
         super.onDestroy();
     }
@@ -362,6 +480,17 @@ public final class ReaderActivity extends Activity {
         }
     }
 
+    private boolean isSystemDark() {
+        return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private String resolveEffectiveTheme(ReaderSettings settings) {
+        if (settings == null) return "light";
+        if (settings.followSystemDark && isSystemDark()) return "dark";
+        return settings.theme;
+    }
+
     @SuppressWarnings("deprecation")
     private void applyThemeFlags(ReaderSettings settings) {
         if (settings == null || getWindow() == null) return;
@@ -371,8 +500,9 @@ public final class ReaderActivity extends Activity {
             } else {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             }
-            boolean dark = "dark".equals(settings.theme);
-            int bg = Color.parseColor(dark ? "#0C0E12" : ("sepia".equals(settings.theme) ? "#F4ECE0" : ("green".equals(settings.theme) ? "#E4EFE6" : "#FAF9F6")));
+            String effTheme = resolveEffectiveTheme(settings);
+            boolean dark = "dark".equals(effTheme);
+            int bg = Color.parseColor(dark ? "#0C0E12" : ("sepia".equals(effTheme) ? "#F4ECE0" : ("green".equals(effTheme) ? "#E4EFE6" : "#FAF9F6")));
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -410,29 +540,204 @@ public final class ReaderActivity extends Activity {
         }
     }
 
+    private void cancelOfflineProbe() {
+        uiHandler.removeCallbacks(offlineProbeRunnable);
+    }
+
+    private void scheduleOfflineProbe(long delayMs) {
+        cancelOfflineProbe();
+        if (!isForeground || launchedOnline || isFinishing() || isDestroyed()) return;
+        if ((deviceIp == null || deviceIp.trim().isEmpty()) && (deviceId == null || deviceId.trim().isEmpty())) return;
+        uiHandler.postDelayed(offlineProbeRunnable, delayMs);
+    }
+
+    private void runOfflineProbe() {
+        if (!isForeground || launchedOnline || isFinishing() || isDestroyed()) return;
+        if (bgExecutor == null || bgExecutor.isShutdown()) return;
+        if (!offlineProbeInFlight.compareAndSet(false, true)) return;
+        final String curIp = deviceIp != null ? deviceIp.trim() : "";
+        final int curPort = devicePort > 0 ? devicePort : 9527;
+        final String targetId = deviceId != null ? deviceId.trim() : "";
+        try {
+            bgExecutor.submit(() -> {
+                boolean reachable = false;
+                String newIp = curIp;
+                int newPort = curPort;
+                try {
+                    if (!curIp.isEmpty()) {
+                        reachable = KindleBoxApi.isDeviceReachable(curIp, curPort, targetId, 1200);
+                    }
+                    if (!reachable && !targetId.isEmpty()) {
+                        DiscoveredDevice found = LanDiscoveryEngine.findDeviceByUdp(getApplicationContext(), targetId, 650);
+                        if (found != null && found.ip != null && !found.ip.trim().isEmpty()) {
+                            reachable = true;
+                            newIp = found.ip.trim();
+                            newPort = found.port > 0 ? found.port : curPort;
+                            if (deviceStore != null) {
+                                try {
+                                    deviceStore.upsertDiscovered(found, false);
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    final boolean finalReachable = reachable;
+                    final String finalIp = newIp;
+                    final int finalPort = newPort;
+                    offlineProbeInFlight.set(false);
+                    uiHandler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (finalReachable) {
+                            deviceIp = finalIp;
+                            devicePort = finalPort;
+                            launchedOnline = true;
+                            cancelOfflineProbe();
+                            if (webView != null && webPageReady) {
+                                webView.evaluateJavascript("window.onBoxReaderOnlineChanged && window.onBoxReaderOnlineChanged(true);", null);
+                            }
+                            lastAutoSyncMs = SystemClock.uptimeMillis();
+                            dispatchSync(null, true);
+                        } else {
+                            scheduleOfflineProbe(OFFLINE_PROBE_INTERVAL_MS);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) {
+            offlineProbeInFlight.set(false);
+            scheduleOfflineProbe(OFFLINE_PROBE_INTERVAL_MS);
+        }
+    }
+
     private void applySystemUi(boolean showBars) {
-        hudVisible = showBars;
+        hudVisible = false;
         try {
             View decor = getWindow() != null ? getWindow().getDecorView() : null;
             if (decor != null && Build.VERSION.SDK_INT >= 30) {
                 WindowInsetsController ctrl = decor.getWindowInsetsController();
                 if (ctrl != null) {
-                    if (showBars) {
-                        ctrl.show(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                    } else {
-                        ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                        ctrl.hide(WindowInsets.Type.statusBars());
-                    }
+                    ctrl.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                    ctrl.hide(WindowInsets.Type.statusBars());
                 }
             }
         } catch (Throwable ignored) {
         }
     }
 
+    private String resolvePhoneDeviceName() {
+        String globalName = "";
+        try {
+            String raw = Settings.Global.getString(getContentResolver(), Settings.Global.DEVICE_NAME);
+            if (raw != null && !raw.trim().isEmpty()) {
+                globalName = raw;
+            } else {
+                String bt = Settings.Secure.getString(getContentResolver(), "bluetooth_name");
+                if (bt != null) {
+                    globalName = bt;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return DeviceModels.formatPhoneClientName(globalName, Build.BRAND, Build.MODEL);
+    }
+
     private static String strExtra(Intent it, String key) {
         if (it == null) return "";
         String v = it.getStringExtra(key);
         return v != null ? v.trim() : "";
+    }
+
+    private JSONObject buildSyncResultJson(SyncResult r, boolean silent) {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("ok", r.ok);
+            out.put("silent", silent);
+            out.put("legadoRunning", r.legadoRunning);
+            out.put("needsAuth", r.needsAuth);
+            out.put("unreachable", r.unreachable);
+            out.put("message", r.message);
+            out.put("readingTimeDeltaSec", r.readingTimeDeltaSec);
+            if (r.ok) {
+                launchedOnline = true;
+                out.put("online", true);
+                uiHandler.post(this::cancelOfflineProbe);
+            } else if (r.unreachable) {
+                launchedOnline = false;
+                out.put("online", false);
+                uiHandler.post(() -> scheduleOfflineProbe(OFFLINE_PROBE_INTERVAL_MS));
+            }
+            if (r.conflict != null) {
+                SyncConflict c = r.conflict;
+                JSONObject co = new JSONObject();
+                co.put("bookName", c.bookName);
+                co.put("localChapterTitle", c.localChapterTitle);
+                co.put("remoteChapterTitle", c.remoteChapterTitle);
+                co.put("localPct", c.localPct);
+                co.put("remotePct", c.remotePct);
+                co.put("localChapterPct", c.localChapterPct);
+                co.put("remoteChapterPct", c.remoteChapterPct);
+                co.put("localProgress", c.localProgress.toJson());
+                co.put("remoteProgress", c.remoteProgress.toJson());
+                out.put("conflict", co);
+            }
+            if (r.ok) {
+                CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
+                if (fresh != null) {
+                    bookMeta = fresh;
+                    out.put("progress", fresh.localProgress.toJson());
+                    long[] rtInfo = resolveBookReadingTimeDisplay(fresh);
+                    out.put("bookReadingSec", rtInfo[0]);
+                    out.put("readingSecIsTotal", rtInfo[1] == 1L);
+                    out.put("phoneReadingSec", rtInfo[2]);
+                }
+                JSONArray annArr = new JSONArray();
+                for (ReaderAnnotation a : libraryStore.getAnnotations(deviceId, bookId)) {
+                    if (!a.deleted) annArr.put(a.toJson());
+                }
+                out.put("annotations", annArr);
+            }
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private void dispatchSync(final String resolution, final boolean silent) {
+        if (bgExecutor == null || bgExecutor.isShutdown()) return;
+        try {
+            bgExecutor.submit(() -> {
+                String resArg = (resolution != null && !resolution.trim().isEmpty()) ? resolution.trim() : null;
+                SyncResult r = syncManager.syncBookWithKindle(buildOnlineDevice(), clientToken, bookId, resArg);
+                if (!r.ok) {
+                    Log.w("LBReader", "sync failed silent=" + silent
+                            + " unreachable=" + r.unreachable
+                            + " needsAuth=" + r.needsAuth
+                            + " legadoRunning=" + r.legadoRunning
+                            + " conflict=" + (r.conflict != null)
+                            + " msg=" + r.message);
+                }
+                JSONObject out = buildSyncResultJson(r, silent);
+                final String js = "window.onBoxReaderSyncResult && window.onBoxReaderSyncResult(" + out.toString() + ");";
+                runOnUiThread(() -> {
+                    if (webView != null && !isFinishing() && !isDestroyed()) webView.evaluateJavascript(js, null);
+                });
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private long[] resolveBookReadingTimeDisplay(CachedBookMeta meta) {
+        long localSum = 0L;
+        Map<String, Long> rt = libraryStore.getBookReadingTime(deviceId, bookId);
+        for (Long v : rt.values()) {
+            if (v != null && v > 0) localSum += v;
+        }
+        long pendingSec = libraryStore.getPendingReadingSeconds(deviceId, bookId);
+        if (meta != null && meta.remoteReadingSec > 0L) {
+            return new long[]{ Math.max(meta.remoteReadingSec + pendingSec, localSum), 1L, localSum };
+        }
+        return new long[]{ localSum, 0L, localSum };
     }
 
     private final class ReaderBridge {
@@ -448,12 +753,23 @@ public final class ReaderActivity extends Activity {
                 res.put("author", bookMeta.author);
                 res.put("format", bookMeta.format);
                 res.put("online", launchedOnline && buildOnlineDevice() != null);
+                libraryStore.touchBookOpened(deviceId, bookId);
 
+                long[] weights = LocalBookEngine.computeChapterWeights(bookFile, bookMeta.format, bookMeta.chapters);
                 JSONArray chArr = new JSONArray();
-                for (ChapterEntry ch : bookMeta.chapters) chArr.put(ch.toJson());
+                for (int i = 0; i < bookMeta.chapters.size(); i++) {
+                    JSONObject chObj = bookMeta.chapters.get(i).toJson();
+                    if (i < weights.length && weights[i] > 0 && chObj.optLong("length", 0) <= 0) {
+                        chObj.put("length", weights[i]);
+                    }
+                    chArr.put(chObj);
+                }
                 res.put("chapters", chArr);
 
                 res.put("progress", (bookMeta.localProgress != null ? bookMeta.localProgress : bookMeta.baseProgress).toJson());
+                res.put("remoteProgress", (bookMeta.remoteProgress != null ? bookMeta.remoteProgress : bookMeta.baseProgress).toJson());
+                res.put("hasUnsynced", bookMeta.progressDirty || bookMeta.annotationsDirty
+                        || libraryStore.getPendingReadingSeconds(deviceId, bookId) > 0L);
 
                 JSONArray annArr = new JSONArray();
                 for (ReaderAnnotation a : libraryStore.getAnnotations(deviceId, bookId)) {
@@ -461,21 +777,24 @@ public final class ReaderActivity extends Activity {
                 }
                 res.put("annotations", annArr);
                 res.put("settings", currentSettings.toJson());
+                res.put("systemDark", isSystemDark());
 
                 JSONArray fontArr = new JSONArray();
                 for (CachedFont f : libraryStore.listCachedFonts()) fontArr.put(f.toJson());
                 res.put("fonts", fontArr);
 
-                long totalSec = 0L;
-                Map<String, Long> rt = libraryStore.getBookReadingTime(deviceId, bookId);
-                for (Long v : rt.values()) {
-                    if (v != null && v > 0) totalSec += v;
-                }
-                res.put("bookReadingSec", totalSec);
+                long[] rtInfo = resolveBookReadingTimeDisplay(bookMeta);
+                res.put("bookReadingSec", rtInfo[0]);
+                res.put("readingSecIsTotal", rtInfo[1] == 1L);
+                res.put("phoneReadingSec", rtInfo[2]);
                 res.put("safeTopDp", toDp(insetTopPx));
                 res.put("safeBottomDp", toDp(insetBottomPx));
                 res.put("brightness", getBrightness());
                 res.put("deviceStatus", readDeviceStatusJson());
+                AiConfig aiCfg = libraryStore.getAiConfig();
+                res.put("aiConfigured", aiCfg.isConfigured());
+                res.put("aiProvider", aiCfg.provider);
+                res.put("aiModel", aiCfg.model);
                 return res.toString();
             } catch (Exception e) {
                 return "{\"ok\":false,\"error\":\"初始化失败\"}";
@@ -597,51 +916,14 @@ public final class ReaderActivity extends Activity {
 
         @JavascriptInterface
         public void syncNow(final String resolution) {
-            if (bgExecutor == null || bgExecutor.isShutdown()) return;
-            try {
-                bgExecutor.submit(() -> {
-                    String resArg = (resolution != null && !resolution.trim().isEmpty()) ? resolution.trim() : null;
-                    SyncResult r = syncManager.syncBookWithKindle(buildOnlineDevice(), clientToken, bookId, resArg);
-                    JSONObject out = new JSONObject();
-                    try {
-                        out.put("ok", r.ok);
-                        out.put("legadoRunning", r.legadoRunning);
-                        out.put("needsAuth", r.needsAuth);
-                        out.put("message", r.message);
-                        out.put("readingTimeDeltaSec", r.readingTimeDeltaSec);
-                        if (r.conflict != null) {
-                            SyncConflict c = r.conflict;
-                            JSONObject co = new JSONObject();
-                            co.put("bookName", c.bookName);
-                            co.put("localChapterTitle", c.localChapterTitle);
-                            co.put("remoteChapterTitle", c.remoteChapterTitle);
-                            co.put("localPct", c.localPct);
-                            co.put("remotePct", c.remotePct);
-                            co.put("localProgress", c.localProgress.toJson());
-                            co.put("remoteProgress", c.remoteProgress.toJson());
-                            out.put("conflict", co);
-                        }
-                        if (r.ok) {
-                            CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
-                            if (fresh != null) {
-                                bookMeta = fresh;
-                                out.put("progress", fresh.localProgress.toJson());
-                            }
-                            JSONArray annArr = new JSONArray();
-                            for (ReaderAnnotation a : libraryStore.getAnnotations(deviceId, bookId)) {
-                                if (!a.deleted) annArr.put(a.toJson());
-                            }
-                            out.put("annotations", annArr);
-                        }
-                    } catch (Exception ignored) {
-                    }
-                    final String js = "window.onBoxReaderSyncResult && window.onBoxReaderSyncResult(" + out.toString() + ");";
-                    runOnUiThread(() -> {
-                        if (webView != null && !isFinishing() && !isDestroyed()) webView.evaluateJavascript(js, null);
-                    });
-                });
-            } catch (Throwable ignored) {
-            }
+            dispatchSync(resolution, false);
+        }
+
+        @JavascriptInterface
+        public void syncOnOpen() {
+            if (!launchedOnline || buildOnlineDevice() == null) return;
+            lastAutoSyncMs = SystemClock.uptimeMillis();
+            dispatchSync(null, true);
         }
 
         @JavascriptInterface
@@ -711,6 +993,91 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setEditableFocused(final boolean focused) {
+            ReaderWebView v = webView;
+            if (v != null) {
+                v.setEditableInputFocused(focused);
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isTouchDown() {
+            ReaderWebView v = webView;
+            return v != null && v.isTouchDown();
+        }
+
+        @JavascriptInterface
+        public void setSelectionActive(final boolean active) {
+            ReaderWebView v = webView;
+            if (v != null) {
+                v.setSelectionActive(active);
+            }
+        }
+
+        @JavascriptInterface
+        public void beginNativeCurl(
+                final int seq, final int dir,
+                final float startXRatio, final float startYRatio,
+                final float curXRatio, final float curYRatio,
+                final boolean interactive, final String theme,
+                final float contentTopRatio, final float contentBottomRatio) {
+            runOnUiThread(() -> {
+                if (curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
+                    curlOverlay.beginCurl(
+                            seq, dir, webView,
+                            startXRatio, startYRatio, curXRatio, curYRatio,
+                            interactive, theme,
+                            webView.isTouchDown(), webView.getLastTouchX(), webView.getLastTouchY(), webView.getLastVelocityX(),
+                            contentTopRatio, contentBottomRatio);
+                    webView.evaluateJavascript(
+                            "window.__rbOnCurlCurCaptured && window.__rbOnCurlCurCaptured(" + seq + ");",
+                            null);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void onNativeCurlTargetReady(final int seq) {
+            runOnUiThread(() -> {
+                final ReaderWebView wv = webView;
+                final PageCurlOverlayView overlay = curlOverlay;
+                if (overlay == null || wv == null || isFinishing() || isDestroyed()) return;
+                // Wait for Chromium to actually commit the new page frame before capturing nextBitmap.
+                wv.invalidate();
+                final AtomicBoolean fired = new AtomicBoolean(false);
+                final Runnable fallback = () -> {
+                    if (fired.compareAndSet(false, true) && curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
+                        curlOverlay.onTargetReady(seq, webView);
+                    }
+                };
+                wv.postDelayed(fallback, 180L);
+                try {
+                    wv.postVisualStateCallback(seq, new WebView.VisualStateCallback() {
+                        @Override
+                        public void onComplete(long requestId) {
+                            wv.removeCallbacks(fallback);
+                            if (fired.compareAndSet(false, true) && curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
+                                curlOverlay.onTargetReady(seq, webView);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {
+                    wv.removeCallbacks(fallback);
+                    fallback.run();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void hideNativeCurl(final int seq) {
+            runOnUiThread(() -> {
+                if (curlOverlay != null) {
+                    curlOverlay.hideNow(seq);
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void hapticTick() {
             runOnUiThread(() -> {
                 try {
@@ -727,10 +1094,178 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void searchBook(final String query) {
+            if (bgExecutor == null || bgExecutor.isShutdown()) return;
+            final String q = query != null ? query.trim() : "";
+            try {
+                bgExecutor.submit(() -> {
+                    JSONArray arr = new JSONArray();
+                    if (!q.isEmpty()) {
+                        List<LocalBookEngine.SearchMatch> hits = LocalBookEngine.searchBook(bookMeta, bookFile, q, 60);
+                        for (LocalBookEngine.SearchMatch m : hits) {
+                            try {
+                                JSONObject o = new JSONObject();
+                                o.put("chapterIndex", m.chapterIndex);
+                                o.put("chapterTitle", m.chapterTitle);
+                                o.put("offset", m.offset);
+                                o.put("snippet", m.snippet);
+                                o.put("query", m.query);
+                                arr.put(o);
+                            } catch (Exception ignored) {
+                            }
+                        }
+                    }
+                    final String js = "window.onBoxReaderSearchResults && window.onBoxReaderSearchResults("
+                            + JSONObject.quote(q) + "," + arr.toString() + ");";
+                    runOnUiThread(() -> {
+                        if (webView != null && !isFinishing() && !isDestroyed()) {
+                            webView.evaluateJavascript(js, null);
+                        }
+                    });
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String segmentBionicBatch(final String joinedTexts) {
+            long t0 = SystemClock.uptimeMillis();
+            String out = ReaderBionicHelper.segmentBatch(joinedTexts);
+            long ms = SystemClock.uptimeMillis() - t0;
+            Log.i("LBReader", "bionic segmentBatch len=" + (joinedTexts != null ? joinedTexts.length() : 0)
+                    + " ms=" + ms + " sample=" + ReaderBionicHelper.extractSample(joinedTexts, out, 10));
+            return out;
+        }
+
+        @JavascriptInterface
+        public void lookupWord(final int reqId, final String word) {
+            if (netExecutor == null || netExecutor.isShutdown()) return;
+            final String q = word != null ? word : "";
+            try {
+                netExecutor.submit(() -> {
+                    JSONObject result = ReaderLookupClient.lookup(q);
+                    final String js = "window.onBoxReaderLookupResult && window.onBoxReaderLookupResult("
+                            + reqId + "," + result.toString() + ");";
+                    runOnUiThread(() -> {
+                        if (webView != null && !isFinishing() && !isDestroyed()) {
+                            webView.evaluateJavascript(js, null);
+                        }
+                    });
+                });
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public String getAiConfig() {
+            try {
+                return libraryStore.getAiConfig().toJson().toString();
+            } catch (Throwable ignored) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean saveAiConfig(final String json) {
+            try {
+                if (json == null || json.trim().isEmpty()) return false;
+                JSONObject obj = new JSONObject(json);
+                AiConfig cfg = new AiConfig(
+                        obj.optString("provider", "custom"),
+                        obj.optString("baseUrl", ""),
+                        obj.optString("apiKey", ""),
+                        obj.optString("model", "")
+                );
+                libraryStore.saveAiConfig(cfg);
+                return cfg.isConfigured();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void cancelAi() {
+            ReaderAiClient.ActiveStream cur = activeAiStream;
+            activeAiStream = null;
+            if (cur != null) cur.cancel();
+        }
+
+        @JavascriptInterface
+        public void askAi(final int reqId, final String messagesJson) {
+            cancelAi();
+            if (netExecutor == null || netExecutor.isShutdown()) return;
+            final AiConfig cfg = libraryStore.getAiConfig();
+            final JSONArray messages;
+            try {
+                messages = new JSONArray(messagesJson != null ? messagesJson : "[]");
+            } catch (Throwable e) {
+                final String errJs = "window.onBoxReaderAiError && window.onBoxReaderAiError("
+                        + reqId + "," + JSONObject.quote("提问参数无效") + ");";
+                runOnUiThread(() -> {
+                    if (webView != null && !isFinishing() && !isDestroyed()) {
+                        webView.evaluateJavascript(errJs, null);
+                    }
+                });
+                return;
+            }
+            final ReaderAiClient.ActiveStream handle = new ReaderAiClient.ActiveStream();
+            activeAiStream = handle;
+            try {
+                netExecutor.submit(() -> ReaderAiClient.streamChat(cfg, messages, handle, new ReaderAiClient.StreamCallback() {
+                    @Override
+                    public void onDelta(String chunk) {
+                        if (handle.cancelled.get() || activeAiStream != handle) return;
+                        final String js = "window.onBoxReaderAiDelta && window.onBoxReaderAiDelta("
+                                + reqId + "," + JSONObject.quote(chunk) + ");";
+                        runOnUiThread(() -> {
+                            if (webView != null && !isFinishing() && !isDestroyed() && activeAiStream == handle) {
+                                webView.evaluateJavascript(js, null);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onDone() {
+                        if (activeAiStream == handle) activeAiStream = null;
+                        final String js = "window.onBoxReaderAiDone && window.onBoxReaderAiDone(" + reqId + ");";
+                        runOnUiThread(() -> {
+                            if (webView != null && !isFinishing() && !isDestroyed()) {
+                                webView.evaluateJavascript(js, null);
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onError(String message) {
+                        if (activeAiStream == handle) activeAiStream = null;
+                        final String js = "window.onBoxReaderAiError && window.onBoxReaderAiError("
+                                + reqId + "," + JSONObject.quote(message != null ? message : "请求失败") + ");";
+                        runOnUiThread(() -> {
+                            if (webView != null && !isFinishing() && !isDestroyed()) {
+                                webView.evaluateJavascript(js, null);
+                            }
+                        });
+                    }
+                }));
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @JavascriptInterface
         public void closeReader() {
+            closeReaderWithOptions(false);
+        }
+
+        @JavascriptInterface
+        public void closeReaderWithOptions(final boolean skipSync) {
+            skipExitSync = skipSync;
+            closingFromReader = true;
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) {
-                    setResult(RESULT_OK);
+                    Intent res = new Intent();
+                    res.putExtra(EXTRA_RESULT_BOOK_ID, bookId != null ? bookId : "");
+                    res.putExtra(EXTRA_SKIP_EXIT_SYNC, skipSync);
+                    setResult(RESULT_OK, res);
                     finish();
                 }
             });
@@ -741,6 +1276,7 @@ public final class ReaderActivity extends Activity {
         JSONObject obj = new JSONObject();
         int batteryPct = -1;
         boolean charging = false;
+        boolean powerSave = false;
         boolean wifi = false;
         boolean connected = false;
         try {
@@ -771,8 +1307,14 @@ public final class ReaderActivity extends Activity {
         } catch (Throwable ignored) {
         }
         try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            powerSave = pm != null && pm.isPowerSaveMode();
+        } catch (Throwable ignored) {
+        }
+        try {
             obj.put("batteryPct", batteryPct);
             obj.put("charging", charging);
+            obj.put("powerSave", powerSave);
             obj.put("wifi", wifi);
             obj.put("connected", connected);
         } catch (Exception ignored) {
@@ -790,38 +1332,216 @@ public final class ReaderActivity extends Activity {
         return arr.toString();
     }
 
+    public static boolean isEditableActionItem(int itemId, char alphaShortcut, CharSequence title,
+                                               String pasteLabel, String cutLabel, String pastePlainLabel) {
+        if (itemId == android.R.id.paste
+                || itemId == android.R.id.cut
+                || itemId == android.R.id.pasteAsPlainText
+                || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && itemId == android.R.id.autofill)) {
+            return true;
+        }
+        char lower = Character.toLowerCase(alphaShortcut);
+        if (lower == 'v' || lower == 'x') {
+            return true;
+        }
+        if (title != null) {
+            String t = title.toString().trim();
+            if (!t.isEmpty()) {
+                if (pasteLabel != null && !pasteLabel.isEmpty() && t.equalsIgnoreCase(pasteLabel)) return true;
+                if (cutLabel != null && !cutLabel.isEmpty() && t.equalsIgnoreCase(cutLabel)) return true;
+                if (pastePlainLabel != null && !pastePlainLabel.isEmpty() && t.equalsIgnoreCase(pastePlainLabel)) return true;
+            }
+        }
+        return false;
+    }
+
     private static final class ReaderWebView extends WebView {
+        private volatile boolean editableInputFocused = false;
+        private volatile boolean touchDown = false;
+        private volatile boolean selectionActive = false;
+        private volatile float lastTouchX = Float.NaN;
+        private volatile float lastTouchY = Float.NaN;
+        private volatile float lastVelocityX = 0f;
+        private boolean cancelledWebViewForCurl = false;
+        private VelocityTracker touchVelTracker;
+        private volatile PageCurlOverlayView curlOverlay;
+
         ReaderWebView(Context context) {
             super(context);
         }
 
+        void setCurlOverlay(PageCurlOverlayView overlay) {
+            this.curlOverlay = overlay;
+        }
+
+        void setEditableInputFocused(boolean focused) {
+            this.editableInputFocused = focused;
+        }
+
+        boolean isTouchDown() {
+            return touchDown;
+        }
+
+        float getLastTouchX() {
+            return lastTouchX;
+        }
+
+        float getLastTouchY() {
+            return lastTouchY;
+        }
+
+        float getLastVelocityX() {
+            return lastVelocityX;
+        }
+
+        void setSelectionActive(boolean active) {
+            this.selectionActive = active;
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            if (touchVelTracker != null) {
+                touchVelTracker.recycle();
+                touchVelTracker = null;
+            }
+            super.onDetachedFromWindow();
+        }
+
+        @Override
+        public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (ev != null) {
+                int action = ev.getActionMasked();
+                lastTouchX = ev.getX();
+                lastTouchY = ev.getY();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    cancelledWebViewForCurl = false;
+                    lastVelocityX = 0f;
+                    if (touchVelTracker == null) {
+                        touchVelTracker = VelocityTracker.obtain();
+                    } else {
+                        touchVelTracker.clear();
+                    }
+                    touchVelTracker.addMovement(ev);
+                    // Rapid tap during an auto-turn finishes the previous page immediately so no tap is dropped.
+                    PageCurlOverlayView c = this.curlOverlay;
+                    if (c != null && c.isAnimating()) {
+                        c.forceCompleteAnimation();
+                    }
+                } else if (touchVelTracker != null) {
+                    touchVelTracker.addMovement(ev);
+                    if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        touchVelTracker.computeCurrentVelocity(1000);
+                        lastVelocityX = touchVelTracker.getXVelocity();
+                    }
+                }
+            }
+
+            PageCurlOverlayView curl = this.curlOverlay;
+            if (ev != null && curl != null) {
+                int action = ev.getActionMasked();
+                if (curl.isInteractiveDragActive()) {
+                    if (!cancelledWebViewForCurl) {
+                        cancelledWebViewForCurl = true;
+                        MotionEvent cancelEv = MotionEvent.obtain(ev);
+                        cancelEv.setAction(MotionEvent.ACTION_CANCEL);
+                        try {
+                            super.dispatchTouchEvent(cancelEv);
+                        } finally {
+                            cancelEv.recycle();
+                        }
+                    }
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        touchDown = false;
+                        cancelledWebViewForCurl = false;
+                    }
+                    curl.onExternalTouchEvent(ev);
+                    return true;
+                }
+                if (curl.isHoldOriginal()) {
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        touchDown = false;
+                        cancelledWebViewForCurl = false;
+                    }
+                    return true;
+                }
+            }
+            if (ev != null) {
+                int action = ev.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                    touchDown = true;
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    boolean wasDown = touchDown;
+                    touchDown = false;
+                    cancelledWebViewForCurl = false;
+                    if (wasDown && selectionActive) {
+                        post(() -> {
+                            try {
+                                evaluateJavascript("window.__rbOnTouchEnd && window.__rbOnTouchEnd();", null);
+                            } catch (Throwable ignored) {
+                            }
+                        });
+                    }
+                }
+            }
+            return super.dispatchTouchEvent(ev);
+        }
+
+        @Override
+        public void onWindowFocusChanged(boolean hasWindowFocus) {
+            super.onWindowFocusChanged(hasWindowFocus);
+            if (!hasWindowFocus) {
+                touchDown = false;
+            }
+        }
+
         @Override
         public ActionMode startActionMode(ActionMode.Callback callback) {
-            return super.startActionMode(wrapEmptyActionMode(callback));
+            if (editableInputFocused) {
+                return super.startActionMode(callback);
+            }
+            return super.startActionMode(wrapConditionalActionMode(callback));
         }
 
         @Override
         public ActionMode startActionMode(ActionMode.Callback callback, int type) {
-            return super.startActionMode(wrapEmptyActionMode(callback), type);
+            if (editableInputFocused) {
+                return super.startActionMode(callback, type);
+            }
+            return super.startActionMode(wrapConditionalActionMode(callback), type);
         }
 
-        private static ActionMode.Callback wrapEmptyActionMode(final ActionMode.Callback orig) {
+        private ActionMode.Callback wrapConditionalActionMode(final ActionMode.Callback orig) {
             return new ActionMode.Callback2() {
+                private boolean allowNative = false;
+
                 @Override
                 public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                    if (orig != null) orig.onCreateActionMode(mode, menu);
+                    boolean created = orig == null || orig.onCreateActionMode(mode, menu);
+                    allowNative = editableInputFocused || hasEditableMenuAction(getContext(), menu);
+                    if (allowNative) {
+                        return created;
+                    }
                     if (menu != null) menu.clear();
                     return true;
                 }
 
                 @Override
                 public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                    if (!allowNative && (editableInputFocused || hasEditableMenuAction(getContext(), menu))) {
+                        allowNative = true;
+                    }
+                    if (allowNative) {
+                        return orig != null && orig.onPrepareActionMode(mode, menu);
+                    }
                     if (menu != null) menu.clear();
                     return false;
                 }
 
                 @Override
                 public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                    if (allowNative && orig != null) {
+                        return orig.onActionItemClicked(mode, item);
+                    }
                     return false;
                 }
 
@@ -832,9 +1552,41 @@ public final class ReaderActivity extends Activity {
 
                 @Override
                 public void onGetContentRect(ActionMode mode, View view, Rect outRect) {
+                    if (allowNative) {
+                        if (orig instanceof ActionMode.Callback2) {
+                            ((ActionMode.Callback2) orig).onGetContentRect(mode, view, outRect);
+                        } else {
+                            super.onGetContentRect(mode, view, outRect);
+                        }
+                        return;
+                    }
                     if (outRect != null) outRect.set(0, 0, 0, 0);
                 }
             };
+        }
+
+        private static boolean hasEditableMenuAction(Context context, Menu menu) {
+            if (menu == null) return false;
+            String pasteLabel = "";
+            String cutLabel = "";
+            String pastePlainLabel = "";
+            if (context != null) {
+                try { pasteLabel = context.getString(android.R.string.paste); } catch (Throwable ignored) {}
+                try { cutLabel = context.getString(android.R.string.cut); } catch (Throwable ignored) {}
+                try {
+                    int id = context.getResources().getIdentifier("paste_as_plain_text", "string", "android");
+                    if (id != 0) pastePlainLabel = context.getString(id);
+                } catch (Throwable ignored) {}
+            }
+            for (int i = 0; i < menu.size(); i++) {
+                MenuItem item = menu.getItem(i);
+                if (item == null) continue;
+                if (isEditableActionItem(item.getItemId(), item.getAlphabeticShortcut(), item.getTitle(),
+                        pasteLabel, cutLabel, pastePlainLabel)) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

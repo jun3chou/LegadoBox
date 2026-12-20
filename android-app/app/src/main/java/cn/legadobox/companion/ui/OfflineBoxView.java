@@ -9,7 +9,10 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import cn.legadobox.companion.model.DeviceModels.BoundDevice;
+import cn.legadobox.companion.reader.LocalBookEngine;
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -23,9 +26,21 @@ public final class OfflineBoxView extends WebView {
         void open(String bookId);
     }
 
+    public interface CoverResolver {
+        File resolve(String bookId);
+    }
+
+    public interface CacheActionHandler {
+        void deleteBook(String bookId);
+        void deleteFont(String fontName);
+    }
+
     private final String origin;
     private final Runnable leave;
     private final BookOpener openBook;
+    private final Runnable reconnect;
+    private final CoverResolver coverResolver;
+    private final CacheActionHandler cacheActions;
 
     static String originFor(BoundDevice device) {
         String ip = device.lastIp;
@@ -60,15 +75,28 @@ public final class OfflineBoxView extends WebView {
 
     @SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready) {
-        this(context, saved, leave, ready, null, null);
+        this(context, saved, leave, ready, null, null, null);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook) {
+        this(context, saved, leave, ready, offlineLibraryJson, openBook, null);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook, Runnable reconnect) {
+        this(context, saved, leave, ready, offlineLibraryJson, openBook, reconnect, null, null);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook, Runnable reconnect, CoverResolver coverResolver, CacheActionHandler cacheActions) {
         super(context);
         origin = originFor(saved);
         this.leave = leave;
         this.openBook = openBook;
+        this.reconnect = reconnect;
+        this.coverResolver = coverResolver;
+        this.cacheActions = cacheActions;
         final AssetManager assets = context.getAssets();
         final String libLiteral = (offlineLibraryJson != null && !offlineLibraryJson.trim().isEmpty())
                 ? offlineLibraryJson.trim()
@@ -91,10 +119,25 @@ public final class OfflineBoxView extends WebView {
                             Map<String, String> headers = new HashMap<>();
                             headers.put("Cache-Control", "no-store");
                             headers.put("Content-Security-Policy", "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-                                    + "style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src 'self'; "
+                                    + "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; "
                                     + "form-action 'none'; base-uri 'none'");
                             return new WebResourceResponse("text/html", "UTF-8", 200, "OK", headers,
                                     assets.open("offline/index.html"));
+                        }
+                        if ("/api/shelf/cover".equals(path) && OfflineBoxView.this.coverResolver != null) {
+                            String fileParam = url.getQueryParameter("file");
+                            if (fileParam != null && fileParam.startsWith("offline:")) {
+                                String bookId = fileParam.substring("offline:".length()).trim();
+                                File cover = !bookId.isEmpty() ? OfflineBoxView.this.coverResolver.resolve(bookId) : null;
+                                if (cover != null && cover.isFile()) {
+                                    Map<String, String> headers = new HashMap<>();
+                                    headers.put("Cache-Control", "no-store");
+                                    return new WebResourceResponse(
+                                            LocalBookEngine.guessMimeType(cover.getName()),
+                                            null, 200, "OK", headers, new FileInputStream(cover));
+                                }
+                            }
+                            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, null);
                         }
                         if ("/assets/offline-device.js".equals(path)) {
                             Map<String, String> headers = new HashMap<>();
@@ -123,11 +166,27 @@ public final class OfflineBoxView extends WebView {
                     String urlStr = u != null ? u.toString() : "";
                     if ("box:devices".equals(urlStr)) {
                         leave.run();
+                    } else if ("box:reconnect".equals(urlStr) || "box://reconnect".equals(urlStr)) {
+                        if (OfflineBoxView.this.reconnect != null) {
+                            OfflineBoxView.this.reconnect.run();
+                        }
                     } else if ((urlStr.startsWith("box:read?") || urlStr.startsWith("box://read?"))
                             && OfflineBoxView.this.openBook != null) {
                         String bookId = parseReadBookId(u);
                         if (!bookId.isEmpty()) {
                             OfflineBoxView.this.openBook.open(bookId);
+                        }
+                    } else if ((urlStr.startsWith("box:delete-cache?") || urlStr.startsWith("box://delete-cache?"))
+                            && OfflineBoxView.this.cacheActions != null) {
+                        String bookId = parseQueryParam(u, "id");
+                        if (!bookId.isEmpty()) {
+                            OfflineBoxView.this.cacheActions.deleteBook(bookId);
+                        }
+                    } else if ((urlStr.startsWith("box:delete-font?") || urlStr.startsWith("box://delete-font?"))
+                            && OfflineBoxView.this.cacheActions != null) {
+                        String fontName = parseQueryParam(u, "name");
+                        if (!fontName.isEmpty()) {
+                            OfflineBoxView.this.cacheActions.deleteFont(fontName);
                         }
                     }
                 }
@@ -146,22 +205,25 @@ public final class OfflineBoxView extends WebView {
     }
 
     static String parseReadBookId(Uri uri) {
-        if (uri == null) return "";
+        return parseQueryParam(uri, "id");
+    }
+
+    static String parseQueryParam(Uri uri, String key) {
+        if (uri == null || key == null || key.isEmpty()) return "";
         try {
             String raw = uri.toString();
-            if (raw.startsWith("box://read?") && uri.isHierarchical()) {
-                String id = uri.getQueryParameter("id");
-                return id != null ? id.trim() : "";
+            if (raw.startsWith("box://") && uri.isHierarchical()) {
+                String v = uri.getQueryParameter(key);
+                return v != null ? v.trim() : "";
             }
-            if (raw.startsWith("box:read?") || raw.startsWith("box://read?")) {
-                int q = raw.indexOf('?');
-                if (q >= 0 && q + 1 < raw.length()) {
-                    String query = raw.substring(q + 1);
-                    for (String pair : query.split("&")) {
-                        if (pair.startsWith("id=")) {
-                            String decoded = Uri.decode(pair.substring(3));
-                            return decoded != null ? decoded.trim() : "";
-                        }
+            String prefix = key + "=";
+            int q = raw.indexOf('?');
+            if (q >= 0 && q + 1 < raw.length()) {
+                String query = raw.substring(q + 1);
+                for (String pair : query.split("&")) {
+                    if (pair.startsWith(prefix)) {
+                        String decoded = Uri.decode(pair.substring(prefix.length()));
+                        return decoded != null ? decoded.trim() : "";
                     }
                 }
             }
