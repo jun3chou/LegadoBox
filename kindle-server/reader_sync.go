@@ -223,29 +223,46 @@ func annotationStableID(kind, chapter string, start, end int64, quote string) st
 }
 
 func readReaderAnnotations(root, safeID string) []ReaderAnnotationItem {
+	items, _ := readReaderAnnotationsChecked(root, safeID)
+	return items
+}
+
+func readReaderAnnotationsChecked(root, safeID string) ([]ReaderAnnotationItem, error) {
 	if safeID == "" {
-		return []ReaderAnnotationItem{}
+		return []ReaderAnnotationItem{}, nil
 	}
 	b, err := readBookAnnotationsFile(root, safeID)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	if err != nil {
-		return []ReaderAnnotationItem{}
+		return []ReaderAnnotationItem{}, nil
 	}
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
 	if len(trimmed) == 0 {
-		return []ReaderAnnotationItem{}
+		return nil, errors.New("空笔记文件")
 	}
 	var rawList []map[string]any
 	if trimmed[0] == '[' {
-		_ = json.Unmarshal(trimmed, &rawList)
+		if err := json.Unmarshal(trimmed, &rawList); err != nil {
+			return nil, err
+		}
 	} else {
 		var obj map[string]any
-		if json.Unmarshal(trimmed, &obj) == nil && obj != nil {
-			if arr, ok := obj["items"].([]any); ok {
-				for _, it := range arr {
-					if m, ok := it.(map[string]any); ok {
-						rawList = append(rawList, m)
-					}
+		if json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+			return nil, errors.New("笔记格式异常")
+		}
+		if items, exists := obj["items"]; exists {
+			arr, ok := items.([]any)
+			if !ok {
+				return nil, errors.New("笔记列表格式异常")
+			}
+			for _, it := range arr {
+				m, ok := it.(map[string]any)
+				if !ok {
+					return nil, errors.New("笔记条目格式异常")
 				}
+				rawList = append(rawList, m)
 			}
 		}
 	}
@@ -271,11 +288,14 @@ func readReaderAnnotations(root, safeID string) []ReaderAnnotationItem {
 				End:     end,
 			})
 		}
-		return out
+		return out, nil
 	}
 
 	out := make([]ReaderAnnotationItem, 0, len(rawList))
 	for _, m := range rawList {
+		if m == nil {
+			return nil, errors.New("笔记条目格式异常")
+		}
 		raw := rawAnnotationEntry{}
 		if v, ok := m["kind"].(string); ok {
 			raw.Kind = v
@@ -330,7 +350,7 @@ func readReaderAnnotations(root, safeID string) []ReaderAnnotationItem {
 			UpdatedAt: upd,
 		})
 	}
-	return out
+	return out, nil
 }
 
 func formatFileETag(st os.FileInfo) string {
@@ -356,11 +376,26 @@ func (a *App) readBookTotalReadingSec(bookID string) int64 {
 	if bookID == "" {
 		return 0
 	}
-	stats, _, _ := a.getMergedReadingStats(time.Now())
-	for _, bs := range stats.Books {
-		if bs.ID == bookID && bs.TotalSec > 0 {
-			return bs.TotalSec
+	// Follow the same source selection as getMergedReadingStats without
+	// formatting, reparsing and ranking the entire library for one book.
+	now := time.Now()
+	a.readingMu.Lock()
+	ledger, _, _ := a.ingestLocalReadingTimeLocked(now)
+	a.readingMu.Unlock()
+	var doc RawReadingV2
+	var ok bool
+	if hasLegadoNativeReadingStatsSync(a.root) {
+		doc, _, ok = a.buildCombinedDiskWithExternalLedger(now, ledger)
+	}
+	if !ok {
+		if len(ledger.Devices) <= 1 && !ledger.PendingFlush && !ledgerHasBookYearly(ledger) {
+			doc, _, _ = readCombinedDiskReadingV2(a.root, now)
+		} else {
+			doc = a.buildMergedReadingV2(ledger)
 		}
+	}
+	if b := doc.Books[bookID]; b != nil && b.TotalSec > 0 {
+		return b.TotalSec
 	}
 	return 0
 }
@@ -391,17 +426,25 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	safeID := sanitizeUploadFilename(book.ID)
 	a.refreshPhoneReadingDeviceName(r.Header.Get("X-LegadoBox-Client-Key"), resolveReaderClientName("", r.Header.Get("X-LegadoBox-Client-Name")))
-	sanitizeLegacyAnnotationsFileIfNeeded(a.root, safeID, book.BookURL)
+	if a.opMu.TryLock() {
+		sanitizeLegacyAnnotationsFileIfNeeded(a.root, safeID, book.BookURL)
+		a.opMu.Unlock()
+	}
+	annotations, err := readReaderAnnotationsChecked(a.root, safeID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "笔记读取失败，已保留原文件")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":            true,
-		"book":          book,
-		"format":        format,
-		"fileName":      filepath.Base(filePath),
-		"fileSize":      st.Size(),
-		"fileEtag":      formatFileETag(st),
-		"chapters":      readLocalReaderChapters(bDir),
-		"progress":      readReaderProgressState(a.root, book.ID, book.BookURL),
-		"annotations":         readReaderAnnotations(a.root, safeID),
+		"ok":                  true,
+		"book":                book,
+		"format":              format,
+		"fileName":            filepath.Base(filePath),
+		"fileSize":            st.Size(),
+		"fileEtag":            formatFileETag(st),
+		"chapters":            readLocalReaderChapters(bDir),
+		"progress":            readReaderProgressState(a.root, book.ID, book.BookURL),
+		"annotations":         annotations,
 		"fonts":               listAllFonts(a.root),
 		"legadoRunning":       isLegadoRunningFn(),
 		"bookTotalReadingSec": a.readBookTotalReadingSec(book.ID),
@@ -486,7 +529,16 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
 		return
 	}
-	defer a.opMu.Unlock()
+	// Keep the local commit serialized. External WebDAV can take seconds.
+	var mirror func()
+	defer func() {
+		a.opMu.Unlock()
+		if mirror != nil {
+			a.readerMirrorMu.Lock()
+			defer a.readerMirrorMu.Unlock()
+			mirror()
+		}
+	}()
 
 	legadoRunning := isLegadoRunningFn()
 	clientName := resolveReaderClientName(req.ClientName, r.Header.Get("X-LegadoBox-Client-Name"))
@@ -530,20 +582,25 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 
 	var deltaSec int64
 	if len(req.ReadingTime) > 0 || strings.TrimSpace(req.ClientID) != "" {
-		d, err := a.applyReaderReadingTimeSync(r.Context(), req.ClientID, clientName, book, req.ReadingTime)
+		d, afterCommit, err := a.applyReaderReadingTimeSync(r.Context(), req.ClientID, clientName, book, req.ReadingTime)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		deltaSec = d
+		deltaSec, mirror = d, afterCommit
 	}
 
 	a.invalidateStatusCache()
+	annotations, err := readReaderAnnotationsChecked(a.root, safeID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "笔记读取失败，已保留原文件")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,
 		"legadoRunning":       legadoRunning,
 		"progress":            readReaderProgressState(a.root, book.ID, book.BookURL),
-		"annotations":         readReaderAnnotations(a.root, safeID),
+		"annotations":         annotations,
 		"readingTimeDeltaSec": deltaSec,
 		"bookTotalReadingSec": a.readBookTotalReadingSec(book.ID),
 	})
@@ -557,7 +614,7 @@ const (
 )
 
 var (
-	readerBodyRE    = regexp.MustCompile(`(?is)<body\b[^>]*>(.*?)</body>`)
+	readerBodyRE     = regexp.MustCompile(`(?is)<body\b[^>]*>(.*?)</body>`)
 	readerSkipTagREs = []*regexp.Regexp{
 		regexp.MustCompile(`(?is)<script\b[^>]*>.*?</script>`),
 		regexp.MustCompile(`(?is)<style\b[^>]*>.*?</style>`),
@@ -565,9 +622,9 @@ var (
 		regexp.MustCompile(`(?is)<rp\b[^>]*>.*?</rp>`),
 		regexp.MustCompile(`(?is)<aside\b[^>]*>.*?</aside>`),
 	}
-	readerBlockRE   = regexp.MustCompile(`(?i)</?(?:p|div|h[1-6]|li|blockquote|pre|tr|td|th|dt|dd|figcaption)\b[^>]*>|<br\b[^>]*/?>|<hr\b[^>]*/?>`)
-	readerAnyTagRE  = regexp.MustCompile(`(?s)<[^>]+>`)
-	readerSpaceRE   = regexp.MustCompile(`[ \t\r]+`)
+	readerBlockRE  = regexp.MustCompile(`(?i)</?(?:p|div|h[1-6]|li|blockquote|pre|tr|td|th|dt|dd|figcaption)\b[^>]*>|<br\b[^>]*/?>|<hr\b[^>]*/?>`)
+	readerAnyTagRE = regexp.MustCompile(`(?s)<[^>]+>`)
+	readerSpaceRE  = regexp.MustCompile(`[ \t\r]+`)
 )
 
 func isReaderTrimSpace(r rune) bool {
@@ -1395,23 +1452,42 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 
 	if b, err := os.ReadFile(targetPath); err == nil {
 		trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
-		if len(trimmed) > 0 && trimmed[0] == '[' {
-			dec := json.NewDecoder(bytes.NewReader(trimmed))
-			dec.UseNumber()
-			_ = dec.Decode(&existingRaw)
-		} else if len(trimmed) > 0 && trimmed[0] == '{' {
-			dec := json.NewDecoder(bytes.NewReader(trimmed))
-			dec.UseNumber()
-			if dec.Decode(&wrapperObj) == nil && wrapperObj != nil {
-				if arr, ok := wrapperObj["items"].([]any); ok {
-					for _, it := range arr {
-						if m, ok := it.(map[string]any); ok {
-							existingRaw = append(existingRaw, m)
-						}
-					}
+		invalid := errors.New("笔记文件格式异常，已保留原文件")
+		if len(trimmed) == 0 {
+			return invalid
+		}
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if trimmed[0] == '[' {
+			if dec.Decode(&existingRaw) != nil {
+				return invalid
+			}
+		} else {
+			if dec.Decode(&wrapperObj) != nil {
+				return invalid
+			}
+			arr, ok := wrapperObj["items"].([]any)
+			if !ok {
+				return invalid
+			}
+			for _, it := range arr {
+				m, ok := it.(map[string]any)
+				if !ok {
+					return invalid
 				}
+				existingRaw = append(existingRaw, m)
 			}
 		}
+		if dec.Decode(new(any)) != io.EOF {
+			return invalid
+		}
+		for _, item := range existingRaw {
+			if item == nil {
+				return invalid
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 
 	merged := make([]map[string]any, 0, len(existingRaw)+len(incoming))
@@ -2151,7 +2227,59 @@ func syncPhoneReadingStatsExternalWebDav(ctx context.Context, ext *SavedWebDavSn
 	}
 }
 
-func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientName string, book ShelfBook, reported map[string]int64) (int64, error) {
+type readerTimeLedger map[string]map[string]map[string]int64
+
+// Only a single reader commit can run under opMu. The marker records the
+// high-water marks for one book, not another copy of the entire time ledger.
+type readerTimeCommit struct {
+	Client, Book  string
+	Days          map[string]int64
+	Before, After [sha256.Size]byte
+}
+
+func saveReaderTimeLedger(path string, ledger readerTimeLedger) error {
+	data, err := json.Marshal(ledger)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic0600(path, data)
+}
+
+func recoverReaderTimeCommit(ledgerPath, peersPath string, ledger readerTimeLedger) error {
+	pending := ledgerPath + ".pending"
+	data, err := os.ReadFile(pending)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var c readerTimeCommit
+	if json.Unmarshal(data, &c) != nil || c.Client == "" || c.Book == "" || len(c.Days) == 0 {
+		return errors.New("阅读时长恢复记录损坏，已保留原文件")
+	}
+	raw, err := os.ReadFile(peersPath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	switch sha256.Sum256(raw) {
+	case c.After:
+		if ledger[c.Client] == nil {
+			ledger[c.Client] = make(map[string]map[string]int64)
+		}
+		ledger[c.Client][c.Book] = c.Days
+		if err := saveReaderTimeLedger(ledgerPath, ledger); err != nil {
+			return err
+		}
+	case c.Before:
+		// Nothing committed; calculate the delta again from the caller's report.
+	default:
+		return errors.New("阅读时长文件在恢复前发生变化，已保留原文件")
+	}
+	return os.Remove(pending)
+}
+
+func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientName string, book ShelfBook, reported map[string]int64) (int64, func(), error) {
 	cid := sanitizeUploadFilename(strings.TrimSpace(clientID))
 	if cid == "" {
 		cid = "android-reader"
@@ -2159,12 +2287,21 @@ func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientNa
 
 	ledgerDir := filepath.Join(a.root, "legado-box")
 	if err := os.MkdirAll(ledgerDir, 0o755); err != nil {
-		return 0, fmt.Errorf("创建账本目录失败: %w", err)
+		return 0, nil, fmt.Errorf("创建账本目录失败: %w", err)
 	}
 	ledgerPath := filepath.Join(ledgerDir, "reader-peer-ledger.json")
-	ledger := make(map[string]map[string]map[string]int64)
+	stateDir := filepath.Join(a.root, "kindle-legado", "data", "source-state")
+	peersPath := filepath.Join(stateDir, "reading-time-peers-v1")
+	ledger := make(readerTimeLedger)
 	if lb, err := os.ReadFile(ledgerPath); err == nil {
-		_ = json.Unmarshal(lb, &ledger)
+		if json.Unmarshal(lb, &ledger) != nil || ledger == nil {
+			return 0, nil, errors.New("阅读时长账本损坏，已保留原文件")
+		}
+	} else if !os.IsNotExist(err) {
+		return 0, nil, err
+	}
+	if err := recoverReaderTimeCommit(ledgerPath, peersPath, ledger); err != nil {
+		return 0, nil, err
 	}
 	if ledger[cid] == nil {
 		ledger[cid] = make(map[string]map[string]int64)
@@ -2187,38 +2324,31 @@ func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientNa
 			ledger[cid][book.ID][day] = repSec
 		}
 	}
-	if totalDelta > 0 {
-		if lb, err := json.MarshalIndent(ledger, "", "  "); err == nil {
-			_ = writeFileAtomic0600(ledgerPath, lb)
-		}
-	}
-
 	fullPhoneDoc, hasAnyPhoneData := buildPhoneReadingV2FromLedger(a.root, cid, ledger, book)
 	if !hasAnyPhoneData {
-		return 0, nil
+		return 0, nil, nil
 	}
 
-	stateDir := filepath.Join(a.root, "kindle-legado", "data", "source-state")
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return 0, fmt.Errorf("创建时长目录失败: %w", err)
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
+		return 0, nil, err
 	}
-	peersPath := filepath.Join(stateDir, "reading-time-peers-v1")
-
-	if !fileExists(peersPath) {
-		if err := writeFileAtomic0600(peersPath, FormatReadingTimeV2(fullPhoneDoc)); err != nil {
-			return 0, fmt.Errorf("写入 reading-time-peers-v1 失败: %w", err)
-		}
+	var oldPeers, nextPeers []byte
+	var err error
+	if totalDelta > 0 {
+		oldPeers, err = os.ReadFile(peersPath)
+	} else {
+		_, err = os.Stat(peersPath)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return 0, nil, err
+	}
+	if os.IsNotExist(err) {
+		nextPeers = FormatReadingTimeV2(fullPhoneDoc)
 	} else if totalDelta > 0 {
-		baseDoc, ok := readPeerReadingV2(a.root)
+		baseDoc, ok := ParseReadingTimeV2Full(oldPeers)
 		if !ok {
-			baseDoc = RawReadingV2{
-				Version: 1,
-				Daily:   make(map[string]int64),
-				Years:   make(map[int]int64),
-				Books:   make(map[string]*RawReadingV2Book),
-			}
+			return 0, nil, errors.New("阅读时长文件损坏，已保留原文件")
 		}
-
 		deltaDoc := RawReadingV2{
 			Version:  1,
 			TotalSec: totalDelta,
@@ -2242,12 +2372,32 @@ func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientNa
 		deltaDoc.Books[book.ID] = bk
 
 		merged := mergeRawReadingV2Docs(baseDoc, deltaDoc)
-		if err := writeFileAtomic0600(peersPath, FormatReadingTimeV2(merged)); err != nil {
-			return 0, fmt.Errorf("写入 reading-time-peers-v1 失败: %w", err)
+		nextPeers = FormatReadingTimeV2(merged)
+	}
+	pending := ledgerPath + ".pending"
+	if totalDelta > 0 {
+		data, err := json.Marshal(readerTimeCommit{Client: cid, Book: book.ID, Days: ledger[cid][book.ID], Before: sha256.Sum256(oldPeers), After: sha256.Sum256(nextPeers)})
+		if err != nil {
+			return 0, nil, err
+		}
+		if err := writeFileAtomic0600(pending, data); err != nil {
+			return 0, nil, err
+		}
+	}
+	if nextPeers != nil {
+		if err := writeFileAtomic0600(peersPath, nextPeers); err != nil {
+			return 0, nil, err
+		}
+	}
+	if totalDelta > 0 {
+		if err := saveReaderTimeLedger(ledgerPath, ledger); err != nil {
+			return 0, nil, err
+		}
+		if err := os.Remove(pending); err != nil {
+			return 0, nil, err
 		}
 	}
 
 	a.upsertPhoneReadingLedgerEntry(cid, clientName, ledger, book)
-	a.syncPhoneReadingStatsWebDav(ctx, cid, fullPhoneDoc)
-	return totalDelta, nil
+	return totalDelta, func() { a.syncPhoneReadingStatsWebDav(ctx, cid, fullPhoneDoc) }, nil
 }

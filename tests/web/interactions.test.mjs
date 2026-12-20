@@ -416,6 +416,21 @@ test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', as
   assert.ok(await page.locator('#mgmtPane_files .fm-list').evaluate(el => el.clientHeight >= 80));
 });
 
+test('网页端隐藏 Android 书架互通，box安卓端保留入口，其他同步和导入设置可见', async t => {
+  for (const companion of [false, true]) {
+    const { page, tab } = await openBox(t, { companion });
+    await tab(3);
+    await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+    await page.locator('#webdavSettingRow').waitFor();
+    assert.equal(await page.isVisible('#readingImportSettingRow'), true);
+    assert.equal(await page.isVisible('#exchangeSettingRow'), companion);
+    if (companion) {
+      await page.locator('#exchangeSettingRow').tap();
+      await page.locator('#exchangeModal').waitFor();
+    }
+  }
+});
+
 test('设备页不再加载搜书设置，找书页搜索后仍可管理书源和配置服务', async t => {
   const { page, state, tab } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 700 });

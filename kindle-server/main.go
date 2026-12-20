@@ -43,6 +43,7 @@ type App struct {
 	legadoGraceDuration time.Duration
 	legadoPollInterval  time.Duration
 	opMu                sync.Mutex
+	readerMirrorMu      sync.Mutex
 
 	requirePin     bool
 	activePin      string

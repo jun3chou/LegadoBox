@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -694,4 +696,89 @@ func mustMarshal(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestReaderInvalidAnnotationsPreserved(t *testing.T) {
+	root := t.TempDir()
+	seedReaderSyncTestBook(t, root)
+	handler := newTestAppNoPin(root, 9527, "daemon", "TestKindle", 0).routes()
+	path := filepath.Join(root, "kindle-legado", "data", "progress", "b_epub.json.annotations.json")
+	for _, broken := range []string{`[{"quote":"broken"`, `[{}]garbage`, `{"items":[null]}`, `{"items":"broken"}`, ``} {
+		if err := os.WriteFile(path, []byte(broken), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, req := range []*http.Request{
+			httptest.NewRequest(http.MethodGet, "/api/reader/bundle?id=b_epub", nil),
+			httptest.NewRequest(http.MethodPost, "/api/reader/sync", strings.NewReader(`{"bookId":"b_epub","annotations":[{"id":"m_1","quote":"test"}]}`)),
+		} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != 500 {
+				t.Fatalf("unexpected %d for %q", rec.Code, broken)
+			}
+			if b, err := os.ReadFile(path); err != nil || string(b) != broken {
+				t.Fatalf("changed invalid annotations: %q %v", b, err)
+			}
+		}
+	}
+}
+
+func TestReaderRecoverInterruptedTimeCommit(t *testing.T) {
+	for _, stage := range []string{"before peers", "after peers", "after ledger"} {
+		t.Run(stage, func(t *testing.T) {
+			root := t.TempDir()
+			seedReaderSyncTestBook(t, root)
+			app := newTestAppNoPin(root, 9527, "daemon", "TestKindle", 0)
+			book := ShelfBook{ID: "b_epub", Name: "测试流式书", BookURL: "local://h_epub1"}
+			day := time.Now().Format("20060102")
+			peers := filepath.Join(root, "kindle-legado", "data", "source-state", "reading-time-peers-v1")
+			ledger := filepath.Join(root, "legado-box", "reader-peer-ledger.json")
+			read := func(path string) []byte {
+				t.Helper()
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return b
+			}
+			write := func(path string, data []byte) {
+				t.Helper()
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send := func(n int64) {
+				t.Helper()
+				_, _, err := app.applyReaderReadingTimeSync(context.Background(), "phone", "Phone", book, map[string]int64{day: n})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			send(60)
+			beforePeers, beforeLedger := read(peers), read(ledger)
+			send(90)
+			marker, err := json.Marshal(readerTimeCommit{Client: "phone", Book: book.ID, Days: map[string]int64{day: 90}, Before: sha256.Sum256(beforePeers), After: sha256.Sum256(read(peers))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(ledger+".pending", marker)
+			if stage != "after ledger" {
+				write(ledger, beforeLedger)
+			}
+			if stage == "before peers" {
+				write(peers, beforePeers)
+			}
+			send(90)
+			send(105)
+			if doc, ok := readPeerReadingV2(root); !ok || doc.TotalSec != 105 || doc.Daily[day] != 105 {
+				t.Fatalf("retry counted wrong: %+v", doc)
+			}
+			if _, err := os.Stat(ledger + ".pending"); !os.IsNotExist(err) {
+				t.Fatal("pending marker was not cleared")
+			}
+			if got := app.readBookTotalReadingSec(book.ID); got != 105 {
+				t.Fatalf("book total=%d", got)
+			}
+		})
+	}
 }

@@ -8506,6 +8506,8 @@ function openWebdavModal() {
   openModal('webdavModal');
 }
 
+if (IS_COMPANION_APP) document.getElementById('exchangeSettingRow')?.style.removeProperty('display');
+
 function openExchangeModal() {
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
   openModal('exchangeModal');
