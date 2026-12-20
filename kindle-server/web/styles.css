@@ -100,6 +100,14 @@
   [data-theme="dark"] .shell.is-ptr-refreshing {
     box-shadow: 0 -2px 26px rgba(0, 0, 0, 0.45);
   }
+  .shell.is-ptr-spring,
+  .shell.is-ptr-spring .nav-wrap {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .shell.is-ptr-snap,
+  .shell.is-ptr-snap .nav-wrap {
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
   .ptr-bg {
     position: fixed;
     top: 0; left: 0; right: 0;
@@ -424,6 +432,13 @@
     .nav-wrap {
       position: fixed; left: 13px; right: 13px; bottom: max(12px, calc(var(--safe-bottom) + 4px));
       margin: 0; z-index: 40;
+    }
+    .shell.is-pulling .nav-wrap,
+    .shell.is-ptr-refreshing .nav-wrap,
+    .shell.is-ptr-spring .nav-wrap,
+    .shell.is-ptr-snap .nav-wrap {
+      transform: translate3d(0, calc(var(--ptr-y, 0px) * -1), 0);
+      will-change: transform;
     }
     .nav-bar {
       background: #ffffffef; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);

@@ -2878,13 +2878,97 @@ function renderRecentBook(book) {
   }
 }
 
-function getLocalReaderState() {
+function getLocalReaderPayload() {
   try {
     if (window.LegadoCompanion?.getLocalReaderStateJson) {
-      return JSON.parse(window.LegadoCompanion.getLocalReaderStateJson() || '{}').books || {};
+      const obj = JSON.parse(window.LegadoCompanion.getLocalReaderStateJson() || '{}');
+      return obj && typeof obj === 'object' ? obj : { books: {}, stats: {}, fonts: [] };
     }
   } catch (_) {}
-  return {};
+  return { books: {}, stats: {}, fonts: [] };
+}
+
+function getLocalReaderState() {
+  return getLocalReaderPayload().books || {};
+}
+
+function refreshPhoneCacheSettingRow() {
+  const row = document.getElementById('phoneCacheSettingRow');
+  if (!row) return;
+  const supported = !!window.LegadoCompanion?.deleteCachedBook;
+  row.style.display = supported ? '' : 'none';
+  if (!supported) return;
+  const data = getLocalReaderPayload();
+  const books = Object.values(data.books || {});
+  const fonts = Array.isArray(data.fonts) ? data.fonts : [];
+  const totalBytes = Number(data.stats?.totalBytes || 0);
+  const sum = document.getElementById('phoneCacheRowSummary');
+  if (sum) {
+    sum.textContent = (books.length || fonts.length)
+      ? `${books.length} 本 · ${fmtBytes(totalBytes)}`
+      : '暂无缓存';
+  }
+}
+
+function openPhoneCacheModal() {
+  if (!window.LegadoCompanion?.deleteCachedBook) return;
+  renderPhoneCacheModal();
+  openModal('phoneCacheModal');
+}
+
+function renderPhoneCacheModal() {
+  const list = document.getElementById('phoneCacheList');
+  if (!list) return;
+  const data = getLocalReaderPayload();
+  const books = Object.values(data.books || {}).sort((a, b) => Number(b.lastOpenedAt || b.cachedAt || 0) - Number(a.lastOpenedAt || a.cachedAt || 0));
+  const fonts = Array.isArray(data.fonts) ? data.fonts : [];
+  const totalBytes = Number(data.stats?.totalBytes || 0);
+  const badge = document.getElementById('phoneCacheCount');
+  if (badge) {
+    badge.textContent = (books.length || fonts.length)
+      ? `${books.length} 本 · ${fmtBytes(totalBytes)}`
+      : '0 本';
+  }
+  refreshPhoneCacheSettingRow();
+  if (!books.length && !fonts.length) {
+    list.innerHTML = '<div class="empty">暂无手机离线缓存</div>';
+    return;
+  }
+  const bookRows = books.map(item => {
+    const meta = [];
+    if (item.format) meta.push(String(item.format).toUpperCase());
+    if (item.localBytes > 0) meta.push(fmtBytes(item.localBytes));
+    meta.push(item.finished ? '已读完' : `进度 ${Math.min(100, Math.max(0, Number(item.progressPct || 0)))}%`);
+    const dirtyTag = item.dirty ? ' · <span style="color:#d97706;font-weight:600">待同步</span>' : '';
+    return `<div class="list-row" style="gap:10px">
+      <div style="min-width:0;flex:1">
+        <div style="font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(item.name || item.bookId)}</div>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${esc(meta.join(' · '))}${dirtyTag}</div>
+      </div>
+      <button type="button" class="btn btn-soft btn-xs" data-book-id="${esc(item.bookId)}" data-dirty="${item.dirty ? '1' : '0'}" onclick="removePhoneCachedBook(this.dataset.bookId, this.dataset.dirty === '1')">移除</button>
+    </div>`;
+  }).join('');
+  const fontRows = fonts.length
+    ? `<div style="font-size:11.5px;font-weight:600;color:var(--muted);padding:10px 2px 4px">已缓存字体</div>` + fonts.map(f => `<div class="list-row" style="gap:10px">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.displayName || f.name)}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:2px">${fmtBytes(f.size || 0)}</div>
+        </div>
+        <button type="button" class="btn btn-soft btn-xs" data-font-name="${esc(f.name)}" onclick="removePhoneCachedFont(this.dataset.fontName)">移除</button>
+      </div>`).join('')
+    : '';
+  list.innerHTML = bookRows + fontRows;
+}
+
+function removePhoneCachedBook(bookId, dirty) {
+  if (!bookId || !window.LegadoCompanion?.deleteCachedBook) return;
+  if (dirty && !confirm('这本书有尚未同步到 Kindle 的进度或笔记，移除后将丢失。确定移除吗？')) return;
+  window.LegadoCompanion.deleteCachedBook(bookId);
+}
+
+function removePhoneCachedFont(fontName) {
+  if (!fontName || !window.LegadoCompanion?.deleteCachedFont) return;
+  window.LegadoCompanion.deleteCachedFont(fontName);
 }
 
 function openRecentOnPhone() {
@@ -2905,13 +2989,23 @@ function cacheBookOnPhone(bookId) {
 }
 
 window.onLocalReaderStateChanged = function() {
+  refreshPhoneCacheSettingRow();
+  if (_openModals.has('phoneCacheModal')) renderPhoneCacheModal();
   if (S.shelfSelectedId && _openModals.has('shelfDetail')) {
+    const body = document.getElementById('shelfDetailBody');
+    if (!body || (S.shelfEditingId && body.querySelector('#renameInput'))) return;
     const b = S.shelf.find(x => x.id === S.shelfSelectedId);
     if (b) {
-      document.getElementById('shelfDetailBody').innerHTML = buildShelfMezzHtml(b);
+      body.innerHTML = `<div id="shelfMezz">${buildShelfMezzHtml(b)}</div>`;
+      paintShelfMiniatures(body);
     }
   }
 };
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', refreshPhoneCacheSettingRow, { once: true });
+} else {
+  refreshPhoneCacheSettingRow();
+}
 
 async function openRecentInShelf() {
   const rb = S.status?.recentBook;
@@ -8417,9 +8511,12 @@ function openExchangeModal() {
   openModal('exchangeModal');
 }
 
-async function loadSyncPanel() {
+async function loadSyncPanel(waitPeers = true) {
   if (!await loadSyncConfig()) return false;
-  return isLanSyncEnabled() ? loadSyncPeers(false) : true;
+  if (!isLanSyncEnabled()) return true;
+  const p = loadSyncPeers(false);
+  if (!waitPeers) { p.catch(() => {}); return true; }
+  return p;
 }
 
 async function loadSyncConfig() {
@@ -8452,16 +8549,19 @@ function renderSyncConfig() {
       wrap.style.display = 'flex';
       if (pendBadge) pendBadge.style.display = c.pendingReadingFlush ? 'inline-flex' : 'none';
       listEl.innerHTML = devs.map(dv => {
-        const subRaw = [dv.modelCode, dv.serialTail].filter(Boolean).join(' · ');
-        const sub = subRaw && subRaw !== (dv.deviceName || '').trim() ? subRaw : '';
+        const isPhone = String(dv.deviceId || '').startsWith('phone:');
+        const displayName = isPhone ? String(dv.deviceName || '手机').replace(/（手机）$/, '') : (dv.deviceName || '');
+        const roleBadge = dv.isSelf ? ' <span class="chip sm ok">本机</span>' : (isPhone ? ' <span class="chip sm">手机</span>' : '');
+        const subRaw = isPhone && dv.modelCode === '手机阅读' ? '' : [dv.modelCode, dv.serialTail].filter(Boolean).join(' · ');
+        const sub = subRaw && subRaw !== displayName.trim() ? subRaw : '';
         return `<div class="sync-dev-row">
           <div style="min-width:0">
-            <div style="font-weight:600">${esc(dv.deviceName)}${dv.isSelf ? ' <span class="chip sm ok">本机</span>' : ''}</div>
+            <div style="font-weight:600">${esc(displayName)}${roleBadge}</div>
             ${sub ? `<div style="font-size:11px;color:var(--muted)">${esc(sub)}</div>` : ''}
           </div>
           <div style="text-align:right;font-size:12px;white-space:nowrap">
-            <div style="font-weight:600">${fmtReadingTime(dv.totalSec)}</div>
-            <div style="font-size:11px;color:var(--muted)">今日 ${fmtReadingTime(dv.todaySec)}</div>
+            <div style="font-weight:600">今日 ${fmtReadingTime(dv.todaySec)}</div>
+            <div style="font-size:11px;color:var(--muted)">累计 ${fmtReadingTime(dv.totalSec)}</div>
           </div>
         </div>`;
       }).join('');
@@ -9200,6 +9300,8 @@ function openMgmtTab(name) {
   let tracking = false;
   let pulling = false;
   let pullY = 0;
+  let springTimer = null;
+  let snapTimer = null;
 
   function pullBlocked() {
     return useBookcaseView() || S.isBusy || S.restarting || document.hidden ||
@@ -9209,6 +9311,7 @@ function openMgmtTab(name) {
 
   function canStartPull(target) {
     if (S.pullRefreshing || pullBlocked()) return false;
+    if (target && target.closest && target.closest('.nav-wrap')) return false;
     let el = target && target.nodeType === 1 ? target : (target ? target.parentElement : null);
     while (el && el !== document.body && el !== document.documentElement) {
       if (el.scrollTop > 1 && el.scrollHeight > el.clientHeight + 1) {
@@ -9228,7 +9331,9 @@ function openMgmtTab(name) {
     if (!shell || !bg) return;
     const doneState = bg.classList.contains('is-done');
 
-    shell.style.transform = y > 0.5 ? `translate3d(0, ${y.toFixed(1)}px, 0)` : '';
+    const yPx = y > 0.5 ? `${y.toFixed(1)}px` : '0px';
+    shell.style.setProperty('--ptr-y', yPx);
+    shell.style.transform = y > 0.5 ? `translate3d(0, ${yPx}, 0)` : '';
     shell.classList.toggle('is-pulling', y > 0.5 && !isRefreshingState);
     shell.classList.toggle('is-ptr-refreshing', !!isRefreshingState);
 
@@ -9259,11 +9364,15 @@ function openMgmtTab(name) {
     const shell = document.querySelector('.shell');
     const bg = document.getElementById('ptrBg');
     if (!shell) return;
-    shell.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+    clearTimeout(springTimer);
+    clearTimeout(snapTimer);
+    shell.classList.remove('is-ptr-snap');
+    shell.classList.add('is-ptr-spring');
     applyPullVisual(0, false);
     if (bg) bg.style.opacity = '0';
-    setTimeout(() => {
-      shell.style.transition = '';
+    springTimer = setTimeout(() => {
+      shell.classList.remove('is-ptr-spring');
+      shell.style.removeProperty('--ptr-y');
     }, 300);
   }
 
@@ -9282,7 +9391,7 @@ function openMgmtTab(name) {
     }
     if (S.mgmtTab === 'files') return [loadFilesDir(S.filesPath || '', true)];
     if (S.mgmtTab === 'wallpaper') return [loadWallpapers()];
-    return [loadSecuritySettings(), loadSyncPanel(), loadWebdavConfig(), ...loadSettingsRows(true)];
+    return [loadSecuritySettings(), loadSyncPanel(false), loadWebdavConfig(), ...loadSettingsRows(true)];
   }
 
   async function runRefreshAction() {
@@ -9291,9 +9400,11 @@ function openMgmtTab(name) {
     let message = '刷新失败';
     let success = false;
     let timer;
-    const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 4200); });
+    const statusDeadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 4200); });
     try {
-      const status = await Promise.race([wasOnline ? refreshStatus(3500) : retryConnection(), deadline]);
+      const status = await Promise.race([wasOnline ? refreshStatus(3500) : retryConnection(), statusDeadline]);
+      clearTimeout(timer);
+      timer = null;
       if (status === null) { message = '刷新超时'; return; }
       if (!status || !S.authenticated) {
         if (!S.online) message = '仍未连上 Kindle';
@@ -9311,7 +9422,8 @@ function openMgmtTab(name) {
         }
         return;
       }
-      const results = await Promise.race([Promise.allSettled(refreshVisibleTab()), deadline]);
+      const tabDeadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 5500); });
+      const results = await Promise.race([Promise.allSettled(refreshVisibleTab()), tabDeadline]);
       if (results === null) { message = '刷新超时'; return; }
       success = results.every(r => r.status === 'fulfilled' && r.value) && S.authenticated && S.online;
       message = success ? '刷新成功' : '部分数据未刷新';
@@ -9349,7 +9461,9 @@ function openMgmtTab(name) {
     pulling = false;
     pullY = 0;
     const shell = document.querySelector('.shell');
-    if (shell) shell.style.transition = '';
+    clearTimeout(springTimer);
+    clearTimeout(snapTimer);
+    if (shell) shell.classList.remove('is-ptr-spring', 'is-ptr-snap');
   }, { passive: true });
 
   document.addEventListener('touchmove', (e) => {
@@ -9385,10 +9499,14 @@ function openMgmtTab(name) {
     if (pullY >= THRESHOLD) {
       S.pullRefreshing = true;
       const shell = document.querySelector('.shell');
-      if (shell) shell.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+      clearTimeout(snapTimer);
+      if (shell) {
+        shell.classList.remove('is-ptr-spring');
+        shell.classList.add('is-ptr-snap');
+      }
       applyPullVisual(HOLD_Y, true);
-      setTimeout(() => {
-        if (shell) shell.style.transition = '';
+      snapTimer = setTimeout(() => {
+        if (shell) shell.classList.remove('is-ptr-snap');
       }, 260);
       runRefreshAction();
     } else {
