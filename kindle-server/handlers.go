@@ -131,6 +131,9 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf/cover/reset", a.requireAuth(a.handleShelfCoverReset))
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
+	mux.HandleFunc("/api/reader/bundle", a.requireAuth(a.handleReaderBundle))
+	mux.HandleFunc("/api/reader/file", a.requireAuth(a.handleReaderFile))
+	mux.HandleFunc("/api/reader/sync", a.requireAuth(a.handleReaderSync))
 	mux.HandleFunc("/api/shelf/refresh-catalog", a.requireAuth(a.handleShelfRefreshCatalog))
 	mux.HandleFunc("/api/shelf/refresh-skip", a.requireAuth(a.handleShelfSetRefreshSkip))
 	mux.HandleFunc("/api/shelf/export-cached", a.requireAuth(a.handleShelfExportCached))
@@ -410,6 +413,7 @@ func (a *App) handleStatus(w http.ResponseWriter, r *http.Request) {
 	a.maybeTriggerAutoSelfUpdate()
 	initWebAssets()
 	status := a.snapshotStatus()
+	status.readChargingCurrent()
 	status.UIHash = webUIHash
 	writeJSON(w, http.StatusOK, status)
 }

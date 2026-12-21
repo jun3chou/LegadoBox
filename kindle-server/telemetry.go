@@ -4,33 +4,58 @@ import (
 	"math"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
 
 type SystemTelemetry struct {
-	Model            string  `json:"model"`
-	ModelFamily      string  `json:"modelFamily"`
-	ModelCode        string  `json:"modelCode,omitempty"`
-	Hardware         string  `json:"hardware,omitempty"`
-	Firmware         string  `json:"firmware"`
-	Kernel           string  `json:"kernel"`
-	Screen           string  `json:"screen"`
-	UptimeSec        int64   `json:"uptimeSec"`
-	LoadAvg          string  `json:"loadAvg"`
-	MemTotalBytes    uint64  `json:"memTotalBytes"`
-	MemAvailBytes    uint64  `json:"memAvailBytes"`
-	BatteryLevel     int     `json:"batteryLevel"`
-	BatteryStatus    string  `json:"batteryStatus"`
-	BatteryTempC     float64 `json:"batteryTempC"`
-	BatteryVoltageMv int     `json:"batteryVoltageMv"`
-	Frontlight       int     `json:"frontlight"`
-	FrontlightWarmth int     `json:"frontlightWarmth"`
-	WifiSsid         string  `json:"wifiSsid"`
-	WifiSignalDbm    int     `json:"wifiSignalDbm"`
-	WifiQuality      int     `json:"wifiQuality"`
-	IP               string  `json:"ip"`
-	MdnsHost         string  `json:"mdnsHost,omitempty"`
+	Model            string   `json:"model"`
+	ModelFamily      string   `json:"modelFamily"`
+	ModelCode        string   `json:"modelCode,omitempty"`
+	Hardware         string   `json:"hardware,omitempty"`
+	Firmware         string   `json:"firmware"`
+	Kernel           string   `json:"kernel"`
+	Screen           string   `json:"screen"`
+	UptimeSec        int64    `json:"uptimeSec"`
+	LoadAvg          string   `json:"loadAvg"`
+	MemTotalBytes    uint64   `json:"memTotalBytes"`
+	MemAvailBytes    uint64   `json:"memAvailBytes"`
+	BatteryLevel     int      `json:"batteryLevel"`
+	BatteryStatus    string   `json:"batteryStatus"`
+	BatteryTempC     float64  `json:"batteryTempC"`
+	BatteryCurrentMa *float64 `json:"batteryCurrentMa,omitempty"`
+	BatteryTempValid bool     `json:"batteryTempValid"`
+	batterySupplyDir string
+	BatteryVoltageMv int    `json:"batteryVoltageMv"`
+	Frontlight       int    `json:"frontlight"`
+	FrontlightWarmth int    `json:"frontlightWarmth"`
+	WifiSsid         string `json:"wifiSsid"`
+	WifiSignalDbm    int    `json:"wifiSignalDbm"`
+	WifiQuality      int    `json:"wifiQuality"`
+	IP               string `json:"ip"`
+	MdnsHost         string `json:"mdnsHost,omitempty"`
+}
+
+// Read current only for an interactive response. The peer discovery and
+// battery history samplers must not perform this extra sysfs read.
+func (t *SystemTelemetry) readChargingCurrent() {
+	if t.batterySupplyDir == "" || !strings.EqualFold(t.BatteryStatus, "Charging") {
+		return
+	}
+	raw, err := os.ReadFile(filepath.Join(t.batterySupplyDir, "current_now"))
+	if err != nil {
+		return
+	}
+	// Linux reports microamps. Drivers disagree on polarity, so show the
+	// magnitude only when the battery reports an active charge.
+	ua, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || ua < -10000000 || ua > 10000000 {
+		return
+	}
+	ma := math.Abs(float64(ua)) / 1000
+	t.BatteryCurrentMa = &ma
 }
 
 func parseWlanRunIP(raw []byte) string {

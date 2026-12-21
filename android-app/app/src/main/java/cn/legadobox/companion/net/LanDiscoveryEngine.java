@@ -173,6 +173,55 @@ public final class LanDiscoveryEngine {
         }
     }
 
+    public static DiscoveredDevice findDeviceByUdp(Context context, String expectedDeviceId, int timeoutMs) {
+        String expected = expectedDeviceId == null ? "" : expectedDeviceId.trim();
+        if (expected.isEmpty()) return null;
+        WifiManager.MulticastLock lock = null;
+        try {
+            WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                lock = wifi.createMulticastLock("legadobox-reader-probe");
+                lock.setReferenceCounted(false);
+                lock.acquire();
+            }
+        } catch (Exception ignored) {
+        }
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setBroadcast(true);
+            socket.setSoTimeout(250);
+            String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+            byte[] probeBytes = new JSONObject()
+                    .put("magic", MAGIC_REQ)
+                    .put("nonce", nonce)
+                    .toString()
+                    .getBytes(StandardCharsets.UTF_8);
+            List<InetAddress> targets = collectBroadcastTargets();
+            sendUdpRound(socket, probeBytes, targets);
+            long deadline = System.currentTimeMillis() + Math.max(250, timeoutMs);
+            byte[] buf = new byte[4096];
+            while (System.currentTimeMillis() < deadline) {
+                DatagramPacket dp = new DatagramPacket(buf, buf.length);
+                try {
+                    socket.receive(dp);
+                    String senderIp = dp.getAddress() != null ? dp.getAddress().getHostAddress() : "";
+                    String json = new String(dp.getData(), 0, dp.getLength(), StandardCharsets.UTF_8);
+                    DiscoveredDevice d = parseUdpReply(json, senderIp, nonce);
+                    if (d != null && expected.equals(d.deviceId)) {
+                        return d;
+                    }
+                } catch (SocketTimeoutException ignored) {
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                if (lock != null && lock.isHeld()) lock.release();
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
     private static void discoverUdp(Context context, int timeoutMs, DeviceFoundCallback cb) {
         WifiManager.MulticastLock lock = null;
         try {

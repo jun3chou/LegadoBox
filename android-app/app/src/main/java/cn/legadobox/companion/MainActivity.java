@@ -6,6 +6,7 @@ import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -25,6 +26,7 @@ import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.media.MediaScannerConnection;
@@ -55,6 +57,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.animation.AccelerateInterpolator;
@@ -102,6 +105,10 @@ import cn.legadobox.companion.install.AppSelfUpdateManager;
 import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
 import cn.legadobox.companion.ui.OfflineBoxView;
+import cn.legadobox.companion.reader.LocalLibraryStore;
+import cn.legadobox.companion.reader.ReaderActivity;
+import cn.legadobox.companion.reader.ReaderModels;
+import cn.legadobox.companion.reader.ReaderSyncManager;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
 import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
 import cn.legadobox.companion.remote.RemotePrefs;
@@ -152,9 +159,12 @@ public class MainActivity extends Activity {
     private static final int REQ_BATCH_LEGADO_ZIP = 1006;
     private static final int REQ_INSTALL_WIZARD = 1007;
     private static final int REQ_UNKNOWN_APP_SOURCES = 1008;
+    private static final int REQ_LOCAL_READER = 1009;
 
     private DeviceStore store;
+    private LocalLibraryStore libraryStore;
     private WallpaperPreviewCache wallpaperCache;
+    private final Set<String> autoPrecachedKeys = Collections.synchronizedSet(new HashSet<String>());
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
 
     private final Map<String, DiscoveredDevice> onlineMap = new LinkedHashMap<>();
@@ -183,6 +193,7 @@ public class MainActivity extends Activity {
     private static final int ACTIVE_PROBE_TIMEOUT_MS = 1800;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean activeProbeInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean offlineReconnectInFlight = new AtomicBoolean(false);
     private boolean activeDeviceOnline = true;
     private long lastWebPageFinishedAtMs = 0L;
     private int activeProbeFailStreak = 0;
@@ -557,6 +568,20 @@ public class MainActivity extends Activity {
                 launchApkInstaller(apk);
             } else if (apk != null) {
                 toastWarn("未开启安装未知应用权限，请授权后再试");
+            }
+        } else if (requestCode == REQ_LOCAL_READER) {
+            if (webView instanceof OfflineBoxView && offlineBoundDevice != null) {
+                String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineBoundDevice.deviceId);
+                webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
+            } else if (webView != null) {
+                webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                final String returnedBookId = data != null ? data.getStringExtra(ReaderActivity.EXTRA_RESULT_BOOK_ID) : null;
+                final boolean skipExitSync = data != null && data.getBooleanExtra(ReaderActivity.EXTRA_SKIP_EXIT_SYNC, false);
+                if (!skipExitSync && activeDevice != null && returnedBookId != null && !returnedBookId.trim().isEmpty()) {
+                    final BoundDevice bound = store != null ? store.findById(activeDevice.deviceId) : null;
+                    final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
+                    syncReaderBookAfterExit(activeDevice, tok, returnedBookId.trim());
+                }
             }
         }
     }
@@ -1130,11 +1155,53 @@ public class MainActivity extends Activity {
             webView = new WebView(this);
             configureWebView(webView);
         } else {
-            webView = new OfflineBoxView(this, offline, this::showHubView, () -> {
-                webPageReady = true;
-                pushSafeAreaInsetToWeb();
-                completeWebRevealIfPending();
-            });
+            final BoundDevice offlineTarget = offline;
+            offlineBoundDevice = offline;
+            webView = new OfflineBoxView(
+                    this,
+                    offline,
+                    this::showHubView,
+                    () -> {
+                        webPageReady = true;
+                        pushSafeAreaInsetToWeb();
+                        completeWebRevealIfPending();
+                    },
+                    getLibraryStore().buildOfflineLibraryJson(offline.deviceId),
+                    bookId -> launchLocalReader(offlineTarget.deviceId, bookId, null, ""),
+                    () -> reconnectOfflineDevice(offlineTarget),
+                    bookId -> getLibraryStore().ensureLocalCoverFile(offlineTarget.deviceId, bookId),
+                    new OfflineBoxView.CacheActionHandler() {
+                        @Override
+                        public void deleteBook(String bookId) {
+                            bgExecutor.submit(() -> {
+                                boolean ok = getLibraryStore().deleteCachedBook(offlineTarget.deviceId, bookId);
+                                final String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineTarget.deviceId);
+                                runOnUiThread(() -> {
+                                    if (ok) toastOk("已清理本地缓存");
+                                    else toastErr("清理缓存失败");
+                                    if (webView instanceof OfflineBoxView) {
+                                        webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
+                                    }
+                                });
+                            });
+                        }
+
+                        @Override
+                        public void deleteFont(String fontName) {
+                            bgExecutor.submit(() -> {
+                                boolean ok = getLibraryStore().deleteCachedFont(fontName);
+                                final String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineTarget.deviceId);
+                                runOnUiThread(() -> {
+                                    if (ok) toastOk("已清理离线字体");
+                                    else toastErr("清理字体失败");
+                                    if (webView instanceof OfflineBoxView) {
+                                        webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
+                                    }
+                                });
+                            });
+                        }
+                    }
+            );
         }
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
@@ -2948,8 +3015,10 @@ public class MainActivity extends Activity {
         if (webView instanceof OfflineBoxView local) {
             local.open();
         } else {
+            offlineBoundDevice = null;
             webView.loadUrl(activeBaseUrl);
             startActiveDeviceWatch(false);
+            triggerPendingReaderSync(dev, clientToken, false);
         }
     }
 
@@ -3108,6 +3177,9 @@ public class MainActivity extends Activity {
                                         webErrorOverlay.setVisibility(View.GONE);
                                     }
                                     pushWebConnectionState(true);
+                                    BoundDevice latest = store != null ? store.findById(target.deviceId) : null;
+                                    String tok = latest != null && latest.clientToken != null ? latest.clientToken : "";
+                                    triggerPendingReaderSync(target, tok, false);
                                 }
                                 scheduleNextActiveProbe(ACTIVE_PROBE_INTERVAL_MS);
                             } else {
@@ -3350,6 +3422,516 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public String getLocalReaderStateJson() {
+            DiscoveredDevice cur = activeDevice;
+            if (cur == null || cur.deviceId == null) return "{\"books\":{}}";
+            return getLibraryStore().buildOfflineLibraryJson(cur.deviceId);
+        }
+
+        @JavascriptInterface
+        public void openLocalReader(final String bookId) {
+            if (bookId == null || bookId.trim().isEmpty()) return;
+            final String bid = bookId.trim();
+            final DiscoveredDevice cur = activeDevice;
+            if (cur == null) return;
+            final String devId = cur.deviceId != null ? cur.deviceId : "";
+            final BoundDevice bound = store != null && !devId.isEmpty() ? store.findById(devId) : null;
+            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
+            if (getLibraryStore().getBookFileIfPresent(devId, bid) != null) {
+                runOnUiThread(() -> launchLocalReader(devId, bid, cur, tok));
+                return;
+            }
+            runOnUiThread(() -> toastOk("正在缓存书籍到手机…"));
+            bgExecutor.submit(() -> {
+                try {
+                    ReaderSyncManager.CacheResult res = getReaderSyncManager().cacheBookFromKindle(cur, tok, bid);
+                    runOnUiThread(() -> {
+                        if (res.ok) {
+                            if (webView != null) {
+                                webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                            }
+                            launchLocalReader(devId, bid, cur, tok);
+                        } else {
+                            toastErr(res.error.isEmpty() ? "缓存书籍失败" : res.error);
+                        }
+                    });
+                } catch (Throwable t) {
+                    final String msg = t.getMessage() != null && !t.getMessage().isEmpty() ? t.getMessage() : t.getClass().getSimpleName();
+                    runOnUiThread(() -> toastErr("缓存书籍失败：" + msg));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void cacheBookForOffline(final String bookId) {
+            if (bookId == null || bookId.trim().isEmpty()) return;
+            final String bid = bookId.trim();
+            final DiscoveredDevice cur = activeDevice;
+            if (cur == null) return;
+            final BoundDevice bound = store != null ? store.findById(cur.deviceId) : null;
+            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
+            runOnUiThread(() -> toastOk("正在缓存书籍到手机…"));
+            bgExecutor.submit(() -> {
+                ReaderSyncManager.CacheResult res = getReaderSyncManager().cacheBookFromKindle(cur, tok, bid);
+                runOnUiThread(() -> {
+                    if (res.ok) {
+                        toastOk("已缓存，离线也可阅读");
+                        if (webView != null) {
+                            webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                        }
+                    } else {
+                        toastErr(res.error.isEmpty() ? "缓存失败" : res.error);
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void deleteCachedBook(final String bookId) {
+            if (bookId == null || bookId.trim().isEmpty()) return;
+            final DiscoveredDevice cur = activeDevice;
+            if (cur == null || cur.deviceId == null) return;
+            final String devId = cur.deviceId;
+            final String bid = bookId.trim();
+            bgExecutor.submit(() -> {
+                boolean ok = getLibraryStore().deleteCachedBook(devId, bid);
+                runOnUiThread(() -> {
+                    if (ok) toastOk("已清理本地缓存");
+                    else toastErr("清理缓存失败");
+                    if (webView != null && !(webView instanceof OfflineBoxView)) {
+                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void deleteCachedFont(final String fontName) {
+            if (fontName == null || fontName.trim().isEmpty()) return;
+            final String fn = fontName.trim();
+            bgExecutor.submit(() -> {
+                boolean ok = getLibraryStore().deleteCachedFont(fn);
+                runOnUiThread(() -> {
+                    if (ok) toastOk("已清理离线字体");
+                    else toastErr("清理字体失败");
+                    if (webView != null && !(webView instanceof OfflineBoxView)) {
+                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                    }
+                });
+            });
+        }
+
+        @JavascriptInterface
+        public void syncLocalReaderNow() {
+            final DiscoveredDevice cur = activeDevice;
+            if (cur == null) return;
+            final BoundDevice bound = store != null ? store.findById(cur.deviceId) : null;
+            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
+            triggerPendingReaderSync(cur, tok, true);
+        }
+
+        @JavascriptInterface
+        public void notifyRecentLocalBook(final String bookId) {
+            if (bookId == null || bookId.trim().isEmpty()) return;
+            final DiscoveredDevice cur = activeDevice;
+            if (cur == null) return;
+            final String key = cur.deviceId + "|" + bookId.trim();
+            if (!autoPrecachedKeys.add(key)) return;
+            final BoundDevice bound = store != null ? store.findById(cur.deviceId) : null;
+            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
+            bgExecutor.submit(() -> {
+                getReaderSyncManager().autoPrecacheRecentBook(cur, tok, bookId.trim());
+                runOnUiThread(() -> {
+                    if (webView != null && !(webView instanceof OfflineBoxView)) {
+                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                    }
+                });
+            });
+        }
+    }
+
+    private BoundDevice offlineBoundDevice = null;
+
+    private synchronized LocalLibraryStore getLibraryStore() {
+        if (libraryStore == null) {
+            libraryStore = new LocalLibraryStore(getApplicationContext());
+        }
+        return libraryStore;
+    }
+
+    private ReaderSyncManager getReaderSyncManager() {
+        String key = store != null ? store.getOrCreateClientKey() : "android-reader";
+        return new ReaderSyncManager(getLibraryStore(), key, resolvePhoneDeviceName());
+    }
+
+    private void launchLocalReader(String deviceId, String bookId, DiscoveredDevice onlineDev, String token) {
+        Intent it = new Intent(this, ReaderActivity.class);
+        it.putExtra(ReaderActivity.EXTRA_DEVICE_ID, deviceId);
+        it.putExtra(ReaderActivity.EXTRA_BOOK_ID, bookId);
+        it.putExtra(ReaderActivity.EXTRA_ONLINE, onlineDev != null);
+        if (onlineDev != null) {
+            it.putExtra(ReaderActivity.EXTRA_DEVICE_IP, onlineDev.ip);
+            it.putExtra(ReaderActivity.EXTRA_DEVICE_PORT, onlineDev.port);
+            it.putExtra(ReaderActivity.EXTRA_DEVICE_NAME, onlineDev.displayName());
+        }
+        if (token != null && !token.isEmpty()) {
+            it.putExtra(ReaderActivity.EXTRA_CLIENT_TOKEN, token);
+        }
+        try {
+            awaitingInternalActivityResult = true;
+            startActivityForResult(it, REQ_LOCAL_READER);
+            overridePendingTransition(R.anim.remote_enter, R.anim.remote_parent_out);
+        } catch (Throwable t) {
+            awaitingInternalActivityResult = false;
+            toastErr("无法打开阅读器：" + t.getClass().getSimpleName());
+        }
+    }
+
+    private void reconnectOfflineDevice(final BoundDevice target) {
+        if (target == null || !offlineReconnectInFlight.compareAndSet(false, true)) {
+            notifyOfflineReconnectFailed();
+            return;
+        }
+        final String targetId = target.deviceId != null ? target.deviceId : "";
+        final AtomicBoolean switched = new AtomicBoolean(false);
+        bgExecutor.submit(() -> {
+            try {
+                // 1. Fast direct probe against the last known IP.
+                if (target.lastIp != null && !target.lastIp.trim().isEmpty()) {
+                    try {
+                        DiscoveredDevice probed = KindleBoxApi.probeInfo(target.lastIp.trim(), target.port > 0 ? target.port : 9527, 1200);
+                        if (probed != null && (targetId.isEmpty() || targetId.equals(probed.deviceId))) {
+                            if (switched.compareAndSet(false, true)) {
+                                switchOfflineToLive(targetId, probed);
+                            }
+                            return;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                // 2. Fall back to short LAN discovery if the Kindle IP changed.
+                Map<String, DiscoveredDevice> map = LanDiscoveryEngine.discoverAll(
+                        MainActivity.this,
+                        Collections.singletonList(target),
+                        dev -> {
+                            if (dev != null && !targetId.isEmpty() && targetId.equals(dev.deviceId)
+                                    && switched.compareAndSet(false, true)) {
+                                switchOfflineToLive(targetId, dev);
+                            }
+                        });
+                if (!switched.get() && !targetId.isEmpty()) {
+                    DiscoveredDevice dev = map.get(targetId);
+                    if (dev != null && switched.compareAndSet(false, true)) {
+                        switchOfflineToLive(targetId, dev);
+                    }
+                }
+            } finally {
+                offlineReconnectInFlight.set(false);
+                if (!switched.get()) {
+                    notifyOfflineReconnectFailed();
+                }
+            }
+        });
+    }
+
+    private void switchOfflineToLive(final String targetId, final DiscoveredDevice found) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || !(webView instanceof OfflineBoxView)
+                    || offlineBoundDevice == null || !targetId.equals(offlineBoundDevice.deviceId)) {
+                return;
+            }
+            synchronized (onlineMap) {
+                onlineMap.put(found.deviceId, found);
+            }
+            if (store != null) {
+                store.upsertDiscovered(found, true);
+            }
+            BoundDevice latest = store != null ? store.findById(found.deviceId) : null;
+            String tok = latest != null && latest.clientToken != null ? latest.clientToken : "";
+            openDeviceInWebView(found, tok);
+            toastOk("已重新连接 " + found.displayName());
+        });
+    }
+
+    private void notifyOfflineReconnectFailed() {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed() && webView instanceof OfflineBoxView) {
+                webView.evaluateJavascript("window.__onOfflineReconnectResult && window.__onOfflineReconnectResult(false);", null);
+            }
+        });
+    }
+
+    private void syncReaderBookAfterExit(final DiscoveredDevice dev, final String token, final String bookId) {
+        if (dev == null || bookId == null || bookId.isEmpty()) return;
+        bgExecutor.submit(() -> {
+            LocalLibraryStore ls = getLibraryStore();
+            ReaderModels.CachedBookMeta meta = ls.getBookMeta(dev.deviceId, bookId);
+            if (meta == null) return;
+            boolean dirtyPos = meta.progressDirty && meta.localProgress != null && !meta.localProgress.samePosition(meta.baseProgress);
+            boolean dirtyTime = ls.hasDirtyReadingTime(dev.deviceId, bookId);
+            if (!dirtyPos && !meta.annotationsDirty && !dirtyTime) {
+                return;
+            }
+            ReaderModels.SyncResult res = getReaderSyncManager().syncBookWithKindle(dev, token, bookId, null, true);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (res.ok) {
+                    final String msg;
+                    if (res.legadoRunning && (res.message.contains("书架") || res.message.contains("重进"))) {
+                        msg = "已同步，Kindle 退回书架重进生效";
+                    } else if (!res.message.isEmpty()) {
+                        msg = res.message;
+                    } else {
+                        msg = "已同步最新进度";
+                    }
+                    toastOk(msg);
+                    if (webView != null && !(webView instanceof OfflineBoxView)) {
+                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                    }
+                } else if (res.conflict != null) {
+                    toastWarn("两端均有新进度，下次阅读或点同步可选择");
+                } else if (res.unreachable) {
+                    toastWarn(res.message.isEmpty() ? "Kindle 当前离线，进度已暂存本地" : res.message);
+                } else if (!res.message.isEmpty()) {
+                    toastErr(res.message);
+                }
+            });
+        });
+    }
+
+    private void triggerPendingReaderSync(final DiscoveredDevice dev, final String token, final boolean interactive) {
+        if (dev == null) return;
+        bgExecutor.submit(() -> {
+            List<ReaderModels.SyncResult> results = getReaderSyncManager().syncAllPending(dev, token);
+            for (final ReaderModels.SyncResult r : results) {
+                if (r.conflict != null) {
+                    if (interactive) {
+                        runOnUiThread(() -> showSyncConflictDialog(dev, token, r.conflict));
+                        return;
+                    }
+                    // Defer conflict resolution until the user actually opens the book to read.
+                    continue;
+                }
+                if (!r.ok && r.legadoRunning) {
+                    if (interactive) {
+                        runOnUiThread(() -> toastErr("Kindle 正在运行开源阅读，请退出后再同步手机进度"));
+                        return;
+                    }
+                    continue;
+                }
+            }
+            long totalDelta = 0;
+            boolean anyOk = false;
+            boolean anyLegadoRunning = false;
+            for (ReaderModels.SyncResult r : results) {
+                if (r.ok) {
+                    anyOk = true;
+                    if (r.legadoRunning) anyLegadoRunning = true;
+                    totalDelta += r.readingTimeDeltaSec;
+                }
+            }
+            if (anyOk && (totalDelta > 0 || interactive)) {
+                final String msg = anyLegadoRunning ? "已同步，Kindle 退回书架重进生效" : "已同步最新进度";
+                runOnUiThread(() -> {
+                    toastOk(msg);
+                    if (webView != null && !(webView instanceof OfflineBoxView)) {
+                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showSyncConflictDialog(final DiscoveredDevice dev, final String token, final ReaderModels.SyncConflict c) {
+        if (isFinishing() || isDestroyed()) return;
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dlg.setCancelable(true);
+        dlg.setCanceledOnTouchOutside(true);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(20), dp(20), dp(20), dp(16));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(cCard);
+        cardBg.setCornerRadius(dp(20));
+        cardBg.setStroke(dp(1), cBorder);
+        card.setBackground(cardBg);
+
+        TextView title = new TextView(this);
+        title.setText("发现双端进度更新");
+        title.setTextColor(cInk);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(title);
+
+        TextView bookSub = new TextView(this);
+        bookSub.setText("《" + c.bookName + "》 · 双端划线与阅读时长都会保留");
+        bookSub.setTextColor(cMuted);
+        bookSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        bookSub.setPadding(0, dp(5), 0, dp(14));
+        bookSub.setLineSpacing(dp(2), 1.0f);
+        card.addView(bookSub);
+
+        String localText = formatConflictMeta(c.localChapterTitle, "当前章", c.localPct, c.localChapterPct);
+        String remoteText = formatConflictMeta(c.remoteChapterTitle, "当前章", c.remotePct, c.remoteChapterPct);
+        String localQuote = c.localProgress != null ? c.localProgress.context.trim() : "";
+        String remoteQuote = c.remoteProgress != null ? c.remoteProgress.context.trim() : "";
+
+        View localCard = buildConflictOptionCard("保留手机进度", "手机", localText, localQuote, true, () -> {
+            dlg.dismiss();
+            bgExecutor.submit(() -> {
+                ReaderModels.SyncResult res = getReaderSyncManager().syncBookWithKindle(dev, token, c.bookId, "local");
+                runOnUiThread(() -> {
+                    if (res.ok) {
+                        String msg = res.legadoRunning
+                                ? (res.message.isEmpty() ? "已将手机进度同步到 Kindle（若正在正文页请先退回书架再点一次同步）" : res.message)
+                                : "已将手机进度同步到 Kindle";
+                        toastOk(msg);
+                        if (webView != null && !(webView instanceof OfflineBoxView)) {
+                            webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                        }
+                    } else {
+                        toastErr(res.message);
+                    }
+                });
+            });
+        });
+        LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lLp.bottomMargin = dp(10);
+        card.addView(localCard, lLp);
+
+        View remoteCard = buildConflictOptionCard("使用 Kindle 进度", "Kindle", remoteText, remoteQuote, false, () -> {
+            dlg.dismiss();
+            bgExecutor.submit(() -> {
+                ReaderModels.SyncResult res = getReaderSyncManager().syncBookWithKindle(dev, token, c.bookId, "remote");
+                runOnUiThread(() -> {
+                    if (res.ok) {
+                        toastOk("已同步 Kindle 最新进度");
+                        if (webView != null && !(webView instanceof OfflineBoxView)) {
+                            webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
+                        }
+                    } else {
+                        toastErr(res.message);
+                    }
+                });
+            });
+        });
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.bottomMargin = dp(14);
+        card.addView(remoteCard, rLp);
+
+        TextView laterBtn = new TextView(this);
+        laterBtn.setText("稍后处理");
+        laterBtn.setTextColor(cMuted);
+        laterBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        laterBtn.setGravity(Gravity.CENTER);
+        laterBtn.setPadding(0, dp(10), 0, dp(10));
+        GradientDrawable laterBg = new GradientDrawable();
+        laterBg.setColor(cSurface);
+        laterBg.setCornerRadius(dp(12));
+        laterBtn.setBackground(laterBg);
+        laterBtn.setOnClickListener(v -> dlg.dismiss());
+        card.addView(laterBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(20), 0, dp(20), 0);
+        wrap.addView(card, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        dlg.setContentView(wrap);
+        Window win = dlg.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.setGravity(Gravity.CENTER);
+        }
+        dlg.show();
+    }
+
+    private static String formatConflictMeta(String title, String fallback, int bookPct, int chapterPct) {
+        String base = (title == null || title.isEmpty() ? fallback : title) + " · " + bookPct + "%";
+        return chapterPct >= 0 ? base + "（本章 " + chapterPct + "%）" : base;
+    }
+
+    private View buildConflictOptionCard(String heading, String tag, String detail, String quote, boolean accent, Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(accent ? (isDarkTheme ? Color.parseColor("#132A1C") : Color.parseColor("#EEF8F1")) : cSurface);
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(dp(1), accent ? cOk : cBorder);
+        row.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(isDarkTheme ? Color.parseColor("#22FFFFFF") : Color.parseColor("#14000000")),
+                bg, null));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> onClick.run());
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView head = new TextView(this);
+        head.setText(heading);
+        head.setTextColor(accent ? cOk : cInk);
+        head.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        head.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(head, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView pill = new TextView(this);
+        pill.setText(tag);
+        pill.setTextColor(accent ? cOk : cMuted);
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        pill.setPadding(dp(8), dp(2), dp(8), dp(2));
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(accent ? (isDarkTheme ? Color.parseColor("#1F3F2B") : Color.parseColor("#DCF2E3")) : cCard);
+        pillBg.setCornerRadius(dp(999));
+        pill.setBackground(pillBg);
+        top.addView(pill);
+
+        row.addView(top);
+
+        TextView sub = new TextView(this);
+        sub.setText(detail);
+        sub.setTextColor(cMuted);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        sub.setSingleLine(true);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sub.setPadding(0, dp(4), 0, 0);
+        row.addView(sub);
+
+        if (quote != null && !quote.isEmpty()) {
+            LinearLayout quoteRow = new LinearLayout(this);
+            quoteRow.setOrientation(LinearLayout.HORIZONTAL);
+            quoteRow.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            qrLp.topMargin = dp(5);
+
+            View bar = new View(this);
+            bar.setBackgroundColor(accent ? cOk : cBorder);
+            LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(2), dp(13));
+            barLp.rightMargin = dp(6);
+            quoteRow.addView(bar, barLp);
+
+            TextView qt = new TextView(this);
+            qt.setText("“" + quote + "”");
+            qt.setTextColor(cMuted);
+            qt.setAlpha(0.9f);
+            qt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+            qt.setSingleLine(true);
+            qt.setEllipsize(TextUtils.TruncateAt.END);
+            quoteRow.addView(qt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            row.addView(quoteRow, qrLp);
+        }
+        return row;
     }
 
     private void saveDataUrlInBackground(final String dataUrl, final String rawFileName, final String rawMimeType) {
