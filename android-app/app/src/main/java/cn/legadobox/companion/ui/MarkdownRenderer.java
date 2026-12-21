@@ -223,11 +223,15 @@ public final class MarkdownRenderer {
             int accentColor,
             int codeBgColor
     ) {
+        return renderBlocks(ctx, parseDocument(raw), inkColor, mutedColor, accentColor, codeBgColor);
+    }
+
+    static SpannableStringBuilder renderBlocks(Context ctx, List<MdBlock> blocks, int inkColor,
+                                               int mutedColor, int accentColor, int codeBgColor) {
         float density = ctx.getResources().getDisplayMetrics().density;
         int dp8 = Math.round(8f * density);
         int dp14 = Math.round(14f * density);
 
-        List<MdBlock> blocks = parseDocument(raw);
         SpannableStringBuilder sb = new SpannableStringBuilder();
 
         for (int i = 0; i < blocks.size(); i++) {

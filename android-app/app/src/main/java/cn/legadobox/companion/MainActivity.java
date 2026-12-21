@@ -46,7 +46,6 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
-import android.text.method.LinkMovementMethod;
 import android.transition.ChangeBounds;
 import android.transition.Fade;
 import android.transition.TransitionManager;
@@ -82,7 +81,6 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -133,7 +131,7 @@ import cn.legadobox.companion.ui.KindleShowcaseViews.RadarShowcaseView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.RemoteIconView;
 import cn.legadobox.companion.ui.PullToRefreshLayout;
 import cn.legadobox.companion.ui.KindleShowcaseViews.UpdateIconView;
-import cn.legadobox.companion.ui.MarkdownRenderer;
+import cn.legadobox.companion.ui.ReleaseNotesView;
 import cn.legadobox.companion.util.WebDownloadHelper;
 import java.io.File;
 import java.io.FileInputStream;
@@ -4043,117 +4041,9 @@ public class MainActivity extends Activity {
             toast("暂无更新日志");
             return;
         }
-        Dialog dialog = new Dialog(this);
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        dialog.setCanceledOnTouchOutside(true);
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(makeRoundedBg(cCard, cBorder, dp(20)));
-        card.setPadding(dp(18), dp(12), dp(18), dp(16));
-
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText(product + "更新日志");
-        title.setTextColor(cInk);
-        title.setTextSize(16);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView close = new TextView(this);
-        close.setText("关闭");
-        close.setTextColor(cMuted);
-        close.setTextSize(13);
-        close.setPadding(dp(12), dp(12), 0, dp(12));
-        close.setOnClickListener(v -> dialog.dismiss());
-        header.addView(close);
-        card.addView(header);
-
-        int link = isDarkTheme ? 0xFF60A5FA : 0xFF2563EB;
-        LinearLayout toolbar = new LinearLayout(this);
-        toolbar.setGravity(Gravity.CENTER_VERTICAL);
-        toolbar.setPadding(0, dp(4), 0, dp(12));
-        TextView picker = makeSheetChipButton("", cSurface, cBorder, cInk,
-                isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(12));
-        picker.setPadding(dp(12), dp(9), dp(12), dp(9));
-        picker.setTextSize(13);
-        toolbar.addView(picker, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView date = new TextView(this);
-        date.setTextColor(cMuted);
-        date.setTextSize(12);
-        date.setPadding(dp(10), 0, 0, 0);
-        toolbar.addView(date);
-        card.addView(toolbar);
-
-        ScrollView scroll = new ScrollView(this);
-        TextView notes = new TextView(this);
-        notes.setTextSize(14);
-        notes.setTextColor(cMuted);
-        notes.setLineSpacing(dp(4), 1f);
-        notes.setMovementMethod(LinkMovementMethod.getInstance());
-        scroll.addView(notes);
-        card.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        List<String> labels = new ArrayList<>();
-        for (AppReleaseHistory.Entry entry : entries) {
-            String label = DeviceModels.formatVersionTag(entry.version);
-            if (entry.version.equals(installed)) label += " · 当前";
-            else if (check != null && check.ok && check.hasUpdate && entry.version.equals(check.latestVersion)) {
-                label += " · 可更新";
-            }
-            labels.add(label);
-        }
-        class Selection {
-            int index = -1;
-            final int[] positions = new int[entries.size()];
-
-            void select(int next) {
-                if (index == next) return;
-                if (index >= 0) positions[index] = scroll.getScrollY();
-                index = next;
-                AppReleaseHistory.Entry entry = entries.get(next);
-                picker.setText(labels.get(next) + (entries.size() > 1 ? "  ▾" : ""));
-                picker.setContentDescription((entries.size() > 1 ? "切换版本，" : "") + labels.get(next));
-                date.setText(entry.date);
-                date.setVisibility(entry.date.isEmpty() ? View.GONE : View.VISIBLE);
-                // Match Box's section headings for releases written as bold bullet leads.
-                String body = entry.body.replaceAll("(?m)^[-*+] +\\*\\*([^*\\n]{2,26})\\*\\*[。:：] *(?=\\S)", "### $1\n");
-                notes.setText(body.isEmpty() ? "暂无此版本的更新日志"
-                        : MarkdownRenderer.render(MainActivity.this, body, cInk, cMuted, link, cSurface));
-                notes.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                    @Override public void onLayoutChange(View v, int l, int t, int r, int b,
-                                                         int oldL, int oldT, int oldR, int oldB) {
-                        v.removeOnLayoutChangeListener(this);
-                        if (next == index) scroll.scrollTo(0, positions[next]);
-                    }
-                });
-            }
-        }
-        Selection selection = new Selection();
-        int initial = 0;
-        while (initial + 1 < entries.size() && entries.get(initial).body.isEmpty()) initial++;
-        selection.select(initial);
-        if (entries.size() > 1) picker.setOnClickListener(v -> {
-            PopupMenu menu = new PopupMenu(new android.view.ContextThemeWrapper(this,
-                    isDarkTheme ? android.R.style.Theme_Material : android.R.style.Theme_Material_Light), picker);
-            for (int i = 0; i < labels.size(); i++) menu.getMenu().add(0, i, i, labels.get(i));
-            menu.getMenu().setGroupCheckable(0, true, true);
-            menu.getMenu().getItem(selection.index).setChecked(true);
-            menu.setOnMenuItemClickListener(item -> {
-                selection.select(item.getItemId());
-                return true;
-            });
-            menu.show();
-        });
-        dialog.setContentView(card);
-        Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
-            window.setLayout(Math.min(metrics.widthPixels - dp(36), dp(420)),
-                    Math.min(Math.round(metrics.heightPixels * 0.76f), dp(560)));
-        }
-        dialog.show();
+        String available = check != null && check.ok && check.hasUpdate ? check.latestVersion : "";
+        new ReleaseNotesView(this, product, entries, installed, available, isDarkTheme,
+                cCard, cSurface, cBorder, cInk, cMuted).show();
     }
 
     private TextView updateText(String text, float size, int color, boolean bold) {

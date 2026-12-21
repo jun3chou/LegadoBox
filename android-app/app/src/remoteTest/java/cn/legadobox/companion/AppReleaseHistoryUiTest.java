@@ -8,7 +8,6 @@ import android.content.Context;
 import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import cn.legadobox.companion.install.AppSelfUpdateManager;
@@ -30,7 +29,6 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowDialog;
-import org.robolectric.shadows.ShadowPopupMenu;
 
 @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner.class)
@@ -139,25 +137,82 @@ public class AppReleaseHistoryUiTest {
             Dialog dialog = ShadowDialog.getLatestDialog();
             View root = dialog.getWindow().getDecorView();
             assertNotNull(find(root, "本机应用更新日志"));
-            TextView picker = find(root, "v2.1.0 · 可更新");
+            TextView picker = find(root, "v2.1.0");
+            assertNotNull(find(root, "可更新"));
             assertNotNull(picker);
-            ScrollView body = (ScrollView) find(root, "新版说明").getParent();
+            ScrollView body = (ScrollView) find(root, "新版说明").getParent().getParent();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             body.scrollTo(0, 48);
             assertEquals(48, body.getScrollY());
             for (View v = picker; v.getParent() instanceof View; v = (View) v.getParent())
                 assertFalse(v instanceof ScrollView);
             picker.performClick();
-            PopupMenu menu = ShadowPopupMenu.getLatestPopupMenu();
-            assertTrue(menu.getMenu().performIdentifierAction(1, 0));
-            assertNotNull(find(root, "v2.0.0 · 当前"));
+            assertNull(find(root, "新版说明"));
+            assertTrue(((View) find(root, "v2.0.0").getParent()).performClick());
+            assertEquals("v2.0.0", picker.getText().toString());
+            assertNotNull(find(root, "当前版本"));
             assertNotNull(find(root, "当前版说明"));
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(0, body.getScrollY());
             picker.performClick();
-            assertTrue(ShadowPopupMenu.getLatestPopupMenu().getMenu().performIdentifierAction(0, 0));
+            assertTrue(((View) find(root, "v2.1.0").getParent()).performClick());
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals(48, body.getScrollY());
+            dialog.dismiss();
+        }
+    }
+
+    @Test public void compactPickerAndIllustratedHeadings() throws Exception {
+        checkHistory(false);
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h640dp-night-mdpi")
+    public void narrowNightHistoryAndTestVersion() throws Exception {
+        checkHistory(true);
+    }
+
+    private static void checkHistory(boolean testBuild) throws Exception {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            setup(activity);
+            String json = new String(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Path.of("src/main/assets/android-releases.json")), java.nio.charset.StandardCharsets.UTF_8);
+            activity.getSharedPreferences("legadobox_companion", 0).edit()
+                    .putString("app_release_history_v1", json).apply();
+            String version = testBuild ? "2.0.0-update-center-r4" : "2.0.0";
+            var entries = AppSelfUpdateManager.releaseHistory(activity, version, null);
+            callInstanceMethod(activity, "showReleaseHistory",
+                    ClassParameter.from(String.class, "本机应用"),
+                    ClassParameter.from(java.util.List.class, entries),
+                    ClassParameter.from(String.class, version),
+                    ClassParameter.from(AppUpdateCheckResult.class, null));
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            View root = dialog.getWindow().getDecorView();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            TextView picker = find(root, "v2.0.0");
+            assertTrue(picker.getWidth() > 0 && picker.getWidth() < 125);
+            assertNotNull(find(root, "本机应用更新日志").getCompoundDrawablesRelative()[0]);
+            assertNotNull(find(root, "新增「阅读」页").getCompoundDrawablesRelative()[0]);
+            assertNotNull(find(root, "局域网和 WebDAV 双通道同步").getCompoundDrawablesRelative()[0]);
+            assertEquals(1, find(root, "2026-12-21").getLineCount());
+            picker.performClick();
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertNull(find(root, "新增「阅读」页"));
+            assertNotNull(find(root, "v1.3.0"));
+            dialog.onBackPressed();
+            assertTrue(dialog.isShowing());
+            assertNotNull(find(root, "新增「阅读」页"));
+            picker.performClick();
+            if (testBuild) {
+                ((View) find(root, "v" + version).getParent()).performClick();
+                assertEquals("v2.0.0 · r4", picker.getText().toString());
+                assertNotNull(find(root, "v" + version));
+                assertNotNull(find(root, "当前版本"));
+            } else {
+                ((View) find(root, "v1.3.0").getParent()).performClick();
+                assertEquals("v1.3.0", picker.getText().toString());
+                assertNotNull(find(root, "Kindle 离线也能查看阅读记录"));
+            }
             dialog.dismiss();
         }
     }
