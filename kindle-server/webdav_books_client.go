@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
@@ -23,6 +24,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -304,24 +306,72 @@ func doWebDavRequest(ctx context.Context, client *http.Client, src WebDavBookSou
 	return resp, nil
 }
 
+// Classify the cause without displaying URLs, proxy credentials or server text.
+func webDavConnectionError(err error) error {
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	var dns *net.DNSError
+	var op *net.OpError
+	var timeout net.Error
+	var invalid x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	var unknownCA x509.UnknownAuthorityError
+	var cert *tls.CertificateVerificationError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.As(err, &dns):
+		if dns.IsTimeout {
+			return errors.New("Kindle 查询 DNS 超时，请检查网络和 DNS 设置")
+		}
+		if dns.IsNotFound {
+			return errors.New("DNS 找不到该域名，请检查服务器地址")
+		}
+		return errors.New("Kindle 无法解析域名，请检查 DNS 设置")
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return errors.New("HTTPS 证书已过期或尚未生效，请检查 Kindle 时间")
+	case errors.As(err, &hostname):
+		return errors.New("HTTPS 证书与服务器域名不匹配")
+	case errors.As(err, &unknownCA):
+		return errors.New("Kindle 不信任该 HTTPS 证书的签发机构")
+	case errors.As(err, &cert):
+		return errors.New("HTTPS 证书校验失败，请检查地址、设备时间和证书")
+	case errors.As(err, &op) && op.Op == "proxyconnect":
+		return errors.New("Kindle 无法连接代理服务器，请检查代理地址和端口")
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errors.New("服务器拒绝连接，请检查地址和端口")
+	case errors.Is(err, syscall.ENETUNREACH), errors.Is(err, syscall.EHOSTUNREACH):
+		return errors.New("Kindle 无法到达服务器，请检查网络和路由")
+	case errors.Is(err, syscall.ECONNRESET):
+		return errors.New("连接被对端重置")
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("服务器在响应完成前关闭了连接")
+	case strings.Contains(err.Error(), "TLS handshake timeout"):
+		return errors.New("与服务器进行 HTTPS 握手超时")
+	case errors.Is(err, http.ErrSchemeMismatch):
+		return errors.New("HTTPS 请求收到了明文 HTTP 响应，请检查地址和端口")
+	case strings.HasPrefix(err.Error(), "tls:"), strings.HasPrefix(err.Error(), "remote error: tls:"):
+		return errors.New("HTTPS 握手失败，请检查服务器的 TLS 配置")
+	case errors.As(err, &timeout) && timeout.Timeout():
+		if op != nil && op.Op == "dial" {
+			return errors.New("Kindle 连接服务器超时，请检查网络和端口")
+		}
+		return errors.New("等待 WebDAV 服务器响应超时")
+	}
+	return errors.New("连接 WebDAV 失败，请检查网络、地址和代理设置")
+}
+
 func friendlyWebDavError(status int, err error) error {
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return err
-		}
-		msg := err.Error()
-		lower := strings.ToLower(msg)
-		if strings.Contains(lower, "x509:") || strings.Contains(lower, "certificate") || strings.Contains(lower, "tls:") {
-			return errors.New("HTTPS 证书校验失败，请检查地址、设备时间和证书")
-		}
-		if strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") {
-			return errors.New("连接 WebDAV 超时，请检查网络或地址")
-		}
-		return errors.New("连接 WebDAV 失败，请检查网络、地址和代理设置")
+		return webDavConnectionError(err)
 	}
 	switch status {
 	case http.StatusUnauthorized:
 		return errors.New("WebDAV 认证失败（401），请检查用户名或密码")
+	case http.StatusProxyAuthRequired:
+		return errors.New("代理认证失败（407），请检查代理账号和密码")
 	case http.StatusForbidden:
 		return errors.New("WebDAV 无访问权限（403）")
 	case http.StatusNotFound:
@@ -330,6 +380,12 @@ func friendlyWebDavError(status int, err error) error {
 		return errors.New("目标服务不支持 WebDAV PROPFIND（405），请确认填写的是 WebDAV 挂载地址")
 	case http.StatusTooManyRequests:
 		return errors.New("WebDAV 请求过于频繁（429），请稍后再试")
+	case http.StatusBadGateway:
+		return errors.New("WebDAV 网关收到无效的上游响应（502）")
+	case http.StatusServiceUnavailable:
+		return errors.New("WebDAV 服务暂不可用（503）")
+	case http.StatusGatewayTimeout:
+		return errors.New("WebDAV 网关等待上游响应超时（504）")
 	default:
 		if status >= 500 {
 			return fmt.Errorf("WebDAV 服务端异常（HTTP %d）", status)
@@ -596,7 +652,7 @@ func listWebDavBooksDir(ctx context.Context, root string, src WebDavBookSource, 
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
 	if err != nil {
-		return nil, "", fmt.Errorf("读取 WebDAV 响应失败: %w", err)
+		return nil, "", fmt.Errorf("读取 WebDAV 目录失败，%w", webDavConnectionError(err))
 	}
 	if len(body) > 8<<20 {
 		return nil, "", errors.New("目录过大，请选择更小的子目录作为书库")

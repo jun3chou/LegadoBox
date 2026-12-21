@@ -231,10 +231,14 @@ func (a *App) handleWebDavBooksSourceTest(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	const testTimeout = 15 * time.Second
+	ctx, cancel := context.WithTimeout(r.Context(), testTimeout)
 	defer cancel()
 	count, err := testWebDavBookSource(ctx, a.root, src)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) && r.Context().Err() == nil {
+			err = fmt.Errorf("WebDAV 测试超时，Kindle 在 %d 秒内未收到完整的目录响应", testTimeout/time.Second)
+		}
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
 	}

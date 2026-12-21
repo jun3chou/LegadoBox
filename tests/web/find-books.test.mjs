@@ -153,6 +153,33 @@ test('加入书架只改变选中书源，去书架后保留选中详情', async
   assert.equal(await list.locator('.bs-res-row').count(), 2);
 });
 
+test('WebDAV 测试连接区分设备请求失败、异常响应和服务器错误', async t => {
+  const { page, channel } = await openFind(t);
+  await page.route(origin + '/api/webdav-books/status*', route =>
+    route.fulfill({ json: { ok: true, sources: [] } }));
+  await channel('WebDAV');
+  await page.locator('#webdavEmptyBox button').tap();
+  await page.locator('#wdUrlInput').fill('https://dav.example.test/Books');
+  const testBtn = page.locator('#wdTestBtn');
+  const msg = page.locator('#wdFormMsg');
+  const endpoint = origin + '/api/webdav-books/source/test';
+  for (const [response, expected] of [
+    [null, '未收到 Kindle 的响应'],
+    [{ status: 502, body: '<html>private-detail</html>' }, '不是有效的 JSON（HTTP 502）'],
+    [{ status: 204 }, '空响应（HTTP 204）'],
+    [{ json: { unrelated: 'private-detail' } }, '未返回有效的测试结果（HTTP 200）'],
+    [{ status: 502, json: { ok: false, error: 'Kindle 查询 DNS 超时' } }, 'Kindle 查询 DNS 超时'],
+    [{ json: { ok: true, count: 3 } }, '连接成功（检测到 3 项）'],
+  ]) {
+    await page.route(endpoint, route => response ? route.fulfill(response) : route.abort(), { times: 1 });
+    await testBtn.tap();
+    await msg.filter({ hasText: expected }).waitFor();
+    assert.doesNotMatch(await msg.innerText(), /private-detail/);
+    assert.equal(await testBtn.isEnabled(), true);
+    assert.equal(await testBtn.innerText(), '测试连接');
+  }
+});
+
 test('WebDAV 只在选择引用时读取设备配置，测试与保存不携带手填凭据，变更需确认', async t => {
   const { page, channel } = await openFind(t);
   let revision = 'device-a', reads = 0, saved = [];

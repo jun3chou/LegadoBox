@@ -3,15 +3,73 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestWebDavBookConnectionErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&net.DNSError{IsNotFound: true}, "DNS 找不到"},
+		{&net.DNSError{IsTimeout: true}, "DNS 超时"},
+		{&net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, "拒绝连接"},
+		{&net.OpError{Op: "dial", Err: context.DeadlineExceeded}, "连接服务器超时"},
+		{&net.OpError{Op: "proxyconnect", Err: syscall.ECONNREFUSED}, "代理服务器"},
+		{errors.New("net/http: TLS handshake timeout"), "握手超时"},
+		{x509.HostnameError{}, "域名不匹配"},
+		{x509.CertificateInvalidError{Reason: x509.Expired}, "证书已过期"},
+		{x509.UnknownAuthorityError{}, "签发机构"},
+		{http.ErrSchemeMismatch, "明文 HTTP"},
+		{io.ErrUnexpectedEOF, "关闭了连接"},
+		{context.DeadlineExceeded, "等待 WebDAV 服务器响应超时"},
+		{errors.New("unrecognized private-detail"), "连接 WebDAV 失败"},
+	} {
+		err := &url.Error{Op: "PROPFIND", URL: "https://private-detail.invalid/dav", Err: tc.err}
+		msg := friendlyWebDavError(0, err).Error()
+		if !strings.Contains(msg, tc.want) || strings.Contains(msg, "private-detail") {
+			t.Errorf("want %q, got %q", tc.want, msg)
+		}
+	}
+}
+
+func TestWebDavBookTestEndpointErrors(t *testing.T) {
+	app := newTestAppNoPin(t.TempDir(), 0, "manual", "test", 0)
+	defer app.triggerShutdown()
+	for _, tc := range []struct {
+		code int
+		want string
+	}{
+		{401, "认证失败（401）"}, {407, "代理认证失败（407）"},
+		{504, "网关等待上游响应超时（504）"}, {207, "关闭了连接"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(tc.code)
+			_, _ = io.WriteString(w, "private-detail")
+		}))
+		data, _ := json.Marshal(map[string]string{"url": srv.URL, "username": "reader", "password": "private-detail"})
+		w := httptest.NewRecorder()
+		app.handleWebDavBooksSourceTest(w, httptest.NewRequest("POST", "/api/webdav-books/source/test", bytes.NewReader(data)))
+		srv.Close()
+		if w.Code != 502 || !strings.Contains(w.Body.String(), tc.want) || strings.Contains(w.Body.String(), "private-detail") {
+			t.Errorf("WebDAV %d: HTTP %d %s", tc.code, w.Code, w.Body)
+		}
+	}
+}
 
 func TestWebDavBooksPropfindParsingAndFiltering(t *testing.T) {
 	root := t.TempDir()

@@ -1054,21 +1054,44 @@ async function testWebdavSourceForm() {
   WD.modalTesting = true;
   if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
   setWebdavFormMsg('');
+  const started = Date.now();
+  let response;
   try {
-    const r = await fetch('/api/webdav-books/source/test', {
+    response = await fetch('/api/webdav-books/source/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const d = await r.json();
+    const body = await response.text();
     if (seq !== WD.testSeq) return;
-    if (!r.ok || !d.ok) {
-      setWebdavFormMsg(d?.error || '连接失败', 'err');
+    const status = `HTTP ${response.status}`;
+    if (!body.trim()) {
+      setWebdavFormMsg(`Kindle 返回了空响应（${status}）`, 'err');
+      return;
+    }
+    let d;
+    try {
+      d = JSON.parse(body);
+    } catch (_) {
+      setWebdavFormMsg(`Kindle 返回的测试结果不是有效的 JSON（${status}）`, 'err');
+      return;
+    }
+    if (!response.ok || d?.ok !== true) {
+      const reason = typeof d?.error === 'string' && d.error.trim();
+      setWebdavFormMsg(reason || `Kindle 未返回有效的测试结果（${status}）`, 'err');
       return;
     }
     setWebdavFormMsg(`连接成功（检测到 ${d.count || 0} 项）`, 'ok');
-  } catch (_) {
-    if (seq === WD.testSeq) setWebdavFormMsg('网络请求失败', 'err');
+  } catch (err) {
+    if (seq !== WD.testSeq) return;
+    const seconds = Math.round((Date.now() - started) / 1000);
+    const elapsed = seconds > 0 ? `（已等待 ${seconds} 秒）` : '';
+    let reason = '未收到 Kindle 的响应，请检查与 Kindle 的连接';
+    if (response) reason = `读取 Kindle 的测试结果时中断（HTTP ${response.status}）`;
+    else if (err?.name === 'AbortError') reason = '测试请求已取消';
+    else if (err?.name === 'TimeoutError') reason = '等待 Kindle 响应超时';
+    else if (navigator.onLine === false) reason = '浏览器已离线，请检查 Wi-Fi 连接';
+    setWebdavFormMsg(reason + elapsed, 'err');
   } finally {
     if (seq === WD.testSeq) {
       WD.modalTesting = false;
