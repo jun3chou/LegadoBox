@@ -2,8 +2,12 @@ package cn.legadobox.companion.reader;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.drawable.BitmapDrawable;
 import android.os.Looper;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import java.time.Duration;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
@@ -47,6 +51,53 @@ public class CurlFrameUiTest {
 
     private static void nextFrame() {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40));
+    }
+
+    @Test public void returningShelfKeepsTheSameBitmapUntilWebViewCanDraw() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        Page page = new Page();
+        FrameLayout host = new FrameLayout(activity);
+        host.addView(page);
+        activity.setContentView(host);
+        nextFrame();
+        BookCoverTransition.ReturnFrame frame = new BookCoverTransition.ReturnFrame();
+        Bitmap shot = Bitmap.createBitmap(120, 260, Bitmap.Config.ARGB_8888);
+        frame.show(page, shot);
+        nextFrame();
+        ImageView layer = (ImageView) host.getChildAt(1);
+        assertSame(shot, ((BitmapDrawable) layer.getDrawable()).getBitmap());
+        assertFalse(layer.isClickable());
+        page.signal.run();
+        assertEquals(2, host.getChildCount());
+        nextFrame();
+        nextFrame();
+        assertEquals(1, host.getChildCount());
+        assertNull(layer.getDrawable());
+        assertFalse(shot.isRecycled());
+    }
+
+    @Test public void delayedShelfCallbackCannotClearAnotherReturnOrLeaveAStuckLayer() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        Page page = new Page();
+        FrameLayout host = new FrameLayout(activity);
+        host.addView(page);
+        activity.setContentView(host);
+        nextFrame();
+        BookCoverTransition.ReturnFrame frame = new BookCoverTransition.ReturnFrame();
+        Bitmap shot = Bitmap.createBitmap(120, 260, Bitmap.Config.ARGB_8888);
+        frame.show(page, shot);
+        Runnable late = page.signal;
+        frame.clear();
+        assertEquals(1, host.getChildCount());
+        frame.show(page, shot);
+        late.run();
+        nextFrame();
+        nextFrame();
+        assertEquals(2, host.getChildCount());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+        assertEquals(1, host.getChildCount());
+        page.signal.run();
+        assertEquals(1, host.getChildCount());
     }
 
     @Test public void coverUsesWindowCoordinatesAndRejectsInvalidBounds() throws Exception {
