@@ -252,6 +252,7 @@ public final class ReaderModels {
         public final int activeType;
         private final JSONObject[] customTypes = new JSONObject[2];
         public final String paperStyle;
+        private final JSONObject background;
         public final boolean tapLeftNext;
         public final boolean followSystemDark;
         public final boolean bionicReading;
@@ -315,7 +316,8 @@ public final class ReaderModels {
             swipeProgress = display == null || display.optBoolean("swipeProgress", true);
             twoTapNight = display == null || display.optBoolean("twoTapNight", true);
             haptic = display == null || display.optBoolean("haptic", true);
-            this.theme = theme != null && !theme.isEmpty() ? theme : "light";
+            this.theme = "dusk".equals(theme) ? "black" : theme != null && !theme.isEmpty() ? theme : "light";
+            background = display == null ? null : display.optJSONObject("background");
             this.fontSize = Math.max(12, Math.min(32, fontSize));
             this.lineHeight = Math.max(1.2, Math.min(2.6, lineHeight));
             this.marginH = Math.max(10, Math.min(44, marginH));
@@ -371,6 +373,7 @@ public final class ReaderModels {
             for (JSONObject custom : customTypes) saved.put(custom == null ? JSONObject.NULL : custom);
             o.put("customTypes", saved);
             o.put("paperStyle", paperStyle);
+            if (background != null) o.put("background", background);
             o.put("tapLeftNext", tapLeftNext);
             o.put("followSystemDark", followSystemDark);
             o.put("bionicReading", bionicReading);

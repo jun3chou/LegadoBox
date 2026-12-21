@@ -71,10 +71,9 @@ html[data-theme="dark"] {
   --rb-bg: #182024; --rb-card: #232d31; --rb-ink: #d5dede;
   --rb-muted: #a1b2b4; --rb-accent: #87c9b2;
 }
-html[data-theme="dusk"] {
-  --rb-bg: #352e2a; --rb-card: #443b35; --rb-ink: #e2d4c2;
-  --rb-muted: #c2ad98; --rb-accent: #e7bf8c; --rb-hill: #ab907c;
-  --rb-ink-dim: #bfae9d; --rb-accent-soft: rgba(231,191,140,.16);
+html[data-theme="black"] {
+  --rb-bg: #000; --rb-card: #161616; --rb-ink: #fff;
+  --rb-muted: #bcbcbc; --rb-accent: #99d5be;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -840,7 +839,7 @@ html:not(.night) #toggleNight svg:nth-child(2), html.night #toggleNight svg:firs
 .rb-theme-card.is-sepia { background: #f8f3e7; color: #383129; }
 .rb-theme-card.is-green { background: #e3ede4; color: #233a31; }
 .rb-theme-card.is-gray { background: #e4e7e9; color: #2c3641; }
-.rb-theme-card.is-dusk { background: #352e2a; color: #e2d4c2; }
+.rb-theme-card.is-black { background: #000; color: #fff; }
 .rb-theme-card.is-dark { background: #182024; color: #d5dede; }
 .rb-theme-card.is-active { box-shadow: inset 0 0 0 2px var(--rb-accent); }
 .rb-theme-card.is-active::after {
@@ -1403,3 +1402,77 @@ html.night .rb-toast {
 .rb-sheet-backdrop { background: rgba(19,29,27,.32); }
 html.no-motion .rb-app *:not(.rb-stage), html.no-motion .rb-app::after, html.no-motion .rb-app *::before,
 html.no-motion .rb-app *::after, html.no-motion .rb-app { animation: none !important; transition-duration: .01ms !important; }
+
+/* Switch both foreground and paper in the same frame on high-contrast themes. */
+html[data-theme="black"] .rb-app, .rb-app.is-hud-open { transition: none; }
+.rb-app.has-background .rb-bottom-hud::before, .rb-app.has-background .rb-top-bar::before { display: none; }
+
+/* Reader wallpaper stays outside the scrolling / paginated text. */
+.rb-background, #backgroundFrame {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+}
+.rb-background img, #backgroundFrame img {
+  position: absolute; object-fit: cover; max-width: none; max-height: none;
+}
+.rb-app.has-background .rb-land { visibility: hidden; }
+@media (orientation: portrait) {
+  #panelAppearance { max-height: min(380px, 45vh); max-height: min(380px, 45dvh); }
+  #panelAppearance .rb-theme-card { height: 64px; }
+  #panelAppearance .rb-theme-grid { margin-block: 4px 10px; }
+}
+#openBackground {
+  justify-content: start; gap: 8px; font-size: 14px; margin-top: 2px;
+}
+#openBackground .rb-setting-val { margin-left: auto; font-size: 13px; }
+#openBackground > svg, .rb-bg-choices svg, .rb-bg-actions svg {
+  width: 18px; height: 18px; fill: none; stroke: currentColor;
+  stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+}
+#panelBackground { gap: 4px; padding-bottom: 13px; }
+#panelBackground .rb-panel-title, .rb-bg-tools .rb-panel-title { font-size: 16px; }
+#panelBackground .rb-panel-title button, .rb-bg-tools button { min-width: 52px; justify-content: start; }
+#panelBackground #backgroundDone, #cropApply { color: var(--rb-accent); font-weight: 600; justify-content: end; }
+.rb-bg-choices, .rb-bg-actions { display: flex; gap: 8px; }
+.rb-bg-choices { margin-bottom: 5px; }
+.rb-bg-choices button, .rb-bg-actions button {
+  position: relative; flex: 1; display: flex; align-items: center; justify-content: center;
+  min-width: 0; gap: 5px; border: none; border-radius: 12px; background: var(--rb-pill);
+  font-size: 13px; height: 42px; color: var(--rb-accent);
+}
+.rb-bg-choices button { flex-direction: column; color: var(--rb-muted); height: 70px; }
+.rb-bg-choices svg { width: 25px; height: 27px; }
+.rb-bg-choices img { width: 50px; height: 30px; object-fit: cover; border-radius: 6px; }
+.rb-bg-choices [aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--rb-accent); }
+.rb-bg-choices [aria-pressed="true"]::after {
+  content: "✓"; position: absolute; right: 4px; top: 4px; width: 15px; height: 15px;
+  font: 600 11px/15px sans-serif; border-radius: 50%; background: var(--rb-accent); color: var(--rb-card);
+}
+.rb-bg-range { display: flex; align-items: center; height: 44px; gap: 12px; font-size: 14px; }
+.rb-bg-range input { margin: 0; flex: 1; min-width: 0; height: 100%; touch-action: none; -webkit-appearance: none; background: transparent; }
+.rb-bg-range input::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 4px; background: linear-gradient(to right, var(--rb-accent) var(--fill), var(--rb-track) var(--fill));
+}
+.rb-bg-range input::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; background: var(--rb-card);
+  border: 2px solid var(--rb-accent); border-radius: 50%;
+}
+.rb-bg-range output { min-width: 42px; text-align: right; color: var(--rb-accent); font-size: 13px; font-variant-numeric: tabular-nums; }
+#panelBackground :disabled { opacity: .45; }
+.rb-bg-editor { position: absolute; inset: 0; background: var(--rb-bg); z-index: 80; }
+.rb-app:has(.rb-bg-editor:not([hidden])) .rb-toast { z-index: 81; }
+#backgroundFrame { touch-action: none; pointer-events: auto; user-select: none; -webkit-user-select: none; }
+#backgroundFrame img { pointer-events: none; }
+#backgroundFrame span {
+  position: absolute; top: calc(var(--rb-top-inset) + 8px); left: 50%; transform: translateX(-50%);
+  color: white; background: rgba(24,46,42,.74); padding: 7px 13px; font-size: 13px; border-radius: 20px; white-space: nowrap;
+}
+#backgroundFrame::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent 33.2%, #fff7 33.33%, transparent 33.6%, transparent 66.4%, #fff7 66.67%, transparent 66.9%),
+    linear-gradient(transparent 33.2%, #fff7 33.33%, transparent 33.6%, transparent 66.4%, #fff7 66.67%, transparent 66.9%);
+}
+.rb-bg-tools {
+  position: absolute; bottom: max(12px, calc(var(--rb-safe-bottom) + 4px));
+  left: calc(13px + var(--rb-safe-left, 0px)); right: calc(13px + var(--rb-safe-right, 0px)); margin: auto; max-width: 560px;
+  padding: 10px 17px; background: var(--rb-card); border-radius: 23px; box-shadow: var(--rb-float-shadow);
+}

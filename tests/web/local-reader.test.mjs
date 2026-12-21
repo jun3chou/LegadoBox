@@ -301,7 +301,7 @@ test('夜间切换和触感设置不会改变滚动位置，系统返回逐层�
   await p.touchscreen.tap(190, 380);
   await p.locator('#dockAppearanceBtn').tap();
   assert.equal(await p.locator('#themeSwatches button').count(), 6);
-  for (const name of ['gray','dusk']) await p.locator('[data-theme-val="'+name+'"]').tap();
+  for (const name of ['gray','black']) await p.locator('[data-theme-val="'+name+'"]').tap();
   assert.equal(await p.textContent('#toggleNight span'), '日间');
   await p.locator('#toggleNight').tap();
   assert.equal(await p.getAttribute('html','data-theme'), 'gray');
@@ -1363,4 +1363,145 @@ test('横屏双开页同步到右栏，切单页再返回仍能看到目标', as
   }
   await p.evaluate(() => onBoxReaderFlush());
   assert.equal(await p.evaluate(() => writes.length), 0);
+});
+
+test('外观保留原有纸面，墨夜之后为纯黑白字，旧暮色自动迁移', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings', JSON.stringify({theme:'dusk', paperStyle:'pure'})));
+  await p.reload();
+  await p.waitForSelector('#content p');
+  assert.equal(await p.getAttribute('html','data-theme'), 'black');
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockAppearanceBtn').tap();
+  assert.deepEqual(await p.locator('#themeSwatches .rb-theme-name').allTextContents(), ['素白','暖纸','青笺','雾灰','墨夜','纯黑']);
+  assert.equal(await p.locator('#paperSwatches button').count(), 4);
+  for (const name of ['dark','black']) await p.locator('[data-theme-val="' + name + '"]').tap();
+  assert.deepEqual(await p.evaluate(() => [
+    getComputedStyle(document.querySelector('#readerApp')).backgroundColor,
+    getComputedStyle(document.querySelector('#content p')).color,
+    document.querySelector('#toggleNight span').textContent
+  ]), ['rgb(0, 0, 0)','rgb(255, 255, 255)','日间']);
+});
+
+test('背景图二级菜单进退方向相反，底栏和正文不动，快速返回不残留面板', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockAppearanceBtn').tap();
+  const settle = () => p.waitForFunction(() => !document.querySelector('.rb-hud-body').getAnimations().length);
+  await settle();
+  const measure = () => p.evaluate(() => ['.rb-dock-bar','#content p'].map(s=>document.querySelector(s).getBoundingClientRect().y));
+  const initial = await measure();
+  for (const direction of [1,-1]) {
+    const result = await p.evaluate(dir => {
+      const host = document.querySelector('.rb-hud-body');
+      const old = host.querySelector(':scope > .is-active');
+      const from = host.clientHeight;
+      if (dir === 1) document.querySelector('#openBackground').click();
+      else onBoxReaderBack();
+      const next = host.querySelector(':scope > .is-active');
+      const h = next.clientHeight;
+      const animations = host.getAnimations({subtree:true}).filter(a=>!a.transitionProperty);
+      for (const a of animations) { a.pause(); a.currentTime=75; }
+      const x = el => new DOMMatrix(getComputedStyle(el).transform).m41;
+      const mid = [x(old), x(next), host.clientHeight, document.querySelector('.rb-dock-bar').getBoundingClientRect().y];
+      for (const a of animations) a.finish();
+      return {mid,from,h};
+    }, direction);
+    const [oldX,newX,mid,dock] = result.mid;
+    assert.ok(oldX * direction < 0 && newX * direction > 0, JSON.stringify({direction,result}));
+    assert.ok(mid > Math.min(result.from,result.h) && mid < Math.max(result.from,result.h));
+    assert.ok(Math.abs(initial[0]-dock) < 1);
+    await settle();
+    assert.deepEqual(await measure(), initial);
+    assert.equal(await p.getAttribute('#dockAppearanceBtn','aria-expanded'),'true');
+  }
+  await p.evaluate(() => {
+    for (let i=0;i<8;i++) {
+      document.querySelector('#openBackground').click();
+      document.querySelector('#backgroundBack').click();
+    }
+  });
+  await settle();
+  assert.equal(await p.locator('.rb-hud-panel:not([hidden])').count(),1);
+  assert.equal(await p.locator('.rb-hud-body .is-leaving').count(),0);
+  assert.equal(await p.isVisible('#panelAppearance'),true);
+  await p.emulateMedia({reducedMotion:'reduce'});
+  await p.locator('#openBackground').tap();
+  assert.equal(await p.locator('.rb-hud-body').evaluate(e=>e.getAnimations().length),0);
+  await p.locator('#backgroundDone').tap();
+  assert.equal(await p.isVisible('#panelAppearance'),true);
+});
+
+test('选图、裁剪取消、替换及移除只影响本地背景，重开保留参数', async t => {
+  const p=await reader(t,'scroll');
+  await p.route('https://reader.local/**', route=>{
+    const name = new URL(route.request().url()).pathname.slice(1);
+    const asset = name.endsWith('.jpg') ? 'mountains.webp' : name;
+    return route.fulfill({path:new URL('../../android-app/app/src/main/assets/reader/'+asset,import.meta.url).pathname});
+  });
+  await p.addInitScript(()=>{
+    window.photoLog=[];
+    const install=()=>{
+      const get=BoxReader.getInitData;
+      Object.assign(BoxReader,{
+        getInitData:()=>JSON.stringify({...JSON.parse(get()),hasBackgroundPhoto:!!sessionStorage.photo}),
+        saveSettings:raw=>{sessionStorage.readerTestSettings=raw;},
+        chooseBackgroundPhoto:()=>onReaderPhoto('ready'),
+        finishBackgroundPhoto:apply=>{photoLog.push(apply);if(apply)sessionStorage.photo='1';return true;},
+        removeBackgroundPhoto:()=>{sessionStorage.removeItem('photo');return true;}
+      });
+    };
+    window.installPhotoMock=install;
+  });
+  await p.route('https://reader.local/reader.html',async route=>{
+    const {readFileSync}=await import('node:fs');
+    const html=readFileSync(new URL('../../android-app/app/src/main/assets/reader/reader.html',import.meta.url),'utf8');
+    await route.fulfill({contentType:'text/html',body:html.replace('<script src="reader.js">','<script>installPhotoMock()</script><script src="reader.js">')});
+  });
+  await p.goto('https://reader.local/reader.html');
+  await p.waitForSelector('#content p');
+  const tap=s=>p.locator(s).tap();
+  const open=async()=>{await p.touchscreen.tap(190,380);await tap('#dockAppearanceBtn');await tap('#openBackground');};
+  await p.locator('#viewport').evaluate(el=>el.scrollTop=1290);
+  await open();
+  await tap('[data-background="photo"]');
+  await p.waitForSelector('#cropApply:enabled');
+  await p.evaluate(()=>onBoxReaderBack());
+  assert.deepEqual(await p.evaluate(()=>photoLog),[false]);
+  assert.equal(await p.isVisible('#readerBackground'),false);
+  await tap('[data-background="photo"]');
+  await p.waitForSelector('#cropApply:enabled');
+  await p.locator('#backgroundZoom').press('End');
+  await p.mouse.move(125,240);
+  await p.mouse.down();
+  await p.mouse.move(195,290,{steps:3});
+  await p.mouse.up();
+  await tap('#cropApply');
+  await p.locator('#backgroundBlur').press('ArrowRight');
+  await p.locator('#backgroundAlpha').press('ArrowRight');
+  const settings=()=>p.evaluate(()=>JSON.parse(sessionStorage.readerTestSettings).background);
+  const saved=await settings();
+  assert.equal(saved.source,'photo');
+  assert.equal(saved.blur,1);
+  assert.equal(saved.alpha,25);
+  assert.equal(saved.photo.zoom,300);
+  assert.ok(saved.photo.x<.5 && saved.photo.y<.5);
+  await tap('#backgroundReplace');
+  await tap('#cropCancel');
+  assert.deepEqual(await settings(),saved);
+  assert.equal(await p.locator('#viewport').evaluate(el=>el.scrollTop),1290);
+  await p.reload();
+  await p.waitForSelector('#readerBackground img');
+  assert.equal(await p.locator('#backgroundImage').evaluate(el=>el.style.width),'300%');
+  await open();
+  await tap('#backgroundRemove');
+  assert.equal((await settings()).source,'none');
+  assert.equal(await p.isVisible('#readerBackground'),false);
+  await tap('[data-background="sample"]');
+  assert.equal((await settings()).source,'sample');
+  await tap('#backgroundCrop');
+  await p.waitForSelector('#cropApply:enabled');
+  await tap('#cropApply');
+  await tap('[data-background="none"]');
+  assert.equal(await p.isVisible('#readerBackground'),false);
 });

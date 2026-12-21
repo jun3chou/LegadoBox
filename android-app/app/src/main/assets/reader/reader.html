@@ -8,6 +8,7 @@
 </head>
 <body>
 <div id="readerApp" class="rb-app is-paged">
+  <div class="rb-background" id="readerBackground" hidden aria-hidden="true"><img id="backgroundImage" alt=""></div>
   <div class="rb-running-head" id="runningHead">
     <span id="runningChap" class="rb-running-chap"></span>
     <span id="runningSys" class="rb-running-sys">
@@ -41,6 +42,14 @@
         <path class="rb-bat-bolt" d="M11 1.9 6.9 6.6h2.6L9 10.1l4.1-4.8h-2.6Z"/>
       </svg>
     </span>
+  </div>
+
+  <div id="backgroundEditor" class="rb-bg-editor" role="dialog" aria-modal="true" aria-label="裁剪背景" hidden>
+    <div id="backgroundFrame"><img id="backgroundDraft" alt="" draggable="false"><span>拖动图片调整位置</span></div>
+    <div class="rb-bg-tools">
+      <div class="rb-panel-title"><button id="cropCancel">取消</button>裁剪背景<button id="cropApply">使用</button></div>
+      <div class="rb-bg-range"><label for="backgroundZoom">缩放</label><input type="range" id="backgroundZoom" min="100" max="300"><output for="backgroundZoom"></output></div>
+    </div>
   </div>
 
   <main class="rb-viewport" id="viewport">
@@ -199,8 +208,8 @@
           <button data-theme-val="sepia" class="rb-theme-card is-sepia"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">暖纸</span></button>
           <button data-theme-val="green" class="rb-theme-card is-green"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">青笺</span></button>
           <button data-theme-val="gray" class="rb-theme-card is-gray"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">雾灰</span></button>
-          <button data-theme-val="dusk" class="rb-theme-card is-dusk"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">暮色</span></button>
           <button data-theme-val="dark" class="rb-theme-card is-dark"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">墨夜</span></button>
+          <button data-theme-val="black" class="rb-theme-card is-black"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">纯黑</span></button>
         </div>
         <div class="rb-sec-block">
           <div class="rb-sec-label">纸面质感</div>
@@ -222,6 +231,32 @@
               <span>微光</span>
             </button>
           </div>
+        </div>
+        <button id="openBackground" class="rb-setting-row" aria-controls="panelBackground">
+          <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m4 17 5-5 3 3 4-5 5 6"/><circle cx="9" cy="8" r="1.3"/></svg>背景图
+          <span class="rb-setting-val"><span id="backgroundName">无</span><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></span>
+        </button>
+      </div>
+
+      <div class="rb-hud-panel" id="panelBackground" data-panel="background" hidden>
+        <div class="rb-panel-title">
+          <button id="backgroundBack"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg>外观</button>
+          背景图<button id="backgroundDone">完成</button>
+        </div>
+        <div class="rb-bg-choices" role="group" aria-label="背景图">
+          <button data-background="none"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m5.7 18.3 12.6-12.6"/></svg>无图片</button>
+          <button data-background="sample"><img src="mountains.webp" loading="lazy" alt="">远山</button>
+          <button data-background="photo">
+            <svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M12 7v10M7 12h10"/></svg>
+            <img id="backgroundThumb" alt="" hidden><span>从相册选</span>
+          </button>
+        </div>
+        <div class="rb-bg-range"><label for="backgroundAlpha">不透明度</label><input type="range" id="backgroundAlpha" min="0" max="100"><output for="backgroundAlpha"></output></div>
+        <div class="rb-bg-range"><label for="backgroundBlur">模糊</label><input type="range" id="backgroundBlur" min="0" max="20"><output for="backgroundBlur"></output></div>
+        <div class="rb-bg-actions">
+          <button id="backgroundCrop"><svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg><span>裁剪与位置</span></button>
+          <button id="backgroundReplace" hidden>更换</button>
+          <button id="backgroundRemove" hidden>移除</button>
         </div>
       </div>
 
@@ -625,6 +660,7 @@
 
   <div class="rb-toast" id="toast" aria-hidden="true"></div>
 </div>
+<script src="background.js"></script>
 <script src="reader.js"></script>
 </body>
 </html>

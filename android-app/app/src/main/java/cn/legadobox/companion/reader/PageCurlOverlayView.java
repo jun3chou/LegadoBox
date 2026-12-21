@@ -42,7 +42,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
     private final Paint shadow = new Paint();
 
     static boolean isNight(String theme) {
-        return "dark".equals(theme) || "dusk".equals(theme);
+        return "dark".equals(theme) || "black".equals(theme);
     }
 
     static int pageColor(String theme) {
@@ -50,7 +50,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
             case "sepia" -> 0xFFF8F3E7;
             case "green" -> 0xFFE3EDE4;
             case "gray" -> 0xFFE4E7E9;
-            case "dusk" -> 0xFF352E2A;
+            case "black" -> 0xFF000000;
             case "dark" -> 0xFF182024;
             default -> 0xFFFAFAF7;
         };

@@ -107,7 +107,7 @@
   const footerPresets = { mini: [false, false, true], classic: [true, true, true], hidden: [false, false, false] };
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const animateTurns = () => state.settings.pageMode !== 'instant' && !reducedMotion.matches;
-  const isNight = theme => theme === 'dark' || theme === 'dusk';
+  const isNight = theme => theme === 'dark' || theme === 'black';
   let bookmarkKey;
   const bookmarks = new Set();
   let syncAnchorTimer = null;
@@ -490,7 +490,7 @@
     layoutSignature = signature;
     const anchor = relayout && state.textMap.length ? initialRestoreAnchor || readingPosition || computeCurrentPosition() : null;
     if (s.theme && !isNight(s.theme)) state.lastDayTheme = s.theme;
-    const effTheme = (s.followSystemDark && state.systemDark) ? 'dark' : (s.theme || 'light');
+    const effTheme = (s.followSystemDark && state.systemDark && !isNight(s.theme)) ? 'dark' : (s.theme || 'light');
     document.documentElement.setAttribute('data-theme', effTheme);
     document.documentElement.classList.toggle('night', isNight(effTheme));
     document.documentElement.dataset.title = s.chapterStyle;
@@ -2240,11 +2240,18 @@
   // Keep the same shell and bottom edge. Only the outgoing and incoming pages
   // overlap during a switch. Rapid reversals start from the current visible height.
   const panelTransitions = new WeakMap();
-  function transitionPage(host, next, animate = true) {
+  function transitionPage(host, next, animate = true, direction = 0) {
     const previous = host.querySelector(':scope > .is-active');
     const moving = animate && state.settings.motion && host.animate && !reducedMotion.matches;
     const from = moving ? host.getBoundingClientRect().height : 0;
     const opacity = moving && previous ? getComputedStyle(previous).opacity : '1';
+    // A quick back tap can reverse a push before either page has settled.
+    const slide = moving && direction && previous && next;
+    const outgoing = slide ? getComputedStyle(previous).transform : null;
+    const returning = slide && next.classList.contains('is-leaving');
+    const start = slide ? (returning
+      ? { opacity: getComputedStyle(next).opacity, transform: getComputedStyle(next).transform }
+      : { opacity: 0, transform: 'translateX(' + direction * 30 + 'px)' }) : null;
     const running = panelTransitions.get(host);
     if (running) running.forEach(a => a.cancel());
     panelTransitions.delete(host);
@@ -2257,13 +2264,16 @@
       page.classList.toggle('is-active', active);
       page.classList.toggle('is-leaving', leaving);
     }
-    if (next && next.classList.contains('rb-hud-panel')) next.scrollTop = 0;
+    if (next && direction >= 0 && next.classList.contains('rb-hud-panel')) next.scrollTop = 0;
     if (!moving || previous === next) return;
     const to = next ? next.getBoundingClientRect().height : 0;
     const animations = [];
     panelTransitions.set(host, animations);
     if (previous) {
-      const fade = previous.animate([{ opacity }, { opacity: 0 }], { duration: 85, fill: 'forwards' });
+      const fade = slide
+        ? previous.animate([{ opacity, transform: outgoing }, { opacity: 0, transform: 'translateX(' + -direction * 24 + 'px)' }],
+          { duration: 135, easing: 'ease-out', fill: 'forwards' })
+        : previous.animate([{ opacity }, { opacity: 0 }], { duration: 85, fill: 'forwards' });
       fade.onfinish = () => {
         if (panelTransitions.get(host) !== animations) return;
         previous.hidden = true;
@@ -2275,7 +2285,10 @@
     const resize = host.animate([{ height: from + 'px' }, { height: to + 'px' }],
       { duration: 215, easing: 'cubic-bezier(.22,.7,.2,1)' });
     animations.push(resize);
-    if (next) animations.push(next.animate([{ opacity: 0 }, { opacity: 1 }],
+    if (slide) {
+      animations.push(next.animate([start, { opacity: 1, transform: 'translateX(0)' }],
+        { delay: returning ? 0 : 40, duration: returning ? 215 : 175, easing: 'cubic-bezier(.22,.7,.2,1)', fill: 'backwards' }));
+    } else if (next) animations.push(next.animate([{ opacity: 0 }, { opacity: 1 }],
       { delay: previous ? 72 : 30, duration: 140, easing: 'ease-out', fill: 'backwards' }));
     resize.onfinish = () => {
       if (panelTransitions.get(host) === animations) panelTransitions.delete(host);
@@ -2312,13 +2325,16 @@
   }
 
   function openHudPanel(panel, animate = true) {
+    const direction = panel === 'background' ? 1 : state.hudPanelOpen === 'background' && panel === 'appearance' ? -1 : 0;
     state.hudPanelOpen = panel;
     const body = $('bottomHud').querySelector('.rb-hud-body');
     const next = panel ? body.querySelector('[data-panel="' + panel + '"]') : null;
     if (next) syncSlidersToState();
-    transitionPage(body, next, animate);
+    transitionPage(body, next, animate, direction);
+    $('openBackground').setAttribute('aria-expanded', String(panel === 'background'));
+    const dockPanel = panel === 'background' ? 'appearance' : panel;
     document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => {
-      const active = btn.dataset.panel === panel;
+      const active = btn.dataset.panel === dockPanel;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-expanded', String(active));
     });
@@ -3448,6 +3464,12 @@
 
   $('statNotesBtn').onclick = () => openDrawer('ann');
   $('dockTocBtn').onclick = () => openDrawer('toc');
+  $('openBackground').onclick = () => openHudPanel('background');
+  $('backgroundDone').onclick = $('backgroundBack').onclick = () => openHudPanel('appearance');
+  const background = window.installReaderBackground({
+    state, bridge, savePreferences, showToast,
+    invalidateSnapshot: () => { curlLayout++; }
+  });
   document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => {
     btn.onclick = () => {
       const p = btn.dataset.panel;
@@ -3588,12 +3610,13 @@
   };
   $('resetReader').onclick = () => {
     state.settings = { ...defaultSettings, customTypes: state.settings.customTypes };
+    background.reset();
     persistSettings();
     closeSheet('moreSheet');
     showToast('已恢复默认阅读设置');
   };
   function selectTheme(theme) {
-    if (state.systemDark && state.settings.followSystemDark && theme !== 'dark') {
+    if (state.systemDark && state.settings.followSystemDark && !isNight(theme)) {
       state.settings.followSystemDark = false;
       showToast('已关闭深色模式跟随系统');
     }
@@ -4389,6 +4412,7 @@
     turnPage(dir === 'prev' ? -1 : 1);
   };
   window.onBoxReaderBack = () => {
+    if (background.cancelCrop()) return;
     if (nativeCurlActive) { cancelNativeCurlIfActive(); return; }
     if (isSheetOpen('aiSheet')) { closeSheet('aiSheet'); return; }
     if (isSheetOpen('lookupSheet')) { closeSheet('lookupSheet'); return; }
@@ -4401,7 +4425,10 @@
     if (isSheetOpen('drawerSheet')) { closeSheet('drawerSheet'); return; }
     if (isSheetOpen('noteModal')) { closeSheet('noteModal'); return; }
     if (hasActiveSelection()) { dismissActiveSelection(false); return; }
-    if (state.hudOpen && state.hudPanelOpen) { openHudPanel(null); return; }
+    if (state.hudOpen && state.hudPanelOpen) {
+      openHudPanel(state.hudPanelOpen === 'background' ? 'appearance' : null);
+      return;
+    }
     if (state.hudOpen) { setHud(false); return; }
     $('backBtn').click();
   };
@@ -4803,6 +4830,8 @@
       }
       window.onBoxReaderInsets(init.safeTopDp, init.safeBottomDp, init.safeLeftDp, init.safeRightDp);
       state.settings = { ...state.settings, ...(init.settings || {}) };
+      if (state.settings.theme === 'dusk') state.settings.theme = 'black';
+      background.restore(init.hasBackgroundPhoto);
       const s = state.settings;
       s.customTypes = [0, 1].map(i => s.customTypes?.[i] || null);
       if (![0, 1].includes(s.activeType) || !s.customTypes[s.activeType]) s.activeType = -1;

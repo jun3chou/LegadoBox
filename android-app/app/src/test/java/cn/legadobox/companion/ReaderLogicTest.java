@@ -792,7 +792,7 @@ public class ReaderLogicTest {
                 .put("theme", "dusk").put("pageMode", "instant").put("chapterStyle", "plain")
                 .put("turnSpeed", "fast").put("showLine", true).put("motion", false).put("haptic", false));
         ReaderSettings reopened = ReaderSettings.fromJson(updated.toJson());
-        assertEquals("dusk", reopened.theme);
+        assertEquals("black", reopened.theme);
         assertEquals("instant", reopened.pageMode);
         assertEquals("plain", reopened.chapterStyle);
         assertEquals("fast", reopened.turnSpeed);

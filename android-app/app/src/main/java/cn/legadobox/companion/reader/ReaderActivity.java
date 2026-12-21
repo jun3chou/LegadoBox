@@ -95,6 +95,9 @@ public final class ReaderActivity extends Activity {
     public static final String EXTRA_RESULT_BOOK_ID = "result_book_id";
     public static final String EXTRA_SKIP_EXIT_SYNC = "skip_exit_sync";
 
+    private static final int PICK_BACKGROUND = 431;
+    private ReaderBackground background;
+    private boolean pickingBackground;
     private ReaderWebView webView;
     private PageCurlOverlayView curlOverlay;
     private LocalLibraryStore libraryStore;
@@ -149,6 +152,7 @@ public final class ReaderActivity extends Activity {
         launchedOnline = intent != null && intent.getBooleanExtra(EXTRA_ONLINE, !deviceIp.isEmpty());
         lastAutoSyncMs = SystemClock.uptimeMillis();
 
+        background = new ReaderBackground(getNoBackupFilesDir());
         libraryStore = LocalLibraryStore.shared(getApplicationContext());
         deviceStore = new DeviceStore(getApplicationContext());
         bgExecutor = Executors.newSingleThreadExecutor();
@@ -236,6 +240,17 @@ public final class ReaderActivity extends Activity {
                         }
                         if ("/reader.js".equals(path)) {
                             return new WebResourceResponse("application/javascript", "UTF-8", assets.open("reader/reader.js"));
+                        }
+                        if ("/background.js".equals(path)) {
+                            return new WebResourceResponse("application/javascript", "UTF-8", assets.open("reader/background.js"));
+                        }
+                        if ("/mountains.webp".equals(path)) {
+                            return new WebResourceResponse("image/webp", null, assets.open("reader/mountains.webp"));
+                        }
+                        if ("/background.jpg".equals(path) || "/background-preview.jpg".equals(path)) {
+                            return new WebResourceResponse("image/jpeg", null, 200, "OK",
+                                    java.util.Collections.singletonMap("Cache-Control", "no-store"),
+                                    background.open("/background-preview.jpg".equals(path)));
                         }
                         if (path.startsWith("/book-res/")) {
                             CachedBookMeta meta = bookMeta;
@@ -333,6 +348,12 @@ public final class ReaderActivity extends Activity {
                     "window.onBoxReaderSystemThemeChanged && window.onBoxReaderSystemThemeChanged(" + isSystemDark() + ");",
                     null);
         }
+        // The local picker is part of this reading session, not a book exit/reopen.
+        if (pickingBackground) {
+            pickingBackground = false;
+            if (!launchedOnline) scheduleOfflineProbe(OFFLINE_PROBE_INTERVAL_MS);
+            return;
+        }
         if (hasPausedOnce && webPageReady && (launchedOnline || dualConfigured())) {
             long now = SystemClock.uptimeMillis();
             if (now - lastAutoSyncMs >= 3000L) {
@@ -368,6 +389,39 @@ public final class ReaderActivity extends Activity {
         return super.onKeyDown(keyCode, event);
     }
 
+    private void pickBackground() {
+        if (pickingBackground || !isForeground || isDestroyed() || isFinishing()) return;
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+        pickingBackground = true;
+        try {
+            startActivityForResult(intent, PICK_BACKGROUND);
+        } catch (RuntimeException e) {
+            pickingBackground = false;
+            backgroundSelected(false);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode != PICK_BACKGROUND) return;
+        Uri uri = result == null ? null : result.getData();
+        if (resultCode != RESULT_OK || uri == null) {
+            if (webView != null) webView.evaluateJavascript("window.onReaderPhoto?.('cancel')", null);
+            return;
+        }
+        bgExecutor.execute(() -> {
+            boolean ok = background.prepare(getContentResolver(), uri);
+            runOnUiThread(() -> backgroundSelected(ok));
+        });
+    }
+
+    private void backgroundSelected(boolean ok) {
+        if (webView == null || isDestroyed() || isFinishing()) return;
+        webView.evaluateJavascript("window.onReaderPhoto?.('" + (ok ? "ready" : "error") + "')", null);
+    }
+
     @Override
     public void onBackPressed() {
         if (webView != null) {
@@ -386,6 +440,10 @@ public final class ReaderActivity extends Activity {
         super.onPause();
         isForeground = false;
         cancelOfflineProbe();
+        if (pickingBackground && !isFinishing()) {
+            if (webView != null) webView.onPause();
+            return;
+        }
         hasPausedOnce = true;
         final DiscoveredDevice dev = buildOnlineDevice();
         final ReaderSyncManager mgr = syncManager;
@@ -475,6 +533,7 @@ public final class ReaderActivity extends Activity {
             netExecutor.shutdownNow();
         }
         if (bgExecutor != null) {
+            bgExecutor.execute(() -> background.delete(true));
             bgExecutor.shutdown();
         }
         super.onDestroy();
@@ -542,7 +601,7 @@ public final class ReaderActivity extends Activity {
 
     private String resolveEffectiveTheme(ReaderSettings settings) {
         if (settings == null) return "light";
-        if (settings.followSystemDark && isSystemDark()) return "dark";
+        if (settings.followSystemDark && isSystemDark() && !PageCurlOverlayView.isNight(settings.theme)) return "dark";
         return settings.theme;
     }
 
@@ -853,6 +912,7 @@ public final class ReaderActivity extends Activity {
                 }
                 res.put("annotations", annArr);
                 res.put("settings", currentSettings.toJson());
+                res.put("hasBackgroundPhoto", background.available());
                 res.put("deviceId", deviceId);
                 res.put("systemDark", isSystemDark());
 
@@ -962,6 +1022,21 @@ public final class ReaderActivity extends Activity {
                 }
             } catch (Throwable ignored) {
             }
+        }
+
+        @JavascriptInterface
+        public void chooseBackgroundPhoto() {
+            runOnUiThread(ReaderActivity.this::pickBackground);
+        }
+
+        @JavascriptInterface
+        public boolean finishBackgroundPhoto(boolean apply) {
+            return apply ? background.commit() : background.delete(true);
+        }
+
+        @JavascriptInterface
+        public boolean removeBackgroundPhoto() {
+            return background.delete(false);
         }
 
         @JavascriptInterface
