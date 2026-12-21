@@ -215,7 +215,7 @@ test('排版预设、独立微调和重置不会更改主题', async t => {
   await p.touchscreen.tap(190, 380);
   await p.locator('#dockTypographyBtn').tap();
   await p.locator('[data-preset="2"]').tap();
-  assert.deepEqual(await p.evaluate(() => [saved.fontSize, saved.lineHeight, saved.marginH]), [21, 2, 30]);
+  assert.deepEqual(await p.evaluate(() => [saved.fontSize, saved.lineHeight, saved.marginH, saved.marginV]), [21, 2, 30, 12]);
   await p.locator('#lhIncBtn').tap();
   assert.equal(await p.textContent('#lhPct'), '2.05');
   const bar = p.locator('#mgTrack');
@@ -224,7 +224,75 @@ test('排版预设、独立微调和重置不会更改主题', async t => {
   assert.equal(await p.evaluate(() => saved.marginH), 44);
   assert.equal(await p.locator('#presets .is-active').count(), 0);
   await p.locator('#resetType').tap();
-  assert.deepEqual(await p.evaluate(() => [saved.theme, saved.fontSize, saved.lineHeight, saved.marginH]), ['light',19,1.85,25]);
+  assert.deepEqual(await p.evaluate(() => [saved.theme, saved.fontSize, saved.lineHeight, saved.marginH, saved.marginV]), ['light',19,1.85,25,8]);
+});
+
+test('顶栏避开刘海，上下边距在安全区之外调节，重新分页保留原文', async t => {
+  const p = await reader(t);
+  const top = async () => (await p.locator('#runningSys').boundingBox()).y;
+  const bottom = async () => {
+    const box = await p.locator('#statusStrip').boundingBox();
+    return 851 - box.y - box.height;
+  };
+  assert.ok(await top() >= 32);
+  await p.evaluate(() => {
+    BoxReader.saveSettings = raw => { window.saved = JSON.parse(raw); };
+    onBoxReaderInsets(52, 28);
+    onBoxReaderVolumeKey('next');
+  });
+  await p.waitForFunction(() => writes.at(-1)?.offset > 0);
+  const before = await p.evaluate(() => writes.at(-1).context);
+  const y = await top();
+  assert.ok(y >= 60);
+  assert.equal(await bottom(), 36);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTypographyBtn').tap();
+  const slider = p.getByRole('slider', {name: '上下边距'});
+  const rect = await slider.boundingBox();
+  await slider.tap({position: {x: 2, y: 20}});
+  assert.equal(await slider.getAttribute('aria-valuenow'), '0');
+  assert.equal(await top(), y - 8);
+  assert.ok(await top() >= 52);
+  assert.equal(await bottom(), 28);
+  await slider.tap({position: {x: rect.width - 2, y: 20}});
+  assert.deepEqual(await p.evaluate(() => [saved.marginH, saved.marginV]), [25, 40]);
+  assert.equal(await top(), y + 32);
+  assert.equal(await bottom(), 68);
+  assert.equal(await p.locator('#presets .is-active').count(), 0);
+  await p.evaluate(() => onBoxReaderInsets(58, 28));
+  assert.equal(await top(), y + 38);
+  assert.ok(await p.evaluate(text => Array.from(document.querySelectorAll('#content p')).some(el => {
+    const {left} = el.getBoundingClientRect();
+    return left >= 0 && left < innerWidth && el.textContent.includes(text.slice(0, 10));
+  }), before));
+});
+
+test('滚动隐藏页眉页脚后，正文仍在安全区域内，上下边距不会随滚动消失', async t => {
+  const p = await reader(t, 'scroll', 320, 568);
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings', JSON.stringify({
+    pageMode: 'scroll', showTopStatus: false, showClock: false, showProgress: false, marginV: 17
+  })));
+  await p.reload();
+  await p.waitForSelector('#content p');
+  const bounds = await p.evaluate(() => {
+    onBoxReaderInsets(45, 22);
+    const vp = document.querySelector('#viewport');
+    vp.scrollTop = 1000;
+    const {top, bottom} = vp.getBoundingClientRect();
+    return [top, innerHeight - bottom, vp.scrollTop];
+  });
+  assert.deepEqual(bounds, [62, 39, 1000]);
+  assert.equal(await p.isVisible('#runningSys'), false);
+  const f = await touches(t, p);
+  await f.start([280, 54]);
+  await f.move([280, 145]);
+  await f.end();
+  assert.equal(await p.getAttribute('#bookmarkBtn', 'aria-pressed'), 'true');
+  await f.start([72, 537]);
+  await f.move([160, 537]);
+  await f.paint();
+  assert.match(await p.textContent('#gestureTitle'), /本章/);
+  await f.end();
 });
 
 test('夜间切换和触感设置不会改变滚动位置，系统返回逐层退出', async t => {
@@ -452,12 +520,14 @@ test('两组自定义排版独立保存，字重支持滑动和微调，段间�
   const first = p.locator('[data-preset="3"]');
   const second = p.locator('[data-preset="4"]');
   await first.tap();
+  await p.locator('#mgVIncBtn').tap();
   await p.locator('#weightIncBtn').tap();
   assert.equal(await p.textContent('#weightPct'), '450');
   await p.locator('#spacingToggleBtn').tap();
   const margin = () => p.locator('#content p').first().evaluate(el => parseFloat(getComputedStyle(el).marginBottom));
   assert.equal(await margin(), 0);
   await second.tap();
+  await p.locator('#mgVDecBtn').tap();
   await p.locator('#fontIncBtn').tap();
   const track = p.locator('#weightTrack');
   const rect = await track.boundingBox();
@@ -481,7 +551,9 @@ test('两组自定义排版独立保存，字重支持滑动和微调，段间�
   await p.locator('#dockTypographyBtn').tap();
   assert.equal(await second.getAttribute('aria-pressed'), 'true');
   assert.equal(await p.textContent('#weightPct'), '700');
+  assert.equal(await p.textContent('#mgVPct'), '8');
   await first.tap();
+  assert.equal(await p.textContent('#mgVPct'), '9');
   assert.equal(await p.textContent('#weightPct'), '450');
   assert.equal(await margin(), 0);
 });
