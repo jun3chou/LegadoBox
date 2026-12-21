@@ -3346,3 +3346,28 @@ test('box安卓端系统栏安全区覆盖书架、下拉刷新和书夹遮罩',
     return visible;
   }), true);
 });
+
+test('局域网同步逐台列出所有失败文件，长路径可滚动且按纯文本显示', async t => {
+  const { page } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  const files = ['reading_stats_v1.json', 'annotations_v1.json', 'a'.repeat(190) + '.json'];
+  await page.route('**/api/sync/run', route => route.fulfill({ json: {
+    ok: false, syncedPeers: 1, outcomes: [
+      { deviceName: '成功设备', ok: true },
+      { deviceName: '设备甲', ok: false, error: files.map(f => 'kindle-legado/legado/' + f + '：冲突').join('\n') },
+      { deviceName: '设备乙<img>', ok: false, error: '文件缺失' }
+    ]
+  }}));
+  await page.evaluate(() => runSyncAllPeers());
+  const desc = page.locator('#confirmDesc span');
+  const msg = await desc.innerText();
+  for (const s of [...files, '设备甲', '设备乙<img>', '文件缺失']) assert.ok(msg.includes(s));
+  assert.ok(!msg.includes('成功设备'));
+  assert.equal(await desc.locator('img').count(), 0);
+  assert.ok(await desc.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight));
+  await page.locator('#confirmOkBtn').tap();
+  await page.locator('#confirmModal').waitFor({ state: 'hidden' });
+  await page.evaluate(() => openConfirm('下一次操作', '普通确认', '继续', false));
+  assert.equal(await page.locator('#confirmDesc').innerText(), '普通确认');
+  await page.locator('#confirmModal .btn-soft').tap();
+});
