@@ -321,6 +321,64 @@ func TestLANCrashRecovery(t *testing.T) {
 		t.Fatal("rollback left new file")
 	}
 }
+
+func TestLANSyncReportsMissingPeerFile(t *testing.T) {
+	a, b := testLANApp(t, "A"), testLANApp(t, "B")
+	testLANPeers(t, testLANServe(t, b, nil))
+	// A file name in a remote error must not trigger re-pairing.
+	const path = "进度/HTTP 401.json"
+	seedLAN(t, b, path, "{}", 123)
+	if err := os.Remove(b.lanPath(path)); err != nil {
+		t.Fatal(err)
+	}
+	w := testLANReq(a, "POST", "/api/sync/run", strings.NewReader("{}"))
+	var result struct {
+		Outcomes []SyncPeerOutcome `json:"outcomes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || len(result.Outcomes) != 1 {
+		t.Fatalf("HTTP %d: %s", w.Code, w.Body)
+	}
+	if o := result.Outcomes[0]; o.OK || o.NeedsPin || o.Error != "同步失败，对端提示：本地文件缺失，需检查 "+path {
+		t.Fatalf("unexpected outcome: %+v", o)
+	}
+}
+
+func TestLANPeerErrorResponses(t *testing.T) {
+	a, b := testLANApp(t, "A"), testLANApp(t, "B")
+	for _, tt := range []struct {
+		name             string
+		code             int
+		kind, body, want string
+	}{
+		{"json", 500, "application/json; charset=utf-8", `{"ok":false,"error":"同步索引损坏"}`, "对端提示：同步索引损坏"},
+		{"disabled", 403, "application/json", `{"error":"局域网同步已停用"}`, "对端提示：局域网同步已停用"},
+		{"empty", 500, "text/plain", "  \n", "对端返回 HTTP 500"},
+		{"html", 502, "text/html", "<html>Bad Gateway</html>", "对端返回 HTTP 502"},
+		{"malformed", 500, "application/json", "{", "对端返回 HTTP 500"},
+		{"oversize", 500, "text/plain", strings.Repeat("x", 4097), "对端返回 HTTP 500"},
+		{"long", 500, "text/plain", strings.Repeat("文", 161), "对端提示：" + strings.Repeat("文", 160) + "…"},
+		{"version", 409, "", "", "请检查对端同步开关及版本"},
+		{"changed", 412, "", "", errLANChanged.Error()},
+		{"space", 507, "", "", errLANSpace.Error()},
+		{"pin", 401, "", "", errLANUnauthorized.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := testLANServe(t, b, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tt.kind)
+				w.WriteHeader(tt.code)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			out := a.syncSinglePeer(context.Background(), PeerView{
+				IP: p.IP, Port: p.Port, DeviceID: p.DeviceID,
+				LANProtocol: p.LANProtocol, LegadoVersion: p.LegadoVersion,
+			}, "auto")
+			if out.OK || out.Error != "同步失败，"+tt.want || out.NeedsPin != (tt.code == 401) {
+				t.Fatalf("unexpected outcome: %+v", out)
+			}
+		})
+	}
+}
+
 func TestLANPartialAndDisabled(t *testing.T) {
 	a, b, c := testLANApp(t, "A"), testLANApp(t, "B"), testLANApp(t, "C")
 	bp := testLANServe(t, b, nil)

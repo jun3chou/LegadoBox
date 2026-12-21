@@ -47,6 +47,7 @@ public final class ShelfHomeView extends WebView {
                 + ",bottom:" + (bottomInset / density) + "})", null);
     }
     private final Set<String> refreshed = new HashSet<>();
+    private final Set<String> cloudRefreshed = new HashSet<>();
 
     public ShelfHomeView(Context context, DeviceStore devices, Supplier<ReaderSyncManager> managers,
                          Function<String,DiscoveredDevice> online, Consumer<Boolean> tabChanged,
@@ -110,6 +111,7 @@ public final class ShelfHomeView extends WebView {
         resumed = visible;
         if (!visible) {
             stopWork();
+            worker.execute(cloudRefreshed::clear);
             onPause();
         } else {
             onResume();
@@ -168,7 +170,10 @@ public final class ShelfHomeView extends WebView {
         reading = next;
         prefs.edit().putBoolean("reading",next).apply();
         tabChanged.accept(next);
-        if (!next) stopWork();
+        if (!next) {
+            stopWork();
+            worker.execute(cloudRefreshed::clear);
+        }
         else update(false);
     }
 
@@ -271,6 +276,15 @@ public final class ShelfHomeView extends WebView {
                             if (!valid(expected)) return;
                             if (library.online.apply(b.deviceId)==null) {
                                 refreshed.remove(b.deviceId);
+                                if (library.store.dualEnabled(b.deviceId)) {
+                                    any=true;
+                                    if (cloudRefreshed.add(b.deviceId) || manual) {
+                                        changed=true;
+                                        emit("refreshing",new JSONObject());
+                                        try { library.refreshCloud(b.deviceId,manual); }
+                                        catch (Exception ex) { reply.put("error",friendly(ex)); }
+                                    }
+                                }
                                 continue;
                             }
                             any = true;

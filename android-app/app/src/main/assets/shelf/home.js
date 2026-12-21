@@ -1262,7 +1262,7 @@ function davFor(i) {
       (linked ? '已关联 ' + esc(linked.url) : '仅在 Kindle 离线时按需下载') +
       '</p>' +
       (linked
-        ? opt('editDav', 'slider', '修改配置', esc(linked.user)) +
+        ? opt('editDav', 'slider', '修改配置', linked.dual ? '阅读同步已开启' : esc(linked.user)) +
           opt('unlink', 'trash', '解除关联', '', 'danger')
         : '') +
       '<button class="opt" data-act="import" ' +
@@ -1278,7 +1278,7 @@ function davFor(i) {
       profiles
         .map((p, j) =>
           p !== linked
-            ? opt('reuse:' + j, 'dav', '使用已有书库', esc(p.user), '', esc(p.url + ' · ' + p.dir))
+            ? opt('reuse:' + j, 'dav', p.dual ? '复用书库及阅读同步' : '使用已有书库', esc(p.user), '', esc(p.url + ' · ' + p.dir))
             : '',
         )
         .join('') +
@@ -1306,11 +1306,13 @@ function davForm(cfg = {}) {
   sheet(
     '<h2>连接 WebDAV</h2><p>' +
       esc(devices.find((d) => d.device === davDevice)?.label) +
-      ' · 仅读取原书</p>' +
+      '</p>' +
       field('url', 'HTTPS 地址', cfg.url, 'url') +
       field('dir', '原书目录', cfg.dir ?? 'legado/books') +
       field('user', '账号', cfg.user) +
       field('password', '密码或应用授权码', '', 'password') +
+      '<label><input type="checkbox" name="dual" style="width:auto;height:auto" ' +
+      (cfg.dual ? 'checked' : '') + '> 同步进度、时长、划线和笔记</label>' +
       '<p class="error" role="alert"></p>' +
       btn('verify', '', '验证并保存', 'primary') +
       btn('returnDav', '', '返回', 'minor'),
@@ -1588,6 +1590,7 @@ function act(action, trigger) {
       const form = Object.fromEntries(
         [...panel.querySelectorAll('.content input')].map((i) => [i.name, i.value]),
       )
+      form.dual = panel.querySelector('input[name="dual"]').checked
       if (!/^https:\/\//i.test(form.url.trim())) {
         q('.error').textContent = '请填写 HTTPS 地址'
         return

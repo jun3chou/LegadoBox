@@ -106,7 +106,7 @@ final class PocketLibrary {
 
     static JSONObject publicConfig(JSONObject cfg) throws JSONException {
         return new JSONObject().put("url", cfg.optString("url")).put("dir", cfg.optString("dir"))
-                .put("user", cfg.optString("user"));
+                .put("user", cfg.optString("user")).put("dual",cfg.optBoolean("dual"));
     }
 
     JSONObject fromKindle(String device) throws Exception {
@@ -140,6 +140,18 @@ final class PocketLibrary {
             } else {
                 cfg = profiles.getJSONObject(id);
             }
+            if (cfg.optBoolean("dual")) {
+                JSONObject response=request(device,"/api/webdav-config",null);
+                JSONObject target=response.getJSONObject("config");
+                if (response.optInt("readerDual")!=1) throw new IOException("请先更新 Kindle Box");
+                if (!target.optBoolean("configured") || target.optBoolean("matchesBox")
+                        || !target.optString("url").replaceAll("/+$","").equals(cfg.optString("url").trim().replaceAll("/+$",""))
+                        || !target.optString("username").equals(cfg.optString("user").trim()))
+                    throw new IOException("请使用对应 Kindle 的外部 WebDAV 地址和账号");
+                JSONObject scope=target.getJSONObject("syncContent");
+                if (!scope.optBoolean("library") || !scope.optBoolean("annotations"))
+                    throw new IOException("请先开启 Kindle 的书架进度和标注同步");
+            }
             dav = new ShelfDav(cfg);
             check();
             files = dav.list();
@@ -172,10 +184,27 @@ final class PocketLibrary {
         store.invalidateLibrary();
     }
 
+    // Home entry and explicit refresh only. No LAN probe when offline.
+    void refreshCloud(String device, boolean manual) throws Exception {
+        BoundDevice bound=devices.findById(device);
+        if (bound==null || !store.dualEnabled(device)) return;
+        List<CachedBookMeta> cached=store.listCachedBooks(device);
+        cached.sort(Comparator.comparingLong((CachedBookMeta m)->m.lastOpenedAt).reversed());
+        for (int i=0;i<cached.size();i++) {
+            check();
+            CachedBookMeta m=cached.get(i);
+            if (!manual && i>0 && !m.progressDirty && !m.annotationsDirty
+                    && !store.hasDirtyReadingTime(device,m.bookId) && !DualReaderSync.needsCloud(store,device,m.bookId)) continue;
+            ReaderModels.SyncResult result=sync.syncReader(device,null,bound.clientToken,m.bookId,null,true);
+            if (!result.ok && result.dualConflict==null) throw new IOException(result.message);
+        }
+    }
+
     void refresh(String device) throws Exception {
         String id = profile(device);
         // Same reconciliation as entering the device. Let the reader handle conflicts.
-        for (String bookId : store.listPendingSyncBookIds(device)) {
+        List<String> pendingBooks=store.listPendingSyncBookIds(device);
+        for (String bookId : pendingBooks) {
             check();
             DiscoveredDevice live = online.apply(device);
             BoundDevice bound = devices.findById(device);
@@ -210,6 +239,8 @@ final class PocketLibrary {
         shelf.put("updated", requestedAt);
         saveShelf(device, shelf);
         if (id.isEmpty()) return;
+        // A failed DAV request must never prevent saving the live LAN shelf.
+        if (store.dualEnabled(device) && pendingBooks.isEmpty()) refreshCloud(device,false);
         if (!listings.containsKey(id)) {
             dav = new ShelfDav(config(id));
             check();
@@ -331,7 +362,8 @@ final class PocketLibrary {
         row.put("ready",true).put("pc",display.percent).put("chapter",display.title)
                 .put("cached",m.cachedAt).put("last",Math.max(openedMillis(m.lastOpenedAt),openedMillis(e.book.optLong("lastOpened"))))
                 .put("size",store.getBookFile(e.device,e.id,m.format).length())
-                .put("dirty",m.annotationsDirty||m.progressDirty||store.hasDirtyReadingTime(e.device,e.id));
+                .put("dirty",m.annotationsDirty||m.progressDirty||store.hasDirtyReadingTime(e.device,e.id)
+                        || (store.dualEnabled(e.device) && DualReaderSync.needsCloud(store,e.device,e.id)));
     }
 
     JSONObject cachedRow(Entry e) throws Exception {
@@ -409,8 +441,14 @@ final class PocketLibrary {
             CachedBookMeta old = store.getBookMeta(e.device,e.id);
             if (old!=null && (old.progressDirty || old.annotationsDirty || store.hasDirtyReadingTime(e.device,e.id)))
                 throw new IOException("请先同步本书的阅读记录");
+            // Re-downloading the original is not a sync. Its outline may predate
+            // a successful DAV-only update, even when all dirty flags are clear.
+            boolean keep = old != null && (store.dualEnabled(e.device)
+                    || DualReaderSync.pending(store,e.device,e.id));
             CachedBookMeta meta = new CachedBookMeta(e.id,b.optString("name"),b.optString("author"),format,e.remote,tmp.length(),"",
-                    b.optBoolean("hasCover"),ReaderSyncManager.parseChapters(info.getJSONArray("chapters")),p,p,p,false,false,0,now,
+                    b.optBoolean("hasCover"),ReaderSyncManager.parseChapters(info.getJSONArray("chapters")),
+                    keep ? old.baseProgress : p, keep ? old.localProgress : p, keep ? old.remoteProgress : p,
+                    false,false,keep ? old.lastSyncedAt : 0,now,
                     null,0,old==null?0:old.remoteReadingSec,old==null?0:old.lastOpenedAt);
             if (meta.chapters.isEmpty()) throw new IOException("章节信息不完整");
             if (old==null) store.replaceAnnotations(e.device,e.id,ReaderSyncManager.parseAnnotations(info.optJSONArray("annotations")),false);

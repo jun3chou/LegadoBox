@@ -594,7 +594,7 @@ public class MainActivity extends Activity {
                 String book = data == null ? null : data.getStringExtra(ReaderActivity.EXTRA_RESULT_BOOK_ID);
                 BoundDevice bound = store.findById(device);
                 if (book != null && bound != null && !data.getBooleanExtra(ReaderActivity.EXTRA_SKIP_EXIT_SYNC, false)) {
-                    syncReaderBookAfterExit(shelfOnline(device), bound.clientToken, book);
+                    syncReaderBookAfterExit(device,shelfOnline(device), bound.clientToken, book);
                 }
             }
         }
@@ -3449,21 +3449,22 @@ public class MainActivity extends Activity {
         populateHubCardSlot(slot, entry, id.equals(renderedExpandedDeviceId), WallpaperLoad.NONE);
     }
 
-    private void syncReaderBookAfterExit(final DiscoveredDevice dev, final String token, final String bookId) {
-        if (dev == null || bookId == null || bookId.isEmpty()) return;
+    private void syncReaderBookAfterExit(final String device,final DiscoveredDevice dev, final String token, final String bookId) {
+        if (bookId == null || bookId.isEmpty()) return;
         bgExecutor.submit(() -> {
             LocalLibraryStore ls = getLibraryStore();
-            ReaderModels.CachedBookMeta meta = ls.getBookMeta(dev.deviceId, bookId);
+            ReaderModels.CachedBookMeta meta = ls.getBookMeta(device, bookId);
             if (meta == null) return;
             boolean dirtyPos = meta.progressDirty && meta.localProgress != null && !meta.localProgress.samePosition(meta.baseProgress);
-            boolean dirtyTime = ls.hasDirtyReadingTime(dev.deviceId, bookId);
-            if (!dirtyPos && !meta.annotationsDirty && !dirtyTime) {
+            boolean dirtyTime = ls.hasDirtyReadingTime(device, bookId);
+            if (!ls.dualEnabled(device) && (dev==null || (!dirtyPos && !meta.annotationsDirty && !dirtyTime))) {
                 return;
             }
-            ReaderModels.SyncResult res = getReaderSyncManager().syncBookWithKindle(dev, token, bookId, null, true);
+            ReaderModels.SyncResult res = getReaderSyncManager().syncReader(device,dev,token,bookId,null,true);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (res.ok) {
+                    if (res.needsAttention()) { toastWarn(res.message); return; }
                     if (shelfHome != null && shelfHome.isReading()) shelfHome.discoveryComplete();
                     final String msg;
                     if (res.legadoRunning && (res.message.contains("书架") || res.message.contains("重进"))) {
@@ -3490,6 +3491,11 @@ public class MainActivity extends Activity {
         bgExecutor.submit(() -> {
             List<ReaderModels.SyncResult> results = getReaderSyncManager().syncAllPending(dev, token);
             for (final ReaderModels.SyncResult r : results) {
+                if (r.needsAttention()) {
+                    if (interactive) runOnUiThread(() -> toastWarn(r.message));
+                    if (interactive) return;
+                    continue;
+                }
                 if (r.conflict != null) {
                     if (interactive) {
                         runOnUiThread(() -> showSyncConflictDialog(dev, token, r.conflict));

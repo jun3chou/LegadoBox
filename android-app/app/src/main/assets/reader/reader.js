@@ -706,6 +706,10 @@
       if (e > s && s >= 0 && e <= state.plainText.length && state.plainText.slice(s, e) === quote) {
         return { s, e };
       }
+      const byteStart = utf8ByteOffsetToCharIndex(state.plainText, s);
+      if (state.plainText.slice(byteStart, byteStart + quote.length) === quote) {
+        return { s: byteStart, e: byteStart + quote.length };
+      }
       const exactIdx = state.plainText.indexOf(quote);
       if (exactIdx >= 0) {
         return { s: exactIdx, e: exactIdx + quote.length };
@@ -1704,11 +1708,11 @@
     el.classList.remove('is-offline', 'is-online', 'is-synced', 'is-pending', 'is-syncing', 'is-error');
     el.classList.add('is-' + next);
     const labelMap = {
-      offline: 'Kindle 离线',
+      offline: state.dual ? 'Kindle 离线，可通过 WebDAV 同步' : 'Kindle 离线',
       online: 'Kindle 在线',
-      synced: '已与 Kindle 同步',
+      synced: state.dual ? (state.online ? '已同步到 Kindle 和 WebDAV' : '已同步到 WebDAV') : '已与 Kindle 同步',
       pending: '有未同步进度',
-      syncing: '正在与 Kindle 同步',
+      syncing: state.dual ? '正在同步阅读记录' : '正在与 Kindle 同步',
       error: '同步异常'
     };
     const nextLabel = (next === 'error' && state.lastSyncError)
@@ -1725,7 +1729,7 @@
   }
 
   function markSyncPendingIfOnline() {
-    if (state.online && (state.syncStatus === 'online' || state.syncStatus === 'synced')) {
+    if ((state.online || state.dual) && (state.syncStatus === 'online' || state.syncStatus === 'synced')) {
       setKindleSyncStatus('pending');
     }
   }
@@ -1823,7 +1827,7 @@
     btn.disabled = busy;
     btn.classList.toggle('is-online', !!state.online);
     btn.dataset.sync = state.syncStatus;
-    $('quickSyncLabel').textContent = busy ? '同步中' : !state.online ? '尝试同步'
+    $('quickSyncLabel').textContent = busy ? '同步中' : !state.online && !state.dual ? '尝试同步'
       : state.syncStatus === 'error' ? '重试同步' : state.syncStatus === 'synced' ? '已同步'
       : state.syncStatus === 'pending' ? '待同步' : '同步进度';
   }
@@ -2641,6 +2645,10 @@
     } else {
       return;
     }
+    if (!existingId && state.plainText && start >= 0 && end > start) {
+      start = utf8ByteLen(state.plainText, start);
+      end = start + utf8ByteLen(quote, quote.length);
+    }
     const raw = bridge.saveAnnotation(id, kind, chap, quote, noteText || '', start, end);
     const updated = JSON.parse(raw || 'null');
     if (!Array.isArray(updated)) {
@@ -3326,7 +3334,7 @@
 
   $('backBtn').onclick = () => {
     const cur = currentProgressSnapshot();
-    if (state.online && state.progressTouched && detectLargeBackwardJump(cur, state.syncedAnchor)) {
+    if ((state.online || state.dual) && state.progressTouched && detectLargeBackwardJump(cur, state.syncedAnchor)) {
       openBackJumpModal('exit', cur, state.syncedAnchor);
       return;
     }
@@ -3335,7 +3343,7 @@
 
   function triggerSyncNow() {
     const cur = currentProgressSnapshot();
-    if (state.online && detectLargeBackwardJump(cur, state.syncedAnchor)) {
+    if ((state.online || state.dual) && detectLargeBackwardJump(cur, state.syncedAnchor)) {
       openBackJumpModal('sync', cur, state.syncedAnchor);
       return;
     }
@@ -4411,6 +4419,35 @@
       state.phoneReadingSec = res.bookReadingSec;
     }
     updateStatusStrip();
+    if (res.dualConflict) {
+      const modal = $('conflictModal');
+      const c = res.dualConflict;
+      setKindleSyncStatus('pending');
+      modal.querySelector('.rb-sheet-head strong').textContent = c.title;
+      modal.querySelector('.rb-conflict-desc').textContent = '其他记录独立同步，稍后处理会保留各版本。';
+      const cards = modal.querySelector('.rb-conflict-cards');
+      cards.replaceChildren();
+      for (const version of c.options) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'rb-conflict-card';
+        const source = document.createElement('strong');
+        source.textContent = version.source;
+        const text = document.createElement('span');
+        text.className = 'rb-conflict-meta';
+        text.style.whiteSpace = 'pre-wrap';
+        text.textContent = version.text;
+        button.append(source, text);
+        button.onclick = () => {
+          closeSheet('conflictModal');
+          setKindleSyncStatus('syncing');
+          bridge.syncNow(version.action);
+        };
+        cards.appendChild(button);
+      }
+      openSheet('conflictModal');
+      return;
+    }
     if (res.conflict) {
       state.lastSyncError = '';
       setKindleSyncStatus('pending');
@@ -4439,7 +4476,7 @@
     if (res.ok && (res.hasUnsynced || saveTimer !== null || isSheetOpen('noteModal') || hasActiveSelection())) {
       if (res.remoteProgress) state.syncedAnchor = { ...res.remoteProgress };
       setKindleSyncStatus('pending');
-      if (!res.silent) showToast('新修改待同步', 'warn');
+      if (!res.silent) showToast(res.dual ? res.message : '新修改待同步', 'warn');
       return;
     }
     if (res.silent) {
@@ -4459,7 +4496,7 @@
         return;
       }
       state.lastSyncError = '';
-      setKindleSyncStatus('synced');
+      setKindleSyncStatus(res.partial ? 'pending' : 'synced');
       const annsChanged = Array.isArray(res.annotations)
         && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
       if (annsChanged) state.annotations = res.annotations;
@@ -4478,7 +4515,7 @@
         if (state.hudOpen) setHud(false);
         openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
         state.progressTouched = false;
-        showToast('已更新到 Kindle 最新进度', 'ok');
+        showToast(res.dual ? '已更新阅读位置' : '已更新到 Kindle 最新进度', 'ok');
       } else if (annsChanged) {
         refreshChapterMarksInPlace();
       }
@@ -4487,7 +4524,7 @@
     }
     if (res.ok) {
       state.lastSyncError = '';
-      setKindleSyncStatus('synced');
+      setKindleSyncStatus(res.partial ? 'pending' : 'synced');
       const annsChanged = Array.isArray(res.annotations)
         && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
       if (annsChanged) state.annotations = res.annotations;
@@ -4517,7 +4554,9 @@
         refreshChapterMarksInPlace();
       }
       updateStatusStrip();
-      if (res.legadoRunning) {
+      if (res.partial) {
+        showToast(res.message, 'warn');
+      } else if (res.legadoRunning) {
         showToast('已同步，Kindle 退回书架重进生效', 'ok');
       } else {
         showToast(res.message || '已同步最新进度', 'ok');
@@ -4581,6 +4620,7 @@
       state.name = init.name;
       state.author = init.author;
       state.format = init.format;
+      state.dual = !!init.dual;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
       if (init.aiModel) {
@@ -4649,7 +4689,7 @@
           jumpToProgress(initialRestoreAnchor, keepFlash ? { flashAnchor: true } : undefined);
         });
       }
-      if (state.online && bridge && bridge.syncOnOpen) {
+      if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
         setKindleSyncStatus('syncing');
         bridge.syncOnOpen();
       }

@@ -119,13 +119,20 @@ public final class ReaderModels {
         public final long updatedAt;
         public final boolean deleted;
         final boolean pending;
+        final String nonce, document, before, after;
+        final boolean uniqueQuote;
 
         public ReaderAnnotation(String id, String kind, String chapter, String quote, String note, long start, long end, long updatedAt, boolean deleted) {
-            this(id, kind, chapter, quote, note, start, end, updatedAt, deleted, true);
+            this(id, kind, chapter, quote, note, start, end, updatedAt, deleted, true, null);
         }
 
         private ReaderAnnotation(String id, String kind, String chapter, String quote, String note, long start,
-                                 long end, long updatedAt, boolean deleted, boolean pending) {
+                                 long end, long updatedAt, boolean deleted, boolean pending, JSONObject wire) {
+            nonce = wire==null?"":wire.optString("syncNonce");
+            document = wire==null?"":wire.optString("document");
+            before = wire==null?"":wire.optString("before");
+            after = wire==null?"":wire.optString("after");
+            uniqueQuote = wire!=null && wire.optBoolean("uniqueQuote");
             this.pending = pending;
             this.id = id != null ? id : "";
             this.kind = kind != null && !kind.isEmpty() ? kind : "highlight";
@@ -149,11 +156,22 @@ public final class ReaderModels {
             o.put("end", end);
             o.put("updatedAt", updatedAt);
             if (deleted) o.put("deleted", true);
+            if (!nonce.isEmpty()) o.put("syncNonce",nonce);
+            if (!document.isEmpty()) o.put("document",document);
+            if (!before.isEmpty()) o.put("before",before);
+            if (!after.isEmpty()) o.put("after",after);
+            if (uniqueQuote) o.put("uniqueQuote",true);
             return o;
         }
 
         ReaderAnnotation acknowledged() {
-            return new ReaderAnnotation(id, kind, chapter, quote, note, start, end, updatedAt, deleted, false);
+            return withOrigin(this,false);
+        }
+
+        ReaderAnnotation withOrigin(ReaderAnnotation original, boolean dirty) {
+            try {
+                return new ReaderAnnotation(id,kind,chapter,quote,note,start,end,updatedAt,deleted,dirty,original.toJson());
+            } catch (JSONException e) { throw new IllegalStateException(e); }
         }
 
         public static ReaderAnnotation fromJson(JSONObject o) {
@@ -170,7 +188,7 @@ public final class ReaderModels {
                     o.optBoolean("deleted", false),
                     // Older files have no flag. Native notes normally have no edit timestamp.
                     o.optBoolean("pending", o.optBoolean("deleted") || o.optString("id").startsWith("m_")
-                            || o.optLong("updatedAt") > 0)
+                            || o.optLong("updatedAt") > 0), o
             );
         }
     }
@@ -654,6 +672,10 @@ public final class ReaderModels {
         public final String message;
         public final long readingTimeDeltaSec;
         public final boolean unreachable;
+        JSONObject dualConflict;
+        boolean dual, lanConnected, pending, partial;
+
+        public boolean needsAttention() { return dual && (!ok || partial || dualConflict!=null); }
 
         public SyncResult(boolean ok, boolean legadoRunning, boolean needsAuth, SyncConflict conflict, String message, long readingTimeDeltaSec) {
             this(ok, legadoRunning, needsAuth, conflict, message, readingTimeDeltaSec, false);

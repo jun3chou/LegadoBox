@@ -67,8 +67,13 @@ public final class LocalLibraryStore {
     }
 
 
+    ShelfVault vault;
+
+    public boolean dualEnabled(String device) { return vault!=null && vault.enabled(device); }
+
     public LocalLibraryStore(Context context) {
         this(new File(context.getFilesDir(), "reader_library"));
+        vault = new ShelfVault(context);
     }
 
     public LocalLibraryStore(File rootDir) {
@@ -377,7 +382,7 @@ public final class LocalLibraryStore {
         boolean replaced = false;
         for (int i = 0; i < list.size(); i++) {
             if (list.get(i).id.equals(ann.id)) {
-                list.set(i, ann);
+                list.set(i, ann.withOrigin(list.get(i),true));
                 replaced = true;
                 break;
             }
@@ -393,7 +398,7 @@ public final class LocalLibraryStore {
         for (int i = 0; i < list.size(); i++) {
             ReaderAnnotation cur = list.get(i);
             if (cur.id.equals(annId)) {
-                list.set(i, new ReaderAnnotation(cur.id, cur.kind, cur.chapter, cur.quote, cur.note, cur.start, cur.end, now, true));
+                list.set(i, new ReaderAnnotation(cur.id, cur.kind, cur.chapter, cur.quote, cur.note, cur.start, cur.end, now, true).withOrigin(cur,true));
                 break;
             }
         }
@@ -559,7 +564,7 @@ public final class LocalLibraryStore {
                 && a.chapter.equals(b.chapter) && a.start == b.start && a.end == b.end;
     }
 
-    private void acknowledgeSeconds(String device, String book, Map<String, Long> sent,
+    synchronized void acknowledgeSeconds(String device, String book, Map<String, Long> sent,
                                     long acceptedSeconds) throws IOException {
         File file = new File(deviceDir(device), "reading_time.json");
         JSONObject root = readJsonObject(file);
@@ -601,7 +606,8 @@ public final class LocalLibraryStore {
     /** Evict only the original. Keep the chapter map, notes and sync ledger. */
     synchronized boolean evictOriginal(String deviceId, String bookId) {
         CachedBookMeta meta = getBookMeta(deviceId, bookId);
-        if (meta == null || meta.progressDirty || meta.annotationsDirty || hasDirtyReadingTime(deviceId, bookId)) return false;
+        if (meta == null || meta.progressDirty || meta.annotationsDirty || hasDirtyReadingTime(deviceId, bookId)
+                || (dualEnabled(deviceId) && DualReaderSync.needsCloud(this,deviceId,bookId))) return false;
         File file = getBookFile(deviceId, bookId, meta.format);
         if (!file.isFile() || !file.delete()) return false;
         invalidateLibrary();
@@ -664,7 +670,7 @@ public final class LocalLibraryStore {
     public synchronized List<String> listPendingSyncBookIds(String deviceId) {
         List<String> ids = new ArrayList<>();
         for (CachedBookMeta m : listCachedBooks(deviceId)) {
-            if (m.progressDirty || m.annotationsDirty || hasDirtyReadingTime(deviceId, m.bookId)) {
+            if (m.progressDirty || m.annotationsDirty || hasDirtyReadingTime(deviceId, m.bookId) || (dualEnabled(deviceId) && DualReaderSync.pending(this,deviceId,m.bookId))) {
                 ids.add(m.bookId);
             }
         }

@@ -304,6 +304,39 @@ type lanPeer struct {
 	base, token, id string
 }
 
+var errLANUnauthorized = errors.New("需要输入目标 Kindle 屏幕上的 4 位验证码")
+
+// lanHTTPError returns plain text, while writeJSONError returns an error field.
+// Only read a small diagnostic from the failed request, never a whole error page.
+func lanPeerErrorDetail(resp *http.Response) string {
+	const limit = 4096
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) > limit {
+		return ""
+	}
+	msg := strings.TrimSpace(string(data))
+	kind, _, _ := strings.Cut(strings.ToLower(resp.Header.Get("Content-Type")), ";")
+	switch {
+	case kind == "application/json" || strings.HasPrefix(msg, "{"):
+		var result struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(data, &result) != nil {
+			return ""
+		}
+		msg = strings.TrimSpace(result.Error)
+	case kind != "" && kind != "text/plain":
+		return ""
+	}
+	if strings.HasPrefix(msg, "<") || strings.ContainsRune(msg, 0) {
+		return ""
+	}
+	if chars := []rune(msg); len(chars) > 160 {
+		return string(chars[:160]) + "…"
+	}
+	return msg
+}
+
 func (p lanPeer) request(method, path string, body io.Reader, length int64, offset int64) (*http.Response, error) {
 	if p.a.lanProtocol() == 0 || p.a.isDeviceSleeping() {
 		return nil, errors.New("同步已暂停")
@@ -326,16 +359,22 @@ func (p lanPeer) request(method, path string, body io.Reader, length int64, offs
 		return nil, e
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		resp.Body.Close()
+		defer resp.Body.Close()
 		switch resp.StatusCode {
+		case http.StatusUnauthorized:
+			return nil, errLANUnauthorized
 		case 412:
 			return nil, errLANChanged
 		case 507:
 			return nil, errLANSpace
-		case 403, 409:
+		}
+		if detail := lanPeerErrorDetail(resp); detail != "" {
+			return nil, fmt.Errorf("对端提示：%s", detail)
+		}
+		if resp.StatusCode == 403 || resp.StatusCode == 409 {
 			return nil, errors.New("请检查对端同步开关及版本")
 		}
-		return nil, fmt.Errorf("同步请求失败 (HTTP %d)", resp.StatusCode)
+		return nil, fmt.Errorf("对端返回 HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }

@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -805,7 +805,7 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 
 	davRes, err := a.syncLAN(ctx, baseURL, peerToken, target.DeviceID, direction, nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "HTTP 401") {
+		if errors.Is(err, errLANUnauthorized) {
 			a.clearPeerToken(target.DeviceID)
 			out.NeedsPin = true
 		}

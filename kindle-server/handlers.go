@@ -1278,8 +1278,9 @@ func (a *App) handleWebDavConfig(w http.ResponseWriter, r *http.Request) {
 		cfg := ReadLegadoWebDavFullConfig(a.root, a.port)
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"config": cfg,
+			"ok":         true,
+			"config":     cfg,
+			"readerDual": 1,
 		})
 	case http.MethodPost:
 		a.touchActivity()

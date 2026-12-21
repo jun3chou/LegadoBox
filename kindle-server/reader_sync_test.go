@@ -749,7 +749,7 @@ func TestReaderRecoverInterruptedTimeCommit(t *testing.T) {
 			}
 			send := func(n int64) {
 				t.Helper()
-				_, _, err := app.applyReaderReadingTimeSync(context.Background(), "phone", "Phone", book, map[string]int64{day: n})
+				_, _, err := app.applyReaderReadingTimeSync(context.Background(), "phone", "Phone", book, map[string]int64{day: n}, false)
 				if err != nil {
 					t.Fatal(err)
 				}

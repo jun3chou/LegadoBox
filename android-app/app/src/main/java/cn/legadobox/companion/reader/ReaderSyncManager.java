@@ -184,6 +184,12 @@ public final class ReaderSyncManager {
                 existing = store.getBookMeta(dev.deviceId, bookId);
                 ReadingProgress baseProg = existing != null && existing.progressDirty ? existing.baseProgress : remoteProg;
                 ReadingProgress localProg = existing != null && existing.progressDirty ? existing.localProgress : remoteProg;
+                boolean preserve = existing != null && store.dualEnabled(dev.deviceId);
+                if (preserve) {
+                    baseProg=existing.baseProgress;
+                    localProg=existing.localProgress;
+                    remoteSec=existing.remoteReadingSec;
+                }
                 boolean progDirty = existing != null && existing.progressDirty;
                 boolean annDirty = existing != null && existing.annotationsDirty;
 
@@ -212,7 +218,7 @@ public final class ReaderSyncManager {
                         progDirty ? existing.shelfStamp : ShelfProgress.Stamp.observed(bookObj, observedAt)
                 );
                 store.saveBookMeta(dev.deviceId, meta);
-                if (!annDirty) {
+                if (!annDirty && !preserve) {
                     store.replaceAnnotations(dev.deviceId, bookId, remoteAnns, false);
                 }
             }
@@ -265,7 +271,7 @@ public final class ReaderSyncManager {
                 synchronized (store) {
                     existing = store.getBookMeta(dev.deviceId, recentBookId);
                     if (existing == null) return;
-                    if (!existing.progressDirty && !existing.annotationsDirty) {
+                    if (!existing.progressDirty && !existing.annotationsDirty && !store.dualEnabled(dev.deviceId)) {
                         ReadingProgress remoteProg = ReadingProgress.fromJson(resp.json.optJSONObject("progress"));
                         List<ReaderAnnotation> remoteAnns = parseAnnotations(resp.json.optJSONArray("annotations"));
                         boolean sameRemote = existing.remoteProgress != null && remoteProg.samePosition(existing.remoteProgress);
@@ -335,10 +341,23 @@ public final class ReaderSyncManager {
     }
 
     public SyncResult syncBookWithKindle(DiscoveredDevice dev, String token, String bookId, String resolution, boolean pushOnly) {
-        if (dev == null || dev.ip == null || dev.ip.trim().isEmpty()) {
-            return new SyncResult(false, false, false, null, "Kindle 当前离线，进度已暂存本地", 0, true);
-        }
-        synchronized (lockForBook(dev.deviceId, bookId)) {
+        return syncReader(dev==null?"":dev.deviceId,dev,token,bookId,resolution,pushOnly);
+    }
+
+    public SyncResult syncReader(String device, DiscoveredDevice dev,String token,String bookId,String resolution,boolean pushOnly) {
+        synchronized (lockForBook(device, bookId)) {
+            try {
+                JSONObject cfg=store.vault==null?null:store.vault.syncConfig(device);
+                if (cfg!=null) {
+                    return new DualReaderSync(this::shelfRequest,store,device,bookId,clientId,clientName,resolution,cfg,new ReaderDav(cfg))
+                            .run(dev,token);
+                }
+            } catch (Exception e) {
+                return new SyncResult(false,false,false,null,"同步未完成，请核对书籍和 WebDAV 配置，记录已保留",0);
+            }
+            if (dev == null || dev.ip == null || dev.ip.trim().isEmpty()) {
+                return new SyncResult(false, false, false, null, "Kindle 当前离线，进度已暂存本地", 0, true);
+            }
             try {
                 return syncBookWithKindleLocked(dev, token, bookId, resolution, pushOnly);
             } catch (IllegalStateException e) {

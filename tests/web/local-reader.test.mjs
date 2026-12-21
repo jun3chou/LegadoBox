@@ -6,7 +6,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser.close(); });
 
-async function reader(t, mode = 'paged', width = 393, height = 851, titles = null) {
+async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false) {
   const page = await browser.newPage({
     viewport: { width, height }, deviceScaleFactor: 2.75, isMobile: true, hasTouch: true,
   });
@@ -17,7 +17,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     await page.close();
     assert.deepEqual(errors, []);
   });
-  await page.addInitScript(({ mode, dark, titles }) => {
+  await page.addInitScript(({ mode, dark, titles, dual }) => {
     window.writes = [];
     window.queries = [];
     const progress = { chapter: 'local://book/2', chapterIndex: 2, offset: 0, finished: false };
@@ -31,7 +31,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     const annotations = [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
     window.BoxReader = {
       getInitData: () => JSON.stringify({
-        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: true, progress, chapters, annotations,
+        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations,
         phoneReadingSec: 65000, bookReadingSec: 900000, safeBottomDp: 12,
         settings: JSON.parse(sessionStorage.getItem('readerTestSettings')) || { pageMode: mode, theme: dark ? 'dark' : 'light' },
       }),
@@ -49,7 +49,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
       searchBook: query => queries.push(query),
       saveAnnotation: () => 'null',
     };
-  }, {mode, dark: width > height, titles});
+  }, {mode, dark: width > height, titles, dual});
   await page.goto(new URL('../../android-app/app/src/main/assets/reader/reader.html', import.meta.url).href);
   await page.waitForSelector('#content p');
   return page;
@@ -900,4 +900,31 @@ test('连点最多等待三次，退后台清空剩余请求', async t => {
   await p.waitForFunction(() => ready.includes(6));
   await p.evaluate(() => __rbOnCurlFinish(6, true));
   assert.equal(await p.evaluate(() => turns.length), 6);
+});
+
+test('云端笔记冲突显示各版内容，点击只确认所见版本', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => {
+    BoxReader.syncNow = (id) => { window.resolved = id; };
+    window.onBoxReaderSyncResult({dual:true, dualConflict:{title:'选择要保留的笔记',options:[
+      {source:'手机',text:'第一版',action:'a'},
+      {source:'Kindle',text:'第二版',action:'b'},
+      {source:'WebDAV',text:'<em>第三版</em>',action:'c'}
+    ]}});
+  });
+  const cards = p.locator('#conflictModal .rb-conflict-card');
+  assert.equal(await cards.count(),3);
+  assert.equal(await cards.nth(2).locator('em').count(),0);
+  await cards.nth(2).tap();
+  assert.equal(await p.evaluate(() => window.resolved),'c');
+});
+
+test('仅 WebDAV 成功不会把离线 Kindle 显示为在线', async t => {
+  const p = await reader(t, 'paged', 393, 851, null, true);
+  await p.evaluate(() => window.onBoxReaderSyncResult({
+    dual: true, online: false, ok: true, silent: true, message: '已同步到 WebDAV'
+  }));
+  assert.equal(await p.getAttribute('#sysKindleSync','aria-label'),'已同步到 WebDAV');
+  assert.equal(await p.textContent('#quickSyncLabel'),'已同步');
+  assert.equal(await p.locator('#quickSyncBtn.is-online').count(),0);
 });
