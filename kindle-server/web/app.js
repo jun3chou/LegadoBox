@@ -1113,6 +1113,8 @@ function openConfirm(title, desc, btnText, isDanger, fn, opt) {
   document.getElementById('confirmTitle').textContent = title;
   document.getElementById('confirmDesc').textContent = desc;
   const ok = document.getElementById('confirmOkBtn');
+  ok.previousElementSibling.style.display = opt?.notice ? 'none' : '';
+  ok.style.gridColumn = opt?.notice ? '1 / -1' : '';
   ok.textContent = btnText;
   ok.className = 'btn ' + (isDanger ? 'btn-danger' : '');
   const optWrap = document.getElementById('confirmOptWrap');
@@ -9278,8 +9280,18 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
     }
     const d = await r.json();
     if (!r.ok || !d.ok) {
-      const firstErr = d.outcomes?.find(o => !o.ok)?.error;
-      throw new Error(firstErr || d.error || '同步失败');
+      const failures = (d.outcomes || []).filter(o => !o.ok);
+      if (!failures.length) throw new Error(d.error || '同步失败');
+      const details = failures.map(o => {
+        const name = o.deviceName || o.deviceId;
+        return (name ? name + '\n' : '') + (o.error || '同步失败');
+      }).join('\n\n');
+      openConfirm(d.syncedPeers ? '部分设备同步失败' : '同步失败', '', '关闭', false, null, { notice: true });
+      const body = document.createElement('span');
+      body.style.cssText = 'display:block;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(52vh, calc(100vh - 180px));overflow-y:auto';
+      body.textContent = details;
+      document.getElementById('confirmDesc').append(body);
+      return;
     }
     const okList = (d.outcomes || []).filter(o => o.ok);
     const msg = okList.length === 1
