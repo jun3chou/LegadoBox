@@ -20,6 +20,8 @@
       marginV: 8,
       fontFamily: 'system-serif',
       pageMode: 'paged',
+      screenDirection: 'system',
+      landscapeLayout: 'spread',
       volumeTurn: true,
       keepScreenOn: true,
       firstLineIndent: true,
@@ -59,7 +61,8 @@
     chapterIndex: 0,
     pageIndex: 0,
     totalPages: 1,
-    colStep: 360,
+    spread: false,
+    pageStep: 360,
     plainText: '',
     normText: '',
     normToPlain: [],
@@ -111,6 +114,11 @@
   let pendingSyncFlash = false;
   let chapAnimSeq = 0;
   let initialRestoreAnchor = null;
+  // A resize event arrives after the columns have already reflowed. Keep the
+  // position of the last navigation independent of the current viewport.
+  let readingPosition = null;
+  let scrollCandidate = null;
+  let layoutWidth = 0, layoutHeight = 0;
   let ignoreScrollUntilMs = 0;
   let lastHapticMs = 0;
   let curlLayout = 0;
@@ -376,7 +384,7 @@
   function relayoutAfterFontChange(fontName) {
     if (!isCustomFont(fontName)) return;
     waitForCustomFont(fontName, 450).then(() => {
-      const anchor = initialRestoreAnchor || computeCurrentPosition();
+      const anchor = initialRestoreAnchor || readingPosition || computeCurrentPosition();
       layoutPages();
       if (anchor && (anchor.offset > 0 || anchor.context)) {
         jumpToProgress(anchor);
@@ -475,12 +483,12 @@
   function applySettingsToDom() {
     const s = state.settings;
     // Colors, feedback and button preferences do not change pagination.
-    const signature = [s.pageMode, s.fontSize, s.lineHeight, s.marginH, s.marginV, s.fontWeight, s.fontFamily,
+    const signature = [s.pageMode, s.landscapeLayout, s.fontSize, s.lineHeight, s.marginH, s.marginV, s.fontWeight, s.fontFamily,
       s.firstLineIndent, s.paragraphSpacing, s.bionicReading, s.chapterStyle, s.showTopStatus, s.showClock,
       s.showProgress, s.showLine].join('|');
     const relayout = layoutSignature !== signature;
     layoutSignature = signature;
-    const anchor = relayout && state.textMap.length ? initialRestoreAnchor || computeCurrentPosition() : null;
+    const anchor = relayout && state.textMap.length ? initialRestoreAnchor || readingPosition || computeCurrentPosition() : null;
     if (s.theme && !isNight(s.theme)) state.lastDayTheme = s.theme;
     const effTheme = (s.followSystemDark && state.systemDark) ? 'dark' : (s.theme || 'light');
     document.documentElement.setAttribute('data-theme', effTheme);
@@ -517,7 +525,6 @@
     const isScroll = mode === 'scroll';
     app.classList.toggle('is-scroll', isScroll);
     app.classList.toggle('is-paged', !isScroll);
-    app.classList.toggle('is-curl', mode === 'curl');
     app.classList.toggle('is-no-indent', !s.firstLineIndent);
     app.classList.toggle('is-bionic', !!s.bionicReading);
     app.classList.toggle('is-weight-700', fw >= 700);
@@ -534,6 +541,9 @@
     if (relayout && !isScroll) $('viewport').scrollTop = 0;
 
     $('bionicSwitch').setAttribute('aria-checked', String(s.bionicReading));
+    updateSegment('screenDirection', ['system', 'portrait', 'left', 'right'].indexOf(s.screenDirection));
+    updateSegment('landscapeLayout', s.landscapeLayout === 'single' ? 0 : 1);
+    $('landscapeLayout').parentElement.hidden = isScroll;
     updateSegment('pageModeSeg', ['instant', 'paged', 'curl', 'scroll'].indexOf(mode));
     updateSegment('presets', s.activeType >= 0 ? presets.length + s.activeType : presets.findIndex(([size, lh, mg, mgV]) =>
       s.fontSize === size && s.lineHeight === lh && s.marginH === mg && s.marginV === mgV));
@@ -915,25 +925,31 @@
     // Move the illustration below titles wide enough to reach the sun.
     const titleWidth = heading.textContent.length * parseFloat(getComputedStyle(heading).fontSize) * 1.06;
     heading.parentElement.classList.toggle('is-long', titleWidth > (vp.clientWidth * 0.62 - state.settings.marginH));
-    if (state.settings.pageMode === 'scroll') {
+    layoutWidth = window.innerWidth;
+    layoutHeight = window.innerHeight;
+    const settings = state.settings;
+    const scroll = settings.pageMode === 'scroll';
+    const width = stage.getBoundingClientRect().width;
+    const spreadGap = Math.max(38, settings.marginH + 2);
+    state.spread = !scroll && layoutWidth > layoutHeight && settings.landscapeLayout === 'spread'
+      && (width - spreadGap) / 2 >= Math.max(200, settings.fontSize * 12);
+    $('readerApp').classList.toggle('is-spread', state.spread);
+    $('readerApp').classList.toggle('is-curl', settings.pageMode === 'curl' && !state.spread);
+    if (scroll) {
       stage.style.transition = 'none';
       stage.style.transform = '';
       state.totalPages = 1;
       updateStatusStrip();
       return;
     }
-    const padX = state.settings.marginH;
-    const vpStyle = getComputedStyle(vp);
-    const vpInnerW = vp.getBoundingClientRect().width
-      - (parseFloat(vpStyle.paddingLeft) || 0)
-      - (parseFloat(vpStyle.paddingRight) || 0);
-    const colW = Math.max(200, vpInnerW > 0 ? vpInnerW : (vp.clientWidth - padX * 2));
-    const gap = Math.max(24, padX * 2);
-    stage.style.setProperty('--rb-col-w', colW + 'px');
+    const gap = state.spread ? spreadGap : Math.max(24, settings.marginH * 2);
+    stage.style.setProperty('--rb-columns', state.spread ? '2' : '1');
     stage.style.setProperty('--rb-col-gap', gap + 'px');
-    state.colStep = colW + gap;
+    // A page index represents one screen. Two columns and their gutter
+    // occupy the same width as a single page, with one gap between screens.
+    state.pageStep = width + gap;
     const totalW = stage.scrollWidth;
-    state.totalPages = Math.max(1, Math.ceil((totalW - 2) / state.colStep));
+    state.totalPages = Math.max(1, Math.ceil((totalW - 2) / state.pageStep));
     if (state.pageIndex >= state.totalPages) state.pageIndex = state.totalPages - 1;
     if (state.pageIndex < 0) state.pageIndex = 0;
     // A delayed font or viewport relayout must not put the origin back
@@ -941,7 +957,7 @@
     if (nativeCurlOrigin?.preview != null) {
       nativeCurlOrigin.preview = Math.min(nativeCurlOrigin.preview, state.totalPages - 1);
     }
-    setStageX(-(nativeCurlOrigin?.preview ?? state.pageIndex) * state.colStep, false);
+    setStageX(-(nativeCurlOrigin?.preview ?? state.pageIndex) * state.pageStep, false);
     updateStatusStrip();
   }
 
@@ -1270,12 +1286,12 @@
       const vp = $('viewport');
       if (targetOffset === 0 && !prog.annId) vp.scrollTop = 0;
       else vp.scrollTop += rect.top - vpRect.top - 8;
-    } else if (state.colStep > 0) {
+    } else if (state.pageStep > 0) {
       const stageRect = stage.getBoundingClientRect();
       const relLeft = rect.left - stageRect.left;
-      const p = Math.floor(Math.max(0, relLeft + 4) / state.colStep);
+      const p = Math.floor(Math.max(0, relLeft + 4) / state.pageStep);
       state.pageIndex = Math.max(0, Math.min(state.totalPages - 1, p));
-      setStageX(-(nativeCurlOrigin?.preview ?? state.pageIndex) * state.colStep, false);
+      setStageX(-(nativeCurlOrigin?.preview ?? state.pageIndex) * state.pageStep, false);
     }
     updateStatusStrip();
     if (opts && opts.flashAnchor && !prog.annId && state.plainText && matchLen > 0) {
@@ -1488,7 +1504,7 @@
   function toggleBionicInPlace() {
     const next = !state.settings.bionicReading;
     const needWrap = next && !state.bionicWrapped;
-    const anchor = needWrap ? (initialRestoreAnchor || computeCurrentPosition()) : null;
+    const anchor = needWrap ? (initialRestoreAnchor || readingPosition || computeCurrentPosition()) : null;
     state.settings.bionicReading = next;
     persistSettings();
     if (needWrap) {
@@ -1611,8 +1627,8 @@
     const isScroll = $('readerApp').classList.contains('is-scroll');
     const stageEl = $('stage');
     const stageLeft = stageEl ? stageEl.getBoundingClientRect().left : 0;
-    const pageStart = pageIndex * state.colStep;
-    const pageEnd = pageStart + Math.max(100, state.colStep - 4);
+    const pageStart = pageIndex * state.pageStep;
+    const pageEnd = pageStart + Math.max(100, state.pageStep - 4);
     let firstTextIdx = -1;
     let bestCand = null;
     // Search only the visible page. If all its paragraphs repeat, keep
@@ -1695,6 +1711,8 @@
 
   function scheduleSaveProgress() {
     if (nativeCurlActive) return;
+    scrollCandidate = null;
+    readingPosition = state.settings.pageMode === 'scroll' ? null : measureProgress();
     markSyncPendingIfOnline();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flushProgressNow, 350);
@@ -1790,6 +1808,7 @@
   function flushProgressNow() {
     if (!state.progressTouched || nativeCurlActive) return;
     const pos = currentProgressSnapshot();
+    readingPosition = pos;
     const localOnly = detectLargeBackwardJump(pos, state.syncedAnchor);
     if (state.progress && !!state.progress.localOnly === localOnly && state.progress.chapterIndex === pos.chapterIndex
         && state.progress.offset === pos.offset && !!state.progress.finished === pos.finished
@@ -1926,6 +1945,7 @@
       showToast((res && res.error) || '加载章节失败', 'err');
       return;
     }
+    readingPosition = scrollCandidate = null;
     state.chapterIndex = res.index;
     state.pageIndex = 0;
     // A TOC index includes covers, prefaces and other non-chapter entries.
@@ -1957,7 +1977,7 @@
       state.progressTouched = true;
       initialRestoreAnchor = null;
       state.pageIndex = Math.max(0, state.totalPages - 1);
-      setStageX(-state.pageIndex * state.colStep, false);
+      setStageX(-state.pageIndex * state.pageStep, false);
       if (!opts?.restoring) scheduleSaveProgress();
     } else {
       state.progressTouched = true;
@@ -1966,15 +1986,15 @@
     }
     const stage = $('stage');
     const dir = turnDir || 0;
-    const targetX = -state.pageIndex * state.colStep;
+    const targetX = -state.pageIndex * state.pageStep;
     const canSlide = !restoreProg
-      && state.settings.pageMode === 'paged' && animateTurns()
-      && state.colStep > 0
+      && (state.settings.pageMode === 'paged' || (state.spread && state.settings.pageMode === 'curl')) && animateTurns()
+      && state.pageStep > 0
       && ((dir > 0 && state.pageIndex === 0)
         || (dir < 0 && state.pageIndex === state.totalPages - 1));
     if (canSlide) {
       stage.classList.remove('is-entering');
-      const startX = targetX + (dir > 0 ? state.colStep : -state.colStep);
+      const startX = targetX + (dir > 0 ? state.pageStep : -state.pageStep);
       const mySeq = ++chapAnimSeq;
       setStageX(startX, false);
       requestAnimationFrame(() => {
@@ -1995,7 +2015,7 @@
   }
 
   function canUseNativeCurl() {
-    return state.settings.pageMode === 'curl' && animateTurns()
+    return !state.spread && state.settings.pageMode === 'curl' && animateTurns()
       && !!(bridge && typeof bridge.beginNativeCurl === 'function'
         && typeof bridge.onNativeCurlTargetReady === 'function'
         && typeof bridge.hideNativeCurl === 'function');
@@ -2016,7 +2036,8 @@
     state.pageIndex = Math.min(state.totalPages - 1, origin.pageIndex);
     state.progressTouched = origin.touched;
     initialRestoreAnchor = origin.anchor;
-    setStageX(-state.pageIndex * state.colStep, false);
+    readingPosition = origin.position;
+    setStageX(-state.pageIndex * state.pageStep, false);
     updateStatusStrip();
     if (state.progressTouched && saveTimer) flushProgressNow();
   }
@@ -2057,7 +2078,7 @@
     const seq = ++nativeCurlSeq;
     nativeCurlActive = true;
     nativeCurlOrigin = { chapterIndex: state.chapterIndex, pageIndex: state.pageIndex,
-      touched: state.progressTouched, anchor: initialRestoreAnchor };
+      touched: state.progressTouched, anchor: initialRestoreAnchor, position: readingPosition };
     // Restrict snapshot reuse to the same layout and stable text-only chapter.
     const stable = !$('stage').querySelector('img,video,canvas') && document.fonts.status === 'loaded';
     const key = stable ? [curlLayout, state.chapterIndex, vw, vh, document.documentElement.dataset.theme,
@@ -2103,7 +2124,7 @@
     const next = state.pageIndex + dir;
     if (next >= 0 && next < state.totalPages) {
       nativeCurlOrigin.preview = next;
-      setStageX(-next * state.colStep, false);
+      setStageX(-next * state.pageStep, false);
     } else if (!openChapter(state.chapterIndex + dir, null, dir < 0, 0, { fromNativeCurl: true })) {
       cancelNativeCurlIfActive();
       return;
@@ -2168,7 +2189,6 @@
     }
     clearSyncAnchorHighlights();
     touchActivity();
-    initialRestoreAnchor = null;
     chapAnimSeq++;
     if (state.settings.pageMode === 'scroll') {
       ignoreScrollUntilMs = 0;
@@ -2194,8 +2214,9 @@
     const next = state.pageIndex + dir;
     if (next >= 0 && next < state.totalPages) {
       state.progressTouched = true;
+      initialRestoreAnchor = null;
       state.pageIndex = next;
-      setStageX(-state.pageIndex * state.colStep, true);
+      setStageX(-state.pageIndex * state.pageStep, true);
       updateStatusStrip();
       scheduleSaveProgress();
     } else if (dir > 0 && state.chapterIndex + 1 < state.chapters.length) {
@@ -2510,7 +2531,10 @@
     const barW = bar.offsetWidth || 210;
     const barH = bar.offsetHeight || 40;
     const selCx = (rect.left + rect.right) / 2;
-    const cx = Math.max(barW / 2 + 12, Math.min(vw - barW / 2 - 12, selCx));
+    const safe = getComputedStyle(document.documentElement);
+    const left = parseFloat(safe.getPropertyValue('--rb-safe-left')) || 0;
+    const right = parseFloat(safe.getPropertyValue('--rb-safe-right')) || 0;
+    const cx = Math.max(left + barW / 2 + 12, Math.min(vw - right - barW / 2 - 12, selCx));
     const arrowX = Math.max(18, Math.min(barW - 18, selCx - (cx - barW / 2)));
     const safeTop = parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue('--rb-safe-top')) || 0;
     let top = rect.top - barH - 12;
@@ -2803,7 +2827,7 @@
     initialRestoreAnchor = null;
     state.progressTouched = true;
     state.pageIndex = index;
-    setStageX(-index * state.colStep, true);
+    setStageX(-index * state.pageStep, true);
     updateStatusStrip();
     scheduleSaveProgress();
   }
@@ -2872,7 +2896,7 @@
 
   function startTwoTouch(e) {
     const interrupted = gesture || dragAxis || nativeCurlActive;
-    if (pageDragging && !nativeCurlActive) setStageX(-state.pageIndex * state.colStep, true);
+    if (pageDragging && !nativeCurlActive) setStageX(-state.pageIndex * state.pageStep, true);
     pageDragging = draggingBright = brightCandidate = false;
     clearGesture();
     suppressGestureClick = true;
@@ -3079,7 +3103,7 @@
       if (!animateTurns()) return;
       const dampedDx = atEdge ? dx * 0.25 : dx;
 
-      if (state.settings.pageMode === 'curl') {
+      if (!state.spread && state.settings.pageMode === 'curl') {
         if (canUseNativeCurl() && canTurnDirection(dir)) {
           startNativeCurl(dir, touchStartX, touchStartY, t.clientX, t.clientY, true);
           pageDragging = false;
@@ -3090,7 +3114,7 @@
         const stage = $('stage');
         if (stage) {
           stage.style.transition = 'none';
-          stage.style.transform = `translateX(${-state.pageIndex * state.colStep + dampedDx}px)`;
+          stage.style.transform = `translateX(${-state.pageIndex * state.pageStep + dampedDx}px)`;
         }
       }
     }
@@ -3098,7 +3122,7 @@
 
   readingTouch('touchcancel', () => {
     clearGesture();
-    if (pageDragging && !nativeCurlActive) setStageX(-state.pageIndex * state.colStep, true);
+    if (pageDragging && !nativeCurlActive) setStageX(-state.pageIndex * state.pageStep, true);
     pageDragging = draggingBright = brightCandidate = false;
     dragAxis = '';
   }, true);
@@ -3134,14 +3158,14 @@
       pageDragging = false;
       dragAxis = '';
       const dir = dx < 0 ? 1 : -1;
-      if (state.settings.pageMode === 'curl') {
+      if (!state.spread && state.settings.pageMode === 'curl') {
         if (commit) turnPage(dir, touchStartX, touchStartY);
         return;
       }
       if (commit && canTurnDirection(dir)) {
         turnPage(dir, touchStartX, touchStartY);
       } else {
-        setStageX(-state.pageIndex * state.colStep, true);
+        setStageX(-state.pageIndex * state.pageStep, true);
       }
       return;
     }
@@ -3217,6 +3241,12 @@
       }
       if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
         scrollFrame = 0;
+        // During an unfinished scroll keep a cheap text anchor. Defer UTF-8
+        // conversion and uniqueness checks until rotation or the normal save.
+        if (!initialRestoreAnchor && !readingPosition && saveTimer && state.settings.pageMode === 'scroll') {
+          const { charOffset, context } = visibleSnippetAt(0, 0);
+          scrollCandidate = { charOffset, context, finished: atBookEnd() };
+        }
         updateStatusStrip();
       });
     }
@@ -3254,6 +3284,10 @@
   }
 
   function currentProgressSnapshot() {
+    return readingPosition || measureProgress();
+  }
+
+  function measureProgress() {
     const pos = computeCurrentPosition();
     const finished = atBookEnd();
     return {
@@ -4632,6 +4666,8 @@
           if (state.hudOpen) setHud(false);
           if ((next.chapterIndex || 0) === state.chapterIndex) {
             if (annsChanged) refreshChapterMarksInPlace();
+            readingPosition = scrollCandidate = null;
+            initialRestoreAnchor = next;
             jumpToProgress(next, { flashAnchor: true });
           } else {
             openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
@@ -4690,25 +4726,38 @@
     if (window.onBoxReaderFlush) window.onBoxReaderFlush();
   });
 
-  function relayoutViewport(anchor) {
-    layoutPages();
-    if (anchor && (anchor.offset > 0 || anchor.context)) {
-      jumpToProgress(anchor);
+  function relayoutViewport() {
+    if (layoutWidth !== window.innerWidth || layoutHeight !== window.innerHeight) {
+      cancelNativeCurlIfActive();
+      clearGesture();
+      pageDragging = draggingBright = brightCandidate = false;
+      dragAxis = '';
     }
+    if (!initialRestoreAnchor && !readingPosition && scrollCandidate) {
+      readingPosition = {
+        chapter: currentChapterKey(), chapterIndex: state.chapterIndex,
+        offset: utf8ByteLen(state.plainText, scrollCandidate.charOffset),
+        context: scrollCandidate.context, finished: scrollCandidate.finished
+      };
+    }
+    const anchor = initialRestoreAnchor || readingPosition;
+    layoutPages();
+    if (anchor && (anchor.offset || anchor.context || anchor.annId)) jumpToProgress(anchor);
     syncSlidersToState();
   }
 
-  window.addEventListener('resize', () => relayoutViewport(initialRestoreAnchor || computeCurrentPosition()));
-  window.onBoxReaderInsets = (top, bottom) => {
+  window.addEventListener('resize', relayoutViewport);
+  window.onBoxReaderInsets = (top, bottom, left, right) => {
     const root = document.documentElement.style;
-    const topPx = typeof top === 'number' ? top + 'px' : '';
-    const bottomPx = typeof bottom === 'number' ? bottom + 'px' : '';
-    if (root.getPropertyValue('--rb-safe-top') === topPx && root.getPropertyValue('--rb-safe-bottom') === bottomPx) return;
-    // Insets may arrive after the first layout without a WebView resize.
-    const anchor = state.textMap.length ? initialRestoreAnchor || computeCurrentPosition() : null;
-    root.setProperty('--rb-safe-top', topPx);
-    root.setProperty('--rb-safe-bottom', bottomPx);
-    if (anchor) relayoutViewport(anchor);
+    let changed = false;
+    for (const [side, value] of Object.entries({top, bottom, left, right})) {
+      const name = '--rb-safe-' + side;
+      const px = typeof value === 'number' ? value + 'px' : '';
+      if (root.getPropertyValue(name) === px) continue;
+      root.setProperty(name, px);
+      changed = true;
+    }
+    if (changed && state.textMap.length) relayoutViewport();
   };
 
   // Bootstrap
@@ -4752,7 +4801,7 @@
       if (init.deviceStatus) {
         updateDeviceStatus(init.deviceStatus);
       }
-      window.onBoxReaderInsets(init.safeTopDp, init.safeBottomDp);
+      window.onBoxReaderInsets(init.safeTopDp, init.safeBottomDp, init.safeLeftDp, init.safeRightDp);
       state.settings = { ...state.settings, ...(init.settings || {}) };
       const s = state.settings;
       s.customTypes = [0, 1].map(i => s.customTypes?.[i] || null);

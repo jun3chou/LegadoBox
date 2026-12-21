@@ -243,6 +243,8 @@ public final class ReaderModels {
         public final int marginV;
         public final String fontFamily;
         public final String pageMode;
+        public final String screenDirection;
+        public final String landscapeLayout;
         public final boolean volumeTurn;
         public final boolean keepScreenOn;
         public final boolean firstLineIndent;
@@ -319,6 +321,11 @@ public final class ReaderModels {
             this.marginH = Math.max(10, Math.min(44, marginH));
             this.marginV = display == null ? 8 : Math.max(0, Math.min(40, display.optInt("marginV", 8)));
             this.fontFamily = fontFamily != null && !fontFamily.isEmpty() ? fontFamily : "system-sans";
+            String direction = display == null ? "" : display.optString("screenDirection");
+            screenDirection = "portrait".equals(direction) || "left".equals(direction) || "right".equals(direction)
+                    ? direction : "system";
+            landscapeLayout = display != null && "single".equals(display.optString("landscapeLayout"))
+                    ? "single" : "spread";
             this.pageMode = ("scroll".equals(pageMode) || "curl".equals(pageMode) || "instant".equals(pageMode)) ? pageMode : "paged";
             this.volumeTurn = volumeTurn;
             this.keepScreenOn = keepScreenOn;
@@ -353,6 +360,8 @@ public final class ReaderModels {
             o.put("marginV", marginV);
             o.put("fontFamily", fontFamily);
             o.put("pageMode", pageMode);
+            o.put("screenDirection", screenDirection);
+            o.put("landscapeLayout", landscapeLayout);
             o.put("volumeTurn", volumeTurn);
             o.put("keepScreenOn", keepScreenOn);
             o.put("firstLineIndent", firstLineIndent);

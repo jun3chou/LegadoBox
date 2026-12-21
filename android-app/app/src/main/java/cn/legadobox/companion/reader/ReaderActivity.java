@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.AssetManager;
+import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -121,6 +122,7 @@ public final class ReaderActivity extends Activity {
     private volatile boolean webPageReady = false;
     private int insetTopPx = 0;
     private int insetBottomPx = 0;
+    private int insetLeftPx, insetRightPx;
     private boolean launchedOnline = false;
     private boolean hasPausedOnce = false;
     private long lastAutoSyncMs = 0L;
@@ -174,6 +176,7 @@ public final class ReaderActivity extends Activity {
         }
 
         try {
+            applyReaderDirection(currentSettings);
             final FrameLayout root = new FrameLayout(this);
             rootLayout = root;
             if (savedInstanceState == null) coverTransition = BookCoverTransition.take(this, intent);
@@ -182,12 +185,21 @@ public final class ReaderActivity extends Activity {
                     Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                     insetTopPx = bars.top;
                     insetBottomPx = bars.bottom;
+                    insetLeftPx = bars.left;
+                    insetRightPx = bars.right;
                 } else {
                     insetTopPx = insets.getSystemWindowInsetTop();
                     insetBottomPx = insets.getSystemWindowInsetBottom();
+                    insetLeftPx = insets.getSystemWindowInsetLeft();
+                    insetRightPx = insets.getSystemWindowInsetRight();
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         DisplayCutout cutout = insets.getDisplayCutout();
-                        if (cutout != null) insetTopPx = Math.max(insetTopPx, cutout.getSafeInsetTop());
+                        if (cutout != null) {
+                            insetTopPx = Math.max(insetTopPx, cutout.getSafeInsetTop());
+                            insetBottomPx = Math.max(insetBottomPx, cutout.getSafeInsetBottom());
+                            insetLeftPx = Math.max(insetLeftPx, cutout.getSafeInsetLeft());
+                            insetRightPx = Math.max(insetRightPx, cutout.getSafeInsetRight());
+                        }
                     }
                 }
                 pushSafeAreaInsetsToWeb();
@@ -500,12 +512,24 @@ public final class ReaderActivity extends Activity {
         return density > 0f ? Math.round(px / density) : 0;
     }
 
+    private void applyReaderDirection(ReaderSettings settings) {
+        int orientation;
+        switch (settings.screenDirection) {
+            case "portrait": orientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT; break;
+            case "left": orientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE; break;
+            case "right": orientation = ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE; break;
+            default: orientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        }
+        if (getRequestedOrientation() != orientation) setRequestedOrientation(orientation);
+    }
+
     private void pushSafeAreaInsetsToWeb() {
         if (webView != null && webPageReady) {
             final int topDp = toDp(insetTopPx);
             final int botDp = toDp(insetBottomPx);
             webView.evaluateJavascript(
-                    "window.onBoxReaderInsets && window.onBoxReaderInsets(" + topDp + "," + botDp + ");",
+                    "window.onBoxReaderInsets && window.onBoxReaderInsets(" + topDp + "," + botDp + ","
+                            + toDp(insetLeftPx) + "," + toDp(insetRightPx) + ");",
                     null
             );
         }
@@ -842,6 +866,8 @@ public final class ReaderActivity extends Activity {
                 res.put("phoneReadingSec", rtInfo[2]);
                 res.put("safeTopDp", toDp(insetTopPx));
                 res.put("safeBottomDp", toDp(insetBottomPx));
+                res.put("safeLeftDp", toDp(insetLeftPx));
+                res.put("safeRightDp", toDp(insetRightPx));
                 res.put("brightness", getBrightness());
                 res.put("deviceStatus", readDeviceStatusJson());
                 AiConfig aiCfg = libraryStore.getAiConfig();
@@ -945,7 +971,10 @@ public final class ReaderActivity extends Activity {
                 currentSettings = next;
                 libraryStore.saveSettings(next);
                 runOnUiThread(() -> {
-                    if (!isFinishing() && !isDestroyed()) applyThemeFlags(next);
+                    if (!isFinishing() && !isDestroyed()) {
+                        applyReaderDirection(next);
+                        applyThemeFlags(next);
+                    }
                 });
             } catch (Throwable ignored) {
             }
