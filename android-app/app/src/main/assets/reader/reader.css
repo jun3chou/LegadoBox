@@ -212,36 +212,42 @@ html.night[data-paper="mist"] .rb-app::before {
 .rb-wifi-off, .rb-sys-wifi.is-off .rb-wifi-signal { display: none; }
 .rb-sys-wifi.is-off { color: var(--rb-muted); opacity: .8; }
 .rb-sys-wifi.is-off .rb-wifi-off { display: inline; }
-.rb-sys-kindle {
+.rb-sys-sync {
   display: inline-flex; align-items: center; justify-content: center;
   width: 14px; height: 14px; color: var(--rb-muted);
   transition: color 0.2s ease, opacity 0.2s ease;
 }
-.rb-sys-kindle svg {
+.rb-sys-sync svg {
   width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65;
   stroke-linecap: round; stroke-linejoin: round;
 }
-.rb-sys-kindle .rb-ks-g { display: none; }
-.rb-sys-kindle.is-online, .rb-sys-kindle.is-pending { color: var(--rb-ink); opacity: 0.72; }
-.rb-sys-kindle.is-offline { color: var(--rb-muted); opacity: 0.48; }
-.rb-sys-kindle.is-offline .rb-ks-slash { display: inline; stroke: #ef4444; opacity: 0.85; }
-html.night .rb-sys-kindle.is-offline { color: #b4bece; opacity: 0.84; }
-html.night .rb-sys-kindle.is-offline .rb-ks-slash { stroke: #f87171; opacity: 0.96; }
-.rb-sys-kindle.is-synced { color: var(--rb-accent); opacity: 0.92; }
-.rb-sys-kindle.is-synced .rb-ks-ok { display: inline; }
-@keyframes rbKindleSpin {
+.rb-sys-dav, .rb-sys-dav svg { width: 18px; height: 18px; }
+.rb-sys-dav { height: 14px; margin-left: -2px; }
+.rb-sys-sync .rb-ks-g { display: none; }
+.rb-sys-sync.is-online, .rb-sys-sync.is-pending { color: var(--rb-ink); opacity: 0.72; }
+.rb-sys-sync.is-offline { color: var(--rb-muted); opacity: 0.48; }
+.rb-sys-sync.is-offline .rb-ks-slash { display: inline; stroke: #ef4444; opacity: 0.85; }
+html.night .rb-sys-sync.is-offline { color: #b4bece; opacity: 0.84; }
+html.night .rb-sys-sync.is-offline .rb-ks-slash { stroke: #f87171; opacity: 0.96; }
+.rb-sys-sync.is-synced { color: var(--rb-accent); opacity: 0.92; }
+.rb-sys-sync.is-synced .rb-ks-ok { display: inline; }
+@keyframes rbSyncSpin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
-.rb-sys-kindle.is-syncing { color: var(--rb-accent); opacity: 1; }
-.rb-sys-kindle.is-syncing .rb-ks-spin {
+.rb-sys-sync.is-syncing { color: var(--rb-accent); opacity: 1; }
+.rb-sys-sync.is-syncing .rb-ks-spin {
   display: inline;
-  stroke-width: 1.45;
+  stroke-width: 1.85;
   transform-origin: 12px 10.5px;
-  animation: rbKindleSpin .8s steps(8) infinite;
+  animation: rbSyncSpin .8s linear infinite;
 }
-.rb-sys-kindle.is-error { color: #ef4444; opacity: 0.96; }
-.rb-sys-kindle.is-error .rb-ks-err { display: inline; }
+.rb-sys-dav.is-syncing .rb-ks-spin {
+  stroke-width: 1.45;
+  transform-origin: 12px 12.5px;
+}
+.rb-sys-sync.is-error { color: #ef4444; opacity: 0.96; }
+.rb-sys-sync.is-error .rb-ks-err { display: inline; }
 .rb-app.is-hide-top-status .rb-running-head { display: none; }
 .rb-app.is-hide-top-status .rb-viewport { padding-top: max(14px, calc(var(--rb-safe-top) - 6px)); }
 .rb-app.is-hide-clock .rb-status-clock { display: none; }

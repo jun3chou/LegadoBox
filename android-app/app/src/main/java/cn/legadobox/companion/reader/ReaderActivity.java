@@ -691,7 +691,9 @@ public final class ReaderActivity extends Activity {
             out.put("message", r.message);
             out.put("readingTimeDeltaSec", r.readingTimeDeltaSec);
             if (r.dual) {
-                out.put("dual",true).put("partial",r.partial).put("online",r.lanConnected);
+                out.put("dual", true).put("partial", r.partial)
+                        .put("online", r.lanConnected || r.lanPending)
+                        .put("lanPending", r.lanPending).put("davComplete", r.davComplete);
                 if (r.dualConflict!=null) out.put("dualConflict",r.dualConflict);
             } else if (r.ok) {
                 launchedOnline = true;
@@ -745,6 +747,10 @@ public final class ReaderActivity extends Activity {
         try {
             bgExecutor.submit(() -> {
                 String resArg = (resolution != null && !resolution.trim().isEmpty()) ? resolution.trim() : null;
+                if (silent) runOnUiThread(() -> {
+                    if (webView != null && !isFinishing() && !isDestroyed())
+                        webView.evaluateJavascript("window.onBoxReaderSyncStart?.()", null);
+                });
                 SyncResult r = syncManager.syncReader(deviceId, !launchedOnline && dualConfigured()?null:buildOnlineDevice(),clientToken,bookId,resArg,false);
                 if (!r.ok) {
                     Log.w("LBReader", "sync failed silent=" + silent

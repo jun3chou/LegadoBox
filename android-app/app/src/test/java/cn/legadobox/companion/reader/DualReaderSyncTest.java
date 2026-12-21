@@ -305,6 +305,7 @@ public class DualReaderSyncTest {
             SyncResult r = both(null);
             assertTrue(r.ok && r.partial && r.pending && r.needsAttention());
             assertFalse(r.lanConnected);
+            assertTrue(r.lanPending && r.davComplete);
             assertNull(r.dualConflict);
             assertEquals("已同步到 WebDAV，Kindle 待同步", r.message);
             assertTrue(DualReaderSync.pending(store, "d", book));
@@ -346,6 +347,23 @@ public class DualReaderSyncTest {
         assertEquals(18, store.getBookMeta("d", book).localProgress.offset);
         assertEquals(19, lanData.getJSONObject("progress").getInt("offset"));
         assertEquals(40, phone().getLong("total"));
+    }
+
+    @Test
+    public void iconResultsDistinguishOfflineFromPartialSuccess() throws Exception {
+        SyncResult cloudOnly = sync("d", null);
+        assertTrue(cloudOnly.davComplete);
+        assertFalse(cloudOnly.lanConnected || cloudOnly.lanPending);
+        offline = true;
+        SyncResult neither = sync("d", null);
+        assertFalse(neither.davComplete || neither.lanConnected || neither.lanPending);
+        SyncResult kindleOnly = both(null);
+        assertTrue(kindleOnly.lanConnected);
+        assertFalse(kindleOnly.lanPending || kindleOnly.davComplete);
+        offline = false;
+        SyncResult all = both(null);
+        assertTrue(all.lanConnected && all.davComplete);
+        assertFalse(all.lanPending);
     }
 
     @Test

@@ -673,7 +673,7 @@ public final class ReaderModels {
         public final long readingTimeDeltaSec;
         public final boolean unreachable;
         JSONObject dualConflict;
-        boolean dual, lanConnected, pending, partial;
+        boolean dual, lanConnected, lanPending, davComplete, pending, partial;
 
         public boolean needsAttention() { return dual && (!ok || partial || dualConflict!=null); }
 

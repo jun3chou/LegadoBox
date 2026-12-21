@@ -308,6 +308,8 @@ final class DualReaderSync {
                 lanOK && bundle.optBoolean("legadoRunning"), false, null, message, 0);
         r.dual = true;
         r.lanConnected = lanOK;
+        r.lanPending = stale;
+        r.davComplete = complete;
         r.dualConflict = conflict;
         r.pending = raced || stale;
         r.partial = !complete || stale;
