@@ -344,6 +344,14 @@ public final class ReaderSyncManager {
         return syncReader(dev==null?"":dev.deviceId,dev,token,bookId,resolution,pushOnly);
     }
 
+    void backfillHistory(String device, JSONObject cfg) throws IOException {
+        try {
+            PhoneHistory.backfill(store,device,clientId,cfg,new ReaderDav(cfg));
+        } catch (Exception e) {
+            throw new IOException("手机阅读时长未补齐，请刷新书架重试",e);
+        }
+    }
+
     public SyncResult syncReader(String device, DiscoveredDevice dev,String token,String bookId,String resolution,boolean pushOnly) {
         synchronized (lockForBook(device, bookId)) {
             try {

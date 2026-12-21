@@ -44,8 +44,7 @@ final class DualReaderSync {
         this.choice = choice;
         this.dav = dav;
         file = new File(store.bookDir(device, book), "dual.json");
-        account =
-                id(config.optString("url").trim().replaceAll("/+$", "") + "\n" + config.optString("user").trim());
+        account = PhoneHistory.account(config);
     }
 
     static boolean pending(LocalLibraryStore store, String device, String book) {
@@ -153,7 +152,8 @@ final class DualReaderSync {
             fallbackNotes();
         }
         try {
-            Map<String, Long> cumulative = phoneCounters();
+            Map<String, Long> cumulative = PhoneHistory.record(store, account, device, client,
+                    Collections.singletonMap(book,seconds)).get(book);
             dav.update(ReaderDav.TIME, doc -> {
                 boolean changed = time(doc, client, book, meta.name, cumulative);
                 long total = 0;
@@ -169,33 +169,6 @@ final class DualReaderSync {
             cloudTime = true;
         } catch (Exception e) {
             report(e);
-        }
-    }
-
-    // One phone can cache the same book under multiple bound Kindles. Each
-    // cache has its own cumulative counter. Never reuse remoteReadingSec.
-    private Map<String, Long> phoneCounters() throws Exception {
-        File ledger = new File(store.getRootDir(), "phone-time-" + account + ".json");
-        synchronized (store) {
-            JSONObject doc = LocalLibraryStore.readJsonObject(ledger);
-            if (doc == null && ledger.exists()) throw new IOException("手机时长记录异常");
-            if (doc == null) doc = new JSONObject();
-            JSONObject sources = child(child(doc, client), book);
-            JSONObject mine = child(sources, id(device));
-            boolean dirty = false;
-            for (Map.Entry<String, Long> e : seconds.entrySet()) {
-                if (e.getValue() > mine.optLong(e.getKey())) {
-                    mine.put(e.getKey(), e.getValue());
-                    dirty = true;
-                }
-            }
-            if (dirty) LocalLibraryStore.writeAtomic(ledger, doc.toString().getBytes(StandardCharsets.UTF_8));
-            Map<String, Long> result = new HashMap<>();
-            for (String source : keys(sources)) {
-                JSONObject days = sources.getJSONObject(source);
-                for (String day : keys(days)) result.merge(day, days.getLong(day), Math::addExact);
-            }
-            return result;
         }
     }
 

@@ -165,6 +165,8 @@ final class PocketLibrary {
         for (Iterator<String> i = profiles.keys(); i.hasNext();) {
             if (!active.contains(i.next())) i.remove();
         }
+        if (!cmd.optBoolean("remove") && profiles.getJSONObject(id).optBoolean("dual"))
+            PhoneHistory.reset(store,device);
         vault.save(next);
         secrets = next;
         listings.keySet().retainAll(active);
@@ -184,10 +186,16 @@ final class PocketLibrary {
         store.invalidateLibrary();
     }
 
+    void backfillConfigured(String device) throws Exception {
+        check();
+        sync.backfillHistory(device,config(profile(device)));
+    }
+
     // Home entry and explicit refresh only. No LAN probe when offline.
     void refreshCloud(String device, boolean manual) throws Exception {
         BoundDevice bound=devices.findById(device);
         if (bound==null || !store.dualEnabled(device)) return;
+        backfillConfigured(device);
         List<CachedBookMeta> cached=store.listCachedBooks(device);
         cached.sort(Comparator.comparingLong((CachedBookMeta m)->m.lastOpenedAt).reversed());
         for (int i=0;i<cached.size();i++) {
@@ -240,7 +248,10 @@ final class PocketLibrary {
         saveShelf(device, shelf);
         if (id.isEmpty()) return;
         // A failed DAV request must never prevent saving the live LAN shelf.
-        if (store.dualEnabled(device) && pendingBooks.isEmpty()) refreshCloud(device,false);
+        if (store.dualEnabled(device)) {
+            if (pendingBooks.isEmpty()) refreshCloud(device,false);
+            else sync.backfillHistory(device,config(id));
+        }
         if (!listings.containsKey(id)) {
             dav = new ShelfDav(config(id));
             check();

@@ -306,8 +306,15 @@ public final class ShelfHomeView extends WebView {
                         library.configure(cmd);
                         String device = cmd.getString("device");
                         refreshed.remove(device);
+                        if (!cmd.optBoolean("remove") && library.store.dualEnabled(device)) {
+                            try {
+                                library.backfillConfigured(device);
+                            } catch (IOException failed) {
+                                reply.put("warning",friendly(failed));
+                            }
+                        }
                         if (!cmd.optBoolean("remove") && library.online.apply(device)==null) {
-                            reply.put("warning","已验证，连接 Kindle 后可准备原书");
+                            if (!reply.has("warning")) reply.put("warning","已验证，连接 Kindle 后可准备原书");
                         } else if (!cmd.optBoolean("remove")) {
                             // Unlock the form immediately after validation. Large libraries may
                             // need several serial requests to prepare their offline chapter maps.
