@@ -125,12 +125,14 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf", a.requireAuth(a.handleShelf))
 	mux.HandleFunc("/api/shelf/bookcase", a.requireAuth(a.handleBookcase))
 	mux.HandleFunc("/api/shelf/batch", a.requireAuth(a.handleShelfBatch))
+	mux.HandleFunc("/api/shelf/colors", a.requireAuth(a.handleShelfColors))
 	mux.HandleFunc("/api/shelf/edit", a.requireAuth(a.handleShelfEdit))
 	mux.HandleFunc("/api/shelf/finished", a.requireAuth(a.handleShelfFinished))
 	mux.HandleFunc("/api/shelf/cover", a.requireAuth(a.handleShelfCover))
 	mux.HandleFunc("/api/shelf/cover/reset", a.requireAuth(a.handleShelfCoverReset))
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
+	mux.HandleFunc("/api/reader/outlines", a.requireAuth(a.handleReaderOutlines))
 	mux.HandleFunc("/api/reader/bundle", a.requireAuth(a.handleReaderBundle))
 	mux.HandleFunc("/api/reader/file", a.requireAuth(a.handleReaderFile))
 	mux.HandleFunc("/api/reader/sync", a.requireAuth(a.handleReaderSync))
@@ -758,10 +760,25 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		} else {
 			items, groups = ReadLegadoShelfWithMeta(a.root)
 		}
+		if r.URL.Query().Get("reader") == "1" {
+			for i := range items {
+				b := &items[i]
+				if b.IsLocal && b.HasLocalFile && !b.PageMode {
+					dir, path, _ := readerFile(a.root, b.BookURL)
+					b.ReaderVersion = readerVersion(dir, path)
+					if b.ReaderVersion != "" {
+						progress := readReaderProgressState(a.root, b.ID, b.BookURL)
+						b.ReaderProgress = &progress
+					}
+				}
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":          true,
 			"total":       len(items),
 			"items":       items,
+			"bagDevice":   a.getDeviceID(),
+			"bagColors":   visibleShelfColors(a.root, groups),
 			"groups":      groups,
 			"supports040": isLegadoAtLeast(a.root, 0, 4, 0) || len(groups) > 0,
 			"supports060": isLegadoAtLeast(a.root, 0, 6, 0),
@@ -1261,8 +1278,9 @@ func (a *App) handleWebDavConfig(w http.ResponseWriter, r *http.Request) {
 		cfg := ReadLegadoWebDavFullConfig(a.root, a.port)
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"config": cfg,
+			"ok":         true,
+			"config":     cfg,
+			"readerDual": 1,
 		})
 	case http.MethodPost:
 		a.touchActivity()

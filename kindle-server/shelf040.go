@@ -1201,6 +1201,9 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if action == "delete" {
+		_ = forgetShelfColor(a.root, strings.TrimSpace(req.Group))
+	}
 	a.invalidateStatusCache()
 	// Intermediate group edits only need an acknowledgement. Avoid rebuilding
 	// the entire shelf (and launching shelf_view) for every selected group.

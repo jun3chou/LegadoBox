@@ -47,15 +47,20 @@ type ReaderProgressState struct {
 
 // ReaderAnnotationItem represents a synced highlight, note, or bookmark.
 type ReaderAnnotationItem struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Chapter   string `json:"chapter,omitempty"`
-	Quote     string `json:"quote,omitempty"`
-	Note      string `json:"note,omitempty"`
-	Start     int64  `json:"start,omitempty"`
-	End       int64  `json:"end,omitempty"`
-	UpdatedAt int64  `json:"updatedAt,omitempty"`
-	Deleted   bool   `json:"deleted,omitempty"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Chapter     string `json:"chapter,omitempty"`
+	Quote       string `json:"quote,omitempty"`
+	Note        string `json:"note,omitempty"`
+	Start       int64  `json:"start,omitempty"`
+	End         int64  `json:"end,omitempty"`
+	UpdatedAt   int64  `json:"updatedAt,omitempty"`
+	Deleted     bool   `json:"deleted,omitempty"`
+	SyncNonce   string `json:"syncNonce,omitempty"`
+	Document    string `json:"document,omitempty"`
+	Before      string `json:"before,omitempty"`
+	After       string `json:"after,omitempty"`
+	UniqueQuote bool   `json:"uniqueQuote,omitempty"`
 }
 
 func resolveLocalReaderBook(root, bookID string) (ShelfBook, string, string, string, error) {
@@ -339,6 +344,11 @@ func readReaderAnnotationsChecked(root, safeID string) ([]ReaderAnnotationItem, 
 			id = annotationStableID(kind, chap, start, raw.End, quote)
 		}
 		upd, _ := jsonInt64Val(m["updatedAt"])
+		nonce, _ := m["syncNonce"].(string)
+		document, _ := m["document"].(string)
+		before, _ := m["before"].(string)
+		after, _ := m["after"].(string)
+		unique, _ := m["uniqueQuote"].(bool)
 		out = append(out, ReaderAnnotationItem{
 			ID:        id,
 			Kind:      kind,
@@ -347,7 +357,7 @@ func readReaderAnnotationsChecked(root, safeID string) ([]ReaderAnnotationItem, 
 			Note:      note,
 			Start:     start,
 			End:       raw.End,
-			UpdatedAt: upd,
+			UpdatedAt: upd, SyncNonce: nonce, Document: document, Before: before, After: after, UniqueQuote: unique,
 		})
 	}
 	return out, nil
@@ -426,7 +436,7 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	safeID := sanitizeUploadFilename(book.ID)
 	a.refreshPhoneReadingDeviceName(r.Header.Get("X-LegadoBox-Client-Key"), resolveReaderClientName("", r.Header.Get("X-LegadoBox-Client-Name")))
-	if a.opMu.TryLock() {
+	if r.URL.Query().Get("dual") != "1" && a.opMu.TryLock() {
 		sanitizeLegacyAnnotationsFileIfNeeded(a.root, safeID, book.BookURL)
 		a.opMu.Unlock()
 	}
@@ -435,6 +445,7 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "笔记读取失败，已保留原文件")
 		return
 	}
+	progress := readReaderProgressState(a.root, book.ID, book.BookURL)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,
 		"book":                book,
@@ -443,8 +454,9 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 		"fileSize":            st.Size(),
 		"fileEtag":            formatFileETag(st),
 		"chapters":            readLocalReaderChapters(bDir),
-		"progress":            readReaderProgressState(a.root, book.ID, book.BookURL),
+		"progress":            progress,
 		"annotations":         annotations,
+		"readerRevision":      readerRevision(progress, annotations),
 		"fonts":               listAllFonts(a.root),
 		"legadoRunning":       isLegadoRunningFn(),
 		"bookTotalReadingSec": a.readBookTotalReadingSec(book.ID),
@@ -491,13 +503,20 @@ func (a *App) handleReaderFile(w http.ResponseWriter, r *http.Request) {
 }
 
 type readerSyncRequest struct {
-	BookID        string                 `json:"bookId"`
-	ClientID      string                 `json:"clientId"`
-	ClientName    string                 `json:"clientName,omitempty"`
-	ApplyProgress bool                   `json:"applyProgress"`
-	Progress      *ReaderProgressState   `json:"progress"`
-	Annotations   []ReaderAnnotationItem `json:"annotations"`
-	ReadingTime   map[string]int64       `json:"readingTime"`
+	BookID         string                 `json:"bookId"`
+	ClientID       string                 `json:"clientId"`
+	ClientName     string                 `json:"clientName,omitempty"`
+	ReaderRevision string                 `json:"readerRevision,omitempty"`
+	Dual           bool                   `json:"dual,omitempty"`
+	ApplyProgress  bool                   `json:"applyProgress"`
+	Progress       *ReaderProgressState   `json:"progress"`
+	Annotations    []ReaderAnnotationItem `json:"annotations"`
+	ReadingTime    map[string]int64       `json:"readingTime"`
+}
+
+func readerRevision(p ReaderProgressState, items []ReaderAnnotationItem) string {
+	raw, _ := json.Marshal([]any{p, items})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 func resolveReaderClientName(reqName, headerVal string) string {
@@ -563,6 +582,21 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 	}
 	chapters := readLocalReaderChapters(bDir)
 
+	if req.Dual {
+		// Use the worker's own nonblocking lock before rechecking the snapshot.
+		// Never hold it while the client is reading or updating DAV.
+		unlock, err := lockReaderCommit(a.root)
+		if err != nil {
+			writeJSONError(w, http.StatusConflict, "开源阅读正在保存，请稍后重试")
+			return
+		}
+		defer unlock()
+		current, err := readReaderAnnotationsChecked(a.root, safeID)
+		if err != nil || req.ReaderRevision != readerRevision(readReaderProgressState(a.root, book.ID, book.BookURL), current) {
+			writeJSONError(w, http.StatusConflict, "阅读记录已变化，请重新同步")
+			return
+		}
+	}
 	if req.ApplyProgress && req.Progress != nil {
 		if err := applyReaderProgressSync(a.root, book, safeID, bDir, filePath, format, chapters, *req.Progress); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -576,13 +610,13 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-	} else {
+	} else if !req.Dual {
 		sanitizeLegacyAnnotationsFileIfNeeded(a.root, safeID, book.BookURL)
 	}
 
 	var deltaSec int64
 	if len(req.ReadingTime) > 0 || strings.TrimSpace(req.ClientID) != "" {
-		d, afterCommit, err := a.applyReaderReadingTimeSync(r.Context(), req.ClientID, clientName, book, req.ReadingTime)
+		d, afterCommit, err := a.applyReaderReadingTimeSync(r.Context(), req.ClientID, clientName, book, req.ReadingTime, req.Dual)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -1528,6 +1562,9 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 
 		if prevIdx, dup := indexByPos[posSig]; dup && (quote != "" || chap != "") {
 			prev := merged[prevIdx]
+			if oldNote, _ := prev["note"].(string); oldNote != "" && note != "" && note != oldNote {
+				return errors.New("同一位置有多版笔记，已保留原文件")
+			}
 			if score > richness[prevIdx] {
 				if prevNote, _ := prev["note"].(string); clean["note"] == "" && prevNote != "" {
 					clean["note"] = prevNote
@@ -1590,7 +1627,10 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 		posSig := annotationPosSig(chap, start, end, quote)
 
 		matchIdx := -1
-		if id != "" {
+		if idx, ok := indexByNonce[inc.SyncNonce]; ok && isLowerHexLen(inc.SyncNonce, 32) {
+			matchIdx = idx
+		}
+		if matchIdx < 0 && id != "" {
 			if idx, ok := indexByID[id]; ok {
 				matchIdx = idx
 			}
@@ -1647,6 +1687,15 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 			"note":    note,
 			"start":   start,
 			"end":     end,
+		}
+		if isLowerHexLen(inc.SyncNonce, 32) {
+			rawRec["syncNonce"] = inc.SyncNonce
+			if isLowerHexLen(inc.Document, 16) {
+				rawRec["document"] = inc.Document
+			}
+			rawRec["before"] = inc.Before
+			rawRec["after"] = inc.After
+			rawRec["uniqueQuote"] = inc.UniqueQuote
 		}
 		clean := sanitizeNativeAnnotationMap(rawRec, hash, docForChapter(chap), seed)
 		idx := len(merged)
@@ -2176,6 +2225,10 @@ func syncPhoneReadingStatsExternalWebDav(ctx context.Context, ext *SavedWebDavSn
 
 	switch getStatus {
 	case http.StatusOK:
+		if len(existing) >= 4<<20 || len(etag) < 3 || etag[0] != '"' || etag[len(etag)-1] != '"' {
+			log.Printf("[reader-sync] skipped unsafe WebDAV replacement of %s", relPath)
+			return
+		}
 		if readErr != nil {
 			log.Printf("[reader-sync] ext WebDAV read %s failed: %v", relPath, readErr)
 			return
@@ -2215,6 +2268,8 @@ func syncPhoneReadingStatsExternalWebDav(ctx context.Context, ext *SavedWebDavSn
 	putReq.Header.Set("Content-Type", "application/json; charset=utf-8")
 	if etag != "" {
 		putReq.Header.Set("If-Match", etag)
+	} else {
+		putReq.Header.Set("If-None-Match", "*")
 	}
 	putResp, err := client.Do(putReq)
 	if err != nil {
@@ -2279,7 +2334,7 @@ func recoverReaderTimeCommit(ledgerPath, peersPath string, ledger readerTimeLedg
 	return os.Remove(pending)
 }
 
-func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientName string, book ShelfBook, reported map[string]int64) (int64, func(), error) {
+func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientName string, book ShelfBook, reported map[string]int64, direct bool) (int64, func(), error) {
 	cid := sanitizeUploadFilename(strings.TrimSpace(clientID))
 	if cid == "" {
 		cid = "android-reader"
@@ -2332,6 +2387,24 @@ func (a *App) applyReaderReadingTimeSync(ctx context.Context, clientID, clientNa
 	if err := os.MkdirAll(stateDir, 0755); err != nil {
 		return 0, nil, err
 	}
+	// Native WebDAV checkpoints replace the whole peer aggregate. A phone
+	// already imported from the cloud cannot be identified in this flat file.
+	// Keep per-client receipts independently; never add to an opaque total.
+	if direct || (ReadRawExternalWebDav(a.root, a.port) != nil && ReadLegadoWebDavSyncContent(a.root).Library) {
+		if totalDelta > 0 {
+			if err := saveReaderTimeLedger(ledgerPath, ledger); err != nil {
+				return 0, nil, err
+			}
+		}
+		a.upsertPhoneReadingLedgerEntry(cid, clientName, ledger, book)
+		// Direct clients own their cloud bucket. A LAN receipt must not
+		// credit the device card again or trigger a second cloud write.
+		if direct {
+			return 0, nil, nil
+		}
+		return 0, func() { a.syncPhoneReadingStatsWebDav(ctx, cid, fullPhoneDoc) }, nil
+	}
+
 	var oldPeers, nextPeers []byte
 	var err error
 	if totalDelta > 0 {

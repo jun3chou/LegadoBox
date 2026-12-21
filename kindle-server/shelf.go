@@ -104,6 +104,8 @@ type ShelfGroup struct {
 }
 
 type ShelfBook struct {
+	ReaderProgress *ReaderProgressState `json:"readerProgress,omitempty"`
+	ReaderVersion    string   `json:"readerVersion,omitempty"`
 	ID               string   `json:"id"`
 	Intro            string   `json:"intro,omitempty"`
 	Name             string   `json:"name"`
