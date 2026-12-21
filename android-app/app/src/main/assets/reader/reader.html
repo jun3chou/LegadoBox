@@ -371,6 +371,13 @@
             <button class="rb-setting-row" role="switch" id="volTurnSwitch" aria-checked="false">音量键翻页<span class="rb-switch"></span></button>
             <button class="rb-setting-row" id="openMotion">动画与触感<span class="rb-setting-val"><span id="speedCaption"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></span></button>
             <h3>页面显示</h3>
+            <div class="rb-setting-row rb-direction-row">屏幕方向<div class="rb-seg" id="screenDirection">
+              <button data-choice="system">跟随系统</button><button data-choice="portrait">竖屏</button>
+              <button data-choice="left">左横屏</button><button data-choice="right">右横屏</button>
+            </div></div>
+            <div class="rb-setting-row">横屏排版<div class="rb-seg" id="landscapeLayout">
+              <button data-choice="single">单页</button><button data-choice="spread">双开页</button>
+            </div></div>
             <div class="rb-setting-row">页眉页脚<div class="rb-seg" id="footerPreset"><button data-choice="mini">极简</button><button data-choice="classic">经典</button><button data-choice="hidden">沉浸</button></div></div>
             <button class="rb-setting-row" role="switch" id="showTopStatusSwitch" aria-checked="false">顶部状态栏<span class="rb-switch"></span></button>
             <button class="rb-setting-row" role="switch" id="showClockSwitch" aria-checked="false">底部时间<span class="rb-switch"></span></button>

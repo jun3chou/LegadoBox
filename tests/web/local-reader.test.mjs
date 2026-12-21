@@ -1203,3 +1203,164 @@ test('读完优先于更大偏移，切回局域网时手机也可领先', async
   await ahead.tap();
   assert.equal(await p.evaluate(() => window.chosen),'local');
 });
+
+// A paragraph may span two columns, so test the target text itself.
+async function textOnScreen(p, text) {
+  return p.evaluate(needle => {
+    const walker = document.createTreeWalker(document.querySelector('#content'), NodeFilter.SHOW_TEXT);
+    const viewport = document.querySelector('#viewport').getBoundingClientRect();
+    for (let node; (node = walker.nextNode());) {
+      const i = node.data.indexOf(needle);
+      if (i < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const r = range.getBoundingClientRect();
+      if (r.left >= 0 && r.right <= innerWidth && r.bottom > viewport.top && r.top < viewport.bottom) return true;
+    }
+    return false;
+  }, text);
+}
+
+test('横屏双开页保留已读原文，旋转和安全区变化不改写进度', async t => {
+  const p = await reader(t);
+  const spread = p.locator('#readerApp.is-spread');
+  await p.evaluate(() => { for (let i = 0; i < 6; i++) onBoxReaderVolumeKey('next'); });
+  await p.waitForFunction(() => writes.at(-1)?.offset > 0);
+  const original = await p.evaluate(() => writes.at(-1));
+  assert.ok(await textOnScreen(p, original.context));
+  await p.setViewportSize({width: 851, height: 393});
+  await spread.waitFor();
+  for (const [left,right] of [[36,0],[0,38]]) {
+    await p.evaluate(([l,r]) => onBoxReaderInsets(0,12,l,r), [left,right]);
+    const head = await p.locator('#runningHead').evaluate(el => getComputedStyle(el).paddingLeft);
+    assert.equal(head, (25 + left) + 'px');
+    const stage = await p.locator('#stage').boundingBox();
+    assert.equal(stage.width, 851 - 50 - left - right);
+    assert.ok(await textOnScreen(p, original.context));
+    await p.evaluate(() => onBoxReaderFlush());
+    assert.deepEqual(await p.evaluate(() => writes.at(-1)), original);
+  }
+  await p.setViewportSize({width: 393, height: 851});
+  await spread.waitFor({state:'detached'});
+  await p.evaluate(() => { onBoxReaderInsets(24,12,0,0); onBoxReaderFlush(); });
+  assert.ok(await textOnScreen(p, original.context));
+  assert.deepEqual(await p.evaluate(() => writes.at(-1)), original);
+});
+
+test('横屏排版与方向独立保存，滚动、大字窄屏回退单栏，重置恢复默认', async t => {
+  const p = await reader(t, 'paged', 851,393);
+  const columns = () => p.locator('#stage').evaluate(el => getComputedStyle(el).columnCount);
+  assert.equal(await columns(), '2');
+  await p.evaluate(() => { BoxReader.saveSettings = raw => { window.saved = JSON.parse(raw); }; });
+  await p.touchscreen.tap(420,180);
+  await p.locator('#openMoreSheetBtn').tap();
+  for (const direction of ['left','right','portrait','system']) {
+    await p.locator('#screenDirection [data-choice="' + direction + '"]').tap();
+    assert.equal(await p.evaluate(() => saved.screenDirection), direction);
+  }
+  await p.locator('#landscapeLayout [data-choice="single"]').tap();
+  assert.equal(await columns(),'1');
+  assert.equal(await p.evaluate(() => saved.landscapeLayout),'single');
+  await p.locator('#landscapeLayout [data-choice="spread"]').tap();
+  assert.equal(await columns(),'2');
+  await p.locator('[data-mode="scroll"]').tap();
+  assert.equal(await p.isVisible('#landscapeLayout'),false);
+  assert.equal(await columns(),'auto');
+  await p.locator('[data-mode="paged"]').tap();
+  assert.equal(await columns(),'2');
+  await p.locator('#resetReader').tap();
+  assert.deepEqual(await p.evaluate(() => [saved.screenDirection,saved.landscapeLayout]),['system','spread']);
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings',JSON.stringify({...saved,fontSize:30})));
+  await p.setViewportSize({width:640,height:360});
+  await p.reload();
+  await p.waitForSelector('#content p');
+  assert.equal(await columns(),'1');
+  await p.setViewportSize({width:960,height:480});
+  await p.locator('#readerApp.is-spread').waitFor();
+  assert.equal(await columns(),'2');
+});
+
+test('横屏双开页一屏翻两栏，奇数栏章末留白且跨章回翻一致', async t => {
+  const p = await reader(t,'instant',851,393);
+  await p.evaluate(() => {
+    BoxReader.loadChapter = index => JSON.stringify({
+      ok: true, index, title: '章节' + index,
+      html: [1,2,3].map(n => '<p' + (n > 1 ? ' style="break-before:column"' : '') + '>第' + n + '栏的正文在这里。</p>').join('')
+    });
+    document.querySelector('#prevChapBtn').click();
+  });
+  const positions = () => p.locator('#content p').evaluateAll(ps => ps.map(p=>p.getBoundingClientRect().left));
+  const [left, right, next] = await positions();
+  assert.ok(left >= 0 && left < 425 && right > 425 && right < 851 && next > 851);
+  await p.touchscreen.tap(740,180);
+  const after = await positions();
+  assert.ok(after[1] < 0 && Math.abs(after[2] - left) < 1);
+  assert.match(await p.textContent('#statusProg'),/2\/2页/);
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  assert.equal(await p.textContent('#chapHead'), '章节2');
+  await p.evaluate(() => onBoxReaderVolumeKey('prev'));
+  assert.equal(await p.textContent('#chapHead'), '章节1');
+  assert.deepEqual(await positions(),after);
+});
+
+test('横屏双开页退出仿真预览，竖屏恢复原仿真设置', async t => {
+  const p = await curlReader(t);
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => ready.length === 1);
+  await p.setViewportSize({width:851,height:393});
+  await p.locator('#readerApp.is-spread').waitFor();
+  await p.waitForFunction(() => hiddenTurns.includes(1));
+  await p.evaluate(() => { __rbOnCurlFinish(1,true); onBoxReaderVolumeKey('next'); });
+  await p.waitForFunction(() => writes.at(-1)?.offset > 0);
+  assert.equal(await p.evaluate(() => turns.length),1);
+  await p.setViewportSize({width:393,height:851});
+  await p.locator('#readerApp.is-curl').waitFor();
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => ready.includes(2));
+  await p.evaluate(() => __rbOnCurlFinish(2,false));
+});
+
+test('横屏旋转发生在滚动保存前仍定位原文', async t => {
+  const p = await reader(t,'scroll');
+  await p.waitForTimeout(250);
+  const original = await p.evaluate(async () => {
+    const vp = document.querySelector('#viewport');
+    const target = document.querySelectorAll('#content p')[50];
+    vp.scrollTop += target.getBoundingClientRect().top - vp.getBoundingClientRect().top - 8;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return target.textContent.slice(0,5);
+  });
+  await p.setViewportSize({width:851,height:393});
+  await p.waitForFunction(() => writes.length > 0);
+  assert.ok(await textOnScreen(p,original));
+  assert.equal(await p.locator('#readerApp.is-spread').count(),0);
+  await p.setViewportSize({width:393,height:851});
+  await p.waitForFunction(() => document.querySelector('#viewport').scrollTop > 4000);
+  assert.ok(await textOnScreen(p,original));
+});
+
+test('横屏双开页同步到右栏，切单页再返回仍能看到目标', async t => {
+  const p = await reader(t, 'instant', 851, 393);
+  const target = await p.evaluate(() => {
+    const content = document.querySelector('#content');
+    const stage = document.querySelector('#stage');
+    const step = stage.getBoundingClientRect().width + parseFloat(getComputedStyle(stage).columnGap);
+    const para = Array.from(content.querySelectorAll('p')).find(el => {
+      const x = el.getClientRects()[0].left - 4 * step;
+      return x > innerWidth / 2 && x < innerWidth;
+    });
+    const context = para.textContent.slice(0, 12);
+    const offset = new TextEncoder().encode(content.textContent.split(context)[0]).length;
+    onBoxReaderSyncResult({ok:true, progress:{chapter:'local://book/2',chapterIndex:2,context,offset}});
+    return context;
+  });
+  assert.ok(await textOnScreen(p, target));
+  assert.match(await p.textContent('#statusProg'), /· 5\//);
+  for (const layout of ['single', 'spread']) {
+    await p.evaluate(choice => document.querySelector('#landscapeLayout [data-choice="' + choice + '"]').click(), layout);
+    assert.ok(await textOnScreen(p, target));
+  }
+  await p.evaluate(() => onBoxReaderFlush());
+  assert.equal(await p.evaluate(() => writes.length), 0);
+});

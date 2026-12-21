@@ -33,6 +33,8 @@
   --rb-font-weight: 400;
   --rb-line-height: 1.82;
   --rb-font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  --rb-safe-left: env(safe-area-inset-left, 0px);
+  --rb-safe-right: env(safe-area-inset-right, 0px);
   --rb-safe-top: env(safe-area-inset-top, 0px);
   --rb-safe-bottom: env(safe-area-inset-bottom, 0px);
   /* A hidden status bar can leave WebView reporting a zero top inset. */
@@ -193,7 +195,7 @@ html.night[data-paper="mist"] .rb-app::before {
 .rb-running-head {
   position: relative; z-index: 1;
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: var(--rb-page-top) var(--rb-chrome-x) 4px;
+  padding: var(--rb-page-top) calc(var(--rb-chrome-x) + var(--rb-safe-right)) 4px calc(var(--rb-chrome-x) + var(--rb-safe-left));
   font-size: 11.5px; color: var(--rb-muted); letter-spacing: 0.01em;
   pointer-events: none; user-select: none; -webkit-user-select: none;
 }
@@ -274,6 +276,14 @@ html.night .rb-sys-bat.is-low { color: #ff8178; }
   position: relative; z-index: 1; flex: 1; min-height: 0; overflow: hidden;
   --rb-footer-space: calc(var(--rb-page-bottom) + 22px);
   padding: 4px var(--rb-pad-x) var(--rb-footer-space);
+  /* Clip neighbouring columns at the safe edges without losing touch targets. */
+  border-left: var(--rb-safe-left) solid transparent;
+  border-right: var(--rb-safe-right) solid transparent;
+}
+.rb-app.is-spread .rb-viewport::after {
+  content: ""; position: absolute; pointer-events: none;
+  left: 50%; top: 4px; bottom: var(--rb-footer-space);
+  width: 1px; background: var(--rb-border); opacity: .65;
 }
 .rb-app.is-scroll .rb-viewport {
   overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
@@ -303,7 +313,7 @@ html.night .rb-sys-bat.is-low { color: #ff8178; }
 .rb-stage.is-entering { animation: rbChapFade 0.2s ease-out; }
 .rb-app.is-paged .rb-stage {
   height: 100%;
-  column-width: var(--rb-col-w, 320px);
+  column-count: var(--rb-columns, 1);
   column-gap: var(--rb-col-gap, 44px);
   column-fill: auto;
   will-change: transform;
@@ -614,7 +624,7 @@ mark.rb-hl.is-flash { animation: rbHlFlash 1.1s ease-out; }
 
 .rb-status-strip {
   position: absolute; z-index: 5;
-  left: var(--rb-chrome-x); right: var(--rb-chrome-x);
+  left: calc(var(--rb-chrome-x) + var(--rb-safe-left)); right: calc(var(--rb-chrome-x) + var(--rb-safe-right));
   bottom: var(--rb-page-bottom);
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   font-size: 11.5px; color: var(--rb-muted); pointer-events: none;
@@ -635,7 +645,7 @@ mark.rb-hl.is-flash { animation: rbHlFlash 1.1s ease-out; }
 .rb-top-bar {
   position: fixed;
   top: calc(var(--rb-top-inset) + 2px);
-  left: 13px; right: 13px;
+  left: calc(13px + var(--rb-safe-left)); right: calc(13px + var(--rb-safe-right));
   max-width: 560px; margin: 0 auto;
   z-index: 30;
   display: flex; align-items: center; gap: 6px;
@@ -681,7 +691,7 @@ mark.rb-hl.is-flash { animation: rbHlFlash 1.1s ease-out; }
 /* Unified Bottom HUD */
 .rb-bottom-hud {
   position: fixed;
-  left: 13px; right: 13px;
+  left: calc(13px + var(--rb-safe-left)); right: calc(13px + var(--rb-safe-right));
   bottom: max(12px, calc(var(--rb-safe-bottom) + 4px));
   max-width: 560px; margin: 0 auto;
   z-index: 30;
@@ -964,7 +974,8 @@ html:not(.night) #toggleNight svg:nth-child(2), html.night #toggleNight svg:firs
 .rb-sheet-backdrop {
   position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, 0.34);
   display: flex; align-items: flex-end; justify-content: center;
-  padding: max(14px, calc(var(--rb-safe-top) + 6px)) 13px max(12px, calc(var(--rb-safe-bottom) + 4px));
+  padding: max(14px, calc(var(--rb-safe-top) + 6px)) calc(13px + var(--rb-safe-right))
+    max(12px, calc(var(--rb-safe-bottom) + 4px)) calc(13px + var(--rb-safe-left));
   opacity: 0; pointer-events: none;
   transition: opacity 0.22s ease;
 }
@@ -1025,7 +1036,7 @@ html.night .rb-sheet {
 }
 
 #moreSheet {
-  padding: max(12px, var(--rb-safe-top)) 0 0;
+  padding: max(12px, var(--rb-safe-top)) var(--rb-safe-right) 0 var(--rb-safe-left);
 }
 #moreSheet .rb-sheet {
   border-radius: 26px 26px 0 0; padding: 10px 21px max(16px, var(--rb-safe-bottom));
@@ -1080,6 +1091,12 @@ html.night .rb-sheet {
   position: relative; display: flex; padding: 3px; border-radius: 12px; background: var(--rb-pill); isolation: isolate;
 }
 .rb-options .rb-setting-row .rb-seg { width: 65%; }
+@media (max-width: 440px) {
+  #readingOptions .rb-direction-row {
+    flex-direction: column; align-items: stretch; gap: 8px; padding: 9px 0;
+  }
+  #readingOptions #screenDirection { width: 100%; }
+}
 .rb-seg::before {
   content: ""; position: absolute; z-index: -1; left: 3px; top: 3px; bottom: 3px;
   width: calc((100% - 6px) / var(--count)); transform: translateX(calc(var(--active) * 100%));
@@ -1332,7 +1349,7 @@ html.night .rb-toast {
 .rb-app.is-hud-open:not(.settings-open) .rb-status-strip { visibility: hidden; }
 /* Preview real footer settings above the sheet without repaginating the book. */
 .rb-app.settings-open:not(.motion-open) .rb-status-strip {
-  bottom: var(--rb-settings-height); left: 0; right: 0; padding: 13px var(--rb-chrome-x) 8px;
+  bottom: var(--rb-settings-height); left: 0; right: 0; padding: 13px calc(var(--rb-chrome-x) + var(--rb-safe-right)) 8px calc(var(--rb-chrome-x) + var(--rb-safe-left));
   background: linear-gradient(transparent, var(--rb-bg) 30%);
 }
 .rb-app.settings-open .rb-status-right { pointer-events: none; }

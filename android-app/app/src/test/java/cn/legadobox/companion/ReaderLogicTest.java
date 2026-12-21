@@ -843,6 +843,26 @@ public class ReaderLogicTest {
     }
 
     @Test
+    public void readerDirectionAndLayoutAreIndependentAndBackwardCompatible() throws Exception {
+        JSONObject data = new JSONObject();
+        ReaderSettings legacy = ReaderSettings.fromJson(data);
+        assertEquals("system", legacy.screenDirection);
+        assertEquals("spread", legacy.landscapeLayout);
+        for (String direction : new String[]{"system", "portrait", "left", "right"}) {
+            for (String layout : new String[]{"single", "spread"}) {
+                data.put("screenDirection", direction).put("landscapeLayout", layout).put("pageMode", "curl");
+                ReaderSettings saved = ReaderSettings.fromJson(ReaderSettings.fromJson(data).toJson());
+                assertEquals(direction, saved.screenDirection);
+                assertEquals(layout, saved.landscapeLayout);
+                assertEquals("curl", saved.pageMode);
+            }
+        }
+        ReaderSettings bad = ReaderSettings.fromJson(data.put("screenDirection", "bad").put("landscapeLayout", "bad"));
+        assertEquals("system", bad.screenDirection);
+        assertEquals("spread", bad.landscapeLayout);
+    }
+
+    @Test
     public void testReaderSettingsFollowSystemDarkSerialization() throws Exception {
         ReaderSettings s = new ReaderSettings("sepia", 21, 1.9, 24, "system-serif", "curl", false, true, false, "linen", true, true, true, false, false, false, 500);
         ReaderSettings parsed = ReaderSettings.fromJson(s.toJson());
