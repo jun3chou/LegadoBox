@@ -173,6 +173,24 @@ final class DualReaderSync {
         }
     }
 
+    // Only known responses describe a revision mismatch. A timeout can also
+    // mean that the device committed the write but its reply never arrived.
+    static final class LanFailure extends IOException {
+        LanFailure(int code, String error) {
+            super(description(code, error));
+        }
+
+        private static String description(int code, String error) {
+            if (code == 401) return "Kindle 需要重新验证";
+            if (code == 409) {
+                if ("阅读记录已变化，请重新同步".equals(error)) return "Kindle 记录已变化，请重新同步";
+                if ("开源阅读正在保存，请稍后重试".equals(error) || error.startsWith("后台正忙"))
+                    return "Kindle 待同步";
+            }
+            return "Kindle 写入未确认";
+        }
+    }
+
     private void sendLan(DiscoveredDevice dev, String token) throws Exception {
         if (bundle == null) return;
         JSONObject times = new JSONObject(seconds);
@@ -220,20 +238,22 @@ final class DualReaderSync {
             }
         }
         cloud();
+        String lanProblem = "";
         try {
             sendLan(dev, token);
-        } catch (IOException ignored) {
-            problem = "Kindle 记录有变化，稍后重试";
+        } catch (IOException e) {
+            lanProblem = e instanceof LanFailure ? e.getMessage() : "Kindle 待同步";
         }
+        // Keep the snapshot guard even if DAV succeeded. A rejected LAN write
+        // must never advance its receipts or replace newer local edits.
         boolean stale = bundle != null && !lanOK;
-        boolean any = lanOK || cloudPosition || cloudNotes || cloudTime;
         boolean complete = cloudPosition && cloudNotes && cloudTime;
         JSONObject conflict = positions.conflict != null ? positions.conflict : notes.conflict;
         boolean changed = meta.progressDirty || meta.annotationsDirty
                 || !positions.target.samePosition(meta.localProgress)
                 || (cloudNotes && !sameNotes(annotations, notes.merged))
                 || store.hasDirtyReadingTime(device, book);
-        boolean pending = conflict != null || !complete || (!lanOK && (previousPending || changed));
+        boolean pending = conflict != null || !complete || stale || (!lanOK && (previousPending || changed));
         boolean raced = false;
         synchronized (store) {
             CachedBookMeta latest = store.getBookMeta(device, book);
@@ -277,19 +297,20 @@ final class DualReaderSync {
             state.put("pending", pending || raced).put("retryCloud", !complete || raced || conflict != null);
             persist();
         }
-        String message = !problem.isEmpty() ? problem
-                : conflict != null          ? "有冲突，请在阅读页选择版本"
+        String message = conflict != null   ? "有冲突，请在阅读页选择版本"
+                : !problem.isEmpty()        ? problem
+                : stale && complete         ? "已同步到 WebDAV，" + lanProblem
                 : raced                     ? "新修改待同步"
                 : complete                  ? (lanOK ? "已同步到 Kindle 和 WebDAV" : "已同步到 WebDAV")
                 : lanOK                     ? "已同步到 Kindle，WebDAV 待重试"
                                             : "同步未完成，记录已保留";
-        SyncResult r = new SyncResult(any && !stale && (complete || lanOK) && conflict == null,
+        SyncResult r = new SyncResult((complete || lanOK) && conflict == null,
                 lanOK && bundle.optBoolean("legadoRunning"), false, null, message, 0);
         r.dual = true;
         r.lanConnected = lanOK;
         r.dualConflict = conflict;
         r.pending = raced || stale;
-        r.partial = !complete;
+        r.partial = !complete || stale;
         return r;
     }
 

@@ -919,6 +919,31 @@ test('云端笔记冲突显示各版内容，点击只确认所见版本', async
   assert.equal(await p.evaluate(() => window.resolved),'c');
 });
 
+test('Kindle 写锁不误报冲突，WebDAV 成功后保留手动重试', async t => {
+  const p = await reader(t, 'paged', 393, 851, null, true);
+  const message = '已同步到 WebDAV，Kindle 待同步';
+  await p.evaluate(message => {
+    window.syncCalls = 0;
+    BoxReader.syncNow = () => { window.syncCalls++; };
+    window.onBoxReaderSyncResult({dual:true, online:false, ok:true, silent:false,
+      partial:true, hasUnsynced:true, message});
+  }, message);
+  assert.equal(await p.textContent('#toast.is-warn'), message);
+  assert.equal(await p.getAttribute('#sysKindleSync','aria-label'), message);
+  assert.equal(await p.textContent('#quickSyncLabel'), '待同步');
+  assert.equal(await p.getAttribute('#conflictModal', 'aria-hidden'), 'true');
+  assert.equal(await p.locator('#conflictModal.is-open').count(), 0);
+  assert.equal(await p.evaluate(() => window.syncCalls), 0);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockProgressBtn').tap();
+  await p.locator('#quickSyncBtn').tap();
+  assert.equal(await p.evaluate(() => window.syncCalls), 1);
+  await p.evaluate(() => window.onBoxReaderSyncResult({
+    ok:true, dual:true, online:true, message:'已同步到 Kindle 和 WebDAV'
+  }));
+  assert.equal(await p.textContent('#quickSyncLabel'), '已同步');
+});
+
 test('仅 WebDAV 成功不会把离线 Kindle 显示为在线', async t => {
   const p = await reader(t, 'paged', 393, 851, null, true);
   await p.evaluate(() => window.onBoxReaderSyncResult({

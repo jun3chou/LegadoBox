@@ -660,6 +660,9 @@ public final class ReaderSyncManager {
     JSONObject shelfRequest(DiscoveredDevice dev, String token, String path, JSONObject post) throws IOException {
         HttpJsonResp res = post == null ? getJson(dev.ip, dev.port, path, token, 3500, 15000)
                 : postJson(dev.ip, dev.port, path, token, post, 3500, 45000);
+        if ("/api/reader/sync".equals(path) && (res.code != 200 || !res.json.optBoolean("ok"))) {
+            throw new DualReaderSync.LanFailure(res.code, res.json.optString("error"));
+        }
         if (res.code == 401) throw new IOException("请先进入设备重新验证");
         if (res.code != 200 || !res.json.optBoolean("ok")) throw new IOException("未能读取 Kindle 数据");
         return res.json;

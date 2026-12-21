@@ -1700,7 +1700,7 @@
 
   let syncedResetTimer = null;
 
-  function setKindleSyncStatus(status) {
+  function setKindleSyncStatus(status, pendingLabel) {
     clearTimeout(syncedResetTimer);
     syncedResetTimer = null;
     const allowed = { offline: 1, online: 1, synced: 1, pending: 1, syncing: 1, error: 1 };
@@ -1715,7 +1715,7 @@
       offline: state.dual ? 'Kindle 离线，可通过 WebDAV 同步' : 'Kindle 离线',
       online: 'Kindle 在线',
       synced: state.dual ? (state.online ? '已同步到 Kindle 和 WebDAV' : '已同步到 WebDAV') : '已与 Kindle 同步',
-      pending: '有未同步进度',
+      pending: pendingLabel || '有未同步进度',
       syncing: state.dual ? '正在同步阅读记录' : '正在与 Kindle 同步',
       error: '同步异常'
     };
@@ -4499,7 +4499,8 @@
     }
     if (res.ok && (res.hasUnsynced || saveTimer !== null || isSheetOpen('noteModal') || hasActiveSelection())) {
       if (res.remoteProgress) state.syncedAnchor = { ...res.remoteProgress };
-      setKindleSyncStatus('pending');
+      state.lastSyncError = '';
+      setKindleSyncStatus('pending', res.partial ? res.message : '');
       if (!res.silent) showToast(res.dual ? res.message : '新修改待同步', 'warn');
       return;
     }

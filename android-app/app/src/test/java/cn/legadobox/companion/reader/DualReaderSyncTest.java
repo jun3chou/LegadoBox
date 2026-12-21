@@ -263,6 +263,7 @@ public class DualReaderSyncTest {
         assertEquals(90, phone().getJSONObject("days").getInt("20251231"));
     }
     private int lanWrites;
+    private IOException lanError;
     private JSONObject lanData;
     private SyncResult both(String choice) throws Exception {
         cn.legadobox.companion.model.DeviceModels.DiscoveredDevice d =
@@ -281,6 +282,7 @@ public class DualReaderSyncTest {
                 assertTrue(payload.getBoolean("dual"));
                 assertEquals("v1", payload.getString("readerRevision"));
                 lanWrites++;
+                if (lanError != null) throw lanError;
                 if (payload.getBoolean("applyProgress"))
                     lanData.put("progress", payload.getJSONObject("progress"));
                 JSONArray arr = payload.getJSONArray("annotations");
@@ -291,6 +293,59 @@ public class DualReaderSyncTest {
                 throw new IOException(e);
             }
         }, store, "d", book, "phone1", "test", choice, config, dav).run(d, "");
+    }
+
+    @Test
+    public void lockedKindleKeepsDavReceiptAndRetriesOncePerAttempt() throws Exception {
+        store.saveLocalProgress("d", book, at(18));
+        note("保留");
+        store.addReadingSeconds("d", book, 75);
+        lanError = new DualReaderSync.LanFailure(409, "开源阅读正在保存，请稍后重试");
+        for (int i = 1; i <= 2; i++) {
+            SyncResult r = both(null);
+            assertTrue(r.ok && r.partial && r.pending && r.needsAttention());
+            assertFalse(r.lanConnected);
+            assertNull(r.dualConflict);
+            assertEquals("已同步到 WebDAV，Kindle 待同步", r.message);
+            assertTrue(DualReaderSync.pending(store, "d", book));
+            assertFalse(DualReaderSync.needsCloud(store, "d", book));
+            assertFalse(store.hasDirtyReadingTime("d", book));
+            assertEquals(i, lanWrites);
+            assertEquals(12, lanData.getJSONObject("progress").getInt("offset"));
+            assertEquals(1, marks().length());
+            assertEquals(75, phone().getLong("total"));
+        }
+        lanError = null;
+        assertTrue(both(null).ok);
+        assertFalse(both(null).needsAttention());
+        assertFalse(DualReaderSync.pending(store, "d", book));
+        assertEquals(3, lanWrites);
+        assertEquals(18, lanData.getJSONObject("progress").getInt("offset"));
+        assertEquals("保留", lanData.getJSONArray("annotations").getJSONObject(0).getString("note"));
+        assertEquals(75, phone().getLong("total"));
+    }
+
+    @Test
+    public void failedLanDoesNotHideCloudFailureOrRealConflict() throws Exception {
+        store.addReadingSeconds("d", book, 40);
+        lanError = new IOException("timeout");
+        offline = true;
+        SyncResult failed = both(null);
+        assertFalse(failed.ok);
+        assertTrue(store.hasDirtyReadingTime("d", book));
+        assertFalse(failed.message.contains("已同步到"));
+        offline = false;
+        assertEquals("已同步到 WebDAV，Kindle 待同步", both(null).message);
+        lanError = new DualReaderSync.LanFailure(409, "阅读记录已变化，请重新同步");
+        assertEquals("已同步到 WebDAV，Kindle 记录已变化，请重新同步", both(null).message);
+        store.saveLocalProgress("d", book, at(18));
+        lanData.put("progress", at(19).toJson());
+        SyncResult conflict = both(null);
+        assertFalse(conflict.ok);
+        assertNotNull(conflict.dualConflict);
+        assertEquals(18, store.getBookMeta("d", book).localProgress.offset);
+        assertEquals(19, lanData.getJSONObject("progress").getInt("offset"));
+        assertEquals(40, phone().getLong("total"));
     }
 
     @Test
