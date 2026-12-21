@@ -51,6 +51,18 @@ public final class BookCoverTransition extends FrameLayout {
         return result.width() >= 12 && result.height() >= 12 ? result : null;
     }
 
+    // A shelf shot is downsampled. Compare its aspect, not the pixel dimensions.
+    static boolean fitsWindow(int width, int height, int shotWidth, int shotHeight) {
+        if (width <= 0 || height <= 0 || shotWidth <= 0 || shotHeight <= 0) return false;
+        if ((width > height) != (shotWidth > shotHeight)) return false;
+        double x = (double) width / shotWidth, y = (double) height / shotHeight;
+        return Math.abs(x - y) <= .03 * Math.max(x, y);
+    }
+
+    boolean fitsWindow() {
+        return fitsWindow(getWidth(), getHeight(), shot.shelf.getWidth(), shot.shelf.getHeight());
+    }
+
     static void capture(Activity host, ShelfHomeView view, JSONObject box, IntConsumer launch) {
         View window = host.getWindow().getDecorView();
         int w = window.getWidth(), h = window.getHeight();
@@ -114,7 +126,11 @@ public final class BookCoverTransition extends FrameLayout {
     void showReader() {
         if (closing || animator != null || fraction >= 1f) return;
         removeCallbacks(reveal);
-        animateTo(1, 350, null);
+        if (fitsWindow()) animateTo(1, 350, null);
+        else {
+            fraction = 1;
+            invalidate();
+        }
     }
 
     void close(Runnable complete) {
@@ -122,9 +138,15 @@ public final class BookCoverTransition extends FrameLayout {
         closing = true;
         removeCallbacks(reveal);
         if (animator != null) animator.cancel();
+        // Never project the old cover coordinates onto a rotated or resized reader.
+        if (!fitsWindow()) {
+            fraction = 1;
+            complete.run();
+            return;
+        }
         Runnable finish = () -> {
             ShelfHomeView source = shot.source.get();
-            if (source != null) source.prepareReturn(shot.shelf);
+            if (source != null && fitsWindow()) source.prepareReturn(shot.shelf);
             complete.run();
         };
         if (fraction <= 0 || !isShown()) finish.run();
@@ -141,7 +163,7 @@ public final class BookCoverTransition extends FrameLayout {
             clear();
             if (!(shelf.getParent() instanceof FrameLayout)) return;
             FrameLayout host = (FrameLayout) shelf.getParent();
-            if ((bitmap.getWidth() > bitmap.getHeight()) != (host.getWidth() > host.getHeight())) return;
+            if (!fitsWindow(host.getWidth(), host.getHeight(), bitmap.getWidth(), bitmap.getHeight())) return;
             ImageView layer = new ImageView(host.getContext());
             layer.setScaleType(ImageView.ScaleType.FIT_XY);
             layer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -205,7 +227,7 @@ public final class BookCoverTransition extends FrameLayout {
     }
 
     @Override protected void dispatchDraw(Canvas canvas) {
-        if (fraction >= 1) { super.dispatchDraw(canvas); return; }
+        if (fraction >= 1 || !fitsWindow()) { super.dispatchDraw(canvas); return; }
         float w = getWidth(), h = getHeight(), f = fraction, rest = 1 - f;
         Bitmap shelf = shot.shelf;
         Rect cover = shot.cover;

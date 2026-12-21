@@ -301,17 +301,20 @@
     if (!el || !msg) return;
     if (state.hudOpen) syncHudHeightVar();
     el.textContent = msg;
-    el.classList.remove('is-ok', 'is-warn', 'is-err');
+    el.classList.remove('is-ok', 'is-warn', 'is-err', 'is-bookmark');
     if (type === 'ok' || type === 'warn' || type === 'err') {
       el.classList.add('is-' + type);
     }
     el.classList.add('is-open');
     el.setAttribute('aria-hidden', 'false');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      el.classList.remove('is-open');
-      el.setAttribute('aria-hidden', 'true');
-    }, 2400);
+    toastTimer = setTimeout(hideToast, 2400);
+  }
+
+  function hideToast() {
+    clearTimeout(toastTimer);
+    $('toast').classList.remove('is-open');
+    $('toast').setAttribute('aria-hidden', 'true');
   }
 
   function touchActivity() {
@@ -2874,14 +2877,16 @@
   }, { passive: true });
 
   // No timer or second-finger wait on the single-touch path. Only take
-  // ownership after a second contact or a directional edge drag.
+  // ownership after a second contact or a directional drag.
   let gesture = null;
   let suppressGestureClick = false;
   let previewFrame = 0;
-  const ribbonThreshold = 64;
+  let pullCandidate = false;
+  let rebound = null;
 
   function readingTouch(type, handler, passive) {
-    for (const id of ['viewport', 'runningHead', 'statusStrip']) {
+    // A second pull can start inside the exposed strip before the page settles.
+    for (const id of ['viewport', 'runningHead', 'statusStrip', 'pullRibbon']) {
       $(id).addEventListener(type, handler, { passive });
     }
   }
@@ -2902,12 +2907,17 @@
     if (!gesture) return;
     cancelAnimationFrame(previewFrame);
     previewFrame = 0;
+    if (gesture.kind === 'bookmark') {
+      const page = $('readerApp');
+      const transform = page.style.transform;
+      page.style.removeProperty('transform');
+      if (transform && state.settings.motion && !reducedMotion.matches && page.animate) {
+        rebound = page.animate([{ transform }, { transform: 'translateY(0)' }],
+          { duration: 220, easing: 'cubic-bezier(.22,.7,.2,1)' });
+      }
+    }
     gesture = null;
     $('gestureHint').classList.remove('is-visible');
-    const ribbon = $('pullRibbon');
-    ribbon.classList.remove('is-pulling');
-    $('runningSys').classList.remove('is-pulling');
-    ribbon.style.removeProperty('transform');
   }
 
   function startTwoTouch(e) {
@@ -2949,15 +2959,18 @@
   }
 
   function moveRibbon(g, dy) {
-    const armed = dy >= ribbonThreshold;
+    const armed = dy >= g.threshold;
     const ribbon = $('pullRibbon');
     if (armed !== g.armed) {
       if (armed) triggerHapticTick();
       g.armed = armed;
       const action = bookmarks.has(g.chapter) ? '移除书签' : '添加书签';
-      gestureHint((armed ? '松手' : '下拉') + action);
+      ribbon.classList.toggle('is-armed', armed);
+      ribbon.firstElementChild.textContent = (armed ? '松手' : '下拉') + action;
     }
-    ribbon.style.transform = 'translateY(calc(-100% + ' + Math.max(0, Math.min(96, dy)) + 'px))';
+    // Keep the page under the finger, then add resistance beyond the trigger.
+    const distance = armed ? g.threshold + Math.min(40, (dy - g.threshold) * .22) : Math.max(0, dy);
+    $('readerApp').style.transform = 'translateY(' + distance + 'px)';
   }
 
   function moveSeek(g, x, dy) {
@@ -3007,21 +3020,20 @@
     }
   }
 
-  function edgeGesture(e, dx, dy) {
+  function directionalGesture(e, dx, dy) {
     const s = state.settings;
     const scroll = s.pageMode === 'scroll';
-    const pull = s.pullBookmark && dy > 12 && dy > Math.abs(dx) * 1.6 &&
-      touchStartY < 88 && touchStartX > window.innerWidth - 88 &&
-      (!scroll || e.currentTarget === $('runningHead') || $('viewport').scrollTop <= 0);
+    const pull = pullCandidate && dy > 8 && dy > Math.abs(dx) * 1.35;
     const seek = s.swipeProgress && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4 &&
       (e.currentTarget === $('statusStrip') || touchStartY >= window.innerHeight - 55);
     if ((!pull && !seek) || e.target.closest('a, mark, button:not(#statusRight), #scrollNav')) return null;
     if (pull) {
+      // A quick second pull must not show the previous confirmation over the new action.
+      if ($('toast').classList.contains('is-bookmark')) hideToast();
       const ribbon = $('pullRibbon');
       ribbon.classList.toggle('is-removing', bookmarks.has(state.chapterIndex));
-      ribbon.classList.add('is-pulling');
-      $('runningSys').classList.add('is-pulling');
-      return { kind: 'bookmark', chapter: state.chapterIndex };
+      const inset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rb-safe-top')) || 0;
+      return { kind: 'bookmark', chapter: state.chapterIndex, threshold: Math.max(64, inset + 36) };
     }
     const vp = $('viewport');
     const max = scroll ? vp.scrollHeight - vp.clientHeight : state.totalPages - 1;
@@ -3035,6 +3047,7 @@
     }
     suppressGestureClick = false;
     clearGesture();
+    if (rebound) { rebound.cancel(); rebound = null; }
     touchActivity();
     ignoreScrollUntilMs = 0;
     selActiveBeforeTap = hasActiveSelection();
@@ -3050,6 +3063,9 @@
     touchTime = Date.now();
     // Avoid Xiaomi/Android system edge-back gesture zone (<22px) and require vertical lock before dragging brightness.
     brightCandidate = e.currentTarget === $('viewport') && state.settings.pageMode !== 'scroll' && t.clientX >= 22 && t.clientX <= 64 && !selActiveBeforeTap && !state.hudOpen;
+    // Decide at contact. Scrolling back to the start must not arm a bookmark mid-swipe.
+    pullCandidate = state.settings.pullBookmark && !brightCandidate &&
+      (state.settings.pageMode !== 'scroll' || e.currentTarget !== $('viewport') || $('viewport').scrollTop <= 0);
     if (brightCandidate && bridge && bridge.getBrightness) {
       brightStart = bridge.getBrightness();
       state.brightness = brightStart;
@@ -3069,7 +3085,9 @@
     const dx = t.clientX - touchStartX;
     const dy = t.clientY - touchStartY;
 
-    if (!gesture && !dragAxis && e.cancelable) gesture = edgeGesture(e, dx, dy);
+    if (!gesture && !dragAxis && (e.cancelable || state.settings.pageMode !== 'scroll' || e.currentTarget !== $('viewport'))) {
+      gesture = directionalGesture(e, dx, dy);
+    }
     if (gesture) {
       suppressGestureClick = true;
       if (e.cancelable) e.preventDefault();
@@ -3439,6 +3457,7 @@
       localStorage.setItem(bookmarkKey, JSON.stringify([...bookmarks]));
       $('bookmarkBtn').setAttribute('aria-pressed', String(added));
       showToast(added ? '已添加书签' : '已移除书签');
+      $('toast').classList.add('is-bookmark');
     } catch (_) {
       if (added) bookmarks.delete(idx); else bookmarks.add(idx);
       showToast('书签保存失败，请检查手机存储', 'err');

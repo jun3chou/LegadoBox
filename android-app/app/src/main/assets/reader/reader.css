@@ -1283,17 +1283,23 @@ mark.rb-search-hit {
 }
 .rb-app.is-paged .rb-viewport { touch-action: none; }
 .rb-app.is-scroll .rb-viewport { touch-action: pan-y; }
+/* The whole sheet moves, revealing this strip behind the page. */
 #pullRibbon {
-  position: fixed; z-index: 32; pointer-events: none; top: 0; right: max(30px, 10vw);
-  width: 24px; height: calc(92px + var(--rb-safe-top)); background: #b45242;
-  clip-path: polygon(0 0,100% 0,100% 100%,50% calc(100% - 9px),0 100%);
-  transform: translateY(-100%); transition: transform .22s cubic-bezier(.32,.02,.52,1.24);
+  position: absolute; inset: 0 0 auto; height: 100%; background: var(--rb-pill);
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  display: flex; align-items: flex-start; justify-content: center;
 }
-#pullRibbon.is-pulling { transition: none; }
-.rb-running-sys { transition: opacity .12s ease .1s; }
-.rb-running-sys.is-pulling { opacity: 0; transition-delay: 0s; }
+#pullRibbon span {
+  display: flex; gap: 8px; align-items: center; margin-top: var(--rb-top-inset);
+  line-height: 30px; font-size: 13px; color: var(--rb-muted);
+}
+#pullRibbon span::before {
+  content: ""; width: 12px; height: 17px; background: currentColor;
+  clip-path: polygon(0 0,100% 0,100% 100%,50% 75%,0 100%);
+}
+#pullRibbon.is-armed span { color: var(--rb-accent); }
+#pullRibbon.is-armed:not(.is-removing) span::before { background: #bf5947; }
 .rb-gesture-hint.is-sizing #gestureTitle { font-family: var(--rb-font-family); font-weight: var(--rb-font-weight); }
-#pullRibbon.is-removing { background: var(--rb-muted); }
 .rb-gesture-hint {
   position: fixed; z-index: 33; pointer-events: none; left: 50%; top: 42%;
   transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 7px;

@@ -691,15 +691,20 @@ async function touches(t,p) {
   };
 }
 
-test('手势：右上角下拉跟手，短拉、回撤和取消不收藏，重复下拉移除', async t => {
+test('手势：整页下拉跟手，短拉、回撤和取消不收藏，重复下拉移除', async t => {
   const p = await reader(t);
   const f = await touches(t,p);
   const saved = () => p.getAttribute('#bookmarkBtn','aria-pressed');
   await p.evaluate(() => { window.vibes = 0; BoxReader.hapticTick = () => window.vibes++; });
-  await f.start([350,42]);
-  await f.move([350,83]);
+  const positions = () => p.evaluate(() => ['readerApp','runningHead','content','statusStrip']
+    .map(id => document.getElementById(id).getBoundingClientRect().top));
+  const before = await positions();
+  await f.start([185,365]);
+  await f.move([185,406]);
   await f.paint();
-  assert.ok((await p.locator('#pullRibbon').boundingBox()).y < 0);
+  const delta = (await positions()).map((v,i)=>v-before[i]);
+  assert.ok(delta.every(d=>Math.abs(d-41)<1));
+  assert.equal(await p.textContent('#pullRibbon'),'下拉添加书签');
   await f.end();
   assert.equal(await saved(), 'false');
   await f.start([350,42]);
@@ -711,15 +716,104 @@ test('手势：右上角下拉跟手，短拉、回撤和取消不收藏，重�
   await f.move([350,130]);
   await f.cancel();
   assert.equal(await saved(), 'false');
-  for (const value of ['true','false']) {
-    await f.start([350,15]);
-    await f.move([350,117]);
+  for (const [x,y,value] of [[175,425,'true'],[89,610,'false'],[350,15,'true'],[330,310,'false']]) {
+    await f.start([x,y]);
+    await f.move([x+5,y+102]);
+    await f.paint();
+    assert.equal(await p.textContent('#pullRibbon'),value==='true' ? '松手添加书签' : '松手移除书签');
+    assert.equal(await saved(),value==='true' ? 'false' : 'true');
     await f.end();
     assert.equal(await saved(),value);
     assert.equal(await p.getAttribute('#bottomHud','aria-hidden'),'true');
   }
+  await p.waitForFunction(() => !document.querySelector('#readerApp').getAnimations().length);
+  assert.deepEqual(await positions(),before);
   assert.ok(await p.evaluate(() => window.vibes > 0));
   assert.match(await p.textContent('#statusProg'), /· 1\//);
+});
+
+test('手势：横屏双开页下拉保留进度，重开后下拉移除，系统减少动态效果时直接归位', async t => {
+  const p = await reader(t,'instant',851,393);
+  await p.emulateMedia({reducedMotion:'reduce'});
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings',JSON.stringify({
+    pageMode:'instant',landscapeLayout:'spread',background:{source:'sample'}
+  })));
+  await p.reload();
+  await p.waitForSelector('#readerApp.is-spread');
+  await p.touchscreen.tap(781,175);
+  await p.waitForFunction(()=>writes.at(-1)?.offset > 0);
+  const f = await touches(t,p);
+  const before = await p.textContent('#statusProg');
+  const count = await p.evaluate(()=>writes.length);
+  await f.start([651,187]);
+  await f.move([651,282]);
+  await f.paint();
+  const shift = (await p.locator('#readerBackground').boundingBox()).y;
+  assert.ok(shift >= 64 && shift < 95);
+  await f.end();
+  assert.equal((await p.locator('#readerApp').boundingBox()).y,0);
+  assert.equal(await p.textContent('#statusProg'),before);
+  assert.equal(await p.evaluate(()=>writes.length),count);
+  await p.reload();
+  await p.waitForSelector('#content p');
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  await f.start([184,88]);
+  await f.move([184,180]);
+  await f.end();
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'false');
+});
+
+test('手势：滚动模式在章首可从正文下拉，回读过程中不会误加书签', async t => {
+  const p = await reader(t,'scroll');
+  const f = await touches(t,p);
+  await f.start([156,382]);
+  await f.move([156,407]);
+  await f.move([156,483]);
+  await f.end();
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  await p.locator('#viewport').evaluate(v=>v.scrollTop=50);
+  await f.start([175,351]);
+  await f.move([175,411]);
+  await f.move([175,518]);
+  await f.end();
+  await f.paint();
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  assert.equal(await p.locator('#viewport').evaluate(v=>v.scrollTop),0);
+});
+
+test('手势：整页下拉不抢左侧调光、选字、第二指及已打开的菜单', async t => {
+  const p = await reader(t);
+  const f = await touches(t,p);
+  await p.evaluate(() => {
+    BoxReader.getBrightness = () => .8;
+    BoxReader.setBrightness = value => { window.dragBrightness = value; };
+  });
+  const untouched = async () => {
+    assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'false');
+    assert.equal(await p.locator('#readerApp').evaluate(el=>el.style.transform),'');
+  };
+  await f.start([40,340]);
+  await f.move([40,445]);
+  await f.end();
+  assert.ok(await p.evaluate(()=>dragBrightness < .8));
+  await untouched();
+  await f.start([172,380]);
+  await f.move([172,465]);
+  await f.start([172,465],[232,475]);
+  await f.end();
+  await untouched();
+  await p.evaluate(() => getSelection().selectAllChildren(document.querySelector('#content p')));
+  await f.start([216,544]);
+  await f.move([216,640]);
+  await f.end();
+  await untouched();
+  await p.waitForTimeout(380);
+  await p.touchscreen.tap(190,380);
+  await p.waitForSelector('#bottomHud.is-open');
+  await f.start([184,390]);
+  await f.move([184,500]);
+  await f.end();
+  await untouched();
 });
 
 test('手势：捏合只在松手时排版一次，双指轻点切换日夜且不会连带翻页', async t => {

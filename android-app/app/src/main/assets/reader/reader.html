@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="reader.css">
 </head>
 <body>
+<div id="pullRibbon" aria-hidden="true"><span></span></div>
 <div id="readerApp" class="rb-app is-paged">
   <div class="rb-background" id="readerBackground" hidden aria-hidden="true"><img id="backgroundImage" alt=""></div>
   <div class="rb-running-head" id="runningHead">
@@ -110,7 +111,6 @@
     </button>
   </footer>
 
-  <div id="pullRibbon" aria-hidden="true"></div>
   <div id="gestureHint" class="rb-gesture-hint" aria-hidden="true">
     <strong id="gestureTitle"></strong>
     <span id="gestureText"></span>
@@ -398,7 +398,7 @@
           <div class="rb-options">
             <h3>翻页与手势</h3>
             <div class="rb-seg" id="pageModeSeg"><button data-mode="instant">无动画</button><button data-mode="paged">平移</button><button data-mode="curl">仿真</button><button data-mode="scroll">滚动</button></div>
-            <button class="rb-setting-row" role="switch" id="pullBookmarkSwitch" aria-checked="true">右上角下拉切换书签<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="pullBookmarkSwitch" aria-checked="true">整页下拉切换书签<span class="rb-switch"></span></button>
             <button class="rb-setting-row" role="switch" id="pinchFontSwitch" aria-checked="true">双指捏合调字号<span class="rb-switch"></span></button>
             <button class="rb-setting-row" role="switch" id="swipeProgressSwitch" aria-checked="true">底部横滑跳页<span class="rb-switch"></span></button>
             <button class="rb-setting-row" role="switch" id="twoTapNightSwitch" aria-checked="true">双指轻点切换日夜<span class="rb-switch"></span></button>
