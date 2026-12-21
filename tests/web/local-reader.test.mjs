@@ -391,6 +391,39 @@ async function dragPanel(page, selector, dy, end = 'touchEnd') {
   }
 }
 
+test('长目录滑到顶部后再次下拉不关闭，仍可点击选章', async t => {
+  const titles = Array.from({length: 80}, (_, i) => '章节' + i);
+  const p = await reader(t, 'paged', 393, 851, titles);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTocBtn').tap();
+  await p.locator('.rb-drawer').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const list = p.locator('#drawerList');
+  await list.evaluate(el => { el.scrollTop = 60; });
+  assert.equal(await list.evaluate(el => el.scrollTop), 60);
+  await dragPanel(p, '#drawerList', 120);
+  await p.waitForFunction(() => document.querySelector('#drawerList').scrollTop === 0);
+  assert.equal(await p.getAttribute('#drawerSheet', 'aria-hidden'), 'false');
+  assert.equal(await dragPanel(p, '#drawerList', 110), 0);
+  assert.equal(await p.getAttribute('#drawerSheet', 'aria-hidden'), 'false');
+  assert.equal(await p.textContent('#chapHead'), titles[6]);
+  await p.locator('.rb-toc-row').first().tap();
+  assert.equal(await p.getAttribute('#drawerSheet', 'aria-hidden'), 'true');
+  assert.equal(await p.textContent('#chapHead'), titles[0]);
+});
+
+test('短目录下拉不关闭，标题栏和拖动条仍可下拉关闭', async t => {
+  const p = await reader(t, 'scroll');
+  await p.touchscreen.tap(190, 380);
+  for (const handle of ['.rb-drawer-head', '.rb-sheet-grabber']) {
+    await p.locator('#dockTocBtn').tap();
+    await p.locator('.rb-drawer').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    assert.equal(await dragPanel(p, '#drawerList', 110), 0);
+    assert.equal(await p.getAttribute('#drawerSheet', 'aria-hidden'), 'false');
+    await dragPanel(p, '.rb-drawer ' + handle, 110);
+    assert.equal(await p.getAttribute('#drawerSheet', 'aria-hidden'), 'true');
+  }
+});
+
 test('设置半屏预览，列表可滚动，拖动跟手并从松手处继续下移', async t => {
   const p = await reader(t);
   await p.touchscreen.tap(190, 380);

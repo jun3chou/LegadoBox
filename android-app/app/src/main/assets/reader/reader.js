@@ -3706,6 +3706,7 @@
   // Latch direction once. A gesture that starts in a scrolled list always
   // belongs to the list, including when that gesture reaches its top.
   function bindPanelDrag(panel, close) {
+    const drawer = panel.classList.contains('rb-drawer');
     let start = null;
     let dragging = false;
     let offset = 0;
@@ -3733,6 +3734,8 @@
       if (e.touches.length !== 1 || e.target.closest('input, textarea, select, [contenteditable], .rb-cap-slider')) return;
       const handle = e.target.closest('.rb-sheet-grabber, .rb-sheet-head, .rb-drawer-head, .rb-dock-bar, .rb-panel-title');
       if (!handle) {
+        // Only the drawer header and grabber can dismiss it, even when the list fits on screen.
+        if (drawer) return;
         for (let node = e.target; node && node !== panel.parentElement; node = node.parentElement) {
           if (node.scrollTop > 0) return;
         }
@@ -3747,7 +3750,9 @@
       const dy = e.touches[0].clientY - start.y;
       if (!dragging) {
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
-        if (dy <= Math.abs(dx) || !e.cancelable) {
+        // Drawer handles have touch-action: none. After a fling Chromium can
+        // still mark their first move non-cancelable.
+        if (dy <= Math.abs(dx) || (!drawer && !e.cancelable)) {
           start = null;
           return;
         }
