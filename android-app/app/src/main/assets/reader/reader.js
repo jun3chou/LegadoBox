@@ -4249,8 +4249,6 @@
     markSyncPendingIfOnline();
   };
 
-  $('chooseLocalBtn').onclick = () => { closeSheet('conflictModal'); setKindleSyncStatus('syncing'); bridge && bridge.syncNow('local'); };
-  $('chooseRemoteBtn').onclick = () => { closeSheet('conflictModal'); setKindleSyncStatus('syncing'); bridge && bridge.syncNow('remote'); };
 
   const bjOverwrite = $('backJumpOverwriteBtn');
   if (bjOverwrite) {
@@ -4406,6 +4404,67 @@
       showToast('字体下载失败', 'err');
     }
   };
+  // A native position has no reliable edit time. Compare unrounded locations
+  // within the bound book, even if two percentages happen to look identical.
+  function compareLocations(a, b) {
+    return Number(!!a.finished) - Number(!!b.finished)
+      || a.chapterIndex - b.chapterIndex || a.offset - b.offset;
+  }
+
+  function conflictPart(tag, name, text) {
+    const el = document.createElement(tag);
+    el.className = name;
+    el.textContent = text;
+    return el;
+  }
+
+  function showReaderConflict(c) {
+    const modal = $('conflictModal');
+    const cards = modal.querySelector('.rb-conflict-cards');
+    const positions = c.options.every(v => v.progress && Number.isFinite(v.bookPct) && Number.isInteger(v.progress.chapterIndex)
+      && v.progress.chapterIndex >= 0 && Number.isFinite(v.progress.offset));
+    modal.querySelector('.rb-sheet-head strong').textContent = c.title;
+    modal.querySelector('.rb-conflict-desc').textContent = positions
+      ? '选择要保留的进度，时长和笔记不受影响。'
+      : '其他记录独立同步，稍后处理会保留各版本。';
+    cards.replaceChildren();
+    for (const version of c.options) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'rb-conflict-card';
+      const top = conflictPart('div', 'rb-conflict-top', '');
+      top.appendChild(conflictPart('strong', '', version.source));
+      button.appendChild(top);
+      if (positions) {
+        const p = version.progress;
+        const chapter = state.chapters[p.chapterIndex];
+        const ahead = c.options.length > 1 && c.options.every(other =>
+          other === version || compareLocations(p, other.progress) > 0);
+        if (ahead) {
+          button.classList.add('is-ahead');
+          top.appendChild(conflictPart('span', 'rb-conflict-tag', '读得更远'));
+        }
+        const summary = p.finished ? '已读完' : '全书 ' + version.bookPct + '%';
+        top.appendChild(conflictPart('span', 'rb-conflict-percent', summary));
+        const title = chapter?.title || version.chapterTitle || ('第 ' + (p.chapterIndex + 1) + ' 章');
+        const meta = !p.finished && version.chapterPct >= 0
+          ? title + ' · 本章 ' + version.chapterPct + '%' : title;
+        button.appendChild(conflictPart('span', 'rb-conflict-meta', meta));
+        const excerpt = (p.context || '').replace(/\s+/g, ' ').trim();
+        if (excerpt) button.appendChild(conflictPart('span', 'rb-conflict-quote', excerpt));
+      } else {
+        button.appendChild(conflictPart('span', 'rb-conflict-meta rb-conflict-note', version.text));
+      }
+      button.onclick = () => {
+        closeSheet('conflictModal');
+        setKindleSyncStatus('syncing');
+        bridge && bridge.syncNow(version.action);
+      };
+      cards.appendChild(button);
+    }
+    openSheet('conflictModal');
+  }
+
   window.onBoxReaderSyncResult = (res) => {
     if (!res) return;
     if (typeof res.online === 'boolean') {
@@ -4423,58 +4482,19 @@
       state.phoneReadingSec = res.bookReadingSec;
     }
     updateStatusStrip();
-    if (res.dualConflict) {
-      const modal = $('conflictModal');
-      const c = res.dualConflict;
-      setKindleSyncStatus('pending');
-      modal.querySelector('.rb-sheet-head strong').textContent = c.title;
-      modal.querySelector('.rb-conflict-desc').textContent = '其他记录独立同步，稍后处理会保留各版本。';
-      const cards = modal.querySelector('.rb-conflict-cards');
-      cards.replaceChildren();
-      for (const version of c.options) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'rb-conflict-card';
-        const source = document.createElement('strong');
-        source.textContent = version.source;
-        const text = document.createElement('span');
-        text.className = 'rb-conflict-meta';
-        text.style.whiteSpace = 'pre-wrap';
-        text.textContent = version.text;
-        button.append(source, text);
-        button.onclick = () => {
-          closeSheet('conflictModal');
-          setKindleSyncStatus('syncing');
-          bridge.syncNow(version.action);
-        };
-        cards.appendChild(button);
-      }
-      openSheet('conflictModal');
-      return;
-    }
-    if (res.conflict) {
+    if (res.dualConflict || res.conflict) {
       state.lastSyncError = '';
       setKindleSyncStatus('pending');
       const c = res.conflict;
-      const fmtMeta = (title, fallback, bookPct, chapPct) => {
-        const base = `${title || fallback} · ${bookPct}%`;
-        return (typeof chapPct === 'number' && chapPct >= 0) ? `${base}（本章 ${chapPct}%）` : base;
-      };
-      $('conflictLocalInfo').textContent = fmtMeta(c.localChapterTitle, '本地', c.localPct, c.localChapterPct);
-      $('conflictRemoteInfo').textContent = fmtMeta(c.remoteChapterTitle, 'Kindle', c.remotePct, c.remoteChapterPct);
-      const localCtx = (c.localProgress && typeof c.localProgress.context === 'string') ? c.localProgress.context.trim() : '';
-      const remoteCtx = (c.remoteProgress && typeof c.remoteProgress.context === 'string') ? c.remoteProgress.context.trim() : '';
-      const lq = $('conflictLocalQuote');
-      const rq = $('conflictRemoteQuote');
-      if (lq) {
-        lq.textContent = localCtx ? `“${localCtx}”` : '';
-        lq.hidden = !localCtx;
-      }
-      if (rq) {
-        rq.textContent = remoteCtx ? `“${remoteCtx}”` : '';
-        rq.hidden = !remoteCtx;
-      }
-      openSheet('conflictModal');
+      showReaderConflict(res.dualConflict || {
+        title: '选择阅读位置',
+        options: [
+          {source: '手机', action: 'local', progress: c.localProgress, chapterTitle: c.localChapterTitle,
+            bookPct: c.localPct, chapterPct: c.localChapterPct},
+          {source: 'Kindle', action: 'remote', progress: c.remoteProgress, chapterTitle: c.remoteChapterTitle,
+            bookPct: c.remotePct, chapterPct: c.remoteChapterPct}
+        ]
+      });
       return;
     }
     if (res.ok && (res.hasUnsynced || saveTimer !== null || isSheetOpen('noteModal') || hasActiveSelection())) {

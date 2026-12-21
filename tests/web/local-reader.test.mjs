@@ -949,3 +949,47 @@ test('阅读位置冲突弹窗暂停计时，选定后继续累计', async t => 
   await p.clock.runFor(26000);
   assert.equal(await p.evaluate(() => elapsed), 30);
 });
+
+test('双通道冲突显示实际章名和进度，百分比相同时按原文位置比较，允许选回较早处', async t => {
+  const p = await reader(t, 'paged', 320, 680, ['封面','序','一','二','三','四','第三章'], true);
+  await p.evaluate(() => {
+    BoxReader.syncNow = id => { window.chosen = id; };
+    const choice = (source, offset, action) => ({
+      source, action, bookPct: 38, chapterPct: 69, progress: {chapterIndex: 6, offset, context: '一段正文'}
+    });
+    window.onBoxReaderSyncResult({dual: true, dualConflict: {
+      title: '选择阅读位置', options: [choice('手机', 1800, 'a'), choice('Kindle', 1801, 'b')]
+    }});
+  });
+  const cards = p.locator('#conflictModal .rb-conflict-card');
+  assert.equal(await cards.count(), 2);
+  assert.equal(await cards.nth(1).locator('.rb-conflict-tag').textContent(), '读得更远');
+  assert.equal(await cards.nth(0).locator('.rb-conflict-tag').count(), 0);
+  assert.equal(await cards.nth(1).locator('.rb-conflict-percent').textContent(), '全书 38%');
+  assert.equal(await cards.nth(1).locator('.rb-conflict-meta').textContent(), '第三章 · 本章 69%');
+  assert.ok(await cards.evaluateAll(list => list.every(el => el.scrollWidth <= el.clientWidth)));
+  await cards.first().tap();
+  assert.equal(await p.evaluate(() => window.chosen), 'a');
+});
+
+test('读完优先于更大偏移，切回局域网时手机也可领先', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => {
+    BoxReader.syncNow = id => { window.chosen = id; };
+    window.onBoxReaderSyncResult({dual:true, dualConflict:{title:'选择阅读位置', options:[
+      {source:'手机',progress:{chapterIndex:1,offset:900},bookPct:40,chapterPct:80},
+      {source:'Kindle',progress:{chapterIndex:2,offset:800},bookPct:90,chapterPct:70},
+      {source:'WebDAV',progress:{chapterIndex:2,offset:0,finished:true},bookPct:100,chapterPct:100}
+    ]}});
+  });
+  const ahead = p.locator('#conflictModal .is-ahead');
+  assert.equal(await ahead.locator('strong').textContent(),'WebDAV');
+  assert.equal(await ahead.locator('.rb-conflict-percent').textContent(),'已读完');
+  await p.evaluate(() => window.onBoxReaderSyncResult({conflict:{
+    localProgress:{chapterIndex:2,offset:0},remoteProgress:{chapterIndex:1,offset:19000},
+    localPct:67,remotePct:65,localChapterPct:0,remoteChapterPct:95
+  }}));
+  assert.equal(await ahead.locator('strong').textContent(),'手机');
+  await ahead.tap();
+  assert.equal(await p.evaluate(() => window.chosen),'local');
+});

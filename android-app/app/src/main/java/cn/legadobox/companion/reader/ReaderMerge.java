@@ -73,7 +73,7 @@ final class ReaderMerge {
             }
         }
 
-        String resolve() throws Exception {
+        String resolve(Map<String, ReadingProgress> positions) throws Exception {
             Set<String> distinct = new LinkedHashSet<>(values.values());
             String selected = null;
             if (distinct.size() == 1)
@@ -89,10 +89,20 @@ final class ReaderMerge {
                     String value = values.get(origin);
                     if (!distinct.remove(value)) continue;
                     String action = token + "-" + options.length();
-                    options.put(new JSONObject()
-                                    .put("source", origin)
-                                    .put("text", labels.get(origin))
-                                    .put("action", action));
+                    JSONObject option = new JSONObject()
+                            .put("source", origin)
+                            .put("text", labels.get(origin))
+                            .put("action", action);
+                    // Display the same normalized positions used to resolve the conflict.
+                    // Keep the choice token independent of display data.
+                    ReadingProgress position = positions.get(value);
+                    if (position != null) {
+                        LocalBookEngine.ProgressEstimate estimate = anchors.estimate(position);
+                        option.put("progress", position.toJson())
+                                .put("bookPct", estimate.bookPct)
+                                .put("chapterPct", estimate.chapterPct);
+                    }
+                    options.put(option);
                     if (action.equals(choice)) selected = value;
                 }
                 if (selected == null && conflict == null)
@@ -184,7 +194,7 @@ final class ReaderMerge {
                 versions.changes.add(initial);
             }
         }
-        String selected = versions.resolve();
+        String selected = versions.resolve(candidates);
         if (selected == null) return;
         target = candidates.get(selected);
         push = kindle != null && !target.samePosition(kindle);
@@ -294,7 +304,7 @@ final class ReaderMerge {
                 v.base.put(LAN, version(p));
             if (!v.base.has(LOCAL) && new HashSet<>(v.values.values()).size() > 1)
                 v.changes.addAll(v.values.values());
-            String selected = v.resolve();
+            String selected = v.resolve(Collections.emptyMap());
             if (selected == null) {
                 if (p != null) merged.add(p);
                 continue;

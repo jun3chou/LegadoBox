@@ -1228,6 +1228,22 @@ mark.rb-search-hit {
   border-left-color: var(--rb-accent);
 }
 
+#conflictModal .rb-conflict-top { justify-content: flex-start; flex-wrap: wrap; color: var(--rb-ink); }
+#conflictModal .rb-conflict-percent {
+  margin-left: auto; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums;
+}
+#conflictModal .rb-conflict-card.is-ahead {
+  border-color: var(--rb-accent); background: var(--rb-accent-soft);
+}
+#conflictModal .is-ahead .rb-conflict-top { color: var(--rb-accent); }
+#conflictModal .rb-conflict-tag { background: var(--rb-card); color: var(--rb-accent); }
+#conflictModal .rb-conflict-quote {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; overflow-wrap: anywhere; line-height: 1.55;
+}
+#conflictModal .is-ahead .rb-conflict-quote { border-left-color: var(--rb-accent); }
+#conflictModal .rb-conflict-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 .rb-app:not(.is-hud-open) .rb-running-head,
 .rb-app:not(.is-hud-open) .rb-status-strip { pointer-events: auto; }
 .rb-running-head, .rb-status-strip { touch-action: none; }

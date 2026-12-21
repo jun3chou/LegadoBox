@@ -93,6 +93,10 @@ final class ReaderAnchors {
         return text.substring(0, at).getBytes(StandardCharsets.UTF_8).length;
     }
 
+    LocalBookEngine.ProgressEstimate estimate(ReadingProgress p) {
+        return LocalBookEngine.computeWeightedProgress(file, meta.format, meta.chapters, p);
+    }
+
     ReadingProgress position(ReadingProgress p) {
         if (p.localOnly || p.finished || p.context.trim().length() < 4) return p;
         long start = locate(p.chapterIndex, p.context);

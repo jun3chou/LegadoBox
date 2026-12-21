@@ -176,7 +176,13 @@ public class DualReaderSyncTest {
         assertNotNull(r.dualConflict);
         assertEquals(1, marks().length());
         assertEquals(2400, phone().getLong("total"));
-        String choice = r.dualConflict.getJSONArray("options").getJSONObject(1).getString("action");
+        JSONArray choices = r.dualConflict.getJSONArray("options");
+        assertEquals(19, choices.getJSONObject(0).getJSONObject("progress").getInt("offset"));
+        assertEquals(18, choices.getJSONObject(1).getJSONObject("progress").getInt("offset"));
+        assertEquals(0, choices.getJSONObject(1).getJSONObject("progress").getInt("chapterIndex"));
+        assertEquals(41, choices.getJSONObject(0).getInt("bookPct"));
+        assertEquals(78, choices.getJSONObject(1).getInt("chapterPct"));
+        String choice = choices.getJSONObject(1).getString("action");
         server.put(LIBRARY, library(21));
         r = sync("d", choice);
         assertNotNull(r.dualConflict);
