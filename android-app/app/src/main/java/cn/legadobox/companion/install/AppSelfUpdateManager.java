@@ -49,6 +49,7 @@ public final class AppSelfUpdateManager {
     private static final String MANIFEST_RAW_URL = "https://raw.githubusercontent.com/" + REPO + "/main/android-latest.json";
     private static final String PREF_NAME = "legadobox_companion";
     private static final String KEY_CACHE = "app_self_update_cache_v1";
+    private static final String KEY_HISTORY = "app_release_history_v1";
     private static final String KEY_LAST_OK_MS = "app_self_update_last_ok_ms";
     private static final String KEY_LAST_ATTEMPT_MS = "app_self_update_last_attempt_ms";
     private static final String KEY_PENDING_INSTALL_PATH = "app_pending_apk_path";
@@ -267,13 +268,20 @@ public final class AppSelfUpdateManager {
             if (res == null || !res.ok) return null;
             String installed = getInstalledVersionName(ctx);
             if (!installed.isEmpty() && !res.currentVersion.isEmpty() && !installed.equals(res.currentVersion)) {
-                prefs.edit().remove(KEY_CACHE).remove(KEY_LAST_OK_MS).apply();
+                // Carry forward notes from versions that only stored the last check.
+                prefs.edit().putString(KEY_HISTORY, AppReleaseHistory.remember(prefs.getString(KEY_HISTORY, "[]"), res))
+                        .remove(KEY_CACHE).remove(KEY_LAST_OK_MS).apply();
                 return null;
             }
             return res;
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    public static List<AppReleaseHistory.Entry> releaseHistory(Context ctx, String installed, AppUpdateCheckResult check) {
+        SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        return AppReleaseHistory.load(ctx, prefs.getString(KEY_HISTORY, "[]"), installed, check);
     }
 
     private static void saveCacheResult(Context ctx, AppUpdateCheckResult res, long attemptMs) {
@@ -283,6 +291,7 @@ public final class AppSelfUpdateManager {
         if (res != null && res.ok) {
             ed.putLong(KEY_LAST_OK_MS, attemptMs);
             ed.putString(KEY_CACHE, res.toJson().toString());
+            ed.putString(KEY_HISTORY, AppReleaseHistory.remember(prefs.getString(KEY_HISTORY, "[]"), res));
         }
         ed.apply();
     }
