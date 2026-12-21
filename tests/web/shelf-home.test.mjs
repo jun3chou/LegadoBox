@@ -1,0 +1,625 @@
+import { chromium } from 'playwright'
+import { test, before, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+
+let browser
+before(async () => {
+  browser = await chromium.launch()
+})
+after(async () => browser.close())
+
+const state = {
+  devices: [
+    { device: 'a', label: 'KT6', live: true, updated: 1723000000000, groups: [{ id: 'g1', name: '随笔' }] },
+    { device: 'b', label: 'KPW5', live: false, profile: 'cloud' },
+  ],
+  profiles: [{ id: 'cloud', url: 'https://dav.example.org/', user: 'reader', dir: 'legado/books' }],
+  rows: ['长安的荔枝', '沿河慢行', '三体', '边城', '飞鸟集', '山月记', '故乡', '沿河慢行', '<img src=x>'].map(
+    (name, i) => ({
+      name,
+      author: '作者',
+      key: 'k' + i,
+      device: [0, 3, 7].includes(i) ? 'b' : 'a',
+      size: 2293944,
+      edition: 'local://' + (i === 7 ? 1 : i),
+      pc: [33, 26, 17, 0, 100][i] || 0,
+      chapter: '第一章',
+      last: 100 - i,
+      ready: [1, 2, 4].includes(i),
+      cloud: i === 0,
+      dirty: i === 1,
+      groups: ['g1'],
+    }),
+  ),
+}
+async function setup(t, width = 390, dark = false) {
+  const page = await browser.newPage({
+    viewport: { width, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    colorScheme: dark ? 'dark' : 'light',
+  })
+  page.setDefaultTimeout(2700)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  t.after(async () => {
+    await page.close()
+    assert.deepEqual(errors, [])
+  })
+  await page.addInitScript(() => {
+    window.requests = []
+    window.ShelfHost = { send: (s) => requests.push(JSON.parse(s)) }
+  })
+  await page.route('https://shelf.invalid/**', (route) => {
+    const file = new URL(route.request().url()).pathname.substring(1)
+    return route.fulfill({
+      path: fileURLToPath(new URL('../../android-app/app/src/main/assets/shelf/' + file, import.meta.url)),
+    })
+  })
+  await page.goto('https://shelf.invalid/index.html')
+  assert.deepEqual(errors, [])
+  const emit = (event, payload = {}) =>
+    page.evaluate(([type, data]) => shelfEvent(type, data), [event, payload])
+  const click = (action) =>
+    page
+      .locator('[data-act="' + action + '"]')
+      .first()
+      .tap()
+  const last = (op) => page.evaluate((op) => requests.filter((x) => x.op === op).at(-1), op)
+  const snap = async (name) => {
+    if (process.env.SHELF_SHOTS) {
+      await page.waitForTimeout(360)
+      await page.screenshot({ path: process.env.SHELF_SHOTS + '/' + name + '.png' })
+    }
+  }
+  await emit('init', { reading: false, startup: 0, options: {} })
+  await click('library')
+  await emit('state', state)
+  await emit('result', { op: 'refresh' })
+  return { page, emit, click, last, snap }
+}
+
+test('WebDAV import, validation, shared library and back', async (t) => {
+  const { page, click, emit, last, snap } = await setup(t)
+  await snap('shelf-live')
+  assert.equal(await page.locator('.grid .book').count(), 8)
+  assert.equal(await page.locator('img').count(), 0)
+  await click('manager')
+  await snap('shelf-manage')
+  await click('webdav')
+  await click('davFor:0')
+  await snap('shelf-import')
+  await click('import')
+  const msg = await last('import')
+  assert.equal(msg.device, 'a')
+  await emit('result', {
+    ...msg,
+    config: { url: 'https://dav.example.org/', user: 'first', dir: 'legado/books' },
+  })
+  await snap('shelf-form')
+  assert.equal(await page.locator('input[name=password]').last().inputValue(), '')
+  await page.locator('input[name=password]').last().fill('testing')
+  await click('verify')
+  const cmd = await last('configure')
+  assert.equal(cmd.password, 'testing')
+  assert.equal(cmd.dir, 'legado/books')
+  await emit('result', { ticket: cmd.ticket, op: 'configure', error: '请检查账号' })
+  assert.equal(await page.locator('.content .error').first().textContent(), '请检查账号')
+  await emit('back')
+  await click('reuse:0')
+  const reuse = await last('configure')
+  assert.equal(reuse.profile, 'cloud')
+  assert.equal(reuse.password, undefined)
+  await emit('result', reuse)
+  await emit('back')
+  assert.equal(await page.locator('.library').count(), 1)
+  assert.equal((await last('prefs'))?.password, undefined)
+})
+
+test('cloud download opens only while requested, no duplicate cache job', async (t) => {
+  const { page, click, emit, last } = await setup(t)
+  await click('read:1')
+  assert.deepEqual(await last('fetch'), { op: 'fetch', key: 'k0', cloud: true })
+  await emit('progress', { key: 'k0', value: 41 })
+  assert.equal(await page.locator('.panel [data-pct]').textContent(), '41%')
+  await emit('state', { ...state, rows: state.rows.map((r, i) => (i ? r : { ...r, ready: true })) })
+  await emit('result', { op: 'fetch', key: 'k0' })
+  await page.waitForFunction(() => requests.some(r => r.op === 'open'))
+  assert.equal((await last('open')).key, 'k0')
+  assert.deepEqual((await last('prefs')).options.jobs, [])
+})
+
+test('下载后从原书架封面展开，截取的返回背景不含弹窗和遮罩', async t => {
+  const { page, click, emit, last } = await setup(t)
+  const tile = page.locator('.grid .book[data-book="1"] .cover')
+  await page.evaluate(() => {
+    const send = ShelfHost.send
+    window.framesAtOpen = []
+    ShelfHost.send = data => {
+      if (JSON.parse(data).op === 'open') {
+        framesAtOpen.push(['.panel', '.dim'].map(sel => getComputedStyle(document.querySelector(sel)).visibility))
+      }
+      send(data)
+    }
+  })
+  await click('read:1')
+  await page.locator('.panel').waitFor({ state: 'visible' })
+  await page.evaluate(() => Promise.all(document.querySelector('.panel').getAnimations().map(a => a.finished)))
+  const top = await tile.evaluate(el => el.getBoundingClientRect().top / innerHeight)
+  await emit('result', { op: 'fetch', key: 'k0', cached: { ready: true } })
+  await page.waitForFunction(() => framesAtOpen.length)
+  assert.deepEqual(await page.evaluate(() => framesAtOpen), [['hidden', 'hidden']])
+  assert.equal((await last('open')).cover.t, top)
+  assert.equal(await page.locator('.dlmini b').count(), 0)
+  await emit('stop')
+  await emit('state', { ...state, rows: state.rows.map(r => r.key === 'k0' ? { ...r, ready: true } : r) })
+  assert.equal(await page.locator('.hero').getAttribute('data-book'), '1')
+  assert.equal(await page.locator('.panel.show, .dim.show').count(), 0)
+  assert.equal(await tile.evaluate(el => el.getBoundingClientRect().top / innerHeight), top)
+})
+
+test('下载弹窗正在收起时返回或切后台，待打开的阅读页失效', async t => {
+  const { page, click, emit, last } = await setup(t)
+  for (const event of ['back', 'stop']) {
+    await emit('state', state)
+    await click('read:1')
+    await page.evaluate(event => {
+      shelfEvent('result', { op: 'fetch', key: 'k0', cached: { ready: true } })
+      shelfEvent(event)
+    }, event)
+    await page.waitForTimeout(420)
+    assert.equal(await last('open'), undefined)
+    assert.equal(await page.locator('.library').count(), 1)
+  }
+})
+
+test('protected cache, batch, pause, strategy and offline waiting', async (t) => {
+  const { page, click, emit, last, snap } = await setup(t, 320, true)
+  await snap('shelf-dark')
+  await click('read:4')
+  await click('queue:4')
+  assert.equal(await last('fetch'), undefined)
+  await click('manager')
+  await click('clean')
+  await click('selectClean')
+  assert.equal(await page.locator('[data-act="purgePick:2"]').first().isDisabled(), true)
+  await click('purge')
+  assert.deepEqual((await last('clean')).keys, ['k2', 'k4'])
+  await click('plans')
+  await click('plan:4')
+  await click('savePlan')
+  assert.equal((await last('prefs')).options.group, '随笔')
+  await click('pause')
+  assert.equal((await last('prefs')).options.paused, true)
+  await emit('stop')
+  await click('batch')
+  await click('pickAll')
+  await click('review')
+  await click('commit')
+  assert.ok((await last('prefs')).options.jobs.length >= 4)
+})
+
+test('search, devices, interrupted form, reduced motion', async (t) => {
+  const { page, click, emit, last } = await setup(t, 430)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await click('find')
+  await page.locator('input').fill('沿河')
+  assert.equal(await page.locator('.book').count(), 1)
+  await emit('back')
+  await click('devices')
+  await click('filter:2')
+  assert.equal(await page.locator('.book').count(), 3)
+  await click('manager')
+  await click('webdav')
+  await click('davFor:0')
+  await click('import')
+  const request = await last('import')
+  await emit('back')
+  await emit('result', { ...request, config: { url: 'https://example.org/' } })
+  assert.equal(await page.locator('input').count(), 0)
+})
+
+test('dismissed download never launches reader, cancel advances queue, retry after error', async (t) => {
+  const { click, emit, last } = await setup(t)
+  await click('read:1')
+  await click('close')
+  await emit('result', { op: 'fetch', key: 'k0', cached: { ready: true } })
+  assert.equal(await last('open'), undefined)
+  await click('manager')
+  await click('batch')
+  await click('pickAll')
+  await click('review')
+  await click('commit')
+  assert.equal((await last('fetch')).key, 'k5')
+  await click('drop:6')
+  assert.ok(await last('abort'))
+  await emit('stop')
+  await emit('resumeQueue')
+  assert.equal((await last('fetch')).key, 'k6')
+  await emit('result', { op: 'fetch', key: 'k6', error: '下载失败' })
+  assert.equal((await last('fetch')).key, 'k8')
+})
+
+test('grip drag closes once, leaving the cache page uses back transition', async (t) => {
+  const { page, click, emit } = await setup(t)
+  await click('manager')
+  await click('webdav')
+  await page.waitForTimeout(350)
+  const b = await page.locator('.grip').boundingBox()
+  await page.mouse.move(180, b.y + 12)
+  await page.mouse.down()
+  await page.mouse.move(180, b.y + 137, { steps: 8 })
+  await page.mouse.up()
+  await page.waitForTimeout(360)
+  assert.equal(await page.locator('.panel.show').count(), 0)
+  await emit('back')
+  assert.equal(await page.locator('.library').count(), 1)
+})
+
+test('最近阅读先在读、再未读、最后读完，合并同版本后按实际显示的书排序', async (t) => {
+  const {page, emit, click} = await setup(t)
+  const books = [
+    ['读完甲', 100, 60, true],
+    ['未读甲', 0, 50, true],
+    ['读完乙', 100, 40, false],
+    ['在读甲', 13, 30, true],
+    ['在读乙', 21, 20, true],
+    ['未读乙', 0, 10, false],
+    ['在读乙', 95, 70, false],
+  ].map(([name, pc, last, ready], i) => ({
+    name, pc, last, ready, key: 'book' + i, device: i === 6 ? 'b' : 'a',
+    author: '作者', size: 128, edition: 'local://' + name, chapter: '第三章',
+  }))
+  const names = () => page.locator('.grid strong').allTextContents()
+  await emit('state', {...state, rows:books})
+  assert.deepEqual(await names(), ['在读甲','在读乙','未读甲','未读乙','读完甲','读完乙'])
+  assert.equal(await page.locator('.hero .headline').textContent(),'在读甲')
+  await click('tab:3')
+  assert.deepEqual(await names(), ['读完甲','读完乙'])
+  await click('tab:0')
+  await click('sort')
+  await click('order:2')
+  assert.deepEqual(await names(), ['读完甲','读完乙','在读乙','在读甲','未读甲','未读乙'])
+  await click('sort')
+  await click('order:0')
+  books[4].last = 85
+  await emit('state', {...state, rows:books})
+  assert.deepEqual(await names(), ['在读乙','在读甲','未读甲','未读乙','读完甲','读完乙'])
+  assert.equal(await page.locator('.hero .headline').textContent(),'在读乙')
+})
+
+test('系统栏下延伸背景和遮罩，导航、面板和多选按钮避开安全区', async (t) => {
+  const {page, emit, click} = await setup(t,400,true)
+  await page.emulateMedia({reducedMotion:'reduce'})
+  await emit('insets',{top:48,bottom:24})
+  const box = (selector) => page.locator(selector).first().boundingBox()
+  const bottom = async (selector) => {const r = await box(selector); return r.y+r.height}
+  assert.equal((await box('.app')).y,0)
+  assert.equal(await bottom('.app'),844)
+  assert.equal((await box('.library .line')).y,48)
+  assert.equal(await bottom('.nav-wrap'),844-24-12)
+  await click('sort')
+  assert.equal((await box('.dim')).y,0)
+  assert.equal(await bottom('.dim'),844)
+  assert.equal(await bottom('.panel'),844)
+  assert.ok(await bottom('.panel .content') <= 844-24)
+  await click('close')
+  await click('pick')
+  assert.ok(await bottom('.pickFoot button')<=844-24)
+  await click('endPick')
+  await emit('insets',{top:24,bottom:0})
+  await page.setViewportSize({width:400,height:540})
+  assert.equal((await box('.library .line')).y,24)
+  assert.equal(await bottom('.nav-wrap'),528)
+  await click('manager')
+  assert.equal((await box('.manager .line')).y,24)
+})
+
+function largeShelf(extra = {}) {
+  return {
+    ...state,
+    rows: Array.from({ length: 1000 }, (_, i) => ({
+      ...state.rows[2],
+      name: '藏书' + i,
+      key: 'v' + i,
+      edition: 'local://v' + i,
+      ready: false,
+      last: 5000 - i,
+      ...extra,
+    })),
+  }
+}
+
+test('千本书架逐帧快滑、反向和跳底无缺行，旋转和返回保留阅读位置', async (t) => {
+  const { page, emit } = await setup(t)
+  const library = largeShelf({ ready: true })
+  await emit('insets', { top: 48, bottom: 24 })
+  await emit('state', library)
+  const stats = await page.evaluate(async () => {
+    const main = document.querySelector('.app main')
+    const grid = main.querySelector('.grid')
+    const height = main.scrollHeight
+    const gap = parseFloat(getComputedStyle(grid).rowGap)
+    const step = grid.querySelector('.book').getBoundingClientRect().height + gap
+    const frame = () => new Promise(requestAnimationFrame)
+    const keep = grid.querySelectorAll('button')[6]
+    let peak = 0
+    const path = [
+      0,
+      step,
+      ...Array.from({ length: 40 }, (_, i) => i * 430),
+      height,
+      height / 3,
+      height * 0.95,
+      ...Array.from({ length: 40 }, (_, i) => height - i * 630),
+      0,
+      height,
+    ]
+    await frame()
+    for (const y of path) {
+      main.scrollTop = y
+      await frame()
+      const cards = [...grid.querySelectorAll('button')]
+      if (main.scrollHeight !== height) throw Error('书架高度跳变')
+      if (y === step && !keep.isConnected) throw Error('相邻滚动重复创建书卡')
+      peak = Math.max(peak, cards.length)
+      const visible = cards.filter((card) => {
+        const box = card.getBoundingClientRect()
+        return box.top < main.clientHeight && box.bottom > 0
+      })
+      const top = grid.getBoundingClientRect().top
+      const start = Math.max(0, Math.floor(-top / step))
+      const end = Math.min(334, Math.ceil((main.clientHeight - top) / step))
+      for (let i = start; i < end; i++) {
+        const rowY = top + i * step
+        if (rowY + step - gap <= 1 || rowY >= main.clientHeight - 1) continue
+        for (let j = 3 * i; j < Math.min(3 * i + 3, 1000); j++) {
+          const card = visible.find((b) => b.querySelector('strong').textContent === '藏书' + j)
+          if (!card || Math.abs(card.getBoundingClientRect().top - rowY) > 1)
+            throw Error(
+              '可见书卡缺失或偏移 ' +
+                JSON.stringify({ j, y, rowY, step, actual: card?.getBoundingClientRect().top }),
+            )
+        }
+      }
+    }
+    return { peak, last: [...grid.querySelectorAll('.book strong')].at(-1).textContent }
+  })
+  assert.ok(stats.peak < 60)
+  assert.equal(stats.last, '藏书999')
+  const anchor = () =>
+    page.evaluate(() => {
+      const main = document.querySelector('.app main')
+      const card = [...main.querySelectorAll('.book')].find((b) => b.getBoundingClientRect().bottom > 0)
+      return [main.scrollTop, card?.querySelector('strong').textContent]
+    })
+  await page.evaluate(() => (document.querySelector('.app main').scrollTop = 31850))
+  await page.evaluate(() => new Promise(requestAnimationFrame))
+  const saved = await anchor()
+  assert.ok(saved[1])
+  await emit('state', library)
+  assert.deepEqual(await anchor(), saved)
+  await page.evaluate(() => document.querySelector('.app [data-act="manager"]').click())
+  await emit('back')
+  assert.deepEqual(await anchor(), saved)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await page.waitForFunction(() => document.querySelector('.app .shelfRow').childElementCount > 3)
+  const first = Number((await anchor())[1].slice(2))
+  assert.ok(Math.abs(first - Number(saved[1].slice(2))) < 6)
+})
+
+test('虚拟书架在全量数据中搜索和全选，屏外选择随书卡恢复', async (t) => {
+  const { page, emit, click } = await setup(t, 320, true)
+  await emit('state', largeShelf())
+  await click('find')
+  await page.locator('.find input').fill('藏书999')
+  assert.deepEqual(await page.locator('.grid strong').allTextContents(), ['藏书999'])
+  await page.locator('.find input').fill('')
+  assert.equal(await page.locator('.num').textContent(), '1000 本')
+  await emit('back')
+  await click('pick')
+  await click('pickAll')
+  assert.match(await page.locator('.pickFoot').textContent(), /已选 1000 本/)
+  const scroll = async (y) =>
+    page.evaluate(async (y) => {
+      document.querySelector('.app main').scrollTop = y
+      await new Promise(requestAnimationFrame)
+    }, y)
+  await scroll(1e6)
+  const last = page.locator('.book').last()
+  assert.equal(await last.locator('strong').textContent(), '藏书999')
+  assert.equal(await last.locator('.checked').count(), 1)
+  await last.tap()
+  assert.match(await page.locator('.pickFoot').textContent(), /已选 999 本/)
+  await scroll(0)
+  await scroll(1e6)
+  assert.equal(await last.locator('.checked').count(), 0)
+})
+
+test('换封时保留离线旧图，按文件名去重，大卡片和网格同步换图', async t => {
+  const { page, emit, last } = await setup(t)
+  await page.route('https://shelf.invalid/cover?*', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="10"/>',
+  }))
+  const shelf = (live, coverSource, coverFile) => emit('state', {
+    ...state, devices: state.devices.map(d => ({ ...d, live })),
+    rows: state.rows.map(r => r.key === 'k1' ? { ...r, cover: true, hasCover: true, coverSource, coverFile } : r),
+  })
+  const images = page.locator('[data-book="2"] .cover img')
+  const sources = () => images.evaluateAll(nodes => nodes.map(el => el.getAttribute('src')))
+  const count = () => page.evaluate(() => requests.filter(r => r.op === 'cover').length)
+  await shelf(false, '', 'A.png')
+  await page.waitForTimeout(220)
+  assert.equal(await count(), 0)
+  assert.deepEqual(await sources(), ['/cover?k=k1', '/cover?k=k1'])
+  await shelf(true, '', 'A.png')
+  await page.waitForFunction(() => requests.some(r => r.op === 'cover'))
+  assert.deepEqual(await last('cover'), { op: 'cover', key: 'k1', coverFile: 'A.png' })
+  await shelf(true, '', 'B.png')
+  await emit('cover', { key: 'k1', ok: true, coverFile: 'A.png' })
+  await page.waitForFunction(() => requests.some(r => r.coverFile === 'B.png'))
+  assert.deepEqual(await sources(), ['/cover?k=k1', '/cover?k=k1'])
+  await emit('cover', { key: 'k1', ok: true, coverFile: 'B.png' })
+  const updated = ['/cover?k=k1&v=B.png', '/cover?k=k1&v=B.png']
+  assert.deepEqual(await sources(), updated)
+  await shelf(true, 'B.png', 'B.png')
+  await page.waitForTimeout(200)
+  assert.equal(await count(), 2)
+  await shelf(true, 'B.png', 'C.png')
+  await page.waitForFunction(() => requests.some(r => r.coverFile === 'C.png'))
+  await emit('cover', { key: 'k1', ok: false, coverFile: 'C.png' })
+  assert.deepEqual(await sources(), updated)
+  assert.equal(await count(), 3)
+})
+
+test('快滑不补取途经封面，过期回调不串书，返回时仍懒加载本地封面', async (t) => {
+  const { page, emit, last } = await setup(t)
+  await page.route('https://shelf.invalid/cover?*', (route) =>
+    route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="10"/>',
+    }),
+  )
+  await emit('state', largeShelf({ hasCover: true }))
+  await page.waitForFunction(() => requests.some((r) => r.op === 'cover'))
+  const first = await last('cover')
+  assert.equal(first.key, 'v0')
+  const count = await page.evaluate(async (key) => {
+    const main = document.querySelector('.app main')
+    for (let i = 1; i <= 18; i++) {
+      main.scrollTop = i * 1250
+      await new Promise(requestAnimationFrame)
+      if (i === 2) shelfEvent('cover', { key, ok: true })
+    }
+    main.scrollTop = main.scrollHeight
+    await new Promise(requestAnimationFrame)
+    return requests.filter((r) => r.op === 'cover').length
+  }, first.key)
+  assert.equal(count, 1)
+  assert.equal(await page.locator('.grid img').count(), 0)
+  await page.waitForFunction(() => requests.filter((r) => r.op === 'cover').length === 2)
+  const next = await last('cover')
+  const target = page.locator('.book').filter({ hasText: '藏书' + next.key.slice(1) })
+  const box = await target.boundingBox()
+  assert.ok(box.y + box.height > 0 && box.y < 844)
+  await page.evaluate(() => (document.querySelector('.app main').scrollTop = 0))
+  const img = page.locator('.grid img[src]')
+  assert.equal(await img.getAttribute('src'), '/cover?k=' + first.key)
+  assert.equal(await img.getAttribute('loading'), 'lazy')
+})
+
+test('本地封面快滑时保留书名，停稳后只加载附近图片', async (t) => {
+  const { page, emit } = await setup(t)
+  const files = []
+  await page.route('https://shelf.invalid/cover?*', (route) => {
+    files.push(new URL(route.request().url()).searchParams.get('k'))
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="18"/>',
+    })
+  })
+  await emit('state', largeShelf({ cover: true, ready: true }))
+  await page.waitForFunction(() => document.querySelector('.grid img')?.naturalWidth)
+  const result = await page.evaluate(async () => {
+    const main = document.querySelector('.app main')
+    for (let i = 1; i <= 50; i++) {
+      main.scrollTop = i * 625
+      await new Promise(requestAnimationFrame)
+    }
+    const cards = [...main.querySelectorAll('.book')]
+    return (
+      cards.length > 0 &&
+      cards.every((b) => {
+        const cover = b.querySelector('.cover')
+        return (
+          cover.dataset.title === b.querySelector('strong').textContent &&
+          cover.querySelector('img[data-src]:not([src])') &&
+          cover.clientHeight > 0
+        )
+      })
+    )
+  })
+  assert.equal(result, true)
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('.grid img')].every((img) => img.naturalWidth > 0),
+  )
+  assert.ok(files.length < 100)
+  assert.ok(files.every((key) => Number(key.slice(1)) < 40 || Number(key.slice(1)) > 380))
+})
+
+test('继续阅读和书架同一本书各自使用实际封面位置', async t => {
+  const { page, emit, last } = await setup(t)
+  const coverBox = selector => page.locator(selector + ' .cover').evaluate(el => {
+    const b = el.getBoundingClientRect()
+    return { l: b.left / innerWidth, r: b.right / innerWidth, t: b.top / innerHeight, b: b.bottom / innerHeight }
+  })
+  await page.evaluate(() => Promise.all(document.getAnimations()
+    .filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished.catch(() => {}))))
+  const hero = await coverBox('.hero')
+  await page.locator('.hero .cta').tap()
+  assert.deepEqual(await last('open'), { op: 'open', key: 'k1', cover: hero })
+  await emit('state', state)
+  const tile = '.grid .book[data-book="2"]'
+  const grid = await coverBox(tile)
+  assert.notDeepEqual(hero, grid)
+  await page.locator(tile).tap()
+  assert.deepEqual(await last('open'), { op: 'open', key: 'k1', cover: grid })
+})
+
+test('手动更新只针对原设备，移除本地字体需要确认', async t => {
+  const { page, emit, last, click } = await setup(t)
+  await emit('state', { ...state, fonts: [{ name:'demo.ttf', displayName:'示例字体', size: 3145728 }] })
+  await click('manager')
+  await click('jobs:1')
+  await click('source:3')
+  await click('renew:3')
+  assert.deepEqual(await last('renew'), { op: 'renew', key:'k2' })
+  await emit('result', { op:'renew', key:'k2' })
+  await emit('back')
+  await click('fonts')
+  await click('font:0')
+  assert.equal(await last('removeFont'), undefined)
+  await click('removeFont:0')
+  assert.deepEqual(await last('removeFont'), { op:'removeFont', name:'demo.ttf' })
+})
+
+test('双入口底栏居中，封面按下不缩放，来源状态在作者行', async t => {
+  const { page, click } = await setup(t, 400)
+  await page.waitForTimeout(320)
+  const dock = await page.locator('.nav-wrap').boundingBox()
+  assert.equal(dock.width, 208)
+  assert.equal(dock.x, 96)
+  assert.equal(await page.locator('.bookFace > :not(.cover, .finished-mark)').count(), 0)
+  assert.equal(await page.locator('.bookFace .finished-mark').count(), 1)
+  const ribbon = page.locator('.book[data-book="5"] .finished-mark > span')
+  assert.equal(await ribbon.innerText(), '已读完')
+  const angle = await ribbon.evaluate(el => {
+    const m = new DOMMatrix(getComputedStyle(el).transform)
+    return Math.atan2(m.b, m.a) * 180 / Math.PI
+  })
+  assert.ok(Math.abs(angle - 45) < 0.1)
+  assert.doesNotMatch((await page.locator('.book .meta').allTextContents()).join(''), /未读|已读完|100%/)
+  assert.deepEqual(await page.locator('.book .readingPct').allTextContents(), ['33%', '26%', '17%'])
+  assert.equal(await page.locator('.book .author').count(), 8)
+  assert.equal(await page.locator('.book .meta .dirty').count(), 1)
+  assert.ok(await page.locator('.book .meta .availability').count() > 0)
+  const tile = page.locator('.book .cover').first()
+  const bounds = await tile.boundingBox()
+  assert.ok(Math.abs(bounds.width * 1.5 - bounds.height) < 1)
+  const hero = page.locator('.hero')
+  const start = await hero.boundingBox()
+  await page.mouse.move(start.x + 34, start.y + 36)
+  await page.mouse.down()
+  await page.waitForTimeout(175)
+  assert.deepEqual(await hero.boundingBox(), start)
+  await page.mouse.move(2, 2)
+  await page.mouse.up()
+  await click('settings')
+  assert.deepEqual(await page.locator('.panel .opt').evaluateAll(nodes => nodes.map(n => n.dataset.act)),
+    ['start', 'pending', 'refresh'])
+  await click('close')
+  await click('pick')
+  assert.ok(await page.locator('.bookFace .checkcircle').count() > 0)
+  assert.equal(await page.locator('.bookFace .finished-mark').count(), 0)
+})

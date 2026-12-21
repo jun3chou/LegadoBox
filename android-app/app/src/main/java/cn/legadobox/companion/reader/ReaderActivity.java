@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -99,6 +100,7 @@ public final class ReaderActivity extends Activity {
     private ReaderSyncManager syncManager;
     private ExecutorService bgExecutor;
     private ExecutorService netExecutor;
+    private java.util.concurrent.Future<?> activeSearch;
     private volatile ReaderAiClient.ActiveStream activeAiStream;
 
     private String deviceId;
@@ -114,6 +116,7 @@ public final class ReaderActivity extends Activity {
     private boolean hudVisible = false;
     private volatile float currentBrightness = -1f;
     private FrameLayout rootLayout;
+    private BookCoverTransition coverTransition;
     private volatile boolean webPageReady = false;
     private int insetTopPx = 0;
     private int insetBottomPx = 0;
@@ -143,7 +146,7 @@ public final class ReaderActivity extends Activity {
         launchedOnline = intent != null && intent.getBooleanExtra(EXTRA_ONLINE, !deviceIp.isEmpty());
         lastAutoSyncMs = SystemClock.uptimeMillis();
 
-        libraryStore = new LocalLibraryStore(getApplicationContext());
+        libraryStore = LocalLibraryStore.shared(getApplicationContext());
         deviceStore = new DeviceStore(getApplicationContext());
         bgExecutor = Executors.newSingleThreadExecutor();
         netExecutor = Executors.newCachedThreadPool();
@@ -172,6 +175,7 @@ public final class ReaderActivity extends Activity {
         try {
             final FrameLayout root = new FrameLayout(this);
             rootLayout = root;
+            if (savedInstanceState == null) coverTransition = BookCoverTransition.take(this, intent);
             root.setOnApplyWindowInsetsListener((v, insets) -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     Insets bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -249,13 +253,19 @@ public final class ReaderActivity extends Activity {
                 public void onPageFinished(WebView view, String url) {
                     webPageReady = true;
                     pushSafeAreaInsetsToWeb();
+                    if (coverTransition != null) {
+                        view.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                            @Override public void onComplete(long id) {
+                                if (!isDestroyed() && !isFinishing()) coverTransition.showReader();
+                            }
+                        });
+                    }
                 }
             });
 
             root.addView(webView, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             curlOverlay = new PageCurlOverlayView(this);
-            curlOverlay.setVisibility(View.GONE);
             curlOverlay.setCallback((seq, committed) -> {
                 if (committed && curlOverlay != null) {
                     curlOverlay.hideNow(seq);
@@ -269,7 +279,12 @@ public final class ReaderActivity extends Activity {
             webView.setCurlOverlay(curlOverlay);
             root.addView(curlOverlay, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-            setContentView(root);
+            if (coverTransition == null) setContentView(root);
+            else {
+                coverTransition.setBackgroundColor(Color.BLACK);
+                coverTransition.addView(root);
+                setContentView(coverTransition);
+            }
             applyThemeFlags(currentSettings);
             root.post(() -> {
                 if (!isFinishing() && !isDestroyed()) {
@@ -392,12 +407,20 @@ public final class ReaderActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void finish() {
+        if (coverTransition != null && !isFinishing() && !isDestroyed()) {
+            coverTransition.close(this::finishReader);
+        } else finishReader();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void finishReader() {
         Intent res = new Intent();
         res.putExtra(EXTRA_RESULT_BOOK_ID, bookId != null ? bookId : "");
         res.putExtra(EXTRA_SKIP_EXIT_SYNC, skipExitSync);
         setResult(RESULT_OK, res);
         super.finish();
-        overridePendingTransition(R.anim.remote_parent_in, R.anim.remote_exit);
+        if (coverTransition != null) overridePendingTransition(0, 0);
+        else overridePendingTransition(R.anim.remote_parent_in, R.anim.remote_exit);
     }
 
     @Override
@@ -501,8 +524,12 @@ public final class ReaderActivity extends Activity {
                 getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             }
             String effTheme = resolveEffectiveTheme(settings);
-            boolean dark = "dark".equals(effTheme);
-            int bg = Color.parseColor(dark ? "#0C0E12" : ("sepia".equals(effTheme) ? "#F4ECE0" : ("green".equals(effTheme) ? "#E4EFE6" : "#FAF9F6")));
+            boolean dark = PageCurlOverlayView.isNight(effTheme);
+            int bg = PageCurlOverlayView.pageColor(effTheme);
+            if (curlOverlay != null) {
+                curlOverlay.setTurnSpeed(settings.turnSpeed);
+                if (!"curl".equals(settings.pageMode)) curlOverlay.releaseBitmapsIfIdle();
+            }
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -687,6 +714,9 @@ public final class ReaderActivity extends Activity {
                 if (fresh != null) {
                     bookMeta = fresh;
                     out.put("progress", fresh.localProgress.toJson());
+                    out.put("remoteProgress", fresh.remoteProgress.toJson());
+                    out.put("hasUnsynced", fresh.progressDirty || fresh.annotationsDirty
+                            || libraryStore.hasDirtyReadingTime(deviceId, bookId));
                     long[] rtInfo = resolveBookReadingTimeDisplay(fresh);
                     out.put("bookReadingSec", rtInfo[0]);
                     out.put("readingSecIsTotal", rtInfo[1] == 1L);
@@ -777,6 +807,7 @@ public final class ReaderActivity extends Activity {
                 }
                 res.put("annotations", annArr);
                 res.put("settings", currentSettings.toJson());
+                res.put("deviceId", deviceId);
                 res.put("systemDark", isSystemDark());
 
                 JSONArray fontArr = new JSONArray();
@@ -824,12 +855,19 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void saveProgress(String chapter, int chapterIndex, long offset, String context, boolean finished) {
+        public boolean saveProgress(String chapter, int chapterIndex, long offset, String context, boolean finished) {
+            return savePosition(chapter, chapterIndex, offset, context, finished, false);
+        }
+
+        @JavascriptInterface
+        public boolean savePosition(String chapter, int chapterIndex, long offset, String context, boolean finished, boolean localOnly) {
             try {
                 long now = System.currentTimeMillis() / 1000L;
-                ReadingProgress p = new ReadingProgress(chapter, chapterIndex, offset, context, finished, now);
+                ReadingProgress p = new ReadingProgress(chapter, chapterIndex, offset, context, finished, now, localOnly);
                 libraryStore.saveLocalProgress(deviceId, bookId, p);
-            } catch (Throwable ignored) {
+                return true;
+            } catch (RuntimeException e) {
+                return false;
             }
         }
 
@@ -842,7 +880,7 @@ public final class ReaderActivity extends Activity {
                 List<ReaderAnnotation> all = libraryStore.upsertAnnotation(deviceId, bookId, ann);
                 return toActiveAnnJsonArray(all);
             } catch (Throwable ignored) {
-                return "[]";
+                return "null";
             }
         }
 
@@ -852,7 +890,7 @@ public final class ReaderActivity extends Activity {
                 List<ReaderAnnotation> all = libraryStore.deleteAnnotation(deviceId, bookId, id);
                 return toActiveAnnJsonArray(all);
             } catch (Throwable ignored) {
-                return "[]";
+                return "null";
             }
         }
 
@@ -1020,15 +1058,20 @@ public final class ReaderActivity extends Activity {
                 final float startXRatio, final float startYRatio,
                 final float curXRatio, final float curYRatio,
                 final boolean interactive, final String theme,
-                final float contentTopRatio, final float contentBottomRatio) {
+                final float contentTopRatio, final float contentBottomRatio,
+                final String fromKey, final String toKey) {
             runOnUiThread(() -> {
                 if (curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
+                    if (interactive && webView.touchCancelled) {
+                        webView.evaluateJavascript("window.__rbOnCurlFinish(" + seq + ",false)", null);
+                        return;
+                    }
                     curlOverlay.beginCurl(
                             seq, dir, webView,
                             startXRatio, startYRatio, curXRatio, curYRatio,
                             interactive, theme,
                             webView.isTouchDown(), webView.getLastTouchX(), webView.getLastTouchY(), webView.getLastVelocityX(),
-                            contentTopRatio, contentBottomRatio);
+                            contentTopRatio, contentBottomRatio, fromKey, toKey);
                     webView.evaluateJavascript(
                             "window.__rbOnCurlCurCaptured && window.__rbOnCurlCurCaptured(" + seq + ");",
                             null);
@@ -1037,42 +1080,26 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void onNativeCurlTargetReady(final int seq) {
+        public void speedUpNativeCurl(final int seq) {
             runOnUiThread(() -> {
-                final ReaderWebView wv = webView;
-                final PageCurlOverlayView overlay = curlOverlay;
-                if (overlay == null || wv == null || isFinishing() || isDestroyed()) return;
-                // Wait for Chromium to actually commit the new page frame before capturing nextBitmap.
-                wv.invalidate();
-                final AtomicBoolean fired = new AtomicBoolean(false);
-                final Runnable fallback = () -> {
-                    if (fired.compareAndSet(false, true) && curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
-                        curlOverlay.onTargetReady(seq, webView);
-                    }
-                };
-                wv.postDelayed(fallback, 180L);
-                try {
-                    wv.postVisualStateCallback(seq, new WebView.VisualStateCallback() {
-                        @Override
-                        public void onComplete(long requestId) {
-                            wv.removeCallbacks(fallback);
-                            if (fired.compareAndSet(false, true) && curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
-                                curlOverlay.onTargetReady(seq, webView);
-                            }
-                        }
-                    });
-                } catch (Throwable ignored) {
-                    wv.removeCallbacks(fallback);
-                    fallback.run();
-                }
+                if (curlOverlay != null) curlOverlay.speedUp(seq);
             });
         }
 
         @JavascriptInterface
+        public void onNativeCurlTargetReady(final int seq) {
+            waitForCurlPage(seq, false);
+        }
+
+        @JavascriptInterface
         public void hideNativeCurl(final int seq) {
+            waitForCurlPage(seq, true);
+        }
+
+        private void waitForCurlPage(int seq, boolean restoring) {
             runOnUiThread(() -> {
-                if (curlOverlay != null) {
-                    curlOverlay.hideNow(seq);
+                if (curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
+                    curlOverlay.awaitPageDraw(seq, webView, restoring);
                 }
             });
         }
@@ -1094,11 +1121,13 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void searchBook(final String query) {
-            if (bgExecutor == null || bgExecutor.isShutdown()) return;
+        public synchronized void searchBook(final String query) {
+            if (netExecutor == null || netExecutor.isShutdown()) return;
+            if (activeSearch != null) activeSearch.cancel(true);
             final String q = query != null ? query.trim() : "";
+            if (q.isEmpty()) return;
             try {
-                bgExecutor.submit(() -> {
+                activeSearch = netExecutor.submit(() -> {
                     JSONArray arr = new JSONArray();
                     if (!q.isEmpty()) {
                         List<LocalBookEngine.SearchMatch> hits = LocalBookEngine.searchBook(bookMeta, bookFile, q, 60);
@@ -1115,6 +1144,7 @@ public final class ReaderActivity extends Activity {
                             }
                         }
                     }
+                    if (Thread.currentThread().isInterrupted()) return;
                     final String js = "window.onBoxReaderSearchResults && window.onBoxReaderSearchResults("
                             + JSONObject.quote(q) + "," + arr.toString() + ");";
                     runOnUiThread(() -> {
@@ -1358,6 +1388,7 @@ public final class ReaderActivity extends Activity {
     private static final class ReaderWebView extends WebView {
         private volatile boolean editableInputFocused = false;
         private volatile boolean touchDown = false;
+        private boolean touchCancelled;
         private volatile boolean selectionActive = false;
         private volatile float lastTouchX = Float.NaN;
         private volatile float lastTouchY = Float.NaN;
@@ -1368,6 +1399,14 @@ public final class ReaderActivity extends Activity {
 
         ReaderWebView(Context context) {
             super(context);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            // A software snapshot of a hardware WebView is not a window frame.
+            if (curlOverlay != null && (canvas.isHardwareAccelerated() || !isHardwareAccelerated())) {
+                curlOverlay.onPageDrawn();
+            }
         }
 
         void setCurlOverlay(PageCurlOverlayView overlay) {
@@ -1411,6 +1450,8 @@ public final class ReaderActivity extends Activity {
         public boolean dispatchTouchEvent(MotionEvent ev) {
             if (ev != null) {
                 int action = ev.getActionMasked();
+                if (action == MotionEvent.ACTION_CANCEL) touchCancelled = true;
+                if (action == MotionEvent.ACTION_DOWN) touchCancelled = false;
                 lastTouchX = ev.getX();
                 lastTouchY = ev.getY();
                 if (action == MotionEvent.ACTION_DOWN) {
@@ -1422,11 +1463,6 @@ public final class ReaderActivity extends Activity {
                         touchVelTracker.clear();
                     }
                     touchVelTracker.addMovement(ev);
-                    // Rapid tap during an auto-turn finishes the previous page immediately so no tap is dropped.
-                    PageCurlOverlayView c = this.curlOverlay;
-                    if (c != null && c.isAnimating()) {
-                        c.forceCompleteAnimation();
-                    }
                 } else if (touchVelTracker != null) {
                     touchVelTracker.addMovement(ev);
                     if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -1454,7 +1490,7 @@ public final class ReaderActivity extends Activity {
                         touchDown = false;
                         cancelledWebViewForCurl = false;
                     }
-                    curl.onExternalTouchEvent(ev);
+                    curl.onExternalTouchEvent(ev, lastVelocityX);
                     return true;
                 }
                 if (curl.isHoldOriginal()) {

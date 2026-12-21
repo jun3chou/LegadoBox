@@ -6,7 +6,6 @@
     : { books: {}, stats: {}, fonts: [] };
   let localLib = (localLibData.books && typeof localLibData.books === 'object') ? localLibData.books : {};
   let localStats = (localLibData.stats && typeof localLibData.stats === 'object') ? localLibData.stats : {};
-  let localFonts = Array.isArray(localLibData.fonts) ? localLibData.fonts : [];
 
   const byId = (id) => document.getElementById(id);
   const snap = readUiSnapshot();
@@ -82,7 +81,7 @@
     .brand-title {overflow:hidden;text-overflow:ellipsis}
     #topScreenshotBtn,#topDeviceCtrlBtn,#heroLegadoOpenBtn,#openReportBtn,#recentEmptyRow,
     #shelfMoreWrap,#shelfUploadBtn,#bookcaseOpenBtn,#runningAlert,#inboxAlert,#legadoMissingBanner,
-    #shelfModeSeg button+button,#shelfModeSeg .seg-ind,#view3>.stack>:not(#deviceCard):not(.offline-note):not(.offline-cache-card),
+    #shelfModeSeg button+button,#shelfModeSeg .seg-ind,#view3>.stack>:not(#deviceCard):not(.offline-note),
     #view2>.stack,#metricWifiCard,#connBtn svg,#metricBatCard .metric-badge {display:none!important}
     #shelfModeSeg {display:block;background:none;border:none;text-align:left}
     #shelfModeSeg button {pointer-events:none;padding:0;font-weight:600}
@@ -92,24 +91,8 @@
     .offline-note {font-size:13px;line-height:1.6;color:var(--muted);padding:12px 14px}
     #view2 .offline-note {margin-top:2px}
     #view3 #deviceCard {overflow-y:auto}
+    .book-author .dirty {flex:0 0 6px;height:6px;border-radius:50%;background:#d97706}
     .offline-title {font-size:15px;font-weight:650;color:var(--ink)}
-    .book-card.is-offline-locked {opacity:.58;pointer-events:none}
-    .book-card.is-offline-readable {cursor:pointer}
-    .book-pill.is-offline-local {background:rgba(22,163,74,.88);color:#fff}
-    .book-pill.is-offline-dirty {background:rgba(217,119,6,.92);color:#fff}
-    .offline-cache-card {padding:12px 14px;display:flex;flex-direction:column;gap:8px}
-    .offline-cache-head {display:flex;align-items:baseline;justify-content:space-between;gap:10px}
-    .offline-cache-head .offline-title {font-size:15px;font-weight:650;color:var(--ink)}
-    .offline-cache-sum {font-size:12px;color:var(--muted);white-space:nowrap}
-    .offline-cache-list {display:flex;flex-direction:column}
-    .offline-cache-row {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-top:1px solid var(--border)}
-    .offline-cache-row:first-child {border-top:0;padding-top:2px}
-    .offline-cache-info {min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
-    .offline-cache-name {font-size:13.5px;font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .offline-cache-meta {font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-    .offline-cache-subhead {font-size:11.5px;font-weight:600;color:var(--muted);padding-top:6px;border-top:1px solid var(--border)}
-    .offline-cache-empty {font-size:12.5px;color:var(--muted);padding:6px 0}
-    .offline-cache-tag {color:#d97706;font-weight:600}
   `;
   document.head.append(style);
 
@@ -285,22 +268,8 @@
     const lr = recentId ? localLib[recentId] : null;
     if (!cached?.status?.recentBook && !lr) byId('recentAuthor').textContent = '上次在读';
 
-    const phoneBtn = byId('heroPhoneReadBtn');
     const cardBtn = byId('recentBookCard');
     const hasShelfMatch = !!(recentId && (lr || cached?.shelf?.items?.some(b => b.id === recentId)));
-    if (lr) {
-      if (phoneBtn) {
-        phoneBtn.hidden = false;
-        phoneBtn.onclick = (ev) => {
-          ev.stopPropagation();
-          location.href = 'box://read?id=' + encodeURIComponent(recentId);
-        };
-      }
-    } else if (phoneBtn) {
-      phoneBtn.hidden = true;
-      phoneBtn.onclick = null;
-    }
-
     byId('readingHubCard').inert = !(lr || hasShelfMatch);
     if (hasShelfMatch) {
       cardBtn.disabled = false;
@@ -321,40 +290,19 @@
   function applyOfflineShelfBindings() {
     const grid = byId('shelfGrid');
     if (!grid) return;
-    const hasAnyCached = Object.keys(localLib).length > 0;
-    if (!hasAnyCached) {
-      grid.inert = true;
-      return;
-    }
-    grid.inert = false;
+    grid.inert = true;
     grid.querySelectorAll('[data-book-id]').forEach(el => {
       const bid = el.getAttribute('data-book-id');
-      el.classList.remove('is-offline-readable', 'is-offline-locked');
-      el.querySelectorAll('.book-pill.is-offline-local, .book-pill.is-offline-dirty').forEach(p => p.remove());
-      const lr = bid ? localLib[bid] : null;
-      if (lr) {
-        el.classList.add('is-offline-readable');
-        const cover = el.querySelector('.book-cover');
-        if (cover) {
-          let pills = cover.querySelector('.book-cover-pills');
-          if (!pills) {
-            pills = document.createElement('div');
-            pills.className = 'book-cover-pills';
-            cover.append(pills);
-          }
-          const badge = document.createElement('span');
-          badge.className = lr.dirty ? 'book-pill is-offline-dirty' : 'book-pill is-offline-local';
-          badge.textContent = lr.dirty ? '待同步' : '本地';
-          pills.prepend(badge);
-        }
-        el.onclick = (ev) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          location.href = 'box://read?id=' + encodeURIComponent(bid);
-        };
-      } else {
-        el.classList.add('is-offline-locked');
-        el.onclick = null;
+      el.onclick = null;
+      const meta = el.querySelector('.book-author');
+      if (!meta) return;
+      meta.querySelector('.dirty')?.remove();
+      if (bid && localLib[bid]?.dirty) {
+        const dot = document.createElement('i');
+        dot.className = 'dirty';
+        dot.setAttribute('role', 'img');
+        dot.setAttribute('aria-label', '待同步');
+        meta.append(dot);
       }
     });
   }
@@ -451,126 +399,9 @@
         shelfNoteEl.prepend(title);
       }
       title.textContent = '书架 · ' + device.shelfCount + ' 本';
-      setNoteText(shelfNoteEl, '连接 Kindle 后可同步书架或缓存书籍到手机离线阅读。');
+      setNoteText(shelfNoteEl, '连接 Kindle 后可同步书架。');
     }
   }
-
-  const cacheCard = document.createElement('div');
-  cacheCard.className = 'card offline-cache-card';
-  cacheCard.id = 'offlineCacheCard';
-  byId('view3').firstElementChild.append(cacheCard);
-
-  function renderOfflineCacheCard() {
-    cacheCard.replaceChildren();
-    const entries = Object.values(localLib).sort((a, b) => Number(b.lastOpenedAt || b.cachedAt || 0) - Number(a.lastOpenedAt || a.cachedAt || 0));
-    const head = document.createElement('div');
-    head.className = 'offline-cache-head';
-    const title = document.createElement('div');
-    title.className = 'offline-title';
-    title.textContent = '手机离线缓存';
-    const sum = document.createElement('span');
-    sum.className = 'offline-cache-sum';
-    const totalBytes = Number(localStats.totalBytes || (
-      entries.reduce((acc, it) => acc + Number(it.localBytes || 0), 0)
-      + localFonts.reduce((acc, f) => acc + Number(f.size || 0), 0)
-    ));
-    sum.textContent = (entries.length || localFonts.length)
-      ? `${entries.length} 本${localFonts.length ? ` · ${localFonts.length} 字体` : ''} · ${fmtLocalBytes(totalBytes)}`
-      : '暂无缓存';
-    head.append(title, sum);
-    cacheCard.append(head);
-
-    if (!entries.length && !localFonts.length) {
-      const empty = document.createElement('div');
-      empty.className = 'offline-cache-empty';
-      empty.textContent = '连接 Kindle 后可将书籍缓存到手机，离线随时阅读。';
-      cacheCard.append(empty);
-      return;
-    }
-
-    const list = document.createElement('div');
-    list.className = 'offline-cache-list';
-    entries.forEach(item => {
-      const row = document.createElement('div');
-      row.className = 'offline-cache-row';
-      const info = document.createElement('div');
-      info.className = 'offline-cache-info';
-      const name = document.createElement('div');
-      name.className = 'offline-cache-name';
-      name.textContent = item.name || item.bookId;
-      const meta = document.createElement('div');
-      meta.className = 'offline-cache-meta';
-      const parts = [];
-      if (item.format) parts.push(String(item.format).toUpperCase());
-      if (item.localBytes > 0) parts.push(fmtLocalBytes(item.localBytes));
-      parts.push(item.finished ? '已读完' : `进度 ${Math.min(100, Math.max(0, Number(item.progressPct || 0)))}%`);
-      meta.textContent = parts.join(' · ');
-      if (item.dirty) {
-        const sep = document.createTextNode(' · ');
-        const tag = document.createElement('span');
-        tag.className = 'offline-cache-tag';
-        tag.textContent = '待同步';
-        meta.append(sep, tag);
-      }
-      info.append(name, meta);
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-soft btn-xs';
-      btn.textContent = '移除';
-      btn.onclick = () => {
-        if (item.dirty && !confirm('这本书有尚未同步到 Kindle 的进度或笔记，移除后将丢失。确定移除吗？')) {
-          return;
-        }
-        location.href = 'box://delete-cache?id=' + encodeURIComponent(item.bookId);
-      };
-      row.append(info, btn);
-      list.append(row);
-    });
-
-    if (localFonts.length) {
-      const sub = document.createElement('div');
-      sub.className = 'offline-cache-subhead';
-      sub.textContent = '已缓存字体';
-      list.append(sub);
-      localFonts.forEach(f => {
-        const row = document.createElement('div');
-        row.className = 'offline-cache-row';
-        const info = document.createElement('div');
-        info.className = 'offline-cache-info';
-        const name = document.createElement('div');
-        name.className = 'offline-cache-name';
-        name.textContent = f.displayName || f.name;
-        const meta = document.createElement('div');
-        meta.className = 'offline-cache-meta';
-        meta.textContent = fmtLocalBytes(f.size || 0);
-        info.append(name, meta);
-
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn btn-soft btn-xs';
-        btn.textContent = '移除';
-        btn.onclick = () => {
-          location.href = 'box://delete-font?name=' + encodeURIComponent(f.name);
-        };
-        row.append(info, btn);
-        list.append(row);
-      });
-    }
-    cacheCard.append(list);
-  }
-
-  window.__refreshOfflineLibrary = (nextLib) => {
-    if (nextLib && typeof nextLib === 'object') {
-      localLibData = nextLib;
-      localLib = (nextLib.books && typeof nextLib.books === 'object') ? nextLib.books : {};
-      localStats = (nextLib.stats && typeof nextLib.stats === 'object') ? nextLib.stats : {};
-      localFonts = Array.isArray(nextLib.fonts) ? nextLib.fonts : [];
-    }
-    applyOfflineRecentState();
-    renderOfflineShelf();
-    renderOfflineCacheCard();
-  };
 
   const conn = byId('connBtn');
   conn.title = '返回设备列表';
@@ -579,7 +410,6 @@
 
   applyOfflineRecentState();
   renderOfflineShelf();
-  renderOfflineCacheCard();
 
   note(byId('view2'), '找书、链接加书和书源管理需要连接 Kindle。', '找书');
   function note(parent, text, title) {

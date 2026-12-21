@@ -13,15 +13,18 @@
     annotations: [],
     fonts: [],
     settings: {
-      theme: 'light',
+      theme: 'sepia',
       fontSize: 19,
-      lineHeight: 1.82,
-      marginH: 22,
-      fontFamily: 'system-sans',
+      lineHeight: 1.85,
+      marginH: 25,
+      fontFamily: 'system-serif',
       pageMode: 'paged',
       volumeTurn: true,
       keepScreenOn: true,
       firstLineIndent: true,
+      paragraphSpacing: true,
+      activeType: -1,
+      customTypes: [null, null],
       paperStyle: 'pure',
       tapLeftNext: false,
       followSystemDark: false,
@@ -29,7 +32,16 @@
       showTopStatus: true,
       showClock: true,
       showProgress: true,
-      fontWeight: 400
+      fontWeight: 400,
+      chapterStyle: 'landscape',
+      showLine: false,
+      turnSpeed: 'normal',
+      motion: true,
+      pullBookmark: true,
+      pinchFont: true,
+      swipeProgress: true,
+      twoTapNight: true,
+      haptic: true
     },
     syncStatus: 'offline',
     lastSyncError: '',
@@ -53,7 +65,6 @@
     textMap: [],
     hudOpen: false,
     hudPanelOpen: null,
-    activePanel: 'progress',
     drawerTab: 'toc',
     pendingSel: null,
     draftNoteTarget: null,
@@ -71,22 +82,44 @@
     })()
   };
 
+  let scrollFrame = 0;
   let saveTimer = null;
   let toastTimer = null;
   let brightTimer = null;
   let selCheckTimer = null;
   let flashTimer = null;
+  const defaultSettings = { ...state.settings };
+  const typeKeys = ['fontSize', 'marginH', 'fontWeight', 'fontFamily', 'lineHeight', 'firstLineIndent', 'paragraphSpacing'];
+  function typographyOf(source) {
+    const values = {};
+    for (const key of typeKeys) {
+      const value = source[key];
+      values[key] = typeof value === typeof defaultSettings[key] ? value : defaultSettings[key];
+    }
+    return values;
+  }
+  const presets = [[17, 1.6, 20], [19, 1.85, 25], [21, 2, 30]];
+  const footerPresets = { mini: [false, false, true], classic: [true, true, true], hidden: [false, false, false] };
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const animateTurns = () => state.settings.pageMode !== 'instant' && !reducedMotion.matches;
+  const isNight = theme => theme === 'dark' || theme === 'dusk';
+  let bookmarkKey;
+  const bookmarks = new Set();
   let syncAnchorTimer = null;
   let pendingSyncFlash = false;
   let chapAnimSeq = 0;
   let initialRestoreAnchor = null;
   let ignoreScrollUntilMs = 0;
   let lastHapticMs = 0;
+  let curlLayout = 0;
   let nativeCurlSeq = 0;
   let nativeCurlActive = false;
   let nativeCurlOrigin = null;
   let nativeCurlTarget = null;
   let nativeCurlWatchdog = null;
+  // Bound the tail of a burst so tapping cannot leave seconds of automatic turns.
+  const queuedCurlTaps = [];
+  const maxQueuedCurlTaps = 3;
   let searchTimer = null;
   let preloadTimer = null;
   let lookupReqSeq = 0;
@@ -117,6 +150,7 @@
     if (mins < 60) return `${mins} 分钟`;
     const hrs = Math.floor(mins / 60);
     const rem = mins % 60;
+    if (hrs >= 10 || (hrs > 0 && window.innerWidth < 380)) return hrs + '时' + (rem ? rem + '分' : '');
     return rem > 0 ? `${hrs} 小时 ${rem} 分` : `${hrs} 小时`;
   }
 
@@ -157,6 +191,7 @@
   }
 
   function triggerHapticTick() {
+    if (!state.settings.haptic) return;
     const now = Date.now();
     if (now - lastHapticMs < 32) return;
     lastHapticMs = now;
@@ -169,8 +204,14 @@
   function openSheet(id) {
     const el = $(id);
     if (!el) return;
+    if (id === 'moreSheet') {
+      $('readerApp').classList.add('settings-open');
+      $('bottomHud').inert = true;
+      showOptionsPage(false, false);
+    }
     el.classList.add('is-open');
     el.setAttribute('aria-hidden', 'false');
+    if (id === 'moreSheet' || id === 'drawerSheet') syncTopMenu();
   }
 
   let lastEditableFocused = false;
@@ -210,17 +251,22 @@
       try { document.activeElement.blur(); } catch (_) {}
       syncEditableFocus(false);
     }
+    // Leave the current page in place until the whole sheet is offscreen.
+    if (id === 'moreSheet') {
+      $('readerApp').classList.remove('settings-open', 'motion-open');
+      $('bottomHud').inert = !state.hudOpen;
+    }
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     if (id === 'noteModal') {
       state.editingAnnId = null;
       state.draftNoteTarget = null;
     }
-    if (id === 'drawerSheet' && state.hudOpen && !state.hudPanelOpen) {
-      $('topBar').classList.remove('is-faded');
-    }
+    if (id === 'moreSheet' || id === 'drawerSheet') syncTopMenu();
     if (id === 'drawerSheet') {
-      syncSystemBars();
+      clearTimeout(searchTimer);
+      if (state.searchLoading && bridge && bridge.searchBook) bridge.searchBook('');
+      state.searchLoading = false;
     }
     if (id === 'aiSheet' && aiStreaming) {
       aiStreaming = false;
@@ -239,6 +285,7 @@
   function showToast(msg, type) {
     const el = $('toast');
     if (!el || !msg) return;
+    if (state.hudOpen) syncHudHeightVar();
     el.textContent = msg;
     el.classList.remove('is-ok', 'is-warn', 'is-err');
     if (type === 'ok' || type === 'warn' || type === 'err') {
@@ -270,21 +317,25 @@
     const batWrap = $('sysBatWrap');
     const batFill = $('sysBatFill');
     if (wifiEl) {
+      wifiEl.toggleAttribute('hidden', typeof ds.wifi !== 'boolean');
       wifiEl.classList.toggle('is-off', !ds.wifi);
+      wifiEl.setAttribute('aria-label', ds.wifi ? 'Wi-Fi 已连接' : 'Wi-Fi 未连接');
     }
-    const pct = typeof ds.batteryPct === 'number' ? ds.batteryPct : -1;
+    const pct = Number.isFinite(ds.batteryPct) ? Math.min(100, ds.batteryPct) : -1;
     if (pct >= 0 && batWrap && batFill) {
       const charging = !!ds.charging;
       const low = !charging && pct <= 15;
       const powerSave = !charging && !low && !!ds.powerSave;
-      batWrap.hidden = false;
-      batFill.style.width = `${Math.max(8, Math.min(100, pct))}%`;
+      batWrap.removeAttribute('hidden');
+      // The inset bar spans 15.5 SVG units. Keep a sliver visible down to 1%.
+      batFill.setAttribute('width', String(pct === 0 ? 0 : Math.max(1.2, 15.5 * pct / 100)));
       batWrap.classList.toggle('is-charging', charging);
       batWrap.classList.toggle('is-low', low);
       batWrap.classList.toggle('is-powersave', powerSave);
-      batWrap.setAttribute('aria-label', charging ? `充电中 ${pct}%` : (powerSave ? `省电模式 ${pct}%` : `电量 ${pct}%`));
+      const label = charging ? '充电中' : low ? '低电量' : powerSave ? '省电模式' : '电量';
+      batWrap.setAttribute('aria-label', label + ' ' + pct + '%');
     } else if (batWrap) {
-      batWrap.hidden = true;
+      batWrap.setAttribute('hidden', '');
     }
   }
 
@@ -336,107 +387,101 @@
     return String(id).replace(/\.(ttf|otf|woff2?)$/i, '');
   }
 
-  function setCapsuleVisual(trackId, fillId, thumbId, ratio, thumbText) {
+  function setSliderVisual(trackId, fillId, thumbId, ratio, thumbText) {
     const r = Math.max(0, Math.min(1, ratio));
     const track = $(trackId);
     const fill = $(fillId);
     const thumb = $(thumbId);
     if (!track || !fill || !thumb) return;
-    const tw = track.clientWidth || 240;
-    const thumbW = thumb.offsetWidth || 34;
-    const pad = 4;
-    const travel = Math.max(0, tw - thumbW - pad * 2);
-    const x = pad + r * travel;
-    thumb.style.left = `${x}px`;
-    const fillW = tw > 0 ? ((x + thumbW + pad) / tw) * 100 : 0;
-    fill.style.width = `${Math.max(14, Math.min(100, fillW))}%`;
-    if (thumbText !== undefined && thumbText !== null) {
-      thumb.textContent = String(thumbText);
-    }
-    const leftLabel = track.querySelector('.rb-cap-end-btn.is-left, .rb-cap-inner-ic');
-    if (leftLabel) {
-      const leftEdge = leftLabel.offsetWidth > 0 ? (leftLabel.offsetLeft + leftLabel.offsetWidth - 4) : 34;
-      leftLabel.classList.toggle('is-obscured', x < Math.max(34, leftEdge));
-    }
-    const rightLabel = track.querySelector('.rb-cap-end-btn.is-right, .rb-cap-end-val');
-    if (rightLabel) {
-      const rightEdge = rightLabel.offsetWidth > 0 ? (rightLabel.offsetLeft + 4) : (tw - 34);
-      rightLabel.classList.toggle('is-obscured', x + thumbW > Math.min(tw - 34, rightEdge));
-    }
+    const position = 'calc(' + (r * 100) + '% + ' + (9 - r * 18) + 'px)';
+    thumb.style.left = position;
+    fill.style.width = position;
+    if (trackId === 'chapTrack') return;
+    const value = trackId === 'brightTrack' ? Math.round(state.brightness * 100) : thumbText;
+    const label = String(value) + (trackId === 'brightTrack' ? '%' : '');
+    track.setAttribute('aria-valuenow', String(value));
+    thumb.dataset.value = label;
+    $(trackId.replace('Track', 'Pct')).textContent = label;
   }
 
-  function bindCapsuleSlider(trackId, opts) {
+  function bindSlider(trackId, opts) {
     const track = $(trackId);
     if (!track) return;
-    const thumb = track.querySelector('.rb-cap-thumb');
-    let active = false;
-    let moved = false;
-    let startX = 0;
-
-    function ratioFromClientX(clientX) {
-      const rect = track.getBoundingClientRect();
-      const pad = opts.pad ?? 18;
-      const usable = Math.max(1, rect.width - pad * 2);
-      return Math.max(0, Math.min(1, (clientX - rect.left - pad) / usable));
+    const prefix = trackId.replace('Track', '');
+    if (opts.onStep) {
+      $(prefix + 'DecBtn').onclick = () => opts.onStep(-1);
+      $(prefix + 'IncBtn').onclick = () => opts.onStep(1);
     }
-
-    function applyAt(clientX, isCommit) {
-      const r = ratioFromClientX(clientX);
-      if (opts.onInput) opts.onInput(r);
-      if (isCommit && opts.onCommit) opts.onCommit(r);
+    let pointer = null;
+    let rect;
+    let frame = 0;
+    function applyAt(e, commit) {
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - 9) / Math.max(1, rect.width - 18)));
+      opts.onInput(ratio);
+      if (commit && opts.onCommit) opts.onCommit(ratio);
     }
-
-    track.addEventListener('pointerdown', (e) => {
+    track.addEventListener('pointerdown', e => {
+      if (pointer !== null || !e.isPrimary) return;
       e.preventDefault();
       touchActivity();
-      active = true;
-      startX = e.clientX;
-      moved = false;
-      if (thumb) {
-        const tr = thumb.getBoundingClientRect();
-        if (tr.width > 0 && e.clientX >= tr.left - 8 && e.clientX <= tr.right + 8) {
-          moved = true;
-        }
-      }
-      try { track.setPointerCapture(e.pointerId); } catch (_) {}
-      if (moved) applyAt(e.clientX, false);
+      pointer = e.pointerId;
+      rect = track.getBoundingClientRect();
+      track.classList.add('is-dragging');
+      track.setPointerCapture(pointer);
+      applyAt(e, false);
     });
-
-    track.addEventListener('pointermove', (e) => {
-      if (!active) return;
-      if (!moved && Math.abs(e.clientX - startX) > 5) {
-        moved = true;
-      }
-      if (moved) applyAt(e.clientX, false);
+    track.addEventListener('pointermove', e => {
+      if (pointer !== e.pointerId) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => applyAt(e, false));
     });
-
     function finish(e) {
-      if (!active) return;
-      active = false;
-      try { track.releasePointerCapture(e.pointerId); } catch (_) {}
-      if (moved) {
-        applyAt(e.clientX, true);
-      } else {
-        const rect = track.getBoundingClientRect();
-        if (opts.onStep && e.clientX - rect.left < 40) {
-          opts.onStep(-1);
-        } else if (opts.onStep && rect.right - e.clientX < 40) {
-          opts.onStep(1);
-        } else {
-          applyAt(e.clientX, true);
-        }
-      }
+      if (pointer !== e.pointerId) return;
+      pointer = null;
+      cancelAnimationFrame(frame);
+      track.classList.remove('is-dragging');
+      if (e.type === 'pointerup') applyAt(e, true);
+      else if (trackId === 'chapTrack') syncSlidersToState();
+      else if (opts.onCommit) opts.onCommit();
     }
-
-    track.addEventListener('pointerup', finish);
-    track.addEventListener('pointercancel', finish);
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(name => track.addEventListener(name, finish));
+    track.addEventListener('keydown', e => {
+      const step = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      if (opts.onStep) opts.onStep(step);
+      else if (trackId === 'chapTrack') $(step < 0 ? 'hudPrevBtn' : 'hudNextBtn').click();
+    });
   }
 
+  function updateSegment(id, index) {
+    const bar = $(id);
+    bar.style.setProperty('--count', bar.children.length);
+    bar.style.setProperty('--active', Math.max(0, index));
+    bar.classList.toggle('is-custom', index < 0);
+    Array.from(bar.children).forEach((btn, n) => {
+      btn.classList.toggle('is-active', n === index);
+      btn.setAttribute('aria-pressed', String(n === index));
+    });
+  }
+
+  let layoutSignature = '';
   function applySettingsToDom() {
     const s = state.settings;
-    if (s.theme && s.theme !== 'dark') state.lastDayTheme = s.theme;
+    // Colors, feedback and button preferences do not change pagination.
+    const signature = [s.pageMode, s.fontSize, s.lineHeight, s.marginH, s.fontWeight, s.fontFamily,
+      s.firstLineIndent, s.paragraphSpacing, s.bionicReading, s.chapterStyle, s.showTopStatus, s.showClock,
+      s.showProgress, s.showLine].join('|');
+    const relayout = layoutSignature !== signature;
+    layoutSignature = signature;
+    const anchor = relayout && state.textMap.length ? initialRestoreAnchor || computeCurrentPosition() : null;
+    if (s.theme && !isNight(s.theme)) state.lastDayTheme = s.theme;
     const effTheme = (s.followSystemDark && state.systemDark) ? 'dark' : (s.theme || 'light');
     document.documentElement.setAttribute('data-theme', effTheme);
+    document.documentElement.classList.toggle('night', isNight(effTheme));
+    document.documentElement.dataset.title = s.chapterStyle;
+    document.documentElement.classList.toggle('no-motion', !s.motion);
+    $('toggleNight').querySelector('span').textContent = isNight(effTheme) ? '日间' : '夜间';
     document.documentElement.setAttribute('data-paper', s.paperStyle || 'pure');
 
     const root = document.documentElement.style;
@@ -454,17 +499,20 @@
     root.setProperty('--rb-font-family', ff);
     const fw = Number(s.fontWeight) || 400;
     root.setProperty('--rb-font-weight', String(fw));
+    // Many CJK faces only ship regular and bold. Add a subtle intermediate
+    // stroke within each weight range without changing text metrics.
+    const extraWeight = fw > 500 ? (fw - 550) * .0016 : (fw - 400) * .0028;
+    root.setProperty('--rb-extra-weight', Math.max(0, extraWeight) + 'px');
+    root.setProperty('--rb-paragraph-gap', s.paragraphSpacing ? '.72em' : '0px');
 
     const app = $('readerApp');
-    const mode = (s.pageMode === 'scroll' || s.pageMode === 'curl') ? s.pageMode : 'paged';
+    const mode = s.pageMode;
     const isScroll = mode === 'scroll';
     app.classList.toggle('is-scroll', isScroll);
     app.classList.toggle('is-paged', !isScroll);
     app.classList.toggle('is-curl', mode === 'curl');
     app.classList.toggle('is-no-indent', !s.firstLineIndent);
     app.classList.toggle('is-bionic', !!s.bionicReading);
-    app.classList.toggle('is-custom-font', isCustomFont(s.fontFamily));
-    app.classList.toggle('is-weight-500', fw === 500);
     app.classList.toggle('is-weight-700', fw >= 700);
     const showTop = s.showTopStatus !== false;
     const showClock = s.showClock !== false;
@@ -472,23 +520,24 @@
     app.classList.toggle('is-hide-top-status', !showTop);
     app.classList.toggle('is-hide-clock', !showClock);
     app.classList.toggle('is-hide-progress', !showProgress);
-    app.classList.toggle('is-hide-bottom-bar', !showClock && !showProgress);
+    app.classList.toggle('is-hide-bottom-bar', !showClock && !showProgress && !s.showLine);
+    $('readingLine').hidden = !s.showLine;
     $('scrollNav').hidden = !isScroll;
+    $('tapLeftNextSwitch').closest('.rb-setting-row').hidden = isScroll;
+    if (relayout && !isScroll) $('viewport').scrollTop = 0;
 
-    const bioBtn = $('bionicBtn');
-    if (bioBtn) {
-      bioBtn.classList.toggle('is-active', !!s.bionicReading);
-      bioBtn.setAttribute('aria-pressed', String(!!s.bionicReading));
-    }
-    const bioSw = $('bionicSwitch');
-    if (bioSw) bioSw.setAttribute('aria-checked', String(!!s.bionicReading));
-
-    document.querySelectorAll('#fontWeightSeg button').forEach(btn => {
-      btn.classList.toggle('is-active', Number(btn.dataset.weight) === fw);
-    });
-    document.querySelectorAll('#pageModeSeg button').forEach(btn => {
-      btn.classList.toggle('is-active', btn.dataset.mode === mode);
-    });
+    $('bionicSwitch').setAttribute('aria-checked', String(s.bionicReading));
+    updateSegment('pageModeSeg', ['instant', 'paged', 'curl', 'scroll'].indexOf(mode));
+    updateSegment('presets', s.activeType >= 0 ? presets.length + s.activeType : presets.findIndex(([size, lh, mg]) =>
+      s.fontSize === size && s.lineHeight === lh && s.marginH === mg));
+    updateSegment('footerPreset', s.showLine ? -1 : Object.values(footerPresets).findIndex(
+      ([top, clock, progress]) => top === showTop && clock === showClock && progress === showProgress));
+    updateSegment('chapterStyle', ['landscape', 'center', 'plain'].indexOf(s.chapterStyle));
+    const speed = ['slow', 'normal', 'fast'].indexOf(s.turnSpeed);
+    updateSegment('turnSpeed', speed);
+    $('turnSpeed').parentElement.hidden = isScroll || mode === 'instant';
+    $('speedCaption').textContent = $('turnSpeed').parentElement.hidden ? '' : ['舒缓', '标准', '快速'][speed];
+    ['motion', 'haptic', 'showLine', 'pullBookmark', 'pinchFont', 'swipeProgress', 'twoTapNight'].forEach(k => $(k + 'Switch').setAttribute('aria-checked', String(s[k])));
 
     $('volTurnSwitch').setAttribute('aria-checked', String(!!s.volumeTurn));
     $('keepScreenSwitch').setAttribute('aria-checked', String(!!s.keepScreenOn));
@@ -501,35 +550,55 @@
     if (showClockSw) showClockSw.setAttribute('aria-checked', String(s.showClock !== false));
     const showProgSw = $('showProgressSwitch');
     if (showProgSw) showProgSw.setAttribute('aria-checked', String(s.showProgress !== false));
-    $('indentToggleBtn').setAttribute('aria-pressed', String(!!s.firstLineIndent));
+    $('indentToggleBtn').setAttribute('aria-checked', String(!!s.firstLineIndent));
+    $('spacingToggleBtn').setAttribute('aria-checked', String(s.paragraphSpacing));
     $('curFontLabel').textContent = resolveFontDisplayName(s.fontFamily);
 
     document.querySelectorAll('#themeSwatches .rb-theme-card').forEach(btn => {
-      btn.classList.toggle('is-active', btn.dataset.themeVal === s.theme);
+      btn.classList.toggle('is-active', btn.dataset.themeVal === effTheme);
     });
     document.querySelectorAll('#paperSwatches .rb-paper-chip').forEach(btn => {
       btn.classList.toggle('is-active', btn.dataset.paperVal === (s.paperStyle || 'pure'));
     });
 
-    syncSlidersToState();
+    if (!relayout) return;
     layoutPages();
+    if (anchor) {
+      initialRestoreAnchor = anchor;
+      if (anchor.offset || anchor.context) jumpToProgress(anchor);
+    }
   }
 
   function syncSlidersToState() {
     const s = state.settings;
-    setCapsuleVisual('fontTrack', 'fontFill', 'fontThumb', (s.fontSize - 13) / (30 - 13), s.fontSize);
-    setCapsuleVisual('mgTrack', 'mgFill', 'mgThumb', (s.marginH - 12) / (40 - 12), '边距');
-    setCapsuleVisual('lhTrack', 'lhFill', 'lhThumb', (s.lineHeight - 1.4) / (2.4 - 1.4), '行距');
+    setSliderVisual('weightTrack', 'weightFill', 'weightThumb', (s.fontWeight - 300) / 400, s.fontWeight);
+    setSliderVisual('fontTrack', 'fontFill', 'fontThumb', (s.fontSize - 13) / (30 - 13), s.fontSize);
+    setSliderVisual('mgTrack', 'mgFill', 'mgThumb', (s.marginH - 12) / (44 - 12), s.marginH);
+    setSliderVisual('lhTrack', 'lhFill', 'lhThumb', (s.lineHeight - 1.4) / (2.4 - 1.4), s.lineHeight);
 
     const isPageMode = state.progSliderMode === 'page' && s.pageMode !== 'scroll';
+    $('progModeBtn').hidden = s.pageMode === 'scroll';
+    const index = isPageMode ? state.pageIndex : state.chapterIndex;
+    const count = isPageMode ? state.totalPages : state.chapters.length;
+    const unit = isPageMode ? '页' : '章';
+    $('hudPrevBtn').disabled = index === 0;
+    $('hudNextBtn').disabled = index >= count - 1;
+    $('hudPrevBtn').setAttribute('aria-label', '上一' + unit);
+    $('hudNextBtn').setAttribute('aria-label', '下一' + unit);
+    $('chapTrack').setAttribute('aria-label', isPageMode ? '本章页码' : '章节进度');
+    $('chapTrack').setAttribute('aria-valuemin', '1');
+    $('chapTrack').setAttribute('aria-valuemax', String(count));
+    $('chapTrack').setAttribute('aria-valuenow', String(index + 1));
+    $('progressPosition').textContent = (index + 1) + ' / ' + count + ' ' + unit;
+    $('progPreview').textContent = $('runningChap').textContent;
     if (isPageMode) {
       const totalP = Math.max(1, state.totalPages);
       const pRatio = totalP > 1 ? state.pageIndex / (totalP - 1) : 1;
-      setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', pRatio, `${state.pageIndex + 1}`);
+      setSliderVisual('chapTrack', 'chapFill', 'chapThumb', pRatio, `${state.pageIndex + 1}`);
     } else {
       const totalCh = Math.max(1, state.chapters.length);
       const chRatio = totalCh > 1 ? state.chapterIndex / (totalCh - 1) : 1;
-      setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', chRatio, '');
+      setSliderVisual('chapTrack', 'chapFill', 'chapThumb', chRatio, '');
     }
 
     const progModeBtn = $('progModeBtn');
@@ -540,12 +609,17 @@
     }
 
     const br = Math.max(0.02, Math.min(1, state.brightness));
-    setCapsuleVisual('brightTrack', 'brightFill', 'brightThumb', (br - 0.02) / 0.98, '');
-    $('brightPct').textContent = `${Math.round(br * 100)}%`;
+    setSliderVisual('brightTrack', 'brightFill', 'brightThumb', (br - 0.02) / 0.98, '');
   }
 
   function persistSettings() {
     applySettingsToDom();
+    savePreferences();
+  }
+
+  function savePreferences() {
+    const s = state.settings;
+    if (s.activeType >= 0) s.customTypes[s.activeType] = typographyOf(s);
     if (bridge && bridge.saveSettings) {
       bridge.saveSettings(JSON.stringify(state.settings));
     }
@@ -584,7 +658,9 @@
     if (!map.length) return null;
     let startNode = null, startLocal = 0, endNode = null, endLocal = 0;
     for (const seg of map) {
-      if (!startNode && startOff <= seg.end) {
+      // At a paragraph/column boundary the previous text node contributes
+      // a zero-width rectangle on the previous page. Use a half-open range.
+      if (!startNode && (startOff < seg.end || (startOff === seg.end && startOff === endOff))) {
         startNode = seg.node;
         startLocal = Math.max(0, startOff - seg.start);
       }
@@ -691,6 +767,7 @@
   }
 
   function applyAnnotationsToChapter() {
+    curlLayout++;
     const chapKey = currentChapterKey();
     const candidates = state.annotations.filter(a => {
       if (a.deleted) return false;
@@ -806,8 +883,9 @@
   function setStageX(px, animate) {
     const stage = $('stage');
     if (!stage) return;
-    if (animate) {
-      stage.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)';
+    if (animate && animateTurns()) {
+      const ms = { slow: 300, normal: 210, fast: 135 }[state.settings.turnSpeed];
+      stage.style.transition = 'transform ' + ms + 'ms cubic-bezier(0.22, 1, 0.36, 1)';
       stage.style.transform = `translateX(${px}px)`;
     } else {
       stage.style.transition = 'none';
@@ -817,9 +895,14 @@
   }
 
   function layoutPages() {
+    curlLayout++;
     chapAnimSeq++;
     const vp = $('viewport');
     const stage = $('stage');
+    const heading = $('chapHead');
+    // Move the illustration below titles wide enough to reach the sun.
+    const titleWidth = heading.textContent.length * parseFloat(getComputedStyle(heading).fontSize) * 1.06;
+    heading.parentElement.classList.toggle('is-long', titleWidth > (vp.clientWidth * 0.62 - state.settings.marginH));
     if (state.settings.pageMode === 'scroll') {
       stage.style.transition = 'none';
       stage.style.transform = '';
@@ -841,7 +924,12 @@
     state.totalPages = Math.max(1, Math.ceil((totalW - 2) / state.colStep));
     if (state.pageIndex >= state.totalPages) state.pageIndex = state.totalPages - 1;
     if (state.pageIndex < 0) state.pageIndex = 0;
-    setStageX(-state.pageIndex * state.colStep, false);
+    // A delayed font or viewport relayout must not put the origin back
+    // underneath a half-open leaf. Keep the saved index unchanged until commit.
+    if (nativeCurlOrigin?.preview != null) {
+      nativeCurlOrigin.preview = Math.min(nativeCurlOrigin.preview, state.totalPages - 1);
+    }
+    setStageX(-(nativeCurlOrigin?.preview ?? state.pageIndex) * state.colStep, false);
     updateStatusStrip();
   }
 
@@ -1108,7 +1196,7 @@
       tag.style.top = Math.round(tagTop) + 'px';
       tag.style.setProperty('--rb-tag-arrow-x', Math.round(arrowX) + 'px');
 
-      syncAnchorTimer = setTimeout(clearSyncAnchorHighlights, 5150);
+      syncAnchorTimer = setTimeout(clearSyncAnchorHighlights, 2250);
     });
   }
 
@@ -1166,13 +1254,16 @@
     }
     const vpRect = $('viewport').getBoundingClientRect();
     if (state.settings.pageMode === 'scroll') {
-      $('viewport').scrollTop += (rect.top - vpRect.top - 24);
+      ignoreScrollUntilMs = Date.now() + 200;
+      const vp = $('viewport');
+      if (targetOffset === 0 && !prog.annId) vp.scrollTop = 0;
+      else vp.scrollTop += rect.top - vpRect.top - 8;
     } else if (state.colStep > 0) {
       const stageRect = stage.getBoundingClientRect();
       const relLeft = rect.left - stageRect.left;
       const p = Math.floor(Math.max(0, relLeft + 4) / state.colStep);
       state.pageIndex = Math.max(0, Math.min(state.totalPages - 1, p));
-      setStageX(-state.pageIndex * state.colStep, false);
+      setStageX(-(nativeCurlOrigin?.preview ?? state.pageIndex) * state.colStep, false);
     }
     updateStatusStrip();
     if (opts && opts.flashAnchor && !prog.annId && state.plainText && matchLen > 0) {
@@ -1479,17 +1570,42 @@
     return ans;
   }
 
+  // Text segments are in document order. Skip whole columns/paragraphs
+  // before the viewport, falling back to a linear scan for hidden nodes.
+  function firstVisibleCandidate(isScroll, edge, pageIndex) {
+    const map = state.textMap;
+    if (map.length < 24 || (!isScroll && pageIndex === 0)) return 0;
+    const range = document.createRange();
+    let lo = 0, hi = map.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      range.selectNodeContents(map[mid].node);
+      const box = range.getBoundingClientRect();
+      if (!box.width && !box.height) break;
+      if (isScroll ? box.bottom < edge : box.right <= edge) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, lo - 1);
+  }
+
   function computeCurrentPosition() {
+    const pos = visibleSnippetAt(state.pageIndex, 0);
+    return { offset: utf8ByteLen(state.plainText, pos.charOffset), context: pos.context };
+  }
+
+  // Look up the actual rendered column or scroll window without moving the book.
+  function visibleSnippetAt(pageIndex, scrollDelta) {
     const vpRect = $('viewport').getBoundingClientRect();
-    const isScroll = state.settings.pageMode === 'scroll';
+    const isScroll = $('readerApp').classList.contains('is-scroll');
     const stageEl = $('stage');
     const stageLeft = stageEl ? stageEl.getBoundingClientRect().left : 0;
-    const pageStart = state.pageIndex * state.colStep;
+    const pageStart = pageIndex * state.colStep;
     const pageEnd = pageStart + Math.max(100, state.colStep - 4);
     let firstTextIdx = -1;
     let bestCand = null;
 
-    for (let i = 0; i < state.textMap.length; i++) {
+    const first = firstVisibleCandidate(isScroll, isScroll ? vpRect.top + 8 + scrollDelta : stageLeft + pageStart + 2, pageIndex);
+    for (let i = first; i < state.textMap.length; i++) {
       const seg = state.textMap[i];
       if (isSkippedContextNode(seg.node)) continue;
       const txt = seg.node.nodeValue || '';
@@ -1501,12 +1617,12 @@
       if (isScroll) {
         let firstRc = null;
         let hit = false;
-        const minBottom = vpRect.top + 8;
+        const minBottom = vpRect.top + 8 + scrollDelta;
         for (let k = 0; k < rects.length; k++) {
           const rc = rects[k];
           if (rc.width <= 0 && rc.height <= 0) continue;
           if (!firstRc) firstRc = rc;
-          if (rc.bottom >= minBottom && rc.top < vpRect.bottom) {
+          if (rc.bottom >= minBottom && rc.top < vpRect.bottom + scrollDelta) {
             hit = true;
             break;
           }
@@ -1518,7 +1634,7 @@
           }
           const cand = extractBlockSnippet(i, localIdx);
           if (cand.nonWsLen >= 6) {
-            return { offset: utf8ByteLen(state.plainText, cand.charOffset), context: cand.context };
+            return cand;
           }
           if (!bestCand) {
             bestCand = cand;
@@ -1547,7 +1663,7 @@
           }
           const cand = extractBlockSnippet(i, localIdx);
           if (cand.nonWsLen >= 6) {
-            return { offset: utf8ByteLen(state.plainText, cand.charOffset), context: cand.context };
+            return cand;
           }
           if (!bestCand) {
             bestCand = cand;
@@ -1558,16 +1674,18 @@
       }
     }
     if (bestCand && bestCand.context) {
-      return { offset: utf8ByteLen(state.plainText, bestCand.charOffset), context: bestCand.context };
+      return bestCand;
     }
     if (firstTextIdx >= 0) {
       const fb = extractBlockSnippet(firstTextIdx, 0);
-      return { offset: utf8ByteLen(state.plainText, fb.charOffset), context: fb.context };
+      return fb;
     }
-    return { offset: 0, context: '' };
+    return { charOffset: 0, context: '' };
   }
 
   function scheduleSaveProgress() {
+    if (nativeCurlActive) return;
+    markSyncPendingIfOnline();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(flushProgressNow, 350);
   }
@@ -1580,6 +1698,7 @@
     const allowed = { offline: 1, online: 1, synced: 1, pending: 1, syncing: 1, error: 1 };
     const next = allowed[status] ? status : (state.online ? 'online' : 'offline');
     state.syncStatus = next;
+    updateSyncAction();
     const el = $('sysKindleSync');
     if (!el) return;
     el.classList.remove('is-offline', 'is-online', 'is-synced', 'is-pending', 'is-syncing', 'is-error');
@@ -1611,20 +1730,39 @@
     }
   }
 
+  function atBookEnd() {
+    if (state.chapterIndex < state.chapters.length - 1) return false;
+    if (state.settings.pageMode !== 'scroll') return state.pageIndex >= state.totalPages - 1;
+    const vp = $('viewport');
+    return vp.scrollHeight - vp.clientHeight - vp.scrollTop <= 2;
+  }
+
+  function savePosition(pos, localOnly = false) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    if (!bridge || !bridge.saveProgress) return false;
+    const args = [pos.chapter, pos.chapterIndex, pos.offset, pos.context || '', !!pos.finished];
+    const saved = bridge.savePosition ? bridge.savePosition(...args, localOnly) : bridge.saveProgress(...args);
+    if (saved === false) {
+      showToast('进度保存失败，请检查手机存储', 'err');
+      return false;
+    }
+    state.progress = { ...pos, localOnly };
+    return true;
+  }
+
   function flushProgressNow() {
-    if (!bridge || !bridge.saveProgress || !state.progressTouched) return;
-    const pos = computeCurrentPosition();
-    const finished = state.chapterIndex >= Math.max(0, state.chapters.length - 1)
-      && (state.settings.pageMode === 'scroll' || state.pageIndex >= state.totalPages - 1);
-    bridge.saveProgress(currentChapterKey(), state.chapterIndex, pos.offset, pos.context, finished);
-    state.progress = {
-      chapter: currentChapterKey(),
-      chapterIndex: state.chapterIndex,
-      offset: pos.offset,
-      context: pos.context,
-      finished
-    };
-    markSyncPendingIfOnline();
+    if (!state.progressTouched || nativeCurlActive) return;
+    const pos = currentProgressSnapshot();
+    const localOnly = detectLargeBackwardJump(pos, state.syncedAnchor);
+    if (state.progress && !!state.progress.localOnly === localOnly && state.progress.chapterIndex === pos.chapterIndex
+        && state.progress.offset === pos.offset && !!state.progress.finished === pos.finished
+        && state.progress.context === pos.context) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      return;
+    }
+    if (savePosition(pos, localOnly)) markSyncPendingIfOnline();
   }
 
   function chapterWeight(ch) {
@@ -1667,24 +1805,47 @@
       bookCurPage = Math.max(1, Math.min(bookTotalPages, chapIdx * chapPages + chapPage));
     }
 
-    const bookPct = Math.max(0, Math.min(100, Math.round((bookCurPage / Math.max(1, bookTotalPages)) * 100)));
+    let ratio = bookCurPage / Math.max(1, bookTotalPages);
+    if (state.settings.pageMode === 'scroll') {
+      const vp = $('viewport');
+      const extent = vp.scrollHeight - vp.clientHeight;
+      const within = extent > 0 ? Math.min(1, Math.max(0, vp.scrollTop / extent)) : 1;
+      ratio = hasAllWeights && totalWeight > 0 ? (beforeWeight + curW * within) / totalWeight
+        : (chapIdx + within) / totalCh;
+    }
+    const bookPct = atBookEnd() ? 100 : Math.max(0, Math.min(99, Math.round(ratio * 100)));
     return { totalCh, chapIdx, chapPage, chapPages, bookCurPage, bookTotalPages, bookPct };
   }
 
+  function updateSyncAction() {
+    const btn = $('quickSyncBtn');
+    const busy = state.syncStatus === 'syncing';
+    btn.disabled = busy;
+    btn.classList.toggle('is-online', !!state.online);
+    btn.dataset.sync = state.syncStatus;
+    $('quickSyncLabel').textContent = busy ? '同步中' : !state.online ? '尝试同步'
+      : state.syncStatus === 'error' ? '重试同步' : state.syncStatus === 'synced' ? '已同步'
+      : state.syncStatus === 'pending' ? '待同步' : '同步进度';
+  }
+
   function updateStatusStrip() {
+    if (nativeCurlActive) return;
     const ch = state.chapters[state.chapterIndex];
     const chapTitle = (ch && ch.title) ? ch.title : `第 ${state.chapterIndex + 1} 章`;
     const st = computeBookPageStats();
 
     $('runningChap').textContent = chapTitle;
-    $('chapSub').textContent = `${chapTitle} · 第 ${st.chapIdx + 1}/${st.totalCh} 章 · ${st.bookPct}%`;
+    $('chapSub').textContent = chapTitle + ' · ' + st.bookPct + '%';
 
-    if (state.statusMode === 'book') {
-      $('statusProg').textContent = `${st.bookCurPage}/${st.bookTotalPages}·${st.bookPct}%`;
+    if (state.settings.showLine) $('readingLine').firstElementChild.style.transform = 'scaleX(' + st.bookPct / 100 + ')';
+    if (!state.settings.showClock && !state.settings.showTopStatus && state.settings.showProgress) {
+      $('statusProg').textContent = st.bookPct + '%';
+    } else if (state.statusMode === 'book') {
+      $('statusProg').textContent = state.settings.pageMode === 'scroll' ? st.bookPct + '%' : `${st.bookCurPage}/${st.bookTotalPages}·${st.bookPct}%`;
     } else {
       $('statusProg').textContent = state.settings.pageMode !== 'scroll'
-        ? `${st.chapIdx + 1}/${st.totalCh}章 ${st.chapPage}/${st.chapPages}页`
-        : `${st.chapIdx + 1}/${st.totalCh}章`;
+        ? `目录 ${st.chapIdx + 1}/${st.totalCh} · ${st.chapPage}/${st.chapPages}页`
+        : `目录 ${st.chapIdx + 1}/${st.totalCh}`;
     }
 
     const isChapTop = state.settings.pageMode !== 'scroll'
@@ -1703,13 +1864,13 @@
     const activeAnnCnt = state.annotations.filter(a => !a.deleted).length;
     $('statAnnCount').textContent = `${activeAnnCnt} 条`;
 
-    const quickSyncBtn = $('quickSyncBtn');
-    if (quickSyncBtn) quickSyncBtn.classList.toggle('is-online', !!state.online);
-    $('quickSyncLabel').textContent = !state.online ? '离线暂存' : (state.syncStatus === 'error' ? '重试同步' : '同步进度');
+    updateSyncAction();
+    $('prevChapBtn').disabled = state.chapterIndex === 0;
+    $('nextChapBtn').disabled = state.chapterIndex >= state.chapters.length - 1;
     $('jumpBackRow').hidden = !state.lastJumpFrom;
 
-    syncSlidersToState();
-    scheduleAdjacentPreload();
+    if (state.hudOpen && state.hudPanelOpen) syncSlidersToState();
+    if (state.settings.pageMode !== 'scroll') scheduleAdjacentPreload();
   }
 
   function recordJumpOrigin() {
@@ -1731,8 +1892,15 @@
     }
     state.chapterIndex = res.index;
     state.pageIndex = 0;
-    const chapTitle = res.title || `第 ${idx + 1} 章`;
-    $('chapHead').textContent = chapTitle;
+    // A TOC index includes covers, prefaces and other non-chapter entries.
+    // Only split an explicit number when the title has a separate name.
+    const chapTitle = res.title?.trim() || state.chapters[idx]?.title?.trim() || ('第 ' + (idx + 1) + ' 章');
+    const parts = chapTitle.match(/^(第[\s\d０-９〇零一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾]+[章节回卷篇部集])[\s：:、.·—-]*(.*)$/u);
+    const title = parts?.[2].trim();
+    $('chapNumber').textContent = title ? parts[1] : '';
+    $('chapNumber').hidden = !title;
+    $('chapHead').textContent = title || chapTitle;
+    $('bookmarkBtn').setAttribute('aria-pressed', String(bookmarks.has(state.chapterIndex)));
     $('content').innerHTML = res.html || '';
     stripDuplicateLeadingTitle(chapTitle);
     markSectionBreaks();
@@ -1754,17 +1922,17 @@
       initialRestoreAnchor = null;
       state.pageIndex = Math.max(0, state.totalPages - 1);
       setStageX(-state.pageIndex * state.colStep, false);
-      scheduleSaveProgress();
+      if (!opts?.restoring) scheduleSaveProgress();
     } else {
       state.progressTouched = true;
       initialRestoreAnchor = null;
-      scheduleSaveProgress();
+      if (!opts?.restoring) scheduleSaveProgress();
     }
     const stage = $('stage');
     const dir = turnDir || 0;
     const targetX = -state.pageIndex * state.colStep;
     const canSlide = !restoreProg
-      && state.settings.pageMode === 'paged'
+      && state.settings.pageMode === 'paged' && animateTurns()
       && state.colStep > 0
       && ((dir > 0 && state.pageIndex === 0)
         || (dir < 0 && state.pageIndex === state.totalPages - 1));
@@ -1780,16 +1948,18 @@
     } else {
       chapAnimSeq++;
       stage.classList.remove('is-entering');
-      if (state.settings.pageMode !== 'curl') {
+      if (state.settings.motion && state.settings.pageMode !== 'curl' && animateTurns()) {
         void stage.offsetWidth;
         stage.classList.add('is-entering');
       }
     }
+    if (restoreProg && state.progressTouched && !(opts && opts.fromSync)) scheduleSaveProgress();
     updateStatusStrip();
+    return true;
   }
 
   function canUseNativeCurl() {
-    return state.settings.pageMode === 'curl'
+    return state.settings.pageMode === 'curl' && animateTurns()
       && !!(bridge && typeof bridge.beginNativeCurl === 'function'
         && typeof bridge.onNativeCurlTargetReady === 'function'
         && typeof bridge.hideNativeCurl === 'function');
@@ -1802,12 +1972,28 @@
     return (state.pageIndex > 0) || (state.chapterIndex > 0);
   }
 
+  function restoreCurlOrigin(origin) {
+    if (!origin) return;
+    if (origin.chapterIndex !== state.chapterIndex) {
+      openChapter(origin.chapterIndex, null, false, 0, { fromNativeCurl: true, restoring: true });
+    }
+    state.pageIndex = Math.min(state.totalPages - 1, origin.pageIndex);
+    state.progressTouched = origin.touched;
+    initialRestoreAnchor = origin.anchor;
+    setStageX(-state.pageIndex * state.colStep, false);
+    updateStatusStrip();
+    if (state.progressTouched && saveTimer) flushProgressNow();
+  }
+
   function cancelNativeCurlIfActive() {
+    queuedCurlTaps.length = 0;
     if (!nativeCurlActive) return;
     clearTimeout(nativeCurlWatchdog);
     nativeCurlWatchdog = null;
     const seq = nativeCurlSeq;
+    const origin = nativeCurlOrigin;
     nativeCurlActive = false;
+    restoreCurlOrigin(origin);
     nativeCurlOrigin = null;
     nativeCurlTarget = null;
     if (bridge && typeof bridge.hideNativeCurl === 'function') {
@@ -1828,11 +2014,21 @@
     const vpEl = $('viewport');
     const vpRect = vpEl ? vpEl.getBoundingClientRect() : { top: 0, bottom: vh };
     const topRatio = Math.max(0, Math.min(0.4, vpRect.top / vh));
-    const bottomRatio = Math.max(0.6, Math.min(1, vpRect.bottom / vh));
+    const footer = $('statusStrip').getBoundingClientRect();
+    const bodyEnd = footer.height ? Math.min(footer.top - 4, vpRect.bottom) : vpRect.bottom;
+    const bottomRatio = Math.max(0.6, Math.min(1, bodyEnd / vh));
 
     const seq = ++nativeCurlSeq;
     nativeCurlActive = true;
-    nativeCurlOrigin = { chapterIndex: state.chapterIndex, pageIndex: state.pageIndex };
+    nativeCurlOrigin = { chapterIndex: state.chapterIndex, pageIndex: state.pageIndex,
+      touched: state.progressTouched, anchor: initialRestoreAnchor };
+    // Restrict snapshot reuse to the same layout and stable text-only chapter.
+    const stable = !$('stage').querySelector('img,video,canvas') && document.fonts.status === 'loaded';
+    const key = stable ? [curlLayout, state.chapterIndex, vw, vh, document.documentElement.dataset.theme,
+      JSON.stringify(state.settings), state.annotations.length].join('|') : '';
+    const next = state.pageIndex + dir;
+    const fromKey = stable ? key + ':' + state.pageIndex : null;
+    const toKey = stable && next >= 0 && next < state.totalPages ? key + ':' + next : null;
     nativeCurlTarget = { seq, dir, interactive: !!interactive };
 
     const sx = Math.max(0, Math.min(1, (Number.isFinite(startX) ? startX : (dir > 0 ? vw * 0.92 : vw * 0.12)) / vw));
@@ -1842,7 +2038,7 @@
 
     try {
       // Step 1 of 2-step handshake: Java captures curBitmap FIRST, then calls __rbOnCurlCurCaptured(seq).
-      bridge.beginNativeCurl(seq, dir, sx, sy, cx, cy, !!interactive, state.settings.theme || 'light', topRatio, bottomRatio);
+      bridge.beginNativeCurl(seq, dir, sx, sy, cx, cy, !!interactive, document.documentElement.dataset.theme || 'light', topRatio, bottomRatio, fromKey, toKey);
     } catch (_) {
       nativeCurlActive = false;
       nativeCurlOrigin = null;
@@ -1854,9 +2050,6 @@
     nativeCurlWatchdog = setTimeout(() => {
       if (nativeCurlSeq === seq && nativeCurlActive) {
         cancelNativeCurlIfActive();
-        state.progressTouched = true;
-        updateStatusStrip();
-        scheduleSaveProgress();
       }
     }, 1500);
     return true;
@@ -1864,19 +2057,20 @@
 
   window.__rbOnCurlCurCaptured = (seq) => {
     if (seq !== nativeCurlSeq || !nativeCurlActive || !nativeCurlTarget || nativeCurlTarget.seq !== seq) return;
+    // Once Java owns the gesture only preparation can time out. A long drag is valid.
+    clearTimeout(nativeCurlWatchdog);
+    nativeCurlWatchdog = null;
     const dir = nativeCurlTarget.dir;
     nativeCurlTarget = null;
 
     // Step 2: curBitmap is safely captured on screen — now switch WebView underneath to target page/chapter.
     const next = state.pageIndex + dir;
     if (next >= 0 && next < state.totalPages) {
-      state.pageIndex = next;
-      setStageX(-state.pageIndex * state.colStep, false);
-      updateStatusStrip();
-    } else if (dir > 0 && state.chapterIndex + 1 < state.chapters.length) {
-      openChapter(state.chapterIndex + 1, null, false, 0, { fromNativeCurl: true });
-    } else if (dir < 0 && state.chapterIndex > 0) {
-      openChapter(state.chapterIndex - 1, null, true, 0, { fromNativeCurl: true });
+      nativeCurlOrigin.preview = next;
+      setStageX(-next * state.colStep, false);
+    } else if (!openChapter(state.chapterIndex + dir, null, dir < 0, 0, { fromNativeCurl: true })) {
+      cancelNativeCurlIfActive();
+      return;
     }
 
     const st = $('stage');
@@ -1888,7 +2082,7 @@
   };
 
   window.__rbOnCurlFinish = (seq, committed) => {
-    if (seq !== nativeCurlSeq) return;
+    if (seq !== nativeCurlSeq || !nativeCurlActive) return;
     clearTimeout(nativeCurlWatchdog);
     nativeCurlWatchdog = null;
     const origin = nativeCurlOrigin;
@@ -1897,37 +2091,61 @@
     nativeCurlTarget = null;
 
     if (committed) {
+      if (origin && origin.preview != null) state.pageIndex = origin.preview;
+      initialRestoreAnchor = null;
       state.progressTouched = true;
       updateStatusStrip();
       scheduleSaveProgress();
+      // Resolve the next direction against the committed page, including
+      // chapter boundaries. A stale completion cannot consume another tap.
+      while (queuedCurlTaps.length && !nativeCurlActive) {
+        const tap = queuedCurlTaps.shift();
+        if (!canUseNativeCurl() || state.hudOpen) {
+          queuedCurlTaps.length = 0;
+          break;
+        }
+        if (canTurnDirection(tap.dir)) turnPage(tap.dir, tap.x, tap.y);
+      }
+      if (nativeCurlActive && queuedCurlTaps.length) speedUpCurl();
       return;
     }
 
-    if (origin) {
-      if (origin.chapterIndex !== state.chapterIndex) {
-        openChapter(origin.chapterIndex, null, false, 0, { fromNativeCurl: true });
-      }
-      state.pageIndex = Math.max(0, Math.min(Math.max(0, state.totalPages - 1), origin.pageIndex));
-      setStageX(-state.pageIndex * state.colStep, false);
-      updateStatusStrip();
-      const st = $('stage');
-      if (st) void st.offsetWidth;
+    queuedCurlTaps.length = 0;
+    restoreCurlOrigin(origin);
+    // Android releases the cover after the restored WebView has drawn.
+    if (bridge && typeof bridge.hideNativeCurl === 'function') {
+      try { bridge.hideNativeCurl(seq); } catch (_) {}
     }
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (bridge && typeof bridge.hideNativeCurl === 'function') {
-          try { bridge.hideNativeCurl(seq); } catch (_) {}
-        }
-      });
-    });
   };
 
+  function speedUpCurl() {
+    try { bridge.speedUpNativeCurl?.(nativeCurlSeq); } catch (_) {}
+  }
+
   function turnPage(dir, tapX, tapY) {
+    if (nativeCurlActive) {
+      if (queuedCurlTaps.length < maxQueuedCurlTaps) {
+        queuedCurlTaps.push({dir, x: tapX, y: tapY});
+        if (queuedCurlTaps.length === 1) speedUpCurl();
+      }
+      return;
+    }
     clearSyncAnchorHighlights();
     touchActivity();
     initialRestoreAnchor = null;
     chapAnimSeq++;
-    if (state.settings.pageMode === 'scroll') return;
+    if (state.settings.pageMode === 'scroll') {
+      ignoreScrollUntilMs = 0;
+      const vp = $('viewport');
+      if (dir > 0 && vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 2) {
+        if (state.chapterIndex + 1 < state.chapters.length) openChapter(state.chapterIndex + 1, null);
+      } else if (dir < 0 && vp.scrollTop <= 1) {
+        if (state.chapterIndex > 0 && openChapter(state.chapterIndex - 1, null)) vp.scrollTop = vp.scrollHeight;
+      } else {
+        vp.scrollBy(0, dir * Math.max(1, vp.clientHeight - state.settings.fontSize * state.settings.lineHeight));
+      }
+      return;
+    }
     if (canUseNativeCurl()) {
       const vw = window.innerWidth || 390;
       const vh = window.innerHeight || 844;
@@ -1962,59 +2180,92 @@
     appEl.style.setProperty('--rb-hud-h', Math.round(h) + 'px');
   }
 
-  function syncSystemBars() {
-    if (bridge && bridge.setHudVisible) bridge.setHudVisible(false);
+  // Keep the same shell and bottom edge. Only the outgoing and incoming pages
+  // overlap during a switch. Rapid reversals start from the current visible height.
+  const panelTransitions = new WeakMap();
+  function transitionPage(host, next, animate = true) {
+    const previous = host.querySelector(':scope > .is-active');
+    const moving = animate && state.settings.motion && host.animate && !reducedMotion.matches;
+    const from = moving ? host.getBoundingClientRect().height : 0;
+    const opacity = moving && previous ? getComputedStyle(previous).opacity : '1';
+    const running = panelTransitions.get(host);
+    if (running) running.forEach(a => a.cancel());
+    panelTransitions.delete(host);
+    for (const page of host.children) {
+      const active = page === next;
+      const leaving = moving && page === previous && !active;
+      page.hidden = !active && !leaving;
+      page.inert = !active;
+      page.setAttribute('aria-hidden', String(!active));
+      page.classList.toggle('is-active', active);
+      page.classList.toggle('is-leaving', leaving);
+    }
+    if (next && next.classList.contains('rb-hud-panel')) next.scrollTop = 0;
+    if (!moving || previous === next) return;
+    const to = next ? next.getBoundingClientRect().height : 0;
+    const animations = [];
+    panelTransitions.set(host, animations);
+    if (previous) {
+      const fade = previous.animate([{ opacity }, { opacity: 0 }], { duration: 85, fill: 'forwards' });
+      fade.onfinish = () => {
+        if (panelTransitions.get(host) !== animations) return;
+        previous.hidden = true;
+        previous.classList.remove('is-leaving');
+        fade.cancel();
+      };
+      animations.push(fade);
+    }
+    const resize = host.animate([{ height: from + 'px' }, { height: to + 'px' }],
+      { duration: 215, easing: 'cubic-bezier(.22,.7,.2,1)' });
+    animations.push(resize);
+    if (next) animations.push(next.animate([{ opacity: 0 }, { opacity: 1 }],
+      { delay: previous ? 72 : 30, duration: 140, easing: 'ease-out', fill: 'backwards' }));
+    resize.onfinish = () => {
+      if (panelTransitions.get(host) === animations) panelTransitions.delete(host);
+    };
   }
 
-  function setHud(open, panel) {
+  function showOptionsPage(motion, animate = true) {
+    $('readerApp').classList.toggle('motion-open', motion);
+    const page = $(motion ? 'motionSheet' : 'readingOptions');
+    transitionPage(page.parentElement, page, animate);
+    $('moreSheet').querySelector('.rb-sheet').setAttribute('aria-label', motion ? '动画与触感' : '阅读设置');
+  }
+
+  function syncTopMenu() {
+    const visible = state.hudOpen && !state.hudPanelOpen && !isSheetOpen('drawerSheet') && !isSheetOpen('moreSheet');
+    const bar = $('topBar');
+    bar.classList.toggle('is-open', visible);
+    bar.setAttribute('aria-hidden', String(!visible));
+    bar.inert = !visible;
+    $('readerApp').classList.toggle('has-top-menu', visible);
+  }
+
+  function setHud(open) {
     if (open) cancelNativeCurlIfActive();
     state.hudOpen = open;
-    const appEl = $('readerApp');
-    const topBar = $('topBar');
-    const bottomHud = $('bottomHud');
-    if (appEl) appEl.classList.toggle('is-hud-open', open);
-    topBar.classList.toggle('is-open', open);
-    topBar.setAttribute('aria-hidden', String(!open));
-    bottomHud.classList.toggle('is-open', open);
-    bottomHud.setAttribute('aria-hidden', String(!open));
-    if (open) {
-      openHudPanel(panel || null);
-      syncHudHeightVar();
-      requestAnimationFrame(syncHudHeightVar);
-    } else {
-      state.hudPanelOpen = null;
-      topBar.classList.remove('is-faded');
-      bottomHud.classList.remove('is-panel-open');
-      document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => btn.classList.remove('is-active'));
-      syncSystemBars();
-    }
+    const hud = $('bottomHud');
+    $('readerApp').classList.toggle('is-hud-open', open);
+    // Reset the last page only on re-entry so dismissal keeps its full height.
+    if (open && state.hudPanelOpen) openHudPanel(null, false);
+    hud.classList.toggle('is-open', open);
+    hud.setAttribute('aria-hidden', String(!open));
+    hud.inert = !open;
+    syncTopMenu();
   }
 
-  function openHudPanel(panel) {
-    const next = panel || null;
-    state.hudPanelOpen = next;
-    if (next) state.activePanel = next;
-    const topBar = $('topBar');
-    const bottomHud = $('bottomHud');
-    if (bottomHud) bottomHud.classList.toggle('is-panel-open', !!next);
-    if (topBar) topBar.classList.toggle('is-faded', !!next);
-    document.querySelectorAll('.rb-hud-panel').forEach(el => {
-      const match = !!next && el.dataset.panel === next;
-      el.hidden = !match;
-      el.classList.toggle('is-active', match);
-    });
+  function openHudPanel(panel, animate = true) {
+    state.hudPanelOpen = panel;
+    const body = $('bottomHud').querySelector('.rb-hud-body');
+    const next = panel ? body.querySelector('[data-panel="' + panel + '"]') : null;
+    if (next) syncSlidersToState();
+    transitionPage(body, next, animate);
     document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => {
-      btn.classList.toggle('is-active', !!next && btn.dataset.panel === next);
+      const active = btn.dataset.panel === panel;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-expanded', String(active));
     });
-    syncSystemBars();
-    requestAnimationFrame(() => {
-      if (next) syncSlidersToState();
-      if (state.hudOpen) syncHudHeightVar();
-    });
-  }
-
-  function switchHudPanel(panel) {
-    openHudPanel(panel);
+    syncTopMenu();
   }
 
   function renderFontList(fonts) {
@@ -2094,7 +2345,7 @@
     const clearBtn = $('drawerSearchClear');
     if (clearBtn) clearBtn.hidden = !q;
 
-    if (q) {
+    if (q && state.drawerTab === 'toc') {
       if (state.searchLoading) {
         const loading = document.createElement('div');
         loading.style.cssText = 'padding:36px 20px;text-align:center;color:var(--rb-muted);font-size:13.5px';
@@ -2137,12 +2388,14 @@
         btn.type = 'button';
         const isCur = idx === state.chapterIndex;
         btn.className = 'rb-toc-row' + (isCur ? ' is-cur' : '');
+        btn.classList.toggle('is-bookmarked', bookmarks.has(idx));
         btn.textContent = ch.title || `第 ${idx + 1} 章`;
         if (isCur) curEl = btn;
         btn.onclick = () => {
           closeSheet('drawerSheet');
-          if (idx !== state.chapterIndex) recordJumpOrigin();
           setHud(false);
+          if (idx === state.chapterIndex) return;
+          recordJumpOrigin();
           openChapter(idx, null);
         };
         list.appendChild(btn);
@@ -2153,11 +2406,13 @@
         });
       }
     } else {
-      const active = state.annotations.filter(a => !a.deleted);
+      const needle = q.toLowerCase();
+      const active = state.annotations.filter(a => !a.deleted && (!needle ||
+        [a.quote, a.note].some(text => (text || '').toLowerCase().includes(needle))));
       if (!active.length) {
         const empty = document.createElement('div');
         empty.style.cssText = 'padding:40px 20px;text-align:center;color:var(--rb-muted);font-size:13.5px';
-        empty.textContent = '暂无划线或想法，长按正文即可添加';
+        empty.textContent = q ? '没有匹配的划线或笔记' : '暂无划线或想法，长按正文即可添加';
         list.appendChild(empty);
       } else {
         for (const a of active) {
@@ -2185,6 +2440,9 @@
   }
 
   function openDrawer(tab, focusSearch) {
+    clearTimeout(searchTimer);
+    if (state.searchLoading && bridge && bridge.searchBook) bridge.searchBook('');
+    $('drawerSearchInput').placeholder = tab === 'ann' ? '搜索划线或笔记' : '搜索本书关键词';
     state.drawerTab = tab;
     $('tabTocBtn').classList.toggle('is-active', tab === 'toc');
     $('tabAnnBtn').classList.toggle('is-active', tab === 'ann');
@@ -2197,10 +2455,9 @@
     }
     renderDrawerList();
     openSheet('drawerSheet');
-    if (state.hudOpen) $('topBar').classList.add('is-faded');
-    syncSystemBars();
+
     if (focusSearch) {
-      setTimeout(() => $('drawerSearchInput')?.focus(), 180);
+      setTimeout(() => { if (isSheetOpen('drawerSheet')) $('drawerSearchInput')?.focus(); }, 180);
     }
   }
 
@@ -2385,7 +2642,11 @@
       return;
     }
     const raw = bridge.saveAnnotation(id, kind, chap, quote, noteText || '', start, end);
-    const updated = JSON.parse(raw || '[]');
+    const updated = JSON.parse(raw || 'null');
+    if (!Array.isArray(updated)) {
+      showToast('保存失败，请检查手机存储后重试', 'err');
+      return false;
+    }
     state.annotations = updated;
     state.pendingSel = null;
     window.getSelection()?.removeAllRanges();
@@ -2393,6 +2654,7 @@
     refreshChapterMarksInPlace();
     markSyncPendingIfOnline();
     showToast(kind === 'note' ? '想法已保存' : '已划线', 'ok');
+    return true;
   }
 
   function findElementByIdOrName(root, id) {
@@ -2494,6 +2756,18 @@
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
+  function jumpToChapterPage(index) {
+    if (index === state.pageIndex) return;
+    recordJumpOrigin();
+    clearSyncAnchorHighlights();
+    initialRestoreAnchor = null;
+    state.progressTouched = true;
+    state.pageIndex = index;
+    setStageX(-index * state.colStep, true);
+    updateStatusStrip();
+    scheduleSaveProgress();
+  }
+
   // Touch & Tap gestures (drag-follow paged + cover slide + anti-conflict brightness)
   let touchStartX = 0, touchStartY = 0, touchTime = 0, draggingBright = false, brightStart = 0.5;
   let brightCandidate = false, dragAxis = '', pageDragging = false, lastDragDx = 0;
@@ -2519,9 +2793,170 @@
     selActiveBeforeTap = hasActiveSelection();
   }, { passive: true });
 
-  $('viewport').addEventListener('touchstart', (e) => {
+  // No timer or second-finger wait on the single-touch path. Only take
+  // ownership after a second contact or a directional edge drag.
+  let gesture = null;
+  let suppressGestureClick = false;
+  let previewFrame = 0;
+  const ribbonThreshold = 64;
+
+  function readingTouch(type, handler, passive) {
+    for (const id of ['viewport', 'runningHead', 'statusStrip']) {
+      $(id).addEventListener(type, handler, { passive });
+    }
+  }
+
+  function gestureHint(title, text = '', ratio = null, size = null) {
+    const el = $('gestureHint');
+    el.classList.toggle('is-seeking', ratio !== null);
+    el.classList.toggle('is-sizing', size !== null);
+    $('gestureTitle').style.fontSize = size ? size + 'px' : '';
+    el.classList.add('is-visible');
+    $('gestureTitle').textContent = title;
+    $('gestureText').textContent = text;
+    $('seekRail').hidden = ratio === null;
+    if (ratio !== null) $('seekRail').firstElementChild.style.transform = 'scaleX(' + ratio + ')';
+  }
+
+  function clearGesture() {
+    if (!gesture) return;
+    cancelAnimationFrame(previewFrame);
+    previewFrame = 0;
+    gesture = null;
+    $('gestureHint').classList.remove('is-visible');
+    const ribbon = $('pullRibbon');
+    ribbon.classList.remove('is-pulling');
+    $('runningSys').classList.remove('is-pulling');
+    ribbon.style.removeProperty('transform');
+  }
+
+  function startTwoTouch(e) {
+    const interrupted = gesture || dragAxis || nativeCurlActive;
+    if (pageDragging && !nativeCurlActive) setStageX(-state.pageIndex * state.colStep, true);
+    pageDragging = draggingBright = brightCandidate = false;
+    clearGesture();
+    suppressGestureClick = true;
+    gesture = { kind: 'cancel' };
+    if (interrupted || e.touches.length !== 2 || state.hudOpen || selActiveBeforeTap ||
+        (!state.settings.pinchFont && !state.settings.twoTapNight)) return;
+    const [a, b] = e.touches;
+    if (a.target.closest('a, mark, button, #scrollNav') || b.target.closest('a, mark, button, #scrollNav')) return;
+    gesture = {
+      kind: 'two', chapter: state.chapterIndex, a, b, tap: true,
+      distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      size: state.settings.fontSize
+    };
+  }
+
+  function moveTwoTouch(g, touches) {
+    if (touches.length !== 2) {
+      g.tap = false;
+      return;
+    }
+    const [a, b] = touches[0].identifier === g.a.identifier ? touches : [touches[1], touches[0]];
+    if (Math.hypot(a.clientX - g.a.clientX, a.clientY - g.a.clientY) > 10 ||
+        Math.hypot(b.clientX - g.b.clientX, b.clientY - g.b.clientY) > 10) g.tap = false;
+    const change = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) - g.distance;
+    if (!g.pinching && Math.abs(change) < 12) return;
+    g.tap = false;
+    if (!state.settings.pinchFont) return;
+    g.pinching = true;
+    const size = Math.max(13, Math.min(30, state.settings.fontSize + Math.round(change / 18)));
+    if (size === g.size && g.previewed) return;
+    g.size = size;
+    g.previewed = true;
+    gestureHint('字号 ' + size, '', null, size);
+  }
+
+  function moveRibbon(g, dy) {
+    const armed = dy >= ribbonThreshold;
+    const ribbon = $('pullRibbon');
+    if (armed !== g.armed) {
+      if (armed) triggerHapticTick();
+      g.armed = armed;
+      const action = bookmarks.has(g.chapter) ? '移除书签' : '添加书签';
+      gestureHint((armed ? '松手' : '下拉') + action);
+    }
+    ribbon.style.transform = 'translateY(calc(-100% + ' + Math.max(0, Math.min(96, dy)) + 'px))';
+  }
+
+  function moveSeek(g, x, dy) {
+    const railInset = Math.min(32, window.innerWidth * .08);
+    const ratio = Math.max(0, Math.min(1, (x - railInset) / (window.innerWidth - 2 * railInset)));
+    const target = Math.round(ratio * g.max);
+    const cancel = dy < -48;
+    if (g.target === target && g.cancel === cancel) return;
+    g.target = target;
+    g.cancel = cancel;
+    if (previewFrame) return;
+    previewFrame = requestAnimationFrame(() => {
+      previewFrame = 0;
+      if (gesture !== g) return;
+      const fraction = g.target / g.max;
+      if (g.cancel) return gestureHint('松手取消跳转', '', fraction);
+      const delta = g.scroll ? g.target - $('viewport').scrollTop : 0;
+      const snippet = visibleSnippetAt(g.scroll ? 0 : g.target, delta);
+      const page = g.scroll ? '本章' : (g.target + 1) + ' / ' + (g.max + 1) + ' 页';
+      gestureHint(page + ' · ' + Math.round(fraction * 100) + '%', snippet.context || $('runningChap').textContent, fraction);
+    });
+  }
+
+  function finishGesture(e) {
+    if (e.cancelable) e.preventDefault();
+    if (e.touches.length) return;
+    const g = gesture;
+    clearGesture();
+    if (state.hudOpen || nativeCurlActive || g.chapter !== state.chapterIndex || hasActiveSelection()) return;
+    if (g.kind === 'two') {
+      if (g.pinching && g.size !== state.settings.fontSize) {
+        state.settings.fontSize = g.size;
+        persistSettings();
+        triggerHapticTick();
+      } else if (g.tap && state.settings.twoTapNight && Date.now() - touchTime <= 280) {
+        toggleNightMode();
+        triggerHapticTick();
+      }
+    } else if (g.kind === 'bookmark' && g.armed) {
+      toggleBookmark();
+    } else if (g.kind === 'seek' && !g.cancel) {
+      if (!g.scroll) jumpToChapterPage(g.target);
+      else {
+        recordJumpOrigin();
+        $('viewport').scrollTop = g.target;
+      }
+    }
+  }
+
+  function edgeGesture(e, dx, dy) {
+    const s = state.settings;
+    const scroll = s.pageMode === 'scroll';
+    const pull = s.pullBookmark && dy > 12 && dy > Math.abs(dx) * 1.6 &&
+      touchStartY < 88 && touchStartX > window.innerWidth - 88 &&
+      (!scroll || e.currentTarget === $('runningHead') || $('viewport').scrollTop <= 0);
+    const seek = s.swipeProgress && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.4 &&
+      (e.currentTarget === $('statusStrip') || touchStartY >= window.innerHeight - 55);
+    if ((!pull && !seek) || e.target.closest('a, mark, button:not(#statusRight), #scrollNav')) return null;
+    if (pull) {
+      const ribbon = $('pullRibbon');
+      ribbon.classList.toggle('is-removing', bookmarks.has(state.chapterIndex));
+      ribbon.classList.add('is-pulling');
+      $('runningSys').classList.add('is-pulling');
+      return { kind: 'bookmark', chapter: state.chapterIndex };
+    }
+    const vp = $('viewport');
+    const max = scroll ? vp.scrollHeight - vp.clientHeight : state.totalPages - 1;
+    return max > 0 ? { kind: 'seek', chapter: state.chapterIndex, max, scroll } : null;
+  }
+
+  readingTouch('touchstart', e => {
+    if (e.touches.length > 1) {
+      startTwoTouch(e);
+      return;
+    }
+    suppressGestureClick = false;
+    clearGesture();
     touchActivity();
-    initialRestoreAnchor = null;
+    ignoreScrollUntilMs = 0;
     selActiveBeforeTap = hasActiveSelection();
     draggingBright = false;
     brightCandidate = false;
@@ -2534,21 +2969,35 @@
     touchStartY = t.clientY;
     touchTime = Date.now();
     // Avoid Xiaomi/Android system edge-back gesture zone (<22px) and require vertical lock before dragging brightness.
-    brightCandidate = t.clientX >= 22 && t.clientX <= 64 && !selActiveBeforeTap && !state.hudOpen;
+    brightCandidate = e.currentTarget === $('viewport') && state.settings.pageMode !== 'scroll' && t.clientX >= 22 && t.clientX <= 64 && !selActiveBeforeTap && !state.hudOpen;
     if (brightCandidate && bridge && bridge.getBrightness) {
       brightStart = bridge.getBrightness();
       state.brightness = brightStart;
     }
-  }, { passive: true });
+  }, true);
 
-  $('viewport').addEventListener('touchmove', (e) => {
-    if (e.touches.length !== 1 || selActiveBeforeTap || state.hudOpen) return;
+  readingTouch('touchmove', e => {
+    if (gesture && (gesture.kind === 'two' || gesture.kind === 'cancel')) {
+      if (e.cancelable) e.preventDefault();
+      if (gesture.kind === 'two') moveTwoTouch(gesture, e.touches);
+      return;
+    }
+    if (e.touches.length !== 1 || selActiveBeforeTap || state.hudOpen || nativeCurlActive) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     const t = e.touches[0];
     const dx = t.clientX - touchStartX;
     const dy = t.clientY - touchStartY;
 
+    if (!gesture && !dragAxis && e.cancelable) gesture = edgeGesture(e, dx, dy);
+    if (gesture) {
+      suppressGestureClick = true;
+      if (e.cancelable) e.preventDefault();
+      if (gesture.kind === 'bookmark') moveRibbon(gesture, dy);
+      else moveSeek(gesture, t.clientX, dy);
+      return;
+    }
+    if (e.currentTarget !== $('viewport')) return;
     if (!dragAxis) {
       if (brightCandidate && Math.abs(dy) > 14 && Math.abs(dy) > Math.abs(dx) * 1.8) {
         dragAxis = 'bright';
@@ -2587,6 +3036,7 @@
       const dir = dx < 0 ? 1 : -1;
       const atEdge = (dir < 0 && state.pageIndex === 0 && state.chapterIndex === 0)
         || (dir > 0 && state.pageIndex >= state.totalPages - 1 && state.chapterIndex + 1 >= state.chapters.length);
+      if (!animateTurns()) return;
       const dampedDx = atEdge ? dx * 0.25 : dx;
 
       if (state.settings.pageMode === 'curl') {
@@ -2604,11 +3054,19 @@
         }
       }
     }
-  }, { passive: false });
+  }, false);
 
-  $('viewport').addEventListener('touchend', (e) => {
-    if (nativeCurlActive) return;
-    if (e.changedTouches.length !== 1) return;
+  readingTouch('touchcancel', () => {
+    clearGesture();
+    if (pageDragging && !nativeCurlActive) setStageX(-state.pageIndex * state.colStep, true);
+    pageDragging = draggingBright = brightCandidate = false;
+    dragAxis = '';
+  }, true);
+
+  readingTouch('touchend', e => {
+    if (gesture) return finishGesture(e);
+    if (suppressGestureClick || e.currentTarget !== $('viewport') || nativeCurlActive) return;
+    if (state.hudOpen || e.changedTouches.length !== 1) return;
     const sel = window.getSelection();
     if (selActiveBeforeTap) {
       dismissActiveSelection(true);
@@ -2640,7 +3098,7 @@
         if (commit) turnPage(dir, touchStartX, touchStartY);
         return;
       }
-      if (commit) {
+      if (commit && canTurnDirection(dir)) {
         turnPage(dir, touchStartX, touchStartY);
       } else {
         setStageX(-state.pageIndex * state.colStep, true);
@@ -2652,10 +3110,23 @@
     if (state.settings.pageMode !== 'scroll' && Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 500) {
       turnPage(dx < 0 ? 1 : -1, touchStartX, touchStartY);
     }
-  }, { passive: true });
+  }, false);
+
+  function tapTurnDirection(x) {
+    if (x < window.innerWidth * 0.3) return state.settings.tapLeftNext ? 1 : -1;
+    return x > window.innerWidth * 0.7 ? 1 : 0;
+  }
 
   $('viewport').addEventListener('click', (e) => {
-    if (nativeCurlActive) return;
+    if (suppressGestureClick || e.target.closest('#scrollNav')) return;
+    if (nativeCurlActive) {
+      // The preview DOM can contain links or annotations from another page.
+      // Only use the tap zone, never activate the obscured content.
+      if (state.hudOpen || state.pendingSel || selActiveBeforeTap || hasActiveSelection()) return;
+      const dir = tapTurnDirection(e.clientX);
+      if (dir) turnPage(dir, e.clientX, e.clientY);
+      return;
+    }
     touchActivity();
     if (selActiveBeforeTap || state.pendingSel || (selDismissedAt && Date.now() - selDismissedAt < 350)) {
       selActiveBeforeTap = false;
@@ -2684,17 +3155,15 @@
         return;
       }
     }
-    const w = $('viewport').clientWidth;
-    const x = e.clientX;
     if (state.hudOpen) {
       setHud(false);
       return;
     }
     if (state.settings.pageMode !== 'scroll') {
-      if (x < w * 0.3) { turnPage(state.settings.tapLeftNext ? 1 : -1, e.clientX, e.clientY); return; }
-      if (x > w * 0.7) { turnPage(1, e.clientX, e.clientY); return; }
+      const dir = tapTurnDirection(e.clientX);
+      if (dir) { turnPage(dir, e.clientX, e.clientY); return; }
     }
-    setHud(true, null);
+    setHud(true);
   });
 
   $('viewport').addEventListener('scroll', () => {
@@ -2702,10 +3171,14 @@
     if (state.settings.pageMode === 'scroll') {
       if (Date.now() >= ignoreScrollUntilMs) {
         clearSyncAnchorHighlights();
+        initialRestoreAnchor = null;
         state.progressTouched = true;
         scheduleSaveProgress();
       }
-      updateStatusStrip();
+      if (!scrollFrame) scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        updateStatusStrip();
+      });
     }
   }, { passive: true });
 
@@ -2730,9 +3203,8 @@
   // Top & Dock controls
   const statusRightBtn = $('statusRight');
   if (statusRightBtn) {
-    statusRightBtn.addEventListener('touchstart', (e) => e.stopPropagation(), { passive: true });
-    statusRightBtn.addEventListener('touchend', (e) => e.stopPropagation(), { passive: true });
     statusRightBtn.addEventListener('click', (e) => {
+      if (suppressGestureClick && e.detail) return;
       e.stopPropagation();
       touchActivity();
       state.statusMode = state.statusMode === 'chapter' ? 'book' : 'chapter';
@@ -2743,8 +3215,7 @@
 
   function currentProgressSnapshot() {
     const pos = computeCurrentPosition();
-    const finished = state.chapterIndex >= Math.max(0, state.chapters.length - 1)
-      && (state.settings.pageMode === 'scroll' || state.pageIndex >= state.totalPages - 1);
+    const finished = atBookEnd();
     return {
       chapter: currentChapterKey(),
       chapterIndex: state.chapterIndex,
@@ -2870,8 +3341,20 @@
     }
     executeSyncNow();
   }
-  const bionicBtn = $('bionicBtn');
-  if (bionicBtn) bionicBtn.onclick = toggleBionicInPlace;
+  function toggleBookmark() {
+    const idx = state.chapterIndex;
+    const added = !bookmarks.has(idx);
+    if (added) bookmarks.add(idx); else bookmarks.delete(idx);
+    try {
+      localStorage.setItem(bookmarkKey, JSON.stringify([...bookmarks]));
+      $('bookmarkBtn').setAttribute('aria-pressed', String(added));
+      showToast(added ? '已添加书签' : '已移除书签');
+    } catch (_) {
+      if (added) bookmarks.delete(idx); else bookmarks.add(idx);
+      showToast('书签保存失败，请检查手机存储', 'err');
+    }
+  }
+  $('bookmarkBtn').onclick = toggleBookmark;
   $('quickSyncBtn').onclick = triggerSyncNow;
   const progModeBtn = $('progModeBtn');
   if (progModeBtn) {
@@ -2897,19 +3380,6 @@
       openHudPanel(state.hudPanelOpen === p ? null : p);
     };
   });
-  document.querySelectorAll('#fontWeightSeg button').forEach(btn => {
-    btn.onclick = () => {
-      const anchor = initialRestoreAnchor || computeCurrentPosition();
-      state.settings.fontWeight = Number(btn.dataset.weight) || 400;
-      persistSettings();
-      layoutPages();
-      if (anchor && (anchor.offset > 0 || anchor.context)) {
-        jumpToProgress(anchor);
-      }
-      syncSlidersToState();
-    };
-  });
-
   $('hudPrevBtn').onclick = () => {
     if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
       turnPage(-1);
@@ -2926,19 +3396,20 @@
       openChapter(state.chapterIndex + 1, null);
     }
   };
-  $('prevChapBtn').onclick = () => openChapter(state.chapterIndex - 1, null);
-  $('nextChapBtn').onclick = () => openChapter(state.chapterIndex + 1, null);
+  $('prevChapBtn').onclick = () => { if (state.chapterIndex > 0) openChapter(state.chapterIndex - 1, null); };
+  $('nextChapBtn').onclick = () => { if (state.chapterIndex + 1 < state.chapters.length) openChapter(state.chapterIndex + 1, null); };
   $('jumpBackBtn').onclick = () => {
     if (!state.lastJumpFrom) return;
     const target = state.lastJumpFrom;
     state.lastJumpFrom = null;
     state.progressTouched = true;
     openChapter(target.chapterIndex, target.progress);
+    setHud(false);
   };
 
-  // Capsule Sliders
+  // Reading controls
   let lastDragChapIdx = -1;
-  bindCapsuleSlider('chapTrack', {
+  bindSlider('chapTrack', {
     onInput: (ratio) => {
       if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
         const total = Math.max(1, state.totalPages);
@@ -2947,9 +3418,9 @@
           lastDragChapIdx = pIdx;
           triggerHapticTick();
         }
-        setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', ratio, `${pIdx + 1}`);
+        setSliderVisual('chapTrack', 'chapFill', 'chapThumb', ratio, `${pIdx + 1}`);
         $('progPreview').textContent = `本章第 ${pIdx + 1} / ${total} 页`;
-        $('progPreview').hidden = false;
+        $('progressPosition').textContent = (pIdx + 1) + ' / ' + total + ' 页';
         return;
       }
       const total = Math.max(1, state.chapters.length);
@@ -2958,24 +3429,18 @@
         lastDragChapIdx = idx;
         triggerHapticTick();
       }
-      setCapsuleVisual('chapTrack', 'chapFill', 'chapThumb', ratio, '');
+      setSliderVisual('chapTrack', 'chapFill', 'chapThumb', ratio, '');
       const ch = state.chapters[idx];
       $('progPreview').textContent = (ch && ch.title) ? ch.title : `第 ${idx + 1} 章`;
-      $('progPreview').hidden = false;
+      $('progressPosition').textContent = (idx + 1) + ' / ' + total + ' 章';
     },
     onCommit: (ratio) => {
       lastDragChapIdx = -1;
-      $('progPreview').hidden = true;
+      syncSlidersToState();
       if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
         const total = Math.max(1, state.totalPages);
         const pIdx = Math.round(ratio * (total - 1));
-        if (pIdx !== state.pageIndex) {
-          state.progressTouched = true;
-          state.pageIndex = pIdx;
-          setStageX(-state.pageIndex * state.colStep, true);
-          updateStatusStrip();
-          scheduleSaveProgress();
-        }
+        jumpToChapterPage(pIdx);
         return;
       }
       const total = Math.max(1, state.chapters.length);
@@ -2988,92 +3453,93 @@
   });
 
   let lastBrightBucket = -1;
-  bindCapsuleSlider('brightTrack', {
-    onInput: (ratio) => {
-      const next = Math.max(0.02, Math.min(1, 0.02 + ratio * 0.98));
-      const bucket = Math.round(next * 20);
-      if (lastBrightBucket !== bucket) {
-        lastBrightBucket = bucket;
-        triggerHapticTick();
-      }
-      state.brightness = next;
-      if (bridge && bridge.setBrightness) bridge.setBrightness(next);
-      syncSlidersToState();
-    },
+  function setBrightness(value) {
+    const next = Math.max(0.02, Math.min(1, value));
+    const bucket = Math.round(next * 20);
+    if (lastBrightBucket !== bucket) triggerHapticTick();
+    lastBrightBucket = bucket;
+    state.brightness = next;
+    if (bridge && bridge.setBrightness) bridge.setBrightness(next);
+    syncSlidersToState();
+  }
+  bindSlider('brightTrack', {
+    onInput: ratio => setBrightness(0.02 + ratio * 0.98),
+    onStep: delta => setBrightness(state.brightness + delta * 0.05),
     onCommit: () => { lastBrightBucket = -1; }
   });
 
-  bindCapsuleSlider('fontTrack', {
-    pad: 22,
-    onInput: (ratio) => {
-      const next = Math.round(13 + ratio * (30 - 13));
-      if (next !== state.settings.fontSize) {
-        state.settings.fontSize = next;
-        triggerHapticTick();
-        applySettingsToDom();
-      }
-    },
-    onCommit: () => persistSettings(),
-    onStep: (delta) => {
-      const next = Math.max(13, Math.min(30, state.settings.fontSize + delta));
-      if (next !== state.settings.fontSize) {
-        state.settings.fontSize = next;
-        triggerHapticTick();
-        persistSettings();
-      }
+  function bindTypeSlider(prefix, key, min, max, step) {
+    function setValue(value) {
+      const next = Math.max(min, Math.min(max, Number(value.toFixed(2))));
+      if (next === state.settings[key]) return;
+      state.settings[key] = next;
+      triggerHapticTick();
+      applySettingsToDom();
     }
-  });
+    bindSlider(prefix + 'Track', {
+      onInput: ratio => setValue(min + Math.round(ratio * (max - min) / step) * step),
+      onStep: delta => { setValue(state.settings[key] + delta * step); savePreferences(); },
+      onCommit: savePreferences
+    });
+  }
+  bindTypeSlider('font', 'fontSize', 13, 30, 1);
+  bindTypeSlider('mg', 'marginH', 12, 44, 1);
+  bindTypeSlider('lh', 'lineHeight', 1.4, 2.4, 0.05);
 
-  bindCapsuleSlider('mgTrack', {
-    pad: 20,
-    onInput: (ratio) => {
-      const next = Math.round((12 + ratio * (40 - 12)) / 2) * 2;
-      if (next !== state.settings.marginH) {
-        state.settings.marginH = next;
-        triggerHapticTick();
-        applySettingsToDom();
+  bindTypeSlider('weight', 'fontWeight', 300, 700, 50);
+
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.onclick = () => {
+      const s = state.settings;
+      const index = Number(btn.dataset.preset);
+      const oldFont = s.fontFamily;
+      if (index < presets.length) {
+        s.activeType = -1;
+        [s.fontSize, s.lineHeight, s.marginH] = presets[index];
+      } else {
+        s.activeType = index - presets.length;
+        const saved = s.customTypes[s.activeType];
+        if (saved) Object.assign(s, typographyOf(saved));
+        else showToast('已复制当前排版，调整将自动保存到自定 ' + (s.activeType + 1));
       }
-    },
-    onCommit: () => persistSettings(),
-    onStep: (delta) => {
-      const next = Math.max(12, Math.min(40, state.settings.marginH + delta * 2));
-      if (next !== state.settings.marginH) {
-        state.settings.marginH = next;
-        triggerHapticTick();
-        persistSettings();
-      }
+      persistSettings();
+      if (s.fontFamily !== oldFont) relayoutAfterFontChange(s.fontFamily);
+    };
+  });
+  $('resetType').onclick = () => {
+    state.settings.activeType = -1;
+    Object.assign(state.settings, typographyOf(defaultSettings));
+    persistSettings();
+  };
+  $('resetReader').onclick = () => {
+    state.settings = { ...defaultSettings, customTypes: state.settings.customTypes };
+    persistSettings();
+    closeSheet('moreSheet');
+    showToast('已恢复默认阅读设置');
+  };
+  function selectTheme(theme) {
+    if (state.systemDark && state.settings.followSystemDark && theme !== 'dark') {
+      state.settings.followSystemDark = false;
+      showToast('已关闭深色模式跟随系统');
     }
-  });
-
-  bindCapsuleSlider('lhTrack', {
-    pad: 20,
-    onInput: (ratio) => {
-      const next = Number((Math.round((1.4 + ratio * (2.4 - 1.4)) / 0.05) * 0.05).toFixed(2));
-      if (next !== state.settings.lineHeight) {
-        state.settings.lineHeight = next;
-        triggerHapticTick();
-        applySettingsToDom();
-      }
-    },
-    onCommit: () => persistSettings(),
-    onStep: (delta) => {
-      const next = Math.max(1.4, Math.min(2.4, Number((state.settings.lineHeight + delta * 0.08).toFixed(2))));
-      if (next !== state.settings.lineHeight) {
-        state.settings.lineHeight = next;
-        triggerHapticTick();
-        persistSettings();
-      }
-    }
-  });
-
-  // Appearance & Typography controls
+    state.settings.theme = theme;
+    persistSettings();
+  }
+  function toggleNightMode() {
+    selectTheme(isNight(document.documentElement.dataset.theme) ? state.lastDayTheme : 'dark');
+  }
+  $('toggleNight').onclick = toggleNightMode;
   document.querySelectorAll('#themeSwatches .rb-theme-card').forEach(btn => {
-    btn.onclick = () => { state.settings.theme = btn.dataset.themeVal; persistSettings(); };
+    btn.onclick = () => selectTheme(btn.dataset.themeVal);
   });
   document.querySelectorAll('#paperSwatches .rb-paper-chip').forEach(btn => {
     btn.onclick = () => { state.settings.paperStyle = btn.dataset.paperVal; persistSettings(); };
   });
 
+  $('spacingToggleBtn').onclick = () => {
+    state.settings.paragraphSpacing = !state.settings.paragraphSpacing;
+    persistSettings();
+  };
   $('indentToggleBtn').onclick = () => {
     state.settings.firstLineIndent = !state.settings.firstLineIndent;
     persistSettings();
@@ -3085,46 +3551,51 @@
   };
   $('openMoreSheetBtn').onclick = () => {
     openSheet('moreSheet');
+    $('readingOptions').querySelector('.rb-options').scrollTop = 0;
   };
   document.querySelectorAll('#pageModeSeg button').forEach(btn => {
     btn.onclick = () => {
-      const m = btn.dataset.mode;
-      state.settings.pageMode = (m === 'scroll' || m === 'curl') ? m : 'paged';
+      state.settings.pageMode = btn.dataset.mode;
       persistSettings();
     };
   });
-  $('volTurnSwitch').onclick = () => { state.settings.volumeTurn = !state.settings.volumeTurn; persistSettings(); };
-  $('keepScreenSwitch').onclick = () => { state.settings.keepScreenOn = !state.settings.keepScreenOn; persistSettings(); };
-  $('tapLeftNextSwitch').onclick = () => { state.settings.tapLeftNext = !state.settings.tapLeftNext; persistSettings(); };
-  const bindChromeSwitch = (id, key) => {
-    const sw = $(id);
-    if (!sw) return;
-    sw.onclick = () => {
-      const anchor = initialRestoreAnchor || computeCurrentPosition();
-      state.settings[key] = state.settings[key] === false;
-      persistSettings();
-      layoutPages();
-      if (anchor && (anchor.offset > 0 || anchor.context)) {
-        jumpToProgress(anchor);
-      }
-      syncSlidersToState();
-    };
+  $('openMotion').onclick = () => showOptionsPage(true);
+  $('motionBack').onclick = () => showOptionsPage(false);
+  $('settingsDone').onclick = $('motionDone').onclick = () => {
+    setHud(false);
+    closeSheet('moreSheet');
   };
-  bindChromeSwitch('showTopStatusSwitch', 'showTopStatus');
-  bindChromeSwitch('showClockSwitch', 'showClock');
-  bindChromeSwitch('showProgressSwitch', 'showProgress');
-  const bionicSwitch = $('bionicSwitch');
-  if (bionicSwitch) bionicSwitch.onclick = toggleBionicInPlace;
-  const followSysDarkSwitch = $('followSysDarkSwitch');
-  if (followSysDarkSwitch) {
-    followSysDarkSwitch.onclick = () => {
-      state.settings.followSystemDark = !state.settings.followSystemDark;
+  document.querySelectorAll('[data-choice]').forEach(btn => {
+    btn.onclick = () => {
+      const key = btn.parentElement.id;
+      const value = btn.dataset.choice;
+      const s = state.settings;
+      if (key === 'footerPreset') {
+        [s.showTopStatus, s.showClock, s.showProgress] = footerPresets[value];
+        s.showLine = false;
+      } else {
+        s[key] = value;
+      }
+      persistSettings();
+    };
+  });
+  const switchSettings = {
+    pullBookmark: 'pullBookmark', pinchFont: 'pinchFont', swipeProgress: 'swipeProgress', twoTapNight: 'twoTapNight',
+    volTurn: 'volumeTurn', keepScreen: 'keepScreenOn', tapLeftNext: 'tapLeftNext',
+    showTopStatus: 'showTopStatus', showClock: 'showClock', showProgress: 'showProgress',
+    showLine: 'showLine', followSysDark: 'followSystemDark', motion: 'motion', haptic: 'haptic'
+  };
+  for (const [id, key] of Object.entries(switchSettings)) {
+    $(id + 'Switch').onclick = () => {
+      state.settings[key] = !state.settings[key];
+      triggerHapticTick();
       persistSettings();
     };
   }
+  $('bionicSwitch').onclick = toggleBionicInPlace;
 
   // Drawer & Modal controls
-  $('tabTocBtn').onclick = () => openDrawer('toc', !!state.searchQuery);
+  $('tabTocBtn').onclick = () => openDrawer('toc', false);
   $('tabAnnBtn').onclick = () => openDrawer('ann', false);
   const tocSortBtn = $('tocSortBtn');
   if (tocSortBtn) {
@@ -3139,7 +3610,8 @@
       const q = drawerSearchInput.value.trim();
       state.searchQuery = q;
       clearTimeout(searchTimer);
-      if (!q) {
+      if (state.searchLoading && bridge && bridge.searchBook) bridge.searchBook('');
+      if (!q || state.drawerTab === 'ann') {
         state.searchResults = [];
         state.searchLoading = false;
         renderDrawerList();
@@ -3158,6 +3630,7 @@
   if (drawerSearchClear) {
     drawerSearchClear.onclick = () => {
       clearTimeout(searchTimer);
+      if (state.searchLoading && bridge && bridge.searchBook) bridge.searchBook('');
       state.searchQuery = '';
       state.searchResults = [];
       state.searchLoading = false;
@@ -3166,49 +3639,69 @@
     };
   }
 
-  function bindSheetSwipeClose(backdropId) {
-    const bd = $(backdropId);
-    const sheet = bd ? bd.querySelector('.rb-sheet') : null;
-    if (!bd || !sheet) return;
-    let startY = 0, lastDy = 0, tracking = false;
-    sheet.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
-      if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable]')) return;
-      const scrollEl = sheet.querySelector('.rb-drawer-list, .rb-font-list, .rb-footnote-body, .rb-ai-body, .rb-ai-config, .rb-lookup-body');
-      const inScrollable = scrollEl && scrollEl.contains(e.target) && scrollEl.scrollTop > 0;
-      const grabberHit = !!(e.target.closest && e.target.closest('.rb-sheet-grabber, .rb-sheet-head, .rb-drawer-head'));
-      if (!grabberHit && (inScrollable || sheet.scrollTop > 0)) return;
-      tracking = true;
-      startY = e.touches[0].clientY;
-      lastDy = 0;
-    }, { passive: true });
-    sheet.addEventListener('touchmove', (e) => {
-      if (!tracking || e.touches.length !== 1) return;
-      const dy = e.touches[0].clientY - startY;
-      if (dy <= 0) {
-        if (lastDy > 0) {
-          sheet.style.transform = '';
-          lastDy = 0;
-        }
-        return;
-      }
-      lastDy = dy;
-      sheet.classList.add('is-dragging');
-      sheet.style.transform = `translateY(${dy}px)`;
-    }, { passive: true });
-    function finishDrag() {
-      if (!tracking) return;
-      tracking = false;
-      sheet.classList.remove('is-dragging');
-      const shouldClose = lastDy > 90;
-      sheet.style.transform = '';
-      lastDy = 0;
-      if (shouldClose) closeSheet(backdropId);
+  // Latch direction once. A gesture that starts in a scrolled list always
+  // belongs to the list, including when that gesture reaches its top.
+  function bindPanelDrag(panel, close) {
+    let start = null;
+    let dragging = false;
+    let offset = 0;
+    let frame = 0;
+    function paint() {
+      frame = 0;
+      panel.style.transform = 'translate3d(0,' + offset + 'px,0)';
     }
-    sheet.addEventListener('touchend', finishDrag, { passive: true });
-    sheet.addEventListener('touchcancel', finishDrag, { passive: true });
+    function finish(cancelled) {
+      start = null;
+      if (!dragging) return;
+      dragging = false;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      const dismiss = !cancelled && offset >= 68;
+      // Remove the inline override and set the destination in one style update.
+      // The transition starts at the last painted offset, without snapping back.
+      panel.classList.remove('is-dragging');
+      panel.style.removeProperty('transform');
+      if (dismiss) close();
+      offset = 0;
+    }
+    panel.addEventListener('touchstart', e => {
+      finish(true);
+      if (e.touches.length !== 1 || e.target.closest('input, textarea, select, [contenteditable], .rb-cap-slider')) return;
+      const handle = e.target.closest('.rb-sheet-grabber, .rb-sheet-head, .rb-drawer-head, .rb-dock-bar, .rb-panel-title');
+      if (!handle) {
+        for (let node = e.target; node && node !== panel.parentElement; node = node.parentElement) {
+          if (node.scrollTop > 0) return;
+        }
+      }
+      const touch = e.touches[0];
+      start = { x: touch.clientX, y: touch.clientY };
+    }, { passive: true });
+    panel.addEventListener('touchmove', e => {
+      if (!start) return;
+      if (e.touches.length !== 1) return finish(true);
+      const dx = e.touches[0].clientX - start.x;
+      const dy = e.touches[0].clientY - start.y;
+      if (!dragging) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
+        if (dy <= Math.abs(dx) || !e.cancelable) {
+          start = null;
+          return;
+        }
+        dragging = true;
+        panel.classList.add('is-dragging');
+      }
+      if (e.cancelable) e.preventDefault();
+      offset = Math.max(0, dy);
+      if (!frame) frame = requestAnimationFrame(paint);
+    }, { passive: false });
+    panel.addEventListener('touchend', () => finish(false), { passive: true });
+    panel.addEventListener('touchcancel', () => finish(true), { passive: true });
   }
-  ['fontSheet', 'moreSheet', 'drawerSheet', 'noteModal', 'footnoteSheet', 'conflictModal', 'backJumpModal', 'lookupSheet', 'aiSheet'].forEach(bindSheetSwipeClose);
+  bindPanelDrag($('bottomHud'), () => setHud(false));
+  document.querySelectorAll('.rb-sheet-backdrop').forEach(bd => {
+    const panel = bd.querySelector('.rb-sheet');
+    if (panel) bindPanelDrag(panel, () => closeSheet(bd.id));
+  });
   document.querySelectorAll('[data-close]').forEach(btn => {
     btn.onclick = () => closeSheet(btn.dataset.close);
   });
@@ -3235,17 +3728,20 @@
     openSheet('noteModal');
     setTimeout(() => $('noteTextarea')?.focus(), 80);
   };
+  async function copyReaderText(text, message) {
+    try {
+      if (bridge && bridge.copyText && bridge.copyText(text)) return showToast(message, 'ok');
+      await navigator.clipboard.writeText(text);
+      showToast(message, 'ok');
+    } catch (_) {
+      showToast('复制失败，请重试', 'err');
+    }
+  }
+
   $('selCopyBtn').onclick = () => {
     if (state.pendingSel && state.pendingSel.quote) {
       const text = state.pendingSel.quote;
-      let copied = false;
-      if (bridge && bridge.copyText) {
-        try { copied = !!bridge.copyText(text); } catch (_) {}
-      }
-      if (!copied && navigator.clipboard) {
-        navigator.clipboard.writeText(text).catch(() => {});
-      }
-      showToast('已复制', 'ok');
+      copyReaderText(text, '已复制');
     }
     state.pendingSel = null;
     window.getSelection()?.removeAllRanges();
@@ -3721,14 +4217,7 @@
     noteCopyBtn.onclick = () => {
       const text = ($('noteQuotePreview') && $('noteQuotePreview').textContent) || '';
       if (!text) return;
-      let copied = false;
-      if (bridge && bridge.copyText) {
-        try { copied = !!bridge.copyText(text); } catch (_) {}
-      }
-      if (!copied && navigator.clipboard) {
-        navigator.clipboard.writeText(text).catch(() => {});
-      }
-      showToast('已复制原文', 'ok');
+      copyReaderText(text, '已复制原文');
     };
   }
   $('noteSaveBtn').onclick = () => {
@@ -3736,12 +4225,12 @@
     const kind = note ? 'note' : 'highlight';
     const targetId = state.editingAnnId;
     const draft = state.draftNoteTarget;
-    closeSheet('noteModal');
-    saveSelectedAnnotation(kind, note, targetId, draft);
+    if (saveSelectedAnnotation(kind, note, targetId, draft)) closeSheet('noteModal');
   };
   $('noteDeleteBtn').onclick = () => {
     if (!state.editingAnnId || !bridge || !bridge.deleteAnnotation) return;
     const updated = JSON.parse(bridge.deleteAnnotation(state.editingAnnId));
+    if (!Array.isArray(updated)) return showToast('删除失败，请重试', 'err');
     state.annotations = updated;
     closeSheet('noteModal');
     refreshChapterMarksInPlace();
@@ -3758,6 +4247,8 @@
       state.pendingBackJumpAction = null;
       closeSheet('backJumpModal');
       if (!act) return;
+      if (!savePosition(act.cur)) return;
+      state.progressTouched = false;
       if (act.mode === 'exit') executeCloseReader(false);
       else executeSyncNow();
     };
@@ -3769,7 +4260,10 @@
       state.pendingBackJumpAction = null;
       closeSheet('backJumpModal');
       if (!act || !act.ref) return;
-      openChapter(act.ref.chapterIndex || 0, act.ref, false, 0, { flashAnchor: true });
+      if (!openChapter(act.ref.chapterIndex || 0, act.ref, false, 0, { flashAnchor: true })) return;
+      if (!savePosition(act.ref)) return;
+      state.lastJumpFrom = null;
+      updateStatusStrip();
       state.progressTouched = false;
       showToast('已回到上次位置', 'ok');
     };
@@ -3781,28 +4275,37 @@
       state.pendingBackJumpAction = null;
       closeSheet('backJumpModal');
       if (!act) return;
+      if (!savePosition(act.cur, true)) return;
+      state.progressTouched = false;
       if (act.mode === 'exit') executeCloseReader(true);
     };
   }
 
   // Native callbacks
   window.onBoxReaderVolumeKey = (dir) => {
+    if (state.hudOpen || state.pendingSel || document.querySelector('.rb-sheet-backdrop.is-open')
+        || isEditableTarget(document.activeElement) || getContentSelectionKey()) return;
     turnPage(dir === 'prev' ? -1 : 1);
   };
   window.onBoxReaderBack = () => {
+    if (nativeCurlActive) { cancelNativeCurlIfActive(); return; }
     if (isSheetOpen('aiSheet')) { closeSheet('aiSheet'); return; }
     if (isSheetOpen('lookupSheet')) { closeSheet('lookupSheet'); return; }
     if (isSheetOpen('backJumpModal')) { state.pendingBackJumpAction = null; closeSheet('backJumpModal'); return; }
     if (isSheetOpen('conflictModal')) { closeSheet('conflictModal'); return; }
     if (isSheetOpen('footnoteSheet')) { closeSheet('footnoteSheet'); return; }
     if (isSheetOpen('fontSheet')) { closeSheet('fontSheet'); return; }
+    if (isSheetOpen('moreSheet') && $('motionSheet').classList.contains('is-active')) { showOptionsPage(false); return; }
     if (isSheetOpen('moreSheet')) { closeSheet('moreSheet'); return; }
     if (isSheetOpen('drawerSheet')) { closeSheet('drawerSheet'); return; }
     if (isSheetOpen('noteModal')) { closeSheet('noteModal'); return; }
+    if (hasActiveSelection()) { dismissActiveSelection(false); return; }
+    if (state.hudOpen && state.hudPanelOpen) { openHudPanel(null); return; }
     if (state.hudOpen) { setHud(false); return; }
     $('backBtn').click();
   };
   window.onBoxReaderFlush = () => {
+    cancelNativeCurlIfActive();
     flushProgressNow();
     if (bridge && bridge.recordReadingSeconds && state.activeSeconds > 0) {
       bridge.recordReadingSeconds(state.activeSeconds);
@@ -3820,6 +4323,7 @@
       renderLookupSearchHits(query, results);
       return;
     }
+    if (state.drawerTab !== 'toc' || !isSheetOpen('drawerSheet')) return;
     state.searchLoading = false;
     state.searchResults = Array.isArray(results) ? results : [];
     renderDrawerList();
@@ -3932,6 +4436,12 @@
       openSheet('conflictModal');
       return;
     }
+    if (res.ok && (res.hasUnsynced || saveTimer !== null || isSheetOpen('noteModal') || hasActiveSelection())) {
+      if (res.remoteProgress) state.syncedAnchor = { ...res.remoteProgress };
+      setKindleSyncStatus('pending');
+      if (!res.silent) showToast('新修改待同步', 'warn');
+      return;
+    }
     if (res.silent) {
       if (!res.ok) {
         if (res.unreachable) {
@@ -3950,7 +4460,9 @@
       }
       state.lastSyncError = '';
       setKindleSyncStatus('synced');
-      if (Array.isArray(res.annotations)) state.annotations = res.annotations;
+      const annsChanged = Array.isArray(res.annotations)
+        && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
+      if (annsChanged) state.annotations = res.annotations;
       const prev = state.progress || {};
       const next = res.progress;
       const posChanged = !!(next && (
@@ -3964,10 +4476,13 @@
       }
       if (posChanged) {
         if (state.hudOpen) setHud(false);
-        openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true });
+        openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
         state.progressTouched = false;
         showToast('已更新到 Kindle 最新进度', 'ok');
+      } else if (annsChanged) {
+        refreshChapterMarksInPlace();
       }
+      state.progressTouched = false;
       return;
     }
     if (res.ok) {
@@ -3992,7 +4507,7 @@
             if (annsChanged) refreshChapterMarksInPlace();
             jumpToProgress(next, { flashAnchor: true });
           } else {
-            openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true });
+            openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
           }
         } else if (annsChanged) {
           refreshChapterMarksInPlace();
@@ -4058,6 +4573,11 @@
     const init = JSON.parse(bridge.getInitData());
     if (init && init.ok) {
       state.bookId = init.bookId;
+      bookmarkKey = 'rb_marks:' + JSON.stringify([init.deviceId || '', init.bookId]);
+      try {
+        const indices = JSON.parse(localStorage.getItem(bookmarkKey) || '[]');
+        if (Array.isArray(indices)) indices.filter(Number.isInteger).forEach(i => bookmarks.add(i));
+      } catch (_) { /* Reading remains available without local storage. */ }
       state.name = init.name;
       state.author = init.author;
       state.format = init.format;
@@ -4093,6 +4613,9 @@
         document.documentElement.style.setProperty('--rb-safe-bottom', init.safeBottomDp + 'px');
       }
       state.settings = { ...state.settings, ...(init.settings || {}) };
+      const s = state.settings;
+      s.customTypes = [0, 1].map(i => s.customTypes?.[i] || null);
+      if (![0, 1].includes(s.activeType) || !s.customTypes[s.activeType]) s.activeType = -1;
       $('bookTitle').textContent = state.name || '阅读';
       const customFont = isCustomFont(state.settings.fontFamily) ? state.settings.fontFamily : '';
       const appEl = $('readerApp');

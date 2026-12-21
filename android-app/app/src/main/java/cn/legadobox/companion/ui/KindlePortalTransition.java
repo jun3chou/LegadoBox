@@ -9,13 +9,9 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
-import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
@@ -170,7 +166,6 @@ public final class KindlePortalTransition {
 
     private final PathInterpolator enterEase = new PathInterpolator(0.46f, 0.02f, 0.20f, 1.0f);
     private final PathInterpolator exitEase = new PathInterpolator(0.44f, 0.02f, 0.22f, 1.0f);
-    private final PathInterpolator sweepEase = new PathInterpolator(0.42f, 0.0f, 0.32f, 1.0f);
     private final PathInterpolator veilEase = new PathInterpolator(0.40f, 0.0f, 0.20f, 1.0f);
     private final LinearInterpolator linearInterpolator = new LinearInterpolator();
 
@@ -180,11 +175,10 @@ public final class KindlePortalTransition {
     private boolean webReady = false;
     private boolean veilFadeStarted = false;
     private float currentEnterEased = 0f;
-    private Runnable pendingEnterCallback = null;
+    private Runnable pendingContentLoad;
 
     private ValueAnimator mainAnim;
     private ValueAnimator veilAnim;
-    private ValueAnimator waitShimmerAnim;
     private Runnable safetyFinishTask;
 
     public KindlePortalTransition(Context ctx, ViewGroup rootContainer, View hubView, View webContainer) {
@@ -211,7 +205,7 @@ public final class KindlePortalTransition {
             final int accentColor,
             final boolean dark,
             final Bitmap previewWallpaper,
-            final Runnable onEnterComplete
+            final Runnable loadWhenHubHidden
     ) {
         cancelInternal(false);
         final int gen = ++generation;
@@ -219,7 +213,7 @@ public final class KindlePortalTransition {
         webReady = false;
         veilFadeStarted = false;
         currentEnterEased = 0f;
-        pendingEnterCallback = onEnterComplete;
+        pendingContentLoad = loadWhenHubHidden;
 
         final float rootW = Math.max(1f, rootContainer.getWidth());
         final float rootH = Math.max(1f, rootContainer.getHeight());
@@ -239,8 +233,9 @@ public final class KindlePortalTransition {
 
         webContainer.animate().cancel();
         webContainer.setVisibility(View.VISIBLE);
-        webContainer.setAlpha(1f);
-        webContainer.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // The opaque wallpaper already covers this area. Let Chromium load
+        // while the card expands, avoiding a cold WebView draw under the clip.
+        webContainer.setAlpha(0f);
         webContainer.setPivotX(rootW * 0.5f);
         webContainer.setPivotY(rootH * 0.5f);
         webContainer.setOutlineProvider(outlineProvider);
@@ -255,12 +250,12 @@ public final class KindlePortalTransition {
         overlayView.configure(Mode.ENTER, dark, accentColor, previewWallpaper);
         overlayView.updateFrame(
                 f0.rectLeft, f0.rectTop, f0.rectRight, f0.rectBottom,
-                f0.visualCornerRadius, 0f, 0f, 1f);
+                f0.visualCornerRadius, 0f, 1f);
         overlayView.setVisibility(View.VISIBLE);
         overlayView.bringToFront();
 
         mainAnim = ValueAnimator.ofFloat(0f, 1f);
-        mainAnim.setDuration(620L);
+        mainAnim.setDuration(350L);
         mainAnim.setInterpolator(linearInterpolator);
         mainAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
@@ -268,25 +263,29 @@ public final class KindlePortalTransition {
                 if (gen != generation) return;
                 float linearT = (float) animation.getAnimatedValue();
                 float easedT = enterEase.getInterpolation(linearT);
-                float easedSweep = sweepEase.getInterpolation(linearT);
                 currentEnterEased = easedT;
 
                 PortalFrame frame = computePortalFrame(
                         rootW, rootH,
                         safeAnchor.left, safeAnchor.top, safeAnchor.right, safeAnchor.bottom,
                         anchorCorner, easedT);
-                applyWebPortalFrame(frame);
+                if (easedT >= 0.94f) {
+                    applyWebPortalFrame(frame);
+                    webContainer.setAlpha(1f);
+                }
 
                 float hubScale = computeHubScale(easedT);
                 hubView.setScaleX(hubScale);
                 hubView.setScaleY(hubScale);
-                hubView.setAlpha(computeHubAlpha(easedT));
+                float hubAlpha = computeHubAlpha(easedT);
+                hubView.setAlpha(hubAlpha);
+                if (hubAlpha == 0f) startPendingContentLoad();
 
-                overlayView.updateGeometryAndLinear(
+                overlayView.updateGeometry(
                         frame.rectLeft, frame.rectTop, frame.rectRight, frame.rectBottom,
-                        frame.visualCornerRadius, easedSweep, easedT);
+                        frame.visualCornerRadius, easedT);
 
-                if (easedT >= 0.78f && webReady && !veilFadeStarted) {
+                if (easedT >= 0.96f && webReady && !veilFadeStarted) {
                     beginEnterVeilFade(gen);
                 }
             }
@@ -303,19 +302,21 @@ public final class KindlePortalTransition {
             public void onAnimationEnd(Animator animation) {
                 if (cancelled || gen != generation) return;
                 currentEnterEased = 1f;
+                startPendingContentLoad();
 
                 hubView.setVisibility(View.GONE);
                 resetHubVisuals();
                 resetWebPortalClipAndLayer();
 
-                overlayView.updateGeometryAndLinear(0f, 0f, rootW, rootH, 0f, 1f, 1f);
+                overlayView.updateGeometry(0f, 0f, rootW, rootH, 0f, 1f);
 
                 if (webReady) {
-                    if (!veilFadeStarted) {
+                    if (veilFadeStarted && !veilAnim.isRunning()) {
+                        finishEnterOverlay();
+                    } else if (!veilFadeStarted) {
                         beginEnterVeilFade(gen);
                     }
                 } else {
-                    startWaitingLinearShimmer(gen);
                     safetyFinishTask = new Runnable() {
                         @Override
                         public void run() {
@@ -333,7 +334,7 @@ public final class KindlePortalTransition {
     public void notifyWebReady() {
         webReady = true;
         if (mode != Mode.ENTER) return;
-        if (currentEnterEased >= 0.78f && !veilFadeStarted) {
+        if (currentEnterEased >= 0.96f && !veilFadeStarted) {
             beginEnterVeilFade(generation);
         }
     }
@@ -371,7 +372,6 @@ public final class KindlePortalTransition {
         webContainer.animate().cancel();
         webContainer.setVisibility(View.VISIBLE);
         webContainer.setAlpha(1f);
-        webContainer.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         webContainer.setPivotX(rootW * 0.5f);
         webContainer.setPivotY(rootH * 0.5f);
         webContainer.setOutlineProvider(outlineProvider);
@@ -384,12 +384,12 @@ public final class KindlePortalTransition {
         applyWebPortalFrame(fStart);
 
         overlayView.configure(Mode.EXIT, dark, accentColor, previewWallpaper);
-        overlayView.updateFrame(0f, 0f, rootW, rootH, 0f, 1f, 1f, 0f);
+        overlayView.updateFrame(0f, 0f, rootW, rootH, 0f, 1f, 0f);
         overlayView.setVisibility(View.VISIBLE);
         overlayView.bringToFront();
 
         mainAnim = ValueAnimator.ofFloat(0f, 1f);
-        mainAnim.setDuration(540L);
+        mainAnim.setDuration(280L);
         mainAnim.setInterpolator(linearInterpolator);
         mainAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
@@ -410,12 +410,10 @@ public final class KindlePortalTransition {
                 hubView.setScaleY(hubScale);
                 hubView.setAlpha(computeHubAlpha(openFraction));
 
-                // Reverse S-curve sweep rises bottom -> top as portal shrinks back into Kindle screen
-                float reverseSweep = 1f - sweepEase.getInterpolation(linearP);
                 float settleVeil = clamp((easedP - 0.48f) / 0.52f, 0f, 1f) * 0.90f;
                 overlayView.updateFrame(
                         frame.rectLeft, frame.rectTop, frame.rectRight, frame.rectBottom,
-                        frame.visualCornerRadius, reverseSweep, openFraction, settleVeil);
+                        frame.visualCornerRadius, openFraction, settleVeil);
             }
         });
         mainAnim.addListener(new AnimatorListenerAdapter() {
@@ -451,7 +449,7 @@ public final class KindlePortalTransition {
         mode = Mode.IDLE;
         webReady = false;
         veilFadeStarted = false;
-        pendingEnterCallback = null;
+        pendingContentLoad = null;
 
         if (safetyFinishTask != null) {
             overlayView.removeCallbacks(safetyFinishTask);
@@ -465,33 +463,11 @@ public final class KindlePortalTransition {
             veilAnim.cancel();
             veilAnim = null;
         }
-        if (waitShimmerAnim != null) {
-            waitShimmerAnim.cancel();
-            waitShimmerAnim = null;
-        }
         if (resetViews) {
             resetHubVisuals();
             resetWebPortalClipAndLayer();
             overlayView.setVisibility(View.GONE);
         }
-    }
-
-    private void startWaitingLinearShimmer(final int gen) {
-        if (waitShimmerAnim != null) {
-            waitShimmerAnim.cancel();
-        }
-        waitShimmerAnim = ValueAnimator.ofFloat(0f, 1f);
-        waitShimmerAnim.setDuration(950L);
-        waitShimmerAnim.setRepeatCount(ValueAnimator.INFINITE);
-        waitShimmerAnim.setInterpolator(linearInterpolator);
-        waitShimmerAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
-            @Override
-            public void onAnimationUpdate(ValueAnimator animation) {
-                if (gen != generation || veilFadeStarted) return;
-                overlayView.setWaitingShimmer((float) animation.getAnimatedValue());
-            }
-        });
-        waitShimmerAnim.start();
     }
 
     private void beginEnterVeilFade(final int gen) {
@@ -501,16 +477,12 @@ public final class KindlePortalTransition {
             overlayView.removeCallbacks(safetyFinishTask);
             safetyFinishTask = null;
         }
-        if (waitShimmerAnim != null) {
-            waitShimmerAnim.cancel();
-            waitShimmerAnim = null;
-        }
         if (veilAnim != null) {
             veilAnim.cancel();
         }
         final float startAlpha = overlayView.getVeilAlpha();
         veilAnim = ValueAnimator.ofFloat(startAlpha, 0f);
-        veilAnim.setDuration(220L);
+        veilAnim.setDuration(120L);
         veilAnim.setInterpolator(veilEase);
         veilAnim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override
@@ -530,9 +502,7 @@ public final class KindlePortalTransition {
             @Override
             public void onAnimationEnd(Animator animation) {
                 if (cancelled || gen != generation) return;
-                if (currentEnterEased >= 0.999f) {
-                    finishEnterOverlay();
-                } else if (mainAnim == null || !mainAnim.isRunning()) {
+                if (mainAnim == null || !mainAnim.isRunning()) {
                     finishEnterOverlay();
                 }
             }
@@ -543,11 +513,12 @@ public final class KindlePortalTransition {
     private void finishEnterOverlay() {
         mode = Mode.IDLE;
         overlayView.setVisibility(View.GONE);
-        Runnable cb = pendingEnterCallback;
-        pendingEnterCallback = null;
-        if (cb != null) {
-            cb.run();
-        }
+    }
+
+    private void startPendingContentLoad() {
+        Runnable load = pendingContentLoad;
+        pendingContentLoad = null;
+        if (load != null) load.run();
     }
 
     private void applyWebPortalFrame(PortalFrame f) {
@@ -610,24 +581,19 @@ public final class KindlePortalTransition {
 
     private static final class PortalOverlayView extends View {
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint sweepPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
         private final RectF portalRect = new RectF();
-        private final RectF sweepRect = new RectF();
-        private final Rect bmpSrc = new Rect();
-        private final Path clipPath = new Path();
+        private android.graphics.BitmapShader wallpaperShader;
+        private final android.graphics.Matrix wallpaperMatrix = new android.graphics.Matrix();
 
         private Mode mode = Mode.IDLE;
         private boolean dark = false;
         private int accentColor = Color.parseColor("#96B186");
         private Bitmap previewWallpaper = null;
         private float cornerRadius = 0f;
-        private float linearProgress = 0f;
         private float openFraction = 0f;
         private float veilAlpha = 1f;
-        private float waitShimmerFrac = -1f;
 
         PortalOverlayView(Context ctx) {
             super(ctx);
@@ -635,10 +601,6 @@ public final class KindlePortalTransition {
             cm.setSaturation(0.18f);
             bmpPaint.setColorFilter(new ColorMatrixColorFilter(cm));
             fillPaint.setStyle(Paint.Style.FILL);
-            sweepPaint.setStyle(Paint.Style.FILL);
-            linePaint.setStyle(Paint.Style.STROKE);
-            linePaint.setStrokeCap(Paint.Cap.ROUND);
-            linePaint.setStrokeWidth(dpF(ctx, 1.5f));
             borderPaint.setStyle(Paint.Style.STROKE);
             borderPaint.setStrokeWidth(dpF(ctx, 1.5f));
         }
@@ -648,7 +610,9 @@ public final class KindlePortalTransition {
             this.dark = dark;
             this.accentColor = accentColor;
             this.previewWallpaper = (previewWallpaper != null && !previewWallpaper.isRecycled()) ? previewWallpaper : null;
-            this.waitShimmerFrac = -1f;
+            wallpaperShader = this.previewWallpaper == null ? null : new android.graphics.BitmapShader(
+                    this.previewWallpaper, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP);
+            bmpPaint.setShader(wallpaperShader);
         }
 
         void updateFrame(
@@ -657,30 +621,26 @@ public final class KindlePortalTransition {
                 float r,
                 float b,
                 float radius,
-                float linearSweep,
                 float openFraction,
                 float veilAlpha
         ) {
             this.portalRect.set(l, t, r, b);
             this.cornerRadius = Math.max(0f, radius);
-            this.linearProgress = linearSweep;
             this.openFraction = openFraction;
             this.veilAlpha = clamp(veilAlpha, 0f, 1f);
             invalidate();
         }
 
-        void updateGeometryAndLinear(
+        void updateGeometry(
                 float l,
                 float t,
                 float r,
                 float b,
                 float radius,
-                float linearSweep,
                 float openFraction
         ) {
             this.portalRect.set(l, t, r, b);
             this.cornerRadius = Math.max(0f, radius);
-            this.linearProgress = linearSweep;
             this.openFraction = openFraction;
             invalidate();
         }
@@ -694,26 +654,14 @@ public final class KindlePortalTransition {
             return veilAlpha;
         }
 
-        void setWaitingShimmer(float frac) {
-            this.waitShimmerFrac = frac;
-            invalidate();
-        }
-
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
             if (mode == Mode.IDLE || portalRect.width() <= 2f || portalRect.height() <= 2f) return;
 
-            Context ctx = getContext();
             int baseVeilColor = dark ? Color.parseColor("#0B0C0E") : Color.parseColor("#FFFFFF");
             int einkColor = dark ? Color.parseColor("#181B21") : Color.parseColor("#F5F2EA");
 
-            clipPath.reset();
-            clipPath.addRoundRect(portalRect, cornerRadius, cornerRadius, Path.Direction.CW);
-            canvas.save();
-            canvas.clipPath(clipPath);
-
-            // 1. Seamless E-Ink -> Target background veil
             if (veilAlpha > 0.005f) {
                 float einkBlend = mode == Mode.ENTER
                         ? clamp(1f - openFraction * 1.15f, 0f, 1f)
@@ -723,13 +671,13 @@ public final class KindlePortalTransition {
                 int bCol = Math.round(lerp(Color.blue(baseVeilColor), Color.blue(einkColor), einkBlend));
                 fillPaint.setShader(null);
                 fillPaint.setColor(Color.argb(Math.round(255f * veilAlpha), rCol, gCol, bCol));
-                canvas.drawRect(portalRect, fillPaint);
+                canvas.drawRoundRect(portalRect, cornerRadius, cornerRadius, fillPaint);
 
                 // Optional subtle Kindle wallpaper cross-fade near docked end
                 if (previewWallpaper != null && !previewWallpaper.isRecycled()) {
                     float wpFactor = mode == Mode.ENTER
-                            ? clamp(1f - linearProgress * 1.85f, 0f, 1f)
-                            : clamp((1f - linearProgress - 0.45f) / 0.55f, 0f, 1f);
+                            ? clamp(1f - openFraction * 1.85f, 0f, 1f)
+                            : clamp((1f - openFraction - 0.45f) / 0.55f, 0f, 1f);
                     int wpAlpha = Math.round(215f * wpFactor * veilAlpha);
                     if (wpAlpha > 4) {
                         drawCroppedWallpaper(canvas, previewWallpaper, portalRect, wpAlpha);
@@ -737,46 +685,6 @@ public final class KindlePortalTransition {
                 }
             }
 
-            // 2. Linear luminous E-Ink scan-sweep inside the moving portal door
-            float ph = portalRect.height();
-            float bandH = Math.min(dpF(ctx, 56f), ph * 0.38f);
-            float sweepAlphaFactor = (float) Math.sin(clamp(linearProgress, 0f, 1f) * Math.PI);
-
-            if (waitShimmerFrac >= 0f && veilAlpha > 0.05f) {
-                // Slow linear loading shimmer while WebView finishes first paint
-                float sy = portalRect.top + waitShimmerFrac * dpF(ctx, 180f);
-                int cMid = Color.argb(Math.round(32 * veilAlpha), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor));
-                int cZero = Color.argb(0, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor));
-                sweepPaint.setShader(new LinearGradient(
-                        portalRect.left, sy - dpF(ctx, 28f), portalRect.left, sy + dpF(ctx, 28f),
-                        new int[]{cZero, cMid, cZero}, null, Shader.TileMode.CLAMP));
-                sweepRect.set(portalRect.left, sy - dpF(ctx, 28f), portalRect.right, sy + dpF(ctx, 28f));
-                canvas.drawRect(sweepRect, sweepPaint);
-                sweepPaint.setShader(null);
-            } else if (sweepAlphaFactor > 0.02f) {
-                float beamY = portalRect.top + clamp(linearProgress, 0f, 1f) * ph;
-                float topY = mode == Mode.ENTER ? beamY - bandH : beamY;
-                float botY = mode == Mode.ENTER ? beamY : beamY + bandH;
-                int beamColor = Color.argb(Math.round(52 * sweepAlphaFactor), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor));
-                int clearColor = Color.argb(0, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor));
-                int[] gradColors = mode == Mode.ENTER
-                        ? new int[]{clearColor, beamColor}
-                        : new int[]{beamColor, clearColor};
-                sweepPaint.setShader(new LinearGradient(
-                        portalRect.left, topY, portalRect.left, botY,
-                        gradColors, null, Shader.TileMode.CLAMP));
-                sweepRect.set(portalRect.left, topY, portalRect.right, botY);
-                canvas.drawRect(sweepRect, sweepPaint);
-                sweepPaint.setShader(null);
-
-                int lineAlpha = Math.round((dark ? 140f : 115f) * sweepAlphaFactor);
-                linePaint.setColor(Color.argb(lineAlpha, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)));
-                canvas.drawLine(portalRect.left, beamY, portalRect.right, beamY, linePaint);
-            }
-
-            canvas.restore();
-
-            // 3. Crisp hairline portal bezel border
             float borderCurve = (float) Math.sin(clamp(openFraction, 0f, 1f) * Math.PI);
             float borderVis = mode == Mode.ENTER
                     ? clamp(borderCurve * 1.15f + (1f - openFraction) * 0.45f, 0f, 1f)
@@ -793,21 +701,12 @@ public final class KindlePortalTransition {
             int bw = bmp.getWidth();
             int bh = bmp.getHeight();
             if (bw <= 0 || bh <= 0) return;
-            float targetRatio = dst.width() / Math.max(1f, dst.height());
-            float bmpRatio = (float) bw / bh;
-            int sL = 0, sT = 0, sR = bw, sB = bh;
-            if (bmpRatio > targetRatio) {
-                int keepW = Math.max(1, Math.round(bh * targetRatio));
-                sL = (bw - keepW) / 2;
-                sR = sL + keepW;
-            } else if (bmpRatio < targetRatio) {
-                int keepH = Math.max(1, Math.round(bw / targetRatio));
-                sT = (bh - keepH) / 2;
-                sB = sT + keepH;
-            }
-            bmpSrc.set(sL, sT, sR, sB);
+            float scale = Math.max(dst.width() / bw, dst.height() / bh);
+            wallpaperMatrix.setScale(scale, scale);
+            wallpaperMatrix.postTranslate(dst.centerX() - bw * scale / 2, dst.centerY() - bh * scale / 2);
+            wallpaperShader.setLocalMatrix(wallpaperMatrix);
             bmpPaint.setAlpha(alpha);
-            canvas.drawBitmap(bmp, bmpSrc, dst, bmpPaint);
+            canvas.drawRoundRect(dst, cornerRadius, cornerRadius, bmpPaint);
         }
 
         private static float dpF(Context ctx, float v) {

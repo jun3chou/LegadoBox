@@ -28,6 +28,12 @@ public final class WallpaperPreviewCache {
         }
     }
 
+    // Transitions can reuse the card bitmap but must never decode from disk.
+    public synchronized Bitmap peek(String deviceId) {
+        Bitmap bmp = memCache.get(safeKey(deviceId));
+        return bmp != null && !bmp.isRecycled() ? bmp : null;
+    }
+
     public synchronized Bitmap getCachedSync(String deviceId) {
         String key = safeKey(deviceId);
         if (key.isEmpty()) return null;

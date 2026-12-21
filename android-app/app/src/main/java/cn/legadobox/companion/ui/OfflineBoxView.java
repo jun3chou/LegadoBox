@@ -73,23 +73,28 @@ public final class OfflineBoxView extends WebView {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready) {
         this(context, saved, leave, ready, null, null, null);
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook) {
         this(context, saved, leave, ready, offlineLibraryJson, openBook, null);
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook, Runnable reconnect) {
         this(context, saved, leave, ready, offlineLibraryJson, openBook, reconnect, null, null);
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
     public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, String offlineLibraryJson, BookOpener openBook, Runnable reconnect, CoverResolver coverResolver, CacheActionHandler cacheActions) {
+        this(context, saved, leave, ready, () -> offlineLibraryJson, openBook, reconnect, coverResolver, cacheActions);
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    public OfflineBoxView(Context context, BoundDevice saved, Runnable leave, Runnable ready, java.util.function.Supplier<String> library, BookOpener openBook, Runnable reconnect, CoverResolver coverResolver, CacheActionHandler cacheActions) {
         super(context);
         origin = originFor(saved);
         this.leave = leave;
@@ -98,11 +103,7 @@ public final class OfflineBoxView extends WebView {
         this.coverResolver = coverResolver;
         this.cacheActions = cacheActions;
         final AssetManager assets = context.getAssets();
-        final String libLiteral = (offlineLibraryJson != null && !offlineLibraryJson.trim().isEmpty())
-                ? offlineLibraryJson.trim()
-                : "{\"books\":{}}";
-        final byte[] metadata = ("const savedDevice = " + summary(saved) + ";\nconst offlineLibrary = " + libLiteral + ";")
-                .getBytes(StandardCharsets.UTF_8);
+        final String deviceSummary = summary(saved);
         getSettings().setJavaScriptEnabled(true);
         getSettings().setDomStorageEnabled(true);
         getSettings().setAllowFileAccess(false);
@@ -140,6 +141,11 @@ public final class OfflineBoxView extends WebView {
                             return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", null, null);
                         }
                         if ("/assets/offline-device.js".equals(path)) {
+                            // Chromium requests this on its IO worker, off the transition thread.
+                            String json = library.get();
+                            if (json == null || json.trim().isEmpty()) json = "{\"books\":{}}";
+                            byte[] metadata = ("const savedDevice = " + deviceSummary
+                                    + ";\nconst offlineLibrary = " + json + ";").getBytes(StandardCharsets.UTF_8);
                             Map<String, String> headers = new HashMap<>();
                             headers.put("Cache-Control", "no-store");
                             return new WebResourceResponse("application/javascript", "UTF-8", 200, "OK", headers,

@@ -106,6 +106,7 @@ import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
 import cn.legadobox.companion.ui.OfflineBoxView;
 import cn.legadobox.companion.reader.LocalLibraryStore;
+import cn.legadobox.companion.reader.ShelfHomeView;
 import cn.legadobox.companion.reader.ReaderActivity;
 import cn.legadobox.companion.reader.ReaderModels;
 import cn.legadobox.companion.reader.ReaderSyncManager;
@@ -128,7 +129,7 @@ import cn.legadobox.companion.ui.KindleShowcaseViews.QrIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.RadarDotView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.RadarShowcaseView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.RemoteIconView;
-import cn.legadobox.companion.ui.KindleShowcaseViews.ScanIconView;
+import cn.legadobox.companion.ui.PullToRefreshLayout;
 import cn.legadobox.companion.ui.KindleShowcaseViews.UpdateIconView;
 import cn.legadobox.companion.ui.MarkdownRenderer;
 import cn.legadobox.companion.util.WebDownloadHelper;
@@ -164,7 +165,6 @@ public class MainActivity extends Activity {
     private DeviceStore store;
     private LocalLibraryStore libraryStore;
     private WallpaperPreviewCache wallpaperCache;
-    private final Set<String> autoPrecachedKeys = Collections.synchronizedSet(new HashSet<String>());
     private final ExecutorService bgExecutor = Executors.newCachedThreadPool();
 
     private final Map<String, DiscoveredDevice> onlineMap = new LinkedHashMap<>();
@@ -183,7 +183,8 @@ public class MainActivity extends Activity {
     private DiscoveredDevice activeDevice = null;
     private DiscoveredDevice quickBookTarget = null;
     private String activeBaseUrl = "";
-    private boolean scanning = false;
+    private volatile boolean scanning = false;
+    private volatile boolean hubDisposed;
     private boolean userInteractedHub = false;
     private boolean appWentBackground = false;
     private boolean awaitingInternalActivityResult = false;
@@ -192,6 +193,8 @@ public class MainActivity extends Activity {
     private static final long ACTIVE_PROBE_FAST_RETRY_MS = 700L;
     private static final int ACTIVE_PROBE_TIMEOUT_MS = 1800;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final LocalLibraryStore.TimeListener timeListener = (id, day, seconds) ->
+            uiHandler.post(() -> refreshDeviceReadingTime(id, day, seconds));
     private final AtomicBoolean activeProbeInFlight = new AtomicBoolean(false);
     private final AtomicBoolean offlineReconnectInFlight = new AtomicBoolean(false);
     private boolean activeDeviceOnline = true;
@@ -209,7 +212,7 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             if (!isFinishing() && !isDestroyed() && !appWentBackground
-                    && hubView != null && hubView.getVisibility() == View.VISIBLE && !scanning) {
+                    && homeHost != null && homeHost.getVisibility() == View.VISIBLE && !scanning) {
                 startDiscovery(false);
             }
         }
@@ -235,22 +238,22 @@ public class MainActivity extends Activity {
     // Root views
     private FrameLayout rootContainer;
     private LinearLayout hubView;
+    private LinearLayout pairDock;
+    private FrameLayout homeHost;
+    private ShelfHomeView shelfHome;
+    private String shelfReaderDevice;
+    private LinearLayout hubStatusRow;
     private TextView hubStatusText;
     private RadarDotView hubRadarDot;
-    private FrameLayout hubLayoutBtnWrap;
-    private LayoutModeIconView hubLayoutIcon;
-    private FrameLayout hubRemoteBtnWrap;
+    private PullToRefreshLayout hubPull;
     private RemoteIconView hubRemoteIcon;
     private View hubRemoteActiveDot;
-    private FrameLayout hubBatchUpdateBtnWrap;
-    private UpdateIconView hubBatchUpdateIcon;
+    private FrameLayout hubOptions;
     private View hubUpdateDot;
     private volatile AppUpdateCheckResult cachedAppUpdate;
     private File pendingApkInstallFile = null;
     private final AtomicBoolean appUpdateCheckInFlight = new AtomicBoolean(false);
     private final AtomicBoolean appApkDownloadInFlight = new AtomicBoolean(false);
-    private FrameLayout hubScanBtnWrap;
-    private ScanIconView hubScanIcon;
     private LinearLayout hubListContainer;
     private TextView hubInstallSep;
     private TextView hubInstallLink;
@@ -290,6 +293,10 @@ public class MainActivity extends Activity {
     private int imeBottomPx = 0;
     private boolean webBridgeAcked = false;
     private boolean webPageReady = false;
+    private boolean webInsetsInstalled;
+    private int lastWebTop = -1;
+    private int lastWebBottom = -1;
+    private boolean offlinePageStarted;
     private boolean pendingWebReveal = false;
     private KindlePortalTransition portalTransition;
     private final RectF lastPortalAnchorRect = new RectF();
@@ -317,6 +324,7 @@ public class MainActivity extends Activity {
     private float lastSpotlightBlurPx = -1f;
     private View spotlightScrim;
     private FrameLayout spotlightOverlay;
+    private TextView spotlightDetails;
     private Kindle3DInspectView spotlight3DView;
     private boolean spotlightOpen = false;
     private String spotlightDeviceId = "";
@@ -330,6 +338,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new DeviceStore(this);
+        getLibraryStore().setTimeListener(timeListener);
         shelfLayoutMode = store.isShelfLayoutMode();
         wallpaperCache = new WallpaperPreviewCache(this);
         initThemeColors();
@@ -339,7 +348,7 @@ public class MainActivity extends Activity {
         applySystemBarStyle();
 
         handleIncomingShareIntent(getIntent());
-        startDiscovery(true);
+        startDiscovery(false);
         registerNetworkCallback();
         initAppSelfUpdateAutoCheck();
     }
@@ -356,7 +365,7 @@ public class MainActivity extends Activity {
         super.onStart();
         if (appWentBackground) {
             appWentBackground = false;
-            if (hubView != null && hubView.getVisibility() == View.VISIBLE && !scanning) {
+            if (homeHost != null && homeHost.getVisibility() == View.VISIBLE && !scanning) {
                 startDiscovery(false);
             } else if (webContainer != null && webContainer.getVisibility() == View.VISIBLE && activeDevice != null) {
                 startActiveDeviceWatch(true);
@@ -370,6 +379,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (shelfHome != null) shelfHome.foreground(true);
         awaitingInternalActivityResult = false;
         if (webView != null) {
             webView.onResume();
@@ -403,6 +413,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (shelfHome != null) shelfHome.foreground(false);
         stopActiveDeviceWatch();
         if (webView != null) {
             webView.onPause();
@@ -420,10 +431,13 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        hubDisposed = true;
         ApkInstallResultReceiver.setListener(null);
         stopActiveDeviceWatch();
         unregisterNetworkCallback();
+        if (libraryStore != null) libraryStore.removeTimeListener(timeListener);
         uiHandler.removeCallbacksAndMessages(null);
+        if (shelfHome != null) shelfHome.dispose();
         super.onDestroy();
         if (portalTransition != null) {
             portalTransition.cancel();
@@ -467,6 +481,10 @@ public class MainActivity extends Activity {
                 return;
             }
             showHubView();
+            return;
+        }
+        if (shelfHome != null && shelfHome.isReading()) {
+            shelfHome.back();
             return;
         }
         super.onBackPressed();
@@ -570,17 +588,13 @@ public class MainActivity extends Activity {
                 toastWarn("未开启安装未知应用权限，请授权后再试");
             }
         } else if (requestCode == REQ_LOCAL_READER) {
-            if (webView instanceof OfflineBoxView && offlineBoundDevice != null) {
-                String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineBoundDevice.deviceId);
-                webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
-            } else if (webView != null) {
-                webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                final String returnedBookId = data != null ? data.getStringExtra(ReaderActivity.EXTRA_RESULT_BOOK_ID) : null;
-                final boolean skipExitSync = data != null && data.getBooleanExtra(ReaderActivity.EXTRA_SKIP_EXIT_SYNC, false);
-                if (!skipExitSync && activeDevice != null && returnedBookId != null && !returnedBookId.trim().isEmpty()) {
-                    final BoundDevice bound = store != null ? store.findById(activeDevice.deviceId) : null;
-                    final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
-                    syncReaderBookAfterExit(activeDevice, tok, returnedBookId.trim());
+            if (shelfReaderDevice != null) {
+                String device = shelfReaderDevice;
+                shelfReaderDevice = null;
+                String book = data == null ? null : data.getStringExtra(ReaderActivity.EXTRA_RESULT_BOOK_ID);
+                BoundDevice bound = store.findById(device);
+                if (book != null && bound != null && !data.getBooleanExtra(ReaderActivity.EXTRA_SKIP_EXIT_SYNC, false)) {
+                    syncReaderBookAfterExit(shelfOnline(device), bound.clientToken, book);
                 }
             }
         }
@@ -673,19 +687,42 @@ public class MainActivity extends Activity {
                     insetLeftPx = insets.getSystemWindowInsetLeft();
                     insetTopPx = insets.getSystemWindowInsetTop();
                     insetRightPx = insets.getSystemWindowInsetRight();
-                    insetBottomPx = insets.getSystemWindowInsetBottom();
-                    imeBottomPx = 0;
+                    int bottom = insets.getSystemWindowInsetBottom();
+                    int stable = insets.getStableInsetBottom();
+                    imeBottomPx = bottom > stable + dp(80) ? bottom : 0;
+                    insetBottomPx = imeBottomPx > 0 ? stable : bottom;
                 }
                 applyContainerInsets();
                 pushSafeAreaInsetToWeb();
                 return insets;
             }
         });
-        root.addView(hubView, new FrameLayout.LayoutParams(
+        homeHost = new FrameLayout(this);
+        homeHost.addView(hubView);
+        shelfHome = new ShelfHomeView(this, store, this::getReaderSyncManager, this::shelfOnline, reading -> {
+            userInteractedHub = true;
+            hubView.setImportantForAccessibility(reading ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            hubView.animate().cancel();
+            hubView.animate().alpha(reading ? 0f : 1f).translationX(reading ? -dp(20) : 0)
+                    .setDuration(225).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }, (device, book, cover) -> {
+            BoundDevice bound = store.findById(device);
+            if (bound == null || shelfReaderDevice != null) return;
+            shelfReaderDevice = device;
+            DiscoveredDevice live = shelfOnline(device);
+            launchLocalReader(device, book, live, live == null ? "" : bound.clientToken, cover);
+        });
+        if (shelfHome.isReading()) {
+            hubView.setAlpha(0f);
+            hubView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        homeHost.addView(shelfHome);
+        root.addView(homeHost, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(webContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        portalTransition = new KindlePortalTransition(this, root, hubView, webContainer);
+        portalTransition = new KindlePortalTransition(this, root, homeHost, webContainer);
         root.addView(portalTransition.getOverlayView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -713,14 +750,26 @@ public class MainActivity extends Activity {
     private void applyContainerInsets() {
         if (hubView != null) {
             hubView.setPadding(
-                    dp(16) + insetLeftPx,
+                    insetLeftPx,
                     dp(14) + insetTopPx,
-                    dp(16) + insetRightPx,
-                    dp(16) + Math.max(insetBottomPx, imeBottomPx)
+                    insetRightPx,
+                    dp(84) + Math.max(insetBottomPx, imeBottomPx)
             );
         }
+        if (shelfHome != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) shelfHome.getLayoutParams();
+            // Draw the page and its scrim behind both system bars. Only the
+            // keyboard resizes the viewport. The page insets its own controls.
+            if (lp.leftMargin != insetLeftPx || lp.rightMargin != insetRightPx
+                    || lp.topMargin != 0 || lp.bottomMargin != imeBottomPx) {
+                lp.setMargins(insetLeftPx, 0, insetRightPx, imeBottomPx);
+                shelfHome.setLayoutParams(lp);
+            }
+            shelfHome.setSafeArea(insetTopPx, Math.max(0, insetBottomPx - imeBottomPx));
+        }
         if (webContainer != null) {
-            webContainer.setPadding(insetLeftPx, insetTopPx, insetRightPx, imeBottomPx);
+            boolean drawsBehindStatus = webInsetsInstalled && webNativeTopBar.getVisibility() != View.VISIBLE;
+            webContainer.setPadding(insetLeftPx, drawsBehindStatus ? 0 : insetTopPx, insetRightPx, imeBottomPx);
         }
         if (modalOverlay != null) {
             modalOverlay.setPadding(
@@ -740,19 +789,57 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int getSafeBottomDp() {
+    private int safeDp(int pixels) {
         float density = getResources().getDisplayMetrics().density;
-        return density > 0f ? Math.round(insetBottomPx / density) : 0;
+        return density > 0f ? Math.round(pixels / density) : 0;
+    }
+
+    private int getSafeBottomDp() {
+        return safeDp(Math.max(0, insetBottomPx - imeBottomPx));
+    }
+
+    // One data callback for both bundled and live Box pages. Older builds use
+    // native top padding and their existing notifyBridgeReady handshake.
+    private void notifyWebPageReady() {
+        WebView target = webView;
+        DiscoveredDevice device = activeDevice;
+        boolean live = device != null && !(target instanceof OfflineBoxView);
+        String profile = live ? KindleShellPalette.resolveProfileId(
+                device.modelFamily, device.modelCode, device.model) : "";
+        String pending = live ? pendingWebColorSync.get(device.deviceId) : null;
+        int top = safeDp(insetTopPx), bottom = getSafeBottomDp();
+        target.evaluateJavascript("window.onCompanionPageReady && window.onCompanionPageReady("
+                + top + "," + bottom + "," + JSONObject.quote(profile) + ","
+                + JSONObject.quote(pending == null ? "" : pending) + ")", result -> {
+            if (device != activeDevice || target != webView || !webPageReady) return;
+            boolean supported = "true".equals(result);
+            if (supported) {
+                lastWebTop = top;
+                lastWebBottom = bottom;
+                if (pending != null) pendingWebColorSync.remove(device.deviceId, pending);
+            }
+            onWebLayoutReady(target, supported);
+        });
+    }
+
+    private void onWebLayoutReady(WebView target, boolean boxPage) {
+        if (target != webView || !webPageReady || webErrorOverlay.getVisibility() == View.VISIBLE) return;
+        webInsetsInstalled = boxPage;
+        boolean nativeBar = !boxPage && !webBridgeAcked && !(target instanceof OfflineBoxView);
+        webNativeTopBar.setVisibility(nativeBar ? View.VISIBLE : View.GONE);
+        applyContainerInsets();
+        pushSafeAreaInsetToWeb();
+        completeWebRevealIfPending();
     }
 
     private void pushSafeAreaInsetToWeb() {
-        if (webView != null && webPageReady) {
-            final int sbDp = getSafeBottomDp();
-            webView.evaluateJavascript(
-                    "document.documentElement.style.setProperty('--companion-safe-bottom','" + sbDp + "px');",
-                    null
-            );
-        }
+        if (webView == null || !webPageReady || !webInsetsInstalled) return;
+        int top = safeDp(insetTopPx), bottom = getSafeBottomDp();
+        if (top == lastWebTop && bottom == lastWebBottom) return;
+        lastWebTop = top;
+        lastWebBottom = bottom;
+        webView.evaluateJavascript("window.onCompanionInsets && window.onCompanionInsets("
+                + top + "," + bottom + ")", null);
     }
 
     private void buildUi() {
@@ -765,154 +852,87 @@ public class MainActivity extends Activity {
         hubView = new LinearLayout(this);
         hubView.setOrientation(LinearLayout.VERTICAL);
         hubView.setBackgroundColor(cBg);
-        hubView.setPadding(dp(18), dp(14), dp(18), dp(16));
+        hubView.setPadding(0, dp(14), 0, dp(16));
+        final int side = dp(16);
 
         // Editorial Header
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp(2), dp(6), dp(2), dp(6));
+        topBar.setPadding(side + dp(2), dp(6), side + dp(2), dp(6));
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout hubTitleArea = new LinearLayout(this);
+        hubTitleArea.setOrientation(LinearLayout.HORIZONTAL);
+        hubTitleArea.setBaselineAligned(false);
+        hubTitleArea.setMinimumHeight(dp(56));
+        hubTitleArea.setGravity(Gravity.CENTER_VERTICAL);
+        hubTitleArea.setOnClickListener(v -> refreshHub());
 
         TextView title = new TextView(this);
         title.setText("LegadoBox");
+        title.setIncludeFontPadding(false);
         title.setTextColor(cInk);
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLetterSpacing(-0.03f);
-        titleCol.addView(title);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        hubTitleArea.addView(title, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
 
-        LinearLayout statusRow = new LinearLayout(this);
-        statusRow.setOrientation(LinearLayout.HORIZONTAL);
-        statusRow.setGravity(Gravity.CENTER_VERTICAL);
-        statusRow.setPadding(0, dp(4), 0, 0);
+        hubStatusRow = new LinearLayout(this);
+        hubStatusRow.setGravity(Gravity.CENTER_VERTICAL);
+        hubStatusRow.setPaddingRelative(dp(8), 0, 0, 0);
 
         hubRadarDot = new RadarDotView(this);
         LinearLayout.LayoutParams rDotLp = new LinearLayout.LayoutParams(dp(18), dp(18));
         rDotLp.setMarginEnd(dp(6));
-        statusRow.addView(hubRadarDot, rDotLp);
+        hubStatusRow.addView(hubRadarDot, rDotLp);
 
         hubStatusText = new TextView(this);
         hubStatusText.setTextColor(cMuted);
         hubStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        hubStatusText.setSingleLine(true);
+        hubStatusText.setIncludeFontPadding(false);
+        hubStatusText.setGravity(Gravity.CENTER_VERTICAL);
+        hubStatusText.setMaxLines(2);
+        hubStatusText.setAutoSizeTextTypeUniformWithConfiguration(10, 13, 1, TypedValue.COMPLEX_UNIT_SP);
         hubStatusText.setEllipsize(TextUtils.TruncateAt.END);
-        hubStatusText.setText("正在寻找同 Wi-Fi / 热点下的 Kindle…");
-        statusRow.addView(hubStatusText);
-        titleCol.addView(statusRow);
+        // The status slot never changes the title or list position.
+        hubStatusRow.addView(hubStatusText, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        hubTitleArea.addView(hubStatusRow, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topBar.addView(hubTitleArea, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        topBar.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        hubLayoutBtnWrap = new FrameLayout(this);
-        hubLayoutBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
-        hubLayoutBtnWrap.setElevation(dp(1));
-        hubLayoutBtnWrap.setVisibility(View.GONE);
-        hubLayoutIcon = new LayoutModeIconView(this);
-        hubLayoutIcon.setMode(shelfLayoutMode, cInk);
-        hubLayoutBtnWrap.addView(hubLayoutIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
-        hubLayoutBtnWrap.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                if (spotlightOpen) {
-                    dismissShelfSpotlightImmediate();
-                }
-                shelfLayoutMode = !shelfLayoutMode;
-                store.setShelfLayoutMode(shelfLayoutMode);
-                if (hubListContainer != null) {
-                    TransitionManager.endTransitions(hubListContainer);
-                    Fade fade = new Fade();
-                    fade.setDuration(180L);
-                    TransitionManager.beginDelayedTransition(hubListContainer, fade);
-                }
-                renderHubList();
-            }
-        });
-        LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        lmLp.setMarginEnd(dp(6));
-        topBar.addView(hubLayoutBtnWrap, lmLp);
-
-        hubRemoteBtnWrap = new FrameLayout(this);
-        hubRemoteBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
-        hubRemoteBtnWrap.setElevation(dp(1));
-        hubRemoteBtnWrap.setContentDescription("音量键翻页遥控");
+        int ripple = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
+        FrameLayout remote = new FrameLayout(this);
+        remote.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, ripple, dp(24)));
+        remote.setContentDescription("音量键翻页遥控");
         hubRemoteIcon = new RemoteIconView(this);
         hubRemoteIcon.setIconColor(cInk);
-        hubRemoteBtnWrap.addView(hubRemoteIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
-        hubRemoteActiveDot = new View(this);
-        GradientDrawable rDotBg = new GradientDrawable();
-        rDotBg.setShape(GradientDrawable.OVAL);
-        rDotBg.setColor(Color.parseColor("#10B981"));
-        rDotBg.setStroke(Math.max(1, dp(1)), cCard);
-        hubRemoteActiveDot.setBackground(rDotBg);
-        hubRemoteActiveDot.setVisibility(RemotePrefs.isBgActive(this) ? View.VISIBLE : View.GONE);
-        FrameLayout.LayoutParams rdLp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
-        rdLp.topMargin = dp(5);
-        rdLp.rightMargin = dp(5);
-        hubRemoteBtnWrap.addView(hubRemoteActiveDot, rdLp);
-        hubRemoteBtnWrap.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                openRemoteTurnPage();
-            }
+        remote.addView(hubRemoteIcon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        hubRemoteActiveDot = addHubDot(remote, 0xFF10B981);
+        remote.setOnClickListener(v -> {
+            userInteractedHub = true;
+            openRemoteTurnPage();
         });
-        LinearLayout.LayoutParams rmLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        rmLp.setMarginEnd(dp(6));
-        topBar.addView(hubRemoteBtnWrap, rmLp);
+        topBar.addView(remote, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        hubBatchUpdateBtnWrap = new FrameLayout(this);
-        hubBatchUpdateBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
-        hubBatchUpdateBtnWrap.setElevation(dp(1));
-        hubBatchUpdateBtnWrap.setVisibility(View.VISIBLE);
-        hubBatchUpdateIcon = new UpdateIconView(this);
-        hubBatchUpdateIcon.setIconColor(cInk);
-        hubBatchUpdateBtnWrap.addView(hubBatchUpdateIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
-        hubUpdateDot = new View(this);
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(Color.parseColor("#EF4444"));
-        dotBg.setStroke(Math.max(1, dp(1)), cCard);
-        hubUpdateDot.setBackground(dotBg);
-        hubUpdateDot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams udLp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
-        udLp.topMargin = dp(5);
-        udLp.rightMargin = dp(5);
-        hubBatchUpdateBtnWrap.addView(hubUpdateDot, udLp);
-        hubBatchUpdateBtnWrap.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                showBatchUpdateDialog();
-            }
+        hubOptions = new FrameLayout(this);
+        hubOptions.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, ripple, dp(22)));
+        MenuIconView sliders = new MenuIconView(this);
+        sliders.configure(MenuIconView.Kind.SLIDERS, cInk);
+        hubOptions.addView(sliders, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        hubOptions.setOnClickListener(v -> {
+            userInteractedHub = true;
+            showHubMenu(v);
         });
-        LinearLayout.LayoutParams buLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        buLp.setMarginEnd(dp(6));
-        topBar.addView(hubBatchUpdateBtnWrap, buLp);
-
-        hubScanBtnWrap = new FrameLayout(this);
-        hubScanBtnWrap.setBackground(makeRippleRoundedBg(cCard, cBorder, isDarkTheme ? 0x26FFFFFF : 0x140F172A, dp(19)));
-        hubScanBtnWrap.setElevation(dp(1));
-        hubScanIcon = new ScanIconView(this);
-        hubScanIcon.setIconColor(cInk);
-        hubScanBtnWrap.addView(hubScanIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
-        hubScanBtnWrap.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                removedDeviceIds.clear();
-                startDiscovery(false);
-            }
-        });
-        topBar.addView(hubScanBtnWrap, new LinearLayout.LayoutParams(dp(38), dp(38)));
+        hubUpdateDot = addHubDot(hubOptions, 0xFFEF4444);
+        topBar.addView(hubOptions, new LinearLayout.LayoutParams(dp(44), dp(44)));
         hubView.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // Scrollable Gallery Body with Pull-To-Refresh
         ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(false);
+        scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
@@ -920,18 +940,24 @@ public class MainActivity extends Activity {
 
         hubListContainer = new LinearLayout(this);
         hubListContainer.setOrientation(LinearLayout.VERTICAL);
-        hubListContainer.setPadding(0, dp(14), 0, dp(12));
+        // Keep the gutters inside the scroll viewport so the card shadows can extend into them.
+        hubListContainer.setPadding(side, dp(14), side, dp(12));
+        hubListContainer.setClipToPadding(false);
         scroll.addView(hubListContainer, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        hubView.addView(scroll, scrollLp);
+        hubPull = new PullToRefreshLayout(this, cInk, cMuted, cOk, cBorder);
+        hubPull.setContentView(scroll);
+        hubPull.setRefreshInHeader(true);
+        hubPull.setOnRefreshListener(this::refreshHub);
+        hubView.addView(hubPull, scrollLp);
 
         // Thumb-friendly Bottom Action Dock
-        LinearLayout bottomDock = new LinearLayout(this);
+        LinearLayout bottomDock = pairDock = new LinearLayout(this);
         bottomDock.setOrientation(LinearLayout.VERTICAL);
-        bottomDock.setPadding(0, dp(8), 0, dp(2));
+        bottomDock.setPadding(side, dp(8), side, dp(2));
 
         LinearLayout qrCta = new LinearLayout(this);
         qrCta.setOrientation(LinearLayout.HORIZONTAL);
@@ -1007,6 +1033,36 @@ public class MainActivity extends Activity {
 
         hubView.addView(bottomDock, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private View addHubDot(FrameLayout parent, int color) {
+        View dot = new View(this);
+        GradientDrawable badge = new GradientDrawable();
+        badge.setShape(GradientDrawable.OVAL);
+        badge.setColor(color);
+        badge.setStroke(Math.max(1, dp(1)), cBg);
+        dot.setBackground(badge);
+        dot.setVisibility(View.GONE);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP | Gravity.END);
+        lp.topMargin = dp(8);
+        lp.setMarginEnd(dp(7));
+        parent.addView(dot, lp);
+        return dot;
+    }
+
+    private void refreshHub() {
+        if (scanning) return;
+        userInteractedHub = true;
+        removedDeviceIds.clear();
+        startDiscovery(false);
+    }
+
+    private void switchHubLayout() {
+        shelfLayoutMode = !shelfLayoutMode;
+        store.setShelfLayoutMode(shelfLayoutMode);
+        TransitionManager.endTransitions(hubListContainer);
+        TransitionManager.beginDelayedTransition(hubListContainer, new Fade().setDuration(180L));
+        renderHubList();
     }
 
     private void buildWebContainer() {
@@ -1157,51 +1213,17 @@ public class MainActivity extends Activity {
         } else {
             final BoundDevice offlineTarget = offline;
             offlineBoundDevice = offline;
+            LocalLibraryStore library = getLibraryStore();
             webView = new OfflineBoxView(
-                    this,
-                    offline,
-                    this::showHubView,
+                    this, offline, this::showHubView,
                     () -> {
                         webPageReady = true;
-                        pushSafeAreaInsetToWeb();
-                        completeWebRevealIfPending();
+                        notifyWebPageReady();
                     },
-                    getLibraryStore().buildOfflineLibraryJson(offline.deviceId),
-                    bookId -> launchLocalReader(offlineTarget.deviceId, bookId, null, ""),
-                    () -> reconnectOfflineDevice(offlineTarget),
-                    bookId -> getLibraryStore().ensureLocalCoverFile(offlineTarget.deviceId, bookId),
-                    new OfflineBoxView.CacheActionHandler() {
-                        @Override
-                        public void deleteBook(String bookId) {
-                            bgExecutor.submit(() -> {
-                                boolean ok = getLibraryStore().deleteCachedBook(offlineTarget.deviceId, bookId);
-                                final String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineTarget.deviceId);
-                                runOnUiThread(() -> {
-                                    if (ok) toastOk("已清理本地缓存");
-                                    else toastErr("清理缓存失败");
-                                    if (webView instanceof OfflineBoxView) {
-                                        webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
-                                    }
-                                });
-                            });
-                        }
-
-                        @Override
-                        public void deleteFont(String fontName) {
-                            bgExecutor.submit(() -> {
-                                boolean ok = getLibraryStore().deleteCachedFont(fontName);
-                                final String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineTarget.deviceId);
-                                runOnUiThread(() -> {
-                                    if (ok) toastOk("已清理离线字体");
-                                    else toastErr("清理字体失败");
-                                    if (webView instanceof OfflineBoxView) {
-                                        webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
-                                    }
-                                });
-                            });
-                        }
-                    }
-            );
+                    () -> library.buildOfflineLibraryJson(offlineTarget.deviceId),
+                    null, () -> reconnectOfflineDevice(offlineTarget),
+                    bookId -> library.ensureLocalCoverFile(offlineTarget.deviceId, bookId),
+                    null);
         }
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
@@ -1281,6 +1303,16 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                if (view != webView) return;
+                // A fragment-only return to #status keeps the same document and bridge.
+                webBridgeAcked = false;
+                webPageReady = false;
+                webInsetsInstalled = false;
+            }
+
+            @Override
             public void onPageCommitVisible(WebView view, String url) {
                 if (view != webView) return;
                 super.onPageCommitVisible(view, url);
@@ -1294,35 +1326,18 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (view != webView) return;
                 super.onPageFinished(view, url);
-                webPageReady = true;
-                pushSafeAreaInsetToWeb();
-                completeWebRevealIfPending();
+                // WebView may report several finishes for one document.
+                if (!webPageReady) {
+                    webPageReady = true;
+                    notifyWebPageReady();
+                }
                 if (activeDevice != null && url != null && !url.startsWith("about:blank")) {
-                    String pendingColor = pendingWebColorSync.remove(activeDevice.deviceId);
-                    if (pendingColor != null && !pendingColor.isEmpty()) {
-                        pushShellColorToWebView(activeDevice, pendingColor);
-                    } else {
-                        syncShellColorFromWebView(activeDevice);
-                    }
                     if (!activeDeviceOnline) {
                         // Page just (re)loaded successfully: re-probe instead of pushing a stale offline state.
                         startActiveDeviceWatch(true);
                     }
                     lastWebPageFinishedAtMs = android.os.SystemClock.uptimeMillis();
                     android.util.Log.i("LBNative", "onPageFinished url=" + url + " nativeOnline=" + activeDeviceOnline);
-                }
-                if (url != null && !url.startsWith("about:blank")) {
-                    view.postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (view == webView && activeDevice != null && !webBridgeAcked
-                                    && webErrorOverlay != null
-                                    && webErrorOverlay.getVisibility() != View.VISIBLE
-                                    && webNativeTopBar != null) {
-                                webNativeTopBar.setVisibility(View.VISIBLE);
-                            }
-                        }
-                    }, 350L);
                 }
             }
 
@@ -1331,6 +1346,8 @@ public class MainActivity extends Activity {
                 if (view == webView && request != null && request.isForMainFrame()) {
                     completeWebRevealIfPending();
                     if (webNativeTopBar != null) webNativeTopBar.setVisibility(View.VISIBLE);
+                    webInsetsInstalled = false;
+                    applyContainerInsets();
                     webErrorOverlay.setVisibility(View.VISIBLE);
                 }
             }
@@ -1409,80 +1426,53 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void updateHubHeaderState() {
-        int onlineCount;
-        int offlineSavedCount = 0;
-        List<BoundDevice> saved = store.list();
-        synchronized (onlineMap) {
-            onlineCount = onlineMap.size();
-            for (BoundDevice b : saved) {
-                if (!onlineMap.containsKey(b.deviceId)) {
-                    offlineSavedCount++;
-                }
-            }
-        }
+    private void updateHubHeaderState(int onlineCount, int offlineSavedCount) {
         HubLightState light = DeviceModels.resolveHubLightState(scanning, onlineCount, offlineSavedCount);
         if (hubRadarDot != null) {
             hubRadarDot.setState(light, isDarkTheme);
         }
-        if (hubScanIcon != null) {
-            hubScanIcon.setSpinning(scanning);
-            hubScanIcon.setIconColor(scanning
-                    ? (isDarkTheme ? Color.parseColor("#60A5FA") : Color.parseColor("#2563EB"))
-                    : cInk);
-        }
-        if (hubScanBtnWrap != null) {
-            hubScanBtnWrap.setEnabled(!scanning);
-            hubScanBtnWrap.setAlpha(1f);
-        }
-        if (hubBatchUpdateBtnWrap != null) {
-            hubBatchUpdateBtnWrap.setVisibility(View.VISIBLE);
-        }
-        if (hubBatchUpdateIcon != null) {
-            hubBatchUpdateIcon.setIconColor(cInk);
-        }
         updateHubUpdateDotVisibility();
         updateHubRemoteActiveDotVisibility();
-        if (hubLayoutBtnWrap != null) {
-            hubLayoutBtnWrap.setVisibility((onlineCount + offlineSavedCount) > 0 ? View.VISIBLE : View.GONE);
+        if (hubPull != null) hubPull.setEnabled(!scanning);
+        if (hubStatusText == null) return;
+        boolean single = onlineCount + offlineSavedCount == 1;
+        if (single && !scanning) {
+            hubStatusRow.setVisibility(View.GONE);
+            hubStatusText.setText(null);
+            return;
         }
-        if (hubLayoutIcon != null) {
-            hubLayoutIcon.setMode(shelfLayoutMode, cInk);
+        hubStatusRow.setVisibility(View.VISIBLE);
+        boolean compact = getResources().getConfiguration().screenWidthDp < 380;
+        String summary;
+        switch (light) {
+            case SCANNING:
+                summary = compact ? "查找中" : "正在查找设备…";
+                break;
+            case ALL_ONLINE:
+                summary = onlineCount + (compact ? " 在线" : " 台设备在线");
+                break;
+            case PARTIAL_OFFLINE:
+                summary = compact
+                        ? onlineCount + " 在线\n" + offlineSavedCount + " 离线"
+                        : onlineCount + " 台在线 · " + offlineSavedCount + " 台离线";
+                break;
+            case ALL_OFFLINE:
+                summary = offlineSavedCount + (compact ? " 离线" : " 台设备离线");
+                break;
+            default:
+                summary = "未发现设备";
         }
-        if (hubStatusText != null) {
-            switch (light) {
-                case SCANNING:
-                    if (onlineCount == 0) {
-                        hubStatusText.setText("正在寻找同 Wi-Fi / 热点下的 Kindle…");
-                    } else {
-                        hubStatusText.setText("正在刷新 · 已发现 " + onlineCount + " 台设备");
-                    }
-                    break;
-                case ALL_ONLINE:
-                    hubStatusText.setText("已就绪 · " + onlineCount + " 台 Kindle 在线");
-                    break;
-                case PARTIAL_OFFLINE:
-                    hubStatusText.setText("部分在线 · " + onlineCount + " 台在线，" + offlineSavedCount + " 台离线");
-                    break;
-                case ALL_OFFLINE:
-                    hubStatusText.setText(offlineSavedCount + " 台 Kindle 已离线");
-                    break;
-                case EMPTY:
-                default:
-                    hubStatusText.setText("暂未发现同网段 Kindle");
-                    break;
-            }
-        }
+        hubStatusText.setMaxLines(summary.contains("\n") ? 2 : 1);
+        hubStatusText.setText(summary);
     }
 
     private void startDiscovery(final boolean autoOpen) {
-        if (scanning) return;
+        if (scanning || hubDisposed || isFinishing()) return;
         scanning = true;
         batteryFallbackTried.clear();
         scanStartedAtMs = System.currentTimeMillis();
         final long myScanStart = scanStartedAtMs;
         if (autoOpen) userInteractedHub = false;
-        updateHubHeaderState();
         renderHubList();
 
         final List<BoundDevice> saved = store.list();
@@ -1500,7 +1490,7 @@ public class MainActivity extends Activity {
                         new LanDiscoveryEngine.DeviceFoundCallback() {
                             @Override
                             public void onDeviceFound(final DiscoveredDevice dev) {
-                                if (removedDeviceIds.contains(dev.deviceId)) {
+                                if (hubDisposed || removedDeviceIds.contains(dev.deviceId)) {
                                     return;
                                 }
                                 if (lastRenameAtMs > myScanStart) {
@@ -1546,7 +1536,7 @@ public class MainActivity extends Activity {
                                             runOnUiThread(new Runnable() {
                                                 @Override
                                                 public void run() {
-                                                    if (!userInteractedHub && activeDevice == null) {
+                                                    if (!hubDisposed && !isFinishing() && !userInteractedHub && activeDevice == null) {
                                                         openDeviceInWebView(dev, tokenToUse);
                                                     }
                                                 }
@@ -1558,6 +1548,7 @@ public class MainActivity extends Activity {
                         }
                 );
 
+                if (hubDisposed) return;
                 // If early fast-path didn't trigger, check all found devices after discovery finishes.
                 if (autoOpen && !userInteractedHub && !openedEarly[0]) {
                     DiscoveredDevice autoCandidate = null;
@@ -1579,7 +1570,7 @@ public class MainActivity extends Activity {
                         runOnUiThread(new Runnable() {
                             @Override
                             public void run() {
-                                if (!userInteractedHub && activeDevice == null) {
+                                if (!hubDisposed && !isFinishing() && !userInteractedHub && activeDevice == null) {
                                     openDeviceInWebView(finalDev, finalTok);
                                 }
                             }
@@ -1620,35 +1611,63 @@ public class MainActivity extends Activity {
 
                 long elapsed = System.currentTimeMillis() - scanStartedAtMs;
                 long delay = (!autoOpen && elapsed < 650L) ? (650L - elapsed) : 0L;
-                final Runnable finishUi = new Runnable() {
-                    @Override
-                    public void run() {
-                        scanning = false;
-                        updateHubHeaderState();
-                        renderHubList();
-                    }
-                };
-                if (delay > 0L && hubView != null) {
-                    hubView.postDelayed(finishUi, delay);
-                } else {
-                    runOnUiThread(finishUi);
-                }
+                // Use the handler cleared by onDestroy, including the minimum scan delay.
+                uiHandler.postDelayed(MainActivity.this::finishHubDiscovery, delay);
             }
         });
     }
 
+    private void finishHubDiscovery() {
+        if (hubDisposed || isFinishing()) return;
+        scanning = false;
+        if (shelfHome != null) shelfHome.discoveryComplete();
+        renderHubList();
+    }
+
+    private DiscoveredDevice shelfOnline(String id) {
+        if (scanning) return null;
+        synchronized (onlineMap) { return onlineMap.get(id); }
+    }
+
+    private void addPairAction() {
+        TextView add = new TextView(this);
+        add.setText("＋ 添加设备");
+        add.setTextSize(14);
+        add.setTextColor(cMuted);
+        add.setGravity(Gravity.CENTER);
+        add.setOnClickListener(v -> {
+            userInteractedHub = true;
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            Button manual = makePillButton("手动输入地址", false);
+            Button install = makePillButton("给新 Kindle 装工具箱", false);
+            manual.setOnClickListener(b -> dismissModernModalSheet(this::showManualIpDialog));
+            install.setOnClickListener(b -> dismissModernModalSheet(this::launchInstallWizard));
+            body.addView(manual, new LinearLayout.LayoutParams(-1, dp(48)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+            lp.topMargin = dp(10);
+            body.addView(install, lp);
+            showModernModalSheet("添加设备", "", body, "扫码直连 Kindle", false,
+                    b -> dismissModernModalSheet(this::openQrScannerWithPermission),
+                    "取消", b -> dismissModernModalSheet(null), null);
+        });
+        hubListContainer.addView(add, new LinearLayout.LayoutParams(-1, dp(48)));
+    }
+
     private void renderHubList() {
+        // Discovery and wallpaper callbacks can outlive this Activity.
+        if (hubDisposed || isFinishing()) return;
         activeSilhouetteViews.clear();
         hubCardSlots.clear();
         renderedHubEntries.clear();
         hubListContainer.removeAllViews();
-        updateHubHeaderState();
         List<BoundDevice> saved = store.list();
         Map<String, DiscoveredDevice> snapshot;
         synchronized (onlineMap) {
             snapshot = new LinkedHashMap<>(onlineMap);
         }
 
+        final int onlineCount = snapshot.size();
         // Unified device list: saved devices first (online or offline), then newly discovered online devices
         List<HubDeviceEntry> orderedEntries = new ArrayList<>();
         List<String> orderedIds = new ArrayList<>();
@@ -1662,6 +1681,7 @@ public class MainActivity extends Activity {
             orderedIds.add(on.deviceId);
         }
 
+        updateHubHeaderState(onlineCount, orderedEntries.size() - onlineCount);
         final String defaultId = store.getDefaultDeviceId();
         final int savedCount = saved.size();
         final String effectiveExpandedId = DeviceModels.resolveExpandedHubDeviceId(
@@ -1671,12 +1691,14 @@ public class MainActivity extends Activity {
         }
         renderedExpandedDeviceId = effectiveExpandedId;
 
+        pairDock.setVisibility(savedCount == 0 ? View.VISIBLE : View.GONE);
         int installLinkVis = orderedEntries.isEmpty() ? View.GONE : View.VISIBLE;
         if (hubInstallSep != null) hubInstallSep.setVisibility(installLinkVis);
         if (hubInstallLink != null) hubInstallLink.setVisibility(installLinkVis);
 
         if (!orderedEntries.isEmpty() && shelfLayoutMode) {
             renderBookshelfGrid(orderedEntries, defaultId, savedCount);
+            if (savedCount > 0) addPairAction();
             return;
         }
 
@@ -1691,13 +1713,14 @@ public class MainActivity extends Activity {
             slot.setClipToOutline(true);
             slot.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            populateHubCardSlot(slot, entry, isExpanded, true);
+            populateHubCardSlot(slot, entry, isExpanded, WallpaperLoad.REFRESH);
             hubCardSlots.put(entry.deviceId, slot);
             renderedHubEntries.put(entry.deviceId, entry);
 
             applyHubStaggerIfNew(slot, entry.deviceId, staggerIdx++);
             hubListContainer.addView(slot);
         }
+        if (savedCount > 0) addPairAction();
 
         // Editorial Empty Showcase Card
         if (orderedEntries.isEmpty()) {
@@ -1796,7 +1819,7 @@ public class MainActivity extends Activity {
         LinearLayout gridCard = new LinearLayout(this);
         gridCard.setOrientation(LinearLayout.VERTICAL);
         gridCard.setPadding(dp(14), dp(18), dp(14), dp(16));
-        gridCard.setElevation(dp(2));
+        gridCard.setElevation(dp(1));
         gridCard.setBackground(makeRoundedBg(cCard, cBorder, dp(22)));
         LinearLayout.LayoutParams gcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1919,7 +1942,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(View v) {
                         userInteractedHub = true;
-                        enterHubDevice(dev, bound, null, null);
+                        enterHubDevice(dev, bound, null);
                     }
                 };
                 View.OnClickListener inspect3DClick = new View.OnClickListener() {
@@ -2011,9 +2034,22 @@ public class MainActivity extends Activity {
                 !recentBook.isEmpty(),
                 cachedWp
         );
+        String firmware = DeviceModels.formatFirmwareLabel(isOnline && !dev.firmware.isEmpty()
+                ? dev.firmware : (bound != null ? bound.firmware : ""));
+        TextView details = new TextView(this);
+        String name = isOnline ? dev.displayName() : (bound != null ? bound.displayName() : model);
+        details.setText(firmware.isEmpty() ? name : name + "  ·  固件 " + firmware);
+        details.setTextSize(14);
+        details.setTextColor(cInk);
+        details.setGravity(Gravity.CENTER);
+        details.setPadding(dp(18), dp(12), dp(18), dp(12));
+        details.setBackground(makeRippleRoundedBg(cCard, cBorder, 0x20000000, dp(22)));
+        if (!firmware.isEmpty()) details.setOnClickListener(v -> copyFirmwareToClipboard(firmware));
+        details.setAlpha(0);
         spotlight3DView.setProgressListener(new Kindle3DInspectView.ProgressListener() {
             @Override
             public void onExpandProgress(float progress) {
+                details.setAlpha(progress);
                 if (spotlightScrim != null) {
                     spotlightScrim.setAlpha(progress);
                 }
@@ -2030,6 +2066,12 @@ public class MainActivity extends Activity {
         spotlightOverlay.addView(spotlight3DView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        FrameLayout.LayoutParams detailsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        detailsLp.setMargins(dp(16), 0, dp(16), insetBottomPx + dp(28));
+        spotlightDetails = details;
+        spotlightOverlay.addView(details, detailsLp);
         rootContainer.addView(spotlightOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (toastHost != null) {
@@ -2091,11 +2133,14 @@ public class MainActivity extends Activity {
         if (spotlightOverlay != null) {
             if (rootContainer != null) rootContainer.removeView(spotlightOverlay);
             spotlightOverlay = null;
+            spotlightDetails = null;
         }
     }
 
     private void applySpotlightBackdropBlur(float progress) {
         float p = Math.max(0f, Math.min(1f, progress));
+        // The floating dock is drawn by the sibling shelf WebView.
+        if (shelfHome != null && !shelfHome.isReading()) shelfHome.setAlpha(1f - p);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             float radiusPx = p * dp(20);
             if (radiusPx < 0.8f) {
@@ -2198,15 +2243,18 @@ public class MainActivity extends Activity {
             }
         }
 
+        if (spotlightDetails != null) {
+            spotlightDetails.animate().alpha(0f).setDuration(120L).start();
+            spotlightDetails = null;
+        }
         view3dRef.setProgressListener(new Kindle3DInspectView.ProgressListener() {
             @Override
             public void onExpandProgress(float progress) {
                 if (scrimRef != null) {
                     scrimRef.setAlpha(progress);
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    applySpotlightBackdropBlur(progress);
-                } else if (blurViewRef != null) {
+                applySpotlightBackdropBlur(progress);
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && blurViewRef != null) {
                     blurViewRef.setAlpha(Math.max(0f, Math.min(1f, progress)));
                 }
             }
@@ -2257,61 +2305,14 @@ public class MainActivity extends Activity {
                 .start();
     }
 
-    private static final class TopBottomColumn extends ViewGroup {
-        private final int minHeightPx;
-        private final int minGapPx;
-
-        TopBottomColumn(Context ctx, int minHeightPx, int minGapPx) {
-            super(ctx);
-            this.minHeightPx = minHeightPx;
-            this.minGapPx = minGapPx;
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int w = MeasureSpec.getSize(widthMeasureSpec);
-            int wSpec = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY);
-            int hSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
-            View top = getChildCount() > 0 ? getChildAt(0) : null;
-            View bot = getChildCount() > 1 ? getChildAt(1) : null;
-            int topH = 0;
-            int botH = 0;
-            if (top != null && top.getVisibility() != GONE) {
-                top.measure(wSpec, hSpec);
-                topH = top.getMeasuredHeight();
-            }
-            if (bot != null && bot.getVisibility() != GONE) {
-                bot.measure(wSpec, hSpec);
-                botH = bot.getMeasuredHeight();
-            }
-            int h = Math.max(minHeightPx, topH + minGapPx + botH);
-            setMeasuredDimension(w, h);
-        }
-
-        @Override
-        protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int w = r - l;
-            int h = b - t;
-            View top = getChildCount() > 0 ? getChildAt(0) : null;
-            View bot = getChildCount() > 1 ? getChildAt(1) : null;
-            if (top != null && top.getVisibility() != GONE) {
-                top.layout(0, 0, Math.min(w, top.getMeasuredWidth()), top.getMeasuredHeight());
-            }
-            if (bot != null && bot.getVisibility() != GONE) {
-                int bh = bot.getMeasuredHeight();
-                bot.layout(0, Math.max(0, h - bh), Math.min(w, bot.getMeasuredWidth()), h);
-            }
-        }
-    }
-
     private FrameLayout makeBorderlessMoreButton(
-            int sizeDp,
             int iconSizeDp,
             int iconColor,
             int rippleColor,
             View.OnClickListener onClick
     ) {
         FrameLayout btn = new FrameLayout(this);
+        btn.setContentDescription("设备操作");
         MoreDotsIconView dots = new MoreDotsIconView(this);
         dots.setIconColor(iconColor);
         btn.addView(dots, new FrameLayout.LayoutParams(dp(iconSizeDp), dp(iconSizeDp), Gravity.CENTER));
@@ -2320,11 +2321,13 @@ public class MainActivity extends Activity {
         return btn;
     }
 
+    private enum WallpaperLoad { REFRESH, IF_MISSING, NONE }
+
     private void populateHubCardSlot(
             final FrameLayout slot,
             final HubDeviceEntry entry,
             final boolean expanded,
-            final boolean triggerWallpaperFetch
+            final WallpaperLoad load
     ) {
         final DiscoveredDevice dev = entry.onlineDev;
         final BoundDevice bound = entry.bound != null ? entry.bound : store.findById(entry.deviceId);
@@ -2334,10 +2337,14 @@ public class MainActivity extends Activity {
         final boolean isOnline = dev != null;
         final boolean needPair = isOnline && dev.requirePin && !hasToken;
         final boolean isDef = savedCount >= 2 && !defaultId.isEmpty() && defaultId.equals(entry.deviceId);
-        final String idlePill = (isOnline && needPair) ? "绑定 ›" : "进入 ›";
+        final TextView status = new TextView(this);
+        status.setText(!isOnline ? "离线" : needPair ? "待绑定" : dev.legadoRunning ? "阅读中" : "在线");
+        status.setSingleLine(true);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setIncludeFontPadding(false);
         final int rippleColor = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
 
-        slot.setElevation(expanded ? dp(3) : dp(1));
+        slot.setElevation(dp(1));
         LinearLayout.LayoutParams lp = slot.getLayoutParams() instanceof LinearLayout.LayoutParams
                 ? (LinearLayout.LayoutParams) slot.getLayoutParams()
                 : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2345,28 +2352,15 @@ public class MainActivity extends Activity {
         slot.setLayoutParams(lp);
         slot.removeAllViews();
 
-        if (expanded) {
-            slot.setBackground(makeRoundedBg(cCard, cBorder, dp(22)));
-            slot.setOnClickListener(null);
-            slot.setClickable(false);
-        } else {
-            slot.setBackground(makeRippleRoundedBg(cCard, cBorder, rippleColor, dp(18)));
-            slot.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    userInteractedHub = true;
-                    expandHubDeviceCard(entry.deviceId);
-                }
-            });
-        }
+        slot.setBackground(makeRippleRoundedBg(cCard, cBorder, rippleColor, dp(expanded ? 22 : 18)));
+        slot.setOnClickListener(v -> {
+            userInteractedHub = true;
+            enterHubDevice(dev, bound, status);
+        });
 
-        final View content;
-        if (expanded) {
-            content = makeHeroDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, needPair, idlePill, triggerWallpaperFetch);
-        } else {
-            content = makeSecondaryDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, needPair, idlePill, triggerWallpaperFetch);
-        }
-
+        View content = expanded
+                ? makeHeroDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, status, load)
+                : makeSecondaryDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, status, load);
         slot.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
@@ -2411,9 +2405,9 @@ public class MainActivity extends Activity {
 
         TransitionManager.beginDelayedTransition(hubListContainer, ts);
         if (oldSlot != null && oldEntry != null) {
-            populateHubCardSlot(oldSlot, oldEntry, false, false);
+            populateHubCardSlot(oldSlot, oldEntry, false, WallpaperLoad.IF_MISSING);
         }
-        populateHubCardSlot(newSlot, newEntry, true, false);
+        populateHubCardSlot(newSlot, newEntry, true, WallpaperLoad.IF_MISSING);
     }
 
     private View makeHeroDeviceCardContent(
@@ -2422,16 +2416,14 @@ public class MainActivity extends Activity {
             final DiscoveredDevice dev,
             final BoundDevice bound,
             boolean isDefault,
-            boolean needPair,
-            final String actionLabel,
-            boolean triggerWallpaperFetch
+            TextView status,
+            WallpaperLoad load
     ) {
         final boolean isOnline = dev != null;
         final String dispName = isOnline ? dev.displayName() : (bound != null ? bound.displayName() : "Kindle");
         final String family = isOnline ? dev.modelFamily : (bound != null ? bound.modelFamily : "");
         final String code = isOnline ? dev.modelCode : (bound != null ? bound.modelCode : "");
         final String model = isOnline ? dev.model : (bound != null ? bound.model : "");
-        final String firmware = isOnline && !dev.firmware.isEmpty() ? dev.firmware : (bound != null ? bound.firmware : "");
         final String recentBook = isOnline ? dev.recentBookName : (bound != null ? bound.recentBookName : "");
         final long todaySec = isOnline ? dev.todaySec : (bound != null ? bound.todaySec : 0L);
         final int shelfCount = isOnline ? dev.shelfCount : (bound != null ? bound.shelfCount : 0);
@@ -2446,13 +2438,9 @@ public class MainActivity extends Activity {
         final int infoColor = isDarkTheme ? Color.parseColor("#60A5FA") : Color.parseColor("#2563EB");
 
         LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(18), dp(16), dp(18), dp(18));
-
-        // Row 1: Status + New/Default chip on left, borderless bold ··· on top-right
-        LinearLayout topRow = new LinearLayout(this);
-        topRow.setOrientation(LinearLayout.HORIZONTAL);
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(18), dp(16), dp(16), dp(16));
 
         LinearLayout badgeRow = new LinearLayout(this);
         badgeRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2478,12 +2466,10 @@ public class MainActivity extends Activity {
         stDotLp.setMarginEnd(dp(5));
         statusChip.addView(stDot, stDotLp);
 
-        TextView stText = new TextView(this);
-        stText.setText(!isOnline ? "离线" : (dev.legadoRunning ? "阅读中" : "在线"));
-        stText.setTextColor(stColor);
-        stText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        stText.setTypeface(Typeface.DEFAULT_BOLD);
-        statusChip.addView(stText);
+        status.setTextColor(stColor);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        status.setTypeface(Typeface.DEFAULT_BOLD);
+        statusChip.addView(status);
         badgeRow.addView(statusChip);
 
         if (isOnline && bound == null) {
@@ -2519,18 +2505,17 @@ public class MainActivity extends Activity {
             dLp.setMarginStart(dp(6));
             badgeRow.addView(defChip, dLp);
         }
-        topRow.addView(badgeRow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         if (isOnline && dev.batteryLevel >= 0) {
             LinearLayout batView = makeBatteryIndicator(dev.batteryLevel, dev.batteryCharging, 18f, 10f, 11.5f, true);
             LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            bLp.setMarginEnd(dp(8));
-            topRow.addView(batView, bLp);
+            bLp.setMarginStart(dp(10));
+            badgeRow.addView(batView, bLp);
         }
 
         final FrameLayout[] moreBtnRef = new FrameLayout[1];
-        moreBtnRef[0] = makeBorderlessMoreButton(32, 22, cMuted, rippleColor, new View.OnClickListener() {
+        moreBtnRef[0] = makeBorderlessMoreButton(22, cMuted, rippleColor, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 userInteractedHub = true;
@@ -2545,44 +2530,21 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(32), dp(32));
-        moreLp.setMarginEnd(-dp(5));
-        topRow.addView(moreBtnRef[0], moreLp);
-
-        card.addView(topRow);
-
-        // Row 2: Kindle Silhouette + aligned Top/Bottom info column
-        LinearLayout heroRow = new LinearLayout(this);
-        heroRow.setOrientation(LinearLayout.HORIZONTAL);
-        heroRow.setGravity(Gravity.TOP);
-        LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.topMargin = dp(12);
-
         final KindleSilhouetteView sil = new KindleSilhouetteView(this);
         Bitmap cachedWp = wallpaperCache != null ? wallpaperCache.getCachedSync(devId) : null;
         sil.configure(family, code, model, resolveDeviceShellColorId(devId),
                 isDarkTheme, isOnline, !recentBook.isEmpty(), cachedWp);
         registerSilhouetteView(devId, sil);
-        sil.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                openKindle3DInspect(devId, dev, bound, sil);
-            }
-        });
-        if (dev != null && (triggerWallpaperFetch || cachedWp == null)) {
+        if (dev != null && (load == WallpaperLoad.REFRESH || (load == WallpaperLoad.IF_MISSING && cachedWp == null))) {
             fetchWallpaperPreviewAsync(dev, bound);
         }
         LinearLayout.LayoutParams silLp = new LinearLayout.LayoutParams(dp(76), dp(104));
         silLp.setMarginStart(-dp(2));
         silLp.setMarginEnd(dp(14));
-        heroRow.addView(sil, silLp);
+        card.addView(sil, silLp);
 
-        TopBottomColumn info = new TopBottomColumn(this, dp(99), dp(10));
-        LinearLayout topBlock = new LinearLayout(this);
-        topBlock.setOrientation(LinearLayout.VERTICAL);
-
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
         TextView nameTv = new TextView(this);
         nameTv.setText(dispName);
         nameTv.setTextColor(cInk);
@@ -2592,41 +2554,11 @@ public class MainActivity extends Activity {
         nameTv.setLetterSpacing(-0.02f);
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
-        topBlock.addView(nameTv);
-
-        final String fwLabel = DeviceModels.formatFirmwareLabel(firmware);
-        final String verText = !fwLabel.isEmpty() ? fwLabel : model;
-        if (!verText.isEmpty()) {
-            TextView verTv = new TextView(this);
-            verTv.setText(verText);
-            verTv.setTextColor(cMuted);
-            verTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            verTv.setIncludeFontPadding(false);
-            verTv.setSingleLine(true);
-            verTv.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            vLp.topMargin = dp(2);
-            if (!fwLabel.isEmpty()) {
-                vLp.setMarginStart(-dp(4));
-                verTv.setPadding(dp(4), dp(3), dp(6), dp(3));
-                verTv.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, rippleColor, dp(6)));
-                verTv.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        copyFirmwareToClipboard(fwLabel);
-                    }
-                });
-            } else {
-                verTv.setPadding(0, dp(2), 0, 0);
-            }
-            topBlock.addView(verTv, vLp);
-        }
-        info.addView(topBlock);
-
-        LinearLayout bottomRow = new LinearLayout(this);
-        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
-        bottomRow.setGravity(Gravity.BOTTOM);
+        info.addView(nameTv);
+        LinearLayout.LayoutParams badges = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badges.topMargin = dp(6);
+        info.addView(badgeRow, badges);
 
         LinearLayout statsCol = new LinearLayout(this);
         statsCol.setOrientation(LinearLayout.VERTICAL);
@@ -2662,35 +2594,16 @@ public class MainActivity extends Activity {
             statsCol.addView(metaTv);
         }
 
-        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        scLp.setMarginEnd(dp(10));
-        bottomRow.addView(statsCol, scLp);
-
-        final TextView pill = new TextView(this);
-        pill.setText(actionLabel);
-        final boolean showPairStyle = isOnline && needPair;
-        pill.setTextColor(showPairStyle ? cWarn : cPrimaryText);
-        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        pill.setTypeface(Typeface.DEFAULT_BOLD);
-        pill.setPadding(dp(14), dp(6), dp(14), dp(6));
-        final int pillRipple = showPairStyle ? rippleColor : (isDarkTheme ? 0x26111827 : 0x33FFFFFF);
-        pill.setBackground(makeRippleRoundedBg(
-                showPairStyle ? warnSoft : cPrimary, Color.TRANSPARENT, pillRipple, dp(99)));
-        pill.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                enterHubDevice(dev, bound, pill, actionLabel);
-            }
-        });
-        bottomRow.addView(pill);
-        info.addView(bottomRow);
-
-        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        infoLp.topMargin = dp(2);
-        heroRow.addView(info, infoLp);
-        card.addView(heroRow, heroLp);
-        card.setTag(pill);
+        if (statsCol.getChildCount() > 0) {
+            statsCol.setPadding(0, dp(10), 0, 0);
+            info.addView(statsCol);
+        }
+        card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams moreLp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        moreLp.gravity = Gravity.TOP;
+        moreLp.topMargin = -dp(10);
+        moreLp.setMarginEnd(-dp(9));
+        card.addView(moreBtnRef[0], moreLp);
         return card;
     }
 
@@ -2751,16 +2664,14 @@ public class MainActivity extends Activity {
             final DiscoveredDevice dev,
             final BoundDevice bound,
             boolean isDefault,
-            boolean needPair,
-            final String actionLabel,
-            boolean triggerWallpaperFetch
+            TextView status,
+            WallpaperLoad load
     ) {
         final boolean isOnline = dev != null;
         final String dispName = isOnline ? dev.displayName() : (bound != null ? bound.displayName() : "Kindle");
         final String family = isOnline ? dev.modelFamily : (bound != null ? bound.modelFamily : "");
         final String code = isOnline ? dev.modelCode : (bound != null ? bound.modelCode : "");
         final String model = isOnline ? dev.model : (bound != null ? bound.model : "");
-        final String firmware = isOnline && !dev.firmware.isEmpty() ? dev.firmware : (bound != null ? bound.firmware : "");
         final String recentBook = isOnline ? dev.recentBookName : (bound != null ? bound.recentBookName : "");
         final long todaySec = isOnline ? dev.todaySec : (bound != null ? bound.todaySec : 0L);
 
@@ -2776,14 +2687,7 @@ public class MainActivity extends Activity {
         sil.configure(family, code, model, resolveDeviceShellColorId(devId),
                 isDarkTheme, isOnline, !recentBook.isEmpty(), cachedWp);
         registerSilhouetteView(devId, sil);
-        sil.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                userInteractedHub = true;
-                openKindle3DInspect(devId, dev, bound, sil);
-            }
-        });
-        if (dev != null && (triggerWallpaperFetch || cachedWp == null)) {
+        if (dev != null && (load == WallpaperLoad.REFRESH || (load == WallpaperLoad.IF_MISSING && cachedWp == null))) {
             fetchWallpaperPreviewAsync(dev, bound);
         }
         LinearLayout.LayoutParams silLp = new LinearLayout.LayoutParams(dp(48), dp(66));
@@ -2804,56 +2708,33 @@ public class MainActivity extends Activity {
         info.addView(nameTv);
 
 
-        String fwLabel = DeviceModels.formatFirmwareLabel(firmware);
-        if (fwLabel.isEmpty() && !model.isEmpty()) {
-            fwLabel = model;
-        }
-        StringBuilder subSb = new StringBuilder();
-        if (!isOnline) {
-            subSb.append("离线");
-        }
-        if (!fwLabel.isEmpty()) {
-            if (subSb.length() > 0) subSb.append(" · ");
-            subSb.append(fwLabel);
-        }
-        if (todaySec > 0) {
-            if (subSb.length() > 0) subSb.append(" · ");
-            subSb.append("今日 ").append(DeviceModels.formatReadingSeconds(todaySec));
-        }
+        LinearLayout subRow = new LinearLayout(this);
+        subRow.setGravity(Gravity.CENTER_VERTICAL);
+        subRow.setPadding(0, dp(3), 0, 0);
+        String summary = status.getText().toString();
+        if (todaySec > 0) summary += " · 今日 " + DeviceModels.formatReadingSeconds(todaySec);
         if (isOnline && dev.batteryLevel >= 0) {
-            LinearLayout subRow = new LinearLayout(this);
-            subRow.setOrientation(LinearLayout.HORIZONTAL);
-            subRow.setGravity(Gravity.CENTER_VERTICAL);
-            LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            srLp.topMargin = dp(3);
-
             subRow.addView(makeBatteryIndicator(dev.batteryLevel, dev.batteryCharging, 15f, 8.5f, 11.5f, false));
-            if (subSb.length() > 0) {
-                TextView subTv = new TextView(this);
-                subTv.setText(" · " + subSb.toString());
-                subTv.setTextColor(cMuted);
-                subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                subTv.setIncludeFontPadding(false);
-                subTv.setSingleLine(true);
-                subTv.setEllipsize(TextUtils.TruncateAt.END);
-                subRow.addView(subTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            }
-            info.addView(subRow, srLp);
-        } else if (subSb.length() > 0) {
-            TextView subTv = new TextView(this);
-            subTv.setText(subSb.toString());
-            subTv.setTextColor(cMuted);
-            subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            subTv.setSingleLine(true);
-            subTv.setEllipsize(TextUtils.TruncateAt.END);
-            subTv.setPadding(0, dp(3), 0, 0);
-            info.addView(subTv);
+            status.setPadding(dp(6), 0, 0, 0);
+        }
+        status.setText(summary);
+        status.setTextColor(cMuted);
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        subRow.addView(status, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        info.addView(subRow);
+        if (!recentBook.isEmpty()) {
+            TextView book = new TextView(this);
+            book.setText("在读《" + recentBook + "》");
+            book.setTextColor(cMuted);
+            book.setTextSize(12);
+            book.setEllipsize(TextUtils.TruncateAt.END);
+            book.setSingleLine(true);
+            info.addView(book);
         }
         card.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         final FrameLayout[] moreBtnRef = new FrameLayout[1];
-        moreBtnRef[0] = makeBorderlessMoreButton(30, 20, cMuted, rippleColor, new View.OnClickListener() {
+        moreBtnRef[0] = makeBorderlessMoreButton(20, cMuted, rippleColor, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 userInteractedHub = true;
@@ -2875,9 +2756,12 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private void enterHubDevice(DiscoveredDevice online, BoundDevice saved, TextView pill, String label) {
+    private boolean connectingFromHub;
+
+    private void enterHubDevice(DiscoveredDevice online, BoundDevice saved, TextView status) {
+        if (connectingFromHub || (portalTransition != null && portalTransition.isAnimating())) return;
         if (online != null) {
-            connectToDiscovered(online, pill, label);
+            connectToDiscovered(online, status);
         } else if (saved != null) {
             openDeviceInWebView(savedTarget(saved), "", saved);
         }
@@ -2906,16 +2790,18 @@ public class MainActivity extends Activity {
     }
 
     private void connectToDiscovered(final DiscoveredDevice dev) {
-        connectToDiscovered(dev, null, null);
+        connectToDiscovered(dev, null);
     }
 
-    private void connectToDiscovered(final DiscoveredDevice dev, final TextView statusPill, final String idleLabel) {
+    private void connectToDiscovered(final DiscoveredDevice dev, final TextView connectionLabel) {
         if (dev == null || dev.ip == null || dev.ip.trim().isEmpty()) {
             toast("未记录设备地址，请重新扫描或扫码");
             return;
         }
-        if (statusPill != null) {
-            statusPill.setText("连接中…");
+        connectingFromHub = true;
+        final CharSequence idleLabel = connectionLabel == null ? null : connectionLabel.getText();
+        if (connectionLabel != null) {
+            connectionLabel.setText("连接中…");
         }
         final BoundDevice bound = store.findById(dev.deviceId);
         final String savedToken = bound != null ? bound.clientToken : "";
@@ -2937,11 +2823,15 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        connectingFromHub = false;
+                        if (hubDisposed || isFinishing()) return;
+                        if (connectionLabel != null && idleLabel != null) {
+                            connectionLabel.setText(idleLabel);
+                        }
                         if (!finalAuth.reachable) {
                             synchronized (onlineMap) {
                                 onlineMap.remove(dev.deviceId);
                             }
-                            if (statusPill != null && idleLabel != null) statusPill.setText(idleLabel);
                             renderHubList();
                             toast("无法连接 " + dev.displayName() + "，设备可能已离线");
                             return;
@@ -2951,7 +2841,6 @@ public class MainActivity extends Activity {
                             openDeviceInWebView(dev, finalTok);
                             return;
                         }
-                        if (statusPill != null && idleLabel != null) statusPill.setText(idleLabel);
                         if (!savedToken.isEmpty()) {
                             store.clearClientToken(dev.deviceId);
                         }
@@ -2982,8 +2871,8 @@ public class MainActivity extends Activity {
         activeDeviceOnline = markOnline;
         activeProbeFailStreak = markOnline ? 0 : 2;
         updateWebNativeStatusDot(markOnline);
-        webBridgeAcked = false;
         webPageReady = false;
+        webInsetsInstalled = false;
         if (webNativeTopBar != null) webNativeTopBar.setVisibility(View.GONE);
         webErrorOverlay.setVisibility(View.GONE);
 
@@ -2995,7 +2884,7 @@ public class MainActivity extends Activity {
             rootContainer.requestApplyInsets();
         }
 
-        boolean fromHub = hubView != null && hubView.getVisibility() == View.VISIBLE;
+        boolean fromHub = homeHost != null && homeHost.getVisibility() == View.VISIBLE;
         if (fromHub && portalTransition != null && rootContainer != null) {
             pendingWebReveal = true;
             RectF anchorRect = new RectF();
@@ -3004,8 +2893,18 @@ public class MainActivity extends Activity {
             lastPortalAnchorRect.set(anchorRect);
             lastPortalDeviceId = dev.deviceId != null ? dev.deviceId : "";
             int accentColor = resolveDeviceAccentColor(dev);
-            Bitmap cachedWp = wallpaperCache != null ? wallpaperCache.getCachedSync(dev.deviceId) : null;
+            Bitmap cachedWp = wallpaperCache != null ? wallpaperCache.peek(dev.deviceId) : null;
             if (webView != null) webView.setAlpha(1f);
+            // The first offline page's Chromium render can stall RenderThread.
+            // Start it under the last part of the veil, once the hub has faded.
+            if (!offlinePageStarted && webView instanceof OfflineBoxView local) {
+                portalTransition.startEnter(anchorRect, accentColor, isDarkTheme, cachedWp, () -> {
+                    if (local != webView || dev != activeDevice) return;
+                    offlinePageStarted = true;
+                    local.open();
+                });
+                return;
+            }
             portalTransition.startEnter(anchorRect, accentColor, isDarkTheme, cachedWp, null);
         } else {
             webContainer.setVisibility(View.VISIBLE);
@@ -3013,10 +2912,13 @@ public class MainActivity extends Activity {
         }
 
         if (webView instanceof OfflineBoxView local) {
+            offlinePageStarted = true;
             local.open();
         } else {
             offlineBoundDevice = null;
-            webView.loadUrl(activeBaseUrl);
+            // Explicit device opens always start on status. A foreground resume
+            // does not navigate and browser tab preferences stay independent.
+            webView.loadUrl(activeBaseUrl + "/#status");
             startActiveDeviceWatch(false);
             triggerPendingReaderSync(dev, clientToken, false);
         }
@@ -3046,7 +2948,7 @@ public class MainActivity extends Activity {
         if (portalTransition != null) {
             portalTransition.notifyWebReady();
         }
-        if (webContainer != null) {
+        if (webContainer != null && (portalTransition == null || !portalTransition.isAnimating())) {
             webContainer.setVisibility(View.VISIBLE);
             webContainer.setAlpha(1f);
         }
@@ -3054,14 +2956,11 @@ public class MainActivity extends Activity {
 
     private void showHubView() {
         final DiscoveredDevice exitingDev = activeDevice;
-        if (exitingDev != null && webView != null && !(webView instanceof OfflineBoxView) && webPageReady) {
-            syncShellColorFromWebView(exitingDev);
-        }
         activeDevice = null;
         activeProbeGeneration++;
         stopActiveDeviceWatch();
-        webBridgeAcked = false;
         webPageReady = false;
+        webInsetsInstalled = false;
         pendingWebReveal = false;
         applySystemBarStyle(isDarkTheme, cBg);
         applyContainerInsets();
@@ -3083,7 +2982,7 @@ public class MainActivity extends Activity {
                 KindlePortalTransition.resolveAnchorScreenRect(null, rootContainer, targetRect);
             }
             int accentColor = resolveDeviceAccentColor(exitingDev);
-            Bitmap cachedWp = (!devId.isEmpty() && wallpaperCache != null) ? wallpaperCache.getCachedSync(devId) : null;
+            Bitmap cachedWp = (!devId.isEmpty() && wallpaperCache != null) ? wallpaperCache.peek(devId) : null;
             portalTransition.startExit(targetRect, accentColor, isDarkTheme, cachedWp, new Runnable() {
                 @Override
                 public void run() {
@@ -3103,11 +3002,11 @@ public class MainActivity extends Activity {
             if (webContainer != null && webContainer.getVisibility() == View.VISIBLE) {
                 webContainer.setVisibility(View.GONE);
             }
-            if (hubView != null) {
-                hubView.setAlpha(1f);
-                hubView.setScaleX(1f);
-                hubView.setScaleY(1f);
-                hubView.setVisibility(View.VISIBLE);
+            if (homeHost != null) {
+                homeHost.setAlpha(1f);
+                homeHost.setScaleX(1f);
+                homeHost.setScaleY(1f);
+                homeHost.setVisibility(View.VISIBLE);
             }
         }
     }
@@ -3223,29 +3122,8 @@ public class MainActivity extends Activity {
         if (webView instanceof OfflineBoxView) return;
         android.util.Log.i("LBNative", "pushWebConnectionState online=" + online + " pageReady=" + webPageReady);
         if (webView == null || !webPageReady) return;
-        final String js;
-        if (online) {
-            js = "(function(){try{"
-                    + "if(typeof refreshStatus==='function'){refreshStatus(2000);}"
-                    + "if(typeof startPolling==='function'){startPolling();}"
-                    + "}catch(_){}})();";
-        } else {
-            js = "(function(){try{"
-                    + "if(typeof S==='object'&&S&&S.restarting)return;"
-                    + "if(typeof S==='object'&&S){S.online=false;S.statusFailStreak=2;}"
-                    + "var dot=document.getElementById('connDot');"
-                    + "if(dot){dot.classList.remove('warn');dot.classList.add('offline');}"
-                    + "var txt=document.getElementById('connText');"
-                    + "if(txt){txt.textContent='离线';}"
-                    + "var b=document.getElementById('offlineBanner');"
-                    + "if(b){"
-                    + "var bt=document.getElementById('offlineBannerText');"
-                    + "if(bt){bt.textContent='与 Kindle 连接已断开';}"
-                    + "b.classList.add('is-open');"
-                    + "}"
-                    + "}catch(_){}})();";
-        }
-        webView.evaluateJavascript(js, null);
+        webView.evaluateJavascript("window.onCompanionConnection && window.onCompanionConnection("
+                + online + ")", null);
     }
 
     private void registerNetworkCallback() {
@@ -3292,7 +3170,7 @@ public class MainActivity extends Activity {
                     if (webView instanceof OfflineBoxView) return;
                     uiHandler.removeCallbacks(activeProbeTask);
                     uiHandler.postDelayed(activeProbeTask, 300L);
-                } else if (hubView != null && hubView.getVisibility() == View.VISIBLE) {
+                } else if (homeHost != null && homeHost.getVisibility() == View.VISIBLE) {
                     uiHandler.removeCallbacks(netChangeHubRefreshTask);
                     uiHandler.postDelayed(netChangeHubRefreshTask, 500L);
                 }
@@ -3314,6 +3192,8 @@ public class MainActivity extends Activity {
                     webBridgeAcked = true;
                     if (webNativeTopBar != null) {
                         webNativeTopBar.setVisibility(View.GONE);
+                        applyContainerInsets();
+                        pushSafeAreaInsetToWeb();
                     }
                 }
             });
@@ -3374,9 +3254,10 @@ public class MainActivity extends Activity {
                     DiscoveredDevice cur = activeDevice;
                     if (cur != null && colorId != null && !colorId.trim().isEmpty()) {
                         String cid = colorId.trim();
+                        if (cid.equals(resolveDeviceShellColorId(cur.deviceId))) return;
                         sessionShellColors.put(cur.deviceId, cid);
                         store.updateShellColor(cur.deviceId, cid);
-                        renderHubList();
+                        if (portalTransition == null || !portalTransition.isAnimating()) renderHubList();
                     }
                 }
             });
@@ -3423,106 +3304,8 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface
-        public String getLocalReaderStateJson() {
-            DiscoveredDevice cur = activeDevice;
-            if (cur == null || cur.deviceId == null) return "{\"books\":{}}";
-            return getLibraryStore().buildOfflineLibraryJson(cur.deviceId);
-        }
-
-        @JavascriptInterface
-        public void openLocalReader(final String bookId) {
-            if (bookId == null || bookId.trim().isEmpty()) return;
-            final String bid = bookId.trim();
-            final DiscoveredDevice cur = activeDevice;
-            if (cur == null) return;
-            final String devId = cur.deviceId != null ? cur.deviceId : "";
-            final BoundDevice bound = store != null && !devId.isEmpty() ? store.findById(devId) : null;
-            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
-            if (getLibraryStore().getBookFileIfPresent(devId, bid) != null) {
-                runOnUiThread(() -> launchLocalReader(devId, bid, cur, tok));
-                return;
-            }
-            runOnUiThread(() -> toastOk("正在缓存书籍到手机…"));
-            bgExecutor.submit(() -> {
-                try {
-                    ReaderSyncManager.CacheResult res = getReaderSyncManager().cacheBookFromKindle(cur, tok, bid);
-                    runOnUiThread(() -> {
-                        if (res.ok) {
-                            if (webView != null) {
-                                webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                            }
-                            launchLocalReader(devId, bid, cur, tok);
-                        } else {
-                            toastErr(res.error.isEmpty() ? "缓存书籍失败" : res.error);
-                        }
-                    });
-                } catch (Throwable t) {
-                    final String msg = t.getMessage() != null && !t.getMessage().isEmpty() ? t.getMessage() : t.getClass().getSimpleName();
-                    runOnUiThread(() -> toastErr("缓存书籍失败：" + msg));
-                }
-            });
-        }
-
-        @JavascriptInterface
-        public void cacheBookForOffline(final String bookId) {
-            if (bookId == null || bookId.trim().isEmpty()) return;
-            final String bid = bookId.trim();
-            final DiscoveredDevice cur = activeDevice;
-            if (cur == null) return;
-            final BoundDevice bound = store != null ? store.findById(cur.deviceId) : null;
-            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
-            runOnUiThread(() -> toastOk("正在缓存书籍到手机…"));
-            bgExecutor.submit(() -> {
-                ReaderSyncManager.CacheResult res = getReaderSyncManager().cacheBookFromKindle(cur, tok, bid);
-                runOnUiThread(() -> {
-                    if (res.ok) {
-                        toastOk("已缓存，离线也可阅读");
-                        if (webView != null) {
-                            webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                        }
-                    } else {
-                        toastErr(res.error.isEmpty() ? "缓存失败" : res.error);
-                    }
-                });
-            });
-        }
-
-        @JavascriptInterface
-        public void deleteCachedBook(final String bookId) {
-            if (bookId == null || bookId.trim().isEmpty()) return;
-            final DiscoveredDevice cur = activeDevice;
-            if (cur == null || cur.deviceId == null) return;
-            final String devId = cur.deviceId;
-            final String bid = bookId.trim();
-            bgExecutor.submit(() -> {
-                boolean ok = getLibraryStore().deleteCachedBook(devId, bid);
-                runOnUiThread(() -> {
-                    if (ok) toastOk("已清理本地缓存");
-                    else toastErr("清理缓存失败");
-                    if (webView != null && !(webView instanceof OfflineBoxView)) {
-                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                    }
-                });
-            });
-        }
-
-        @JavascriptInterface
-        public void deleteCachedFont(final String fontName) {
-            if (fontName == null || fontName.trim().isEmpty()) return;
-            final String fn = fontName.trim();
-            bgExecutor.submit(() -> {
-                boolean ok = getLibraryStore().deleteCachedFont(fn);
-                runOnUiThread(() -> {
-                    if (ok) toastOk("已清理离线字体");
-                    else toastErr("清理字体失败");
-                    if (webView != null && !(webView instanceof OfflineBoxView)) {
-                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                    }
-                });
-            });
-        }
-
+        // Device pages (including older Kindle bundles) use bridge capability
+        // checks. Only the isolated ShelfHost owns phone reading and caches.
         @JavascriptInterface
         public void syncLocalReaderNow() {
             final DiscoveredDevice cur = activeDevice;
@@ -3532,31 +3315,13 @@ public class MainActivity extends Activity {
             triggerPendingReaderSync(cur, tok, true);
         }
 
-        @JavascriptInterface
-        public void notifyRecentLocalBook(final String bookId) {
-            if (bookId == null || bookId.trim().isEmpty()) return;
-            final DiscoveredDevice cur = activeDevice;
-            if (cur == null) return;
-            final String key = cur.deviceId + "|" + bookId.trim();
-            if (!autoPrecachedKeys.add(key)) return;
-            final BoundDevice bound = store != null ? store.findById(cur.deviceId) : null;
-            final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
-            bgExecutor.submit(() -> {
-                getReaderSyncManager().autoPrecacheRecentBook(cur, tok, bookId.trim());
-                runOnUiThread(() -> {
-                    if (webView != null && !(webView instanceof OfflineBoxView)) {
-                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                    }
-                });
-            });
-        }
     }
 
     private BoundDevice offlineBoundDevice = null;
 
     private synchronized LocalLibraryStore getLibraryStore() {
         if (libraryStore == null) {
-            libraryStore = new LocalLibraryStore(getApplicationContext());
+            libraryStore = LocalLibraryStore.shared(getApplicationContext());
         }
         return libraryStore;
     }
@@ -3566,8 +3331,9 @@ public class MainActivity extends Activity {
         return new ReaderSyncManager(getLibraryStore(), key, resolvePhoneDeviceName());
     }
 
-    private void launchLocalReader(String deviceId, String bookId, DiscoveredDevice onlineDev, String token) {
+    private void launchLocalReader(String deviceId, String bookId, DiscoveredDevice onlineDev, String token, int cover) {
         Intent it = new Intent(this, ReaderActivity.class);
+        it.putExtra(cn.legadobox.companion.reader.BookCoverTransition.EXTRA, cover);
         it.putExtra(ReaderActivity.EXTRA_DEVICE_ID, deviceId);
         it.putExtra(ReaderActivity.EXTRA_BOOK_ID, bookId);
         it.putExtra(ReaderActivity.EXTRA_ONLINE, onlineDev != null);
@@ -3582,9 +3348,11 @@ public class MainActivity extends Activity {
         try {
             awaitingInternalActivityResult = true;
             startActivityForResult(it, REQ_LOCAL_READER);
-            overridePendingTransition(R.anim.remote_enter, R.anim.remote_parent_out);
+            if (cover != 0) overridePendingTransition(0, 0);
+            else overridePendingTransition(R.anim.remote_enter, R.anim.remote_parent_out);
         } catch (Throwable t) {
             awaitingInternalActivityResult = false;
+            shelfReaderDevice = null;
             toastErr("无法打开阅读器：" + t.getClass().getSimpleName());
         }
     }
@@ -3663,6 +3431,24 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void refreshDeviceReadingTime(String id, String day, long seconds) {
+        if (isFinishing() || isDestroyed() || removedDeviceIds.contains(id)) return;
+        long today = store.addConfirmedToday(id, day, seconds);
+        if (today < 0) return;
+        synchronized (onlineMap) {
+            DiscoveredDevice online = onlineMap.get(id);
+            if (online != null) online.todaySec = today;
+        }
+        if (activeDevice != null && id.equals(activeDevice.deviceId)) activeDevice.todaySec = today;
+        HubDeviceEntry entry = renderedHubEntries.get(id);
+        FrameLayout slot = hubCardSlots.get(id);
+        if (entry == null || slot == null) return;
+        if (entry.bound != null) entry.bound.todaySec = today;
+        if (entry.onlineDev != null) entry.onlineDev.todaySec = today;
+        // Rebind just this card without discovery, battery or wallpaper requests.
+        populateHubCardSlot(slot, entry, id.equals(renderedExpandedDeviceId), WallpaperLoad.NONE);
+    }
+
     private void syncReaderBookAfterExit(final DiscoveredDevice dev, final String token, final String bookId) {
         if (dev == null || bookId == null || bookId.isEmpty()) return;
         bgExecutor.submit(() -> {
@@ -3678,6 +3464,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (res.ok) {
+                    if (shelfHome != null && shelfHome.isReading()) shelfHome.discoveryComplete();
                     final String msg;
                     if (res.legadoRunning && (res.message.contains("书架") || res.message.contains("重进"))) {
                         msg = "已同步，Kindle 退回书架重进生效";
@@ -3687,9 +3474,6 @@ public class MainActivity extends Activity {
                         msg = "已同步最新进度";
                     }
                     toastOk(msg);
-                    if (webView != null && !(webView instanceof OfflineBoxView)) {
-                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                    }
                 } else if (res.conflict != null) {
                     toastWarn("两端均有新进度，下次阅读或点同步可选择");
                 } else if (res.unreachable) {
@@ -3736,9 +3520,6 @@ public class MainActivity extends Activity {
                 final String msg = anyLegadoRunning ? "已同步，Kindle 退回书架重进生效" : "已同步最新进度";
                 runOnUiThread(() -> {
                     toastOk(msg);
-                    if (webView != null && !(webView instanceof OfflineBoxView)) {
-                        webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                    }
                 });
             }
         });
@@ -3790,9 +3571,6 @@ public class MainActivity extends Activity {
                                 ? (res.message.isEmpty() ? "已将手机进度同步到 Kindle（若正在正文页请先退回书架再点一次同步）" : res.message)
                                 : "已将手机进度同步到 Kindle";
                         toastOk(msg);
-                        if (webView != null && !(webView instanceof OfflineBoxView)) {
-                            webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                        }
                     } else {
                         toastErr(res.message);
                     }
@@ -3811,9 +3589,6 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     if (res.ok) {
                         toastOk("已同步 Kindle 最新进度");
-                        if (webView != null && !(webView instanceof OfflineBoxView)) {
-                            webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
-                        }
                     } else {
                         toastErr(res.message);
                     }
@@ -4152,49 +3927,6 @@ public class MainActivity extends Activity {
         return b != null ? b.shellColorId : "";
     }
 
-    private void pushShellColorToWebView(final DiscoveredDevice dev, final String colorId) {
-        if (webView == null || dev == null || colorId == null || colorId.isEmpty()) return;
-        final String profileId = KindleShellPalette.resolveProfileId(dev.modelFamily, dev.modelCode, dev.model);
-        String safeProfile = profileId.replace("'", "");
-        String safeColor = colorId.replace("'", "");
-        String js = "try{var k='kd_shell_appearance_v1',o=JSON.parse(localStorage.getItem(k)||'{}');"
-                + "if(!o||typeof o!=='object')o={};"
-                + "if(!o.byProfile||typeof o.byProfile!=='object')o.byProfile={};"
-                + "var p=o.byProfile['" + safeProfile + "']||{};p.colorId='" + safeColor + "';"
-                + "o.byProfile['" + safeProfile + "']=p;localStorage.setItem(k,JSON.stringify(o));"
-                + "if(typeof renderWallpaperShowcase==='function')renderWallpaperShowcase(false);"
-                + "}catch(e){}";
-        webView.evaluateJavascript(js, null);
-    }
-
-    private void syncShellColorFromWebView(final DiscoveredDevice dev) {
-        if (webView == null || dev == null || dev.deviceId.isEmpty()) return;
-        final String devId = dev.deviceId;
-        final String profileId = KindleShellPalette.resolveProfileId(dev.modelFamily, dev.modelCode, dev.model);
-        webView.evaluateJavascript("try{localStorage.getItem('kd_shell_appearance_v1')}catch(e){''}", new ValueCallback<String>() {
-            @Override
-            public void onReceiveValue(String value) {
-                if (value == null || value.isEmpty() || "null".equals(value)) return;
-                String unquoted = value;
-                try {
-                    Object parsed = new org.json.JSONTokener(value).nextValue();
-                    if (parsed instanceof String) {
-                        unquoted = (String) parsed;
-                    }
-                } catch (Exception ignored) {
-                }
-                String cid = KindleShellPalette.extractColorIdFromWebAppearanceJson(unquoted, profileId);
-                if (!cid.isEmpty() && !cid.equals(resolveDeviceShellColorId(devId))) {
-                    sessionShellColors.put(devId, cid);
-                    store.updateShellColor(devId, cid);
-                    if (portalTransition == null || !portalTransition.isAnimating()) {
-                        renderHubList();
-                    }
-                }
-            }
-        });
-    }
-
     private void cleanupBatchTempZip() {
         if (activeBatchTempZip != null) {
             if (activeBatchTempZip.exists()) {
@@ -4247,6 +3979,7 @@ public class MainActivity extends Activity {
         AppUpdateCheckResult res = cachedAppUpdate;
         boolean show = res != null && res.ok && res.hasUpdate;
         hubUpdateDot.setVisibility(show ? View.VISIBLE : View.GONE);
+        hubOptions.setContentDescription(show ? "布局与更新，有可用更新" : "布局与更新");
     }
 
     private void launchApkInstaller(final File apkFile) {
@@ -6922,31 +6655,33 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void showDevicePopoverMenu(final View anchorView, final DiscoveredDevice onlineDev, final BoundDevice bound) {
-        if (rootContainer == null || anchorView == null) return;
-        if (popoverOpen && popoverOverlay != null) {
-            dismissPopoverMenu(new Runnable() {
-                @Override
-                public void run() {
-                    showDevicePopoverMenu(anchorView, onlineDev, bound);
-                }
-            });
-            return;
+    private void showHubMenu(View anchor) {
+        if (rootContainer == null || popoverOpen) return;
+        beginPopover();
+        int ripple = isDarkTheme ? 0x22FFFFFF : 0x120F172A;
+        LayoutModeIconView layout = new LayoutModeIconView(this);
+        layout.setMode(shelfLayoutMode, cInk);
+        popoverCard.addView(makePopoverActionRow(layout, shelfLayoutMode ? "切换为列表" : "切换为网格",
+                cInk, ripple, v -> dismissPopoverMenu(this::switchHubLayout)));
+        UpdateIconView update = new UpdateIconView(this);
+        update.setIconColor(cInk);
+        LinearLayout row = makePopoverActionRow(update, "更新中心", cInk, ripple,
+                v -> dismissPopoverMenu(this::showBatchUpdateDialog));
+        if (hubUpdateDot.getVisibility() == View.VISIBLE) {
+            View dot = new View(this);
+            dot.setBackground(makeRoundedBg(0xFFEF4444, Color.TRANSPARENT, dp(4)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(8), dp(8));
+            lp.setMarginStart(dp(8));
+            row.addView(dot, lp);
         }
+        popoverCard.addView(row);
+        presentPopover(anchor);
+    }
 
-        final String dispName = onlineDev != null
-                ? onlineDev.displayName()
-                : (bound != null ? bound.displayName() : "Kindle");
-        final String devId = onlineDev != null
-                ? onlineDev.deviceId
-                : (bound != null ? bound.deviceId : "");
+    private void beginPopover() {
         final boolean dark = isDarkTheme;
         final int cardBg = dark ? Color.parseColor("#181B21") : Color.parseColor("#FFFFFF");
         final int borderCol = dark ? 0x26FFFFFF : 0x160F172A;
-        final int sepCol = dark ? 0x16FFFFFF : 0x100F172A;
-        final int inkCol = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
-        final int dangerCol = dark ? Color.parseColor("#F87171") : Color.parseColor("#DC2626");
-        final int rippleCol = dark ? 0x22FFFFFF : 0x120F172A;
 
         popoverOverlay = new FrameLayout(this);
         View scrim = new View(this);
@@ -6969,7 +6704,40 @@ public class MainActivity extends Activity {
         cardBgDraw.setStroke(dp(1), borderCol);
         cardBgDraw.setCornerRadius(dp(16));
         popoverCard.setBackground(cardBgDraw);
+    }
 
+    private void showDevicePopoverMenu(final View anchorView, final DiscoveredDevice onlineDev, final BoundDevice bound) {
+        if (rootContainer == null || anchorView == null) return;
+        if (popoverOpen && popoverOverlay != null) {
+            dismissPopoverMenu(new Runnable() {
+                @Override
+                public void run() {
+                    showDevicePopoverMenu(anchorView, onlineDev, bound);
+                }
+            });
+            return;
+        }
+
+        final String dispName = onlineDev != null
+                ? onlineDev.displayName()
+                : (bound != null ? bound.displayName() : "Kindle");
+        final String devId = onlineDev != null
+                ? onlineDev.deviceId
+                : (bound != null ? bound.deviceId : "");
+        beginPopover();
+        final int inkCol = cInk;
+        final int sepCol = isDarkTheme ? 0x16FFFFFF : 0x100F172A;
+        final int dangerCol = isDarkTheme ? 0xFFF87171 : 0xFFDC2626;
+        final int rippleCol = isDarkTheme ? 0x22FFFFFF : 0x120F172A;
+        popoverCard.addView(makePopoverActionRow(MenuIconView.Kind.INFO, "设备详情", inkCol, rippleCol,
+                v -> dismissPopoverMenu(() -> openKindle3DInspect(devId, onlineDev, bound,
+                        activeSilhouetteViews.get(devId)))));
+        if (hubCardSlots.containsKey(devId) && !devId.equals(renderedExpandedDeviceId)) {
+            LayoutModeIconView layout = new LayoutModeIconView(this);
+            layout.setMode(true, cInk);
+            popoverCard.addView(makePopoverActionRow(layout, "展开卡片", inkCol, rippleCol,
+                    v -> dismissPopoverMenu(() -> expandHubDeviceCard(devId))));
+        }
         popoverCard.addView(makePopoverActionRow(MenuIconView.Kind.RENAME, "修改备注", inkCol, rippleCol, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -7073,6 +6841,10 @@ public class MainActivity extends Activity {
             }));
         }
 
+        presentPopover(anchorView);
+    }
+
+    private void presentPopover(View anchorView) {
         int popW = dp(192);
         popoverCard.measure(
                 View.MeasureSpec.makeMeasureSpec(popW, View.MeasureSpec.EXACTLY),
@@ -7166,6 +6938,13 @@ public class MainActivity extends Activity {
             int rippleColor,
             View.OnClickListener onClick
     ) {
+        MenuIconView iv = new MenuIconView(this);
+        iv.configure(iconKind, titleColor);
+        return makePopoverActionRow(iv, title, titleColor, rippleColor, onClick);
+    }
+
+    private LinearLayout makePopoverActionRow(View icon, String title, int titleColor, int rippleColor,
+                                               View.OnClickListener onClick) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -7176,11 +6955,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(42));
         row.setLayoutParams(lp);
 
-        MenuIconView iv = new MenuIconView(this);
-        iv.configure(iconKind, titleColor);
         LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(17), dp(17));
         iLp.setMarginEnd(dp(10));
-        row.addView(iv, iLp);
+        row.addView(icon, iLp);
 
         TextView tv = new TextView(this);
         tv.setText(title);
@@ -7975,6 +7752,7 @@ public class MainActivity extends Activity {
                             @Override
                             public void run() {
                                 store.remove(b.deviceId);
+                                if (shelfHome != null) shelfHome.forgetDevice(b.deviceId);
                                 if (b.deviceId.equals(expandedHubDeviceId)) {
                                     expandedHubDeviceId = "";
                                 }

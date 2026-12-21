@@ -36,6 +36,13 @@ import org.robolectric.annotation.Config;
 @Config(manifest = Config.NONE, sdk = 35, qualifiers = "zh-rCN-w360dp-h780dp-mdpi")
 public class ReaderActivityUiTest {
 
+    // Robolectric changes filesDir between cases while the process singleton can outlive it.
+    @org.junit.Before
+    @org.junit.After
+    public void resetReaderStore() {
+        org.robolectric.util.ReflectionHelpers.setStaticField(LocalLibraryStore.class, "instance", null);
+    }
+
     private static WebResourceRequest mockGetRequest(final String urlStr) {
         final Uri uri = Uri.parse(urlStr);
         return new WebResourceRequest() {

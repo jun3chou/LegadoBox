@@ -28,6 +28,44 @@ import org.json.JSONObject;
 
 public final class LocalLibraryStore {
     private final File rootDir;
+    private static LocalLibraryStore instance;
+
+    public interface TimeListener {
+        void onTimeConfirmed(String deviceId, String day, long seconds);
+    }
+
+    private TimeListener timeListener;
+
+    public synchronized void setTimeListener(TimeListener listener) {
+        timeListener = listener;
+    }
+
+    public synchronized void removeTimeListener(TimeListener listener) {
+        if (timeListener == listener) timeListener = null;
+    }
+
+    private String cachedLibrary, cachedDevice, cachedDay;
+    private final ShelfProgress.Resolver shelfProgress = new ShelfProgress.Resolver();
+
+    File shelfFile(String device) {
+        return new File(deviceDir(device), "travel-shelf.json");
+    }
+
+    ShelfProgress displayProgress(String device, CachedBookMeta meta, JSONObject book, long updated) {
+        return shelfProgress.resolve(getBookFile(device, meta.bookId, meta.format), meta, book, updated);
+    }
+
+    // Both activities operate on the same files. Use one monitor, including
+    // for the snapshot/commit phases, never for network I/O.
+    public static synchronized LocalLibraryStore shared(Context context) {
+        if (instance == null) instance = new LocalLibraryStore(context);
+        return instance;
+    }
+
+    synchronized void invalidateLibrary() {
+        cachedLibrary = null;
+    }
+
 
     public LocalLibraryStore(Context context) {
         this(new File(context.getFilesDir(), "reader_library"));
@@ -101,23 +139,39 @@ public final class LocalLibraryStore {
         return null;
     }
 
-    public synchronized void clearCoverFiles(String deviceId, String bookId) {
-        File dir = bookDir(deviceId, bookId);
-        for (String ext : COVER_EXTS) {
-            File f = new File(dir, "cover." + ext);
-            if (f.exists()) f.delete();
-        }
-        File none = new File(dir, "cover.none");
-        if (none.exists()) none.delete();
+    // An EPUB extraction or an older installation has no recorded Kindle filename.
+    synchronized String coverSource(String deviceId, String bookId) {
+        String source = readUtf8(new File(bookDir(deviceId, bookId), "cover.source"));
+        return source == null ? "" : source;
     }
 
-    public synchronized File saveCoverBytes(String deviceId, String bookId, byte[] bytes, String ext) {
+    public synchronized void clearCoverFiles(String deviceId, String bookId) {
+        clearOtherCovers(bookDir(deviceId, bookId), null);
+    }
+
+    private void clearOtherCovers(File dir, File keep) {
+        invalidateLibrary();
+        for (String ext : COVER_EXTS) {
+            File f = new File(dir, "cover." + ext);
+            if (!f.equals(keep) && f.exists()) f.delete();
+        }
+        new File(dir, "cover.none").delete();
+        new File(dir, "cover.source").delete();
+    }
+
+    public File saveCoverBytes(String deviceId, String bookId, byte[] bytes, String ext) {
+        return saveCoverBytes(deviceId, bookId, bytes, ext, "");
+    }
+
+    synchronized File saveCoverBytes(String deviceId, String bookId, byte[] bytes, String ext, String source) {
         if (bytes == null || bytes.length == 0) return null;
-        String safeExt = normalizeCoverExt(ext);
-        clearCoverFiles(deviceId, bookId);
-        File target = new File(bookDir(deviceId, bookId), "cover." + safeExt);
+        File dir = bookDir(deviceId, bookId);
+        File target = new File(dir, "cover." + normalizeCoverExt(ext));
         try {
+            // Keep the last usable cover until the new image has been committed.
             writeAtomic(target, bytes);
+            clearOtherCovers(dir, target);
+            if (!source.isEmpty()) writeAtomic(new File(dir, "cover.source"), source.getBytes(StandardCharsets.UTF_8));
             return target;
         } catch (IOException ignored) {
             return null;
@@ -180,6 +234,7 @@ public final class LocalLibraryStore {
     }
 
     public synchronized void saveFontIndex(List<CachedFont> fonts) {
+        invalidateLibrary();
         try {
             JSONArray arr = new JSONArray();
             for (CachedFont f : fonts) {
@@ -223,11 +278,13 @@ public final class LocalLibraryStore {
     }
 
     public synchronized void saveBookMeta(String deviceId, CachedBookMeta meta) {
+        invalidateLibrary();
         if (meta == null) return;
         try {
             File metaFile = new File(bookDir(deviceId, meta.bookId), "meta.json");
             writeAtomic(metaFile, meta.toJson().toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            throw new IllegalStateException("书籍信息保存失败", e);
         }
     }
 
@@ -239,7 +296,7 @@ public final class LocalLibraryStore {
         for (File d : dirs) {
             if (!d.isDirectory()) continue;
             CachedBookMeta meta = CachedBookMeta.fromJson(readJsonObject(new File(d, "meta.json")));
-            if (meta != null && !meta.bookId.isEmpty() && getBookFileIfPresent(deviceId, meta.bookId) != null) {
+            if (meta != null && !meta.bookId.isEmpty() && getBookFile(deviceId, meta.bookId, meta.format).length() > 0) {
                 out.add(meta);
             }
         }
@@ -256,21 +313,21 @@ public final class LocalLibraryStore {
                 meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                 meta.baseProgress, meta.localProgress, meta.remoteProgress,
                 meta.progressDirty, meta.annotationsDirty, meta.lastSyncedAt, meta.cachedAt,
-                meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, now
+                meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, now, meta.shelfStamp
         ));
     }
 
     public synchronized void saveLocalProgress(String deviceId, String bookId, ReadingProgress progress) {
         CachedBookMeta meta = getBookMeta(deviceId, bookId);
         if (meta == null || progress == null) return;
-        boolean dirty = meta.progressDirty || !progress.samePosition(meta.baseProgress);
+        boolean dirty = !progress.samePosition(meta.baseProgress);
         long openedAt = Math.max(meta.lastOpenedAt, progress.updatedAt);
         CachedBookMeta updated = new CachedBookMeta(
                 meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
                 meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                 meta.baseProgress, progress, meta.remoteProgress,
                 dirty, meta.annotationsDirty, meta.lastSyncedAt, meta.cachedAt,
-                meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, openedAt
+                meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, openedAt, meta.shelfStamp
         );
         saveBookMeta(deviceId, updated);
     }
@@ -278,21 +335,26 @@ public final class LocalLibraryStore {
     public synchronized List<ReaderAnnotation> getAnnotations(String deviceId, String bookId) {
         File f = new File(bookDir(deviceId, bookId), "annotations.json");
         JSONArray arr = readJsonArray(f);
+        if (arr == null && f.exists()) throw new IllegalStateException("本地笔记读取失败，已保留原文件");
         List<ReaderAnnotation> out = new ArrayList<>();
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {
                 ReaderAnnotation a = ReaderAnnotation.fromJson(arr.optJSONObject(i));
-                if (a != null) out.add(a);
+                if (a == null) throw new IllegalStateException("本地笔记格式错误");
+                out.add(a);
             }
         }
         return out;
     }
 
     public synchronized void replaceAnnotations(String deviceId, String bookId, List<ReaderAnnotation> list, boolean markDirty) {
+        invalidateLibrary();
         try {
             JSONArray arr = new JSONArray();
             if (list != null) {
-                for (ReaderAnnotation a : list) arr.put(a.toJson());
+                for (ReaderAnnotation a : list) {
+                    arr.put(a.toJson().put("pending", markDirty && a.pending));
+                }
             }
             writeAtomic(new File(bookDir(deviceId, bookId), "annotations.json"), arr.toString().getBytes(StandardCharsets.UTF_8));
             CachedBookMeta meta = getBookMeta(deviceId, bookId);
@@ -302,10 +364,11 @@ public final class LocalLibraryStore {
                         meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                         meta.baseProgress, meta.localProgress, meta.remoteProgress,
                         meta.progressDirty, markDirty, meta.lastSyncedAt, meta.cachedAt,
-                        meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, meta.lastOpenedAt
+                        meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, meta.lastOpenedAt, meta.shelfStamp
                 ));
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            throw new IllegalStateException("笔记保存失败", e);
         }
     }
 
@@ -339,9 +402,11 @@ public final class LocalLibraryStore {
     }
 
     public synchronized void addReadingSeconds(String deviceId, String bookId, int seconds) {
+        invalidateLibrary();
         if (seconds <= 0 || bookId == null || bookId.trim().isEmpty()) return;
         File f = new File(deviceDir(deviceId), "reading_time.json");
         JSONObject root = readJsonObject(f);
+        if (root == null && f.exists()) throw new IllegalStateException("本地时长账本读取失败");
         if (root == null) root = new JSONObject();
         String day = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
         try {
@@ -405,6 +470,7 @@ public final class LocalLibraryStore {
     }
 
     public synchronized void clearReadingTimeDirty(String deviceId, String bookId) {
+        invalidateLibrary();
         File f = new File(deviceDir(deviceId), "reading_time.json");
         JSONObject root = readJsonObject(f);
         if (root == null) return;
@@ -419,24 +485,142 @@ public final class LocalLibraryStore {
         }
     }
 
+    static final class SyncSnapshot {
+        final CachedBookMeta meta;
+        final List<ReaderAnnotation> annotations;
+        final Map<String, Long> seconds;
+
+        SyncSnapshot(CachedBookMeta meta, List<ReaderAnnotation> annotations, Map<String, Long> seconds) {
+            this.meta = meta;
+            this.annotations = annotations;
+            this.seconds = seconds;
+        }
+    }
+
+    synchronized SyncSnapshot snapshot(String device, String book) {
+        CachedBookMeta meta = getBookMeta(device, book);
+        return new SyncSnapshot(meta, meta != null && meta.annotationsDirty ? getAnnotations(device, book) : null,
+                hasDirtyReadingTime(device, book) ? getBookReadingTime(device, book) : null);
+    }
+
+    // A response acknowledges the submitted snapshot only. Reading, editing
+    // and recording time continue independently while the network is busy.
+    synchronized boolean commitSync(String device, SyncSnapshot sent, CachedBookMeta result,
+                                    List<ReaderAnnotation> annotations) throws IOException {
+        return commitSync(device, sent, result, annotations, 0);
+    }
+
+    synchronized boolean commitSync(String device, SyncSnapshot sent, CachedBookMeta result,
+                                    List<ReaderAnnotation> annotations, long acceptedSeconds) throws IOException {
+        String book = result.bookId;
+        CachedBookMeta latest = getBookMeta(device, book);
+        if (latest == null || latest.cachedAt != sent.meta.cachedAt) {
+            throw new IOException("书籍缓存已变更");
+        }
+        boolean moved = latest.localProgress.localOnly != sent.meta.localProgress.localOnly
+                || !latest.localProgress.samePosition(sent.meta.localProgress)
+                || !latest.localProgress.context.equals(sent.meta.localProgress.context)
+                || latest.localProgress.updatedAt != sent.meta.localProgress.updatedAt;
+        boolean edited = false;
+        if (latest.annotationsDirty) {
+            List<ReaderAnnotation> current = getAnnotations(device, book);
+            Map<String, ReaderAnnotation> submitted = new HashMap<>();
+            if (sent.annotations != null) {
+                for (ReaderAnnotation item : sent.annotations) submitted.put(item.id, item);
+            }
+            for (int i = 0; i < current.size(); i++) {
+                ReaderAnnotation item = current.get(i);
+                if (!item.pending) continue;
+                if (sameAnnotation(item, submitted.get(item.id))) {
+                    current.set(i, item.acknowledged());
+                } else {
+                    edited = true;
+                }
+            }
+            // Preserve the editor's local ids until its next clean refresh.
+            if (edited && sent.annotations != null) replaceAnnotations(device, book, current, true);
+        }
+        if (!edited && annotations != null) replaceAnnotations(device, book, annotations, false);
+        ReadingProgress local = moved ? latest.localProgress : result.localProgress;
+        boolean dirty = moved ? !local.samePosition(result.baseProgress) : result.progressDirty;
+        saveBookMeta(device, new CachedBookMeta(
+                book, result.name, result.author, result.format, result.fileName,
+                result.fileSize, result.fileEtag, result.hasCover, result.chapters,
+                result.baseProgress, local, result.remoteProgress, dirty, edited,
+                result.lastSyncedAt, result.cachedAt, result.supersededRemote, result.supersededAt,
+                result.remoteReadingSec, Math.max(result.lastOpenedAt, latest.lastOpenedAt), result.shelfStamp));
+        if (sent.seconds != null) acknowledgeSeconds(device, book, sent.seconds, acceptedSeconds);
+        return dirty || edited || hasDirtyReadingTime(device, book);
+    }
+
+    private static boolean sameAnnotation(ReaderAnnotation a, ReaderAnnotation b) {
+        return b != null && b.pending && a.updatedAt == b.updatedAt && a.deleted == b.deleted
+                && a.note.equals(b.note) && a.kind.equals(b.kind) && a.quote.equals(b.quote)
+                && a.chapter.equals(b.chapter) && a.start == b.start && a.end == b.end;
+    }
+
+    private void acknowledgeSeconds(String device, String book, Map<String, Long> sent,
+                                    long acceptedSeconds) throws IOException {
+        File file = new File(deviceDir(device), "reading_time.json");
+        JSONObject root = readJsonObject(file);
+        try {
+            if (root == null) throw new IOException("本地时长账本读取失败");
+            JSONObject item = root.getJSONObject(book);
+            JSONObject days = item.getJSONObject("days");
+            JSONObject prior = item.optJSONObject("pendingDays");
+            String today = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+            long submittedToday = 0, submittedOtherDays = 0;
+            JSONObject pending = new JSONObject();
+            long remaining = 0;
+            for (Iterator<String> it = days.keys(); it.hasNext();) {
+                String day = it.next();
+                long delta = days.optLong(day) - sent.getOrDefault(day, 0L);
+                // The user may have kept reading while this snapshot was on the wire.
+                if (prior != null) {
+                    long submitted = Math.max(0, prior.optLong(day) - Math.max(0, delta));
+                    if (day.equals(today)) submittedToday = submitted;
+                    else submittedOtherDays += submitted;
+                }
+                if (delta > 0) {
+                    pending.put(day, delta);
+                    remaining += delta;
+                }
+            }
+            item.put("dirty", remaining > 0).put("pendingSec", remaining).put("pendingDays", pending);
+            writeAtomic(file, root.toString().getBytes(StandardCharsets.UTF_8));
+            invalidateLibrary();
+            // The server only reports a multi-day delta. Credit the part guaranteed
+            // to be today, leaving ambiguous retried days to the next discovery.
+            long confirmed = Math.min(submittedToday, acceptedSeconds - submittedOtherDays);
+            if (confirmed > 0 && timeListener != null) timeListener.onTimeConfirmed(device, today, confirmed);
+        } catch (org.json.JSONException e) {
+            throw new IOException("本地时长账本格式异常", e);
+        }
+    }
+
+    /** Evict only the original. Keep the chapter map, notes and sync ledger. */
+    synchronized boolean evictOriginal(String deviceId, String bookId) {
+        CachedBookMeta meta = getBookMeta(deviceId, bookId);
+        if (meta == null || meta.progressDirty || meta.annotationsDirty || hasDirtyReadingTime(deviceId, bookId)) return false;
+        File file = getBookFile(deviceId, bookId, meta.format);
+        if (!file.isFile() || !file.delete()) return false;
+        invalidateLibrary();
+        return true;
+    }
+
     public synchronized boolean deleteCachedBook(String deviceId, String bookId) {
+        invalidateLibrary();
         if (bookId == null || bookId.trim().isEmpty()) return false;
         File dir = bookDir(deviceId, bookId);
         boolean existed = dir.exists();
         boolean removed = deleteRecursive(dir);
-        File rtFile = new File(deviceDir(deviceId), "reading_time.json");
-        JSONObject root = readJsonObject(rtFile);
-        if (root != null && root.has(bookId)) {
-            root.remove(bookId);
-            try {
-                writeAtomic(rtFile, root.toString().getBytes(StandardCharsets.UTF_8));
-            } catch (Exception ignored) {
-            }
-        }
+        // The Kindle deduplicates cumulative device/book/day counters. Keep
+        // the high-water marks (and any pending seconds) across a re-download.
         return !existed || removed;
     }
 
     public synchronized boolean deleteCachedFont(String fileName) {
+        invalidateLibrary();
         File f = getFontFile(fileName);
         if (f == null) return false;
         return f.delete();
@@ -488,9 +672,19 @@ public final class LocalLibraryStore {
     }
 
     public synchronized String buildOfflineLibraryJson(String deviceId) {
+        String day = new SimpleDateFormat("yyyyMMdd", Locale.US).format(new Date());
+        if (cachedLibrary != null && deviceId.equals(cachedDevice) && day.equals(cachedDay)) return cachedLibrary;
         JSONObject out = new JSONObject();
         try {
             JSONObject books = new JSONObject();
+            JSONObject shelf = readJsonObject(shelfFile(deviceId));
+            long shelfAt = shelf == null ? 0L : shelf.optLong("updated");
+            JSONArray items = shelf == null ? null : shelf.optJSONArray("items");
+            Map<String, JSONObject> byId = new HashMap<>();
+            for (int i = 0; items != null && i < items.length(); i++) {
+                JSONObject book = items.optJSONObject(i);
+                if (book != null && PocketLibrary.eligible(book)) byId.put(book.optString("id"), book);
+            }
             Date nowDate = new Date();
             String todayYmd = new SimpleDateFormat("yyyyMMdd", Locale.US).format(nowDate);
             String weekStart = weekStartYmd(nowDate);
@@ -559,11 +753,12 @@ public final class LocalLibraryStore {
                 item.put("name", m.name);
                 item.put("author", m.author);
                 item.put("format", m.format);
-                item.put("chapterIndex", p.chapterIndex + 1);
-                item.put("chapterTotal", m.chapters.size());
-                item.put("chapterTitle", m.currentChapterTitle());
-                item.put("progressPct", m.computeProgressPct());
-                item.put("finished", p.finished);
+                ShelfProgress display = displayProgress(deviceId, m, byId.get(m.bookId), shelfAt);
+                item.put("chapterIndex", display.index);
+                item.put("chapterTotal", display.total);
+                item.put("chapterTitle", display.title);
+                item.put("progressPct", display.percent);
+                item.put("finished", display.finished);
                 item.put("context", p.context);
                 item.put("dirty", dirty);
                 item.put("hasLocalCover", hasLocalCover);
@@ -613,6 +808,10 @@ public final class LocalLibraryStore {
             out.put("books", books);
             out.put("stats", stats);
             out.put("fonts", fontsArr);
+            cachedDevice = deviceId;
+            cachedDay = day;
+            cachedLibrary = out.toString();
+            return cachedLibrary;
         } catch (Exception ignored) {
         }
         return out.toString();
@@ -631,16 +830,13 @@ public final class LocalLibraryStore {
             tmp.delete();
             throw e;
         }
-        if (target.exists() && !target.delete()) {
-            // On Android/POSIX rename overwrites atomically; delete fallback only if rename fails.
-        }
         if (!tmp.renameTo(target)) {
             tmp.delete();
             throw new IOException("rename failed: " + target);
         }
     }
 
-    private static JSONObject readJsonObject(File f) {
+    static JSONObject readJsonObject(File f) {
         String s = readUtf8(f);
         if (s == null || s.isEmpty()) return null;
         try {
