@@ -630,7 +630,11 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		x, y := keys[i], keys[j]
-		return max(lm[x].Size, rm[x].Size) < max(lm[y].Size, rm[y].Size)
+		sx, sy := max(lm[x].Size, rm[x].Size), max(lm[y].Size, rm[y].Size)
+		if sx == sy {
+			return x < y
+		}
+		return sx < sy
 	})
 	var pulls, pushes []lanChange
 	var failures []error
@@ -686,7 +690,7 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	// Never publish a partial set after a failed transfer. Completed staged
 	// files stay outside the store and can be reused on the next explicit sync.
 	if len(failures) > 0 {
-		return res, fmt.Errorf("%w（共 %d 项）", failures[0], len(failures))
+		return res, fmt.Errorf("%w（共 %d 项）", errors.Join(failures...), len(failures))
 	}
 	if ctx.Err() != nil {
 		return res, ctx.Err()

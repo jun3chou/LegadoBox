@@ -20,6 +20,9 @@ func mergeLANJSON(path string, left, right []byte) ([]byte, error) {
 	if len(left) > lanMergeLimit || len(right) > lanMergeLimit || !strings.HasSuffix(strings.ToLower(path), ".json") {
 		return nil, errLANConflict
 	}
+	if path == phoneStatsPath {
+		return mergeLANStats(left, right)
+	}
 	decode := func(b []byte) (map[string]any, error) {
 		var v map[string]any
 		if !json.Valid(b) {
@@ -40,9 +43,17 @@ func mergeLANJSON(path string, left, right []byte) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	v, e := mergeLANValue("", l, r, 0)
+	field := ""
+	if lanProgressFile(path, l, r) {
+		field = "progress"
+	}
+	annotations := path == lanAnnotationsPath && l["version"] == json.Number("1") && r["version"] == json.Number("1")
+	v, e := mergeLANValue(field, l, r, 0, annotations)
 	if e != nil {
 		return nil, e
+	}
+	if reflect.DeepEqual(l, r) && bytes.Compare(left, right) > 0 {
+		return right, nil
 	}
 	if reflect.DeepEqual(v, l) {
 		return left, nil
@@ -50,13 +61,16 @@ func mergeLANJSON(path string, left, right []byte) ([]byte, error) {
 	if reflect.DeepEqual(v, r) {
 		return right, nil
 	}
+	return marshalLANMerge(v)
+}
+func marshalLANMerge(v any) ([]byte, error) {
 	b, e := json.Marshal(v)
 	if len(b) > lanMergeLimit {
 		return nil, errLANConflict
 	}
 	return b, e
 }
-func mergeLANValue(field string, left, right any, depth int) (any, error) {
+func mergeLANValue(field string, left, right any, depth int, annotations bool) (any, error) {
 	if depth > 12 {
 		return nil, errLANConflict
 	}
@@ -79,7 +93,7 @@ func mergeLANValue(field string, left, right any, depth int) (any, error) {
 					}
 					local[id] = true
 					if i, ok := seen[id]; ok {
-						v, e := mergeLANValue("book", out[i], raw, depth+1)
+						v, e := mergeLANValue("book", out[i], raw, depth+1, annotations)
 						if e != nil {
 							return nil, e
 						}
@@ -97,6 +111,9 @@ func mergeLANValue(field string, left, right any, depth int) (any, error) {
 	y, yok := right.(map[string]any)
 	if !xok || !yok {
 		return nil, errLANConflict
+	}
+	if annotations && field == "marks" && depth == 3 {
+		return mergeLANMarks(x, y)
 	}
 	for _, key := range []string{"id", "bookId", "bookUrl", "version"} {
 		if !reflect.DeepEqual(x[key], y[key]) {
@@ -151,7 +168,7 @@ func mergeLANValue(field string, left, right any, depth int) (any, error) {
 				child = "member"
 			}
 		}
-		merged, e := mergeLANValue(child, v, w, depth+1)
+		merged, e := mergeLANValue(child, v, w, depth+1, annotations)
 		if e != nil {
 			return nil, e
 		}
