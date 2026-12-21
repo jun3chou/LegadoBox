@@ -287,7 +287,7 @@ test('滚动隐藏页眉页脚后，正文仍在安全区域内，上下边距�
   await f.start([280, 54]);
   await f.move([280, 145]);
   await f.end();
-  assert.equal(await p.getAttribute('#bookmarkBtn', 'aria-pressed'), 'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
   await f.start([72, 537]);
   await f.move([160, 537]);
   await f.paint();
@@ -320,12 +320,14 @@ test('夜间切换和触感设置不会改变滚动位置，系统返回逐层�
 
 test('阅读设置、章首、无动画翻页和本地章节书签', async t => {
   const p = await reader(t);
-  await p.touchscreen.tap(190, 380);
-  await p.locator('#bookmarkBtn').tap();
+  const f = await touches(t,p);
+  await f.start([182,315]);
+  await f.move([182,405]);
+  await f.end();
   await p.reload();
   await p.waitForSelector('#content p');
   await p.touchscreen.tap(190, 380);
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'), 'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
   await p.locator('#openMoreSheetBtn').tap();
   await p.locator('[data-mode="instant"]').tap();
   await p.locator('#chapterStyle [data-choice="plain"]').tap();
@@ -694,9 +696,9 @@ async function touches(t,p) {
 test('手势：整页下拉跟手，短拉、回撤和取消不收藏，重复下拉移除', async t => {
   const p = await reader(t);
   const f = await touches(t,p);
-  const saved = () => p.getAttribute('#bookmarkBtn','aria-pressed');
+  const saved = () => p.evaluate(() => JSON.parse(localStorage.getItem('rb_marks:["","book"]') || '[]').includes(2));
   await p.evaluate(() => { window.vibes = 0; BoxReader.hapticTick = () => window.vibes++; });
-  const positions = () => p.evaluate(() => ['readerApp','runningHead','content','statusStrip']
+  const positions = () => p.evaluate(() => ['readerPage','runningHead','content','statusStrip']
     .map(id => document.getElementById(id).getBoundingClientRect().top));
   const before = await positions();
   await f.start([185,365]);
@@ -704,32 +706,110 @@ test('手势：整页下拉跟手，短拉、回撤和取消不收藏，重复�
   await f.paint();
   const delta = (await positions()).map((v,i)=>v-before[i]);
   assert.ok(delta.every(d=>Math.abs(d-41)<1));
-  assert.equal(await p.textContent('#pullRibbon'),'下拉添加书签');
+  assert.equal(await p.isVisible('#pageBookmark'),false);
   await f.end();
-  assert.equal(await saved(), 'false');
+  assert.equal(await saved(), false);
   await f.start([350,42]);
   await f.move([350,132]);
   await f.move([350,65]);
   await f.end();
-  assert.equal(await saved(), 'false');
+  assert.equal(await saved(), false);
   await f.start([350,42]);
   await f.move([350,130]);
   await f.cancel();
-  assert.equal(await saved(), 'false');
-  for (const [x,y,value] of [[175,425,'true'],[89,610,'false'],[350,15,'true'],[330,310,'false']]) {
+  assert.equal(await saved(), false);
+  for (const [x,y,value] of [[175,425,true],[89,610,false],[350,15,true],[330,310,false]]) {
     await f.start([x,y]);
     await f.move([x+5,y+102]);
     await f.paint();
-    assert.equal(await p.textContent('#pullRibbon'),value==='true' ? '松手添加书签' : '松手移除书签');
-    assert.equal(await saved(),value==='true' ? 'false' : 'true');
+    assert.equal(await p.isVisible('#pageBookmark'),value);
+    assert.equal(await saved(),!value);
     await f.end();
     assert.equal(await saved(),value);
+    assert.equal(await p.isVisible('#pageBookmark'),value);
+    assert.equal(await p.getAttribute('#toast','aria-hidden'),'true');
     assert.equal(await p.getAttribute('#bottomHud','aria-hidden'),'true');
   }
-  await p.waitForFunction(() => !document.querySelector('#readerApp').getAnimations().length);
+  await p.waitForFunction(() => !document.querySelector('#readerPage').getAnimations().length);
   assert.deepEqual(await positions(),before);
   assert.ok(await p.evaluate(() => window.vibes > 0));
   assert.match(await p.textContent('#statusProg'), /· 1\//);
+});
+
+test('书签：松手立即开菜单，四个底栏面板内均可点按，红色书签不拦截触摸', async t => {
+  for (const [width,height,mode] of [[393,851,'paged'],[740,360,'curl']]) {
+    const p = await reader(t,mode,width,height);
+    const f = await touches(t,p);
+    const tap = selector => p.locator(selector).tap();
+    await p.evaluate(() => onBoxReaderInsets(innerWidth>innerHeight?0:42, 17, 0, innerWidth>innerHeight?40:0));
+    assert.equal(await p.locator('#bookmarkBtn, #pullRibbon').count(),0);
+    const pull = async () => {
+      await f.start([width*.42,height*.44]);
+      await f.move([width*.42,height*.44+104]);
+      await f.paint();
+      // The page can move, but the containing block of fixed menus must not.
+      assert.equal(await p.locator('#readerApp').evaluate(el=>getComputedStyle(el).transform),'none');
+      assert.ok((await p.locator('#readerPage').boundingBox()).y > 64);
+      await f.end();
+      assert.equal(await p.getAttribute('#toast','aria-hidden'),'true');
+    };
+    await pull();
+    await p.touchscreen.tap(width/2,height/2);
+    await tap('#dockAppearanceBtn');
+    await tap('[data-theme-val="gray"]');
+    assert.equal(await p.getAttribute('html','data-theme'),'gray');
+    await tap('#openBackground');
+    await tap('[data-background="sample"]');
+    assert.equal(await p.isVisible('#readerBackground'),true);
+    await tap('#backgroundDone');
+    await tap('#dockTypographyBtn');
+    await tap('#fontIncBtn');
+    assert.equal(await p.textContent('#fontPct'),'20');
+    await tap('#dockProgressBtn');
+    await tap('#progModeBtn');
+    assert.equal(await p.textContent('#progModeLabel'),'按页调节');
+    await tap('#dockTocBtn');
+    await tap('#tabAnnBtn');
+    assert.ok(await p.isVisible('#tabAnnBtn.is-active'));
+    await tap('#tabTocBtn');
+    await tap('.rb-toc-row.is-cur.is-bookmarked');
+    await p.waitForSelector('#bottomHud:not(.is-open)', {state:'attached'});
+    const ribbon = await p.locator('#pageBookmark').evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return [r.top, innerWidth-r.right, r.bottom <= document.querySelector('#runningSys').getBoundingClientRect().top,
+        getComputedStyle(el).backgroundColor, document.elementFromPoint(r.left+8, r.top+8) !== el];
+    });
+    assert.deepEqual(ribbon,[0,width>height?63:23,true,'rgb(206, 64, 56)',true]);
+    await pull();
+    assert.equal(await p.isVisible('#pageBookmark'),false);
+    await p.touchscreen.tap(width/2,height/2);
+    await tap('#dockTypographyBtn');
+    await tap('#fontDecBtn');
+    assert.equal(await p.textContent('#fontPct'),'19');
+  }
+});
+
+test('书签：旧版章节书签可显示，换章同步更新，保存失败恢复原状态', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => localStorage.setItem('rb_marks:["","book"]','[2]'));
+  await p.reload();
+  await p.waitForSelector('#pageBookmark');
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockProgressBtn').tap();
+  await p.locator('#hudPrevBtn').tap();
+  assert.equal(await p.isVisible('#pageBookmark'),false);
+  await p.locator('#hudNextBtn').tap();
+  assert.equal(await p.isVisible('#pageBookmark'),true);
+  await p.touchscreen.tap(190,244);
+  await p.evaluate(() => { Storage.prototype.setItem = () => { throw Error('storage unavailable'); }; });
+  const f = await touches(t,p);
+  await f.start([152,421]);
+  await f.move([152,542]);
+  await f.paint();
+  assert.equal(await p.isVisible('#pageBookmark'),false);
+  await f.end();
+  assert.equal(await p.isVisible('#pageBookmark'),true);
+  assert.equal(await p.getAttribute('#toast','aria-hidden'),'true');
 });
 
 test('手势：横屏双开页下拉保留进度，重开后下拉移除，系统减少动态效果时直接归位', async t => {
@@ -751,16 +831,16 @@ test('手势：横屏双开页下拉保留进度，重开后下拉移除，系�
   const shift = (await p.locator('#readerBackground').boundingBox()).y;
   assert.ok(shift >= 64 && shift < 95);
   await f.end();
-  assert.equal((await p.locator('#readerApp').boundingBox()).y,0);
+  assert.equal((await p.locator('#readerPage').boundingBox()).y,0);
   assert.equal(await p.textContent('#statusProg'),before);
   assert.equal(await p.evaluate(()=>writes.length),count);
   await p.reload();
   await p.waitForSelector('#content p');
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
   await f.start([184,88]);
   await f.move([184,180]);
   await f.end();
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'false');
+  assert.equal(await p.isVisible('#pageBookmark'), false);
 });
 
 test('手势：滚动模式在章首可从正文下拉，回读过程中不会误加书签', async t => {
@@ -770,14 +850,14 @@ test('手势：滚动模式在章首可从正文下拉，回读过程中不会�
   await f.move([156,407]);
   await f.move([156,483]);
   await f.end();
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
   await p.locator('#viewport').evaluate(v=>v.scrollTop=50);
   await f.start([175,351]);
   await f.move([175,411]);
   await f.move([175,518]);
   await f.end();
   await f.paint();
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
   assert.equal(await p.locator('#viewport').evaluate(v=>v.scrollTop),0);
 });
 
@@ -789,8 +869,8 @@ test('手势：整页下拉不抢左侧调光、选字、第二指及已打开�
     BoxReader.setBrightness = value => { window.dragBrightness = value; };
   });
   const untouched = async () => {
-    assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'false');
-    assert.equal(await p.locator('#readerApp').evaluate(el=>el.style.transform),'');
+    assert.equal(await p.isVisible('#pageBookmark'), false);
+    assert.equal(await p.locator('#readerPage').evaluate(el=>el.style.transform),'');
   };
   await f.start([40,340]);
   await f.move([40,445]);
@@ -878,7 +958,7 @@ test('手势：滚动模式支持跳转、双指和下拉书签，正文纵滑�
   await f.start([336,40]);
   await f.move([336,140]);
   await f.end();
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
   await f.start([100,813]);
   await f.move([185,813]);
   await f.paint();
@@ -898,7 +978,7 @@ test('手势：滚动模式支持跳转、双指和下拉书签，正文纵滑�
   await f.end();
   await f.paint();
   assert.ok(await y() < prior);
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  assert.equal(await p.isVisible('#pageBookmark'), true);
 });
 
 test('手势：四个开关单独生效并能保存，关闭后底部横滑仍为常规翻页', async t => {
@@ -917,7 +997,7 @@ test('手势：四个开关单独生效并能保存，关闭后底部横滑仍�
   for (const k of keys) assert.equal(await p.getAttribute('#'+k+'Switch','aria-checked'),'false');
   const f = await touches(t,p);
   await f.start([355,50]); await f.move([355,130]); await f.end();
-  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'false');
+  assert.equal(await p.isVisible('#pageBookmark'), false);
   await f.start([120,365],[270,365]); await f.move([80,365],[310,365]); await f.end();
   assert.equal(await p.locator('#content').evaluate(el => getComputedStyle(el).fontSize),'19px');
   await f.start([120,365],[270,365]); await f.end();

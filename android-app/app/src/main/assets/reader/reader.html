@@ -7,42 +7,102 @@
 <link rel="stylesheet" href="reader.css">
 </head>
 <body>
-<div id="pullRibbon" aria-hidden="true"><span></span></div>
 <div id="readerApp" class="rb-app is-paged">
-  <div class="rb-background" id="readerBackground" hidden aria-hidden="true"><img id="backgroundImage" alt=""></div>
-  <div class="rb-running-head" id="runningHead">
-    <span id="runningChap" class="rb-running-chap"></span>
-    <span id="runningSys" class="rb-running-sys">
-      <span id="sysKindleSync" class="rb-sys-sync rb-sys-kindle is-offline" role="img" aria-label="Kindle 同步状态">
-        <svg class="rb-ks-device" viewBox="0 0 24 24" aria-hidden="true">
-          <rect x="5" y="2.5" width="14" height="19" rx="2.4"/>
-          <path d="M9.5 18.5h5"/>
-          <g class="rb-ks-g rb-ks-slash"><path d="M3.5 3.5l17 17"/></g>
-          <g class="rb-ks-g rb-ks-ok"><path d="M8.8 10.5l2.2 2.2 4.2-4.4"/></g>
-          <g class="rb-ks-g rb-ks-err"><path d="M12 7.3v4.2"/><circle cx="12" cy="14.2" r="0.9" fill="currentColor" stroke="none"/></g>
-          <g class="rb-ks-g rb-ks-spin"><path d="M12 6a4.5 4.5 0 1 1-4.5 4.5"/></g>
+  <div id="readerPage" class="rb-page">
+    <div id="pageBookmark" role="img" aria-label="本章已加书签" hidden></div>
+    <div class="rb-background" id="readerBackground" hidden aria-hidden="true"><img id="backgroundImage" alt=""></div>
+    <div class="rb-running-head" id="runningHead">
+      <span id="runningChap" class="rb-running-chap"></span>
+      <span id="runningSys" class="rb-running-sys">
+        <span id="sysKindleSync" class="rb-sys-sync rb-sys-kindle is-offline" role="img" aria-label="Kindle 同步状态">
+          <svg class="rb-ks-device" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="2.5" width="14" height="19" rx="2.4"/>
+            <path d="M9.5 18.5h5"/>
+            <g class="rb-ks-g rb-ks-slash"><path d="M3.5 3.5l17 17"/></g>
+            <g class="rb-ks-g rb-ks-ok"><path d="M8.8 10.5l2.2 2.2 4.2-4.4"/></g>
+            <g class="rb-ks-g rb-ks-err"><path d="M12 7.3v4.2"/><circle cx="12" cy="14.2" r="0.9" fill="currentColor" stroke="none"/></g>
+            <g class="rb-ks-g rb-ks-spin"><path d="M12 6a4.5 4.5 0 1 1-4.5 4.5"/></g>
+          </svg>
+        </span>
+        <span id="sysDavSync" class="rb-sys-sync rb-sys-dav" role="img" aria-label="WebDAV" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6.4 19.5a5.15 5.15 0 0 1-1.05-10.2A6.9 6.9 0 0 1 18.8 10a4.8 4.8 0 0 1-1 9.5Z"/>
+            <g class="rb-ks-g rb-ks-ok"><path d="m8.5 13 2.35 2.4 4.85-5.1"/></g>
+            <g class="rb-ks-g rb-ks-err"><path d="M12 9v4"/><circle cx="12" cy="16" r="1" fill="currentColor" stroke="none"/></g>
+            <g class="rb-ks-g rb-ks-spin"><path d="M12 8.3a4.2 4.2 0 1 1-4.2 4.2"/></g>
+          </svg>
+        </span>
+        <svg id="sysWifiIcon" class="rb-sys-wifi" viewBox="0 0 16 14" role="img" aria-label="Wi-Fi" hidden>
+          <path class="rb-wifi-signal" d="M1.2 5.3a10 10 0 0 1 13.6 0M3.8 8a6.25 6.25 0 0 1 8.4 0"/>
+          <path class="rb-wifi-off" d="M1.2 5.3Q2.3 4.3 3.6 3.7M7 2.7Q11.4 2.3 14.8 5.3M3.8 8Q5.2 6.7 7 6.45M2.5 1.5l11 11"/>
+          <circle cx="8" cy="10.9" r="1.35" fill="currentColor" stroke="none"/>
+        </svg>
+        <svg id="sysBatWrap" class="rb-sys-bat" viewBox="0 0 22 12" role="img" aria-label="电量" hidden>
+          <rect x=".5" y="1" width="19" height="10" rx="3.1" fill="none" stroke="currentColor"/>
+          <path d="M21.35 4.55v2.9" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+          <rect id="sysBatFill" class="rb-bat-fill" x="2.25" y="2.75" width="0" height="6.5" rx="1.45"/>
+          <path class="rb-bat-bolt" d="M11 1.9 6.9 6.6h2.6L9 10.1l4.1-4.8h-2.6Z"/>
         </svg>
       </span>
-      <span id="sysDavSync" class="rb-sys-sync rb-sys-dav" role="img" aria-label="WebDAV" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M6.4 19.5a5.15 5.15 0 0 1-1.05-10.2A6.9 6.9 0 0 1 18.8 10a4.8 4.8 0 0 1-1 9.5Z"/>
-          <g class="rb-ks-g rb-ks-ok"><path d="m8.5 13 2.35 2.4 4.85-5.1"/></g>
-          <g class="rb-ks-g rb-ks-err"><path d="M12 9v4"/><circle cx="12" cy="16" r="1" fill="currentColor" stroke="none"/></g>
-          <g class="rb-ks-g rb-ks-spin"><path d="M12 8.3a4.2 4.2 0 1 1-4.2 4.2"/></g>
-        </svg>
-      </span>
-      <svg id="sysWifiIcon" class="rb-sys-wifi" viewBox="0 0 16 14" role="img" aria-label="Wi-Fi" hidden>
-        <path class="rb-wifi-signal" d="M1.2 5.3a10 10 0 0 1 13.6 0M3.8 8a6.25 6.25 0 0 1 8.4 0"/>
-        <path class="rb-wifi-off" d="M1.2 5.3Q2.3 4.3 3.6 3.7M7 2.7Q11.4 2.3 14.8 5.3M3.8 8Q5.2 6.7 7 6.45M2.5 1.5l11 11"/>
-        <circle cx="8" cy="10.9" r="1.35" fill="currentColor" stroke="none"/>
-      </svg>
-      <svg id="sysBatWrap" class="rb-sys-bat" viewBox="0 0 22 12" role="img" aria-label="电量" hidden>
-        <rect x=".5" y="1" width="19" height="10" rx="3.1" fill="none" stroke="currentColor"/>
-        <path d="M21.35 4.55v2.9" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
-        <rect id="sysBatFill" class="rb-bat-fill" x="2.25" y="2.75" width="0" height="6.5" rx="1.45"/>
-        <path class="rb-bat-bolt" d="M11 1.9 6.9 6.6h2.6L9 10.1l4.1-4.8h-2.6Z"/>
-      </svg>
-    </span>
+    </div>
+
+    <main class="rb-viewport" id="viewport">
+      <div class="rb-stage" id="stage">
+        <div class="rb-chapter-head">
+          <svg class="rb-land" aria-hidden="true" viewBox="0 0 390 196" preserveAspectRatio="xMidYMax slice">
+            <defs>
+              <linearGradient id="ridge" x2="0%" y2="100%">
+                <stop stop-color="var(--rb-hill)"/><stop offset="1" stop-color="var(--rb-bg)"/>
+              </linearGradient>
+              <g id="pines" fill="var(--rb-hill)">
+                <path d="M0 0l2-6 1 5 2-11 2 10 2-4 1 5 2-9 2 8 2-4 1 5 2-12 2 11 2-5 2 5 1-6 2 6 1-4 2 6z"/>
+              </g>
+            </defs>
+            <circle cx="302" cy="47" r="14" fill="var(--rb-sun)" opacity=".82"/>
+            <g fill="url(#ridge)">
+              <path opacity=".37" d="M0 130Q96 120 147 122T220 102L241 90 255 81 266 86 273 84 281 88 307 63 328 49 339 51 354 63 364 58 373 59 390 48V147H0Z"/>
+              <path opacity=".53" d="M0 136Q145 158 218 130L259 103 271 105 282 111 297 108 329 88 349 96 363 86 371 86 390 69V156H0Z"/>
+              <path opacity=".52" d="M0 104Q21 104 50 118T98 131L117 134 153 148 204 162H0Z"/>
+              <path opacity=".8" d="M183 183L241 155 258 152 279 140 300 139 318 133 333 122 352 121 374 109 390 103V184Z"/>
+            </g>
+            <g opacity=".47">
+              <use href="#pines" transform="translate(0 106) rotate(10)"/>
+              <use href="#pines" transform="translate(29 112) rotate(23) scale(.85)"/>
+              <use href="#pines" transform="translate(54 122) rotate(14) scale(.78)"/>
+              <use href="#pines" transform="translate(84 130) rotate(8) scale(.6)"/>
+              <use href="#pines" transform="translate(113 134) rotate(19) scale(.64)"/>
+              <use href="#pines" transform="translate(144 145) rotate(16) scale(.53)"/>
+              <use href="#pines" transform="translate(217 168) rotate(-24) scale(.75)"/>
+              <use href="#pines" transform="translate(253 154) rotate(-25) scale(.66)"/>
+              <use href="#pines" transform="translate(278 142) rotate(-6) scale(.9)"/>
+              <use href="#pines" transform="translate(311 136) rotate(-28) scale(.86)"/>
+              <use href="#pines" transform="translate(342 123) rotate(-15)"/>
+              <use href="#pines" transform="translate(369 113) rotate(-20) scale(1.2)"/>
+            </g>
+            <g fill="none" stroke="var(--rb-hill)" stroke-linejoin="round">
+              <path d="M224 65q4-2 7 1 1-5 6-6m7-11q4 0 5 3 2-5 6-4m-2 22q2-2 4 0 1-3 4-4"/>
+              <path opacity=".26" d="M23 159h58m-29 8h31m8-6h38m-33 15h43m21-11h14m-30 6h38m-49-14h32m19 12h21m-44 5h32m-91 8h50m165-13h32"/>
+            </g>
+            <path fill="var(--rb-ink)" opacity=".79" d="M181 161q14 3 30 0l-5 3h-20zM196 159v-19q-6 7-8 18zm2 0v-14l6 14z"/>
+          </svg>
+          <div id="chapNumber"></div>
+          <div id="chapHead"></div>
+        </div>
+        <article class="rb-content" id="content"></article>
+        <div class="rb-scroll-nav" id="scrollNav" hidden>
+          <button type="button" class="rb-btn-soft" id="prevChapBtn">上一章</button>
+          <button type="button" class="rb-btn-soft" id="nextChapBtn">下一章</button>
+        </div>
+      </div>
+    </main>
+
+    <footer class="rb-status-strip" id="statusStrip">
+      <span id="statusClock" class="rb-status-clock"></span>
+      <span id="readingLine" hidden><i></i></span>
+      <button type="button" id="statusRight" class="rb-status-right" aria-label="切换进度显示">
+        <span id="statusProg" class="rb-status-prog"></span>
+      </button>
+    </footer>
   </div>
 
   <div id="backgroundEditor" class="rb-bg-editor" role="dialog" aria-modal="true" aria-label="裁剪背景" hidden>
@@ -52,64 +112,6 @@
       <div class="rb-bg-range"><label for="backgroundZoom">缩放</label><input type="range" id="backgroundZoom" min="100" max="300"><output for="backgroundZoom"></output></div>
     </div>
   </div>
-
-  <main class="rb-viewport" id="viewport">
-    <div class="rb-stage" id="stage">
-      <div class="rb-chapter-head">
-        <svg class="rb-land" aria-hidden="true" viewBox="0 0 390 196" preserveAspectRatio="xMidYMax slice">
-          <defs>
-            <linearGradient id="ridge" x2="0%" y2="100%">
-              <stop stop-color="var(--rb-hill)"/><stop offset="1" stop-color="var(--rb-bg)"/>
-            </linearGradient>
-            <g id="pines" fill="var(--rb-hill)">
-              <path d="M0 0l2-6 1 5 2-11 2 10 2-4 1 5 2-9 2 8 2-4 1 5 2-12 2 11 2-5 2 5 1-6 2 6 1-4 2 6z"/>
-            </g>
-          </defs>
-          <circle cx="302" cy="47" r="14" fill="var(--rb-sun)" opacity=".82"/>
-          <g fill="url(#ridge)">
-            <path opacity=".37" d="M0 130Q96 120 147 122T220 102L241 90 255 81 266 86 273 84 281 88 307 63 328 49 339 51 354 63 364 58 373 59 390 48V147H0Z"/>
-            <path opacity=".53" d="M0 136Q145 158 218 130L259 103 271 105 282 111 297 108 329 88 349 96 363 86 371 86 390 69V156H0Z"/>
-            <path opacity=".52" d="M0 104Q21 104 50 118T98 131L117 134 153 148 204 162H0Z"/>
-            <path opacity=".8" d="M183 183L241 155 258 152 279 140 300 139 318 133 333 122 352 121 374 109 390 103V184Z"/>
-          </g>
-          <g opacity=".47">
-            <use href="#pines" transform="translate(0 106) rotate(10)"/>
-            <use href="#pines" transform="translate(29 112) rotate(23) scale(.85)"/>
-            <use href="#pines" transform="translate(54 122) rotate(14) scale(.78)"/>
-            <use href="#pines" transform="translate(84 130) rotate(8) scale(.6)"/>
-            <use href="#pines" transform="translate(113 134) rotate(19) scale(.64)"/>
-            <use href="#pines" transform="translate(144 145) rotate(16) scale(.53)"/>
-            <use href="#pines" transform="translate(217 168) rotate(-24) scale(.75)"/>
-            <use href="#pines" transform="translate(253 154) rotate(-25) scale(.66)"/>
-            <use href="#pines" transform="translate(278 142) rotate(-6) scale(.9)"/>
-            <use href="#pines" transform="translate(311 136) rotate(-28) scale(.86)"/>
-            <use href="#pines" transform="translate(342 123) rotate(-15)"/>
-            <use href="#pines" transform="translate(369 113) rotate(-20) scale(1.2)"/>
-          </g>
-          <g fill="none" stroke="var(--rb-hill)" stroke-linejoin="round">
-            <path d="M224 65q4-2 7 1 1-5 6-6m7-11q4 0 5 3 2-5 6-4m-2 22q2-2 4 0 1-3 4-4"/>
-            <path opacity=".26" d="M23 159h58m-29 8h31m8-6h38m-33 15h43m21-11h14m-30 6h38m-49-14h32m19 12h21m-44 5h32m-91 8h50m165-13h32"/>
-          </g>
-          <path fill="var(--rb-ink)" opacity=".79" d="M181 161q14 3 30 0l-5 3h-20zM196 159v-19q-6 7-8 18zm2 0v-14l6 14z"/>
-        </svg>
-        <div id="chapNumber"></div>
-        <div id="chapHead"></div>
-      </div>
-      <article class="rb-content" id="content"></article>
-      <div class="rb-scroll-nav" id="scrollNav" hidden>
-        <button type="button" class="rb-btn-soft" id="prevChapBtn">上一章</button>
-        <button type="button" class="rb-btn-soft" id="nextChapBtn">下一章</button>
-      </div>
-    </div>
-  </main>
-
-  <footer class="rb-status-strip" id="statusStrip">
-    <span id="statusClock" class="rb-status-clock"></span>
-    <span id="readingLine" hidden><i></i></span>
-    <button type="button" id="statusRight" class="rb-status-right" aria-label="切换进度显示">
-      <span id="statusProg" class="rb-status-prog"></span>
-    </button>
-  </footer>
 
   <div id="gestureHint" class="rb-gesture-hint" aria-hidden="true">
     <strong id="gestureTitle"></strong>
@@ -126,10 +128,7 @@
       <div id="bookTitle" class="rb-book-title">加载中…</div>
       <div id="chapSub" class="rb-chap-sub"></div>
     </div>
-    <div class="rb-top-actions">
-      <button type="button" class="rb-icon-btn" id="bookmarkBtn" aria-label="收藏本章" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z"/></svg></button>
-      <button type="button" class="rb-icon-btn" id="openMoreSheetBtn" aria-label="阅读设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.7 2.4 2 .9 2.4-1 2.3 3.4-1.7 2.1v4.4l1.7 2.1-2.3 3.4-2.4-1-2 .9L14 22h-4l-.7-2.4-2-.9-2.4 1-2.3-3.4 1.7-2.1V9.8L2.6 7.7l2.3-3.4 2.4 1 2-.9ZM12 8.5a3.5 3.5 0 1 0 .01 0"/></svg></button>
-    </div>
+    <button type="button" class="rb-icon-btn" id="openMoreSheetBtn" aria-label="阅读设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.7 2.4 2 .9 2.4-1 2.3 3.4-1.7 2.1v4.4l1.7 2.1-2.3 3.4-2.4-1-2 .9L14 22h-4l-.7-2.4-2-.9-2.4 1-2.3-3.4 1.7-2.1V9.8L2.6 7.7l2.3-3.4 2.4 1 2-.9ZM12 8.5a3.5 3.5 0 1 0 .01 0"/></svg></button>
   </header>
 
   <!-- Unified Bottom HUD Panel + 4-Tab Dock -->

@@ -301,20 +301,17 @@
     if (!el || !msg) return;
     if (state.hudOpen) syncHudHeightVar();
     el.textContent = msg;
-    el.classList.remove('is-ok', 'is-warn', 'is-err', 'is-bookmark');
+    el.classList.remove('is-ok', 'is-warn', 'is-err');
     if (type === 'ok' || type === 'warn' || type === 'err') {
       el.classList.add('is-' + type);
     }
     el.classList.add('is-open');
     el.setAttribute('aria-hidden', 'false');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, 2400);
-  }
-
-  function hideToast() {
-    clearTimeout(toastTimer);
-    $('toast').classList.remove('is-open');
-    $('toast').setAttribute('aria-hidden', 'true');
+    toastTimer = setTimeout(() => {
+      el.classList.remove('is-open');
+      el.setAttribute('aria-hidden', 'true');
+    }, 2400);
   }
 
   function touchActivity() {
@@ -1189,7 +1186,7 @@
         vp.appendChild(hl);
       }
 
-      const appEl = $('readerApp') || vp;
+      const appEl = $('readerPage');
       const appRect = appEl.getBoundingClientRect();
       const tag = document.createElement('div');
       tag.className = 'rb-sync-anchor-tag';
@@ -1959,7 +1956,7 @@
     $('chapNumber').textContent = title ? parts[1] : '';
     $('chapNumber').hidden = !title;
     $('chapHead').textContent = title || chapTitle;
-    $('bookmarkBtn').setAttribute('aria-pressed', String(bookmarks.has(state.chapterIndex)));
+    renderBookmark();
     $('content').innerHTML = res.html || '';
     stripDuplicateLeadingTitle(chapTitle);
     markSectionBreaks();
@@ -2315,7 +2312,12 @@
   }
 
   function setHud(open) {
-    if (open) cancelNativeCurlIfActive();
+    if (open) {
+      cancelNativeCurlIfActive();
+      clearGesture();
+      stopRebound();
+      suppressGestureClick = false;
+    }
     state.hudOpen = open;
     const hud = $('bottomHud');
     $('readerApp').classList.toggle('is-hud-open', open);
@@ -2885,8 +2887,7 @@
   let rebound = null;
 
   function readingTouch(type, handler, passive) {
-    // A second pull can start inside the exposed strip before the page settles.
-    for (const id of ['viewport', 'runningHead', 'statusStrip', 'pullRibbon']) {
+    for (const id of ['viewport', 'runningHead', 'statusStrip']) {
       $(id).addEventListener(type, handler, { passive });
     }
   }
@@ -2903,12 +2904,19 @@
     if (ratio !== null) $('seekRail').firstElementChild.style.transform = 'scaleX(' + ratio + ')';
   }
 
+  function stopRebound() {
+    if (!rebound) return;
+    rebound.cancel();
+    rebound = null;
+  }
+
   function clearGesture() {
     if (!gesture) return;
     cancelAnimationFrame(previewFrame);
     previewFrame = 0;
     if (gesture.kind === 'bookmark') {
-      const page = $('readerApp');
+      const page = $('readerPage');
+      renderBookmark();
       const transform = page.style.transform;
       page.style.removeProperty('transform');
       if (transform && state.settings.motion && !reducedMotion.matches && page.animate) {
@@ -2960,17 +2968,14 @@
 
   function moveRibbon(g, dy) {
     const armed = dy >= g.threshold;
-    const ribbon = $('pullRibbon');
     if (armed !== g.armed) {
       if (armed) triggerHapticTick();
       g.armed = armed;
-      const action = bookmarks.has(g.chapter) ? '移除书签' : '添加书签';
-      ribbon.classList.toggle('is-armed', armed);
-      ribbon.firstElementChild.textContent = (armed ? '松手' : '下拉') + action;
+      renderBookmark(armed);
     }
     // Keep the page under the finger, then add resistance beyond the trigger.
     const distance = armed ? g.threshold + Math.min(40, (dy - g.threshold) * .22) : Math.max(0, dy);
-    $('readerApp').style.transform = 'translateY(' + distance + 'px)';
+    $('readerPage').style.transform = 'translateY(' + distance + 'px)';
   }
 
   function moveSeek(g, x, dy) {
@@ -3028,10 +3033,6 @@
       (e.currentTarget === $('statusStrip') || touchStartY >= window.innerHeight - 55);
     if ((!pull && !seek) || e.target.closest('a, mark, button:not(#statusRight), #scrollNav')) return null;
     if (pull) {
-      // A quick second pull must not show the previous confirmation over the new action.
-      if ($('toast').classList.contains('is-bookmark')) hideToast();
-      const ribbon = $('pullRibbon');
-      ribbon.classList.toggle('is-removing', bookmarks.has(state.chapterIndex));
       const inset = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rb-safe-top')) || 0;
       return { kind: 'bookmark', chapter: state.chapterIndex, threshold: Math.max(64, inset + 36) };
     }
@@ -3047,7 +3048,7 @@
     }
     suppressGestureClick = false;
     clearGesture();
-    if (rebound) { rebound.cancel(); rebound = null; }
+    stopRebound();
     touchActivity();
     ignoreScrollUntilMs = 0;
     selActiveBeforeTap = hasActiveSelection();
@@ -3449,21 +3450,24 @@
     }
     executeSyncNow();
   }
+  function renderBookmark(previewToggle = false) {
+    const marked = bookmarks.has(state.chapterIndex);
+    $('pageBookmark').hidden = previewToggle ? marked : !marked;
+  }
+
   function toggleBookmark() {
     const idx = state.chapterIndex;
     const added = !bookmarks.has(idx);
     if (added) bookmarks.add(idx); else bookmarks.delete(idx);
     try {
       localStorage.setItem(bookmarkKey, JSON.stringify([...bookmarks]));
-      $('bookmarkBtn').setAttribute('aria-pressed', String(added));
-      showToast(added ? '已添加书签' : '已移除书签');
-      $('toast').classList.add('is-bookmark');
+      curlLayout++;
     } catch (_) {
+      // Restore the last saved state when storage is unavailable.
       if (added) bookmarks.delete(idx); else bookmarks.add(idx);
-      showToast('书签保存失败，请检查手机存储', 'err');
     }
+    renderBookmark();
   }
-  $('bookmarkBtn').onclick = toggleBookmark;
   $('quickSyncBtn').onclick = triggerSyncNow;
   const progModeBtn = $('progModeBtn');
   if (progModeBtn) {
