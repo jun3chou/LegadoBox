@@ -3,6 +3,20 @@ const IS_COMPANION_APP = /LegadoBoxCompanion\b/i.test(navigator.userAgent || '')
 function getCompanionBridge() {
   return (typeof window !== 'undefined' && window.LegadoCompanion) ? window.LegadoCompanion : null;
 }
+// The host supplies data only. Both the online and bundled pages own their UI.
+window.onCompanionInsets = function(top, bottom) {
+  const root = document.documentElement;
+  root.classList.add('companion');
+  root.style.setProperty('--companion-safe-top', Math.max(0, top) + 'px');
+  root.style.setProperty('--companion-safe-bottom', Math.max(0, bottom) + 'px');
+};
+window.onCompanionPageReady = function(top, bottom, profileId, pendingColor) {
+  window.onCompanionInsets(top, bottom);
+  if (profileId && typeof syncCompanionAppearance === 'function') {
+    syncCompanionAppearance(profileId, pendingColor);
+  }
+  return true;
+};
 function getCompanionClientMeta() {
   try {
     const bridge = getCompanionBridge();
@@ -624,14 +638,11 @@ function playNavIcon(idx) {
     });
   }
   if (idx === 0) {
-    run('.nav-leaf', [
-      { transform: 'scaleX(1)' },
-      { transform: 'scaleX(.2) skewY(-16deg)', offset: .24 },
-      { transform: 'scaleX(-.95) skewY(2deg)', offset: .5 },
-      { transform: 'scaleX(-.95)', opacity: 0, offset: .59 },
-      { transform: 'scaleX(.26)', opacity: .5, offset: .6 },
-      { transform: 'scaleX(1)', opacity: 1 }
-    ], 545, 40);
+    run('.nav-needle', [
+      { transform: 'rotate(-75deg)' },
+      { transform: 'rotate(9deg)', offset: .72 },
+      { transform: 'rotate(0)' }
+    ], 440, 0);
   } else if (idx === 1) {
     run('.nav-spine', [
       { transform: 'translateY(3px)' }, { transform: 'translateY(-3px)', offset: .45 }, { transform: 'none' }
@@ -2647,6 +2658,15 @@ function clearStatusFastRetry() {
 let _statusEverOk = false;
 // Only trust the live page's device, never a snapshot cached for this IP.
 let _pageDeviceId = '';
+window.onCompanionConnection = function(online) {
+  if (online) {
+    refreshStatus(2000);
+    startPolling();
+  } else if (!S.restarting) {
+    S.statusFailStreak = 2;
+    markStatusOffline();
+  }
+};
 function markStatusOffline() {
   if (_openModals.has('batteryTrendModal')) closeModal('batteryTrendModal');
   S.online = false;
@@ -4524,21 +4544,15 @@ function renderShelf(drop = null) {
     const isSel = !S.shelfMultiMode && b.id === S.shelfSelectedId;
     const isMultiSel = S.shelfMultiMode && selSet.has(b.id);
     const coverHtml = shelfCoverImage(b);
-    const progress = b.finished ? '已读完' : b.progressPct > 0 ? `${Math.min(100, b.progressPct)}%` : '';
-    const pills = [];
-    if (b.pinned) pills.push('<span class="book-pill is-pin">置顶</span>');
-    if (shelfBookType(b) === 'cloud') pills.push('<span class="book-pill is-cloud">云端</span>');
-    if (b.unreadChapters > 0) pills.push(`<span class="book-pill is-unread">+${b.unreadChapters}新章</span>`);
-    const pillsHtml = pills.length ? `<div class="book-cover-pills">${pills.join('')}</div>` : '';
+    const progress = !b.finished && b.progressPct > 0 ? `${Math.min(100, b.progressPct)}%` : '';
     const author = shelfAuthorLabel(b);
     const state = S.shelfMultiMode ? `aria-pressed="${isMultiSel}"` : 'aria-haspopup="dialog"';
     return `<button type="button" class="book-card shelf-item${b.finished ? ' is-finished' : ''}${isSel ? ' is-selected' : ''}${isMultiSel ? ' is-multi-sel' : ''}" data-book-id="${esc(b.id)}" ${state} onclick="toggleShelfBook(this.dataset.bookId, event)">
       <span class="book-cover">
         ${shelfCoverArt(b)}
         ${coverHtml}
+        ${b.finished ? '<span class="finished-mark"><span>已读完</span></span>' : ''}
         ${checkSvg}
-        ${pillsHtml}
-        ${!b.finished && progress ? `<span class="book-prog"><i style="width:${progress}"></i></span>` : ''}
       </span>
       <span class="book-title">${esc(b.name)}</span>
       <span class="book-author"><span>${esc(author)}</span>${progress ? `<strong>${progress}</strong>` : ''}</span>
@@ -4561,6 +4575,13 @@ function renderShelf(drop = null) {
     grid.innerHTML = cards;
   }
   updateShelfBatchBar();
+  if (grid.id === 'shelfFolderGrid') {
+    for (const img of grid.querySelectorAll('.book-cover img')) {
+      const ready = () => img.classList.add('cover-ready');
+      if (img.complete && img.naturalWidth) ready();
+      else img.addEventListener('load', ready, {once:true});
+    }
+  }
   if (grid.querySelector('.folder-book[data-preview]')) paintShelfMiniatures(grid);
   if (!S.shelfMultiMode && S.tab === 1 && S.shelfSelectedId) {
     const book = pageItems.find(b => b.id === S.shelfSelectedId);
@@ -4836,7 +4857,7 @@ function positionShelfFolder() {
   const to = folderCard.getBoundingClientRect();
   const x = from.left + from.width / 2 - to.left - to.width / 2;
   const y = from.top + from.height / 2 - to.top - to.height / 2;
-  const scale = Math.min(.55, from.width / to.width);
+  const scale = Math.min(.55, from.width / to.width, from.height / to.height);
   folderCard.style.setProperty('--fold', `translate(${x}px,${y}px) scale(${scale})`);
 }
 
@@ -4900,12 +4921,7 @@ bagColor.onclick = () => setBagPalette(bagPalette.hidden);
 bagPalette.onclick = event => {
   const color = event.target.closest('button')?.dataset.bag;
   if (!color || !S.shelfGroupId) return;
-  writeBag(S.shelfGroupId, {...readBag(S.shelfGroupId), color});
-  folderAnchor.dataset.bag = bagColor.dataset.bag = color;
-  bagPalette.querySelector('.folder-pocket').dataset.bag = color;
-  for (const button of bagPalette.querySelectorAll('button')) {
-    button.setAttribute('aria-pressed', String(button.dataset.bag === color));
-  }
+  chooseBagColor(S.shelfGroupId, color);
 };
 function editFolderName() {
   if (shelfGroupsLocked()) return toast('请先退出开源阅读再重命名', 'warn');
@@ -5026,9 +5042,15 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
   const id = S.shelfGroupId;
   if (!fromHistory && history.state?.shelfFolder) history.back();
   function finish() {
+    if (!folderClosing) return;
     clearTimeout(timer);
     folderCard.removeEventListener('transitionend', ended);
-    rememberBagCovers(Array.from(folderAnchor.querySelectorAll('.folder-book'), el => el.dataset.preview || el.dataset.coverId));
+    // Retain decoded home covers. Drawing them again would turn image layers
+    // into canvas previews and force a rebuild of the grid on every close.
+    const missing = Array.from(folderAnchor.querySelectorAll('.folder-book'))
+      .filter(el => !el.querySelector('img')?.naturalWidth && !el.querySelector('canvas'))
+      .map(el => el.dataset.preview || el.dataset.coverId);
+    if (missing.length) rememberBagCovers(missing);
     closeModal('shelfFolderModal');
     folderModal.classList.remove('fold-ready','is-visible','is-closing','is-extracting');
     const slot = document.getElementById('shelfFilterSlot');
@@ -5057,8 +5079,10 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
   folderModal.classList.remove('is-extracting');
   folderModal.classList.add('is-closing');
   folderCard.addEventListener('transitionend', ended);
-  timer = setTimeout(finish, 280);
   folderModal.classList.remove('is-open');
+  const exit = folderCard.getAnimations?.().find(a => a.transitionProperty === 'transform');
+  if (folderCard.getAnimations && !exit) return finish();
+  timer = setTimeout(finish, 260);
 }
 
 // Only claim a gesture after the hold. Until then the browser owns scrolling,
@@ -5918,7 +5942,12 @@ function readShelfSection(section, url, reuse, apply) {
 async function loadBooks({ reuse = false } = {}) {
   const target = S.shelfPendingInspect;
   if (target && !S.shelf.some(b => b.id === target)) shelfData.until = 0;
-  const shelf = readShelfSection(shelfData, '/api/shelf', reuse, applyShelfData);
+  const colorRevision = bagSync.revision;
+  const shelf = readShelfSection(shelfData, '/api/shelf', reuse, data => {
+    // An older GET must not undo an acknowledged color change.
+    if (colorRevision === bagSync.revision) applyBagColors(data);
+    applyShelfData(data);
+  });
   const inbox = readShelfSection(inboxData, '/api/books?target=legado', reuse, applyInboxData);
   if (reuse && target && !S.shelfLoading) {
     // Keep the nav tappable during the transition, including a brief chance
@@ -8722,8 +8751,6 @@ function openWebdavModal() {
   loadWebdavConfig();
   openModal('webdavModal');
 }
-
-if (IS_COMPANION_APP) document.getElementById('exchangeSettingRow')?.style.removeProperty('display');
 
 function openExchangeModal() {
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());

@@ -1615,7 +1615,8 @@ test('退出书柜复用未变化的普通书架封面，书籍有更新时刷�
     if (!updated) assert.ok(await cover.evaluate(el=>el.isConnected && el.complete && !!el.naturalWidth));
     else {
       assert.equal(await card.locator('.book-title').textContent(),'更新后的书名');
-      assert.equal(await card.locator('.book-prog i').evaluate(el=>el.style.width),'68%');
+      assert.equal(await card.locator('.book-author strong').textContent(),'68%');
+      assert.equal(await card.locator('.book-cover .book-prog').count(),0);
     }
   }
 });

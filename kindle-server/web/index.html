@@ -216,25 +216,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="nav-btn active" aria-current="page" onclick="switchTab(0)">
         <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
           <defs>
-            <linearGradient id="navBookGradient" x2=".68" y2="1">
-              <stop stop-color="#27d6ae"/><stop offset="1" stop-color="#00846f"/>
+            <linearGradient id="overviewDial" x2=".6" y2="1">
+              <stop stop-color="#2dd6b2"/><stop offset="1" stop-color="#00846f"/>
             </linearGradient>
           </defs>
           <g class="nav-outline">
-            <path d="M16 8Q10 4 3 5v20q6-1 13 2 7-3 13-2V5Q22 4 16 8v19"/>
-            <path d="M7 11q3 0 5 1M7 16q3 0 5 1M21 6v8l2-1.5 2 1.5V5" stroke-width="1.8"/>
+            <path d="M4 25a14 14 0 1 1 24 0Z"/>
+            <path d="M16 8v2M7 17h2m14 0h2M10 11l1.5 1.5M16 20l5-8"/>
+            <circle cx="16" cy="20" r="1.5"/>
           </g>
           <g class="nav-color">
-            <path fill="#007563" d="M1.5 8q0-2 2-2 7 0 12.5 3 6-3 12.5-3 2 0 2 2v17q0 1.6-2 1.5Q21 25.5 16 29q-5-3.5-12.5-2.5Q1.5 27 1.5 25z"/>
-            <path fill="url(#navBookGradient)" d="M3 5.6Q3 4 5 4q6 0 11 3.3V27Q11 23.5 3 24Z"/>
-            <path fill="#35caae" d="M16 7.3Q21 4 27 4q2 0 2 1.6V24q-8-.5-13 3z"/>
-            <path fill="#03786c" opacity=".4" d="M16 7.3 18 6v20l-2 1z"/>
-            <path d="M6.5 10q3 .2 6 1.7m-6 3q3 .2 6 1.7" fill="none" stroke="#e5fff8" stroke-width="1.8" stroke-linecap="round"/>
-            <path class="nav-leaf" d="M16 7.3Q20 3 26 2.5V22q-6 .6-10 5Z" fill="#c6f9e9"/>
-            <path d="M21 4.2q2-1.1 4-1.4v10.8l-2-1.1-2 2Z" fill="#f69929"/>
+            <path d="M3.5 26a15 15 0 1 1 25 0Z" fill="url(#overviewDial)"/>
+            <path d="M6 18a10 10 0 0 1 20 0" fill="none" stroke="#ccfff4" stroke-width="2.5" stroke-linecap="round"/>
+            <path class="nav-needle" d="M16 20l6-10" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
+            <circle cx="16" cy="20" r="3" fill="#ffd587"/>
           </g>
         </svg>
-        <span>阅读</span>
+        <span>概览</span>
       </button>
       <button class="nav-btn" onclick="switchTab(1)">
         <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">

@@ -25,6 +25,7 @@
     --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.14);
     --glass: rgba(255, 255, 255, 0.86);
     --backdrop: rgba(15, 23, 42, 0.28);
+    --safe-top: max(env(safe-area-inset-top, 0px), var(--companion-safe-top, 0px));
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--companion-safe-bottom, 0px));
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
@@ -86,13 +87,16 @@
     max-width: 920px; margin: 0 auto;
     height: 100vh; height: 100dvh;
     display: flex; flex-direction: column;
-    padding: 12px 20px 0;
+    padding: calc(12px + var(--safe-top)) 20px 0;
     background: var(--bg);
     overflow: hidden;
     will-change: transform;
   }
   .shell.is-pulling,
   .shell.is-ptr-refreshing {
+    /* The safe inset is padding inside the moving sheet. Expose it as well
+       as the pull distance so it cannot paint over the refresh indicator. */
+    clip-path: inset(var(--safe-top) 0 0 round 18px 18px 0 0);
     border-radius: 18px 18px 0 0;
     box-shadow: 0 -2px 22px rgba(15, 23, 42, 0.08);
   }
@@ -110,7 +114,7 @@
   }
   .ptr-bg {
     position: fixed;
-    top: 0; left: 0; right: 0;
+    top: var(--safe-top); left: 0; right: 0;
     height: 60px;
     z-index: 1;
     display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -402,7 +406,7 @@
   }
   .nav-color { display: var(--nav-color, none); }
   .nav-btn:active .nav-icon { transform: scale(.9); }
-  .nav-leaf { transform-origin: 16px 14px; }
+  .nav-needle { transform-origin: 16px 20px; }
   .nav-lean { transform-origin: 26px 27px; }
   .nav-lens { transform-origin: 20px 19px; }
   .nav-shine { transform-origin: 25px 7px; }
@@ -419,7 +423,12 @@
   }
 
   @media (max-width: 640px) {
-    .shell { padding: 10px 12px 0; }
+    .shell { padding: calc(10px + var(--safe-top)) 12px 0; }
+    html.companion:not(.is-bookcase) .shell::after {
+      content: ""; pointer-events: none; position: absolute; inset: auto 0 0; z-index: 3;
+      height: calc(18px + var(--safe-bottom));
+      background: linear-gradient(transparent, var(--bg));
+    }
     .topbar { gap: 8px; margin-bottom: 8px; }
     .brand { gap: 8px; }
     .brand-logo { width: 32px; height: 32px; border-radius: 10px; }
@@ -1606,8 +1615,21 @@
   #shelfFolderModal.fold-ready .modal-card { transform: var(--fold); }
   #shelfFolderModal.fold-ready.is-open .modal-card { transform: none; }
   @media (prefers-reduced-motion: no-preference) {
-    #shelfFolderModal.fold-ready.is-open .modal-card { transition: transform .29s cubic-bezier(.2,.8,.22,1); }
-    #shelfFolderModal.is-closing .modal-card { transition: transform .21s cubic-bezier(.47,0,.57,1); }
+    /* The pocket stays mounted. Fade out before the folded dialog could
+       obscure it, including when an opening gesture is reversed. */
+    #shelfFolderModal.fold-ready { opacity: 0; }
+    #shelfFolderModal.fold-ready.is-closing { transition: opacity 175ms ease-in-out; }
+    #shelfFolderModal.fold-ready.is-open { opacity: 1; transition: opacity 150ms ease-out; }
+    #shelfFolderModal.fold-ready .modal-card { opacity: 0; }
+    #shelfFolderModal.fold-ready.is-open .modal-card {
+      opacity: 1;
+      transition: transform 275ms cubic-bezier(.22,.72,.26,1), opacity 145ms ease-out;
+    }
+    #shelfFolderModal.is-closing .modal-card {
+      transition: transform 200ms cubic-bezier(.32,0,.36,1), opacity 125ms 45ms ease-in;
+    }
+    #shelfFolderGrid .book-cover img { opacity: 0; transition: opacity 130ms ease-out; }
+    #shelfFolderGrid .book-cover img.cover-ready { opacity: 1; }
   }
   #shelfFolderModal:not(.is-open) .modal-card { pointer-events: none; }
   .folder-head { display: flex; gap: 6px; align-items: center; padding: 14px 16px; }
@@ -1618,21 +1640,30 @@
   #shelfFolderBack { border-radius: 50%; width: 34px; height: 34px; }
   #shelfFolderBody { padding: 0 16px 20px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
   #shelfFolderGrid { padding-top: 4px; }
+  /* Only show the typeset fallback when there is no usable image. */
+  #shelfFolderGrid .book-cover:has(img:not([hidden])) .shelf-art { visibility: hidden; }
   #shelfFolderGrid .empty { padding: 42px 0; }
   @media (max-width: 380px) {
     #shelfFolderBody { padding-inline: 12px; }
     #shelfFolderGrid { column-gap: 9px; }
   }
+  html:not(.is-bookcase) #view1 > .stack > .card:first-child {
+    background: transparent; box-shadow: none; border: 0; border-radius: 0;
+    padding: 10px 0 16px;
+  }
+  @media (min-width: 361px) and (max-width: 640px) {
+    html:not(.is-bookcase) #view1 > .stack > .card:first-child { padding-inline: 6px; }
+  }
   .shelf-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px 12px;
+    gap: 19px;
   }
-  @media (min-width: 600px) {
-    .shelf-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 14px; }
+  @media (max-width: 360px) {
+    .shelf-grid { column-gap: 14px; }
   }
-  @media (min-width: 820px) {
-    .shelf-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px 16px; }
+  @media (min-width: 550px) {
+    .shelf-grid { grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); }
   }
   /* A normal tap never changes geometry, even when the overlay takes hover. */
   .book-card {
@@ -1642,7 +1673,7 @@
   .shelf-item img { -webkit-user-drag: none; }
   #view1 { scrollbar-gutter: stable; }
   @media (hover: hover) and (pointer: fine) {
-    .shelf-item:hover .book-cover { border-color: var(--border-strong); }
+    .shelf-item:hover .book-cover { box-shadow: var(--shadow-md); }
   }
   .shelf-dragging, .shelf-dragging .shelf-item { cursor: grabbing; user-select: none; }
   .shelf-item.is-lifted { opacity: .26; }
@@ -1682,18 +1713,22 @@
   @keyframes shelfLift { from { transform: translateY(14px) scale(.9); opacity: .6; } }
   @keyframes shelfHint { from { transform: translate(-50%, 8px); opacity: 0; } }
   .book-cover {
-    position: relative; width: 100%; aspect-ratio: 2 / 3; border-radius: 3px 7px 7px 3px; overflow: hidden;
-    background: var(--surface); border: 1px solid var(--border);
-    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08), inset 4px 0 10px rgba(0, 0, 0, 0.06);
-    transition: box-shadow 0.24s var(--ease), border-color 0.24s var(--ease);
+    position: relative; width: 100%; aspect-ratio: 2 / 3; border-radius: 3px 6px 6px 3px; overflow: hidden;
+    background: var(--surface); box-shadow: 0 4px 8px #332e2225, 0 1px 2px #332e2220;
+    transition: box-shadow 0.24s var(--ease);
   }
   html[data-theme="dark"] .book-cover {
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 4px 0 10px rgba(255, 255, 255, 0.04);
+    box-shadow: 0 4px 10px #0006, 0 1px 2px #0004;
   }
   .folder-book canvas, .folder-book img:not([hidden]), .book-cover img:not([hidden]), [data-preview] canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
   /* Keep the rounded spine and hinge above artwork, images and cached canvases.
      The overlay belongs to the cover so it follows the fan and drag motion. */
-  .book-cover::after, .detail-cover::after, .folder-book::after {
+  .book-cover::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    background: linear-gradient(90deg, #1008002b, transparent 3%, #ffffff30 4%, #1d120c18 5%, transparent 7%);
+    box-shadow: inset 0 0 0 1px #302a1812;
+  }
+  .detail-cover::after, .folder-book::after {
     content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
     background: linear-gradient(90deg, #101c2d54, #ffffff61 3%, #49322330 5.5%,
       #ffffff12 7%, transparent 10%, transparent 96%, #101c2d1c);
@@ -1736,26 +1771,50 @@
   .book-typo-author {
     font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .book-tag {
-    position: absolute; top: 7px; left: 7px;
-    padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
-    background: rgba(17, 24, 39, 0.68); color: #fff;
-    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  }
-  .book-prog {
-    position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: #ffffff69;
-  }
-  .book-prog > i { display: block; height: 100%; background: #33aa80; }
   .book-title {
-    margin-top: 9px; font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ink);
+    margin: 10px 0 4px; font-size: 14px; font-weight: 600; line-height: 20px; color: var(--ink);
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis; width: 100%;
   }
   .book-author {
-    display: flex; align-items: center; justify-content: space-between; gap: 4px;
-    margin-top: 3px; font-size: 11px; color: var(--muted); width: 100%;
+    display: flex; align-items: center; gap: 4px; font-size: 12px; line-height: 17px;
+    font-variant-numeric: tabular-nums; color: var(--muted); width: 100%; min-height: 17px;
   }
-  .book-author strong { font-weight: 500; flex: none; font-variant-numeric: tabular-nums; }
-  .is-finished .book-author strong { color: var(--ok); }
+  .book-author > span:first-child { flex: 1; min-width: 0; }
+  .book-author strong { font-weight: 500; flex: none; white-space: nowrap; }
+  .book-card.is-finished .shelf-art {
+    padding-top: max(16%, 53px - 11%);
+    padding-bottom: 0;
+  }
+  .finished-mark {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 56px;
+    height: 56px;
+    overflow: hidden;
+    z-index: 2;
+    pointer-events: none;
+  }
+  .finished-mark > span {
+    position: absolute;
+    top: 19px;
+    right: 19px;
+    transform: translate(50%, -50%) rotate(45deg);
+    width: 80px;
+    text-align: center;
+    color: #fff5db;
+    font-size: 10px;
+    line-height: 16px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    text-shadow: 0 1px 1px #53111f99;
+    background:
+      linear-gradient(90deg, #4b0e1d, transparent 28% 72%, #4b0e1d),
+      repeating-linear-gradient(60deg, #fff3cc12 0 1px, transparent 1px 2px),
+      linear-gradient(#8a1c29, #bc4143 18%, #9e2331 70%, #72162a);
+    box-shadow: inset 0 1px #f6d8aa77, inset 0 -1px #5c1423, 0 1px 3px #2a0d0d66;
+  }
   @keyframes mezzIn {
     from { opacity: 0; transform: translateY(-6px); }
     to { opacity: 1; transform: translateY(0); }
@@ -2364,6 +2423,7 @@
   }
   #confirmModal { z-index: 70; }
   .modal-backdrop.is-visible { display: flex; }
+  html.companion body .modal-backdrop.is-visible { padding-top: max(18px, var(--safe-top)); }
   .modal-card {
     width: 100%; max-width: 380px; background: var(--card);
     border: 1px solid var(--border); border-radius: 22px; padding: 20px;
@@ -2618,7 +2678,6 @@
   #shelfFolderModal .shelf-batch-bar { margin: 0; padding: 14px 16px; border-radius: 22px 22px 0 0; }
   #shelfFolderModal .shelf-batch-actions { border-radius: 0 0 22px 22px; }
   #shelfFolderModal .shelf-batch-bar:not([hidden]) ~ #shelfFolderBody { padding-bottom: 12px; }
-  .shelf-grid.is-multi-mode .book-cover-pills { max-width: calc(100% - 36px); }
   @media(max-width:640px) {
     .shell:has(#view1.is-active #shelfBatchBar:not([hidden])) .nav-wrap { display: none; }
     .shell > .shelf-batch-actions { position: absolute; bottom: 0; width: calc(100% - 26px); max-width: none; }
@@ -3150,19 +3209,7 @@
   .bs-toc-row:last-child { border-bottom: 0; }
   .bs-toc-expand { padding: 8px 0 4px; text-align: center; }
 
-  /* 0.4.0 Groups, Pins, Unread Badges, Source Switch & Android Exchange */
-  .book-cover-pills {
-    position: absolute; left: 6px; bottom: 8px; z-index: 3;
-    display: flex; flex-wrap: wrap; gap: 4px; pointer-events: none; max-width: calc(100% - 12px);
-  }
-  .book-pill {
-    padding: 1.5px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700; line-height: 1.35;
-    background: rgba(15, 23, 42, 0.72); color: #fff;
-    backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
-  }
-  .book-pill.is-pin { background: rgba(30, 41, 59, 0.84); }
-  .book-pill.is-cloud { background: rgba(15, 118, 110, 0.88); }
-  .book-pill.is-unread { background: rgba(37, 99, 235, 0.88); }
+  /* Source switch and Android exchange */
   .src-test-btn { padding: 3px 8px; font-size: 11.5px; line-height: 1.25; flex-shrink: 0; }
   .src-badge.is-pinned { background: var(--surface); border: 1px solid var(--border-strong); color: var(--ink); }
   .src-badge.is-unread { background: var(--info-soft); color: var(--info); }
@@ -5106,7 +5153,7 @@ html.is-bookcase #view1 { padding: 0; }
   display: none;
   position: absolute;
   z-index: 3;
-  top: calc(12px + env(safe-area-inset-top,0px));
+  top: calc(12px + var(--safe-top));
   left: 50%;
   transform: translate(-50%, -12px);
   visibility: hidden;
@@ -5139,7 +5186,7 @@ html.is-bookcase #view1 { padding: 0; }
   border-radius: 0;
   height: 100vh;
   height: 100dvh;
-  padding: calc(59px + env(safe-area-inset-top,0px)) 0 calc(68px + var(--safe-bottom));
+  padding: calc(59px + var(--safe-top)) 0 calc(68px + var(--safe-bottom));
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -5903,7 +5950,7 @@ html[data-theme="dark"] .bc-ledge-top {
 }
 .bc-close {
   position: absolute;
-  top: max(12px, env(safe-area-inset-top));
+  top: max(12px, var(--safe-top));
   right: max(14px, env(safe-area-inset-right));
   width: 44px;
   height: 44px;

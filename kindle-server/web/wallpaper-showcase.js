@@ -856,8 +856,20 @@ function renderShowcaseAppearanceControls(appearance) {
   applyShowcaseAppearanceVars(appearance);
 }
 
-function selectShowcaseColor(colorId) {
-  const profile = resolveKindleShellProfile();
+function syncCompanionAppearance(profileId, pendingColor) {
+  const profile = SHOWCASE_MODEL_PROFILES[profileId];
+  if (!profile || !Array.isArray(profile.colors)) return;
+  if (pendingColor) {
+    selectShowcaseColor(pendingColor, profile);
+    return;
+  }
+  const saved = loadShowcaseAppearanceStore().byProfile[profile.id]?.colorId;
+  if (saved && profile.colors.some(c => c.id === saved)) {
+    getCompanionBridge()?.syncShellColor?.(saved);
+  }
+}
+
+function selectShowcaseColor(colorId, profile = resolveKindleShellProfile()) {
   const nextColor = profile.colors.find(c => c.id === colorId);
   if (!nextColor) return;
   const store = loadShowcaseAppearanceStore();
@@ -868,6 +880,7 @@ function selectShowcaseColor(colorId) {
     sheen: Object.assign({}, prevEntry.sheen || {})
   };
   saveShowcaseAppearanceStore(store);
+  getCompanionBridge()?.syncShellColor?.(nextColor.id);
   renderWallpaperShowcase(false);
 }
 
