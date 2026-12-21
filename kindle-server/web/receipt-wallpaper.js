@@ -1737,16 +1737,22 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
 }
 
 function drawLiveCalendarContArrow(ctx, x, y, h, color, s) {
-  const t = Math.max(2, Math.round(1.8 * s));
+  // Keep the pixel geometry in sync with drawCalendarContArrowGray.
   const armW = Math.max(6, Math.round(8 * s));
-  const stemH = Math.max(6, Math.round(h * 0.36));
-  const topY = y + Math.floor((h - stemH) / 2) - t;
-  const midY = topY + stemH;
+  const inset = Math.round(3 * s);
+  const t = Math.max(1, Math.round(1.8 * s));
+  const head = Math.max(2, Math.round(4 * s));
+  const stem = Math.round(7 * s);
+  const top = y + Math.floor((h - stem - t - head) / 2);
+  const mid = top + stem;
   ctx.fillStyle = color;
-  ctx.fillRect(x, topY, t, stemH + t);
-  ctx.fillRect(x, midY, armW, t);
-  ctx.fillRect(x + armW - t * 2, midY - t, t, t);
-  ctx.fillRect(x + armW - t * 2, midY + t, t, t);
+  ctx.fillRect(x - inset, top, t, stem);
+  ctx.fillRect(x - inset, mid, armW + inset, t);
+  for (let d = 1; d <= head; d++) {
+    const left = x + armW - d - t;
+    ctx.fillRect(left, mid - d, t, 1);
+    ctx.fillRect(left, mid + t - 1 + d, t, 1);
+  }
   return armW + Math.round(4 * s);
 }
 
