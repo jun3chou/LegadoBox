@@ -146,7 +146,7 @@ final class NativeReaderData {
             if (seconds <= old) continue;
             long delta = seconds - old;
             counters.put(day, seconds);
-            entry.put("title", title);
+            if (!title.isEmpty() || !entry.has("title")) entry.put("title", title);
             add(entry, "seconds", delta);
             add(days, day, delta);
             add(years, day.substring(0, 4), delta);

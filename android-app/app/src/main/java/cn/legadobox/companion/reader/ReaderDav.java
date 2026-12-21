@@ -2,6 +2,7 @@ package cn.legadobox.companion.reader;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import okhttp3.*;
 import org.json.JSONObject;
@@ -42,11 +43,54 @@ final class ReaderDav {
     private Request.Builder request(String file) {
         if (!file.equals(LIBRARY) && !file.equals(NOTES) && !file.equals(TIME))
             throw new IllegalArgumentException();
-        Request.Builder request = new Request.Builder()
-                                          .url(root.newBuilder().addPathSegment(file).build())
-                                          .header("Cache-Control", "no-cache");
+        return at(root.newBuilder().addPathSegment(file).build());
+    }
+
+    private Request.Builder at(HttpUrl url) {
+        Request.Builder request = new Request.Builder().url(url).header("Cache-Control", "no-cache");
         if (!auth.isEmpty()) request.header("Authorization", auth);
         return request;
+    }
+
+    private boolean nutstore() {
+        return root.host().equals("dav.jianguoyun.com");
+    }
+
+    private boolean usableTag(String tag) {
+        if (tag.length() >= 3 && tag.startsWith("\"") && tag.endsWith("\"")
+                && tag.indexOf('"', 1) == tag.length() - 1)
+            return true;
+        // Nutstore compares its bare GET token verbatim. Adding quotes yields 412.
+        return nutstore() && !tag.startsWith("W/") && tag.matches("[A-Za-z0-9._~+=/-]{22}");
+    }
+
+    // Nutstore ignores If-None-Match:* on PUT. Publish an unguessable sibling
+    // with MOVE/Overwrite:F, so a racing creator always wins without data loss.
+    private boolean create(String file, RequestBody data) throws IOException {
+        HttpUrl target = request(file).build().url();
+        HttpUrl tmp = root.newBuilder().addPathSegment(file + "." + UUID.randomUUID() + ".tmp").build();
+        try (Response r = transport.newCall(at(tmp).header("If-None-Match", "*").put(data).build()).execute()) {
+            if (r.code() != 201) throw new IOException("WebDAV 临时文件写入失败");
+        }
+        boolean moved = false;
+        try (Response r = transport
+                        .newCall(at(tmp).method("MOVE", null)
+                                        .header("Destination", target.toString())
+                                        .header("Overwrite", "F")
+                                        .build())
+                        .execute()) {
+            if (r.code() == 409 || r.code() == 412) return false;
+            if (r.code() != 201) throw new IOException("WebDAV 文件创建失败");
+            moved = true;
+            return true;
+        } finally {
+            if (!moved) {
+                try (Response ignored = transport.newCall(at(tmp).delete().build()).execute()) {
+                    // Only this attempt's temporary file is eligible for cleanup.
+                } catch (IOException ignored) {
+                }
+            }
+        }
     }
 
     // Recompute the entire decision on contention. No local commits in the callback.
@@ -73,16 +117,21 @@ final class ReaderDav {
                 }
             }
             if (!change.apply(doc)) return;
+            byte[] data = doc.toString().getBytes(StandardCharsets.UTF_8);
+            if (data.length > LIMIT) throw new IOException("同步文件过大");
+            RequestBody body = RequestBody.create(data, MediaType.get("application/json; charset=utf-8"));
+            if (tag == null && nutstore()) {
+                if (create(file, body)) return;
+                continue;
+            }
             Request.Builder put = request(file);
             if (tag == null)
                 put.header("If-None-Match", "*");
-            else if (tag.length() >= 3 && tag.startsWith("\"") && tag.endsWith("\""))
+            else if (usableTag(tag))
                 put.header("If-Match", tag);
             else
                 throw new IOException("WebDAV 缺少强 ETag，已暂停写入");
-            byte[] data = doc.toString().getBytes(StandardCharsets.UTF_8);
-            if (data.length > LIMIT) throw new IOException("同步文件过大");
-            put.put(RequestBody.create(data, MediaType.get("application/json; charset=utf-8")));
+            put.put(body);
             try (Response res = transport.newCall(put.build()).execute()) {
                 if (res.code() == 412 || res.code() == 409) continue;
                 if (res.code() == 200 || res.code() == 201 || res.code() == 204) return;

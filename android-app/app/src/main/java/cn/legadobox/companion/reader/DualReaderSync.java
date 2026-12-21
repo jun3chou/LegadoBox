@@ -28,6 +28,7 @@ final class DualReaderSync {
     private Map<String, Long> seconds;
     private String url;
     private ReaderMerge positions, notes;
+    private ReaderAnchors anchors;
     private boolean cloudPosition, cloudNotes, cloudTime, lanOK, previousPending;
     private boolean notesUsable = true;
     private long cloudTotal;
@@ -44,8 +45,7 @@ final class DualReaderSync {
         this.choice = choice;
         this.dav = dav;
         file = new File(store.bookDir(device, book), "dual.json");
-        account =
-                id(config.optString("url").trim().replaceAll("/+$", "") + "\n" + config.optString("user").trim());
+        account = PhoneHistory.account(config);
     }
 
     static boolean pending(LocalLibraryStore store, String device, String book) {
@@ -100,7 +100,7 @@ final class DualReaderSync {
     }
 
     private ReaderMerge plan(String part) throws Exception {
-        return new ReaderMerge(child(state, part), choice, url, meta, annotations, bundle);
+        return new ReaderMerge(child(state, part), choice, url, meta, annotations, bundle, anchors);
     }
 
     private void report(Exception e) {
@@ -153,7 +153,8 @@ final class DualReaderSync {
             fallbackNotes();
         }
         try {
-            Map<String, Long> cumulative = phoneCounters();
+            Map<String, Long> cumulative = PhoneHistory.record(store, account, device, client,
+                    Collections.singletonMap(book,seconds)).get(book);
             dav.update(ReaderDav.TIME, doc -> {
                 boolean changed = time(doc, client, book, meta.name, cumulative);
                 long total = 0;
@@ -172,30 +173,21 @@ final class DualReaderSync {
         }
     }
 
-    // One phone can cache the same book under multiple bound Kindles. Each
-    // cache has its own cumulative counter. Never reuse remoteReadingSec.
-    private Map<String, Long> phoneCounters() throws Exception {
-        File ledger = new File(store.getRootDir(), "phone-time-" + account + ".json");
-        synchronized (store) {
-            JSONObject doc = LocalLibraryStore.readJsonObject(ledger);
-            if (doc == null && ledger.exists()) throw new IOException("手机时长记录异常");
-            if (doc == null) doc = new JSONObject();
-            JSONObject sources = child(child(doc, client), book);
-            JSONObject mine = child(sources, id(device));
-            boolean dirty = false;
-            for (Map.Entry<String, Long> e : seconds.entrySet()) {
-                if (e.getValue() > mine.optLong(e.getKey())) {
-                    mine.put(e.getKey(), e.getValue());
-                    dirty = true;
-                }
+    // Only known responses describe a revision mismatch. A timeout can also
+    // mean that the device committed the write but its reply never arrived.
+    static final class LanFailure extends IOException {
+        LanFailure(int code, String error) {
+            super(description(code, error));
+        }
+
+        private static String description(int code, String error) {
+            if (code == 401) return "Kindle 需要重新验证";
+            if (code == 409) {
+                if ("阅读记录已变化，请重新同步".equals(error)) return "Kindle 记录已变化，请重新同步";
+                if ("开源阅读正在保存，请稍后重试".equals(error) || error.startsWith("后台正忙"))
+                    return "Kindle 待同步";
             }
-            if (dirty) LocalLibraryStore.writeAtomic(ledger, doc.toString().getBytes(StandardCharsets.UTF_8));
-            Map<String, Long> result = new HashMap<>();
-            for (String source : keys(sources)) {
-                JSONObject days = sources.getJSONObject(source);
-                for (String day : keys(days)) result.merge(day, days.getLong(day), Math::addExact);
-            }
-            return result;
+            return "Kindle 写入未确认";
         }
     }
 
@@ -233,6 +225,7 @@ final class DualReaderSync {
 
     SyncResult run(DiscoveredDevice dev, String token) throws Exception {
         snapshot();
+        anchors = new ReaderAnchors(store, device, meta);
         if (dev != null && dev.ip != null && !dev.ip.isEmpty()) {
             try {
                 JSONObject data = lan.request(
@@ -245,20 +238,22 @@ final class DualReaderSync {
             }
         }
         cloud();
+        String lanProblem = "";
         try {
             sendLan(dev, token);
-        } catch (IOException ignored) {
-            problem = "Kindle 记录有变化，稍后重试";
+        } catch (IOException e) {
+            lanProblem = e instanceof LanFailure ? e.getMessage() : "Kindle 待同步";
         }
+        // Keep the snapshot guard even if DAV succeeded. A rejected LAN write
+        // must never advance its receipts or replace newer local edits.
         boolean stale = bundle != null && !lanOK;
-        boolean any = lanOK || cloudPosition || cloudNotes || cloudTime;
         boolean complete = cloudPosition && cloudNotes && cloudTime;
         JSONObject conflict = positions.conflict != null ? positions.conflict : notes.conflict;
         boolean changed = meta.progressDirty || meta.annotationsDirty
                 || !positions.target.samePosition(meta.localProgress)
                 || (cloudNotes && !sameNotes(annotations, notes.merged))
                 || store.hasDirtyReadingTime(device, book);
-        boolean pending = conflict != null || !complete || (!lanOK && (previousPending || changed));
+        boolean pending = conflict != null || !complete || stale || (!lanOK && (previousPending || changed));
         boolean raced = false;
         synchronized (store) {
             CachedBookMeta latest = store.getBookMeta(device, book);
@@ -280,6 +275,8 @@ final class DualReaderSync {
                     && !meta.localProgress.localOnly) {
                 ReadingProgress p = positions.target;
                 if (canonical(latest.localProgress.toJson()).equals(canonical(meta.localProgress.toJson()))) {
+                    if (!p.samePosition(anchors.position(latest.localProgress)))
+                        store.rememberBeforeSync(device, latest, p);
                     updated.put("localProgress", p.toJson())
                             .put("baseProgress", p.toJson())
                             .put("remoteProgress", p.toJson())
@@ -302,19 +299,22 @@ final class DualReaderSync {
             state.put("pending", pending || raced).put("retryCloud", !complete || raced || conflict != null);
             persist();
         }
-        String message = !problem.isEmpty() ? problem
-                : conflict != null          ? "有冲突，请在阅读页选择版本"
+        String message = conflict != null   ? "有冲突，请在阅读页选择版本"
+                : !problem.isEmpty()        ? problem
+                : stale && complete         ? "已同步到 WebDAV，" + lanProblem
                 : raced                     ? "新修改待同步"
                 : complete                  ? (lanOK ? "已同步到 Kindle 和 WebDAV" : "已同步到 WebDAV")
                 : lanOK                     ? "已同步到 Kindle，WebDAV 待重试"
                                             : "同步未完成，记录已保留";
-        SyncResult r = new SyncResult(any && !stale && (complete || lanOK) && conflict == null,
+        SyncResult r = new SyncResult((complete || lanOK) && conflict == null,
                 lanOK && bundle.optBoolean("legadoRunning"), false, null, message, 0);
         r.dual = true;
         r.lanConnected = lanOK;
+        r.lanPending = stale;
+        r.davComplete = complete;
         r.dualConflict = conflict;
         r.pending = raced || stale;
-        r.partial = !complete;
+        r.partial = !complete || stale;
         return r;
     }
 

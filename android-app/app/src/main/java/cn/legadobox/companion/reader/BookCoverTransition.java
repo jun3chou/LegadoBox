@@ -18,6 +18,9 @@ import android.view.PixelCopy;
 import android.view.View;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.webkit.WebView;
+import java.lang.ref.WeakReference;
 import java.util.function.IntConsumer;
 import org.json.JSONObject;
 
@@ -29,8 +32,13 @@ public final class BookCoverTransition extends FrameLayout {
     private static final class Shot {
         final Bitmap shelf;
         final Rect cover;
+        final WeakReference<ShelfHomeView> source;
         final int id = ++sequence;
-        Shot(Bitmap shelf, Rect cover) { this.shelf = shelf; this.cover = cover; }
+        Shot(Bitmap shelf, Rect cover, ShelfHomeView view) {
+            this.shelf = shelf;
+            this.cover = cover;
+            source = new WeakReference<>(view);
+        }
     }
 
     static Rect bounds(JSONObject box, int width, int height, int x, int y) {
@@ -43,7 +51,7 @@ public final class BookCoverTransition extends FrameLayout {
         return result.width() >= 12 && result.height() >= 12 ? result : null;
     }
 
-    static void capture(Activity host, View view, JSONObject box, IntConsumer launch) {
+    static void capture(Activity host, ShelfHomeView view, JSONObject box, IntConsumer launch) {
         View window = host.getWindow().getDecorView();
         int w = window.getWidth(), h = window.getHeight();
         int[] pos = new int[2];
@@ -70,7 +78,7 @@ public final class BookCoverTransition extends FrameLayout {
                 done[0] = true;
                 ui.removeCallbacks(timeout);
                 if (result != PixelCopy.SUCCESS) { fallback.run(); return; }
-                pending = new Shot(bitmap, src);
+                pending = new Shot(bitmap, src, view);
                 int id = pending.id;
                 ui.postDelayed(() -> { if (pending != null && pending.id == id) pending = null; }, 3000);
                 launch.accept(id);
@@ -114,8 +122,54 @@ public final class BookCoverTransition extends FrameLayout {
         closing = true;
         removeCallbacks(reveal);
         if (animator != null) animator.cancel();
-        if (fraction <= 0 || !isShown()) complete.run();
-        else animateTo(0, Math.round(300 * fraction), complete);
+        Runnable finish = () -> {
+            ShelfHomeView source = shot.source.get();
+            if (source != null) source.prepareReturn(shot.shelf);
+            complete.run();
+        };
+        if (fraction <= 0 || !isShown()) finish.run();
+        else animateTo(0, Math.round(300 * fraction), finish);
+    }
+
+    // Reuse the last animation frame across the window switch. A resumed
+    // WebView may still have a transparent surface on its first traversal.
+    static final class ReturnFrame {
+        private ImageView image;
+        private final Runnable timeout = this::clear;
+
+        void show(WebView shelf, Bitmap bitmap) {
+            clear();
+            if (!(shelf.getParent() instanceof FrameLayout)) return;
+            FrameLayout host = (FrameLayout) shelf.getParent();
+            if ((bitmap.getWidth() > bitmap.getHeight()) != (host.getWidth() > host.getHeight())) return;
+            ImageView layer = new ImageView(host.getContext());
+            layer.setScaleType(ImageView.ScaleType.FIT_XY);
+            layer.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            layer.setImageBitmap(bitmap);
+            image = layer;
+            host.addView(layer, LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
+            layer.postDelayed(timeout, 450); // Renderer lost or paused before callback.
+            shelf.postVisualStateCallback(0, new WebView.VisualStateCallback() {
+                @Override public void onComplete(long id) {
+                    if (image != layer) return;
+                    // The visual state is ready for the next draw. Keep that
+                    // traversal covered, then reveal the actual shelf.
+                    shelf.invalidate();
+                    layer.postOnAnimation(() -> {
+                        if (image == layer) layer.postOnAnimation(timeout);
+                    });
+                }
+            });
+        }
+
+        void clear() {
+            ImageView layer = image;
+            if (layer == null) return;
+            image = null;
+            layer.removeCallbacks(timeout);
+            if (layer.getParent() instanceof FrameLayout) ((FrameLayout) layer.getParent()).removeView(layer);
+            layer.setImageDrawable(null);
+        }
     }
 
     private void animateTo(float end, int millis, Runnable complete) {
@@ -159,6 +213,7 @@ public final class BookCoverTransition extends FrameLayout {
         frame.set(0,0,w,h);
         paint.setAlpha(255);
         canvas.drawBitmap(shelf, null, frame, paint);
+        if (f == 0) return;
         canvas.drawARGB(Math.round(60*f),0,0,0);
 
         frame.set(cover.left*sx*rest, cover.top*sy*rest,

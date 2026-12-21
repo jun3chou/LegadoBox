@@ -176,7 +176,13 @@ public class DualReaderSyncTest {
         assertNotNull(r.dualConflict);
         assertEquals(1, marks().length());
         assertEquals(2400, phone().getLong("total"));
-        String choice = r.dualConflict.getJSONArray("options").getJSONObject(1).getString("action");
+        JSONArray choices = r.dualConflict.getJSONArray("options");
+        assertEquals(19, choices.getJSONObject(0).getJSONObject("progress").getInt("offset"));
+        assertEquals(18, choices.getJSONObject(1).getJSONObject("progress").getInt("offset"));
+        assertEquals(0, choices.getJSONObject(1).getJSONObject("progress").getInt("chapterIndex"));
+        assertEquals(41, choices.getJSONObject(0).getInt("bookPct"));
+        assertEquals(78, choices.getJSONObject(1).getInt("chapterPct"));
+        String choice = choices.getJSONObject(1).getString("action");
         server.put(LIBRARY, library(21));
         r = sync("d", choice);
         assertNotNull(r.dualConflict);
@@ -257,6 +263,7 @@ public class DualReaderSyncTest {
         assertEquals(90, phone().getJSONObject("days").getInt("20251231"));
     }
     private int lanWrites;
+    private IOException lanError;
     private JSONObject lanData;
     private SyncResult both(String choice) throws Exception {
         cn.legadobox.companion.model.DeviceModels.DiscoveredDevice d =
@@ -275,6 +282,7 @@ public class DualReaderSyncTest {
                 assertTrue(payload.getBoolean("dual"));
                 assertEquals("v1", payload.getString("readerRevision"));
                 lanWrites++;
+                if (lanError != null) throw lanError;
                 if (payload.getBoolean("applyProgress"))
                     lanData.put("progress", payload.getJSONObject("progress"));
                 JSONArray arr = payload.getJSONArray("annotations");
@@ -285,6 +293,77 @@ public class DualReaderSyncTest {
                 throw new IOException(e);
             }
         }, store, "d", book, "phone1", "test", choice, config, dav).run(d, "");
+    }
+
+    @Test
+    public void lockedKindleKeepsDavReceiptAndRetriesOncePerAttempt() throws Exception {
+        store.saveLocalProgress("d", book, at(18));
+        note("保留");
+        store.addReadingSeconds("d", book, 75);
+        lanError = new DualReaderSync.LanFailure(409, "开源阅读正在保存，请稍后重试");
+        for (int i = 1; i <= 2; i++) {
+            SyncResult r = both(null);
+            assertTrue(r.ok && r.partial && r.pending && r.needsAttention());
+            assertFalse(r.lanConnected);
+            assertTrue(r.lanPending && r.davComplete);
+            assertNull(r.dualConflict);
+            assertEquals("已同步到 WebDAV，Kindle 待同步", r.message);
+            assertTrue(DualReaderSync.pending(store, "d", book));
+            assertFalse(DualReaderSync.needsCloud(store, "d", book));
+            assertFalse(store.hasDirtyReadingTime("d", book));
+            assertEquals(i, lanWrites);
+            assertEquals(12, lanData.getJSONObject("progress").getInt("offset"));
+            assertEquals(1, marks().length());
+            assertEquals(75, phone().getLong("total"));
+        }
+        lanError = null;
+        assertTrue(both(null).ok);
+        assertFalse(both(null).needsAttention());
+        assertFalse(DualReaderSync.pending(store, "d", book));
+        assertEquals(3, lanWrites);
+        assertEquals(18, lanData.getJSONObject("progress").getInt("offset"));
+        assertEquals("保留", lanData.getJSONArray("annotations").getJSONObject(0).getString("note"));
+        assertEquals(75, phone().getLong("total"));
+    }
+
+    @Test
+    public void failedLanDoesNotHideCloudFailureOrRealConflict() throws Exception {
+        store.addReadingSeconds("d", book, 40);
+        lanError = new IOException("timeout");
+        offline = true;
+        SyncResult failed = both(null);
+        assertFalse(failed.ok);
+        assertTrue(store.hasDirtyReadingTime("d", book));
+        assertFalse(failed.message.contains("已同步到"));
+        offline = false;
+        assertEquals("已同步到 WebDAV，Kindle 待同步", both(null).message);
+        lanError = new DualReaderSync.LanFailure(409, "阅读记录已变化，请重新同步");
+        assertEquals("已同步到 WebDAV，Kindle 记录已变化，请重新同步", both(null).message);
+        store.saveLocalProgress("d", book, at(18));
+        lanData.put("progress", at(19).toJson());
+        SyncResult conflict = both(null);
+        assertFalse(conflict.ok);
+        assertNotNull(conflict.dualConflict);
+        assertEquals(18, store.getBookMeta("d", book).localProgress.offset);
+        assertEquals(19, lanData.getJSONObject("progress").getInt("offset"));
+        assertEquals(40, phone().getLong("total"));
+    }
+
+    @Test
+    public void iconResultsDistinguishOfflineFromPartialSuccess() throws Exception {
+        SyncResult cloudOnly = sync("d", null);
+        assertTrue(cloudOnly.davComplete);
+        assertFalse(cloudOnly.lanConnected || cloudOnly.lanPending);
+        offline = true;
+        SyncResult neither = sync("d", null);
+        assertFalse(neither.davComplete || neither.lanConnected || neither.lanPending);
+        SyncResult kindleOnly = both(null);
+        assertTrue(kindleOnly.lanConnected);
+        assertFalse(kindleOnly.lanPending || kindleOnly.davComplete);
+        offline = false;
+        SyncResult all = both(null);
+        assertTrue(all.lanConnected && all.davComplete);
+        assertFalse(all.lanPending);
     }
 
     @Test
@@ -437,5 +516,117 @@ public class DualReaderSyncTest {
         assertFalse(sync("d", null).ok);
         assertTrue(store.getBookMeta("d", book).progressDirty);
         assertEquals(0, puts);
+    }
+
+    private ReadingProgress blankStart() throws Exception {
+        ReadingProgress blank = new ReadingProgress(url + "/0", 0, 0, "", false, 0);
+        JSONObject pos = position(url, blank, 2);
+        server.get(LIBRARY).getJSONObject("books").getJSONObject(book)
+                .put("positions", new JSONObject().put(positionId(pos), pos));
+        return blank;
+    }
+
+    @Test
+    public void emptyCloudResetNeedsChoiceAndCanBeUndone() throws Exception {
+        assertTrue(sync("d", null).ok);
+        blankStart();
+        SyncResult conflict = sync("d", null);
+        assertNotNull(conflict.dualConflict);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+        assertNotNull(sync("d", null).dualConflict);
+        String action = conflict.dualConflict.getJSONArray("options").getJSONObject(1).getString("action");
+        assertTrue(sync("d", action).ok);
+        assertTrue(sync("d", null).ok);
+        CachedBookMeta meta = store.getBookMeta("d", book);
+        assertEquals(0, meta.localProgress.offset);
+        assertEquals(12, new LocalLibraryStore(folder.getRoot()).beforeSync("d", meta).offset);
+        store.saveLocalProgress("d", book, store.beforeSync("d", meta));
+        assertTrue(sync("d", null).ok);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+    }
+
+    @Test
+    public void echoedBlankStartDoesNotWinOrBlockNotesAndTime() throws Exception {
+        assertTrue(both(null).ok);
+        lanData.put("progress", blankStart().toJson());
+        note("保留");
+        store.addReadingSeconds("d", book, 42);
+        SyncResult conflict = both(null);
+        assertNotNull(conflict.dualConflict);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+        assertEquals(0, lanData.getJSONObject("progress").getLong("offset"));
+        assertEquals(1, marks().length());
+        assertEquals(42, phone().getLong("total"));
+        String action = conflict.dualConflict.getJSONArray("options").getJSONObject(0).getString("action");
+        assertTrue(both(action).ok);
+        assertTrue(both(null).ok);
+        assertEquals(12, lanData.getJSONObject("progress").getLong("offset"));
+        assertEquals(42, phone().getLong("total"));
+    }
+
+    @Test
+    public void validRewindWithTextIsNotAnEmptyReset() throws Exception {
+        assertTrue(sync("d", null).ok);
+        server.put(LIBRARY, library(0));
+        assertTrue(sync("d", null).ok);
+        assertEquals(0, store.getBookMeta("d", book).localProgress.offset);
+        assertFalse(new ReadingProgress(url + "/1", 1, 0, "", false, 0).emptyResetFrom(at(12)));
+    }
+
+    private void chapter(String text) throws Exception {
+        File file = store.getBookFile("d", book, "txt");
+        file.getParentFile().mkdirs();
+        java.nio.file.Files.write(file.toPath(), text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        store.saveBookMeta("d", new CachedBookMeta(book, "sample", "", "txt", "original.txt",
+                file.length(), "", false, Collections.singletonList(
+                        new ChapterEntry(0, "第一章", "", 0, file.length(), file.length())),
+                at(12), at(12), at(12), false, false, 1, 1));
+    }
+
+    @Test
+    public void uniqueTextDeduplicatesBothCoordinatesAndReplays() throws Exception {
+        chapter("前文内容测试内容");
+        JSONObject all = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
+        JSONObject alternate = position(url, at(19), 2);
+        all.put(positionId(alternate), alternate);
+        store.saveLocalProgress("d", book, at(19));
+        assertTrue(sync("d", null).ok);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+        JSONObject positions = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
+        assertEquals(1, positions.length());
+        assertTrue(positions.has(positionId(position(url, at(12), 2))));
+        int written = puts;
+        assertTrue(sync("d", null).ok);
+        assertEquals(written, puts);
+    }
+
+    @Test
+    public void repeatedTextStillRequiresChoice() throws Exception {
+        chapter("测试内容测试内容");
+        JSONObject all = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
+        JSONObject alternate = position(url, at(0), 2);
+        all.put(positionId(alternate), alternate);
+        assertNotNull(sync("d", null).dualConflict);
+        assertEquals(2, all.length());
+    }
+
+    @Test
+    public void mobileSelectionUsesNativeUtf8Range() throws Exception {
+        chapter("甲乙丙测试内容");
+        note("原笔记");
+        assertTrue(sync("d", null).ok);
+        JSONObject item = marks().getJSONObject(keys(marks()).get(0));
+        assertEquals(9, item.getInt("start"));
+        assertEquals(21, item.getInt("end"));
+        assertEquals("原笔记", item.getString("note"));
+        assertTrue(sync("d", null).ok);
+        assertEquals(1, marks().length());
+        assertEquals(9, store.getAnnotations("d", book).get(0).start);
+    }
+
+    @Test
+    public void epubNativeParagraphs() {
+        String html = "<p>　甲<rt>音</rt>乙&nbsp;</p><aside>注</aside><p> &#x4e19;  丁&amp;戊 </p>";
+        assertEquals("甲乙\n丙 丁&戊", ReaderAnchors.paragraphs(html, true));
     }
 }

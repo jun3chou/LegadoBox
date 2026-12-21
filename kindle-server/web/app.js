@@ -9407,6 +9407,10 @@ async function saveWebdavConfig() {
     renderWebdavConfig();
     loadSyncConfig();
     closeModal('webdavModal');
+    if (d.historyPending) {
+      toast('配置已保存，手机时长未补齐，请点「立即同步」重试', 'warn');
+      return;
+    }
     toast(isLegadoLocked() ? 'WebDAV 配置已保存，开源阅读下次同步即生效' : 'WebDAV 配置已保存', 'ok');
   } catch (e) {
     toast(e.message, 'err');

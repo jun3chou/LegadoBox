@@ -3,6 +3,7 @@ package cn.legadobox.companion.reader;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.view.MotionEvent;
@@ -27,6 +28,8 @@ public final class ShelfHomeView extends WebView {
     public interface OpenBook { void launch(String device, String book, int cover); }
     private final OpenBook open;
     private boolean capturing;
+    private final BookCoverTransition.ReturnFrame returnFrame = new BookCoverTransition.ReturnFrame();
+    private Bitmap returnSnapshot;
     private final Map<String,File> covers = new ConcurrentHashMap<>();
     private volatile Map<String,PocketLibrary.Entry> displayed = Collections.emptyMap();
     private volatile boolean reading, resumed, disposed;
@@ -105,16 +108,22 @@ public final class ShelfHomeView extends WebView {
     }
 
     public boolean isReading() { return reading; }
+    void prepareReturn(Bitmap snapshot) {
+        if (!disposed && reading && !resumed) returnSnapshot = snapshot;
+    }
     public void back() { emit("back",new JSONObject()); }
 
     public void foreground(boolean visible) {
         resumed = visible;
         if (!visible) {
+            returnFrame.clear();
             stopWork();
             worker.execute(cloudRefreshed::clear);
             onPause();
         } else {
             onResume();
+            if (returnSnapshot != null && reading) returnFrame.show(this, returnSnapshot);
+            returnSnapshot = null;
             if (loaded && reading) update(false);
         }
     }
@@ -144,6 +153,8 @@ public final class ShelfHomeView extends WebView {
 
     public void dispose() {
         disposed = true;
+        returnSnapshot = null;
+        returnFrame.clear();
         stopWork();
         worker.shutdownNow();
         removeJavascriptInterface("ShelfHost");
@@ -171,6 +182,7 @@ public final class ShelfHomeView extends WebView {
         prefs.edit().putBoolean("reading",next).apply();
         tabChanged.accept(next);
         if (!next) {
+            returnFrame.clear();
             stopWork();
             worker.execute(cloudRefreshed::clear);
         }
@@ -306,8 +318,15 @@ public final class ShelfHomeView extends WebView {
                         library.configure(cmd);
                         String device = cmd.getString("device");
                         refreshed.remove(device);
+                        if (!cmd.optBoolean("remove") && library.store.dualEnabled(device)) {
+                            try {
+                                library.backfillConfigured(device);
+                            } catch (IOException failed) {
+                                reply.put("warning",friendly(failed));
+                            }
+                        }
                         if (!cmd.optBoolean("remove") && library.online.apply(device)==null) {
-                            reply.put("warning","已验证，连接 Kindle 后可准备原书");
+                            if (!reply.has("warning")) reply.put("warning","已验证，连接 Kindle 后可准备原书");
                         } else if (!cmd.optBoolean("remove")) {
                             // Unlock the form immediately after validation. Large libraries may
                             // need several serial requests to prepare their offline chapter maps.

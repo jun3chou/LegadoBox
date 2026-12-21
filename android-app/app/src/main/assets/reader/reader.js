@@ -256,6 +256,10 @@
       $('readerApp').classList.remove('settings-open', 'motion-open');
       $('bottomHud').inert = !state.hudOpen;
     }
+    if (id === 'conflictModal' && el.classList.contains('is-open')) {
+      touchActivity();
+      state.conflictClosedAt = Date.now();
+    }
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     if (id === 'noteModal') {
@@ -1593,12 +1597,12 @@
   }
 
   function computeCurrentPosition() {
-    const pos = visibleSnippetAt(state.pageIndex, 0);
+    const pos = visibleSnippetAt(state.pageIndex, 0, true);
     return { offset: utf8ByteLen(state.plainText, pos.charOffset), context: pos.context };
   }
 
   // Look up the actual rendered column or scroll window without moving the book.
-  function visibleSnippetAt(pageIndex, scrollDelta) {
+  function visibleSnippetAt(pageIndex, scrollDelta, preferUnique = false) {
     const vpRect = $('viewport').getBoundingClientRect();
     const isScroll = $('readerApp').classList.contains('is-scroll');
     const stageEl = $('stage');
@@ -1607,6 +1611,16 @@
     const pageEnd = pageStart + Math.max(100, state.colStep - 4);
     let firstTextIdx = -1;
     let bestCand = null;
+    // Search only the visible page. If all its paragraphs repeat, keep
+    // the first usable offset instead of advancing to a different page.
+    function usable(cand) {
+      if (!bestCand || (bestCand.nonWsLen < 6 && cand.nonWsLen > bestCand.nonWsLen)) bestCand = cand;
+      if (cand.nonWsLen < 6) return false;
+      if (!preferUnique) return true;
+      const needle = cand.context.replace(/\s+/g, '');
+      const start = state.normText.indexOf(needle);
+      return start >= 0 && state.normText.indexOf(needle, start + 1) < 0;
+    }
 
     const first = firstVisibleCandidate(isScroll, isScroll ? vpRect.top + 8 + scrollDelta : stageLeft + pageStart + 2, pageIndex);
     for (let i = first; i < state.textMap.length; i++) {
@@ -1631,20 +1645,14 @@
             break;
           }
         }
+        if (bestCand && firstRc && firstRc.top >= vpRect.bottom + scrollDelta) break;
         if (hit && firstRc) {
           let localIdx = 0;
           if (firstRc.bottom < minBottom) {
             localIdx = findCharIndexAtScrollTop(seg.node, minBottom);
           }
           const cand = extractBlockSnippet(i, localIdx);
-          if (cand.nonWsLen >= 6) {
-            return cand;
-          }
-          if (!bestCand) {
-            bestCand = cand;
-          } else if (cand.block !== bestCand.block && cand.nonWsLen > bestCand.nonWsLen) {
-            bestCand = cand;
-          }
+          if (usable(cand)) return cand;
         }
       } else {
         let firstRc = null;
@@ -1660,20 +1668,14 @@
             break;
           }
         }
+        if (bestCand && firstRc && firstRc.left - stageLeft >= pageEnd) break;
         if (hit && firstRc) {
           let localIdx = 0;
           if (firstRc.left - stageLeft < pageStart - 4) {
             localIdx = findCharIndexAtColStart(seg.node, stageLeft, pageStart);
           }
           const cand = extractBlockSnippet(i, localIdx);
-          if (cand.nonWsLen >= 6) {
-            return cand;
-          }
-          if (!bestCand) {
-            bestCand = cand;
-          } else if (cand.block !== bestCand.block && cand.nonWsLen > bestCand.nonWsLen) {
-            bestCand = cand;
-          }
+          if (usable(cand)) return cand;
         }
       }
     }
@@ -1696,33 +1698,59 @@
 
   let syncedResetTimer = null;
 
-  function setKindleSyncStatus(status) {
-    clearTimeout(syncedResetTimer);
-    syncedResetTimer = null;
-    const allowed = { offline: 1, online: 1, synced: 1, pending: 1, syncing: 1, error: 1 };
-    const next = allowed[status] ? status : (state.online ? 'online' : 'offline');
-    state.syncStatus = next;
-    updateSyncAction();
-    const el = $('sysKindleSync');
-    if (!el) return;
+  function showSyncIcon(el, status, label) {
     el.classList.remove('is-offline', 'is-online', 'is-synced', 'is-pending', 'is-syncing', 'is-error');
-    el.classList.add('is-' + next);
-    const labelMap = {
-      offline: state.dual ? 'Kindle 离线，可通过 WebDAV 同步' : 'Kindle 离线',
-      online: 'Kindle 在线',
-      synced: state.dual ? (state.online ? '已同步到 Kindle 和 WebDAV' : '已同步到 WebDAV') : '已与 Kindle 同步',
-      pending: '有未同步进度',
-      syncing: state.dual ? '正在同步阅读记录' : '正在与 Kindle 同步',
-      error: '同步异常'
+    el.classList.add('is-' + status);
+    el.setAttribute('aria-label', label);
+  }
+
+  function showKindleStatus(status) {
+    const labels = {
+      offline: 'Kindle 离线', online: 'Kindle 在线', synced: '已与 Kindle 同步',
+      pending: 'Kindle 待同步', syncing: '正在与 Kindle 同步', error: 'Kindle 同步异常'
     };
-    const nextLabel = (next === 'error' && state.lastSyncError)
-      ? ('同步异常：' + state.lastSyncError)
-      : (labelMap[next] || 'Kindle 同步状态');
-    el.setAttribute('aria-label', nextLabel);
-    if (next === 'synced') {
+    const error = status === 'error' && state.lastSyncError;
+    showSyncIcon($('sysKindleSync'), status, error ? '同步异常：' + error : labels[status]);
+  }
+
+  function showDavStatus(status) {
+    const labels = {
+      idle: 'WebDAV', synced: '已同步到 WebDAV', pending: 'WebDAV 待同步',
+      syncing: '正在与 WebDAV 同步', error: 'WebDAV 同步异常'
+    };
+    showSyncIcon($('sysDavSync'), status, labels[status]);
+  }
+
+  // The menu reports the whole attempt. Neither icon can acknowledge its peer.
+  function setSyncStatus(status, result) {
+    clearTimeout(syncedResetTimer);
+    state.syncStatus = status;
+    updateSyncAction();
+    let kindle = status;
+    let dav = 'idle';
+    if (state.dual) {
+      if (!state.online) kindle = 'offline';
+      if (result && result.dual) {
+        const unresolved = result.dualConflict || result.conflict;
+        if (state.online) kindle = result.lanPending || unresolved ? 'pending' : 'synced';
+        dav = !result.davComplete ? 'error' : unresolved ? 'pending' : 'synced';
+      } else if (status === 'error') {
+        // Setup failed before the two routes reported separate results.
+        kindle = state.online ? 'online' : 'offline';
+        dav = 'error';
+      } else if (status === 'syncing' || status === 'pending') {
+        dav = status;
+      }
+      showDavStatus(dav);
+    }
+    showKindleStatus(kindle);
+    if (kindle === 'synced' || dav === 'synced') {
       syncedResetTimer = setTimeout(() => {
+        if (kindle === 'synced') showKindleStatus(state.online ? 'online' : 'offline');
+        if (dav === 'synced') showDavStatus('idle');
         if (state.syncStatus === 'synced') {
-          setKindleSyncStatus(state.online ? 'online' : 'offline');
+          state.syncStatus = state.online ? 'online' : 'offline';
+          updateSyncAction();
         }
       }, 2500);
     }
@@ -1730,7 +1758,7 @@
 
   function markSyncPendingIfOnline() {
     if ((state.online || state.dual) && (state.syncStatus === 'online' || state.syncStatus === 'synced')) {
-      setKindleSyncStatus('pending');
+      setSyncStatus('pending');
     }
   }
 
@@ -3326,7 +3354,7 @@
       state.activeSeconds = 0;
     }
     if (bridge && bridge.syncNow) {
-      setKindleSyncStatus('syncing');
+      setSyncStatus('syncing');
       showToast('正在同步…');
       bridge.syncNow('');
     }
@@ -3558,6 +3586,29 @@
     if (bridge && bridge.listKindleFonts) bridge.listKindleFonts();
   };
   $('openMoreSheetBtn').onclick = () => {
+    const undo = $('undoSyncPosition');
+    undo.hidden = true;
+    const raw = bridge?.positionBeforeSync?.();
+    if (raw) {
+      const previous = JSON.parse(raw);
+      const chapter = state.chapters[previous.chapterIndex];
+      if (chapter) {
+        $('undoSyncChapter').textContent = chapter.title || ('第 ' + (previous.chapterIndex + 1) + ' 章');
+        undo.hidden = false;
+        undo.onclick = () => {
+          if (state.syncStatus === 'syncing' || raw !== bridge.positionBeforeSync()) {
+            showToast('进度正在更新，请重新打开设置', 'warn');
+            return;
+          }
+          if (!openChapter(previous.chapterIndex, previous, false, 0, { flashAnchor: true, fromSync: true })) return;
+          if (!savePosition(previous)) return;
+          state.progressTouched = false;
+          markSyncPendingIfOnline();
+          $('settingsDone').click();
+          showToast('已找回同步前的位置', 'ok');
+        };
+      }
+    }
     openSheet('moreSheet');
     $('readingOptions').querySelector('.rb-options').scrollTop = 0;
   };
@@ -4245,8 +4296,6 @@
     markSyncPendingIfOnline();
   };
 
-  $('chooseLocalBtn').onclick = () => { closeSheet('conflictModal'); setKindleSyncStatus('syncing'); bridge && bridge.syncNow('local'); };
-  $('chooseRemoteBtn').onclick = () => { closeSheet('conflictModal'); setKindleSyncStatus('syncing'); bridge && bridge.syncNow('remote'); };
 
   const bjOverwrite = $('backJumpOverwriteBtn');
   if (bjOverwrite) {
@@ -4379,14 +4428,19 @@
   };
   window.onBoxReaderOnlineChanged = (online) => {
     state.online = !!online;
+    if (state.dual) {
+      showKindleStatus(!state.online ? 'offline' : state.progressTouched ? 'pending' : 'online');
+      updateSyncAction();
+      return;
+    }
     if (state.online) {
       if (state.syncStatus === 'offline' || state.syncStatus === 'error') {
         state.lastSyncError = '';
-        setKindleSyncStatus(state.progressTouched ? 'pending' : 'online');
+        setSyncStatus(state.progressTouched ? 'pending' : 'online');
       }
     } else {
       state.lastSyncError = '';
-      setKindleSyncStatus('offline');
+      setSyncStatus('offline');
     }
     updateStatusStrip();
   };
@@ -4402,6 +4456,70 @@
       showToast('字体下载失败', 'err');
     }
   };
+  // A native position has no reliable edit time. Compare unrounded locations
+  // within the bound book, even if two percentages happen to look identical.
+  function compareLocations(a, b) {
+    return Number(!!a.finished) - Number(!!b.finished)
+      || a.chapterIndex - b.chapterIndex || a.offset - b.offset;
+  }
+
+  function conflictPart(tag, name, text) {
+    const el = document.createElement(tag);
+    el.className = name;
+    el.textContent = text;
+    return el;
+  }
+
+  function showReaderConflict(c) {
+    const modal = $('conflictModal');
+    const cards = modal.querySelector('.rb-conflict-cards');
+    const positions = c.options.every(v => v.progress && Number.isFinite(v.bookPct) && Number.isInteger(v.progress.chapterIndex)
+      && v.progress.chapterIndex >= 0 && Number.isFinite(v.progress.offset));
+    modal.querySelector('.rb-sheet-head strong').textContent = c.title;
+    modal.querySelector('.rb-conflict-desc').textContent = positions
+      ? '选择要保留的进度，时长和笔记不受影响。'
+      : '其他记录独立同步，稍后处理会保留各版本。';
+    cards.replaceChildren();
+    for (const version of c.options) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'rb-conflict-card';
+      const top = conflictPart('div', 'rb-conflict-top', '');
+      top.appendChild(conflictPart('strong', '', version.source));
+      button.appendChild(top);
+      if (positions) {
+        const p = version.progress;
+        const chapter = state.chapters[p.chapterIndex];
+        const ahead = c.options.length > 1 && c.options.every(other =>
+          other === version || compareLocations(p, other.progress) > 0);
+        if (ahead) {
+          button.classList.add('is-ahead');
+          top.appendChild(conflictPart('span', 'rb-conflict-tag', '读得更远'));
+        }
+        const summary = p.finished ? '已读完' : '全书 ' + version.bookPct + '%';
+        top.appendChild(conflictPart('span', 'rb-conflict-percent', summary));
+        const title = chapter?.title || version.chapterTitle || ('第 ' + (p.chapterIndex + 1) + ' 章');
+        const meta = !p.finished && version.chapterPct >= 0
+          ? title + ' · 本章 ' + version.chapterPct + '%' : title;
+        button.appendChild(conflictPart('span', 'rb-conflict-meta', meta));
+        const excerpt = (p.context || '').replace(/\s+/g, ' ').trim();
+        if (excerpt) button.appendChild(conflictPart('span', 'rb-conflict-quote', excerpt));
+        else if (!p.finished && p.offset === 0)
+          button.appendChild(conflictPart('span', 'rb-conflict-quote', '章首 · 缺少定位原文'));
+      } else {
+        button.appendChild(conflictPart('span', 'rb-conflict-meta rb-conflict-note', version.text));
+      }
+      button.onclick = () => {
+        closeSheet('conflictModal');
+        setSyncStatus('syncing');
+        bridge && bridge.syncNow(version.action);
+      };
+      cards.appendChild(button);
+    }
+    openSheet('conflictModal');
+  }
+
+  window.onBoxReaderSyncStart = () => setSyncStatus('syncing');
   window.onBoxReaderSyncResult = (res) => {
     if (!res) return;
     if (typeof res.online === 'boolean') {
@@ -4419,63 +4537,25 @@
       state.phoneReadingSec = res.bookReadingSec;
     }
     updateStatusStrip();
-    if (res.dualConflict) {
-      const modal = $('conflictModal');
-      const c = res.dualConflict;
-      setKindleSyncStatus('pending');
-      modal.querySelector('.rb-sheet-head strong').textContent = c.title;
-      modal.querySelector('.rb-conflict-desc').textContent = '其他记录独立同步，稍后处理会保留各版本。';
-      const cards = modal.querySelector('.rb-conflict-cards');
-      cards.replaceChildren();
-      for (const version of c.options) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'rb-conflict-card';
-        const source = document.createElement('strong');
-        source.textContent = version.source;
-        const text = document.createElement('span');
-        text.className = 'rb-conflict-meta';
-        text.style.whiteSpace = 'pre-wrap';
-        text.textContent = version.text;
-        button.append(source, text);
-        button.onclick = () => {
-          closeSheet('conflictModal');
-          setKindleSyncStatus('syncing');
-          bridge.syncNow(version.action);
-        };
-        cards.appendChild(button);
-      }
-      openSheet('conflictModal');
-      return;
-    }
-    if (res.conflict) {
+    if (res.dualConflict || res.conflict) {
       state.lastSyncError = '';
-      setKindleSyncStatus('pending');
+      setSyncStatus('pending', res);
       const c = res.conflict;
-      const fmtMeta = (title, fallback, bookPct, chapPct) => {
-        const base = `${title || fallback} · ${bookPct}%`;
-        return (typeof chapPct === 'number' && chapPct >= 0) ? `${base}（本章 ${chapPct}%）` : base;
-      };
-      $('conflictLocalInfo').textContent = fmtMeta(c.localChapterTitle, '本地', c.localPct, c.localChapterPct);
-      $('conflictRemoteInfo').textContent = fmtMeta(c.remoteChapterTitle, 'Kindle', c.remotePct, c.remoteChapterPct);
-      const localCtx = (c.localProgress && typeof c.localProgress.context === 'string') ? c.localProgress.context.trim() : '';
-      const remoteCtx = (c.remoteProgress && typeof c.remoteProgress.context === 'string') ? c.remoteProgress.context.trim() : '';
-      const lq = $('conflictLocalQuote');
-      const rq = $('conflictRemoteQuote');
-      if (lq) {
-        lq.textContent = localCtx ? `“${localCtx}”` : '';
-        lq.hidden = !localCtx;
-      }
-      if (rq) {
-        rq.textContent = remoteCtx ? `“${remoteCtx}”` : '';
-        rq.hidden = !remoteCtx;
-      }
-      openSheet('conflictModal');
+      showReaderConflict(res.dualConflict || {
+        title: '选择阅读位置',
+        options: [
+          {source: '手机', action: 'local', progress: c.localProgress, chapterTitle: c.localChapterTitle,
+            bookPct: c.localPct, chapterPct: c.localChapterPct},
+          {source: 'Kindle', action: 'remote', progress: c.remoteProgress, chapterTitle: c.remoteChapterTitle,
+            bookPct: c.remotePct, chapterPct: c.remoteChapterPct}
+        ]
+      });
       return;
     }
     if (res.ok && (res.hasUnsynced || saveTimer !== null || isSheetOpen('noteModal') || hasActiveSelection())) {
       if (res.remoteProgress) state.syncedAnchor = { ...res.remoteProgress };
-      setKindleSyncStatus('pending');
+      state.lastSyncError = '';
+      setSyncStatus('pending', res);
       if (!res.silent) showToast(res.dual ? res.message : '新修改待同步', 'warn');
       return;
     }
@@ -4483,12 +4563,12 @@
       if (!res.ok) {
         if (res.unreachable) {
           state.lastSyncError = '';
-          setKindleSyncStatus('offline');
+          setSyncStatus('offline', res);
           updateStatusStrip();
           return;
         }
         state.lastSyncError = res.message || '同步未完成';
-        setKindleSyncStatus('error');
+        setSyncStatus('error', res);
         updateStatusStrip();
         if (res.needsAuth) {
           showToast(res.message || '需要重新验证 Kindle', 'warn');
@@ -4496,7 +4576,7 @@
         return;
       }
       state.lastSyncError = '';
-      setKindleSyncStatus(res.partial ? 'pending' : 'synced');
+      setSyncStatus(res.partial ? 'pending' : 'synced', res);
       const annsChanged = Array.isArray(res.annotations)
         && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
       if (annsChanged) state.annotations = res.annotations;
@@ -4524,7 +4604,7 @@
     }
     if (res.ok) {
       state.lastSyncError = '';
-      setKindleSyncStatus(res.partial ? 'pending' : 'synced');
+      setSyncStatus(res.partial ? 'pending' : 'synced', res);
       const annsChanged = Array.isArray(res.annotations)
         && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
       if (annsChanged) state.annotations = res.annotations;
@@ -4563,12 +4643,12 @@
       }
     } else if (res.unreachable) {
       state.lastSyncError = '';
-      setKindleSyncStatus('offline');
+      setSyncStatus('offline', res);
       updateStatusStrip();
       showToast(res.message || 'Kindle 当前离线，进度已暂存本地', 'warn');
     } else {
       state.lastSyncError = res.message || '同步未完成';
-      setKindleSyncStatus('error');
+      setSyncStatus('error', res);
       updateStatusStrip();
       showToast(res.message || '同步未完成', 'err');
     }
@@ -4579,7 +4659,10 @@
     if (bridge && bridge.getDeviceStatus) {
       try { updateDeviceStatus(JSON.parse(bridge.getDeviceStatus())); } catch (_) {}
     }
-    if (!document.hidden && Date.now() - state.lastActivityMs < 60000) {
+    // A version picker may stay open indefinitely. Count only full reading
+    // intervals after it closes, preserving seconds earned before the conflict.
+    if (!document.hidden && !$('conflictModal').classList.contains('is-open')
+        && Date.now() - (state.conflictClosedAt || 0) >= 5000 && Date.now() - state.lastActivityMs < 60000) {
       state.activeSeconds += 5;
       if (state.activeSeconds >= 30 && bridge && bridge.recordReadingSeconds) {
         bridge.recordReadingSeconds(state.activeSeconds);
@@ -4621,6 +4704,7 @@
       state.author = init.author;
       state.format = init.format;
       state.dual = !!init.dual;
+      $('sysDavSync').hidden = !state.dual;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
       if (init.aiModel) {
@@ -4632,7 +4716,7 @@
       state.progress = init.progress || state.progress;
       state.syncedAnchor = init.remoteProgress || (init.progress ? { ...init.progress } : null);
       state.annotations = init.annotations || [];
-      setKindleSyncStatus(!state.online ? 'offline' : (init.hasUnsynced ? 'pending' : 'online'));
+      setSyncStatus(!state.online ? 'offline' : (init.hasUnsynced ? 'pending' : 'online'));
       state.fonts = init.fonts || [];
       state.bookReadingSec = Number(init.bookReadingSec || 0);
       state.readingSecIsTotal = !!init.readingSecIsTotal;
@@ -4690,7 +4774,7 @@
         });
       }
       if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
-        setKindleSyncStatus('syncing');
+        setSyncStatus('syncing');
         bridge.syncOnOpen();
       }
     }

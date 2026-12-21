@@ -1975,9 +1975,10 @@ func mergePhoneReadingStatsJSON(existingRaw []byte, phoneDevID string, incoming 
 	var cur legadoWebDavReadingDevice
 	hadExisting := false
 	if prevRaw, ok := rootMap[phoneDevID]; ok && len(bytes.TrimSpace(prevRaw)) > 0 {
-		if err := json.Unmarshal(prevRaw, &cur); err == nil {
-			hadExisting = true
+		if err := json.Unmarshal(prevRaw, &cur); err != nil || string(prevRaw) == "null" {
+			return nil, false, errors.New("云端手机时长格式异常")
 		}
+		hadExisting = true
 	}
 	if cur.Days == nil {
 		cur.Days = make(map[string]int64)
@@ -2031,9 +2032,34 @@ func mergePhoneReadingStatsJSON(existingRaw []byte, phoneDevID string, incoming 
 		}
 		cur.Books[bid] = cb
 	}
+	// Two routes can have disjoint books on the same day. The maximum
+	// device total alone would lose part of that day. Aggregate the union
+	// of book/day maxima without dropping old unattributed totals.
+	bookDays := make(map[string]int64)
+	for _, book := range cur.Books {
+		for day, seconds := range book.Days {
+			bookDays[day] += seconds
+		}
+	}
+	for day, seconds := range bookDays {
+		if seconds > cur.Days[day] {
+			cur.Days[day] = seconds
+			changed = true
+		}
+	}
 	var sumDays int64
-	for _, sec := range cur.Days {
+	yearTotals := make(map[string]int64)
+	for day, sec := range cur.Days {
 		sumDays += sec
+		if isEightDigits(day) {
+			yearTotals[day[:4]] += sec
+		}
+	}
+	for year, seconds := range yearTotals {
+		if seconds > cur.Years[year] {
+			cur.Years[year] = seconds
+			changed = true
+		}
 	}
 	wantTotal := incoming.Total
 	if sumDays > wantTotal {
@@ -2156,7 +2182,7 @@ func (a *App) upsertPhoneReadingLedgerEntry(cid, clientName string, peerLedger m
 }
 
 func (a *App) syncPhoneReadingStatsWebDav(ctx context.Context, cid string, fullDoc RawReadingV2) {
-	const relPath = "kindle-legado/legado/reading_stats_v1.json"
+	const relPath = phoneStatsPath
 	phoneDevID := phoneReadingStatsDeviceID(cid)
 	phoneStats := phoneReadingStatsFromDoc(fullDoc)
 
@@ -2188,97 +2214,8 @@ func (a *App) syncPhoneReadingStatsWebDav(ctx context.Context, cid string, fullD
 	if ext == nil || !ReadLegadoWebDavSyncContent(a.root).Library {
 		return
 	}
-	syncPhoneReadingStatsExternalWebDav(ctx, ext, relPath, phoneDevID, phoneStats)
-}
-
-func syncPhoneReadingStatsExternalWebDav(ctx context.Context, ext *SavedWebDavSnapshot, relPath, phoneDevID string, phoneStats legadoWebDavReadingDevice) {
-	base := strings.TrimRight(strings.TrimSpace(ext.URL), "/")
-	if base == "" {
-		return
-	}
-	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	client := newOutboundHTTPClient(8*time.Second, 8*time.Second, nil)
-
-	setAuth := func(req *http.Request) {
-		if ext.Username != "" || ext.Password != "" {
-			req.SetBasicAuth(ext.Username, ext.Password)
-		}
-	}
-
-	targetURL := base + "/" + strings.TrimLeft(relPath, "/")
-	getReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		log.Printf("[reader-sync] build ext WebDAV GET failed: %v", err)
-		return
-	}
-	setAuth(getReq)
-	getResp, err := client.Do(getReq)
-	if err != nil {
-		log.Printf("[reader-sync] ext WebDAV GET %s failed: %v", relPath, err)
-		return
-	}
-	existing, readErr := io.ReadAll(io.LimitReader(getResp.Body, 4<<20))
-	etag := strings.TrimSpace(getResp.Header.Get("ETag"))
-	getStatus := getResp.StatusCode
-	_ = getResp.Body.Close()
-
-	switch getStatus {
-	case http.StatusOK:
-		if len(existing) >= 4<<20 || len(etag) < 3 || etag[0] != '"' || etag[len(etag)-1] != '"' {
-			log.Printf("[reader-sync] skipped unsafe WebDAV replacement of %s", relPath)
-			return
-		}
-		if readErr != nil {
-			log.Printf("[reader-sync] ext WebDAV read %s failed: %v", relPath, readErr)
-			return
-		}
-	case http.StatusNotFound:
-		existing = nil
-		etag = ""
-		for _, dir := range []string{"kindle-legado", "kindle-legado/legado"} {
-			mkReq, mkErr := http.NewRequestWithContext(reqCtx, "MKCOL", base+"/"+dir, nil)
-			if mkErr != nil {
-				continue
-			}
-			setAuth(mkReq)
-			if mkResp, doErr := client.Do(mkReq); doErr == nil {
-				_ = mkResp.Body.Close()
-			}
-		}
-	default:
-		log.Printf("[reader-sync] ext WebDAV GET %s status=%d", relPath, getStatus)
-		return
-	}
-
-	out, changed, err := mergePhoneReadingStatsJSON(existing, phoneDevID, phoneStats)
-	if err != nil {
-		log.Printf("[reader-sync] ext WebDAV merge %s failed: %v", relPath, err)
-		return
-	}
-	if !changed {
-		return
-	}
-	putReq, err := http.NewRequestWithContext(reqCtx, http.MethodPut, targetURL, bytes.NewReader(out))
-	if err != nil {
-		log.Printf("[reader-sync] build ext WebDAV PUT failed: %v", err)
-		return
-	}
-	setAuth(putReq)
-	putReq.Header.Set("Content-Type", "application/json; charset=utf-8")
-	if etag != "" {
-		putReq.Header.Set("If-Match", etag)
-	} else {
-		putReq.Header.Set("If-None-Match", "*")
-	}
-	putResp, err := client.Do(putReq)
-	if err != nil {
-		log.Printf("[reader-sync] ext WebDAV PUT %s failed: %v", relPath, err)
-		return
-	}
-	_ = putResp.Body.Close()
-	if putResp.StatusCode < 200 || putResp.StatusCode >= 300 {
-		log.Printf("[reader-sync] ext WebDAV PUT %s status=%d", relPath, putResp.StatusCode)
+	if err := uploadPhoneHistory(ctx, ext, map[string]legadoWebDavReadingDevice{phoneDevID: phoneStats}); err != nil {
+		log.Print("[reader-sync] 手机阅读时长待重试")
 	}
 }
 

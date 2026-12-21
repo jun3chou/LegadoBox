@@ -1295,6 +1295,8 @@ func (a *App) handleWebDavConfig(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 			return
 		}
+		previous := ReadRawExternalWebDav(a.root, a.port)
+		wasEnabled := previous != nil && ReadLegadoWebDavSyncContent(a.root).Library
 		if err := SaveLegadoWebDavFullConfig(a.root, req); err != nil {
 			status := http.StatusInternalServerError
 			switch {
@@ -1314,10 +1316,16 @@ func (a *App) handleWebDavConfig(w http.ResponseWriter, r *http.Request) {
 				return nil
 			})
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":     true,
-			"config": cfg,
-		})
+		response := map[string]any{"ok": true, "config": cfg}
+		if !req.OnlyAndroidProgress && cfg.Configured && !cfg.MatchesBox && cfg.SyncContent.Library {
+			current := ReadRawExternalWebDav(a.root, a.port)
+			if current != nil && (!wasEnabled || previous.URL != current.URL || previous.Username != current.Username || previous.Password != current.Password) {
+				if err := a.backfillPhoneHistory(r.Context(), current); err != nil {
+					response["historyPending"] = true
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, response)
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 POST")
 	}

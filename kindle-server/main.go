@@ -200,6 +200,7 @@ type appStatusCache struct {
 	readingTimeReady bool
 	readingTimeSig   fileSig
 	readingTimeV2Sig fileSig
+	readingPeersSig  fileSig
 	readingTimeDate  string
 	readingTime      ReadingTime
 
@@ -543,13 +544,14 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 	legadoVerSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "VERSION"))
 	rtSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time"))
 	rtV2Sig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-v2"))
+	peersSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-peers-v1"))
 	shelfSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json"))
 
 	const peerShelfTTL = 60 * time.Second
 
 	a.statusCacheMu.Lock()
 	c := &a.statusCache
-	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr
+	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingPeersSig != peersSig || c.readingTimeDate != todayStr
 	readingTime := c.readingTime
 	if !c.legadoVerReady || c.legadoVerSig != legadoVerSig {
 		c.legadoVersion = ReadLegadoVersion(a.root)
@@ -574,6 +576,7 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 		c.readingTime = rt
 		c.readingTimeSig = rtSig
 		c.readingTimeV2Sig = rtV2Sig
+		c.readingPeersSig = peersSig
 		c.readingTimeDate = todayStr
 		c.readingTimeReady = true
 		readingTime = rt
@@ -666,6 +669,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	rtSig := fileStatSig(rtPath)
 	rtV2Path := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-v2")
 	rtV2Sig := fileStatSig(rtV2Path)
+	peersSig := fileStatSig(filepath.Join(a.root, "kindle-legado", "data", "source-state", "reading-time-peers-v1"))
 	shelfPath := filepath.Join(a.root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
 	shelfSig := fileStatSig(shelfPath)
 	progressDir := filepath.Join(a.root, "kindle-legado", "data", "progress")
@@ -685,7 +689,7 @@ func (a *App) snapshotStatus() StatusResponse {
 
 	a.statusCacheMu.Lock()
 	c := &a.statusCache
-	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingTimeDate != todayStr
+	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingPeersSig != peersSig || c.readingTimeDate != todayStr
 	readingTime := c.readingTime
 	a.statusCacheMu.Unlock()
 
@@ -696,6 +700,7 @@ func (a *App) snapshotStatus() StatusResponse {
 		c.readingTime = rt
 		c.readingTimeSig = rtSig
 		c.readingTimeV2Sig = rtV2Sig
+		c.readingPeersSig = peersSig
 		c.readingTimeDate = todayStr
 		c.readingTimeReady = true
 		readingTime = rt

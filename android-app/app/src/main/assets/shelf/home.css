@@ -1434,6 +1434,184 @@ body {
 .panel input:focus {
   outline: 1px solid var(--accent);
 }
+.davHeading,
+.davMore summary,
+.panel .davSync,
+.davStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.davHeading {
+  margin: -8px 0 10px;
+}
+.davHeading h2 {
+  margin: 0;
+}
+.davDone,
+.davEdit {
+  color: var(--accent);
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.davDone {
+  min-width: 44px;
+  justify-content: flex-end;
+}
+.davHeading + p {
+  overflow-wrap: anywhere;
+}
+.davSummary,
+.davFields {
+  background: #52816511;
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  padding: 0 15px;
+}
+.davSummary > .row:first-child {
+  gap: 12px;
+  padding: 14px 0;
+}
+.davSummary .row > .i {
+  width: 29px;
+  height: 29px;
+  color: var(--accent);
+}
+.davSummary strong,
+.davSummary small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.davSummary small,
+.davSync small {
+  display: block;
+  font-size: 13px;
+  margin-top: 4px;
+  color: var(--mut);
+}
+.davEdit {
+  flex: none;
+}
+.davEdit .i,
+.davStatus .i,
+.davMore summary .i {
+  width: 17px;
+  height: 17px;
+}
+.davStatus {
+  min-height: 47px;
+  font-size: 14px;
+  border-top: 1px solid var(--line);
+}
+.davStatus span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--mut);
+}
+.davStatus .enabled {
+  color: var(--accent);
+}
+.davMore summary {
+  cursor: pointer;
+  list-style: none;
+  min-height: 50px;
+  padding: 0 3px;
+  font-size: 14px;
+  color: var(--mut);
+}
+.davMore summary::-webkit-details-marker {
+  display: none;
+}
+.davMore[open] summary .i {
+  transform: rotate(180deg);
+}
+.davUnlink {
+  width: 100%;
+  min-height: 50px;
+  font-size: 14px;
+  border-top: 1px solid var(--line);
+  color: #bb4930;
+}
+.davHeading ~ .error:empty {
+  display: none;
+}
+.davFields label {
+  display: grid;
+  grid-template-columns: 5em minmax(0, 1fr);
+  align-items: center;
+  min-height: 53px;
+  font-size: 14px;
+  margin: 0;
+  color: var(--ink);
+}
+.davFields label + label {
+  border-top: 1px solid var(--line);
+}
+.davFields input {
+  background: none;
+  margin: 0;
+  padding: 11px 4px;
+  border-radius: 6px;
+  font-size: 15px;
+}
+.davFields input::placeholder {
+  color: var(--mut);
+}
+.panel .davSync {
+  color: var(--ink);
+  font-size: 15px;
+  margin: 18px 3px 19px;
+  cursor: pointer;
+}
+.davSync input {
+  appearance: none;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  padding: 3px;
+  border-radius: 20px;
+  background: #87958f77;
+  margin: 0;
+}
+.davSync input::before {
+  content: '';
+  display: block;
+  background: white;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: 0 1px 3px #0002;
+}
+.davSync input:checked {
+  background: var(--green);
+}
+.davSync input:checked::before {
+  transform: translateX(18px);
+}
+@media (max-width: 360px) {
+  .davFields label {
+    grid-template-columns: 4.5em minmax(0, 1fr);
+  }
+  .davFields input::placeholder {
+    font-size: 13px;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  .davSummary,
+  .davFields {
+    background: #81c9ae0f;
+  }
+  .davUnlink {
+    color: #ff9983;
+  }
+  .davSync input:checked {
+    background: #168368;
+  }
+}
 .panel .error {
   margin: 7px 0;
   color: #bb4f39;
