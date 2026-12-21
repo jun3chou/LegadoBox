@@ -557,17 +557,22 @@ func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontS
 // =========================================================================
 
 func drawCalendarContArrowGray(dst *image.Gray, x, y, h int, shade uint8, s float64) int {
-	t := maxInt(2, int(math.Round(1.8*s)))
-	armW := maxInt(6, int(math.Round(8.0*s)))
-	stemH := maxInt(6, int(math.Round(float64(h)*0.36)))
-	topY := y + (h-stemH)/2 - t
-	midY := topY + stemH
-	// Vertical down stroke + horizontal right stroke + tiny arrowhead.
-	fillGrayRect(dst, x, topY, t, stemH+t, shade)
-	fillGrayRect(dst, x, midY, armW, t, shade)
-	fillGrayRect(dst, x+armW-t*2, midY-t, t, t, shade)
-	fillGrayRect(dst, x+armW-t*2, midY+t, t, t, shade)
-	return armW + int(math.Round(4.0*s))
+	// Borrow left padding for a longer shaft without shifting the book title.
+	armW := maxInt(6, int(math.Round(8*s)))
+	inset := int(math.Round(3 * s))
+	t := maxInt(1, int(math.Round(1.8*s)))
+	head := maxInt(2, int(math.Round(4*s)))
+	stem := int(math.Round(7 * s))
+	top := y + (h-stem-t-head)/2
+	mid := top + stem
+	fillGrayRect(dst, x-inset, top, t, stem, shade)
+	fillGrayRect(dst, x-inset, mid, armW+inset, t, shade)
+	for d := 1; d <= head; d++ {
+		left := x + armW - d - t
+		fillGrayRect(dst, left, mid-d, t, 1, shade)
+		fillGrayRect(dst, left, mid+t-1+d, t, 1, shade)
+	}
+	return armW + int(math.Round(4*s))
 }
 
 type calMonthBook struct {
