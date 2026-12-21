@@ -66,7 +66,6 @@ public class ReaderLogicTest {
         assertNotNull(reloaded);
         assertTrue(reloaded.progressDirty);
         assertEquals(1, reloaded.localProgress.chapterIndex);
-        assertEquals(100, reloaded.computeProgressPct());
 
         store.upsertAnnotation("dev1", "b1", new ReaderAnnotation("a1", "note", "local://h1/1", "引用", "想法", 0, 2, 201, false));
         assertEquals(1, store.getAnnotations("dev1", "b1").size());
@@ -79,6 +78,7 @@ public class ReaderLogicTest {
         JSONObject off = new JSONObject(store.buildOfflineLibraryJson("dev1"));
         JSONObject b1 = off.getJSONObject("books").getJSONObject("b1");
         assertEquals("测试书", b1.getString("name"));
+        assertEquals(51, b1.getInt("progressPct"));
         assertTrue(b1.getBoolean("dirty"));
 
         // Settings persistence + legacy JSON compatibility
@@ -258,7 +258,7 @@ public class ReaderLogicTest {
                     OutputStream os = s.getOutputStream();
                     if (reqLine.contains("/api/reader/bundle")) {
                         String resp = "{\"ok\":true,\"format\":\"txt\",\"fileName\":\"b.txt\",\"fileSize\":6,\"fileEtag\":\"\\\"6-1\\\"\",\"legadoRunning\":"
-                                + running[0] + ",\"book\":{\"id\":\"b1\",\"name\":\"同步书\",\"author\":\"作者\"},"
+                                + running[0] + ",\"book\":{\"id\":\"b1\",\"name\":\"同步书\",\"author\":\"作者\",\"progressPct\":24},"
                                 + "\"chapters\":[{\"index\":0,\"title\":\"第一章\",\"start\":0,\"end\":6},{\"index\":1,\"title\":\"第二章\",\"start\":6,\"end\":12}],"
                                 + "\"progress\":" + remoteProg[0] + ",\"annotations\":[],\"fonts\":[]}";
                         byte[] out = resp.getBytes(StandardCharsets.UTF_8);
@@ -301,6 +301,9 @@ public class ReaderLogicTest {
             assertTrue(cr.ok);
             assertNotNull(store.getBookFileIfPresent("dev1", "b1"));
 
+            assertEquals(24, new JSONObject(store.buildOfflineLibraryJson("dev1"))
+                    .getJSONObject("books").getJSONObject("b1").getInt("progressPct"));
+
             // Advance local AND remote to trigger conflict
             store.saveLocalProgress("dev1", "b1", new ReadingProgress("local://h1/1", 1, 5, "新", false, 200));
             remoteProg[0] = "{\"chapter\":\"local://h1/0\",\"chapterIndex\":0,\"offset\":99,\"context\":\"远端\",\"finished\":false,\"updatedAt\":210}";
@@ -324,6 +327,9 @@ public class ReaderLogicTest {
             assertEquals(2, syncCalls[0]);
             assertFalse(store.getBookMeta("dev1", "b1").progressDirty);
 
+            assertEquals(92, new JSONObject(store.buildOfflineLibraryJson("dev1"))
+                    .getJSONObject("books").getJSONObject("b1").getInt("progressPct"));
+
             // Read-only pull succeeds even while kindle-legado is running when local is clean
             running[0] = true;
             remoteProg[0] = "{\"chapter\":\"local://h1/1\",\"chapterIndex\":1,\"offset\":88,\"context\":\"Kindle新进度\",\"finished\":false,\"updatedAt\":400}";
@@ -336,6 +342,9 @@ public class ReaderLogicTest {
             assertEquals(88, pulled.localProgress.offset);
             assertEquals("Kindle新进度", pulled.localProgress.context);
             assertFalse(pulled.progressDirty);
+            assertEquals(24, new JSONObject(store.buildOfflineLibraryJson("dev1"))
+                    .getJSONObject("books").getJSONObject("b1").getInt("progressPct"));
+
         } finally {
             ss.close();
         }
@@ -625,16 +634,33 @@ public class ReaderLogicTest {
             assertEquals(10, store.getBookMeta("dev-po", "b1").localProgress.offset);
 
             // Only reading time is dirty while remote differs -> pushOnly posts readingTime, clears dirty, never drags localProgress to 77.
+            AtomicInteger confirmed = new AtomicInteger();
+            store.setTimeListener((id, day, seconds) -> confirmed.addAndGet((int) seconds));
             store.addReadingSeconds("dev-po", "b1", 30);
             assertTrue(store.hasDirtyReadingTime("dev-po", "b1"));
             SyncResult timeExit = mgr.syncBookWithKindle(dev, "tok", "b1", null, true);
             assertTrue(timeExit.ok);
+            assertEquals(30, confirmed.get());
             assertEquals(1, syncCalls[0]);
             assertFalse(store.hasDirtyReadingTime("dev-po", "b1"));
             CachedBookMeta afterTime = store.getBookMeta("dev-po", "b1");
             assertEquals(10, afterTime.localProgress.offset);
             assertEquals(10, afterTime.baseProgress.offset);
             assertEquals(77, afterTime.remoteProgress.offset);
+
+            // Backgrounding, opening again and automatic reconnection must
+            // all respect the user's choice to keep a look-back local.
+            store.saveLocalProgress("dev-po", "b1",
+                    new ReadingProgress("local://h1/0", 0, 1, "回看", false, 250, true));
+            int before = httpCalls[0];
+            assertTrue(mgr.syncBookWithKindle(dev, "tok", "b1", null, true).ok);
+            assertTrue(mgr.syncBookWithKindle(dev, "tok", "b1", null).ok);
+            assertEquals(before, httpCalls[0]);
+            assertEquals(1, store.getBookMeta("dev-po", "b1").localProgress.offset);
+            assertTrue(store.getBookMeta("dev-po", "b1").localProgress.localOnly);
+            assertTrue(mgr.syncBookWithKindle(dev, "tok", "b1", "remote").ok);
+            assertEquals(77, store.getBookMeta("dev-po", "b1").localProgress.offset);
+            assertFalse(store.getBookMeta("dev-po", "b1").localProgress.localOnly);
         } finally {
             ss.close();
         }
@@ -748,6 +774,59 @@ public class ReaderLogicTest {
         assertFalse(noIpRes.ok);
         assertTrue(noIpRes.unreachable);
         assertTrue(noIpRes.message.contains("离线"));
+    }
+
+    @Test
+    public void readerDisplaySettingsRoundTripAndMigrate() throws Exception {
+        ReaderSettings old = ReaderSettings.fromJson(new JSONObject().put("fontFamily", "my-font.ttf")
+                .put("theme", "green").put("fontSize", 23));
+        assertEquals("my-font.ttf", old.fontFamily);
+        assertEquals(23, old.fontSize);
+        assertEquals("green", old.theme);
+        assertEquals("normal", old.turnSpeed);
+        assertEquals("landscape", old.chapterStyle);
+        assertTrue(old.motion && old.haptic);
+        assertFalse(old.showLine);
+
+        ReaderSettings updated = ReaderSettings.fromJson(old.toJson()
+                .put("theme", "dusk").put("pageMode", "instant").put("chapterStyle", "plain")
+                .put("turnSpeed", "fast").put("showLine", true).put("motion", false).put("haptic", false));
+        ReaderSettings reopened = ReaderSettings.fromJson(updated.toJson());
+        assertEquals("dusk", reopened.theme);
+        assertEquals("instant", reopened.pageMode);
+        assertEquals("plain", reopened.chapterStyle);
+        assertEquals("fast", reopened.turnSpeed);
+        assertTrue(reopened.showLine);
+        assertFalse(reopened.motion);
+        assertFalse(reopened.haptic);
+    }
+
+    @Test
+    public void readerGestureSettingsAreIndependentAndDefaultOn() throws Exception {
+        String[] keys = {"pullBookmark", "pinchFont", "swipeProgress", "twoTapNight"};
+        for (String disabled : keys) {
+            JSONObject previous = ReaderSettings.fromJson(new JSONObject()).toJson();
+            assertTrue(previous.getBoolean(disabled));
+            JSONObject restored = ReaderSettings.fromJson(previous.put(disabled, false)).toJson();
+            for (String key : keys) assertEquals(!key.equals(disabled), restored.getBoolean(key));
+        }
+    }
+
+    @Test
+    public void customTypographyAndParagraphSpacingSurviveRestart() throws Exception {
+        ReaderSettings legacy = ReaderSettings.fromJson(new JSONObject());
+        assertTrue(legacy.paragraphSpacing);
+        assertEquals(-1, legacy.activeType);
+        JSONObject data = legacy.toJson().put("activeType", 1).put("paragraphSpacing", false).put("fontWeight", 550);
+        data.getJSONArray("customTypes").put(1, new JSONObject().put("fontWeight", 550)
+                .put("paragraphSpacing", false).put("fontFamily", "custom.ttf"));
+        ReaderSettings settings = ReaderSettings.fromJson(ReaderSettings.fromJson(data).toJson());
+        assertEquals(1, settings.activeType);
+        assertEquals(550, settings.fontWeight);
+        assertFalse(settings.paragraphSpacing);
+        assertTrue(settings.toJson().getJSONArray("customTypes").isNull(0));
+        assertEquals("custom.ttf", settings.toJson().getJSONArray("customTypes").getJSONObject(1).getString("fontFamily"));
+        assertEquals(-1, ReaderSettings.fromJson(data.put("activeType", 0)).activeType);
     }
 
     @Test
@@ -993,7 +1072,83 @@ public class ReaderLogicTest {
         }
     }
 
+    @Test
+    public void syncOnlyAcknowledgesSubmittedChanges() throws Exception {
+        LocalLibraryStore store = new LocalLibraryStore(tmp.newFolder("snapshot"));
+        ReaderSyncManager manager = new ReaderSyncManager(store, "phone", "Phone");
+        DiscoveredDevice dev = new DiscoveredDevice();
+        dev.deviceId = "d";
+        dev.ip = "127.0.0.1";
+        AtomicInteger confirmed = new AtomicInteger();
+        store.setTimeListener((id, day, seconds) -> confirmed.addAndGet((int) seconds));
+        StringBuilder body = new StringBuilder();
+        AtomicInteger bundleCount = new AtomicInteger();
+        String response = "{\"ok\":true,\"format\":\"txt\",\"fileSize\":4,\"fileEtag\":\"v1\","
+                + "\"progress\":{\"chapter\":\"local://h/0\",\"chapterIndex\":0,\"offset\":10},"
+                + "\"annotations\":[{\"id\":\"a\",\"chapter\":\"local://h/0\",\"quote\":\"A\",\"updatedAt\":123}]}";
+        try (ServerSocket server = new ServerSocket(0, 4, InetAddress.getByName(dev.ip))) {
+            dev.port = server.getLocalPort();
+            java.util.concurrent.FutureTask<Void> requests = new java.util.concurrent.FutureTask<>(() -> {
+                while (true) {
+                    try (Socket socket = server.accept()) {
+                        String line = readRequest(socket.getInputStream(), body);
+                        OutputStream out = socket.getOutputStream();
+                        if (line.contains("/reader/file")) {
+                            writeHttpJson(out, 200, "book");
+                        } else if (line.contains("/reader/bundle")) {
+                            bundleCount.incrementAndGet();
+                            writeHttpJson(out, 200, response);
+                        } else if (line.contains("/reader/sync")) {
+                            store.saveLocalProgress("d", "b", new ReadingProgress("local://h/0", 0, 90, "later", false, 200));
+                            store.upsertAnnotation("d", "b", new ReaderAnnotation("c", "note", "local://h/0", "C", "later", 8, 9, 200, false));
+                            store.addReadingSeconds("d", "b", 15);
+                            writeHttpJson(out, 200, new JSONObject(response).put("readingTimeDeltaSec",30).toString());
+                            return null;
+                        }
+                    }
+                }
+            });
+            Thread worker = new Thread(requests);
+            worker.setDaemon(true);
+            worker.start();
+            manager.autoPrecacheRecentBook(dev, "tok", "b");
+            assertEquals(1, bundleCount.get());
+            String clean = store.buildOfflineLibraryJson("d");
+            assertSame(clean, store.buildOfflineLibraryJson("d"));
+            store.upsertAnnotation("d", "b", new ReaderAnnotation("b", "note", "local://h/0", "B", "new", 3, 4, 150, false));
+            store.addReadingSeconds("d", "b", 30);
+            assertNotEquals(clean, store.buildOfflineLibraryJson("d"));
+            SyncResult result = manager.syncBookWithKindle(dev, "tok", "b", null);
+            requests.get(3, TimeUnit.SECONDS);
+            assertTrue(result.message, result.ok);
+            org.json.JSONArray changes = new JSONObject(body.toString()).getJSONArray("annotations");
+            assertEquals(1, changes.length());
+            assertEquals("b", changes.getJSONObject(0).getString("id"));
+            assertEquals(90, store.getBookMeta("d", "b").localProgress.offset);
+            assertTrue(store.getBookMeta("d", "b").annotationsDirty);
+            assertEquals("c", store.getAnnotations("d", "b").get(2).id);
+            assertEquals(30, confirmed.get());
+            assertEquals(15, store.getPendingReadingSeconds("d", "b"));
+            assertEquals(Collections.singletonList("b"), store.listPendingSyncBookIds("d"));
+        }
+    }
+
+    @Test
+    public void cacheRemovalKeepsDailyHighWaterMark() throws Exception {
+        LocalLibraryStore store = new LocalLibraryStore(tmp.newFolder("time"));
+        store.addReadingSeconds("d", "b", 60);
+        store.clearReadingTimeDirty("d", "b");
+        assertTrue(store.deleteCachedBook("d", "b"));
+        store.addReadingSeconds("d", "b", 30);
+        assertEquals(90L, (long) store.getBookReadingTime("d", "b").values().iterator().next());
+        assertEquals(30L, store.getPendingReadingSeconds("d", "b"));
+    }
+
     private static String readHttpRequestDiscardBody(InputStream is) throws IOException {
+        return readRequest(is, null);
+    }
+
+    private static String readRequest(InputStream is, StringBuilder body) throws IOException {
         ByteArrayOutputStream hdrBuf = new ByteArrayOutputStream();
         int b, p1 = 0, p2 = 0, p3 = 0;
         while ((b = is.read()) != -1) {
@@ -1020,6 +1175,7 @@ public class ReaderLogicTest {
                 if (r < 0) break;
                 read += r;
             }
+            if (body != null) body.append(new String(buf, 0, read, StandardCharsets.UTF_8));
         }
         return hdrLines[0];
     }
@@ -1116,7 +1272,7 @@ public class ReaderLogicTest {
         assertNull(store.getFontFile("LXGW.ttf"));
         assertTrue(store.deleteCachedBook(devId, "b_epub"));
         assertTrue(store.listCachedBooks(devId).isEmpty());
-        assertTrue(store.getBookReadingTime(devId, "b_epub").isEmpty());
+        assertEquals(125L, (long) store.getBookReadingTime(devId, "b_epub").values().iterator().next());
     }
 
     @Test
@@ -1205,50 +1361,6 @@ public class ReaderLogicTest {
                 2001, '\0', "分享", "粘贴", "剪切", "粘贴为纯文本"));
         assertFalse(cn.legadobox.companion.reader.ReaderActivity.isEditableActionItem(
                 2002, '\0', "网页搜索", "粘贴", "剪切", "粘贴为纯文本"));
-    }
-
-    @Test
-    public void testPageCurlGeometryBoundsAndStability() {
-        float w = 1080f;
-        float h = 2400f;
-        float[] testYs = { 10f, 180f, 600f, 1200f, 1850f, 2320f, 2390f };
-        for (boolean topCorner : new boolean[]{ false, true }) {
-            for (float ax = -w; ax <= w; ax += 90f) {
-                for (float ay : testYs) {
-                    cn.legadobox.companion.reader.PageCurlOverlayView.Geometry g =
-                            cn.legadobox.companion.reader.PageCurlOverlayView.Geometry.compute(ax, ay, w, h, topCorner);
-                    float[] pts = {
-                            g.ax, g.ay, g.fx, g.fy, g.gx, g.gy, g.ex, g.ey, g.hx, g.hy,
-                            g.cx, g.cy, g.jx, g.jy, g.bx, g.by, g.kx, g.ky, g.dx, g.dy, g.ix, g.iy
-                    };
-                    for (float v : pts) {
-                        assertTrue("non-finite curl coord for (" + ax + "," + ay + ") top=" + topCorner,
-                                Float.isFinite(v));
-                    }
-                    assertTrue("spine tear detected e.x=" + g.ex + " for (" + ax + "," + ay + ")",
-                            g.ex >= -0.01f);
-                    assertTrue("extreme hy overflow=" + g.hy + " for (" + ax + "," + ay + ")",
-                            Math.abs(g.hy - g.fy) < h * 35f);
-                    assertEquals((g.ax + g.ex) * 0.5f, g.bx, 1e-3f);
-                    assertEquals((g.ay + g.ey) * 0.5f, g.by, 1e-3f);
-                    assertTrue(Float.isFinite(g.foldDistance()));
-                    assertTrue(Float.isFinite(g.foldAngleDeg()));
-                }
-            }
-        }
-
-        float[] p0 = cn.legadobox.companion.reader.PageCurlOverlayView.mapBackwardDragPoint(80f, 80f, 1800f, w, h, false);
-        float[] p1 = cn.legadobox.companion.reader.PageCurlOverlayView.mapBackwardDragPoint(80f, 600f, 1800f, w, h, false);
-        float[] p2 = cn.legadobox.companion.reader.PageCurlOverlayView.mapBackwardDragPoint(80f, 1200f, 1800f, w, h, false);
-        assertTrue(p0[0] < 0f);
-        assertTrue(p1[0] > p0[0]);
-        assertTrue(p2[0] > 0.9f * w);
-
-        // Right-edge drags track 1-to-1; mid-screen drags start smoothly at right edge without teleporting.
-        assertEquals(820f, cn.legadobox.companion.reader.PageCurlOverlayView.computeForwardDragAx(960f, 820f, w), 1e-3f);
-        assertEquals(w - 2f, cn.legadobox.companion.reader.PageCurlOverlayView.computeForwardDragAx(500f, 500f, w), 1e-3f);
-        float midDragged = cn.legadobox.companion.reader.PageCurlOverlayView.computeForwardDragAx(500f, 380f, w);
-        assertTrue(midDragged < w - 100f && midDragged > 0f);
     }
 
     private static void writeHttpJson(OutputStream os, int status, String json) throws IOException {

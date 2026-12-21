@@ -3,11 +3,18 @@ package cn.legadobox.companion;
 import static org.junit.Assert.*;
 import static org.robolectric.util.ReflectionHelpers.*;
 import android.net.Uri;
+import android.view.MotionEvent;
 import android.view.View;
+import android.widget.FrameLayout;
+import cn.legadobox.companion.ui.KindleShowcaseViews.MenuIconView;
+import cn.legadobox.companion.ui.PullToRefreshLayout;
+import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import android.view.ViewGroup;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
+import android.webkit.WebView;
+import android.webkit.ValueCallback;
 import android.widget.TextView;
 import cn.legadobox.companion.model.DeviceModels.BoundDevice;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
@@ -44,6 +51,74 @@ public class OfflineEntryUiTest {
             }
         }
         return null;
+    }
+
+    @Test public void deviceBridgeDoesNotAdvertisePhoneActions() throws Exception {
+        Class<?> bridge = Class.forName(MainActivity.class.getName() + "$CompanionBridge");
+        for (var method : bridge.getDeclaredMethods()) {
+            if (method.isAnnotationPresent(android.webkit.JavascriptInterface.class))
+                assertFalse(List.of("openLocalReader", "cacheBookForOffline", "deleteCachedBook",
+                        "deleteCachedFont", "getLocalReaderStateJson").contains(method.getName()));
+        }
+    }
+
+    @Test public void devicePageOnlyReceivesDataAndChangedInsets() {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            setField(activity, "store", new DeviceStore(activity));
+            callInstanceMethod(activity, "initThemeColors");
+            callInstanceMethod(activity, "buildUi");
+            List<String> messages = new ArrayList<>();
+            WebView page = new WebView(activity) {
+                @Override public void evaluateJavascript(String js, ValueCallback<String> result) {
+                    messages.add(js);
+                    if (result != null) result.onReceiveValue("true");
+                }
+            };
+            setField(activity, "webView", page);
+            setField(activity, "insetTopPx", 48);
+            setField(activity, "insetBottomPx", 24);
+            callInstanceMethod(activity, "configureWebView", ClassParameter.from(WebView.class, page));
+            WebViewClient client = Shadows.shadowOf(page).getWebViewClient();
+            client.onPageFinished(page, "https://box.invalid/#status");
+            client.onPageFinished(page, "https://box.invalid/#status");
+            callInstanceMethod(activity, "pushSafeAreaInsetToWeb");
+            assertEquals(1, messages.size());
+            assertTrue(messages.get(0).contains("onCompanionPageReady(48,24,"));
+            setField(activity, "insetTopPx", 28);
+            callInstanceMethod(activity, "pushSafeAreaInsetToWeb");
+            callInstanceMethod(activity, "pushSafeAreaInsetToWeb");
+            assertEquals(2, messages.size());
+            assertTrue(messages.get(1).contains("onCompanionInsets(28,24)"));
+            callInstanceMethod(activity, "pushWebConnectionState", ClassParameter.from(boolean.class, false));
+            assertEquals(3, messages.size());
+            assertTrue(messages.get(2).contains("onCompanionConnection(false)"));
+            for (String message : messages) {
+                assertFalse(message.contains("document."));
+                assertFalse(message.contains("localStorage"));
+                assertFalse(message.contains("innerHTML"));
+            }
+        }
+    }
+
+    @Test public void recognizedBoxHeaderSuppressesNativeBarWithoutAnotherBridgeCallback() {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            setField(activity, "store", new DeviceStore(activity));
+            callInstanceMethod(activity, "initThemeColors");
+            callInstanceMethod(activity, "buildUi");
+            android.webkit.WebView web = getField(activity, "webView");
+            View bar = getField(activity, "webNativeTopBar");
+            setField(activity, "webPageReady", true);
+            var target = ClassParameter.from(android.webkit.WebView.class, web);
+            callInstanceMethod(activity, "onWebLayoutReady", target, ClassParameter.from(boolean.class, false));
+            assertEquals(View.VISIBLE, bar.getVisibility());
+            callInstanceMethod(activity, "onWebLayoutReady", target, ClassParameter.from(boolean.class, true));
+            assertEquals(View.GONE, bar.getVisibility());
+            setField(activity, "webBridgeAcked", true);
+            callInstanceMethod(activity, "onWebLayoutReady", target, ClassParameter.from(boolean.class, false));
+            assertEquals(View.GONE, bar.getVisibility());
+        }
     }
 
     @Test public void cardOpensLocalPage() { checkOfflineEntry(false); }
@@ -140,7 +215,10 @@ public class OfflineEntryUiTest {
         dev.deviceId = devId;
         dev.lastIp = "192.0.2.7";
         dev.port = 9527;
-        OfflineBoxView view = new OfflineBoxView(ctx, dev, () -> {}, () -> {}, libJson, id -> {});
+        java.util.concurrent.atomic.AtomicBoolean loaded = new java.util.concurrent.atomic.AtomicBoolean();
+        OfflineBoxView view = new OfflineBoxView(ctx, dev, () -> {}, () -> {},
+                () -> { loaded.set(true); return libJson; }, null, null, null, null);
+        assertFalse(loaded.get());
         WebViewClient client = Shadows.shadowOf(view).getWebViewClient();
         assertNotNull(client);
 
@@ -235,6 +313,145 @@ public class OfflineEntryUiTest {
         assertEquals(List.of("LXGW.ttf"), delFonts);
     }
 
+    @Test public void hubKeepsRemoteAndSlidersSeparateFromDeviceActions() throws Exception {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            DeviceStore store = new DeviceStore(activity);
+            DiscoveredDevice dev = new DiscoveredDevice();
+            dev.deviceId = "menu-test";
+            dev.deviceAlias = "测试设备";
+            dev.firmware = "5.20.2";
+            store.upsertDiscovered(dev, false);
+            setField(activity, "store", store);
+            setField(activity, "rootContainer", new FrameLayout(activity));
+            setField(activity, "cachedAppUpdate", AppUpdateCheckResult.fromJson(
+                    new JSONObject().put("ok", true).put("hasUpdate", true)));
+            callInstanceMethod(activity, "initThemeColors");
+            callInstanceMethod(activity, "buildUi");
+            ViewGroup hub = getField(activity, "hubView");
+            ViewGroup header = (ViewGroup) hub.getChildAt(0);
+            assertEquals(3, header.getChildCount());
+            assertEquals("音量键翻页遥控", header.getChildAt(1).getContentDescription());
+            View more = header.getChildAt(2);
+            View icon = ((ViewGroup) more).getChildAt(0);
+            assertTrue(icon instanceof MenuIconView);
+            assertSame(MenuIconView.Kind.SLIDERS, getField(icon, "kind"));
+            assertEquals("布局与更新，有可用更新", more.getContentDescription());
+            assertEquals(View.VISIBLE, ((View)getField(activity,"hubUpdateDot")).getVisibility());
+            assertNotNull(find(header,"设备离线"));
+            assertNull(find(hub, dev.firmware));
+            assertNotNull(find(hub,"＋ 添加设备"));
+            more.performClick();
+            View menu = getField(activity, "popoverCard");
+            assertNotNull(find(menu, "更新中心"));
+            assertNotNull(find(menu, "切换为网格"));
+            assertNull(find(menu, "移除设备"));
+            callInstanceMethod(activity, "dismissPopoverMenu", ClassParameter.from(Runnable.class,null));
+            Map<String,View> cards = getField(activity,"hubCardSlots");
+            assertTrue(cards.get(dev.deviceId).performLongClick());
+            View device = getField(activity,"popoverCard");
+            assertNotNull(find(device, "设备详情"));
+            assertNotNull(find(device, "移除设备"));
+            assertNull(find(device, "更新中心"));
+            assertFalse((boolean)getField(activity, "scanning"));
+        }
+    }
+
+    @Test public void deviceCardsKeepTheirWidthAndHaveSpaceForShadowsInsideTheViewport() {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            DeviceStore store = new DeviceStore(activity);
+            DiscoveredDevice dev = new DiscoveredDevice();
+            dev.deviceId = "card-shadow";
+            dev.deviceAlias = "Kindle";
+            store.upsertDiscovered(dev, false);
+            setField(activity, "store", store);
+            callInstanceMethod(activity, "initThemeColors");
+            callInstanceMethod(activity, "buildUi");
+            setField(activity, "insetLeftPx", 12);
+            setField(activity, "insetRightPx", 4);
+            callInstanceMethod(activity, "applyContainerInsets");
+            ViewGroup hub = getField(activity, "hubView");
+            ViewGroup list = getField(activity, "hubListContainer");
+            for (boolean grid : new boolean[] {false, true}) {
+                setField(activity, "shelfLayoutMode", grid);
+                callInstanceMethod(activity, "renderHubList");
+                hub.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(780, View.MeasureSpec.EXACTLY));
+                hub.layout(0, 0, 360, 780);
+                View card = list.getChildAt(0);
+                assertEquals(360 - 12 - 4, list.getWidth());
+                assertEquals(16, card.getLeft());
+                assertEquals(16, list.getWidth() - card.getRight());
+                assertFalse(list.getClipToPadding());
+                assertEquals(1f, card.getElevation(), 0f);
+            }
+        }
+    }
+
+    @Test public void lateDiscoveryCannotRebindCardsAfterDestruction() {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            DeviceStore store = new DeviceStore(activity);
+            DiscoveredDevice dev = new DiscoveredDevice();
+            dev.deviceId = "late-scan";
+            dev.recentBookName = "呼兰河传";
+            store.upsertDiscovered(dev, false);
+            setField(activity, "store", store);
+            callInstanceMethod(activity, "initThemeColors");
+            callInstanceMethod(activity, "buildUi");
+            ViewGroup list = getField(activity, "hubListContainer");
+            View title = find(list, "在读《呼兰河传》");
+            assertNotNull(title);
+            assertEquals(1, ((ViewGroup) title.getParent()).getChildCount());
+            View card = list.getChildAt(0);
+            activity.onDestroy();
+            assertTrue(((java.util.concurrent.ExecutorService)getField(activity, "bgExecutor")).isShutdown());
+            callInstanceMethod(activity, "finishHubDiscovery");
+            callInstanceMethod(activity, "renderHubList");
+            callInstanceMethod(activity, "startDiscovery", ClassParameter.from(boolean.class,false));
+            assertSame(card, list.getChildAt(0));
+            assertFalse((boolean)getField(activity,"scanning"));
+        }
+    }
+
+    @Test public void hubPullRefreshOnlyOnCommittedVerticalDragAtTop() {
+        try (var controller = Robolectric.buildActivity(MainActivity.class)) {
+            MainActivity activity = controller.get();
+            setField(activity, "store", new DeviceStore(activity));
+            callInstanceMethod(activity, "initThemeColors");
+            callInstanceMethod(activity, "buildUi");
+            PullToRefreshLayout pull = getField(activity,"hubPull");
+            int[] runs = {0};
+            pull.setOnRefreshListener(() -> runs[0]++);
+            pull.measure(View.MeasureSpec.makeMeasureSpec(320, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(560, View.MeasureSpec.EXACTLY));
+            pull.layout(0,0,320,560);
+            drag(pull, 0, 80, MotionEvent.ACTION_UP);
+            drag(pull, 140, 25, MotionEvent.ACTION_UP);
+            drag(pull, 0, 220, MotionEvent.ACTION_MOVE);
+            View content = getField(pull, "contentView");
+            assertTrue(content.getTranslationY() > 0f);
+            assertEquals(0f, content.getElevation(), 0f);
+            MotionEvent cancel = MotionEvent.obtain(0, 110, MotionEvent.ACTION_CANCEL, 120, 480, 0);
+            pull.dispatchTouchEvent(cancel);
+            cancel.recycle();
+            assertEquals(0, runs[0]);
+            drag(pull, 0, 220, MotionEvent.ACTION_UP);
+            assertEquals(1, runs[0]);
+        }
+    }
+
+    private static void drag(View target, int dx, int dy, int end) {
+        for (int i = 0; i <= 6; i++) {
+            int action = i == 0 ? MotionEvent.ACTION_DOWN : i == 6 ? end : MotionEvent.ACTION_MOVE;
+            MotionEvent event = MotionEvent.obtain(0, i * 16, action,
+                    120 + dx * i / 6f, 260 + dy * i / 6f, 0);
+            target.dispatchTouchEvent(event);
+            event.recycle();
+        }
+    }
+
     private void checkOfflineEntry(boolean grid) {
         // Build the hub without onCreate's LAN discovery and update checks.
         try (var controller = Robolectric.buildActivity(MainActivity.class)) {
@@ -253,12 +470,15 @@ public class OfflineEntryUiTest {
             callInstanceMethod(activity, "buildUi");
             View root = getField(activity, "hubListContainer");
             assertNull(find(root, "远程启动"));
-            View button = find(root, grid ? saved.deviceAlias : "进入 ›");
+            assertNull(find(root, "进入 ›"));
+            assertNull(find(root, "›"));
+            View button = find(root, saved.deviceAlias);
             assertNotNull(button);
             while (!button.isClickable()) button = (View) button.getParent();
             assertTrue(button.performClick());
             assertFalse((boolean) getField(activity, "activeDeviceOnline"));
             OfflineBoxView local = getField(activity, "webView");
+            assertTrue(Shadows.shadowOf(local).getLastLoadedUrl().endsWith("/#status"));
             assertTrue(local.getSettings().getBlockNetworkLoads());
             assertFalse(local.getSettings().getAllowFileAccess());
             assertEquals(seen, store.findById(saved.deviceId).lastSeenUnix);

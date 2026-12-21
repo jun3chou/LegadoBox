@@ -544,7 +544,7 @@ public final class KindleShowcaseViews {
 
     public static final class MenuIconView extends View {
         public enum Kind {
-            RENAME, PALETTE, STAR, BOOK, LOCK, POWER, TRASH
+            SLIDERS, INFO, RENAME, PALETTE, STAR, BOOK, LOCK, POWER, TRASH
         }
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -585,6 +585,21 @@ public final class KindleShowcaseViews {
             path.reset();
 
             switch (kind) {
+                case SLIDERS:
+                    for (int row = 0; row < 2; row++) {
+                        float y = oy + (row == 0 ? 7f : 17f) * u;
+                        float x = ox + (row == 0 ? 15.5f : 8.5f) * u;
+                        float radius = 2.6f * u;
+                        canvas.drawLine(ox + 2f * u, y, x - radius, y, paint);
+                        canvas.drawCircle(x, y, radius, paint);
+                        canvas.drawLine(x + radius, y, ox + 22f * u, y, paint);
+                    }
+                    break;
+                case INFO:
+                    canvas.drawCircle(ox + 12f * u, oy + 12f * u, 9f * u, paint);
+                    canvas.drawLine(ox + 12f * u, oy + 11f * u, ox + 12f * u, oy + 16.5f * u, paint);
+                    canvas.drawPoint(ox + 12f * u, oy + 7.5f * u, paint);
+                    break;
                 case RENAME:
                     path.moveTo(ox + 12f * u, oy + 20f * u);
                     path.lineTo(ox + 21f * u, oy + 20f * u);
@@ -1306,47 +1321,44 @@ public final class KindleShowcaseViews {
 
     public static final class RemoteIconView extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final RectF bodyRect = new RectF();
-        private int strokeColor = Color.BLACK;
+        private final Path icon = new Path();
 
         public RemoteIconView(Context context) {
             super(context);
             paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
+
+            // Wireless signal, handset and two volume buttons on a 24-unit grid.
+            icon.moveTo(6.4f, 3.1f);
+            icon.quadTo(12f, -0.2f, 17.6f, 3.1f);
+            icon.moveTo(9f, 5.45f);
+            icon.quadTo(12f, 3.8f, 15f, 5.45f);
+            icon.addRoundRect(6.6f, 8f, 17.4f, 22.5f, 3.8f, 3.8f, Path.Direction.CW);
+            icon.moveTo(9.8f, 13.3f);
+            icon.lineTo(12f, 11.2f);
+            icon.lineTo(14.2f, 13.3f);
+            icon.moveTo(9.8f, 17.1f);
+            icon.lineTo(12f, 19.2f);
+            icon.lineTo(14.2f, 17.1f);
         }
 
         public void setIconColor(int color) {
-            this.strokeColor = color;
+            paint.setColor(color);
             invalidate();
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            if (w <= 4f || h <= 4f) return;
-            Context ctx = getContext();
-            paint.setStrokeWidth(dp(ctx, 1.85f));
-            paint.setColor(strokeColor);
-
-            float s = Math.min(w, h);
-            float ox = (w - s) * 0.5f;
-            float oy = (h - s) * 0.5f;
-            float u = s / 24f;
-
-            // Compact vertical remote pill outline
-            bodyRect.set(ox + 6.4f * u, oy + 2.8f * u, ox + 17.6f * u, oy + 21.2f * u);
-            canvas.drawRoundRect(bodyRect, 3.6f * u, 3.6f * u, paint);
-
-            // Up chevron (prev page)
-            canvas.drawLine(ox + 9.4f * u, oy + 9.4f * u, ox + 12f * u, oy + 6.8f * u, paint);
-            canvas.drawLine(ox + 14.6f * u, oy + 9.4f * u, ox + 12f * u, oy + 6.8f * u, paint);
-
-            // Down chevron (next page)
-            canvas.drawLine(ox + 9.4f * u, oy + 14.6f * u, ox + 12f * u, oy + 17.2f * u, paint);
-            canvas.drawLine(ox + 14.6f * u, oy + 14.6f * u, ox + 12f * u, oy + 17.2f * u, paint);
+            float size = Math.min(getWidth(), getHeight());
+            if (size <= 0f) return;
+            canvas.save();
+            canvas.translate((getWidth() - size) / 2f, (getHeight() - size) / 2f);
+            canvas.scale(size / 24f, size / 24f);
+            canvas.drawPath(icon, paint);
+            canvas.restore();
         }
     }
 }
