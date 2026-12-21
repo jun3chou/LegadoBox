@@ -17,6 +17,7 @@
       fontSize: 19,
       lineHeight: 1.85,
       marginH: 25,
+      marginV: 8,
       fontFamily: 'system-serif',
       pageMode: 'paged',
       volumeTurn: true,
@@ -89,16 +90,17 @@
   let selCheckTimer = null;
   let flashTimer = null;
   const defaultSettings = { ...state.settings };
-  const typeKeys = ['fontSize', 'marginH', 'fontWeight', 'fontFamily', 'lineHeight', 'firstLineIndent', 'paragraphSpacing'];
+  const typeKeys = ['fontSize', 'marginH', 'marginV', 'fontWeight', 'fontFamily', 'lineHeight', 'firstLineIndent', 'paragraphSpacing'];
   function typographyOf(source) {
     const values = {};
     for (const key of typeKeys) {
       const value = source[key];
       values[key] = typeof value === typeof defaultSettings[key] ? value : defaultSettings[key];
     }
+    values.marginV = Math.max(0, Math.min(40, Math.round(values.marginV)));
     return values;
   }
-  const presets = [[17, 1.6, 20], [19, 1.85, 25], [21, 2, 30]];
+  const presets = [[17, 1.6, 20, 4], [19, 1.85, 25, 8], [21, 2, 30, 12]];
   const footerPresets = { mini: [false, false, true], classic: [true, true, true], hidden: [false, false, false] };
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const animateTurns = () => state.settings.pageMode !== 'instant' && !reducedMotion.matches;
@@ -473,7 +475,7 @@
   function applySettingsToDom() {
     const s = state.settings;
     // Colors, feedback and button preferences do not change pagination.
-    const signature = [s.pageMode, s.fontSize, s.lineHeight, s.marginH, s.fontWeight, s.fontFamily,
+    const signature = [s.pageMode, s.fontSize, s.lineHeight, s.marginH, s.marginV, s.fontWeight, s.fontFamily,
       s.firstLineIndent, s.paragraphSpacing, s.bionicReading, s.chapterStyle, s.showTopStatus, s.showClock,
       s.showProgress, s.showLine].join('|');
     const relayout = layoutSignature !== signature;
@@ -492,6 +494,7 @@
     root.setProperty('--rb-font-size', s.fontSize + 'px');
     root.setProperty('--rb-line-height', String(s.lineHeight));
     root.setProperty('--rb-pad-x', s.marginH + 'px');
+    root.setProperty('--rb-pad-y', s.marginV + 'px');
 
     let ff = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans CJK SC", sans-serif';
     if (s.fontFamily === 'system-serif') {
@@ -532,8 +535,8 @@
 
     $('bionicSwitch').setAttribute('aria-checked', String(s.bionicReading));
     updateSegment('pageModeSeg', ['instant', 'paged', 'curl', 'scroll'].indexOf(mode));
-    updateSegment('presets', s.activeType >= 0 ? presets.length + s.activeType : presets.findIndex(([size, lh, mg]) =>
-      s.fontSize === size && s.lineHeight === lh && s.marginH === mg));
+    updateSegment('presets', s.activeType >= 0 ? presets.length + s.activeType : presets.findIndex(([size, lh, mg, mgV]) =>
+      s.fontSize === size && s.lineHeight === lh && s.marginH === mg && s.marginV === mgV));
     updateSegment('footerPreset', s.showLine ? -1 : Object.values(footerPresets).findIndex(
       ([top, clock, progress]) => top === showTop && clock === showClock && progress === showProgress));
     updateSegment('chapterStyle', ['landscape', 'center', 'plain'].indexOf(s.chapterStyle));
@@ -578,6 +581,7 @@
     setSliderVisual('weightTrack', 'weightFill', 'weightThumb', (s.fontWeight - 300) / 400, s.fontWeight);
     setSliderVisual('fontTrack', 'fontFill', 'fontThumb', (s.fontSize - 13) / (30 - 13), s.fontSize);
     setSliderVisual('mgTrack', 'mgFill', 'mgThumb', (s.marginH - 12) / (44 - 12), s.marginH);
+    setSliderVisual('mgVTrack', 'mgVFill', 'mgVThumb', s.marginV / 40, s.marginV);
     setSliderVisual('lhTrack', 'lhFill', 'lhThumb', (s.lineHeight - 1.4) / (2.4 - 1.4), s.lineHeight);
 
     const isPageMode = state.progSliderMode === 'page' && s.pageMode !== 'scroll';
@@ -3520,6 +3524,7 @@
   }
   bindTypeSlider('font', 'fontSize', 13, 30, 1);
   bindTypeSlider('mg', 'marginH', 12, 44, 1);
+  bindTypeSlider('mgV', 'marginV', 0, 40, 1);
   bindTypeSlider('lh', 'lineHeight', 1.4, 2.4, 0.05);
 
   bindTypeSlider('weight', 'fontWeight', 300, 700, 50);
@@ -3531,7 +3536,7 @@
       const oldFont = s.fontFamily;
       if (index < presets.length) {
         s.activeType = -1;
-        [s.fontSize, s.lineHeight, s.marginH] = presets[index];
+        [s.fontSize, s.lineHeight, s.marginH, s.marginV] = presets[index];
       } else {
         s.activeType = index - presets.length;
         const saved = s.customTypes[s.activeType];
@@ -4680,14 +4685,26 @@
     if (window.onBoxReaderFlush) window.onBoxReaderFlush();
   });
 
-  window.addEventListener('resize', () => {
-    const anchor = initialRestoreAnchor || computeCurrentPosition();
+  function relayoutViewport(anchor) {
     layoutPages();
     if (anchor && (anchor.offset > 0 || anchor.context)) {
       jumpToProgress(anchor);
     }
     syncSlidersToState();
-  });
+  }
+
+  window.addEventListener('resize', () => relayoutViewport(initialRestoreAnchor || computeCurrentPosition()));
+  window.onBoxReaderInsets = (top, bottom) => {
+    const root = document.documentElement.style;
+    const topPx = typeof top === 'number' ? top + 'px' : '';
+    const bottomPx = typeof bottom === 'number' ? bottom + 'px' : '';
+    if (root.getPropertyValue('--rb-safe-top') === topPx && root.getPropertyValue('--rb-safe-bottom') === bottomPx) return;
+    // Insets may arrive after the first layout without a WebView resize.
+    const anchor = state.textMap.length ? initialRestoreAnchor || computeCurrentPosition() : null;
+    root.setProperty('--rb-safe-top', topPx);
+    root.setProperty('--rb-safe-bottom', bottomPx);
+    if (anchor) relayoutViewport(anchor);
+  };
 
   // Bootstrap
   updateClock();
@@ -4730,12 +4747,7 @@
       if (init.deviceStatus) {
         updateDeviceStatus(init.deviceStatus);
       }
-      if (typeof init.safeTopDp === 'number') {
-        document.documentElement.style.setProperty('--rb-safe-top', init.safeTopDp + 'px');
-      }
-      if (typeof init.safeBottomDp === 'number') {
-        document.documentElement.style.setProperty('--rb-safe-bottom', init.safeBottomDp + 'px');
-      }
+      window.onBoxReaderInsets(init.safeTopDp, init.safeBottomDp);
       state.settings = { ...state.settings, ...(init.settings || {}) };
       const s = state.settings;
       s.customTypes = [0, 1].map(i => s.customTypes?.[i] || null);

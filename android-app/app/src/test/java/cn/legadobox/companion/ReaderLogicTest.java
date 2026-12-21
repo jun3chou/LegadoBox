@@ -813,6 +813,19 @@ public class ReaderLogicTest {
     }
 
     @Test
+    public void verticalMarginDefaultsAndBoundsSurviveRestart() throws Exception {
+        JSONObject old = new JSONObject().put("marginH", 31);
+        assertEquals(8, ReaderSettings.defaults().marginV);
+        assertEquals(8, ReaderSettings.fromJson(old).marginV);
+        ReaderSettings changed = ReaderSettings.fromJson(old.put("marginV", 19));
+        ReaderSettings reopened = ReaderSettings.fromJson(changed.toJson());
+        assertEquals(19, reopened.marginV);
+        assertEquals(31, reopened.marginH);
+        assertEquals(0, ReaderSettings.fromJson(old.put("marginV", -1)).marginV);
+        assertEquals(40, ReaderSettings.fromJson(old.put("marginV", 100)).marginV);
+    }
+
+    @Test
     public void customTypographyAndParagraphSpacingSurviveRestart() throws Exception {
         ReaderSettings legacy = ReaderSettings.fromJson(new JSONObject());
         assertTrue(legacy.paragraphSpacing);

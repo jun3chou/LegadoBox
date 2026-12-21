@@ -27,6 +27,7 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.ActionMode;
+import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -184,6 +185,10 @@ public final class ReaderActivity extends Activity {
                 } else {
                     insetTopPx = insets.getSystemWindowInsetTop();
                     insetBottomPx = insets.getSystemWindowInsetBottom();
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        DisplayCutout cutout = insets.getDisplayCutout();
+                        if (cutout != null) insetTopPx = Math.max(insetTopPx, cutout.getSafeInsetTop());
+                    }
                 }
                 pushSafeAreaInsetsToWeb();
                 return insets;
@@ -500,8 +505,7 @@ public final class ReaderActivity extends Activity {
             final int topDp = toDp(insetTopPx);
             final int botDp = toDp(insetBottomPx);
             webView.evaluateJavascript(
-                    "document.documentElement.style.setProperty('--rb-safe-top','" + topDp + "px');"
-                            + "document.documentElement.style.setProperty('--rb-safe-bottom','" + botDp + "px');",
+                    "window.onBoxReaderInsets && window.onBoxReaderInsets(" + topDp + "," + botDp + ");",
                     null
             );
         }

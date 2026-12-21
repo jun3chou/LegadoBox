@@ -240,6 +240,7 @@ public final class ReaderModels {
         public final int fontSize;
         public final double lineHeight;
         public final int marginH;
+        public final int marginV;
         public final String fontFamily;
         public final String pageMode;
         public final boolean volumeTurn;
@@ -316,6 +317,7 @@ public final class ReaderModels {
             this.fontSize = Math.max(12, Math.min(32, fontSize));
             this.lineHeight = Math.max(1.2, Math.min(2.6, lineHeight));
             this.marginH = Math.max(10, Math.min(44, marginH));
+            this.marginV = display == null ? 8 : Math.max(0, Math.min(40, display.optInt("marginV", 8)));
             this.fontFamily = fontFamily != null && !fontFamily.isEmpty() ? fontFamily : "system-sans";
             this.pageMode = ("scroll".equals(pageMode) || "curl".equals(pageMode) || "instant".equals(pageMode)) ? pageMode : "paged";
             this.volumeTurn = volumeTurn;
@@ -348,6 +350,7 @@ public final class ReaderModels {
             o.put("fontSize", fontSize);
             o.put("lineHeight", lineHeight);
             o.put("marginH", marginH);
+            o.put("marginV", marginV);
             o.put("fontFamily", fontFamily);
             o.put("pageMode", pageMode);
             o.put("volumeTurn", volumeTurn);
