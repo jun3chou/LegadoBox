@@ -913,7 +913,7 @@ function manager() {
     opt(
       'webdav',
       'dav',
-      'WebDAV 原书',
+      'WebDAV 书库',
       refreshing && profiles.length ? '更新中…' : profiles.length ? profiles.length + ' 个书库' : '未配置',
     ) +
     opt('batch', 'checkBox', '批量缓存', '选择书籍') +
@@ -1231,23 +1231,38 @@ function legend() {
     'legend',
   )
 }
+function davHeading(title, action = 'close', label = '完成') {
+  return '<div class="davHeading"><h2>' + title + '</h2>' + btn(action, '', label, 'davDone') + '</div>'
+}
 function davMenu() {
   if (devices.length === 1) return davFor(0)
   sheet(
-    '<h2>WebDAV 原书</h2>' +
-      (devices.length
-        ? '<p>选择要关联书库的设备。多台 Kindle 可共用一个书库。</p>'
-        : '<p>请先在设备页绑定 Kindle。</p>') +
-      devices
-        .map((d, i) =>
-          opt('davFor:' + i, 'device', esc(d.label), d.profile ? '已配置' : d.live ? '在线' : '离线'),
-        )
-        .join('') +
-      btn('close', '', '完成', 'primary'),
+    davHeading('WebDAV 书库') +
+      (devices.length ? '<p>选择 Kindle</p>' : '<p>请先在设备页绑定 Kindle。</p>') +
+      devices.map((d, i) => {
+        const linked = profiles.find((p) => p.id === d.profile)
+        const status = linked ? (linked.dual ? '阅读同步已开启' : '仅原书') : '未关联'
+        return opt('davFor:' + i, 'device', esc(d.label), status)
+      }).join(''),
     'dav',
   )
 }
-function davFor(i) {
+function davSummary(device, profile) {
+  // A malformed saved address must not lock the user out of editing it.
+  let host = '请检查服务地址'
+  try {
+    host = new URL(profile.url).host || host
+  } catch {}
+  return (
+    '<div class="davSummary">' +
+      '<div class="row">' + icon('dav') +
+      '<div class="flex"><strong>' + esc(device.label) + '</strong><small>' + esc(host) + '</small></div>' +
+      btn('editDav', 'pen', '编辑', 'davEdit', '编辑配置') + '</div>' +
+      '<div class="row davStatus">阅读同步<span class="' + (profile.dual ? 'enabled' : '') + '">' +
+      (profile.dual ? icon('done') + '已开启' : '未开启') + '</span></div></div>'
+  )
+}
+function davFor(i, expanded = false) {
   const d = devices[i]
   if (!d) {
     close()
@@ -1255,67 +1270,46 @@ function davFor(i) {
   }
   davDevice = d.device
   const linked = profiles.find((p) => p.id === d.profile)
+  const choices =
+    '<button class="opt" data-act="import" ' + (!d.live ? 'disabled' : '') + '>' +
+    icon('device') + '<span>从 Kindle 导入</span><small>' +
+    (d.live ? '需补填授权码' : '设备离线') + '</small>' + icon('right') + '</button>' +
+    opt('manual', 'pen', '手动配置') +
+    profiles
+      .map((p, j) =>
+        p === linked
+          ? ''
+          : opt('reuse:' + j, 'dav', p.dual ? '复用书库及阅读同步' : '使用已有书库', esc(p.user), '', esc(p.url + ' · ' + p.dir)),
+      )
+      .join('')
   sheet(
-    '<h2>WebDAV 原书</h2><p>' +
-      esc(d.label) +
-      ' · ' +
-      (linked ? '已关联 ' + esc(linked.url) : '仅在 Kindle 离线时按需下载') +
-      '</p>' +
+    (devices.length > 1 ? davHeading('WebDAV 书库', 'webdav', '返回') : davHeading('WebDAV 书库')) +
       (linked
-        ? opt('editDav', 'slider', '修改配置', linked.dual ? '阅读同步已开启' : esc(linked.user)) +
-          opt('unlink', 'trash', '解除关联', '', 'danger')
-        : '') +
-      '<button class="opt" data-act="import" ' +
-      (!d.live ? 'disabled' : '') +
-      '>' +
-      icon('device') +
-      '<span>从 Kindle 导入</span><small>' +
-      (d.live ? '只需补填授权码' : '设备离线') +
-      '</small>' +
-      icon('right') +
-      '</button>' +
-      opt('manual', 'pen', '手动配置') +
-      profiles
-        .map((p, j) =>
-          p !== linked
-            ? opt('reuse:' + j, 'dav', p.dual ? '复用书库及阅读同步' : '使用已有书库', esc(p.user), '', esc(p.url + ' · ' + p.dir))
-            : '',
-        )
-        .join('') +
-      '<p class="error" role="alert"></p>' +
-      btn(
-        devices.length > 1 ? 'webdav' : 'close',
-        '',
-        devices.length > 1 ? '返回设备列表' : '完成',
-        'primary',
-      ),
+        ? davSummary(d, linked) +
+          '<details class="davMore"' + (expanded ? ' open' : '') +
+          '><summary>更多操作' + icon('down') + '</summary>' + choices +
+          btn('unlink', '', '解除关联', 'davUnlink') + '</details>'
+        : '<p>' + esc(d.label) + '</p>' + choices) +
+      '<p class="error" role="alert"></p>',
     'davFor',
   )
 }
 function davForm(cfg = {}) {
-  const field = (k, name, value, type = 'text') =>
-    '<label>' +
-    name +
-    '<input name="' +
-    k +
-    '" type="' +
-    type +
-    '" value="' +
-    esc(value) +
+  const field = (k, name, value, placeholder = '', type = 'text') =>
+    '<label>' + name + '<input name="' + k + '" type="' + type +
+    '" value="' + esc(value) + '" placeholder="' + placeholder +
     '" autocomplete="off" autocapitalize="off" spellcheck="false"></label>'
   sheet(
-    '<h2>连接 WebDAV</h2><p>' +
-      esc(devices.find((d) => d.device === davDevice)?.label) +
-      '</p>' +
-      field('url', 'HTTPS 地址', cfg.url, 'url') +
+    davHeading(cfg.id ? '编辑 WebDAV' : '连接 WebDAV', 'returnDav', '返回') +
+      '<p>' + esc(devices.find((d) => d.device === davDevice)?.label) + '</p>' +
+      '<div class="davFields">' +
+      field('url', '服务地址', cfg.url, 'https://', 'url') +
       field('dir', '原书目录', cfg.dir ?? 'legado/books') +
-      field('user', '账号', cfg.user) +
-      field('password', '密码或应用授权码', '', 'password') +
-      '<label><input type="checkbox" name="dual" style="width:auto;height:auto" ' +
-      (cfg.dual ? 'checked' : '') + '> 同步进度、时长、划线和笔记</label>' +
-      '<p class="error" role="alert"></p>' +
-      btn('verify', '', '验证并保存', 'primary') +
-      btn('returnDav', '', '返回', 'minor'),
+      field('user', '账号', cfg.user, 'WebDAV 账号') +
+      field('password', '密码', '', cfg.id ? '重新输入密码或授权码' : '密码或应用授权码', 'password') +
+      '</div><label class="davSync"><span>阅读同步<small>进度、时长、划线和笔记</small></span>' +
+      '<input type="checkbox" role="switch" name="dual" ' + (cfg.dual ? 'checked' : '') + '></label>' +
+      '<p class="error" role="alert"></p>' + btn('verify', '', '验证并保存', 'primary'),
     'davForm',
   )
 }
@@ -1327,7 +1321,7 @@ function davRequest(op, args = {}) {
     trigger.textContent = op === 'import' ? '读取配置中…' : '正在验证…'
     trigger.disabled = true
   }
-  panel.querySelectorAll('.content .opt').forEach((n) => (n.disabled = true))
+  panel.querySelectorAll('.content .opt, .content .davEdit, .content .davUnlink').forEach((n) => (n.disabled = true))
   send(op, { device: davDevice, ticket: ++ticket, ...args })
 }
 function result(r) {
@@ -1359,10 +1353,12 @@ function result(r) {
     root.classList.remove('refreshing')
     if (ticket === r.ticket) {
       if (r.error) {
-        if (screen === 'davFor') davFor(devices.findIndex((d) => d.device === davDevice))
+        if (screen === 'davFor') davFor(devices.findIndex((d) => d.device === davDevice), true)
         const msg = q('.content .error')
         if (msg) msg.textContent = r.error
-        const button = q('[data-act="verify"]')
+        const remove = q('.content [data-act="remove"]')
+        if (remove) remove.disabled = false
+        const button = q('.content [data-act="verify"]')
         if (button) {
           button.textContent = '验证并保存'
           button.disabled = false
@@ -1450,7 +1446,8 @@ function back() {
     return
   }
   if (!panel.inert) {
-    if (screen === 'davForm') act('returnDav')
+    if (screen === 'davForm' || screen === 'unlink') act('returnDav')
+    else if (screen === 'davFor' && q('.content .davMore[open]')) q('.content .davMore').open = false
     else if (screen === 'davFor' && devices.length > 1) davMenu()
     else close()
   } else if (choosing) act('endPick')
@@ -1590,9 +1587,9 @@ function act(action, trigger) {
       const form = Object.fromEntries(
         [...panel.querySelectorAll('.content input')].map((i) => [i.name, i.value]),
       )
-      form.dual = panel.querySelector('input[name="dual"]').checked
+      form.dual = panel.querySelector('.content input[name="dual"]').checked
       if (!/^https:\/\//i.test(form.url.trim())) {
-        q('.error').textContent = '请填写 HTTPS 地址'
+        q('.content .error').textContent = '请填写 HTTPS 地址'
         return
       }
       davRequest('configure', form)
