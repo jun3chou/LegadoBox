@@ -79,6 +79,12 @@
             android:screenOrientation="portrait"
             android:theme="@style/Theme.LegadoBox" />
 
+        <activity
+            android:name=".reader.ReaderActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@style/Theme.LegadoBox" />
+
         <service
             android:name=".remote.RemoteVolumeService"
             android:exported="false"

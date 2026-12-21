@@ -205,6 +205,23 @@ public final class DeviceStore {
         }
     }
 
+    /** Update only the bound device's reading time. A sync is not a new pairing or a user visit. */
+    public synchronized long addConfirmedToday(String deviceId, String day, long seconds) {
+        java.text.SimpleDateFormat date = new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US);
+        long now = System.currentTimeMillis();
+        if (seconds <= 0 || !date.format(new java.util.Date(now)).equals(day)) return -1;
+        List<BoundDevice> all = list();
+        for (BoundDevice item : all) {
+            if (!item.deviceId.equals(deviceId)) continue;
+            boolean sameDay = date.format(new java.util.Date(item.lastSeenUnix * 1000L)).equals(day);
+            item.todaySec = (sameDay ? item.todaySec : 0) + seconds;
+            item.lastSeenUnix = now / 1000L;
+            saveList(all);
+            return item.todaySec;
+        }
+        return -1;
+    }
+
     public synchronized void upsertDiscovered(DiscoveredDevice d, boolean markUsed) {
         if (d == null || d.deviceId == null || d.deviceId.trim().isEmpty()) return;
         List<BoundDevice> all = list();

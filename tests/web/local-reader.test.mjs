@@ -1,0 +1,930 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { chromium } from 'playwright';
+
+let browser;
+before(async () => { browser = await chromium.launch(); });
+after(async () => { await browser.close(); });
+
+async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false) {
+  const page = await browser.newPage({
+    viewport: { width, height }, deviceScaleFactor: 2.75, isMobile: true, hasTouch: true,
+  });
+  page.setDefaultTimeout(3000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.addInitScript(({ mode, dark, titles, dual }) => {
+    window.writes = [];
+    window.queries = [];
+    const progress = { chapter: 'local://book/2', chapterIndex: 2, offset: 0, finished: false };
+    const chapters = Array.from({ length: titles?.length || 3 }, (_, index) => ({
+      index, title: titles?.[index] || '章节' + index, length: 24000
+    }));
+    if (titles) {
+      progress.chapterIndex = 6;
+      progress.chapter = 'local://book/6';
+    }
+    const annotations = [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
+    window.BoxReader = {
+      getInitData: () => JSON.stringify({
+        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations,
+        phoneReadingSec: 65000, bookReadingSec: 900000, safeBottomDp: 12,
+        settings: JSON.parse(sessionStorage.getItem('readerTestSettings')) || { pageMode: mode, theme: dark ? 'dark' : 'light' },
+      }),
+      loadChapter: index => JSON.stringify({
+        ok: true, index, title: chapters[index].title,
+        html: '<p>清晨的街道很安静。</p>' + Array.from({length: 150}, (_, i) =>
+          '<p>第' + i + '段，石板路上飘着桂花的香气。小巷里偶尔传来清脆的车铃声。</p>').join(''),
+      }),
+      saveProgress: (chapter, index, offset, context, finished) => writes.push({index, offset, context, finished}),
+      savePosition: (chapter, index, offset, context, finished, localOnly) => {
+        writes.push({index, offset, context, finished, localOnly});
+        return true;
+      },
+      closeReaderWithOptions: skip => { window.closedWithSkip = skip; },
+      searchBook: query => queries.push(query),
+      saveAnnotation: () => 'null',
+    };
+  }, {mode, dark: width > height, titles, dual});
+  await page.goto(new URL('../../android-app/app/src/main/assets/reader/reader.html', import.meta.url).href);
+  await page.waitForSelector('#content p');
+  return page;
+}
+
+test('滚动到末章开头仍在读，到底才完成，末章按钮不会重置进度', async t => {
+  const p = await reader(t, 'scroll');
+  await p.waitForTimeout(250);
+  await p.evaluate(() => { document.querySelector('#viewport').scrollTop = 160; });
+  await p.waitForFunction(() => writes.length > 0);
+  assert.equal(await p.evaluate(() => writes.at(-1).finished), false);
+  await p.evaluate(() => { const v = document.querySelector('#viewport'); v.scrollTop = v.scrollHeight; });
+  await p.waitForFunction(() => writes.at(-1).finished);
+  assert.equal(await p.isDisabled('#nextChapBtn'), true);
+  await p.locator('#prevChapBtn').tap();
+  assert.equal(await p.textContent('#chapHead'), '章节1');
+  assert.equal(await p.getAttribute('#bottomHud', 'aria-hidden'), 'true');
+});
+
+test('回到已同步位置后立即退出会写回原位置', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTocBtn').tap();
+  await p.locator('.rb-toc-row').first().tap();
+  await p.waitForFunction(() => writes.at(-1)?.index === 0);
+  assert.equal(await p.evaluate(() => writes.at(-1).localOnly), true);
+  await p.evaluate(() => onBoxReaderBack());
+  await p.locator('#backJumpRestoreBtn').tap();
+  await p.waitForFunction(() => writes.at(-1)?.index === 2);
+  await p.evaluate(() => { onBoxReaderBack(); onBoxReaderFlush(); });
+  assert.deepEqual(await p.evaluate(() => [writes.at(-1).index, writes.at(-1).offset, closedWithSkip]), [2, 0, false]);
+});
+
+test('慢同步不会打断翻页，点目录当前章保持页码，音量键不会穿透目录', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => {
+    onBoxReaderVolumeKey('next');
+    onBoxReaderSyncResult({ok: true, silent: true, progress: {chapterIndex: 0, offset: 0}});
+  });
+  await p.waitForFunction(() => writes.at(-1)?.offset > 0);
+  const label = await p.textContent('#statusProg');
+  assert.equal(await p.textContent('#chapHead'), '章节2');
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTocBtn').tap();
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.locator('.rb-toc-row.is-cur').tap();
+  assert.equal(await p.textContent('#statusProg'), label);
+});
+
+test('笔记内搜索只筛选摘录与想法，保存失败保留草稿', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTocBtn').tap();
+  await p.locator('#tabAnnBtn').tap();
+  await p.fill('#drawerSearchInput', '不存在');
+  assert.equal(await p.locator('.rb-ann-row').count(), 0);
+  await p.fill('#drawerSearchInput', '记忆');
+  await p.locator('.rb-ann-row').tap();
+  assert.deepEqual(await p.evaluate(() => queries), []);
+  await p.locator('mark.rb-hl').first().tap();
+  await p.fill('#noteTextarea', '未保存的草稿');
+  await p.locator('#noteSaveBtn').tap();
+  assert.equal(await p.getAttribute('#noteModal', 'aria-hidden'), 'false');
+  assert.equal(await p.inputValue('#noteTextarea'), '未保存的草稿');
+});
+
+for (const [width, height] of [[320,568], [740,360]]) {
+  test('工具栏、设置与进度边界 ' + width + '×' + height, async t => {
+    const p = await reader(t, 'paged', width, height);
+    await p.touchscreen.tap(width / 2, height / 2);
+    await p.locator('#dockProgressBtn').tap();
+    assert.equal(await p.textContent('#progressPosition'), '3 / 3 章');
+    assert.equal(await p.isDisabled('#hudNextBtn'), true);
+    await p.locator('#progModeBtn').tap();
+    assert.match(await p.textContent('#progressPosition'), /^1 \/ \d+ 页$/);
+    assert.equal(await p.isDisabled('#hudPrevBtn'), true);
+    await p.locator('#dockTypographyBtn').tap();
+    assert.equal(await p.getAttribute('#topBar','aria-hidden'), 'true');
+    await p.locator('#dockTypographyBtn').tap();
+    await p.locator('#openMoreSheetBtn').tap();
+    await p.locator('[data-mode="scroll"]').tap();
+    assert.equal(await p.isVisible('#tapLeftNextSwitch'), false);
+    await p.evaluate(() => onBoxReaderBack());
+    await p.locator('#dockProgressBtn').tap();
+    assert.equal(await p.isVisible('#progModeBtn'), false);
+    assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  });
+}
+
+test('确认覆盖与仅保留本地会保存不同的同步选择', async t => {
+  for (const skip of [true, false]) {
+    const p = await reader(t);
+    await p.touchscreen.tap(190, 380);
+    await p.locator('#dockTocBtn').tap();
+    await p.locator('.rb-toc-row').first().tap();
+    await p.evaluate(() => onBoxReaderBack());
+    await p.locator(skip ? '#backJumpLocalOnlyBtn' : '#backJumpOverwriteBtn').tap();
+    await p.evaluate(() => onBoxReaderFlush());
+    assert.deepEqual(await p.evaluate(() => [writes.at(-1).index, writes.at(-1).localOnly, closedWithSkip]), [0, skip, skip]);
+  }
+});
+
+test('长章节切换滚动和分页保留阅读段落，进度条首尾可达', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockProgressBtn').tap();
+  await p.locator('#progModeBtn').tap();
+  const track = p.locator('#chapTrack');
+  const rect = await track.boundingBox();
+  await track.tap({position: {x: rect.width - 2, y: rect.height / 2}});
+  await p.waitForFunction(() => writes.at(-1)?.finished);
+  const before = await p.evaluate(() => writes.at(-1));
+  assert.ok(before.offset > 9000);
+  await p.locator('#dockTypographyBtn').tap();
+  await p.locator('#dockTypographyBtn').tap();
+  await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('[data-mode="scroll"]').tap();
+  assert.ok(await p.evaluate(() => document.querySelector('#viewport').scrollTop > 3000));
+  await p.locator('[data-mode="paged"]').tap();
+  await p.evaluate(() => onBoxReaderBack());
+  await p.locator('#dockProgressBtn').tap();
+  assert.equal(await p.isDisabled('#hudNextBtn'), true);
+  await track.tap({position: {x: 2, y: rect.height / 2}});
+  await p.waitForFunction(() => writes.at(-1)?.offset === 0);
+  assert.equal(await p.isDisabled('#hudPrevBtn'), true);
+});
+
+test('排版预设、独立微调和重置不会更改主题', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => { BoxReader.saveSettings = raw => { window.saved = JSON.parse(raw); }; });
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTypographyBtn').tap();
+  await p.locator('[data-preset="2"]').tap();
+  assert.deepEqual(await p.evaluate(() => [saved.fontSize, saved.lineHeight, saved.marginH]), [21, 2, 30]);
+  await p.locator('#lhIncBtn').tap();
+  assert.equal(await p.textContent('#lhPct'), '2.05');
+  const bar = p.locator('#mgTrack');
+  const rect = await bar.boundingBox();
+  await bar.tap({position: {x: rect.width - 2, y: 22}});
+  assert.equal(await p.evaluate(() => saved.marginH), 44);
+  assert.equal(await p.locator('#presets .is-active').count(), 0);
+  await p.locator('#resetType').tap();
+  assert.deepEqual(await p.evaluate(() => [saved.theme, saved.fontSize, saved.lineHeight, saved.marginH]), ['light',19,1.85,25]);
+});
+
+test('夜间切换和触感设置不会改变滚动位置，系统返回逐层退出', async t => {
+  const p = await reader(t, 'scroll');
+  await p.evaluate(() => { document.querySelector('#viewport').scrollTop = 1362; });
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockAppearanceBtn').tap();
+  assert.equal(await p.locator('#themeSwatches button').count(), 6);
+  for (const name of ['gray','dusk']) await p.locator('[data-theme-val="'+name+'"]').tap();
+  assert.equal(await p.textContent('#toggleNight span'), '日间');
+  await p.locator('#toggleNight').tap();
+  assert.equal(await p.getAttribute('html','data-theme'), 'gray');
+  await p.locator('#dockAppearanceBtn').tap();
+  await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('#openMotion').tap();
+  assert.equal(await p.isVisible('#turnSpeed'), false);
+  await p.locator('#hapticSwitch').tap({position: {x: 20, y: 20}});
+  assert.equal(await p.getAttribute('#hapticSwitch','aria-checked'), 'false');
+  await p.evaluate(() => onBoxReaderBack());
+  assert.equal(await p.getAttribute('#motionSheet','aria-hidden'), 'true');
+  assert.equal(await p.getAttribute('#moreSheet','aria-hidden'), 'false');
+  await p.evaluate(() => onBoxReaderBack());
+  assert.equal(await p.evaluate(() => document.querySelector('#viewport').scrollTop), 1362);
+});
+
+test('阅读设置、章首、无动画翻页和本地章节书签', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#bookmarkBtn').tap();
+  await p.reload();
+  await p.waitForSelector('#content p');
+  await p.touchscreen.tap(190, 380);
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'), 'true');
+  await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('[data-mode="instant"]').tap();
+  await p.locator('#chapterStyle [data-choice="plain"]').tap();
+  assert.equal(await p.isVisible('.rb-land'), false);
+  await p.locator('#footerPreset [data-choice="hidden"]').tap();
+  await p.locator('#showLineSwitch').tap();
+  await p.evaluate(() => onBoxReaderBack());
+  await p.locator('#dockTocBtn').tap();
+  assert.equal(await p.locator('.rb-toc-row.is-bookmarked.is-cur').count(), 1);
+  await p.locator('.rb-toc-row.is-cur').tap();
+  await p.touchscreen.tap(350, 385);
+  assert.equal(await p.evaluate(() => document.querySelector('#stage').style.transition), 'none');
+  assert.equal(await p.isVisible('#readingLine'), true);
+  assert.equal(await p.isVisible('#statusClock'), false);
+});
+
+test('目录第七项的第三章只显示一次，打开菜单不改变山水和标题位置', async t => {
+  const titles = Array(17).fill('序');
+  titles[6] = '第三章';
+  titles[7] = '第四章　小城的春天';
+  const p = await reader(t, 'paged', 393, 883, titles);
+  assert.equal(await p.isVisible('#chapNumber'), false);
+  assert.equal(await p.textContent('#chapHead'), '第三章');
+  assert.match(await p.textContent('#statusProg'), /目录 7\/17/);
+  const bounds = () => p.evaluate(() => ['.rb-land','#chapHead','#content p','.rb-land circle'].map(s => {
+    const {x,y,width,height} = document.querySelector(s).getBoundingClientRect();
+    return [x,y,width,height];
+  }));
+  const before = await bounds();
+  const [, , sunWidth, sunHeight] = before[3];
+  assert.ok(sunWidth > 0 && Math.abs(sunWidth - sunHeight) < 0.1);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTypographyBtn').waitFor();
+  assert.deepEqual(await bounds(), before);
+  await p.locator('#dockTypographyBtn').tap();
+  assert.deepEqual(await bounds(), before);
+  await p.locator('#dockTypographyBtn').tap();
+  await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('#moreSheet .rb-sheet').waitFor();
+  assert.deepEqual(await bounds(), before);
+  await p.evaluate(() => onBoxReaderBack());
+  await p.locator('#dockTocBtn').tap();
+  await p.locator('.rb-toc-row').nth(7).tap();
+  assert.equal(await p.textContent('#chapNumber'), '第四章');
+  assert.equal(await p.textContent('#chapHead'), '小城的春天');
+});
+
+async function dragPanel(page, selector, dy, end = 'touchEnd') {
+  const el = page.locator(selector);
+  const cdp = await page.context().newCDPSession(page);
+  const box = await el.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', {type, touchPoints});
+  try {
+    await send('touchStart', [{x,y}]);
+    for (let i = 1; i <= 5; i++) await send('touchMove', [{x,y:y + dy * i / 5}]);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const moved = (await el.boundingBox()).y - box.y;
+    await send(end, []);
+    return moved;
+  } finally {
+    await cdp.detach();
+  }
+}
+
+test('设置半屏预览，列表可滚动，拖动跟手并从松手处继续下移', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#openMoreSheetBtn').tap();
+  const card = p.locator('#moreSheet .rb-sheet');
+  const head = '#readingOptions .rb-sheet-head';
+  const settle = () => card.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  await settle();
+  const box = await card.boundingBox();
+  assert.ok(box.height <= 851 * .53);
+  const status = await p.locator('#statusStrip').boundingBox();
+  assert.ok(status.y + status.height <= box.y + 1);
+  assert.ok(await dragPanel(p, head, 38) > 30);
+  await settle();
+  assert.equal((await card.boundingBox()).y, box.y);
+  await dragPanel(p, head, 110, 'touchCancel');
+  await settle();
+  assert.equal(await p.getAttribute('#moreSheet','aria-hidden'), 'false');
+  const list = p.locator('#readingOptions .rb-options');
+  await list.evaluate(el => { el.scrollTop = 185; });
+  await dragPanel(p, '#readingOptions .rb-options', 94);
+  assert.equal(await p.getAttribute('#moreSheet','aria-hidden'), 'false');
+  assert.ok(await list.evaluate(el => el.scrollTop < 185));
+  assert.ok(await dragPanel(p, head, 128) > 110);
+  assert.equal(await p.getAttribute('#moreSheet','aria-hidden'), 'true');
+  assert.ok((await card.boundingBox()).y >= box.y + 110);
+  await settle();
+  assert.ok((await card.boundingBox()).y >= 851);
+});
+
+test('排版开关只反馈在开关上，面板下拉关闭期间保留内容高度', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#dockTypographyBtn').tap();
+  const button = p.locator('#indentToggleBtn');
+  await button.scrollIntoViewIfNeeded();
+  const b = await button.boundingBox();
+  const initial = await button.evaluate(el => getComputedStyle(el).backgroundColor);
+  await p.mouse.move(b.x + b.width - 20, b.y + b.height/2);
+  await p.mouse.down();
+  assert.equal(await button.evaluate(el => getComputedStyle(el).backgroundColor), initial);
+  await p.mouse.up();
+  assert.equal(await button.getAttribute('aria-checked'), 'false');
+  const hud = p.locator('#bottomHud');
+  const height = (await hud.boundingBox()).height;
+  assert.ok(await dragPanel(p, '#panelTypography .rb-panel-title', 102) > 88);
+  assert.equal(await hud.getAttribute('aria-hidden'), 'true');
+  assert.equal((await hud.boundingBox()).height, height);
+});
+
+test('底栏保持固定，切换时原面板淡出、新内容淡入，快速切换只保留最终选择', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => { window.barCalls = 0; BoxReader.setHudVisible = () => window.barCalls++; });
+  await p.touchscreen.tap(190, 380);
+  const dock = p.locator('.rb-dock-bar');
+  await p.locator('#bottomHud').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const y = (await dock.boundingBox()).y;
+  await p.locator('#dockProgressBtn').tap();
+  await p.waitForFunction(() => !document.querySelector('.rb-hud-body').getAnimations().length);
+  const transition = await p.evaluate(() => {
+    const host = document.querySelector('.rb-hud-body');
+    const old = host.querySelector(':scope > .is-active');
+    const from = host.clientHeight;
+    document.querySelector('#dockTypographyBtn').click();
+    const active = host.querySelector(':scope > .is-active');
+    const animations = host.getAnimations({subtree: true}).filter(a => a instanceof Animation && !a.transitionProperty);
+    for (const a of animations) { a.pause(); a.currentTime = 45; }
+    const mid = host.clientHeight;
+    const opacity = +getComputedStyle(old).opacity;
+    for (const a of animations) a.currentTime = 128;
+    const incoming = +getComputedStyle(active).opacity;
+    const to = active.offsetHeight;
+    for (const a of animations) a.finish();
+    return {from, mid, to, opacity, incoming, dock: document.querySelector('.rb-dock-bar').getBoundingClientRect().y};
+  });
+  assert.ok(transition.opacity > 0 && transition.opacity < 1);
+  assert.ok(transition.incoming > 0 && transition.incoming < 1);
+  assert.ok(transition.mid > transition.from && transition.mid < transition.to);
+  assert.ok(Math.abs(transition.dock - y) < 1);
+  await p.evaluate(() => {
+    for (const n of ['Appearance','Progress','Typography','Appearance']) document.getElementById('dock' + n + 'Btn').click();
+  });
+  await p.waitForFunction(() => !document.querySelector('.rb-hud-body').getAnimations().length);
+  assert.equal(await p.locator('.rb-hud-panel:not([hidden])').count(), 1);
+  assert.equal(await p.isVisible('#panelAppearance'), true);
+  assert.equal(await p.getAttribute('#topBar', 'aria-hidden'), 'true');
+  assert.equal(await p.evaluate(() => window.barCalls), 0);
+  await p.locator('#dockAppearanceBtn').tap();
+  assert.equal(await p.getAttribute('#topBar', 'aria-hidden'), 'false');
+});
+
+test('动画和阅读设置共用一个面板，完成直接回到正文且不闪回设置', async t => {
+  const p = await reader(t);
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('#openMotion').tap();
+  await p.waitForFunction(() => document.querySelector('#readingOptions').hidden);
+  assert.equal(await p.locator('#moreSheet .rb-sheet').count(),1);
+  await p.locator('#motionDone').tap();
+  assert.equal(await p.getAttribute('#moreSheet','aria-hidden'), 'true');
+  assert.equal(await p.getAttribute('#bottomHud','aria-hidden'), 'true');
+  assert.equal(await p.getAttribute('#topBar','aria-hidden'), 'true');
+  assert.equal(await p.evaluate(() => new Promise(resolve => {
+    let frames = 0;
+    function sample() {
+      if (!document.querySelector('#readingOptions').hidden) return resolve(false);
+      if (++frames >= 18) return resolve(true);
+      requestAnimationFrame(sample);
+    }
+    sample();
+  })), true);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('#openMotion').tap();
+  await p.locator('#motionSwitch').tap();
+  await p.locator('#motionBack').tap();
+  assert.equal(await p.isVisible('#motionSheet'), false);
+  assert.equal(await p.isVisible('#readingOptions'), true);
+  assert.equal(await p.evaluate(() => document.querySelector('.rb-settings-stack').getAnimations().length), 0);
+});
+
+test('两组自定义排版独立保存，字重支持滑动和微调，段间距可关闭', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => { BoxReader.saveSettings = raw => { window.saved = JSON.parse(raw); }; });
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockTypographyBtn').tap();
+  const first = p.locator('[data-preset="3"]');
+  const second = p.locator('[data-preset="4"]');
+  await first.tap();
+  await p.locator('#weightIncBtn').tap();
+  assert.equal(await p.textContent('#weightPct'), '450');
+  await p.locator('#spacingToggleBtn').tap();
+  const margin = () => p.locator('#content p').first().evaluate(el => parseFloat(getComputedStyle(el).marginBottom));
+  assert.equal(await margin(), 0);
+  await second.tap();
+  await p.locator('#fontIncBtn').tap();
+  const track = p.locator('#weightTrack');
+  const rect = await track.boundingBox();
+  await p.mouse.move(rect.x + 10, rect.y + 20);
+  await p.mouse.down();
+  await p.mouse.move(rect.x + rect.width - 5, rect.y + 20, {steps: 5});
+  await p.mouse.up();
+  await p.locator('#spacingToggleBtn').tap();
+  assert.ok(await margin() > 0);
+  assert.equal(await track.getAttribute('aria-valuenow'), '700');
+  await first.tap();
+  assert.deepEqual(await p.evaluate(() => [saved.activeType,saved.fontSize,saved.fontWeight,saved.paragraphSpacing]), [0,19,450,false]);
+  await p.locator('#resetType').tap();
+  await second.tap();
+  assert.deepEqual(await p.evaluate(() => [saved.activeType,saved.fontSize,saved.fontWeight,saved.paragraphSpacing]), [1,20,700,true]);
+  assert.equal(await p.evaluate(() => Object.hasOwn(saved.customTypes[0], 'theme')), false);
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings', JSON.stringify(window.saved)));
+  await p.reload();
+  await p.waitForSelector('#content p');
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockTypographyBtn').tap();
+  assert.equal(await second.getAttribute('aria-pressed'), 'true');
+  assert.equal(await p.textContent('#weightPct'), '700');
+  await first.tap();
+  assert.equal(await p.textContent('#weightPct'), '450');
+  assert.equal(await margin(), 0);
+});
+
+test('翻页保留普通 Kindle 图标，进度菜单提示待同步，同步时仅设备屏幕内的八条短线依次亮起', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => {
+    window.syncCalls = 0;
+    BoxReader.syncNow = () => window.syncCalls++;
+  });
+  const icon = p.locator('#sysKindleSync');
+  const spinner = icon.locator('.rb-ks-spin');
+  const device = icon.locator('.rb-ks-device');
+  const appearance = () => icon.evaluate(el => {
+    const css = getComputedStyle(el);
+    return [css.color, css.opacity, ...Array.from(el.querySelectorAll('svg, g'), n => getComputedStyle(n).display)];
+  });
+  await icon.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+  const online = await appearance();
+  await p.touchscreen.tap(345,380);
+  await p.waitForFunction(() => writes.length > 0);
+  assert.deepEqual(await appearance(), online);
+  assert.equal(await p.evaluate(() => window.syncCalls), 0);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockProgressBtn').tap();
+  assert.equal(await p.textContent('#quickSyncLabel'), '待同步');
+  await p.locator('#quickSyncBtn').tap();
+  assert.equal(await p.evaluate(() => window.syncCalls), 1);
+  assert.equal(await device.isVisible(), true);
+  assert.equal(await spinner.isVisible(), true);
+  assert.equal(await device.evaluate(svg => {
+    const frame = svg.querySelector('rect').getBoundingClientRect();
+    const line = svg.querySelector('path').getBoundingClientRect();
+    const loader = svg.querySelector('.rb-ks-spin');
+    const bounds = loader.getBoundingClientRect();
+    if (loader.querySelectorAll('path').length !== 8 || getComputedStyle(loader).animationTimingFunction !== 'steps(8)') return false;
+    return getComputedStyle(svg).transform === 'none' && bounds.left > frame.left &&
+      bounds.right < frame.right && bounds.top > frame.top && bounds.bottom < line.top;
+  }), true);
+  assert.equal(await spinner.evaluate(el => getComputedStyle(el).animationName), 'rbKindleSpin');
+  await p.emulateMedia({reducedMotion: 'reduce'});
+  assert.equal(await spinner.evaluate(el => getComputedStyle(el).animationName), 'none');
+  await p.evaluate(() => onBoxReaderSyncResult({ok:true, silent:true}));
+  assert.equal(await spinner.isVisible(), false);
+  assert.equal(await icon.locator('.rb-ks-ok').isVisible(), true);
+  await p.evaluate(() => onBoxReaderSyncResult({ok:false, silent:true}));
+  assert.equal(await icon.locator('.rb-ks-err').isVisible(), true);
+  await p.evaluate(() => onBoxReaderSyncResult({ok:false, silent:true, unreachable:true}));
+  assert.equal(await icon.locator('.rb-ks-slash').isVisible(), true);
+});
+
+test('状态栏区分 Wi-Fi 和 Kindle 连接，电量、充电与省电提示不改变图标位置', async t => {
+  const p = await reader(t, 'paged', 320, 568);
+  await p.clock.install();
+  await p.reload();
+  await p.waitForSelector('#content p');
+  const battery = p.locator('#sysBatWrap');
+  const wifi = p.locator('#sysWifiIcon');
+  const fill = () => p.locator('#sysBatFill').evaluate(el => el.width.baseVal.value);
+  async function status(value) {
+    await p.evaluate(ds => { BoxReader.getDeviceStatus = () => JSON.stringify(ds); }, value);
+    await p.clock.fastForward(5100);
+  }
+  await status({wifi: true, batteryPct: 80});
+  const bounds = await p.locator('#runningSys').boundingBox();
+  assert.equal(await wifi.getAttribute('aria-label'), 'Wi-Fi 已连接');
+  assert.ok(Math.abs(await fill() - 12.4) < .01);
+  await status({wifi: false, connected: true, batteryPct: 15, powerSave: true});
+  assert.equal(await p.isVisible('.rb-wifi-off'), true);
+  assert.equal(await p.isVisible('.rb-wifi-signal'), false);
+  assert.equal(await p.isVisible('#sysKindleSync.is-online'), true);
+  assert.equal(await battery.getAttribute('aria-label'), '低电量 15%');
+  await status({wifi: true, batteryPct: 5, charging: true, powerSave: true});
+  assert.equal(await p.isVisible('.rb-bat-bolt'), true);
+  assert.equal(await battery.getAttribute('aria-label'), '充电中 5%');
+  await status({wifi: true, batteryPct: 50, powerSave: true});
+  assert.equal(await p.isVisible('.rb-bat-bolt'), false);
+  assert.equal(await battery.getAttribute('aria-label'), '省电模式 50%');
+  await status({wifi: true, batteryPct: 100});
+  assert.equal(await fill(), 15.5);
+  await status({wifi: false, batteryPct: 0});
+  assert.equal(await fill(), 0);
+  assert.deepEqual(await p.locator('#runningSys').boundingBox(), bounds);
+  await status({batteryPct: -1});
+  assert.equal(await wifi.isVisible(), false);
+  assert.equal(await battery.isVisible(), false);
+});
+
+async function touches(t,p) {
+  const session = await p.context().newCDPSession(p);
+  t.after(() => session.detach().catch(() => {}));
+  const send = (type, points) => session.send('Input.dispatchTouchEvent', {
+    type, touchPoints: points.map(([x,y], id) => ({x,y,id})),
+  });
+  return {
+    start: (...points) => send('touchStart',points),
+    move: (...points) => send('touchMove',points),
+    end: () => send('touchEnd',[]),
+    cancel: () => send('touchCancel',[]),
+    paint: () => p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
+  };
+}
+
+test('手势：右上角下拉跟手，短拉、回撤和取消不收藏，重复下拉移除', async t => {
+  const p = await reader(t);
+  const f = await touches(t,p);
+  const saved = () => p.getAttribute('#bookmarkBtn','aria-pressed');
+  await p.evaluate(() => { window.vibes = 0; BoxReader.hapticTick = () => window.vibes++; });
+  await f.start([350,42]);
+  await f.move([350,83]);
+  await f.paint();
+  assert.ok((await p.locator('#pullRibbon').boundingBox()).y < 0);
+  await f.end();
+  assert.equal(await saved(), 'false');
+  await f.start([350,42]);
+  await f.move([350,132]);
+  await f.move([350,65]);
+  await f.end();
+  assert.equal(await saved(), 'false');
+  await f.start([350,42]);
+  await f.move([350,130]);
+  await f.cancel();
+  assert.equal(await saved(), 'false');
+  for (const value of ['true','false']) {
+    await f.start([350,15]);
+    await f.move([350,117]);
+    await f.end();
+    assert.equal(await saved(),value);
+    assert.equal(await p.getAttribute('#bottomHud','aria-hidden'),'true');
+  }
+  assert.ok(await p.evaluate(() => window.vibes > 0));
+  assert.match(await p.textContent('#statusProg'), /· 1\//);
+});
+
+test('手势：捏合只在松手时排版一次，双指轻点切换日夜且不会连带翻页', async t => {
+  const p = await reader(t);
+  const f = await touches(t,p);
+  await p.evaluate(() => { window.prefs=[]; BoxReader.saveSettings = raw => prefs.push(JSON.parse(raw)); });
+  await f.start([120,365],[270,365]);
+  await f.move([96,365],[294,365]);
+  await f.paint();
+  assert.match(await p.textContent('#gestureTitle'),/字号 22/);
+  assert.equal(await p.evaluate(() => prefs.length),0);
+  assert.equal(await p.locator('#content').evaluate(el => getComputedStyle(el).fontSize),'19px');
+  await f.end();
+  assert.deepEqual(await p.evaluate(() => prefs.map(s=>s.fontSize)),[22]);
+  await f.start([120,365],[270,365]);
+  await f.move([144,365],[246,365]);
+  await f.end();
+  assert.deepEqual(await p.evaluate(() => prefs.map(s=>s.fontSize)),[22,19]);
+  await f.start([120,365],[270,365]);
+  await f.move([85,365],[305,365]);
+  await f.cancel();
+  assert.equal(await p.evaluate(() => prefs.length),2);
+  for (const expected of ['dark','light']) {
+    await f.start([80,360],[290,380]);
+    await f.end();
+    assert.equal(await p.getAttribute('html','data-theme'),expected);
+    assert.equal(await p.getAttribute('#bottomHud','aria-hidden'),'true');
+    assert.match(await p.textContent('#statusProg'), /· 1\//);
+  }
+  await p.touchscreen.tap(340, 360);
+  assert.match(await p.textContent('#statusProg'), /· 2\//);
+});
+
+test('手势：底部横滑预览实际正文、上移取消、松手跳转，轻点页码仍切换进度', async t => {
+  const p = await reader(t);
+  const f = await touches(t,p);
+  const initial = await p.textContent('#statusProg');
+  const max = Number(initial.match(/\/(\d+)页/)[1]);
+  await f.start([310,825]);
+  await f.move([190,821]);
+  await f.paint();
+  assert.match(await p.textContent('#gestureTitle'), /页 · \d+%/);
+  assert.match(await p.textContent('#gestureText'), /石板路|桂花|车铃|巷里/);
+  assert.equal(await p.textContent('#statusProg'),initial);
+  await f.move([160,740]);
+  await f.paint();
+  assert.equal(await p.textContent('#gestureTitle'),'松手取消跳转');
+  await f.end();
+  assert.equal(await p.textContent('#statusProg'),initial);
+  await f.start([90,810]);
+  await f.move([373,810]);
+  await f.end();
+  assert.match(await p.textContent('#statusProg'),new RegExp('· '+max+'/'+max+'页'));
+  await p.waitForFunction(() => writes.at(-1)?.finished);
+  await p.locator('#statusRight').tap();
+  assert.match(await p.textContent('#statusProg'), /100%/);
+});
+
+test('手势：滚动模式支持跳转、双指和下拉书签，正文纵滑保持自然滚动', async t => {
+  const p = await reader(t,'scroll');
+  const f = await touches(t,p);
+  await f.start([336,40]);
+  await f.move([336,140]);
+  await f.end();
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+  await f.start([100,813]);
+  await f.move([185,813]);
+  await f.paint();
+  assert.match(await p.textContent('#gestureTitle'), /本章 · 4\d%/);
+  await f.end();
+  await f.paint();
+  const y = () => p.locator('#viewport').evaluate(el => el.scrollTop);
+  const prior = await y();
+  assert.ok(prior > 1500);
+  await f.start([146,380],[233,390]);
+  await f.end();
+  assert.equal(await p.getAttribute('html','data-theme'),'dark');
+  assert.equal(await y(),prior);
+  await f.start([335,55]);
+  await f.move([334,98]);
+  await f.move([333,150]);
+  await f.end();
+  await f.paint();
+  assert.ok(await y() < prior);
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'true');
+});
+
+test('手势：四个开关单独生效并能保存，关闭后底部横滑仍为常规翻页', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => { BoxReader.saveSettings = raw => sessionStorage.setItem('readerTestSettings', raw); });
+  await p.touchscreen.tap(190,380);
+  await p.locator('#openMoreSheetBtn').tap();
+  const keys=['pullBookmark','pinchFont','swipeProgress','twoTapNight'];
+  for (const [i,k] of keys.entries()) {
+    await p.locator('#'+k+'Switch').tap();
+    const settings = await p.evaluate(() => JSON.parse(sessionStorage.getItem('readerTestSettings')));
+    assert.deepEqual(keys.map(key=>settings[key]),keys.map((_,j)=>j>i));
+  }
+  await p.reload();
+  await p.waitForSelector('#content p');
+  for (const k of keys) assert.equal(await p.getAttribute('#'+k+'Switch','aria-checked'),'false');
+  const f = await touches(t,p);
+  await f.start([355,50]); await f.move([355,130]); await f.end();
+  assert.equal(await p.getAttribute('#bookmarkBtn','aria-pressed'),'false');
+  await f.start([120,365],[270,365]); await f.move([80,365],[310,365]); await f.end();
+  assert.equal(await p.locator('#content').evaluate(el => getComputedStyle(el).fontSize),'19px');
+  await f.start([120,365],[270,365]); await f.end();
+  assert.equal(await p.getAttribute('html','data-theme'),'light');
+  await f.start([310,804]); await f.move([90,804]); await f.end();
+  assert.match(await p.textContent('#statusProg'),/· 2\//);
+  await p.touchscreen.tap(75,375);
+  assert.match(await p.textContent('#statusProg'),/· 1\//);
+});
+
+
+test('手势：中途调字号保留当前段落，单指触摸结束时已翻页，不等第二指', async t => {
+  const p = await reader(t,'instant');
+  const f = await touches(t,p);
+  await p.evaluate(() => {
+    window.turnTrace = [];
+    document.addEventListener('click', () => turnTrace.push(document.querySelector('#statusProg').textContent));
+    document.addEventListener('touchend', () => turnTrace.push(document.querySelector('#statusProg').textContent));
+  });
+  await p.touchscreen.tap(340,425);
+  assert.match(await p.evaluate(() => turnTrace.at(-1)), /· 2\//);
+  await f.start([300,405]); await f.move([90,410]); await f.end();
+  assert.match(await p.evaluate(() => turnTrace.at(-1)), /· 3\//);
+  await p.waitForFunction(() => writes.at(-1)?.offset > 0);
+  const original = await p.evaluate(() => writes.at(-1).context);
+  await f.start([120,385],[260,385]);
+  await f.move([75,385],[305,385]);
+  await f.end();
+  assert.equal(await p.locator('#content').evaluate(el => getComputedStyle(el).fontSize),'24px');
+  assert.ok(await p.evaluate(text => {
+    const content = document.querySelector('#content');
+    const walker = document.createTreeWalker(content,NodeFilter.SHOW_TEXT);
+    for (let node; (node=walker.nextNode());) {
+      const at = node.data.indexOf(text);
+      if (at < 0) continue;
+      const r = document.createRange();
+      r.setStart(node,at);
+      r.setEnd(node,at+1);
+      const box = r.getBoundingClientRect();
+      if (box.left >= 0 && box.right < innerWidth) return true;
+    }
+    return false;
+  },original),original);
+});
+
+test('手势：取消、第三指和双指平移不触发日夜、翻页或菜单，选区优先', async t => {
+  const p = await reader(t);
+  const f = await touches(t,p);
+  await f.start([135,420],[250,420]); await f.cancel();
+  await f.start([135,420],[250,420],[280,320]); await f.end();
+  await f.start([135,420],[250,420]); await f.move([175,420],[290,420]); await f.end();
+  assert.equal(await p.getAttribute('html','data-theme'),'light');
+  assert.equal(await p.getAttribute('#bottomHud','aria-hidden'),'true');
+  assert.match(await p.textContent('#statusProg'), /· 1\//);
+  await p.evaluate(() => {
+    const r = document.createRange();
+    r.selectNodeContents(document.querySelector('#content p'));
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await f.start([120,410],[280,410]); await f.move([60,410],[340,410]); await f.end();
+  assert.equal(await p.locator('#content').evaluate(el => getComputedStyle(el).fontSize),'19px');
+  assert.equal(await p.getAttribute('html','data-theme'),'light');
+});
+
+async function curlReader(t) {
+  const page = await reader(t, 'curl');
+  await page.evaluate(() => {
+    window.turns = [];
+    window.ready = [];
+    window.hiddenTurns = [];
+    Object.assign(window.BoxReader, {
+      beginNativeCurl(seq, dir, sx, sy, cx, cy, interactive, theme, top, bottom, from, to) {
+        turns.push({seq, dir, top, bottom, from, to});
+        queueMicrotask(() => window.__rbOnCurlCurCaptured(seq));
+      },
+      onNativeCurlTargetReady(seq) { ready.push(seq); },
+      hideNativeCurl(seq) { hiddenTurns.push(seq); }
+    });
+  });
+  return page;
+}
+
+test('仿真慢拖超过 1.5 秒不抢先写进度，取消回原页，提交一次且可复用相邻页', async t => {
+  const p = await curlReader(t);
+  const start = await p.textContent('#statusProg');
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => ready.length === 1);
+  await p.waitForTimeout(1600);
+  assert.equal(await p.textContent('#statusProg'), start);
+  assert.equal(await p.evaluate(() => writes.length), 0);
+  assert.equal(await p.evaluate(() => turns[0].bottom * innerHeight <= document.querySelector('#statusStrip').getBoundingClientRect().top), true);
+  await p.evaluate(() => __rbOnCurlFinish(1, false));
+  await p.waitForFunction(() => hiddenTurns.includes(1));
+  assert.equal(await p.textContent('#statusProg'), start);
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => ready.length === 2);
+  await p.evaluate(() => { __rbOnCurlFinish(1, true); __rbOnCurlFinish(2, true); });
+  await p.waitForFunction(() => writes.length === 1);
+  assert.notEqual(await p.textContent('#statusProg'), start);
+  await p.evaluate(() => onBoxReaderVolumeKey('prev'));
+  await p.waitForFunction(() => ready.length === 3);
+  assert.equal(await p.evaluate(() => !!turns[1].from && turns[1].from === turns[2].to), true);
+  await p.evaluate(() => __rbOnCurlFinish(3, true));
+  assert.equal(await p.textContent('#statusProg'), start);
+});
+
+test('仿真跨章取消与退后台恢复原章节，迟到回调不覆盖位置', async t => {
+  const p = await curlReader(t);
+  const start = await p.textContent('#statusProg');
+  await p.evaluate(() => onBoxReaderVolumeKey('prev'));
+  await p.waitForFunction(() => ready.length === 1);
+  assert.equal(await p.textContent('#chapHead'), '章节1');
+  assert.equal(await p.textContent('#statusProg'), start);
+  await p.evaluate(() => { onBoxReaderFlush(); __rbOnCurlFinish(1, true); });
+  assert.equal(await p.textContent('#chapHead'), '章节2');
+  assert.equal(await p.textContent('#statusProg'), start);
+  assert.equal(await p.evaluate(() => writes.length), 0);
+  await p.evaluate(() => onBoxReaderVolumeKey('prev'));
+  await p.waitForFunction(() => ready.length === 2);
+  await p.evaluate(() => __rbOnCurlFinish(2, true));
+  await p.waitForFunction(() => writes.at(-1)?.index === 1);
+  assert.equal(await p.textContent('#chapHead'), '章节1');
+});
+
+test('回翻停在半途重新排版仍预览上一页，取消只恢复原页', async t => {
+  const p = await curlReader(t);
+  const x = () => p.locator('#stage').evaluate(el => el.getBoundingClientRect().left);
+  const previous = await x();
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => ready.length === 1);
+  await p.evaluate(() => __rbOnCurlFinish(1, true));
+  const original = await x();
+  const label = await p.textContent('#statusProg');
+  assert.ok(original < previous);
+  await p.evaluate(() => onBoxReaderVolumeKey('prev'));
+  await p.waitForFunction(() => ready.length === 2);
+  await p.evaluate(() => window.dispatchEvent(new Event('resize')));
+  assert.equal(await x(), previous);
+  assert.equal(await p.textContent('#statusProg'), label);
+  await p.evaluate(() => __rbOnCurlFinish(2, false));
+  await p.waitForFunction(() => hiddenTurns.includes(2));
+  assert.equal(await x(), original);
+  assert.equal(await p.textContent('#statusProg'), label);
+});
+
+test('连点同一翻页区依次播放，异步回调只推进一次', async t => {
+  const p = await curlReader(t);
+  await p.evaluate(() => {
+    window.spedUp = [];
+    BoxReader.speedUpNativeCurl = seq => spedUp.push(seq);
+  });
+  const tap = () => p.touchscreen.tap(345, 432);
+  await tap();
+  await p.waitForFunction(() => ready.length === 1);
+  for (const gap of [105, 190]) {
+    await p.waitForTimeout(gap);
+    await tap();
+  }
+  assert.equal(await p.evaluate(() => turns.length), 1);
+  await p.evaluate(() => __rbOnCurlFinish(1, true));
+  assert.equal(await p.evaluate(() => turns.length), 2);
+  await p.waitForFunction(() => ready.length === 2);
+  await p.evaluate(() => { __rbOnCurlFinish(1, true); __rbOnCurlFinish(2, true); });
+  await p.waitForFunction(() => ready.length === 3);
+  await p.evaluate(() => __rbOnCurlFinish(3, true));
+  assert.deepEqual(await p.evaluate(() => turns.map(t => t.dir)), [1,1,1]);
+  assert.equal(await p.evaluate(() => turns[0].to === turns[1].from && turns[1].to === turns[2].from), true);
+  assert.deepEqual(await p.evaluate(() => spedUp), [1,2]);
+});
+
+test('连点可反向，点中间不插入翻页，取消时清空待翻请求', async t => {
+  const p = await curlReader(t);
+  const start = await p.textContent('#statusProg');
+  const tap = x => p.touchscreen.tap(x, 433);
+  await tap(345);
+  await tap(185);
+  await tap(42);
+  await p.waitForFunction(() => ready.length === 1);
+  await p.evaluate(() => __rbOnCurlFinish(1, true));
+  await p.waitForFunction(() => ready.length === 2);
+  assert.deepEqual(await p.evaluate(() => turns.map(t => t.dir)), [1,-1]);
+  await p.evaluate(() => __rbOnCurlFinish(2, true));
+  assert.equal(await p.textContent('#statusProg'), start);
+  await tap(345);
+  await tap(345);
+  await p.evaluate(() => __rbOnCurlFinish(3, false));
+  assert.equal(await p.evaluate(() => turns.length), 3);
+  await tap(345);
+  await p.waitForFunction(() => ready.includes(4));
+  await p.evaluate(() => __rbOnCurlFinish(4, true));
+  assert.equal(await p.evaluate(() => turns.length), 4);
+});
+
+test('连点最多等待三次，退后台清空剩余请求', async t => {
+  const p = await curlReader(t);
+  await p.evaluate(() => {
+    for (let i = 0; i < 8; i++) onBoxReaderVolumeKey('next');
+  });
+  for (let seq = 1; seq <= 4; seq++) {
+    await p.waitForFunction(n => ready.includes(n), seq);
+    await p.evaluate(n => __rbOnCurlFinish(n, true), seq);
+  }
+  assert.equal(await p.evaluate(() => turns.length), 4);
+  await p.evaluate(() => {
+    onBoxReaderVolumeKey('next');
+    onBoxReaderVolumeKey('next');
+    onBoxReaderFlush();
+    __rbOnCurlFinish(5, true);
+    onBoxReaderVolumeKey('next');
+  });
+  await p.waitForFunction(() => ready.includes(6));
+  await p.evaluate(() => __rbOnCurlFinish(6, true));
+  assert.equal(await p.evaluate(() => turns.length), 6);
+});
+
+test('云端笔记冲突显示各版内容，点击只确认所见版本', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => {
+    BoxReader.syncNow = (id) => { window.resolved = id; };
+    window.onBoxReaderSyncResult({dual:true, dualConflict:{title:'选择要保留的笔记',options:[
+      {source:'手机',text:'第一版',action:'a'},
+      {source:'Kindle',text:'第二版',action:'b'},
+      {source:'WebDAV',text:'<em>第三版</em>',action:'c'}
+    ]}});
+  });
+  const cards = p.locator('#conflictModal .rb-conflict-card');
+  assert.equal(await cards.count(),3);
+  assert.equal(await cards.nth(2).locator('em').count(),0);
+  await cards.nth(2).tap();
+  assert.equal(await p.evaluate(() => window.resolved),'c');
+});
+
+test('仅 WebDAV 成功不会把离线 Kindle 显示为在线', async t => {
+  const p = await reader(t, 'paged', 393, 851, null, true);
+  await p.evaluate(() => window.onBoxReaderSyncResult({
+    dual: true, online: false, ok: true, silent: true, message: '已同步到 WebDAV'
+  }));
+  assert.equal(await p.getAttribute('#sysKindleSync','aria-label'),'已同步到 WebDAV');
+  assert.equal(await p.textContent('#quickSyncLabel'),'已同步');
+  assert.equal(await p.locator('#quickSyncBtn.is-online').count(),0);
+});

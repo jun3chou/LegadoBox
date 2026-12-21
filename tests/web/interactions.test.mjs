@@ -139,7 +139,7 @@ test('WebDAV 云端同步仅编辑开源阅读的连接参数和三项同步内�
 test('四个主页面和设备子页可以通过触摸切换和下拉刷新', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   assert.deepEqual(await page.locator('#navBar button > span:not(.nav-dot)').allTextContents(),
-    ['阅读', '书架', '找书', '设备']);
+    ['概览', '书架', '找书', '设备']);
   await refresh('刷新成功', '/api/reading-stats');
   await tab(1);
   await refresh('刷新成功', '/api/shelf');
@@ -306,7 +306,7 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
     });
   });
   assert.deepEqual(currentParts, [
-    ['nav-leaf'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line', 'nav-shine']
+    ['nav-needle'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line', 'nav-shine']
   ]);
   await page.locator('#view3.is-active').waitFor();
   assert.equal(await active.innerText(), '设备');
@@ -452,6 +452,18 @@ test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', as
   assert.ok(await page.locator('#mgmtPane_files .fm-list').evaluate(el => el.clientHeight >= 80));
 });
 
+test('网页端和 box安卓端均隐藏 Android 书架互通，其他同步和导入设置可见', async t => {
+  for (const companion of [false, true]) {
+    const { page, tab } = await openBox(t, { companion });
+    await tab(3);
+    await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+    await page.locator('#webdavSettingRow').waitFor();
+    assert.equal(await page.isVisible('#readingImportSettingRow'), true);
+    assert.equal(await page.isVisible('#exchangeSettingRow'), false);
+    assert.equal(await page.isVisible('#exchangeModal'), false);
+  }
+});
+
 test('设备页不再加载搜书设置，找书页搜索后仍可管理书源和配置服务', async t => {
   const { page, state, tab } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 700 });
@@ -540,7 +552,21 @@ test('同步书籍在最近在读、书架、详情和筛选中统一显示为�
   assert.equal(await page.locator('#recentAuthor').textContent(), '云端书籍');
   const cards = page.locator('#shelfGrid > [data-book-id]');
   const sync = page.locator('#shelfGrid > [data-book-id="lan"]');
-  assert.equal(await sync.locator('.is-cloud').innerText(), '云端');
+  assert.equal(await sync.locator('.book-cover .is-cloud').count(), 0);
+  assert.equal(await sync.locator('.book-author strong').count(), 0);
+  assert.doesNotMatch(await sync.locator('.book-author').innerText(), /已读完/);
+  const mark = sync.locator('.book-cover .finished-mark');
+  assert.equal(await mark.innerText(), '已读完');
+  const corner = await mark.boundingBox();
+  const cover = await sync.locator('.book-cover').boundingBox();
+  assert.ok(Math.abs(cover.x + cover.width - corner.x - corner.width) < 1);
+  assert.equal(corner.y, cover.y);
+  const angle = await mark.locator('span').evaluate(el => {
+    const m = new DOMMatrix(getComputedStyle(el).transform);
+    return Math.atan2(m.b, m.a) * 180 / Math.PI;
+  });
+  assert.ok(Math.abs(angle - 45) < 0.1);
+  assert.equal(await cards.locator('.finished-mark').count(), 1);
   assert.equal(await sync.locator('.book-author span').innerText(), '云端书籍');
   await sync.tap();
   assert.equal(await page.locator('#shelfDetail.is-open .detail-meta').innerText(), '云端');
@@ -3015,4 +3041,308 @@ test('单书上传显示同步目标，区分重复、同名冲突、原书缺�
   const before = uploads;
   await page.evaluate(() => Promise.all([uploadBookToAndroidWebDav('local'), uploadBookToAndroidWebDav('local')]));
   assert.equal(uploads, before + 1);
+});
+
+test('电池详情按需加载，充电功率、缺失读数、充满和续航随状态变化', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(3);
+  await page.locator('#deviceCard summary').tap();
+  const requests = [];
+  const now = 1800000000;
+  const payload = {
+    ok: true, currentLevel: 68, currentStatus: 'Charging', currentCharging: true,
+    currentTempC: 29, currentVoltageMv: 3920, currentMa: 820, chargeStartAt: now - 2700, chargeStartLevel: 52,
+    windowStart: now - 86400, windowEnd: now, samples: [
+      { t: now - 86400, pct: 65 }, { t: now - 84000, pct: 64, reading: true },
+      { t: now - 2700, pct: 52, charging: true }, { t: now, pct: 68, charging: true },
+    ],
+  };
+  await page.route('**/api/battery/history?*', route => {
+    requests.push(new URL(route.request().url()).searchParams.get('range'));
+    return route.fulfill({ json: payload });
+  });
+  const apply = (status, current, level = 68) => page.evaluate(([batteryStatus, batteryCurrentMa, batteryLevel]) =>
+    applyStatusData({ ...S.status, batteryStatus, batteryCurrentMa, batteryLevel, batteryVoltageMv: 3920 }, true),
+    [status, current, level]);
+  await apply('Charging', 820);
+  const text = sel => page.locator(sel).innerText();
+  assert.equal(await text('#batPower'), '3.21 W');
+  assert.equal(requests.length, 0);
+  await page.locator('#metricBatCard').tap();
+  await page.locator('#batGraph path').first().waitFor();
+  assert.deepEqual(requests, ['24h']);
+  assert.match(await text('#batStats'), /45\s*分钟/);
+  assert.match(await text('#batReadings'), /820\s*mA/);
+  assert.match(await text('#batReadings'), /3\.92\s*V/);
+  assert.match(await text('#batteryTrendModal .legend'), /无记录/);
+  await page.locator('#batPlot').tap();
+  assert.match(await text('#batBubble'), /无记录/);
+  await page.locator('#batPlot').press('End');
+  assert.match(await text('#batBubble'), /68%/);
+  await apply('Charging', 0);
+  assert.equal(await text('#batPower'), '0.00 W');
+  await apply('Charging', null);
+  assert.equal(await text('#batPower'), '');
+  assert.match(await text('#batReadings'), /暂无读数/);
+  await apply('Full', 820, 100);
+  assert.equal(await text('#batteryTrendModal .pill'), '已充满');
+  assert.equal(await page.isVisible('#batReadings'), false);
+  await apply('Discharging', null);
+  assert.equal(await text('#batteryTrendModal h3'), '续航统计');
+  assert.ok(await page.isVisible('#batStats'));
+  await apply('Charging', 820);
+  assert.equal(await text('#batteryTrendModal h3'), '本次充电');
+  assert.match(await text('#batStats'), /不足 1 分钟/);
+  await apply('Discharging', null);
+  assert.equal(requests.length, 1);
+  await page.locator('#batteryTrendModal .close').tap();
+  Object.assign(payload, { currentCharging: false, currentStatus: 'Discharging', hasChargeRecord: true,
+    lastChargeLevel: 96, lastChargeAt: now - 91 * 3600 });
+  await page.locator('#metricBatCard').tap();
+  await page.locator('.useStats').waitFor();
+  assert.match(await text('#batStats'), /9\.2/);
+  await page.locator('#batRange button').last().tap();
+  await page.locator('#batRange button:last-child[aria-pressed=true]').waitFor();
+  assert.deepEqual(requests, ['24h', 'since_charge', '7d']);
+  for (const width of [393, 320]) {
+    await page.setViewportSize({ width, height: 650 });
+    assert.ok(await page.locator('#batteryTrendModal .settings-modal-body').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  }
+  Object.assign(payload, { lastChargeAt: now - 600, samples: [] });
+  await page.locator('#batRange button').nth(1).tap();
+  await page.getByText('电量记录不足，稍后再来看看').waitFor();
+  assert.doesNotMatch(await text('#batStats'), /约/);
+});
+
+test('电池详情慢响应整帧打开，切换时保留图表，关闭不被迟到的请求打断', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(3);
+  await page.locator('#deviceCard summary').tap();
+  await page.evaluate(() => applyStatusData({ ...S.status, batteryStatus: 'Discharging', batteryLevel: 68 }, true));
+  const modal = page.locator('#batteryTrendModal');
+  const card = page.locator('#metricBatCard');
+  const range = page.locator('#batRange button');
+  const history = /\/api\/battery\/history\?/;
+  const pending = [];
+  await page.route(history, route => {
+    pending.push(route);
+  });
+  const request = async el => {
+    const count = pending.length;
+    await Promise.all([page.waitForRequest(history), el.tap()]);
+    assert.equal(pending.length, count + 1);
+    return pending[count];
+  };
+  const reply = (route, pct) => route.fulfill({ json: {
+    ok: true, currentLevel: 68, currentStatus: 'Discharging', currentCharging: false,
+    windowStart: 1000, windowEnd: 5000, samples: [{ t: 1000, pct }, { t: 5000, pct: 68 }],
+  } });
+  const geometry = () => modal.evaluate(el => {
+    const height = selector => el.querySelector(selector).offsetHeight;
+    return [height('.modal-card'), height('#batPlot'), height('#batStats')];
+  });
+  const initial = await request(card);
+  assert.equal(await modal.isVisible(), false);
+  await page.evaluate(() => {
+    const el = document.getElementById('batteryTrendModal');
+    window.batOpening = new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!el.classList.contains('is-visible')) return;
+        observer.disconnect();
+        resolve(!!el.querySelector('#batGraph path') && el.querySelector('#batStats').offsetHeight > 0);
+      });
+      observer.observe(el, { attributes: true, attributeFilter: ['class'] });
+    });
+  });
+  await reply(initial, 70);
+  assert.ok(await page.evaluate(() => window.batOpening));
+  await page.locator('#batteryTrendModal.is-open').waitFor();
+  const ready = await geometry();
+  const previous = await page.locator('#batGraph').innerHTML();
+  const week = await request(range.last());
+  assert.equal(await range.first().getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#batGraph').innerHTML(), previous);
+  assert.deepEqual(await geometry(), ready);
+  await reply(week, 98);
+  await page.locator('#batRange button:last-child[aria-pressed=true]').waitFor();
+  assert.notEqual(await page.locator('#batGraph').innerHTML(), previous);
+  assert.deepEqual(await geometry(), ready);
+  await range.first().tap();
+  assert.equal(await range.first().getAttribute('aria-pressed'), 'true');
+  assert.equal(pending.length, 2);
+  const stale = await request(range.nth(1));
+  await modal.locator('.close').tap();
+  await modal.waitFor({ state: 'hidden' });
+  await reply(stale, 80);
+  assert.equal(await modal.isVisible(), false);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reopen = await request(card);
+  await reply(reopen, 74);
+  await page.locator('#batteryTrendModal.is-open').waitFor();
+  assert.equal(await modal.locator('.modal-card').evaluate(el => el.getAnimations().length), 0);
+  await page.keyboard.press('Escape');
+  await modal.waitFor({ state: 'hidden' });
+});
+
+test('书夹颜色只迁移未设置分组，连续选色合并，旧响应不能覆盖新选择', async t => {
+  const {page,tab} = await openBox(t);
+  const device = await page.evaluate(() => _pageDeviceId || S.status.deviceId);
+  assert.ok(device);
+  const colors = {b:'rose'};
+  const posts = [];
+  await page.route('**/api/shelf', route => route.fulfill({json:{
+    ok:true, bagDevice:device, bagColors:colors, supports040:true, items:[],
+    groups:[{id:'a',name:'待读'},{id:'b',name:'读完'}]
+  }}));
+  let settle;
+  const gate = new Promise(resolve => {settle=resolve;});
+  await page.route('**/api/shelf/colors', async route => {
+    const payload = route.request().postDataJSON();
+    posts.push(payload);
+    if (posts.length === 2) await gate;
+    Object.assign(colors,payload.colors);
+    for (const [id,color] of Object.entries(payload.legacy)) colors[id] ??= color;
+    return route.fulfill({json:{ok:true,bagColors:colors}});
+  });
+  await page.evaluate(() => {
+    for (const id of ['a','b']) writeBag(id,{color:'mint',order:[]});
+  });
+  await tab(1);
+  const bag = id => page.locator('#shelfGrid [data-group-id="'+id+'"] .folder-pocket');
+  await bag('a').waitFor();
+  await page.waitForFunction(() => bagSync.revision === 1);
+  assert.deepEqual(posts,[{device,legacy:{a:'mint'},colors:{}}]);
+  assert.equal(await bag('b').getAttribute('data-bag'),'rose');
+  await bag('a').tap();
+  await page.locator('#shelfBagColor').tap();
+  await page.evaluate(() => {
+    for (const c of ['iris','clay','honey']) document.querySelector('#shelfBagPalette button[data-bag="'+c+'"]').click();
+  });
+  await page.waitForFunction(() => bagSync.saving);
+  await page.locator('#shelfBagPalette button[data-bag=slate]').tap();
+  settle();
+  await page.waitForFunction(() => bagSync.revision === 3);
+  assert.deepEqual(posts.slice(1).map(body => body.colors),[{a:'honey'},{a:'slate'}]);
+  assert.equal(await bag('a').getAttribute('data-bag'),'slate');
+  await page.evaluate(() => { localStorage.removeItem(bagStoreKey('a')); localStorage.removeItem(bagStoreKey('b')); });
+  await page.goto(origin);
+  await page.waitForFunction(() => S.authenticated && S.online);
+  await tab(1);
+  await page.waitForFunction(() => bagSync.colors.get('a') === 'slate');
+  assert.equal(await bag('a').getAttribute('data-bag'),'slate');
+  assert.equal(posts.length,3);
+});
+
+test('书夹沿原位淡入淡出，慢封面不闪出彩色占位，关闭保留原节点', async t => {
+  const {page, tab} = await openBox(t);
+  let release;
+  const gate = new Promise(resolve => {release=resolve;});
+  await page.route('**/api/shelf/cover?*', async route => {
+    if (route.request().url().includes('slow')) await gate;
+    await route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="150"><rect width="100" height="150" fill="navy"/></svg>'});
+  });
+  await tab(1);
+  await page.waitForFunction(() => S.shelf.length === 2 && !finishTabMotion);
+  await page.evaluate(() => {
+    S.shelfGroups=[{id:'g',name:'读完'}];
+    S.shelf=Array.from({length:6},(_,i)=>({id:'b'+i,name:'书'+i,groupIds:['g'],hasCover:true,coverFile:i===5?'slow.png':i+'.png'}));
+    renderShelf();
+    window.anchorBefore=document.querySelector('#shelfGrid .folder-pocket');
+    window.fades={card:[],backdrop:[]};
+    folderModal.addEventListener('transitionrun',e=>{
+      if ((e.target!==folderCard && e.target!==folderModal) || e.propertyName!=='opacity') return;
+      const key=e.target===folderCard?'card':'backdrop';
+      const effect=e.target.getAnimations().find(a=>a.transitionProperty==='opacity')?.effect;
+      if (effect) window.fades[key].push(effect.getKeyframes().map(k=>Number(k.opacity)));
+    });
+  });
+  await page.locator('#shelfGrid .folder-pocket').tap();
+  const cover=page.locator('#shelfFolderGrid .book-cover').last();
+  await page.waitForFunction(() => folderModal.classList.contains('is-open') && !folderCard.getAnimations().length);
+  assert.equal(await cover.locator('.shelf-art').evaluate(el=>getComputedStyle(el).visibility),'hidden');
+  release();
+  await cover.locator('img.cover-ready').waitFor();
+  await page.locator('#shelfFolderBack').tap();
+  await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  assert.deepEqual(await page.evaluate(()=>window.fades),{card:[[0,1],[1,0]],backdrop:[[0,1],[1,0]]});
+  assert.ok(await page.evaluate(()=>window.anchorBefore.isConnected));
+  await page.locator('#shelfGrid .folder-pocket').tap();
+  await page.evaluate(()=>closeShelfFolder());
+  await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  assert.equal(await page.locator('#shelfFilterSlot #shelfSearch').count(),1);
+});
+
+test('独立浏览器直接显示概览与无角标的三列书架', async t => {
+  const {page, tab} = await openBox(t, {companion:false});
+  assert.equal(await page.locator('#navBar .nav-btn').first().innerText(), '概览');
+  assert.equal(await page.locator('#navBar .nav-needle').count(), 1);
+  await tab(1);
+  await page.waitForFunction(() => S.shelf.length === 2 && !finishTabMotion);
+  await page.evaluate(() => {
+    Object.assign(S.shelf[0], {pinned:true, unreadChapters:3, progressPct:42});
+    renderShelf();
+  });
+  assert.equal(await page.locator('#shelfGrid .book-cover-pills, #shelfGrid .book-prog, #shelfGrid .book-pill').count(), 0);
+  assert.equal(await page.locator('#shelfGrid .book-author strong').first().innerText(), '42%');
+  const card = page.locator('#shelfGrid .book-cover').first();
+  const bounds = await card.boundingBox();
+  assert.ok(Math.abs(bounds.height - bounds.width * 1.5) < 1);
+  assert.equal(await page.locator('#shelfGrid').evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length), 3);
+  assert.equal(await page.locator('#view1 > .stack > .card').first().evaluate(el => getComputedStyle(el).boxShadow), 'none');
+});
+
+test('box安卓端收到外壳颜色和连接变化，网页负责显示', async t => {
+  const { page } = await openBox(t);
+  const result = await page.evaluate(() => {
+    const colors = [];
+    window.LegadoCompanion = {syncShellColor: value => colors.push(value)};
+    window.onCompanionPageReady(48, 24, 'kt6', 'matcha');
+    window.onCompanionPageReady(48, 24, 'kt6', '');
+    window.onCompanionConnection(false);
+    return [colors, loadShowcaseAppearanceStore().byProfile.kt6.colorId, S.online,
+      document.getElementById('connText').textContent, document.documentElement.classList.contains('is-offline')];
+  });
+  assert.deepEqual(result, [['matcha', 'matcha'], 'matcha', false, '离线', true]);
+});
+
+test('box安卓端系统栏安全区覆盖书架、下拉刷新和书夹遮罩', async t => {
+  const {page, tab, pull} = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => S.shelf.length === 2 && !finishTabMotion);
+  const box = selector => page.locator(selector).first().boundingBox();
+  const baseline = await box('.shell .topbar');
+  await page.evaluate(() => {
+    window.onCompanionPageReady(48, 24, '', '');
+    S.shelfGroups = [{id:'g', name:'读完'}];
+    S.shelf[0].groupIds = ['g'];
+    renderShelf();
+  });
+  assert.equal((await box('.shell')).y,0);
+  assert.equal((await box('.shell .topbar')).y,baseline.y+48);
+  assert.equal((await box('#ptrBg')).y,48);
+  const nav = await box('.nav-wrap');
+  assert.ok(nav.y+nav.height <= 860-24);
+  await page.locator('.shelf-folder').tap();
+  const overlay = await box('#shelfFolderModal');
+  assert.equal(overlay.y,0);
+  assert.equal(overlay.height,860);
+  await page.locator('#shelfFolderBack').tap();
+  await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+  await page.evaluate(() => window.onCompanionInsets(24, 24));
+  assert.equal((await box('.shell .topbar')).y,baseline.y+24);
+  await page.evaluate(() => window.onCompanionInsets(48, 24));
+  await pull();
+  await page.waitForSelector('.shell.is-ptr-refreshing:not(.is-ptr-snap)');
+  assert.equal((await box('.shell')).y, 64);
+  // The indicator ignores pointer events. Make it hittable to test actual occlusion.
+  assert.equal(await page.evaluate(() => {
+    const bg = document.querySelector('#ptrBg');
+    bg.style.pointerEvents = 'auto';
+    const visible = ['#ptrText', '.ptr-ring'].every(selector => {
+      const r = bg.querySelector(selector).getBoundingClientRect();
+      return [r.top + 1, r.bottom - 1].every(y => bg.contains(document.elementFromPoint(r.x + r.width / 2, y)));
+    });
+    bg.style.pointerEvents = '';
+    return visible;
+  }), true);
 });

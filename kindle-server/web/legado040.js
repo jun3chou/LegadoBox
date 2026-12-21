@@ -50,17 +50,112 @@ const bagColors = {blue:'雾蓝',mint:'青瓷',honey:'蜂蜜',clay:'陶土',rose
 function bagStoreKey(id) {
   return 'kd_bag_v1:' + JSON.stringify([_pageDeviceId || S.status?.deviceId || S.status?.serialTail || location.host, id]);
 }
-function readBag(id) {
+function storedBag(id) {
   try {
     const v = JSON.parse(localStorage.getItem(bagStoreKey(id)));
     if (v && Object.hasOwn(bagColors, v.color) && Array.isArray(v.order) && v.order.length <= 3 &&
         v.order.every(item => typeof item?.id === 'string' && [0,1,2].includes(item.slot))) return v;
   } catch {}
-  return {color:'blue',order:[]};
+  return null;
 }
 function writeBag(id, bag) {
   try { localStorage.setItem(bagStoreKey(id), JSON.stringify(bag)); } catch {}
 }
+
+// The server owns color only. Cover order and the offline copy stay per client.
+const bagSync = {device:'', colors:new Map(), pending:new Map(), saving:false, timer:0, revision:0};
+function readBag(id) {
+  const bag = storedBag(id) || {color:'blue',order:[], defaultOnly:true};
+  bag.color = bagSync.colors.get(id) || bag.color;
+  return bag;
+}
+
+function paintBagColor(id, color) {
+  const bag = storedBag(id);
+  if (bag?.color !== color || bag?.defaultOnly) writeBag(id, {order:bag?.order || [], color});
+  bagSync.colors.set(id, color);
+  for (const el of document.querySelectorAll('#shelfGrid .shelf-folder, #shelfGroupsManageList [data-group-id]')) {
+    if (el.dataset.groupId !== id) continue;
+    const pocket = el.querySelector('.folder-pocket');
+    if (pocket) pocket.dataset.bag = color;
+    for (const swatch of el.querySelectorAll('.bag-color')) {
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.bag === color));
+    }
+  }
+  if (shelfFolderOpen() && S.shelfGroupId === id) {
+    bagColor.dataset.bag = color;
+    const preview = bagPalette.querySelector('.folder-pocket');
+    if (preview) preview.dataset.bag = color;
+    for (const swatch of bagPalette.querySelectorAll('button[data-bag]')) {
+      swatch.setAttribute('aria-pressed', String(swatch.dataset.bag === color));
+    }
+  }
+}
+
+function scheduleBagSave() {
+  clearTimeout(bagSync.timer);
+  bagSync.timer = setTimeout(flushBagColors, 320);
+}
+
+function chooseBagColor(id, color) {
+  if (!id || !Object.hasOwn(bagColors, color)) return;
+  paintBagColor(id, color);
+  bagSync.pending.set(id, {color, legacy:false});
+  if (bagSync.device) scheduleBagSave();
+}
+
+function applyBagColors(data) {
+  // Old servers and offline snapshots use local preferences only.
+  if (!data.bagDevice || !Array.isArray(data.groups)) return;
+  if ((_pageDeviceId && data.bagDevice !== _pageDeviceId) ||
+      (bagSync.device && data.bagDevice !== bagSync.device)) return;
+  bagSync.device = data.bagDevice;
+  if (!data.bagColors) return; // Unreadable preferences must not trigger a migration.
+  for (const {id} of data.groups) {
+    if (bagSync.pending.has(id)) continue;
+    const remote = data.bagColors[id];
+    if (Object.hasOwn(bagColors, remote)) {
+      if (bagSync.colors.get(id) !== remote) paintBagColor(id, remote);
+    } else {
+      const prior = storedBag(id);
+      if (prior && !prior.defaultOnly) bagSync.pending.set(id, {color:prior.color, legacy:true});
+    }
+  }
+  if (bagSync.pending.size && !bagSync.saving) scheduleBagSave();
+}
+
+async function flushBagColors() {
+  clearTimeout(bagSync.timer);
+  if (!bagSync.device || bagSync.saving || !bagSync.pending.size) return;
+  const batch = new Map(bagSync.pending);
+  const body = {device:bagSync.device, colors:Object.create(null), legacy:Object.create(null)};
+  for (const [id, edit] of batch) body[edit.legacy ? 'legacy' : 'colors'][id] = edit.color;
+  bagSync.saving = true;
+  try {
+    const response = await fetch('/api/shelf/colors', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body),
+      signal:window.AbortSignal?.timeout?.(8000), keepalive:true
+    });
+    const data = await response.json();
+    if (!response.ok || !data?.ok || !data.bagColors) throw new Error();
+    bagSync.revision++;
+    for (const [id, edit] of batch) {
+      if (bagSync.pending.get(id) !== edit) continue;
+      const color = data.bagColors[id];
+      if (Object.hasOwn(bagColors, color)) paintBagColor(id, color);
+      else if (!edit.legacy) toast('书夹已变化，请刷新书架', 'warn');
+    }
+  } catch {
+    if ([...batch.values()].some(edit => !edit.legacy)) toast('颜色未能保存到 Kindle，请重新选色', 'warn');
+  } finally {
+    for (const [id, edit] of batch) {
+      if (bagSync.pending.get(id) === edit) bagSync.pending.delete(id);
+    }
+    bagSync.saving = false;
+    if (bagSync.pending.size) scheduleBagSave();
+  }
+}
+window.addEventListener('pagehide', flushBagColors);
 
 // Reuse the vacated position at the front of the stack. The two remaining
 // covers keep their own angles and coordinates, even after a reload.
@@ -81,6 +176,8 @@ function bagOrder(previous, members, added = []) {
 function updateBagOrder(edit, books, previous) {
   const {group, action, ids} = edit;
   if (action === 'delete') {
+    bagSync.pending.delete(group);
+    bagSync.colors.delete(group);
     try { localStorage.removeItem(bagStoreKey(group)); } catch {}
     return;
   }
@@ -428,15 +525,7 @@ function expandGroupRow(button) {
     const color = event.target.closest('button')?.dataset.bag;
     if (!color) return;
     const id = button.parentElement.dataset.groupId;
-    writeBag(id, {...readBag(id), color});
-    button.querySelector('.folder-pocket').dataset.bag = color;
-    for (const swatch of tools.querySelectorAll('.bag-color')) {
-      swatch.setAttribute('aria-pressed', String(swatch.dataset.bag === color));
-    }
-    for (const card of document.querySelectorAll('#shelfGrid .shelf-folder')) {
-      if (card.dataset.groupId === id) card.querySelector('.folder-pocket').dataset.bag = color;
-    }
-    if (shelfFolderOpen() && S.shelfGroupId === id) bagColor.dataset.bag = color;
+    chooseBagColor(id, color);
   };
   button.parentElement.scrollIntoView({block:'nearest'});
 }

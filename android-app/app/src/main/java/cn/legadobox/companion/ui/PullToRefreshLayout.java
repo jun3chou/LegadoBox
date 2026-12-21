@@ -58,6 +58,7 @@ public final class PullToRefreshLayout extends FrameLayout {
 
     private OnRefreshListener refreshListener;
     private PullState state = PullState.IDLE;
+    private boolean refreshInHeader;
     private boolean dragging = false;
     private boolean readyHapticFired = false;
     private float startX = 0f;
@@ -137,6 +138,11 @@ public final class PullToRefreshLayout extends FrameLayout {
         this.refreshListener = listener;
     }
 
+    // The device list reports discovery in its persistent status row.
+    public void setRefreshInHeader(boolean enabled) {
+        refreshInHeader = enabled;
+    }
+
     public void finishRefreshing() {
         if (state != PullState.REFRESHING) return;
         long elapsed = SystemClock.uptimeMillis() - refreshStartedAtMs;
@@ -199,16 +205,13 @@ public final class PullToRefreshLayout extends FrameLayout {
             startY = ev.getY();
             dragging = false;
             readyHapticFired = false;
-            if (settleAnim != null) {
-                settleAnim.cancel();
-                settleAnim = null;
-            }
             return false;
         }
         if (action == MotionEvent.ACTION_MOVE) {
             float dx = ev.getX() - startX;
             float dy = ev.getY() - startY;
             if (dy > touchSlop && Math.abs(dy) > Math.abs(dx) * 1.25f && !canChildScrollUp()) {
+                if (settleAnim != null) settleAnim.cancel();
                 dragging = true;
                 startY = ev.getY();
                 return true;
@@ -233,19 +236,18 @@ public final class PullToRefreshLayout extends FrameLayout {
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             if (!dragging) return false;
             dragging = false;
-            if (currentPullPx >= thresholdPx) {
+            boolean trigger = action == MotionEvent.ACTION_UP && currentPullPx >= thresholdPx;
+            if (trigger && !refreshInHeader) {
                 state = PullState.REFRESHING;
                 refreshStartedAtMs = SystemClock.uptimeMillis();
                 spinnerView.setSpinning(true);
                 statusText.setText("正在刷新…");
                 animatePullTo(holdPx, 220L, null);
-                if (refreshListener != null) {
-                    refreshListener.onRefresh();
-                }
             } else {
                 state = PullState.IDLE;
                 animatePullTo(0f, 240L, null);
             }
+            if (trigger && refreshListener != null) refreshListener.onRefresh();
             return true;
         }
         return super.onTouchEvent(ev);
@@ -255,7 +257,8 @@ public final class PullToRefreshLayout extends FrameLayout {
         currentPullPx = Math.max(0f, pullPx);
         if (contentView != null) {
             contentView.setTranslationY(currentPullPx);
-            contentView.setElevation(currentPullPx > 0.5f ? dpF(6f) : 0f);
+            // Keep the device list flush with the header, leaving shadows to individual cards.
+            contentView.setElevation(!refreshInHeader && currentPullPx > 0.5f ? dpF(6f) : 0f);
             contentView.invalidateOutline();
         }
         PullState next = resolvePullState(currentPullPx, thresholdPx, forceRefreshing || state == PullState.REFRESHING);

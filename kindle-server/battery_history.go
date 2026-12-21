@@ -27,6 +27,7 @@ type BatterySample struct {
 	Timestamp int64   `json:"t"`
 	Level     int     `json:"pct"`
 	Charging  bool    `json:"charging,omitempty"`
+	Full      bool    `json:"full,omitempty"`
 	TempC     float64 `json:"tempC,omitempty"`
 	Reading   bool    `json:"reading,omitempty"`
 }
@@ -36,7 +37,14 @@ type BatteryHistoryResponse struct {
 	Range              string          `json:"range"`
 	CurrentLevel       int             `json:"currentLevel"`
 	CurrentCharging    bool            `json:"currentCharging"`
-	CurrentTempC       float64         `json:"currentTempC,omitempty"`
+	CurrentStatus      string          `json:"currentStatus"`
+	CurrentMa          *float64        `json:"currentMa,omitempty"`
+	CurrentVoltageMv   int             `json:"currentVoltageMv,omitempty"`
+	CurrentTempValid   bool            `json:"currentTempValid"`
+	ChargeStartAt      int64           `json:"chargeStartAt,omitempty"`
+	ChargeStartLevel   int             `json:"chargeStartLevel"`
+	ChargeFullAt       int64           `json:"chargeFullAt,omitempty"`
+	CurrentTempC       float64         `json:"currentTempC"`
 	AvgDrainPerHour    float64         `json:"avgDrainPerHour"`
 	AvgDrainPerDay     float64         `json:"avgDrainPerDay"`
 	EstRemainingHours  float64         `json:"estRemainingHours"`
@@ -169,6 +177,7 @@ func (a *App) recordBatterySampleCore(tel SystemTelemetry, readingKnown, reading
 		Timestamp: nowUnix,
 		Level:     tel.BatteryLevel,
 		Charging:  charging,
+		Full:      strings.EqualFold(tel.BatteryStatus, "Full"),
 		TempC:     tempC,
 		Reading:   readingVal,
 	})
@@ -259,11 +268,7 @@ func findLastChargeAnchor(allSamples []BatterySample) (startIdx int, hasCharge b
 		}
 		return j, true, allSamples[n-1].Timestamp, allSamples[n-1].Level
 	}
-	for i := n - 1; i >= 0; i-- {
-		if allSamples[i].Level >= 95 {
-			return i, true, allSamples[i].Timestamp, allSamples[i].Level
-		}
-	}
+	// High charge alone is not evidence of a completed charge cycle.
 	return 0, false, 0, 0
 }
 
@@ -275,6 +280,7 @@ func (a *App) buildBatteryHistoryResponse(rangeKey string, now time.Time) Batter
 	}
 
 	tel := batteryTelemetryFn()
+	tel.readChargingCurrent()
 	nowUnix := now.Unix()
 	// Ensure latest live state is captured if eligible.
 	a.recordBatterySampleWithReadingFn(tel, isLegadoRunningFn, now)
@@ -351,7 +357,7 @@ func (a *App) buildBatteryHistoryResponse(rangeKey string, now time.Time) Batter
 	}
 
 	var avgDrainPerHour, avgDrainPerDay, estRemainingHours float64
-	if totalDrainSec >= 300 && totalDropPct > 0 {
+	if totalDrainSec >= 4*3600 && totalDropPct >= 2 {
 		avgDrainPerHour = math.Round((totalDropPct/(float64(totalDrainSec)/3600.0))*100) / 100
 		avgDrainPerDay = math.Round((avgDrainPerHour*24.0)*10) / 10
 		if avgDrainPerHour > 0 && tel.BatteryLevel > 0 {
@@ -370,7 +376,30 @@ func (a *App) buildBatteryHistoryResponse(rangeKey string, now time.Time) Batter
 		}
 	}
 
+	// Derive the current session from existing samples, independently of the
+	// chart range. A partial first session has no known plug-in time.
+	var startAt, fullAt int64
+	startLevel := -1
+	if isTelemetryCharging(tel.BatteryStatus) {
+		for i := len(allSamples) - 1; i >= 0 && allSamples[i].Charging; i-- {
+			s := allSamples[i]
+			startLevel = s.Level
+			if s.Full {
+				fullAt = s.Timestamp
+			}
+			if i > 0 && !allSamples[i-1].Charging {
+				startAt = s.Timestamp
+			}
+		}
+	}
 	return BatteryHistoryResponse{
+		CurrentStatus:      tel.BatteryStatus,
+		CurrentMa:          tel.BatteryCurrentMa,
+		CurrentVoltageMv:   tel.BatteryVoltageMv,
+		CurrentTempValid:   tel.BatteryTempValid,
+		ChargeStartAt:      startAt,
+		ChargeStartLevel:   startLevel,
+		ChargeFullAt:       fullAt,
 		OK:                 true,
 		Range:              rangeKey,
 		CurrentLevel:       tel.BatteryLevel,

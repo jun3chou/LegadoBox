@@ -240,3 +240,77 @@ func TestWatchBatteryHistoryCancelsWakeSampleOnQuickResleep(t *testing.T) {
 		t.Fatalf("expected pending wake sample cancelled on quick resleep, got %+v", got)
 	}
 }
+
+func TestBatteryCurrentFromActiveSupply(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		status, raw string
+		want        float64
+	}{
+		{"Charging", "-820000\n", 820}, {"Charging", "820500", 820.5},
+		{"Charging", "0", 0}, {"Charging", "unavailable", -1},
+		{"Charging", "-2147483648", -1}, {"Full", "820000", -1},
+		{"Discharging", "820000", -1}, {"Not charging", "820000", -1},
+	} {
+		if err := os.WriteFile(dir+"/current_now", []byte(tc.raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		d := SystemTelemetry{BatteryStatus: tc.status, batterySupplyDir: dir}
+		d.readChargingCurrent()
+		if tc.want < 0 && d.BatteryCurrentMa != nil || tc.want >= 0 && (d.BatteryCurrentMa == nil || *d.BatteryCurrentMa != tc.want) {
+			t.Fatalf("unexpected current for %+v: %+v", tc, d)
+		}
+	}
+}
+
+func TestBatteryDetailsChargingSession(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+	original := batteryTelemetryFn
+	defer func() { batteryTelemetryFn = original }()
+	tel := SystemTelemetry{BatteryStatus: "Charging", BatteryVoltageMv: 3920, BatteryLevel: 68, batterySupplyDir: root}
+	batteryTelemetryFn = func() SystemTelemetry { return tel }
+	app := NewApp(root, 9527, "manual", "test", time.Hour)
+	first := app.buildBatteryHistoryResponse("24h", now)
+	if first.CurrentMa != nil || first.ChargeStartAt != 0 {
+		t.Fatalf("partial charge should have no start/current: %+v", first)
+	}
+	if err := os.WriteFile(root+"/current_now", []byte("820000"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tel.BatteryStatus = "Discharging"
+	tel.BatteryLevel = 52
+	app.recordBatterySampleAt(tel, false, now.Add(time.Hour))
+	tel.BatteryStatus = "Charging"
+	plug := now.Add(time.Hour + time.Minute)
+	app.recordBatterySampleAt(tel, false, plug)
+	tel.BatteryLevel = 68
+	for _, r := range []string{"24h", "since_charge", "7d"} {
+		d := app.buildBatteryHistoryResponse(r, plug.Add(45*time.Minute))
+		if d.ChargeStartAt != plug.Unix() || d.ChargeStartLevel != 52 || d.CurrentMa == nil || *d.CurrentMa != 820 || d.CurrentVoltageMv != 3920 {
+			t.Fatalf("missing charge data for %s: %+v", r, d)
+		}
+	}
+	tel.BatteryStatus = "Full"
+	tel.BatteryLevel = 100
+	app.recordBatterySampleAt(tel, false, plug.Add(2*time.Hour))
+	d := app.buildBatteryHistoryResponse("24h", plug.Add(4*time.Hour))
+	if d.CurrentStatus != "Full" || d.CurrentMa != nil || d.ChargeFullAt != plug.Add(2*time.Hour).Unix() {
+		t.Fatalf("full state: %+v", d)
+	}
+}
+
+func TestBatteryNoEstimatedCycleFromHighLevelOrBriefUse(t *testing.T) {
+	now := time.Now()
+	tel := SystemTelemetry{BatteryLevel: 96, BatteryStatus: "Discharging"}
+	original := batteryTelemetryFn
+	defer func() { batteryTelemetryFn = original }()
+	batteryTelemetryFn = func() SystemTelemetry { return tel }
+	app := NewApp(t.TempDir(), 9527, "manual", "test", time.Hour)
+	app.recordBatterySampleAt(tel, false, now.Add(-15*time.Minute))
+	tel.BatteryLevel = 95
+	d := app.buildBatteryHistoryResponse("since_charge", now)
+	if d.HasChargeRecord || d.EstRemainingHours != 0 || len(d.Samples) != 2 {
+		t.Fatalf("false charge cycle: %+v", d)
+	}
+}

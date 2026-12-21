@@ -216,25 +216,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="nav-btn active" aria-current="page" onclick="switchTab(0)">
         <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
           <defs>
-            <linearGradient id="navBookGradient" x2=".68" y2="1">
-              <stop stop-color="#27d6ae"/><stop offset="1" stop-color="#00846f"/>
+            <linearGradient id="overviewDial" x2=".6" y2="1">
+              <stop stop-color="#2dd6b2"/><stop offset="1" stop-color="#00846f"/>
             </linearGradient>
           </defs>
           <g class="nav-outline">
-            <path d="M16 8Q10 4 3 5v20q6-1 13 2 7-3 13-2V5Q22 4 16 8v19"/>
-            <path d="M7 11q3 0 5 1M7 16q3 0 5 1M21 6v8l2-1.5 2 1.5V5" stroke-width="1.8"/>
+            <path d="M4 25a14 14 0 1 1 24 0Z"/>
+            <path d="M16 8v2M7 17h2m14 0h2M10 11l1.5 1.5M16 20l5-8"/>
+            <circle cx="16" cy="20" r="1.5"/>
           </g>
           <g class="nav-color">
-            <path fill="#007563" d="M1.5 8q0-2 2-2 7 0 12.5 3 6-3 12.5-3 2 0 2 2v17q0 1.6-2 1.5Q21 25.5 16 29q-5-3.5-12.5-2.5Q1.5 27 1.5 25z"/>
-            <path fill="url(#navBookGradient)" d="M3 5.6Q3 4 5 4q6 0 11 3.3V27Q11 23.5 3 24Z"/>
-            <path fill="#35caae" d="M16 7.3Q21 4 27 4q2 0 2 1.6V24q-8-.5-13 3z"/>
-            <path fill="#03786c" opacity=".4" d="M16 7.3 18 6v20l-2 1z"/>
-            <path d="M6.5 10q3 .2 6 1.7m-6 3q3 .2 6 1.7" fill="none" stroke="#e5fff8" stroke-width="1.8" stroke-linecap="round"/>
-            <path class="nav-leaf" d="M16 7.3Q20 3 26 2.5V22q-6 .6-10 5Z" fill="#c6f9e9"/>
-            <path d="M21 4.2q2-1.1 4-1.4v10.8l-2-1.1-2 2Z" fill="#f69929"/>
+            <path d="M3.5 26a15 15 0 1 1 25 0Z" fill="url(#overviewDial)"/>
+            <path d="M6 18a10 10 0 0 1 20 0" fill="none" stroke="#ccfff4" stroke-width="2.5" stroke-linecap="round"/>
+            <path class="nav-needle" d="M16 20l6-10" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
+            <circle cx="16" cy="20" r="3" fill="#ffd587"/>
           </g>
         </svg>
-        <span>阅读</span>
+        <span>概览</span>
       </button>
       <button class="nav-btn" onclick="switchTab(1)">
         <svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">
@@ -343,10 +341,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="card reading-hub" id="readingHubCard">
           <div class="recent-head">
             <span class="card-title"><svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4z"/></svg>最近在读</span>
-            <button id="heroLegadoOpenBtn" type="button" onclick="onHeroLegadoAction()" hidden>
-              <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
-              <span>打开阅读</span>
-            </button>
+            <div class="recent-head-actions">
+              <button id="heroPhoneReadBtn" type="button" onclick="openRecentOnPhone()" hidden>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M10 18h4"/></svg>
+                <span>手机续读</span>
+              </button>
+              <button id="heroLegadoOpenBtn" type="button" onclick="onHeroLegadoAction()" hidden>
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1v14"/></svg>
+                <span>打开阅读</span>
+              </button>
+            </div>
           </div>
           <button type="button" class="recent-row is-placeholder" id="recentBookCard" onclick="openRecentInShelf()" disabled>
             <span class="recent-main">
@@ -948,11 +952,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <span class="device-more"><span class="device-expand">详情</span><span class="device-collapse">收起</span><svg class="ic ic-xs device-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span>
           </summary>
           <div class="dev-metrics">
-            <button type="button" class="dev-metric" id="metricBatCard" title="查看最近耗电趋势" onclick="openBatteryTrendModal()">
+            <button type="button" class="dev-metric" id="metricBatCard" title="查看电池详情" onclick="openBatteryTrendModal()">
               <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="17" height="12" rx="3"/><path d="M22 10v4"/><rect x="5" y="9" width="10" height="6" rx="1" fill="currentColor" stroke="none"/></svg>电量<svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
-              <strong class="metric-val" id="mBat">-</strong>
+              <span class="battery-number"><strong class="metric-val" id="mBat">-</strong><strong id="batPower"></strong></span>
               <span class="bar" aria-hidden="true"><i id="barBat"></i></span>
-              <span class="metric-sub"><span id="mBatState"></span><span class="battery-trend-link">耗电趋势</span></span>
+              <span class="metric-sub"><span id="mBatState"></span><span class="battery-trend-link">电池详情</span></span>
             </button>
             <button type="button" class="dev-metric" id="metricStoreCard" title="打开文件管理" onclick="openStorageFiles()">
               <span class="dev-metric-title"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 4 16 4 16 0V6M4 12c0 4 16 4 16 0"/></svg>可用存储<svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
@@ -1153,6 +1157,17 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
               </button>
+
+              <button type="button" class="settings-row is-clickable" id="phoneCacheSettingRow" style="display:none" onclick="openPhoneCacheModal()">
+                <span class="settings-row-l">
+                  <span class="settings-ic" style="background:#16966f" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 18.5h4M9 7.5h6M9 11h4"/></svg></span>
+                  <span class="settings-label">手机离线缓存</span>
+                </span>
+                <span class="settings-row-r">
+                  <span class="settings-val" id="phoneCacheRowSummary">-</span>
+                  <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+                </span>
+              </button>
             </div>
           </div>
 
@@ -1201,7 +1216,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </span>
               </div>
 
-              <button type="button" class="settings-row is-clickable" id="exchangeSettingRow" onclick="openExchangeModal()">
+              <button type="button" class="settings-row is-clickable" id="exchangeSettingRow" style="display:none" onclick="openExchangeModal()">
                 <span class="settings-row-l">
                   <span class="settings-ic" style="background:#40a064" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><path d="M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm3 14.5h4"/></svg></span>
                   <span class="settings-label">Android 书架互通</span>
@@ -2315,6 +2330,24 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
+<!-- Phone Offline Cache Modal (box安卓端 only) -->
+<div class="modal-backdrop" id="phoneCacheModal" onclick="if(event.target===this)closeModal('phoneCacheModal')">
+  <div class="modal-card settings-modal-card">
+    <div class="fm-preview-head" style="margin-bottom:10px">
+      <div style="display:flex;align-items:center;gap:8px;min-width:0">
+        <h3 class="modal-title fm-preview-title">手机离线缓存</h3>
+        <span class="chip sm" id="phoneCacheCount">0 本</span>
+      </div>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('phoneCacheModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div class="settings-modal-body">
+      <div class="list" id="phoneCacheList"></div>
+    </div>
+  </div>
+</div>
+
 <!-- WebDAV Config Modal -->
 <div class="modal-backdrop" id="webdavModal" onclick="if(event.target===this)closeModal('webdavModal')">
   <div class="modal-card settings-modal-card">
@@ -3234,37 +3267,53 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 </div>
 
 <!-- Battery Trend Modal -->
-<div class="modal-backdrop" id="batteryTrendModal" onclick="if(event.target===this)closeModal('batteryTrendModal')">
-  <div class="modal-card settings-modal-card" style="max-width:480px">
-    <div class="modal-head">
-      <h3 class="modal-title fm-preview-title">电池与耗电</h3>
-      <div style="display:flex;align-items:center;gap:8px">
-        <div class="seg seg-2" id="batRangeSeg" style="min-width:146px">
-          <div class="seg-ind" id="batRangeInd"></div>
-          <button type="button" class="active" onclick="loadBatteryHistory('since_charge', 0)">上次充电</button>
-          <button type="button" onclick="loadBatteryHistory('24h', 1)">24 小时</button>
+<div class="modal-backdrop" id="batteryTrendModal" onclick="if (event.target === this) closeModal('batteryTrendModal');">
+  <section class="modal-card settings-modal-card" role="dialog" aria-labelledby="batTitle" aria-modal="true">
+    <div class="row">
+      <h2 id="batTitle">电池详情</h2>
+      <button class="close mini-btn" onclick="closeModal('batteryTrendModal')" aria-label="关闭">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
+    </div>
+    <div class="settings-modal-body">
+      <div class="hero row">
+        <div class="soc">
+          <strong id="batLevel"></strong>
+          <span class="pill"></span>
         </div>
-        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('batteryTrendModal')">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
+        <span class="therm" title="电池温度">
+          <svg class="ic" viewBox="0 0 24 24">
+            <path d="M9 14.3V5a3 3 0 1 1 6 0v9.3a5 5 0 1 1-6 0Z" />
+            <path d="M12 9v8" />
+            <circle cx="12" cy="18" r="1.25" />
+          </svg>
+          <span id="batTemp"></span>
+        </span>
+      </div>
+      <div id="batReadings" hidden aria-label="当前电池读数"></div>
+      <div id="batRange" class="group" role="group" aria-label="电量趋势范围">
+        <button>上次充电</button>
+        <button>24 小时</button>
+        <button>7 天</button>
+      </div>
+      <div id="batChart">
+        <div class="empty" id="batMessage" hidden></div>
+        <div id="batPlot" tabindex="0" role="slider" aria-label="电量趋势，左右键查看记录">
+          <div id="batBubble" hidden></div>
+          <svg id="batGraph" aria-hidden="true"></svg>
+        </div>
+        <div class="legend"></div>
+      </div>
+      <div class="footer">
+        <div class="row">
+          <h3></h3>
+          <span id="batContext"></span>
+        </div>
+        <div id="batStats"></div>
+        <p id="batExplain"></p>
       </div>
     </div>
-    <div class="settings-modal-body stack" style="gap:10px">
-      <div class="bat-hero" id="batHeroBar">
-        <div class="bat-hero-l">
-          <strong class="bat-hero-pct" id="batHeroPct">-</strong>
-          <span class="chip sm" id="batHeroBadge">-</span>
-        </div>
-        <div class="bat-hero-r" id="batHeroSummary">-</div>
-      </div>
-      <div class="bat-chart-wrap" id="batChartWrap"></div>
-      <div class="bat-stats-grid" id="batStatsGrid">
-        <div class="bat-stat-cell"><span class="bat-stat-k">平均耗电</span><strong class="bat-stat-v" id="batStatDrain">-</strong></div>
-        <div class="bat-stat-cell"><span class="bat-stat-k" id="batStatMidLabel">距上次充电</span><strong class="bat-stat-v" id="batStatFull">-</strong></div>
-        <div class="bat-stat-cell"><span class="bat-stat-k">预估可用</span><strong class="bat-stat-v" id="batStatEst">-</strong></div>
-      </div>
-    </div>
-  </div>
+  </section>
 </div>
 
 <!-- Mandatory Legado Not Installed Guide Modal -->
