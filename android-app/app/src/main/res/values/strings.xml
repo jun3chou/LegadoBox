@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LegadoBox</string>
+    <string name="app_name">LegadoBox 手机版</string>
     <string name="remote_accessibility_desc">仅在您开启「锁屏盲按（无障碍）」时拦截音量键，用于控制 Kindle 远程翻页，不会读取任何屏幕内容或其它按键。</string>
 </resources>

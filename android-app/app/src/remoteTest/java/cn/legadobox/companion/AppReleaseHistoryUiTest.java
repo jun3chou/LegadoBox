@@ -94,7 +94,8 @@ public class AppReleaseHistoryUiTest {
             callInstanceMethod(activity, "showBatchUpdateDialog");
             View sheet = getField(activity, "modalSheet");
             assertNotNull(find(sheet, "暂无在线 Kindle"));
-            assertNotNull(find(sheet, "更新日志 ›"));
+            assertNotNull(find(sheet, "本机应用"));
+            assertEquals("本机应用更新日志", find(sheet, "更新日志 ›").getContentDescription());
             finish(activity, result(false, false));
             assertNotNull(find(sheet, "检查失败"));
             assertTrue(find(sheet, "检查更新").isEnabled());
@@ -137,6 +138,7 @@ public class AppReleaseHistoryUiTest {
             find(sheet, "更新日志 ›").performClick();
             Dialog dialog = ShadowDialog.getLatestDialog();
             View root = dialog.getWindow().getDecorView();
+            assertNotNull(find(root, "本机应用更新日志"));
             TextView picker = find(root, "v2.1.0 · 可更新");
             assertNotNull(picker);
             ScrollView body = (ScrollView) find(root, "新版说明").getParent();
@@ -188,6 +190,8 @@ public class AppReleaseHistoryUiTest {
             sheet.layout(0, 0, 272, sheet.getMeasuredHeight());
             assertEquals(1, find(sheet, "更新中心").getLineCount());
             assertEquals(1, find(sheet, "LegadoBox").getLineCount());
+            assertEquals("LegadoBox Kindle 版更新日志",
+                    find((View) find(sheet, "最新版").getParent(), "更新日志").getContentDescription());
             assertNotNull(find(sheet, "更新（1 台）"));
             find(sheet, "全选").performClick();
             find(sheet, "取消全选").performClick();

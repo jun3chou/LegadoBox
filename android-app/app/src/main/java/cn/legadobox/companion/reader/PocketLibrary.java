@@ -284,7 +284,7 @@ final class PocketLibrary {
         }
         if (!pending.isEmpty()) prepare(device,id,pending);
         write(store.shelfFile(device),shelf);
-        if (oldServer) throw new IOException("请更新 Kindle 端以准备 WebDAV 原书");
+        if (oldServer) throw new IOException("请更新 LegadoBox Kindle 版以准备 WebDAV 原书");
     }
 
     private void prepare(String device, String profile, Map<String,Entry> pending) throws Exception {

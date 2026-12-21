@@ -4194,7 +4194,7 @@
     if (bridge && bridge.lookupWord) {
       bridge.lookupWord(reqId, clean);
     } else {
-      renderLookupDictResult({ ok: false, message: '词典查询仅支持在 box安卓端内使用' });
+      renderLookupDictResult({ ok: false, message: '词典查询仅支持在 LegadoBox 手机版中使用' });
     }
   }
 
@@ -4259,7 +4259,7 @@
     if (bridge && bridge.askAi) {
       bridge.askAi(reqId, JSON.stringify(payload));
     } else {
-      aiHistory[aiHistory.length - 1] = { role: 'assistant', content: 'AI 问答仅支持在 box安卓端内使用', error: true };
+      aiHistory[aiHistory.length - 1] = { role: 'assistant', content: 'AI 问答仅支持在 LegadoBox 手机版中使用', error: true };
       setAiStreamingState(false);
       renderAiMessages();
     }

@@ -4272,7 +4272,7 @@ public class MainActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         bodyScroll.addView(body);
 
-        // ===== 1. box安卓端更新卡片 =====
+        // ===== 1. 本机应用更新卡片 =====
         LinearLayout androidCard = new LinearLayout(this);
         androidCard.setOrientation(LinearLayout.VERTICAL);
         androidCard.setPadding(dp(14), dp(4), dp(14), dp(12));
@@ -4284,13 +4284,13 @@ public class MainActivity extends Activity {
 
         LinearLayout phoneHeader = new LinearLayout(this);
         phoneHeader.setGravity(Gravity.CENTER_VERTICAL);
-        phoneHeader.addView(updateText("box安卓端", 15, inkColor, true),
+        phoneHeader.addView(updateText("本机应用", 15, inkColor, true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView appLog = updateLogLink(infoColor, rippleCol);
-        appLog.setContentDescription("box安卓端更新日志");
+        appLog.setContentDescription("本机应用更新日志");
         appLog.setOnClickListener(v -> {
             AppUpdateCheckResult snapshot = cachedAppUpdate;
-            showReleaseHistory("box安卓端", AppSelfUpdateManager.releaseHistory(this, installedAppVer, snapshot),
+            showReleaseHistory("本机应用", AppSelfUpdateManager.releaseHistory(this, installedAppVer, snapshot),
                     installedAppVer, snapshot);
         });
         phoneHeader.addView(appLog);
@@ -4492,7 +4492,7 @@ public class MainActivity extends Activity {
             emptyNotice.addView(emptyTitle);
 
             TextView emptyTv = new TextView(this);
-            emptyTv.setText("连接 Kindle 后可更新 LegadoBox 和开源阅读");
+            emptyTv.setText("连接后可更新 LegadoBox Kindle 版和开源阅读");
             emptyTv.setTextColor(mutedColor);
             emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             emptyTv.setPadding(0, dp(4), 0, 0);
@@ -4700,7 +4700,7 @@ public class MainActivity extends Activity {
                 latestLabel.setText(checking ? "正在检查版本…" : latest.isEmpty()
                         ? "版本检查失败" : "最新版 " + DeviceModels.formatVersionTag(latest));
                 latestLabel.setTextColor(!checking && latest.isEmpty() ? warnColor : mutedColor);
-                String product = isBoxTab ? "LegadoBox" : "开源阅读";
+                String product = isBoxTab ? "LegadoBox Kindle 版" : "开源阅读";
                 kindleLog.setContentDescription(product + "更新日志");
                 kindleLog.setVisibility(activeChk != null && activeChk.ok && !activeChk.releaseNotes.trim().isEmpty()
                         ? View.VISIBLE : View.GONE);
@@ -4965,7 +4965,7 @@ public class MainActivity extends Activity {
             boolean box = activeTab[0] == 0;
             SelfUpdateCheckResult result = box ? latestCheck[0] : latestLegCheck[0];
             if (result == null || !result.ok || result.releaseNotes.trim().isEmpty()) return;
-            showReleaseHistory(box ? "LegadoBox" : "开源阅读",
+            showReleaseHistory(box ? "LegadoBox Kindle 版" : "开源阅读",
                     Collections.singletonList(new AppReleaseHistory.Entry(result.latestVersion, "", result.releaseNotes)),
                     "", null);
         });
@@ -5119,7 +5119,7 @@ public class MainActivity extends Activity {
                     public void run() {
                         launchBatchZipPicker(
                                 isBoxTab ? REQ_BATCH_BOX_ZIP : REQ_BATCH_LEGADO_ZIP,
-                                isBoxTab ? "选择 LegadoBox 安装包 (.zip)" : "选择开源阅读安装包 (.zip)"
+                                isBoxTab ? "选择 LegadoBox Kindle 版安装包 (.zip)" : "选择开源阅读安装包 (.zip)"
                         );
                     }
                 });
@@ -5412,7 +5412,7 @@ public class MainActivity extends Activity {
         }
 
         showModernModalSheet(
-                isBox ? "确认本地更新 LegadoBox" : "确认更新开源阅读",
+                isBox ? "确认更新 LegadoBox Kindle 版" : "确认更新开源阅读",
                 "共选中 " + targets.size() + " 台设备",
                 infoBox,
                 "立即推送",
@@ -8044,7 +8044,7 @@ public class MainActivity extends Activity {
         body.addView(actSpinner);
 
         new AlertDialog.Builder(this)
-                .setTitle("发送到 LegadoBox")
+                .setTitle("发送到 LegadoBox 手机版")
                 .setView(body)
                 .setPositiveButton("立即发送", new DialogInterface.OnClickListener() {
                     @Override

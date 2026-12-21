@@ -466,7 +466,7 @@ public final class KindleBoxApi {
                 return new TurnPageResult(false, false, true, elapsed, "", obj.optString("error", "需要验证 Kindle 验证码"));
             }
             if (code == 404) {
-                return new TurnPageResult(false, false, false, elapsed, "", "当前 Kindle 的 LegadoBox 版本暂不支持远程翻页，请更新 Kindle 端");
+                return new TurnPageResult(false, false, false, elapsed, "", "当前版本暂不支持远程翻页，请更新 LegadoBox Kindle 版");
             }
             if (code == 409 && obj.optBoolean("sleeping", false)) {
                 return new TurnPageResult(false, true, false, elapsed, "", obj.optString("error", "Kindle 当前处于休眠状态"));
@@ -717,7 +717,7 @@ public final class KindleBoxApi {
                 }
             }
             int code = conn.getResponseCode();
-            if (code == 404) throw new IOException("请升级 Kindle 端 LegadoBox");
+            if (code == 404) throw new IOException("请升级 LegadoBox Kindle 版");
             if (code != 200) throw new IOException("设置失败 (" + code + ")");
             JSONObject state = new JSONObject(readStream(conn.getInputStream()));
             if (!state.getBoolean("supported")) throw new IOException("此功能仅支持 KT6");
@@ -726,7 +726,7 @@ public final class KindleBoxApi {
             if (!read && state.getBoolean(field) != value) throw new IOException("设置未生效");
             return state;
         } catch (org.json.JSONException e) {
-            throw new IOException("请升级 Kindle 端 LegadoBox", e);
+            throw new IOException("请升级 LegadoBox Kindle 版", e);
         } finally {
             conn.disconnect();
         }
