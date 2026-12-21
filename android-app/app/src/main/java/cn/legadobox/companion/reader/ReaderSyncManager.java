@@ -420,7 +420,8 @@ public final class ReaderSyncManager {
                 if (staleRemoteFlush) {
                     // Kindle exited an already-open reading page and flushed back the old position we overrode.
                     chosen = "local";
-                } else if (localChanged && remoteChanged && !meta.localProgress.samePosition(remoteProg)) {
+                } else if (!held && remoteChanged && (localChanged || remoteProg.emptyResetFrom(meta.localProgress))
+                        && !meta.localProgress.samePosition(remoteProg)) {
                     File bookFile = store.getBookFileIfPresent(dev.deviceId, bookId);
                     LocalBookEngine.ProgressEstimate localEst = LocalBookEngine.computeWeightedProgress(
                             bookFile, meta.format, meta.chapters, meta.localProgress);

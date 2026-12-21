@@ -69,6 +69,38 @@ test('滚动到末章开头仍在读，到底才完成，末章按钮不会重�
   assert.equal(await p.getAttribute('#bottomHud', 'aria-hidden'), 'true');
 });
 
+test('翻页和滚动均跳过页内重复短句，选取同屏唯一原文', async t => {
+  for (const mode of ['paged', 'scroll']) {
+    const p = await reader(t, mode);
+    await p.evaluate(() => {
+      const repeated = '<p>屋子周围很安静。</p>';
+      BoxReader.loadChapter = index => JSON.stringify({
+        ok: true, index, title: '章节' + index,
+        html: repeated + '<p>小路尽头有一棵开满花的树。</p>' + repeated
+      });
+      document.querySelector('#prevChapBtn').click();
+    });
+    await p.waitForFunction(() => writes.length > 0);
+    assert.equal(await p.evaluate(() => writes.at(-1).context), '小路尽头有一棵开满花的树。');
+  }
+});
+
+test('阅读设置按需显示同步前的位置，找回后立即退出仍保留原文', async t => {
+  const p = await reader(t);
+  await p.evaluate(() => {
+    BoxReader.positionBeforeSync = () => JSON.stringify({
+      chapter: 'local://book/1', chapterIndex: 1, offset: 27, context: '第0段，石板路上', finished: false
+    });
+  });
+  await p.touchscreen.tap(190, 380);
+  await p.locator('#openMoreSheetBtn').tap();
+  assert.equal(await p.textContent('#undoSyncChapter'), '章节1');
+  await p.locator('#undoSyncPosition').tap();
+  await p.evaluate(() => onBoxReaderFlush());
+  assert.deepEqual(await p.evaluate(() => writes.at(-1)),
+    {index: 1, offset: 27, context: '第0段，石板路上', finished: false, localOnly: false});
+});
+
 test('回到已同步位置后立即退出会写回原位置', async t => {
   const p = await reader(t);
   await p.touchscreen.tap(190, 380);

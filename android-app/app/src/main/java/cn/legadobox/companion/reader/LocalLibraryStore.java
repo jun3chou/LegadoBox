@@ -322,6 +322,30 @@ public final class LocalLibraryStore {
         ));
     }
 
+    // One local undo point per cached edition. A failed save must leave the
+    // previous position in the book metadata, never silently discard it.
+    synchronized void rememberBeforeSync(String device, CachedBookMeta meta, ReadingProgress next) throws IOException {
+        ReadingProgress prior = meta.localProgress;
+        if (prior.samePosition(next) || prior.localOnly
+                || (!prior.finished && prior.offset == 0 && prior.context.trim().isEmpty())) return;
+        try {
+            JSONObject saved = prior.toJson().put("cachedAt", meta.cachedAt).put("etag", meta.fileEtag);
+            writeAtomic(new File(bookDir(device, meta.bookId), "before-sync.json"),
+                    saved.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (org.json.JSONException e) {
+            throw new IOException("无法保留同步前的位置", e);
+        }
+    }
+
+    synchronized ReadingProgress beforeSync(String device, CachedBookMeta meta) {
+        JSONObject saved = readJsonObject(new File(bookDir(device, meta.bookId), "before-sync.json"));
+        if (saved == null || saved.optLong("cachedAt", -1) != meta.cachedAt
+                || !meta.fileEtag.equals(saved.optString("etag"))) return null;
+        ReadingProgress prior = ReadingProgress.fromJson(saved);
+        return prior.chapterIndex >= 0 && prior.chapterIndex < meta.chapters.size()
+                && !prior.samePosition(meta.localProgress) ? prior : null;
+    }
+
     public synchronized void saveLocalProgress(String deviceId, String bookId, ReadingProgress progress) {
         CachedBookMeta meta = getBookMeta(deviceId, bookId);
         if (meta == null || progress == null) return;
@@ -547,6 +571,7 @@ public final class LocalLibraryStore {
         }
         if (!edited && annotations != null) replaceAnnotations(device, book, annotations, false);
         ReadingProgress local = moved ? latest.localProgress : result.localProgress;
+        rememberBeforeSync(device, latest, local);
         boolean dirty = moved ? !local.samePosition(result.baseProgress) : result.progressDirty;
         saveBookMeta(device, new CachedBookMeta(
                 book, result.name, result.author, result.format, result.fileName,

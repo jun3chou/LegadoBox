@@ -194,6 +194,13 @@ final class ReaderMerge {
                 versions.changes.add(initial);
             }
         }
+        // A failed relocation can be echoed by both routes. Agreement on a
+        // blank chapter start isn't evidence of an intentional rewind.
+        if (versions.changes.size() == 1) {
+            ReadingProgress changedPosition = candidates.get(versions.changes.iterator().next());
+            if (changedPosition != null && changedPosition.emptyResetFrom(phone))
+                versions.changes.add(location(phone));
+        }
         String selected = versions.resolve(candidates);
         if (selected == null) return;
         target = candidates.get(selected);

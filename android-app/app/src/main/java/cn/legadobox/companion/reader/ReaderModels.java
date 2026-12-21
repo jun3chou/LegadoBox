@@ -82,6 +82,11 @@ public final class ReaderModels {
             return chapterIndex == other.chapterIndex && offset == other.offset && finished == other.finished;
         }
 
+        public boolean emptyResetFrom(ReadingProgress previous) {
+            return !finished && offset == 0 && context.trim().isEmpty()
+                    && previous.chapterIndex == chapterIndex && (previous.offset > 0 || previous.finished);
+        }
+
         public JSONObject toJson() throws JSONException {
             JSONObject o = new JSONObject();
             o.put("chapter", chapter);

@@ -873,6 +873,18 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String positionBeforeSync() {
+            try {
+                CachedBookMeta current = libraryStore.getBookMeta(deviceId, bookId);
+                if (current == null || current.cachedAt != bookMeta.cachedAt) return "";
+                ReadingProgress prior = libraryStore.beforeSync(deviceId, current);
+                return prior == null ? "" : prior.toJson().toString();
+            } catch (Exception unavailable) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
         public boolean saveProgress(String chapter, int chapterIndex, long offset, String context, boolean finished) {
             return savePosition(chapter, chapterIndex, offset, context, finished, false);
         }

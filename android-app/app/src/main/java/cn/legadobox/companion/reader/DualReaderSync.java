@@ -275,6 +275,8 @@ final class DualReaderSync {
                     && !meta.localProgress.localOnly) {
                 ReadingProgress p = positions.target;
                 if (canonical(latest.localProgress.toJson()).equals(canonical(meta.localProgress.toJson()))) {
+                    if (!p.samePosition(anchors.position(latest.localProgress)))
+                        store.rememberBeforeSync(device, latest, p);
                     updated.put("localProgress", p.toJson())
                             .put("baseProgress", p.toJson())
                             .put("remoteProgress", p.toJson())

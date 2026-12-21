@@ -518,6 +518,61 @@ public class DualReaderSyncTest {
         assertEquals(0, puts);
     }
 
+    private ReadingProgress blankStart() throws Exception {
+        ReadingProgress blank = new ReadingProgress(url + "/0", 0, 0, "", false, 0);
+        JSONObject pos = position(url, blank, 2);
+        server.get(LIBRARY).getJSONObject("books").getJSONObject(book)
+                .put("positions", new JSONObject().put(positionId(pos), pos));
+        return blank;
+    }
+
+    @Test
+    public void emptyCloudResetNeedsChoiceAndCanBeUndone() throws Exception {
+        assertTrue(sync("d", null).ok);
+        blankStart();
+        SyncResult conflict = sync("d", null);
+        assertNotNull(conflict.dualConflict);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+        assertNotNull(sync("d", null).dualConflict);
+        String action = conflict.dualConflict.getJSONArray("options").getJSONObject(1).getString("action");
+        assertTrue(sync("d", action).ok);
+        assertTrue(sync("d", null).ok);
+        CachedBookMeta meta = store.getBookMeta("d", book);
+        assertEquals(0, meta.localProgress.offset);
+        assertEquals(12, new LocalLibraryStore(folder.getRoot()).beforeSync("d", meta).offset);
+        store.saveLocalProgress("d", book, store.beforeSync("d", meta));
+        assertTrue(sync("d", null).ok);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+    }
+
+    @Test
+    public void echoedBlankStartDoesNotWinOrBlockNotesAndTime() throws Exception {
+        assertTrue(both(null).ok);
+        lanData.put("progress", blankStart().toJson());
+        note("保留");
+        store.addReadingSeconds("d", book, 42);
+        SyncResult conflict = both(null);
+        assertNotNull(conflict.dualConflict);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+        assertEquals(0, lanData.getJSONObject("progress").getLong("offset"));
+        assertEquals(1, marks().length());
+        assertEquals(42, phone().getLong("total"));
+        String action = conflict.dualConflict.getJSONArray("options").getJSONObject(0).getString("action");
+        assertTrue(both(action).ok);
+        assertTrue(both(null).ok);
+        assertEquals(12, lanData.getJSONObject("progress").getLong("offset"));
+        assertEquals(42, phone().getLong("total"));
+    }
+
+    @Test
+    public void validRewindWithTextIsNotAnEmptyReset() throws Exception {
+        assertTrue(sync("d", null).ok);
+        server.put(LIBRARY, library(0));
+        assertTrue(sync("d", null).ok);
+        assertEquals(0, store.getBookMeta("d", book).localProgress.offset);
+        assertFalse(new ReadingProgress(url + "/1", 1, 0, "", false, 0).emptyResetFrom(at(12)));
+    }
+
     private void chapter(String text) throws Exception {
         File file = store.getBookFile("d", book, "txt");
         file.getParentFile().mkdirs();

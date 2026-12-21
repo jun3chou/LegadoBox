@@ -1597,12 +1597,12 @@
   }
 
   function computeCurrentPosition() {
-    const pos = visibleSnippetAt(state.pageIndex, 0);
+    const pos = visibleSnippetAt(state.pageIndex, 0, true);
     return { offset: utf8ByteLen(state.plainText, pos.charOffset), context: pos.context };
   }
 
   // Look up the actual rendered column or scroll window without moving the book.
-  function visibleSnippetAt(pageIndex, scrollDelta) {
+  function visibleSnippetAt(pageIndex, scrollDelta, preferUnique = false) {
     const vpRect = $('viewport').getBoundingClientRect();
     const isScroll = $('readerApp').classList.contains('is-scroll');
     const stageEl = $('stage');
@@ -1611,6 +1611,16 @@
     const pageEnd = pageStart + Math.max(100, state.colStep - 4);
     let firstTextIdx = -1;
     let bestCand = null;
+    // Search only the visible page. If all its paragraphs repeat, keep
+    // the first usable offset instead of advancing to a different page.
+    function usable(cand) {
+      if (!bestCand || (bestCand.nonWsLen < 6 && cand.nonWsLen > bestCand.nonWsLen)) bestCand = cand;
+      if (cand.nonWsLen < 6) return false;
+      if (!preferUnique) return true;
+      const needle = cand.context.replace(/\s+/g, '');
+      const start = state.normText.indexOf(needle);
+      return start >= 0 && state.normText.indexOf(needle, start + 1) < 0;
+    }
 
     const first = firstVisibleCandidate(isScroll, isScroll ? vpRect.top + 8 + scrollDelta : stageLeft + pageStart + 2, pageIndex);
     for (let i = first; i < state.textMap.length; i++) {
@@ -1635,20 +1645,14 @@
             break;
           }
         }
+        if (bestCand && firstRc && firstRc.top >= vpRect.bottom + scrollDelta) break;
         if (hit && firstRc) {
           let localIdx = 0;
           if (firstRc.bottom < minBottom) {
             localIdx = findCharIndexAtScrollTop(seg.node, minBottom);
           }
           const cand = extractBlockSnippet(i, localIdx);
-          if (cand.nonWsLen >= 6) {
-            return cand;
-          }
-          if (!bestCand) {
-            bestCand = cand;
-          } else if (cand.block !== bestCand.block && cand.nonWsLen > bestCand.nonWsLen) {
-            bestCand = cand;
-          }
+          if (usable(cand)) return cand;
         }
       } else {
         let firstRc = null;
@@ -1664,20 +1668,14 @@
             break;
           }
         }
+        if (bestCand && firstRc && firstRc.left - stageLeft >= pageEnd) break;
         if (hit && firstRc) {
           let localIdx = 0;
           if (firstRc.left - stageLeft < pageStart - 4) {
             localIdx = findCharIndexAtColStart(seg.node, stageLeft, pageStart);
           }
           const cand = extractBlockSnippet(i, localIdx);
-          if (cand.nonWsLen >= 6) {
-            return cand;
-          }
-          if (!bestCand) {
-            bestCand = cand;
-          } else if (cand.block !== bestCand.block && cand.nonWsLen > bestCand.nonWsLen) {
-            bestCand = cand;
-          }
+          if (usable(cand)) return cand;
         }
       }
     }
@@ -3588,6 +3586,29 @@
     if (bridge && bridge.listKindleFonts) bridge.listKindleFonts();
   };
   $('openMoreSheetBtn').onclick = () => {
+    const undo = $('undoSyncPosition');
+    undo.hidden = true;
+    const raw = bridge?.positionBeforeSync?.();
+    if (raw) {
+      const previous = JSON.parse(raw);
+      const chapter = state.chapters[previous.chapterIndex];
+      if (chapter) {
+        $('undoSyncChapter').textContent = chapter.title || ('第 ' + (previous.chapterIndex + 1) + ' 章');
+        undo.hidden = false;
+        undo.onclick = () => {
+          if (state.syncStatus === 'syncing' || raw !== bridge.positionBeforeSync()) {
+            showToast('进度正在更新，请重新打开设置', 'warn');
+            return;
+          }
+          if (!openChapter(previous.chapterIndex, previous, false, 0, { flashAnchor: true, fromSync: true })) return;
+          if (!savePosition(previous)) return;
+          state.progressTouched = false;
+          markSyncPendingIfOnline();
+          $('settingsDone').click();
+          showToast('已找回同步前的位置', 'ok');
+        };
+      }
+    }
     openSheet('moreSheet');
     $('readingOptions').querySelector('.rb-options').scrollTop = 0;
   };
@@ -4483,6 +4504,8 @@
         button.appendChild(conflictPart('span', 'rb-conflict-meta', meta));
         const excerpt = (p.context || '').replace(/\s+/g, ' ').trim();
         if (excerpt) button.appendChild(conflictPart('span', 'rb-conflict-quote', excerpt));
+        else if (!p.finished && p.offset === 0)
+          button.appendChild(conflictPart('span', 'rb-conflict-quote', '章首 · 缺少定位原文'));
       } else {
         button.appendChild(conflictPart('span', 'rb-conflict-meta rb-conflict-note', version.text));
       }
