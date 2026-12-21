@@ -493,8 +493,11 @@ public final class ReaderActivity extends Activity {
         res.putExtra(EXTRA_RESULT_BOOK_ID, bookId != null ? bookId : "");
         res.putExtra(EXTRA_SKIP_EXIT_SYNC, skipExitSync);
         setResult(RESULT_OK, res);
+        boolean fade = coverTransition != null ? !coverTransition.fitsWindow()
+                : getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         super.finish();
-        if (coverTransition != null) overridePendingTransition(0, 0);
+        if (fade) overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+        else if (coverTransition != null) overridePendingTransition(0, 0);
         else overridePendingTransition(R.anim.remote_parent_in, R.anim.remote_exit);
     }
 
