@@ -973,6 +973,10 @@ test('双通道图标分别显示成功、错误和待处理状态，对勾复�
       .filter(el => getComputedStyle(el).display !== 'none').map(el => el.classList[1]).join()));
   await p.evaluate(() => { onBoxReaderOnlineChanged(true); onBoxReaderSyncStart(); });
   assert.deepEqual(await icons(), ['rb-ks-spin','rb-ks-spin']);
+  assert.deepEqual(await p.locator('#sysDavSync svg').evaluate(el => {
+    const {width, height} = el.getBoundingClientRect();
+    return [width, height, getComputedStyle(el).strokeWidth];
+  }), [15, 15, '1.55px']);
   const rings = await p.locator('#runningSys .rb-ks-spin').evaluateAll(nodes => nodes.map(el => {
     const css = getComputedStyle(el);
     const path = el.querySelector('path');

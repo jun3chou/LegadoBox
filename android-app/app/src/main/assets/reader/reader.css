@@ -221,8 +221,8 @@ html.night[data-paper="mist"] .rb-app::before {
   width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.65;
   stroke-linecap: round; stroke-linejoin: round;
 }
-.rb-sys-dav, .rb-sys-dav svg { width: 18px; height: 18px; }
-.rb-sys-dav { height: 14px; margin-left: -2px; }
+.rb-sys-dav { width: 15px; margin-left: -1px; }
+.rb-sys-dav svg { width: 15px; height: 15px; stroke-width: 1.55; }
 .rb-sys-sync .rb-ks-g { display: none; }
 .rb-sys-sync.is-online, .rb-sys-sync.is-pending { color: var(--rb-ink); opacity: 0.72; }
 .rb-sys-sync.is-offline { color: var(--rb-muted); opacity: 0.48; }
@@ -243,7 +243,7 @@ html.night .rb-sys-sync.is-offline .rb-ks-slash { stroke: #f87171; opacity: 0.96
   animation: rbSyncSpin .8s linear infinite;
 }
 .rb-sys-dav.is-syncing .rb-ks-spin {
-  stroke-width: 1.45;
+  stroke-width: 1.73;
   transform-origin: 12px 12.5px;
 }
 .rb-sys-sync.is-error { color: #ef4444; opacity: 0.96; }
