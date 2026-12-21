@@ -771,3 +771,39 @@ func TestRemoveInboxSourcesWriteFailure(t *testing.T) {
 		t.Fatalf("original changed: %s %v", got, err)
 	}
 }
+
+func TestReaderStatusPeerFileChanges(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	app := newTestAppNoPin(root, 9527, "manual", "test", 0)
+	defer app.triggerShutdown()
+	now := time.Now()
+	write := func(file string, n int) {
+		path := filepath.Join(dir, file)
+		data := fmt.Sprintf("1 %d\n%s %d\nyears\n%d %d\nbooks\n", n, now.Format("20060102"), n, now.Year(), n)
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Unix(int64(n), 0)
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("reading-time-v2", 9)
+	const peers = "reading-time-peers-v1"
+	write(peers, 1820)
+	if got := app.snapshotStatus().ReadingTime.TodaySec; got != 1829 {
+		t.Fatal(got)
+	}
+	write(peers, 1895)
+	if got := app.snapshotPeerSummary(false).ReadingTime.TodaySec; got != 1904 {
+		t.Fatal(got)
+	}
+	write(peers, 1940)
+	if got := app.snapshotStatus().ReadingTime.TodaySec; got != 1949 {
+		t.Fatal(got)
+	}
+}
