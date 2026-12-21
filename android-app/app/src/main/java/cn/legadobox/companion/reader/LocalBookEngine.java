@@ -10,10 +10,6 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.Charset;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -163,44 +159,11 @@ public final class LocalBookEngine {
             } catch (IOException ignored) {
             }
         } else {
-            long fileLen = bookFile.length();
-            int count = (chs != null && !chs.isEmpty())
-                    ? chs.size()
-                    : (int) Math.max(1L, (fileLen + 32767L) / 32768L);
             try (RandomAccessFile raf = new RandomAccessFile(bookFile, "r")) {
-                for (int i = 0; i < count && out.size() < limit; i++) {
+                TxtReader reader = new TxtReader(raf, chs);
+                for (int i = 0; i < reader.count() && out.size() < limit; i++) {
                     if (Thread.currentThread().isInterrupted()) return out;
-                    long start = 0L;
-                    long end = fileLen;
-                    String title;
-                    if (chs != null && !chs.isEmpty()) {
-                        ChapterEntry ch = chs.get(i);
-                        title = ch.title;
-                        if (ch.start >= 0) {
-                            start = Math.min(ch.start, fileLen);
-                            if (ch.end > start) {
-                                end = Math.min(ch.end, fileLen);
-                            } else if (i + 1 < chs.size() && chs.get(i + 1).start > start) {
-                                end = Math.min(chs.get(i + 1).start, fileLen);
-                            }
-                        } else {
-                            long slice = Math.max(1024L, fileLen / chs.size());
-                            start = Math.min(i * slice, fileLen);
-                            end = (i == chs.size() - 1) ? fileLen : Math.min((i + 1) * slice, fileLen);
-                        }
-                    } else {
-                        long chunk = 32L * 1024L;
-                        start = Math.min(i * chunk, fileLen);
-                        end = Math.min(start + chunk, fileLen);
-                        title = "第 " + (i + 1) + " 部分";
-                    }
-                    int len = (int) Math.max(0L, Math.min(2L * 1024L * 1024L, end - start));
-                    if (len <= 0) continue;
-                    byte[] raw = new byte[len];
-                    raf.seek(start);
-                    raf.readFully(raw);
-                    String text = decodeTxtBytes(raw);
-                    collectChapterMatches(out, i, title, text, cleanQ, lowerQ, 8, limit);
+                    collectChapterMatches(out, i, reader.title(i), reader.read(i), cleanQ, lowerQ, 8, limit);
                 }
             } catch (IOException ignored) {
             }
@@ -507,72 +470,15 @@ public final class LocalBookEngine {
         if ("epub".equalsIgnoreCase(meta.format)) {
             return loadEpubChapter(meta, bookFile, chapterIndex);
         }
-        return loadTxtChapter(meta, bookFile, chapterIndex);
-    }
-
-    private static ChapterContent loadTxtChapter(CachedBookMeta meta, File bookFile, int chapterIndex) throws IOException {
-        List<ChapterEntry> chs = meta.chapters;
-        long fileLen = bookFile.length();
-        long start = 0;
-        long end = fileLen;
-        String title = "";
-
-        if (chs != null && !chs.isEmpty()) {
-            int idx = Math.max(0, Math.min(chs.size() - 1, chapterIndex));
-            ChapterEntry ch = chs.get(idx);
-            title = ch.title;
-            if (ch.start >= 0) {
-                start = Math.min(ch.start, fileLen);
-                if (ch.end > start) {
-                    end = Math.min(ch.end, fileLen);
-                } else if (idx + 1 < chs.size() && chs.get(idx + 1).start > start) {
-                    end = Math.min(chs.get(idx + 1).start, fileLen);
-                }
-            } else {
-                long slice = Math.max(1024L, fileLen / chs.size());
-                start = Math.min(idx * slice, fileLen);
-                end = (idx == chs.size() - 1) ? fileLen : Math.min((idx + 1) * slice, fileLen);
-            }
-        } else {
-            long chunk = 32L * 1024L;
-            start = Math.min(Math.max(0, chapterIndex) * chunk, fileLen);
-            end = Math.min(start + chunk, fileLen);
-            title = "第 " + (chapterIndex + 1) + " 部分";
+        try (RandomAccessFile raf = new RandomAccessFile(bookFile, "r")) {
+            TxtReader reader = new TxtReader(raf, meta.chapters);
+            int index = Math.max(0, Math.min(reader.count() - 1, chapterIndex));
+            return new ChapterContent(chapterIndex, reader.title(index), txtToParagraphHtml(reader.read(index)), false);
         }
-
-        int len = (int) Math.max(0L, Math.min(2L * 1024L * 1024L, end - start));
-        byte[] raw = new byte[len];
-        if (len > 0) {
-            try (RandomAccessFile raf = new RandomAccessFile(bookFile, "r")) {
-                raf.seek(start);
-                raf.readFully(raw);
-            }
-        }
-        String text = decodeTxtBytes(raw);
-        String html = txtToParagraphHtml(text);
-        return new ChapterContent(chapterIndex, title, html, false);
     }
 
     public static String decodeTxtBytes(byte[] raw) {
-        if (raw == null || raw.length == 0) return "";
-        int offset = 0;
-        if (raw.length >= 3 && (raw[0] & 0xff) == 0xEF && (raw[1] & 0xff) == 0xBB && (raw[2] & 0xff) == 0xBF) {
-            offset = 3;
-            return new String(raw, offset, raw.length - offset, StandardCharsets.UTF_8);
-        }
-        try {
-            return StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(raw))
-                    .toString();
-        } catch (CharacterCodingException e) {
-            try {
-                return Charset.forName("GB18030").decode(ByteBuffer.wrap(raw)).toString();
-            } catch (Exception ignored) {
-                return new String(raw, StandardCharsets.UTF_8);
-            }
-        }
+        return TxtReader.decode(raw);
     }
 
     public static String txtToParagraphHtml(String text) {

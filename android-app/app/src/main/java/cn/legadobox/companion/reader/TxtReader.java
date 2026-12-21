@@ -1,0 +1,194 @@
+package cn.legadobox.companion.reader;
+
+import static java.nio.charset.StandardCharsets.UTF_16BE;
+import static java.nio.charset.StandardCharsets.UTF_16LE;
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+import cn.legadobox.companion.reader.ReaderModels.ChapterEntry;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CoderResult;
+import java.util.List;
+
+/** Reads the cached original. All chapter bounds refer to bytes in that file. */
+final class TxtReader {
+    private static final int SAMPLE = 16 * 1024;
+    private static final int CHUNK = 32 * 1024;
+    private static final int MAX_BYTES = 2 * 1024 * 1024;
+    private static final Charset GB18030 = Charset.forName("GB18030");
+
+    private final RandomAccessFile file;
+    private final long size;
+    private final List<ChapterEntry> chapters;
+    private final Charset charset;
+    private long lastCut;
+    private long lastBoundary;
+
+    TxtReader(RandomAccessFile file, List<ChapterEntry> chapters) throws IOException {
+        this.file = file;
+        this.size = file.length();
+        this.chapters = chapters;
+        byte[] sample = new byte[(int) Math.min(SAMPLE, size)];
+        file.seek(0);
+        file.readFully(sample);
+        charset = detect(sample, sample.length == size);
+    }
+
+    int count() {
+        return chapters.isEmpty() ? (int) Math.max(1, (size + CHUNK - 1) / CHUNK) : chapters.size();
+    }
+
+    String title(int index) {
+        return chapters.isEmpty() ? "第 " + (index + 1) + " 部分" : chapters.get(index).title;
+    }
+
+    String read(int index) throws IOException {
+        long start;
+        long end = size;
+        if (chapters.isEmpty()) {
+            start = (long) index * CHUNK;
+            end = Math.min(size, start + CHUNK);
+        } else {
+            ChapterEntry ch = chapters.get(index);
+            if (ch.start < 0) {
+                long slice = Math.max(1024L, size / chapters.size());
+                start = index * slice;
+                if (index + 1 < chapters.size()) end = Math.min(size, start + slice);
+            } else {
+                start = ch.start;
+                if (ch.end > start) {
+                    end = Math.min(size, ch.end);
+                } else if (index + 1 < chapters.size() && chapters.get(index + 1).start > start) {
+                    end = Math.min(size, chapters.get(index + 1).start);
+                }
+            }
+        }
+        if (start >= end) return "";
+        long cut = Math.min(end, start + MAX_BYTES);
+        start = start == lastCut ? lastBoundary : boundary(start, 0);
+        end = boundary(cut, start);
+        lastCut = cut;
+        lastBoundary = end;
+        byte[] bytes = new byte[(int) (end - start)];
+        file.seek(start);
+        file.readFully(bytes);
+        return decode(bytes, charset, start == 0);
+    }
+
+    static String decode(byte[] bytes) {
+        if (bytes == null || bytes.length == 0) return "";
+        return decode(bytes, detect(bytes, true), true);
+    }
+
+    private static String decode(byte[] bytes, Charset charset, boolean first) {
+        String text = new String(bytes, charset);
+        return first && text.startsWith("\ufeff") ? text.substring(1) : text;
+    }
+
+    private static Charset detect(byte[] bytes, boolean complete) {
+        if (bytes.length >= 2) {
+            int signature = ((bytes[0] & 255) << 8) | (bytes[1] & 255);
+            if (signature == 0xfffe) return UTF_16LE;
+            if (signature == 0xfeff) return UTF_16BE;
+            if (signature == 0xefbb && bytes.length >= 3 && (bytes[2] & 255) == 0xbf) return UTF_8;
+        }
+
+        // Without a BOM, ASCII runs and line breaks have a zero high byte in UTF-16.
+        int le = 0, be = 0, leLines = 0, beLines = 0;
+        for (int i = 0; i + 1 < bytes.length; i += 2) {
+            if (bytes[i + 1] == 0 && printable(bytes[i])) {
+                le++;
+                if (bytes[i] == '\n') leLines++;
+            }
+            if (bytes[i] == 0 && printable(bytes[i + 1])) {
+                be++;
+                if (bytes[i + 1] == '\n') beLines++;
+            }
+        }
+        // Common characters such as 一 (U+4E00) also contain a zero, on the opposite side.
+        if (leLines >= 2 && beLines == 0) return UTF_16LE;
+        if (beLines >= 2 && leLines == 0) return UTF_16BE;
+        if (le >= 3 && le > be * 3) return UTF_16LE;
+        if (be >= 3 && be > le * 3) return UTF_16BE;
+
+        // Ignore an unfinished character at the sample edge. A few bad bytes
+        // amid valid UTF-8 should not turn the rest of the book into GB18030.
+        CharsetDecoder decoder = UTF_8.newDecoder();
+        ByteBuffer input = ByteBuffer.wrap(bytes);
+        CharBuffer chars = CharBuffer.allocate(bytes.length);
+        int bad = 0;
+        while (input.hasRemaining()) {
+            CoderResult result = decoder.decode(input, chars, complete);
+            if (!result.isError()) break;
+            input.position(input.position() + result.length());
+            if (++bad > bytes.length / 8) return GB18030;
+        }
+        if (bad == 0) return UTF_8;
+        int good = 0;
+        chars.flip();
+        while (chars.hasRemaining()) {
+            if (chars.get() >= 128) good++;
+        }
+        return good >= bad * 8 ? UTF_8 : GB18030;
+    }
+
+    private static boolean printable(byte b) {
+        return b == '\n' || b == '\r' || b == '\t' || (b >= 32 && b < 127);
+    }
+
+    // Round both ends forward so a split character belongs to the earlier chapter exactly once.
+    private long boundary(long pos, long lowerBound) throws IOException {
+        if (pos <= lowerBound) return lowerBound;
+        if (pos >= size) return size;
+        if (charset == UTF_8) {
+            file.seek(pos);
+            for (int i = 0; i < 3 && pos < size && (file.read() & 0xc0) == 0x80; i++) pos++;
+            return pos;
+        }
+        if (charset == GB18030) return gbBoundary(pos, lowerBound);
+        pos += pos & 1;
+        if (pos + 2 <= size) {
+            file.seek(pos);
+            char unit = file.readChar();
+            if (charset == UTF_16LE) unit = Character.reverseBytes(unit);
+            if (Character.isLowSurrogate(unit)) pos += 2;
+        }
+        return pos;
+    }
+
+    // A GB trail byte can itself look like a lead byte. Walk from a known
+    // boundary (usually the preceding newline), including four-byte sequences.
+    private long gbBoundary(long pos, long lowerBound) throws IOException {
+        byte[] block = new byte[4096];
+        long anchor = pos;
+        while (anchor > lowerBound) {
+            int n = (int) Math.min(anchor - lowerBound, block.length);
+            file.seek(anchor - n);
+            file.readFully(block, 0, n);
+            int i = n;
+            while (i > 0 && (block[i - 1] < 0 || digit(block[i - 1]))) i--;
+            anchor -= n - i;
+            if (i > 0) break;
+        }
+        while (anchor < pos) {
+            file.seek(anchor);
+            int n = (int) Math.min(size - anchor, block.length);
+            file.readFully(block, 0, n);
+            int i = 0;
+            while (anchor + i < pos && i + 1 < n) {
+                if (block[i] >= 0) i++;
+                else i += digit(block[i + 1]) ? 4 : 2;
+            }
+            anchor += i;
+        }
+        return Math.min(anchor, size);
+    }
+
+    private static boolean digit(byte b) {
+        return b >= '0' && b <= '9';
+    }
+}
