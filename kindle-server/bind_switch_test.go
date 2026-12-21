@@ -463,7 +463,7 @@ func TestTrustedClientMetaSelfHealsOnAuthStatusAndSecurity(t *testing.T) {
 	defer ts.Close()
 
 	fallback := inferClientName("LegadoBoxCompanion/1.0")
-	if fallback != "box安卓端" {
+	if fallback != "LegadoBox 手机版" {
 		t.Fatalf("unexpected default client name: %q", fallback)
 	}
 	legacyClient, tok, err := app.createTrustedClient(fallback)

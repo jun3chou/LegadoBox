@@ -56,7 +56,7 @@ func TestCheckSelfUpdateViaCNB(t *testing.T) {
 		_, _ = w.Write([]byte(`[
 			{
 				"tag_name": "android-v1.0.9",
-				"name": "box安卓端 v1.0.9",
+				"name": "LegadoBox 安卓版 v1.0.9",
 				"draft": false,
 				"assets": [{"name":"legado-box-android-v1.0.9.apk","size":5000000,"hash_algo":"sha256","hash_value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
 			},

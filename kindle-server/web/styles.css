@@ -4761,7 +4761,7 @@
     flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0;
   }
 
-  /* 批量更新弹窗，与 box安卓端保持一致 */
+  /* 批量更新弹窗，与 LegadoBox 手机版保持一致 */
   .settings-sec-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     margin-bottom: 6px; padding: 0 2px;

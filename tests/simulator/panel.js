@@ -49,7 +49,7 @@
     <section id="simPair" hidden>
       <div class="simScroll">
         <b>手机连接</b>
-        <p>手机和 Mac 接入同一 Wi-Fi，用 box安卓端或手机浏览器扫码。也可以手动输入地址和验证码。</p>
+        <p>手机和 Mac 接入同一 Wi-Fi，用 LegadoBox 手机版或手机浏览器扫码。也可以手动输入地址和验证码。</p>
         <img alt="模拟设备配对二维码">
         <strong></strong>
         <p>二维码单次有效，10 分钟后过期。关闭面板会保留局域网连接。</p>

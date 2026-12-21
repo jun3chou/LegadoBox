@@ -452,7 +452,7 @@ test('阅读首页与设备摘要分开，仅点耗电趋势时加载历史', as
   assert.ok(await page.locator('#mgmtPane_files .fm-list').evaluate(el => el.clientHeight >= 80));
 });
 
-test('网页端和 box安卓端均隐藏 Android 书架互通，其他同步和导入设置可见', async t => {
+test('网页端和 LegadoBox 手机版均隐藏 Android 书架互通，其他同步和导入设置可见', async t => {
   for (const companion of [false, true]) {
     const { page, tab } = await openBox(t, { companion });
     await tab(3);
@@ -3296,7 +3296,7 @@ test('独立浏览器直接显示概览与无角标的三列书架', async t => 
   assert.equal(await page.locator('#view1 > .stack > .card').first().evaluate(el => getComputedStyle(el).boxShadow), 'none');
 });
 
-test('box安卓端收到外壳颜色和连接变化，网页负责显示', async t => {
+test('LegadoBox 手机版收到外壳颜色和连接变化，网页负责显示', async t => {
   const { page } = await openBox(t);
   const result = await page.evaluate(() => {
     const colors = [];
@@ -3310,7 +3310,7 @@ test('box安卓端收到外壳颜色和连接变化，网页负责显示', async
   assert.deepEqual(result, [['matcha', 'matcha'], 'matcha', false, '离线', true]);
 });
 
-test('box安卓端系统栏安全区覆盖书架、下拉刷新和书夹遮罩', async t => {
+test('LegadoBox 手机版系统栏安全区覆盖书架、下拉刷新和书夹遮罩', async t => {
   const {page, tab, pull} = await openBox(t);
   await tab(1);
   await page.waitForFunction(() => S.shelf.length === 2 && !finishTabMotion);
