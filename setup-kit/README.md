@@ -1,7 +1,7 @@
 # LegadoBox v5.1.1 — 初次安装与跨平台部署包
 
 > **面向人类用户 & AI Agent 的统一安装说明**  
-> 在同一局域网内，用浏览器即可管理 Kindle 上的开源阅读（`kindle-legado`），无需安装 box安卓端。<br>
+> 在同一局域网内，用浏览器即可管理 Kindle 上的开源阅读（`kindle-legado`），无需安装 LegadoBox 手机版。<br>
 > 默认监听端口 **`9527`** · 默认开启 **4 位数字验证码保护** · 单二进制 ARM32 静态编译（兼容 `kindlehf` / `kindlepw2`）。
 
 ---

@@ -1,4 +1,4 @@
-name: box安卓端 CI
+name: LegadoBox 安卓版 CI
 
 on:
   push:
