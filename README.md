@@ -10,7 +10,7 @@
 
 | 组件 | 安装文件 | 使用条件 |
 | --- | --- | --- |
-| [Kindle 服务端 v5.1.0](https://github.com/legadobox/releases/releases/tag/v5.1.0) | `legado-box-kindle-v5.1.0.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
+| [Kindle 服务端 v5.1.1](https://github.com/legadobox/releases/releases/tag/v5.1.1) | `legado-box-kindle-v5.1.1.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
 | [box安卓端 v2.0.0](https://github.com/legadobox/releases/releases/tag/android-v2.0.0) | `legado-box-android-v2.0.0.apk` | 可选，Android 8.0 及以上 |
 | 开源阅读 | `kindle-legado`，已适配到 `0.6.1` | 阅读器和工具箱独立更新，书架、搜书和阅读统计依赖阅读器数据 |
 
