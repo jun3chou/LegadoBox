@@ -5,11 +5,26 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// Older releases used other separators. Keep their original wording.
+func TestCurrentReleaseNoteFormat(t *testing.T) {
+	notes := boxReleaseNotes()
+	if len(notes) == 0 || notes[0].Version != AppVersion {
+		t.Fatalf("缺少当前版本 v%s 的更新日志", AppVersion)
+	}
+	item := regexp.MustCompile(`^- \*\*[^*。]+\*\*。\S.*。$`)
+	for _, line := range strings.Split(notes[0].Body, "\n") {
+		if !item.MatchString(strings.TrimSpace(line)) {
+			t.Errorf("请按「- **小标题**。具体说明。」编写更新日志，当前条目为 %q", line)
+		}
+	}
+}
 
 func TestReleaseNotes(t *testing.T) {
 	var requests atomic.Int32
