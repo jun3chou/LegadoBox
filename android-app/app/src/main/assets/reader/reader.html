@@ -9,7 +9,7 @@
 <body>
 <div id="readerApp" class="rb-app is-paged">
   <div id="readerPage" class="rb-page">
-    <div id="pageBookmark" role="img" aria-label="本章已加书签" hidden></div>
+    <div id="pageBookmark" role="img" aria-label="本页已加书签" hidden></div>
     <div class="rb-background" id="readerBackground" hidden aria-hidden="true"><img id="backgroundImage" alt=""></div>
     <div class="rb-running-head" id="runningHead">
       <span id="runningChap" class="rb-running-chap"></span>
@@ -450,11 +450,12 @@
 
   <!-- TOC / Notes Drawer -->
   <div class="rb-sheet-backdrop" id="drawerSheet" aria-hidden="true">
-    <section class="rb-sheet rb-drawer" role="dialog" aria-label="目录与笔记">
+    <section class="rb-sheet rb-drawer" role="dialog" aria-label="目录、书签与笔记">
       <div class="rb-sheet-grabber"></div>
       <div class="rb-drawer-head">
         <div class="rb-drawer-tabs">
           <button type="button" id="tabTocBtn" class="is-active">目录</button>
+          <button type="button" id="tabBookmarks">书签</button>
           <button type="button" id="tabAnnBtn">划线与笔记</button>
         </div>
         <button type="button" class="rb-close-btn" data-close="drawerSheet">关闭</button>

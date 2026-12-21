@@ -53,6 +53,7 @@ final class ReaderMerge {
         final Map<String, String> values = new LinkedHashMap<>();
         final Map<String, String> labels = new LinkedHashMap<>();
         final Set<String> changes = new LinkedHashSet<>();
+        boolean bookmark;
 
         Versions(String key) throws Exception {
             this.key = key;
@@ -107,7 +108,8 @@ final class ReaderMerge {
                 }
                 if (selected == null && conflict == null)
                     conflict = new JSONObject()
-                                       .put("title", key.equals("position") ? "选择阅读位置" : "选择要保留的笔记")
+                                       .put("title", key.equals("position") ? "选择阅读位置"
+                                               : bookmark ? "选择要保留的书签" : "选择要保留的笔记")
                                        .put("options", options);
             }
             if (selected != null)
@@ -219,6 +221,7 @@ final class ReaderMerge {
 
     private static String noteText(ReaderAnnotation a) {
         if (a == null || a.deleted) return "已删除";
+        if ("bookmark".equals(a.kind)) return "书签 · " + (a.after.isEmpty() ? "位置 " + a.start : a.after);
         return "“" + a.quote + "”" + (a.note.isEmpty() ? " · 仅划线" : "\n" + a.note);
     }
 
@@ -238,10 +241,16 @@ final class ReaderMerge {
         return key;
     }
 
+    private static boolean syncable(ReaderAnnotation a) {
+        if ("bookmark".equals(a.kind))
+            return a.quote.isEmpty() && a.note.isEmpty() && a.start == a.end && !a.chapter.isEmpty();
+        return !a.quote.isEmpty();
+    }
+
     private Map<String, ReaderAnnotation> index(List<ReaderAnnotation> list) throws Exception {
         Map<String, ReaderAnnotation> result = new LinkedHashMap<>();
         for (ReaderAnnotation a : list) {
-            if ("bookmark".equals(a.kind) || a.quote.isEmpty()) continue;
+            if (!syncable(a)) continue;
             if (result.put(logical(a), a) != null) throw new IOException("存在同位置的多条标注，已保留原记录");
         }
         return result;
@@ -257,7 +266,7 @@ final class ReaderMerge {
         }
         Map<String, ReaderAnnotation> phone = index(aligned);
         for (ReaderAnnotation a : local)
-            if ("bookmark".equals(a.kind) || a.quote.isEmpty()) merged.add(a);
+            if (!syncable(a)) merged.add(a);
         Map<String, ReaderAnnotation> kindle = lan == null
                 ? Collections.emptyMap()
                 : index(ReaderSyncManager.parseAnnotations(lan.getJSONArray("annotations")));
@@ -267,12 +276,17 @@ final class ReaderMerge {
             for (String k : keys(marks)) {
                 if (marks.isNull(k)) continue;
                 JSONObject record = marks.getJSONObject(k);
-                if (record.optString("quote").isEmpty()) continue;
+                // Native annotations_v1 has no kind field. A bookmark is a point
+                // without a quote or a note. Leave unfamiliar records untouched.
+                boolean bookmark = record.optString("quote").isEmpty();
+                if (bookmark && (!record.optString("note").isEmpty() || record.optString("chapter").isEmpty()
+                        || record.optLong("start", -1) < 0 || record.optLong("end", -1) != record.optLong("start")
+                        || !"bookmark".equals(record.optString("kind", "bookmark")))) continue;
                 if (!k.equals(id(canonical(record)))) throw new IOException("云端标注版本无法识别");
                 JSONObject copy = new JSONObject(record.toString())
                                           .put("id", "dav_" + k)
                                           .put("pending", false)
-                                          .put("kind", record.optString("note").isEmpty() ? "highlight" : "note");
+                                          .put("kind", bookmark ? "bookmark" : record.optString("note").isEmpty() ? "highlight" : "note");
                 ReaderAnnotation a = ReaderAnnotation.fromJson(copy);
                 String key = logical(a);
                 remote.computeIfAbsent(key, ignored -> new LinkedHashMap<>()).put(k, a);
@@ -284,6 +298,8 @@ final class ReaderMerge {
             ReaderAnnotation p = phone.get(key), k = kindle.get(key);
             Map<String, ReaderAnnotation> candidates = remote.getOrDefault(key, Collections.emptyMap());
             Versions v = new Versions("mark:" + key);
+            ReaderAnnotation sample = p != null ? p : k != null ? k : candidates.values().iterator().next();
+            v.bookmark = "bookmark".equals(sample.kind);
             String prev = v.base.optString("record");
             if (prev.isEmpty() && p != null) prev = id(canonical(mark(url, p)));
             boolean removed = marks != null && !prev.isEmpty() && marks.has(prev) && marks.isNull(prev);

@@ -286,8 +286,13 @@ public class DualReaderSyncTest {
                 if (payload.getBoolean("applyProgress"))
                     lanData.put("progress", payload.getJSONObject("progress"));
                 JSONArray arr = payload.getJSONArray("annotations");
-                if (arr.length() > 0)
-                    lanData.put("annotations", arr.getJSONObject(0).optBoolean("deleted") ? new JSONArray() : arr);
+                JSONArray existing = lanData.getJSONArray("annotations");
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject change = arr.getJSONObject(i);
+                    for (int j = existing.length() - 1; j >= 0; j--)
+                        if (change.getString("id").equals(existing.getJSONObject(j).getString("id"))) existing.remove(j);
+                    if (!change.optBoolean("deleted")) existing.put(change);
+                }
                 return lanData;
             } catch (JSONException e) {
                 throw new IOException(e);
@@ -628,5 +633,127 @@ public class DualReaderSyncTest {
     public void epubNativeParagraphs() {
         String html = "<p>　甲<rt>音</rt>乙&nbsp;</p><aside>注</aside><p> &#x4e19;  丁&amp;戊 </p>";
         assertEquals("甲乙\n丙 丁&戊", ReaderAnchors.paragraphs(html, true));
+    }
+
+    private JSONObject point(int offset) throws Exception {
+        return new JSONObject().put("chapter", 0).put("start", offset).put("after", "正文片段");
+    }
+
+    @Test
+    public void twoBookmarksAndNoteRoundTripIndependently() throws Exception {
+        note("保留");
+        JSONArray points = new JSONArray().put(point(0)).put(point(18));
+        store.updateBookmarks("d", book, points);
+        List<ReaderAnnotation> local = store.updateBookmarks("d", book, points);
+        assertEquals(3, local.size());
+        assertTrue(local.get(1).pending && store.getBookMeta("d", book).annotationsDirty);
+        assertTrue(both(null).ok);
+        assertEquals(3, lanData.getJSONArray("annotations").length());
+        assertEquals(3, marks().length());
+        JSONObject record = mark(url, local.get(2));
+        String key = id(canonical(record));
+        assertEquals("", marks().getJSONObject(key).getString("quote"));
+        assertEquals(18, record.getInt("end"));
+        assertEquals(url + "/0", record.getString("chapter"));
+        assertFalse(record.has("kind"));
+        assertEquals(32, record.getString("syncNonce").length());
+        cache("second");
+        assertTrue(sync("second", null).davComplete);
+        List<ReaderAnnotation> pulled = store.getAnnotations("second", book);
+        assertEquals(3, pulled.size());
+        for (ReaderAnnotation a : pulled) {
+            if (a.start == 18) {
+                assertEquals("bookmark", a.kind);
+                assertFalse(a.pending);
+                assertEquals("正文片段", a.after);
+            }
+        }
+        int writes = lanWrites, uploads = puts;
+        assertTrue(both(null).ok);
+        assertEquals(writes, lanWrites);
+        assertEquals(uploads, puts);
+        store.updateBookmarks("d", book, new JSONArray().put(point(18).put("remove", local.get(2).id)));
+        assertTrue(both(null).ok);
+        assertTrue(marks().isNull(key));
+        assertEquals(2, lanData.getJSONArray("annotations").length());
+        assertEquals(2, store.getAnnotations("d", book).size());
+        assertTrue(sync("second", null).davComplete);
+        for (ReaderAnnotation a : store.getAnnotations("second", book))
+            if (!a.deleted) assertNotEquals(18, a.start);
+        store.updateBookmarks("d", book, new JSONArray().put(point(18)));
+        assertTrue(both(null).ok);
+        assertEquals(3, lanData.getJSONArray("annotations").length());
+        assertTrue(marks().isNull(key));
+        assertEquals(4, marks().length());
+    }
+
+    @Test
+    public void nativeBookmarksCanArriveAndDisappearOnEitherRoute() throws Exception {
+        assertTrue(both(null).ok);
+        JSONObject nativePoint = mark(url, new ReaderAnnotation("k", "bookmark", "1", "", "", 12, 12, 0, false))
+                .put("document", "abcd1234abcd1234");
+        JSONObject fromLan = new JSONObject(nativePoint.toString()).put("id", "k").put("kind", "bookmark");
+        lanData.getJSONArray("annotations").put(fromLan);
+        assertTrue(both(null).ok);
+        String key = id(canonical(nativePoint));
+        assertEquals(canonical(nativePoint), canonical(marks().getJSONObject(key)));
+        assertEquals("bookmark", store.getAnnotations("d", book).get(0).kind);
+        marks().put(key, JSONObject.NULL);
+        assertTrue(both(null).ok);
+        assertTrue(store.getAnnotations("d", book).isEmpty());
+        assertEquals(0, lanData.getJSONArray("annotations").length());
+
+        JSONObject other = mark(url, new ReaderAnnotation("new", "bookmark", "0", "", "", 0, 0, 0, false));
+        String incoming = id(canonical(other));
+        marks().put(incoming, other);
+        assertTrue(both(null).ok);
+        assertEquals("bookmark", lanData.getJSONArray("annotations").getJSONObject(0).getString("kind"));
+        assertEquals(0, store.getAnnotations("d", book).get(0).start);
+        offline = true;
+        lanData.put("annotations", new JSONArray());
+        assertTrue(both(null).partial);
+        offline = false;
+        assertTrue(both(null).ok);
+        assertTrue(marks().isNull(incoming));
+        assertTrue(store.getAnnotations("d", book).isEmpty());
+    }
+
+    @Test
+    public void offlineBookmarkRetoggleAndReconnect() throws Exception {
+        JSONArray add = new JSONArray().put(point(12));
+        ReaderAnnotation original = store.updateBookmarks("d", book, add).get(0);
+        store.updateBookmarks("d", book, new JSONArray().put(point(12).put("remove", original.id)));
+        List<ReaderAnnotation> restored = store.updateBookmarks("d", book, add);
+        assertEquals(1, restored.size());
+        assertNotEquals(original.nonce, restored.get(0).nonce);
+        offline = true;
+        assertTrue(both(null).partial);
+        assertEquals(1, lanData.getJSONArray("annotations").length());
+        offline = false;
+        assertTrue(both(null).ok);
+        assertEquals(1, marks().length());
+        assertEquals(1, store.getAnnotations("d", book).size());
+    }
+
+    @Test
+    public void bookmarkDeleteVersusRelocationNeedsChoiceAndKeepsUnrelatedRecords() throws Exception {
+        ReaderAnnotation original = store.updateBookmarks("d", book, new JSONArray().put(point(18))).get(0);
+        assertTrue(both(null).ok);
+        String key = id(canonical(mark(url, original)));
+        JSONObject moved = marks().getJSONObject(key).put("start", 21).put("end", 21);
+        String movedKey = id(canonical(moved));
+        JSONObject unknown = new JSONObject().put("start", 2).put("end", 4).put("chapter", url + "/0");
+        marks().put(key, JSONObject.NULL).put(movedKey, moved).put("other", unknown);
+        store.updateBookmarks("d", book, new JSONArray().put(point(18).put("remove", original.id)));
+        SyncResult conflict = both(null);
+        assertNotNull(conflict.dualConflict);
+        assertEquals("选择要保留的书签", conflict.dualConflict.getString("title"));
+        assertFalse(marks().isNull(movedKey));
+        assertTrue(store.getAnnotations("d", book).get(0).deleted);
+        String action = conflict.dualConflict.getJSONArray("options").getJSONObject(0).getString("action");
+        assertTrue(both(action).ok);
+        assertTrue(marks().isNull(movedKey));
+        assertEquals(canonical(unknown), canonical(marks().getJSONObject("other")));
+        assertTrue(store.getAnnotations("d", book).isEmpty());
     }
 }

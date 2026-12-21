@@ -28,7 +28,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
       progress.chapterIndex = 6;
       progress.chapter = 'local://book/6';
     }
-    const annotations = [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
+    const annotations = JSON.parse(sessionStorage.getItem('testMarks')) || [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
     window.BoxReader = {
       getInitData: () => JSON.stringify({
         ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations,
@@ -48,6 +48,18 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
       closeReaderWithOptions: skip => { window.closedWithSkip = skip; },
       searchBook: query => queries.push(query),
       saveAnnotation: () => 'null',
+      bookmarkText: html => Array.from(new DOMParser().parseFromString(html, 'text/html').querySelectorAll('p'), el => el.textContent).join('\n'),
+      updateBookmarks: json => {
+        for (const {chapter, start, after, remove} of JSON.parse(json)) {
+          const id = 'page-' + chapter + '-' + start;
+          const index = annotations.findIndex(a => a.id === (remove || id));
+          if (remove && index >= 0) annotations.splice(index, 1);
+          if (!remove && index < 0) annotations.push({ id, chapter: String(chapter), start, end: start, after, kind: 'bookmark' });
+        }
+        const data = JSON.stringify(annotations);
+        sessionStorage.setItem('testMarks', data);
+        return data;
+      },
     };
   }, {mode, dark: width > height, titles, dual});
   await page.goto(new URL('../../android-app/app/src/main/assets/reader/reader.html', import.meta.url).href);
@@ -318,7 +330,7 @@ test('夜间切换和触感设置不会改变滚动位置，系统返回逐层�
   assert.equal(await p.evaluate(() => document.querySelector('#viewport').scrollTop), 1362);
 });
 
-test('阅读设置、章首、无动画翻页和本地章节书签', async t => {
+test('阅读设置、章首、无动画翻页和书签章节标记', async t => {
   const p = await reader(t);
   const f = await touches(t,p);
   await f.start([182,315]);
@@ -696,7 +708,7 @@ async function touches(t,p) {
 test('手势：整页下拉跟手，短拉、回撤和取消不收藏，重复下拉移除', async t => {
   const p = await reader(t);
   const f = await touches(t,p);
-  const saved = () => p.evaluate(() => JSON.parse(localStorage.getItem('rb_marks:["","book"]') || '[]').includes(2));
+  const saved = () => p.evaluate(() => JSON.parse(sessionStorage.getItem('testMarks') || '[]').some(a => a.kind === 'bookmark'));
   await p.evaluate(() => { window.vibes = 0; BoxReader.hapticTick = () => window.vibes++; });
   const positions = () => p.evaluate(() => ['readerPage','runningHead','content','statusStrip']
     .map(id => document.getElementById(id).getBoundingClientRect().top));
@@ -789,11 +801,79 @@ test('书签：松手立即开菜单，四个底栏面板内均可点按，红�
   }
 });
 
+test('书签：同章多页互不影响，改排版后从目录定位，移除只影响目标页', async t => {
+  const p = await reader(t, 'instant');
+  const f = await touches(t, p);
+  const pull = async () => {
+    await f.start([175,411]);
+    await f.move([175,521]);
+    await f.end();
+    await p.waitForFunction(() => !document.querySelector('#readerPage').getAnimations().length);
+  };
+  const saved = () => p.evaluate(() => JSON.parse(sessionStorage.testMarks).filter(a => a.kind === 'bookmark'));
+  const ribbon = () => p.isVisible('#pageBookmark');
+  await pull();
+  await p.touchscreen.tap(350,385);
+  assert.equal(await ribbon(), false);
+  await p.touchscreen.tap(350,385);
+  await pull();
+  assert.equal(await ribbon(), true);
+  const [first, third] = await saved();
+  assert.equal(first.start, 0);
+  assert.ok(third.start > 0 && third.end === third.start);
+  assert.ok(third.after);
+  await p.touchscreen.tap(85,385);
+  assert.equal(await ribbon(), false);
+  await p.touchscreen.tap(85,385);
+  assert.equal(await ribbon(), true);
+
+  await p.reload();
+  await p.waitForSelector('#pageBookmark');
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockTypographyBtn').tap();
+  await p.locator('#fontIncBtn').tap();
+  await p.locator('#dockTocBtn').tap();
+  await p.locator('#tabBookmarks').tap();
+  assert.equal(await p.locator('.rb-ann-row').count(), 2);
+  await p.fill('#drawerSearchInput', third.after);
+  assert.deepEqual(await p.evaluate(() => queries), []);
+  await p.locator('.rb-ann-row').last().tap();
+  await p.waitForSelector('#pageBookmark');
+  await p.waitForFunction(() => writes.at(-1)?.offset > 0);
+  assert.equal(await p.textContent('#statAnnCount'), '1 条');
+  await pull();
+  assert.deepEqual(await saved(), [first]);
+  assert.equal(await ribbon(), false);
+});
+
+test('书签：同步进来的无摘录书签按原文 UTF-8 位置定位，不变成划线，远端删除即消失', async t => {
+  const p = await reader(t, 'instant');
+  await p.evaluate(() => {
+    const all = Array.from(document.querySelectorAll('#content p'), el => el.textContent);
+    const start = new TextEncoder().encode(all.slice(0, 72).join('\n') + '\n').length;
+    const point = {kind:'bookmark', chapter:'local://book/2', start, end:start, id:'fromKindle'};
+    onBoxReaderSyncResult({ok:true, silent:true, annotations:[point]});
+  });
+  assert.equal(await p.locator('mark.rb-hl').count(), 0);
+  assert.equal(await p.isVisible('#pageBookmark'), false);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockTocBtn').tap();
+  await p.locator('#tabBookmarks').tap();
+  await p.locator('.rb-ann-row').tap();
+  await p.waitForSelector('#pageBookmark');
+  const {x} = await p.locator('#content p').nth(72).boundingBox();
+  assert.ok(x >= 0 && x < 393);
+  await p.waitForFunction(() => writes.length > 0);
+  await p.evaluate(() => onBoxReaderSyncResult({ok:true, silent:true, annotations:[]}));
+  assert.equal(await p.isVisible('#pageBookmark'), false);
+});
+
 test('书签：旧版章节书签可显示，换章同步更新，保存失败恢复原状态', async t => {
   const p = await reader(t);
   await p.evaluate(() => localStorage.setItem('rb_marks:["","book"]','[2]'));
   await p.reload();
   await p.waitForSelector('#pageBookmark');
+  assert.equal(await p.evaluate(() => localStorage.getItem('rb_marks:["","book"]')), null);
   await p.touchscreen.tap(190,380);
   await p.locator('#dockProgressBtn').tap();
   await p.locator('#hudPrevBtn').tap();
@@ -836,7 +916,9 @@ test('手势：横屏双开页下拉保留进度，重开后下拉移除，系�
   assert.equal(await p.evaluate(()=>writes.length),count);
   await p.reload();
   await p.waitForSelector('#content p');
-  assert.equal(await p.isVisible('#pageBookmark'), true);
+  assert.equal(await p.isVisible('#pageBookmark'), false);
+  await p.touchscreen.tap(781,175);
+  await p.waitForSelector('#pageBookmark');
   await f.start([184,88]);
   await f.move([184,180]);
   await f.end();
@@ -972,13 +1054,44 @@ test('手势：滚动模式支持跳转、双指和下拉书签，正文纵滑�
   await f.end();
   assert.equal(await p.getAttribute('html','data-theme'),'dark');
   assert.equal(await y(),prior);
+  assert.equal(await p.isVisible('#pageBookmark'), false);
+  await p.locator('#viewport').evaluate(v => {
+    v.addEventListener('scrollend', () => { window.finishedScroll = true; }, {once:true});
+  });
   await f.start([335,55]);
   await f.move([334,98]);
   await f.move([333,150]);
   await f.end();
-  await f.paint();
+  // Wait for the touch fling to finish before jumping back to the first page.
+  await p.waitForFunction(() => window.finishedScroll);
   assert.ok(await y() < prior);
+  await p.locator('#viewport').evaluate(v => v.scrollTop = 0);
+  await p.waitForSelector('#pageBookmark');
+});
+
+test('书签：滚动中从页眉下拉定位到当前可见行，离开再回到该行可以取消', async t => {
+  const p = await reader(t, 'scroll');
+  const f = await touches(t,p);
+  const moveTo = async top => {
+    await p.locator('#viewport').evaluate((v, y) => v.scrollTop = y, top);
+    await f.paint();
+  };
+  const pull = async () => {
+    await f.start([240,14]);
+    await f.move([240,128]);
+    await f.end();
+    await f.paint();
+  };
+  await p.waitForTimeout(260);
+  await moveTo(2023);
+  await pull();
   assert.equal(await p.isVisible('#pageBookmark'), true);
+  await moveTo(0);
+  assert.equal(await p.isVisible('#pageBookmark'), false);
+  await moveTo(2023);
+  assert.equal(await p.isVisible('#pageBookmark'), true);
+  await pull();
+  assert.equal(await p.isVisible('#pageBookmark'), false);
 });
 
 test('手势：四个开关单独生效并能保存，关闭后底部横滑仍为常规翻页', async t => {

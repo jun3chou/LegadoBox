@@ -995,6 +995,20 @@ public final class ReaderActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String bookmarkText(String html, boolean epub) {
+            return ReaderAnchors.paragraphs(html, epub);
+        }
+
+        @JavascriptInterface
+        public String updateBookmarks(String changes) {
+            try {
+                return toActiveAnnJsonArray(libraryStore.updateBookmarks(deviceId, bookId, new JSONArray(changes)));
+            } catch (Exception ignored) {
+                return "null";
+            }
+        }
+
+        @JavascriptInterface
         public String saveAnnotation(String id, String kind, String chapter, String quote, String note, long start, long end) {
             try {
                 long now = System.currentTimeMillis() / 1000L;

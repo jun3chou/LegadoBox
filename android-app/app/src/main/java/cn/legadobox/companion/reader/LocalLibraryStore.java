@@ -23,6 +23,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -399,6 +400,49 @@ public final class LocalLibraryStore {
         } catch (Exception e) {
             throw new IllegalStateException("笔记保存失败", e);
         }
+    }
+
+    // A migration or a pull on a reflowed page can change several points together.
+    // Apply only those points to the latest snapshot, including any concurrent sync.
+    synchronized List<ReaderAnnotation> updateBookmarks(String device, String book, JSONArray changes) throws Exception {
+        CachedBookMeta meta = getBookMeta(device, book);
+        if (meta == null) throw new IOException("书籍未缓存");
+        List<ReaderAnnotation> list = getAnnotations(device, book);
+        long now = System.currentTimeMillis() / 1000L;
+        boolean changed = false;
+        for (int n = 0; n < changes.length(); n++) {
+            JSONObject change = changes.getJSONObject(n);
+            int chapter = change.getInt("chapter");
+            long start = change.getLong("start");
+            if (chapter < 0 || chapter >= meta.chapters.size() || start < 0)
+                throw new IOException("书签位置无效");
+            String key = String.valueOf(chapter);
+            boolean remove = change.has("remove");
+            boolean present = false;
+            for (int i = 0; i < list.size(); i++) {
+                ReaderAnnotation a = list.get(i);
+                if (!"bookmark".equals(a.kind) || a.start != start
+                        || !key.equals(a.chapter.substring(a.chapter.lastIndexOf('/') + 1))) continue;
+                if (remove) {
+                    if (!a.deleted && a.id.equals(change.getString("remove"))) {
+                        list.set(i, ReaderAnnotation.fromJson(a.toJson().put("deleted", true)
+                                .put("updatedAt", now).put("pending", true)));
+                        changed = true;
+                    }
+                } else if (a.deleted) {
+                    // A restored point needs a fresh nonce after a DAV deletion.
+                    list.remove(i--);
+                } else present = true;
+            }
+            if (remove || present) continue;
+            String nonce = UUID.randomUUID().toString().replace("-", "");
+            ReaderAnnotation point = new ReaderAnnotation("m_" + nonce, "bookmark", key, "", "", start, start, now, false);
+            list.add(ReaderAnnotation.fromJson(point.toJson().put("syncNonce", nonce)
+                    .put("after", change.optString("after")).put("pending", true)));
+            changed = true;
+        }
+        if (changed) replaceAnnotations(device, book, list, true);
+        return list;
     }
 
     public synchronized List<ReaderAnnotation> upsertAnnotation(String deviceId, String bookId, ReaderAnnotation ann) {
