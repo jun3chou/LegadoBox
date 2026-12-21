@@ -2319,14 +2319,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="webdavModal" onclick="if(event.target===this)closeModal('webdavModal')">
   <div class="modal-card settings-modal-card">
     <div class="fm-preview-head" style="margin-bottom:10px">
-      <h3 class="modal-title fm-preview-title">WebDAV 同步配置</h3>
+      <h3 class="modal-title fm-preview-title">云端同步</h3>
       <button type="button" class="mini-btn" title="关闭" onclick="closeModal('webdavModal')">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
     <div class="settings-modal-body stack" style="gap:10px">
       <div class="sync-box">
-        <div class="dav-sub-title">WebDAV 服务器参数</div>
+        <div class="dav-sub-title">WebDAV</div>
         <div class="dav-field">
           <label for="davCfgUrl">服务器地址</label>
           <input class="sync-input" id="davCfgUrl" type="text" placeholder="https://dav.example.com/dav/">
@@ -2342,58 +2342,28 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
         </div>
         <div class="dav-toggle-row">
-          <span>关闭书籍退回书架时自动同步</span>
-          <button class="switch" id="davCfgAutoSync" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgAutoSync')"></button>
+          <span>返回书架后自动同步</span>
+          <button class="switch" id="davCfgAutoSync" aria-label="返回书架后自动同步" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgAutoSync')"></button>
         </div>
         <div class="dav-toggle-row">
-          <span>允许 HTTP 明文地址</span>
-          <button class="switch" id="davCfgAllowHttp" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgAllowHttp')"></button>
-        </div>
-      </div>
-
-      <div class="sync-box">
-        <div class="dav-sub-title">Android 手机进度互通</div>
-        <div class="dav-grid">
-          <div class="dav-field">
-            <label for="davCfgApDir">进度子目录</label>
-            <input class="sync-input" id="davCfgApDir" type="text" placeholder="legado">
-          </div>
-          <div class="dav-field">
-            <label for="davCfgApIndent">段首缩进</label>
-            <input class="sync-input" id="davCfgApIndent" type="text" placeholder="默认两格全角缩进">
-          </div>
-        </div>
-        <div class="dav-toggle-row">
-          <span>同步正文位置时显示章名</span>
-          <button class="switch" id="davCfgApTitle" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgApTitle')"></button>
-        </div>
-        <div class="dav-toggle-row">
-          <span>图片嵌入文字</span>
-          <button class="switch" id="davCfgApImages" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgApImages')"></button>
-        </div>
-        <div class="dav-toggle-row" id="davCfgApChineseField" style="display:none">
-          <span>繁简转换</span>
-          <div class="dav-seg-group" id="davCfgApChinese" role="group" aria-label="繁简转换">
-            <button type="button" class="dav-seg-btn is-active" data-val="" aria-pressed="true" onclick="setDavApChinese('')">不转换</button>
-            <button type="button" class="dav-seg-btn" data-val="t2s" aria-pressed="false" onclick="setDavApChinese('t2s')">繁转简</button>
-            <button type="button" class="dav-seg-btn" data-val="s2t" aria-pressed="false" onclick="setDavApChinese('s2t')">简转繁</button>
-          </div>
+          <span>允许 HTTP</span>
+          <button class="switch" id="davCfgAllowHttp" aria-label="允许 HTTP" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgAllowHttp')"></button>
         </div>
       </div>
 
       <div class="sync-box" id="davSyncContentBox" style="display:none">
-        <div class="dav-sub-title">云端同步内容</div>
+        <div class="dav-sub-title">同步内容</div>
         <div class="dav-toggle-row">
           <span>书架、原书与进度</span>
-          <button class="switch" id="davCfgSyncLibrary" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncLibrary')"></button>
+          <button class="switch" id="davCfgSyncLibrary" aria-label="书架、原书与进度" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncLibrary')"></button>
         </div>
         <div class="dav-toggle-row">
           <span>分组与书源</span>
-          <button class="switch" id="davCfgSyncShelfData" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncShelfData')"></button>
+          <button class="switch" id="davCfgSyncShelfData" aria-label="分组与书源" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncShelfData')"></button>
         </div>
         <div class="dav-toggle-row">
           <span>书签、划线与笔记</span>
-          <button class="switch" id="davCfgSyncAnnotations" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncAnnotations')"></button>
+          <button class="switch" id="davCfgSyncAnnotations" aria-label="书签、划线与笔记" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncAnnotations')"></button>
         </div>
       </div>
     </div>

@@ -1062,7 +1062,7 @@ type SaveLegadoWebDavRequest struct {
 	KeepPassword        bool                     `json:"keepPassword"`
 	AutoSync            bool                     `json:"autoSync"`
 	AllowHttp           bool                     `json:"allowHttp"`
-	AndroidProgress     AndroidProgressConfig    `json:"androidProgress"`
+	AndroidProgress     *AndroidProgressConfig   `json:"androidProgress,omitempty"`
 	SyncContent         *WebDavSyncContentConfig `json:"syncContent,omitempty"`
 }
 
@@ -1074,7 +1074,7 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 		MatchesBox:  st.MatchesBox,
 		URL:         st.URL,
 		ExpectedURL: st.Expected,
-		AutoSync:    st.AutoSync,
+		AutoSync:    true, // Native default when the file or key is absent.
 		AllowHttp:   st.AllowHttp,
 		AndroidProgress: AndroidProgressConfig{
 			Directory:        "legado",
@@ -1092,6 +1092,9 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 	var m map[string]any
 	if err := json.Unmarshal(b, &m); err != nil || m == nil {
 		return out
+	}
+	if enabled, ok := m["autoSync"].(bool); ok {
+		out.AutoSync = enabled
 	}
 	if u, ok := m["username"].(string); ok {
 		out.Username = strings.TrimSpace(u)
@@ -1125,24 +1128,20 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 
 // SaveLegadoWebDavFullConfig validates and persists WebDAV and/or androidProgress settings to inbox/webdav.json.
 func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error {
-	apDir := strings.TrimSpace(req.AndroidProgress.Directory)
-	if apDir == "" {
-		apDir = "legado"
+	if req.OnlyAndroidProgress && req.AndroidProgress == nil {
+		return fmt.Errorf("%w: 缺少手机进度配置", ErrShelfBadInput)
 	}
-	if strings.Contains(apDir, "..") || strings.ContainsAny(apDir, "/\\") {
-		return fmt.Errorf("%w: 手机进度子目录不能包含路径分隔符或 ..", ErrShelfBadInput)
-	}
-
 	p := legadoWebDavConfigPath(root)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return fmt.Errorf("创建 inbox 目录失败: %w", err)
 	}
 	obj := make(map[string]any)
 	if b, err := os.ReadFile(p); err == nil {
-		_ = json.Unmarshal(b, &obj)
-		if obj == nil {
-			obj = make(map[string]any)
+		if json.Unmarshal(b, &obj) != nil || obj == nil {
+			return errors.New("WebDAV 配置格式异常，已保留原文件")
 		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("读取 WebDAV 配置失败: %w", err)
 	}
 
 	if !req.OnlyAndroidProgress {
@@ -1165,23 +1164,34 @@ func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error 
 		obj["allowHttp"] = req.AllowHttp
 	}
 
-	apObj, _ := obj["androidProgress"].(map[string]any)
-	if apObj == nil {
-		apObj = make(map[string]any)
-	}
-	apObj["directory"] = apDir
-	apObj["paragraphIndent"] = req.AndroidProgress.ParagraphIndent
-	apObj["showChapterTitle"] = req.AndroidProgress.ShowChapterTitle
-	apObj["inlineImages"] = req.AndroidProgress.InlineImages
-	if req.AndroidProgress.ChineseConversion != nil {
-		cc := strings.TrimSpace(*req.AndroidProgress.ChineseConversion)
-		if cc == "" {
-			delete(apObj, "chineseConversion")
-		} else {
-			apObj["chineseConversion"] = cc
+	// Older clients can still explicitly edit this object. A normal save
+	// must neither create it nor reset an existing Android library mapping.
+	if ap := req.AndroidProgress; ap != nil {
+		apDir := strings.TrimSpace(ap.Directory)
+		if apDir == "" {
+			apDir = "legado"
 		}
+		if strings.Contains(apDir, "..") || strings.ContainsAny(apDir, "/\\") {
+			return fmt.Errorf("%w: 手机进度子目录不能包含路径分隔符或 ..", ErrShelfBadInput)
+		}
+		apObj, _ := obj["androidProgress"].(map[string]any)
+		if apObj == nil {
+			apObj = make(map[string]any)
+		}
+		apObj["directory"] = apDir
+		apObj["paragraphIndent"] = ap.ParagraphIndent
+		apObj["showChapterTitle"] = ap.ShowChapterTitle
+		apObj["inlineImages"] = ap.InlineImages
+		if ap.ChineseConversion != nil {
+			cc := strings.TrimSpace(*ap.ChineseConversion)
+			if cc == "" {
+				delete(apObj, "chineseConversion")
+			} else {
+				apObj["chineseConversion"] = cc
+			}
+		}
+		obj["androidProgress"] = apObj
 	}
-	obj["androidProgress"] = apObj
 
 	data, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {

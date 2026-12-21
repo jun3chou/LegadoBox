@@ -100,7 +100,7 @@ func TestWebDav060PreserveUnknownFieldsAndSyncContent(t *testing.T) {
 	// Save without setting ChineseConversion (nil) -> must preserve chineseConversion & customSubField.
 	err := SaveLegadoWebDavFullConfig(root, SaveLegadoWebDavRequest{
 		OnlyAndroidProgress: true,
-		AndroidProgress: AndroidProgressConfig{
+		AndroidProgress: &AndroidProgressConfig{
 			Directory:        "legado2",
 			ParagraphIndent:  "\u3000\u3000",
 			ShowChapterTitle: false,

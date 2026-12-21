@@ -8936,22 +8936,6 @@ function onDavPassInput(el) {
   if (el) el.dataset.unchanged = '0';
 }
 
-function setDavApChinese(val) {
-  const v = val === 't2s' || val === 's2t' ? val : '';
-  const grp = document.getElementById('davCfgApChinese');
-  if (!grp) return;
-  grp.dataset.value = v;
-  grp.querySelectorAll('.dav-seg-btn').forEach(b => {
-    const active = (b.dataset.val || '') === v;
-    b.classList.toggle('is-active', active);
-    b.setAttribute('aria-pressed', active ? 'true' : 'false');
-  });
-}
-
-function getDavApChinese() {
-  return document.getElementById('davCfgApChinese')?.dataset.value || '';
-}
-
 function renderWebdavConfig() {
   const c = S.webdavCfg;
   if (!c) return;
@@ -8970,22 +8954,10 @@ function renderWebdavConfig() {
       passInp.dataset.unchanged = '0';
     }
   }
-  setSwitchState('davCfgAutoSync', !!c.autoSync);
+  setSwitchState('davCfgAutoSync', c.autoSync !== false);
   setSwitchState('davCfgAllowHttp', !!c.allowHttp);
 
-  const ap = c.androidProgress || {};
-  const apDir = document.getElementById('davCfgApDir');
-  if (apDir && document.activeElement !== apDir) apDir.value = ap.directory || 'legado';
-  const apIndent = document.getElementById('davCfgApIndent');
-  if (apIndent && document.activeElement !== apIndent) apIndent.value = ap.paragraphIndent !== undefined ? ap.paragraphIndent : '\u3000\u3000';
-  setSwitchState('davCfgApTitle', ap.showChapterTitle !== false);
-  setSwitchState('davCfgApImages', !!ap.inlineImages);
-
   const is060 = isLegadoVersion060Plus();
-  const apChineseField = document.getElementById('davCfgApChineseField');
-  if (apChineseField) apChineseField.style.display = is060 ? 'flex' : 'none';
-  setDavApChinese(ap.chineseConversion || '');
-
   const scBox = document.getElementById('davSyncContentBox');
   if (scBox) scBox.style.display = is060 ? 'flex' : 'none';
   const sc = c.syncContent || {};
@@ -8998,31 +8970,20 @@ function renderWebdavConfig() {
 
 async function saveWebdavConfig() {
   if (isLanSyncEnabled()) {
-    toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDav配置', 'warn');
+    toast('「局域网同步」已开启，关闭上方开关后可编辑 WebDAV 配置', 'warn');
     return;
   }
   const passInp = document.getElementById('davCfgPass');
   const passVal = passInp?.value || '';
   const keepPassword = !!(passInp && passInp.dataset.unchanged === '1' && passVal === DAV_PASS_MASK);
   const is060 = isLegadoVersion060Plus();
-  const apPayload = {
-    directory: (document.getElementById('davCfgApDir')?.value || '').trim() || 'legado',
-    paragraphIndent: document.getElementById('davCfgApIndent')?.value ?? '\u3000\u3000',
-    showChapterTitle: getSwitchState('davCfgApTitle'),
-    inlineImages: getSwitchState('davCfgApImages')
-  };
-  if (is060) {
-    apPayload.chineseConversion = getDavApChinese();
-  }
   const payload = {
-    onlyAndroidProgress: false,
     url: (document.getElementById('davCfgUrl')?.value || '').trim(),
     username: (document.getElementById('davCfgUser')?.value || '').trim(),
     password: keepPassword ? '' : passVal,
     keepPassword,
     autoSync: getSwitchState('davCfgAutoSync'),
-    allowHttp: getSwitchState('davCfgAllowHttp'),
-    androidProgress: apPayload
+    allowHttp: getSwitchState('davCfgAllowHttp')
   };
   if (is060) {
     payload.syncContent = {

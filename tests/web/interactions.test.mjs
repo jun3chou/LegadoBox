@@ -100,6 +100,42 @@ async function openBox(t, { companion = true, deviceScaleFactor = 1 } = {}) {
   return { page, state, pull, ready, refresh, tab };
 }
 
+test('WebDAV 云端同步仅编辑开源阅读的连接参数和三项同步内容', async t => {
+  const { page, tab } = await openBox(t);
+  const config = {
+    configured: true, url: 'https://dav.example.org', username: 'reader', hasPassword: true,
+    allowHttp: false, autoSync: false, androidProgress: { directory: 'kept', inlineImages: true },
+    syncContent: { library: true, shelfData: false, annotations: true }
+  };
+  let saved;
+  await page.route('**/api/webdav-config', route => {
+    if (route.request().method() === 'POST') saved = route.request().postDataJSON();
+    return route.fulfill({ json: { ok: true, config } });
+  });
+  await page.setViewportSize({ width: 320, height: 600 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.locator('#webdavSettingRow').tap();
+  const modal = page.locator('#webdavModal.is-open');
+  await modal.locator('#davSyncContentBox').waitFor();
+  await page.waitForFunction(() => document.getElementById('davCfgPass').dataset.unchanged === '1');
+  assert.equal(await modal.locator('input').count(), 3);
+  assert.equal(await modal.locator('[id^=davCfgAp]').count(), 0);
+  assert.doesNotMatch(await modal.innerText(), /手机进度互通|段首缩进|繁简转换/);
+  assert.deepEqual(await modal.getByRole('switch').evaluateAll(rows => rows.map(r =>
+    [r.getAttribute('aria-label'), r.getAttribute('aria-checked')])), [
+    ['返回书架后自动同步', 'false'], ['允许 HTTP', 'false'], ['书架、原书与进度', 'true'],
+    ['分组与书源', 'false'], ['书签、划线与笔记', 'true']
+  ]);
+  await modal.getByRole('switch', { name: '分组与书源' }).tap();
+  await modal.locator('#davCfgSaveAllBtn').tap();
+  await modal.waitFor({ state: 'hidden' });
+  assert.deepEqual(saved, {
+    url: config.url, username: config.username, password: '', keepPassword: true,
+    autoSync: false, allowHttp: false, syncContent: { library: true, shelfData: true, annotations: true }
+  });
+});
+
 test('四个主页面和设备子页可以通过触摸切换和下拉刷新', async t => {
   const { page, tab, refresh, state } = await openBox(t);
   assert.deepEqual(await page.locator('#navBar button > span:not(.nav-dot)').allTextContents(),

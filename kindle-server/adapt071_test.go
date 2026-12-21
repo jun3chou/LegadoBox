@@ -402,3 +402,58 @@ func TestDict071BatchZipCleanupAndPreferPending(t *testing.T) {
 		}
 	}
 }
+
+func TestWebDav071SettingsPreserveLegacyMapping(t *testing.T) {
+	root := t.TempDir()
+	config := legadoWebDavConfigPath(root)
+	if !ReadLegadoWebDavFullConfig(root, 9527).AutoSync {
+		t.Fatal("automatic sync should initially be selected")
+	}
+	req := SaveLegadoWebDavRequest{URL: "https://dav.example.org", Username: "sample", Password: "test",
+		SyncContent: &WebDavSyncContentConfig{Library: true, ShelfData: false, Annotations: true}}
+	if err := SaveLegadoWebDavFullConfig(root, req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(config)
+	if err != nil || bytes.Contains(raw, []byte("androidProgress")) {
+		t.Fatalf("unexpected Android configuration: %v", err)
+	}
+	cfg := ReadLegadoWebDavFullConfig(root, 9527)
+	if cfg.AutoSync || cfg.SyncContent != *req.SyncContent {
+		t.Fatalf("explicit settings not retained: %+v", cfg)
+	}
+
+	const original = `{"url":"https://dav.example.org","password":"test","extra":1,"androidProgress":{"directory":"mobile","paragraphIndent":"","showChapterTitle":false,"inlineImages":true,"chineseConversion":"s2t","custom":"keep"}}`
+	if err := os.WriteFile(config, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !ReadLegadoWebDavFullConfig(root, 9527).AutoSync {
+		t.Fatal("missing autoSync did not use native default")
+	}
+	req.Password, req.KeepPassword = "", true
+	if err := SaveLegadoWebDavFullConfig(root, req); err != nil {
+		t.Fatal(err)
+	}
+	raw, err = os.ReadFile(config)
+	var before, after map[string]any
+	if err != nil || json.Unmarshal([]byte(original), &before) != nil || json.Unmarshal(raw, &after) != nil {
+		t.Fatal("cannot read config")
+	}
+	oldAP, _ := json.Marshal(before["androidProgress"])
+	newAP, _ := json.Marshal(after["androidProgress"])
+	if !bytes.Equal(oldAP, newAP) || after["password"] != before["password"] || after["extra"] != before["extra"] {
+		t.Fatal("normal settings save reset legacy mapping, password or unknown fields")
+	}
+	if got := ReadLegadoWebDavFullConfig(root, 9527).AndroidProgress.Directory; got != "mobile" {
+		t.Fatalf("wrong library directory: %q", got)
+	}
+	if err := os.WriteFile(config, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLegadoWebDavFullConfig(root, req); err == nil {
+		t.Fatal("invalid config should block overwrite")
+	}
+	if raw, err := os.ReadFile(config); err != nil || string(raw) != "{" {
+		t.Fatal("invalid file replaced")
+	}
+}
