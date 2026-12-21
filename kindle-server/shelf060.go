@@ -436,6 +436,16 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 		}
 		timeout = 180 * time.Second
 	} else {
+		// A native sync replaces the peer aggregate. First make sure historical
+		// LAN receipts exist as separate phone entries on the same account.
+		if err := a.backfillPhoneHistory(r.Context(), ReadRawExternalWebDav(a.root, a.port)); err != nil {
+			writeJSONError(w, http.StatusBadGateway, "手机阅读时长未能补齐，已暂停本次同步，请检查 WebDAV 后重试")
+			return
+		}
+		if isLegadoRunningFn() {
+			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "legado_running", "error": "开源阅读运行中，请先退出后再触发云端同步"})
+			return
+		}
 		shelfData := ReadLegadoWebDavSyncContent(a.root).ShelfData
 		if req.ShelfData != nil {
 			shelfData = *req.ShelfData
