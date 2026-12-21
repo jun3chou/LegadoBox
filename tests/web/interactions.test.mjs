@@ -3124,12 +3124,17 @@ test('电池详情慢响应整帧打开，切换时保留图表，关闭不被�
   const range = page.locator('#batRange button');
   const history = /\/api\/battery\/history\?/;
   const pending = [];
+  const routes = new EventEmitter();
   await page.route(history, route => {
     pending.push(route);
+    routes.emit('history', route);
   });
   const request = async el => {
     const count = pending.length;
-    await Promise.all([page.waitForRequest(history), el.tap()]);
+    // The request event can precede the route callback that populates pending.
+    const next = once(routes, 'history', { signal: AbortSignal.timeout(8000) });
+    const [[route], sent] = await Promise.all([next, page.waitForRequest(history), el.tap()]);
+    assert.equal(route.request(), sent);
     assert.equal(pending.length, count + 1);
     return pending[count];
   };
