@@ -438,4 +438,61 @@ public class DualReaderSyncTest {
         assertTrue(store.getBookMeta("d", book).progressDirty);
         assertEquals(0, puts);
     }
+
+    private void chapter(String text) throws Exception {
+        File file = store.getBookFile("d", book, "txt");
+        file.getParentFile().mkdirs();
+        java.nio.file.Files.write(file.toPath(), text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        store.saveBookMeta("d", new CachedBookMeta(book, "sample", "", "txt", "original.txt",
+                file.length(), "", false, Collections.singletonList(
+                        new ChapterEntry(0, "第一章", "", 0, file.length(), file.length())),
+                at(12), at(12), at(12), false, false, 1, 1));
+    }
+
+    @Test
+    public void uniqueTextDeduplicatesBothCoordinatesAndReplays() throws Exception {
+        chapter("前文内容测试内容");
+        JSONObject all = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
+        JSONObject alternate = position(url, at(19), 2);
+        all.put(positionId(alternate), alternate);
+        store.saveLocalProgress("d", book, at(19));
+        assertTrue(sync("d", null).ok);
+        assertEquals(12, store.getBookMeta("d", book).localProgress.offset);
+        JSONObject positions = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
+        assertEquals(1, positions.length());
+        assertTrue(positions.has(positionId(position(url, at(12), 2))));
+        int written = puts;
+        assertTrue(sync("d", null).ok);
+        assertEquals(written, puts);
+    }
+
+    @Test
+    public void repeatedTextStillRequiresChoice() throws Exception {
+        chapter("测试内容测试内容");
+        JSONObject all = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
+        JSONObject alternate = position(url, at(0), 2);
+        all.put(positionId(alternate), alternate);
+        assertNotNull(sync("d", null).dualConflict);
+        assertEquals(2, all.length());
+    }
+
+    @Test
+    public void mobileSelectionUsesNativeUtf8Range() throws Exception {
+        chapter("甲乙丙测试内容");
+        note("原笔记");
+        assertTrue(sync("d", null).ok);
+        JSONObject item = marks().getJSONObject(keys(marks()).get(0));
+        assertEquals(9, item.getInt("start"));
+        assertEquals(21, item.getInt("end"));
+        assertEquals("原笔记", item.getString("note"));
+        assertTrue(sync("d", null).ok);
+        assertEquals(1, marks().length());
+        assertEquals(9, store.getAnnotations("d", book).get(0).start);
+    }
+
+    @Test
+    public void epubNativeParagraphs() {
+        String html = "<p>　甲<rt>音</rt>乙&nbsp;</p><aside>注</aside><p> &#x4e19;  丁&amp;戊 </p>";
+        assertEquals("甲乙\n丙 丁&戊", ReaderAnchors.paragraphs(html, true));
+    }
 }

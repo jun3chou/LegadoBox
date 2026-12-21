@@ -28,6 +28,7 @@ final class DualReaderSync {
     private Map<String, Long> seconds;
     private String url;
     private ReaderMerge positions, notes;
+    private ReaderAnchors anchors;
     private boolean cloudPosition, cloudNotes, cloudTime, lanOK, previousPending;
     private boolean notesUsable = true;
     private long cloudTotal;
@@ -99,7 +100,7 @@ final class DualReaderSync {
     }
 
     private ReaderMerge plan(String part) throws Exception {
-        return new ReaderMerge(child(state, part), choice, url, meta, annotations, bundle);
+        return new ReaderMerge(child(state, part), choice, url, meta, annotations, bundle, anchors);
     }
 
     private void report(Exception e) {
@@ -206,6 +207,7 @@ final class DualReaderSync {
 
     SyncResult run(DiscoveredDevice dev, String token) throws Exception {
         snapshot();
+        anchors = new ReaderAnchors(store, device, meta);
         if (dev != null && dev.ip != null && !dev.ip.isEmpty()) {
             try {
                 JSONObject data = lan.request(

@@ -480,8 +480,9 @@ public final class ReaderSyncManager {
             }
             if (hasDirtyAnns) {
                 JSONArray annArr = new JSONArray();
+                ReaderAnchors anchors = new ReaderAnchors(store, dev.deviceId, meta);
                 for (ReaderAnnotation a : snapshot.annotations) {
-                    if (a.pending) annArr.put(a.toJson());
+                    if (a.pending) annArr.put(anchors.mark(a).toJson());
                 }
                 payload.put("annotations", annArr);
             }

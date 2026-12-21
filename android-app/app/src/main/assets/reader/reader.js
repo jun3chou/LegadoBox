@@ -256,6 +256,10 @@
       $('readerApp').classList.remove('settings-open', 'motion-open');
       $('bottomHud').inert = !state.hudOpen;
     }
+    if (id === 'conflictModal' && el.classList.contains('is-open')) {
+      touchActivity();
+      state.conflictClosedAt = Date.now();
+    }
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     if (id === 'noteModal') {
@@ -4579,7 +4583,10 @@
     if (bridge && bridge.getDeviceStatus) {
       try { updateDeviceStatus(JSON.parse(bridge.getDeviceStatus())); } catch (_) {}
     }
-    if (!document.hidden && Date.now() - state.lastActivityMs < 60000) {
+    // A version picker may stay open indefinitely. Count only full reading
+    // intervals after it closes, preserving seconds earned before the conflict.
+    if (!document.hidden && !$('conflictModal').classList.contains('is-open')
+        && Date.now() - (state.conflictClosedAt || 0) >= 5000 && Date.now() - state.lastActivityMs < 60000) {
       state.activeSeconds += 5;
       if (state.activeSeconds >= 30 && bridge && bridge.recordReadingSeconds) {
         bridge.recordReadingSeconds(state.activeSeconds);

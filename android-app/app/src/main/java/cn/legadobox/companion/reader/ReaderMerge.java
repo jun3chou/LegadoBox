@@ -15,6 +15,7 @@ final class ReaderMerge {
     final JSONObject receipts;
     final String choice, url;
     final CachedBookMeta meta;
+    final ReaderAnchors anchors;
     final List<ReaderAnnotation> local;
     final JSONObject lan;
     final JSONArray send = new JSONArray();
@@ -24,13 +25,14 @@ final class ReaderMerge {
     boolean push, changed, bindingVerified;
 
     ReaderMerge(JSONObject receipts, String choice, String url, CachedBookMeta meta, List<ReaderAnnotation> local,
-            JSONObject lan) throws Exception {
+            JSONObject lan, ReaderAnchors anchors) throws Exception {
         this.receipts = new JSONObject(receipts.toString());
         this.choice = choice;
         this.url = url;
         this.meta = meta;
         this.local = local;
         this.lan = lan;
+        this.anchors = anchors;
         target = meta.localProgress;
     }
 
@@ -128,10 +130,19 @@ final class ReaderMerge {
         JSONObject entry = doc == null ? null : book(doc, false);
         bindingVerified = entry != null;
         JSONObject positions = entry == null ? null : entry.getJSONObject("positions");
-        ReadingProgress phone = meta.localProgress;
+        ReadingProgress phone = anchors.position(meta.localProgress);
         if (phone.localOnly) return;
         Versions versions = new Versions("position");
         String initial = location(meta.baseProgress);
+        // Migrate only the acknowledged coordinate of this exact text. Leave
+        // unrelated advances on either route visible to conflict resolution.
+        ReadingProgress base = anchors.position(meta.baseProgress);
+        if (!location(base).equals(initial)) {
+            for (String origin : Arrays.asList(LOCAL, LAN, CLOUD)) {
+                if (initial.equals(versions.base.optString(origin))) versions.base.put(origin, location(base));
+            }
+            initial = location(base);
+        }
         // Retain the initial LAN baseline even when the first sync is cloud-only.
         if (!versions.base.has(LAN)) versions.base.put(LAN, initial);
         if (!versions.base.has(CLOUD)) versions.base.put(CLOUD, initial);
@@ -145,23 +156,30 @@ final class ReaderMerge {
                 ReadingProgress prior = ReadingProgress.fromJson(versions.base.optJSONObject("sentPosition"));
                 if (location(prior).equals(versions.base.optString(LAN))) kindle = prior;
             }
+            kindle = anchors.position(kindle);
             versions.consider(LAN, location(kindle), description(kindle), initial);
             candidates.put(location(kindle), kindle);
         }
         Map<String, String> stored = new LinkedHashMap<>();
+        Set<String> observed = new LinkedHashSet<>();
         if (positions != null) {
             for (String key : keys(positions)) {
                 JSONObject value = positions.getJSONObject(key);
                 if (!positionId(value).equals(key)) throw new IOException("无法识别云端位置");
                 ReadingProgress remote = progress(url, value, meta.chapters.size());
-                String origin = stored.isEmpty() ? CLOUD : CLOUD + " " + (stored.size() + 1);
-                versions.consider(origin, location(remote), description(remote), initial);
-                stored.put(location(remote), key);
-                candidates.put(location(remote), remote);
+                ReadingProgress normalized = anchors.position(remote);
+                String where = location(normalized);
+                // Keep the actual native document if present. Two offsets for
+                // a uniquely located snippet count as one observed position.
+                if (normalized == remote) stored.put(where, key);
+                if (!observed.add(where)) continue;
+                String origin = observed.size() == 1 ? CLOUD : CLOUD + " " + observed.size();
+                versions.consider(origin, where, description(normalized), initial);
+                candidates.put(where, normalized);
             }
-            if (stored.size() > 1) versions.changes.addAll(stored.keySet());
+            if (observed.size() > 1) versions.changes.addAll(observed);
             if (!versions.base.has(LOCAL) && !meta.progressDirty && !initial.equals("0:0:false")
-                    && !stored.isEmpty() && !stored.containsKey(initial)) {
+                    && !observed.isEmpty() && !observed.contains(initial)) {
                 // There is no trustworthy timestamp on an imported native position.
                 versions.changes.add(initial);
             }
@@ -213,7 +231,14 @@ final class ReaderMerge {
     }
 
     void notes(JSONObject doc) throws Exception {
-        Map<String, ReaderAnnotation> phone = index(local);
+        List<ReaderAnnotation> aligned = new ArrayList<>();
+        for (ReaderAnnotation a : local) {
+            // Existing native annotations carry their own document anchors.
+            // Align edits and older mobile records before computing identity.
+            aligned.add(a.pending || a.document.isEmpty() || a.document.equals("0000000000000000")
+                    ? anchors.mark(a) : a);
+        }
+        Map<String, ReaderAnnotation> phone = index(aligned);
         for (ReaderAnnotation a : local)
             if ("bookmark".equals(a.kind) || a.quote.isEmpty()) merged.add(a);
         Map<String, ReaderAnnotation> kindle = lan == null

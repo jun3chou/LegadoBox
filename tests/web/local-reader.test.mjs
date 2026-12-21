@@ -928,3 +928,24 @@ test('仅 WebDAV 成功不会把离线 Kindle 显示为在线', async t => {
   assert.equal(await p.textContent('#quickSyncLabel'),'已同步');
   assert.equal(await p.locator('#quickSyncBtn.is-online').count(),0);
 });
+
+test('阅读位置冲突弹窗暂停计时，选定后继续累计', async t => {
+  const p = await reader(t);
+  await p.clock.install();
+  await p.reload();
+  await p.waitForSelector('#content p');
+  await p.evaluate(() => {
+    window.elapsed = 0;
+    BoxReader.recordReadingSeconds = n => { window.elapsed += n; };
+    BoxReader.syncNow = () => {};
+  });
+  await p.clock.runFor(10200);
+  await p.evaluate(() => window.onBoxReaderSyncResult({
+    dual:true, dualConflict:{title:'选择阅读位置',options:[{source:'手机',text:'正文',action:'a'}]}
+  }));
+  await p.clock.runFor(35000);
+  assert.equal(await p.evaluate(() => elapsed), 0);
+  await p.locator('#conflictModal .rb-conflict-card').first().tap();
+  await p.clock.runFor(26000);
+  assert.equal(await p.evaluate(() => elapsed), 30);
+});
