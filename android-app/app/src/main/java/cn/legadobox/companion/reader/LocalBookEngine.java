@@ -147,6 +147,7 @@ public final class LocalBookEngine {
             if (chs == null || chs.isEmpty()) return out;
             try (ZipFile zip = new ZipFile(bookFile)) {
                 for (int i = 0; i < chs.size() && out.size() < limit; i++) {
+                    if (Thread.currentThread().isInterrupted()) return out;
                     ChapterEntry ch = chs.get(i);
                     ZipEntry entry = findZipEntry(zip, ch.path);
                     if (entry == null) continue;
@@ -168,6 +169,7 @@ public final class LocalBookEngine {
                     : (int) Math.max(1L, (fileLen + 32767L) / 32768L);
             try (RandomAccessFile raf = new RandomAccessFile(bookFile, "r")) {
                 for (int i = 0; i < count && out.size() < limit; i++) {
+                    if (Thread.currentThread().isInterrupted()) return out;
                     long start = 0L;
                     long end = fileLen;
                     String title;

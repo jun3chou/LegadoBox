@@ -61,7 +61,14 @@ public final class ReaderModels {
         public final boolean finished;
         public final long updatedAt;
 
+        public final boolean localOnly;
+
         public ReadingProgress(String chapter, int chapterIndex, long offset, String context, boolean finished, long updatedAt) {
+            this(chapter, chapterIndex, offset, context, finished, updatedAt, false);
+        }
+
+        public ReadingProgress(String chapter, int chapterIndex, long offset, String context, boolean finished, long updatedAt, boolean localOnly) {
+            this.localOnly = localOnly;
             this.chapter = chapter != null ? chapter : "";
             this.chapterIndex = Math.max(0, chapterIndex);
             this.offset = Math.max(0, offset);
@@ -82,6 +89,7 @@ public final class ReaderModels {
             o.put("offset", offset);
             o.put("context", context);
             o.put("finished", finished);
+            if (localOnly) o.put("localOnly", true);
             o.put("updatedAt", updatedAt);
             return o;
         }
@@ -94,7 +102,8 @@ public final class ReaderModels {
                     o.optLong("offset", 0),
                     o.optString("context", ""),
                     o.optBoolean("finished", false),
-                    o.optLong("updatedAt", 0)
+                    o.optLong("updatedAt", 0),
+                    o.optBoolean("localOnly", false)
             );
         }
     }
@@ -109,8 +118,15 @@ public final class ReaderModels {
         public final long end;
         public final long updatedAt;
         public final boolean deleted;
+        final boolean pending;
 
         public ReaderAnnotation(String id, String kind, String chapter, String quote, String note, long start, long end, long updatedAt, boolean deleted) {
+            this(id, kind, chapter, quote, note, start, end, updatedAt, deleted, true);
+        }
+
+        private ReaderAnnotation(String id, String kind, String chapter, String quote, String note, long start,
+                                 long end, long updatedAt, boolean deleted, boolean pending) {
+            this.pending = pending;
             this.id = id != null ? id : "";
             this.kind = kind != null && !kind.isEmpty() ? kind : "highlight";
             this.chapter = chapter != null ? chapter : "";
@@ -136,6 +152,10 @@ public final class ReaderModels {
             return o;
         }
 
+        ReaderAnnotation acknowledged() {
+            return new ReaderAnnotation(id, kind, chapter, quote, note, start, end, updatedAt, deleted, false);
+        }
+
         public static ReaderAnnotation fromJson(JSONObject o) {
             if (o == null) return null;
             return new ReaderAnnotation(
@@ -147,7 +167,10 @@ public final class ReaderModels {
                     o.optLong("start", 0),
                     o.optLong("end", 0),
                     o.optLong("updatedAt", 0),
-                    o.optBoolean("deleted", false)
+                    o.optBoolean("deleted", false),
+                    // Older files have no flag. Native notes normally have no edit timestamp.
+                    o.optBoolean("pending", o.optBoolean("deleted") || o.optString("id").startsWith("m_")
+                            || o.optLong("updatedAt") > 0)
             );
         }
     }
@@ -199,6 +222,9 @@ public final class ReaderModels {
         public final boolean volumeTurn;
         public final boolean keepScreenOn;
         public final boolean firstLineIndent;
+        public final boolean paragraphSpacing;
+        public final int activeType;
+        private final JSONObject[] customTypes = new JSONObject[2];
         public final String paperStyle;
         public final boolean tapLeftNext;
         public final boolean followSystemDark;
@@ -207,6 +233,15 @@ public final class ReaderModels {
         public final boolean showClock;
         public final boolean showProgress;
         public final int fontWeight;
+        public final String chapterStyle;
+        public final String turnSpeed;
+        public final boolean showLine;
+        public final boolean motion;
+        public final boolean pullBookmark;
+        public final boolean pinchFont;
+        public final boolean swipeProgress;
+        public final boolean twoTapNight;
+        public final boolean haptic;
 
         public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn) {
             this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn, true, "pure", false, false, false, true, true, true, 400);
@@ -233,15 +268,43 @@ public final class ReaderModels {
         }
 
         public ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily, String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent, String paperStyle, boolean tapLeftNext, boolean followSystemDark, boolean bionicReading, boolean showTopStatus, boolean showClock, boolean showProgress, int fontWeight) {
+            this(theme, fontSize, lineHeight, marginH, fontFamily, pageMode, volumeTurn, keepScreenOn,
+                    firstLineIndent, paperStyle, tapLeftNext, followSystemDark, bionicReading,
+                    showTopStatus, showClock, showProgress, fontWeight, null);
+        }
+
+        private ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily,
+                               String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent,
+                               String paperStyle, boolean tapLeftNext, boolean followSystemDark, boolean bionicReading,
+                               boolean showTopStatus, boolean showClock, boolean showProgress, int fontWeight,
+                               JSONObject display) {
+            String style = display == null ? "" : display.optString("chapterStyle");
+            String speed = display == null ? "" : display.optString("turnSpeed");
+            chapterStyle = "plain".equals(style) || "center".equals(style) ? style : "landscape";
+            turnSpeed = "slow".equals(speed) || "fast".equals(speed) ? speed : "normal";
+            showLine = display != null && display.optBoolean("showLine", false);
+            motion = display == null || display.optBoolean("motion", true);
+            pullBookmark = display == null || display.optBoolean("pullBookmark", true);
+            pinchFont = display == null || display.optBoolean("pinchFont", true);
+            swipeProgress = display == null || display.optBoolean("swipeProgress", true);
+            twoTapNight = display == null || display.optBoolean("twoTapNight", true);
+            haptic = display == null || display.optBoolean("haptic", true);
             this.theme = theme != null && !theme.isEmpty() ? theme : "light";
             this.fontSize = Math.max(12, Math.min(32, fontSize));
             this.lineHeight = Math.max(1.2, Math.min(2.6, lineHeight));
             this.marginH = Math.max(10, Math.min(44, marginH));
             this.fontFamily = fontFamily != null && !fontFamily.isEmpty() ? fontFamily : "system-sans";
-            this.pageMode = ("scroll".equals(pageMode) || "curl".equals(pageMode)) ? pageMode : "paged";
+            this.pageMode = ("scroll".equals(pageMode) || "curl".equals(pageMode) || "instant".equals(pageMode)) ? pageMode : "paged";
             this.volumeTurn = volumeTurn;
             this.keepScreenOn = keepScreenOn;
             this.firstLineIndent = firstLineIndent;
+            paragraphSpacing = display == null || display.optBoolean("paragraphSpacing", true);
+            JSONArray saved = display == null ? null : display.optJSONArray("customTypes");
+            if (saved != null) {
+                for (int i = 0; i < customTypes.length; i++) customTypes[i] = saved.optJSONObject(i);
+            }
+            int selected = display == null ? -1 : display.optInt("activeType", -1);
+            activeType = selected >= 0 && selected < customTypes.length && customTypes[selected] != null ? selected : -1;
             this.paperStyle = ("paper".equals(paperStyle) || "linen".equals(paperStyle) || "mist".equals(paperStyle)) ? paperStyle : "pure";
             this.tapLeftNext = tapLeftNext;
             this.followSystemDark = followSystemDark;
@@ -253,7 +316,7 @@ public final class ReaderModels {
         }
 
         public static ReaderSettings defaults() {
-            return new ReaderSettings("light", 19, 1.82, 22, "system-sans", "paged", true, true, true, "pure", false, false, false, true, true, true, 400);
+            return new ReaderSettings("sepia", 19, 1.85, 25, "system-serif", "paged", true, true, true, "pure", false, false, false, true, true, true, 400);
         }
 
         public JSONObject toJson() throws JSONException {
@@ -267,6 +330,11 @@ public final class ReaderModels {
             o.put("volumeTurn", volumeTurn);
             o.put("keepScreenOn", keepScreenOn);
             o.put("firstLineIndent", firstLineIndent);
+            o.put("paragraphSpacing", paragraphSpacing);
+            o.put("activeType", activeType);
+            JSONArray saved = new JSONArray();
+            for (JSONObject custom : customTypes) saved.put(custom == null ? JSONObject.NULL : custom);
+            o.put("customTypes", saved);
             o.put("paperStyle", paperStyle);
             o.put("tapLeftNext", tapLeftNext);
             o.put("followSystemDark", followSystemDark);
@@ -275,6 +343,15 @@ public final class ReaderModels {
             o.put("showClock", showClock);
             o.put("showProgress", showProgress);
             o.put("fontWeight", fontWeight);
+            o.put("chapterStyle", chapterStyle);
+            o.put("turnSpeed", turnSpeed);
+            o.put("showLine", showLine);
+            o.put("motion", motion);
+            o.put("pullBookmark", pullBookmark);
+            o.put("pinchFont", pinchFont);
+            o.put("swipeProgress", swipeProgress);
+            o.put("twoTapNight", twoTapNight);
+            o.put("haptic", haptic);
             return o;
         }
 
@@ -297,7 +374,7 @@ public final class ReaderModels {
                     o.optBoolean("showTopStatus", true),
                     o.optBoolean("showClock", true),
                     o.optBoolean("showProgress", true),
-                    o.optInt("fontWeight", 400)
+                    o.optInt("fontWeight", 400), o
             );
         }
     }
@@ -400,6 +477,8 @@ public final class ReaderModels {
                     lastSyncedAt, cachedAt, supersededRemote, supersededAt, remoteReadingSec, 0L);
         }
 
+        final ShelfProgress.Stamp shelfStamp;
+
         public CachedBookMeta(
                 String bookId, String name, String author, String format, String fileName,
                 long fileSize, String fileEtag, boolean hasCover, List<ChapterEntry> chapters,
@@ -407,6 +486,21 @@ public final class ReaderModels {
                 boolean progressDirty, boolean annotationsDirty, long lastSyncedAt, long cachedAt,
                 ReadingProgress supersededRemote, long supersededAt, long remoteReadingSec, long lastOpenedAt
         ) {
+            this(bookId, name, author, format, fileName, fileSize, fileEtag, hasCover, chapters,
+                    baseProgress, localProgress, remoteProgress, progressDirty, annotationsDirty,
+                    lastSyncedAt, cachedAt, supersededRemote, supersededAt, remoteReadingSec, lastOpenedAt,
+                    ShelfProgress.Stamp.NONE);
+        }
+
+        CachedBookMeta(
+                String bookId, String name, String author, String format, String fileName,
+                long fileSize, String fileEtag, boolean hasCover, List<ChapterEntry> chapters,
+                ReadingProgress baseProgress, ReadingProgress localProgress, ReadingProgress remoteProgress,
+                boolean progressDirty, boolean annotationsDirty, long lastSyncedAt, long cachedAt,
+                ReadingProgress supersededRemote, long supersededAt, long remoteReadingSec, long lastOpenedAt,
+                ShelfProgress.Stamp shelfStamp
+        ) {
+            this.shelfStamp = shelfStamp;
             this.bookId = bookId != null ? bookId : "";
             this.name = name != null ? name : "";
             this.author = author != null ? author : "";
@@ -429,14 +523,6 @@ public final class ReaderModels {
             this.lastOpenedAt = Math.max(0L, lastOpenedAt);
         }
 
-        public int computeProgressPct() {
-            ReadingProgress p = localProgress != null ? localProgress : baseProgress;
-            if (p != null && p.finished) return 100;
-            if (chapters == null || chapters.isEmpty() || p == null) return 0;
-            int idx = Math.max(0, Math.min(chapters.size() - 1, p.chapterIndex));
-            return Math.max(0, Math.min(100, ((idx + 1) * 100) / chapters.size()));
-        }
-
         public String currentChapterTitle() {
             ReadingProgress p = localProgress != null ? localProgress : baseProgress;
             if (chapters == null || chapters.isEmpty() || p == null) return "";
@@ -457,6 +543,10 @@ public final class ReaderModels {
             JSONArray arr = new JSONArray();
             for (ChapterEntry ch : chapters) arr.put(ch.toJson());
             o.put("chapters", arr);
+            if (shelfStamp.at > 0) {
+                o.put("baseShelfAt", shelfStamp.at);
+                o.put("baseShelfPct", shelfStamp.percent);
+            }
             o.put("baseProgress", baseProgress.toJson());
             o.put("localProgress", localProgress.toJson());
             o.put("remoteProgress", remoteProgress.toJson());
@@ -509,7 +599,8 @@ public final class ReaderModels {
                     sr,
                     srAt,
                     o.optLong("remoteReadingSec", 0),
-                    o.optLong("lastOpenedAt", 0)
+                    o.optLong("lastOpenedAt", 0),
+                    new ShelfProgress.Stamp(o.optLong("baseShelfAt"), o.optInt("baseShelfPct", -1))
             );
         }
     }

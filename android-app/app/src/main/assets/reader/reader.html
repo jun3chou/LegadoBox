@@ -11,38 +11,81 @@
   <div class="rb-running-head" id="runningHead">
     <span id="runningChap" class="rb-running-chap"></span>
     <span id="runningSys" class="rb-running-sys">
-      <span id="sysKindleSync" class="rb-sys-kindle is-offline" aria-label="Kindle 同步状态">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
+      <span id="sysKindleSync" class="rb-sys-kindle is-offline" role="img" aria-label="Kindle 同步状态">
+        <svg class="rb-ks-device" viewBox="0 0 24 24" aria-hidden="true">
           <rect x="5" y="2.5" width="14" height="19" rx="2.4"/>
           <path d="M9.5 18.5h5"/>
           <g class="rb-ks-g rb-ks-slash"><path d="M3.5 3.5l17 17"/></g>
           <g class="rb-ks-g rb-ks-ok"><path d="M8.8 10.5l2.2 2.2 4.2-4.4"/></g>
-          <g class="rb-ks-g rb-ks-pend"><path d="M12 13.5V7.5M9.2 10.2L12 7.5l2.8 2.7"/></g>
-          <g class="rb-ks-g rb-ks-spin"><path d="M15.2 10.5a3.3 3.3 0 1 1-1.2-2.6"/><path d="M14.2 6.3v2.3h-2.3"/></g>
           <g class="rb-ks-g rb-ks-err"><path d="M12 7.3v4.2"/><circle cx="12" cy="14.2" r="0.9" fill="currentColor" stroke="none"/></g>
+          <g class="rb-ks-g rb-ks-spin">
+            <path d="M12 6v2.1"/>
+            <path d="M12 6v2.1" transform="rotate(45 12 10.5)" opacity=".18"/>
+            <path d="M12 6v2.1" transform="rotate(90 12 10.5)" opacity=".24"/>
+            <path d="M12 6v2.1" transform="rotate(135 12 10.5)" opacity=".31"/>
+            <path d="M12 6v2.1" transform="rotate(180 12 10.5)" opacity=".4"/>
+            <path d="M12 6v2.1" transform="rotate(225 12 10.5)" opacity=".52"/>
+            <path d="M12 6v2.1" transform="rotate(270 12 10.5)" opacity=".66"/>
+            <path d="M12 6v2.1" transform="rotate(315 12 10.5)" opacity=".82"/>
+          </g>
         </svg>
       </span>
-      <svg id="sysWifiIcon" class="rb-sys-wifi" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
-        <path d="M1.42 9a16 16 0 0 1 21.16 0"/>
-        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
-        <circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>
-        <path class="rb-wifi-slash" d="M3.5 3.5l17 17"/>
+      <svg id="sysWifiIcon" class="rb-sys-wifi" viewBox="0 0 16 14" role="img" aria-label="Wi-Fi" hidden>
+        <path class="rb-wifi-signal" d="M1.2 5.3a10 10 0 0 1 13.6 0M3.8 8a6.25 6.25 0 0 1 8.4 0"/>
+        <path class="rb-wifi-off" d="M1.2 5.3Q2.3 4.3 3.6 3.7M7 2.7Q11.4 2.3 14.8 5.3M3.8 8Q5.2 6.7 7 6.45M2.5 1.5l11 11"/>
+        <circle cx="8" cy="10.9" r="1.35" fill="currentColor" stroke="none"/>
       </svg>
-      <span class="rb-sys-bat" id="sysBatWrap" aria-label="电量">
-        <span class="rb-bat-shell" id="sysBatBox">
-          <span class="rb-bat-fill" id="sysBatFill"></span>
-          <svg class="rb-bat-bolt" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M13.5 2L5.5 13h5.5l-1 9 8.5-11.5H13l.5-8.5Z"/>
-          </svg>
-        </span>
-      </span>
+      <svg id="sysBatWrap" class="rb-sys-bat" viewBox="0 0 22 12" role="img" aria-label="电量" hidden>
+        <rect x=".5" y="1" width="19" height="10" rx="3.1" fill="none" stroke="currentColor"/>
+        <path d="M21.35 4.55v2.9" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+        <rect id="sysBatFill" class="rb-bat-fill" x="2.25" y="2.75" width="0" height="6.5" rx="1.45"/>
+        <path class="rb-bat-bolt" d="M11 1.9 6.9 6.6h2.6L9 10.1l4.1-4.8h-2.6Z"/>
+      </svg>
     </span>
   </div>
 
   <main class="rb-viewport" id="viewport">
     <div class="rb-stage" id="stage">
-      <div class="rb-chapter-head" id="chapHead"></div>
+      <div class="rb-chapter-head">
+        <svg class="rb-land" aria-hidden="true" viewBox="0 0 390 196" preserveAspectRatio="xMidYMax slice">
+          <defs>
+            <linearGradient id="ridge" x2="0%" y2="100%">
+              <stop stop-color="var(--rb-hill)"/><stop offset="1" stop-color="var(--rb-bg)"/>
+            </linearGradient>
+            <g id="pines" fill="var(--rb-hill)">
+              <path d="M0 0l2-6 1 5 2-11 2 10 2-4 1 5 2-9 2 8 2-4 1 5 2-12 2 11 2-5 2 5 1-6 2 6 1-4 2 6z"/>
+            </g>
+          </defs>
+          <circle cx="302" cy="47" r="14" fill="var(--rb-sun)" opacity=".82"/>
+          <g fill="url(#ridge)">
+            <path opacity=".37" d="M0 130Q96 120 147 122T220 102L241 90 255 81 266 86 273 84 281 88 307 63 328 49 339 51 354 63 364 58 373 59 390 48V147H0Z"/>
+            <path opacity=".53" d="M0 136Q145 158 218 130L259 103 271 105 282 111 297 108 329 88 349 96 363 86 371 86 390 69V156H0Z"/>
+            <path opacity=".52" d="M0 104Q21 104 50 118T98 131L117 134 153 148 204 162H0Z"/>
+            <path opacity=".8" d="M183 183L241 155 258 152 279 140 300 139 318 133 333 122 352 121 374 109 390 103V184Z"/>
+          </g>
+          <g opacity=".47">
+            <use href="#pines" transform="translate(0 106) rotate(10)"/>
+            <use href="#pines" transform="translate(29 112) rotate(23) scale(.85)"/>
+            <use href="#pines" transform="translate(54 122) rotate(14) scale(.78)"/>
+            <use href="#pines" transform="translate(84 130) rotate(8) scale(.6)"/>
+            <use href="#pines" transform="translate(113 134) rotate(19) scale(.64)"/>
+            <use href="#pines" transform="translate(144 145) rotate(16) scale(.53)"/>
+            <use href="#pines" transform="translate(217 168) rotate(-24) scale(.75)"/>
+            <use href="#pines" transform="translate(253 154) rotate(-25) scale(.66)"/>
+            <use href="#pines" transform="translate(278 142) rotate(-6) scale(.9)"/>
+            <use href="#pines" transform="translate(311 136) rotate(-28) scale(.86)"/>
+            <use href="#pines" transform="translate(342 123) rotate(-15)"/>
+            <use href="#pines" transform="translate(369 113) rotate(-20) scale(1.2)"/>
+          </g>
+          <g fill="none" stroke="var(--rb-hill)" stroke-linejoin="round">
+            <path d="M224 65q4-2 7 1 1-5 6-6m7-11q4 0 5 3 2-5 6-4m-2 22q2-2 4 0 1-3 4-4"/>
+            <path opacity=".26" d="M23 159h58m-29 8h31m8-6h38m-33 15h43m21-11h14m-30 6h38m-49-14h32m19 12h21m-44 5h32m-91 8h50m165-13h32"/>
+          </g>
+          <path fill="var(--rb-ink)" opacity=".79" d="M181 161q14 3 30 0l-5 3h-20zM196 159v-19q-6 7-8 18zm2 0v-14l6 14z"/>
+        </svg>
+        <div id="chapNumber"></div>
+        <div id="chapHead"></div>
+      </div>
       <article class="rb-content" id="content"></article>
       <div class="rb-scroll-nav" id="scrollNav" hidden>
         <button type="button" class="rb-btn-soft" id="prevChapBtn">上一章</button>
@@ -53,13 +96,21 @@
 
   <footer class="rb-status-strip" id="statusStrip">
     <span id="statusClock" class="rb-status-clock"></span>
+    <span id="readingLine" hidden><i></i></span>
     <button type="button" id="statusRight" class="rb-status-right" aria-label="切换进度显示">
       <span id="statusProg" class="rb-status-prog"></span>
     </button>
   </footer>
 
+  <div id="pullRibbon" aria-hidden="true"></div>
+  <div id="gestureHint" class="rb-gesture-hint" aria-hidden="true">
+    <strong id="gestureTitle"></strong>
+    <span id="gestureText"></span>
+    <div id="seekRail" hidden><i></i></div>
+  </div>
+
   <!-- Floating Top HUD -->
-  <header class="rb-top-bar" id="topBar" aria-hidden="true">
+  <header class="rb-top-bar" id="topBar" aria-hidden="true" inert>
     <button type="button" class="rb-icon-btn" id="backBtn" aria-label="返回">
       <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
     </button>
@@ -68,18 +119,13 @@
       <div id="chapSub" class="rb-chap-sub"></div>
     </div>
     <div class="rb-top-actions">
-      <button type="button" class="rb-icon-btn" id="bionicBtn" aria-label="仿生阅读" aria-pressed="false" title="仿生阅读">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M5 18h5.2a3.3 3.3 0 0 0 .3-6.6A3 3 0 0 0 10 6H5v12Z" stroke-width="2.1"/>
-          <path d="M5 11.5h5" stroke-width="2.1"/>
-          <path d="M16 14h3.5M16 18h3.5M16 10h2.5" stroke-width="1.6" opacity="0.5"/>
-        </svg>
-      </button>
+      <button type="button" class="rb-icon-btn" id="bookmarkBtn" aria-label="收藏本章" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z"/></svg></button>
+      <button type="button" class="rb-icon-btn" id="openMoreSheetBtn" aria-label="阅读设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.7 2.4 2 .9 2.4-1 2.3 3.4-1.7 2.1v4.4l1.7 2.1-2.3 3.4-2.4-1-2 .9L14 22h-4l-.7-2.4-2-.9-2.4 1-2.3-3.4 1.7-2.1V9.8L2.6 7.7l2.3-3.4 2.4 1 2-.9ZM12 8.5a3.5 3.5 0 1 0 .01 0"/></svg></button>
     </div>
   </header>
 
   <!-- Unified Bottom HUD Panel + 4-Tab Dock -->
-  <section class="rb-bottom-hud" id="bottomHud" aria-hidden="true">
+  <section class="rb-bottom-hud" id="bottomHud" aria-hidden="true" inert>
     <div class="rb-hud-body">
       <!-- Panel 1: Progress -->
       <div class="rb-hud-panel" id="panelProgress" data-panel="progress" hidden>
@@ -98,7 +144,10 @@
           </button>
         </div>
 
-        <div class="rb-prog-preview" id="progPreview" hidden></div>
+        <div class="rb-prog-heading">
+          <span id="progPreview"></span>
+          <span id="progressPosition"></span>
+        </div>
 
         <div class="rb-prog-row">
           <button type="button" class="rb-step-icon" id="hudPrevBtn" aria-label="上一章">
@@ -135,39 +184,25 @@
 
       <!-- Panel 2: Appearance (Brightness, Theme, Paper Texture) -->
       <div class="rb-hud-panel" id="panelAppearance" data-panel="appearance" hidden>
-        <div class="rb-bright-row">
-          <div class="rb-cap-slider rb-cap-bright" id="brightTrack" role="slider" aria-label="屏幕亮度" tabindex="0">
+        <div class="rb-panel-title">外观<button id="toggleNight"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 1-.01 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg><span>夜间</span></button></div>
+        <div class="rb-adjust">
+          <span>亮度</span>
+          <button id="brightDecBtn" aria-label="减小亮度"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z"/></svg></button>
+          <div class="rb-cap-slider" id="brightTrack" role="slider" aria-label="亮度" aria-valuemin="2" aria-valuemax="100" tabindex="0">
             <div class="rb-cap-fill" id="brightFill"></div>
-            <span class="rb-cap-inner-ic" aria-hidden="true">
-              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"/></svg>
-            </span>
-            <span class="rb-cap-end-val" id="brightPct">50%</span>
             <div class="rb-cap-thumb" id="brightThumb"></div>
           </div>
+          <button id="brightIncBtn" aria-label="增大亮度"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7a5 5 0 1 1-.01 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+          <output id="brightPct"></output>
         </div>
-
-        <div class="rb-sec-block">
-          <div class="rb-sec-label">主题色卡</div>
-          <div class="rb-theme-grid" id="themeSwatches">
-            <button type="button" data-theme-val="light" class="rb-theme-card is-light">
-              <span class="rb-theme-aa">Aa</span>
-              <span class="rb-theme-name">素白</span>
-            </button>
-            <button type="button" data-theme-val="sepia" class="rb-theme-card is-sepia">
-              <span class="rb-theme-aa">Aa</span>
-              <span class="rb-theme-name">暖纸</span>
-            </button>
-            <button type="button" data-theme-val="green" class="rb-theme-card is-green">
-              <span class="rb-theme-aa">Aa</span>
-              <span class="rb-theme-name">青笺</span>
-            </button>
-            <button type="button" data-theme-val="dark" class="rb-theme-card is-dark">
-              <span class="rb-theme-aa">Aa</span>
-              <span class="rb-theme-name">墨夜</span>
-            </button>
-          </div>
+        <div class="rb-theme-grid" id="themeSwatches">
+          <button data-theme-val="light" class="rb-theme-card is-light"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">素白</span></button>
+          <button data-theme-val="sepia" class="rb-theme-card is-sepia"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">暖纸</span></button>
+          <button data-theme-val="green" class="rb-theme-card is-green"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">青笺</span></button>
+          <button data-theme-val="gray" class="rb-theme-card is-gray"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">雾灰</span></button>
+          <button data-theme-val="dusk" class="rb-theme-card is-dusk"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">暮色</span></button>
+          <button data-theme-val="dark" class="rb-theme-card is-dark"><span class="rb-theme-aa">山间有风</span><span class="rb-theme-name">墨夜</span></button>
         </div>
-
         <div class="rb-sec-block">
           <div class="rb-sec-label">纸面质感</div>
           <div class="rb-paper-grid" id="paperSwatches">
@@ -191,54 +226,54 @@
         </div>
       </div>
 
-      <!-- Panel 3: Typography (Font Size, Margin, Line Height, Font, Indent, More) -->
+      <!-- Panel 3: Typography -->
       <div class="rb-hud-panel" id="panelTypography" data-panel="typography" hidden>
-        <div class="rb-typo-row">
-          <div class="rb-cap-slider rb-cap-font" id="fontTrack" role="slider" aria-label="字号" tabindex="0">
+        <div class="rb-panel-title">排版<button id="resetType"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 1.5 6M4 5v6h6"/></svg>重置</button></div>
+        <div class="rb-seg" id="presets"><button data-preset="0">紧凑</button><button data-preset="1">舒适</button><button data-preset="2">宽松</button><button data-preset="3">自定 1</button><button data-preset="4">自定 2</button></div>
+        <button class="rb-setting-row" id="openFontSheetBtn">字体<span class="rb-setting-val"><span id="curFontLabel"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></span></button>
+        <div class="rb-adjust">
+          <span>字号</span>
+          <button id="fontDecBtn" aria-label="减小字号">A−</button>
+          <div class="rb-cap-slider" id="fontTrack" role="slider" aria-label="字号" aria-valuemin="13" aria-valuemax="30" tabindex="0">
             <div class="rb-cap-fill" id="fontFill"></div>
-            <button type="button" class="rb-cap-end-btn is-left" id="fontDecBtn" aria-label="减小字号">A-</button>
-            <button type="button" class="rb-cap-end-btn is-right" id="fontIncBtn" aria-label="增大字号">A+</button>
-            <div class="rb-cap-thumb" id="fontThumb">19</div>
+            <div class="rb-cap-thumb" id="fontThumb"></div>
           </div>
+          <button id="fontIncBtn" aria-label="增大字号">A+</button>
+          <output id="fontPct"></output>
         </div>
-
-        <div class="rb-typo-pair">
-          <div class="rb-cap-slider rb-cap-compact" id="mgTrack" role="slider" aria-label="页边距" tabindex="0">
-            <div class="rb-cap-fill" id="mgFill"></div>
-            <button type="button" class="rb-cap-end-btn is-left" id="mgDecBtn">窄</button>
-            <button type="button" class="rb-cap-end-btn is-right" id="mgIncBtn">宽</button>
-            <div class="rb-cap-thumb" id="mgThumb">边距</div>
-          </div>
-          <div class="rb-cap-slider rb-cap-compact" id="lhTrack" role="slider" aria-label="行距" tabindex="0">
+        <div class="rb-adjust">
+          <span>行距</span>
+          <button id="lhDecBtn" aria-label="减小行距">紧</button>
+          <div class="rb-cap-slider" id="lhTrack" role="slider" aria-label="行距" aria-valuemin="1.4" aria-valuemax="2.4" tabindex="0">
             <div class="rb-cap-fill" id="lhFill"></div>
-            <button type="button" class="rb-cap-end-btn is-left" id="lhDecBtn">紧</button>
-            <button type="button" class="rb-cap-end-btn is-right" id="lhIncBtn">松</button>
-            <div class="rb-cap-thumb" id="lhThumb">行距</div>
+            <div class="rb-cap-thumb" id="lhThumb"></div>
           </div>
+          <button id="lhIncBtn" aria-label="增大行距">松</button>
+          <output id="lhPct"></output>
         </div>
-
-        <div class="rb-weight-row">
-          <span class="rb-weight-label">字重</span>
-          <div class="rb-seg rb-weight-seg" id="fontWeightSeg">
-            <button type="button" data-weight="300">细</button>
-            <button type="button" data-weight="400" class="is-active">标准</button>
-            <button type="button" data-weight="500">中粗</button>
-            <button type="button" data-weight="700">加粗</button>
+        <div class="rb-adjust">
+          <span>边距</span>
+          <button id="mgDecBtn" aria-label="减小边距">窄</button>
+          <div class="rb-cap-slider" id="mgTrack" role="slider" aria-label="边距" aria-valuemin="12" aria-valuemax="44" tabindex="0">
+            <div class="rb-cap-fill" id="mgFill"></div>
+            <div class="rb-cap-thumb" id="mgThumb"></div>
           </div>
+          <button id="mgIncBtn" aria-label="增大边距">宽</button>
+          <output id="mgPct"></output>
         </div>
-
-        <div class="rb-typo-pills">
-          <button type="button" class="rb-typo-pill" id="openFontSheetBtn">
-            <span id="curFontLabel">系统黑体</span>
-            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
-          </button>
-          <button type="button" class="rb-typo-pill" id="indentToggleBtn" aria-pressed="true">
-            <span>首行缩进</span>
-          </button>
-          <button type="button" class="rb-typo-pill" id="openMoreSheetBtn">
-            <span>阅读设置</span>
-            <svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
-          </button>
+        <div class="rb-adjust">
+          <span>字重</span>
+          <button id="weightDecBtn" aria-label="减小字重">细</button>
+          <div class="rb-cap-slider" id="weightTrack" role="slider" aria-label="字重" aria-valuemin="300" aria-valuemax="700" tabindex="0">
+            <div class="rb-cap-fill" id="weightFill"></div>
+            <div class="rb-cap-thumb" id="weightThumb"></div>
+          </div>
+          <button id="weightIncBtn" aria-label="增大字重">粗</button>
+          <output id="weightPct"></output>
+        </div>
+        <div class="rb-type-switches">
+          <button class="rb-setting-row" role="switch" id="indentToggleBtn" aria-checked="false">首行缩进<span class="rb-switch"></span></button>
+          <button class="rb-setting-row" role="switch" id="spacingToggleBtn" aria-checked="false">段间距<span class="rb-switch"></span></button>
         </div>
       </div>
     </div>
@@ -310,54 +345,55 @@
   <div class="rb-sheet-backdrop" id="moreSheet" aria-hidden="true">
     <section class="rb-sheet" role="dialog" aria-label="阅读设置">
       <div class="rb-sheet-grabber"></div>
-      <div class="rb-sheet-head">
-        <strong>阅读设置</strong>
-        <button type="button" class="rb-close-btn" data-close="moreSheet">完成</button>
-      </div>
-      <div class="rb-setting-row">
-        <span>翻页方式</span>
-        <div class="rb-seg" id="pageModeSeg">
-          <button type="button" data-mode="paged" class="is-active">平移</button>
-          <button type="button" data-mode="curl">仿真翻页</button>
-          <button type="button" data-mode="scroll">上下滚动</button>
+      <div class="rb-settings-stack">
+        <div class="rb-settings-page" id="readingOptions">
+          <div class="rb-sheet-head">
+            <strong>阅读设置</strong>
+            <button type="button" class="rb-close-btn" id="settingsDone">完成</button>
+          </div>
+          <div class="rb-options">
+            <h3>翻页与手势</h3>
+            <div class="rb-seg" id="pageModeSeg"><button data-mode="instant">无动画</button><button data-mode="paged">平移</button><button data-mode="curl">仿真</button><button data-mode="scroll">滚动</button></div>
+            <button class="rb-setting-row" role="switch" id="pullBookmarkSwitch" aria-checked="true">右上角下拉切换书签<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="pinchFontSwitch" aria-checked="true">双指捏合调字号<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="swipeProgressSwitch" aria-checked="true">底部横滑跳页<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="twoTapNightSwitch" aria-checked="true">双指轻点切换日夜<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="tapLeftNextSwitch" aria-checked="false">点左侧翻下一页<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="volTurnSwitch" aria-checked="false">音量键翻页<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" id="openMotion">动画与触感<span class="rb-setting-val"><span id="speedCaption"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></span></button>
+            <h3>页面显示</h3>
+            <div class="rb-setting-row">页眉页脚<div class="rb-seg" id="footerPreset"><button data-choice="mini">极简</button><button data-choice="classic">经典</button><button data-choice="hidden">沉浸</button></div></div>
+            <button class="rb-setting-row" role="switch" id="showTopStatusSwitch" aria-checked="false">顶部状态栏<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="showClockSwitch" aria-checked="false">底部时间<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="showProgressSwitch" aria-checked="false">阅读进度<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="showLineSwitch" aria-checked="false">底部进度线<span class="rb-switch"></span></button>
+            <h3>阅读体验</h3>
+            <div class="rb-setting-row">章首样式<div class="rb-seg" id="chapterStyle"><button data-choice="landscape">山水</button><button data-choice="center">居中</button><button data-choice="plain">简约</button></div></div>
+            <button class="rb-setting-row" role="switch" id="bionicSwitch" aria-checked="false">仿生阅读<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="followSysDarkSwitch" aria-checked="false">深色模式跟随系统<span class="rb-switch"></span></button>
+            <button class="rb-setting-row" role="switch" id="keepScreenSwitch" aria-checked="false">阅读时保持常亮<span class="rb-switch"></span></button>
+            <button type="button" class="rb-setting-row rb-setting-link" id="openAiConfigRow">
+              <span>AI 问答配置</span>
+              <span class="rb-setting-val"><span id="aiConfigSummary">未配置</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+            </button>
+            <button class="rb-setting-row" id="resetReader">恢复默认设置</button>
+          </div>
+        </div>
+        <div class="rb-settings-page" id="motionSheet" aria-hidden="true" hidden>
+          <div class="rb-sheet-head">
+            <button class="rb-icon-btn" id="motionBack" aria-label="返回设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
+            <strong>动画与触感</strong>
+            <button class="rb-close-btn" id="motionDone">完成</button>
+          </div>
+          <div class="rb-options">
+            <h3>动效</h3>
+            <div class="rb-setting-row">翻页速度<div class="rb-seg" id="turnSpeed"><button data-choice="slow">舒缓</button><button data-choice="normal">标准</button><button data-choice="fast">快速</button></div></div>
+            <button class="rb-setting-row" role="switch" id="motionSwitch" aria-checked="false">界面动效<span class="rb-switch"></span></button>
+            <h3>触感</h3>
+            <button class="rb-setting-row" role="switch" id="hapticSwitch" aria-checked="false">调节时轻震<span class="rb-switch"></span></button>
+          </div>
         </div>
       </div>
-      <div class="rb-setting-row">
-        <span>仿生阅读</span>
-        <button type="button" class="rb-switch" id="bionicSwitch" role="switch" aria-checked="false"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>深色模式跟随系统</span>
-        <button type="button" class="rb-switch" id="followSysDarkSwitch" role="switch" aria-checked="false"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>音量键翻页</span>
-        <button type="button" class="rb-switch" id="volTurnSwitch" role="switch" aria-checked="true"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>阅读时保持屏幕常亮</span>
-        <button type="button" class="rb-switch" id="keepScreenSwitch" role="switch" aria-checked="true"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>点击左侧翻下一页</span>
-        <button type="button" class="rb-switch" id="tapLeftNextSwitch" role="switch" aria-checked="false"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>显示顶部状态栏</span>
-        <button type="button" class="rb-switch" id="showTopStatusSwitch" role="switch" aria-checked="true"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>显示底部时间</span>
-        <button type="button" class="rb-switch" id="showClockSwitch" role="switch" aria-checked="true"></button>
-      </div>
-      <div class="rb-setting-row">
-        <span>显示底部进度</span>
-        <button type="button" class="rb-switch" id="showProgressSwitch" role="switch" aria-checked="true"></button>
-      </div>
-      <button type="button" class="rb-setting-row rb-setting-link" id="openAiConfigRow">
-        <span>AI 问答配置</span>
-        <span class="rb-setting-val"><span id="aiConfigSummary">未配置</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
-      </button>
     </section>
   </div>
 

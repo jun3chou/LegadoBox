@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="stylesheet" href="home.css" />
+    <title>阅读</title>
+  </head>
+  <body>
+    <div class="app"></div>
+    <div class="nav-wrap"><nav class="nav-bar" aria-label="主导航"></nav></div>
+    <div class="dim" data-act="close"></div>
+    <aside class="panel" role="dialog" aria-modal="true" inert>
+      <button class="grip" data-act="close" aria-label="关闭"></button>
+      <div class="content"></div>
+    </aside>
+    <div class="notice" role="status"></div>
+    <script src="home.js"></script>
+  </body>
+</html>

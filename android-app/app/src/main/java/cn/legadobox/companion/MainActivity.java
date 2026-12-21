@@ -106,6 +106,7 @@ import cn.legadobox.companion.install.AppSelfUpdateManager.AppUpdateCheckResult;
 import cn.legadobox.companion.install.InstallWizardActivity;
 import cn.legadobox.companion.ui.OfflineBoxView;
 import cn.legadobox.companion.reader.LocalLibraryStore;
+import cn.legadobox.companion.reader.ShelfHomeView;
 import cn.legadobox.companion.reader.ReaderActivity;
 import cn.legadobox.companion.reader.ReaderModels;
 import cn.legadobox.companion.reader.ReaderSyncManager;
@@ -183,7 +184,7 @@ public class MainActivity extends Activity {
     private DiscoveredDevice activeDevice = null;
     private DiscoveredDevice quickBookTarget = null;
     private String activeBaseUrl = "";
-    private boolean scanning = false;
+    private volatile boolean scanning = false;
     private boolean userInteractedHub = false;
     private boolean appWentBackground = false;
     private boolean awaitingInternalActivityResult = false;
@@ -192,6 +193,8 @@ public class MainActivity extends Activity {
     private static final long ACTIVE_PROBE_FAST_RETRY_MS = 700L;
     private static final int ACTIVE_PROBE_TIMEOUT_MS = 1800;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final LocalLibraryStore.TimeListener timeListener = (id, day, seconds) ->
+            uiHandler.post(() -> refreshDeviceReadingTime(id, day, seconds));
     private final AtomicBoolean activeProbeInFlight = new AtomicBoolean(false);
     private final AtomicBoolean offlineReconnectInFlight = new AtomicBoolean(false);
     private boolean activeDeviceOnline = true;
@@ -209,7 +212,7 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             if (!isFinishing() && !isDestroyed() && !appWentBackground
-                    && hubView != null && hubView.getVisibility() == View.VISIBLE && !scanning) {
+                    && homeHost != null && homeHost.getVisibility() == View.VISIBLE && !scanning) {
                 startDiscovery(false);
             }
         }
@@ -235,6 +238,10 @@ public class MainActivity extends Activity {
     // Root views
     private FrameLayout rootContainer;
     private LinearLayout hubView;
+    private LinearLayout pairDock;
+    private FrameLayout homeHost;
+    private ShelfHomeView shelfHome;
+    private String shelfReaderDevice;
     private TextView hubStatusText;
     private RadarDotView hubRadarDot;
     private FrameLayout hubLayoutBtnWrap;
@@ -290,6 +297,8 @@ public class MainActivity extends Activity {
     private int imeBottomPx = 0;
     private boolean webBridgeAcked = false;
     private boolean webPageReady = false;
+    private boolean webInsetsInstalled;
+    private String webInsetsCss;
     private boolean pendingWebReveal = false;
     private KindlePortalTransition portalTransition;
     private final RectF lastPortalAnchorRect = new RectF();
@@ -330,6 +339,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         store = new DeviceStore(this);
+        getLibraryStore().setTimeListener(timeListener);
         shelfLayoutMode = store.isShelfLayoutMode();
         wallpaperCache = new WallpaperPreviewCache(this);
         initThemeColors();
@@ -339,7 +349,7 @@ public class MainActivity extends Activity {
         applySystemBarStyle();
 
         handleIncomingShareIntent(getIntent());
-        startDiscovery(true);
+        startDiscovery(false);
         registerNetworkCallback();
         initAppSelfUpdateAutoCheck();
     }
@@ -356,7 +366,7 @@ public class MainActivity extends Activity {
         super.onStart();
         if (appWentBackground) {
             appWentBackground = false;
-            if (hubView != null && hubView.getVisibility() == View.VISIBLE && !scanning) {
+            if (homeHost != null && homeHost.getVisibility() == View.VISIBLE && !scanning) {
                 startDiscovery(false);
             } else if (webContainer != null && webContainer.getVisibility() == View.VISIBLE && activeDevice != null) {
                 startActiveDeviceWatch(true);
@@ -370,6 +380,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (shelfHome != null) shelfHome.foreground(true);
         awaitingInternalActivityResult = false;
         if (webView != null) {
             webView.onResume();
@@ -403,6 +414,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (shelfHome != null) shelfHome.foreground(false);
         stopActiveDeviceWatch();
         if (webView != null) {
             webView.onPause();
@@ -423,7 +435,9 @@ public class MainActivity extends Activity {
         ApkInstallResultReceiver.setListener(null);
         stopActiveDeviceWatch();
         unregisterNetworkCallback();
+        if (libraryStore != null) libraryStore.removeTimeListener(timeListener);
         uiHandler.removeCallbacksAndMessages(null);
+        if (shelfHome != null) shelfHome.dispose();
         super.onDestroy();
         if (portalTransition != null) {
             portalTransition.cancel();
@@ -467,6 +481,10 @@ public class MainActivity extends Activity {
                 return;
             }
             showHubView();
+            return;
+        }
+        if (shelfHome != null && shelfHome.isReading()) {
+            shelfHome.back();
             return;
         }
         super.onBackPressed();
@@ -570,7 +588,15 @@ public class MainActivity extends Activity {
                 toastWarn("未开启安装未知应用权限，请授权后再试");
             }
         } else if (requestCode == REQ_LOCAL_READER) {
-            if (webView instanceof OfflineBoxView && offlineBoundDevice != null) {
+            if (shelfReaderDevice != null) {
+                String device = shelfReaderDevice;
+                shelfReaderDevice = null;
+                String book = data == null ? null : data.getStringExtra(ReaderActivity.EXTRA_RESULT_BOOK_ID);
+                BoundDevice bound = store.findById(device);
+                if (book != null && bound != null && !data.getBooleanExtra(ReaderActivity.EXTRA_SKIP_EXIT_SYNC, false)) {
+                    syncReaderBookAfterExit(shelfOnline(device), bound.clientToken, book);
+                }
+            } else if (webView instanceof OfflineBoxView && offlineBoundDevice != null) {
                 String freshLib = getLibraryStore().buildOfflineLibraryJson(offlineBoundDevice.deviceId);
                 webView.evaluateJavascript("window.__refreshOfflineLibrary && window.__refreshOfflineLibrary(" + freshLib + ");", null);
             } else if (webView != null) {
@@ -673,19 +699,42 @@ public class MainActivity extends Activity {
                     insetLeftPx = insets.getSystemWindowInsetLeft();
                     insetTopPx = insets.getSystemWindowInsetTop();
                     insetRightPx = insets.getSystemWindowInsetRight();
-                    insetBottomPx = insets.getSystemWindowInsetBottom();
-                    imeBottomPx = 0;
+                    int bottom = insets.getSystemWindowInsetBottom();
+                    int stable = insets.getStableInsetBottom();
+                    imeBottomPx = bottom > stable + dp(80) ? bottom : 0;
+                    insetBottomPx = imeBottomPx > 0 ? stable : bottom;
                 }
                 applyContainerInsets();
                 pushSafeAreaInsetToWeb();
                 return insets;
             }
         });
-        root.addView(hubView, new FrameLayout.LayoutParams(
+        homeHost = new FrameLayout(this);
+        homeHost.addView(hubView);
+        shelfHome = new ShelfHomeView(this, store, this::getReaderSyncManager, this::shelfOnline, reading -> {
+            userInteractedHub = true;
+            hubView.setImportantForAccessibility(reading ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+            hubView.animate().cancel();
+            hubView.animate().alpha(reading ? 0f : 1f).translationX(reading ? -dp(20) : 0)
+                    .setDuration(225).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        }, (device, book) -> {
+            BoundDevice bound = store.findById(device);
+            if (bound == null || shelfReaderDevice != null) return;
+            shelfReaderDevice = device;
+            DiscoveredDevice live = shelfOnline(device);
+            launchLocalReader(device, book, live, live == null ? "" : bound.clientToken);
+        });
+        if (shelfHome.isReading()) {
+            hubView.setAlpha(0f);
+            hubView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        }
+        homeHost.addView(shelfHome);
+        root.addView(homeHost, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(webContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        portalTransition = new KindlePortalTransition(this, root, hubView, webContainer);
+        portalTransition = new KindlePortalTransition(this, root, homeHost, webContainer);
         root.addView(portalTransition.getOverlayView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -716,11 +765,23 @@ public class MainActivity extends Activity {
                     dp(16) + insetLeftPx,
                     dp(14) + insetTopPx,
                     dp(16) + insetRightPx,
-                    dp(16) + Math.max(insetBottomPx, imeBottomPx)
+                    dp(84) + Math.max(insetBottomPx, imeBottomPx)
             );
         }
+        if (shelfHome != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) shelfHome.getLayoutParams();
+            // Draw the page and its scrim behind both system bars. Only the
+            // keyboard resizes the viewport. The page insets its own controls.
+            if (lp.leftMargin != insetLeftPx || lp.rightMargin != insetRightPx
+                    || lp.topMargin != 0 || lp.bottomMargin != imeBottomPx) {
+                lp.setMargins(insetLeftPx, 0, insetRightPx, imeBottomPx);
+                shelfHome.setLayoutParams(lp);
+            }
+            shelfHome.setSafeArea(insetTopPx, Math.max(0, insetBottomPx - imeBottomPx));
+        }
         if (webContainer != null) {
-            webContainer.setPadding(insetLeftPx, insetTopPx, insetRightPx, imeBottomPx);
+            boolean drawsBehindStatus = webInsetsInstalled && webNativeTopBar.getVisibility() != View.VISIBLE;
+            webContainer.setPadding(insetLeftPx, drawsBehindStatus ? 0 : insetTopPx, insetRightPx, imeBottomPx);
         }
         if (modalOverlay != null) {
             modalOverlay.setPadding(
@@ -740,18 +801,51 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int getSafeBottomDp() {
+    private int safeDp(int pixels) {
         float density = getResources().getDisplayMetrics().density;
-        return density > 0f ? Math.round(insetBottomPx / density) : 0;
+        return density > 0f ? Math.round(pixels / density) : 0;
+    }
+
+    private int getSafeBottomDp() {
+        return safeDp(Math.max(0, insetBottomPx - imeBottomPx));
+    }
+
+    // The connected Kindle may still serve an older page. Install the same
+    // layout in both WebViews and retain native padding for non-Box pages.
+    private void installWebInsets() {
+        WebView target = webView;
+        if (webInsetsCss == null) {
+            try (java.util.Scanner css = new java.util.Scanner(getAssets().open("box-insets.css"), "UTF-8")) {
+                webInsetsCss = css.useDelimiter("\\A").next();
+            } catch (java.io.IOException e) {
+                pushSafeAreaInsetToWeb();
+                completeWebRevealIfPending();
+                return;
+            }
+        }
+        target.evaluateJavascript("(()=>{if(!document.querySelector('.shell .topbar'))return false;"
+                + "if(!document.getElementById('box-android-insets')){"
+                + "const el=document.createElement('style');el.id='box-android-insets';"
+                + "el.textContent=" + JSONObject.quote(webInsetsCss) + ";document.head.appendChild(el);}"
+                + webInsetProperties(true) + "return true})()", result -> {
+            if (target != webView || !webPageReady) return;
+            webInsetsInstalled = "true".equals(result);
+            applyContainerInsets();
+            pushSafeAreaInsetToWeb();
+            completeWebRevealIfPending();
+        });
+    }
+
+    private String webInsetProperties(boolean fullHeight) {
+        int top = fullHeight ? safeDp(insetTopPx) : 0;
+        return "document.documentElement.style.setProperty('--companion-safe-top','" + top + "px');"
+                + "document.documentElement.style.setProperty('--companion-safe-bottom','" + getSafeBottomDp() + "px');";
     }
 
     private void pushSafeAreaInsetToWeb() {
         if (webView != null && webPageReady) {
-            final int sbDp = getSafeBottomDp();
-            webView.evaluateJavascript(
-                    "document.documentElement.style.setProperty('--companion-safe-bottom','" + sbDp + "px');",
-                    null
-            );
+            webView.evaluateJavascript(webInsetProperties(webInsetsInstalled
+                    && webNativeTopBar.getVisibility() != View.VISIBLE), null);
         }
     }
 
@@ -929,7 +1023,7 @@ public class MainActivity extends Activity {
         hubView.addView(scroll, scrollLp);
 
         // Thumb-friendly Bottom Action Dock
-        LinearLayout bottomDock = new LinearLayout(this);
+        LinearLayout bottomDock = pairDock = new LinearLayout(this);
         bottomDock.setOrientation(LinearLayout.VERTICAL);
         bottomDock.setPadding(0, dp(8), 0, dp(2));
 
@@ -1163,8 +1257,7 @@ public class MainActivity extends Activity {
                     this::showHubView,
                     () -> {
                         webPageReady = true;
-                        pushSafeAreaInsetToWeb();
-                        completeWebRevealIfPending();
+                        installWebInsets();
                     },
                     getLibraryStore().buildOfflineLibraryJson(offline.deviceId),
                     bookId -> launchLocalReader(offlineTarget.deviceId, bookId, null, ""),
@@ -1295,8 +1388,7 @@ public class MainActivity extends Activity {
                 if (view != webView) return;
                 super.onPageFinished(view, url);
                 webPageReady = true;
-                pushSafeAreaInsetToWeb();
-                completeWebRevealIfPending();
+                installWebInsets();
                 if (activeDevice != null && url != null && !url.startsWith("about:blank")) {
                     String pendingColor = pendingWebColorSync.remove(activeDevice.deviceId);
                     if (pendingColor != null && !pendingColor.isEmpty()) {
@@ -1320,6 +1412,8 @@ public class MainActivity extends Activity {
                                     && webErrorOverlay.getVisibility() != View.VISIBLE
                                     && webNativeTopBar != null) {
                                 webNativeTopBar.setVisibility(View.VISIBLE);
+                                applyContainerInsets();
+                                pushSafeAreaInsetToWeb();
                             }
                         }
                     }, 350L);
@@ -1331,6 +1425,8 @@ public class MainActivity extends Activity {
                 if (view == webView && request != null && request.isForMainFrame()) {
                     completeWebRevealIfPending();
                     if (webNativeTopBar != null) webNativeTopBar.setVisibility(View.VISIBLE);
+                    webInsetsInstalled = false;
+                    applyContainerInsets();
                     webErrorOverlay.setVisibility(View.VISIBLE);
                 }
             }
@@ -1624,6 +1720,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         scanning = false;
+                        if (shelfHome != null) shelfHome.discoveryComplete();
                         updateHubHeaderState();
                         renderHubList();
                     }
@@ -1635,6 +1732,36 @@ public class MainActivity extends Activity {
                 }
             }
         });
+    }
+
+    private DiscoveredDevice shelfOnline(String id) {
+        if (scanning) return null;
+        synchronized (onlineMap) { return onlineMap.get(id); }
+    }
+
+    private void addPairAction() {
+        TextView add = new TextView(this);
+        add.setText("＋ 添加设备");
+        add.setTextSize(14);
+        add.setTextColor(cMuted);
+        add.setGravity(Gravity.CENTER);
+        add.setOnClickListener(v -> {
+            userInteractedHub = true;
+            LinearLayout body = new LinearLayout(this);
+            body.setOrientation(LinearLayout.VERTICAL);
+            Button manual = makePillButton("手动输入地址", false);
+            Button install = makePillButton("给新 Kindle 装工具箱", false);
+            manual.setOnClickListener(b -> dismissModernModalSheet(this::showManualIpDialog));
+            install.setOnClickListener(b -> dismissModernModalSheet(this::launchInstallWizard));
+            body.addView(manual, new LinearLayout.LayoutParams(-1, dp(48)));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+            lp.topMargin = dp(10);
+            body.addView(install, lp);
+            showModernModalSheet("添加设备", "", body, "扫码直连 Kindle", false,
+                    b -> dismissModernModalSheet(this::openQrScannerWithPermission),
+                    "取消", b -> dismissModernModalSheet(null), null);
+        });
+        hubListContainer.addView(add, new LinearLayout.LayoutParams(-1, dp(48)));
     }
 
     private void renderHubList() {
@@ -1671,12 +1798,14 @@ public class MainActivity extends Activity {
         }
         renderedExpandedDeviceId = effectiveExpandedId;
 
+        pairDock.setVisibility(savedCount == 0 ? View.VISIBLE : View.GONE);
         int installLinkVis = orderedEntries.isEmpty() ? View.GONE : View.VISIBLE;
         if (hubInstallSep != null) hubInstallSep.setVisibility(installLinkVis);
         if (hubInstallLink != null) hubInstallLink.setVisibility(installLinkVis);
 
         if (!orderedEntries.isEmpty() && shelfLayoutMode) {
             renderBookshelfGrid(orderedEntries, defaultId, savedCount);
+            if (savedCount > 0) addPairAction();
             return;
         }
 
@@ -1691,13 +1820,14 @@ public class MainActivity extends Activity {
             slot.setClipToOutline(true);
             slot.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            populateHubCardSlot(slot, entry, isExpanded, true);
+            populateHubCardSlot(slot, entry, isExpanded, WallpaperLoad.REFRESH);
             hubCardSlots.put(entry.deviceId, slot);
             renderedHubEntries.put(entry.deviceId, entry);
 
             applyHubStaggerIfNew(slot, entry.deviceId, staggerIdx++);
             hubListContainer.addView(slot);
         }
+        if (savedCount > 0) addPairAction();
 
         // Editorial Empty Showcase Card
         if (orderedEntries.isEmpty()) {
@@ -2320,11 +2450,13 @@ public class MainActivity extends Activity {
         return btn;
     }
 
+    private enum WallpaperLoad { REFRESH, IF_MISSING, NONE }
+
     private void populateHubCardSlot(
             final FrameLayout slot,
             final HubDeviceEntry entry,
             final boolean expanded,
-            final boolean triggerWallpaperFetch
+            final WallpaperLoad load
     ) {
         final DiscoveredDevice dev = entry.onlineDev;
         final BoundDevice bound = entry.bound != null ? entry.bound : store.findById(entry.deviceId);
@@ -2362,9 +2494,9 @@ public class MainActivity extends Activity {
 
         final View content;
         if (expanded) {
-            content = makeHeroDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, needPair, idlePill, triggerWallpaperFetch);
+            content = makeHeroDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, needPair, idlePill, load);
         } else {
-            content = makeSecondaryDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, needPair, idlePill, triggerWallpaperFetch);
+            content = makeSecondaryDeviceCardContent(slot, entry.deviceId, dev, bound, isDef, needPair, idlePill, load);
         }
 
         slot.addView(content, new FrameLayout.LayoutParams(
@@ -2411,9 +2543,9 @@ public class MainActivity extends Activity {
 
         TransitionManager.beginDelayedTransition(hubListContainer, ts);
         if (oldSlot != null && oldEntry != null) {
-            populateHubCardSlot(oldSlot, oldEntry, false, false);
+            populateHubCardSlot(oldSlot, oldEntry, false, WallpaperLoad.IF_MISSING);
         }
-        populateHubCardSlot(newSlot, newEntry, true, false);
+        populateHubCardSlot(newSlot, newEntry, true, WallpaperLoad.IF_MISSING);
     }
 
     private View makeHeroDeviceCardContent(
@@ -2424,7 +2556,7 @@ public class MainActivity extends Activity {
             boolean isDefault,
             boolean needPair,
             final String actionLabel,
-            boolean triggerWallpaperFetch
+            WallpaperLoad load
     ) {
         final boolean isOnline = dev != null;
         final String dispName = isOnline ? dev.displayName() : (bound != null ? bound.displayName() : "Kindle");
@@ -2571,7 +2703,7 @@ public class MainActivity extends Activity {
                 openKindle3DInspect(devId, dev, bound, sil);
             }
         });
-        if (dev != null && (triggerWallpaperFetch || cachedWp == null)) {
+        if (dev != null && (load == WallpaperLoad.REFRESH || (load == WallpaperLoad.IF_MISSING && cachedWp == null))) {
             fetchWallpaperPreviewAsync(dev, bound);
         }
         LinearLayout.LayoutParams silLp = new LinearLayout.LayoutParams(dp(76), dp(104));
@@ -2753,7 +2885,7 @@ public class MainActivity extends Activity {
             boolean isDefault,
             boolean needPair,
             final String actionLabel,
-            boolean triggerWallpaperFetch
+            WallpaperLoad load
     ) {
         final boolean isOnline = dev != null;
         final String dispName = isOnline ? dev.displayName() : (bound != null ? bound.displayName() : "Kindle");
@@ -2783,7 +2915,7 @@ public class MainActivity extends Activity {
                 openKindle3DInspect(devId, dev, bound, sil);
             }
         });
-        if (dev != null && (triggerWallpaperFetch || cachedWp == null)) {
+        if (dev != null && (load == WallpaperLoad.REFRESH || (load == WallpaperLoad.IF_MISSING && cachedWp == null))) {
             fetchWallpaperPreviewAsync(dev, bound);
         }
         LinearLayout.LayoutParams silLp = new LinearLayout.LayoutParams(dp(48), dp(66));
@@ -2984,6 +3116,7 @@ public class MainActivity extends Activity {
         updateWebNativeStatusDot(markOnline);
         webBridgeAcked = false;
         webPageReady = false;
+        webInsetsInstalled = false;
         if (webNativeTopBar != null) webNativeTopBar.setVisibility(View.GONE);
         webErrorOverlay.setVisibility(View.GONE);
 
@@ -2995,7 +3128,7 @@ public class MainActivity extends Activity {
             rootContainer.requestApplyInsets();
         }
 
-        boolean fromHub = hubView != null && hubView.getVisibility() == View.VISIBLE;
+        boolean fromHub = homeHost != null && homeHost.getVisibility() == View.VISIBLE;
         if (fromHub && portalTransition != null && rootContainer != null) {
             pendingWebReveal = true;
             RectF anchorRect = new RectF();
@@ -3062,6 +3195,7 @@ public class MainActivity extends Activity {
         stopActiveDeviceWatch();
         webBridgeAcked = false;
         webPageReady = false;
+        webInsetsInstalled = false;
         pendingWebReveal = false;
         applySystemBarStyle(isDarkTheme, cBg);
         applyContainerInsets();
@@ -3103,11 +3237,11 @@ public class MainActivity extends Activity {
             if (webContainer != null && webContainer.getVisibility() == View.VISIBLE) {
                 webContainer.setVisibility(View.GONE);
             }
-            if (hubView != null) {
-                hubView.setAlpha(1f);
-                hubView.setScaleX(1f);
-                hubView.setScaleY(1f);
-                hubView.setVisibility(View.VISIBLE);
+            if (homeHost != null) {
+                homeHost.setAlpha(1f);
+                homeHost.setScaleX(1f);
+                homeHost.setScaleY(1f);
+                homeHost.setVisibility(View.VISIBLE);
             }
         }
     }
@@ -3292,7 +3426,7 @@ public class MainActivity extends Activity {
                     if (webView instanceof OfflineBoxView) return;
                     uiHandler.removeCallbacks(activeProbeTask);
                     uiHandler.postDelayed(activeProbeTask, 300L);
-                } else if (hubView != null && hubView.getVisibility() == View.VISIBLE) {
+                } else if (homeHost != null && homeHost.getVisibility() == View.VISIBLE) {
                     uiHandler.removeCallbacks(netChangeHubRefreshTask);
                     uiHandler.postDelayed(netChangeHubRefreshTask, 500L);
                 }
@@ -3314,6 +3448,8 @@ public class MainActivity extends Activity {
                     webBridgeAcked = true;
                     if (webNativeTopBar != null) {
                         webNativeTopBar.setVisibility(View.GONE);
+                        applyContainerInsets();
+                        pushSafeAreaInsetToWeb();
                     }
                 }
             });
@@ -3542,7 +3678,9 @@ public class MainActivity extends Activity {
             final BoundDevice bound = store != null ? store.findById(cur.deviceId) : null;
             final String tok = bound != null && bound.clientToken != null ? bound.clientToken : "";
             bgExecutor.submit(() -> {
-                getReaderSyncManager().autoPrecacheRecentBook(cur, tok, bookId.trim());
+                // The home shelf owns automatic downloads. The old recent-book
+                // callback may only refresh an existing local copy.
+                getReaderSyncManager().refreshCachedRecentBook(cur, tok, bookId.trim());
                 runOnUiThread(() -> {
                     if (webView != null && !(webView instanceof OfflineBoxView)) {
                         webView.evaluateJavascript("window.onLocalReaderStateChanged && window.onLocalReaderStateChanged();", null);
@@ -3556,7 +3694,7 @@ public class MainActivity extends Activity {
 
     private synchronized LocalLibraryStore getLibraryStore() {
         if (libraryStore == null) {
-            libraryStore = new LocalLibraryStore(getApplicationContext());
+            libraryStore = LocalLibraryStore.shared(getApplicationContext());
         }
         return libraryStore;
     }
@@ -3585,6 +3723,7 @@ public class MainActivity extends Activity {
             overridePendingTransition(R.anim.remote_enter, R.anim.remote_parent_out);
         } catch (Throwable t) {
             awaitingInternalActivityResult = false;
+            shelfReaderDevice = null;
             toastErr("无法打开阅读器：" + t.getClass().getSimpleName());
         }
     }
@@ -3663,6 +3802,24 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void refreshDeviceReadingTime(String id, String day, long seconds) {
+        if (isFinishing() || isDestroyed() || removedDeviceIds.contains(id)) return;
+        long today = store.addConfirmedToday(id, day, seconds);
+        if (today < 0) return;
+        synchronized (onlineMap) {
+            DiscoveredDevice online = onlineMap.get(id);
+            if (online != null) online.todaySec = today;
+        }
+        if (activeDevice != null && id.equals(activeDevice.deviceId)) activeDevice.todaySec = today;
+        HubDeviceEntry entry = renderedHubEntries.get(id);
+        FrameLayout slot = hubCardSlots.get(id);
+        if (entry == null || slot == null) return;
+        if (entry.bound != null) entry.bound.todaySec = today;
+        if (entry.onlineDev != null) entry.onlineDev.todaySec = today;
+        // Rebind just this card without discovery, battery or wallpaper requests.
+        populateHubCardSlot(slot, entry, id.equals(renderedExpandedDeviceId), WallpaperLoad.NONE);
+    }
+
     private void syncReaderBookAfterExit(final DiscoveredDevice dev, final String token, final String bookId) {
         if (dev == null || bookId == null || bookId.isEmpty()) return;
         bgExecutor.submit(() -> {
@@ -3678,6 +3835,7 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (res.ok) {
+                    if (shelfHome != null && shelfHome.isReading()) shelfHome.discoveryComplete();
                     final String msg;
                     if (res.legadoRunning && (res.message.contains("书架") || res.message.contains("重进"))) {
                         msg = "已同步，Kindle 退回书架重进生效";
@@ -7975,6 +8133,7 @@ public class MainActivity extends Activity {
                             @Override
                             public void run() {
                                 store.remove(b.deviceId);
+                                if (shelfHome != null) shelfHome.forgetDevice(b.deviceId);
                                 if (b.deviceId.equals(expandedHubDeviceId)) {
                                     expandedHubDeviceId = "";
                                 }

@@ -1,0 +1,26 @@
+/* Android hosts both live and bundled pages. Keep the scrim full-bleed
+   while the top bar and the pull-to-refresh label clear the cutout. */
+html:not(.is-bookcase) .shell {
+  padding-top: calc(12px + var(--companion-safe-top));
+}
+@media (max-width: 640px) {
+  html:not(.is-bookcase) .shell {
+    padding-top: calc(10px + var(--companion-safe-top));
+  }
+  html:not(.is-bookcase) .shell::after {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 3;
+    height: calc(18px + var(--companion-safe-bottom));
+    background: linear-gradient(transparent, var(--bg));
+  }
+}
+#ptrBg { top: var(--companion-safe-top); }
+#bookcaseTop { top: calc(12px + var(--companion-safe-top)); }
+.is-bookcase #shelfBookcase { padding-top: calc(59px + var(--companion-safe-top)); }
+.bc-close { top: calc(12px + var(--companion-safe-top)); }
+html body .modal-backdrop.is-visible {
+  padding-top: max(18px, var(--companion-safe-top));
+}
