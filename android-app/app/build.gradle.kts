@@ -19,8 +19,8 @@ android {
         applicationId = "cn.legadobox.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = propVersionCode ?: 1030099
-        versionName = if (propVersionName.isNotEmpty()) propVersionName else "1.3.0"
+        versionCode = propVersionCode ?: 2000099
+        versionName = if (propVersionName.isNotEmpty()) propVersionName else "2.0.0"
     }
 
     androidResources {
