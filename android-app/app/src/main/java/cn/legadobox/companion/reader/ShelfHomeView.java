@@ -6,8 +6,10 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.webkit.*;
+import cn.legadobox.companion.install.AppSelfUpdateManager;
 import cn.legadobox.companion.model.DeviceModels.BoundDevice;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
 import cn.legadobox.companion.store.DeviceStore;
@@ -23,6 +25,7 @@ public final class ShelfHomeView extends WebView {
     private static final String ROOT = "https://shelf.invalid/";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final PocketLibrary library;
+    private final Consumer<String> cacheDiagnostics;
     private final SharedPreferences prefs;
     private final Consumer<Boolean> tabChanged;
     public interface OpenBook { void launch(String device, String book, int cover); }
@@ -61,6 +64,8 @@ public final class ShelfHomeView extends WebView {
         prefs = context.getSharedPreferences("reader_home",Context.MODE_PRIVATE);
         int start = prefs.getInt("startup",0);
         reading = start==1 || (start==2 && prefs.getBoolean("reading",false));
+        String version = AppSelfUpdateManager.getInstalledVersionName(context);
+        cacheDiagnostics = msg -> Log.w("LBReader", "cache app=" + version + " " + msg);
         library = new PocketLibrary(LocalLibraryStore.shared(context),devices,new ShelfVault(context),managers,online);
         setBackgroundColor(Color.TRANSPARENT);
         setVerticalScrollBarEnabled(false);
@@ -274,7 +279,7 @@ public final class ShelfHomeView extends WebView {
                     last[0]=p;
                     try { emit("progress",new JSONObject().put("key",key).put("value",Math.min(99,p))); }
                     catch (JSONException ignored) {}
-                });
+                }, cacheDiagnostics);
                 if (!valid(expected)) return;
                 PocketLibrary.Entry e = library.entries.get(key);
                 switch(op) {
@@ -388,7 +393,11 @@ public final class ShelfHomeView extends WebView {
                 }
             } catch (Exception ex) {
                 if ("cover".equals(op)) { if (valid(expected)) emit("cover",reply); return; }
-                try { reply.put("error",friendly(ex)); } catch (JSONException ignored) {}
+                try {
+                    if (ex instanceof PocketLibrary.CachePaused) {
+                        reply.put("error",ex.getMessage()).put("pauseQueue",true);
+                    } else reply.put("error",friendly(ex));
+                } catch (JSONException ignored) {}
             }
             if (!valid(expected)) return;
             try {

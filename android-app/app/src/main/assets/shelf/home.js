@@ -1015,6 +1015,7 @@ function state(data) {
   const pending = options.jobs.filter((k) => map.has(k) && !map.get(k).ready)
   if (pending.length !== options.jobs.length) {
     options.jobs = pending
+    if (!pending.length) options.paused = false
     save()
   }
   render(true)
@@ -1334,7 +1335,13 @@ function result(r) {
       save()
     }
     active = ''
-    if (r.error) failed.set(r.key, r.error)
+    if (r.error) {
+      failed.set(r.key, r.error)
+      if (r.pauseQueue && options.jobs.length > 1) {
+        options.paused = true
+        save()
+      }
+    }
     if (autoOpen === r.key) {
       const book = map.get(r.key)
       if (book?.ready) return read(book)
@@ -1372,7 +1379,7 @@ function result(r) {
   } else if (r.op === 'refresh') {
     refreshing = false
     root.classList.remove('refreshing')
-    failed.clear()
+    if (!options.paused) failed.clear()
     if (r.error) toast(r.error)
     plan()
   } else if (r.error) {
@@ -1792,6 +1799,7 @@ function act(action, trigger) {
       if (!r) break
       close()
       options.jobs = options.jobs.filter((k) => k !== r.key)
+      if (!options.jobs.length) options.paused = false
       options.skip.push(r.key)
       save()
       if (active === r.key) send('abort')
