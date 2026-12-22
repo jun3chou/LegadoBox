@@ -4762,6 +4762,28 @@ function batchExportShelfNotes() {
   runShelfBatchDownload('exportAnnotations', '书架笔记批量导出.zip');
 }
 
+function batchSyncShelfInfo() {
+  const ids = S.shelfSelectedIds.slice();
+  if (!ids.length || isLegadoLocked() || S.isBusy) return;
+  if (ids.length > 200) { toast('每次最多选择 200 本', 'warn'); return; }
+  openConfirm('补同步书籍信息', '将这 ' + ids.length + ' 本书在本机的书名、作者和已有封面加入下次同步。仅补齐旧版未记录的修改，保留新版编辑，不上传原书。', '加入同步', false, async () => {
+    S.isBusy = true;
+    try {
+      toast('正在整理书籍信息…');
+      const r = await fetch('/api/shelf/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sync-info', ids })
+      });
+      if (r.status === 401) { showAuthGate(); return; }
+      const d = await r.json();
+      if (!r.ok || !d.ok) throw new Error(d.error || '补同步失败');
+      toast(d.queued ? '已将 ' + d.queued + ' 本书的信息加入下次同步' : '所选书籍已有同步记录', 'ok');
+      toggleShelfMultiMode(true);
+    } catch (e) { toast(e.message, 'err'); }
+    finally { S.isBusy = false; }
+  });
+}
+
 function batchDeleteShelfBooks() {
   const ids = S.shelfSelectedIds.slice();
   if (!ids.length || isLegadoLocked()) return;
@@ -5730,7 +5752,7 @@ async function saveBookRename() {
     const idx = S.shelf.findIndex(x => x.id === bookId);
     if (idx >= 0 && d.book) S.shelf[idx] = d.book;
     if (S.shelfEditingId === bookId) S.shelfEditingId = null;
-    toast('已保存修改', 'ok');
+    toast(d.syncWarning || '已保存修改', d.syncWarning ? 'warn' : 'ok');
     renderShelf();
     refreshStatus();
   } catch (e) {
@@ -5880,7 +5902,7 @@ async function handleShelfCoverFile(files) {
     bagThumbnails.delete(bookId);
     const idx = S.shelf.findIndex(x => x.id === bookId);
     if (idx >= 0 && d.book) S.shelf[idx] = d.book;
-    toast('封面已更新', 'ok');
+    toast(d.syncWarning || '封面已更新', d.syncWarning ? 'warn' : 'ok');
     renderShelf();
     refreshStatus();
   } catch (e) {

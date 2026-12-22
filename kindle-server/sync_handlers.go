@@ -1037,6 +1037,8 @@ func (a *App) watchSyncLifecycle() {
 	_, _ = a.RepairReadingTimeV2IfNeeded()
 	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox", "books")
 	prevRunning := isLegadoRunningFn()
+	davState := filepath.Join(filepath.Dir(shelfStatePath(a.root)), "kindle-webdav.json")
+	before := fileStatSig(davState)
 
 	computeInterval := func(running bool) time.Duration {
 		if a.isDeviceSleeping() && !a.isPendingReadingFlush() {
@@ -1070,11 +1072,14 @@ func (a *App) watchSyncLifecycle() {
 			_ = flushed
 			_ = repaired
 			a.notifyReceiptLegadoExit()
+			synced := before != fileStatSig(davState)
 			go func() {
 				a.autoImportInboxOnLegadoExit()
+				a.shelfEditsAfterExit(synced)
 				a.notifyReceiptWatch()
 			}()
 		} else if !prevRunning && curRunning {
+			before = fileStatSig(davState)
 			a.notifyReceiptLegadoStart()
 		} else if !curRunning && a.isPendingReadingFlush() {
 			if flushed, _ := a.FlushPendingReadingTime(); flushed {

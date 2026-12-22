@@ -134,7 +134,7 @@ func lanReason(err error) string {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return "网络超时"
 	}
-	for _, msg := range []string{"文件校验失败", "同步已暂停", "对端清单异常", "本地文件缺失", "索引损坏", "同步记录异常", "同步协议不匹配", "对端返回 HTTP", "连接失败", "对端提示", "no space left on device"} {
+	for _, msg := range []string{"同步封面缺失", "同步封面校验失败", "文件校验失败", "同步已暂停", "对端清单异常", "本地文件缺失", "索引损坏", "同步记录异常", "同步协议不匹配", "对端返回 HTTP", "连接失败", "对端提示", "no space left on device"} {
 		if strings.Contains(err.Error(), msg) {
 			return msg
 		}

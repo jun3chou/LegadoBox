@@ -471,6 +471,12 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 	var parsed map[string]any
 	_ = json.Unmarshal(rawRes, &parsed)
 	a.invalidateStatusCache()
+	if !req.PublishOriginals {
+		if err := a.syncShelfEdits(r.Context(), ReadRawExternalWebDav(a.root, a.port)); err != nil {
+			writeJSONError(w, 502, "原生同步已执行，书籍信息同步未完成："+err.Error())
+			return
+		}
+	}
 	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":     true,

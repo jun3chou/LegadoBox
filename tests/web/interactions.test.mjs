@@ -3432,3 +3432,28 @@ test('局域网同步收到多条消息或连接提前结束时正确区分结�
   });
   assert.deepEqual(result, [2, 401, '同步连接中断，请重试']);
 });
+
+test('书架多选仅为选中的旧版书籍补同步信息', async t => {
+  const {page, tab} = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  await page.setViewportSize({width:320,height:640});
+  const calls = [];
+  await page.route('**/api/shelf/batch', async route => {
+    calls.push(route.request().postDataJSON());
+    await route.fulfill({json:{ok:true, queued:1}});
+  });
+  await page.locator('#shelfHeadMoreBtn').tap();
+  await page.locator('#shelfMoreMultiItem').tap();
+  const card = page.locator('#shelfGrid [data-book-id]').first();
+  const id = await card.getAttribute('data-book-id');
+  await card.tap();
+  await page.locator('#batchMoreBtn').tap();
+  await page.locator('#batchSyncInfoBtn').tap();
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.match(await page.locator('#confirmDesc').textContent(), /不上传原书/);
+  assert.deepEqual(calls, []);
+  await page.locator('#confirmOkBtn').tap();
+  await page.waitForFunction(() => !S.shelfMultiMode);
+  assert.deepEqual(calls, [{action:'sync-info',ids:[id]}]);
+});

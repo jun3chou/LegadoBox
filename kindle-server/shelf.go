@@ -648,6 +648,15 @@ func cleanShelfText(raw string) string {
 	return strings.TrimSpace(cleaned)
 }
 
+func decodeShelfForEdit(raw []byte, entries *[]map[string]any) error {
+	if !json.Valid(raw) {
+		return errors.New("书架格式无效")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return dec.Decode(entries)
+}
+
 // RenameShelfBook updates a book's display name in kindle-shelf.json.
 func RenameShelfBook(root, id, newName string) (ShelfBook, error) {
 	return UpdateShelfBookMeta(root, id, newName, nil)
@@ -656,6 +665,10 @@ func RenameShelfBook(root, id, newName string) (ShelfBook, error) {
 // UpdateShelfBookMeta updates a book's display name (and optionally author) in
 // kindle-shelf.json while preserving all unknown fields written by kindle-legado.
 func UpdateShelfBookMeta(root, id, newName string, newAuthor *string) (ShelfBook, error) {
+	return updateShelfMeta(root, id, newName, newAuthor, &editFields{})
+}
+
+func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFields) (ShelfBook, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ShelfBook{}, fmt.Errorf("%w: 缺少书籍 ID", ErrShelfBadInput)
@@ -688,7 +701,7 @@ func UpdateShelfBookMeta(root, id, newName string, newAuthor *string) (ShelfBook
 	}
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF}))
 	var entries []map[string]any
-	if err := json.Unmarshal(trimmed, &entries); err != nil {
+	if err := decodeShelfForEdit(trimmed, &entries); err != nil {
 		return ShelfBook{}, fmt.Errorf("解析书架数据失败: %w", err)
 	}
 
@@ -699,6 +712,9 @@ func UpdateShelfBookMeta(root, id, newName string, newAuthor *string) (ShelfBook
 		}
 		entryID, _ := entry["id"].(string)
 		if strings.TrimSpace(entryID) == id {
+			fields.name = entry["name"] != cleaned
+			author, _ := entry["author"].(string)
+			fields.author = newAuthor != nil && author != cleanedAuthor
 			entry["name"] = cleaned
 			if newAuthor != nil {
 				entry["author"] = cleanedAuthor
@@ -795,7 +811,7 @@ func UpdateShelfBookCover(root, id, origFilename string, imgData []byte) (ShelfB
 	}
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF}))
 	var entries []map[string]any
-	if err := json.Unmarshal(trimmed, &entries); err != nil {
+	if err := decodeShelfForEdit(trimmed, &entries); err != nil {
 		return ShelfBook{}, fmt.Errorf("解析书架数据失败: %w", err)
 	}
 

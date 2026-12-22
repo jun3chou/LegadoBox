@@ -49,10 +49,11 @@ func (a *App) lanProtocol() int {
 }
 
 type lanListing struct {
-	OK       bool                 `json:"ok"`
-	ID       string               `json:"id"`
-	Protocol int                  `json:"protocol"`
-	Items    []WebDavManifestItem `json:"items"`
+	ShelfEdits bool                 `json:"shelfEdits,omitempty"`
+	OK         bool                 `json:"ok"`
+	ID         string               `json:"id"`
+	Protocol   int                  `json:"protocol"`
+	Items      []WebDavManifestItem `json:"items"`
 }
 
 func readLANJSON(r io.Reader, v any) error {
@@ -84,16 +85,17 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	var items []WebDavManifestItem
 	var e error
+	enabled := r.Header.Get("X-Box-Shelf-Edits") == "1" && ReadLegadoWebDavSyncContent(a.root).Library
 	switch r.Method {
 	case "GET":
-		items, e = a.lanManifest(ctx)
+		items, e = a.shelfInventory(ctx, nil, enabled)
 	case "POST":
 		var paths []string
 		if readLANJSON(r.Body, &paths) != nil || paths == nil {
 			writeJSONError(w, 400, "无效的文件列表")
 			return
 		}
-		items, e = a.itemsForPaths(ctx, paths)
+		items, e = a.shelfInventory(ctx, paths, enabled)
 	default:
 		w.WriteHeader(405)
 		return
@@ -103,7 +105,7 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(lanListing{true, a.getDeviceID(), lanProtocol, items})
+	_ = json.NewEncoder(w).Encode(lanListing{enabled, true, a.getDeviceID(), lanProtocol, items})
 }
 func (a *App) partFile(p, sum string) string {
 	h := sha256.Sum256([]byte(p))
@@ -265,6 +267,18 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (a *App) applyLAN(ctx context.Context, changes []lanChange) error {
+	if e := a.commitLANFiles(ctx, changes); e != nil {
+		return e
+	}
+	for _, c := range changes {
+		if isEditPath(c.Path) {
+			return a.applyLANEdits()
+		}
+	}
+	return nil
+}
+
+func (a *App) commitLANFiles(ctx context.Context, changes []lanChange) error {
 	for i := range changes {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -285,6 +299,23 @@ func (a *App) applyLAN(ctx context.Context, changes []lanChange) error {
 		st, e := os.Stat(c.stage)
 		if e != nil || st.Size() != c.Size {
 			return errLANChanged
+		}
+		if isEditPath(c.Path) {
+			if !ReadLegadoWebDavSyncContent(a.root).Library {
+				return errLANChanged
+			}
+			raw, e := readLANRecord(c.stage, c.After.SHA256)
+			if e != nil {
+				return e
+			}
+			if c.Path == editsPath {
+				if _, e = decodeEdits(raw); e != nil {
+					return e
+				}
+			} else if c.Path != coverPath(c.After.SHA256) || checkEditCover(raw, c.After.SHA256) != nil {
+				return errLANChanged
+			}
+			continue
 		}
 		if a.verifiedPart(c.stage, st) {
 			continue
@@ -310,6 +341,7 @@ func (a *App) applyLAN(ctx context.Context, changes []lanChange) error {
 }
 
 type lanPeer struct {
+	shelfEdits      bool
 	a               *App
 	ctx             context.Context
 	client          *http.Client
@@ -364,6 +396,9 @@ func (p lanPeer) request(method, path string, body io.Reader, length int64, offs
 		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 	r.Header.Set("X-Box-LAN", "2")
+	if path == lanListAPI && ReadLegadoWebDavSyncContent(p.a.root).Library {
+		r.Header.Set("X-Box-Shelf-Edits", "1")
+	}
 	r.Header.Set("X-Box-Target", p.id)
 	p.a.setPeerAuthHeaders(r, p.token)
 	resp, e := p.client.Do(r)
@@ -390,7 +425,7 @@ func (p lanPeer) request(method, path string, body io.Reader, length int64, offs
 	}
 	return resp, nil
 }
-func (p lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
+func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 	method := "GET"
 	var body io.Reader
 	if paths != nil {
@@ -410,12 +445,24 @@ func (p lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 	if !m.OK || m.Protocol != lanProtocol || m.ID != p.id {
 		return nil, errors.New("对端设备或同步协议不匹配")
 	}
+	p.shelfEdits = m.ShelfEdits && resp.Request.Header.Get("X-Box-Shelf-Edits") == "1"
 	allowed := map[string]bool{}
 	for _, path := range paths {
 		allowed[path] = true
 	}
 	seen := map[string]bool{}
 	for _, it := range m.Items {
+		if strings.HasPrefix(it.RelPath, coverPrefix) {
+			if it.Size > coverLimit || it.RelPath != coverPath(it.SHA256) {
+				return nil, errLANConflict
+			}
+			if p.shelfEdits && allowed[editsPath] {
+				allowed[it.RelPath] = true
+			}
+		}
+		if isEditPath(it.RelPath) && (!p.shelfEdits || it.Deleted || it.Size > lanMergeLimit) {
+			return nil, errLANConflict
+		}
 		if !validLANPath(it.RelPath) || !it.valid() || it.Size < 0 || it.Size > maxWebDavFileBytes || seen[it.RelPath] || (paths != nil && !allowed[it.RelPath]) {
 			return nil, errors.New("对端清单异常")
 		}
@@ -496,7 +543,7 @@ func (p lanPeer) commit(cs []lanChange) error {
 	return nil
 }
 
-func (p lanPeer) resolve(l, r WebDavManifestItem) (WebDavManifestItem, string, error) {
+func (p lanPeer) resolve(l, r WebDavManifestItem, edits func() shelfChanges) (WebDavManifestItem, string, error) {
 	if l.SHA256 == "" {
 		return r, "", nil
 	}
@@ -547,6 +594,9 @@ func (p lanPeer) resolve(l, r WebDavManifestItem) (WebDavManifestItem, string, e
 		return l, "", e
 	}
 	data, e := mergeLANJSON(l.RelPath, first, second)
+	if e == errLANConflict && (l.RelPath == editsDir+"library_v1.json" || l.RelPath == editsDir+"shelf_covers_v1.json") {
+		data, e = reconcileShelfCache(l.RelPath, first, second, edits())
+	}
 	if e != nil {
 		return l, "", e
 	}
@@ -602,17 +652,12 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	defer done()
 	client := lanClient()
 	defer client.CloseIdleConnections()
-	peer := lanPeer{a, ctx, client, base, token, id}
+	peer := lanPeer{false, a, ctx, client, base, token, id}
 	remote, e := peer.listing(paths)
 	if e != nil {
 		return res, e
 	}
-	var local []WebDavManifestItem
-	if paths == nil {
-		local, e = a.lanManifest(ctx)
-	} else {
-		local, e = a.itemsForPaths(ctx, paths)
-	}
+	local, e := a.shelfInventory(ctx, paths, peer.shelfEdits)
 	if e != nil {
 		return res, e
 	}
@@ -630,6 +675,9 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		x, y := keys[i], keys[j]
+		if x == editsPath || y == editsPath {
+			return x == editsPath && y != editsPath
+		}
 		sx, sy := max(lm[x].Size, rm[x].Size), max(lm[y].Size, rm[y].Size)
 		if sx == sy {
 			return x < y
@@ -639,11 +687,38 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	diag.phase = "检查冲突"
 	progress.phase(diag.phase)
 	var bodies []lanBody
+	// Resolve the Box index first. Its winning fields control native cache conflicts and image transfers.
+	editFile, editSum := a.lanPath(editsPath), lm[editsPath].SHA256
+	var edits shelfChanges
+	loadEdits := func() shelfChanges {
+		if editSum == "" || edits != nil {
+			return edits
+		}
+		raw, e := readLANRecord(editFile, editSum)
+		if e != nil {
+			return nil
+		}
+		edits, _ = decodeEdits(raw)
+		return edits
+	}
+	var covers map[string]bool
 	var pulls, pushes []lanChange
 	var failures []error
 	for _, key := range keys {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
+		}
+		if strings.HasPrefix(key, coverPrefix) && editSum != "" {
+			if covers == nil {
+				doc := loadEdits()
+				if doc == nil {
+					return res, errLANChanged
+				}
+				covers = activeCovers(doc)
+			}
+			if !covers[key] {
+				continue
+			}
 		}
 		l, r := lm[key], rm[key]
 		if l.lanVersion.same(r.lanVersion) {
@@ -651,7 +726,7 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 			continue
 		}
 
-		target, stage, err := peer.resolve(l, r)
+		target, stage, err := peer.resolve(l, r, loadEdits)
 		if err != nil {
 			diag.add(key, err)
 			failures = append(failures, fmt.Errorf("%s：%w", key, err))
@@ -667,7 +742,35 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 		}
 		if !target.Deleted {
 			if pull && stage == "" && (l.Deleted || l.SHA256 != target.SHA256) {
-				bodies = append(bodies, lanBody{item: target})
+				// The shelf index is merge input. Stage it before resolving native
+				// records, but publish it only with the validated batch.
+				if key == editsPath {
+					stage, err = peer.pull(target)
+					if err != nil {
+						return res, &lanPathError{key, err}
+					}
+				} else {
+					bodies = append(bodies, lanBody{item: target})
+				}
+			}
+			if key == editsPath && (pull || push) {
+				if stage != "" {
+					editFile, editSum = stage, target.SHA256
+				}
+				doc := loadEdits()
+				if doc == nil {
+					return res, &lanPathError{key, errLANConflict}
+				}
+				covers = activeCovers(doc)
+				// A locally edited or merged index may reference an object
+				// absent from both inventories. Never publish it on its own.
+				for path := range covers {
+					if (lm[path].SHA256 == "" || lm[path].Deleted) && (rm[path].SHA256 == "" || rm[path].Deleted) {
+						err := &lanPathError{path, errors.New("同步封面缺失")}
+						diag.add(path, err)
+						failures = append(failures, err)
+					}
+				}
 			}
 			if push && (r.Deleted || r.SHA256 != target.SHA256) {
 				if stage == "" {
@@ -675,6 +778,9 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 				}
 				bodies = append(bodies, lanBody{item: target, source: stage})
 			}
+		}
+		if key == editsPath && target.Deleted {
+			editSum = ""
 		}
 		c := lanChange{Path: key, After: target.lanVersion, Size: target.Size, MTime: target.ModTimeUnix}
 		if pull {
@@ -748,6 +854,9 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 		}
 		res.PulledFiles = len(pulls)
 	}
+	if paths == nil && len(pulls) == 0 {
+		return res, a.applyLANEdits()
+	}
 	return res, nil
 }
 func lanBase(p DiscoveredPeer) string {
@@ -771,7 +880,7 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	var best WebDavManifestItem
 	var owner lanPeer
 	for _, p := range peers {
-		remote := lanPeer{a, ctx, client, lanBase(p), a.getPeerToken(p.DeviceID), p.DeviceID}
+		remote := lanPeer{false, a, ctx, client, lanBase(p), a.getPeerToken(p.DeviceID), p.DeviceID}
 		items, e := remote.listing([]string{key})
 		if e != nil {
 			return e
@@ -826,19 +935,22 @@ func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []str
 	defer done()
 	client := lanClient()
 	defer client.CloseIdleConnections()
-	peer := lanPeer{a, ctx, client, base, token, id}
+	peer := lanPeer{false, a, ctx, client, base, token, id}
 	remote, e := peer.listing(paths)
 	if e != nil {
 		return e
 	}
-	var local []WebDavManifestItem
-	if paths == nil {
-		local, e = a.lanManifest(ctx)
-	} else {
-		local, e = a.itemsForPaths(ctx, paths)
-	}
+	local, e := a.shelfInventory(ctx, paths, peer.shelfEdits)
 	if e != nil {
 		return e
+	}
+	if peer.shelfEdits && fileExists(a.lanPath(editsPath)) {
+		edits, err := a.localEdits()
+		if err != nil {
+			return err
+		}
+		active := activeCovers(edits)
+		remote, local = currentLANFiles(remote, active), currentLANFiles(local, active)
 	}
 	if len(remote) != len(local) {
 		return errLANChanged

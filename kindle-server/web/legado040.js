@@ -1005,7 +1005,7 @@ async function resetShelfBookCover(bookId) {
     }
     renderShelf();
     refreshStatus();
-    toast('已恢复原封面', 'ok');
+    toast(d.syncWarning || '已恢复原封面', d.syncWarning ? 'warn' : 'ok');
   } catch (e) {
     toast(e.message || '恢复原封面失败', 'err');
   }
