@@ -293,6 +293,47 @@ test('dismissed download never launches reader, cancel advances queue, retry aft
   assert.equal((await last('fetch')).key, 'k8')
 })
 
+test('batch stops on shared failure, survives refresh and resumes from the failed book', async (t) => {
+  const { page, emit, click, last } = await setup(t, 320)
+  const jobs = ['k5', 'k6', 'k8']
+  await emit('init', { reading: true, startup: 1, options: { jobs } })
+  await click('manager')
+  const fetches = () => page.evaluate(() => requests.filter((r) => r.op === 'fetch').map((r) => r.key))
+  await emit('resumeQueue')
+  assert.deepEqual(await fetches(), ['k5'])
+  const error = '无法解析 Kindle 返回的书籍信息'
+  await emit('result', { op: 'fetch', key: 'k5', error, pauseQueue: true })
+  const saved = (await last('prefs')).options
+  assert.equal(saved.paused, true)
+  assert.deepEqual(saved.jobs, jobs)
+  await emit('result', { op: 'refresh' })
+  await emit('resumeQueue')
+  assert.deepEqual(await fetches(), ['k5'])
+  assert.equal(await page.locator('.taskInfo small').first().textContent(), error)
+  assert.equal(await page.locator('[data-act="pause"]').textContent(), '继续')
+  await click('pause')
+  assert.equal((await last('prefs')).options.paused, false)
+  assert.deepEqual(await fetches(), ['k5', 'k5'])
+  await emit('result', { op: 'fetch', key: 'k5', cached: { ready: true } })
+  assert.deepEqual(await fetches(), ['k5', 'k5', 'k6'])
+  await emit('result', { op: 'fetch', key: 'k6', error: '未找到书籍' })
+  assert.equal((await last('fetch')).key, 'k8')
+})
+
+test('late failure after cancellation does not pause the next transfer', async (t) => {
+  const { emit, click, last } = await setup(t)
+  await emit('init', { reading: true, startup: 1, options: { jobs: ['k5', 'k6', 'k8'] } })
+  await click('manager')
+  await emit('resumeQueue')
+  await click('drop:6')
+  await emit('stop')
+  await emit('resumeQueue')
+  await emit('result', { op: 'fetch', key: 'k5', error: '网络连接异常', pauseQueue: true })
+  assert.equal((await last('prefs')).options.paused, false)
+  await emit('result', { op: 'fetch', key: 'k6', cached: { ready: true } })
+  assert.equal((await last('fetch')).key, 'k8')
+})
+
 test('grip drag closes once, leaving the cache page uses back transition', async (t) => {
   const { page, click, emit } = await setup(t)
   await click('manager')

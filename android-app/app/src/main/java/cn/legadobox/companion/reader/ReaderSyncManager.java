@@ -1,5 +1,6 @@
 package cn.legadobox.companion.reader;
 
+import cn.legadobox.companion.model.DeviceModels;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
 import cn.legadobox.companion.net.KindleBoxApi;
 import cn.legadobox.companion.reader.ReaderModels.CachedBookMeta;
@@ -33,6 +34,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -40,12 +44,12 @@ public final class ReaderSyncManager {
     private static final long AUTO_PRECACHE_MAX_BYTES = 100L * 1024L * 1024L;
     private static final long SUPERSEDED_REMOTE_TTL_SEC = 24L * 3600L;
     private static final ConcurrentHashMap<String, Object> BOOK_SYNC_LOCKS = new ConcurrentHashMap<>();
-    private static final long[] DEFAULT_BUSY_RETRY_DELAYS_MS = new long[]{650L, 1100L};
+    private static final long[] DEFAULT_RETRY_DELAYS_MS = new long[]{650L, 1100L};
 
     private final LocalLibraryStore store;
     private final String clientId;
     private final String clientName;
-    private volatile long[] busyRetryDelaysMs = DEFAULT_BUSY_RETRY_DELAYS_MS;
+    private volatile long[] busyRetryDelaysMs = DEFAULT_RETRY_DELAYS_MS;
 
     public ReaderSyncManager(LocalLibraryStore store, String clientId, String clientName) {
         this.store = store;
@@ -76,8 +80,14 @@ public final class ReaderSyncManager {
         public final boolean needsAuth;
         public final String error;
         public final CachedBookMeta meta;
+        final boolean pauseQueue;
 
         public CacheResult(boolean ok, boolean needsAuth, String error, CachedBookMeta meta) {
+            this(ok, needsAuth, error, meta, needsAuth);
+        }
+
+        private CacheResult(boolean ok, boolean needsAuth, String error, CachedBookMeta meta, boolean pauseQueue) {
+            this.pauseQueue = pauseQueue;
             this.ok = ok;
             this.needsAuth = needsAuth;
             this.error = error != null ? error : "";
@@ -143,20 +153,100 @@ public final class ReaderSyncManager {
             return new CacheResult(false, false, "设备未连接", null);
         }
         synchronized (lockForBook(dev.deviceId, bookId)) {
-            return cacheBookLocked(dev, token, bookId, null);
+            String version = dev.version == null ? "" : dev.version.trim();
+            // Some pre-release builds backported the reader routes. Probe those
+            // and unknown versions with the actual request, never a second ping.
+            if (version.matches("[vV]?[0-9]+[.][0-9]+[.][0-9]+")
+                    && DeviceModels.compareSemver(version, "5.1.0") < 0) {
+                logBundle(version, 0, null, "unsupported");
+                return new CacheResult(false, false, "请将 LegadoBox Kindle 版升级至 5.1.0 或更高版本", null, true);
+            }
+
+            if (bookId == null || bookId.trim().isEmpty())
+                return new CacheResult(false, false, "书架已变化，请刷新", null);
+            for (int attempt = 0; ; attempt++) {
+                if (cancelled || Thread.currentThread().isInterrupted()) return cancelledCache();
+                HttpJsonResp resp = null;
+                BundleProblem problem;
+                try {
+                    String encId = URLEncoder.encode(bookId, StandardCharsets.UTF_8.name());
+                    resp = getJson(dev.ip, dev.port, "/api/reader/bundle?id=" + encId, token, 4000, 12000);
+                    problem = bundleProblem(resp);
+                } catch (IOException e) {
+                    problem = new BundleProblem("网络连接异常，请检查与 Kindle 的连接", CacheAction.RETRY_THEN_PAUSE);
+                }
+                if (cancelled) return cancelledCache();
+                if (problem == null) return cacheBookLocked(dev, token, bookId, resp);
+                logBundle(version, attempt + 1, resp, problem.action.name());
+                // Only the foreground shelf registers an observer. Never replay
+                // the file transfer, writes, background sync or automatic precache.
+                if (problem.action != CacheAction.RETRY_THEN_PAUSE || transfer == null || attempt >= DEFAULT_RETRY_DELAYS_MS.length) {
+                    return new CacheResult(false, resp != null && resp.code == 401, problem.message, null,
+                            problem.action != CacheAction.SKIP_BOOK);
+                }
+                try {
+                    if (cancelSignal.await(DEFAULT_RETRY_DELAYS_MS[attempt], TimeUnit.MILLISECONDS))
+                        return cancelledCache();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return cancelledCache();
+                }
+            }
         }
     }
 
-    private CacheResult cacheBookLocked(DiscoveredDevice dev, String token, String bookId, HttpJsonResp bundle) {
+    private static CacheResult cancelledCache() {
+        return new CacheResult(false, false, "缓存已取消", null);
+    }
+
+    private enum CacheAction { SKIP_BOOK, PAUSE, RETRY_THEN_PAUSE }
+
+    private static final class BundleProblem {
+        final String message;
+        final CacheAction action;
+
+        BundleProblem(String message, CacheAction action) {
+            this.message = message;
+            this.action = action;
+        }
+    }
+
+    private static BundleProblem bundleProblem(HttpJsonResp resp) {
+        int code = resp.code;
+        if (code == 401) return new BundleProblem("需要重新验证 Kindle", CacheAction.PAUSE);
+        if (code == 200 && resp.json.optBoolean("ok")) {
+            if (resp.json.optJSONObject("book") != null && resp.json.optLong("fileSize") > 0
+                    && !resp.json.optString("format").isEmpty()) return null;
+            return new BundleProblem("Kindle 返回的书籍信息不完整", CacheAction.RETRY_THEN_PAUSE);
+        }
+        String reason = resp.json.optString("error", "").trim();
+        // A JSON 404 identifies a missing book. Go's unregistered route is plain text.
+        if (code == 404 && !resp.parsed)
+            return new BundleProblem("未找到缓存接口，请检查 LegadoBox Kindle 版是否已更新", CacheAction.PAUSE);
+        if (code == 408 || code == 429 || code == 502 || code == 503 || code == 504
+                || (code == 500 && reason.isEmpty()))
+            return new BundleProblem("Kindle 服务暂不可用（HTTP " + code + "）", CacheAction.RETRY_THEN_PAUSE);
+        if (!reason.isEmpty()) return new BundleProblem(reason, CacheAction.SKIP_BOOK);
+        if (code != 200) return new BundleProblem("书籍信息请求失败（HTTP " + code + "）",
+                code == 422 || code == 404 ? CacheAction.SKIP_BOOK : CacheAction.PAUSE);
+        if (resp.bytes == 0) return new BundleProblem("Kindle 返回的书籍信息为空", CacheAction.RETRY_THEN_PAUSE);
+        if (!resp.parsed) return new BundleProblem("无法解析 Kindle 返回的书籍信息", CacheAction.RETRY_THEN_PAUSE);
+        return new BundleProblem("Kindle 返回的书籍信息不完整", CacheAction.RETRY_THEN_PAUSE);
+    }
+
+    private void logBundle(String version, int attempt, HttpJsonResp resp, String reason) {
+        if (diagnostics == null) return;
+        String safeVersion = version.matches("[vV]?[0-9]+[.][0-9]+[.][0-9]+([-+][a-zA-Z0-9._-]{1,48})?") ? version : "unknown";
+        String mime = resp == null || resp.type == null ? "" : resp.type.split(";", 2)[0].trim();
+        if (!mime.matches("[A-Za-z0-9.+-]{1,32}/[A-Za-z0-9.+-]{1,48}")) mime = "unknown";
+        diagnostics.accept("bundle kindle=" + safeVersion + " attempt=" + attempt + " " + reason
+                + (resp == null ? " noResponse" : " http=" + resp.code + " type=" + mime
+                + " bytes=" + resp.bytes + " json=" + resp.parsed));
+    }
+
+    private CacheResult cacheBookLocked(DiscoveredDevice dev, String token, String bookId, HttpJsonResp resp) {
         try {
             String encId = URLEncoder.encode(bookId, StandardCharsets.UTF_8.name());
-            HttpJsonResp resp = bundle != null ? bundle : getJson(dev.ip, dev.port, "/api/reader/bundle?id=" + encId, token, 4000, 12000);
-            if (resp.code == 401) return new CacheResult(false, true, "需要重新验证 Kindle", null);
-            if (resp.code != 200 || resp.json == null || !resp.json.optBoolean("ok", false)) {
-                String err = resp.json != null ? resp.json.optString("error", "获取书籍信息失败") : "获取书籍信息失败（HTTP " + resp.code + "）";
-                return new CacheResult(false, false, err, null);
-            }
-
             long observedAt = System.currentTimeMillis();
             JSONObject bookObj = resp.json.optJSONObject("book");
             String format = resp.json.optString("format", "txt");
@@ -650,10 +740,17 @@ public final class ReaderSyncManager {
     private volatile HttpURLConnection current;
     private volatile boolean cancelled;
 
-    void observeTransfer(java.util.function.IntConsumer observer) { transfer = observer; }
+    private final CountDownLatch cancelSignal = new CountDownLatch(1);
+    private Consumer<String> diagnostics;
+
+    void observeTransfer(java.util.function.IntConsumer observer, Consumer<String> diagnostics) {
+        transfer = observer;
+        this.diagnostics = diagnostics;
+    }
 
     void cancelTransfer() {
         cancelled = true;
+        cancelSignal.countDown();
         HttpURLConnection c = current;
         if (c != null) java.util.concurrent.ForkJoinPool.commonPool().execute(c::disconnect);
     }
@@ -673,9 +770,22 @@ public final class ReaderSyncManager {
         final int code;
         final JSONObject json;
 
-        HttpJsonResp(int code, JSONObject json) {
+        final int bytes;
+        final boolean parsed;
+        final String type;
+
+        HttpJsonResp(int code, byte[] body, String contentType) {
             this.code = code;
-            this.json = json;
+            bytes = body.length;
+            type = contentType;
+            JSONObject value = null;
+            try {
+                if (bytes > 0) value = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            } catch (org.json.JSONException ignored) {
+                // Other sync callers expect an empty object even when parsing fails.
+            }
+            parsed = value != null;
+            json = parsed ? value : new JSONObject();
         }
     }
 
@@ -684,8 +794,7 @@ public final class ReaderSyncManager {
         try {
             int code = conn.getResponseCode();
             InputStream in = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
-            String body = readStream(in);
-            return new HttpJsonResp(code, safeJson(body));
+            return new HttpJsonResp(code, readStream(in), conn.getHeaderField("Content-Type"));
         } finally {
             conn.disconnect();
         }
@@ -701,8 +810,7 @@ public final class ReaderSyncManager {
         try {
             int code = conn.getResponseCode();
             InputStream in = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
-            String body = readStream(in);
-            return new HttpJsonResp(code, safeJson(body));
+            return new HttpJsonResp(code, readStream(in), conn.getHeaderField("Content-Type"));
         } finally {
             conn.disconnect();
         }
@@ -850,20 +958,12 @@ public final class ReaderSyncManager {
         return "jpg";
     }
 
-    private static String readStream(InputStream in) throws IOException {
-        if (in == null) return "";
+    private static byte[] readStream(InputStream in) throws IOException {
+        if (in == null) return new byte[0];
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
         int n;
         while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
-        return new String(bos.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    private static JSONObject safeJson(String body) {
-        try {
-            if (body != null && !body.trim().isEmpty()) return new JSONObject(body);
-        } catch (Exception ignored) {
-        }
-        return new JSONObject();
+        return bos.toByteArray();
     }
 }

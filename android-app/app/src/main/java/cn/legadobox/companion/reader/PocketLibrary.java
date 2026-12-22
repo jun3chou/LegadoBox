@@ -55,11 +55,11 @@ final class PocketLibrary {
         this.online = online;
     }
 
-    void begin(IntConsumer listener) {
+    void begin(IntConsumer listener, Consumer<String> diagnostics) {
         session = generation;
         progress = listener;
         sync = managers.get();
-        sync.observeTransfer(listener);
+        sync.observeTransfer(listener, diagnostics);
         dav = null;
     }
 
@@ -411,8 +411,18 @@ final class PocketLibrary {
             if (store.getBookFileIfPresent(e.device,e.id) == null)
                 throw new IOException("请先缓存原书");
             ReaderSyncManager.CacheResult result = sync.cacheBookFromKindle(live,bound.clientToken,e.id);
-            if (!result.ok) throw new IOException(result.error);
+            checkCacheResult(result, false);
         }
+    }
+
+    static final class CachePaused extends IOException {
+        CachePaused(String message) { super(message); }
+    }
+
+    static void checkCacheResult(ReaderSyncManager.CacheResult result, boolean hasCloud) throws IOException {
+        if (result.ok || (hasCloud && !result.needsAuth)) return;
+        if (result.pauseQueue) throw new CachePaused(result.error);
+        throw new IOException(result.error);
     }
 
     void fetch(Entry e, boolean useCloud) throws Exception {
@@ -425,7 +435,7 @@ final class PocketLibrary {
                 BoundDevice bound = devices.findById(e.device);
                 ReaderSyncManager.CacheResult result = sync.cacheBookFromKindle(live,bound.clientToken,e.id);
                 if (result.ok) return;
-                if (e.remote.isEmpty() || result.needsAuth) throw new IOException(result.error);
+                checkCacheResult(result, !e.remote.isEmpty());
             }
             check();
             if (e.remote.isEmpty() || !profile(e.device).equals(e.book.optString("davProfile"))) throw new IOException("请等待 Kindle 上线");
