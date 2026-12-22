@@ -925,6 +925,25 @@ test('手势：横屏双开页下拉保留进度，重开后下拉移除，系�
   assert.equal(await p.isVisible('#pageBookmark'), false);
 });
 
+// A CDP move acknowledgement can precede compositor scrolling and the reader's
+// next animation frame. Keep the finger down until the viewport actually moves.
+async function dragBack(p, f, from, middle, to) {
+  const prior = await p.locator('#viewport').evaluate(v => v.scrollTop);
+  assert.ok(prior > 0);
+  await f.start(from);
+  await f.move(middle);
+  await f.paint();
+  await f.move(to);
+  try {
+    await p.waitForFunction(y => document.querySelector('#viewport').scrollTop < y, prior);
+    // Model a drag that stops under the finger. Releasing just after the last
+    // CDP move can generate a reverse fling even when scrollTop already hit 0.
+    await p.waitForTimeout(120);
+  } finally {
+    await f.end();
+  }
+}
+
 test('手势：滚动模式在章首可从正文下拉，回读过程中不会误加书签', async t => {
   const p = await reader(t,'scroll');
   const f = await touches(t,p);
@@ -933,12 +952,15 @@ test('手势：滚动模式在章首可从正文下拉，回读过程中不会�
   await f.move([156,483]);
   await f.end();
   assert.equal(await p.isVisible('#pageBookmark'), true);
-  await p.locator('#viewport').evaluate(v=>v.scrollTop=50);
-  await f.start([175,351]);
-  await f.move([175,411]);
-  await f.move([175,518]);
-  await f.end();
-  await f.paint();
+  const marks = () => p.evaluate(() => JSON.parse(sessionStorage.testMarks)
+    .filter(a => a.kind === 'bookmark').map(a => [a.chapter, a.start]));
+  assert.deepEqual(await marks(), [['2', 0]]);
+  await p.locator('#viewport').evaluate(v => v.scrollTop = 50);
+  await p.waitForSelector('#pageBookmark', {state:'hidden'});
+  await dragBack(p, f, [175,351], [175,411], [175,518]);
+  await p.waitForFunction(() => document.querySelector('#viewport').scrollTop === 0);
+  await p.waitForSelector('#pageBookmark');
+  assert.deepEqual(await marks(), [['2', 0]]);
   assert.equal(await p.isVisible('#pageBookmark'), true);
   assert.equal(await p.locator('#viewport').evaluate(v=>v.scrollTop),0);
 });
@@ -1075,10 +1097,7 @@ test('手势：滚动模式支持跳转、双指和下拉书签，正文纵滑�
     }
     v.addEventListener('scrollend', onScrollEnd);
   }, prior);
-  await f.start([335,55]);
-  await f.move([334,98]);
-  await f.move([333,150]);
-  await f.end();
+  await dragBack(p, f, [335,55], [334,98], [333,150]);
   // Wait for the touch fling to finish before jumping back to the first page.
   await p.waitForFunction(() => window.finishedScroll);
   assert.ok(await y() < prior);
