@@ -1025,6 +1025,69 @@ test('书架菜单按书籍类型显示，批量导出原地展开并保留两�
   assert.deepEqual(actions[1],{action:'exportBooks',ids:['other','local']});
 });
 
+test('透明封面在书架、书夹缩略图、组内和移出后保留原色与彩色底图', async t => {
+  const {page, tab, ready} = await openBox(t, {companion:false});
+  const book = {id:'art', name:'画册', groupIds:[], hasCover:true, coverFile:'art.png'};
+  const shelf = () => ({ok:true, supports040:true, items:[book],
+    groups:[{id:'g', name:'画集', count:book.groupIds.length}]});
+  await page.route('**/api/shelf', route => route.fulfill({json:shelf()}));
+  await page.route('**/api/shelf/edit', route => {
+    book.groupIds = route.request().postDataJSON().present ? ['g'] : [];
+    return route.fulfill({json:shelf()});
+  });
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 80;
+    canvas.height = 120;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#f02810';
+    ctx.fillRect(0, 48, 80, 24);
+    return canvas.toDataURL().split(',')[1];
+  });
+  await page.route('**/api/shelf/cover?file=art.png', route =>
+    route.fulfill({contentType:'image/png', body:Buffer.from(png,'base64')}));
+  const home = page.locator('#shelfGrid .book-cover');
+  const pocket = page.locator('#shelfGrid .folder-book');
+  const inside = page.locator('#shelfFolderGrid .book-cover');
+  const membership = present => page.evaluate(present =>
+    postShelfEdit({action:'set_membership', group:'g', ids:['art'], present}), present);
+  // Sample the composited pixels. Reading the image alone misses CSS and white canvas fills.
+  async function colors(cover) {
+    await cover.locator('img, canvas').evaluate(el => el.decode?.());
+    const shot = await cover.screenshot({animations:'disabled'});
+    return page.evaluate(async data => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + data;
+      await img.decode();
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(img, 0, 0, 100, 150);
+      return [51,75].map(y => Array.from(ctx.getImageData(50,y,1,1).data.slice(0,3)));
+    }, shot.toString('base64'));
+  }
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && !finishTabMotion);
+  const original = await colors(home);
+  assert.deepEqual(original[1], [240,40,16]);
+  assert.ok(new Set(original[0]).size > 1);
+  await membership(true);
+  for (const layer of ['canvas','img']) {
+    await pocket.locator(layer).waitFor();
+    assert.deepEqual(await colors(pocket), original);
+    await pocket.tap();
+    await inside.locator('img.cover-ready').waitFor();
+    assert.deepEqual(await colors(inside), original);
+    if (layer === 'img') await membership(false);
+    await page.locator('#shelfFolderBack').tap();
+    await page.locator('#shelfFolderModal').waitFor({state:'hidden'});
+    if (layer === 'img') assert.deepEqual(await colors(home), original);
+    await page.reload();
+    await ready();
+    await tab(1);
+    await page.waitForFunction(() => !S.shelfLoading && !finishTabMotion);
+  }
+  assert.deepEqual(await colors(home), original);
+});
+
 test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原书袋', async t => {
   const {page, tab} = await openBox(t, {deviceScaleFactor:3});
   await tab(1);
@@ -1415,7 +1478,7 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
     renderShelf();
   });
   await page.locator('.shelf-folder canvas').nth(1).waitFor();
-  assert.equal(await page.locator('.folder-book .shelf-art').count(), 1);
+  assert.equal(await page.locator('.folder-book:not(:has(canvas, img)) .shelf-art').count(), 1);
   assert.equal(await page.locator('#view1').evaluate(v => v.scrollWidth <= v.clientWidth), true);
   assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 12);
   assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 3);

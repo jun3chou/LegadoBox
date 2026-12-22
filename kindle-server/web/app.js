@@ -4828,13 +4828,16 @@ function bagCoverWidth() {
   // Size for the actual display density, with a bounded cost on high-DPI phones.
   return Math.min(384, Math.max(192, Math.ceil(112 * (window.devicePixelRatio || 1))));
 }
+// Keep transparent pixels over the same colored artwork as the shelf image.
+function drawShelfThumbnail(image, canvas, width) {
+  return drawCroppedImageToCanvas(image, canvas, width, width * 1.5, 'center', true);
+}
 function rememberBagCovers(ids) {
   for (const img of activeShelfGrid().querySelectorAll('.book-cover img')) {
     const id = img.closest('[data-book-id]')?.dataset.bookId;
     if (!ids.includes(id) || !img.naturalWidth) continue;
     const canvas = document.createElement('canvas');
-    const w = bagCoverWidth();
-    if (!drawCroppedImageToCanvas(img, canvas, w, w * 1.5)) continue;
+    if (!drawShelfThumbnail(img, canvas, bagCoverWidth())) continue;
     bagThumbnails.delete(id);
     bagThumbnails.set(id, {file:new URL(img.src).searchParams.get('file'), canvas});
     if (bagThumbnails.size > 12) bagThumbnails.delete(bagThumbnails.keys().next().value);
@@ -4857,7 +4860,9 @@ function paintShelfMiniatures(container) {
       const canvas = document.createElement('canvas');
       const w = target.classList.contains('folder-book') || target.closest('.shelf-drag-ghost, #shelfFolderGrid')
         ? bagCoverWidth() : 192;
-      if (drawCroppedImageToCanvas(image, canvas, w, w * 1.5)) target.replaceChildren(canvas);
+      if (!drawShelfThumbnail(image, canvas, w)) return;
+      target.querySelector('canvas')?.remove();
+      target.append(canvas);
     };
     if (image.complete || image.tagName === 'CANVAS') draw();
     else image.addEventListener('load', draw, {once:true});
@@ -4913,8 +4918,7 @@ function buildBagPreview(anchor = folderAnchor) {
         layer.append(canvas);
       } else {
         const draw = () => {
-          const w = bagCoverWidth();
-          if (image.naturalWidth && drawCroppedImageToCanvas(image, canvas, w, w * 1.5)) layer.append(canvas);
+          if (image.naturalWidth && drawShelfThumbnail(image, canvas, bagCoverWidth())) layer.append(canvas);
         };
         if (image.complete) draw();
         else image.addEventListener('load', draw, {once:true});

@@ -1630,6 +1630,8 @@
     }
     #shelfFolderGrid .book-cover img { opacity: 0; transition: opacity 130ms ease-out; }
     #shelfFolderGrid .book-cover img.cover-ready { opacity: 1; }
+    /* Restore the backdrop after the fade so it never flashes over slow loads. */
+    #shelfFolderGrid .book-cover:has(img.cover-ready) .shelf-art { transition: visibility 0s 130ms; }
   }
   #shelfFolderModal:not(.is-open) .modal-card { pointer-events: none; }
   .folder-head { display: flex; gap: 6px; align-items: center; padding: 14px 16px; }
@@ -1640,8 +1642,7 @@
   #shelfFolderBack { border-radius: 50%; width: 34px; height: 34px; }
   #shelfFolderBody { padding: 0 16px 20px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
   #shelfFolderGrid { padding-top: 4px; }
-  /* Only show the typeset fallback when there is no usable image. */
-  #shelfFolderGrid .book-cover:has(img:not([hidden])) .shelf-art { visibility: hidden; }
+  #shelfFolderGrid .book-cover:has(img:not([hidden], .cover-ready)) .shelf-art { visibility: hidden; }
   #shelfFolderGrid .empty { padding: 42px 0; }
   @media (max-width: 380px) {
     #shelfFolderBody { padding-inline: 12px; }
