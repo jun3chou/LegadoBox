@@ -307,13 +307,13 @@ func parseKindleMetadataCSV(raw []byte, dst map[string]kindleBookMetaEntry) {
 	}
 }
 
-// ParseKindleImportUpload parses either an Amazon Kindle.zip archive (including
-// a nested wrapper zip containing Kindle.zip) or a standalone Kindle reading CSV.
+// ParseKindleImportUpload parses an Amazon Kindle.zip archive (including
+// a nested wrapper zip containing Kindle.zip) and rejects bare non-ZIP uploads.
 func ParseKindleImportUpload(raw []byte, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
-	if isZIPBytes(raw) {
-		return ParseKindleArchiveZIP(raw, loc, now)
+	if !isZIPBytes(raw) {
+		return nil, errors.New("请直接上传亚马逊导出的 Kindle.zip 文件（无需解压）")
 	}
-	return ParseKindleReadingSessionCSV(raw, loc, now)
+	return ParseKindleArchiveZIP(raw, loc, now)
 }
 
 // ParseKindleArchiveZIP extracts reading sessions and resolves personal-document
@@ -861,7 +861,7 @@ func (a *App) handleReadingImportKindlePreview(w http.ResponseWriter, r *http.Re
 		}
 		f, _, fErr := r.FormFile("file")
 		if fErr != nil {
-			writeJSONError(w, http.StatusBadRequest, "请先选择 Kindle.zip 或 Kindle 阅读记录 CSV 文件")
+			writeJSONError(w, http.StatusBadRequest, "请先选择亚马逊导出的 Kindle.zip 文件")
 			return
 		}
 		defer f.Close()

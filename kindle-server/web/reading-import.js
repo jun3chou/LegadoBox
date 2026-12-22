@@ -377,7 +377,7 @@
   function renderPlatformsView() {
     renderKOReaderLocalBadge();
     const kindleCardSub = document.querySelector("#riView_platforms button.ri-platform-card[onclick*=\"openReadingImportView('kindle')\"] .ri-platform-sub");
-    if (kindleCardSub) kindleCardSub.textContent = '上传亚马逊导出 Kindle.zip 或 CSV';
+    if (kindleCardSub) kindleCardSub.textContent = '上传亚马逊导出 Kindle.zip';
     const st = RI.status;
     const srcs = st?.sources || [];
     const srcSec = document.getElementById('riSourcesSection');
@@ -653,18 +653,18 @@
     const lbl = document.getElementById('ri_kindleFileLabel');
     if (lbl) {
       if (!RI.kindleFile) {
-        lbl.textContent = '点击选择 Kindle.zip 或 .csv 文件';
+        lbl.textContent = '点击选择 Kindle.zip 文件';
       }
       const sub = lbl.nextElementSibling;
       if (sub) {
-        sub.textContent = '推荐直接上传亚马逊下载的 Kindle.zip，自动还原书名';
+        sub.textContent = '直接上传亚马逊下载的 Kindle.zip，自动还原书名';
       }
     }
     const hintToggle = document.querySelector('#riView_kindle .ri-collapse-toggle span');
-    if (hintToggle) hintToggle.textContent = '如何获取导出文件？';
+    if (hintToggle) hintToggle.textContent = '如何获取 Kindle.zip？';
     const hintBody = document.getElementById('riKindleHintBody');
     if (hintBody && hintBody.children.length >= 2) {
-      hintBody.children[1].innerHTML = '2. 收到邮件打开下载页后，直接下载 <b>Kindle.zip</b> 上传即可（无需解压，也兼容单独上传 ReadingSession / ReadingInsights 的 .csv）。';
+      hintBody.children[1].innerHTML = '2. 收到邮件打开下载页后，直接下载 <b>Kindle.zip</b> 上传即可，无需解压。';
     }
   }
 
@@ -679,8 +679,14 @@
   function handleKindleCsvFile(files) {
     if (!files || !files.length) return;
     const file = files[0];
-    RI.kindleFile = file;
     const lbl = document.getElementById('ri_kindleFileLabel');
+    if (file.name && !/\.zip$/i.test(file.name)) {
+      RI.kindleFile = null;
+      if (lbl) lbl.textContent = '点击选择 Kindle.zip 文件';
+      setInputError('kindle', '请直接上传亚马逊导出的 Kindle.zip 文件（无需解压）');
+      return;
+    }
+    RI.kindleFile = file;
     if (lbl) {
       const kb = Math.max(1, Math.round(file.size / 1024));
       lbl.textContent = `已选择：${file.name}（${kb} KB）`;
@@ -692,7 +698,7 @@
     if (RI.busy) return;
     setInputError('kindle', '');
     if (!RI.kindleFile) {
-      setInputError('kindle', '请先选择 Kindle.zip 或 .csv 文件');
+      setInputError('kindle', '请先选择 Kindle.zip 文件');
       return;
     }
     RI.busy = true;
@@ -712,7 +718,7 @@
       if (r.status === 401) { showAuthGate(); return; }
       const d = await r.json().catch(() => null);
       if (!r.ok || !d || !d.ok) {
-        setInputError('kindle', d?.error || '解析 Kindle 导入文件失败');
+        setInputError('kindle', d?.error || '解析 Kindle.zip 失败');
         return;
       }
       applyPreviewResponse('kindle', d);

@@ -142,18 +142,21 @@ func TestKindleImportHTTPFlowAndThreeSourceCoexistence(t *testing.T) {
 		t.Fatalf("koreader apply failed: %d", code)
 	}
 
-	// 3. Preview & apply Kindle CSV upload (罪与罚 2400s + B09UNMATCHED 600s)
+	// 3. Preview & apply Kindle ZIP upload (罪与罚 2400s + B09UNMATCHED 600s)
 	csvBody := fmt.Sprintf(
 		"ASIN,Title,Author,start_timestamp,total_reading_millis\n"+
 			"B07CRIME123,罪与罚.azw3,陀思妥耶夫斯基,%s 20:00:00,2400000\n"+
 			"B09UNMATCHED,,,%s 21:00:00,600000\n",
 		dKindleTS, dKindleTS,
 	)
+	zipBody := buildTestZIP(t, map[string][]byte{
+		"Kindle.Devices.ReadingSession/Kindle.Devices.ReadingSession.csv": []byte(csvBody),
+	})
 
 	var mpBuf bytes.Buffer
 	mw := multipart.NewWriter(&mpBuf)
-	fw, _ := mw.CreateFormFile("file", "Kindle.Devices.ReadingSession.csv")
-	_, _ = fw.Write([]byte(csvBody))
+	fw, _ := mw.CreateFormFile("file", "Kindle.zip")
+	_, _ = fw.Write(zipBody)
 	_ = mw.Close()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/reading-import/kindle/preview", &mpBuf)
@@ -165,22 +168,22 @@ func TestKindleImportHTTPFlowAndThreeSourceCoexistence(t *testing.T) {
 		t.Fatalf("kindle multipart preview failed: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Invalid CSV returns 400
+	// Bare CSV upload returns 400 guiding user to upload Kindle.zip directly.
 	var badBuf bytes.Buffer
 	mwBad := multipart.NewWriter(&badBuf)
-	fwBad, _ := mwBad.CreateFormFile("file", "bad.csv")
-	_, _ = fwBad.Write([]byte("col1,col2\na,b\n"))
+	fwBad, _ := mwBad.CreateFormFile("file", "Kindle.Devices.ReadingSession.csv")
+	_, _ = fwBad.Write([]byte(csvBody))
 	_ = mwBad.Close()
 	badReq := httptest.NewRequest(http.MethodPost, "/api/reading-import/kindle/preview", &badBuf)
 	badReq.RemoteAddr = "127.0.0.1:12345"
 	badReq.Header.Set("Content-Type", mwBad.FormDataContentType())
 	badRec := httptest.NewRecorder()
 	h.ServeHTTP(badRec, badReq)
-	if badRec.Code != 400 {
-		t.Fatalf("expected 400 for invalid csv, got %d %s", badRec.Code, badRec.Body.String())
+	if badRec.Code != 400 || !strings.Contains(badRec.Body.String(), "Kindle.zip") {
+		t.Fatalf("expected 400 mentioning Kindle.zip for bare csv, got %d %s", badRec.Code, badRec.Body.String())
 	}
 
-	kdPayload, err := ParseKindleReadingSessionCSV([]byte(csvBody), time.Local, now)
+	kdPayload, err := ParseKindleImportUpload(zipBody, time.Local, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,10 +333,13 @@ func TestParseKindleArchiveZIPAndInsightsCSV(t *testing.T) {
 		}
 	})
 
-	t.Run("standalone reading-insights CSV uses total_reading_milliseconds and personal_document_id", func(t *testing.T) {
-		payload, err := ParseKindleImportUpload([]byte(insightsCSV), shanghai, now)
+	t.Run("standalone reading-insights CSV parser uses total_reading_milliseconds while upload rejects bare CSV", func(t *testing.T) {
+		if _, err := ParseKindleImportUpload([]byte(insightsCSV), shanghai, now); err == nil || !strings.Contains(err.Error(), "Kindle.zip") {
+			t.Fatalf("expected ParseKindleImportUpload to reject bare csv, got %v", err)
+		}
+		payload, err := ParseKindleReadingSessionCSV([]byte(insightsCSV), shanghai, now)
 		if err != nil {
-			t.Fatalf("standalone insights CSV failed: %v", err)
+			t.Fatalf("ParseKindleReadingSessionCSV insights failed: %v", err)
 		}
 		// Must use 900000ms (900s), NOT end_time - start_time (3600s).
 		if payload.TotalSec != 1200 || payload.Books[0].TotalSec != 900 || payload.Books[0].Title != "洞察旧名甲" {
@@ -543,7 +549,10 @@ func TestKindleImportReviewRegressions(t *testing.T) {
 			"Not Available,2026-12-03T10:10:00Z," + docID + ",零时长测试,2026-12-03T10:00:00Z,0",
 			"Not Available,2026-12-03T11:01:00Z," + docID + ",零时长测试,2026-12-03T11:00:00Z,60000",
 		}, "\n")
-		p, err := ParseKindleImportUpload([]byte(insightsZero), shanghai, now)
+		zeroZip := buildTestZIP(t, map[string][]byte{
+			"Kindle.ReadingInsights/Kindle.reading-insights-sessions_with_adjustments.csv": []byte(insightsZero),
+		})
+		p, err := ParseKindleImportUpload(zeroZip, shanghai, now)
 		if err != nil {
 			t.Fatalf("insightsZero failed: %v", err)
 		}
@@ -557,7 +566,10 @@ func TestKindleImportReviewRegressions(t *testing.T) {
 			"Not Available,2026-12-03T10:10:00Z," + docID + ",空时长回退,2026-12-03T10:00:00Z,",
 			"Not Available,2026-12-03T11:01:00Z," + docID + ",空时长回退,2026-12-03T11:00:00Z,60000",
 		}, "\n")
-		pEmpty, err := ParseKindleImportUpload([]byte(insightsEmpty), shanghai, now)
+		emptyZip := buildTestZIP(t, map[string][]byte{
+			"Kindle.ReadingInsights/Kindle.reading-insights-sessions_with_adjustments.csv": []byte(insightsEmpty),
+		})
+		pEmpty, err := ParseKindleImportUpload(emptyZip, shanghai, now)
 		if err != nil {
 			t.Fatalf("insightsEmpty failed: %v", err)
 		}
