@@ -111,6 +111,7 @@ import cn.legadobox.companion.reader.ReaderActivity;
 import cn.legadobox.companion.reader.ReaderModels;
 import cn.legadobox.companion.reader.ReaderSyncManager;
 import cn.legadobox.companion.net.LanDiscoveryEngine;
+import cn.legadobox.companion.net.LanDiscoveryEngine.ScanMode;
 import cn.legadobox.companion.remote.RemoteModels.RemoteDeviceTarget;
 import cn.legadobox.companion.remote.RemotePrefs;
 import cn.legadobox.companion.remote.RemoteTurnActivity;
@@ -174,7 +175,9 @@ public class MainActivity extends Activity {
     private final Set<String> firmwareFallbackTried = Collections.synchronizedSet(new HashSet<String>());
     private final Set<String> batteryFallbackTried = Collections.synchronizedSet(new HashSet<String>());
     private final Map<String, int[]> liveBatteryCache = new HashMap<>();
-    private final Set<String> removedDeviceIds = new HashSet<>();
+    private final Set<String> removedDeviceIds = Collections.synchronizedSet(new HashSet<>());
+    // Explicit connections made during a scan take precedence over its older snapshot.
+    private final Set<String> scanOverrides = new HashSet<>(); // guarded by onlineMap
     private final Map<String, String> sessionShellColors = new HashMap<>();
     private final Map<String, String> pendingWebColorSync = new HashMap<>();
     private boolean autoStopRunningLegado = false;
@@ -187,6 +190,7 @@ public class MainActivity extends Activity {
     private volatile boolean scanning = false;
     private volatile boolean hubDisposed;
     private boolean userInteractedHub = false;
+    private String retryDeviceId;
     private boolean appWentBackground = false;
     private boolean awaitingInternalActivityResult = false;
 
@@ -1056,7 +1060,7 @@ public class MainActivity extends Activity {
         if (scanning) return;
         userInteractedHub = true;
         removedDeviceIds.clear();
-        startDiscovery(false);
+        startDiscovery(true);
     }
 
     private void switchHubLayout() {
@@ -1176,8 +1180,9 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 webErrorOverlay.setVisibility(View.GONE);
+                retryDeviceId = activeDevice == null ? null : activeDevice.deviceId;
+                userInteractedHub = false;
                 showHubView();
-                startDiscovery(true);
             }
         });
         errBtns.addView(retryBtn);
@@ -1468,24 +1473,28 @@ public class MainActivity extends Activity {
         hubStatusText.setText(summary);
     }
 
-    private void startDiscovery(final boolean autoOpen) {
+    private void openRetryTarget(DiscoveredDevice dev) {
+        if (retryDeviceId == null || !retryDeviceId.equals(dev.deviceId) || userInteractedHub
+                || !canOpenFromHub() || connectingFromHub || (portalTransition != null && portalTransition.isAnimating())) return;
+        retryDeviceId = null;
+        connectToDiscovered(dev);
+    }
+
+    private void startDiscovery(final boolean manual) {
         if (scanning || hubDisposed || isFinishing()) return;
         scanning = true;
+        synchronized (onlineMap) { scanOverrides.clear(); }
         batteryFallbackTried.clear();
         scanStartedAtMs = System.currentTimeMillis();
         final long myScanStart = scanStartedAtMs;
-        if (autoOpen) userInteractedHub = false;
         renderHubList();
 
         final List<BoundDevice> saved = store.list();
-        final String lastUsedId = store.getLastUsedDeviceId();
-        final String defaultId = store.getDefaultDeviceId();
-        final String preferredId = !defaultId.isEmpty() ? defaultId : lastUsedId;
-
+        final ScanMode mode = !manual ? ScanMode.AUTOMATIC
+                : retryDeviceId == null ? ScanMode.REFRESH : ScanMode.RECONNECT;
         bgExecutor.submit(new Runnable() {
             @Override
             public void run() {
-                final boolean[] openedEarly = new boolean[]{false};
                 Map<String, DiscoveredDevice> found = LanDiscoveryEngine.discoverAll(
                         MainActivity.this,
                         saved,
@@ -1513,6 +1522,7 @@ public class MainActivity extends Activity {
                                     }
                                 }
                                 synchronized (onlineMap) {
+                                    if (scanOverrides.contains(dev.deviceId)) return;
                                     onlineMap.put(dev.deviceId, dev);
                                 }
                                 if (store.findById(dev.deviceId) != null) {
@@ -1520,66 +1530,15 @@ public class MainActivity extends Activity {
                                 } else {
                                     tryPendingPreseedAuth(dev);
                                 }
-                                runOnUiThread(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        renderHubList();
-                                    }
+                                runOnUiThread(() -> {
+                                    renderHubList();
+                                    openRetryTarget(dev);
                                 });
-                                if (autoOpen && !userInteractedHub && !openedEarly[0]) {
-                                    BoundDevice bound = store.findById(dev.deviceId);
-                                    boolean isTarget = bound != null && (preferredId.isEmpty() || preferredId.equals(dev.deviceId) || saved.size() == 1);
-                                    if (isTarget) {
-                                        AuthCheckResult auth = KindleBoxApi.checkAuth(
-                                                dev, bound.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
-                                        if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
-                                            openedEarly[0] = true;
-                                            final String tokenToUse = bound.clientToken;
-                                            runOnUiThread(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    if (!hubDisposed && !isFinishing() && !userInteractedHub && activeDevice == null) {
-                                                        openDeviceInWebView(dev, tokenToUse);
-                                                    }
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
                             }
-                        }
+                        }, mode
                 );
 
                 if (hubDisposed) return;
-                // If early fast-path didn't trigger, check all found devices after discovery finishes.
-                if (autoOpen && !userInteractedHub && !openedEarly[0]) {
-                    DiscoveredDevice autoCandidate = null;
-                    String autoToken = "";
-                    for (BoundDevice b : saved) {
-                        DiscoveredDevice d = found.get(b.deviceId);
-                        if (d == null) continue;
-                        AuthCheckResult auth = KindleBoxApi.checkAuth(
-                                d, b.clientToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
-                        if (auth.reachable && (!auth.requirePin || auth.authenticated)) {
-                            autoCandidate = d;
-                            autoToken = b.clientToken;
-                            break;
-                        }
-                    }
-                    if (autoCandidate != null) {
-                        final DiscoveredDevice finalDev = autoCandidate;
-                        final String finalTok = autoToken;
-                        runOnUiThread(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (!hubDisposed && !isFinishing() && !userInteractedHub && activeDevice == null) {
-                                    openDeviceInWebView(finalDev, finalTok);
-                                }
-                            }
-                        });
-                    }
-                }
-
                 Map<String, DiscoveredDevice> filtered = new LinkedHashMap<>();
                 for (Map.Entry<String, DiscoveredDevice> entry : found.entrySet()) {
                     if (removedDeviceIds.contains(entry.getKey())) continue;
@@ -1607,14 +1566,31 @@ public class MainActivity extends Activity {
                     liveBatteryCache.keySet().retainAll(filtered.keySet());
                 }
                 synchronized (onlineMap) {
+                    for (String id : scanOverrides) {
+                        DiscoveredDevice current = onlineMap.get(id);
+                        if (current == null) filtered.remove(id);
+                        else filtered.put(id, current);
+                    }
                     onlineMap.clear();
                     onlineMap.putAll(filtered);
                 }
 
                 long elapsed = System.currentTimeMillis() - scanStartedAtMs;
-                long delay = (!autoOpen && elapsed < 650L) ? (650L - elapsed) : 0L;
+                long delay = (elapsed < 650L) ? (650L - elapsed) : 0L;
                 // Use the handler cleared by onDestroy, including the minimum scan delay.
-                uiHandler.postDelayed(MainActivity.this::finishHubDiscovery, delay);
+                uiHandler.postDelayed(() -> {
+                    finishHubDiscovery();
+                    if (retryDeviceId != null && canOpenFromHub()
+                            && (portalTransition == null || !portalTransition.isAnimating())) {
+                        DiscoveredDevice target;
+                        synchronized (onlineMap) { target = onlineMap.get(retryDeviceId); }
+                        if (target != null) openRetryTarget(target);
+                        else if (!userInteractedHub) toastWarn("未找到原设备，请核对 Kindle 当前地址");
+                        retryDeviceId = null;
+                    } else if (manual && filtered.isEmpty() && canOpenFromHub() && !connectingFromHub) {
+                        toastWarn("未找到设备，可手动输入 Kindle 当前地址");
+                    }
+                }, delay);
             }
         });
     }
@@ -1657,6 +1633,10 @@ public class MainActivity extends Activity {
     }
 
     private void renderHubList() {
+        renderHubList(WallpaperLoad.REFRESH);
+    }
+
+    private void renderHubList(WallpaperLoad wallpaperLoad) {
         // Discovery and wallpaper callbacks can outlive this Activity.
         if (hubDisposed || isFinishing()) return;
         activeSilhouetteViews.clear();
@@ -1699,7 +1679,7 @@ public class MainActivity extends Activity {
         if (hubInstallLink != null) hubInstallLink.setVisibility(installLinkVis);
 
         if (!orderedEntries.isEmpty() && shelfLayoutMode) {
-            renderBookshelfGrid(orderedEntries, defaultId, savedCount);
+            renderBookshelfGrid(orderedEntries, defaultId, savedCount, wallpaperLoad);
             if (savedCount > 0) addPairAction();
             return;
         }
@@ -1715,7 +1695,7 @@ public class MainActivity extends Activity {
             slot.setClipToOutline(true);
             slot.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            populateHubCardSlot(slot, entry, isExpanded, WallpaperLoad.REFRESH);
+            populateHubCardSlot(slot, entry, isExpanded, wallpaperLoad);
             hubCardSlots.put(entry.deviceId, slot);
             renderedHubEntries.put(entry.deviceId, entry);
 
@@ -1811,7 +1791,8 @@ public class MainActivity extends Activity {
     private void renderBookshelfGrid(
             final List<HubDeviceEntry> orderedEntries,
             final String defaultId,
-            final int savedCount
+            final int savedCount,
+            WallpaperLoad wallpaperLoad
     ) {
         final int cols = 3;
         final int rippleColor = isDarkTheme ? 0x22FFFFFF : 0x120F172A;
@@ -1869,7 +1850,7 @@ public class MainActivity extends Activity {
                 sil.configure(family, code, model, resolveDeviceShellColorId(entry.deviceId),
                         isDarkTheme, isOnline, !recentBook.isEmpty(), cachedWp);
                 registerSilhouetteView(entry.deviceId, sil);
-                if (dev != null) {
+                if (dev != null && wallpaperLoad != WallpaperLoad.NONE) {
                     fetchWallpaperPreviewAsync(dev, bound);
                 }
                 cell.addView(sil, new LinearLayout.LayoutParams(dp(76), dp(104)));
@@ -2760,12 +2741,62 @@ public class MainActivity extends Activity {
 
     private boolean connectingFromHub;
 
+    private boolean canOpenFromHub() {
+        return !hubDisposed && !isFinishing() && !appWentBackground && activeDevice == null
+                && (shelfHome == null || !shelfHome.isReading());
+    }
+
+    private void rememberConnection(DiscoveredDevice dev) {
+        synchronized (onlineMap) {
+            if (scanning) scanOverrides.add(dev.deviceId);
+            onlineMap.put(dev.deviceId, dev);
+        }
+    }
+
+    private void reportConnectionFailure(DiscoveredDevice dev, AuthCheckResult auth) {
+        if (auth.discardAddress) {
+            synchronized (onlineMap) {
+                DiscoveredDevice current = onlineMap.get(dev.deviceId);
+                if (current == null || current.baseUrl().equals(dev.baseUrl())) {
+                    if (scanning) scanOverrides.add(dev.deviceId);
+                    onlineMap.remove(dev.deviceId);
+                }
+            }
+        }
+        renderHubList(WallpaperLoad.NONE);
+        showToast(auth.failure, "warn", 4000L);
+    }
+
     private void enterHubDevice(DiscoveredDevice online, BoundDevice saved, TextView status) {
         if (connectingFromHub || (portalTransition != null && portalTransition.isAnimating())) return;
         if (online != null) {
             connectToDiscovered(online, status);
         } else if (saved != null) {
-            openDeviceInWebView(savedTarget(saved), "", saved);
+            if (!LanDiscoveryEngine.canProbeSavedAddress(saved)) {
+                openDeviceInWebView(savedTarget(saved), "", saved);
+                return;
+            }
+            // One anonymous check only. Never send a saved token to an unverified old IP.
+            connectingFromHub = true;
+            if (status != null) status.setText("连接中…");
+            else toast("正在连接…");
+            bgExecutor.execute(() -> {
+                DiscoveredDevice confirmed = LanDiscoveryEngine.confirmSavedAddress(saved);
+                runOnUiThread(() -> {
+                    connectingFromHub = false;
+                    if (status != null) status.setText("离线");
+                    if (!canOpenFromHub() || removedDeviceIds.contains(saved.deviceId)) return;
+                    DiscoveredDevice latest;
+                    synchronized (onlineMap) { latest = onlineMap.get(saved.deviceId); }
+                    DiscoveredDevice target = latest != null ? latest : confirmed;
+                    if (target == null) {
+                        openDeviceInWebView(savedTarget(saved), "", saved);
+                    } else {
+                        rememberConnection(target);
+                        connectToDiscovered(target, status, saved);
+                    }
+                });
+            });
         }
     }
 
@@ -2795,7 +2826,12 @@ public class MainActivity extends Activity {
         connectToDiscovered(dev, null);
     }
 
-    private void connectToDiscovered(final DiscoveredDevice dev, final TextView connectionLabel) {
+    private void connectToDiscovered(DiscoveredDevice dev, TextView connectionLabel) {
+        connectToDiscovered(dev, connectionLabel, null);
+    }
+
+    private void connectToDiscovered(final DiscoveredDevice dev, final TextView connectionLabel, BoundDevice offlineFallback) {
+        if (connectingFromHub || !canOpenFromHub()) return;
         if (dev == null || dev.ip == null || dev.ip.trim().isEmpty()) {
             toast("未记录设备地址，请重新扫描或扫码");
             return;
@@ -2804,14 +2840,16 @@ public class MainActivity extends Activity {
         final CharSequence idleLabel = connectionLabel == null ? null : connectionLabel.getText();
         if (connectionLabel != null) {
             connectionLabel.setText("连接中…");
+        } else if (offlineFallback == null) {
+            toast("正在连接…");
         }
         final BoundDevice bound = store.findById(dev.deviceId);
         final String savedToken = bound != null ? bound.clientToken : "";
         bgExecutor.submit(new Runnable() {
             @Override
             public void run() {
-                AuthCheckResult auth = KindleBoxApi.checkAuth(
-                        dev, savedToken, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                AuthCheckResult auth = KindleBoxApi.checkUserConnection(
+                        dev, savedToken, resolvePhoneDeviceName(), store.getOrCreateClientKey(), offlineFallback == null);
                 String effectiveTok = savedToken;
                 if (auth.reachable && auth.requirePin && !auth.authenticated) {
                     String claimedTok = tryPendingPreseedAuth(dev);
@@ -2826,18 +2864,14 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         connectingFromHub = false;
-                        if (hubDisposed || isFinishing()) return;
-                        if (connectionLabel != null && idleLabel != null) {
-                            connectionLabel.setText(idleLabel);
-                        }
+                        if (connectionLabel != null && idleLabel != null) connectionLabel.setText(idleLabel);
+                        if (!canOpenFromHub() || removedDeviceIds.contains(dev.deviceId)) return;
                         if (!finalAuth.reachable) {
-                            synchronized (onlineMap) {
-                                onlineMap.remove(dev.deviceId);
-                            }
-                            renderHubList();
-                            toast("无法连接 " + dev.displayName() + "，设备可能已离线");
+                            reportConnectionFailure(dev, finalAuth);
+                            if (offlineFallback != null) openDeviceInWebView(savedTarget(offlineFallback), "", offlineFallback);
                             return;
                         }
+                        rememberConnection(dev);
                         if (!finalAuth.requirePin || finalAuth.authenticated) {
                             store.upsertDiscovered(dev, true);
                             openDeviceInWebView(dev, finalTok);
@@ -2863,6 +2897,7 @@ public class MainActivity extends Activity {
         prepareWebView(offline);
         activeDevice = dev;
         activeBaseUrl = dev.baseUrl();
+        retryDeviceId = null;
         if (markOnline) {
             store.upsertDiscovered(dev, true);
             configureDeviceCookies(clientToken);
@@ -2991,7 +3026,7 @@ public class MainActivity extends Activity {
                     if (activeDevice == null) {
                         renderHubList();
                         if (!scanning) {
-                            startDiscovery(false);
+                            startDiscovery(retryDeviceId != null);
                         }
                     }
                 }
@@ -2999,7 +3034,7 @@ public class MainActivity extends Activity {
         } else {
             renderHubList();
             if (!scanning) {
-                startDiscovery(false);
+                startDiscovery(retryDeviceId != null);
             }
             if (webContainer != null && webContainer.getVisibility() == View.VISIBLE) {
                 webContainer.setVisibility(View.GONE);
@@ -3368,20 +3403,7 @@ public class MainActivity extends Activity {
         final AtomicBoolean switched = new AtomicBoolean(false);
         bgExecutor.submit(() -> {
             try {
-                // 1. Fast direct probe against the last known IP.
-                if (target.lastIp != null && !target.lastIp.trim().isEmpty()) {
-                    try {
-                        DiscoveredDevice probed = KindleBoxApi.probeInfo(target.lastIp.trim(), target.port > 0 ? target.port : 9527, 1200);
-                        if (probed != null && (targetId.isEmpty() || targetId.equals(probed.deviceId))) {
-                            if (switched.compareAndSet(false, true)) {
-                                switchOfflineToLive(targetId, probed);
-                            }
-                            return;
-                        }
-                    } catch (Throwable ignored) {
-                    }
-                }
-                // 2. Fall back to short LAN discovery if the Kindle IP changed.
+                // The manual scan already checks the last IP in parallel with discovery.
                 Map<String, DiscoveredDevice> map = LanDiscoveryEngine.discoverAll(
                         MainActivity.this,
                         Collections.singletonList(target),
@@ -3390,7 +3412,7 @@ public class MainActivity extends Activity {
                                     && switched.compareAndSet(false, true)) {
                                 switchOfflineToLive(targetId, dev);
                             }
-                        });
+                        }, ScanMode.RECONNECT);
                 if (!switched.get() && !targetId.isEmpty()) {
                     DiscoveredDevice dev = map.get(targetId);
                     if (dev != null && switched.compareAndSet(false, true)) {
@@ -3408,13 +3430,12 @@ public class MainActivity extends Activity {
 
     private void switchOfflineToLive(final String targetId, final DiscoveredDevice found) {
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || !(webView instanceof OfflineBoxView)
+            if (isFinishing() || isDestroyed() || appWentBackground || activeDevice == null
+                    || !(webView instanceof OfflineBoxView) || !targetId.equals(found.deviceId)
                     || offlineBoundDevice == null || !targetId.equals(offlineBoundDevice.deviceId)) {
                 return;
             }
-            synchronized (onlineMap) {
-                onlineMap.put(found.deviceId, found);
-            }
+            rememberConnection(found);
             if (store != null) {
                 store.upsertDiscovered(found, true);
             }
@@ -7020,7 +7041,7 @@ public class MainActivity extends Activity {
     private void handleScannedQr(String rawQr) {
         final QrPayload qr = QrPayload.parseQrUrl(rawQr);
         if (qr == null) {
-            toast("无法识别的二维码：" + rawQr);
+            toast("无法识别的二维码");
             return;
         }
         toast("正在连接 " + qr.host + "…");
@@ -7029,21 +7050,19 @@ public class MainActivity extends Activity {
             public void run() {
                 DiscoveredDevice probed;
                 try {
-                    probed = KindleBoxApi.probeInfo(qr.host, qr.port, 2500);
+                    probed = KindleBoxApi.probeUserAddress(qr.host, qr.port);
                 } catch (final Exception e) {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            toast("连接失败，请确认与 Kindle 在同一 Wi-Fi/热点");
+                            showToast(KindleBoxApi.infoFailureMessage(e), "warn", 4000L);
                         }
                     });
                     return;
                 }
                 final DiscoveredDevice dev = probed;
                 removedDeviceIds.remove(dev.deviceId);
-                synchronized (onlineMap) {
-                    onlineMap.put(dev.deviceId, dev);
-                }
+                rememberConnection(dev);
 
                 if (!qr.pairCode.isEmpty()) {
                     final BindResult res = KindleBoxApi.pairWithCode(
@@ -7075,11 +7094,16 @@ public class MainActivity extends Activity {
 
                 BoundDevice existing = store.findById(dev.deviceId);
                 final String existingTok = existing != null ? existing.clientToken : "";
-                final AuthCheckResult auth = KindleBoxApi.checkAuth(
-                        dev.ip, dev.port, existingTok, resolvePhoneDeviceName(), store.getOrCreateClientKey());
+                final AuthCheckResult auth = KindleBoxApi.checkUserConnection(
+                        dev, existingTok, resolvePhoneDeviceName(), store.getOrCreateClientKey(), true);
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
+                        if (hubDisposed || isFinishing()) return;
+                        if (!auth.reachable) {
+                            reportConnectionFailure(dev, auth);
+                            return;
+                        }
                         if (!auth.requirePin || auth.authenticated) {
                             store.upsertDiscovered(dev, true);
                             toastOk("已添加设备「" + dev.displayName() + "」");
@@ -7414,30 +7438,25 @@ public class MainActivity extends Activity {
                         dismissModernModalSheet(new Runnable() {
                             @Override
                             public void run() {
-                                bgExecutor.submit(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        try {
-                                            final DiscoveredDevice dev = KindleBoxApi.probeInfo(parsed.host, parsed.port, 2500);
+                                if (connectingFromHub) return;
+                                connectingFromHub = true;
+                                toast("正在获取设备信息…");
+                                bgExecutor.execute(() -> {
+                                    try {
+                                        DiscoveredDevice dev = KindleBoxApi.probeUserAddress(parsed.host, parsed.port);
+                                        runOnUiThread(() -> {
+                                            connectingFromHub = false;
+                                            if (!canOpenFromHub()) return;
                                             removedDeviceIds.remove(dev.deviceId);
-                                            synchronized (onlineMap) {
-                                                onlineMap.put(dev.deviceId, dev);
-                                            }
-                                            runOnUiThread(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    renderHubList();
-                                                    connectToDiscovered(dev);
-                                                }
-                                            });
-                                        } catch (Exception e) {
-                                            runOnUiThread(new Runnable() {
-                                                @Override
-                                                public void run() {
-                                                    toast("无法连接 " + parsed.host + ":" + parsed.port);
-                                                }
-                                            });
-                                        }
+                                            rememberConnection(dev);
+                                            renderHubList(WallpaperLoad.NONE);
+                                            connectToDiscovered(dev);
+                                        });
+                                    } catch (Exception e) {
+                                        runOnUiThread(() -> {
+                                            connectingFromHub = false;
+                                            if (canOpenFromHub()) showToast(KindleBoxApi.infoFailureMessage(e), "warn", 4000L);
+                                        });
                                     }
                                 });
                             }

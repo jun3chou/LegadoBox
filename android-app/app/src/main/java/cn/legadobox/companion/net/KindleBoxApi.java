@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -18,6 +20,30 @@ public final class KindleBoxApi {
 
     public static final String USER_AGENT_TAG = "LegadoBoxCompanion/1.0";
 
+    private static final int USER_CONNECT_MS = 2500;
+    private static final int USER_READ_MS = 6000;
+
+    // Only display fixed diagnostics. Exceptions and response bodies may contain private data.
+    private static String networkReason(Exception e) {
+        if (e instanceof SocketTimeoutException) return "响应超时";
+        if (e instanceof SecurityException) return "请检查应用联网权限";
+        if (e instanceof UnknownHostException) return "地址无法解析";
+        if (e instanceof IOException) return "网络连接失败，请检查地址和联网权限";
+        return "响应格式异常";
+    }
+
+    private static String httpReason(int status) {
+        return status == 404 ? "接口不存在，请检查 Kindle 版是否需要升级" : "服务返回 HTTP " + status;
+    }
+
+    private static final class InfoFailure extends IOException {
+        InfoFailure(String reason) { super(reason); }
+    }
+
+    public static String infoFailureMessage(Exception e) {
+        return "获取设备信息失败 · " + (e instanceof InfoFailure ? e.getMessage() : networkReason(e));
+    }
+
     public static final class AuthCheckResult {
         public final boolean reachable;
         public final boolean requirePin;
@@ -26,7 +52,17 @@ public final class KindleBoxApi {
         public final String deviceId;
         public final String deviceName;
 
+        public final String failure;
+        public final boolean discardAddress;
+
         public AuthCheckResult(boolean reachable, boolean requirePin, boolean authenticated, boolean trusted, String deviceId, String deviceName) {
+            this(reachable, requirePin, authenticated, trusted, deviceId, deviceName, "", false);
+        }
+
+        private AuthCheckResult(boolean reachable, boolean requirePin, boolean authenticated, boolean trusted,
+                                String deviceId, String deviceName, String failure, boolean discardAddress) {
+            this.failure = failure;
+            this.discardAddress = discardAddress;
             this.reachable = reachable;
             this.requirePin = requirePin;
             this.authenticated = authenticated;
@@ -543,28 +579,37 @@ public final class KindleBoxApi {
         void onProgress(long sentBytes, long totalBytes);
     }
 
+    public static DiscoveredDevice probeUserAddress(String ip, int port) throws IOException {
+        return probeInfo(ip, port, USER_CONNECT_MS, USER_READ_MS);
+    }
+
     public static DiscoveredDevice probeInfo(String ip, int port, int timeoutMs) throws IOException {
+        return probeInfo(ip, port, timeoutMs, timeoutMs);
+    }
+
+    static DiscoveredDevice probeInfo(String ip, int port, int connectMs, int readMs) throws IOException {
         if (ip == null || ip.trim().isEmpty()) {
             throw new IOException("缺少 IP");
         }
         int p = port > 0 ? port : 9527;
-        HttpURLConnection conn = openConn("http://" + ip.trim() + ":" + p + "/api/sync/info", "GET", timeoutMs, timeoutMs, null);
+        HttpURLConnection conn = openConn("http://" + ip.trim() + ":" + p + "/api/sync/info", "GET", connectMs, readMs, null);
         try {
+            conn.setInstanceFollowRedirects(false);
             int code = conn.getResponseCode();
-            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
-            if (code != 200) {
-                throw new IOException("HTTP " + code);
-            }
-            JSONObject obj = new JSONObject(body);
-            String devId = obj.optString("deviceId", "");
+            if (code != 200) throw new InfoFailure(httpReason(code));
+            JSONObject obj = new JSONObject(readStream(conn.getInputStream()));
+            String devId = obj.isNull("deviceId") ? "" : obj.optString("deviceId", "").trim();
             if (devId.isEmpty()) {
-                throw new IOException("非 LegadoBox 节点");
+                throw new InfoFailure("缺少设备标识，请核对地址或升级 Kindle 版");
             }
-            return parsePeerJson(obj, ip.trim(), p);
+            DiscoveredDevice dev = parsePeerJson(obj, ip.trim(), p);
+            dev.deviceId = devId;
+            dev.port = p; // Keep the endpoint that actually answered, including custom ports.
+            return dev;
         } catch (IOException e) {
             throw e;
         } catch (Exception e) {
-            throw new IOException(e.getMessage(), e);
+            throw new InfoFailure("响应格式异常，请检查设备地址");
         } finally {
             conn.disconnect();
         }
@@ -607,6 +652,7 @@ public final class KindleBoxApi {
         HttpURLConnection conn = null;
         try {
             conn = openConn("http://" + ip.trim() + ":" + p + "/api/health", "GET", timeoutMs, timeoutMs, null);
+            conn.setInstanceFollowRedirects(false);
             int code = conn.getResponseCode();
             if (code != 200) return null;
             String body = readStream(conn.getInputStream());
@@ -737,18 +783,31 @@ public final class KindleBoxApi {
     }
 
     public static AuthCheckResult checkAuth(DiscoveredDevice target, String token, String clientName, String clientKey) {
-        AuthCheckResult auth = checkAuth(target.ip, target.port, token, clientName, clientKey);
-        if (auth.reachable && (auth.deviceId.isEmpty() || !auth.deviceId.equals(target.deviceId))) {
-            return new AuthCheckResult(false, true, false, false, "", "");
-        }
-        return auth;
+        if (target.deviceId == null || target.deviceId.isEmpty()) return authFailure("缺少设备标识，请重新搜索", true);
+        return requestAuth(target.ip, target.port, token, clientName, clientKey, target.deviceId, false, false);
+    }
+
+    public static AuthCheckResult checkUserConnection(DiscoveredDevice target, String token, String clientName, String clientKey, boolean allowHealthCheck) {
+        if (target.deviceId == null || target.deviceId.isEmpty()) return authFailure("缺少设备标识，请重新搜索", true);
+        return requestAuth(target.ip, target.port, token, clientName, clientKey, target.deviceId, true, allowHealthCheck);
+    }
+
+    private static AuthCheckResult authFailure(String reason, boolean discardAddress) {
+        return new AuthCheckResult(false, true, false, false, "", "", "设备验证失败 · " + reason, discardAddress);
     }
 
     public static AuthCheckResult checkAuth(String ip, int port, String clientToken, String clientName, String clientKey) {
+        return requestAuth(ip, port, clientToken, clientName, clientKey, null, false, false);
+    }
+
+    private static AuthCheckResult requestAuth(String ip, int port, String clientToken, String clientName,
+                                               String clientKey, String expected, boolean interactive, boolean allowHealthCheck) {
         int p = port > 0 ? port : 9527;
         HttpURLConnection conn = null;
         try {
-            conn = openConn("http://" + ip + ":" + p + "/api/auth/status", "GET", 1500, 2000, clientToken);
+            conn = openConn("http://" + ip + ":" + p + "/api/auth/status", "GET",
+                    interactive ? USER_CONNECT_MS : 1500, interactive ? USER_READ_MS : 2000, clientToken);
+            conn.setInstanceFollowRedirects(false);
             if (clientName != null && !clientName.trim().isEmpty()) {
                 String encoded = URLEncoder.encode(clientName.trim(), "UTF-8").replace("+", "%20");
                 conn.setRequestProperty("X-LegadoBox-Client-Name", encoded);
@@ -757,21 +816,33 @@ public final class KindleBoxApi {
                 conn.setRequestProperty("X-LegadoBox-Client-Key", clientKey.trim());
             }
             int code = conn.getResponseCode();
-            String body = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
-            if (code != 200) {
-                return new AuthCheckResult(false, true, false, false, "", "");
+            if (code != 200) return authFailure(httpReason(code), false);
+            JSONObject obj = new JSONObject(readStream(conn.getInputStream()));
+            if (!obj.optBoolean("ok", true)) return authFailure("服务拒绝验证", false);
+            String id = obj.isNull("deviceId") ? "" : obj.optString("deviceId", "").trim();
+            if (expected != null) {
+                if (id.isEmpty()) return authFailure("缺少设备标识，请升级 Kindle 版", false);
+                if (!id.equals(expected)) return authFailure("地址已变更，请下拉刷新", true);
             }
-            JSONObject obj = new JSONObject(body);
             return new AuthCheckResult(
                     true,
                     obj.optBoolean("requirePin", true),
                     obj.optBoolean("authenticated", false),
                     obj.optBoolean("trusted", false),
-                    obj.optString("deviceId", ""),
+                    id,
                     obj.optString("deviceName", "")
             );
         } catch (Exception e) {
-            return new AuthCheckResult(false, true, false, false, "", "");
+            // A health reply can confirm presence, never authentication. No fallback for
+            // a different ID, a PIN challenge, an HTTP error or a malformed response.
+            if (allowHealthCheck && e instanceof IOException && !Thread.currentThread().isInterrupted()) {
+                HealthInfo h = probeHealth(ip, p, 1000);
+                if (h == null) return authFailure(networkReason(e), true);
+                if (h.deviceId.isEmpty()) return authFailure("无法核对设备，请检查 Kindle 版是否需要升级", false);
+                if (!h.deviceId.equals(expected)) return authFailure("地址已变更，请下拉刷新", true);
+                return authFailure("设备在线，" + networkReason(e) + "，请重试", false);
+            }
+            return authFailure(networkReason(e), false);
         } finally {
             if (conn != null) conn.disconnect();
         }

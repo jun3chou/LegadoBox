@@ -33,6 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 public final class LanDiscoveryEngine {
@@ -44,6 +45,8 @@ public final class LanDiscoveryEngine {
 
     private LanDiscoveryEngine() {}
 
+    public enum ScanMode { AUTOMATIC, REFRESH, RECONNECT }
+
     public interface DeviceFoundCallback {
         void onDeviceFound(DiscoveredDevice device);
     }
@@ -53,29 +56,34 @@ public final class LanDiscoveryEngine {
             List<BoundDevice> savedDevices,
             DeviceFoundCallback earlyCallback
     ) {
-        final Map<String, DiscoveredDevice> found = new ConcurrentHashMap<>();
-        final DeviceFoundCallback publish = new DeviceFoundCallback() {
-            @Override
-            public void onDeviceFound(DiscoveredDevice device) {
-                if (device == null || device.deviceId == null || device.deviceId.isEmpty()) return;
-                DiscoveredDevice prev = found.putIfAbsent(device.deviceId, device);
-                if (prev == null) {
-                    if (earlyCallback != null) {
-                        earlyCallback.onDeviceFound(device);
-                    }
-                } else if (device.healthFallback && !prev.healthFallback) {
-                    // Never downgrade a full discovery snapshot to a lightweight /api/health fallback.
-                    return;
-                } else {
-                    found.put(device.deviceId, device);
-                    if (prev.healthFallback && !device.healthFallback && earlyCallback != null) {
-                        earlyCallback.onDeviceFound(device);
-                    }
-                }
+        return discoverAll(context, savedDevices, earlyCallback, ScanMode.AUTOMATIC);
+    }
+
+    public static Map<String, DiscoveredDevice> discoverAll(
+            Context context, List<BoundDevice> savedDevices, DeviceFoundCallback earlyCallback, ScanMode mode
+    ) {
+        final boolean manual = mode != ScanMode.AUTOMATIC;
+        // mDNS callbacks can overlap direct requests and TCP discovery. Claim each endpoint once.
+        final Set<String> queried = ConcurrentHashMap.newKeySet();
+        if (manual && savedDevices != null) {
+            for (BoundDevice b : savedDevices) {
+                if (b.lastIp != null && !b.lastIp.isEmpty()) queried.add(b.baseUrl());
             }
+        }
+        final Map<String, DiscoveredDevice> found = new ConcurrentHashMap<>();
+        final AtomicBoolean closed = new AtomicBoolean();
+        final DeviceFoundCallback publish = device -> {
+            if (device == null || device.deviceId == null || device.deviceId.isEmpty()) return;
+            // NSD resolution and blocked sockets can finish after the scan has returned.
+            synchronized (found) {
+                if (closed.get()) return;
+                DiscoveredDevice prev = found.get(device.deviceId);
+                if (prev != null && (!prev.healthFallback || device.healthFallback)) return;
+                found.put(device.deviceId, device);
+            }
+            if (earlyCallback != null) earlyCallback.onDeviceFound(device);
         };
 
-        final CountDownLatch tier1Done = new CountDownLatch(1);
         final CountDownLatch fastTiersDone = new CountDownLatch(3);
 
         // Tier 1: Probe previously known IPs directly (sub-100ms when IP hasn't changed).
@@ -83,9 +91,8 @@ public final class LanDiscoveryEngine {
             @Override
             public void run() {
                 try {
-                    probeSavedIps(savedDevices, publish);
+                    probeSavedIps(savedDevices, publish, manual);
                 } finally {
-                    tier1Done.countDown();
                     fastTiersDone.countDown();
                 }
             }
@@ -108,7 +115,7 @@ public final class LanDiscoveryEngine {
             @Override
             public void run() {
                 try {
-                    discoverNsd(context, 1400, publish);
+                    discoverNsd(context, 1400, publish, manual, queried, closed);
                 } finally {
                     fastTiersDone.countDown();
                 }
@@ -120,7 +127,7 @@ public final class LanDiscoveryEngine {
         t3.start();
 
         try {
-            fastTiersDone.await(2200, TimeUnit.MILLISECONDS);
+            fastTiersDone.await(manual ? 3800 : 2200, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
         }
 
@@ -134,29 +141,66 @@ public final class LanDiscoveryEngine {
                 }
             }
         }
-        if (found.isEmpty() || missingSaved) {
-            discoverSubnetTcp(DEFAULT_HTTP_PORT, publish);
+        if (mode == ScanMode.REFRESH || found.isEmpty() || missingSaved) {
+            if (manual) {
+                for (DiscoveredDevice d : found.values()) queried.add(d.baseUrl());
+            }
+            discoverSubnetTcp(DEFAULT_HTTP_PORT, publish, manual, queried);
         }
 
-        return new LinkedHashMap<>(found);
+        synchronized (found) {
+            closed.set(true);
+            return new LinkedHashMap<>(found);
+        }
     }
 
-    private static void probeSavedIps(List<BoundDevice> saved, DeviceFoundCallback cb) {
+    public static boolean canProbeSavedAddress(BoundDevice saved) {
+        if (saved == null || saved.deviceId == null || saved.deviceId.trim().isEmpty()
+                || saved.port > 65535 || saved.lastIp == null) return false;
+        String[] parts = saved.lastIp.split("\\.", -1);
+        if (parts.length != 4) return false;
+        byte[] ip = new byte[4];
+        for (int i = 0; i < ip.length; i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) return false;
+            int n = Integer.parseInt(parts[i]);
+            if (n > 255) return false;
+            ip[i] = (byte) n;
+        }
+        return isPrivateIPv4Bytes(ip);
+    }
+
+    public static DiscoveredDevice confirmSavedAddress(BoundDevice saved) {
+        if (!canProbeSavedAddress(saved)) return null;
+        KindleBoxApi.HealthInfo health = KindleBoxApi.probeHealth(saved.lastIp, saved.port, 900);
+        return KindleBoxApi.buildFallbackDiscoveredFromBound(saved, saved.lastIp, saved.port, health);
+    }
+
+    static void probeSavedIps(List<BoundDevice> saved, DeviceFoundCallback cb, boolean manual) {
         if (saved == null || saved.isEmpty()) return;
         ExecutorService pool = Executors.newFixedThreadPool(Math.min(6, saved.size()));
+        Set<String> addresses = new LinkedHashSet<>();
         for (final BoundDevice b : saved) {
             if (b.lastIp == null || b.lastIp.trim().isEmpty()) continue;
+            if (manual && !addresses.add(b.baseUrl())) continue;
             pool.submit(new Runnable() {
                 @Override
                 public void run() {
                     int port = b.port > 0 ? b.port : DEFAULT_HTTP_PORT;
                     try {
-                        DiscoveredDevice d = KindleBoxApi.probeInfo(b.lastIp, port, 1800);
+                        DiscoveredDevice d = manual ? KindleBoxApi.probeInfo(b.lastIp, port, 1200, 3000)
+                                : KindleBoxApi.probeInfo(b.lastIp, port, 1800);
                         cb.onDeviceFound(d);
                     } catch (Exception ignored) {
+                        if (Thread.currentThread().isInterrupted()) return;
                         KindleBoxApi.HealthInfo h = KindleBoxApi.probeHealth(b.lastIp, port, 1000);
                         if (h != null) {
-                            DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(b, b.lastIp, port, h);
+                            BoundDevice owner = b;
+                            if (manual && !h.deviceId.equals(b.deviceId)) {
+                                for (BoundDevice other : saved) {
+                                    if (h.deviceId.equals(other.deviceId)) { owner = other; break; }
+                                }
+                            }
+                            DiscoveredDevice fb = KindleBoxApi.buildFallbackDiscoveredFromBound(owner, b.lastIp, port, h);
                             if (fb != null) {
                                 cb.onDeviceFound(fb);
                             }
@@ -167,7 +211,7 @@ public final class LanDiscoveryEngine {
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(2600, TimeUnit.MILLISECONDS);
+            if (!pool.awaitTermination(manual ? 5700 : 2600, TimeUnit.MILLISECONDS)) pool.shutdownNow();
         } catch (InterruptedException ignored) {
             pool.shutdownNow();
         }
@@ -288,7 +332,8 @@ public final class LanDiscoveryEngine {
         }
     }
 
-    private static void discoverNsd(Context context, int timeoutMs, final DeviceFoundCallback cb) {
+    private static void discoverNsd(Context context, int timeoutMs, DeviceFoundCallback cb, boolean manual,
+                                    Set<String> queried, AtomicBoolean closed) {
         final NsdManager nsd;
         try {
             nsd = (NsdManager) context.getApplicationContext().getSystemService(Context.NSD_SERVICE);
@@ -328,14 +373,15 @@ public final class LanDiscoveryEngine {
                         public void onServiceResolved(NsdServiceInfo si) {
                             InetAddress host = si.getHost();
                             int port = si.getPort() > 0 ? si.getPort() : DEFAULT_HTTP_PORT;
-                            if (host == null) return;
+                            if (!(host instanceof Inet4Address)) return;
                             final String ip = host.getHostAddress();
-                            if (ip == null || ip.isEmpty()) return;
+                            if (ip == null || ip.isEmpty() || closed.get()) return;
+                            if (manual && !queried.add("http://" + ip + ":" + port)) return;
                             new Thread(new Runnable() {
                                 @Override
                                 public void run() {
                                     try {
-                                        DiscoveredDevice d = KindleBoxApi.probeInfo(ip, port, 800);
+                                        DiscoveredDevice d = probeCandidate(ip, port, manual);
                                         cb.onDeviceFound(d);
                                     } catch (Exception ignored) {
                                     }
@@ -363,8 +409,8 @@ public final class LanDiscoveryEngine {
         }
     }
 
-    private static void discoverSubnetTcp(final int port, final DeviceFoundCallback cb) {
-        List<String> targets = collectLocalSubnetTargets(512);
+    private static void discoverSubnetTcp(int port, DeviceFoundCallback cb, boolean manual, Set<String> queried) {
+        List<String> targets = collectLocalSubnetTargets(512, manual);
         if (targets.isEmpty()) return;
 
         int workers = Math.min(48, targets.size());
@@ -373,13 +419,16 @@ public final class LanDiscoveryEngine {
             pool.submit(new Runnable() {
                 @Override
                 public void run() {
+                    String endpoint = "http://" + ip + ":" + port;
+                    if (manual && queried.contains(endpoint)) return;
                     try (Socket s = new Socket()) {
-                        s.connect(new InetSocketAddress(ip, port), 220);
+                        s.connect(new InetSocketAddress(ip, port), manual ? 400 : 220);
                     } catch (Exception e) {
                         return;
                     }
+                    if (Thread.currentThread().isInterrupted() || (manual && !queried.add(endpoint))) return;
                     try {
-                        DiscoveredDevice d = KindleBoxApi.probeInfo(ip, port, 800);
+                        DiscoveredDevice d = probeCandidate(ip, port, manual);
                         cb.onDeviceFound(d);
                     } catch (Exception ignored) {
                     }
@@ -388,12 +437,16 @@ public final class LanDiscoveryEngine {
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(2200, TimeUnit.MILLISECONDS);
+            pool.awaitTermination(manual ? 6500 : 2200, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
             pool.shutdownNow();
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    static DiscoveredDevice probeCandidate(String ip, int port, boolean manual) throws java.io.IOException {
+        return manual ? KindleBoxApi.probeInfo(ip, port, 1200, 2500) : KindleBoxApi.probeInfo(ip, port, 800);
     }
 
     public static DiscoveredDevice parseUdpReply(String rawJson, String senderIp, String expectedNonce) {
@@ -448,7 +501,7 @@ public final class LanDiscoveryEngine {
         return new ArrayList<>(addrs);
     }
 
-    private static List<String> collectLocalSubnetTargets(int maxTargets) {
+    private static List<String> collectLocalSubnetTargets(int maxTargets, boolean manual) {
         Set<String> localIps = new LinkedHashSet<>();
         List<InterfaceNet> hotspotNets = new ArrayList<>();
         List<InterfaceNet> wifiNets = new ArrayList<>();
@@ -495,6 +548,11 @@ public final class LanDiscoveryEngine {
         ordered.addAll(wifiNets);
         ordered.addAll(otherNets);
 
+        if (manual) {
+            addManualHosts(ordered, localIps, targets, maxTargets);
+            return new ArrayList<>(targets);
+        }
+
         int expandedSubnets = 0;
         for (InterfaceNet net : ordered) {
             if (expandedSubnets >= 2) break;
@@ -512,8 +570,51 @@ public final class LanDiscoveryEngine {
         return new ArrayList<>(targets);
     }
 
+    // Give hotspot and Wi-Fi interfaces a turn before extending into adjacent addresses.
+    // Never expand an entire /16 or /8. Keep the same global cap as ordinary discovery.
+    static void addManualHosts(List<InterfaceNet> nets, Set<String> local, Set<String> targets, int limit) {
+        List<List<String>> primary = new ArrayList<>(), adjacent = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (InterfaceNet net : nets) {
+            byte[] raw = net.ipv4;
+            if (!isPrivateIPv4Bytes(raw) || net.prefixLen > 30) continue;
+            String base = (raw[0] & 255) + "." + (raw[1] & 255) + ".";
+            int third = raw[2] & 255;
+            List<String> hosts = expandSlash24(raw, net.prefixLen, local);
+            if (hosts.isEmpty() || !seen.add(hosts.get(0))) continue;
+            primary.add(hosts);
+            if (net.prefixLen > 0 && net.prefixLen < 24) {
+                List<String> extra = new ArrayList<>();
+                // .0 and .255 can be hosts inside a larger network.
+                int mask = (1 << Math.min(8, 24 - net.prefixLen)) - 1;
+                for (int c : new int[]{third, third ^ 1}) {
+                    int start = (c & mask) == 0 ? 1 : 0;
+                    int end = (c & mask) == mask ? 254 : 255;
+                    for (int i = start; i <= end; i++) {
+                        if (c == third && i > 0 && i < 255) continue;
+                        String ip = base + c + "." + i;
+                        if (!local.contains(ip)) extra.add(ip);
+                    }
+                }
+                adjacent.add(extra);
+            }
+        }
+        for (List<List<String>> group : java.util.Arrays.asList(primary, adjacent)) {
+            for (int i = 0; targets.size() < limit; i++) {
+                boolean any = false;
+                for (List<String> hosts : group) {
+                    if (i >= hosts.size()) continue;
+                    any = true;
+                    targets.add(hosts.get(i));
+                    if (targets.size() >= limit) return;
+                }
+                if (!any) break;
+            }
+        }
+    }
+
     public static List<String> collectLanHosts(int maxTargets) {
-        return collectLocalSubnetTargets(maxTargets > 0 ? maxTargets : 254);
+        return collectLocalSubnetTargets(maxTargets > 0 ? maxTargets : 254, false);
     }
 
     public static String pickLocalLanIp() {
@@ -610,7 +711,7 @@ public final class LanDiscoveryEngine {
         return b0 == 10 || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168);
     }
 
-    private static final class InterfaceNet {
+    static final class InterfaceNet {
         final byte[] ipv4;
         final int prefixLen;
 
