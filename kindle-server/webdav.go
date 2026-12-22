@@ -152,6 +152,9 @@ func isTempWebDavFile(name string) bool {
 }
 
 func (a *App) computeStrongETagLocked(relPath, absPath string, info os.FileInfo) (string, string, error) {
+	return a.strongETagContext(context.Background(), relPath, absPath, info)
+}
+func (a *App) strongETagContext(ctx context.Context, relPath, absPath string, info os.FileInfo) (string, string, error) {
 	modNano := info.ModTime().UnixNano()
 	sz := info.Size()
 	if a.webdavETagCache != nil {
@@ -159,7 +162,7 @@ func (a *App) computeStrongETagLocked(relPath, absPath string, info os.FileInfo)
 			return cached.etag, strings.Trim(cached.etag, `"`), nil
 		}
 	}
-	sumHex, err := sha256FileHex(absPath)
+	sumHex, err := lanDigest(ctx, absPath)
 	if err != nil {
 		return "", "", err
 	}

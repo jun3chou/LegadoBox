@@ -1191,6 +1191,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                     <button class="btn btn-soft btn-xs" id="syncScanBtn" type="button" onclick="loadSyncPeers(true)">扫描</button>
                     <button class="btn btn-xs" id="syncAllPeersBtn" type="button" onclick="runSyncAllPeers()">全部同步</button>
                   </div>
+                  <div id="lanRunProgress" hidden>
+                    <div class="sync-row">
+                      <span class="sync-label" id="lanRunStatus" role="status"></span>
+                      <button class="btn btn-soft btn-xs" id="lanRunCancel" type="button" onclick="cancelSyncRun()">取消</button>
+                    </div>
+                    <progress id="lanRunMeter" aria-label="同步进度" style="display:block;width:100%;height:6px;accent-color:#139d91"></progress>
+                  </div>
                   <div class="sync-peer-list" id="syncPeersList">
                     <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
                   </div>

@@ -9025,13 +9025,17 @@ function renderMenuPeers() {
   }
 }
 
+let lanRunController = null;
+let lanTransferStart = 0;
+
 function renderSyncPeers() {
   const list = document.getElementById('syncPeersList');
   if (!list) return;
   const peers = S.syncPeers || [];
   const allBtn = document.getElementById('syncAllPeersBtn');
   const syncableCount = peers.filter(p => p.online && !p.needsPin).length;
-  if (allBtn) allBtn.disabled = syncableCount === 0;
+  if (allBtn) allBtn.disabled = !!lanRunController || syncableCount === 0;
+  list.inert = !!lanRunController;
 
   if (peers.length === 0) {
     list.innerHTML = '<div class="empty" style="padding:12px 10px">暂无其他 Kindle，请确认对方已开启 LegadoBox 且在同一 Wi-Fi 下</div>';
@@ -9260,25 +9264,83 @@ async function runSyncAllPeers() {
   await executeSyncRun([], 'auto');
 }
 
+function cancelSyncRun() {
+  lanRunController?.abort();
+}
+
+function showSyncProgress(event) {
+  const status = document.getElementById('lanRunStatus');
+  const meter = document.getElementById('lanRunMeter');
+  const prefix = event.peers > 1 ? '设备 ' + event.peer + '/' + event.peers + ' · ' : '';
+  let text = prefix + event.phase;
+  if (event.files) {
+    text += ' ' + event.done + '/' + event.files;
+    if (event.total) text += ' · ' + fmtBytes(event.bytes) + ' / ' + fmtBytes(event.total);
+    if (event.phase === '传输') {
+      if (!lanTransferStart) lanTransferStart = performance.now();
+      const elapsed = (performance.now() - lanTransferStart) / 1000;
+      if (elapsed >= 1 && event.bytes) text += ' · ' + fmtBytes(event.bytes / elapsed) + '/s';
+    }
+    meter.max = event.total || event.files;
+    meter.value = event.total ? event.bytes : event.done;
+  } else {
+    lanTransferStart = 0;
+    meter.removeAttribute('value');
+  }
+  status.textContent = text;
+  document.getElementById('lanRunCancel').disabled = event.phase === '提交';
+}
+
+async function readSyncResult(response) {
+  if (!response.headers.get('Content-Type')?.includes('application/x-ndjson')) return response.json();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      pending += decoder.decode(value, { stream: !done });
+      const lines = pending.split('\n');
+      pending = done ? '' : lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (typeof event.ok === 'boolean') return event;
+        showSyncProgress(event);
+      }
+      if (done) throw new Error('同步连接中断，请重试');
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function executeSyncRun(deviceIds, direction, peerIdx) {
+  if (lanRunController) return;
+  const run = lanRunController = new AbortController();
+  const panel = document.getElementById('lanRunProgress');
+  panel.hidden = false;
+  showSyncProgress({ phase: '连接设备…' });
+  renderSyncPeers();
   const btn = document.getElementById('syncAllPeersBtn');
   if (btn) { btn.disabled = true; btn.textContent = '同步中…'; }
   try {
     const r = await fetch('/api/sync/run', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+      signal: run.signal,
       body: JSON.stringify({ deviceIds, direction })
     });
-    if (r.status === 401) {
+    const d = await readSyncResult(r);
+    panel.hidden = true;
+    if (r.status === 401 || d.status === 401) {
       if (typeof peerIdx === 'number' && S.syncPeers?.[peerIdx]) {
         openPairPeerModal(peerIdx);
         toast('请重新输入对方 4 位验证码', 'warn');
         return;
       }
-      const d = await r.json().catch(() => ({}));
       throw new Error(d.error || '需要输入对方 4 位验证码');
     }
-    const d = await r.json();
     if (!r.ok || !d.ok) {
       const failures = (d.outcomes || []).filter(o => !o.ok);
       if (!failures.length) throw new Error(d.error || '同步失败');
@@ -9301,8 +9363,11 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
     if (typeof invalidateFilesCache === 'function') invalidateFilesCache();
     await Promise.all([refreshStatus(), loadReadingStats(true), loadSyncPanel()]);
   } catch (e) {
-    toast(e.message, 'err');
+    if (run.signal.aborted) toast('已取消同步，已提交的内容保留', 'warn');
+    else toast(e.message, 'err');
   } finally {
+    lanRunController = null;
+    panel.hidden = true;
     if (btn) { btn.textContent = '全部同步'; }
     renderSyncPeers();
   }

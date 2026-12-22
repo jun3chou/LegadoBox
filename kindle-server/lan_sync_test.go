@@ -129,7 +129,7 @@ func TestLANBatchRollback(t *testing.T) {
 	if e := syncTestLAN(a, peer); e == nil {
 		t.Fatal("failed transfer reported success")
 	}
-	if list, e := b.listWebDavManifest(); e != nil || len(list) != 0 || n != 3 {
+	if list, e := b.listWebDavManifest(); e != nil || len(list) != 0 || n != 2 {
 		t.Fatalf("partial batch exposed, %v %v %d", e, list, n)
 	}
 	if e := syncTestLAN(a, peer); e != nil {
@@ -267,7 +267,7 @@ func TestLANResumeAndSpace(t *testing.T) {
 	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(data)))
 	seedLAN(t, a, "large", data, 100)
 	part := b.partFile("large", sum)
-	if e := b.receivePart(part, sum, 0, int64(len(data)), strings.NewReader(data[:100000])); e == nil {
+	if e := b.receivePart(context.Background(), part, sum, 0, int64(len(data)), strings.NewReader(data[:100000])); e == nil {
 		t.Fatal("partial transfer succeeded")
 	}
 	h := b.routes()
@@ -292,7 +292,7 @@ func TestLANResumeAndSpace(t *testing.T) {
 	if e := a.checkSpace((512 << 20) + 1); e != nil && e != errLANSpace {
 		t.Fatal(e)
 	}
-	if e := b.receivePart(part, sum, 0, 3, strings.NewReader("bad")); e == nil {
+	if e := b.receivePart(context.Background(), part, sum, 0, 3, strings.NewReader("bad")); e == nil {
 		t.Fatal("bad digest accepted")
 	}
 }

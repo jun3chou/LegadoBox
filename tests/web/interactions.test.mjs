@@ -3376,3 +3376,59 @@ test('局域网同步逐台列出所有失败文件，长路径可滚动且按�
   assert.equal(await page.locator('#confirmDesc').innerText(), '普通确认');
   await page.locator('#confirmModal .btn-soft').tap();
 });
+
+test('局域网同步流式进度、重复点击和取消在窄屏可用', async t => {
+  const { page, tab } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.locator('#webdavSettingRow').waitFor();
+  await page.evaluate(() => {
+    S.syncCfg = { lanSyncEnabled: true };
+    S.syncPeers = [{ deviceId: 'K', deviceName: 'Kindle', ip: 'local', online: true }];
+    syncWebdavReadonlyState();
+    renderSyncPeers();
+    const original = window.fetch;
+    window.syncRequests = 0;
+    window.fetch = (url, options) => {
+      if (url !== '/api/sync/run') return original(url, options);
+      window.syncRequests++;
+      const event = { phase: '传输', peer: 2, peers: 3, done: 12, files: 93, bytes: 1048576, total: 2097152 };
+      const bytes = new TextEncoder().encode(JSON.stringify(event) + '\n');
+      const stream = new ReadableStream({ start(controller) {
+        controller.enqueue(bytes.slice(0, 12));
+        controller.enqueue(bytes.slice(12));
+        options.signal.addEventListener('abort', () => {
+          window.cancelledSync = true;
+          controller.error(new DOMException('cancel', 'AbortError'));
+        });
+      }});
+      return Promise.resolve(new Response(stream, { headers: { 'Content-Type': options.headers.Accept } }));
+    };
+  });
+  await page.locator('#syncAllPeersBtn').tap();
+  await page.locator('#lanRunStatus', { hasText: '12/93' }).waitFor();
+  assert.match(await page.locator('#lanRunStatus').innerText(), /设备 2\/3.*1\.0 MB \/ 2\.0 MB/);
+  assert.equal(await page.locator('#lanRunMeter').evaluate(el => el.position), 0.5);
+  assert.equal(await page.locator('#syncAllPeersBtn').isDisabled(), true);
+  assert.ok(await page.locator('#lanRunProgress').evaluate(el => el.scrollWidth <= el.clientWidth));
+  await page.evaluate(() => runSyncAllPeers());
+  assert.equal(await page.evaluate(() => window.syncRequests), 1);
+  await page.locator('#lanRunCancel').tap();
+  await page.locator('#lanRunProgress').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.cancelledSync), true);
+  assert.equal(await page.locator('#syncAllPeersBtn').isEnabled(), true);
+});
+
+test('局域网同步收到多条消息或连接提前结束时正确区分结果', async t => {
+  const { page } = await openBox(t);
+  const result = await page.evaluate(async () => {
+    const response = data => new Response(data, { headers: { 'Content-Type': 'application/x-ndjson' } });
+    const line = '{"phase":"检查冲突"}\n';
+    const ok = await readSyncResult(response(line + '{"ok":true,"syncedPeers":2}\n'));
+    const fail = await readSyncResult(response(line + '{"ok":false,"status":401}'));
+    const truncated = await readSyncResult(response(line)).catch(error => error.message);
+    return [ok.syncedPeers, fail.status, truncated];
+  });
+  assert.deepEqual(result, [2, 401, '同步连接中断，请重试']);
+});

@@ -41,12 +41,22 @@ func lanProgressFrom(ctx context.Context) *lanProgress {
 	return p
 }
 
+func (p *lanProgress) stop() {
+	p.mu.Lock()
+	p.out = nil
+	p.mu.Unlock()
+}
+
 func (p *lanProgress) send(force bool) {
 	if p.out == nil || (!force && time.Since(p.last) < 500*time.Millisecond) {
 		return
 	}
 	p.last = time.Now()
-	if json.NewEncoder(p.out).Encode(p.event) != nil || http.NewResponseController(p.out).Flush() != nil {
+	// A stalled page must not indefinitely hold the sync lock.
+	controller := http.NewResponseController(p.out)
+	_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	defer controller.SetWriteDeadline(time.Time{})
+	if json.NewEncoder(p.out).Encode(p.event) != nil || controller.Flush() != nil {
 		p.out = nil
 	}
 }
@@ -132,6 +142,14 @@ func lanReason(err error) string {
 	return "同步失败，详见发起端提示"
 }
 
+type lanPathError struct {
+	path string
+	err  error
+}
+
+func (e *lanPathError) Error() string { return e.path + "：" + e.err.Error() }
+func (e *lanPathError) Unwrap() error { return e.err }
+
 type lanFailureLog struct {
 	phase   string
 	entries []string
@@ -140,6 +158,9 @@ type lanFailureLog struct {
 func (l *lanFailureLog) add(path string, err error) {
 	if len(l.entries) >= 12 {
 		return
+	}
+	if strings.ContainsAny(path, "?#") || strings.Contains(path, "://") {
+		path = "[路径已隐藏]"
 	}
 	if len(path) > 256 {
 		path = path[:256] + "…"
@@ -151,7 +172,12 @@ func (l *lanFailureLog) save(a *App, err error) {
 		return
 	}
 	if len(l.entries) == 0 {
-		l.add("", err)
+		var item *lanPathError
+		if errors.As(err, &item) {
+			l.add(item.path, err)
+		} else {
+			l.add("", err)
+		}
 	}
 	// Retain only the most recent failed peer batch, bounded even on repeated errors.
 	data := time.Now().Format(time.RFC3339) + "\n" + strings.Join(l.entries, "\n") + "\n"

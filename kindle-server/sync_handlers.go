@@ -875,7 +875,9 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.lan.run.Unlock()
-	peers := a.gatherPeerViews(r.Context())
+	ctx, done := a.lanContext(r.Context())
+	defer done()
+	peers := a.gatherPeerViews(ctx)
 	wantSet := make(map[string]bool, len(req.DeviceIDs))
 	for _, id := range req.DeviceIDs {
 		if id = strings.TrimSpace(id); id != "" {
@@ -924,15 +926,27 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var progress *lanProgress
+	if r.Header.Get("Accept") == lanStreamType {
+		w.Header().Set("Content-Type", lanStreamType)
+		w.Header().Set("Cache-Control", "no-store")
+		progress = &lanProgress{out: w}
+		defer progress.stop()
+		ctx = context.WithValue(ctx, lanProgressKey{}, progress)
+	}
 	outcomes := make([]SyncPeerOutcome, 0, len(targets))
-	for _, target := range targets {
+	for i, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		progress.start("读取清单", i, len(targets))
 		delete(wantSet, target.DeviceID)
-		outcomes = append(outcomes, a.syncSinglePeer(r.Context(), target, req.Direction))
+		outcomes = append(outcomes, a.syncSinglePeer(ctx, target, req.Direction))
 	}
 	for id := range wantSet {
 		outcomes = append(outcomes, SyncPeerOutcome{DeviceID: id, Error: "目标设备离线"})
 	}
-	if len(targets) > 1 && (req.Direction == "" || req.Direction == "auto") {
+	if ctx.Err() == nil && len(targets) > 1 && (req.Direction == "" || req.Direction == "auto") {
 		revisit := 0
 		for i, o := range outcomes {
 			if o.OK && o.PulledFiles > 0 {
@@ -942,11 +956,15 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		// Propagate changes learned from later peers back to earlier peers, then
 		// verify a stable set. A concurrent edit must not be reported as success.
 		for i, target := range targets {
+			if ctx.Err() != nil {
+				break
+			}
 			if !outcomes[i].OK || i >= revisit {
 				continue
 			}
 			base := "http://" + net.JoinHostPort(target.IP, strconv.Itoa(target.Port))
-			more, e := a.syncLAN(r.Context(), base, a.getPeerToken(target.DeviceID), target.DeviceID, req.Direction, nil)
+			progress.start("回传更新", i, len(targets))
+			more, e := a.syncLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, req.Direction, nil)
 			if e != nil {
 				outcomes[i].OK = false
 				outcomes[i].Error = e.Error()
@@ -961,7 +979,11 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			base := "http://" + net.JoinHostPort(target.IP, strconv.Itoa(target.Port))
-			if e := a.verifyLAN(r.Context(), base, a.getPeerToken(target.DeviceID), target.DeviceID, nil); e != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			progress.start("核对结果", i, len(targets))
+			if e := a.verifyLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, nil); e != nil {
 				outcomes[i].OK = false
 				outcomes[i].Error = e.Error()
 			}
@@ -992,13 +1014,23 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 	if okCount == 0 && len(outcomes) == 1 && outcomes[0].NeedsPin {
 		status = http.StatusUnauthorized
 	}
-	writeJSON(w, status, map[string]any{
-		"ok":                  okCount > 0 && okCount == len(outcomes),
+	result := map[string]any{
+		"ok":                  ctx.Err() == nil && okCount > 0 && okCount == len(outcomes),
 		"syncedPeers":         okCount,
 		"totalTargets":        len(outcomes),
 		"outcomes":            outcomes,
 		"pendingReadingFlush": a.isPendingReadingFlush(),
-	})
+	}
+	if ctx.Err() != nil {
+		result["error"] = "同步已中止"
+	}
+	if progress != nil {
+		progress.stop()
+		result["status"] = status
+		_ = json.NewEncoder(w).Encode(result)
+		return
+	}
+	writeJSON(w, status, result)
 }
 
 func (a *App) watchSyncLifecycle() {

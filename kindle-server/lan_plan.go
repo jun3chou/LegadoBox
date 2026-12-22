@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 )
 
@@ -56,6 +57,7 @@ func (a *App) partOffset(ctx context.Context, part, sum string, size int64) (int
 }
 
 const lanFreeHeader = "X-Box-Free-Bytes"
+const lanPartsHeader = "X-Box-Has-Parts"
 
 func (a *App) partHead(w http.ResponseWriter, r *http.Request, part, sum string) {
 	off := fileLen(part)
@@ -79,6 +81,14 @@ func (a *App) partHead(w http.ResponseWriter, r *http.Request, part, sum string)
 			return
 		}
 		if r.URL.Query().Get("space") == "1" {
+			// Probe small-file offsets only on a receiver with existing parts.
+			if dir, err := os.Open(filepath.Dir(part)); err == nil {
+				names, _ := dir.Readdirnames(1)
+				dir.Close()
+				if len(names) > 0 {
+					w.Header().Set(lanPartsHeader, "1")
+				}
+			}
 			if free, total, e := platformDiskUsage(a.root); e == nil && total > 0 {
 				w.Header().Set(lanFreeHeader, strconv.FormatUint(free, 10))
 			}
@@ -107,7 +117,7 @@ func lanSpaceError(where string, need int64, free uint64) error {
 func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 	var incoming, outgoing int64
 	var remoteFree uint64
-	var remoteKnown, probed bool
+	var remoteKnown, probed, hasParts bool
 	for i := range bodies {
 		if e := p.ctx.Err(); e != nil {
 			return 0, e
@@ -121,12 +131,12 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 			part := p.a.partFile(it.RelPath, it.SHA256)
 			release, e := p.a.lockPart(part)
 			if e != nil {
-				return 0, fmt.Errorf("%s：%w", it.RelPath, e)
+				return 0, &lanPathError{it.RelPath, e}
 			}
 			off, e := p.a.partOffset(p.ctx, part, it.SHA256, it.Size)
 			release()
 			if e != nil {
-				return 0, fmt.Errorf("%s：%w", it.RelPath, e)
+				return 0, &lanPathError{it.RelPath, e}
 			}
 			b.offset = off
 			incoming += it.Size - off
@@ -134,19 +144,20 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 		}
 		// One capacity probe piggybacks on the existing resumable HEAD. Older
 		// peers omit the header and retain their per-file space checks.
-		if !probed || it.Size >= 1<<20 {
+		if !probed || hasParts || it.Size >= 1<<20 {
 			api := fileAPI(it) + "&size=" + strconv.FormatInt(it.Size, 10)
 			if !probed {
 				api += "&space=1"
 			}
 			resp, e := p.request("HEAD", api, nil, -1, 0)
 			if e != nil {
-				return 0, fmt.Errorf("%s：%w", it.RelPath, e)
+				return 0, &lanPathError{it.RelPath, e}
 			}
 			resp.Body.Close()
 			if !probed {
 				remoteFree, e = strconv.ParseUint(resp.Header.Get(lanFreeHeader), 10, 64)
 				remoteKnown = e == nil
+				hasParts = resp.Header.Get(lanPartsHeader) == "1"
 				probed = true
 			}
 			if off, e := strconv.ParseInt(resp.Header.Get("X-Box-Offset"), 10, 64); e == nil && off > 0 && off <= it.Size {

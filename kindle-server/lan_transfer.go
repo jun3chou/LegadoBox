@@ -80,18 +80,20 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 	if !a.allowLAN(w, r) {
 		return
 	}
+	ctx, done := a.lanContext(r.Context())
+	defer done()
 	var items []WebDavManifestItem
 	var e error
 	switch r.Method {
 	case "GET":
-		items, e = a.listWebDavManifest()
+		items, e = a.lanManifest(ctx)
 	case "POST":
 		var paths []string
 		if readLANJSON(r.Body, &paths) != nil || paths == nil {
 			writeJSONError(w, 400, "无效的文件列表")
 			return
 		}
-		items, e = a.itemsForPaths(paths)
+		items, e = a.itemsForPaths(ctx, paths)
 	default:
 		w.WriteHeader(405)
 		return
@@ -135,7 +137,7 @@ func (a *App) lockPart(path string) (func(), error) {
 
 // Only complete, digest-verified parts participate in a transaction. A short
 // network read leaves a resumable prefix outside the published WebDAV tree.
-func (a *App) receivePart(part, sum string, offset, total int64, r io.Reader) error {
+func (a *App) receivePart(ctx context.Context, part, sum string, offset, total int64, r io.Reader) error {
 	if offset < 0 || offset > total || total > maxWebDavFileBytes {
 		return errWebDavPayloadTooLarge
 	}
@@ -159,7 +161,7 @@ func (a *App) receivePart(part, sum string, offset, total int64, r io.Reader) er
 	}
 	h := sha256.New()
 	if offset > 0 {
-		if _, e = io.CopyN(h, f, offset); e != nil {
+		if _, e = io.CopyN(h, lanReader{ctx: ctx, src: f}, offset); e != nil {
 			return e
 		}
 	}
@@ -195,7 +197,9 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, 400, "无效的同步提交")
 			return
 		}
-		if e := a.applyLAN(changes); e != nil {
+		ctx, done := a.lanContext(r.Context())
+		defer done()
+		if e := a.applyLAN(ctx, changes); e != nil {
 			lanHTTPError(w, e)
 			return
 		}
@@ -211,8 +215,10 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 	part := a.partFile(p, sum)
 	switch r.Method {
 	case "GET":
+		ctx, done := a.lanContext(r.Context())
+		defer done()
 		a.webdavMu.Lock()
-		it, e := a.itemLocked(p)
+		it, e := a.itemContextLocked(ctx, p)
 		if e == nil && (it.Deleted || it.SHA256 != sum) {
 			e = errLANChanged
 		}
@@ -226,16 +232,13 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer f.Close()
-		ctx, done := a.lanContext(r.Context())
-		defer done()
 		stop := context.AfterFunc(ctx, func() { _ = f.Close() })
 		defer stop()
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("ETag", `"`+sum+`"`)
 		http.ServeContent(w, r, filepath.Base(p), time.Unix(it.ModTimeUnix, 0), f)
 	case "HEAD":
-		w.Header().Set("X-Box-Offset", strconv.FormatInt(fileLen(part), 10))
-		w.WriteHeader(200)
+		a.partHead(w, r, part, sum)
 	case "PUT":
 		off, e := strconv.ParseInt(q.Get("offset"), 10, 64)
 		if e != nil || off < 0 || off > maxWebDavFileBytes || r.ContentLength < 0 || r.ContentLength > maxWebDavFileBytes-off {
@@ -252,7 +255,7 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		stop := context.AfterFunc(ctx, func() { _ = r.Body.Close() })
 		defer stop()
-		if e = a.receivePart(part, sum, off, off+r.ContentLength, r.Body); e != nil {
+		if e = a.receivePart(ctx, part, sum, off, off+r.ContentLength, r.Body); e != nil {
 			lanHTTPError(w, e)
 			return
 		}
@@ -261,8 +264,11 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 	}
 }
-func (a *App) applyLAN(changes []lanChange) error {
+func (a *App) applyLAN(ctx context.Context, changes []lanChange) error {
 	for i := range changes {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		c := &changes[i]
 		if !validLANPath(c.Path) || !c.After.valid() || c.Size < 0 || c.Size > maxWebDavFileBytes {
 			return errors.New("同步文件参数异常")
@@ -283,8 +289,11 @@ func (a *App) applyLAN(changes []lanChange) error {
 		if a.verifiedPart(c.stage, st) {
 			continue
 		}
-		sum, e := sha256FileHex(c.stage)
-		if e != nil || sum != c.After.SHA256 {
+		sum, e := lanDigest(ctx, c.stage)
+		if e != nil {
+			return e
+		}
+		if sum != c.After.SHA256 {
 			_ = os.Remove(c.stage)
 			return errors.New("暂存文件校验失败")
 		}
@@ -293,6 +302,9 @@ func (a *App) applyLAN(changes []lanChange) error {
 	defer a.webdavMu.Unlock()
 	if a.lanProtocol() == 0 {
 		return errors.New("同步已停用")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return a.commitLocked(changes, false)
 }
@@ -421,14 +433,12 @@ func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 		return "", e
 	}
 	defer release()
-	off := fileLen(part)
-	if off == it.Size && it.Size > 0 {
-		if st, e := os.Stat(part); e == nil && p.a.verifiedPart(part, st) {
-			return part, nil
-		}
+	off, e := p.a.partOffset(p.ctx, part, it.SHA256, it.Size)
+	if e != nil {
+		return "", e
 	}
-	if off >= it.Size {
-		off = 0
+	if off == it.Size && it.Size > 0 {
+		return part, nil
 	}
 	if e = p.a.checkSpace(it.Size - off); e != nil {
 		return "", e
@@ -441,25 +451,13 @@ func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	if off > 0 && resp.StatusCode != 206 || resp.ContentLength != it.Size-off {
 		return "", errLANChanged
 	}
-	return part, p.a.receivePart(part, it.SHA256, off, it.Size, resp.Body)
+	return part, p.a.receivePart(p.ctx, part, it.SHA256, off, it.Size, lanReader{ctx: p.ctx, src: resp.Body, progress: lanProgressFrom(p.ctx)})
 }
-func (p lanPeer) push(it WebDavManifestItem, src string) error {
-	api := fileAPI(it)
-	var off int64
-	if it.Size >= 1<<20 {
-		resp, e := p.request("HEAD", api, nil, -1, 0)
-		if e != nil {
-			return e
-		}
-		resp.Body.Close()
-		off, _ = strconv.ParseInt(resp.Header.Get("X-Box-Offset"), 10, 64)
-		if off == it.Size {
-			return nil
-		}
-		if off < 0 || off > it.Size {
-			off = 0
-		}
+func (p lanPeer) push(it WebDavManifestItem, src string, off int64) error {
+	if off == it.Size && it.Size > 0 {
+		return nil
 	}
+	api := fileAPI(it)
 	f, e := os.Open(src)
 	if e != nil {
 		return e
@@ -468,7 +466,7 @@ func (p lanPeer) push(it WebDavManifestItem, src string) error {
 	if _, e = f.Seek(off, io.SeekStart); e != nil {
 		return e
 	}
-	var body io.Reader = f
+	var body io.Reader = lanReader{ctx: p.ctx, src: f, progress: lanProgressFrom(p.ctx)}
 	if it.Size == 0 {
 		body = http.NoBody
 	}
@@ -596,8 +594,10 @@ func readLANRecord(path, expected string) ([]byte, error) {
 	}
 	return data, nil
 }
-func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, paths []string) (WebDavSyncResult, error) {
-	var res WebDavSyncResult
+func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, paths []string) (res WebDavSyncResult, failure error) {
+	diag := lanFailureLog{phase: "读取清单"}
+	defer func() { diag.save(a, failure) }()
+	progress := lanProgressFrom(ctx)
 	ctx, done := a.lanContext(ctx)
 	defer done()
 	client := lanClient()
@@ -609,9 +609,9 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	}
 	var local []WebDavManifestItem
 	if paths == nil {
-		local, e = a.listWebDavManifest()
+		local, e = a.lanManifest(ctx)
 	} else {
-		local, e = a.itemsForPaths(paths)
+		local, e = a.itemsForPaths(ctx, paths)
 	}
 	if e != nil {
 		return res, e
@@ -636,6 +636,9 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 		}
 		return sx < sy
 	})
+	diag.phase = "检查冲突"
+	progress.phase(diag.phase)
+	var bodies []lanBody
 	var pulls, pushes []lanChange
 	var failures []error
 	for _, key := range keys {
@@ -650,6 +653,7 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 
 		target, stage, err := peer.resolve(l, r)
 		if err != nil {
+			diag.add(key, err)
 			failures = append(failures, fmt.Errorf("%s：%w", key, err))
 			continue
 		}
@@ -663,19 +667,14 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 		}
 		if !target.Deleted {
 			if pull && stage == "" && (l.Deleted || l.SHA256 != target.SHA256) {
-				stage, err = peer.pull(target)
+				bodies = append(bodies, lanBody{item: target})
 			}
-			if err == nil && push && (r.Deleted || r.SHA256 != target.SHA256) {
-				src := a.lanPath(key)
-				if stage != "" {
-					src = stage
+			if push && (r.Deleted || r.SHA256 != target.SHA256) {
+				if stage == "" {
+					stage = a.lanPath(key)
 				}
-				err = peer.push(target, src)
+				bodies = append(bodies, lanBody{item: target, source: stage})
 			}
-		}
-		if err != nil {
-			failures = append(failures, fmt.Errorf("%s：%w", key, err))
-			continue
 		}
 		c := lanChange{Path: key, After: target.lanVersion, Size: target.Size, MTime: target.ModTimeUnix}
 		if pull {
@@ -695,13 +694,46 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	if ctx.Err() != nil {
 		return res, ctx.Err()
 	}
+	if len(bodies) > 0 {
+		diag.phase = "检查空间与暂存"
+		progress.phase(diag.phase)
+		total, err := peer.preflight(bodies)
+		if err != nil {
+			return res, err
+		}
+		diag.phase = "传输"
+		progress.begin(len(bodies), total)
+		for _, body := range bodies {
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
+			if body.source == "" {
+				_, err = peer.pull(body.item)
+			} else {
+				err = peer.push(body.item, body.source, body.offset)
+			}
+			if err != nil {
+				diag.add(body.item.RelPath, err)
+				return res, fmt.Errorf("%s：%w", body.item.RelPath, err)
+			}
+			progress.advance(0, true)
+		}
+	}
+	diag.phase = "提交"
+	progress.phase(diag.phase)
+	if ctx.Err() != nil {
+		return res, ctx.Err()
+	}
 	if len(pushes) > 0 {
 		a.webdavMu.Lock()
 		for _, c := range pushes {
-			it, err := a.itemLocked(c.Path)
+			it, err := a.itemContextLocked(ctx, c.Path)
 			if err != nil || !it.lanVersion.same(lm[c.Path].lanVersion) {
 				a.webdavMu.Unlock()
-				return res, errLANChanged
+				if err == nil {
+					err = errLANChanged
+				}
+				return res, &lanPathError{c.Path, err}
 			}
 		}
 		a.webdavMu.Unlock()
@@ -711,7 +743,7 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	}
 	res.PushedFiles = len(pushes)
 	if len(pulls) > 0 {
-		if e = a.applyLAN(pulls); e != nil {
+		if e = a.applyLAN(ctx, pulls); e != nil {
 			return res, e
 		}
 		res.PulledFiles = len(pulls)
@@ -775,7 +807,7 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 			return e
 		}
 	}
-	return a.applyLAN([]lanChange{{Path: key, After: best.lanVersion, Size: best.Size, MTime: best.ModTimeUnix}})
+	return a.applyLAN(ctx, []lanChange{{Path: key, After: best.lanVersion, Size: best.Size, MTime: best.ModTimeUnix}})
 }
 
 func lanClient() *http.Client {
@@ -787,7 +819,9 @@ func lanClient() *http.Client {
 
 // A later peer may introduce data that earlier devices did not see.
 // Verification is bounded to the current interaction and never polls.
-func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []string) error {
+func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []string) (failure error) {
+	diag := lanFailureLog{phase: "核对结果"}
+	defer func() { diag.save(a, failure) }()
 	ctx, done := a.lanContext(ctx)
 	defer done()
 	client := lanClient()
@@ -799,9 +833,9 @@ func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []str
 	}
 	var local []WebDavManifestItem
 	if paths == nil {
-		local, e = a.listWebDavManifest()
+		local, e = a.lanManifest(ctx)
 	} else {
-		local, e = a.itemsForPaths(paths)
+		local, e = a.itemsForPaths(ctx, paths)
 	}
 	if e != nil {
 		return e
@@ -811,7 +845,7 @@ func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []str
 	}
 	for i, it := range local {
 		if it.RelPath != remote[i].RelPath || !it.lanVersion.same(remote[i].lanVersion) {
-			return errLANChanged
+			return &lanPathError{it.RelPath, errLANChanged}
 		}
 	}
 	return nil

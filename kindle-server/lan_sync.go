@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -193,6 +194,9 @@ func (a *App) recoverLANLocked(committed string) error {
 	return os.RemoveAll(dir)
 }
 func (a *App) itemLocked(p string) (WebDavManifestItem, error) {
+	return a.itemContextLocked(context.Background(), p)
+}
+func (a *App) itemContextLocked(ctx context.Context, p string) (WebDavManifestItem, error) {
 	it := WebDavManifestItem{RelPath: p}
 	if !validLANPath(p) {
 		return it, errors.New("无效的同步路径")
@@ -217,7 +221,7 @@ func (a *App) itemLocked(p string) (WebDavManifestItem, error) {
 	if !st.Mode().IsRegular() {
 		return it, fmt.Errorf("非普通文件 %s", p)
 	}
-	_, sum, e := a.computeStrongETagLocked(p, path, st)
+	_, sum, e := a.strongETagContext(ctx, p, path, st)
 	if e != nil {
 		return it, e
 	}
@@ -234,15 +238,18 @@ func (a *App) itemLocked(p string) (WebDavManifestItem, error) {
 	it.ModTimeUnix = st.ModTime().Unix()
 	return it, nil
 }
-func (a *App) itemsForPaths(paths []string) ([]WebDavManifestItem, error) {
+func (a *App) itemsForPaths(ctx context.Context, paths []string) ([]WebDavManifestItem, error) {
 	sort.Strings(paths)
 	var items []WebDavManifestItem
 	for i, p := range paths {
 		if i > 0 && paths[i-1] == p {
 			continue
 		}
+		if e := ctx.Err(); e != nil {
+			return nil, e
+		}
 		a.webdavMu.Lock()
-		it, e := a.itemLocked(p)
+		it, e := a.itemContextLocked(ctx, p)
 		a.webdavMu.Unlock()
 		if e != nil {
 			return nil, e
@@ -254,6 +261,9 @@ func (a *App) itemsForPaths(paths []string) ([]WebDavManifestItem, error) {
 	return items, nil
 }
 func (a *App) listWebDavManifest() ([]WebDavManifestItem, error) {
+	return a.lanManifest(context.Background())
+}
+func (a *App) lanManifest(ctx context.Context) ([]WebDavManifestItem, error) {
 	a.webdavMu.Lock()
 	if e := a.loadIndexLocked(); e != nil {
 		a.webdavMu.Unlock()
@@ -266,6 +276,9 @@ func (a *App) listWebDavManifest() ([]WebDavManifestItem, error) {
 	a.webdavMu.Unlock()
 	root := webdavStoreDir(a.root)
 	e := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			if p == root && os.IsNotExist(err) {
 				return nil
@@ -285,7 +298,7 @@ func (a *App) listWebDavManifest() ([]WebDavManifestItem, error) {
 	if e != nil {
 		return nil, e
 	}
-	return a.itemsForPaths(paths)
+	return a.itemsForPaths(ctx, paths)
 }
 
 var errLANChanged = errors.New("同步期间内容已变更，请再次同步")
