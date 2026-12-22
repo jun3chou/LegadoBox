@@ -125,6 +125,19 @@ func manualProbeRound(ctx context.Context, client *http.Client, targets []manual
 	return results
 }
 
+func manualProbeClient() *http.Client {
+	tr := &http.Transport{
+		DialContext:       (&net.Dialer{Timeout: 800 * time.Millisecond}).DialContext,
+		DisableKeepAlives: true,
+	}
+
+	return &http.Client{
+		Timeout:       manualProbeTimeout,
+		Transport:     tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func (a *App) discoverManualPeers(ctx context.Context, selfID string, known []KnownPeer, s *manualScanReport) map[string]DiscoveredPeer {
 	start := time.Now()
 	udp := make(chan []DiscoveredPeer, 1)
@@ -137,16 +150,8 @@ func (a *App) discoverManualPeers(ctx context.Context, selfID string, known []Kn
 	targets := manualTargets(a.port, known, hosts, neighbors)
 	s.Targets, s.Neighbors = len(targets), neighbors
 	s.Failures = make(map[string]probeFailureStats)
-	tr := &http.Transport{
-		DialContext:       (&net.Dialer{Timeout: 800 * time.Millisecond}).DialContext,
-		DisableKeepAlives: true,
-	}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{
-		Timeout:       manualProbeTimeout,
-		Transport:     tr,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	client := manualProbeClient()
+	defer client.CloseIdleConnections()
 
 	online := make(map[string]DiscoveredPeer)
 	found := make(map[scanEndpoint]bool)

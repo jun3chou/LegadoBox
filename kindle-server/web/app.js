@@ -9058,6 +9058,8 @@ function renderSyncPeers() {
   const syncableCount = peers.filter(p => p.online && !p.needsPin).length;
   if (allBtn) allBtn.disabled = !!lanRunController || syncableCount === 0;
   list.inert = !!lanRunController;
+  const checkBtn = document.getElementById('lanCheckBtn');
+  if (checkBtn) checkBtn.disabled = !!lanRunController;
 
   if (peers.length === 0) {
     list.innerHTML = '<div class="empty" style="padding:12px 10px">暂无其他 Kindle，请确认对方已开启 LegadoBox 且在同一 Wi-Fi 下</div>';
@@ -9337,6 +9339,57 @@ async function readSyncResult(response) {
   }
 }
 
+function renderLibraryCheck(result, report) {
+  const groups = [
+    ['local', '本机正文已校验'], ['store', 'WebDAV 有完整原件'],
+    ['part', '暂存文件可恢复'], ['missing', '待从其他设备补齐'], ['unknown', '未能核实']
+  ];
+  const books = report.books || [];
+  result.textContent = '已检查 ' + books.length + ' 本本地书';
+  if (report.skipped) result.append(' · 跳过 ' + report.skipped + ' 条无校验值记录');
+  if (report.incomplete) result.append(' · 部分文件无法读取');
+  for (const [source, label] of groups) {
+    const items = books.filter(b => b.source === source);
+    if (!items.length) continue;
+    const group = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.style.cursor = 'pointer';
+    summary.textContent = label + ' · ' + items.length;
+    group.append(summary);
+    const names = document.createElement('div');
+    names.style.whiteSpace = 'pre-line';
+    names.textContent = items.map(b => b.name).join('\n');
+    group.append(names);
+    result.append(group);
+  }
+}
+
+async function checkLanLibrary() {
+  if (lanRunController) return;
+  const run = lanRunController = new AbortController();
+  const result = document.getElementById('lanCheckResult');
+  const panel = document.getElementById('lanRunProgress');
+  result.replaceChildren();
+  panel.hidden = false;
+  showSyncProgress({ phase: '读取书架…' });
+  renderSyncPeers();
+  try {
+    const response = await fetch('/api/sync/library-check', {
+      method: 'POST', headers: { Accept: 'application/x-ndjson' }, signal: run.signal
+    });
+    if (response.status === 401) { showAuthGate(); return; }
+    const data = await readSyncResult(response);
+    if (!response.ok || !data.ok) throw new Error(data.error || '书库检查失败');
+    renderLibraryCheck(result, data.report);
+  } catch (e) {
+    result.textContent = run.signal.aborted ? '已取消检查' : e.message;
+  } finally {
+    panel.hidden = true;
+    lanRunController = null;
+    renderSyncPeers();
+  }
+}
+
 async function executeSyncRun(deviceIds, direction, peerIdx) {
   if (lanRunController) return;
   const run = lanRunController = new AbortController();
@@ -9351,7 +9404,10 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
       signal: run.signal,
-      body: JSON.stringify({ deviceIds, direction })
+      body: JSON.stringify({
+        deviceIds, direction,
+        listed: deviceIds.length ? undefined : (S.syncPeers || []).filter(p => p.online && !p.needsPin).map(p => p.deviceId)
+      })
     });
     const d = await readSyncResult(r);
     panel.hidden = true;

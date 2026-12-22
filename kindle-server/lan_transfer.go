@@ -31,10 +31,11 @@ const (
 func (a *App) lanContext(parent context.Context) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(parent)
 	a.lan.active.Store(ctx, cancel)
+	a.lan.busy.enter(ctx)
 	if a.lanProtocol() == 0 {
 		cancel()
 	}
-	return ctx, func() { cancel(); a.lan.active.Delete(ctx) }
+	return ctx, func() { cancel(); a.lan.active.Delete(ctx); a.lan.busy.leave() }
 }
 func (a *App) stopLANTransfers() {
 	a.lan.active.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
@@ -118,19 +119,8 @@ func fileLen(p string) int64 {
 	return 0
 }
 func (a *App) lockPart(path string) (func(), error) {
-	// Sweep abandoned parts once, lazily on the first real transfer.
-	a.lan.cleanup.Do(func() {
-		dir := filepath.Join(a.lanDir(), "parts")
-		entries, _ := os.ReadDir(dir)
-		for _, d := range entries {
-			if d.IsDir() {
-				continue
-			}
-			if st, e := d.Info(); e == nil && time.Since(st.ModTime()) > 7*24*time.Hour {
-				_ = os.Remove(filepath.Join(dir, d.Name()))
-			}
-		}
-	})
+	// A part may be the last copy on this device. Age alone tells us
+	// nothing about its contents. Verified parts move on successful commit.
 	if _, busy := a.lan.transfers.LoadOrStore(path, true); busy {
 		return nil, errLANChanged
 	}
@@ -201,6 +191,7 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, done := a.lanContext(r.Context())
 		defer done()
+		defer a.trackInbound("接收提交")()
 		if e := a.applyLAN(ctx, changes); e != nil {
 			lanHTTPError(w, e)
 			return
@@ -257,6 +248,9 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		stop := context.AfterFunc(ctx, func() { _ = r.Body.Close() })
 		defer stop()
+		if r.ContentLength >= 8<<20 {
+			defer a.trackInbound("接收大文件")()
+		}
 		if e = a.receivePart(ctx, part, sum, off, off+r.ContentLength, r.Body); e != nil {
 			lanHTTPError(w, e)
 			return
@@ -646,6 +640,7 @@ func readLANRecord(path, expected string) ([]byte, error) {
 }
 func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, paths []string) (res WebDavSyncResult, failure error) {
 	diag := lanFailureLog{phase: "读取清单"}
+	markLAN(ctx, diag.phase)
 	defer func() { diag.save(a, failure) }()
 	progress := lanProgressFrom(ctx)
 	ctx, done := a.lanContext(ctx)
@@ -661,34 +656,56 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	if e != nil {
 		return res, e
 	}
-	lm, rm := map[string]WebDavManifestItem{}, map[string]WebDavManifestItem{}
-	var keys []string
-	for _, it := range local {
-		lm[it.RelPath] = it
-		keys = append(keys, it.RelPath)
+	// Keep one small index into both manifests. Duplicating full records
+	// in two hash tables is expensive on devices with little free RAM.
+	type pair struct{ local, remote *WebDavManifestItem }
+	pairs := make(map[string]pair, max(len(local), len(remote)))
+	keys := make([]string, 0, max(len(local), len(remote)))
+	for i := range local {
+		k := local[i].RelPath
+		pairs[k] = pair{local: &local[i]}
+		keys = append(keys, k)
 	}
-	for _, it := range remote {
-		rm[it.RelPath] = it
-		if _, ok := lm[it.RelPath]; !ok {
-			keys = append(keys, it.RelPath)
+	for i := range remote {
+		k := remote[i].RelPath
+		entry, ok := pairs[k]
+		if !ok {
+			keys = append(keys, k)
 		}
+		entry.remote = &remote[i]
+		pairs[k] = entry
+	}
+	empty := WebDavManifestItem{}
+	lookup := func(key string) (*WebDavManifestItem, *WebDavManifestItem) {
+		entry := pairs[key]
+		if entry.local == nil {
+			entry.local = &empty
+		}
+		if entry.remote == nil {
+			entry.remote = &empty
+		}
+		return entry.local, entry.remote
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		x, y := keys[i], keys[j]
 		if x == editsPath || y == editsPath {
 			return x == editsPath && y != editsPath
 		}
-		sx, sy := max(lm[x].Size, rm[x].Size), max(lm[y].Size, rm[y].Size)
+		xl, xr := lookup(x)
+		yl, yr := lookup(y)
+		sx, sy := max(xl.Size, xr.Size), max(yl.Size, yr.Size)
 		if sx == sy {
 			return x < y
 		}
 		return sx < sy
 	})
 	diag.phase = "检查冲突"
+	markLAN(ctx, diag.phase)
 	progress.phase(diag.phase)
 	var bodies []lanBody
 	// Resolve the Box index first. Its winning fields control native cache conflicts and image transfers.
-	editFile, editSum := a.lanPath(editsPath), lm[editsPath].SHA256
+	localEdit, _ := lookup(editsPath)
+	editFile, editSum := a.lanPath(editsPath), localEdit.SHA256
 	var edits shelfChanges
 	loadEdits := func() shelfChanges {
 		if editSum == "" || edits != nil {
@@ -720,7 +737,8 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 				continue
 			}
 		}
-		l, r := lm[key], rm[key]
+		left, right := lookup(key)
+		l, r := *left, *right
 		if l.lanVersion.same(r.lanVersion) {
 			res.SkippedFiles++
 			continue
@@ -765,7 +783,8 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 				// A locally edited or merged index may reference an object
 				// absent from both inventories. Never publish it on its own.
 				for path := range covers {
-					if (lm[path].SHA256 == "" || lm[path].Deleted) && (rm[path].SHA256 == "" || rm[path].Deleted) {
+					lc, rc := lookup(path)
+					if (lc.SHA256 == "" || lc.Deleted) && (rc.SHA256 == "" || rc.Deleted) {
 						err := &lanPathError{path, errors.New("同步封面缺失")}
 						diag.add(path, err)
 						failures = append(failures, err)
@@ -802,12 +821,14 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	}
 	if len(bodies) > 0 {
 		diag.phase = "检查空间与暂存"
+		markLAN(ctx, diag.phase)
 		progress.phase(diag.phase)
 		total, err := peer.preflight(bodies)
 		if err != nil {
 			return res, err
 		}
 		diag.phase = "传输"
+		markLAN(ctx, diag.phase)
 		progress.begin(len(bodies), total)
 		for _, body := range bodies {
 			if ctx.Err() != nil {
@@ -826,6 +847,7 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 		}
 	}
 	diag.phase = "提交"
+	markLAN(ctx, diag.phase)
 	progress.phase(diag.phase)
 	if ctx.Err() != nil {
 		return res, ctx.Err()
@@ -834,7 +856,8 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 		a.webdavMu.Lock()
 		for _, c := range pushes {
 			it, err := a.itemContextLocked(ctx, c.Path)
-			if err != nil || !it.lanVersion.same(lm[c.Path].lanVersion) {
+			original, _ := lookup(c.Path)
+			if err != nil || !it.lanVersion.same(original.lanVersion) {
 				a.webdavMu.Unlock()
 				if err == nil {
 					err = errLANChanged
@@ -1010,6 +1033,8 @@ func (a *App) mirrorLANBatch(batch []string) {
 	if len(peers) == 0 {
 		return
 	}
+	ctx, finish := a.trackLAN(ctx, "自动同步", "读取清单")
+	defer finish()
 	failed := false
 	seen := map[string]bool{}
 	for _, p := range peers {

@@ -2781,6 +2781,17 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		return false, 0, nil
 	}
 
+	// The existing receipt watcher will revisit pending work on its next
+	// normal event. Don't add a timer, or hold sync locks while rendering.
+	if !force {
+		if !a.lan.busy.beginReceipt() {
+			a.receiptAutoMu.Lock()
+			a.receiptPendingRender = true
+			a.receiptAutoMu.Unlock()
+			return false, 0, nil
+		}
+		defer a.lan.busy.endReceipt()
+	}
 	book, _, todayStr, todaySec, _, sig, _ := a.gatherReceiptState(now, rc)
 	if !force && sig == rc.LastSignature {
 		a.receiptAutoMu.Lock()

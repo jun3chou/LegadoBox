@@ -75,7 +75,9 @@ type lanStore struct {
 	retryAfter time.Time // guarded by webdavMu, checked only on native requests
 	index      *lanIndex // protected by webdavMu
 	active     sync.Map  // active requests, cancelled on suspend or disable
-	cleanup    sync.Once
+	recent     lanRecent
+	busy       lanWork
+	inbound    sync.Mutex
 	transfers  sync.Map
 	verified   sync.Map // digest-bound part path -> os.FileInfo
 	run        sync.Mutex
@@ -156,6 +158,13 @@ type lanUndo struct {
 	Existed []bool
 }
 
+// Extend the original journal without changing older on-disk records.
+// Only staged LAN files can be returned to parts on an interrupted commit.
+type lanJournal struct {
+	lanUndo
+	Parts map[int]string `json:",omitempty"`
+}
+
 func (a *App) recoverLANLocked(committed string) error {
 	dir := filepath.Join(a.lanDir(), "undo")
 	b, e := os.ReadFile(filepath.Join(dir, "journal"))
@@ -165,7 +174,7 @@ func (a *App) recoverLANLocked(committed string) error {
 	if e != nil {
 		return e
 	}
-	var j lanUndo
+	var j lanJournal
 	if json.Unmarshal(b, &j) != nil || len(j.Paths) != len(j.Existed) || j.Tx == "" {
 		return errors.New("同步回滚记录异常")
 	}
@@ -182,6 +191,32 @@ func (a *App) recoverLANLocked(committed string) error {
 				} else if err != nil {
 					return err
 				}
+			}
+			if sum, ok := j.Parts[i]; ok {
+				if !validSum(sum) {
+					return errors.New("回滚文件校验值异常")
+				}
+				part := a.partFile(p, sum)
+				// A missing stage means it was already moved. Undo that move
+				// before replacing/removing the destination. Never overwrite a
+				// newer transfer or accept arbitrary paths from the journal.
+				if _, e := os.Lstat(part); os.IsNotExist(e) {
+					if _, err := os.Lstat(dst); err == nil {
+						if err := os.MkdirAll(filepath.Dir(part), 0700); err != nil {
+							return err
+						}
+						if err := os.Rename(dst, part); err != nil {
+							return err
+						}
+					} else if !os.IsNotExist(err) {
+						return err
+					}
+				} else if e != nil {
+					return e
+				}
+			}
+			if j.Existed[i] {
+				old := filepath.Join(dir, fmt.Sprint(i))
 				if e = os.Rename(old, dst); e != nil {
 					return e
 				}
@@ -312,7 +347,7 @@ func (a *App) commitLocked(changes []lanChange, local bool) error {
 		return e
 	}
 	seen := map[string]bool{}
-	j := lanUndo{Tx: generateHexToken(16)}
+	j := lanJournal{lanUndo: lanUndo{Tx: generateHexToken(16)}}
 	for _, c := range changes {
 		key := strings.ToLower(c.Path)
 		if !validLANPath(c.Path) || seen[key] || !c.After.valid() || !c.After.Clock.covers(c.Before.Clock) {
@@ -339,6 +374,12 @@ func (a *App) commitLocked(changes []lanChange, local bool) error {
 			if e = os.MkdirAll(filepath.Dir(a.lanPath(c.Path)), 0755); e != nil {
 				return e
 			}
+		}
+		if !local && !c.After.Deleted && c.stage == a.partFile(c.Path, c.After.SHA256) {
+			if j.Parts == nil {
+				j.Parts = map[int]string{}
+			}
+			j.Parts[len(j.Paths)] = c.After.SHA256
 		}
 		j.Paths = append(j.Paths, c.Path)
 		j.Existed = append(j.Existed, it.SHA256 != "" && !it.Deleted)

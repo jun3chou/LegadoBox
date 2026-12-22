@@ -3457,3 +3457,45 @@ test('书架多选仅为选中的旧版书籍补同步信息', async t => {
   await page.waitForFunction(() => !S.shelfMultiMode);
   assert.deepEqual(calls, [{action:'sync-info',ids:[id]}]);
 });
+
+test('局域网书库检查仅手动触发，分类安全显示并可取消', async t => {
+  const { page, tab } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.locator('#webdavSettingRow').waitFor();
+  await page.evaluate(() => {
+    S.syncCfg = { lanSyncEnabled: true };
+    S.syncPeers = [];
+    syncWebdavReadonlyState();
+    renderSyncPeers();
+    const original = window.fetch;
+    window.libraryChecks = 0;
+    window.fetch = (url, options) => {
+      if (url !== '/api/sync/library-check') return original(url, options);
+      if (++window.libraryChecks > 1) return new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new DOMException('cancel', 'AbortError')));
+      });
+      const report = { books: ['local', 'store', 'part', 'missing', 'unknown'].map(source => ({
+        name: '<img>' + 'x'.repeat(160), source
+      })), incomplete: true };
+      return Promise.resolve(new Response(JSON.stringify({ ok: true, report }) + '\n',
+        { headers: { 'Content-Type': options.headers.Accept } }));
+    };
+  });
+  await page.locator('#lanCheckPanel > summary').tap();
+  assert.equal(await page.evaluate(() => window.libraryChecks), 0);
+  const button = page.locator('#lanCheckBtn');
+  await button.tap();
+  const result = page.locator('#lanCheckResult');
+  await result.locator('summary', { hasText: '暂存文件可恢复' }).tap();
+  assert.equal(await result.locator('summary').count(), 5);
+  assert.equal(await result.locator('img').count(), 0);
+  assert.ok((await result.innerText()).includes('<img>'));
+  assert.ok(await result.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await button.tap();
+  assert.ok(await button.isDisabled());
+  await page.locator('#lanRunCancel').tap();
+  await result.getByText('已取消检查').waitFor();
+  assert.ok(await button.isEnabled());
+});

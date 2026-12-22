@@ -476,11 +476,7 @@ func (a *App) discoverQuickPeers(ctx context.Context, selfID string, toProbe []K
 	return onlineMap
 }
 
-func (a *App) gatherPeerViews(ctx context.Context) []PeerView {
-	return a.scanPeerViews(ctx, nil)
-}
-
-func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport) []PeerView {
+func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport, targets map[string]bool) []PeerView {
 	selfID := a.getDeviceID()
 	known := a.listKnownPeers()
 	knownMap := make(map[string]KnownPeer, len(known))
@@ -500,6 +496,11 @@ func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport) []Pee
 		onlineMap = a.discoverManualPeers(ctx, selfID, toProbe, manual)
 	} else {
 		onlineMap = a.discoverQuickPeers(ctx, selfID, toProbe)
+	}
+	if targets != nil {
+		a.lan.recent.retry(ctx, onlineMap, knownMap, targets)
+	} else {
+		a.lan.recent.remember(onlineMap)
 	}
 	now := time.Now().Unix()
 
@@ -612,7 +613,7 @@ func (a *App) handleSyncPeers(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("manual") == "1" {
 			manual = &manualScanReport{}
 		}
-		peers := a.scanPeerViews(r.Context(), manual)
+		peers := a.scanPeerViews(r.Context(), manual, nil)
 		result := map[string]any{"ok": true, "self": a.buildSelfPeerInfo(), "peers": peers}
 		if manual != nil {
 			result["scan"] = manual
@@ -631,6 +632,9 @@ func (a *App) handleSyncPeers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		a.lan.recent.mu.Lock()
+		delete(a.lan.recent.hints, devID)
+		a.lan.recent.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 DELETE")
@@ -857,6 +861,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 	a.touchActivity()
 	var req struct {
 		DeviceIDs []string `json:"deviceIds"`
+		Listed    []string `json:"listed,omitempty"`
 		Direction string   `json:"direction"`
 	}
 	if r.Body != nil {
@@ -877,7 +882,6 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 	defer a.lan.run.Unlock()
 	ctx, done := a.lanContext(r.Context())
 	defer done()
-	peers := a.gatherPeerViews(ctx)
 	wantSet := make(map[string]bool, len(req.DeviceIDs))
 	for _, id := range req.DeviceIDs {
 		if id = strings.TrimSpace(id); id != "" {
@@ -889,6 +893,13 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 400, "无效的目标设备")
 		return
 	}
+	if ctx.Err() != nil {
+		writeJSONError(w, 409, "同步已中止")
+		return
+	}
+	ctx, finish := a.trackLAN(ctx, "手动同步", "查找设备")
+	defer finish()
+	peers := a.scanPeerViews(ctx, nil, wantSet)
 	var targets []PeerView
 	onlineNeedsPin := 0
 	incompatible := 0
@@ -926,6 +937,20 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A device visible on the initiating page may have disappeared by the
+	// time probes finish. Report it without restricting newly found targets.
+	if len(req.DeviceIDs) == 0 {
+		for _, id := range req.Listed {
+			if id != "" {
+				wantSet[id] = true
+			}
+		}
+		for _, peer := range peers {
+			if peer.Online {
+				delete(wantSet, peer.DeviceID)
+			}
+		}
+	}
 	var progress *lanProgress
 	if r.Header.Get("Accept") == lanStreamType {
 		w.Header().Set("Content-Type", lanStreamType)
@@ -983,6 +1008,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			progress.start("核对结果", i, len(targets))
+			markLAN(ctx, "核对结果")
 			if e := a.verifyLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, nil); e != nil {
 				outcomes[i].OK = false
 				outcomes[i].Error = e.Error()
@@ -994,6 +1020,9 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		if o.OK {
 			okCount++
 		}
+	}
+	for i := 0; i < incompatible; i++ {
+		outcomes = append(outcomes, SyncPeerOutcome{Error: "请在对端升级 LegadoBox 并开启局域网同步"})
 	}
 	for i := 0; i < onlineNeedsPin; i++ {
 		outcomes = append(outcomes, SyncPeerOutcome{NeedsPin: true, Error: "另有设备需要配对"})

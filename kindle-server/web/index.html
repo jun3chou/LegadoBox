@@ -1201,6 +1201,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <div class="sync-peer-list" id="syncPeersList">
                     <div class="empty" style="padding:12px 10px">点击「扫描」发现同 Wi-Fi 下的 Kindle</div>
                   </div>
+                  <details id="lanCheckPanel">
+                    <summary class="sync-label" style="cursor:pointer">书库检查</summary>
+                    <div class="sync-row" style="margin-top:8px">
+                      <span class="sync-label">仅校验本机文件</span>
+                      <button type="button" class="btn btn-xs btn-soft" id="lanCheckBtn" onclick="checkLanLibrary()">开始检查</button>
+                    </div>
+                    <div id="lanCheckResult" style="overflow-wrap:anywhere;font-size:13px;max-height:40vh;overflow:auto" aria-live="polite"></div>
+                  </details>
                   <div class="stack" id="syncReadingContribWrap" style="gap:6px;display:none">
                     <div class="sync-row">
                       <span class="sync-label">各设备阅读时长</span>
