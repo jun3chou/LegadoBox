@@ -1353,4 +1353,49 @@ public class CompanionLogicTest {
             assertEquals("manual", info.mode);
         }
     }
+
+    @Test
+    public void testLauncherLabelSeparatedFromAppName() throws Exception {
+        String androidNs = "http://schemas.android.com/apk/res/android";
+        javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+        dbf.setNamespaceAware(true);
+        javax.xml.parsers.DocumentBuilder db = dbf.newDocumentBuilder();
+
+        File stringsFile = new File("src/main/res/values/strings.xml");
+        assertTrue("strings.xml should exist at " + stringsFile.getAbsolutePath(), stringsFile.isFile());
+        org.w3c.dom.Document stringsDoc = db.parse(stringsFile);
+        org.w3c.dom.NodeList strings = stringsDoc.getElementsByTagName("string");
+        String appName = null;
+        String launcherName = null;
+        for (int i = 0; i < strings.getLength(); i++) {
+            org.w3c.dom.Element el = (org.w3c.dom.Element) strings.item(i);
+            String name = el.getAttribute("name");
+            if ("app_name".equals(name)) {
+                appName = el.getTextContent();
+            } else if ("launcher_name".equals(name)) {
+                launcherName = el.getTextContent();
+            }
+        }
+        assertEquals("LegadoBox 手机版", appName);
+        assertEquals("LegadoBox", launcherName);
+
+        File manifestFile = new File("src/main/AndroidManifest.xml");
+        assertTrue("AndroidManifest.xml should exist at " + manifestFile.getAbsolutePath(), manifestFile.isFile());
+        org.w3c.dom.Document manifestDoc = db.parse(manifestFile);
+        org.w3c.dom.NodeList apps = manifestDoc.getElementsByTagName("application");
+        assertEquals(1, apps.getLength());
+        org.w3c.dom.Element appEl = (org.w3c.dom.Element) apps.item(0);
+        assertEquals("@string/app_name", appEl.getAttributeNS(androidNs, "label"));
+
+        org.w3c.dom.NodeList activities = manifestDoc.getElementsByTagName("activity");
+        String mainActivityLabel = null;
+        for (int i = 0; i < activities.getLength(); i++) {
+            org.w3c.dom.Element el = (org.w3c.dom.Element) activities.item(i);
+            if (".MainActivity".equals(el.getAttributeNS(androidNs, "name"))) {
+                mainActivityLabel = el.getAttributeNS(androidNs, "label");
+                break;
+            }
+        }
+        assertEquals("@string/launcher_name", mainActivityLabel);
+    }
 }
