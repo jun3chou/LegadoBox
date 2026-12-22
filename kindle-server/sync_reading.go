@@ -537,10 +537,13 @@ func mergeObservedHighWaterMark(prev, cur *ReadingSnapshot, reclassifiedByKey ma
 }
 
 func (a *App) ingestLocalReadingTimeLocked(now time.Time) (ReadingLedger, bool, error) {
+	doc, hasDisk := readDiskReadingV2(a.root, now)
+	return a.ingestReadingDocLocked(now, doc, hasDisk)
+}
+
+func (a *App) ingestReadingDocLocked(now time.Time, doc RawReadingV2, hasDisk bool) (ReadingLedger, bool, error) {
 	ledger := loadReadingLedger(a.root)
 	dev := a.ensureSelfLedgerContribLocked(&ledger)
-
-	doc, hasDisk := readDiskReadingV2(a.root, now)
 	if !hasDisk {
 		return ledger, false, nil
 	}
@@ -1181,140 +1184,124 @@ func hasLegadoNativeReadingStatsSync(root string) bool {
 	return false
 }
 
-func externalContribBakedInDisk(localDoc RawReadingV2, selfDev *DeviceReadingContrib, extDev *DeviceReadingContrib) bool {
-	if extDev == nil {
-		return false
+// Legacy imports were written into reading-time-v2 together with local reading.
+// Only the part above the self contribution can cover an import. Compare each
+// day independently so an overwrite can extend an old day or add a new one.
+// The disk maps belong to this read only; never change ledger contributions.
+func mergeImportedDurations(total int64, daily map[string]int64, years map[int]int64,
+	selfDaily map[string]int64, selfExtra int64, importedTotal int64, importedDaily map[string]int64) int64 {
+	// Older days outside the on-disk window are still included in totals
+	// and years. Restore their detail against that undated balance first.
+	limit := legadoV2MaxDailyEntries
+	if years == nil {
+		limit = legadoV2MaxBookDailyEntries
 	}
-	var selfDaily map[string]int64
-	var selfExtraTotal int64
-	var selfBooks map[string]*BookTimeContrib
-	if selfDev != nil {
-		selfDaily = selfDev.Daily
-		selfExtraTotal = selfDev.ExtraTotal
-		selfBooks = selfDev.Books
-	}
-
-	extDailySum := sumDailyMap(extDev.Daily)
-	if extDailySum > 0 {
-		var coveredDaily int64
-		for d, sec := range extDev.Daily {
-			if sec <= 0 {
-				continue
-			}
-			var sSec int64
-			if selfDaily != nil {
-				sSec = selfDaily[d]
-			}
-			avail := localDoc.Daily[d] - sSec
-			if avail <= 0 {
-				continue
-			}
-			if avail > sec {
-				avail = sec
-			}
-			coveredDaily += avail
-		}
-		return coveredDaily*2 >= extDailySum
-	}
-
-	if extDev.ExtraTotal > 0 {
-		selfTotal := sumDailyMap(selfDaily) + selfExtraTotal
-		availTotal := localDoc.TotalSec - selfTotal
-		return availTotal >= extDev.ExtraTotal
-	}
-
-	if len(extDev.Books) > 0 {
-		selfBookTotalByID := make(map[string]int64, len(selfBooks))
-		for k, sbk := range selfBooks {
-			if sbk == nil {
-				continue
-			}
-			sTot := sbk.ExtraSec + sumDailyMap(sbk.Daily)
-			if bid := bookIDForContrib(k, sbk); bid != "" {
-				selfBookTotalByID[bid] += sTot
+	var oldest string
+	if len(daily) >= limit {
+		for day := range daily {
+			if oldest == "" || day < oldest {
+				oldest = day
 			}
 		}
-		var extBookSum, coveredBook int64
-		for k, ebk := range extDev.Books {
-			if ebk == nil {
-				continue
-			}
-			bTot := ebk.ExtraSec + sumDailyMap(ebk.Daily)
-			if bTot <= 0 {
-				continue
-			}
-			extBookSum += bTot
-			bid := bookIDForContrib(k, ebk)
-			if bid == "" {
-				continue
-			}
-			diskBk := localDoc.Books[bid]
-			if diskBk == nil {
-				continue
-			}
-			avail := diskBk.TotalSec - selfBookTotalByID[bid]
-			if avail <= 0 {
-				continue
-			}
-			if avail > bTot {
-				avail = bTot
-			}
-			coveredBook += avail
-		}
-		return extBookSum > 0 && coveredBook*2 >= extBookSum
 	}
+	extra := importedTotal
+	var restored int64
+	for day, sec := range importedDaily {
+		extra -= sec
+		covered := max(daily[day]-selfDaily[day], 0)
+		if delta := sec - covered; delta > 0 {
+			daily[day] += delta
+			if day < oldest {
+				restored += delta
+				continue
+			}
+			total += delta
+			if years != nil {
+				year, _ := strconv.Atoi(day[:4])
+				years[year] += delta
+			}
+		}
+	}
+	if extra+restored > 0 {
+		covered := max(total-(sumDailyMap(daily)-restored)-selfExtra, 0)
+		total += max(extra+restored-covered, 0)
+	}
+	return total
+}
 
-	return false
+func mergeImportedReading(local *RawReadingV2, self *DeviceReadingContrib, imported RawReadingV2) {
+	if self == nil {
+		self = &DeviceReadingContrib{}
+	}
+	local.TotalSec = mergeImportedDurations(local.TotalSec, local.Daily, local.Years,
+		self.Daily, self.ExtraTotal, imported.TotalSec, imported.Daily)
+
+	selfByID := make(map[string]*BookTimeContrib)
+	for key, book := range self.Books {
+		id := bookIDForContrib(key, book)
+		if book == nil || imported.Books[id] == nil {
+			continue
+		}
+		// An old id: key and a shelf URL can refer to the same local book.
+		if prev := selfByID[id]; prev != nil {
+			combined := cloneBookTimeContrib(key, prev)
+			combined.ExtraSec += book.ExtraSec
+			for day, sec := range book.Daily {
+				combined.Daily[day] += sec
+			}
+			book = combined
+		}
+		selfByID[id] = book
+	}
+	for id, book := range imported.Books {
+		dst := local.Books[id]
+		if dst == nil {
+			local.Books[id] = book
+			continue
+		}
+		if dst.Name == "" {
+			dst.Name = book.Name
+		}
+		own := selfByID[id]
+		if own == nil {
+			own = &BookTimeContrib{}
+		}
+		dst.TotalSec = mergeImportedDurations(dst.TotalSec, dst.Daily, nil,
+			own.Daily, own.ExtraSec, book.TotalSec, book.Daily)
+	}
 }
 
 func (a *App) buildCombinedDiskWithExternalLedger(now time.Time, ledger ReadingLedger) (RawReadingV2, map[string]map[string]int64, bool) {
-	localDoc, hasLocal := readDiskReadingV2(a.root, now)
-	peerDoc, hasPeers := readPeerReadingV2(a.root)
+	local, hasLocal := readDiskReadingV2(a.root, now)
+	return a.combineNativeReading(local, hasLocal, ledger)
+}
 
-	var diskDoc RawReadingV2
-	switch {
-	case hasLocal && hasPeers:
-		diskDoc = mergeRawReadingV2Docs(localDoc, peerDoc)
-	case hasPeers:
-		diskDoc = peerDoc
-	case hasLocal:
-		diskDoc = localDoc
-	}
-
-	selfDev := ledger.Devices[a.getDeviceID()]
-	allExtDevices := make(map[string]*DeviceReadingContrib)
-	unbakedExtDevices := make(map[string]*DeviceReadingContrib)
+func (a *App) combineNativeReading(local RawReadingV2, hasLocal bool, ledger ReadingLedger) (RawReadingV2, map[string]map[string]int64, bool) {
+	// Aggregate sources once so overlapping imports share the same disk coverage.
+	external := make(map[string]*DeviceReadingContrib)
 	for id, dev := range ledger.Devices {
 		if dev != nil && strings.HasPrefix(id, "ext:") {
-			allExtDevices[id] = dev
-			if !hasLocal || !externalContribBakedInDisk(localDoc, selfDev, dev) {
-				unbakedExtDevices[id] = dev
-			}
+			external[id] = dev
 		}
 	}
-
-	if !hasLocal && !hasPeers && len(unbakedExtDevices) == 0 {
-		return RawReadingV2{}, nil, false
+	var yearExtras map[string]map[string]int64
+	if len(external) > 0 {
+		var imported RawReadingV2
+		imported, yearExtras = a.buildMergedReadingV2WithYearExtras(ReadingLedger{Devices: external})
+		if hasLocal {
+			mergeImportedReading(&local, ledger.Devices[a.getDeviceID()], imported)
+		} else {
+			local = imported
+		}
 	}
-
-	var bookYearExtraByID map[string]map[string]int64
-	if len(allExtDevices) > 0 {
-		_, bookYearExtraByID = a.buildMergedReadingV2WithYearExtras(ReadingLedger{
-			Version: ledger.Version,
-			Devices: allExtDevices,
-		})
+	// Peer time is independent and must never offset an import.
+	if peers, ok := readPeerReadingV2(a.root); ok {
+		if !hasLocal && len(external) == 0 {
+			return peers, nil, true
+		}
+		return mergeRawReadingV2Docs(local, peers), yearExtras, true
 	}
-	if len(unbakedExtDevices) == 0 {
-		return diskDoc, bookYearExtraByID, true
-	}
-	extDoc, _ := a.buildMergedReadingV2WithYearExtras(ReadingLedger{
-		Version: ledger.Version,
-		Devices: unbakedExtDevices,
-	})
-	if !hasLocal && !hasPeers {
-		return extDoc, bookYearExtraByID, true
-	}
-	return mergeRawReadingV2Docs(diskDoc, extDoc), bookYearExtraByID, true
+	return local, yearExtras, hasLocal || len(external) > 0
 }
 
 // MergeReadingLedger merges a remote device's CRDT ledger into local state and writes back when safe.
@@ -1450,13 +1437,21 @@ func (a *App) isPendingReadingFlush() bool {
 	return loadReadingLedger(a.root).PendingFlush
 }
 
-func (a *App) getMergedReadingTime(now time.Time) ReadingTime {
+// Use the same disk snapshot for ingest and deduplication, avoiding a second
+// read and parse of reading-time-v2 and a race with the reader updating it.
+func (a *App) readingOverviewSnapshot(now time.Time) (ReadingLedger, RawReadingV2, bool) {
 	a.readingMu.Lock()
-	ledger, _, _ := a.ingestLocalReadingTimeLocked(now)
-	a.readingMu.Unlock()
+	defer a.readingMu.Unlock()
+	local, ok := readDiskReadingV2(a.root, now)
+	ledger, _, _ := a.ingestReadingDocLocked(now, local, ok)
+	return ledger, local, ok
+}
+
+func (a *App) getMergedReadingTime(now time.Time) ReadingTime {
+	ledger, local, hasLocal := a.readingOverviewSnapshot(now)
 
 	if hasLegadoNativeReadingStatsSync(a.root) {
-		if doc, _, ok := a.buildCombinedDiskWithExternalLedger(now, ledger); ok {
+		if doc, _, ok := a.combineNativeReading(local, hasLocal, ledger); ok {
 			b := formatReadingTimeV2(doc, false)
 			return parseReadingTimeV2Bytes(b, now)
 		}
@@ -1470,9 +1465,7 @@ func (a *App) getMergedReadingTime(now time.Time) ReadingTime {
 }
 
 func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []DeviceReadingSummary, bool) {
-	a.readingMu.Lock()
-	ledger, _, _ := a.ingestLocalReadingTimeLocked(now)
-	a.readingMu.Unlock()
+	ledger, local, hasLocal := a.readingOverviewSnapshot(now)
 
 	selfID := a.getDeviceID()
 	todayStr := now.Format("20060102")
@@ -1509,7 +1502,7 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 	})
 
 	if hasLegadoNativeReadingStatsSync(a.root) {
-		if doc, bookYearExtraByID, ok := a.buildCombinedDiskWithExternalLedger(now, ledger); ok {
+		if doc, bookYearExtraByID, ok := a.combineNativeReading(local, hasLocal, ledger); ok {
 			curYear := now.Format("2006")
 			curYearExtras := make(map[string]int64)
 			for id, ym := range bookYearExtraByID {

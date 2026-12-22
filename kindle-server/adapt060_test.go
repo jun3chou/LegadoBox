@@ -560,6 +560,129 @@ func TestReadingStats060LegacyBakedExternalNoDoubleCount(t *testing.T) {
 	}
 }
 
+func TestReadingStats060KOReaderOverwriteAfterLegacyImport(t *testing.T) {
+	origRunning, origSerial := isLegadoRunningFn, deviceSerialFn
+	isLegadoRunningFn = func() bool { return false }
+	deviceSerialFn = func() string { return "TESTKOREADER060" }
+	defer func() { isLegadoRunningFn, deviceSerialFn = origRunning, origSerial }()
+
+	root := t.TempDir()
+	now := time.Now()
+	old, today := now.AddDate(0, 0, -8).Format("20060102"), now.Format("20060102")
+	setupKindleData(t, root, `[{"id":"b1","name":"测试书","bookUrl":"local://test"}]`,
+		fmt.Sprintf("1 120\n%s 120\nbooks\nb1 120 \"测试书\"\t%s:120\n", old, old))
+	app := newTestAppNoPin(root, 0, "manual", "Kindle", 0)
+	h := app.routes()
+	apply := func(past, recent int64) {
+		t.Helper()
+		daily := map[string]int64{old: past, today: recent}
+		data := ReadingImportPayload{
+			Schema: readingImportSchemaV1, SourceID: "koreader", SourceName: "KOReader",
+			TotalSec: past + recent, Daily: daily,
+			Books: []ReadingImportBookInput{{SourceBookID: "ko_test", Title: "测试书", TotalSec: past + recent, Daily: daily}},
+		}
+		code, resp := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/apply", map[string]any{"data": data})
+		if code != http.StatusOK || resp["importedSec"] != float64(past+recent) {
+			t.Fatalf("apply failed: %d %+v", code, resp)
+		}
+	}
+
+	// Legacy mode writes self + KOReader to disk. Native mode keeps updates in the ledger.
+	apply(900, 0)
+	kl := filepath.Join(root, "kindle-legado")
+	state := filepath.Join(kl, "data", "source-state")
+	diskPath := filepath.Join(state, "reading-time-v2")
+	before, err := os.ReadFile(diskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kl, "VERSION"), []byte("0.6.0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	peer := fmt.Sprintf("1 40\n%s 40\nbooks\nb1 40 \"测试书\"\t%s:40\n", old, old)
+	if err := os.WriteFile(filepath.Join(state, "reading-time-peers-v1"), []byte(peer), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cover both sides of the former 50% threshold, including an identical retry.
+	for _, recent := range []int64{180, 180, 1500} {
+		apply(960, recent)
+		want := 120 + 960 + recent + 40
+		stats, _, _ := app.getMergedReadingStats(now)
+		if stats.TotalSec != want || stats.TodaySec != recent || stats.ActiveDays != 2 {
+			t.Errorf("recent=%d: want total=%d today=%d, got total=%d daily=%+v", recent, want, recent, stats.TotalSec, stats.Daily)
+		}
+		if len(stats.TopBooksTotal) != 1 || stats.TopBooksTotal[0].TotalSec != want ||
+			stats.TopBooksTotal[0].LastDate != today || len(stats.TopBooksRecent) != 1 || stats.TopBooksRecent[0].RecentSec != want {
+			t.Errorf("recent=%d: unexpected ranking: %+v", recent, stats.TopBooksTotal)
+		}
+		if rt := app.getMergedReadingTime(now); rt.TotalSec != want || rt.TodaySec != recent {
+			t.Errorf("recent=%d: unexpected overview: %+v", recent, rt)
+		}
+	}
+	if after, err := os.ReadFile(diskPath); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("native import changed local reading-time-v2: %v", err)
+	}
+}
+
+func TestReadingStats060SharedImportCoverage(t *testing.T) {
+	root := t.TempDir()
+	const day = "20261118"
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.Local)
+	// Disk holds 100 local + 500 imported seconds on this date, plus
+	// 20 local + 80 imported seconds without dates.
+	setupKindleData(t, root, `[{"id":"b1","name":"测试书","bookUrl":"local://test"}]`,
+		"1 700\n20261118 600\nyears\n2026 600\nbooks\nb1 700 \"测试书\"\t20261118:600\n")
+	app := newTestAppNoPin(root, 0, "manual", "Kindle", 0)
+	source := func(dated, extra int64) *DeviceReadingContrib {
+		return &DeviceReadingContrib{
+			Daily: map[string]int64{day: dated}, ExtraTotal: extra,
+			Books: map[string]*BookTimeContrib{
+				"local://test": {LastBookID: "b1", Daily: map[string]int64{day: dated}, ExtraSec: extra},
+			},
+		}
+	}
+	self := source(70, 15)
+	self.Daily[day], self.ExtraTotal = 100, 20
+	self.Books["id:b1"] = &BookTimeContrib{LastBookID: "b1", Daily: map[string]int64{day: 30}, ExtraSec: 5}
+	ledger := ReadingLedger{Devices: map[string]*DeviceReadingContrib{
+		app.getDeviceID(): self,
+		"ext:koreader":    source(500, 80),
+		"ext:weread":      source(250, 50),
+	}}
+	for i := 0; i < 2; i++ {
+		doc, _, ok := app.buildCombinedDiskWithExternalLedger(now, ledger)
+		if !ok || doc.TotalSec != 1000 || doc.Daily[day] != 850 || doc.Years[2026] != 850 {
+			t.Fatalf("overlapping sources: %+v", doc)
+		}
+		if book := doc.Books["b1"]; book == nil || book.TotalSec != 1000 || book.Daily[day] != 850 {
+			t.Fatalf("overlapping book: %+v", book)
+		}
+	}
+}
+
+func TestReadingStats060ImportRestoresTruncatedDays(t *testing.T) {
+	start := time.Date(2022, 1, 1, 0, 0, 0, 0, time.UTC)
+	daily := make(map[string]int64)
+	years := make(map[int]int64)
+	for i := 0; i <= legadoV2MaxDailyEntries; i++ {
+		date := start.AddDate(0, 0, i)
+		daily[date.Format("20060102")] = 10
+		years[date.Year()] += 10
+	}
+	before := RawReadingV2{Version: 1, TotalSec: sumDailyMap(daily), Daily: daily, Years: years}
+	local, ok := ParseReadingTimeV2Full(FormatReadingTimeV2(before))
+	if !ok || local.Daily["20220101"] != 0 {
+		t.Fatal("expected oldest day to be omitted on disk")
+	}
+	daily["20260101"] = 90
+	mergeImportedReading(&local, nil, RawReadingV2{TotalSec: before.TotalSec + 90, Daily: daily})
+	if local.TotalSec != before.TotalSec+90 || local.Years[2022] != years[2022] ||
+		local.Daily["20220101"] != 10 || local.Daily["20260101"] != 90 {
+		t.Fatalf("restoring old dates inflated totals: total=%d years=%v", local.TotalSec, local.Years)
+	}
+}
+
 func TestSyncCrossVersion060SkipsLegacyReadingMerge(t *testing.T) {
 	origRunning := isLegadoRunningFn
 	isLegadoRunningFn = func() bool { return false }
