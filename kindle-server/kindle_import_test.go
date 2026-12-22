@@ -427,3 +427,142 @@ func TestKindleZIPHTTPPreviewMatchesShelfBook(t *testing.T) {
 		t.Fatalf("expected 400 for invalid zip, got %d %s", badRec.Code, badRec.Body.String())
 	}
 }
+
+func buildOrderedTestZIP(t *testing.T, entries []struct {
+	name string
+	data []byte
+}) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, e := range entries {
+		w, err := zw.Create(e.name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", e.name, err)
+		}
+		if _, err := w.Write(e.data); err != nil {
+			t.Fatalf("zip write %s: %v", e.name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestKindleImportReviewRegressions(t *testing.T) {
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, shanghai)
+
+	t.Run("zip without ReadingSession or Insights rejects ApplicationSession CSV", func(t *testing.T) {
+		appSessZIP := buildTestZIP(t, map[string][]byte{
+			"Kindle.Devices.ApplicationSession/Kindle.Devices.ApplicationSession.csv": []byte(
+				"start_timestamp,end_timestamp,device_serial_number\n" +
+					"2026-12-01T10:00:00Z,2026-12-01T12:00:00Z,G001TEST\n" +
+					"2026-12-02T10:00:00Z,2026-12-02T11:30:00Z,G001TEST\n",
+			),
+			"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata.csv": []byte(
+				"DocumentId,Title,Filename\n11111111222243338444555555555551,测试文档,测试文档.azw8\n",
+			),
+		})
+		if p, err := ParseKindleImportUpload(appSessZIP, shanghai, now); err == nil {
+			t.Fatalf("expected error when archive lacks ReadingSession/Insights, got payload: %+v", p)
+		}
+	})
+
+	t.Run("sharded ReadingSession CSVs merge deterministically with dedup and never add Insights", func(t *testing.T) {
+		docID := "11111111222243338444555555555551"
+		dupRow := "2026-12-01T10:00:00Z,2026-12-01T10:01:00Z," + docID + ",60000\n"
+		shard1 := []byte("start_timestamp,end_timestamp,ASIN,total_reading_millis\n" + dupRow)
+		shard2 := []byte(
+			"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
+				dupRow +
+				"2026-12-01T11:00:00Z,2026-12-01T11:02:00Z," + docID + ",120000\n",
+		)
+		insights := []byte(
+			"ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds\n" +
+				"Not Available,2026-12-01T12:05:00Z," + docID + ",分片书名,2026-12-01T12:00:00Z,300000\n",
+		)
+
+		forward := buildOrderedTestZIP(t, []struct {
+			name string
+			data []byte
+		}{
+			{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
+			{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", shard2},
+			{"Kindle.ReadingInsights/Kindle.reading-insights-sessions_with_adjustments.csv", insights},
+		})
+		reverse := buildOrderedTestZIP(t, []struct {
+			name string
+			data []byte
+		}{
+			{"Kindle.ReadingInsights/Kindle.reading-insights-sessions_with_adjustments.csv", insights},
+			{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", shard2},
+			{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
+		})
+
+		for label, z := range map[string][]byte{"forward": forward, "reverse": reverse} {
+			p, err := ParseKindleImportUpload(z, shanghai, now)
+			if err != nil {
+				t.Fatalf("%s failed: %v", label, err)
+			}
+			// 60s (deduped) + 120s = 180s; must NOT add Insights 300s.
+			if p.TotalSec != 180 || len(p.Books) != 1 || p.Books[0].TotalSec != 180 || p.Books[0].Title != "分片书名" {
+				t.Fatalf("%s unexpected result: total=%d books=%+v", label, p.TotalSec, p.Books)
+			}
+		}
+
+		// Two Insights shards without ReadingSession also merge & deduplicate cleanly.
+		inDup := "Not Available,2026-12-02T10:01:00Z," + docID + ",洞察分片,2026-12-02T10:00:00Z,60000\n"
+		inShard1 := []byte("ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds\n" + inDup)
+		inShard2 := []byte(
+			"ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds\n" +
+				inDup +
+				"Not Available,2026-12-02T11:02:00Z," + docID + ",洞察分片,2026-12-02T11:00:00Z,120000\n",
+		)
+		inZip := buildOrderedTestZIP(t, []struct {
+			name string
+			data []byte
+		}{
+			{"Kindle.ReadingInsights/sessions_with_adjustments.2.csv", inShard2},
+			{"Kindle.ReadingInsights/sessions_with_adjustments.1.csv", inShard1},
+		})
+		inPayload, err := ParseKindleImportUpload(inZip, shanghai, now)
+		if err != nil {
+			t.Fatalf("insights shards failed: %v", err)
+		}
+		if inPayload.TotalSec != 180 || len(inPayload.Books) != 1 || inPayload.Books[0].TotalSec != 180 {
+			t.Fatalf("unexpected insights shards result: total=%d books=%+v", inPayload.TotalSec, inPayload.Books)
+		}
+	})
+
+	t.Run("explicit zero duration is not replaced by end-start span while empty cell still falls back", func(t *testing.T) {
+		docID := "22222222333344445555666666666662"
+		insightsZero := strings.Join([]string{
+			"ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds",
+			"Not Available,2026-12-03T10:10:00Z," + docID + ",零时长测试,2026-12-03T10:00:00Z,0",
+			"Not Available,2026-12-03T11:01:00Z," + docID + ",零时长测试,2026-12-03T11:00:00Z,60000",
+		}, "\n")
+		p, err := ParseKindleImportUpload([]byte(insightsZero), shanghai, now)
+		if err != nil {
+			t.Fatalf("insightsZero failed: %v", err)
+		}
+		if p.TotalSec != 60 || len(p.Books) != 1 || p.Books[0].TotalSec != 60 {
+			t.Fatalf("expected explicit 0ms row to be skipped (total 60s), got total=%d books=%+v", p.TotalSec, p.Books)
+		}
+
+		// Empty duration cell should still fall back to end_time - start_time (600s).
+		insightsEmpty := strings.Join([]string{
+			"ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds",
+			"Not Available,2026-12-03T10:10:00Z," + docID + ",空时长回退,2026-12-03T10:00:00Z,",
+			"Not Available,2026-12-03T11:01:00Z," + docID + ",空时长回退,2026-12-03T11:00:00Z,60000",
+		}, "\n")
+		pEmpty, err := ParseKindleImportUpload([]byte(insightsEmpty), shanghai, now)
+		if err != nil {
+			t.Fatalf("insightsEmpty failed: %v", err)
+		}
+		if pEmpty.TotalSec != 660 || len(pEmpty.Books) != 1 || pEmpty.Books[0].TotalSec != 660 {
+			t.Fatalf("expected empty ms cell to fall back to end-start (total 660s), got total=%d books=%+v", pEmpty.TotalSec, pEmpty.Books)
+		}
+	})
+}

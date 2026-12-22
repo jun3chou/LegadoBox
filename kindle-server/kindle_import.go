@@ -319,13 +319,16 @@ func ParseKindleImportUpload(raw []byte, loc *time.Location, now time.Time) (*Re
 // ParseKindleArchiveZIP extracts reading sessions and resolves personal-document
 // and store ASIN titles/authors from Amazon's Kindle.zip export archive.
 func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
+	type kindleZipEntry struct {
+		name string
+		data []byte
+	}
 	type collected struct {
-		primarySession   [][]byte
-		fallbackSession  [][]byte
-		docMetaCSVs      [][]byte
-		libraryMetaCSVs  [][]byte
-		insightsMetaCSVs [][]byte
-		otherCSVs        [][]byte
+		primarySession   []kindleZipEntry
+		fallbackSession  []kindleZipEntry
+		docMetaCSVs      []kindleZipEntry
+		libraryMetaCSVs  []kindleZipEntry
+		insightsMetaCSVs []kindleZipEntry
 		totalExtracted   int64
 	}
 	var col collected
@@ -352,8 +355,8 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 		return b, true, nil
 	}
 
-	var walkZip func(zipBytes []byte, depth int) error
-	walkZip = func(zipBytes []byte, depth int) error {
+	var walkZip func(zipBytes []byte, prefix string, depth int) error
+	walkZip = func(zipBytes []byte, prefix string, depth int) error {
 		zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 		if err != nil {
 			if depth == 0 {
@@ -372,6 +375,11 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 				continue
 			}
 
+			fullName := normName
+			if prefix != "" {
+				fullName = prefix + "!/" + normName
+			}
+
 			if strings.HasSuffix(base, ".zip") {
 				if depth+1 >= maxKindleZipDepth {
 					continue
@@ -381,7 +389,7 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 					return err
 				}
 				if ok && isZIPBytes(b) {
-					if err := walkZip(b, depth+1); err != nil {
+					if err := walkZip(b, fullName, depth+1); err != nil {
 						return err
 					}
 				}
@@ -398,6 +406,9 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 			isLibMeta := strings.Contains(base, "customerrelationshipindex") ||
 				strings.Contains(base, "customerrelationshiptypes") ||
 				strings.Contains(base, "contentupdates")
+			if !isPrimary && !isInsights && !isDocMeta && !isLibMeta {
+				continue
+			}
 
 			b, ok, err := readEntry(f, "ZIP 压缩包内 CSV 文件体积超过上限")
 			if err != nil {
@@ -406,49 +417,62 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 			if !ok || len(bytes.TrimSpace(b)) == 0 {
 				continue
 			}
+			entry := kindleZipEntry{name: strings.ToLower(fullName), data: b}
 			if isPrimary {
-				col.primarySession = append(col.primarySession, b)
+				col.primarySession = append(col.primarySession, entry)
 			} else if isInsights {
-				col.fallbackSession = append(col.fallbackSession, b)
-				col.insightsMetaCSVs = append(col.insightsMetaCSVs, b)
+				col.fallbackSession = append(col.fallbackSession, entry)
+				col.insightsMetaCSVs = append(col.insightsMetaCSVs, entry)
 			} else if isDocMeta {
-				col.docMetaCSVs = append(col.docMetaCSVs, b)
+				col.docMetaCSVs = append(col.docMetaCSVs, entry)
 			} else if isLibMeta {
-				col.libraryMetaCSVs = append(col.libraryMetaCSVs, b)
-			} else {
-				col.otherCSVs = append(col.otherCSVs, b)
+				col.libraryMetaCSVs = append(col.libraryMetaCSVs, entry)
 			}
 		}
 		return nil
 	}
 
-	if err := walkZip(raw, 0); err != nil {
+	if err := walkZip(raw, "", 0); err != nil {
 		return nil, err
 	}
 
-	metaMap := make(map[string]kindleBookMetaEntry)
-	for _, b := range col.docMetaCSVs {
-		parseKindleMetadataCSV(b, metaMap)
+	sortEntries := func(entries []kindleZipEntry) {
+		sort.Slice(entries, func(i, j int) bool {
+			return entries[i].name < entries[j].name
+		})
 	}
-	for _, b := range col.libraryMetaCSVs {
-		parseKindleMetadataCSV(b, metaMap)
-	}
-	for _, b := range col.insightsMetaCSVs {
-		parseKindleMetadataCSV(b, metaMap)
+	extractData := func(entries []kindleZipEntry) [][]byte {
+		out := make([][]byte, len(entries))
+		for i, e := range entries {
+			out[i] = e.data
+		}
+		return out
 	}
 
-	for _, b := range col.primarySession {
-		if payload, err := parseKindleReadingSessionCSVWithMeta(b, metaMap, loc, now); err == nil {
+	sortEntries(col.docMetaCSVs)
+	sortEntries(col.libraryMetaCSVs)
+	sortEntries(col.insightsMetaCSVs)
+	sortEntries(col.primarySession)
+	sortEntries(col.fallbackSession)
+
+	metaMap := make(map[string]kindleBookMetaEntry)
+	for _, e := range col.docMetaCSVs {
+		parseKindleMetadataCSV(e.data, metaMap)
+	}
+	for _, e := range col.libraryMetaCSVs {
+		parseKindleMetadataCSV(e.data, metaMap)
+	}
+	for _, e := range col.insightsMetaCSVs {
+		parseKindleMetadataCSV(e.data, metaMap)
+	}
+
+	if len(col.primarySession) > 0 {
+		if payload, err := parseKindleReadingSessionCSVsWithMeta(extractData(col.primarySession), metaMap, loc, now); err == nil {
 			return payload, nil
 		}
 	}
-	for _, b := range col.fallbackSession {
-		if payload, err := parseKindleReadingSessionCSVWithMeta(b, metaMap, loc, now); err == nil {
-			return payload, nil
-		}
-	}
-	for _, b := range col.otherCSVs {
-		if payload, err := parseKindleReadingSessionCSVWithMeta(b, metaMap, loc, now); err == nil {
+	if len(col.fallbackSession) > 0 {
+		if payload, err := parseKindleReadingSessionCSVsWithMeta(extractData(col.fallbackSession), metaMap, loc, now); err == nil {
 			return payload, nil
 		}
 	}
@@ -456,13 +480,33 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 	return nil, errors.New("未在 ZIP 压缩包中找到 Kindle 阅读记录文件（如 Kindle.Devices.ReadingSession.csv），请确认上传的是亚马逊导出的 Kindle.zip")
 }
 
+type kindleSessionRow struct {
+	startUnixNano int64
+	endUnixNano   int64
+	hasEnd        bool
+	dateKey       string
+	durMs         int64
+	asin          string
+	title         string
+	author        string
+}
+
+type kindleSessionRowKey struct {
+	startUnixNano int64
+	endUnixNano   int64
+	hasEnd        bool
+	durMs         int64
+	asinUpper     string
+	titleNorm     string
+}
+
 // ParseKindleReadingSessionCSV parses Amazon's Kindle.Devices.ReadingSession.csv
 // (or compatible reading-session CSVs) into a canonical legadobox-reading-import-v1 payload.
 func ParseKindleReadingSessionCSV(raw []byte, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
-	return parseKindleReadingSessionCSVWithMeta(raw, nil, loc, now)
+	return parseKindleReadingSessionCSVsWithMeta([][]byte{raw}, nil, loc, now)
 }
 
-func parseKindleReadingSessionCSVWithMeta(raw []byte, extMeta map[string]kindleBookMetaEntry, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
+func parseKindleSessionRows(raw []byte, extMeta map[string]kindleBookMetaEntry, loc *time.Location) ([]kindleSessionRow, error) {
 	if loc == nil {
 		loc = time.Local
 	}
@@ -555,17 +599,8 @@ func parseKindleReadingSessionCSVWithMeta(raw []byte, extMeta map[string]kindleB
 		return rec[idx]
 	}
 
-	type kdBookMeta struct {
-		sourceBookID string
-		title        string
-		author       string
-	}
-	bookOrder := make([]string, 0)
-	bookMeta := make(map[string]*kdBookMeta)
-	bookDailyMs := make(map[string]map[string]int64)
-	allDailyMs := make(map[string]int64)
-
 	maxRowDurMs := int64(maxDailySecLimit) * 1000
+	rows := make([]kindleSessionRow, 0)
 
 	for {
 		rec, err := r.Read()
@@ -592,18 +627,22 @@ func parseKindleReadingSessionCSVWithMeta(raw []byte, extMeta map[string]kindleB
 		if !hasDur && colMin >= 0 {
 			durMs, hasDur = parseKindleNumberAsMillis(cell(rec, colMin), 60000)
 		}
-		if (!hasDur || durMs <= 0) && colEnd >= 0 {
-			if endTime, okEnd := parseKindleTimestamp(cell(rec, colEnd), loc); okEnd && endTime.After(startTime) {
-				durMs = endTime.Sub(startTime).Milliseconds()
-				hasDur = true
+
+		var endUnixNano int64
+		var hasEnd bool
+		if colEnd >= 0 {
+			if endTime, okEnd := parseKindleTimestamp(cell(rec, colEnd), loc); okEnd {
+				endUnixNano = endTime.UnixNano()
+				hasEnd = true
+				if !hasDur && endTime.After(startTime) {
+					durMs = endTime.Sub(startTime).Milliseconds()
+					hasDur = true
+				}
 			}
 		}
 		if !hasDur || durMs <= 0 || durMs > maxRowDurMs {
 			continue
 		}
-
-		dateKey := startTime.Format("20060102")
-		allDailyMs[dateKey] += durMs
 
 		asin := cleanKindleCSVASIN(cell(rec, colASIN))
 		if asin == "" && colDocID >= 0 {
@@ -621,40 +660,115 @@ func parseKindleReadingSessionCSVWithMeta(raw []byte, extMeta map[string]kindleB
 				}
 			}
 		}
-		if asin == "" && title == "" {
+
+		rows = append(rows, kindleSessionRow{
+			startUnixNano: startTime.UnixNano(),
+			endUnixNano:   endUnixNano,
+			hasEnd:        hasEnd,
+			dateKey:       startTime.Format("20060102"),
+			durMs:         durMs,
+			asin:          asin,
+			title:         title,
+			author:        author,
+		})
+	}
+
+	return rows, nil
+}
+
+func parseKindleReadingSessionCSVsWithMeta(csvList [][]byte, extMeta map[string]kindleBookMetaEntry, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
+	if len(csvList) == 0 {
+		return nil, errors.New("未在 CSV 中找到有效的 Kindle 阅读记录")
+	}
+
+	type kdBookMeta struct {
+		sourceBookID string
+		title        string
+		author       string
+	}
+	bookOrder := make([]string, 0)
+	bookMeta := make(map[string]*kdBookMeta)
+	bookDailyMs := make(map[string]map[string]int64)
+	allDailyMs := make(map[string]int64)
+
+	globalMaxCount := make(map[kindleSessionRowKey]int)
+	validShards := 0
+	var lastErr error
+
+	for _, raw := range csvList {
+		rows, err := parseKindleSessionRows(raw, extMeta, loc)
+		if err != nil {
+			lastErr = err
+			if len(csvList) == 1 {
+				return nil, err
+			}
 			continue
 		}
+		validShards++
 
-		var sbID string
-		if asin != "" {
-			sbID = "kd_" + strings.ToLower(asin)
-		} else {
-			sbID = "kd_t_" + stableBookHash12(normalizeImportTitle(title), normalizeImportAuthor(author))
-		}
-		dispTitle := title
-		if dispTitle == "" {
-			dispTitle = asin
-		}
+		shardCounts := make(map[kindleSessionRowKey]int, len(rows))
+		for _, row := range rows {
+			key := kindleSessionRowKey{
+				startUnixNano: row.startUnixNano,
+				endUnixNano:   row.endUnixNano,
+				hasEnd:        row.hasEnd,
+				durMs:         row.durMs,
+			}
+			if row.asin != "" {
+				key.asinUpper = strings.ToUpper(row.asin)
+			} else {
+				key.titleNorm = normalizeImportTitle(row.title)
+			}
+			shardCounts[key]++
+			if shardCounts[key] <= globalMaxCount[key] {
+				continue
+			}
 
-		meta, exists := bookMeta[sbID]
-		if !exists {
-			meta = &kdBookMeta{
-				sourceBookID: sbID,
-				title:        dispTitle,
-				author:       author,
+			allDailyMs[row.dateKey] += row.durMs
+			if row.asin == "" && row.title == "" {
+				continue
 			}
-			bookMeta[sbID] = meta
-			bookOrder = append(bookOrder, sbID)
-			bookDailyMs[sbID] = make(map[string]int64)
-		} else {
-			if title != "" && (meta.title == "" || meta.title == asin) {
-				meta.title = title
+
+			var sbID string
+			if row.asin != "" {
+				sbID = "kd_" + strings.ToLower(row.asin)
+			} else {
+				sbID = "kd_t_" + stableBookHash12(normalizeImportTitle(row.title), normalizeImportAuthor(row.author))
 			}
-			if meta.author == "" && author != "" {
-				meta.author = author
+			dispTitle := row.title
+			if dispTitle == "" {
+				dispTitle = row.asin
+			}
+
+			meta, exists := bookMeta[sbID]
+			if !exists {
+				meta = &kdBookMeta{
+					sourceBookID: sbID,
+					title:        dispTitle,
+					author:       row.author,
+				}
+				bookMeta[sbID] = meta
+				bookOrder = append(bookOrder, sbID)
+				bookDailyMs[sbID] = make(map[string]int64)
+			} else {
+				if row.title != "" && (meta.title == "" || meta.title == row.asin) {
+					meta.title = row.title
+				}
+				if meta.author == "" && row.author != "" {
+					meta.author = row.author
+				}
+			}
+			bookDailyMs[sbID][row.dateKey] += row.durMs
+		}
+		for k, cnt := range shardCounts {
+			if cnt > globalMaxCount[k] {
+				globalMaxCount[k] = cnt
 			}
 		}
-		bookDailyMs[sbID][dateKey] += durMs
+	}
+
+	if validShards == 0 && lastErr != nil {
+		return nil, lastErr
 	}
 
 	allDaily := make(map[string]int64, len(allDailyMs))

@@ -376,6 +376,8 @@
 
   function renderPlatformsView() {
     renderKOReaderLocalBadge();
+    const kindleCardSub = document.querySelector("#riView_platforms button.ri-platform-card[onclick*=\"openReadingImportView('kindle')\"] .ri-platform-sub");
+    if (kindleCardSub) kindleCardSub.textContent = '上传亚马逊导出 Kindle.zip 或 CSV';
     const st = RI.status;
     const srcs = st?.sources || [];
     const srcSec = document.getElementById('riSourcesSection');
