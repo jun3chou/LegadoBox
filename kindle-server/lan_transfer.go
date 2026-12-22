@@ -20,6 +20,7 @@ import (
 )
 
 const (
+	lanShelfOrderPath  = editsDir + "shelf_order_v1.json"
 	lanTransferTimeout = 30 * time.Minute
 	lanFileAPI         = "/api/sync/peer/webdav-file"
 	lanListAPI         = "/api/sync/peer/webdav-manifest"
@@ -552,6 +553,15 @@ func (p lanPeer) commit(cs []lanChange) error {
 	return nil
 }
 
+// Native shelf order is independent of positions, membership and reading
+// time. Keep both concurrent orders without joining their clocks: neither
+// device has incorporated the other's order. Pin the pair for final verification.
+type lanKeptOrder struct {
+	local, remote lanVersion
+}
+
+var errLANKeepOrder = errors.New("书架排序各自保留")
+
 func (p lanPeer) resolve(l, r WebDavManifestItem, edits func() shelfChanges) (WebDavManifestItem, string, error) {
 	if l.SHA256 == "" {
 		return r, "", nil
@@ -579,6 +589,9 @@ func (p lanPeer) resolve(l, r WebDavManifestItem, edits func() shelfChanges) (We
 	}
 	if l.Deleted || r.Deleted || l.Size > lanMergeLimit || r.Size > lanMergeLimit {
 		return l, "", errLANConflict
+	}
+	if l.RelPath == lanShelfOrderPath {
+		return l, "", errLANKeepOrder
 	}
 	if !strings.HasSuffix(strings.ToLower(l.RelPath), ".json") {
 		return l, "", errLANConflict
@@ -760,6 +773,11 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		}
 
 		target, stage, err := peer.resolve(l, r, loadEdits)
+		if err == errLANKeepOrder {
+			res.keptOrder = &lanKeptOrder{l.lanVersion, r.lanVersion}
+			res.SkippedFiles++
+			continue
+		}
 		if err != nil {
 			diag.add(key, err)
 			failures = append(failures, fmt.Errorf("%s：%w", key, err))
@@ -987,7 +1005,7 @@ func lanClient() *http.Client {
 
 // A later peer may introduce data that earlier devices did not see.
 // Verification is bounded to the current interaction and never polls.
-func (a *App) verifyLANOnce(ctx context.Context, base, token, id string, paths []string) (failure error) {
+func (a *App) verifyLANOnce(ctx context.Context, base, token, id string, kept *lanKeptOrder) (failure error) {
 	diag := lanFailureLog{phase: "核对结果"}
 	defer func() { diag.save(a, failure) }()
 	ctx, done := a.lanContext(ctx)
@@ -995,11 +1013,11 @@ func (a *App) verifyLANOnce(ctx context.Context, base, token, id string, paths [
 	client := lanClient()
 	defer client.CloseIdleConnections()
 	peer := lanPeer{false, a, ctx, client, base, token, id}
-	remote, e := peer.listing(paths)
+	remote, e := peer.listing(nil)
 	if e != nil {
 		return e
 	}
-	local, e := a.shelfInventory(ctx, paths, peer.shelfEdits)
+	local, e := a.shelfInventory(ctx, nil, peer.shelfEdits)
 	if e != nil {
 		return e
 	}
@@ -1015,9 +1033,19 @@ func (a *App) verifyLANOnce(ctx context.Context, base, token, id string, paths [
 		return errLANChanged
 	}
 	for i, it := range local {
+		if kept != nil && it.RelPath == lanShelfOrderPath && remote[i].RelPath == lanShelfOrderPath {
+			if !it.lanVersion.same(kept.local) || !remote[i].lanVersion.same(kept.remote) {
+				return &lanPathError{it.RelPath, errLANChanged}
+			}
+			kept = nil
+			continue
+		}
 		if it.RelPath != remote[i].RelPath || !it.lanVersion.same(remote[i].lanVersion) {
 			return &lanPathError{it.RelPath, errLANChanged}
 		}
+	}
+	if kept != nil {
+		return &lanPathError{lanShelfOrderPath, errLANChanged}
 	}
 	return nil
 }

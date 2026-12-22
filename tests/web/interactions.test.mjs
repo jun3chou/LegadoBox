@@ -3440,6 +3440,31 @@ test('局域网同步逐台列出所有失败文件，长路径可滚动且按�
   await page.locator('#confirmModal .btn-soft').tap();
 });
 
+test('局域网同步保留各自排序时提示例外，其他设备失败仍逐台说明', async t => {
+  const { page } = await openBox(t);
+  const kept = { deviceName: '设备甲', ok: true, keptShelfOrder: true };
+  const other = { deviceName: '设备乙', ok: true, summary: '进度已同步' };
+  let outcomes = [kept];
+  await page.route('**/api/sync/run', route => route.fulfill({ json: {
+    ok: outcomes.every(o => o.ok), syncedPeers: outcomes.filter(o => o.ok).length, outcomes
+  }}));
+  for (outcomes of [[kept], [kept, other], [other]]) {
+    await page.evaluate(() => runSyncAllPeers());
+    const toast = page.locator('#toastWrap .toast');
+    if (outcomes.includes(kept)) {
+      assert.match(await toast.innerText(), /书架排序有冲突，已各自保留/);
+      assert.match(await toast.getAttribute('class'), /warn/);
+    } else {
+      assert.equal(await toast.innerText(), '设备乙：进度已同步');
+    }
+  }
+  outcomes = [kept, { ...other, ok: false, error: '文件缺失' }];
+  await page.evaluate(() => runSyncAllPeers());
+  const msg = await page.locator('#confirmDesc span').innerText();
+  assert.match(msg, /设备乙\n文件缺失/);
+  assert.match(msg, /设备甲\n已同步，书架排序有冲突，已各自保留/);
+});
+
 test('局域网同步流式进度、重复点击和取消在窄屏可用', async t => {
   const { page, tab } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 568 });

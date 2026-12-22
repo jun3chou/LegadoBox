@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,8 +13,9 @@ import (
 )
 
 const (
-	lanShelf    = "kindle-legado/legado/shelf_data_v1.json"
-	lanPosition = "legado/bookProgress/Book_Author.json"
+	testShelfOrder = "kindle-legado/legado/shelf_order_v1.json"
+	lanShelf       = "kindle-legado/legado/shelf_data_v1.json"
+	lanPosition    = "legado/bookProgress/Book_Author.json"
 )
 
 func lanStat(id, book, day string, sec int) string {
@@ -106,6 +108,73 @@ func TestLANReadersRoundTrip(t *testing.T) {
 	}
 }
 
+func TestLANIndependentShelfOrder(t *testing.T) {
+	for _, baseline := range []bool{false, true} {
+		t.Run(fmt.Sprint(baseline), func(t *testing.T) {
+			a, b := testLANApp(t, "A"), testLANApp(t, "B")
+			pa, pb := testLANServe(t, a, nil), testLANServe(t, b, nil)
+			if baseline {
+				seedLAN(t, a, testShelfOrder, `["one","two"]`, 1)
+				lanSyncOK(t, a, pb, "auto")
+				checkLAN(t, b, testShelfOrder, `["one","two"]`)
+			}
+			const left, right = `["two","one"]`, `["one","three","two"]`
+			seedLAN(t, a, testShelfOrder, left, 2)
+			seedLAN(t, b, testShelfOrder, right, 3)
+			seedLAN(t, a, phoneStatsPath, lanStats(lanStat("A", "one", "20261201", 10)), 2)
+			seedLAN(t, b, phoneStatsPath, lanStats(lanStat("B", "one", "20261201", 20)), 3)
+			lanSyncOK(t, a, pb, "auto")
+			for _, app := range []*App{a, b} {
+				stats := lanReadJSON[map[string]legadoWebDavReadingDevice](t, app, phoneStatsPath)
+				if stats["A"].Total != 10 || stats["B"].Total != 20 {
+					t.Fatal(stats)
+				}
+			}
+			for _, result := range []WebDavSyncResult{lanSyncOK(t, b, pa, "auto"), lanSyncOK(t, a, pb, "auto")} {
+				if result.PushedFiles+result.PulledFiles != 0 || result.SkippedFiles != 2 {
+					t.Fatal(result)
+				}
+			}
+			checkLAN(t, a, testShelfOrder, left)
+			checkLAN(t, b, testShelfOrder, right)
+		})
+	}
+}
+
+func TestLANOrderVerificationAndDeletion(t *testing.T) {
+	a, b := testLANApp(t, "A"), testLANApp(t, "B")
+	p := testLANServe(t, b, nil)
+	testLANPeers(t)
+	seedLAN(t, a, testShelfOrder, `["a"]`, 1)
+	lanSyncOK(t, a, p, "auto")
+	seedLAN(t, b, testShelfOrder, `["b"]`, 2)
+	if res := lanSyncOK(t, a, p, "auto"); res.keptOrder != nil || res.PulledFiles != 1 {
+		t.Fatal(res)
+	}
+	checkLAN(t, a, testShelfOrder, `["b"]`)
+	seedLAN(t, a, testShelfOrder, `["a","b"]`, 3)
+	seedLAN(t, b, testShelfOrder, `["b","a"]`, 4)
+	res := lanSyncOK(t, a, p, "auto")
+	verify := func() error {
+		return a.verifyLAN(context.Background(), lanBase(p), "", p.DeviceID, res.keptOrder)
+	}
+	if res.keptOrder == nil || verify() != nil {
+		t.Fatal("expected a stable pair of independent orders")
+	}
+	seedLAN(t, b, testShelfOrder, `["b","c","a"]`, 5)
+	if err := verify(); !errors.Is(err, errLANChanged) {
+		t.Fatalf("late change was ignored: %v", err)
+	}
+	if w := testLANReq(a, "DELETE", "/webdav/"+testShelfOrder, nil); w.Code != 204 {
+		t.Fatal(w.Code, w.Body)
+	}
+	waitLANIdle(t, a)
+	if err := syncTestLAN(a, p); !errors.Is(err, errLANConflict) {
+		t.Fatalf("delete/edit conflict was ignored: %v", err)
+	}
+	checkLAN(t, b, testShelfOrder, `["b","c","a"]`)
+}
+
 func TestLANMultiReaderConvergence(t *testing.T) {
 	for _, order := range []string{"ABC", "ACB", "BCA", "BAC", "CAB", "CBA"} {
 		t.Run(order, func(t *testing.T) {
@@ -113,10 +182,13 @@ func TestLANMultiReaderConvergence(t *testing.T) {
 			if err := writeFileAtomic0600(filepath.Join(hub.root, "kindle-legado", "VERSION"), []byte("0.7.1")); err != nil {
 				t.Fatal(err)
 			}
+			orderFor := func(a *App) string { return fmt.Sprintf(`{"order":[%q]}`, a.getDeviceID()) }
+			seedLAN(t, hub, testShelfOrder, orderFor(hub), 1)
 			apps := []*App{hub}
 			var peers []DiscoveredPeer
 			for i, id := range order {
 				a := testLANApp(t, string(id))
+				seedLAN(t, a, testShelfOrder, orderFor(a), 1)
 				apps = append(apps, a)
 				peer := testLANServe(t, a, nil)
 				// The real handler sorts discovered devices by name.
@@ -153,11 +225,15 @@ func TestLANMultiReaderConvergence(t *testing.T) {
 					if o.DeviceID != string(order[i]) {
 						t.Fatalf("unexpected order: %v", result.Outcomes)
 					}
+					if !o.KeptShelfOrder || !strings.Contains(o.Summary, "书架排序各自保留") {
+						t.Fatal(o)
+					}
 					if round > 0 && o.PulledFiles+o.PushedFiles != 0 {
 						t.Fatal(o)
 					}
 				}
 				for _, app := range apps {
+					checkLAN(t, app, testShelfOrder, orderFor(app))
 					s := lanReadJSON[map[string]legadoWebDavReadingDevice](t, app, phoneStatsPath)
 					p := s["phone"]
 					if len(s) != 4 || p.Total != 210 || p.Days["20251231"] != 120 || p.Years["2026"] != 90 || p.Books["one"].Seconds != 140 || p.Books["two"].Seconds != 70 {
@@ -174,6 +250,7 @@ func TestLANAllFailuresPreserveBatch(t *testing.T) {
 	a, b := testLANApp(t, "A"), testLANApp(t, "B")
 	testLANPeers(t, testLANServe(t, b, nil))
 	for i, app := range []*App{a, b} {
+		seedLAN(t, app, testShelfOrder, fmt.Sprintf(`["book%d"]`, i), 1)
 		seedLAN(t, app, phoneStatsPath, fmt.Sprintf(`{"broken":%d}`, i), 1)
 		seedLAN(t, app, lanAnnotationsPath, lanMarks(fmt.Sprintf(`"same":{"note":"%d"}`, i)), 2)
 		seedLAN(t, app, lanTestBook, fmt.Sprintf(`{"books":{"A":{"chapter":%d,"updatedAt":9}}}`, i), 3)
@@ -195,10 +272,11 @@ func TestLANAllFailuresPreserveBatch(t *testing.T) {
 		}
 	}
 	for i, app := range []*App{a, b} {
+		checkLAN(t, app, testShelfOrder, fmt.Sprintf(`["book%d"]`, i))
 		checkLAN(t, app, phoneStatsPath, fmt.Sprintf(`{"broken":%d}`, i))
 		checkLAN(t, app, lanAnnotationsPath, lanMarks(fmt.Sprintf(`"same":{"note":"%d"}`, i)))
 		checkLAN(t, app, lanTestBook, fmt.Sprintf(`{"books":{"A":{"chapter":%d,"updatedAt":9}}}`, i))
-		if items, e := app.listWebDavManifest(); e != nil || len(items) != 4 {
+		if items, e := app.listWebDavManifest(); e != nil || len(items) != 5 {
 			t.Fatal(items, e)
 		}
 	}
@@ -213,10 +291,12 @@ func TestLANReaderDirectionsAndReconnect(t *testing.T) {
 			right := lanStats(lanStat("b", "two", "20261201", 20))
 			seedLAN(t, a, phoneStatsPath, left, 1)
 			seedLAN(t, b, phoneStatsPath, right, 2)
+			seedLAN(t, a, testShelfOrder, `["a"]`, 1)
+			seedLAN(t, b, testShelfOrder, `["b"]`, 2)
 			switch dir {
 			case "mirror":
 				testLANPeers(t)
-				a.mirrorLANBatch([]string{phoneStatsPath})
+				a.mirrorLANBatch([]string{phoneStatsPath, testShelfOrder})
 				checkLAN(t, a, phoneStatsPath, left)
 				testLANPeers(t, pb)
 				a.mirrorLANBatch(nil)
@@ -235,6 +315,8 @@ func TestLANReaderDirectionsAndReconnect(t *testing.T) {
 				}
 			}
 			lanSyncOK(t, b, pa, "auto")
+			checkLAN(t, a, testShelfOrder, `["a"]`)
+			checkLAN(t, b, testShelfOrder, `["b"]`)
 			for _, app := range []*App{a, b} {
 				stats := lanReadJSON[map[string]legadoWebDavReadingDevice](t, app, phoneStatsPath)
 				if stats["a"].Total != 10 || stats["b"].Total != 20 {

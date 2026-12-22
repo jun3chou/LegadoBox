@@ -66,6 +66,17 @@ type SyncPeerOutcome struct {
 	PushedFiles    int    `json:"pushedFiles"`
 	SkippedFiles   int    `json:"skippedFiles"`
 	Summary        string `json:"summary"`
+	KeptShelfOrder bool   `json:"keptShelfOrder,omitempty"`
+	keptOrder      *lanKeptOrder
+}
+
+func (o *SyncPeerOutcome) setSyncSummary(summary string, kept *lanKeptOrder) {
+	o.keptOrder = kept
+	o.KeptShelfOrder = kept != nil
+	if o.KeptShelfOrder {
+		summary += " · 书架排序各自保留"
+	}
+	o.Summary = summary
 }
 
 func (a *App) buildSelfPeerInfo() DiscoveredPeer {
@@ -852,7 +863,7 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	} else if out.PendingFlush {
 		summary = fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长待退出写入", out.PulledFiles, out.PushedFiles)
 	}
-	out.Summary = summary
+	out.setSyncSummary(summary, davRes.keptOrder)
 
 	_ = a.upsertKnownPeer(KnownPeer{
 		DeviceID:       target.DeviceID,
@@ -1028,7 +1039,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			}
 			outcomes[i].PulledFiles += more.PulledFiles
 			outcomes[i].PushedFiles += more.PushedFiles
-			outcomes[i].Summary = fmt.Sprintf("拉取 %d / 推送 %d", outcomes[i].PulledFiles, outcomes[i].PushedFiles)
+			outcomes[i].setSyncSummary(fmt.Sprintf("拉取 %d / 推送 %d", outcomes[i].PulledFiles, outcomes[i].PushedFiles), more.keptOrder)
 		}
 		for i, target := range targets {
 			if !outcomes[i].OK {
@@ -1040,7 +1051,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			}
 			progress.start("核对结果", i, len(targets))
 			markLAN(ctx, "核对结果")
-			if e := a.verifyLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, nil); e != nil {
+			if e := a.verifyLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, outcomes[i].keptOrder); e != nil {
 				outcomes[i].OK = false
 				outcomes[i].Error = e.Error()
 			}

@@ -256,14 +256,14 @@ func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, pa
 	return res, err
 }
 
-func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []string) error {
+func (a *App) verifyLAN(ctx context.Context, base, token, id string, kept *lanKeptOrder) error {
 	if p, ok := movedPeer(ctx, id); ok {
 		base = lanBase(p)
 	}
-	err := a.verifyLANOnce(ctx, base, token, id, paths)
+	err := a.verifyLANOnce(ctx, base, token, id, kept)
 	if err != nil {
 		if p, ok := a.relocated(ctx, id, base, err); ok {
-			return a.verifyLANOnce(ctx, lanBase(p), token, id, paths)
+			return a.verifyLANOnce(ctx, lanBase(p), token, id, kept)
 		}
 	}
 	return err

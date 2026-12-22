@@ -55,6 +55,7 @@ type webdavETagEntry struct {
 }
 
 type WebDavSyncResult struct {
+	keptOrder    *lanKeptOrder
 	PulledFiles  int `json:"pulledFiles"`
 	PushedFiles  int `json:"pushedFiles"`
 	SkippedFiles int `json:"skippedFiles"`

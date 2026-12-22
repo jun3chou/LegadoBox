@@ -9423,12 +9423,15 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
       }
       throw new Error(d.error || '需要输入对方 4 位验证码');
     }
+    const okList = (d.outcomes || []).filter(o => o.ok);
+    const kept = okList.filter(o => o.keptShelfOrder);
+    const orderNotice = '书架排序有冲突，已各自保留';
     if (!r.ok || !d.ok) {
       const failures = (d.outcomes || []).filter(o => !o.ok);
       if (!failures.length) throw new Error(d.error || '同步失败');
-      const details = failures.map(o => {
+      const details = failures.concat(kept).map(o => {
         const name = o.deviceName || o.deviceId;
-        return (name ? name + '\n' : '') + (o.error || '同步失败');
+        return (name ? name + '\n' : '') + (o.ok ? '已同步，' + orderNotice : o.error || '同步失败');
       }).join('\n\n');
       openConfirm(d.syncedPeers ? '部分设备同步失败' : '同步失败', '', '关闭', false, null, { notice: true });
       const body = document.createElement('span');
@@ -9437,11 +9440,11 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
       document.getElementById('confirmDesc').append(body);
       return;
     }
-    const okList = (d.outcomes || []).filter(o => o.ok);
-    const msg = okList.length === 1
+    const msg = okList.length === 1 && !kept.length
       ? `${okList[0].deviceName}：${okList[0].summary}`
       : `已同步 ${d.syncedPeers} 台 Kindle`;
-    toast(msg, 'ok');
+    if (kept.length) toast(msg + ' · ' + orderNotice, 'warn');
+    else toast(msg, 'ok');
     if (typeof invalidateFilesCache === 'function') invalidateFilesCache();
     await Promise.all([refreshStatus(), loadReadingStats(true), loadSyncPanel()]);
   } catch (e) {
