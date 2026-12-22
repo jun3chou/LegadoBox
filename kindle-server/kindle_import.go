@@ -38,7 +38,9 @@ type kindleCSVShard struct {
 	data        []byte
 }
 
-var errKindleNoReadingRows = errors.New("未在 CSV 中找到有效的 Kindle 阅读记录")
+var errKindleNoReadingRows = errors.New("Kindle.zip 中没有有效的阅读记录")
+
+const kindleZipRetry = "请重新下载并上传完整的 Kindle.zip，无需解压。"
 
 func normalizeKindleCSVHeader(raw string) string {
 	s := strings.TrimPrefix(raw, "\xEF\xBB\xBF")
@@ -350,13 +352,16 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 		rc, err := f.Open()
 		if err != nil {
 			if required {
-				return nil, false, fmt.Errorf("读取 Kindle 阅读记录文件 %s 失败，请确认压缩包未损坏", displayName)
+				return nil, false, fmt.Errorf("无法读取 %s。%s", displayName, kindleZipRetry)
 			}
 			return nil, false, nil
 		}
 		b, readErr := readLimitedBytes(rc, limit, errMsg)
 		_ = rc.Close()
 		if readErr != nil {
+			if required && (errors.Is(readErr, zip.ErrChecksum) || errors.Is(readErr, io.ErrUnexpectedEOF)) {
+				return nil, false, fmt.Errorf("无法读取 %s。%s", displayName, kindleZipRetry)
+			}
 			return nil, false, readErr
 		}
 		col.totalExtracted += int64(len(b))
@@ -486,7 +491,7 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 		return parseKindleReadingSessionCSVsWithMeta(col.fallbackSession, metaMap, loc, now)
 	}
 
-	return nil, errors.New("未在 ZIP 压缩包中找到 Kindle 阅读记录文件（如 Kindle.Devices.ReadingSession.csv），请确认上传的是亚马逊导出的 Kindle.zip")
+	return nil, errors.New("压缩包内缺少 Kindle 阅读记录文件。" + kindleZipRetry)
 }
 
 type kindleSessionRow struct {
@@ -515,27 +520,37 @@ func ParseKindleReadingSessionCSV(raw []byte, loc *time.Location, now time.Time)
 	return parseKindleReadingSessionCSVsWithMeta([]kindleCSVShard{{data: raw}}, nil, loc, now)
 }
 
+func kindleRecordError(err error, got, want int) error {
+	if e, ok := err.(*csv.ParseError); ok {
+		if e.Err == csv.ErrFieldCount {
+			return fmt.Errorf("第 %d 行有 %d 列，表头为 %d 列", e.StartLine, got, want)
+		}
+		return fmt.Errorf("第 %d 行的引号格式有误", e.StartLine)
+	}
+	return errors.New("无法读取阅读记录")
+}
+
 func parseKindleSessionRows(raw []byte, extMeta map[string]kindleBookMetaEntry, loc *time.Location) ([]kindleSessionRow, error) {
 	if loc == nil {
 		loc = time.Local
 	}
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}))
-	if len(trimmed) == 0 {
-		return nil, errors.New("上传的 CSV 文件为空")
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, errors.New("阅读记录文件为空")
 	}
 
-	r := csv.NewReader(bytes.NewReader(trimmed))
-	r.LazyQuotes = true
+	// Preserve leading blank lines so errors point to the original file.
+	r := csv.NewReader(bytes.NewReader(raw))
 	r.FieldsPerRecord = -1
 
 	var header []string
 	for {
 		rec, err := r.Read()
 		if err == io.EOF {
-			return nil, errors.New("未在 CSV 中检测到有效的表头")
+			return nil, errors.New("缺少阅读记录表头")
 		}
 		if err != nil {
-			return nil, errors.New("CSV 格式解析失败，请确认文件未损坏（如 Kindle.Devices.ReadingSession.csv）")
+			return nil, kindleRecordError(err, len(rec), r.FieldsPerRecord)
 		}
 		nonEmpty := false
 		for _, cell := range rec {
@@ -598,9 +613,13 @@ func parseKindleSessionRows(raw []byte, extMeta map[string]kindleBookMetaEntry, 
 
 	hasDurCol := colMs >= 0 || colSec >= 0 || colMin >= 0
 	if colStart < 0 || (!hasDurCol && colEnd < 0) {
-		return nil, errors.New("未识别到 Kindle 阅读记录列，请上传包含 start_timestamp 与 total_reading_millis 的 Kindle.Devices.ReadingSession.csv")
+		line, _ := r.FieldPos(0)
+		return nil, fmt.Errorf("第 %d 行的表头缺少阅读时间字段", line)
 	}
 
+	// A missing column must not be interpreted as an empty duration, which
+	// would incorrectly substitute the entire start-to-end interval.
+	r.FieldsPerRecord = len(header)
 	cell := func(rec []string, idx int) string {
 		if idx < 0 || idx >= len(rec) {
 			return ""
@@ -617,7 +636,7 @@ func parseKindleSessionRows(raw []byte, extMeta map[string]kindleBookMetaEntry, 
 			break
 		}
 		if err != nil {
-			continue
+			return nil, kindleRecordError(err, len(rec), r.FieldsPerRecord)
 		}
 
 		startTime, okStart := parseKindleTimestamp(cell(rec, colStart), loc)
@@ -706,7 +725,7 @@ func parseKindleReadingSessionCSVsWithMeta(shards []kindleCSVShard, extMeta map[
 		rows, err := parseKindleSessionRows(shard.data, extMeta, loc)
 		if err != nil {
 			if shard.displayName != "" {
-				return nil, fmt.Errorf("解析 Kindle 阅读记录文件 %s 失败：%w", shard.displayName, err)
+				return nil, fmt.Errorf("%s 解析失败（%w）。%s", shard.displayName, err, kindleZipRetry)
 			}
 			return nil, err
 		}

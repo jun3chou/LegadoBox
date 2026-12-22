@@ -4295,6 +4295,7 @@
     display: none; padding: 8px 10px; border-radius: 10px; font-size: 12px; font-weight: 550;
     background: var(--err-soft); color: var(--err); line-height: 1.45;
   }
+  #riView_kindle .ri-inline-err, #ri_kindleFileLabel { overflow-wrap: anywhere; word-break: break-word; }
   .ri-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .ri-step-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; }
   .ri-step-badge {

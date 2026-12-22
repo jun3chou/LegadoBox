@@ -76,8 +76,8 @@ func TestParseKindleReadingSessionCSV(t *testing.T) {
 			t.Fatalf("expected error on empty csv")
 		}
 		bad := "foo,bar\n1,2\n"
-		if _, err := ParseKindleReadingSessionCSV([]byte(bad), shanghai, now); err == nil || !strings.Contains(err.Error(), "Kindle.Devices.ReadingSession.csv") {
-			t.Fatalf("expected column error mentioning Kindle.Devices.ReadingSession.csv, got %v", err)
+		if _, err := ParseKindleReadingSessionCSV([]byte(bad), shanghai, now); err == nil || !strings.Contains(err.Error(), "表头") {
+			t.Fatalf("expected a header error, got %v", err)
 		}
 	})
 }
@@ -264,9 +264,9 @@ func TestParseKindleArchiveZIPAndInsightsCSV(t *testing.T) {
 	}, "\n")
 
 	innerZip := buildTestZIP(t, map[string][]byte{
-		"Kindle.Devices.ReadingSession/Kindle.Devices.ReadingSession.csv":                                                            []byte(rsCSV),
-		"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata/Kindle.KindleDocs.DocumentMetadata.csv":                       []byte(docMetaCSV),
-		"Kindle.UnifiedLibraryIndex/datasets/CustomerRelationshipIndex.1.1/CustomerRelationshipIndex.1.1.csv":                        []byte(libIndexCSV),
+		"Kindle.Devices.ReadingSession/Kindle.Devices.ReadingSession.csv":                                                                         []byte(rsCSV),
+		"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata/Kindle.KindleDocs.DocumentMetadata.csv":                                    []byte(docMetaCSV),
+		"Kindle.UnifiedLibraryIndex/datasets/CustomerRelationshipIndex.1.1/CustomerRelationshipIndex.1.1.csv":                                     []byte(libIndexCSV),
 		"Kindle.ReadingInsights/datasets/Kindle.reading-insights-sessions_with_adjustments/Kindle.reading-insights-sessions_with_adjustments.csv": []byte(insightsCSV),
 	})
 
@@ -666,46 +666,56 @@ func TestKindleZIPCorruptedShardBlocksFirstAndReimportOverwrite(t *testing.T) {
 	dayStr := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
 	doc1 := "44444444555546666777788888888881"
 	doc2 := "44444444555546666777788888888882"
-	shard1 := []byte(
-		"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
-			dayStr + " 20:00:00," + dayStr + " 20:01:00," + doc1 + ",60000\n",
-	)
-	shard2 := []byte(
-		"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
-			dayStr + " 21:00:00," + dayStr + " 21:02:00," + doc2 + ",120000\n",
-	)
-	corruptShard2 := []byte("corrupted_header_a,corrupted_header_b\n1,2\n")
-	docMeta := []byte(
-		"DocumentId,Title,Filename\n" +
-			doc1 + ",分片书一,分片书一.azw8\n" +
-			doc2 + ",分片书二,分片书二.azw8\n",
-	)
-
-	corruptZip := buildOrderedTestZIP(t, []struct {
-		name string
-		data []byte
-	}{
-		{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
-		{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", corruptShard2},
-		{"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata.csv", docMeta},
-	})
-
-	// 1. First import with a corrupted shard must be rejected at preview (HTTP 400) naming the failing file.
-	recFirstBad := uploadPreview(corruptZip)
-	if recFirstBad.Code != http.StatusBadRequest || !strings.Contains(recFirstBad.Body.String(), "ReadingSession.2.csv") {
-		t.Fatalf("first import with corrupted shard should fail 400 naming ReadingSession.2.csv, got %d %s", recFirstBad.Code, recFirstBad.Body.String())
+	const header = "start_timestamp,end_timestamp,ASIN,total_reading_millis\n"
+	shard1 := header + dayStr + " 20:00:00," + dayStr + " 20:01:00," + doc1 + ",60000\n"
+	// The elapsed time is deliberately longer than the recorded reading time.
+	start := dayStr + " 21:00:00"
+	prefix := start + "," + dayStr + " 21:10:00," + doc2
+	archive := func(second string) []byte {
+		return buildTestZIP(t, map[string][]byte{
+			"Kindle.Devices.ReadingSession/ReadingSession.1.csv":    []byte(shard1),
+			"Kindle.Devices.ReadingSession/ReadingSession.2.csv":    []byte(second),
+			"Kindle.KindleDocs.DocumentMetadata.csv":                []byte("DocumentId,Title\n" + doc1 + ",分片书一\n" + doc2 + ",分片书二\n"),
+			"Kindle.reading-insights-sessions_with_adjustments.csv": []byte("start_time,personal_document_id,total_reading_milliseconds\n" + start + "," + doc2 + ",300000\n"),
+		})
+	}
+	checkRejected := func(stage string) {
+		t.Helper()
+		for _, tc := range []struct{ name, data, want string }{
+			{"header", "bad_header,bad_col\n1,2\n", "表头"},
+			{"empty", "", "为空"},
+			{"only start", header + start, "第 2 行"},
+			{"missing duration column", header + prefix, "第 2 行"},
+			{"extra column", header + prefix + ",120000,extra", "第 2 行"},
+			{"broken quote", header + prefix + ",\"120000", "第 2 行"},
+			{"after valid row", "\ufeff\n" + header + prefix + ",120000\n\n" + start, "第 5 行"},
+		} {
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				rec := uploadPreview(archive(tc.data))
+				var resp struct {
+					Error string          `json:"error"`
+					Data  json.RawMessage `json:"data"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if rec.Code != http.StatusBadRequest || len(resp.Data) != 0 ||
+					!strings.Contains(resp.Error, "ReadingSession.2.csv") ||
+					!strings.Contains(resp.Error, tc.want) ||
+					!strings.Contains(resp.Error, "上传完整的 Kindle.zip") ||
+					strings.Contains(resp.Error, "请上传包含") {
+					t.Fatalf("expected rejection with file, reason and ZIP guidance, got %d %q", rec.Code, resp.Error)
+				}
+			})
+		}
 	}
 
-	// 2. Valid 2-shard import succeeds and persists 2 books / 180s.
-	goodZip := buildOrderedTestZIP(t, []struct {
-		name string
-		data []byte
-	}{
-		{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
-		{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", shard2},
-		{"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata.csv", docMeta},
-	})
-	recGood := uploadPreview(goodZip)
+	checkRejected("first")
+	if loadExternalReadingStore(root).Sources["kindle"] != nil {
+		t.Fatal("rejected first import created a Kindle source")
+	}
+
+	recGood := uploadPreview(archive(header + prefix + ",120000\n"))
 	if recGood.Code != http.StatusOK {
 		t.Fatalf("valid 2-shard preview failed: %d %s", recGood.Code, recGood.Body.String())
 	}
@@ -723,12 +733,7 @@ func TestKindleZIPCorruptedShardBlocksFirstAndReimportOverwrite(t *testing.T) {
 		t.Fatalf("expected persisted totalSec=180 before bad re-import, got %d", statsBefore.TotalSec)
 	}
 
-	// 3. Re-import with ReadingSession.2.csv corrupted must be blocked (HTTP 400) and leave 2 books / 180s intact.
-	recReimportBad := uploadPreview(corruptZip)
-	if recReimportBad.Code != http.StatusBadRequest || !strings.Contains(recReimportBad.Body.String(), "ReadingSession.2.csv") {
-		t.Fatalf("re-import with corrupted shard should fail 400 naming ReadingSession.2.csv, got %d %s", recReimportBad.Code, recReimportBad.Body.String())
-	}
-
+	checkRejected("reimport")
 	statsAfter := ReadLegadoReadingStats(root, time.Now())
 	if statsAfter.TotalSec != 180 {
 		t.Fatalf("persisted totalSec should remain 180 after rejected re-import, got %d", statsAfter.TotalSec)
@@ -744,5 +749,25 @@ func TestKindleZIPCorruptedShardBlocksFirstAndReimportOverwrite(t *testing.T) {
 	src0, _ := srcs[0].(map[string]any)
 	if int64(src0["totalSec"].(float64)) != 180 || int(src0["standaloneCount"].(float64)) != 2 {
 		t.Fatalf("persisted kindle source degraded after bad re-import: %+v", src0)
+	}
+}
+
+func TestKindleZIPReadingRowStructure(t *testing.T) {
+	const file = "Kindle.reading-insights-sessions_with_adjustments.csv"
+	const header = "start_time,end_time,personal_document_id,product_name,total_reading_milliseconds\r\n"
+	const row = "2026-12-01 10:00:00,2026-12-01 10:10:00,doc1,\"甲,乙\r\n丙\""
+	parse := func(data string) (*ReadingImportPayload, error) {
+		inner := buildTestZIP(t, map[string][]byte{file: []byte(header + data)})
+		return ParseKindleImportUpload(buildTestZIP(t, map[string][]byte{"Kindle.zip": inner}), time.UTC, time.Now())
+	}
+	// Quoted commas and line breaks belong to the title. A trailing comma
+	// represents an empty duration (elapsed time); explicit zero stays zero.
+	p, err := parse(row + ",\r\n" + row + ",0\r\n")
+	if err != nil || p.TotalSec != 600 || len(p.Books) != 1 {
+		t.Fatalf("valid empty and zero durations: %+v, %v", p, err)
+	}
+	_, err = parse(row + ",60000\r\n" + row)
+	if err == nil || !strings.Contains(err.Error(), file) || !strings.Contains(err.Error(), "第 4 行") {
+		t.Fatalf("expected missing column in nested Insights after multiline title, got %v", err)
 	}
 }
