@@ -20,6 +20,9 @@ func mergeLANJSON(path string, left, right []byte) ([]byte, error) {
 	if len(left) > lanMergeLimit || len(right) > lanMergeLimit || !strings.HasSuffix(strings.ToLower(path), ".json") {
 		return nil, errLANConflict
 	}
+	if path == editsPath {
+		return mergeShelfChanges(left, right)
+	}
 	if path == phoneStatsPath {
 		return mergeLANStats(left, right)
 	}
@@ -211,4 +214,76 @@ func (a *App) checkPositionPut(it WebDavManifestItem, stage, sum string, n int64
 		}
 	}
 	return nil
+}
+
+// Independent native libraries may already have different display text
+// and thumbnails before the first pairing. Reconcile only the fields for
+// which this same transaction carries explicit Box edits. Positions still
+// pass through the native merge and incompatible bindings still fail.
+func reconcileShelfCache(path string, left, right []byte, edits shelfChanges) ([]byte, error) {
+	if path == editsDir+"shelf_covers_v1.json" {
+		var x, y map[string]string
+		if json.Unmarshal(left, &x) != nil || json.Unmarshal(right, &y) != nil || x == nil || y == nil {
+			return nil, errLANConflict
+		}
+		for _, m := range []map[string]string{x, y} {
+			for k, v := range m {
+				if !validSum(k) || !validSum(v) {
+					return nil, errLANConflict
+				}
+			}
+		}
+		for k, v := range y {
+			if old := x[k]; old != "" && old != v {
+				b := rawShelfEntry{BookURL: "local://" + k}
+				if edits[editKey(b)].Cover.Revision == 0 {
+					return nil, errLANConflict
+				}
+				// Both immutable thumbnails survive. Keep a stable fallback for
+				// older readers; Box applies the selected image from the edit index.
+				v = min(v, old)
+			}
+			x[k] = v
+		}
+		return marshalLANMerge(x)
+	}
+	if path != editsDir+"library_v1.json" || len(edits) == 0 {
+		return nil, errLANConflict
+	}
+	parse := func(raw []byte) map[string]any {
+		var doc map[string]any
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if !json.Valid(raw) || dec.Decode(&doc) != nil || doc["version"] != json.Number("1") {
+			return nil
+		}
+		return doc
+	}
+	x, y := parse(left), parse(right)
+	a, _ := x["books"].(map[string]any)
+	b, _ := y["books"].(map[string]any)
+	if a == nil || b == nil {
+		return nil, errLANConflict
+	}
+	for id, v := range a {
+		l, _ := v.(map[string]any)
+		r, _ := b[id].(map[string]any)
+		binding, _ := l["binding"].(map[string]any)
+		src, _ := binding["source"].(string)
+		url, _ := binding["bookUrl"].(string)
+		if src == "" || url == "" || !reflect.DeepEqual(binding, r["binding"]) {
+			continue
+		}
+		edit := edits[editKey(rawShelfEntry{Source: src, BookURL: url})]
+		for field, value := range map[string]shelfValue{"name": edit.Name, "author": edit.Author} {
+			if value.Revision != 0 && !reflect.DeepEqual(l[field], r[field]) {
+				l[field], r[field] = value.Value, value.Value
+			}
+		}
+	}
+	v, e := mergeLANValue("", x, y, 0, false)
+	if e != nil {
+		return nil, e
+	}
+	return marshalLANMerge(v)
 }

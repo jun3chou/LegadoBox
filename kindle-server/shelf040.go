@@ -1281,8 +1281,9 @@ func (a *App) handleShelfCoverReset(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":   true,
-		"book": updated,
+		"ok":          true,
+		"book":        updated,
+		"syncWarning": a.noteShelfEdit(id, editFields{reset: true}),
 	})
 }
 

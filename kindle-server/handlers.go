@@ -801,7 +801,8 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 			return
 		}
-		updated, err := UpdateShelfBookMeta(a.root, req.ID, req.Name, req.Author)
+		var fields editFields
+		updated, err := updateShelfMeta(a.root, req.ID, req.Name, req.Author, &fields)
 		if err != nil {
 			status := http.StatusInternalServerError
 			switch {
@@ -817,8 +818,9 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":   true,
-			"book": updated,
+			"ok":          true,
+			"book":        updated,
+			"syncWarning": a.noteShelfEdit(updated.ID, fields),
 		})
 	case http.MethodDelete:
 		a.touchActivity()
@@ -908,8 +910,9 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 		}
 		a.invalidateStatusCache()
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":   true,
-			"book": updated,
+			"ok":          true,
+			"book":        updated,
+			"syncWarning": a.noteShelfEdit(updated.ID, editFields{cover: true}),
 		})
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET 或 POST")
@@ -1081,6 +1084,22 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "sync-info":
+		if !a.opMu.TryLock() {
+			writeJSONError(w, 409, "后台正忙，请稍后重试")
+			return
+		}
+		defer a.opMu.Unlock()
+		if isLegadoRunningFn() {
+			writeJSONError(w, 409, "请先退出开源阅读")
+			return
+		}
+		n, err := a.recordEdits(r.Context(), cleanIDs, editFields{name: true, author: true, cover: true}, true)
+		if err != nil {
+			writeJSONError(w, 400, "未能补同步，请检查书籍和封面后重试："+err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "queued": n})
 	case "delete":
 		if !a.opMu.TryLock() {
 			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
