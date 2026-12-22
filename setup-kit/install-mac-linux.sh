@@ -18,7 +18,7 @@ ASSUME_YES="0"
 
 usage() {
     cat <<'EOF'
-LegadoBox v5.1.1 - macOS / Linux 一键安装脚本
+LegadoBox v5.2.0 - macOS / Linux 一键安装脚本
 
 用法:
   sh ./install-mac-linux.sh [选项]
@@ -57,7 +57,7 @@ for f in "$SRC_BIN" "$SRC_START" "$SRC_EXT/menu.json" "$SRC_DOC"; do
 done
 
 echo "=========================================="
-echo "  LegadoBox v5.1.1 - macOS / Linux 安装工具"
+echo "  LegadoBox v5.2.0 - macOS / Linux 安装工具"
 echo "  默认端口: 9527 | 默认开启 4 位验证码保护"
 echo "=========================================="
 
