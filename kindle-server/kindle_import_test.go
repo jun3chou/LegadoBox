@@ -1,7 +1,9 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -203,5 +205,225 @@ func TestKindleImportHTTPFlowAndThreeSourceCoexistence(t *testing.T) {
 	srcs, _ := status["sources"].([]any)
 	if len(srcs) != 3 {
 		t.Fatalf("expected 3 sources (weread + koreader + kindle), got %d", len(srcs))
+	}
+}
+
+func buildTestZIP(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatalf("zip write %s: %v", name, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestParseKindleArchiveZIPAndInsightsCSV(t *testing.T) {
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, shanghai)
+
+	docUUID1 := "11111111222243338444555555555551"
+	docUUID2 := "AAAAAAAA11114BBB8CCC222222222222"
+	storeASIN := "B0SYNTH123"
+
+	rsCSV := strings.Join([]string{
+		"start_timestamp,end_timestamp,ASIN,total_reading_millis",
+		"2026-12-01T10:00:00Z,2026-12-01T10:30:00Z," + docUUID1 + ",1800000",
+		"2026-12-02T10:00:00Z,2026-12-02T10:20:00Z," + strings.ToLower(docUUID2) + ",1200000",
+		"2026-12-03T10:00:00Z,2026-12-03T10:10:00Z," + storeASIN + ",600000",
+	}, "\n")
+
+	docMetaCSV := strings.Join([]string{
+		"DocumentId,Title,Filename",
+		docUUID1 + ",测试文档甲,测试文档甲.azw8",
+		docUUID2 + ",Not Available,测试文档乙.azw8",
+	}, "\n")
+
+	libIndexCSV := strings.Join([]string{
+		`"Product Name","ASIN","Sortable Author Name"`,
+		`"合成商店书","` + storeASIN + `","Not Available"`,
+	}, "\n")
+
+	// Intentionally shorter than ReadingSession.csv to confirm ReadingSession takes precedence.
+	insightsCSV := strings.Join([]string{
+		"ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds",
+		"Not Available,2026-12-01T11:00:00Z," + docUUID1 + ",洞察旧名甲,2026-12-01T10:00:00Z,900000",
+		"Not Available,2026-12-02T10:20:00Z," + docUUID2 + ",Not Available,2026-12-02T10:00:00Z,300000",
+	}, "\n")
+
+	innerZip := buildTestZIP(t, map[string][]byte{
+		"Kindle.Devices.ReadingSession/Kindle.Devices.ReadingSession.csv":                                                            []byte(rsCSV),
+		"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata/Kindle.KindleDocs.DocumentMetadata.csv":                       []byte(docMetaCSV),
+		"Kindle.UnifiedLibraryIndex/datasets/CustomerRelationshipIndex.1.1/CustomerRelationshipIndex.1.1.csv":                        []byte(libIndexCSV),
+		"Kindle.ReadingInsights/datasets/Kindle.reading-insights-sessions_with_adjustments/Kindle.reading-insights-sessions_with_adjustments.csv": []byte(insightsCSV),
+	})
+
+	t.Run("direct Kindle.zip resolves UUIDs filename fallback and store ASIN while preferring ReadingSession totals", func(t *testing.T) {
+		payload, err := ParseKindleImportUpload(innerZip, shanghai, now)
+		if err != nil {
+			t.Fatalf("ParseKindleImportUpload(innerZip) failed: %v", err)
+		}
+		if payload.TotalSec != 3600 || len(payload.Daily) != 3 || len(payload.Books) != 3 {
+			t.Fatalf("unexpected totals: total=%d daily=%+v books=%+v", payload.TotalSec, payload.Daily, payload.Books)
+		}
+		if payload.Books[0].Title != "测试文档甲" || payload.Books[0].TotalSec != 1800 {
+			t.Fatalf("expected doc1 title from DocumentMetadata, got %+v", payload.Books[0])
+		}
+		if payload.Books[1].Title != "测试文档乙" || payload.Books[1].TotalSec != 1200 {
+			t.Fatalf("expected doc2 title from filename fallback without .azw8, got %+v", payload.Books[1])
+		}
+		if payload.Books[2].Title != "合成商店书" || payload.Books[2].Author != "" || payload.Books[2].TotalSec != 600 {
+			t.Fatalf("expected store ASIN title with Not Available author stripped, got %+v", payload.Books[2])
+		}
+	})
+
+	t.Run("nested wrapper zip containing Kindle.zip yields identical result", func(t *testing.T) {
+		outerZip := buildTestZIP(t, map[string][]byte{
+			"FileDescriptions.csv": []byte("File,Description\nKindle.Devices.ReadingSession.csv,sessions\n"),
+			"Kindle.zip":           innerZip,
+		})
+		direct, err := ParseKindleImportUpload(innerZip, shanghai, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nested, err := ParseKindleImportUpload(outerZip, shanghai, now)
+		if err != nil {
+			t.Fatalf("ParseKindleImportUpload(outerZip) failed: %v", err)
+		}
+		if nested.TotalSec != direct.TotalSec || len(nested.Daily) != len(direct.Daily) || len(nested.Books) != len(direct.Books) {
+			t.Fatalf("nested mismatch: direct=%+v nested=%+v", direct, nested)
+		}
+		for i := range direct.Books {
+			if nested.Books[i].SourceBookID != direct.Books[i].SourceBookID ||
+				nested.Books[i].Title != direct.Books[i].Title ||
+				nested.Books[i].TotalSec != direct.Books[i].TotalSec {
+				t.Fatalf("book[%d] mismatch: direct=%+v nested=%+v", i, direct.Books[i], nested.Books[i])
+			}
+		}
+	})
+
+	t.Run("zip containing only reading-insights sessions falls back cleanly", func(t *testing.T) {
+		onlyInsightsZip := buildTestZIP(t, map[string][]byte{
+			"Kindle.ReadingInsights/datasets/Kindle.reading-insights-sessions_with_adjustments.csv": []byte(insightsCSV),
+		})
+		payload, err := ParseKindleImportUpload(onlyInsightsZip, shanghai, now)
+		if err != nil {
+			t.Fatalf("only-insights zip failed: %v", err)
+		}
+		if payload.TotalSec != 1200 || len(payload.Books) != 2 {
+			t.Fatalf("unexpected fallback totals: total=%d books=%+v", payload.TotalSec, payload.Books)
+		}
+		if payload.Books[0].Title != "洞察旧名甲" || payload.Books[0].TotalSec != 900 {
+			t.Fatalf("expected insights title and millis duration, got %+v", payload.Books[0])
+		}
+		if payload.Books[1].Title != docUUID2 || payload.Books[1].TotalSec != 300 {
+			t.Fatalf("expected Not Available product_name to fall back to personal_document_id, got %+v", payload.Books[1])
+		}
+	})
+
+	t.Run("standalone reading-insights CSV uses total_reading_milliseconds and personal_document_id", func(t *testing.T) {
+		payload, err := ParseKindleImportUpload([]byte(insightsCSV), shanghai, now)
+		if err != nil {
+			t.Fatalf("standalone insights CSV failed: %v", err)
+		}
+		// Must use 900000ms (900s), NOT end_time - start_time (3600s).
+		if payload.TotalSec != 1200 || payload.Books[0].TotalSec != 900 || payload.Books[0].Title != "洞察旧名甲" {
+			t.Fatalf("unexpected standalone insights parse: total=%d books=%+v", payload.TotalSec, payload.Books)
+		}
+		if payload.Books[1].Title != docUUID2 || strings.EqualFold(payload.Books[1].Title, "Not Available") {
+			t.Fatalf("expected fallback to ASIN instead of Not Available, got %+v", payload.Books[1])
+		}
+	})
+
+	t.Run("empty or irrelevant zip returns clear error", func(t *testing.T) {
+		badZip := buildTestZIP(t, map[string][]byte{
+			"FileDescriptions.csv": []byte("File,Description\nfoo,bar\n"),
+			"notes.txt":            []byte("hello"),
+		})
+		if _, err := ParseKindleImportUpload(badZip, shanghai, now); err == nil || !strings.Contains(err.Error(), "Kindle.zip") {
+			t.Fatalf("expected clear zip error, got %v", err)
+		}
+	})
+}
+
+func TestKindleZIPHTTPPreviewMatchesShelfBook(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001TESTKINDLE02" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	shelfJSON := `[
+		{"id":"shelf_synth","name":"合成测试书","author":"测试作者","source":"local-book","bookUrl":"local://synth.epub"}
+	]`
+	setupKindleData(t, root, shelfJSON, "1 0\nyears\nbooks\n")
+	app := newTestAppNoPin(root, 0, "usb", "Kindle", 0)
+	h := app.routes()
+
+	docUUID := "99999999888847776666555555555559"
+	dayStr := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
+	zipBytes := buildTestZIP(t, map[string][]byte{
+		"Kindle.Devices.ReadingSession/Kindle.Devices.ReadingSession.csv": []byte(
+			"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
+				dayStr + " 20:00:00," + dayStr + " 20:30:00," + docUUID + ",1800000\n",
+		),
+		"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata.csv": []byte(
+			"DocumentId,Title,Filename\n" + docUUID + ",合成测试书,合成测试书.azw8\n",
+		),
+	})
+
+	var mpBuf bytes.Buffer
+	mw := multipart.NewWriter(&mpBuf)
+	fw, _ := mw.CreateFormFile("file", "Kindle.zip")
+	_, _ = fw.Write(zipBytes)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/reading-import/kindle/preview", &mpBuf)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("kindle zip multipart preview failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode preview response: %v", err)
+	}
+	books, _ := resp["books"].([]any)
+	if len(books) != 1 {
+		t.Fatalf("expected 1 preview book, got %d: %+v", len(books), resp)
+	}
+	bk, _ := books[0].(map[string]any)
+	if bk["title"] != "合成测试书" || bk["matchType"] != "exact" || bk["target"] != "shelf:shelf_synth" {
+		t.Fatalf("expected exact shelf match via resolved zip title, got %+v", bk)
+	}
+
+	// Irrelevant zip returns HTTP 400.
+	badZip := buildTestZIP(t, map[string][]byte{"readme.txt": []byte("not kindle")})
+	var badBuf bytes.Buffer
+	mwBad := multipart.NewWriter(&badBuf)
+	fwBad, _ := mwBad.CreateFormFile("file", "bad.zip")
+	_, _ = fwBad.Write(badZip)
+	_ = mwBad.Close()
+	badReq := httptest.NewRequest(http.MethodPost, "/api/reading-import/kindle/preview", &badBuf)
+	badReq.RemoteAddr = "127.0.0.1:12345"
+	badReq.Header.Set("Content-Type", mwBad.FormDataContentType())
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != 400 {
+		t.Fatalf("expected 400 for invalid zip, got %d %s", badRec.Code, badRec.Body.String())
 	}
 }

@@ -367,6 +367,7 @@
       renderKOReaderView();
       if (!RI.koreaderLocal) loadKOReaderLocalInfo();
     }
+    else if (view === 'kindle') renderKindleImportView();
     else if (view === 'generic') renderGenericSchemaBox();
     else if (view === 'preview') renderPreviewView();
     else if (view === 'rematch') renderRematchView();
@@ -646,6 +647,25 @@
     });
   }
 
+  function renderKindleImportView() {
+    const lbl = document.getElementById('ri_kindleFileLabel');
+    if (lbl) {
+      if (!RI.kindleFile) {
+        lbl.textContent = '点击选择 Kindle.zip 或 .csv 文件';
+      }
+      const sub = lbl.nextElementSibling;
+      if (sub) {
+        sub.textContent = '推荐直接上传亚马逊下载的 Kindle.zip，自动还原书名';
+      }
+    }
+    const hintToggle = document.querySelector('#riView_kindle .ri-collapse-toggle span');
+    if (hintToggle) hintToggle.textContent = '如何获取导出文件？';
+    const hintBody = document.getElementById('riKindleHintBody');
+    if (hintBody && hintBody.children.length >= 2) {
+      hintBody.children[1].innerHTML = '2. 收到邮件打开下载页后，直接下载 <b>Kindle.zip</b> 上传即可（无需解压，也兼容单独上传 ReadingSession / ReadingInsights 的 .csv）。';
+    }
+  }
+
   function toggleKindleCsvHint() {
     RI.kindleHintOpen = !RI.kindleHintOpen;
     const body = document.getElementById('riKindleHintBody');
@@ -670,7 +690,7 @@
     if (RI.busy) return;
     setInputError('kindle', '');
     if (!RI.kindleFile) {
-      setInputError('kindle', '请先选择 .csv 文件');
+      setInputError('kindle', '请先选择 Kindle.zip 或 .csv 文件');
       return;
     }
     RI.busy = true;
@@ -682,7 +702,7 @@
     }
     try {
       const fd = new FormData();
-      fd.append('file', RI.kindleFile, RI.kindleFile.name || 'Kindle.Devices.ReadingSession.csv');
+      fd.append('file', RI.kindleFile, RI.kindleFile.name || 'Kindle.zip');
       const r = await fetch('/api/reading-import/kindle/preview', {
         method: 'POST',
         body: fd
@@ -690,7 +710,7 @@
       if (r.status === 401) { showAuthGate(); return; }
       const d = await r.json().catch(() => null);
       if (!r.ok || !d || !d.ok) {
-        setInputError('kindle', d?.error || '解析 Kindle CSV 失败');
+        setInputError('kindle', d?.error || '解析 Kindle 导入文件失败');
         return;
       }
       applyPreviewResponse('kindle', d);
