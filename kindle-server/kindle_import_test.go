@@ -577,4 +577,172 @@ func TestKindleImportReviewRegressions(t *testing.T) {
 			t.Fatalf("expected empty ms cell to fall back to end-start (total 660s), got total=%d books=%+v", pEmpty.TotalSec, pEmpty.Books)
 		}
 	})
+
+	t.Run("corrupted shard fails fast naming file and does not silently degrade or fall back to Insights", func(t *testing.T) {
+		doc1 := "33333333444445555666677777777771"
+		doc2 := "33333333444445555666677777777772"
+		shard1 := []byte(
+			"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
+				"2026-12-04T10:00:00Z,2026-12-04T10:01:00Z," + doc1 + ",60000\n",
+		)
+		corruptShard2 := []byte("bad_col1,bad_col2\nx,y\n")
+		insights := []byte(
+			"ASIN,end_time,personal_document_id,product_name,start_time,total_reading_milliseconds\n" +
+				"Not Available,2026-12-04T10:05:00Z," + doc2 + ",不应悄悄切换,2026-12-04T10:00:00Z,300000\n",
+		)
+
+		// Corrupted ReadingSession shard 2 must fail and name ReadingSession.2.csv, even when Insights is present.
+		badPrimaryZip := buildOrderedTestZIP(t, []struct {
+			name string
+			data []byte
+		}{
+			{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
+			{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", corruptShard2},
+			{"Kindle.ReadingInsights/Kindle.reading-insights-sessions_with_adjustments.csv", insights},
+		})
+		if p, err := ParseKindleImportUpload(badPrimaryZip, shanghai, now); err == nil {
+			t.Fatalf("expected error on corrupted ReadingSession.2.csv, got payload: %+v", p)
+		} else if !strings.Contains(err.Error(), "ReadingSession.2.csv") {
+			t.Fatalf("expected error to name ReadingSession.2.csv, got: %v", err)
+		}
+
+		// Truncated 0-byte ReadingSession shard 2 must also fail naming the file.
+		emptyShardZip := buildOrderedTestZIP(t, []struct {
+			name string
+			data []byte
+		}{
+			{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
+			{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", []byte{}},
+		})
+		if p, err := ParseKindleImportUpload(emptyShardZip, shanghai, now); err == nil {
+			t.Fatalf("expected error on 0-byte ReadingSession.2.csv, got payload: %+v", p)
+		} else if !strings.Contains(err.Error(), "ReadingSession.2.csv") {
+			t.Fatalf("expected error to name empty ReadingSession.2.csv, got: %v", err)
+		}
+
+		// Corrupted Insights shard 2 (without ReadingSession) must also fail naming the file.
+		badInsightsZip := buildOrderedTestZIP(t, []struct {
+			name string
+			data []byte
+		}{
+			{"Kindle.ReadingInsights/sessions_with_adjustments.1.csv", insights},
+			{"Kindle.ReadingInsights/sessions_with_adjustments.2.csv", corruptShard2},
+		})
+		if p, err := ParseKindleImportUpload(badInsightsZip, shanghai, now); err == nil {
+			t.Fatalf("expected error on corrupted insights shard 2, got payload: %+v", p)
+		} else if !strings.Contains(err.Error(), "sessions_with_adjustments.2.csv") {
+			t.Fatalf("expected error to name sessions_with_adjustments.2.csv, got: %v", err)
+		}
+	})
+}
+
+func TestKindleZIPCorruptedShardBlocksFirstAndReimportOverwrite(t *testing.T) {
+	origRunning := isLegadoRunningFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() { isLegadoRunningFn = origRunning }()
+	origSerial := deviceSerialFn
+	deviceSerialFn = func() string { return "G001TESTKINDLE03" }
+	defer func() { deviceSerialFn = origSerial }()
+
+	root := t.TempDir()
+	setupKindleData(t, root, `[]`, "1 0\nyears\nbooks\n")
+	app := newTestAppNoPin(root, 0, "usb", "Kindle", 0)
+	h := app.routes()
+
+	uploadPreview := func(zipBytes []byte) *httptest.ResponseRecorder {
+		var mpBuf bytes.Buffer
+		mw := multipart.NewWriter(&mpBuf)
+		fw, _ := mw.CreateFormFile("file", "Kindle.zip")
+		_, _ = fw.Write(zipBytes)
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/reading-import/kindle/preview", &mpBuf)
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	dayStr := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
+	doc1 := "44444444555546666777788888888881"
+	doc2 := "44444444555546666777788888888882"
+	shard1 := []byte(
+		"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
+			dayStr + " 20:00:00," + dayStr + " 20:01:00," + doc1 + ",60000\n",
+	)
+	shard2 := []byte(
+		"start_timestamp,end_timestamp,ASIN,total_reading_millis\n" +
+			dayStr + " 21:00:00," + dayStr + " 21:02:00," + doc2 + ",120000\n",
+	)
+	corruptShard2 := []byte("corrupted_header_a,corrupted_header_b\n1,2\n")
+	docMeta := []byte(
+		"DocumentId,Title,Filename\n" +
+			doc1 + ",分片书一,分片书一.azw8\n" +
+			doc2 + ",分片书二,分片书二.azw8\n",
+	)
+
+	corruptZip := buildOrderedTestZIP(t, []struct {
+		name string
+		data []byte
+	}{
+		{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
+		{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", corruptShard2},
+		{"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata.csv", docMeta},
+	})
+
+	// 1. First import with a corrupted shard must be rejected at preview (HTTP 400) naming the failing file.
+	recFirstBad := uploadPreview(corruptZip)
+	if recFirstBad.Code != http.StatusBadRequest || !strings.Contains(recFirstBad.Body.String(), "ReadingSession.2.csv") {
+		t.Fatalf("first import with corrupted shard should fail 400 naming ReadingSession.2.csv, got %d %s", recFirstBad.Code, recFirstBad.Body.String())
+	}
+
+	// 2. Valid 2-shard import succeeds and persists 2 books / 180s.
+	goodZip := buildOrderedTestZIP(t, []struct {
+		name string
+		data []byte
+	}{
+		{"Kindle.Devices.ReadingSession/ReadingSession.1.csv", shard1},
+		{"Kindle.Devices.ReadingSession/ReadingSession.2.csv", shard2},
+		{"Kindle.KindleDocs/datasets/Kindle.KindleDocs.DocumentMetadata.csv", docMeta},
+	})
+	recGood := uploadPreview(goodZip)
+	if recGood.Code != http.StatusOK {
+		t.Fatalf("valid 2-shard preview failed: %d %s", recGood.Code, recGood.Body.String())
+	}
+	var pvResp map[string]any
+	if err := json.Unmarshal(recGood.Body.Bytes(), &pvResp); err != nil {
+		t.Fatalf("decode valid preview: %v", err)
+	}
+	code, applyResp := doReadingImportJSONReq(t, h, http.MethodPost, "/api/reading-import/apply", map[string]any{"data": pvResp["data"]})
+	if code != http.StatusOK || applyResp["ok"] != true {
+		t.Fatalf("apply 2-shard import failed: %d %+v", code, applyResp)
+	}
+
+	statsBefore := ReadLegadoReadingStats(root, time.Now())
+	if statsBefore.TotalSec != 180 {
+		t.Fatalf("expected persisted totalSec=180 before bad re-import, got %d", statsBefore.TotalSec)
+	}
+
+	// 3. Re-import with ReadingSession.2.csv corrupted must be blocked (HTTP 400) and leave 2 books / 180s intact.
+	recReimportBad := uploadPreview(corruptZip)
+	if recReimportBad.Code != http.StatusBadRequest || !strings.Contains(recReimportBad.Body.String(), "ReadingSession.2.csv") {
+		t.Fatalf("re-import with corrupted shard should fail 400 naming ReadingSession.2.csv, got %d %s", recReimportBad.Code, recReimportBad.Body.String())
+	}
+
+	statsAfter := ReadLegadoReadingStats(root, time.Now())
+	if statsAfter.TotalSec != 180 {
+		t.Fatalf("persisted totalSec should remain 180 after rejected re-import, got %d", statsAfter.TotalSec)
+	}
+	code, stResp := doReadingImportJSONReq(t, h, http.MethodGet, "/api/reading-import/status", nil)
+	if code != http.StatusOK {
+		t.Fatalf("status check failed: %d", code)
+	}
+	srcs, _ := stResp["sources"].([]any)
+	if len(srcs) != 1 {
+		t.Fatalf("expected 1 persisted kindle source, got %d", len(srcs))
+	}
+	src0, _ := srcs[0].(map[string]any)
+	if int64(src0["totalSec"].(float64)) != 180 || int(src0["standaloneCount"].(float64)) != 2 {
+		t.Fatalf("persisted kindle source degraded after bad re-import: %+v", src0)
+	}
 }

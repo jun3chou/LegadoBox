@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path"
@@ -30,6 +31,14 @@ type kindleBookMetaEntry struct {
 	title  string
 	author string
 }
+
+type kindleCSVShard struct {
+	name        string
+	displayName string
+	data        []byte
+}
+
+var errKindleNoReadingRows = errors.New("未在 CSV 中找到有效的 Kindle 阅读记录")
 
 func normalizeKindleCSVHeader(raw string) string {
 	s := strings.TrimPrefix(raw, "\xEF\xBB\xBF")
@@ -319,21 +328,17 @@ func ParseKindleImportUpload(raw []byte, loc *time.Location, now time.Time) (*Re
 // ParseKindleArchiveZIP extracts reading sessions and resolves personal-document
 // and store ASIN titles/authors from Amazon's Kindle.zip export archive.
 func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
-	type kindleZipEntry struct {
-		name string
-		data []byte
-	}
 	type collected struct {
-		primarySession   []kindleZipEntry
-		fallbackSession  []kindleZipEntry
-		docMetaCSVs      []kindleZipEntry
-		libraryMetaCSVs  []kindleZipEntry
-		insightsMetaCSVs []kindleZipEntry
+		primarySession   []kindleCSVShard
+		fallbackSession  []kindleCSVShard
+		docMetaCSVs      []kindleCSVShard
+		libraryMetaCSVs  []kindleCSVShard
+		insightsMetaCSVs []kindleCSVShard
 		totalExtracted   int64
 	}
 	var col collected
 
-	readEntry := func(f *zip.File, errMsg string) ([]byte, bool, error) {
+	readEntry := func(f *zip.File, errMsg string, required bool, displayName string) ([]byte, bool, error) {
 		remaining := int64(maxKindleZipTotalBytes) - col.totalExtracted
 		if remaining <= 0 {
 			return nil, false, errors.New("ZIP 压缩包解压后体积超过 64 MB 上限")
@@ -344,6 +349,9 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 		}
 		rc, err := f.Open()
 		if err != nil {
+			if required {
+				return nil, false, fmt.Errorf("读取 Kindle 阅读记录文件 %s 失败，请确认压缩包未损坏", displayName)
+			}
 			return nil, false, nil
 		}
 		b, readErr := readLimitedBytes(rc, limit, errMsg)
@@ -384,7 +392,7 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 				if depth+1 >= maxKindleZipDepth {
 					continue
 				}
-				b, ok, err := readEntry(f, "ZIP 压缩包内层文件体积超过上限")
+				b, ok, err := readEntry(f, "ZIP 压缩包内层文件体积超过上限", false, fullName)
 				if err != nil {
 					return err
 				}
@@ -410,19 +418,25 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 				continue
 			}
 
-			b, ok, err := readEntry(f, "ZIP 压缩包内 CSV 文件体积超过上限")
+			isReading := isPrimary || isInsights
+			b, ok, err := readEntry(f, "ZIP 压缩包内 CSV 文件体积超过上限", isReading, fullName)
 			if err != nil {
 				return err
 			}
-			if !ok || len(bytes.TrimSpace(b)) == 0 {
+			if !ok {
 				continue
 			}
-			entry := kindleZipEntry{name: strings.ToLower(fullName), data: b}
+			if !isReading && len(bytes.TrimSpace(b)) == 0 {
+				continue
+			}
+			entry := kindleCSVShard{name: strings.ToLower(fullName), displayName: fullName, data: b}
 			if isPrimary {
 				col.primarySession = append(col.primarySession, entry)
 			} else if isInsights {
 				col.fallbackSession = append(col.fallbackSession, entry)
-				col.insightsMetaCSVs = append(col.insightsMetaCSVs, entry)
+				if len(bytes.TrimSpace(b)) > 0 {
+					col.insightsMetaCSVs = append(col.insightsMetaCSVs, entry)
+				}
 			} else if isDocMeta {
 				col.docMetaCSVs = append(col.docMetaCSVs, entry)
 			} else if isLibMeta {
@@ -436,17 +450,10 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 		return nil, err
 	}
 
-	sortEntries := func(entries []kindleZipEntry) {
+	sortEntries := func(entries []kindleCSVShard) {
 		sort.Slice(entries, func(i, j int) bool {
 			return entries[i].name < entries[j].name
 		})
-	}
-	extractData := func(entries []kindleZipEntry) [][]byte {
-		out := make([][]byte, len(entries))
-		for i, e := range entries {
-			out[i] = e.data
-		}
-		return out
 	}
 
 	sortEntries(col.docMetaCSVs)
@@ -467,14 +474,16 @@ func ParseKindleArchiveZIP(raw []byte, loc *time.Location, now time.Time) (*Read
 	}
 
 	if len(col.primarySession) > 0 {
-		if payload, err := parseKindleReadingSessionCSVsWithMeta(extractData(col.primarySession), metaMap, loc, now); err == nil {
+		payload, err := parseKindleReadingSessionCSVsWithMeta(col.primarySession, metaMap, loc, now)
+		if err == nil {
 			return payload, nil
+		}
+		if !errors.Is(err, errKindleNoReadingRows) || len(col.fallbackSession) == 0 {
+			return nil, err
 		}
 	}
 	if len(col.fallbackSession) > 0 {
-		if payload, err := parseKindleReadingSessionCSVsWithMeta(extractData(col.fallbackSession), metaMap, loc, now); err == nil {
-			return payload, nil
-		}
+		return parseKindleReadingSessionCSVsWithMeta(col.fallbackSession, metaMap, loc, now)
 	}
 
 	return nil, errors.New("未在 ZIP 压缩包中找到 Kindle 阅读记录文件（如 Kindle.Devices.ReadingSession.csv），请确认上传的是亚马逊导出的 Kindle.zip")
@@ -503,7 +512,7 @@ type kindleSessionRowKey struct {
 // ParseKindleReadingSessionCSV parses Amazon's Kindle.Devices.ReadingSession.csv
 // (or compatible reading-session CSVs) into a canonical legadobox-reading-import-v1 payload.
 func ParseKindleReadingSessionCSV(raw []byte, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
-	return parseKindleReadingSessionCSVsWithMeta([][]byte{raw}, nil, loc, now)
+	return parseKindleReadingSessionCSVsWithMeta([]kindleCSVShard{{data: raw}}, nil, loc, now)
 }
 
 func parseKindleSessionRows(raw []byte, extMeta map[string]kindleBookMetaEntry, loc *time.Location) ([]kindleSessionRow, error) {
@@ -676,9 +685,9 @@ func parseKindleSessionRows(raw []byte, extMeta map[string]kindleBookMetaEntry, 
 	return rows, nil
 }
 
-func parseKindleReadingSessionCSVsWithMeta(csvList [][]byte, extMeta map[string]kindleBookMetaEntry, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
-	if len(csvList) == 0 {
-		return nil, errors.New("未在 CSV 中找到有效的 Kindle 阅读记录")
+func parseKindleReadingSessionCSVsWithMeta(shards []kindleCSVShard, extMeta map[string]kindleBookMetaEntry, loc *time.Location, now time.Time) (*ReadingImportPayload, error) {
+	if len(shards) == 0 {
+		return nil, errKindleNoReadingRows
 	}
 
 	type kdBookMeta struct {
@@ -692,19 +701,15 @@ func parseKindleReadingSessionCSVsWithMeta(csvList [][]byte, extMeta map[string]
 	allDailyMs := make(map[string]int64)
 
 	globalMaxCount := make(map[kindleSessionRowKey]int)
-	validShards := 0
-	var lastErr error
 
-	for _, raw := range csvList {
-		rows, err := parseKindleSessionRows(raw, extMeta, loc)
+	for _, shard := range shards {
+		rows, err := parseKindleSessionRows(shard.data, extMeta, loc)
 		if err != nil {
-			lastErr = err
-			if len(csvList) == 1 {
-				return nil, err
+			if shard.displayName != "" {
+				return nil, fmt.Errorf("解析 Kindle 阅读记录文件 %s 失败：%w", shard.displayName, err)
 			}
-			continue
+			return nil, err
 		}
-		validShards++
 
 		shardCounts := make(map[kindleSessionRowKey]int, len(rows))
 		for _, row := range rows {
@@ -767,10 +772,6 @@ func parseKindleReadingSessionCSVsWithMeta(csvList [][]byte, extMeta map[string]
 		}
 	}
 
-	if validShards == 0 && lastErr != nil {
-		return nil, lastErr
-	}
-
 	allDaily := make(map[string]int64, len(allDailyMs))
 	var sumAllDaily int64
 	for d, ms := range allDailyMs {
@@ -827,7 +828,7 @@ func parseKindleReadingSessionCSVsWithMeta(csvList [][]byte, extMeta map[string]
 	}
 
 	if len(allDaily) == 0 && len(books) == 0 {
-		return nil, errors.New("未在 CSV 中找到有效的 Kindle 阅读记录")
+		return nil, errKindleNoReadingRows
 	}
 
 	payload := ReadingImportPayload{
