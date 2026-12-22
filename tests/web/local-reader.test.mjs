@@ -943,7 +943,7 @@ test('手势：滚动模式在章首可从正文下拉，回读过程中不会�
   assert.equal(await p.locator('#viewport').evaluate(v=>v.scrollTop),0);
 });
 
-test('手势：整页下拉不抢左侧调光、选字、第二指及已打开的菜单', async t => {
+test('手势：整页下拉不抢左侧调光、选字和第二指', async t => {
   const p = await reader(t);
   const f = await touches(t,p);
   await p.evaluate(() => {
@@ -965,17 +965,28 @@ test('手势：整页下拉不抢左侧调光、选字、第二指及已打开�
   await f.end();
   await untouched();
   await p.evaluate(() => getSelection().selectAllChildren(document.querySelector('#content p')));
+  assert.equal(await p.evaluate(() => getSelection().isCollapsed), false);
   await f.start([216,544]);
   await f.move([216,640]);
   await f.end();
   await untouched();
-  await p.waitForTimeout(380);
+  assert.equal(await p.getAttribute('#bottomHud','aria-hidden'), 'true');
+});
+
+// A tap while text is selected can dismiss the selection instead of opening the menu.
+// Start from a fresh page so this case always exercises a visible menu.
+test('手势：打开菜单后整页下拉不添加书签或移动正文', async t => {
+  const p = await reader(t);
+  const f = await touches(t,p);
   await p.touchscreen.tap(190,380);
   await p.waitForSelector('#bottomHud.is-open');
   await f.start([184,390]);
   await f.move([184,500]);
+  await f.paint();
+  assert.equal(await p.locator('#readerPage').evaluate(el=>el.style.transform),'');
   await f.end();
-  await untouched();
+  assert.equal(await p.isVisible('#pageBookmark'), false);
+  assert.equal(await p.locator('#readerPage').evaluate(el=>el.style.transform),'');
 });
 
 test('手势：捏合只在松手时排版一次，双指轻点切换日夜且不会连带翻页', async t => {
@@ -1055,9 +1066,15 @@ test('手势：滚动模式支持跳转、双指和下拉书签，正文纵滑�
   assert.equal(await p.getAttribute('html','data-theme'),'dark');
   assert.equal(await y(),prior);
   assert.equal(await p.isVisible('#pageBookmark'), false);
-  await p.locator('#viewport').evaluate(v => {
-    v.addEventListener('scrollend', () => { window.finishedScroll = true; }, {once:true});
-  });
+  await p.locator('#viewport').evaluate((v, start) => {
+    // Ignore a pending scrollend from the earlier chapter jump at the same offset.
+    function onScrollEnd() {
+      if (v.scrollTop >= start) return;
+      v.removeEventListener('scrollend', onScrollEnd);
+      window.finishedScroll = true;
+    }
+    v.addEventListener('scrollend', onScrollEnd);
+  }, prior);
   await f.start([335,55]);
   await f.move([334,98]);
   await f.move([333,150]);

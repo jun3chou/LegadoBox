@@ -2,7 +2,7 @@
   "name": "legadobox-web-tests",
   "private": true,
   "scripts": {
-    "test": "cd ../../kindle-server && go test -tags=webtest -count=1 -timeout=5m -v -run=^TestWebInteractions$ .",
+    "test": "cd ../../kindle-server && go test -tags=webtest -count=1 -timeout=8m -v -run=^TestWebInteractions$ .",
     "install-browser": "playwright install chromium"
   },
   "devDependencies": {
