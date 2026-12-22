@@ -1,12 +1,6 @@
 name: CI LegadoBox (Kindle)
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - 'kindle-server/**'
-      - '.github/workflows/ci.yml'
   pull_request:
     paths:
       - 'kindle-server/**'
