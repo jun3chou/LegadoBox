@@ -16,11 +16,14 @@ public class AppReleaseHistoryTest {
 
     @Test public void freshInstallHasOfflineHistoryEvenWithCorruptCache() throws Exception {
         String bundled = new String(Files.readAllBytes(Path.of("src/main/assets/android-releases.json")), java.nio.charset.StandardCharsets.UTF_8);
-        var rows = AppReleaseHistory.merge(bundled, "broken", "2.0.0", null);
+        var releases = new JSONArray(bundled);
+        String current = releases.getJSONObject(0).getString("version");
+        var rows = AppReleaseHistory.merge(bundled, "broken", current, null);
         assertEquals(10, rows.size());
-        assertEquals("2.0.0", rows.get(0).version);
-        assertTrue(rows.get(0).body.contains("离线阅读"));
-        assertEquals("1.0.2", rows.get(9).version);
+        for (int i = 0; i < rows.size(); i++) {
+            assertEquals(releases.getJSONObject(i).getString("version"), rows.get(i).version);
+            assertEquals(releases.getJSONObject(i).getString("body"), rows.get(i).body);
+        }
         for (var row : rows) {
             assertFalse(row.body.isEmpty());
             assertTrue(row.date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}"));

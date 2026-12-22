@@ -179,7 +179,12 @@ public class AppReleaseHistoryUiTest {
                     java.nio.file.Path.of("src/main/assets/android-releases.json")), java.nio.charset.StandardCharsets.UTF_8);
             activity.getSharedPreferences("legadobox_companion", 0).edit()
                     .putString("app_release_history_v1", json).apply();
-            String version = testBuild ? "2.0.0-update-center-r4" : "2.0.0";
+            var latest = new org.json.JSONArray(json).getJSONObject(0);
+            String stable = latest.getString("version");
+            String version = testBuild ? stable + "-update-center-r4" : stable;
+            String[] lines = latest.getString("body").split("\n");
+            String firstTitle = lines[0].substring(4, lines[0].indexOf("**。"));
+            String secondTitle = lines[1].substring(4, lines[1].indexOf("**。"));
             var entries = AppSelfUpdateManager.releaseHistory(activity, version, null);
             callInstanceMethod(activity, "showReleaseHistory",
                     ClassParameter.from(String.class, "本机应用"),
@@ -189,23 +194,23 @@ public class AppReleaseHistoryUiTest {
             Dialog dialog = ShadowDialog.getLatestDialog();
             View root = dialog.getWindow().getDecorView();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
-            TextView picker = find(root, "v2.0.0");
+            TextView picker = find(root, "v" + stable);
             assertTrue(picker.getWidth() > 0 && picker.getWidth() < 125);
             assertNotNull(find(root, "本机应用更新日志").getCompoundDrawablesRelative()[0]);
-            assertNotNull(find(root, "新增「阅读」页").getCompoundDrawablesRelative()[0]);
-            assertNotNull(find(root, "局域网和 WebDAV 双通道同步").getCompoundDrawablesRelative()[0]);
-            assertEquals(1, find(root, "2026-12-21").getLineCount());
+            assertNotNull(find(root, firstTitle).getCompoundDrawablesRelative()[0]);
+            assertNotNull(find(root, secondTitle).getCompoundDrawablesRelative()[0]);
+            assertEquals(1, find(root, latest.getString("date")).getLineCount());
             picker.performClick();
             Shadows.shadowOf(Looper.getMainLooper()).idle();
-            assertNull(find(root, "新增「阅读」页"));
+            assertNull(find(root, firstTitle));
             assertNotNull(find(root, "v1.3.0"));
             dialog.onBackPressed();
             assertTrue(dialog.isShowing());
-            assertNotNull(find(root, "新增「阅读」页"));
+            assertNotNull(find(root, firstTitle));
             picker.performClick();
             if (testBuild) {
                 ((View) find(root, "v" + version).getParent()).performClick();
-                assertEquals("v2.0.0 · r4", picker.getText().toString());
+                assertEquals("v" + stable + " · r4", picker.getText().toString());
                 assertNotNull(find(root, "v" + version));
                 assertNotNull(find(root, "当前版本"));
             } else {
