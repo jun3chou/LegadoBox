@@ -726,9 +726,15 @@ func DiscoverSubnetPeersTCP(ctx context.Context, port int, selfDeviceID string) 
 	}
 	defer tr.CloseIdleConnections()
 
+	// Within an active sync, a new IP has no saved hint for the slow-peer
+	// retry. Allow its info response the manual probe budget in this pass.
+	timeout := time.Second
+	if movesFor(ctx) != nil {
+		timeout = manualProbeTimeout
+	}
 	httpClient := &http.Client{
-		Timeout:   1000 * time.Millisecond,
-		Transport: tr,
+		Timeout: timeout, Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	tcpDialer := &net.Dialer{
 		Timeout: 280 * time.Millisecond,
@@ -822,7 +828,7 @@ func probePeerInfoWithClient(ctx context.Context, client *http.Client, ip string
 
 // probePeerInfo fetches lightweight node metadata over HTTP for routers blocking UDP broadcast.
 func probePeerInfo(ctx context.Context, ip string, port int) (DiscoveredPeer, error) {
-	client := &http.Client{Timeout: 1500 * time.Millisecond}
+	client := &http.Client{Timeout: 1500 * time.Millisecond, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return probePeerInfoWithClient(ctx, client, ip, port)
 }
 

@@ -32,6 +32,8 @@ type KnownPeer struct {
 	Port           int    `json:"port"`
 	RequirePin     bool   `json:"requirePin,omitempty"`
 	PeerToken      string `json:"peerToken,omitempty"`
+	PreviousIP     string `json:"previousIp,omitempty"`
+	PreviousPort   int    `json:"previousPort,omitempty"`
 	Manual         bool   `json:"manual,omitempty"`
 	LastSeenUnix   int64  `json:"lastSeenUnix,omitempty"`
 	LastSyncUnix   int64  `json:"lastSyncUnix,omitempty"`
@@ -722,6 +724,10 @@ func (a *App) upsertKnownPeer(peer KnownPeer) error {
 			}
 			if peer.Port <= 0 {
 				peer.Port = prev.Port
+			}
+			peer.PreviousIP, peer.PreviousPort = prev.PreviousIP, prev.PreviousPort
+			if prev.IP != "" && (peer.IP != prev.IP || peer.Port != prev.Port) {
+				peer.PreviousIP, peer.PreviousPort = prev.IP, prev.Port
 			}
 			if peer.PeerToken == "" {
 				peer.PeerToken = prev.PeerToken

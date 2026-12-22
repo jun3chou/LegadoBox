@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Hints are populated only by the authenticated device list. Never trust a
+// Hints come from discovery and verified address changes. Never trust a
 // client-supplied URL, cached identity, PIN state, or protocol for a transfer.
 type lanRecent struct {
 	mu    sync.Mutex
@@ -41,8 +41,8 @@ func (r *lanRecent) remember(peers map[string]DiscoveredPeer) {
 	}
 }
 
-// Only explicit sync can spend one more probe budget, in parallel, on
-// missed targets. A quick refresh or an automatic mirror never enters here.
+// An explicit sync or a rate-limited pending write may probe missed targets
+// in parallel. A quick refresh never enters here.
 func (r *lanRecent) retry(ctx context.Context, online map[string]DiscoveredPeer, known map[string]KnownPeer, want map[string]bool) {
 	var targets []manualTarget
 	r.mu.Lock()

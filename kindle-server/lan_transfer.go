@@ -60,6 +60,9 @@ type lanListing struct {
 func readLANJSON(r io.Reader, v any) error {
 	d := json.NewDecoder(io.LimitReader(r, lanMaxMeta+1))
 	if e := d.Decode(v); e != nil || d.InputOffset() > lanMaxMeta {
+		if e != nil && mayHaveMoved(e) {
+			return e
+		}
 		return errors.New("同步清单损坏或过大")
 	}
 	if d.Decode(new(any)) != io.EOF {
@@ -105,6 +108,7 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 		lanHTTPError(w, e)
 		return
 	}
+	a.learnLANCaller(ctx, r)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(lanListing{enabled, true, a.getDeviceID(), lanProtocol, items})
 }
@@ -393,6 +397,10 @@ func (p lanPeer) request(method, path string, body io.Reader, length int64, offs
 	if path == lanListAPI && ReadLegadoWebDavSyncContent(p.a.root).Library {
 		r.Header.Set("X-Box-Shelf-Edits", "1")
 	}
+	if path == lanListAPI && p.a.port > 0 {
+		r.Header.Set("X-Box-Sender", p.a.getDeviceID())
+		r.Header.Set("X-Box-Port", strconv.Itoa(p.a.port))
+	}
 	r.Header.Set("X-Box-Target", p.id)
 	p.a.setPeerAuthHeaders(r, p.token)
 	resp, e := p.client.Do(r)
@@ -409,13 +417,17 @@ func (p lanPeer) request(method, path string, body io.Reader, length int64, offs
 		case 507:
 			return nil, errLANSpace
 		}
+		var failure error = fmt.Errorf("对端返回 HTTP %d", resp.StatusCode)
 		if detail := lanPeerErrorDetail(resp); detail != "" {
-			return nil, fmt.Errorf("对端提示：%s", detail)
+			failure = fmt.Errorf("对端提示：%s", detail)
+		} else if resp.StatusCode == 403 || resp.StatusCode == 409 {
+			failure = errors.New("请检查对端同步开关及版本")
 		}
-		if resp.StatusCode == 403 || resp.StatusCode == 409 {
-			return nil, errors.New("请检查对端同步开关及版本")
+		switch resp.StatusCode {
+		case 403, 404, 409:
+			return nil, lanEndpointError{failure}
 		}
-		return nil, fmt.Errorf("对端返回 HTTP %d", resp.StatusCode)
+		return nil, failure
 	}
 	return resp, nil
 }
@@ -435,6 +447,9 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 	var m lanListing
 	if e = readLANJSON(resp.Body, &m); e != nil {
 		return nil, e
+	}
+	if m.ID != "" && m.ID != p.id {
+		return nil, errLANIdentity
 	}
 	if !m.OK || m.Protocol != lanProtocol || m.ID != p.id {
 		return nil, errors.New("对端设备或同步协议不匹配")
@@ -638,7 +653,7 @@ func readLANRecord(path, expected string) ([]byte, error) {
 	}
 	return data, nil
 }
-func (a *App) syncLAN(ctx context.Context, base, token, id, direction string, paths []string) (res WebDavSyncResult, failure error) {
+func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string, paths []string) (res WebDavSyncResult, failure error) {
 	diag := lanFailureLog{phase: "读取清单"}
 	markLAN(ctx, diag.phase)
 	defer func() { diag.save(a, failure) }()
@@ -895,9 +910,10 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	if e != nil || it.SHA256 != "" || a.isDeviceSleeping() {
 		return e
 	}
-	peers := a.discoverOnlineWebDavPeers(ctx, "")
 	ctx, done := a.lanContext(ctx)
 	defer done()
+	peers := a.discoverOnlineWebDavPeers(ctx, "")
+	ctx = withLANMoves(ctx, true)
 	client := lanClient()
 	defer client.CloseIdleConnections()
 	var best WebDavManifestItem
@@ -906,7 +922,13 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 		remote := lanPeer{false, a, ctx, client, lanBase(p), a.getPeerToken(p.DeviceID), p.DeviceID}
 		items, e := remote.listing([]string{key})
 		if e != nil {
-			return e
+			if moved, ok := a.relocated(ctx, remote.id, remote.base, e); ok {
+				remote.base = lanBase(moved)
+				items, e = remote.listing([]string{key})
+			}
+			if e != nil {
+				return e
+			}
 		}
 		if len(items) == 0 {
 			continue
@@ -936,7 +958,21 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	}
 	if !best.Deleted {
 		if _, e = owner.pull(best); e != nil {
-			return e
+			moved, ok := a.relocated(ctx, owner.id, owner.base, e)
+			if !ok {
+				return e
+			}
+			owner.base = lanBase(moved)
+			items, err := owner.listing([]string{key})
+			if err != nil {
+				return err
+			}
+			if len(items) != 1 || !items[0].lanVersion.same(best.lanVersion) {
+				return errLANChanged
+			}
+			if _, e = owner.pull(best); e != nil {
+				return e
+			}
 		}
 	}
 	return a.applyLAN(ctx, []lanChange{{Path: key, After: best.lanVersion, Size: best.Size, MTime: best.ModTimeUnix}})
@@ -951,7 +987,7 @@ func lanClient() *http.Client {
 
 // A later peer may introduce data that earlier devices did not see.
 // Verification is bounded to the current interaction and never polls.
-func (a *App) verifyLAN(ctx context.Context, base, token, id string, paths []string) (failure error) {
+func (a *App) verifyLANOnce(ctx context.Context, base, token, id string, paths []string) (failure error) {
 	diag := lanFailureLog{phase: "核对结果"}
 	defer func() { diag.save(a, failure) }()
 	ctx, done := a.lanContext(ctx)
@@ -1011,6 +1047,7 @@ func (a *App) mirrorLANBatch(batch []string) {
 	}
 	ctx, cancel := a.lanContext(context.Background())
 	defer cancel()
+	ctx = withLANMoves(ctx, true)
 	a.webdavMu.Lock()
 	if a.loadIndexLocked() != nil {
 		a.webdavMu.Unlock()
@@ -1028,6 +1065,9 @@ func (a *App) mirrorLANBatch(batch []string) {
 	paths := make([]string, 0, len(pending))
 	for path := range pending {
 		paths = append(paths, path)
+	}
+	if len(paths) == 0 || ctx.Err() != nil {
+		return
 	}
 	peers := a.discoverOnlineWebDavPeers(ctx, "")
 	if len(peers) == 0 {
@@ -1054,6 +1094,10 @@ func (a *App) mirrorLANBatch(batch []string) {
 			failed = true
 			continue
 		}
+		if moved, ok := movedPeer(ctx, p.DeviceID); ok {
+			p = moved
+		}
+		a.rememberMirror(p)
 		if res.PulledFiles > 0 {
 			revisit = i
 		}

@@ -72,6 +72,8 @@ type lanIndex struct {
 	Pending  map[string]bool
 }
 type lanStore struct {
+	nextAddressSearch time.Time // automatic fallback cooldown, guarded by recent.mu
+
 	retryAfter time.Time // guarded by webdavMu, checked only on native requests
 	index      *lanIndex // protected by webdavMu
 	active     sync.Map  // active requests, cancelled on suspend or disable

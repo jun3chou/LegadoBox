@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -165,11 +166,9 @@ func (a *App) handlePeerPair(w http.ResponseWriter, r *http.Request) {
 	senderID := ""
 	if req.Sender != nil && strings.TrimSpace(req.Sender.DeviceID) != "" && req.Sender.DeviceID != a.getDeviceID() {
 		senderID = strings.TrimSpace(req.Sender.DeviceID)
-		senderIP := strings.TrimSpace(req.Sender.IP)
-		if senderIP == "" || senderIP == "127.0.0.1" {
-			if ip != "" && ip != "unknown" {
-				senderIP = ip
-			}
+		senderIP := ip
+		if net.ParseIP(senderIP) == nil {
+			senderIP = strings.TrimSpace(req.Sender.IP)
 		}
 		senderPort := req.Sender.Port
 		if senderPort <= 0 {
@@ -213,6 +212,10 @@ func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
+	if target := r.Header.Get("X-Box-Target"); target != "" && target != a.getDeviceID() {
+		writeJSONError(w, 409, errLANIdentity.Error())
+		return
+	}
 	a.touchActivity()
 	var req struct {
 		Sender *DiscoveredPeer `json:"sender"`
@@ -223,9 +226,9 @@ func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Sender != nil && strings.TrimSpace(req.Sender.DeviceID) != "" && req.Sender.DeviceID != a.getDeviceID() {
-		senderIP := strings.TrimSpace(req.Sender.IP)
-		if senderIP == "" {
-			senderIP = clientIPFromRequest(r)
+		senderIP := clientIPFromRequest(r)
+		if net.ParseIP(senderIP) == nil {
+			senderIP = strings.TrimSpace(req.Sender.IP)
 		}
 		port := req.Sender.Port
 		if port <= 0 {
@@ -450,7 +453,11 @@ func (a *App) discoverQuickPeers(ctx context.Context, selfID string, toProbe []K
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		scanCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		budget := 2500 * time.Millisecond
+		if movesFor(ctx) != nil {
+			budget = 4 * time.Second
+		}
+		scanCtx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
 		if scanned, err := discoverSubnetPeersFn(scanCtx, a.port, selfID); err == nil {
 			addPeers(scanned)
@@ -464,7 +471,7 @@ func (a *App) discoverQuickPeers(ctx context.Context, selfID string, toProbe []K
 			defer wg.Done()
 			pCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 			defer cancel()
-			if probed, err := probePeerInfo(pCtx, target.IP, target.Port); err == nil && probed.DeviceID != "" && probed.DeviceID != selfID {
+			if probed, err := probePeerInfo(pCtx, target.IP, target.Port); err == nil && probed.DeviceID == target.DeviceID {
 				mu.Lock()
 				onlineMap[probed.DeviceID] = probed
 				mu.Unlock()
@@ -499,9 +506,8 @@ func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport, targe
 	}
 	if targets != nil {
 		a.lan.recent.retry(ctx, onlineMap, knownMap, targets)
-	} else {
-		a.lan.recent.remember(onlineMap)
 	}
+	a.lan.recent.remember(onlineMap)
 	now := time.Now().Unix()
 
 	for id, on := range onlineMap {
@@ -518,6 +524,7 @@ func (a *App) scanPeerViews(ctx context.Context, manual *manualScanReport, targe
 			kp.RequirePin = on.RequirePin
 			kp.LastSeenUnix = now
 			knownMap[id] = kp
+			kp.PeerToken = "" // a scan must not restore a stale token
 			_ = a.upsertKnownPeer(kp)
 		}
 	}
@@ -765,18 +772,32 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 			return out
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Box-Target", target.DeviceID)
 		a.setPeerAuthHeaders(req, peerToken)
-		client := &http.Client{Timeout: 15 * time.Second}
+		client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := client.Do(req)
+		var respBytes []byte
+		if err == nil {
+			respBytes, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			resp.Body.Close()
+		}
+		if err != nil || resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 404 || resp.StatusCode == 409 {
+			cause := err
+			if cause == nil {
+				cause = errLANIdentity
+			}
+			if moved, ok := a.relocated(ctx, target.DeviceID, baseURL, cause); ok {
+				target.IP, target.Port = moved.IP, moved.Port
+				target.LegadoVersion = moved.LegadoVersion
+				return a.syncSinglePeer(ctx, target, direction)
+			}
+		}
 		if err != nil {
 			out.Error = fmt.Sprintf("连接失败: %v", err)
 			return out
 		}
-		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-
 		if resp.StatusCode == http.StatusUnauthorized {
-			a.clearPeerToken(target.DeviceID)
+			a.clearRejectedLANToken(ctx, target)
 			out.NeedsPin = true
 			out.Error = "需要输入目标 Kindle 屏幕上的 4 位验证码"
 			return out
@@ -808,9 +829,13 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	}
 
 	davRes, err := a.syncLAN(ctx, baseURL, peerToken, target.DeviceID, direction, nil)
+	if moved, ok := movedPeer(ctx, target.DeviceID); ok {
+		target.IP, target.Port = moved.IP, moved.Port
+		out.IP, out.Port = moved.IP, moved.Port
+	}
 	if err != nil {
 		if errors.Is(err, errLANUnauthorized) {
-			a.clearPeerToken(target.DeviceID)
+			a.clearRejectedLANToken(ctx, target)
 			out.NeedsPin = true
 		}
 		out.Error = fmt.Sprintf("同步失败，%v", err)
@@ -840,7 +865,6 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 		IP:             target.IP,
 		Port:           target.Port,
 		RequirePin:     target.RequirePin,
-		PeerToken:      peerToken,
 		LastSeenUnix:   time.Now().Unix(),
 		LastSyncUnix:   time.Now().Unix(),
 		LastSyncStatus: out.Summary,
@@ -897,8 +921,10 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 409, "同步已中止")
 		return
 	}
+	ctx = withLANMoves(ctx, false)
 	ctx, finish := a.trackLAN(ctx, "手动同步", "查找设备")
 	defer finish()
+	before := a.listKnownPeers()
 	peers := a.scanPeerViews(ctx, nil, wantSet)
 	var targets []PeerView
 	onlineNeedsPin := 0
@@ -912,6 +938,11 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 				targets = append(targets, p)
 			}
 		} else {
+			// A newly arrived device on a recycled IP is not part of the
+			// previous selection. It can still be selected by its own ID.
+			if reusedAddress(before, p.DeviceID, p.IP, p.Port) && !slices.Contains(req.Listed, p.DeviceID) {
+				continue
+			}
 			if p.LANProtocol != lanProtocol {
 				incompatible++
 				continue
@@ -1016,7 +1047,10 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	okCount := 0
-	for _, o := range outcomes {
+	for i, o := range outcomes {
+		if p, ok := movedPeer(ctx, o.DeviceID); ok {
+			outcomes[i].IP, outcomes[i].Port = p.IP, p.Port
+		}
 		if o.OK {
 			okCount++
 		}

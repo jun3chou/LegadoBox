@@ -297,22 +297,30 @@ func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID str
 		}
 	}
 
+	known := a.listKnownPeers()
 	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
-	for _, kp := range a.listKnownPeers() {
+	for _, kp := range known {
 		if kp.DeviceID == "" || kp.DeviceID == selfID || kp.DeviceID == excludeDeviceID || kp.IP == "" || kp.Port <= 0 {
 			continue
 		}
 		if _, already := candidates[kp.DeviceID]; already {
 			continue
 		}
-		if probed, err := probePeerInfo(probeCtx, kp.IP, kp.Port); err == nil && probed.DeviceID != "" && probed.DeviceID != selfID && probed.DeviceID != excludeDeviceID {
+		if probed, err := probePeerInfo(probeCtx, kp.IP, kp.Port); err == nil && probed.DeviceID == kp.DeviceID {
 			candidates[probed.DeviceID] = probed
 		}
 	}
 
+	a.findMissingLAN(ctx, known, candidates)
 	peers := make([]DiscoveredPeer, 0, len(candidates))
 	for _, p := range candidates {
+		if ctx.Err() != nil || a.isDeviceSleeping() {
+			return nil
+		}
+		if p.DeviceID == excludeDeviceID || reusedAddress(known, p.DeviceID, p.IP, p.Port) {
+			continue
+		}
 		if p.IP == "" || p.Port <= 0 || p.LANProtocol != lanProtocol {
 			continue
 		}
