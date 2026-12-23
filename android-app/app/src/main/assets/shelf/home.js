@@ -142,6 +142,10 @@ Object.assign(icons, {
   auto: 'M20 8a9 9 0 0 0-16-1l-1 2m0-5v5h5m-4 7a9 9 0 0 0 16 1l1-2m0 5v-5h-5',
   pause: 'M9 5v14m6-14v14',
   resume: 'M6 4v16l13-8z',
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z',
+  eye: 'M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Zm10-3a3 3 0 1 0 .01 0',
+  eyeOff:
+    'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A9.8 9.8 0 0 1 12 5c6.2 0 10 7 10 7a17.6 17.6 0 0 1-3.1 4.1M6.3 6.3A17.7 17.7 0 0 0 2 12s3.8 7 10 7c1.6 0 3-.4 4.3-1',
 })
 const policies = [
   '仅手动缓存',
@@ -259,6 +263,7 @@ let detail = '',
   draft = 0,
   draftGroup = '',
   davDevice = '',
+  davEditProfile = '',
   ticket = 0,
   timeout,
   shelfY = 0,
@@ -349,6 +354,7 @@ function close() {
   document.activeElement?.blur()
   ticket++
   screen = detail = autoOpen = ''
+  davEditProfile = ''
   if (drag) {
     drag = null
     panel.style.transition = panel.style.transform = ''
@@ -561,17 +567,29 @@ function shelf() {
     h +=
       '<div class="find">' +
       icon('search') +
-      '<input type="search" aria-label="搜索书名或作者" placeholder="搜索书名或作者"></div>' +
+      '<input type="search" enterkeyhint="search" aria-label="搜索书名或作者" placeholder="搜索书名或作者">' +
+      '<button type="button" class="findClear" data-act="clearFind" aria-label="清空搜索"' +
+      (query ? '' : ' hidden') +
+      '>' +
+      icon('close') +
+      '</button></div>' +
       btn('cancel', '', '取消', 'cancel')
-  else
+  else {
+    const qJobs = jobs(),
+      hasFailed = qJobs.some((r) => failed.has(r.key))
     h +=
       '<h1>阅读</h1>' +
       btn('find', 'search', '', 'mini', '搜索') +
       '<button class="mini dlmini" data-act="manager" aria-label="缓存管理">' +
       icon('tray') +
-      (jobs().length ? '<b>' + jobs().length + '</b>' : '') +
+      (qJobs.length
+        ? hasFailed
+          ? '<b class="err">!</b>'
+          : '<b' + (options.paused ? ' class="warn"' : '') + '>' + qJobs.length + '</b>'
+        : '') +
       '</button>' +
-      btn('settings', 'slider', '', 'mini', '阅读设置')
+      btn('settings', 'slider', '', 'mini', '书架设置')
+  }
   const source = devices.find((x) => x.device === filter)
   const updated = Math.max(0, ...devices.filter((d) => !source || d === source).map((d) => d.updated || 0))
   return (
@@ -783,19 +801,36 @@ function grid(y = app.querySelector('main').scrollTop) {
   } else {
     container.classList.remove('virtual')
     container.style.height = ''
+    const term = query.toLowerCase().trim()
+    const scopeParts = []
+    if (search) {
+      if (stateTab !== 0) scopeParts.push(tabs[stateTab])
+      const activeDev = devices.find((d) => d.device === filter)
+      if (activeDev) scopeParts.push(activeDev.label)
+    }
+    const allCount =
+      search && scopeParts.length
+        ? merged(true).filter((r) => (r.name + ' ' + r.author).toLowerCase().includes(term)).length
+        : 0
     container.innerHTML =
       list.map((r) => bookCard(r)).join('') ||
       '<div class="empty gridEmpty">' +
         icon('book') +
         '<br>' +
         (search
-          ? '没有找到这本书'
+          ? scopeParts.length
+            ? '当前仅在「' + esc(scopeParts.join(' · ')) + '」中搜索'
+            : '没有找到这本书'
           : rows.length
             ? '暂无符合条件的书籍'
             : devices.length
               ? '连接 Kindle 后可在这里浏览书架'
               : '先绑定一台 Kindle') +
-        (!rows.length ? btn('home', '', '前往设备', '') : '') +
+        (search && scopeParts.length
+          ? btn('resetSearchFilter', '', allCount ? '查看全部 ' + allCount + ' 条结果' : '重置筛选', '')
+          : !rows.length
+            ? btn('home', '', '前往设备', '')
+            : '') +
         '</div>'
     main.scrollTop = y
     observeBooks(container)
@@ -857,14 +892,15 @@ function progressBar() {
   )
 }
 function taskRow(r) {
-  const running = active === r.key
+  const running = active === r.key,
+    isFailed = !r.ready && !running && failed.has(r.key)
   const note = r.ready
     ? r.dirty
-      ? '进度待同步'
+      ? esc(r.dirtyLabel || '阅读记录待同步')
       : label(r)
     : running
       ? '正在从 ' + via(r) + ' 下载'
-      : failed.has(r.key)
+      : isFailed
         ? esc(failed.get(r.key))
         : options.paused
           ? '已暂停'
@@ -878,37 +914,53 @@ function taskRow(r) {
     cover(r) +
     '<span class="taskInfo"><strong class="cut">' +
     esc(r.name) +
-    '</strong><small class="cut">' +
+    '</strong><small class="cut' +
+    (isFailed ? ' taskErr' : '') +
+    '">' +
     note +
     '</small>' +
     (running ? progressBar() : '<small>' + mb(r.size) + ' MB</small>') +
     '</span></button>' +
     (r.ready
       ? btn('read:' + r.i, '', '阅读', 'plainRead')
-      : btn('drop:' + r.i, 'close', '', 'mini', '取消缓存')) +
+      : (isFailed ? btn('retry:' + r.i, '', '重试', 'plainRetry') : '') +
+        btn('drop:' + r.i, 'close', '', 'mini', '取消缓存')) +
     '</div>'
   )
 }
 function manager() {
   const saved = ready(),
     queue = jobs(),
-    items = taskTab ? saved : queue
+    items = taskTab ? saved : queue,
+    bookBytes = saved.reduce((n, r) => n + r.size, 0),
+    fontBytes = fonts.reduce((n, f) => n + f.size, 0),
+    uniqueAll = merged(true),
+    uniqueSaved = uniqueAll.filter((r) => r.ready).length
   return (
     '<main class="manager"><div class="line">' +
     btn('unmanage', 'left', '', 'headBack', '返回书架') +
     '<h1>缓存管理</h1>' +
-    btn('legend', 'info', '', 'mini', '来源说明') +
+    btn('legend', 'info', '', 'mini', '标记说明') +
     '</div>' +
-    '<div class="quota"><div><small>手机缓存</small><strong>' +
-    total(saved) +
+    '<div class="quota"><div><small>' +
+    (fonts.length ? '手机总占用' : '手机缓存') +
+    '</small><strong>' +
+    mb(bookBytes + fontBytes) +
     ' <em>MB</em></strong>' +
-    btn('clean', 'trash', '清理缓存', 'clean') +
-    '</div><div class="capacity" style="--pc:' +
-    (saved.length / Math.max(1, rows.length)) * 100 +
+    (fonts.length
+      ? '<small class="quotaSub">原书 ' + mb(bookBytes) + ' MB · 字体 ' + mb(fontBytes) + ' MB</small>'
+      : '') +
+    '<button data-act="clean" class="clean"' +
+    (saved.length ? '' : ' disabled') +
+    '>' +
+    icon('trash') +
+    (fonts.length ? '清理原书' : '清理缓存') +
+    '</button></div><div class="capacity" style="--pc:' +
+    Math.min(100, (uniqueSaved / Math.max(1, uniqueAll.length)) * 100) +
     '%"><span><b>' +
-    saved.length +
+    uniqueSaved +
     '</b> / ' +
-    rows.length +
+    uniqueAll.length +
     '<small>可离线读</small></span></div></div>' +
     '<div class="settingsList">' +
     opt(
@@ -917,13 +969,6 @@ function manager() {
       '自动缓存',
       policies[options.policy] + (options.policy === 4 ? ' · ' + esc(options.group) : ''),
     ) +
-    opt(
-      'webdav',
-      'dav',
-      'WebDAV 书库',
-      refreshing && profiles.length ? '更新中…' : profiles.length ? profiles.length + ' 个书库' : '未配置',
-    ) +
-    opt('batch', 'checkBox', '批量缓存', '选择书籍') +
     (fonts.length ? opt('fonts', 'type', '已缓存字体', fonts.length + ' 款 · ' + total(fonts) + ' MB') : '') +
     '</div>' +
     '<div class="jobHeader">' +
@@ -931,7 +976,8 @@ function manager() {
     btn('jobs:1', '', '已缓存 ' + saved.length, taskTab ? 'on' : '') +
     '<span class="sp"></span>' +
     (!taskTab && queue.length
-      ? btn('pause', options.paused ? 'resume' : 'pause', options.paused ? '继续' : '暂停', 'softext')
+      ? btn('pause', options.paused ? 'resume' : 'pause', options.paused ? '继续' : '暂停', 'softext') +
+        btn('clearJobs', '', '清空', 'softext danger')
       : '') +
     '</div>' +
     '<div class="tasks">' +
@@ -945,10 +991,39 @@ function manager() {
     '</div></main>'
   )
 }
+function snapshotText(source = devices.find((x) => x.device === filter)) {
+  const updated = Math.max(0, ...devices.filter((d) => !source || d === source).map((d) => d.updated || 0))
+  return refreshing
+    ? '正在更新书架'
+    : updated
+      ? '书架快照 · ' +
+        new Date(updated).toLocaleString('zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '更新书架'
+}
 function render(keep = false, restoreY = 0) {
   const y = keep ? app.querySelector('main')?.scrollTop || 0 : restoreY,
     nav = view === 'shelf' && !search && !choosing
   if (search && keep && app.querySelector('.find input')) {
+    const source = devices.find((x) => x.device === filter)
+    app.querySelectorAll('.filters [data-act^="tab:"]').forEach((b) => {
+      b.classList.toggle('chosen', Number(b.dataset.act.split(':')[1]) === stateTab)
+    })
+    const sortBtn = app.querySelector('[data-act="sort"]')
+    if (sortBtn) sortBtn.innerHTML = icon('sort') + sorts[options.sort]
+    const devBtn = app.querySelector('.deviceFilter')
+    if (devBtn) {
+      devBtn.classList.toggle('filtered', Boolean(source))
+      devBtn.innerHTML = icon('funnel') + esc(source?.label || '')
+    }
+    const snapBtn = app.querySelector('.snapshot')
+    if (snapBtn) snapBtn.innerHTML = icon('sync') + snapshotText(source)
+    const clrBtn = app.querySelector('.findClear')
+    if (clrBtn) clrBtn.hidden = !query
     grid()
     return
   }
@@ -963,7 +1038,15 @@ function render(keep = false, restoreY = 0) {
     input.value = query
     input.oninput = () => {
       query = input.value
+      const clrBtn = app.querySelector('.findClear')
+      if (clrBtn) clrBtn.hidden = !query
       grid(0)
+    }
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        input.blur()
+      }
     }
     input.focus()
   }
@@ -1164,12 +1247,23 @@ function direct(r) {
 }
 function cleanMenu(update = false) {
   const saved = ready(),
-    eligible = saved.filter((r) => !protectedCopy(r))
+    eligible = saved.filter((r) => !protectedCopy(r)),
+    finishedEligible = eligible.filter((r) => r.pc === 100)
   clearing = new Set(eligible.filter((r) => clearing.has(r.key)).map((r) => r.key))
+  const allFin = finishedEligible.length > 0 && finishedEligible.every((r) => clearing.has(r.key)),
+    allElig = eligible.length > 0 && eligible.every((r) => clearing.has(r.key))
   sheet(
     '<h2>清理缓存</h2><p>只清理手机原书。待同步和仅此一份的缓存已保护。</p><div class="row quickClean">' +
-      btn('finished', '', '已读完', '') +
-      btn('selectClean', '', '全部可清理', '') +
+      '<button data-act="finished" class="' +
+      (allFin ? 'chosen' : '') +
+      '"' +
+      (finishedEligible.length ? '' : ' disabled') +
+      '>已读完</button>' +
+      '<button data-act="selectClean" class="' +
+      (allElig ? 'chosen' : '') +
+      '"' +
+      (eligible.length ? '' : ' disabled') +
+      '>全部可清理</button>' +
       '</div>' +
       saved
         .map(
@@ -1191,11 +1285,11 @@ function cleanMenu(update = false) {
         .join('') +
       '<button data-act="purge" class="primary" ' +
       (!clearing.size ? 'disabled' : '') +
-      '>清理 ' +
-      clearing.size +
-      ' 本 · ' +
-      total(eligible.filter((r) => clearing.has(r.key))) +
-      ' MB</button>',
+      '>' +
+      (clearing.size
+        ? '清理 ' + clearing.size + ' 本 · ' + total(eligible.filter((r) => clearing.has(r.key))) + ' MB'
+        : '请选择要清理的书籍') +
+      '</button>',
     'clean',
     update,
   )
@@ -1215,29 +1309,52 @@ function plans(update = false) {
     update,
   )
 }
+const subHeading = (title, backAct = 'settings') =>
+  '<div class="davHeading"><h2>' + title + '</h2>' + btn(backAct, '', '返回', 'davDone') + '</div>'
 function settings() {
+  const updated = Math.max(0, ...devices.map((d) => d.updated || 0))
+  const refreshLabel = refreshing
+    ? '更新中…'
+    : updated
+      ? new Date(updated).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : ''
+  const davVal =
+    refreshing && profiles.length
+      ? '更新中…'
+      : profiles.some((p) => p.dual)
+        ? '阅读同步已开启'
+        : profiles.length
+          ? profiles.length + ' 个书库'
+          : '未配置'
   sheet(
-    '<h2>阅读设置</h2>' +
-      opt('start', 'reset', '默认启动页', launches[startup]) +
+    '<h2>书架设置</h2>' +
+      opt('webdav', 'dav', 'WebDAV 书库', davVal) +
+      opt('start', 'home', '默认启动页', launches[startup]) +
       opt('pending', 'cloud', '待同步记录', rows.filter((r) => r.dirty).length + ' 本') +
-      opt('refresh', 'sync', '更新书架', refreshing ? '更新中' : '') +
+      '<button class="opt" data-act="refresh"' +
+      (refreshing ? ' disabled' : '') +
+      '>' +
+      icon('sync') +
+      '<span>更新书架</span>' +
+      (refreshLabel ? '<small>' + refreshLabel + '</small>' : '') +
+      icon('right') +
+      '</button>' +
       btn('close', '', '完成', 'primary'),
     'settings',
   )
 }
 function legend() {
   sheet(
-    '<h2>书籍来源</h2><p>长按封面可查看书籍所在的 Kindle。</p>' +
+    '<h2>书架标记说明</h2><p>长按封面可查看书籍来源与同步状态。</p>' +
       [
-        ['book', '已缓存', '手机已有原书，可离线阅读'],
-        ['dav', '云下载', 'WebDAV 备有候选原书，下载后校验'],
-        ['tray', '下载', '从在线 Kindle 获取'],
-        ['device', '设备', '等待 Kindle 上线'],
-        ['clock', '待缓存', '已加入下载队列'],
+        [icon('tray'), '未缓存', '点击后从 Kindle 或云端获取'],
+        [icon('clock'), '待缓存', '已加入下载队列'],
+        ['<span class="legendDot"><i class="dirty"></i></span>', '待同步', '有进度、时长或划线待上传'],
+        ['<span class="legendBadge">已读完</span>', '已读完', '阅读进度达 100%'],
       ]
         .map(
-          ([ic, t, d]) =>
-            '<div class="legendrow">' + icon(ic) + '<strong>' + t + '</strong><small>' + d + '</small></div>',
+          ([mark, t, d]) =>
+            '<div class="legendrow">' + mark + '<strong>' + t + '</strong><small>' + d + '</small></div>',
         )
         .join('') +
       btn('close', '', '知道了', 'primary'),
@@ -1308,6 +1425,7 @@ function davFor(i, expanded = false) {
   )
 }
 function davForm(cfg = {}) {
+  davEditProfile = cfg.id || ''
   const field = (k, name, value, placeholder = '', type = 'text') =>
     '<label>' + name + '<input name="' + k + '" type="' + type +
     '" value="' + esc(value) + '" placeholder="' + placeholder +
@@ -1319,7 +1437,12 @@ function davForm(cfg = {}) {
       field('url', '服务地址', cfg.url, 'https://', 'url') +
       field('dir', '原书目录', cfg.dir ?? 'legado/books') +
       field('user', '账号', cfg.user, 'WebDAV 账号') +
-      field('password', '密码', '', cfg.id ? '重新输入密码或授权码' : '密码或应用授权码', 'password') +
+      '<label>密码<span class="davPwdWrap"><input name="password" type="password" value="" placeholder="' +
+      (cfg.id ? '留空则沿用已保存密码' : '密码或应用授权码') +
+      '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+      '<button type="button" class="davEye" data-act="togglePwd" aria-label="显示密码">' +
+      icon('eye') +
+      '</button></span></label>' +
       '</div><label class="davSync"><span>阅读同步<small>进度、时长、划线和笔记</small></span>' +
       '<input type="checkbox" role="switch" name="dual" ' + (cfg.dual ? 'checked' : '') + '></label>' +
       '<p class="error" role="alert"></p>' + btn('verify', '', '验证并保存', 'primary'),
@@ -1468,6 +1591,7 @@ function back() {
     if (screen === 'davForm' || screen === 'unlink') act('returnDav')
     else if (screen === 'davFor' && q('.content .davMore[open]')) q('.content .davMore').open = false
     else if (screen === 'davFor' && devices.length > 1) davMenu()
+    else if (screen === 'start' || screen === 'pending') settings()
     else close()
   } else if (choosing) act('endPick')
   else if (search) act('cancel')
@@ -1544,7 +1668,7 @@ function act(action, trigger) {
       break
     case 'start':
       sheet(
-        '<h2>默认启动页</h2>' +
+        subHeading('默认启动页') +
           launches
             .map((s, i) => opt('launch:' + i, '', s, '', startup === i ? 'checked' : 'choice'))
             .join(''),
@@ -1558,12 +1682,14 @@ function act(action, trigger) {
       break
     case 'pending':
       sheet(
-        '<h2>待同步记录</h2>' +
+        subHeading('待同步记录') +
+          '<p>连接 Kindle 或打开对应书籍时自动同步。</p>' +
           (rows
             .filter((r) => r.dirty)
             .map(taskRow)
             .join('') || '<p>暂无待同步记录</p>') +
           btn('close', '', '完成', 'primary'),
+        'pending',
       )
       break
     case 'webdav':
@@ -1574,16 +1700,29 @@ function act(action, trigger) {
       break
     case 'returnDav':
       ticket++
+      davEditProfile = ''
       davFor(devices.findIndex((d) => d.device === davDevice))
       break
     case 'manual':
       ticket++
+      davEditProfile = ''
       davForm()
       break
     case 'editDav':
       davForm(profiles.find((p) => p.id === devices.find((d) => d.device === davDevice)?.profile))
       break
+    case 'togglePwd': {
+      const inp = q('.content input[name="password"]')
+      const eye = q('.content .davEye')
+      if (!inp || !eye) break
+      const showing = inp.type === 'text'
+      inp.type = showing ? 'password' : 'text'
+      eye.setAttribute('aria-label', showing ? '显示密码' : '隐藏密码')
+      eye.innerHTML = icon(showing ? 'eye' : 'eyeOff')
+      break
+    }
     case 'import':
+      davEditProfile = ''
       davRequest('import')
       break
     case 'reuse':
@@ -1607,6 +1746,7 @@ function act(action, trigger) {
         [...panel.querySelectorAll('.content input')].map((i) => [i.name, i.value]),
       )
       form.dual = panel.querySelector('.content input[name="dual"]').checked
+      if (davEditProfile) form.editProfile = davEditProfile
       if (!/^https:\/\//i.test(form.url.trim())) {
         q('.content .error').textContent = '请填写 HTTPS 地址'
         return
@@ -1618,18 +1758,27 @@ function act(action, trigger) {
       clearing.clear()
       cleanMenu()
       break
-    case 'finished':
-      clearing = new Set(
-        ready()
-          .filter((r) => r.pc === 100)
-          .map((r) => r.key),
-      )
+    case 'finished': {
+      const fin = ready()
+        .filter((r) => !protectedCopy(r) && r.pc === 100)
+        .map((r) => r.key)
+      const allSelected = fin.length > 0 && fin.every((k) => clearing.has(k))
+      for (const k of fin) {
+        if (allSelected) clearing.delete(k)
+        else clearing.add(k)
+      }
       cleanMenu(true)
       break
-    case 'selectClean':
-      clearing = new Set(ready().map((r) => r.key))
+    }
+    case 'selectClean': {
+      const eligibleKeys = ready()
+        .filter((r) => !protectedCopy(r))
+        .map((r) => r.key)
+      const allSelected = eligibleKeys.length > 0 && eligibleKeys.every((k) => clearing.has(k))
+      clearing = allSelected ? new Set() : new Set(eligibleKeys)
       cleanMenu(true)
       break
+    }
     case 'purgePick':
       if (r && !protectedCopy(r)) {
         toggle(clearing, r.key)
@@ -1707,6 +1856,23 @@ function act(action, trigger) {
       query = ''
       render()
       break
+    case 'clearFind': {
+      query = ''
+      const inp = app.querySelector('.find input')
+      if (inp) {
+        inp.value = ''
+        inp.focus()
+      }
+      const clrBtn = app.querySelector('.findClear')
+      if (clrBtn) clrBtn.hidden = true
+      grid(0)
+      break
+    }
+    case 'resetSearchFilter':
+      stateTab = 0
+      filter = ''
+      render(true)
+      break
     case 'cancel':
       search = false
       query = ''
@@ -1717,11 +1883,14 @@ function act(action, trigger) {
       stateTab = 0
       filter = ''
       search = false
+      query = ''
       choosing = true
       selected.clear()
       render()
       break
     case 'pick':
+      search = false
+      query = ''
       choosing = true
       selected.clear()
       render()
@@ -1785,13 +1954,31 @@ function act(action, trigger) {
     case 'pause':
       options.paused = !options.paused
       save()
-      close()
       if (options.paused && active) send('abort')
       else {
         failed.clear()
         pump()
       }
       render(true)
+      break
+    case 'retry':
+      if (!r) break
+      failed.delete(r.key)
+      options.paused = false
+      save()
+      pump()
+      render(true)
+      break
+    case 'clearJobs':
+      if (!options.jobs.length) break
+      options.skip = [...new Set([...options.skip, ...options.jobs])]
+      options.jobs = []
+      options.paused = false
+      failed.clear()
+      save()
+      if (active) send('abort')
+      render(true)
+      toast('已清空待缓存队列')
       break
     case 'source':
       if (r) source(r)

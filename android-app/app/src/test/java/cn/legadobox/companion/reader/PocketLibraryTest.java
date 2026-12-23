@@ -186,4 +186,37 @@ public class PocketLibraryTest {
         assertEquals(1,store.getAnnotations("devA","shared").size());
         assertNotNull(store.getBookMeta("devA","shared"));
     }
+
+    @Test public void dirtyLabelAndPasswordPreservationOnEdit() throws Exception {
+        assertEquals("", PocketLibrary.buildDirtyLabel(false, false, false, false));
+        assertEquals("进度待同步", PocketLibrary.buildDirtyLabel(true, false, false, false));
+        assertEquals("阅读时长待同步", PocketLibrary.buildDirtyLabel(false, false, true, false));
+        assertEquals("云端记录待同步", PocketLibrary.buildDirtyLabel(false, false, false, true));
+        assertEquals("进度与划线笔记待同步", PocketLibrary.buildDirtyLabel(true, true, false, false));
+        assertEquals("进度、划线笔记、阅读时长待同步", PocketLibrary.buildDirtyLabel(true, true, true, true));
+
+        JSONObject existing = new JSONObject()
+                .put("url", "https://dav.example.org/dav/")
+                .put("user", "reader")
+                .put("dir", "legado/books")
+                .put("password", "saved-secret");
+        JSONObject profiles = new JSONObject().put("p1", existing);
+
+        JSONObject sameHostEdit = new JSONObject()
+                .put("editProfile", "p1")
+                .put("url", "https://dav.example.org/dav")
+                .put("user", " reader ")
+                .put("password", "");
+        assertEquals("saved-secret", PocketLibrary.resolvePassword(sameHostEdit, profiles));
+
+        JSONObject replacePwd = new JSONObject(sameHostEdit.toString()).put("password", "new-secret");
+        assertEquals("new-secret", PocketLibrary.resolvePassword(replacePwd, profiles));
+
+        JSONObject changedUrl = new JSONObject(sameHostEdit.toString()).put("url", "https://other.example.org/dav");
+        IOException err = assertThrows(IOException.class, () -> PocketLibrary.resolvePassword(changedUrl, profiles));
+        assertEquals("修改服务地址或账号时请重新输入密码", err.getMessage());
+
+        JSONObject changedUser = new JSONObject(sameHostEdit.toString()).put("user", "other");
+        assertThrows(IOException.class, () -> PocketLibrary.resolvePassword(changedUser, profiles));
+    }
 }

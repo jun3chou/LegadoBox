@@ -122,6 +122,35 @@ final class PocketLibrary {
                 .put("dir", dir.replaceAll("/+$", "") + "/books");
     }
 
+    static String resolvePassword(JSONObject cmd, JSONObject profiles) throws IOException {
+        String password = cmd.optString("password");
+        String editId = cmd.optString("editProfile");
+        if (password.isEmpty() && !editId.isEmpty() && profiles.has(editId)) {
+            JSONObject existing = profiles.optJSONObject(editId);
+            if (existing == null) return password;
+            String oldUrl = existing.optString("url").trim().replaceAll("/+$", "");
+            String newUrl = cmd.optString("url").trim().replaceAll("/+$", "");
+            String oldUser = existing.optString("user").trim();
+            String newUser = cmd.optString("user").trim();
+            if (!oldUrl.equals(newUrl) || !oldUser.equals(newUser))
+                throw new IOException("修改服务地址或账号时请重新输入密码");
+            return existing.optString("password");
+        }
+        return password;
+    }
+
+    static String buildDirtyLabel(boolean dirtyProg, boolean dirtyAnn, boolean dirtyTime, boolean dirtyCloud) {
+        List<String> parts = new ArrayList<>();
+        if (dirtyProg) parts.add("进度");
+        if (dirtyAnn) parts.add("划线笔记");
+        if (dirtyTime) parts.add("阅读时长");
+        if (parts.isEmpty() && dirtyCloud) parts.add("云端记录");
+        if (parts.isEmpty()) return "";
+        return parts.size() == 2
+                ? parts.get(0) + "与" + parts.get(1) + "待同步"
+                : String.join("、", parts) + "待同步";
+    }
+
     void configure(JSONObject cmd) throws Exception {
         String device = cmd.getString("device");
         if (!cmd.optBoolean("remove") && devices.findById(device) == null) throw new IOException("请先绑定 Kindle");
@@ -135,7 +164,7 @@ final class PocketLibrary {
         } else {
             JSONObject cfg;
             if (id.isEmpty()) {
-                cfg = publicConfig(cmd).put("password", cmd.optString("password"));
+                cfg = publicConfig(cmd).put("password", resolvePassword(cmd, profiles));
                 id = UUID.randomUUID().toString();
             } else {
                 cfg = profiles.getJSONObject(id);
@@ -370,11 +399,16 @@ final class PocketLibrary {
 
     private void populateCached(JSONObject row, Entry e, CachedBookMeta m) throws Exception {
         ShelfProgress display = store.displayProgress(e.device,m,e.book,e.shelfAt);
+        boolean dirtyProg = m.progressDirty;
+        boolean dirtyAnn = m.annotationsDirty;
+        boolean dirtyTime = store.hasDirtyReadingTime(e.device, e.id);
+        boolean dirtyCloud = store.dualEnabled(e.device) && DualReaderSync.needsCloud(store, e.device, e.id);
+        boolean dirty = dirtyProg || dirtyAnn || dirtyTime || dirtyCloud;
         row.put("ready",true).put("pc",display.percent).put("chapter",display.title)
                 .put("cached",m.cachedAt).put("last",Math.max(openedMillis(m.lastOpenedAt),openedMillis(e.book.optLong("lastOpened"))))
                 .put("size",store.getBookFile(e.device,e.id,m.format).length())
-                .put("dirty",m.annotationsDirty||m.progressDirty||store.hasDirtyReadingTime(e.device,e.id)
-                        || (store.dualEnabled(e.device) && DualReaderSync.needsCloud(store,e.device,e.id)));
+                .put("dirty",dirty);
+        if (dirty) row.put("dirtyLabel",buildDirtyLabel(dirtyProg,dirtyAnn,dirtyTime,dirtyCloud));
     }
 
     JSONObject cachedRow(Entry e) throws Exception {
