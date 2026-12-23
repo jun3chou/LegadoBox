@@ -461,9 +461,12 @@ public final class LocalLibraryStore {
             }
             if (remove || present) continue;
             String nonce = UUID.randomUUID().toString().replace("-", "");
-            ReaderAnnotation point = new ReaderAnnotation("m_" + nonce, "bookmark", key, "", "", start, start, now, false);
+            String excerpt = NativeReaderData.fit(change.optString("quote", change.optString("after")), 96, false);
+            ReaderAnnotation point = new ReaderAnnotation("m_" + nonce, "bookmark", key, excerpt, "", start, start, now, false);
             list.add(ReaderAnnotation.fromJson(point.toJson().put("syncNonce", nonce)
-                    .put("after", change.optString("after")).put("pending", true)));
+                    .put("before", NativeReaderData.fit(change.optString("before"), 48, true))
+                    .put("after", NativeReaderData.fit(change.optString("after"), 48, false))
+                    .put("uniqueQuote", change.optBoolean("uniqueQuote")).put("pending", true)));
             changed = true;
         }
         if (changed) replaceAnnotations(device, book, list, true);

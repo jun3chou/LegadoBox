@@ -105,7 +105,14 @@ final class ReaderAnchors {
     }
 
     ReaderAnnotation mark(ReaderAnnotation a) throws Exception {
-        if (a.deleted || a.quote.isEmpty() || "bookmark".equals(a.kind)) return a;
+        if (a.deleted) return a;
+        if ("bookmark".equals(a.kind)) {
+            if (!a.pending || !a.quote.isEmpty()) return a;
+            if (a.after.isEmpty()) throw new IOException("书签未能定位，已保留在手机");
+            return ReaderAnnotation.fromJson(a.toJson().put("quote", NativeReaderData.fit(a.after, 96, false))
+                    .put("after", ""));
+        }
+        if (a.quote.isEmpty()) return a;
         int index;
         try {
             index = Integer.parseInt(a.chapter.substring(a.chapter.lastIndexOf('/') + 1));

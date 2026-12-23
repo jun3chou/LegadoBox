@@ -104,7 +104,33 @@ final class NativeReaderData {
         return key;
     }
 
+    static int bytes(String s) { return s.getBytes(StandardCharsets.UTF_8).length; }
+
+    static String fit(String s, int limit, boolean suffix) {
+        int i = suffix ? s.length() : 0;
+        while (suffix ? i > 0 : i < s.length()) {
+            int cp = suffix ? s.codePointBefore(i) : s.codePointAt(i);
+            limit -= cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+            if (limit < 0) break;
+            i += Character.charCount(cp) * (suffix ? -1 : 1);
+        }
+        return suffix ? s.substring(i) : s.substring(0, i);
+    }
+
+    static void checkMark(ReaderAnnotation a) throws IOException {
+        if (a.deleted) return;
+        if (bytes(a.note) > 256 || bytes(a.quote) > 2048 || a.note.indexOf(0) >= 0 || a.quote.indexOf(0) >= 0)
+            throw new IOException("笔记或划线超过原生限制，已保留手机全文");
+        if (a.end > 2097152 || a.start < 0 || a.end < a.start
+                || (a.end != a.start && a.end - a.start != bytes(a.quote))
+                || (!a.document.isEmpty() && !a.document.matches("[a-f0-9]{16}"))
+                || (!a.nonce.isEmpty() && !a.nonce.matches("[a-f0-9]{32}"))
+                || a.before.indexOf(0) >= 0 || a.after.indexOf(0) >= 0)
+            throw new IOException("标注位置无效，已保留手机原件");
+    }
+
     static JSONObject mark(String url, ReaderAnnotation a) throws Exception {
+        checkMark(a);
         String nonce = a.nonce.isEmpty() ? id("ann:" + a.id).substring(0, 32) : a.nonce;
         return new JSONObject()
                 .put("chapter", chapter(url, a.chapter))
@@ -112,8 +138,8 @@ final class NativeReaderData {
                 .put("end", a.end)
                 .put("quote", a.quote)
                 .put("note", a.note)
-                .put("before", a.before)
-                .put("after", a.after)
+                .put("before", fit(a.before, 48, true))
+                .put("after", fit(a.after, 48, false))
                 .put("document", a.document.isEmpty() ? "0000000000000000" : a.document)
                 .put("uniqueQuote", a.uniqueQuote)
                 .put("syncNonce", nonce);

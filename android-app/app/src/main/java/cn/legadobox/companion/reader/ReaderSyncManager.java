@@ -566,6 +566,7 @@ public final class ReaderSyncManager {
             payload.put("clientId", clientId);
             payload.put("clientName", clientName);
             payload.put("applyProgress", applyProgress);
+            payload.put("readerRevision", bundleResp.json.optString("readerRevision"));
             if (applyProgress) {
                 payload.put("progress", meta.localProgress.toJson());
             }
@@ -573,7 +574,11 @@ public final class ReaderSyncManager {
                 JSONArray annArr = new JSONArray();
                 ReaderAnchors anchors = new ReaderAnchors(store, dev.deviceId, meta);
                 for (ReaderAnnotation a : snapshot.annotations) {
-                    if (a.pending) annArr.put(anchors.mark(a).toJson());
+                    if (a.pending) {
+                        ReaderAnnotation mark = anchors.mark(a);
+                        NativeReaderData.checkMark(mark);
+                        annArr.put(mark.toJson());
+                    }
                 }
                 payload.put("annotations", annArr);
             }

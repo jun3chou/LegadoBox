@@ -221,7 +221,7 @@ final class ReaderMerge {
 
     private static String noteText(ReaderAnnotation a) {
         if (a == null || a.deleted) return "已删除";
-        if ("bookmark".equals(a.kind)) return "书签 · " + (a.after.isEmpty() ? "位置 " + a.start : a.after);
+        if ("bookmark".equals(a.kind)) return "书签 · " + (!a.quote.isEmpty() ? a.quote : a.after.isEmpty() ? "位置 " + a.start : a.after);
         return "“" + a.quote + "”" + (a.note.isEmpty() ? " · 仅划线" : "\n" + a.note);
     }
 
@@ -243,7 +243,7 @@ final class ReaderMerge {
 
     private static boolean syncable(ReaderAnnotation a) {
         if ("bookmark".equals(a.kind))
-            return a.quote.isEmpty() && a.note.isEmpty() && a.start == a.end && !a.chapter.isEmpty();
+            return a.start == a.end && !a.chapter.isEmpty();
         return !a.quote.isEmpty();
     }
 
@@ -276,12 +276,10 @@ final class ReaderMerge {
             for (String k : keys(marks)) {
                 if (marks.isNull(k)) continue;
                 JSONObject record = marks.getJSONObject(k);
-                // Native annotations_v1 has no kind field. A bookmark is a point
-                // without a quote or a note. Leave unfamiliar records untouched.
-                boolean bookmark = record.optString("quote").isEmpty();
-                if (bookmark && (!record.optString("note").isEmpty() || record.optString("chapter").isEmpty()
-                        || record.optLong("start", -1) < 0 || record.optLong("end", -1) != record.optLong("start")
-                        || !"bookmark".equals(record.optString("kind", "bookmark")))) continue;
+                // Native point marks carry an excerpt, just like highlights.
+                boolean bookmark = record.optLong("start", -1) >= 0
+                        && record.optLong("start") == record.optLong("end", -1);
+                if (record.optString("chapter").isEmpty() || (!bookmark && record.optString("quote").isEmpty())) continue;
                 if (!k.equals(id(canonical(record)))) throw new IOException("云端标注版本无法识别");
                 JSONObject copy = new JSONObject(record.toString())
                                           .put("id", "dav_" + k)
@@ -391,6 +389,12 @@ final class ReaderMerge {
             }
             v.base.put(LOCAL, selected);
             if (!delete || lan == null || marks == null) merged.add(ReaderAnnotation.fromJson(transfer));
+        }
+        if (changed && marks != null) {
+            int live = 0;
+            for (String k : keys(marks)) if (!marks.isNull(k)) live++;
+            if (live > 2048 || bytes(marks.toString()) > (4 << 20))
+                throw new IOException("标注超过单书容量，已保留原件");
         }
     }
 }

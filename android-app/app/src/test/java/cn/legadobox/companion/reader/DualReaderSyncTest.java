@@ -652,7 +652,7 @@ public class DualReaderSyncTest {
         assertEquals(3, marks().length());
         JSONObject record = mark(url, local.get(2));
         String key = id(canonical(record));
-        assertEquals("", marks().getJSONObject(key).getString("quote"));
+        assertEquals("正文片段", marks().getJSONObject(key).getString("quote"));
         assertEquals(18, record.getInt("end"));
         assertEquals(url + "/0", record.getString("chapter"));
         assertFalse(record.has("kind"));
@@ -690,7 +690,7 @@ public class DualReaderSyncTest {
     @Test
     public void nativeBookmarksCanArriveAndDisappearOnEitherRoute() throws Exception {
         assertTrue(both(null).ok);
-        JSONObject nativePoint = mark(url, new ReaderAnnotation("k", "bookmark", "1", "", "", 12, 12, 0, false))
+        JSONObject nativePoint = mark(url, new ReaderAnnotation("k", "bookmark", "1", "来自原生", "", 12, 12, 0, false))
                 .put("document", "abcd1234abcd1234");
         JSONObject fromLan = new JSONObject(nativePoint.toString()).put("id", "k").put("kind", "bookmark");
         lanData.getJSONArray("annotations").put(fromLan);

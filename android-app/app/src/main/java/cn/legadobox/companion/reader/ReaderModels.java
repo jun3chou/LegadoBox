@@ -140,7 +140,8 @@ public final class ReaderModels {
             uniqueQuote = wire!=null && wire.optBoolean("uniqueQuote");
             this.pending = pending;
             this.id = id != null ? id : "";
-            this.kind = kind != null && !kind.isEmpty() ? kind : "highlight";
+            this.kind = wire != null && wire.has("start") && wire.has("end") && start == end
+                    && !document.isEmpty() ? "bookmark" : kind != null && !kind.isEmpty() ? kind : "highlight";
             this.chapter = chapter != null ? chapter : "";
             this.quote = quote != null ? quote : "";
             this.note = note != null ? note : "";

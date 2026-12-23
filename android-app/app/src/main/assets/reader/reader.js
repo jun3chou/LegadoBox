@@ -2708,7 +2708,7 @@
       const points = state.drawerTab === 'bookmark';
       const active = state.annotations.filter(a => {
         if (a.deleted || points !== isBookmark(a)) return false;
-        const fields = points ? [a.after, state.chapters[resolveAnnotationChapterIndex(a)]?.title] : [a.quote, a.note];
+        const fields = points ? [a.quote, a.after, state.chapters[resolveAnnotationChapterIndex(a)]?.title] : [a.quote, a.note];
         return !needle || fields.some(text => (text || '').toLowerCase().includes(needle));
       });
       if (points) active.sort((a, b) => resolveAnnotationChapterIndex(a) - resolveAnnotationChapterIndex(b) || a.start - b.start);
@@ -2728,7 +2728,7 @@
           const chName = (chObj && chObj.title) ? chObj.title : '';
           const isNote = !!(a.note && a.note.trim());
           const metaHtml = `<div class="rb-ann-meta"><span>${escHtml(chName || '正文')}</span><span class="rb-ann-badge${isNote ? ' is-note' : ''}">${points ? '书签' : isNote ? '想法' : '划线'}</span></div>`;
-          const excerpt = points ? a.after || (a.start ? '位置 ' + a.start : '章节开头') : a.quote;
+          const excerpt = points ? a.quote || a.after || (a.start ? '位置 ' + a.start : '章节开头') : a.quote;
           btn.innerHTML = `${metaHtml}<div class="rb-ann-quote">${escHtml(excerpt || '')}</div>${isNote ? `<div class="rb-ann-note">${escHtml(a.note)}</div>` : ''}`;
           btn.onclick = () => {
             closeSheet('drawerSheet');
@@ -2966,7 +2966,9 @@
     hideSelectionBar();
     refreshChapterMarksInPlace();
     markSyncPendingIfOnline();
-    showToast(kind === 'note' ? '想法已保存' : '已划线', 'ok');
+    if (utf8ByteLen(noteText || '', (noteText || '').length) > 256 || utf8ByteLen(quote, quote.length) > 2048)
+      showToast('超过 Kindle 标注长度限制，全文已保存在手机', 'warn');
+    else showToast(kind === 'note' ? '想法已保存' : '已划线', 'ok');
     return true;
   }
 
@@ -3707,16 +3709,31 @@
       const n = text.slice(0, pos).replace(/\s/g, '').length - base;
       return n < 0 ? 0 : state.normToPlain[n] ?? Math.max(0, state.plainText.length - 1);
     }
-    const needle = (a.after || text.slice(pos, pos + 20)).replace(/\s/g, '');
+    const needle = (a.quote || a.after || text.slice(pos, pos + 20)).replace(/\s/g, '');
     const match = findClosestNormPlainIndex(needle, pos);
     return match >= 0 ? match : Math.min(pos, Math.max(0, state.plainText.length - 1));
+  }
+
+  function pointAnchor(chapter, text, pos) {
+    let end = pos;
+    while (end < text.length) {
+      const next = end + (text.codePointAt(end) > 65535 ? 2 : 1);
+      if (utf8ByteLen(text.slice(pos, next), next - pos) > 96) break;
+      end = next;
+    }
+    const quote = text.slice(pos, end);
+    if (!quote) return null;
+    return { chapter, start: utf8ByteLen(text, pos), quote,
+      before: text.slice(Math.max(0, pos - 48), pos).replace(/^[\uDC00-\uDFFF]/, ''),
+      after: text.slice(end, end + 48).replace(/[\uD800-\uDBFF]$/, ''),
+      uniqueQuote: text.indexOf(quote) === text.lastIndexOf(quote) };
   }
 
   function newBookmark() {
     const chapter = state.chapterIndex;
     const scroll = state.settings.pageMode === 'scroll';
     if (scroll ? !$('viewport').scrollTop : !state.pageIndex) {
-      return { chapter, start: 0, after: state.plainText.trimStart().slice(0, 24).replace(/[\uD800-\uDBFF]$/, '') };
+      return pointAnchor(chapter, bookmarkStream().text, 0);
     }
     const { charOffset, context } = visibleSnippetAt(state.pageIndex, 0);
     if (!context || !charOffset) return null;
@@ -3732,7 +3749,7 @@
       pos = findClosestIndex(text, context, charOffset);
       if (pos < 0) pos = charOffset;
     }
-    return { chapter, start: utf8ByteLen(text, pos), after: context.replace(/[\uD800-\uDBFF]$/, '') };
+    return pointAnchor(chapter, text, pos);
   }
 
   function pageBookmarks(page = state.pageIndex) {
