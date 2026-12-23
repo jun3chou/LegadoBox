@@ -27,7 +27,8 @@
   --rb-settings-height: min(52vh, 470px);
   --rb-settings-height: min(52dvh, 470px);
   --rb-pad-x: 22px;
-  --rb-pad-y: 8px;
+  --rb-pad-top: 8px;
+  --rb-pad-bottom: 8px;
   --rb-chrome-x: max(18px, var(--rb-pad-x));
   --rb-font-size: 19px;
   --rb-font-weight: 400;
@@ -39,8 +40,11 @@
   --rb-safe-bottom: env(safe-area-inset-bottom, 0px);
   /* A hidden status bar can leave WebView reporting a zero top inset. */
   --rb-top-inset: max(24px, var(--rb-safe-top));
-  --rb-page-top: calc(var(--rb-top-inset) + var(--rb-pad-y));
-  --rb-page-bottom: calc(max(10px, var(--rb-safe-bottom)) + var(--rb-pad-y));
+  --rb-bottom-inset: max(10px, var(--rb-safe-bottom));
+  /* Keep room for the status bars and text on short landscape screens. */
+  --rb-pad-limit: max(0px, (100vh - var(--rb-top-inset) - var(--rb-bottom-inset) - 160px) / 2);
+  --rb-page-top: calc(var(--rb-top-inset) + min(var(--rb-pad-top), var(--rb-pad-limit)));
+  --rb-page-bottom: calc(var(--rb-bottom-inset) + min(var(--rb-pad-bottom), var(--rb-pad-limit)));
   --rb-ease: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -842,7 +846,13 @@ mark.rb-hl.is-flash { animation: rbHlFlash 1.1s ease-out; }
 html:not(.night) #toggleNight svg:nth-child(2), html.night #toggleNight svg:first-child { display: none; }
 #panelAppearance, #panelTypography { gap: 0; }
 @media (orientation: portrait) {
-  #panelTypography { max-height: min(380px, 45vh); max-height: min(380px, 45dvh); }
+  #panelTypography {
+    max-height: min(380px, 45vh); max-height: min(380px, 45dvh);
+    scroll-padding-top: 40px;
+  }
+  #panelTypography .rb-panel-title {
+    position: sticky; top: -4px; z-index: 2; background: var(--rb-float-bg);
+  }
 }
 .rb-sec-block { display: flex; flex-direction: column; gap: 4px; }
 .rb-sec-label { font-size: 13px; color: var(--rb-muted); }

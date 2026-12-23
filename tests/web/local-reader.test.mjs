@@ -398,7 +398,9 @@ test('排版预设、独立微调和重置不会更改主题', async t => {
   await p.touchscreen.tap(190, 380);
   await p.locator('#dockTypographyBtn').tap();
   await p.locator('[data-preset="2"]').tap();
-  assert.deepEqual(await p.evaluate(() => [saved.fontSize, saved.lineHeight, saved.marginH, saved.marginV]), [21, 2, 30, 12]);
+  assert.deepEqual(await p.evaluate(() => [saved.fontSize, saved.lineHeight, saved.marginH, saved.marginTop, saved.marginBottom]), [21, 2, 30, 12, 12]);
+  await p.locator('#mgBottomDecBtn').tap();
+  assert.equal(await p.locator('#presets .is-active').count(), 0);
   await p.locator('#lhIncBtn').tap();
   assert.equal(await p.textContent('#lhPct'), '2.05');
   const bar = p.locator('#mgTrack');
@@ -407,7 +409,7 @@ test('排版预设、独立微调和重置不会更改主题', async t => {
   assert.equal(await p.evaluate(() => saved.marginH), 44);
   assert.equal(await p.locator('#presets .is-active').count(), 0);
   await p.locator('#resetType').tap();
-  assert.deepEqual(await p.evaluate(() => [saved.theme, saved.fontSize, saved.lineHeight, saved.marginH, saved.marginV]), ['light',19,1.85,25,8]);
+  assert.deepEqual(await p.evaluate(() => [saved.theme, saved.fontSize, saved.lineHeight, saved.marginH, saved.marginTop, saved.marginBottom]), ['light',19,1.85,25,8,8]);
 });
 
 test('顶栏避开刘海，上下边距在安全区之外调节，重新分页保留原文', async t => {
@@ -430,20 +432,27 @@ test('顶栏避开刘海，上下边距在安全区之外调节，重新分页�
   assert.equal(await bottom(), 36);
   await p.touchscreen.tap(190, 380);
   await p.locator('#dockTypographyBtn').tap();
-  const slider = p.getByRole('slider', {name: '上下边距'});
+  const slider = p.getByRole('slider', {name: '上边距'});
+  const lower = p.getByRole('slider', {name: '下边距'});
   const rect = await slider.boundingBox();
   await slider.tap({position: {x: 2, y: 20}});
   assert.equal(await slider.getAttribute('aria-valuenow'), '0');
   assert.equal(await top(), y - 8);
   assert.ok(await top() >= 52);
+  assert.equal(await bottom(), 36);
+  await lower.tap({position: {x: 2, y: 20}});
   assert.equal(await bottom(), 28);
   await slider.tap({position: {x: rect.width - 2, y: 20}});
-  assert.deepEqual(await p.evaluate(() => [saved.marginH, saved.marginV]), [25, 40]);
-  assert.equal(await top(), y + 32);
-  assert.equal(await bottom(), 68);
+  assert.deepEqual(await p.evaluate(() => [saved.marginH, saved.marginTop, saved.marginBottom]), [25, 120, 0]);
+  assert.equal(await top(), y + 112);
+  assert.equal(await bottom(), 28);
+  await lower.tap({position: {x: rect.width - 2, y: 20}});
+  assert.equal(await lower.getAttribute('aria-valuenow'), '120');
+  assert.equal(await top(), y + 112);
+  assert.equal(await bottom(), 148);
   assert.equal(await p.locator('#presets .is-active').count(), 0);
   await p.evaluate(() => onBoxReaderInsets(58, 28));
-  assert.equal(await top(), y + 38);
+  assert.equal(await top(), y + 118);
   assert.ok(await p.evaluate(text => Array.from(document.querySelectorAll('#content p')).some(el => {
     const {left} = el.getBoundingClientRect();
     return left >= 0 && left < innerWidth && el.textContent.includes(text.slice(0, 10));
@@ -476,6 +485,42 @@ test('滚动隐藏页眉页脚后，正文仍在安全区域内，上下边距�
   await f.paint();
   assert.match(await p.textContent('#gestureTitle'), /本章/);
   await f.end();
+});
+
+test('旧自定排版沿用上下边距，滚动模式单独调整下边距不移动顶栏', async t => {
+  const p = await reader(t, 'scroll', 320, 568);
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings', JSON.stringify({
+    pageMode: 'scroll', customTypes: [{marginV: 31}, null]
+  })));
+  await p.reload();
+  await p.waitForSelector('#content p');
+  await p.evaluate(() => { BoxReader.saveSettings = raw => { window.saved = JSON.parse(raw); }; });
+  await p.touchscreen.tap(160, 284);
+  await p.locator('#dockTypographyBtn').tap();
+  await p.locator('[data-preset="3"]').tap();
+  assert.deepEqual(await p.evaluate(() => [saved.marginTop, saved.marginBottom]), [31, 31]);
+  const vp = p.locator('#viewport');
+  const before = await vp.boundingBox();
+  await p.getByRole('button', {name: '增大下边距'}).tap();
+  const after = await vp.boundingBox();
+  assert.equal(after.y, before.y);
+  assert.equal(after.height, before.height - 1);
+  assert.deepEqual(await p.evaluate(() => [saved.customTypes[0].marginTop, saved.customTypes[0].marginBottom]), [31, 32]);
+});
+
+test('短屏横放时最大边距仍留出正文，转回竖屏恢复设定值', async t => {
+  const p = await reader(t, 'paged', 640, 320);
+  await p.evaluate(() => sessionStorage.setItem('readerTestSettings', JSON.stringify({
+    marginTop: 120, marginBottom: 120
+  })));
+  await p.reload();
+  await p.waitForSelector('#content p');
+  assert.ok((await p.locator('#stage').boundingBox()).height >= 100);
+  await p.setViewportSize({width: 320, height: 640});
+  await p.waitForFunction(() => innerHeight === 640);
+  assert.ok((await p.locator('#runningSys').boundingBox()).y >= 144);
+  const footer = await p.locator('#statusStrip').boundingBox();
+  assert.equal(640 - footer.y - footer.height, 132);
 });
 
 test('夜间切换和触感设置不会改变滚动位置，系统返回逐层退出', async t => {
@@ -738,14 +783,14 @@ test('两组自定义排版独立保存，字重支持滑动和微调，段间�
   const first = p.locator('[data-preset="3"]');
   const second = p.locator('[data-preset="4"]');
   await first.tap();
-  await p.locator('#mgVIncBtn').tap();
+  await p.locator('#mgTopIncBtn').tap();
   await p.locator('#weightIncBtn').tap();
   assert.equal(await p.textContent('#weightPct'), '450');
   await p.locator('#spacingToggleBtn').tap();
   const margin = () => p.locator('#content p').first().evaluate(el => parseFloat(getComputedStyle(el).marginBottom));
   assert.equal(await margin(), 0);
   await second.tap();
-  await p.locator('#mgVDecBtn').tap();
+  await p.locator('#mgBottomDecBtn').tap();
   await p.locator('#fontIncBtn').tap();
   const track = p.locator('#weightTrack');
   const rect = await track.boundingBox();
@@ -769,9 +814,11 @@ test('两组自定义排版独立保存，字重支持滑动和微调，段间�
   await p.locator('#dockTypographyBtn').tap();
   assert.equal(await second.getAttribute('aria-pressed'), 'true');
   assert.equal(await p.textContent('#weightPct'), '700');
-  assert.equal(await p.textContent('#mgVPct'), '8');
+  assert.equal(await p.textContent('#mgTopPct'), '9');
+  assert.equal(await p.textContent('#mgBottomPct'), '7');
   await first.tap();
-  assert.equal(await p.textContent('#mgVPct'), '9');
+  assert.equal(await p.textContent('#mgTopPct'), '9');
+  assert.equal(await p.textContent('#mgBottomPct'), '8');
   assert.equal(await p.textContent('#weightPct'), '450');
   assert.equal(await margin(), 0);
 });

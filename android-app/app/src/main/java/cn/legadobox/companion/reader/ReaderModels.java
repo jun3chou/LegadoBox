@@ -240,7 +240,8 @@ public final class ReaderModels {
         public final int fontSize;
         public final double lineHeight;
         public final int marginH;
-        public final int marginV;
+        public final int marginTop;
+        public final int marginBottom;
         public final String fontFamily;
         public final String pageMode;
         public final String screenDirection;
@@ -300,6 +301,12 @@ public final class ReaderModels {
                     showTopStatus, showClock, showProgress, fontWeight, null);
         }
 
+        private static int verticalMargin(JSONObject display, String key) {
+            if (display == null) return 8;
+            int legacy = Math.min(40, display.optInt("marginV", 8));
+            return Math.max(0, Math.min(120, display.optInt(key, legacy)));
+        }
+
         private ReaderSettings(String theme, int fontSize, double lineHeight, int marginH, String fontFamily,
                                String pageMode, boolean volumeTurn, boolean keepScreenOn, boolean firstLineIndent,
                                String paperStyle, boolean tapLeftNext, boolean followSystemDark, boolean bionicReading,
@@ -321,7 +328,8 @@ public final class ReaderModels {
             this.fontSize = Math.max(12, Math.min(32, fontSize));
             this.lineHeight = Math.max(1.2, Math.min(2.6, lineHeight));
             this.marginH = Math.max(10, Math.min(44, marginH));
-            this.marginV = display == null ? 8 : Math.max(0, Math.min(40, display.optInt("marginV", 8)));
+            this.marginTop = verticalMargin(display, "marginTop");
+            this.marginBottom = verticalMargin(display, "marginBottom");
             this.fontFamily = fontFamily != null && !fontFamily.isEmpty() ? fontFamily : "system-sans";
             String direction = display == null ? "" : display.optString("screenDirection");
             screenDirection = "portrait".equals(direction) || "left".equals(direction) || "right".equals(direction)
@@ -359,7 +367,8 @@ public final class ReaderModels {
             o.put("fontSize", fontSize);
             o.put("lineHeight", lineHeight);
             o.put("marginH", marginH);
-            o.put("marginV", marginV);
+            o.put("marginTop", marginTop);
+            o.put("marginBottom", marginBottom);
             o.put("fontFamily", fontFamily);
             o.put("pageMode", pageMode);
             o.put("screenDirection", screenDirection);
