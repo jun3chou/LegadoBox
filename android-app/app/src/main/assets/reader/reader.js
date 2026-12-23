@@ -2337,8 +2337,16 @@
         { delay: returning ? 0 : 40, duration: returning ? 215 : 175, easing: 'cubic-bezier(.22,.7,.2,1)', fill: 'backwards' }));
     } else if (next) animations.push(next.animate([{ opacity: 0 }, { opacity: 1 }],
       { delay: previous ? 72 : 30, duration: 140, easing: 'ease-out', fill: 'backwards' }));
-    resize.onfinish = () => {
-      if (panelTransitions.get(host) === animations) panelTransitions.delete(host);
+    resize.onfinish = resize.oncancel = () => {
+      if (panelTransitions.get(host) !== animations) return;
+      // A late fade with forwards fill can otherwise keep this page transparent
+      // the next time it opens, even after hidden and inert have been reset.
+      panelTransitions.delete(host);
+      if (previous) {
+        previous.hidden = true;
+        previous.classList.remove('is-leaving');
+      }
+      for (const animation of animations) animation.cancel();
     };
   }
 
@@ -2382,6 +2390,7 @@
     const body = $('bottomHud').querySelector('.rb-hud-body');
     const next = panel ? body.querySelector('[data-panel="' + panel + '"]') : null;
     if (next) syncSlidersToState();
+    body.classList.toggle('is-appearance', panel === 'appearance' || panel === 'background');
     transitionPage(body, next, animate, direction);
     $('openBackground').setAttribute('aria-expanded', String(panel === 'background'));
     const dockPanel = panel === 'background' ? 'appearance' : panel;
@@ -3650,7 +3659,30 @@
 
   $('statNotesBtn').onclick = () => openDrawer('ann');
   $('dockTocBtn').onclick = () => openDrawer('toc');
-  $('openBackground').onclick = () => openHudPanel('background');
+  // Android can drop the compatibility click after a slight finger movement.
+  // Recognize a single tap on release and keep click for keyboard and mouse.
+  const backgroundRow = $('openBackground');
+  const rowSlop = 12;
+  let rowTouch = null;
+  backgroundRow.onclick = () => {
+    if (state.hudOpen && state.hudPanelOpen === 'appearance') openHudPanel('background');
+  };
+  const withinRowTap = t => rowTouch && t && t.identifier === rowTouch.identifier
+    && Math.hypot(t.clientX - rowTouch.clientX, t.clientY - rowTouch.clientY) < rowSlop;
+  backgroundRow.addEventListener('touchstart', e => {
+    rowTouch = e.touches.length === 1 ? e.touches[0] : null;
+  }, { passive: true });
+  backgroundRow.addEventListener('touchmove', e => {
+    if (e.touches.length !== 1 || !withinRowTap(e.touches[0])) rowTouch = null;
+  }, { passive: true });
+  backgroundRow.addEventListener('touchcancel', () => { rowTouch = null; }, { passive: true });
+  backgroundRow.addEventListener('touchend', e => {
+    const tap = !e.touches.length && withinRowTap(e.changedTouches[0]);
+    rowTouch = null;
+    if (!tap) return;
+    if (e.cancelable) e.preventDefault();
+    backgroundRow.click();
+  }, { passive: false });
   $('backgroundDone').onclick = $('backgroundBack').onclick = () => openHudPanel('appearance');
   const background = window.installReaderBackground({
     state, bridge, savePreferences, showToast,
@@ -3993,6 +4025,7 @@
       const dx = e.touches[0].clientX - start.x;
       const dy = e.touches[0].clientY - start.y;
       if (!dragging) {
+        if (e.target.closest('#openBackground') && Math.hypot(dx, dy) < rowSlop) return;
         if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
         // Drawer handles have touch-action: none. After a fling Chromium can
         // still mark their first move non-cancelable.

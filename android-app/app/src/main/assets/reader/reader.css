@@ -724,6 +724,10 @@ mark.rb-hl.is-flash { animation: rbHlFlash 1.1s ease-out; }
 .rb-hud-body, .rb-settings-stack {
   position: relative; overflow: hidden; contain: layout paint;
 }
+/* Reveal the panel upwards from the dock. The last row must be hit-testable
+   at its final position while the host is still changing height. */
+.rb-hud-body.is-appearance { display: flex; flex-direction: column; justify-content: flex-end; }
+.rb-hud-body.is-appearance > .rb-hud-panel { flex: none; }
 .rb-hud-panel {
   max-height: max(84px, min(370px, calc(49vh - 76px)));
   max-height: max(84px, min(370px, calc(49dvh - 76px)));
@@ -736,6 +740,8 @@ mark.rb-hl.is-flash { animation: rbHlFlash 1.1s ease-out; }
 .rb-hud-panel.is-leaving, .rb-settings-page.is-leaving {
   position: absolute; left: 0; right: 0; top: 0; pointer-events: none;
 }
+
+.rb-hud-body.is-appearance > .rb-hud-panel.is-leaving { top: auto; bottom: 0; }
 
 /* Progress panel */
 .rb-stat-strip {
@@ -1443,6 +1449,7 @@ html[data-theme="black"] .rb-app, .rb-app.is-hud-open { transition: none; }
 #openBackground {
   justify-content: start; gap: 8px; font-size: 14px; margin-top: 2px;
 }
+#openBackground > * { pointer-events: none; }
 #openBackground .rb-setting-val { margin-left: auto; font-size: 13px; }
 #openBackground > svg, .rb-bg-choices svg, .rb-bg-actions svg {
   width: 18px; height: 18px; fill: none; stroke: currentColor;

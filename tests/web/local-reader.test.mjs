@@ -2000,3 +2000,100 @@ test('自定义背景仿真只采集底图，取消和迟到回调恢复正文�
   assert.equal(await p.evaluate(() => captures.length),3);
   assert.equal(await p.textContent('#statusProg'),start);
 });
+
+test('改背景翻三页，外观展开途中点原来的背景图入口仍能打开', async t => {
+  const p = await curlReader(t);
+  const tap = id => p.locator('#' + id).tap();
+  const open = async () => {
+    await p.touchscreen.tap(190,380);
+    await tap('dockAppearanceBtn');
+  };
+  await open();
+  const row = p.locator('#openBackground');
+  await p.waitForFunction(() => !document.querySelector('.rb-hud-body').getAnimations().length);
+  const box = await row.boundingBox();
+  await row.tap();
+  await p.locator('[data-background="sample"]').tap();
+  await p.waitForSelector('#readerBackground img');
+  await tap('backgroundDone');
+  await p.touchscreen.tap(190,300);
+  await p.waitForSelector('#bottomHud[aria-hidden="true"]', {state:'attached'});
+  for (let n=1; n<=3; n++) {
+    await p.touchscreen.tap(345,380);
+    await p.waitForFunction(n => ready.includes(n),n);
+    await p.evaluate(n => __rbOnCurlFinish(n,true),n);
+  }
+  const status = await p.textContent('#statusProg');
+  await open();
+  // Pin the 215 ms reveal before its first half, so no locator can wait for
+  // the moving button or scroll it into view on behalf of the reader.
+  await p.evaluate(() => {
+    for (const a of document.querySelector('.rb-hud-body').getAnimations({subtree:true})) {
+      a.pause();
+      a.currentTime = 80;
+    }
+  });
+  await p.touchscreen.tap(box.x + box.width - 22,box.y + box.height/2);
+  assert.equal(await p.getAttribute('#openBackground','aria-expanded'),'true');
+  await p.waitForSelector('#panelBackground.is-active');
+  await tap('backgroundBack');
+  await row.tap();
+  await tap('backgroundDone');
+  assert.equal(await p.textContent('#statusProg'),status);
+});
+
+test('背景图返回时淡出回调迟到，再次进入不残留透明面板', async t => {
+  const p = await reader(t,'curl');
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockAppearanceBtn').tap();
+  await p.locator('#openBackground').tap();
+  const settle = () => p.waitForFunction(() => !document.querySelector('.rb-hud-body').getAnimations().length);
+  await settle();
+  // Simulate an outgoing compositor effect finishing after the height animation.
+  await p.evaluate(() => {
+    document.querySelector('#backgroundDone').click();
+    window.outgoing = document.querySelector('#panelBackground').getAnimations()[0];
+    outgoing.pause();
+  });
+  await settle();
+  await p.evaluate(() => {
+    if (outgoing.playState !== 'idle') outgoing.finish();
+  });
+  await p.touchscreen.tap(190,300);
+  await p.waitForTimeout(240);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockAppearanceBtn').tap();
+  await p.locator('#openBackground').tap();
+  await settle();
+  assert.equal(await p.locator('#panelBackground').evaluate(el => getComputedStyle(el).opacity),'1');
+  assert.equal(await p.locator('.rb-hud-body .is-leaving').count(),0);
+  await p.locator('[data-background="sample"]').tap();
+  await p.waitForSelector('#readerBackground img');
+});
+
+test('从外观整行触摸打开背景图，不依赖 WebView 补发点击，滑动和取消不误开', async t => {
+  const p = await curlReader(t);
+  const f = await touches(t,p);
+  await p.touchscreen.tap(190,380);
+  await p.locator('#dockAppearanceBtn').tap();
+  const row = p.locator('#openBackground');
+  const settle = () => p.waitForFunction(() => !document.querySelector('.rb-hud-body').getAnimations().length);
+  await settle();
+  const {x,y,width,height} = await row.boundingBox();
+  const center = y + height/2;
+  await f.start([x+45,center]); await f.cancel();
+  await f.start([x+45,center]); await f.move([x+45,center+36]); await f.move([x+45,center]); await f.end();
+  assert.equal(await row.getAttribute('aria-expanded'),'false');
+  await p.evaluate(() => {
+    // Reproduce an Android touch sequence without a compatibility mouse click.
+    document.querySelector('#openBackground').addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+  });
+  for (const dx of [15,width/2,width-18]) {
+    await f.start([x+dx,center]);
+    await f.move([x+dx,center+8]);
+    await f.end();
+    assert.equal(await row.getAttribute('aria-expanded'),'true');
+    await p.locator('#backgroundDone').tap();
+    await settle();
+  }
+});
