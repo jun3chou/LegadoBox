@@ -5,6 +5,7 @@ import static org.junit.Assert.*;
 import cn.legadobox.companion.reader.LocalBookEngine;
 import cn.legadobox.companion.reader.ReaderModels.CachedBookMeta;
 import cn.legadobox.companion.reader.ReaderModels.ChapterEntry;
+import cn.legadobox.companion.reader.ReaderModels.ReadingProgress;
 import java.io.File;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -81,6 +82,47 @@ public class TxtReaderTest {
         Files.write(file.toPath(), (first + second).getBytes(StandardCharsets.UTF_8));
         verify(file, meta(file), 1, second, "后续");
         verify(file, meta(file), 0, first, "开头");
+    }
+
+    @Test public void missingTxtIndexExposesAllReadablePartsWithoutChangingCache() throws Exception {
+        File file = tmp.newFile();
+        int chunk = 32 * 1024;
+        String first = "开头" + "中".repeat(10920) + "界";
+        String middle = "A".repeat(chunk - 1);
+        String last = "后续正文";
+        Files.write(file.toPath(), (first + middle + last).getBytes(StandardCharsets.UTF_8));
+        CachedBookMeta book = meta(file);
+        List<ChapterEntry> parts = LocalBookEngine.readingChapters(file, book.format, book.chapters);
+        assertTrue(book.chapters.isEmpty());
+        assertEquals(3, parts.size());
+        assertArrayEquals(new long[]{chunk, chunk, last.getBytes(StandardCharsets.UTF_8).length},
+                LocalBookEngine.computeChapterWeights(file, book.format, parts));
+        for (int i = 0; i < parts.size(); i++) {
+            ChapterEntry entry = parts.get(i);
+            assertEquals(i, entry.index);
+            assertEquals("第 " + (i + 1) + " 部分", entry.title);
+            assertEquals(entry.title, LocalBookEngine.loadChapter(book, file, i).title);
+        }
+        verify(file, book, 0, first, "开头");
+        assertEquals(LocalBookEngine.txtToParagraphHtml(middle), LocalBookEngine.loadChapter(book, file, 1).html);
+        verify(file, book, 2, last, "后续");
+        ReadingProgress pos = new ReadingProgress("1", 1, 0, "", false, 0);
+        assertEquals(50, LocalBookEngine.computeWeightedProgress(file, book.format, book.chapters, pos).bookPct);
+    }
+
+    @Test public void missingIndexAtExactBoundaryAndExplicitChapters() throws Exception {
+        File file = tmp.newFile();
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "rw")) {
+            raf.setLength(322L * 32 * 1024);
+        }
+        CachedBookMeta empty = meta(file);
+        List<ChapterEntry> parts = LocalBookEngine.readingChapters(file, "txt", empty.chapters);
+        assertEquals(322, parts.size());
+        assertEquals(file.length(), parts.get(321).end);
+        assertEquals("第 322 部分", LocalBookEngine.loadChapter(empty, file, 321).title);
+        assertSame(empty.chapters, LocalBookEngine.readingChapters(file, "epub", empty.chapters));
+        CachedBookMeta indexed = meta(file, new ChapterEntry(0, "原有目录", "", 0, 50000, 50000));
+        assertSame(indexed.chapters, LocalBookEngine.readingChapters(file, "txt", indexed.chapters));
     }
 
     private void checkSplit(Charset charset, String bom, String first, String second, int cut) throws Exception {

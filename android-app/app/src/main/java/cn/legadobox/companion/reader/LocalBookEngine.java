@@ -65,6 +65,16 @@ public final class LocalBookEngine {
         }
     }
 
+    /** Virtual TXT parts are for navigation only. Keep the original cached index intact. */
+    public static List<ChapterEntry> readingChapters(File file, String format, List<ChapterEntry> chapters) {
+        if (!"txt".equalsIgnoreCase(format) || !chapters.isEmpty()) return chapters;
+        long size = file.length();
+        int count = TxtReader.partCount(size);
+        List<ChapterEntry> parts = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) parts.add(TxtReader.part(size, i));
+        return parts;
+    }
+
     public static long[] computeChapterWeights(File bookFile, String format, List<ChapterEntry> chapters) {
         if (chapters == null || chapters.isEmpty()) {
             return new long[0];
@@ -221,6 +231,9 @@ public final class LocalBookEngine {
     public static ProgressEstimate computeWeightedProgress(
             File bookFile, String format, List<ChapterEntry> chapters, ReadingProgress progress
     ) {
+        if (chapters != null && chapters.isEmpty() && bookFile != null && bookFile.isFile()) {
+            chapters = readingChapters(bookFile, format, chapters);
+        }
         if (chapters == null || chapters.isEmpty() || progress == null) {
             return new ProgressEstimate(0, -1);
         }

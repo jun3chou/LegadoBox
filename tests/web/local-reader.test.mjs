@@ -6,7 +6,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser.close(); });
 
-async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false) {
+async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false, txtParts = false) {
   const page = await browser.newPage({
     viewport: { width, height }, deviceScaleFactor: 2.75, isMobile: true, hasTouch: true,
   });
@@ -17,7 +17,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     await page.close();
     assert.deepEqual(errors, []);
   });
-  await page.addInitScript(({ mode, dark, titles, dual }) => {
+  await page.addInitScript(({ mode, dark, titles, dual, txtParts }) => {
     window.writes = [];
     window.queries = [];
     const progress = { chapter: 'local://book/2', chapterIndex: 2, offset: 0, finished: false };
@@ -28,10 +28,15 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
       progress.chapterIndex = 6;
       progress.chapter = 'local://book/6';
     }
+    if (txtParts) {
+      chapters.forEach((ch, i) => { ch.title = '第 ' + (i + 1) + ' 部分'; });
+      progress.chapterIndex = Number(sessionStorage.getItem('resume') || 321);
+      progress.chapter = 'local://book/' + progress.chapterIndex;
+    }
     const annotations = JSON.parse(sessionStorage.getItem('testMarks')) || [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
     window.BoxReader = {
       getInitData: () => JSON.stringify({
-        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations,
+        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations, txtParts,
         phoneReadingSec: 65000, bookReadingSec: 900000, safeBottomDp: 12,
         settings: JSON.parse(sessionStorage.getItem('readerTestSettings')) || { pageMode: mode, theme: dark ? 'dark' : 'light' },
       }),
@@ -61,11 +66,32 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
         return data;
       },
     };
-  }, {mode, dark: width > height, titles, dual});
+  }, {mode, dark: width > height, titles, dual, txtParts});
   await page.goto(new URL('../../android-app/app/src/main/assets/reader/reader.html', import.meta.url).href);
   await page.waitForSelector('#content p');
   return page;
 }
+
+test('无目录 TXT 按分段续读和翻页，越界的同步位置不会落到末段或被误恢复', async t => {
+  const p = await reader(t, 'scroll', 393, 851, null, false, true);
+  assert.equal(await p.textContent('#runningChap'), '第 1 部分');
+  assert.equal(await p.isDisabled('#nextChapBtn'), false);
+  assert.deepEqual(await p.evaluate(() => { onBoxReaderFlush(); return writes; }), []);
+  await p.evaluate(() => document.querySelector('#nextChapBtn').click());
+  await p.evaluate(() => { onBoxReaderFlush(); document.querySelector('#quickSyncBtn').click(); });
+  assert.equal(await p.textContent('#runningChap'), '第 2 部分');
+  assert.equal(await p.evaluate(() => writes.at(-1).localOnly), true);
+  assert.match(await p.textContent('#backJumpCurMeta'), /第 2\/3 部分/);
+  assert.match(await p.textContent('#backJumpRefMeta'), /322.*超出/);
+  assert.equal(await p.isDisabled('#backJumpRestoreBtn'), true);
+  await p.evaluate(() => sessionStorage.setItem('resume', '1'));
+  await p.reload();
+  await p.waitForSelector('#content p');
+  assert.equal(await p.textContent('#runningChap'), '第 2 部分');
+  await p.evaluate(() => document.querySelector('#nextChapBtn').click());
+  assert.equal(await p.textContent('#runningChap'), '第 3 部分');
+  assert.equal(await p.isDisabled('#nextChapBtn'), true);
+});
 
 test('滚动到末章开头仍在读，到底才完成，末章按钮不会重置进度', async t => {
   const p = await reader(t, 'scroll');

@@ -9,6 +9,7 @@
     format: 'txt',
     online: false,
     chapters: [],
+    txtParts: false,
     progress: { chapter: '', chapterIndex: 0, offset: 0, context: '', finished: false },
     annotations: [],
     fonts: [],
@@ -1936,6 +1937,10 @@
   }
 
   function openChapter(index, restoreProg, startAtEnd, turnDir, opts) {
+    if (missingTxtPart(index)) {
+      showToast('上次位置超出当前 TXT 分段范围', 'warn');
+      return false;
+    }
     clearSyncAnchorHighlights();
     if (!(opts && opts.fromNativeCurl)) cancelNativeCurlIfActive();
     if (!bridge || !bridge.loadChapter) return;
@@ -3368,9 +3373,15 @@
     return Math.max(0, Math.min(100, Math.round((chapIdx / totalCh) * 100)));
   }
 
+  function missingTxtPart(index) {
+    return state.txtParts && index >= state.chapters.length;
+  }
+
   function formatProgressSummary(p) {
     if (!p) return '未知位置';
     const chapIdx = Number(p.chapterIndex || 0);
+    if (missingTxtPart(chapIdx)) return `第 ${chapIdx + 1} 章 · 超出当前 TXT 分段范围`;
+    if (state.txtParts) return `第 ${chapIdx + 1}/${state.chapters.length} 部分 · ${computeWeightedPercentForProgress(p)}%`;
     const ch = state.chapters[chapIdx];
     const title = (ch && ch.title) ? ch.title : `第 ${chapIdx + 1} 章`;
     const total = state.chapters.length || 1;
@@ -3380,6 +3391,7 @@
 
   function detectLargeBackwardJump(cur, ref) {
     if (!cur || !ref) return false;
+    if (missingTxtPart(ref.chapterIndex)) return true;
     const curIdx = Number(cur.chapterIndex || 0);
     const refIdx = Number(ref.chapterIndex || 0);
     if (refIdx < curIdx) return false;
@@ -3408,6 +3420,7 @@
     }
     if (curMetaEl) curMetaEl.textContent = formatProgressSummary(cur);
     if (refMetaEl) refMetaEl.textContent = formatProgressSummary(ref);
+    $('backJumpRestoreBtn').disabled = missingTxtPart(ref.chapterIndex);
     if (localOnlyEl) localOnlyEl.textContent = mode === 'exit' ? '保留当前浏览位置并退出，暂不覆盖 Kindle' : '取消本次同步，仅保留本地位置';
     if (restoreTitleEl) restoreTitleEl.textContent = '回到上次位置';
     if (state.hudOpen) setHud(false);
@@ -4800,9 +4813,9 @@
       }
       if (posChanged) {
         if (state.hudOpen) setHud(false);
-        openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
+        const opened = openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
         state.progressTouched = false;
-        showToast(res.dual ? '已更新阅读位置' : '已更新到 Kindle 最新进度', 'ok');
+        if (opened) showToast(res.dual ? '已更新阅读位置' : '已更新到 Kindle 最新进度', 'ok');
       } else if (annsChanged) {
         refreshChapterMarksInPlace();
       }
@@ -4939,6 +4952,7 @@
       $('sysDavSync').hidden = !state.dual;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
+      state.txtParts = !!init.txtParts;
       if (init.aiModel) {
         aiConfigCache.provider = init.aiProvider || aiConfigCache.provider;
         aiConfigCache.model = init.aiModel;
@@ -4982,7 +4996,13 @@
         || (state.progress.offset || 0) > 0
         || (state.progress.context && state.progress.context.trim())
       );
-      openChapter(state.progress.chapterIndex || 0, state.progress, false, 0, hasResumeAnchor ? { flashAnchor: true } : undefined);
+      if (missingTxtPart(state.progress.chapterIndex)) {
+        // Keep the sync anchor intact. Clamping to the last part can mark the book finished.
+        openChapter(0, null, false, 0, { restoring: true });
+        showToast('上次位置超出当前 TXT 分段范围，暂从开头阅读', 'warn');
+      } else {
+        openChapter(state.progress.chapterIndex || 0, state.progress, false, 0, hasResumeAnchor ? { flashAnchor: true } : undefined);
+      }
       state.progressTouched = false;
       if (customFont) {
         waitForCustomFont(customFont, 450).then(() => {

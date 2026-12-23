@@ -38,20 +38,32 @@ final class TxtReader {
         charset = detect(sample, sample.length == size);
     }
 
+    // Match the Kindle reader's 32 KiB fallback when no chapter index is available.
+    static int partCount(long size) {
+        return (int) Math.max(1, (size + CHUNK - 1) / CHUNK);
+    }
+
+    static ChapterEntry part(long size, int index) {
+        long start = (long) index * CHUNK;
+        long end = Math.min(size, start + CHUNK);
+        return new ChapterEntry(index, "第 " + (index + 1) + " 部分", "", start, end, end - start);
+    }
+
     int count() {
-        return chapters.isEmpty() ? (int) Math.max(1, (size + CHUNK - 1) / CHUNK) : chapters.size();
+        return chapters.isEmpty() ? partCount(size) : chapters.size();
     }
 
     String title(int index) {
-        return chapters.isEmpty() ? "第 " + (index + 1) + " 部分" : chapters.get(index).title;
+        return chapters.isEmpty() ? part(size, index).title : chapters.get(index).title;
     }
 
     String read(int index) throws IOException {
         long start;
         long end = size;
         if (chapters.isEmpty()) {
-            start = (long) index * CHUNK;
-            end = Math.min(size, start + CHUNK);
+            ChapterEntry chunk = part(size, index);
+            start = chunk.start;
+            end = chunk.end;
         } else {
             ChapterEntry ch = chapters.get(index);
             if (ch.start < 0) {
