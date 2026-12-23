@@ -4009,7 +4009,11 @@ public class MainActivity extends Activity {
         hubOptions.setContentDescription(show ? "布局与更新，有可用更新" : "布局与更新");
     }
 
-    private void launchApkInstaller(final File apkFile) {
+    private void launchApkInstaller(File apkFile) {
+        launchApkInstaller(apkFile, false);
+    }
+
+    private void launchApkInstaller(File apkFile, boolean justDownloaded) {
         if (apkFile == null || !apkFile.exists()) {
             toastErr("安装包文件不存在");
             return;
@@ -4035,23 +4039,32 @@ public class MainActivity extends Activity {
             return;
         }
         AppSelfUpdateManager.clearPendingInstallPath(this);
-        bgExecutor.submit(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    AppSelfUpdateManager.installApkViaSession(MainActivity.this, apkFile);
-                } catch (Exception e) {
-                    runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                startActivity(AppSelfUpdateManager.buildInstallIntent(MainActivity.this, apkFile));
-                            } catch (Exception ex) {
-                                toastErr("无法启动系统安装程序：" + ex.getMessage());
-                            }
-                        }
-                    });
-                }
+        // A committed session may never display confirmation. Manual retries and
+        // returns from Settings should open the verified file from this Activity.
+        if (!justDownloaded) {
+            toast("正在打开系统安装程序");
+            try {
+                startActivity(AppSelfUpdateManager.buildInstallIntent(this, apkFile));
+                return;
+            } catch (Exception unavailable) {
+                toastWarn("无法直接打开安装包，正在尝试其他安装方式");
+            }
+        }
+        bgExecutor.submit(() -> {
+            try {
+                AppSelfUpdateManager.installApkViaSession(this, apkFile);
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    if (!justDownloaded) {
+                        toastErr("无法启动系统安装程序：" + failure.getMessage());
+                        return;
+                    }
+                    try {
+                        startActivity(AppSelfUpdateManager.buildInstallIntent(this, apkFile));
+                    } catch (Exception unavailable) {
+                        toastErr("无法启动系统安装程序：" + unavailable.getMessage());
+                    }
+                });
             }
         });
     }
@@ -4324,11 +4337,15 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 final AppUpdateCheckResult chk = appCheckHolder[0];
-                if (chk == null || !chk.ok || !chk.hasUpdate || chk.downloadUrl.isEmpty()) return;
+                if (chk == null || !chk.ok || !chk.hasUpdate) return;
                 if (appApkDownloadInFlight.get()) return;
                 File cachedApk = AppSelfUpdateManager.findVerifiedCachedApk(MainActivity.this, chk);
                 if (cachedApk != null) {
                     launchApkInstaller(cachedApk);
+                    return;
+                }
+                if (chk.downloadUrl.isEmpty()) {
+                    toastWarn("缺少下载地址，请重新检查更新");
                     return;
                 }
                 appApkDownloadInFlight.set(true);
@@ -4367,7 +4384,7 @@ public class MainActivity extends Activity {
                                     if (modalOpen && updateSheetSessionSeq == sessionId) {
                                         refreshAppCardState.run();
                                     }
-                                    launchApkInstaller(apk);
+                                    launchApkInstaller(apk, true);
                                 }
                             });
                         } catch (final Exception e) {
