@@ -43,9 +43,9 @@
 
 Mac 上可双击 [box-sim.command](scripts/box-sim.command) 启动[本机模拟器](tests/simulator/README.md)。打开 [localhost:9527](http://localhost:9527/)，点顶栏「模拟」切换书架、设备和更新场景。修改网页后刷新即可，手机连接按需开启。
 
-日常开发按改动范围验证，正式发版前在本地完成下表全部检查。普通 Go 单测不需要安装 Node 或浏览器。
+开发时按需验证本次改动，提交时检查范围、差异和语法，合入时核对提交、范围和冲突。正式发布预检在候选提交上统一执行下列完整检查，包括只发布一个平台的情况。普通 Go 单测不需要安装 Node 或浏览器。
 
-| 日常检查 | 环境 | 覆盖范围 |
+| 相关工作流 | 环境 | 覆盖范围 |
 | --- | --- | --- |
 | [Kindle CI](.github/workflows/ci.yml) | Go 1.22.x | Go 单测和 ARM32 静态构建检查 |
 | [LegadoBox 安卓版 CI](.github/workflows/ci-android.yml) | JDK 17、Gradle 8.13、Android SDK 35 | Debug 单测与 Android Lint |
@@ -54,20 +54,23 @@ Mac 上可双击 [box-sim.command](scripts/box-sim.command) 启动[本机模拟�
 ```sh
 # Kindle
 (cd kindle-server && go test -count=1 ./...)
+# Mac 模拟器 HTTP 测试
+(cd kindle-server && go test -tags=boxsim -count=1 -run '^TestMacSimHTTP$' .)
 # ARM32 静态构建按 ci.yml 的 Verify ARM32 static build 步骤在 kindle-server/ 下执行
 
 # LegadoBox 安卓版
 gradle --no-daemon -p android-app testDebugUnitTest lintDebug
 
 # Web，首次运行先安装锁定的依赖和测试浏览器
-for script in kindle-server/web/*.js tests/web/*.mjs; do node --check "$script" || exit 1; done
+for script in kindle-server/web/*.js tests/web/*.mjs android-app/app/src/main/assets/reader/*.js android-app/app/src/main/assets/shelf/*.js; do node --check "$script" || exit 1; done
 npm --prefix tests/web ci --ignore-scripts
 npm --prefix tests/web run install-browser
 npm --prefix tests/web test
+(cd tests/web && node --test shelf-home.test.mjs shelf-batch-visibility.test.mjs medal-rules.test.mjs)
 ```
 
 [Web 交互测试](tests/web/interactions.test.mjs) 使用独立的浏览器上下文，覆盖导航、书架搜索、升级刷新、地址换机、断线重连和失败反馈。测试使用临时数据，外部书源与在线更新请求由测试替代。LegadoBox 手机版的 WebView、USB 授权、实际墨水屏和休眠唤醒仍需真机验证。
 
 三套日常 CI 仅在拉取请求命中对应路径时自动运行，也可在 GitHub Actions 中手动运行。推送 `main` 不会触发这三套检查。
 
-正式发布前在本地完成全量检查，无需等待远端日常 CI。推送 `v<版本>` 或 `android-v<版本>` 标签后，[发布工作流](.github/workflows/release.yml)先运行对应端的单元测试，通过后再构建并发布到 GitHub 和 CNB。详见[发版规范](docs/开发规范.md#正式发版与更新日志规范必须遵守)和[分支与验证约定](AGENTS.md)。
+本地预检失败或中断时停止发布。重新预检从头执行，无需等待远端日常 CI。推送 `v<版本>` 或 `android-v<版本>` 标签后，[发布工作流](.github/workflows/release.yml)先运行对应端的单元测试，通过后再构建并发布到 GitHub 和 CNB。详见[发版规范](docs/开发规范.md#正式发版与更新日志规范必须遵守)和[分支与验证约定](AGENTS.md)。
