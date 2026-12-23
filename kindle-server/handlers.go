@@ -132,7 +132,6 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/shelf/cover/reset", a.requireAuth(a.handleShelfCoverReset))
 	mux.HandleFunc("/api/shelf/download", a.requireAuth(a.handleShelfDownload))
 	mux.HandleFunc("/api/shelf/annotations", a.requireAuth(a.handleShelfAnnotations))
-	mux.HandleFunc("/api/reader/positions", a.requireAuth(a.handleNativePositions))
 	mux.HandleFunc("/api/reader/repair", a.requireAuth(a.handleNativeRepair))
 	mux.HandleFunc("/api/reader/outlines", a.requireAuth(a.handleReaderOutlines))
 	mux.HandleFunc("/api/reader/bundle", a.requireAuth(a.handleReaderBundle))

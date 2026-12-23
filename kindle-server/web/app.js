@@ -5461,7 +5461,6 @@ function showShelfDetail(book) {
   if (!opening && S.shelfEditingId && body.querySelector('#renameInput')) return;
   body.innerHTML = `<div id="shelfMezz">${buildShelfMezzHtml(book)}</div>`;
   paintShelfMiniatures(body);
-  addPositionPreview(body, book);
   if (!opening) return;
   body.scrollTop = 0;
   openModal('shelfDetail');
@@ -9660,7 +9659,7 @@ function webDavOutcome(result = {}) {
     partial:'部分未完成', skipped:'已跳过' };
   const issues = [];
   if (result.status && result.status !== 'synced') issues.push(messages[result.status] || '无法确认同步状态');
-  if (result.conflicts > 0) issues.push(result.conflicts + ' 本位置冲突，请在书籍详情选择');
+  if (result.conflicts > 0) issues.push(result.conflicts + ' 本书有进度冲突，请在 Kindle 的开源阅读中打开对应书籍');
   if (result.missingLocal > 0) issues.push(result.missingLocal + ' 本缺少本地文件');
   for (const [field,label] of [['shelfData','分组与置顶'],['annotations','标注'],['readingStats','阅读时长']]) {
     const item = result[field];
@@ -10550,115 +10549,4 @@ async function checkNativeMarks(repair) {
     retry.disabled = false;
     retry.textContent = '重新检查';
   }
-}
-
-function addPositionPreview(body, book) {
-  if (!isLegadoVersion070Plus() || !/^[a-f0-9]{32}$/.test(book.id)) return;
-  const panel = document.createElement('div');
-  panel.className = 'storage-stat';
-  panel.style.cssText = 'margin-top:12px;padding:0';
-  panel.innerHTML = `<button type="button" class="settings-row is-clickable" aria-expanded="false" aria-controls="positionResult">
-    <span class="settings-row-l">
-      <svg class="ic" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-4l2 2m0-5v5h-5m5 4a8 8 0 0 1-14 4l-2-2m0 5v-5h5"/></svg>
-      <span class="settings-label">检查同步位置</span>
-    </span>
-    <svg class="ic ic-sm settings-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-  </button>
-  <div class="dict-packs-list" id="positionResult" aria-live="polite" style="display:none;padding:0 12px 12px"></div>`;
-  const button = panel.querySelector('button');
-  const result = panel.querySelector('#positionResult');
-  body.appendChild(panel);
-
-  function expand(open) {
-    button.setAttribute('aria-expanded', String(open));
-    button.querySelector('.settings-chev').style.transform = open ? 'rotate(180deg)' : '';
-    result.style.display = open ? '' : 'none';
-    result.textContent = '';
-  }
-  function message(text) {
-    const line = document.createElement('div');
-    line.className = 'settings-sec-title';
-    line.textContent = text;
-    result.textContent = '';
-    result.appendChild(line);
-  }
-  function render(info) {
-    result.textContent = '';
-    if (info.choices?.length) {
-      message('选择要保留的阅读位置');
-      for (const c of info.choices) {
-        const source = c.local ? '本机' : '同步位置';
-        const item = document.createElement('button');
-        item.type = 'button';
-        item.className = 'dict-pack-row';
-        item.style.cssText = 'text-align:left;overflow-wrap:anywhere;cursor:pointer';
-        item.disabled = !!c.missing;
-        if (c.missing) {
-          item.style.cursor = 'not-allowed';
-          item.style.background = 'transparent';
-        }
-        item.innerHTML = `<span class="dict-pack-info">
-          <span class="dict-pack-title"><span class="chip sm" style="flex-shrink:0">${source}</span>${esc(c.chapter)}</span>
-          ${c.preview ? `<span class="dict-pack-meta" style="display:block;line-height:1.55">${esc(c.preview)}</span>` : ''}
-        </span>${c.missing ? '<span class="settings-val" style="flex-shrink:0">原文缺失</span>' :
-          '<svg class="ic ic-sm settings-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>'}`;
-        item.onclick = () => openConfirm('更新阅读位置', `确认使用${source}的「${c.chapter || '未命名章节'}」吗？`,
-          '确认', false, () => request('choose', c.id));
-        result.appendChild(item);
-      }
-    } else if (info.resume?.text) {
-      // 原生预览用空行分隔位置和附近划线。保留每一段及其原始顺序。
-      const resume = info.resume;
-      for (const block of resume.text.split(/\n\n+/)) {
-        const [heading, ...excerpt] = block.split('\n');
-        const card = document.createElement('div');
-        card.className = 'dict-pack-row';
-        card.innerHTML = `<div class="dict-pack-info">
-          <div class="dict-pack-title">${esc(heading)}</div>
-          <div class="dict-pack-meta" style="white-space:pre-wrap;line-height:1.55">${esc(excerpt.join('\n'))}</div></div>`;
-        result.appendChild(card);
-      }
-      if (resume.token) {
-        const restore = document.createElement('button');
-        restore.className = 'btn btn-sm';
-        restore.textContent = resume.atPrevious ? (resume.continued ? '返回刚才读到的位置' : '返回同步后的位置') : '恢复同步前的位置';
-        restore.onclick = () => openConfirm('更新阅读位置', '确认' + restore.textContent + '吗？', '确认', false,
-          () => request('restore', resume.token));
-        result.appendChild(restore);
-      }
-    } else {
-      message('暂无可选择的同步位置');
-    }
-  }
-  async function request(action, token) {
-    if (button.disabled || !panel.isConnected) return;
-    button.disabled = true;
-    expand(true);
-    message(action === 'preview' ? '正在检查…' : '正在更新…');
-    try {
-      const response = await fetch('/api/reader/positions', {method:'POST',
-        headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({id:book.id,binding:book.binding || book.id,action,token})});
-      const data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || '检查失败');
-      if (action !== 'preview') {
-        expand(false);
-        toast('已更新阅读位置', 'ok');
-        refreshStatus();
-        await loadBooks();
-        return;
-      }
-      if (data.result.status === 'busy') throw new Error('阅读数据正在使用，请稍后再试');
-      render(data.result);
-      if (panel.isConnected && panel.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom) {
-        body.scrollTop = panel.offsetTop - body.offsetTop;
-      }
-    } catch (e) {
-      expand(false);
-      toast(e.message, 'warn');
-    } finally {
-      button.disabled = false;
-    }
-  }
-  button.onclick = () => button.getAttribute('aria-expanded') === 'true' ? expand(false) : request('preview');
 }

@@ -217,60 +217,13 @@ func TestNativeMaintenance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestNativePositionPreview(t *testing.T) {
-	root := t.TempDir()
-	p := filepath.Join(root, "kindle-legado")
-	os.MkdirAll(filepath.Join(p, "data/progress"), 0755)
-	id := strings.Repeat("a", 32)
-	token := strings.Repeat("b", 64)
-	os.WriteFile(filepath.Join(p, "data/progress", id+".json.resume"), []byte("private"), 0600)
-	old, run := runWorkerOpFn, isLegadoRunningFn
-	defer func() { runWorkerOpFn, isLegadoRunningFn = old, run }()
-	isLegadoRunningFn = func() bool { return false }
-	var ops []string
-	runWorkerOpFn = func(_ context.Context, _ string, raw any, _ time.Duration) ([]byte, []byte, error) {
-		op := decodeTestWorkerPayload(raw)
-		name := op["op"].(string)
-		ops = append(ops, name)
-		res := map[string]any{"status": "changed"}
-		switch name {
-		case "shelf_details":
-			res["resume"] = map[string]any{"token": token, "text": "上次同步"}
-		case "restore_reading_position":
-			if op["token"] == token {
-				res["status"] = "restored"
-			}
-		case "choose_sync_position":
-			if op["revision"] == token {
-				res["status"] = "selected"
-			}
-		}
-		b, _ := json.Marshal(map[string]any{"ok": true, "result": res})
-		return b, nil, nil
+func TestNativePositionSelectionNotExposed(t *testing.T) {
+	h := newTestAppNoPin(t.TempDir(), 9527, "daemon", "test", 0).routes()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("POST", "/api/reader/positions", strings.NewReader("{}")))
+	if w.Code != 404 {
+		t.Fatalf("position selection must stay in the native reader, got HTTP %d", w.Code)
 	}
-	h := newTestAppNoPin(root, 9527, "daemon", "test", 0).routes()
-	post := func(action, tok string, code int) string {
-		w := httptest.NewRecorder()
-		b, _ := json.Marshal(map[string]string{"action": action, "id": id, "binding": id, "token": tok})
-		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/reader/positions", strings.NewReader(string(b))))
-		if w.Code != code {
-			t.Fatal(w.Code, w.Body)
-		}
-		return w.Body.String()
-	}
-	os.WriteFile(filepath.Join(p, "VERSION"), []byte("0.7.1"), 0600)
-	post("preview", "", 200)
-	post("restore", token, 422)
-	if len(ops) != 1 {
-		t.Fatal(ops)
-	}
-	post("choose", token, 200)
-	post("choose", id+id, 409)
-	os.WriteFile(filepath.Join(p, "VERSION"), []byte("0.7.2"), 0600)
-	if !strings.Contains(post("preview", "", 200), token) {
-		t.Fatal(ops)
-	}
-	post("restore", token, 200)
 }
 
 func TestNativeMaintenanceDoesNotRecreateData(t *testing.T) {

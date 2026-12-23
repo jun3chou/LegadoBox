@@ -2002,58 +2002,42 @@ test('阅读时长按自然周、自然月与自然年渲染并默认高亮今�
   assert.equal(yearInfo.aprZero, true);
 });
 
-test('书架详情按需检查位置，区分来源并保护缺失或过期的原文', async t => {
+test('书架详情不介入进度冲突，手动同步后提示在 Kindle 开源阅读中处理', async t => {
   const {page, tab, state} = await openBox(t, {legacy:true});
   await page.setViewportSize({width:320, height:568});
-  state.status.legadoVersion = '0.7.2';
+  state.status.legadoVersion = '0.7.1';
   await page.reload();
-  await page.waitForFunction(() => S.status?.legadoVersion === '0.7.2');
-  const id = 'a'.repeat(32), binding = 'b'.repeat(32), token = 'c'.repeat(64);
-  const book = {id, binding, name:'江南游记', author:'林青', source:'local-book', isLocal:true};
+  await page.waitForFunction(() => S.status?.legadoVersion === '0.7.1');
+  const book = {id:'a'.repeat(32), name:'江南游记', author:'林青', source:'local-book', isLocal:true, syncConflict:true};
   await page.route('**/api/shelf', r => r.fulfill({json:{ok:true, items:[book], groups:[]}}));
-  let result = {choices:[
-    {id:'d'.repeat(64), local:true, chapter:'第十二章', preview:'<原文>'},
-    {id:token, chapter:'第十三章', preview:'雨后'.repeat(90)},
-    {id:'e'.repeat(64), chapter:'第十四章', missing:true}
-  ]};
   const calls = [];
-  await page.route('**/api/reader/positions', r => {
-    const req = r.request().postDataJSON();
-    calls.push(req);
-    return req.action === 'choose' ? r.fulfill({status:409, json:{ok:false, error:'请重新检查'}})
-      : r.fulfill({json:{ok:true, result}});
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/reader/positions' || path === '/api/webdav/sync') calls.push(path);
   });
   await tab(1);
   await page.waitForFunction(() => !S.shelfLoading && !finishTabMotion);
-  await page.locator('#view1 .shelf-item[data-book-id="' + id + '"]').first().tap();
-  const check = page.locator('button[aria-controls="positionResult"]');
-  const choices = page.locator('#positionResult button');
-  await check.waitFor();
-  assert.equal(calls.length, 0);
-  await check.tap();
-  await choices.first().waitFor();
-  assert.equal(await choices.count(), 3);
-  assert.match(await choices.first().innerText(), /<原文>/);
-  assert.equal(await choices.last().isDisabled(), true);
-  assert.ok(await page.locator('#shelfDetailBody').evaluate(e => e.scrollWidth <= e.clientWidth + 1));
-  await choices.nth(1).tap();
-  await page.locator('#confirmModal.is-open').waitFor();
-  assert.match(await page.locator('#confirmDesc').innerText(), /同步位置.*第十三章/);
-  assert.equal(calls.length, 1);
-  await page.locator('#confirmOkBtn').tap();
-  await page.locator('#positionResult').waitFor({state:'hidden'});
-  assert.deepEqual(calls[1], {id, binding, action:'choose', token});
-  result = {resume:{text:'上次同步 · 第十三章\n雨后\n\n附近划线\n「小船」\n\n同步前的本机位置 · 第十二章', token}};
-  await check.tap();
-  await page.getByText('附近划线', {exact:true}).waitFor();
-  await check.tap();
-  assert.equal(calls.length, 3);
-  assert.equal(await choices.count(), 0);
-  await check.tap();
-  await choices.first().tap();
-  await page.locator('#confirmModal.is-open #confirmOkBtn').tap();
-  await page.locator('#positionResult').waitFor({state:'hidden'});
-  assert.deepEqual(calls.at(-1), {id, binding, action:'restore', token});
+  await page.locator('#view1 .shelf-item[data-book-id="' + book.id + '"]').first().tap();
+  const detail = page.locator('#shelfDetail.is-open #shelfDetailBody');
+  await detail.waitFor();
+  assert.match(await detail.innerText(), /江南游记/);
+  assert.doesNotMatch(await detail.innerText(), /检查同步位置|选择阅读位置|解决进度冲突/);
+  assert.ok(await detail.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+  await page.locator('#shelfDetailClose').tap();
+  await detail.waitFor({state:'hidden'});
+  assert.deepEqual(calls, []);
+
+  const config = {configured:true, url:'https://dav.example.org', username:'reader', hasPassword:true};
+  await page.route('**/api/webdav-config', r => r.fulfill({json:{ok:true, config}}));
+  await page.route('**/api/webdav/sync', r => r.fulfill({json:{ok:true, result:{status:'synced', conflicts:2}}}));
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').filter({hasText:'设置'}).tap();
+  await page.locator('#webdavSettingRow').tap();
+  await page.locator('#davManualSyncBtn').tap();
+  const warning = page.locator('#toastWrap .toast.warn');
+  await warning.waitFor();
+  assert.match(await warning.innerText(), /2 本书有进度冲突.*Kindle.*开源阅读.*打开对应书籍/);
+  assert.deepEqual(calls, ['/api/webdav/sync']);
 });
 
 test('0.7.0 UI 存储维护按组清理，手动检查标注并拦截过期修复', async t => {
