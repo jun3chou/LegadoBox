@@ -2073,12 +2073,24 @@ func mergePhoneReadingStatsJSON(existingRaw []byte, phoneDevID string, incoming 
 		changed = true
 	}
 
-	if !changed {
+	if !windowDevice(&cur) {
+		return nil, false, errors.New("阅读统计超出原生范围，请检查日期、书名和时长")
+	}
+	if !changed && !hadExisting {
 		return nil, false, nil
 	}
 	entryBytes, err := json.Marshal(cur)
 	if err != nil {
 		return nil, false, err
+	}
+	if hadExisting {
+		var prev legadoWebDavReadingDevice
+		if json.Unmarshal(rootMap[phoneDevID], &prev) == nil {
+			canonical, _ := json.Marshal(prev)
+			if bytes.Equal(canonical, entryBytes) {
+				return nil, false, nil
+			}
+		}
 	}
 	rootMap[phoneDevID] = entryBytes
 	out, err := json.Marshal(rootMap)

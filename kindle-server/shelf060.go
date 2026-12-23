@@ -446,7 +446,8 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "legado_running", "error": "开源阅读运行中，请先退出后再触发云端同步"})
 			return
 		}
-		shelfData := ReadLegadoWebDavSyncContent(a.root).ShelfData
+		// Request the complete manual pass. The worker independently filters groups.
+		shelfData := true
 		if req.ShelfData != nil {
 			shelfData = *req.ShelfData
 		}
@@ -469,9 +470,12 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var parsed map[string]any
-	_ = json.Unmarshal(rawRes, &parsed)
+	if json.Unmarshal(rawRes, &parsed) != nil || parsed == nil {
+		writeJSONError(w, 502, "原生同步结果无法解析")
+		return
+	}
 	a.invalidateStatusCache()
-	if !req.PublishOriginals {
+	if !req.PublishOriginals && parsed["status"] == "synced" && ReadLegadoWebDavSyncContent(a.root).Library {
 		if err := a.syncShelfEdits(r.Context(), ReadRawExternalWebDav(a.root, a.port)); err != nil {
 			writeJSONError(w, 502, "原生同步已执行，书籍信息同步未完成："+err.Error())
 			return

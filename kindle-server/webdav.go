@@ -922,6 +922,9 @@ func ReadLegadoWebDavStatus(root string, port int) LegadoWebDavStatus {
 	}
 	u, _ := m["url"].(string)
 	autoSync, _ := m["autoSync"].(bool)
+	if _, has := m["autoSync"]; !has {
+		autoSync = true
+	}
 	allowHttp, _ := m["allowHttp"].(bool)
 
 	out.URL = strings.TrimSpace(u)
@@ -991,6 +994,9 @@ func ReadRawExternalWebDav(root string, port int) *SavedWebDavSnapshot {
 	user, _ := m["username"].(string)
 	pass, _ := m["password"].(string)
 	autoSync, _ := m["autoSync"].(bool)
+	if _, has := m["autoSync"]; !has {
+		autoSync = true
+	}
 	allowHttp, _ := m["allowHttp"].(bool)
 	return &SavedWebDavSnapshot{
 		URL:       trimmedURL,
@@ -1054,6 +1060,7 @@ type AndroidProgressConfig struct {
 }
 
 type LegadoWebDavFullConfig struct {
+	Warning         string                  `json:"warning,omitempty"`
 	Configured      bool                    `json:"configured"`
 	MatchesBox      bool                    `json:"matchesBox"`
 	URL             string                  `json:"url"`
@@ -1106,6 +1113,7 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 	if err := json.Unmarshal(b, &m); err != nil || m == nil {
 		return out
 	}
+	out.Warning = configWarning(m)
 	if enabled, ok := m["autoSync"].(bool); ok {
 		out.AutoSync = enabled
 	}
@@ -1181,6 +1189,9 @@ func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error 
 	// Older clients can still explicitly edit this object. A normal save
 	// must neither create it nor reset an existing Android library mapping.
 	if ap := req.AndroidProgress; ap != nil {
+		if !validIndent(ap.ParagraphIndent) {
+			return fmt.Errorf("%w: 缩进仅支持半角或全角空格且最多 48 字节", ErrShelfBadInput)
+		}
 		apDir := strings.TrimSpace(ap.Directory)
 		if apDir == "" {
 			apDir = "legado"
@@ -1198,6 +1209,15 @@ func SaveLegadoWebDavFullConfig(root string, req SaveLegadoWebDavRequest) error 
 		apObj["inlineImages"] = ap.InlineImages
 		if ap.ChineseConversion != nil {
 			cc := strings.TrimSpace(*ap.ChineseConversion)
+			switch cc {
+			case "s2t":
+				cc = "simplified_to_traditional"
+			case "t2s":
+				cc = "traditional_to_simplified"
+			}
+			if cc != "" && !nativeConversion(cc) {
+				return fmt.Errorf("%w: 不支持的简繁转换", ErrShelfBadInput)
+			}
 			if cc == "" {
 				delete(apObj, "chineseConversion")
 			} else {

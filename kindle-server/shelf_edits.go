@@ -70,7 +70,7 @@ func decodeEdits(data []byte) (shelfChanges, error) {
 			}
 		}
 		for _, f := range []shelfValue{b.Name, b.Author} {
-			if f.Original != "" || cleanShelfText(f.Value) != f.Value || utf8.RuneCountInString(f.Value) > 200 {
+			if f.Original != "" || cleanShelfText(f.Value) != f.Value || utf8.RuneCountInString(f.Value) > 200 || len(f.Value) > 255 {
 				return nil, bad
 			}
 		}

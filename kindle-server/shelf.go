@@ -207,6 +207,9 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 		// Read progress JSON and annotation count if present.
 		safeID := entry.progressID()
 		book.progressStem = safeID
+		if i := strings.IndexByte(safeID, '.'); i == 32 && len(safeID) == 65 {
+			book.Binding = safeID[i+1:]
+		}
 		var prog rawProgressEntry
 		if safeID != "" {
 			if pb, err := os.ReadFile(filepath.Join(progressDir, safeID+".json")); err == nil {
@@ -686,14 +689,14 @@ func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFi
 	if cleaned == "" {
 		return ShelfBook{}, fmt.Errorf("%w: 书籍名称不能为空", ErrShelfBadInput)
 	}
-	if utf8.RuneCountInString(cleaned) > 200 {
-		return ShelfBook{}, fmt.Errorf("%w: 书籍名称过长（最多 200 字）", ErrShelfBadInput)
+	if utf8.RuneCountInString(cleaned) > 200 || len(cleaned) > 255 {
+		return ShelfBook{}, fmt.Errorf("%w: 书籍名称过长（最多 200 字且不超过 255 字节）", ErrShelfBadInput)
 	}
 	var cleanedAuthor string
 	if newAuthor != nil {
 		cleanedAuthor = cleanShelfText(*newAuthor)
-		if utf8.RuneCountInString(cleanedAuthor) > 200 {
-			return ShelfBook{}, fmt.Errorf("%w: 作者名称过长（最多 200 字）", ErrShelfBadInput)
+		if utf8.RuneCountInString(cleanedAuthor) > 200 || len(cleanedAuthor) > 255 {
+			return ShelfBook{}, fmt.Errorf("%w: 作者名称过长（最多 200 字且不超过 255 字节）", ErrShelfBadInput)
 		}
 	}
 	if isLegadoRunningFn() {

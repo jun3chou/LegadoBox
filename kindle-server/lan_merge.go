@@ -185,6 +185,9 @@ func mergeLANValue(field string, left, right any, depth int, annotations bool) (
 			out[k] = v
 		}
 	}
+	if field == "positions" && len(out) > 8 {
+		return nil, errLANConflict
+	}
 	return out, nil
 }
 

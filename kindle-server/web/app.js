@@ -5451,6 +5451,7 @@ function showShelfDetail(book) {
   if (!opening && S.shelfEditingId && body.querySelector('#renameInput')) return;
   body.innerHTML = `<div id="shelfMezz">${buildShelfMezzHtml(book)}</div>`;
   paintShelfMiniatures(body);
+  addPositionPreview(body,book);
   if (!opening) return;
   body.scrollTop = 0;
   openModal('shelfDetail');
@@ -9487,6 +9488,7 @@ async function loadWebdavConfig() {
     const d = await r.json();
     if (!r.ok || !d.ok) return;
     S.webdavCfg = d.config;
+    if (d.config?.warning) toast(d.config.warning,'warn');
     renderWebdavConfig();
     saveUiSnapshotPatch('webdav', { configured: !!(d.config && d.config.configured) });
     return true;
@@ -9571,6 +9573,7 @@ async function saveWebdavConfig() {
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '保存失败');
     S.webdavCfg = d.config;
+    if (d.config?.warning) toast(d.config.warning,'warn');
     renderWebdavConfig();
     loadSyncConfig();
     closeModal('webdavModal');
@@ -9582,6 +9585,26 @@ async function saveWebdavConfig() {
   } catch (e) {
     toast(e.message, 'err');
   }
+}
+
+function webDavOutcome(result = {}) {
+  const messages = { no_content:'未开启任何同步内容', unconfigured:'尚未配置 WebDAV',
+    disabled:'同步已关闭', busy:'同步正在使用中', failed:'同步失败', deferred:'已推迟，请稍后重试',
+    partial:'部分未完成', skipped:'已跳过' };
+  const issues = [];
+  if (result.status && result.status !== 'synced') issues.push(messages[result.status] || '无法确认同步状态');
+  if (result.conflicts > 0) issues.push(result.conflicts + ' 本位置冲突，请在书籍详情选择');
+  if (result.missingLocal > 0) issues.push(result.missingLocal + ' 本缺少本地文件');
+  for (const [field,label] of [['shelfData','分组与置顶'],['annotations','标注'],['readingStats','阅读时长']]) {
+    const item = result[field];
+    if (!item) continue;
+    if (item.status && item.status !== 'synced' || item.skipped > 0 || item.failed) {
+      issues.push(label + (messages[item.status] || '未完成') + (item.skipped > 0 ? '（跳过 ' + item.skipped + '）' : ''));
+    }
+  }
+  if (result.coversFailed) issues.push('封面未同步完整');
+  if (issues.length) return [issues.join('，'), result.status === 'failed' ? 'err' : 'warn'];
+  return result.status === 'synced' ? ['WebDAV 云端同步完成','ok'] : ['未返回可确认的同步结果','warn'];
 }
 
 async function runManualWebDavSync(triggerBtn) {
@@ -9608,7 +9631,7 @@ async function runManualWebDavSync(triggerBtn) {
     if (typeof renderShelf === 'function') renderShelf();
     if (typeof loadSources === 'function') loadSources(false);
     refreshStatus();
-    toast('WebDAV 云端同步完成', 'ok');
+    toast(...webDavOutcome(d.result));
   } catch (e) {
     toast(e.message || '云端同步失败', 'err');
   } finally {
@@ -10444,4 +10467,50 @@ async function checkNativeMarks(button, repair) {
     }
   } catch (e) { toast(e.message, 'err'); }
   finally { button.disabled = false; }
+}
+
+function addPositionPreview(body, book) {
+  if (!isLegadoVersion070Plus() || !/^[a-f0-9]{32}$/.test(book.id)) return;
+  const panel = document.createElement('div');
+  const button = document.createElement('button');
+  button.className = 'btn btn-soft btn-xs';
+  button.textContent = '检查同步位置';
+  const result = document.createElement('div');
+  result.style.whiteSpace = 'pre-wrap';
+  panel.append(button,result);
+  body.appendChild(panel);
+  async function request(action, token) {
+    button.disabled = true;
+    try {
+      const response = await fetch('/api/reader/positions', {method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({id:book.id,binding:book.binding || book.id,action,token})});
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || '检查失败');
+      if (action !== 'preview') {
+        result.textContent = '已更新阅读位置';
+        refreshStatus();
+        if (typeof loadShelf === 'function') loadShelf();
+        return;
+      }
+      const info = data.result;
+      if (info.status === 'busy') throw new Error('阅读数据正在使用，请稍后再试');
+      result.textContent = info.resume?.text || (info.choices?.length ? '选择要保留的阅读位置' : '暂无可选择的同步位置');
+      function choice(label, op, key, missing) {
+        const item = document.createElement('button');
+        item.className = 'btn btn-soft';
+        item.disabled = !!missing;
+        item.textContent = label;
+        item.onclick = () => openConfirm('更新阅读位置', '确认使用所选位置吗？', '确认', false, () => request(op,key));
+        result.appendChild(item);
+      }
+      for (const c of info.choices || []) {
+        choice([c.local ? '本机' : '同步位置',c.chapter,c.preview,c.missing ? '原文缺失' : ''].filter(Boolean).join(' · '),
+          'choose',c.id,c.missing);
+      }
+      if (info.resume?.token) choice(info.resume.atPrevious ? '返回同步后的位置' : '恢复同步前的位置','restore',info.resume.token);
+    } catch (e) { toast(e.message,'warn'); }
+    finally { button.disabled = false; }
+  }
+  button.onclick = () => request('preview');
 }

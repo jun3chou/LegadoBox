@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 )
@@ -55,6 +56,11 @@ func mergeLANStats(left, right []byte) ([]byte, error) {
 			return nil, errLANConflict
 		}
 	}
+	for _, dev := range a {
+		if !windowDevice(dev) {
+			return nil, errLANConflict
+		}
+	}
 	return marshalLANMerge(a)
 }
 
@@ -63,7 +69,7 @@ func validLANPeriods(m map[string]int64, layout string) bool {
 		return false
 	}
 	for k, n := range m {
-		if _, err := time.Parse(layout, k); err != nil || n < 0 {
+		if _, err := time.Parse(layout, k); err != nil || n < 0 || strings.HasPrefix(k, "0000") {
 			return false
 		}
 	}
@@ -165,6 +171,15 @@ func mergeLANMarks(x, y map[string]any) (any, error) {
 			out[id] = v
 		}
 	}
+	live := 0
+	for _, m := range out {
+		if m != nil {
+			live++
+		}
+	}
+	if live > 2048 {
+		return nil, errLANConflict
+	}
 	return out, nil
 }
 
@@ -184,5 +199,54 @@ func lanProgressFile(path string, l, r map[string]any) bool {
 			}
 		}
 	}
+	return true
+}
+
+// Apply the native retention window only to the exported copy. Source
+// ledgers retain all per-day high-water marks for interrupted/replayed syncs.
+func trimPeriods(v map[string]int64, n int) {
+	if len(v) <= n {
+		return
+	}
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys[:len(keys)-n] {
+		delete(v, k)
+	}
+}
+func windowDevice(v *legadoWebDavReadingDevice) bool {
+	if len(v.Books) > 16384 || !validLANPeriods(v.Days, "20060102") || !validLANPeriods(v.Years, "2006") {
+		return false
+	}
+	sum := func(values map[string]int64) (int64, bool) {
+		var total int64
+		for _, n := range values {
+			if !addLANSeconds(&total, n) {
+				return 0, false
+			}
+		}
+		return total, true
+	}
+	var all int64
+	for _, b := range v.Books {
+		if len(b.Title) > 255 || strings.ContainsRune(b.Title, 0) || b.Seconds <= 0 || !validLANPeriods(b.Days, "20060102") {
+			return false
+		}
+		if n, ok := sum(b.Days); !ok || n > b.Seconds || !addLANSeconds(&all, b.Seconds) {
+			return false
+		}
+		trimPeriods(b.Days, 930)
+	}
+	d, ok := sum(v.Days)
+	y, yok := sum(v.Years)
+	if !ok || !yok || v.Total < 0 {
+		return false
+	}
+	v.Total = max(v.Total, d, y, all)
+	trimPeriods(v.Days, 930)
+	trimPeriods(v.Years, 5)
 	return true
 }
