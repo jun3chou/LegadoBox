@@ -65,7 +65,9 @@ func (a *App) handleShelfSetRefreshSkip(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		ID   string `json:"id"`
@@ -80,21 +82,18 @@ func (a *App) handleShelfSetRefreshSkip(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再调整整架刷新设置",
-		})
+	ctx, err := a.shelfContext(r.Context(), "set_shelf_refresh", id)
+	if err != nil {
+		writeWorkerOpError(w, err)
 		return
 	}
-	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+	if err := a.acquireOpLock(ctx, 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
 	defer a.opMu.Unlock()
 
-	refs, err := resolveWorkerBookRefs(r.Context(), a.root, []string{id})
+	refs, err := resolveWorkerBookRefs(ctx, a.root, []string{id})
 	if err != nil {
 		writeWorkerOpError(w, err)
 		return
@@ -104,16 +103,25 @@ func (a *App) handleShelfSetRefreshSkip(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if _, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+	raw, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 		"op":      "set_shelf_refresh",
 		"id":      id,
 		"binding": refs[0]["binding"],
 		"skip":    req.Skip,
-	}, 15*time.Second); err != nil {
+	}, 15*time.Second)
+	if err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
 
+	var result struct {
+		Status           string
+		SkipShelfRefresh *bool
+	}
+	if json.Unmarshal(raw, &result) != nil || (result.Status != "" || isLegadoAtLeast(a.root, 0, 7, 1)) && (result.Status != "saved" || result.SkipShelfRefresh == nil || *result.SkipShelfRefresh != req.Skip) {
+		writeJSONError(w, 409, "刷新设置未确认，请刷新书架后重试")
+		return
+	}
 	a.invalidateStatusCache()
 	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
 	writeJSON(w, http.StatusOK, map[string]any{

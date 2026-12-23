@@ -276,7 +276,21 @@ type editFields struct{ name, author, cover, reset bool }
 // Older versions didn't record edits. Only selected books may seed missing
 // fields, and these values always lose to a normal edit on any device.
 func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, history bool) (int, error) {
-	data, e := os.ReadFile(shelfStatePath(a.root))
+	live := history && (ctx.Value(shelfRequestKey{}) != nil || isLegadoRunningFn())
+	snapshot := func() ([]byte, error) {
+		if live {
+			if err := liveReady(a.root, minLiveImportMemAvailBytes); err != nil {
+				return nil, err
+			}
+			release, err := lockShelfSnapshot(a.root)
+			if err != nil {
+				return nil, fmt.Errorf("%w: 书架正在更新，请稍后重试", ErrShelfConflict)
+			}
+			defer release()
+		}
+		return os.ReadFile(shelfStatePath(a.root))
+	}
+	data, e := snapshot()
 	if e != nil {
 		return 0, e
 	}
@@ -351,6 +365,15 @@ func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, 
 		}
 		if next != old {
 			delta[k] = next
+		}
+	}
+	if live {
+		latest, err := snapshot()
+		if err != nil {
+			return 0, err
+		}
+		if !bytes.Equal(latest, data) || a.isDeviceSleeping() || ctx.Err() != nil {
+			return 0, shelfChanged()
 		}
 	}
 	if e = a.storeEdits(delta, images); e != nil {

@@ -7,3 +7,5 @@ func lockReaderCommit(root string) (func(), error) { return func() {}, nil }
 func lockNativeFiles(root string, maintenanceOnly bool) (func(), error) {
 	return lockReaderCommit(root)
 }
+
+func lockShelfSnapshot(root string) (func(), error) { return lockReaderCommit(root) }

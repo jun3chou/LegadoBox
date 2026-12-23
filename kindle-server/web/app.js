@@ -4707,7 +4707,7 @@ function updateShelfBatchBar() {
   const locked = isLegadoLocked();
   for (const button of document.querySelectorAll('#shelfBatchActions button, #shelfBatchMoreMenu button[id]')) {
     const readOnly = ['batchExportToggle','batchExportBooksBtn','batchExportNotesBtn','batchMoreBtn'].includes(button.id);
-    const groupAction = ['batchGroupBooksBtn','batchPinToggleBtn','batchFolderPinBtn','batchUnpinBooksMenuBtn','batchRemoveFromGroupBtn'].includes(button.id);
+    const groupAction = ['batchSyncInfoBtn','batchGroupBooksBtn','batchPinToggleBtn','batchFolderPinBtn','batchUnpinBooksMenuBtn','batchRemoveFromGroupBtn'].includes(button.id);
     button.disabled = !count || (!readOnly && (groupAction ? shelfGroupsLocked() : locked));
   }
   const pinText = !count || unpinned ? '置顶' : '取消置顶';
@@ -4778,7 +4778,7 @@ function batchExportShelfNotes() {
 
 function batchSyncShelfInfo() {
   const ids = S.shelfSelectedIds.slice();
-  if (!ids.length || isLegadoLocked() || S.isBusy) return;
+  if (!ids.length || shelfGroupsLocked() || S.isBusy) return;
   if (ids.length > 200) { toast('每次最多选择 200 本', 'warn'); return; }
   openConfirm('补同步书籍信息', '将这 ' + ids.length + ' 本书在本机的书名、作者和已有封面加入下次同步。仅补齐旧版未记录的修改，保留新版编辑，不上传原书。', '加入同步', false, async () => {
     S.isBusy = true;

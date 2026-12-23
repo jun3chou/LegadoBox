@@ -1681,6 +1681,7 @@ function toggleShelfBookMoreMenu(e, bookId) {
 
   const locked = isLegadoLocked();
   const disAttr = locked ? 'disabled aria-disabled="true"' : '';
+  const liveDisAttr = shelfGroupsLocked() ? disAttr : '';
   const bid = esc(b.id);
   const parts = [];
   const topActs = [];
@@ -1721,7 +1722,7 @@ function toggleShelfBookMoreMenu(e, bookId) {
     if (is050) {
       const skipLabel = b.skipShelfRefresh ? '参与整架刷新' : '跳过整架刷新';
       topActs.push(
-        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();toggleBookSkipShelfRefresh('${bid}', ${!b.skipShelfRefresh})">` +
+        `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();toggleBookSkipShelfRefresh('${bid}', ${!b.skipShelfRefresh})">` +
           `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span>${skipLabel}</span></span>` +
         `</button>`,
         `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'epub')">` +
@@ -1746,14 +1747,14 @@ function toggleShelfBookMoreMenu(e, bookId) {
       const prevId = ordered[curIdx - 1]?.id || '';
       if (curIdx > 1 && firstId) {
         parts.push(
-          `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();moveShelfBookBefore('${bid}', '${esc(firstId)}')">` +
+          `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();moveShelfBookBefore('${bid}', '${esc(firstId)}')">` +
             `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 11 12 6 7 11"/><polyline points="17 18 12 13 7 18"/></svg><span>移至最前</span></span>` +
           `</button>`
         );
       }
       if (prevId) {
         parts.push(
-          `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();moveShelfBookBefore('${bid}', '${esc(prevId)}')">` +
+          `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();moveShelfBookBefore('${bid}', '${esc(prevId)}')">` +
             `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg><span>前移一位</span></span>` +
           `</button>`
         );
@@ -1831,7 +1832,7 @@ if (!window._shelfMoreMenuListenersBound) {
 }
 
 async function moveShelfBookBefore(bookId, beforeId) {
-  if (!bookId || !beforeId || bookId === beforeId || isLegadoLocked()) return;
+  if (!bookId || !beforeId || bookId === beforeId || shelfGroupsLocked()) return;
   try {
     await postShelfEdit({ action: 'move_before', id: bookId, before: beforeId });
     toast('已调整书籍排序', 'ok');
@@ -1841,7 +1842,7 @@ async function moveShelfBookBefore(bookId, beforeId) {
 }
 
 async function toggleBookSkipShelfRefresh(bookId, skip) {
-  if (!bookId || isLegadoLocked()) return;
+  if (!bookId || shelfGroupsLocked()) return;
   try {
     const r = await fetch('/api/shelf/refresh-skip', {
       method: 'POST',

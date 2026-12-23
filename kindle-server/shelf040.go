@@ -968,7 +968,7 @@ type liveShelfEditKey struct{}
 
 func liveGroupAction(action string) bool {
 	switch action {
-	case "create", "rename", "delete", "set_membership", "set_pinned", "set_group_pinned":
+	case "create", "rename", "delete", "set_membership", "set_pinned", "set_group_pinned", "move_before":
 		return true
 	}
 	return false
@@ -980,19 +980,16 @@ func liveGroupAction(action string) bool {
 func checkLiveShelfWorker(ctx context.Context, root string, req any) error {
 	action, _ := ctx.Value(liveShelfEditKey{}).(string)
 	payload, _ := req.(map[string]any)
+	if request, ok := ctx.Value(shelfRequestKey{}).(shelfRequest); ok {
+		return request.authorize(root, payload)
+	}
 	edit, _ := payload["edit"].(map[string]any)
 	view := payload["op"] == "shelf_view" && (action == "set_membership" || action == "set_pinned")
 	if !liveGroupAction(action) || (!view && (payload["op"] != "shelf_edit" || edit["action"] != action)) ||
 		ReadLegadoVersion(root) != "0.7.1" {
 		return &workerOpError{Status: http.StatusConflict, Code: "legado_running", Msg: "请先退出开源阅读后再使用该功能"}
 	}
-	if avail, ok := liveMemAvailableBytesFn(); !ok || avail < minLiveImportMemAvailBytes {
-		return &workerOpError{Status: http.StatusConflict, Code: "low_memory", Msg: "Kindle 可用内存不足或无法确认，请稍后再试"}
-	}
-	if busy, detail := liveLegadoImportBusyFn(root); busy {
-		return &workerOpError{Status: http.StatusConflict, Code: "legado_import_busy", Msg: detail + "，请稍后再试"}
-	}
-	return nil
+	return liveReady(root, minLiveImportMemAvailBytes)
 }
 
 // Compare the confirmation against the current group, including replacements
@@ -1039,7 +1036,9 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		Action          string   `json:"action"`
@@ -1188,6 +1187,10 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		editPayload["id"] = id
 		editPayload["before"] = before
+		if ctx.Value(liveShelfEditKey{}) != nil && (a.isDeviceSleeping() || !liveOrderTargets(a.root, id, before)) {
+			writeJSONError(w, 409, "书架已变化，请刷新后重新排序")
+			return
+		}
 	default:
 		writeJSONError(w, http.StatusBadRequest, "不支持的书架编辑操作: "+action)
 		return

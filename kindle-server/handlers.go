@@ -1055,7 +1055,9 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		Action string   `json:"action"`
@@ -1092,11 +1094,12 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer a.opMu.Unlock()
-		if isLegadoRunningFn() {
-			writeJSONError(w, 409, "请先退出开源阅读")
+		ctx, guardErr := a.shelfContext(r.Context(), "sync-info", "")
+		if guardErr != nil {
+			writeWorkerOpError(w, guardErr)
 			return
 		}
-		n, err := a.recordEdits(r.Context(), cleanIDs, editFields{name: true, author: true, cover: true}, true)
+		n, err := a.recordEdits(ctx, cleanIDs, editFields{name: true, author: true, cover: true}, true)
 		if err != nil {
 			writeJSONError(w, 400, "未能补同步，请检查书籍和封面后重试："+err.Error())
 			return

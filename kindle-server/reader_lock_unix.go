@@ -9,6 +9,12 @@ import (
 )
 
 func lockNativeFiles(root string, maintenanceOnly bool) (func(), error) {
+	return lockShelfFiles(root, maintenanceOnly, !maintenanceOnly)
+}
+
+func lockShelfSnapshot(root string) (func(), error) { return lockShelfFiles(root, false, false) }
+
+func lockShelfFiles(root string, maintenanceOnly, reading bool) (func(), error) {
 	base := filepath.Join(root, "kindle-legado")
 	state := filepath.Join(base, "data", "source-state")
 	if err := os.MkdirAll(base, 0755); err != nil {
@@ -23,7 +29,11 @@ func lockNativeFiles(root string, maintenanceOnly bool) (func(), error) {
 	}
 	paths := []string{filepath.Join(base, ".kindle-maintenance.lock")}
 	if !maintenanceOnly {
-		for _, name := range []string{"kindle-shelf.lock", "kindle-reading.lock", "kindle-reading-stats.lock"} {
+		names := []string{"kindle-shelf.lock"}
+		if reading {
+			names = append(names, "kindle-reading.lock", "kindle-reading-stats.lock")
+		}
+		for _, name := range names {
 			paths = append(paths, filepath.Join(state, name))
 		}
 	}

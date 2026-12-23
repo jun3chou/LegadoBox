@@ -101,7 +101,7 @@ func TestLiveShelfGroups(t *testing.T) {
 	}
 	version := filepath.Join(root, "kindle-legado", "VERSION")
 	write(version, "0.7.1\n")
-	write(filepath.Join(state, "kindle-shelf.json"), `[{"id":"b","name":"Book"}]`)
+	write(filepath.Join(state, "kindle-shelf.json"), `[{"id":"b","name":"Book"},{"id":"second","name":"Second"}]`)
 	write(shelfGroupsPath(root), `{"groups":{"g":{"value":"Trip","revision":1}},"members":{"g":{"b":{"value":true,"revision":2}}},"pins":{"g":{"value":true,"revision":3}}}`)
 	oldRunning, oldWorker := isLegadoRunningFn, runWorkerOpFn
 	oldMemory, oldBusy := liveMemAvailableBytesFn, liveLegadoImportBusyFn
@@ -170,7 +170,9 @@ func TestLiveShelfGroups(t *testing.T) {
 	post(strings.Replace(remove, `["b"]`, `[]`, 1), "")
 	post(strings.Replace(remove, `"g"`, `"other"`, 1), "")
 	post(remove, "delete")
-	for _, act := range []string{"delete", "remove", "move_to_group", "move_before", "unknown"} {
+	post(`{"action":"move_before","id":"second","before":"b"}`, "move_before")
+	post(`{"action":"move_before","id":"b","before":"g"}`, "")
+	for _, act := range []string{"delete", "remove", "move_to_group", "unknown"} {
 		post(`{"action":"`+act+`","group":"g","ids":["b"]}`, "")
 	}
 	ctx := context.WithValue(context.Background(), liveShelfEditKey{}, "set_pinned")
