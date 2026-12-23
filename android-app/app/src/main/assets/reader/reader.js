@@ -874,6 +874,33 @@
     return false;
   }
 
+  function markFootnoteImages(content) {
+    if (!content.querySelector('img')) return;
+    for (const link of content.querySelectorAll('a[href*="#"]')) {
+      const href = link.getAttribute('href');
+      if (!href.startsWith('#') && !href.startsWith('https://reader.local/book-res/')) continue;
+      const label = link.textContent.trim();
+      const numbered = /^(?:\[\s*\d+\s*\]|【\s*\d+\s*】)$/.test(label);
+      let img = link.querySelector('img');
+      if (!img && numbered) {
+        // Keep a separate icon and its number on one line and in one tap target.
+        let prev = link.previousSibling;
+        if (!prev && link.parentElement.tagName === 'SUP') prev = link.parentElement.previousSibling;
+        while (prev?.nodeType === Node.TEXT_NODE && !prev.textContent.trim()) prev = prev.previousSibling;
+        if (prev?.nodeName === 'IMG' && !prev.closest('figure')) {
+          img = prev;
+          link.prepend(img);
+        }
+      }
+      if (!img) continue;
+      const note = img.closest('sup, [role="doc-noteref"], [epub\\:type~="noteref"]')
+        || /^(注|注释|脚注)$/.test(img.alt) || /#(?:fn|footnote|endnote|note)[-_]?\d+$/i.test(href);
+      if (!numbered && !note) continue;
+      img.classList.add('rb-footnote-icon');
+      link.classList.add('rb-footnote-ref');
+    }
+  }
+
   function markSectionBreaks() {
     const content = $('content');
     if (!content) return;
@@ -1964,6 +1991,7 @@
     bookmarkSource = null;
     $('content').innerHTML = res.html || '';
     stripDuplicateLeadingTitle(chapTitle);
+    if (res.isEpub) markFootnoteImages($('content'));
     markSectionBreaks();
     $('viewport').scrollTop = 0;
     buildTextMap();
