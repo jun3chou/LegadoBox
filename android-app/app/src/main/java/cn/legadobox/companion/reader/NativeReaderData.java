@@ -156,16 +156,35 @@ final class NativeReaderData {
 
     // The device total can contain older, unattributed minutes. Retain that
     // residual while increasing only the matching book/day high-water mark.
+    private static boolean retain(JSONObject values, int count) {
+        if (values.length() <= count) return false;
+        List<String> sorted = keys(values);
+        for (int i = 0; i < sorted.size() - count; i++) values.remove(sorted.get(i));
+        return true;
+    }
+
     static boolean time(JSONObject doc, String client, String book, String title, Map<String, Long> report)
             throws Exception {
         if (report.isEmpty()) return false;
         JSONObject phone = child(doc, phoneId(client));
         JSONObject books = child(phone, "books"), days = child(phone, "days"), years = child(phone, "years");
+        if (bytes(title) > 255 || title.indexOf(0) >= 0 || books.length() + (books.has(book) ? 0 : 1) > 16384)
+            throw new IOException("书名或书籍数超过原生统计限制");
         JSONObject entry = child(books, book), counters = child(entry, "days");
         boolean changed = false;
+        String floor = counters.length() >= 930 ? keys(counters).get(counters.length()-930) : null;
         for (Map.Entry<String, Long> sample : report.entrySet()) {
             String day = sample.getKey();
             if (!day.matches("[0-9]{8}")) throw new IOException("阅读日期无效");
+            try {
+                java.time.LocalDate.parse(day, java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+            } catch (java.time.DateTimeException invalid) {
+                throw new IOException("阅读日期无效");
+            }
+            // Evicted days remain in the cumulative totals. A replay must
+            // never treat an evicted high-water mark as zero.
+            if (day.startsWith("0000")) throw new IOException("阅读日期无效");
+            if (floor != null && day.compareTo(floor) < 0) continue;
             long old = counters.has(day) ? counters.getLong(day) : 0;
             if (old < 0) throw new IOException("阅读时长无效");
             long seconds = sample.getValue();
@@ -179,6 +198,9 @@ final class NativeReaderData {
             add(phone, "total", delta);
             changed = true;
         }
+        changed |= retain(counters,930);
+        changed |= retain(days,930);
+        changed |= retain(years,5);
         return changed;
     }
 

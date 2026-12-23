@@ -2704,12 +2704,12 @@
         });
       }
     } else {
-      const needle = q.toLowerCase();
+      const needle = q.toLowerCase().replace(/\s/g,'');
       const points = state.drawerTab === 'bookmark';
       const active = state.annotations.filter(a => {
         if (a.deleted || points !== isBookmark(a)) return false;
         const fields = points ? [a.quote, a.after, state.chapters[resolveAnnotationChapterIndex(a)]?.title] : [a.quote, a.note];
-        return !needle || fields.some(text => (text || '').toLowerCase().includes(needle));
+        return !needle || fields.some(text => (text || '').replace(/\s/g, '').toLowerCase().includes(needle));
       });
       if (points) active.sort((a, b) => resolveAnnotationChapterIndex(a) - resolveAnnotationChapterIndex(b) || a.start - b.start);
       if (!active.length) {

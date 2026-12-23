@@ -55,11 +55,11 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
       saveAnnotation: () => 'null',
       bookmarkText: html => Array.from(new DOMParser().parseFromString(html, 'text/html').querySelectorAll('p'), el => el.textContent).join('\n'),
       updateBookmarks: json => {
-        for (const {chapter, start, after, remove} of JSON.parse(json)) {
+        for (const {chapter, start, quote, before, after, remove} of JSON.parse(json)) {
           const id = 'page-' + chapter + '-' + start;
           const index = annotations.findIndex(a => a.id === (remove || id));
           if (remove && index >= 0) annotations.splice(index, 1);
-          if (!remove && index < 0) annotations.push({ id, chapter: String(chapter), start, end: start, after, kind: 'bookmark' });
+          if (!remove && index < 0) annotations.push({ id, chapter: String(chapter), start, end: start, quote, before, after, kind: 'bookmark' });
         }
         const data = JSON.stringify(annotations);
         sessionStorage.setItem('testMarks', data);
@@ -1040,6 +1040,7 @@ test('书签：同章多页互不影响，改排版后从目录定位，移除�
   const [first, third] = await saved();
   assert.equal(first.start, 0);
   assert.ok(third.start > 0 && third.end === third.start);
+  assert.ok(third.quote && Buffer.byteLength(third.quote) <= 96);
   assert.ok(third.after);
   await p.touchscreen.tap(85,385);
   assert.equal(await ribbon(), false);
