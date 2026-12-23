@@ -616,6 +616,25 @@ public class DualReaderSyncTest {
     }
 
     @Test
+    public void normalizedTxtPointsAndProgressShareNativeDocument() throws Exception {
+        String text = "甲乙丙\n测试内容";
+        chapter(text);
+        CachedBookMeta original = store.getBookMeta("d",book);
+        CachedBookMeta meta = new CachedBookMeta(book,"sample","","txt","body.txt",
+                original.fileSize,"",false,original.chapters,at(10),at(10),at(10),false,false,1,1);
+        ReaderAnchors anchors = new ReaderAnchors(store,"d",meta);
+        JSONObject pos = anchors.wirePosition(url,at(10));
+        assertEquals(10,pos.getLong("offset"));
+        assertEquals(ReaderAnchors.fingerprint(text.getBytes("UTF-8")),pos.getString("document"));
+        ReaderAnnotation point = new ReaderAnnotation("phone","bookmark","0","测试内容","",9,9,1,false);
+        ReaderAnnotation aligned = anchors.mark(point);
+        assertEquals(10,aligned.start);
+        assertEquals(aligned.start,aligned.end);
+        assertEquals(pos.getString("document"),aligned.document);
+        assertEquals("甲乙丙\n",aligned.before);
+    }
+
+    @Test
     public void shortAmbiguousProgressIsNotPublished() throws Exception {
         chapter("甲乙丙测试内容");
         note("待同步");

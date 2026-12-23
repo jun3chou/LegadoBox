@@ -261,7 +261,7 @@ public final class ReaderSyncManager {
             CachedBookMeta existing = store.getBookMeta(dev.deviceId, bookId);
             long remoteSec = resp.json.optLong("bookTotalReadingSec", existing != null ? existing.remoteReadingSec : 0L);
             File targetFile = store.getBookFile(dev.deviceId, bookId, format);
-            String prevEtag = (existing != null && targetFile.isFile() && targetFile.length() > 0) ? existing.fileEtag : "";
+            String prevEtag = (existing != null && fileName.equals(existing.fileName) && targetFile.isFile() && targetFile.length() == fileSize && fileSize > 0) ? existing.fileEtag : "";
 
             int dlCode = downloadFile(dev.ip, dev.port, "/api/reader/file?id=" + encId, token, prevEtag, targetFile);
             if (dlCode == 401) return new CacheResult(false, true, "需要重新验证 Kindle", null);
@@ -356,7 +356,7 @@ public final class ReaderSyncManager {
             CachedBookMeta existing = store.getBookMeta(dev.deviceId, recentBookId);
             String remoteEtag = resp.json.optString("fileEtag", "");
             File existingFile = store.getBookFileIfPresent(dev.deviceId, recentBookId);
-            if (existing != null && existingFile != null && remoteEtag.equals(existing.fileEtag)) {
+            if (existing != null && existingFile != null && existingFile.length() == fileSize && resp.json.optString("fileName").equals(existing.fileName) && remoteEtag.equals(existing.fileEtag)) {
                 // Book file unchanged; if local is clean, silently refresh remote progress & annotations.
                 synchronized (store) {
                     existing = store.getBookMeta(dev.deviceId, recentBookId);

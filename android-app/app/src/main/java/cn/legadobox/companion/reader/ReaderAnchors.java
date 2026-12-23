@@ -84,8 +84,8 @@ final class ReaderAnchors {
             try {
                 if (nativeTxt()) text = body(index);
                 else {
-                LocalBookEngine.ChapterContent content = LocalBookEngine.loadChapter(meta, file, index);
-                text = paragraphs(content.html, content.isEpub);
+                    LocalBookEngine.ChapterContent content = LocalBookEngine.loadChapter(meta, file, index);
+                    text = paragraphs(content.html, content.isEpub);
                 }
             } catch (IOException unavailable) {
                 return -1;
@@ -151,19 +151,44 @@ final class ReaderAnchors {
 
     ReaderAnnotation mark(ReaderAnnotation a) throws Exception {
         if (a.deleted) return a;
-        if ("bookmark".equals(a.kind)) {
-            if (!a.pending || !a.quote.isEmpty()) return a;
-            if (a.after.isEmpty()) throw new IOException("书签未能定位，已保留在手机");
-            return ReaderAnnotation.fromJson(a.toJson().put("quote", NativeReaderData.fit(a.after, 96, false))
-                    .put("after", ""));
-        }
-        if (a.quote.isEmpty()) return a;
         int index;
         try {
             index = Integer.parseInt(a.chapter.substring(a.chapter.lastIndexOf('/') + 1));
         } catch (NumberFormatException invalid) {
+            if (a.pending) throw new IOException("章节标识无效，已保留手机记录");
             return a;
         }
+        if ("bookmark".equals(a.kind)) {
+            if (!a.pending || !a.document.isEmpty() && !a.document.equals("0000000000000000")) return a;
+            String quote = a.quote.isEmpty() ? a.after : a.quote;
+            if (quote.isEmpty()) throw new IOException("书签未能定位，已保留在手机");
+            if (nativeTxt()) {
+                if (index < 0 || index >= meta.chapters.size()) throw new IOException("书签章节已变化");
+                String original = body(index);
+                byte[] bytes = original.getBytes(StandardCharsets.UTF_8);
+                int at = original.indexOf(quote);
+                if (at < 0 || at != original.lastIndexOf(quote)) {
+                    String joined = a.before + quote + (a.quote.isEmpty() ? "" : a.after);
+                    at = original.indexOf(joined);
+                    if (at < 0 || at != original.lastIndexOf(joined))
+                        throw new IOException("无法唯一定位书签，已保留在手机");
+                    at += a.before.length();
+                }
+                int start = NativeReaderData.bytes(original.substring(0,at));
+                String excerpt = NativeReaderData.fit(original.substring(at),96,false);
+                return ReaderAnnotation.fromJson(a.toJson().put("start",start).put("end",start)
+                        .put("quote",excerpt).put("document",fingerprint(bytes))
+                        .put("uniqueQuote",original.indexOf(excerpt) == original.lastIndexOf(excerpt))
+                        .put("before",NativeReaderData.fit(original.substring(0,at),48,true))
+                        .put("after",NativeReaderData.fit(original.substring(at+excerpt.length()),48,false)));
+            }
+            if (!a.quote.isEmpty()) return a;
+            if (file.isFile() && locate(index,quote) < 0)
+                throw new IOException("旧书签无法定位，已保留在手机");
+            return ReaderAnnotation.fromJson(a.toJson().put("quote", NativeReaderData.fit(quote, 96, false))
+                    .put("after", "").put("uniqueQuote",true));
+        }
+        if (a.quote.isEmpty()) return a;
         int bytes = a.quote.getBytes(StandardCharsets.UTF_8).length;
         long start = locate(index, a.quote);
         if (start < 0) {
