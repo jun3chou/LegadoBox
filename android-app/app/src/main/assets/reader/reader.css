@@ -571,6 +571,15 @@ b.rb-bio-b {
 .rb-content img {
   max-width: 100%; height: auto; display: block; margin: 0.9em auto; border-radius: 8px;
 }
+.rb-content a.rb-footnote-ref {
+  white-space: nowrap; font-size: .78em; line-height: 0; vertical-align: .2em;
+}
+.rb-content sup a.rb-footnote-ref, .rb-content a.rb-footnote-ref sup {
+  font-size: inherit; vertical-align: baseline;
+}
+.rb-content img.rb-footnote-icon {
+  display: inline-block; width: auto; height: 1em; margin: 0; border-radius: 0; vertical-align: middle;
+}
 .rb-scroll-nav {
   display: flex; gap: 12px; justify-content: center; padding: 24px 0 40px;
 }

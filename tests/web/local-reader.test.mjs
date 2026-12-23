@@ -107,6 +107,56 @@ test('滚动到末章开头仍在读，到底才完成，末章按钮不会重�
   assert.equal(await p.getAttribute('#bottomHud', 'aria-hidden'), 'true');
 });
 
+test('EPUB 图片脚注跟随字号行内显示，保留编号、点击和普通插图布局', async t => {
+  for (const mode of ['paged', 'scroll']) {
+    const p = await reader(t, mode);
+    await p.evaluate(() => {
+      const src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56"/>');
+      BoxReader.loadEpubResourceText = path => path === 'notes.xhtml' ? '<aside id="n">跨章注释内容</aside>' : '';
+      BoxReader.loadChapter = index => JSON.stringify({
+        ok: true, index, title: '章节' + index, isEpub: true,
+        html: `<p><span>正文。</span><a href="#n"><img src="${src}"/><span>[42]</span></a></p>
+          <p><span>相邻。</span><img src="${src}"/> <a href="https://reader.local/book-res/notes.xhtml#n">[43]</a></p>
+          <p><span>上标。</span><sup><a href="#n"><img src="${src}"/></a></sup></p>
+          <p><span>图注。</span><a epub:type="noteref" href="#n"><img src="${src}"/></a></p>
+          <p><a href="#figure"><img id="art" src="${src}"/></a></p>
+          <aside id="n">对应的脚注内容</aside>`
+      });
+      document.querySelector('#prevChapBtn').click();
+    });
+    await p.locator('#art').evaluate(img => img.decode());
+    for (const size of [18, 26]) {
+      await p.locator('#content').evaluate((el, size) => { el.style.fontSize = size + 'px'; }, size);
+      const rows = await p.locator('#content p').evaluateAll(ps => ps.map(row => {
+        const img = row.querySelector('img');
+        const rect = img.getBoundingClientRect();
+        const line = row.querySelector('span')?.getBoundingClientRect();
+        return {
+          display: getComputedStyle(img).display, height: rect.height,
+          inline: line && rect.left >= line.right && rect.bottom > line.top && rect.top < line.bottom,
+          lines: row.querySelector('a').getClientRects().length,
+        };
+      }));
+      const art = rows.pop();
+      assert.equal(art.display, 'block');
+      assert.equal(art.height, 56);
+      for (const row of rows) {
+        assert.ok(row.inline && row.height >= size * 0.6 && row.height <= size, JSON.stringify(row));
+        assert.equal(row.lines, 1);
+      }
+    }
+    await p.locator('#content p:first-child img').tap();
+    await p.locator('#footnoteSheet[aria-hidden="false"]').waitFor();
+    assert.equal(await p.textContent('#footnoteTitle'), '注释 [42]');
+    assert.equal(await p.textContent('#footnoteBody'), '对应的脚注内容');
+    await p.locator('[data-close="footnoteSheet"]').tap();
+    await p.locator('#content p:nth-child(2) img').tap();
+    await p.locator('#footnoteSheet[aria-hidden="false"]').waitFor();
+    assert.equal(await p.textContent('#footnoteTitle'), '注释 [43]');
+    assert.equal(await p.textContent('#footnoteBody'), '跨章注释内容');
+  }
+});
+
 test('翻页和滚动均跳过页内重复短句，选取同屏唯一原文', async t => {
   for (const mode of ['paged', 'scroll']) {
     const p = await reader(t, mode);
