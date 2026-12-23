@@ -2048,7 +2048,7 @@
   }
 
   function canUseNativeCurl() {
-    return !state.spread && state.settings.pageMode === 'curl' && animateTurns()
+    return !state.spread && state.settings.pageMode === 'curl' && animateTurns() && !background.busy()
       && !!(bridge && typeof bridge.beginNativeCurl === 'function'
         && typeof bridge.onNativeCurlTargetReady === 'function'
         && typeof bridge.hideNativeCurl === 'function');
@@ -2082,6 +2082,7 @@
     nativeCurlWatchdog = null;
     const seq = nativeCurlSeq;
     const origin = nativeCurlOrigin;
+    $('readerApp').classList.remove('is-capturing-paper');
     nativeCurlActive = false;
     restoreCurlOrigin(origin);
     nativeCurlOrigin = null;
@@ -2127,8 +2128,8 @@
     const cy = Math.max(0, Math.min(1, (Number.isFinite(curY) ? curY : vh * 0.72) / vh));
 
     try {
-      // Step 1 of 2-step handshake: Java captures curBitmap FIRST, then calls __rbOnCurlCurCaptured(seq).
-      bridge.beginNativeCurl(seq, dir, sx, sy, cx, cy, !!interactive, document.documentElement.dataset.theme || 'light', topRatio, bottomRatio, fromKey, toKey);
+      // Freeze the origin before changing any visible layers.
+      bridge.beginNativeCurl(seq, dir, sx, sy, cx, cy, !!interactive, document.documentElement.dataset.theme || 'light', topRatio, bottomRatio, fromKey, toKey, background.paperKey());
     } catch (_) {
       nativeCurlActive = false;
       nativeCurlOrigin = null;
@@ -2145,8 +2146,19 @@
     return true;
   }
 
-  window.__rbOnCurlCurCaptured = (seq) => {
+  window.__rbOnCurlCurCaptured = (seq, needPaper = false) => {
     if (seq !== nativeCurlSeq || !nativeCurlActive || !nativeCurlTarget || nativeCurlTarget.seq !== seq) return;
+    if (needPaper) {
+      // The frozen origin covers this one clean WebView draw. Keep the watchdog
+      // armed until the native layer has captured it, even on interruption.
+      $('readerApp').classList.add('is-capturing-paper');
+      requestAnimationFrame(() => {
+        if (nativeCurlTarget?.seq !== seq || !nativeCurlActive) return;
+        try { bridge.onNativeCurlPaperReady(seq); } catch (_) { cancelNativeCurlIfActive(); }
+      });
+      return;
+    }
+    $('readerApp').classList.remove('is-capturing-paper');
     // Once Java owns the gesture only preparation can time out. A long drag is valid.
     clearTimeout(nativeCurlWatchdog);
     nativeCurlWatchdog = null;
@@ -2177,6 +2189,7 @@
     clearTimeout(nativeCurlWatchdog);
     nativeCurlWatchdog = null;
     const origin = nativeCurlOrigin;
+    $('readerApp').classList.remove('is-capturing-paper');
     nativeCurlActive = false;
     nativeCurlOrigin = null;
     nativeCurlTarget = null;

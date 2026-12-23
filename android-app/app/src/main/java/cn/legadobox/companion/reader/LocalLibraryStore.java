@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -251,13 +253,36 @@ public final class LocalLibraryStore {
         }
     }
 
-    public synchronized ReaderSettings getSettings() {
+    // A settings fsync must never block the JS bridge or wait for a library sync.
+    // The shared store also covers an immediate close/reopen on another activity.
+    private final AtomicReference<ReaderSettings> pendingSettings = new AtomicReference<>();
+
+    public ReaderSettings getSettings() {
+        ReaderSettings pending = pendingSettings.get();
+        if (pending != null) return pending;
         JSONObject obj = readJsonObject(new File(rootDir, "reader_settings.json"));
         return ReaderSettings.fromJson(obj);
     }
 
-    public synchronized void saveSettings(ReaderSettings settings) {
+    public void saveSettings(ReaderSettings settings) {
+        saveSettings(settings, Runnable::run);
+    }
+
+    void saveSettings(ReaderSettings settings, Executor executor) {
         if (settings == null) return;
+        // Only the first edit schedules a writer. While it is queued or writing,
+        // later edits replace its pending value without queuing another job.
+        if (pendingSettings.getAndSet(settings) != null) return;
+        executor.execute(() -> {
+            ReaderSettings latest;
+            do {
+                latest = pendingSettings.get();
+                writeSettings(latest);
+            } while (!pendingSettings.compareAndSet(latest, null));
+        });
+    }
+
+    private void writeSettings(ReaderSettings settings) {
         try {
             writeAtomic(new File(rootDir, "reader_settings.json"), settings.toJson().toString().getBytes(StandardCharsets.UTF_8));
         } catch (Exception ignored) {

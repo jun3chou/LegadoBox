@@ -80,6 +80,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -117,7 +118,7 @@ public final class ReaderActivity extends Activity {
 
     private volatile CachedBookMeta bookMeta;
     private File bookFile;
-    private ReaderSettings currentSettings;
+    private volatile ReaderSettings currentSettings;
     private boolean hudVisible = false;
     private volatile float currentBrightness = -1f;
     private FrameLayout rootLayout;
@@ -390,7 +391,11 @@ public final class ReaderActivity extends Activity {
     }
 
     private void pickBackground() {
-        if (pickingBackground || !isForeground || isDestroyed() || isFinishing()) return;
+        if (isDestroyed() || isFinishing()) return;
+        if (pickingBackground || !isForeground) {
+            backgroundSelected(false);
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_LOCAL_ONLY, true);
         pickingBackground = true;
@@ -1062,8 +1067,12 @@ public final class ReaderActivity extends Activity {
         public void saveSettings(final String json) {
             try {
                 ReaderSettings next = ReaderSettings.fromJson(new JSONObject(json));
+                ReaderSettings old = currentSettings;
                 currentSettings = next;
-                libraryStore.saveSettings(next);
+                libraryStore.saveSettings(next, ForkJoinPool.commonPool());
+                if (old != null && old.theme.equals(next.theme) && old.pageMode.equals(next.pageMode)
+                        && old.screenDirection.equals(next.screenDirection) && old.turnSpeed.equals(next.turnSpeed)
+                        && old.followSystemDark == next.followSystemDark && old.keepScreenOn == next.keepScreenOn) return;
                 runOnUiThread(() -> {
                     if (!isFinishing() && !isDestroyed()) {
                         applyReaderDirection(next);
@@ -1216,22 +1225,35 @@ public final class ReaderActivity extends Activity {
                 final float curXRatio, final float curYRatio,
                 final boolean interactive, final String theme,
                 final float contentTopRatio, final float contentBottomRatio,
-                final String fromKey, final String toKey) {
+                final String fromKey, final String toKey, final String paperKey) {
             runOnUiThread(() -> {
                 if (curlOverlay != null && webView != null && !isFinishing() && !isDestroyed()) {
                     if (interactive && webView.touchCancelled) {
                         webView.evaluateJavascript("window.__rbOnCurlFinish(" + seq + ",false)", null);
                         return;
                     }
+                    boolean needPaper = curlOverlay.preparePaper(paperKey, webView);
                     curlOverlay.beginCurl(
                             seq, dir, webView,
                             startXRatio, startYRatio, curXRatio, curYRatio,
                             interactive, theme,
                             webView.isTouchDown(), webView.getLastTouchX(), webView.getLastTouchY(), webView.getLastVelocityX(),
                             contentTopRatio, contentBottomRatio, fromKey, toKey);
-                    webView.evaluateJavascript(
-                            "window.__rbOnCurlCurCaptured && window.__rbOnCurlCurCaptured(" + seq + ");",
-                            null);
+                    notifyCurlCaptured(seq, needPaper);
+                }
+            });
+        }
+
+        private void notifyCurlCaptured(int seq, boolean needPaper) {
+            if (webView != null) webView.evaluateJavascript(
+                    "window.__rbOnCurlCurCaptured && window.__rbOnCurlCurCaptured(" + seq + "," + needPaper + ");", null);
+        }
+
+        @JavascriptInterface
+        public void onNativeCurlPaperReady(int seq) {
+            runOnUiThread(() -> {
+                if (curlOverlay != null && webView != null && !isDestroyed() && !isFinishing()) {
+                    curlOverlay.awaitPaperDraw(seq, webView, () -> notifyCurlCaptured(seq, false));
                 }
             });
         }

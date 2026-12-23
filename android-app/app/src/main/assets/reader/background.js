@@ -1,7 +1,8 @@
 // A single local wallpaper, independent of typography, pagination and sync.
 window.installReaderBackground = ({ state, bridge, savePreferences, showToast, invalidateSnapshot }) => {
   const $ = id => document.getElementById(id);
-  const app = $('readerApp'), image = $('backgroundImage'), thumb = $('backgroundThumb');
+  const app = $('readerApp'), thumb = $('backgroundThumb');
+  let image = $('backgroundImage'), loading = null, visibleSource = 'none', previewFrame = 0;
   const editor = $('backgroundEditor'), frame = $('backgroundFrame'), draftImage = $('backgroundDraft');
   const choices = Array.from($('panelBackground').querySelectorAll('[data-background]'));
   const photoButton = thumb.parentElement;
@@ -45,14 +46,71 @@ window.installReaderBackground = ({ state, bridge, savePreferences, showToast, i
 
   function preview() {
     const enabled = config.source !== 'none';
+    if (!loading) paint(enabled);
+    range('backgroundAlpha', enabled ? config.alpha : 0, enabled);
+    range('backgroundBlur', enabled ? config.blur : 0, enabled);
+  }
+
+  function paint(enabled) {
     $('readerBackground').hidden = !enabled || !config.alpha;
     app.classList.toggle('has-background', enabled && config.alpha > 0);
     if (enabled) {
       $('readerBackground').style.opacity = config.alpha / 100;
       $('readerBackground').style.filter = config.blur ? 'blur(' + config.blur + 'px)' : '';
     }
-    range('backgroundAlpha', enabled ? config.alpha : 0, enabled);
-    range('backgroundBlur', enabled ? config.blur : 0, enabled);
+  }
+
+  // Keep the displayed element alive until the new image is decoded. A stale
+  // success, error or timeout cannot change the selection or undo a newer crop.
+  function selectImage(source) {
+    const url = source === 'none' ? '' : sourceUrl(source);
+    if (loading && loading.url === url) return;
+    if (loading) {
+      clearTimeout(loading.timer);
+      loading.img.removeAttribute('src');
+      loading = null;
+    }
+    if (!url) {
+      visibleSource = 'none';
+      image.removeAttribute('src');
+      return;
+    }
+    if (image.getAttribute('src') === url) {
+      position(image, config[source]);
+      return;
+    }
+    const img = new Image();
+    img.decoding = 'async';
+    const fail = () => {
+      if (loading?.img !== img) return;
+      clearTimeout(loading.timer);
+      loading = null;
+      // A replacement may already have overwritten the saved file.
+      if (source === 'photo') photoUrl = '';
+      config.source = visibleSource === source ? 'none' : visibleSource;
+      commit();
+      showToast('背景图读取失败，请重新选择', 'err');
+    };
+    loading = { url, img, timer: setTimeout(fail, 8000) };
+    const ready = () => {
+      if (loading?.img !== img) return;
+      clearTimeout(loading.timer);
+      loading = null;
+      position(img, config[source]);
+      img.id = 'backgroundImage';
+      img.alt = '';
+      image.replaceWith(img);
+      image = img;
+      visibleSource = source;
+      paint(true);
+      invalidateSnapshot();
+    };
+    img.onerror = fail;
+    img.onload = () => {
+      if (typeof img.decode === 'function') img.decode().then(ready, fail);
+      else ready();
+    };
+    img.src = url;
   }
 
   function render() {
@@ -67,12 +125,7 @@ window.installReaderBackground = ({ state, bridge, savePreferences, showToast, i
     $('backgroundReplace').hidden = $('backgroundRemove').hidden = source !== 'photo';
     $('backgroundCrop').disabled = source === 'none';
     $('backgroundCrop').querySelector('span').textContent = source === 'photo' ? '裁剪' : '裁剪与位置';
-    if (source === 'none') image.removeAttribute('src');
-    else {
-      const url = sourceUrl(source);
-      if (image.getAttribute('src') !== url) image.src = url;
-      position(image, config[source]);
-    }
+    selectImage(source);
     preview();
   }
 
@@ -82,18 +135,12 @@ window.installReaderBackground = ({ state, bridge, savePreferences, showToast, i
     savePreferences();
   }
 
-  image.onload = invalidateSnapshot;
-  image.onerror = () => {
-    if (!image.hasAttribute('src')) return;
-    if (config.source === 'photo') photoUrl = '';
-    config.source = 'none';
-    render();
-    showToast('背景图读取失败，请重新选择', 'err');
-  };
-
   for (const key of ['alpha', 'blur']) {
     const input = $(key === 'alpha' ? 'backgroundAlpha' : 'backgroundBlur');
-    input.oninput = () => { config[key] = input.valueAsNumber; preview(); };
+    input.oninput = () => {
+      config[key] = input.valueAsNumber;
+      if (!previewFrame) previewFrame = requestAnimationFrame(() => { previewFrame = 0; preview(); });
+    };
     input.onchange = commit;
   }
 
@@ -101,7 +148,8 @@ window.installReaderBackground = ({ state, bridge, savePreferences, showToast, i
     if (choosing) return;
     if (!bridge?.chooseBackgroundPhoto) return showToast('无法打开相册', 'err');
     choosing = true;
-    bridge.chooseBackgroundPhoto();
+    try { bridge.chooseBackgroundPhoto(); }
+    catch (_) { choosing = false; showToast('无法打开相册', 'err'); }
   }
 
   for (const button of choices) {
@@ -196,5 +244,12 @@ window.installReaderBackground = ({ state, bridge, savePreferences, showToast, i
   };
   frame.onlostpointercapture = () => { drag = null; };
 
-  return { restore, reset: () => restore(false), cancelCrop: () => finishCrop(false) };
+  function paperKey() {
+    if (loading || !config?.alpha || visibleSource === 'none') return '';
+    const { theme, paper } = document.documentElement.dataset;
+    return JSON.stringify([theme, paper, image.getAttribute('src'), config[visibleSource],
+      config.alpha, config.blur, window.innerWidth, window.innerHeight, window.devicePixelRatio]);
+  }
+
+  return { restore, paperKey, busy: () => !!loading, reset: () => restore(false), cancelCrop: () => finishCrop(false) };
 };

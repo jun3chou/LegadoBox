@@ -1420,6 +1420,13 @@ html.no-motion .rb-app *::after, html.no-motion .rb-app { animation: none !impor
 html[data-theme="black"] .rb-app, .rb-app.is-hud-open { transition: none; }
 .rb-app.has-background .rb-bottom-hud::before, .rb-app.has-background .rb-top-bar::before { display: none; }
 
+/* Capture the actual composed paper without disturbing pagination or input. */
+.rb-app.is-capturing-paper > :not(.rb-page),
+.rb-app.is-capturing-paper .rb-page > :not(.rb-background) {
+  visibility: hidden !important;
+  transition: none !important;
+}
+
 /* Reader wallpaper stays outside the scrolling / paginated text. */
 .rb-background, #backgroundFrame {
   position: absolute; inset: 0; overflow: hidden; pointer-events: none;

@@ -29,6 +29,9 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
     private CurlRenderer renderer;
     private Callback callback;
     private Bitmap origin, target;
+    private Bitmap paperSnapshot;
+    private String paperKey;
+    private boolean waitingForPaper;
     private String originKey, targetKey, cachedKey;
     private boolean gpuFailed, frameReady, released, commit, interactive, targetReady;
     private int seq, dir, top, bottom, bg;
@@ -89,6 +92,36 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
         return page;
     }
 
+    // Capture only on a cache miss. The renderer retains the clean sheet on the GPU
+    // across turns, never the extra full-size Java bitmap.
+    boolean preparePaper(String key, WebView view) {
+        paperKey = key == null || key.isEmpty() ? null : view.getWidth() + "x" + view.getHeight() + ":" + key;
+        paperSnapshot = null;
+        waitingForPaper = paperKey != null && (!gpuFailed || texture.getParent() == null) && isHardwareAccelerated()
+                && (renderer == null || !renderer.hasPaper(paperKey));
+        return waitingForPaper;
+    }
+
+    void awaitPaperDraw(int id, WebView view, Runnable resumeTurn) {
+        if (id != seq || state != State.PREPARE || !waitingForPaper) return;
+        afterVisualUpdate(id, view, false, () -> {
+            if (state != State.PREPARE || !waitingForPaper) return;
+            if (origin.getWidth() != view.getWidth() || origin.getHeight() != view.getHeight()) {
+                finish(false);
+                return;
+            }
+            try {
+                paperSnapshot = snapshot(view, bg, null);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                // Prefer a usable page turn over an empty or stale layer.
+                useFallback();
+            }
+            waitingForPaper = false;
+            resumeTurn.run();
+            if (dir > 0 || hasAdjacent(view.getWidth(), view.getHeight())) requestFirstFrame();
+        });
+    }
+
     void beginCurl(int id, int direction, WebView view, float sx, float sy, float cx, float cy,
                    boolean dragging, String theme, boolean down, float lastX, float lastY,
                    float lastVelocity, float topRatio, float bottomRatio, String fromKey, String toKey) {
@@ -128,7 +161,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
         }
         invalidate();
         // Reuse the last adjacent page for reversals and retries, while WebView catches up.
-        if (dir > 0 || hasAdjacent(w, h)) {
+        if (!waitingForPaper && (dir > 0 || hasAdjacent(w, h))) {
             requestFirstFrame();
         }
         postDelayed(prepareTimeout, 1200);
@@ -147,12 +180,17 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
             if (state != State.RESTORE) holdOrigin();
         } else if (state != State.PREPARE || targetReady) return;
 
+        afterVisualUpdate(id, view, restoring, () -> {
+            if (restoring) hideNow(id);
+            else onTargetReady(id, view);
+        });
+    }
+
+    private void afterVisualUpdate(int id, WebView view, boolean restoring, Runnable action) {
         long request = ++visualRequest;
         afterPageDraw = null;
         Runnable ready = () -> {
-            if (request != visualRequest || id != seq) return;
-            if (restoring) hideNow(id);
-            else onTargetReady(id, view);
+            if (request == visualRequest && id == seq) action.run();
         };
         try {
             view.postVisualStateCallback(request, new WebView.VisualStateCallback() {
@@ -234,6 +272,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
             invalidate();
             postOnAnimation(() -> {
                 if (turn != seq || state != State.PREPARE || renderer != owner || gpuFailed) return;
+                paperSnapshot = null;
                 frameReady = true;
                 Log.d("LBReader", "Curl GLES first swap complete");
                 startWhenReady();
@@ -303,7 +342,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
         invalidate();
         if (!gpuFailed && renderer != null) {
             renderer.render(origin, target, top, bottom, progress,
-                    startY / origin.getHeight(), tilt, dir < 0, bg, dark, firstSwap);
+                    startY / origin.getHeight(), tilt, dir < 0, bg, dark, paperKey, paperSnapshot, firstSwap);
         }
     }
 
@@ -358,6 +397,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
     };
 
     private void stop() {
+        paperSnapshot = null;
         ++visualRequest;
         afterPageDraw = null;
         removeCallbacks(restoreTimeout);

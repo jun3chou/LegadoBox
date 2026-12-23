@@ -848,7 +848,8 @@ test('书签：松手立即开菜单，四个底栏面板内均可点按，红�
     assert.equal(await p.getAttribute('html','data-theme'),'gray');
     await tap('#openBackground');
     await tap('[data-background="sample"]');
-    assert.equal(await p.isVisible('#readerBackground'),true);
+    await p.waitForSelector('#readerBackground img');
+    assert.ok(await p.locator('#backgroundImage').evaluate(el => el.naturalWidth > 0));
     await tap('#backgroundDone');
     await tap('#dockTypographyBtn');
     await tap('#fontIncBtn');
@@ -1893,6 +1894,20 @@ test('选图、裁剪取消、替换及移除只影响本地背景，重开保�
   await p.waitForSelector('#readerBackground img');
   assert.equal(await p.locator('#backgroundImage').evaluate(el=>el.style.width),'300%');
   await open();
+  // A slow or corrupt replacement must leave the previous photo on screen.
+  await p.evaluate(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = function() {
+      HTMLImageElement.prototype.decode = decode;
+      return new Promise((_,reject) => { window.rejectImage = reject; });
+    };
+  });
+  await tap('[data-background="sample"]');
+  await p.waitForFunction(() => !!window.rejectImage);
+  assert.match(await p.getAttribute('#backgroundImage','src'), /^background\.jpg/);
+  await p.evaluate(() => rejectImage());
+  await p.waitForFunction(() => JSON.parse(sessionStorage.readerTestSettings).background.source === 'photo');
+  assert.match(await p.getAttribute('#backgroundImage','src'), /^background\.jpg/);
   await tap('#backgroundRemove');
   assert.equal((await settings()).source,'none');
   assert.equal(await p.isVisible('#readerBackground'),false);
@@ -1903,4 +1918,85 @@ test('选图、裁剪取消、替换及移除只影响本地背景，重开保�
   await tap('#cropApply');
   await tap('[data-background="none"]');
   assert.equal(await p.isVisible('#readerBackground'),false);
+});
+
+test('背景图片延迟、失败和快速切换均保留最后有效选择，加载期间仍能翻页', async t => {
+  const p = await curlReader(t);
+  await p.evaluate(() => {
+    window.decodes = [];
+    HTMLImageElement.prototype.decode = function() {
+      return new Promise((resolve,reject) => decodes.push({resolve,reject}));
+    };
+    BoxReader.saveSettings = raw => { window.savedBackground = JSON.parse(raw).background; };
+  });
+  const select = name => p.evaluate(name => document.querySelector('[data-background="'+name+'"]').click(), name);
+  await select('sample');
+  await p.waitForFunction(() => decodes.length === 1);
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  assert.match(await p.textContent('#statusProg'), /· 2\//);
+  assert.equal(await p.evaluate(() => turns.length), 0);
+  await select('none');
+  await select('sample');
+  await p.waitForFunction(() => decodes.length === 2);
+  await p.evaluate(() => { decodes[1].resolve(); decodes[0].reject(); });
+  await p.waitForSelector('#readerBackground img');
+  assert.equal(await p.evaluate(() => savedBackground.source),'sample');
+  await p.evaluate(() => {
+    for (let i=0; i<60; i++) document.querySelector('[data-background="'+(i%2?'sample':'none')+'"]').click();
+  });
+  await p.waitForFunction(() => decodes.length > 2);
+  await p.evaluate(() => decodes.at(-1).reject());
+  await p.waitForFunction(() => savedBackground.source === 'none');
+  assert.equal(await p.isVisible('#readerBackground'),false);
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => ready.length === 1);
+  await p.evaluate(() => __rbOnCurlFinish(turns[0].seq,true));
+  assert.match(await p.textContent('#statusProg'), /· 3\//);
+});
+
+test('自定义背景仿真只采集底图，取消和迟到回调恢复正文，反翻复用，模糊变化失效', async t => {
+  const p = await curlReader(t);
+  await p.evaluate(() => {
+    window.paperKeys = [];
+    window.captures = [];
+    let cached = '';
+    Object.assign(BoxReader, {
+      beginNativeCurl(seq,dir,sx,sy,cx,cy,drag,theme,top,bottom,from,to,key) {
+        paperKeys.push(key);
+        queueMicrotask(() => __rbOnCurlCurCaptured(seq, !!key && key !== cached));
+      },
+      onNativeCurlPaperReady(seq) {
+        const visibility = id => getComputedStyle(document.getElementById(id)).visibility;
+        captures.push(['runningHead','statusStrip','content','readerBackground'].map(visibility));
+        if (seq === 1) return;
+        cached = paperKeys.at(-1);
+        __rbOnCurlCurCaptured(seq,false);
+      }
+    });
+    document.querySelector('[data-background="sample"]').click();
+  });
+  await p.waitForSelector('#readerBackground img');
+  const start = await p.textContent('#statusProg');
+  await p.evaluate(() => onBoxReaderVolumeKey('next'));
+  await p.waitForFunction(() => captures.length === 1);
+  assert.deepEqual(await p.evaluate(() => captures[0]), ['hidden','hidden','hidden','visible']);
+  await p.evaluate(() => { onBoxReaderFlush(); __rbOnCurlCurCaptured(1,false); });
+  assert.equal(await p.isVisible('#content'),true);
+  assert.equal(await p.textContent('#statusProg'),start);
+  for (const [n,dir] of [[2,'next'],[3,'prev'],[4,'next']]) {
+    if (n === 4) await p.evaluate(() => {
+      const slider = document.getElementById('backgroundBlur');
+      slider.value = 8;
+      slider.dispatchEvent(new Event('input'));
+      slider.dispatchEvent(new Event('change'));
+    });
+    await p.evaluate(dir => onBoxReaderVolumeKey(dir), dir);
+    await p.waitForFunction(n => ready.includes(n),n);
+    assert.equal(await p.isVisible('#content'),true);
+    await p.evaluate(n => __rbOnCurlFinish(n,n !== 4),n);
+  }
+  const keys = await p.evaluate(() => paperKeys);
+  assert.ok(keys[1] && keys[1] === keys[2] && keys[2] !== keys[3]);
+  assert.equal(await p.evaluate(() => captures.length),3);
+  assert.equal(await p.textContent('#statusProg'),start);
 });

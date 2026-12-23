@@ -47,6 +47,23 @@ public class ReaderBackgroundTest {
         assertFalse(bg.available());
     }
 
+    @Test public void rapidEditsShareOneWriteAndSurviveImmediateReopen() throws Exception {
+        File folder = dir.newFolder();
+        LocalLibraryStore store = new LocalLibraryStore(folder);
+        java.util.List<Runnable> jobs = new java.util.ArrayList<>();
+        for (int i = 1; i <= 60; ++i) {
+            JSONObject raw = ReaderModels.ReaderSettings.defaults().toJson()
+                    .put("background", new JSONObject().put("source", "photo").put("alpha", i));
+            store.saveSettings(ReaderModels.ReaderSettings.fromJson(raw), jobs::add);
+        }
+        assertFalse(new File(folder, "reader_settings.json").exists());
+        assertEquals(60, store.getSettings().toJson().getJSONObject("background").getInt("alpha"));
+        assertEquals(1, jobs.size());
+        jobs.get(0).run();
+        assertEquals(60, new LocalLibraryStore(folder).getSettings().toJson()
+                .getJSONObject("background").getInt("alpha"));
+    }
+
     @Test public void legacyDecoderBoundsBothOrientations() throws IOException {
         assertEquals(1, ReaderBackground.sampleSize(1800, 1200));
         assertEquals(4, ReaderBackground.sampleSize(3024, 4032));

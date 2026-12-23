@@ -46,6 +46,8 @@ final class CurlRenderer {
         varying vec2 surface;
         uniform sampler2D page;
         uniform sampler2D stationary;
+        uniform sampler2D wallpaper;
+        uniform bool textured;
         uniform vec4 fold;    // normal.xy, axis, radius
         uniform vec4 bounds;  // header end, footer start, aspect, reverse
         uniform vec4 paper;   // RGB and dark mode
@@ -56,7 +58,10 @@ final class CurlRenderer {
             // are sampled in screen space, never duplicated in the folded page texture.
             bool margin = screen.y < bounds.x || screen.y >= bounds.y;
             bool sourceMargin = tex.y < bounds.x || tex.y >= bounds.y;
-            vec3 ink = sourceMargin || margin ? paper.rgb : texture2D(page,tex).rgb;
+            // The mesh already reverses the UVs on the back. Sample the same
+            // clean paper there and across both margins, without moving the HUD.
+            vec3 sheet = textured ? texture2D(wallpaper,tex).rgb : paper.rgb;
+            vec3 ink = sourceMargin || margin ? sheet : texture2D(page,tex).rgb;
             float r = fold.w;
             float light = 1.0-0.58*paper.a;
             float lift = smoothstep(0.0,0.045,r);
@@ -83,7 +88,7 @@ final class CurlRenderer {
                 float z = surface.y;
                 float facing = cos(a);
                 float back = smoothstep(-0.06,0.0,-facing);
-                vec3 verso = mix(paper.rgb,ink,0.15);
+                vec3 verso = mix(sheet,ink,0.15);
                 ink = mix(ink,verso,back);
                 float ridge = sin(a);
                 float sheen = exp(-pow(abs(a-1.94)*4.8,2.0));
@@ -96,8 +101,9 @@ final class CurlRenderer {
             }
             if (margin) {
                 vec3 fixedInk = texture2D(stationary,screen).rgb;
-                vec3 lighting = ink - paper.rgb;
-                float contrast = length(fixedInk - paper.rgb);
+                vec3 base = textured ? texture2D(wallpaper,screen).rgb : paper.rgb;
+                vec3 lighting = ink - base;
+                float contrast = length(fixedInk - base);
                 ink = fixedInk + lighting * (1.0-smoothstep(0.18,0.62,contrast));
             }
             gl_FragColor = vec4(ink,1.0);
@@ -110,13 +116,14 @@ final class CurlRenderer {
     private final FloatBuffer strip = buffer(CurlMesh.VERTICES * CurlMesh.STRIDE);
     private final FloatBuffer quad = buffer(24);
     private final CurlMesh mesh = new CurlMesh();
-    private final int[] textures = new int[2];
+    private final int[] textures = new int[3];
     private final Bitmap[] uploaded = new Bitmap[2];
     private final int[] versions = new int[2];
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext context = EGL14.EGL_NO_CONTEXT;
     private EGLSurface surface = EGL14.EGL_NO_SURFACE;
-    private int program, fold, bounds, paper, under;
+    private int program, fold, bounds, paper, under, textured;
+    private volatile String cachedPaper;
     private volatile boolean failed;
     private volatile long generation;
     private boolean closed;
@@ -184,12 +191,14 @@ final class CurlRenderer {
         glDisable(GL_BLEND);
         glUniform1i(glGetUniformLocation(program, "page"), 0);
         glUniform1i(glGetUniformLocation(program, "stationary"), 1);
+        glUniform1i(glGetUniformLocation(program, "wallpaper"), 2);
+        textured = glGetUniformLocation(program, "textured");
         fold = glGetUniformLocation(program, "fold");
         paper = glGetUniformLocation(program, "paper");
         bounds = glGetUniformLocation(program, "bounds");
         under = glGetUniformLocation(program, "under");
         for (int i = 0; i < 3; i++) glEnableVertexAttribArray(i);
-        glGenTextures(2, textures, 0);
+        glGenTextures(textures.length, textures, 0);
         for (int tex : textures) {
             glBindTexture(GL_TEXTURE_2D, tex);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -197,8 +206,29 @@ final class CurlRenderer {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         }
+        // Keep sampler 2 complete even when the first turn uses a solid theme.
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
         quad.put(new float[]{0,0,0,0,0,0, 1,0,1,0,0,0, 0,1,0,1,0,0, 1,1,1,1,0,0}).flip();
         Log.d("LBReader", "Curl GLES ready");
+    }
+
+    boolean hasPaper(String key) {
+        return key.equals(cachedPaper);
+    }
+
+    private void bindPaper(String key, Bitmap snapshot) {
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, textures[2]);
+        if (key == null && cachedPaper != null) {
+            cachedPaper = null;
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+        } else if (key != null && !hasPaper(key) && snapshot != null) {
+            cachedPaper = null;
+            GLUtils.texImage2D(GL_TEXTURE_2D, 0, snapshot, 0);
+            require(glGetError() == GL_NO_ERROR, "Wallpaper upload");
+            cachedPaper = key;
+        }
+        glUniform1i(textured, key != null && hasPaper(key) ? 1 : 0);
     }
 
     private void bind(int slot, Bitmap bitmap) {
@@ -226,7 +256,8 @@ final class CurlRenderer {
     }
 
     void render(Bitmap current, Bitmap target, int top, int bottom, float p, float y, float dy,
-                boolean reverse, int color, boolean dark, Runnable firstSwap) {
+                boolean reverse, int color, boolean dark, String paperKey, Bitmap paperSnapshot,
+                Runnable firstSwap) {
         if (failed || closed) return;
         long request = ++generation;
         work.post(() -> {
@@ -242,6 +273,7 @@ final class CurlRenderer {
                         (color & 255) / 255f, dark ? 1 : 0);
                 // The two CPU buffers exchange roles on commit. Keep each texture with its bitmap.
                 int active = uploaded[1] == current || (target != null && uploaded[0] == target) ? 1 : 0;
+                bindPaper(paperKey, paperSnapshot);
                 glActiveTexture(GL_TEXTURE1);
                 bind(active, current);
                 glActiveTexture(GL_TEXTURE0);
