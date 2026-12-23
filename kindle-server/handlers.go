@@ -1270,7 +1270,7 @@ func (a *App) handleShelfFinished(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, status, map[string]any{
 				"ok":    false,
 				"code":  code,
-				"error": err.Error(),
+				"error": publicShelfMessage(err.Error()),
 			})
 			return
 		}
@@ -4136,9 +4136,30 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+// Keep the internal error category for errors.Is and logs, but send only
+// the actionable detail to clients. Only strip a leading category followed by its separator.
+func publicShelfMessage(msg string) string {
+	for _, kind := range []struct {
+		err      error
+		fallback string
+	}{
+		{ErrShelfBadInput, "请检查输入内容"},
+		{ErrShelfConflict, "书架数据已变化，请刷新后重试"},
+		{ErrShelfNotFound, "未找到对应的书架书籍"},
+	} {
+		if msg == kind.err.Error() {
+			return kind.fallback
+		}
+		if detail, ok := strings.CutPrefix(msg, kind.err.Error()+": "); ok {
+			return detail
+		}
+	}
+	return msg
+}
+
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]any{
 		"ok":    false,
-		"error": msg,
+		"error": publicShelfMessage(msg),
 	})
 }

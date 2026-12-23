@@ -309,3 +309,26 @@ func TestNativeMarkLimits(t *testing.T) {
 		t.Fatal("split emoji")
 	}
 }
+
+func TestShelfErrorMessages(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{fmt.Errorf("%w: 书籍名称过长", ErrShelfBadInput).Error(), "书籍名称过长"},
+		{ErrShelfBadInput.Error(), "请检查输入内容"},
+		{ErrShelfConflict.Error(), "书架数据已变化，请刷新后重试"},
+		{ErrShelfNotFound.Error(), "未找到对应的书架书籍"},
+		{"shelf conflict: 请先退出阅读", "请先退出阅读"},
+		{"shelf not found: 书籍不存在", "书籍不存在"},
+		{"导入失败: shelf bad input", "导入失败: shelf bad input"},
+		{"WebDAV: HTTP 403", "WebDAV: HTTP 403"},
+	} {
+		w := httptest.NewRecorder()
+		writeJSONError(w, 400, tc.raw)
+		var data struct {
+			Error string
+			OK    bool
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || w.Code != 400 || data.OK || data.Error != tc.want {
+			t.Errorf("input %q: %d %s", tc.raw, w.Code, w.Body.String())
+		}
+	}
+}

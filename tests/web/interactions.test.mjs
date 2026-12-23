@@ -2002,6 +2002,115 @@ test('阅读时长按自然周、自然月与自然年渲染并默认高亮今�
   assert.equal(yearInfo.aprZero, true);
 });
 
+test('书架详情按需检查位置，区分来源并保护缺失或过期的原文', async t => {
+  const {page, tab, state} = await openBox(t, {legacy:true});
+  await page.setViewportSize({width:320, height:568});
+  state.status.legadoVersion = '0.7.2';
+  await page.reload();
+  await page.waitForFunction(() => S.status?.legadoVersion === '0.7.2');
+  const id = 'a'.repeat(32), binding = 'b'.repeat(32), token = 'c'.repeat(64);
+  const book = {id, binding, name:'江南游记', author:'林青', source:'local-book', isLocal:true};
+  await page.route('**/api/shelf', r => r.fulfill({json:{ok:true, items:[book], groups:[]}}));
+  let result = {choices:[
+    {id:'d'.repeat(64), local:true, chapter:'第十二章', preview:'<原文>'},
+    {id:token, chapter:'第十三章', preview:'雨后'.repeat(90)},
+    {id:'e'.repeat(64), chapter:'第十四章', missing:true}
+  ]};
+  const calls = [];
+  await page.route('**/api/reader/positions', r => {
+    const req = r.request().postDataJSON();
+    calls.push(req);
+    return req.action === 'choose' ? r.fulfill({status:409, json:{ok:false, error:'请重新检查'}})
+      : r.fulfill({json:{ok:true, result}});
+  });
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && !finishTabMotion);
+  await page.locator('#view1 .shelf-item[data-book-id="' + id + '"]').first().tap();
+  const check = page.locator('button[aria-controls="positionResult"]');
+  const choices = page.locator('#positionResult button');
+  await check.waitFor();
+  assert.equal(calls.length, 0);
+  await check.tap();
+  await choices.first().waitFor();
+  assert.equal(await choices.count(), 3);
+  assert.match(await choices.first().innerText(), /<原文>/);
+  assert.equal(await choices.last().isDisabled(), true);
+  assert.ok(await page.locator('#shelfDetailBody').evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+  await choices.nth(1).tap();
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.match(await page.locator('#confirmDesc').innerText(), /同步位置.*第十三章/);
+  assert.equal(calls.length, 1);
+  await page.locator('#confirmOkBtn').tap();
+  await page.locator('#positionResult').waitFor({state:'hidden'});
+  assert.deepEqual(calls[1], {id, binding, action:'choose', token});
+  result = {resume:{text:'上次同步 · 第十三章\n雨后\n\n附近划线\n「小船」\n\n同步前的本机位置 · 第十二章', token}};
+  await check.tap();
+  await page.getByText('附近划线', {exact:true}).waitFor();
+  await check.tap();
+  assert.equal(calls.length, 3);
+  assert.equal(await choices.count(), 0);
+  await check.tap();
+  await choices.first().tap();
+  await page.locator('#confirmModal.is-open #confirmOkBtn').tap();
+  await page.locator('#positionResult').waitFor({state:'hidden'});
+  assert.deepEqual(calls.at(-1), {id, binding, action:'restore', token});
+});
+
+test('0.7.0 UI 存储维护按组清理，手动检查标注并拦截过期修复', async t => {
+  const {page, tab, state, refresh} = await openBox(t);
+  const calls = [];
+  const st = {ok:true, supported:true, backupReady:true, backupClearable:true, backupSource:'previous',
+    backupGroups:{snapshots:2048, copies:1024, temporary:512}};
+  await page.route('**/api/legado/storage', r => {
+    if (r.request().method() === 'GET') return r.fulfill({json:st});
+    calls.push(r.request().postDataJSON());
+    delete st.backupGroups.copies;
+    return r.fulfill({json:{ok:true, storage:st}});
+  });
+  await page.route('**/api/reader/repair', r => {
+    const req = r.request().postDataJSON();
+    calls.push(req);
+    return req.id ? r.fulfill({status:409, json:{ok:false, error:'标注已变化'}}) :
+      r.fulfill({json:{ok:true,rows:[{id:'one', name:'书名'.repeat(60), revision:'old', count:2}]}});
+  });
+  state.status.legadoVersion = '0.7.1';
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').filter({hasText:'设置'}).tap();
+  await refresh('刷新成功', '/api/settings/security');
+  await page.setViewportSize({width:320,height:568});
+  await page.locator('#legadoStorageRow').tap();
+  await page.locator('#stRestoreBtn:enabled').waitFor();
+  await page.locator('#stCleanupBtn').tap();
+  assert.equal(await page.locator('#stBackupRows button').count(), 3);
+  assert.equal(calls.length, 0);
+  st.legadoRunning = true;
+  await page.evaluate(() => loadLegadoStorage());
+  assert.equal(await page.locator('#clear-copies').isDisabled(), true);
+  assert.equal(await page.locator('#stClearCacheBtn').isDisabled(), true);
+  st.legadoRunning = false;
+  await page.evaluate(() => loadLegadoStorage());
+  await page.locator('#clear-copies').tap();
+  await page.locator('#confirmModal.is-open #confirmOkBtn').tap();
+  await page.locator('#clear-copies').waitFor({state:'detached'});
+  assert.deepEqual(calls, [{action:'clear_backup', group:'copies'}]);
+  assert.equal(await page.locator('#stBackupRows button').count(), 2);
+  await page.locator('#stBackBtn').tap();
+  await page.locator('#stMarksBtn').tap();
+  const fix = page.locator('#nativeMarkIssues button');
+  await fix.waitFor();
+  assert.ok(await page.locator('#nativeMarkIssues').evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+  await fix.tap();
+  assert.equal(calls.length, 2);
+  await page.locator('#confirmModal.is-open #confirmOkBtn').tap();
+  await page.getByText('标注已变化', {exact:true}).waitFor();
+  assert.deepEqual(calls.at(-1), {id:'one', revision:'old'});
+  assert.equal(await fix.count(), 0);
+  await page.locator('#stBackBtn').tap();
+  await page.locator('#stRestoreBtn').tap();
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.match(await page.locator('#confirmDesc').innerText(), /上一份备份/);
+});
+
 test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async t => {
   const { page, tab, state, refresh } = await openBox(t);
 
@@ -2105,16 +2214,18 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     const card = document.querySelector('#legadoStorageModal .modal-card');
     return {
       hasTime: (document.getElementById('legadoStorageStats')?.textContent || '').includes('备份于'),
-      hasClearBtn: !!document.getElementById('stClearBackupBtn'),
+      hasCleanup: !!document.getElementById('stCleanupBtn'),
       hasProgWrap: !!document.getElementById('legadoStorageProgWrap'),
       overflow: card.scrollWidth > card.clientWidth + 2 || card.getBoundingClientRect().height > window.innerHeight,
     };
   });
   assert.equal(storageMetrics.hasTime, true);
-  assert.equal(storageMetrics.hasClearBtn, true);
+  assert.equal(storageMetrics.hasCleanup, true);
   assert.equal(storageMetrics.hasProgWrap, true);
   assert.equal(storageMetrics.overflow, false);
   assert.equal(await page.locator('#legadoStorageSummary').textContent(), '20.0 MB · 已备份');
+  assert.equal(await page.locator('#stCleanup').isVisible(), false);
+  await page.locator('#stCleanupBtn').tap();
   await page.locator('#stClearBackupBtn').tap();
   await page.locator('#confirmModal.is-open #confirmOkBtn').tap();
   await page.waitForFunction(() => document.getElementById('legadoStorageSummary')?.textContent === '12.0 MB · 未备份');

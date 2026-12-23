@@ -2274,7 +2274,10 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   <div class="modal-card settings-modal-card" style="max-width:460px;width:min(460px,94vw)">
     <div class="fm-preview-head" style="margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
-        <h3 class="modal-title fm-preview-title">存储与备份</h3>
+        <button type="button" class="mini-btn" id="stBackBtn" aria-label="返回存储与备份" style="display:none" onclick="showStoragePane('overview')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
+        </button>
+        <h3 class="modal-title fm-preview-title" id="stTitle">存储与备份</h3>
         <span class="chip sm" id="legadoStorageChip">-</span>
       </div>
       <button type="button" class="mini-btn" title="关闭" onclick="closeModal('legadoStorageModal')">
@@ -2293,27 +2296,48 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <div class="bar" id="legadoStorageProgTrack" style="margin-top:0"><i id="legadoStorageProgBar"></i></div>
     </div>
     <div class="settings-modal-body stack" style="gap:10px">
-      <div class="storage-grid" id="legadoStorageStats"></div>
-      <div class="sync-box">
-        <div class="dict-sec-head" style="margin-bottom:6px">
-          <span class="dav-sub-title">数据维护</span>
-        </div>
+      <div class="stack" id="stOverview" style="gap:12px">
+        <div class="storage-grid" id="legadoStorageStats"></div>
         <div class="storage-actions">
-          <button type="button" class="btn btn-soft btn-xs" id="stClearCacheBtn" onclick="runLegadoStorageAction('clear_cache')">清理缓存</button>
-          <button type="button" class="btn btn-soft btn-xs" id="stClearMetaBtn" onclick="runLegadoStorageAction('clear_metadata')">清理元信息</button>
-          <button type="button" class="btn btn-xs" id="stBackupBtn" onclick="runLegadoStorageAction('backup')">立即备份</button>
-          <button type="button" class="btn btn-soft btn-xs" id="stRestoreBtn" onclick="runLegadoStorageAction('restore')">恢复备份</button>
-          <button type="button" class="btn btn-soft btn-xs btn-span-2" id="stClearBackupBtn" onclick="runLegadoStorageAction('clear_backup','snapshots')">清理备份</button>
-          <button type="button" style="display:none" class="btn btn-soft btn-xs btn-span-2" id="clear-copies" onclick="runLegadoStorageAction('clear_backup','copies')">清理恢复前副本</button>
-          <button type="button" style="display:none" class="btn btn-soft btn-xs btn-span-2" id="clear-temporary" onclick="runLegadoStorageAction('clear_backup','temporary')">清理临时快照</button>
-          <button type="button" class="btn btn-soft btn-xs btn-span-2" onclick="checkNativeMarks(this)">检查旧标注</button><div id="nativeMarkIssues" class="btn-span-2"></div>
+          <button type="button" class="btn btn-sm" id="stBackupBtn" disabled onclick="runLegadoStorageAction('backup')">立即备份</button>
+          <button type="button" class="btn btn-soft btn-sm" id="stRestoreBtn" disabled onclick="runLegadoStorageAction('restore')">恢复备份</button>
+        </div>
+        <div class="storage-stat settings-group" style="padding:0">
+          <button type="button" class="settings-row is-clickable" id="stCleanupBtn" onclick="showStoragePane('cleanup')">
+            <span class="settings-row-l">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+              <span class="settings-label">清理缓存与备份</span>
+            </span>
+            <svg class="ic ic-sm settings-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+          <button type="button" class="settings-row is-clickable" id="stMarksBtn" onclick="showStoragePane('marks')">
+            <span class="settings-row-l">
+              <svg class="ic" viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4zM9 9l2 2 4-4"/></svg>
+              <span class="settings-label">检查旧标注</span>
+            </span>
+            <svg class="ic ic-sm settings-chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+          </button>
+        </div>
+        <div class="sync-box" id="legadoExportsSection" style="display:none">
+          <div class="dict-sec-head" style="margin-bottom:6px">
+            <span class="dav-sub-title">导出的阅读笔记</span>
+          </div>
+          <div class="dict-packs-list" id="legadoExportsList"></div>
         </div>
       </div>
-      <div class="sync-box" id="legadoExportsSection" style="display:none">
-        <div class="dict-sec-head" style="margin-bottom:6px">
-          <span class="dav-sub-title">导出的阅读笔记</span>
+      <div class="stack" id="stCleanup" style="display:none">
+        <div class="dict-packs-list">
+          <div class="settings-sec-title">阅读缓存</div>
+          <div class="dict-packs-list" id="stCacheRows"></div>
         </div>
-        <div class="dict-packs-list" id="legadoExportsList"></div>
+        <div class="dict-packs-list" id="stBackupSection">
+          <div class="settings-sec-title">备份文件</div>
+          <div class="dict-packs-list" id="stBackupRows"></div>
+        </div>
+      </div>
+      <div class="stack" id="stMarks" style="display:none">
+        <div class="dict-packs-list" id="nativeMarkIssues" aria-live="polite"></div>
+        <button type="button" class="btn btn-soft btn-sm" id="stRecheckBtn" onclick="checkNativeMarks()">重新检查</button>
       </div>
     </div>
   </div>
