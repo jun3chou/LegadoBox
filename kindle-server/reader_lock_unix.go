@@ -11,7 +11,7 @@ import (
 func lockNativeFiles(root string, maintenanceOnly bool) (func(), error) {
 	base := filepath.Join(root, "kindle-legado")
 	state := filepath.Join(base, "data", "source-state")
-	if err := os.MkdirAll(state, 0755); err != nil {
+	if err := os.MkdirAll(base, 0755); err != nil {
 		return nil, err
 	}
 	var held []*os.File
@@ -28,6 +28,18 @@ func lockNativeFiles(root string, maintenanceOnly bool) (func(), error) {
 		}
 	}
 	for i, path := range paths {
+		// A restore temporarily moves the entire data tree. Touch source-state
+		// only after the outer maintenance lease has been acquired.
+		if i == 1 {
+			if _, err := os.Lstat(filepath.Join(base, "backups", ".restore-pending")); !os.IsNotExist(err) {
+				release()
+				return nil, syscall.EBUSY
+			}
+			if err := os.MkdirAll(state, 0755); err != nil {
+				release()
+				return nil, err
+			}
+		}
 		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
 			release()

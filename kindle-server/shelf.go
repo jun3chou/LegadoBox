@@ -1219,6 +1219,9 @@ func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error
 		if readErr != nil {
 			return updated, readErr
 		}
+		if !positionBelongsTo(obj, entry.Source, entry.TocURL) {
+			return updated, fmt.Errorf("%w: 进度与书架绑定不符", ErrShelfConflict)
+		}
 		if !finished && obj != nil && isSyntheticManualProgress(obj, entry) {
 			if err := os.Remove(progPath); err != nil && !os.IsNotExist(err) {
 				return updated, fmt.Errorf("移除临时进度文件失败: %w", err)

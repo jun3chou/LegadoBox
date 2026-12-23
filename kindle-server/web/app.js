@@ -10513,7 +10513,7 @@ function addPositionPreview(body, book) {
       if (action !== 'preview') {
         result.textContent = '已更新阅读位置';
         refreshStatus();
-        if (typeof loadShelf === 'function') loadShelf();
+        await loadBooks();
         return;
       }
       const info = data.result;

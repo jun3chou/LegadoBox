@@ -251,8 +251,8 @@ func readReaderAnnotationsChecked(root, safeID string) ([]ReaderAnnotationItem, 
 		return []ReaderAnnotationItem{}, nil
 	}
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
-	if len(trimmed) == 0 {
-		return nil, errors.New("空笔记文件")
+	if len(trimmed) == 0 || len(trimmed) > nativeMarkLimit || !utf8.Valid(trimmed) {
+		return nil, errors.New("笔记为空、超出限制或编码错误")
 	}
 	var rawList []map[string]any
 	if trimmed[0] == '[' {
@@ -443,6 +443,10 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	safeID := sanitizeUploadFilename(book.ID)
+	if _, err := readPositionObject(filepath.Join(a.root, "kindle-legado", "data", "progress", safeID+".json")); err != nil {
+		writeJSONError(w, 422, err.Error())
+		return
+	}
 	a.refreshPhoneReadingDeviceName(r.Header.Get("X-LegadoBox-Client-Key"), resolveReaderClientName("", r.Header.Get("X-LegadoBox-Client-Name")))
 	annotations, err := readReaderAnnotationsChecked(a.root, safeID)
 	if err != nil {
@@ -598,6 +602,10 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unlock()
+	if _, err := readPositionObject(filepath.Join(a.root, "kindle-legado", "data", "progress", safeID+".json")); err != nil {
+		writeJSONError(w, 422, err.Error())
+		return
+	}
 	current, err := readReaderAnnotationsChecked(a.root, safeID)
 	if err != nil {
 		writeJSONError(w, 500, "标注文件异常，已保留原件")
@@ -616,6 +624,10 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.ApplyProgress && req.Progress != nil {
+		if req.Progress.ChapterIndex < 0 || len(chapters) > 0 && req.Progress.ChapterIndex >= len(chapters) || req.Progress.Offset < 0 || req.Progress.Offset > readerMaxProgressOff || req.Progress.Finished && len(chapters) == 0 {
+			writeJSONError(w, 422, "章节或进度超出原书范围，请重新取书")
+			return
+		}
 		if err := applyReaderProgressSync(a.root, book, safeID, bDir, filePath, format, chapters, *req.Progress); err != nil {
 			writeJSONError(w, 422, err.Error())
 			return
@@ -1137,10 +1149,12 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 	if err != nil {
 		return err
 	}
+	if !positionBelongsTo(obj, book.Source, book.BookURL) {
+		return errors.New("进度与当前书籍绑定不符，已保留原件")
+	}
 	if obj == nil {
 		obj = map[string]any{}
 	}
-
 	obj["version"] = 1
 	if s, ok := obj["source"].(string); !ok || strings.TrimSpace(s) == "" {
 		obj["source"] = book.Source
@@ -1187,7 +1201,7 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 		obj["document"] = nativeDocument(body)
 	} else {
 		off, ctx = reconcileReaderChapterProgress(filePath, format, chapters, idx, prog.Offset, prog.Context)
-		if off > 0 && isLowerHexLen(safeID, 32) {
+		if (off > 0 || prog.Offset > 0) && isLowerHexLen(safeID, 32) {
 			var parts []string
 			if format == "epub" && idx < len(chapters) {
 				parts, _ = extractEpubChapterParagraphs(filePath, chapters[idx].Path)
@@ -1195,7 +1209,7 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 				parts, _ = extractTxtChapterParagraphs(filePath, chapters, idx)
 			}
 			text := strings.Join(parts, "\n")
-			if len(ctx) < 24 || strings.Index(text, ctx) < 0 || strings.Index(text, ctx) != strings.LastIndex(text, ctx) {
+			if len(ctx) < 24 || len(ctx) > 96 || strings.Index(text, ctx) < 0 || strings.Index(text, ctx) != strings.LastIndex(text, ctx) {
 				return errors.New("阅读位置过短或重复，已保留原进度，请换一处再同步")
 			}
 		}
@@ -1244,6 +1258,9 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 						if ts < 1_000_000_000_000 {
 							ts = ts * 1000
 						}
+						if prior, ok := jsonInt64Val(e["lastOpened"]); ok && prior >= ts {
+							break
+						}
 						e["lastOpened"] = ts
 						modified = true
 						break
@@ -1285,7 +1302,37 @@ func (a *App) mirrorAndroidBookProgressWebDav(book ShelfBook, chapters []ReaderC
 	if !ReadLegadoWebDavStatus(a.root, a.port).MatchesBox {
 		return
 	}
-	ap := ReadLegadoWebDavFullConfig(a.root, a.port).AndroidProgress
+	cfg := ReadLegadoWebDavFullConfig(a.root, a.port)
+	if cfg.Warning != "" {
+		return
+	}
+	ap := cfg.AndroidProgress
+	if isLowerHexLen(book.ID, 32) && isLegadoAtLeast(a.root, 0, 7, 1) {
+		// Only the original worker can resolve Android pairings, publisher
+		// formatting, replacement rules and a remote compare-and-swap together.
+		// Never override its conflict or disabled responses with a local write.
+		if ap.AutoSync {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if !a.opMu.TryLock() {
+				return
+			}
+			defer a.opMu.Unlock()
+			_, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{"op": "android_progress", "config": legadoWebDavConfigPath(a.root), "progress": filepath.Join(a.root, "kindle-legado", "data", "progress"), "id": book.ID, "binding": book.ID, "push": true, "auto_sync": true}, 15*time.Second)
+			if err != nil {
+				log.Printf("[reader-sync] native Android progress unavailable")
+			}
+			return
+		}
+		// An explicit opt-out takes precedence over the legacy bridge.
+		if ap.ExplicitAutoSync {
+			return
+		}
+		pairs, err := filepath.Glob(filepath.Join(a.root, "kindle-legado", "data", "source-state", "android-progress-pairs-*.json"))
+		if err != nil || len(pairs) > 0 {
+			return
+		}
+	}
 	apDir := strings.TrimSpace(ap.Directory)
 	if apDir == "" {
 		apDir = "legado"
@@ -1714,7 +1761,7 @@ func prepareReaderAnnotations(root, safeID, bookURL string, incoming []ReaderAnn
 		if !inc.Deleted && (end < start || start < 0 || end > readerMaxProgressOff) {
 			return errors.New("标注范围无效")
 		}
-		if !inc.Deleted && kind == "bookmark" && (end != start || quote == "" && (inc.Document == "" || inc.Document == "0000000000000000")) {
+		if !inc.Deleted && (kind == "bookmark" && end != start || end == start && quote == "" && (inc.Document == "" || inc.Document == "0000000000000000")) {
 			return errors.New("书签未能定位，已保留原件")
 		}
 		id := strings.TrimSpace(inc.ID)

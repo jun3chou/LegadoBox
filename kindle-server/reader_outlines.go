@@ -112,6 +112,9 @@ func (a *App) handleReaderOutlines(w http.ResponseWriter, r *http.Request) {
 		if len(chapters) == 0 {
 			continue
 		}
+		if _, err := readPositionObject(filepath.Join(a.root, "kindle-legado", "data", "progress", book.ID+".json")); err != nil {
+			continue
+		}
 		annotations, err := readReaderAnnotationsChecked(a.root, book.ID)
 		if err != nil {
 			continue

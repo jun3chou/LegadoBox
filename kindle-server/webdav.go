@@ -1051,6 +1051,8 @@ func DisableLegadoWebDavConfig(root string, restore *SavedWebDavSnapshot) error 
 }
 
 type AndroidProgressConfig struct {
+	AutoSync          bool    `json:"-"`
+	ExplicitAutoSync  bool    `json:"-"`
 	ReplacementRules  bool    `json:"replacementRules,omitempty"`
 	Directory         string  `json:"directory"`
 	ParagraphIndent   string  `json:"paragraphIndent"`
@@ -1128,6 +1130,7 @@ func ReadLegadoWebDavFullConfig(root string, port int) LegadoWebDavFullConfig {
 		if dir, ok := ap["directory"].(string); ok && strings.TrimSpace(dir) != "" {
 			out.AndroidProgress.Directory = strings.TrimSpace(dir)
 		}
+		out.AndroidProgress.AutoSync, out.AndroidProgress.ExplicitAutoSync = ap["autoSync"].(bool)
 		out.AndroidProgress.ReplacementRules, _ = ap["replacementRules"].(bool)
 		if ind, ok := ap["paragraphIndent"].(string); ok {
 			out.AndroidProgress.ParagraphIndent = ind

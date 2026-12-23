@@ -74,6 +74,10 @@ func (a *App) handleNativePositions(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, 422, "当前版本不支持位置检查")
 		return
 	}
+	if nativeOperationPending(a.root) {
+		writeJSONError(w, 409, "升级或恢复尚未完成")
+		return
+	}
 	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return

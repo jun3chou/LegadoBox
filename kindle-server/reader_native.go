@@ -40,10 +40,15 @@ func nativeSuffix(s string, n int) string {
 
 // Decode exactly one object. Only absence permits creating a fresh position.
 func readPositionObject(path string) (map[string]any, error) {
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 65537))
 	if err != nil {
 		return nil, err
 	}
@@ -53,10 +58,28 @@ func readPositionObject(path string) (map[string]any, error) {
 	if len(data) > 65536 || !utf8.Valid(data) || d.Decode(&obj) != nil || obj == nil || d.Decode(new(any)) != io.EOF {
 		return nil, errors.New("进度文件异常，已保留原件")
 	}
+	for _, key := range []string{"source", "toc", "chapter", "context", "document", "finishedChapter"} {
+		if _, exists := obj[key]; exists && !nativeText(obj, key, 4095) {
+			return nil, errors.New("进度字段异常，已保留原件")
+		}
+	}
+	if raw, exists := obj["offset"]; exists {
+		if n, ok := jsonInt64Val(raw); !ok || n < 0 || n > readerMaxProgressOff {
+			return nil, errors.New("进度偏移无效，已保留原件")
+		}
+	}
 	if v, exists := obj["version"]; exists && v != json.Number("1") {
 		return nil, errors.New("无法识别的进度版本，已保留原件")
 	}
 	return obj, nil
+}
+func positionBelongsTo(m map[string]any, source, toc string) bool {
+	for key, expect := range map[string]string{"source": source, "toc": toc} {
+		if value, _ := m[key].(string); expect != "" && value != "" && expect != value {
+			return false
+		}
+	}
+	return true
 }
 func nativeText(m map[string]any, k string, limit int) bool {
 	s, ok := m[k].(string)
@@ -106,6 +129,30 @@ func validateNativeMark(m map[string]any, url string) error {
 }
 
 func encodeNativeMarks(doc map[string]any, items []map[string]any, url string) ([]byte, error) {
+	if v, ok := doc["webdavObserved"]; ok && v != nil {
+		seen, ok := v.(map[string]any)
+		account, _ := seen["account"].(string)
+		ids, has := seen["ids"].([]any)
+		if !ok || !isLowerHexLen(account, 64) || !has {
+			return nil, errors.New("标注同步来源无效，已保留原件")
+		}
+		for _, id := range ids {
+			if str, _ := id.(string); !isLowerHexLen(str, 64) {
+				return nil, errors.New("标注同步记录无效，已保留原件")
+			}
+		}
+	}
+	if v, ok := doc["androidImports"]; ok {
+		ids, has := v.([]any)
+		if !has {
+			return nil, errors.New("导入记录无效，已保留原件")
+		}
+		for _, id := range ids {
+			if _, ok := id.(string); !ok {
+				return nil, errors.New("导入记录异常，已保留原件")
+			}
+		}
+	}
 	if len(items) > 2048 {
 		return nil, errors.New("单本书的标注不能超过 2048 条")
 	}

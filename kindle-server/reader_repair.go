@@ -102,6 +102,15 @@ func (a *App) handleNativeRepair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.ID != "" {
+		if !a.opMu.TryLock() {
+			writeJSONError(w, 409, "正在维护，请稍后重试")
+			return
+		}
+		defer a.opMu.Unlock()
+		if nativeOperationPending(a.root) {
+			writeJSONError(w, 409, "升级或恢复尚未完成")
+			return
+		}
 		release, err := lockReaderCommit(a.root)
 		if err != nil {
 			writeJSONError(w, 409, "阅读数据正在使用")

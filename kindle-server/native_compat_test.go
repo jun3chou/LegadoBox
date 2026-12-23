@@ -272,3 +272,40 @@ func TestNativePositionPreview(t *testing.T) {
 	}
 	post("restore", token, 200)
 }
+
+func TestNativeMaintenanceDoesNotRecreateData(t *testing.T) {
+	root := t.TempDir()
+	unlock, err := lockNativeFiles(root, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if release, err := lockReaderCommit(root); err == nil {
+		release()
+		t.Fatal("missing maintenance fence")
+	}
+	if dirExists(filepath.Join(root, "kindle-legado", "data")) {
+		t.Fatal("recreated data during restore")
+	}
+}
+
+func TestNativeMarkLimits(t *testing.T) {
+	m := map[string]any{"chapter": "local://book/0", "quote": "春天", "note": "", "before": strings.Repeat("春", 16), "after": "😃", "uniqueQuote": true, "start": 0, "end": 0, "document": "0000000000000000"}
+	items := make([]map[string]any, 2049)
+	for i := range items {
+		items[i] = m
+	}
+	if _, err := encodeNativeMarks(map[string]any{}, items[:2048], "local://book"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := encodeNativeMarks(map[string]any{}, items, "local://book"); err == nil {
+		t.Fatal("2049 marks accepted")
+	}
+	m["before"] = strings.Repeat("春", 17)
+	if validateNativeMark(m, "local://book") == nil {
+		t.Fatal("51 bytes accepted")
+	}
+	if nativePrefix("汉😃", 6) != "汉" || nativeSuffix("汉😃", 6) != "😃" {
+		t.Fatal("split emoji")
+	}
+}
