@@ -1030,11 +1030,11 @@ function closeModal(id) {
     if (modalExits.get(el) !== hide) return;
     modalExits.delete(el);
     el.classList.remove('is-visible');
-    if (id === 'shelfDetail') document.getElementById('shelfDetailBody').replaceChildren();
+    if (id === 'shelfDetail') document.getElementById('shelfDetailBody').textContent = '';
   };
   modalExits.set(el, hide);
-  if (exit) exit.finished.then(hide, hide);
-  else if (panel && !panel.getAnimations && !navReducedMotion.matches) setTimeout(hide, 300);
+  if (exit?.finished) exit.finished.then(hide, hide);
+  else if (panel && (exit || !panel.getAnimations) && !navReducedMotion.matches) setTimeout(hide, 300);
   else hide();
 }
 function findModalScrollableTarget(target, card) {
@@ -3082,14 +3082,16 @@ function renderRecentBook(book) {
       const img = new Image();
       img.alt = '';
       img.src = src;
-      thumb.replaceChildren(img);
+      thumb.textContent = '';
+      thumb.append(img);
     }
   } else {
     const initials = Array.from(name).slice(0, 4).join('');
     if (thumb.textContent !== initials) {
       const label = document.createElement('span');
       label.textContent = initials;
-      thumb.replaceChildren(label);
+      thumb.textContent = '';
+      thumb.append(label);
     }
   }
   document.getElementById('recentName').textContent = name;
@@ -3683,7 +3685,7 @@ function renderStatsRank(d) {
   // The server's recent sum has a lower bound only. Ignore future entries after clock corrections.
   const allItems = [];
   for (let book of source || []) {
-    if (isRecent && book.daily?.length && book.daily.at(-1).date > todayStr) {
+    if (isRecent && book.daily?.length && book.daily[book.daily.length - 1].date > todayStr) {
       const recentSec = book.daily.reduce((sum, day) => sum + (inScope(day) ? day.sec : 0), 0);
       book = { ...book, recentSec };
     }
@@ -4169,7 +4171,7 @@ async function transitionBookcase(enter, fromHistory = false, confirmed = false)
   if (!useBookcaseView()) return finish();
   shell.classList.add(direction);
   const motion = shell.getAnimations?.().find(a => a.animationName === 'bc-unfold');
-  if (motion) motion.finished.then(finish, finish);
+  if (motion?.finished) motion.finished.then(finish, finish);
   else finish();
 }
 
@@ -4182,7 +4184,8 @@ function showBookcaseTools(show = true) {
   document.getElementById('bookcaseTop').classList.toggle('is-shown', show);
   if (!show) return;
   session.hideTools = setTimeout(() => {
-    if (document.querySelector('#bookcaseTop :focus-visible, #bookcaseToolbar :focus-visible')) return;
+    if (CSS.supports('selector(:focus-visible)') &&
+        document.querySelector('#bookcaseTop :focus-visible, #bookcaseToolbar :focus-visible')) return;
     showBookcaseTools(false);
   }, 3000);
 }
@@ -4571,7 +4574,8 @@ function renderShelf(drop = null) {
     const next = template.content.children;
     if (grid.children.length !== next.length ||
         Array.from(next).some((card, i) => !card.isEqualNode(grid.children[i]))) {
-      grid.replaceChildren(template.content);
+      grid.textContent = '';
+      grid.append(template.content);
     }
   } else {
     grid.innerHTML = cards;
@@ -4939,7 +4943,7 @@ function setBagPalette(open) {
   bagPalette.hidden = !open;
   bagColor.setAttribute('aria-expanded', String(open));
   if (!open) {
-    bagPalette.replaceChildren();
+    bagPalette.textContent = '';
     return;
   }
   bagPalette.innerHTML = bagSwatches(bagColor.dataset.bag);
@@ -5027,7 +5031,7 @@ function openShelfFolder(anchor, draft = null) {
     el.removeAttribute('onclick');
     el.removeAttribute('oninput');
   }
-  slot.replaceChildren(backdrop);
+  filters.replaceWith(backdrop);
   folderBody.prepend(filters);
   folderCard.prepend(document.getElementById('shelfBatchBar'));
   folderCard.append(document.getElementById('shelfBatchActions'));
@@ -5082,13 +5086,13 @@ function closeShelfFolder(immediate = false, fromHistory = false) {
     closeModal('shelfFolderModal');
     folderModal.classList.remove('fold-ready','is-visible','is-closing','is-extracting');
     const slot = document.getElementById('shelfFilterSlot');
-    slot.replaceChildren(folderBody.querySelector('.shelf-filter-bar'));
+    slot.firstElementChild.replaceWith(folderBody.querySelector('.shelf-filter-bar'));
     document.querySelector('#view1 .shelf-card-head').before(document.getElementById('shelfBatchBar'));
     document.querySelector('main.views').after(document.getElementById('shelfBatchActions'));
     const pagerSlot = document.getElementById('shelfPagerSlot');
     pagerSlot.append(document.getElementById('shelfPager'));
     pagerSlot.style.height = '';
-    document.getElementById('shelfFolderGrid').replaceChildren();
+    document.getElementById('shelfFolderGrid').textContent = '';
     setFolderDraft(null);
     setBagPalette(false);
     folderAnchor = null;
@@ -5438,7 +5442,7 @@ function showShelfDetail(book) {
     card.scrollIntoView({block:'center', behavior:'instant'});
     S.shelfScrollToSelected = false;
   }
-  for (const animation of activeShelfGrid().getAnimations({subtree:true})) {
+  for (const animation of activeShelfGrid().getAnimations?.({subtree:true}) || []) {
     if (animation.effect?.target?.classList.contains('shelf-item')) animation.cancel();
   }
   card.classList.add('is-selected');

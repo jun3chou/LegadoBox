@@ -217,6 +217,8 @@ const root = document.body,
   app = q('.app'),
   panel = q('.panel'),
   dock = q('.nav-wrap')
+// Older WebViews do not reflect the initial inert attribute as a property.
+panel.inert = true
 const sorts = ['最近阅读', '书名排序', '阅读进度', '最近缓存'],
   launches = ['设备', '阅读', '记住上次页面']
 const esc = (v) =>
@@ -310,7 +312,7 @@ function sheet(html, name = '', update = false) {
     })
     ghost.querySelectorAll('[data-act]').forEach((n) => n.removeAttribute('data-act'))
     ghost.inert = true
-    Object.assign(ghost.style, { position: 'absolute', inset: '36px 0 0', pointerEvents: 'none' })
+    Object.assign(ghost.style, { position: 'absolute', top: '36px', right: 0, bottom: 0, left: 0, pointerEvents: 'none' })
     panel.append(ghost)
     ghost.scrollTop = scroll
     const a = motion(ghost, [{ opacity: 1 }, { opacity: 0 }], 135)
@@ -368,12 +370,17 @@ function tab(next, init = false) {
     b.classList.toggle('active', selected)
     b.setAttribute('aria-current', selected ? 'page' : 'false')
   })
-  if (!init) {
-    playNavIcon(next ? 0 : 3)
-    send('tab', { reading: next })
-  }
+  if (!init) send('tab', { reading: next })
   if (next && !app.firstChild) render()
   if (next) nextCover()
+  // SVG animation support varies. It must never block the native tab switch.
+  if (!init) {
+    try {
+      playNavIcon(next ? 0 : 3)
+    } catch {
+      stopNavMotion()
+    }
+  }
 }
 function go(target) {
   close()
@@ -390,7 +397,7 @@ function go(target) {
   render(false, view === 'shelf' ? shelfY : 0)
   if (old && !navReducedMotion.matches) {
     old.inert = true
-    old.style.cssText = 'position:absolute;inset:var(--top) 0 0;pointer-events:none;z-index:1'
+    old.style.cssText = 'position:absolute;top:var(--top);right:0;bottom:0;left:0;pointer-events:none;z-index:1'
     app.after(old)
     old.scrollTop = y
     const a = motion(old, [{ opacity: 1 }, { opacity: 0, transform: 'translateX(' + -dir * 24 + 'px)' }], 175)
@@ -1050,8 +1057,13 @@ async function openBook(r, trigger) {
     // Android reuses this frame for the return animation. Let both layers
     // finish closing and paint the uncovered shelf before PixelCopy.
     const layers = [panel, q('.dim')]
-    const transitions = layers.flatMap(el => el.getAnimations())
-    await Promise.all(transitions.map(a => a.finished.catch(() => {})))
+    if (panel.getAnimations && window.Animation && 'finished' in Animation.prototype) {
+      const transitions = layers.flatMap(el => el.getAnimations())
+      await Promise.all(transitions.map(a => a.finished.catch(() => {})))
+    } else if (!navReducedMotion.matches) {
+      // The longest closing transition is the panel's 320ms slide.
+      await new Promise(resolve => setTimeout(resolve, 330))
+    }
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     if (openPending !== request) return
     request.waiting = false

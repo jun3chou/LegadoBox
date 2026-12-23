@@ -905,7 +905,7 @@
   function bcMountRow(row) {
     if (row.el.classList.contains('is-mini')) {
       row.el.classList.remove('is-mini');
-      row.el.replaceChildren();
+      row.el.textContent = '';
     }
     if (row.el.firstChild) return;
     row.el.innerHTML = '<div class="bc-row-inner">' + row.items.map(item => {
@@ -943,7 +943,7 @@
     if (shelf.drag?.sourceEl && row.el.contains(shelf.drag.sourceEl)) return;
     if (row.el.classList.contains('is-mini')) {
       row.el.classList.remove('is-mini');
-      row.el.replaceChildren();
+      row.el.textContent = '';
       return;
     }
     if (!row.el.firstChild || row.el.contains(document.activeElement) ||
@@ -961,7 +961,7 @@
       }
       item.wrap = null;
     }
-    row.el.replaceChildren();
+    row.el.textContent = '';
   }
 
   function bookcaseSpineById(id) {
@@ -1410,7 +1410,7 @@
     old.stage.removeEventListener('click', bcActivateSpine);
     old.stage.removeEventListener('keydown', bcActivateSpine);
     for (const type of bcPointerEvents) old.stage.removeEventListener(type, bcShelfPointer);
-    old.stage.replaceChildren();
+    old.stage.textContent = '';
   }
 
   function suspendBookcase() {
@@ -1451,7 +1451,8 @@
     bay.innerHTML = '<div class="bc-rail" title="拖动交换整柜"></div>';
     for (let n = 0; n < ROWS; n++) {
       const index = bays.length * ROWS + n;
-      const row = rows[index] ||= {items:[], availW};
+      if (!rows[index]) rows[index] = {items:[], availW};
+      const row = rows[index];
       row.el = document.createElement('div');
       row.el.className = 'bc-row';
       row.el.dataset.row = index;

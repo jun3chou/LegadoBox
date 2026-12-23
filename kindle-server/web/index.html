@@ -3784,7 +3784,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           const fresh = date === today || (settlesTomorrow && date && shift(date, 1) === today);
           yield {family:'secret', id:m.id, year:m.issue && y !== year ? y : undefined, tile:103 + m.number - 1,
             enamel:m.enamel, title:m.name + ' · 彩蛋', date, fresh, won:true,
-            hint:fresh ? '✦ 今天发现' : date ? date.replaceAll('-', '.') + ' 发现' : '✓ 已获得'};
+            hint:fresh ? '✦ 今天发现' : date ? date.replace(/-/g, '.') + ' 发现' : '✓ 已获得'};
         }
       }
     }
@@ -3826,7 +3826,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         const last = items[items.length - 1];
         return {...last, title:last.title.split(' · ')[0], count:items.length, items};
       });
-      const daily = ledger.rows.map(([date, sec]) => ({date:date.replaceAll('-', ''), sec}));
+      const daily = ledger.rows.map(([date, sec]) => ({date:date.replace(/-/g, ''), sec}));
       return {daily, awards};
     };
 
@@ -3846,7 +3846,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       track.hidden = card.fraction == null;
       document.getElementById('weeklyFill').style.width = (100 * (card.fraction || 0)) + '%';
       const gems = document.getElementById('mbGems');
-      gems.replaceChildren();
+      gems.textContent = '';
       for (let i = 0; i < (card.slots || 0); i++) {
         const gem = document.createElement('i');
         if (i < card.gems) gem.className = 'lit';
@@ -3858,7 +3858,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       document.getElementById('mbDots').hidden = cards.length < 2;
       dots.forEach((dot, i) => dot.setAttribute('aria-pressed', String(i === active)));
       if (direction && !reduced.matches && content.animate) {
-        content.getAnimations().forEach(a => a.cancel());
+        content.getAnimations?.().forEach(a => a.cancel());
         content.animate([{transform:'translateX(' + direction * 32 + 'px)', opacity:.25},
           {transform:'translateX(0)', opacity:1}], {duration:260, easing:'cubic-bezier(.2,.75,.28,1)'});
       }

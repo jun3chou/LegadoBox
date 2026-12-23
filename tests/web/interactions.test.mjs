@@ -9,7 +9,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser?.close(); });
 
-async function openBox(t, { companion = true, deviceScaleFactor = 1 } = {}) {
+async function openBox(t, { companion = true, deviceScaleFactor = 1, legacy = false } = {}) {
   const context = await browser.newContext({
     deviceScaleFactor,
     viewport: { width: 420, height: 860 }, isMobile: true, hasTouch: true,
@@ -25,6 +25,13 @@ async function openBox(t, { companion = true, deviceScaleFactor = 1 } = {}) {
     assert.deepEqual(errors, [], 'uncaught browser errors');
   });
 
+  if (legacy) await page.addInitScript(() => {
+    delete Element.prototype.replaceChildren;
+    delete Element.prototype.getAnimations;
+    delete Array.prototype.at;
+    delete String.prototype.replaceAll;
+  });
+
   // Only the temporary server may be contacted. Stub endpoints requiring an
   // external catalog, a reader worker or a remote release service.
   const state = { documents: 0, status: {}, failures: new Map(), calls: [] };
@@ -33,6 +40,11 @@ async function openBox(t, { companion = true, deviceScaleFactor = 1 } = {}) {
     const url = new URL(request.url());
     if (url.origin !== origin || request.method() !== 'GET') return route.abort();
     const path = url.pathname;
+    if (legacy && path === '/assets/styles.css') {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(/\b(inset(?:-inline)?|aspect-ratio)\s*:/g, 'unsupported-$1:');
+      return route.fulfill({ response, body });
+    }
     state.calls.push(path);
     if (state.failures.has(path)) {
       const code = state.failures.get(path);
@@ -2679,6 +2691,39 @@ test('WebDAV 目录切换、带引号的路径、窄屏书名和书架状态', a
   await list.locator('.wd-stem', { hasText: 'B' }).waitFor();
   assert.equal(await list.locator('.wd-dir-row').count(), 0);
   assert.equal(await page.evaluate(() => WD.items[0].sourceId), 'b');
+});
+
+test('旧版 WebView 的书架封面可点，详情和更新日志能在屏内打开和关闭', async t => {
+  const { page, tab } = await openBox(t, { legacy: true });
+  const checkDialog = async (modal, close) => {
+    await page.locator(modal + '.is-open').waitFor();
+    const bounds = await page.locator(modal).boundingBox();
+    assert.deepEqual(bounds, { x: 0, y: 0, ...page.viewportSize() });
+    await page.locator(close).tap();
+    await page.locator(modal).waitFor({ state: 'hidden' });
+  };
+  await tab(1);
+  const covers = page.locator('#shelfGrid .book-card .book-cover');
+  for (const i of [0, 1]) {
+    const cover = covers.nth(i);
+    await cover.waitFor();
+    const rect = await cover.boundingBox();
+    assert.ok(Math.abs(rect.height - rect.width * 1.5) < 1);
+    await cover.tap();
+    await checkDialog('#shelfDetail', '#shelfDetailClose');
+  }
+  await tab(3);
+  await page.locator('#mgmtTabSeg button', { hasText: '设置' }).tap();
+  await page.route('**/api/release-notes?app=*', route => route.fulfill({ json: {
+    ok: true, items: [{ version: '0.1.2', body: '早期版本说明' }],
+  } }));
+  for (const app of ['legado', 'box']) {
+    await page.locator('[data-releases=' + app + ']').tap();
+    await page.locator('#releaseSelect').tap();
+    await page.locator('#releaseList button', { hasText: 'v0.1.2' }).tap();
+    await page.locator('#releaseText', { hasText: '早期版本说明' }).waitFor();
+    await checkDialog('#releaseModal', '#releaseClose');
+  }
 });
 
 async function openReleases(t) {
