@@ -155,6 +155,9 @@ func stripLegadoAutoStartHook(content string) string {
 }
 
 func syncLegadoAutoStartHook(root string, enabled bool) error {
+	if nativeUpdatePending(root) {
+		return errors.New("原生在线升级或回退尚未结束，暂不修改启动脚本")
+	}
 	p := legadoStartScriptPath(root)
 	raw, err := os.ReadFile(p)
 	if err != nil {
@@ -167,6 +170,9 @@ func syncLegadoAutoStartHook(root string, enabled bool) error {
 		return fmt.Errorf("读取 start.sh 失败: %w", err)
 	}
 
+	if strings.Count(string(raw), legadoAutoStartBegin) != strings.Count(string(raw), legadoAutoStartEnd) || strings.Index(string(raw), legadoAutoStartBegin) > strings.Index(string(raw), legadoAutoStartEnd) {
+		return errors.New("启动脚本标记不完整，已保留原件")
+	}
 	cleaned := stripLegadoAutoStartHook(string(raw))
 	if !enabled {
 		if cleaned == string(raw) {
@@ -194,7 +200,7 @@ func syncLegadoAutoStartHook(root string, enabled bool) error {
 }
 
 func (a *App) reconcileLegadoAutoStartHook() {
-	if !a.getBoxConfig().AutoStartWithLegado || isLegadoRunningFn() {
+	if !a.getBoxConfig().AutoStartWithLegado || isLegadoRunningFn() || nativeOperationPending(a.root) {
 		return
 	}
 	raw, err := os.ReadFile(legadoStartScriptPath(a.root))
@@ -213,9 +219,9 @@ func (a *App) handleLegadoAutoStart(w http.ResponseWriter, r *http.Request) {
 		cfg := a.getBoxConfig()
 		installed := fileExists(legadoStartScriptPath(a.root))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"enabled":    cfg.AutoStartWithLegado,
-			"installed":  installed,
+			"ok":        true,
+			"enabled":   cfg.AutoStartWithLegado,
+			"installed": installed, "pending": nativeOperationPending(a.root),
 			"hookActive": isLegadoAutoStartHookActive(a.root),
 		})
 	case http.MethodPost:
@@ -233,6 +239,10 @@ func (a *App) handleLegadoAutoStart(w http.ResponseWriter, r *http.Request) {
 				"code":  "legado_running",
 				"error": "开源阅读运行中，请先退出后再调整自启动设置",
 			})
+			return
+		}
+		if nativeOperationPending(a.root) {
+			writeJSONError(w, 409, "升级或恢复尚未完成，暂不调整启动脚本")
 			return
 		}
 		if err := syncLegadoAutoStartHook(a.root, req.Enabled); err != nil {
@@ -255,4 +265,25 @@ func (a *App) handleLegadoAutoStart(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET / POST")
 	}
+}
+
+// A staged native trial may replace start.sh or roll it back. Inspect the
+// transaction only on an explicit management action or existing startup path.
+func nativeUpdatePending(root string) bool {
+	dir := filepath.Join(root, "kindle-legado", ".app-update")
+	paths := []string{filepath.Join(dir, "ready"), filepath.Join(dir, "previous")}
+	if filepath.Clean(root) == "/mnt/us" {
+		for _, name := range []string{"update.ready", "update.applying", "update.testing"} {
+			paths = append(paths, filepath.Join("/var/local/kindle-legado", name))
+		}
+	}
+	for _, p := range paths {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+func nativeOperationPending(root string) bool {
+	return nativeUpdatePending(root) || fileExists(filepath.Join(root, "kindle-legado", "backups", ".restore-pending"))
 }

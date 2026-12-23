@@ -2303,7 +2303,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <button type="button" class="btn btn-soft btn-xs" id="stClearMetaBtn" onclick="runLegadoStorageAction('clear_metadata')">清理元信息</button>
           <button type="button" class="btn btn-xs" id="stBackupBtn" onclick="runLegadoStorageAction('backup')">立即备份</button>
           <button type="button" class="btn btn-soft btn-xs" id="stRestoreBtn" onclick="runLegadoStorageAction('restore')">恢复备份</button>
-          <button type="button" class="btn btn-soft btn-xs btn-span-2" id="stClearBackupBtn" onclick="runLegadoStorageAction('clear_backup')">清理备份</button>
+          <button type="button" class="btn btn-soft btn-xs btn-span-2" id="stClearBackupBtn" onclick="runLegadoStorageAction('clear_backup','snapshots')">清理备份</button>
+          <button type="button" style="display:none" class="btn btn-soft btn-xs btn-span-2" id="clear-copies" onclick="runLegadoStorageAction('clear_backup','copies')">清理恢复前副本</button>
+          <button type="button" style="display:none" class="btn btn-soft btn-xs btn-span-2" id="clear-temporary" onclick="runLegadoStorageAction('clear_backup','temporary')">清理临时快照</button>
           <button type="button" class="btn btn-soft btn-xs btn-span-2" onclick="checkNativeMarks(this)">检查旧标注</button><div id="nativeMarkIssues" class="btn-span-2"></div>
         </div>
       </div>

@@ -2248,7 +2248,7 @@ function syncLegadoAutoStartUI() {
     badge.className = 'chip sm';
   } else {
     const on = !!S.legadoAutoStartEnabled;
-    badge.textContent = on ? '已开' : '已关';
+    badge.textContent = S.legadoStartPending ? '维护中' : S.legadoHookMissing ? '待恢复' : on ? '已开' : '已关';
     badge.className = on ? 'chip sm ok' : 'chip sm';
   }
   const locked = isLegadoLocked();
@@ -2270,12 +2270,14 @@ async function loadLegadoAutoStart() {
       S.legadoAutoStartLoaded = true;
       S.legadoAutoStartEnabled = !!d.enabled;
       S.legadoAutoStartInstalled = !!d.installed;
+      S.legadoHookMissing = !!d.enabled && d.hookActive === false;
+      S.legadoStartPending = !!d.pending;
       syncLegadoAutoStartUI();
     }
   } catch {}
 }
 
-async function toggleLegadoAutoStart() {
+async function toggleLegadoAutoStart(repair = false) {
   document.getElementById('serviceMenu')?.classList.remove('is-open');
   if (!S.online) return;
   if (isLegadoLocked()) {
@@ -2286,8 +2288,14 @@ async function toggleLegadoAutoStart() {
     toast('未检测到开源阅读安装目录', 'warn');
     return;
   }
+  if (S.legadoStartPending) return toast('请先完成原生升级或恢复','warn');
+  if (S.legadoHookMissing && !repair) {
+    openConfirm('恢复随阅读启停', '设置已开启，但启动脚本缺少入口。确定补回吗？', '恢复', false,
+      () => toggleLegadoAutoStart(true));
+    return;
+  }
   const prev = !!S.legadoAutoStartEnabled;
-  const next = !prev;
+  const next = repair || !prev;
   S.legadoAutoStartEnabled = next;
   syncLegadoAutoStartUI();
   try {
@@ -2307,6 +2315,8 @@ async function toggleLegadoAutoStart() {
     S.legadoAutoStartLoaded = true;
     S.legadoAutoStartEnabled = !!d.enabled;
     S.legadoAutoStartInstalled = !!d.installed;
+      S.legadoHookMissing = !!d.enabled && d.hookActive === false;
+      S.legadoStartPending = !!d.pending;
     syncLegadoAutoStartUI();
     toast(S.legadoAutoStartEnabled
       ? (S.status?.mode === 'daemon' ? '已开启随阅读启停（当前为常驻模式）' : '已开启随阅读启停：退出阅读后 2 分钟无操作自动关闭')
@@ -7472,12 +7482,12 @@ function renderLegadoStorageModal() {
       ? fmtBytes(backupBytes)
       : (st.backupClearable ? `${fmtBytes(backupBytes)}（未完成）` : '暂无备份');
     const bakTime = hasBackup ? formatBackupTimeLabel(st.backupModTime) : '';
-    const bakSub = bakTime ? `<div class="storage-stat-sub">备份于 ${esc(bakTime)}</div>` : '';
+    const bakSub = bakTime ? `<div class="storage-stat-sub">${st.backupSource === "previous" ? "上一份可恢复" : "备份于"} ${esc(bakTime)}</div>` : '';
     statsEl.innerHTML = `
       <div class="storage-stat"><div class="storage-stat-lbl">阅读数据</div><div class="storage-stat-val">${esc(dataTxt)}</div></div>
       <div class="storage-stat"><div class="storage-stat-lbl">正文缓存</div><div class="storage-stat-val">${esc(fmtBytes(st.cacheBytes || 0))}</div></div>
-      <div class="storage-stat"><div class="storage-stat-lbl">简介与封面</div><div class="storage-stat-val">${esc(fmtBytes(st.metadataBytes || 0))}</div></div>
-      <div class="storage-stat"><div class="storage-stat-lbl">本机最新备份</div><div class="storage-stat-val">${esc(bakLabel)}</div>${bakSub}</div>`;
+      <div class="storage-stat"><div class="storage-stat-lbl">章节与书源元信息</div><div class="storage-stat-val">${esc(fmtBytes(st.metadataBytes || 0))}</div></div>
+      <div class="storage-stat"><div class="storage-stat-lbl">备份及副本合计</div><div class="storage-stat-val">${esc(bakLabel)}</div>${bakSub}</div>`;
   }
 
   for (const id of ['stClearCacheBtn', 'stClearMetaBtn', 'stBackupBtn']) {
@@ -7489,6 +7499,18 @@ function renderLegadoStorageModal() {
   const clrBakBtn = document.getElementById('stClearBackupBtn');
   if (clrBakBtn) clrBakBtn.disabled = running || busy || (!st.backupReady && !st.backupClearable);
 
+  const groups = st.backupGroups;
+  const labels = {snapshots:'备份（含上一份）',copies:'恢复前副本',temporary:'临时快照'};
+  for (const [key,label] of Object.entries(labels)) {
+    const b = document.getElementById(key === 'snapshots' ? 'stClearBackupBtn' : 'clear-' + key);
+    if (!b) continue;
+    const present = groups && Object.prototype.hasOwnProperty.call(groups,key);
+    b.style.display = (groups ? !present : key !== 'snapshots') ? 'none' : '';
+    if (present) {
+      b.disabled = busy || running || !st.backupClearable;
+      b.textContent = '清理' + label + ' · ' + fmtBytes(groups[key]);
+    }
+  }
   const expSec = document.getElementById('legadoExportsSection');
   const expList = document.getElementById('legadoExportsList');
   const exports = Array.isArray(st.exports) ? st.exports : [];
@@ -7505,7 +7527,7 @@ function renderLegadoStorageModal() {
   }
 }
 
-function runLegadoStorageAction(action) {
+function runLegadoStorageAction(action, group) {
   if (S.legadoStorageBusy || isLegadoLocked()) return;
   const actionLabels = {
     clear_cache: '正在清理正文缓存…',
@@ -7537,7 +7559,7 @@ function runLegadoStorageAction(action) {
       const r = await fetch('/api/legado/storage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, group }),
       });
       if (r.status === 401) { showAuthGate(); return; }
       const d = await r.json().catch(() => ({}));
@@ -7561,13 +7583,14 @@ function runLegadoStorageAction(action) {
   };
 
   if (action === 'clear_cache') {
-    openConfirm('清理正文缓存', '确定清理已缓存的章节正文吗？阅读进度与书架书籍保留。', '清理', true, execAction);
+    openConfirm('清理正文缓存', '将删除在线书籍的离线正文、章节目录、简介和书源缓存，并重置下载记录。书架、阅读进度和封面保留。', '清理', true, execAction);
   } else if (action === 'clear_metadata') {
-    openConfirm('清理元信息缓存', '确定清理书籍简介与封面缓存吗？', '清理', true, execAction);
+    openConfirm('清理元信息缓存', '将删除章节目录、简介和书源缓存。保留正文和封面。', '清理', true, execAction);
   } else if (action === 'restore') {
     openConfirm('恢复本机备份', '确定从本机最新备份恢复阅读数据吗？当前未备份的变动将被覆盖。', '确认恢复', true, execAction);
   } else if (action === 'clear_backup') {
-    openConfirm('清理本机备份', '确定删除本机备份文件以释放空间吗？此操作不影响当前阅读数据。', '清理', true, execAction);
+    const target = {snapshots:'本机备份（含上一份，清理后无法从备份恢复）',copies:'历次恢复前保留的原数据副本',temporary:'临时快照'}[group] || '本机备份';
+    openConfirm('清理本机备份', '确认删除' + target + '吗？当前阅读数据保留。', '清理', true, execAction);
   } else {
     execAction();
   }

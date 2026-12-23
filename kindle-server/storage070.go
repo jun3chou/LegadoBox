@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -19,12 +20,15 @@ type LegadoExportFile struct {
 }
 
 type LegadoStorageStatus struct {
-	OK            bool               `json:"ok"`
-	Supported     bool               `json:"supported"`
-	LegadoRunning bool               `json:"legadoRunning"`
-	DataBytes     int64              `json:"dataBytes"`
-	CacheBytes    int64              `json:"cacheBytes"`
-	MetadataBytes int64              `json:"metadataBytes"`
+	BackupGroups    map[string]int64   `json:"backupGroups"`
+	BackupSource    string             `json:"backupSource"`
+	RestorePending  bool               `json:"restorePending"`
+	OK              bool               `json:"ok"`
+	Supported       bool               `json:"supported"`
+	LegadoRunning   bool               `json:"legadoRunning"`
+	DataBytes       int64              `json:"dataBytes"`
+	CacheBytes      int64              `json:"cacheBytes"`
+	MetadataBytes   int64              `json:"metadataBytes"`
 	BackupReady     bool               `json:"backupReady"`
 	BackupClearable bool               `json:"backupClearable"`
 	BackupBytes     int64              `json:"backupBytes"`
@@ -85,6 +89,55 @@ func listLegadoExportFiles(root string) []LegadoExportFile {
 	return out
 }
 
+var oldRestoreName = regexp.MustCompile("^before-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$")
+var tempSnapshotName = regexp.MustCompile("^[.]snapshot-[a-zA-Z0-9]{6}$")
+
+// Enumerate only managed directories. The worker verifies the complete
+// checksum at restore time. No bulk reads of backup contents on the dashboard.
+func backupGroups(root string) (map[string][]string, string) {
+	groups := map[string][]string{}
+	if st, err := os.Lstat(root); err != nil || !st.IsDir() {
+		return groups, ""
+	}
+	entries, _ := os.ReadDir(root)
+	ready := ""
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		dir := filepath.Join(root, name)
+		group := ""
+		switch {
+		case name == "latest" || name == "previous":
+			sum := filepath.Join(dir, "kindle-legado-v1.sha256")
+			valid := false
+			if st, err := os.Lstat(sum); err == nil && st.Mode().IsRegular() && st.Size() == 64 {
+				b, err := os.ReadFile(sum)
+				valid = err == nil && isLowerHexLen(string(b), 64) && dirExists(filepath.Join(dir, "data", "source-state"))
+			}
+			if !valid && !(name == "latest" && fileExists(filepath.Join(dir, "ready"))) {
+				continue
+			}
+			group = "snapshots"
+			if name == "latest" || !dirExists(filepath.Join(root, "latest")) {
+				ready = name
+			}
+		case name == "before-restore" || oldRestoreName.MatchString(name):
+			if !dirExists(filepath.Join(dir, "source-state")) {
+				continue
+			}
+			group = "copies"
+		case tempSnapshotName.MatchString(name) && dirExists(filepath.Join(dir, "data")):
+			group = "temporary"
+		default:
+			continue
+		}
+		groups[group] = append(groups[group], name)
+	}
+	return groups, ready
+}
+
 func ReadLegadoStorageStatus(root string) LegadoStorageStatus {
 	supported := isLegadoAtLeast(root, 0, 7, 0)
 	if !supported {
@@ -98,56 +151,35 @@ func ReadLegadoStorageStatus(root string) LegadoStorageStatus {
 
 	dataDir := filepath.Join(root, "kindle-legado", "data")
 	stateDir := filepath.Join(dataDir, "source-state")
-	cacheBytes := dirSizeBytes(filepath.Join(stateDir, "reader", "cache", "chapters")) +
-		dirSizeBytes(filepath.Join(stateDir, "reader", "data", "local", "chapters"))
-	metadataBytes := dirSizeBytes(filepath.Join(stateDir, "reader", "cache", "intros")) +
-		dirSizeBytes(filepath.Join(stateDir, "reader", "cache", "covers"))
-
+	cacheBytes := dirSizeBytes(filepath.Join(stateDir, "reader", "cache", "chapters"))
+	metadataBytes := dirSizeBytes(filepath.Join(stateDir, "reader", "data", "local", "chapters")) + dirSizeBytes(filepath.Join(stateDir, "reader", "cache", "intros")) + dirSizeBytes(filepath.Join(stateDir, "reader", "data", "local", "book_sources"))
 	backupsRoot := filepath.Join(root, "kindle-legado", "backups")
-	latestDir := filepath.Join(backupsRoot, "latest")
-	beforeRestoreDir := filepath.Join(backupsRoot, "before-restore")
+	groups, source := backupGroups(backupsRoot)
 	restorePending := fileExists(filepath.Join(backupsRoot, ".restore-pending"))
-	backupReady := false
-	backupClearable := false
-	var backupBytes int64
-	var backupModTime int64
-	if dirExists(latestDir) {
-		readyPath := filepath.Join(latestDir, "ready")
-		backupReady = fileExists(readyPath) ||
-			fileExists(filepath.Join(latestDir, "kindle-legado-v1.sha256"))
-		backupBytes += dirSizeBytes(latestDir)
-		if st, err := os.Stat(readyPath); err == nil {
+	var backupModTime, backupBytes int64
+	sizes := map[string]int64{}
+	for key, names := range groups {
+		for _, name := range names {
+			n := dirSizeBytes(filepath.Join(backupsRoot, name))
+			sizes[key] += n
+			backupBytes += n
+		}
+	}
+	if source != "" {
+		if st, err := os.Stat(filepath.Join(backupsRoot, source)); err == nil {
 			backupModTime = st.ModTime().Unix()
-		} else if st, err := os.Stat(latestDir); err == nil {
-			backupModTime = st.ModTime().Unix()
-		}
-		backupClearable = !restorePending
-	}
-	if dirExists(beforeRestoreDir) {
-		backupBytes += dirSizeBytes(beforeRestoreDir)
-		if !restorePending {
-			backupClearable = true
 		}
 	}
-	if entries, err := os.ReadDir(backupsRoot); err == nil {
-		for _, ent := range entries {
-			if strings.HasPrefix(ent.Name(), ".snapshot-") {
-				backupBytes += dirSizeBytes(filepath.Join(backupsRoot, ent.Name()))
-				if !restorePending {
-					backupClearable = true
-				}
-			}
-		}
-	}
-
+	backupReady := source != "" && !restorePending
+	backupClearable := len(groups) > 0 && !restorePending
 	return LegadoStorageStatus{
-		OK:              true,
-		Supported:       true,
-		LegadoRunning:   isLegadoRunningFn(),
-		DataBytes:       dirSizeBytes(dataDir),
-		CacheBytes:      cacheBytes,
-		MetadataBytes:   metadataBytes,
-		BackupReady:     backupReady,
+		OK:            true,
+		Supported:     true,
+		LegadoRunning: isLegadoRunningFn(),
+		DataBytes:     dirSizeBytes(dataDir),
+		CacheBytes:    cacheBytes,
+		MetadataBytes: metadataBytes,
+		BackupReady:   backupReady, BackupGroups: sizes, BackupSource: source, RestorePending: restorePending,
 		BackupClearable: backupClearable,
 		BackupBytes:     backupBytes,
 		BackupModTime:   backupModTime,
@@ -175,6 +207,7 @@ func (a *App) handleLegadoStorage(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var req struct {
+			Group  string `json:"group"`
 			Action string `json:"action"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
@@ -182,6 +215,10 @@ func (a *App) handleLegadoStorage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		action := strings.ToLower(strings.TrimSpace(req.Action))
+		if nativeOperationPending(a.root) {
+			writeJSONError(w, 409, "升级或恢复尚未结束，请先完成原生启动")
+			return
+		}
 		if action == "clear_backup" {
 			backupsRoot := filepath.Join(a.root, "kindle-legado", "backups")
 			if fileExists(filepath.Join(backupsRoot, ".restore-pending")) {
@@ -194,16 +231,32 @@ func (a *App) handleLegadoStorage(w http.ResponseWriter, r *http.Request) {
 			}
 			defer a.opMu.Unlock()
 
-			for _, sub := range []string{"latest", "before-restore"} {
-				if err := os.RemoveAll(filepath.Join(backupsRoot, sub)); err != nil {
-					writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("清理备份失败: %v", err))
-					return
-				}
+			release, err := lockNativeFiles(a.root, true)
+			if err != nil {
+				writeJSONError(w, 409, "原生维护正在进行，请稍后重试")
+				return
 			}
-			if entries, err := os.ReadDir(backupsRoot); err == nil {
-				for _, ent := range entries {
-					if strings.HasPrefix(ent.Name(), ".snapshot-") {
-						_ = os.RemoveAll(filepath.Join(backupsRoot, ent.Name()))
+			defer release()
+			if nativeOperationPending(a.root) || isLegadoRunningFn() {
+				writeJSONError(w, 409, "升级、恢复或阅读正在进行，已保留备份")
+				return
+			}
+			groups, _ := backupGroups(backupsRoot)
+			if req.Group != "" && len(groups[req.Group]) == 0 {
+				writeJSONError(w, 409, "备份已变化，请刷新后重试")
+				return
+			}
+			for group, names := range groups {
+				if req.Group != "" && group != req.Group {
+					continue
+				}
+				for _, name := range names {
+					if req.Group == "" && name != "latest" && name != "before-restore" {
+						continue
+					}
+					if err := os.RemoveAll(filepath.Join(backupsRoot, name)); err != nil {
+						writeJSONError(w, 500, fmt.Sprintf("清理备份失败: %v", err))
+						return
 					}
 				}
 			}

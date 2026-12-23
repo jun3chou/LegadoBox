@@ -81,6 +81,9 @@ func ApplyLegadoUpdateWithProgress(root, zipPath string, onProgress func(stage, 
 		return UpdateResult{}, errors.New("检测到开源阅读正在运行，请先在 Kindle 顶部「设置」→「退出开源阅读」后再更新")
 	}
 
+	if nativeUpdatePending(root) {
+		return UpdateResult{}, errors.New("已有原生升级待安装或回退，请先完成原生启动")
+	}
 	staging := filepath.Join(root, ".kindle-legado-staging")
 	_ = os.RemoveAll(staging)
 	if err := os.MkdirAll(staging, 0o755); err != nil {
@@ -181,6 +184,9 @@ func ApplyLegadoUpdateWithProgress(root, zipPath string, onProgress func(stage, 
 	extraBackupRoot := filepath.Join(staging, ".rollback-preimage")
 	var extraManifest backupExtraManifest
 
+	if nativeUpdatePending(root) || isLegadoRunningFn() {
+		return UpdateResult{}, errors.New("原生升级或阅读正在进行，已暂停更新")
+	}
 	// Move data/, inbox/, backups/, exports/ via same-filesystem os.Rename, then swap oldKL and newKL.
 	// Always undo moves before deferred staging cleanup runs on error.
 	var movedData, movedInbox, movedBackups, movedExports, movedOldToPrev, movedNewToOld bool
