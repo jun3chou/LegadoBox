@@ -122,6 +122,12 @@
   let ignoreScrollUntilMs = 0;
   let lastHapticMs = 0;
   let curlLayout = 0;
+  // Navigation rows can share a spine document. Keep state.chapters and all
+  // persisted progress, annotation and preload indices in Kindle coordinates.
+  const toc = [];
+  const bookmarkTocRows = new WeakMap();
+  let tocGroups = null;
+  let tocIndex = 0;
   let nativeCurlSeq = 0;
   let nativeCurlActive = false;
   let nativeCurlOrigin = null;
@@ -162,6 +168,72 @@
     const rem = mins % 60;
     if (hrs >= 10 || (hrs > 0 && window.innerWidth < 380)) return hrs + '时' + (rem ? rem + '分' : '');
     return rem > 0 ? `${hrs} 小时 ${rem} 分` : `${hrs} 小时`;
+  }
+
+  function readEpubToc() {
+    if (state.format !== 'epub' || !bridge.loadEpubResourceText) return null;
+    const parser = new DOMParser();
+    function xml(path) {
+      const text = bridge.loadEpubResourceText(path);
+      if (!text || text.length > 2 * 1024 * 1024) return null;
+      const doc = parser.parseFromString(text, 'application/xml');
+      return doc.querySelector('parsererror') ? null : doc;
+    }
+    function resolve(base, href) {
+      if (!href || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(href.trim())) return null;
+      try {
+        const url = new URL(href, 'https://reader.local/' + base);
+        if (url.origin !== 'https://reader.local') return null;
+        return { path: decodeURIComponent(url.pathname.slice(1)), fragment: decodeURIComponent(url.hash.slice(1)) };
+      } catch (_) { return null; }
+    }
+    try {
+      const opf = xml('META-INF/container.xml')?.querySelector('rootfile')?.getAttribute('full-path');
+      const pkg = opf && xml(opf);
+      if (!pkg) return null;
+      const paths = new Map();
+      state.chapters.forEach((ch, index) => {
+        const path = ch.path?.replace(/\\/g, '/').replace(/^\/+/, '');
+        if (!path) return;
+        paths.set(path, index);
+        const relative = resolve(opf, path);
+        if (relative) paths.set(relative.path, index);
+      });
+      const manifest = [...pkg.querySelectorAll('manifest > item')];
+      const nav = manifest.find(el => el.getAttribute('properties')?.split(/\s+/).includes('nav'));
+      const id = pkg.querySelector('spine')?.getAttribute('toc');
+      const ncx = (id && manifest.find(el => el.id === id))
+        || manifest.find(el => el.getAttribute('media-type') === 'application/x-dtbncx+xml');
+      for (const source of [nav, ncx]) {
+        const path = resolve(opf, source?.getAttribute('href'))?.path;
+        const doc = path && xml(path);
+        if (!doc) continue;
+        const groups = state.chapters.map(() => []);
+        const seen = new Set();
+        function add(href, label) {
+          const target = resolve(path, href);
+          const index = paths.get(target?.path);
+          const title = label?.replace(/\s+/g, ' ').trim();
+          if (index == null || !title) return;
+          const key = index + '#' + target.fragment;
+          if (seen.has(key)) return;
+          seen.add(key);
+          groups[index].push({ index, title, fragment: target.fragment });
+        }
+        if (source === nav) {
+          const list = [...doc.querySelectorAll('nav')].find(el =>
+            el.getAttribute('epub:type')?.split(/\s+/).includes('toc') || el.getAttribute('role') === 'doc-toc');
+          list?.querySelectorAll('a[href]').forEach(a => add(a.getAttribute('href'), a.textContent));
+        } else {
+          for (const point of doc.querySelectorAll('navMap navPoint')) {
+            add(point.querySelector(':scope > content')?.getAttribute('src'),
+              point.querySelector(':scope > navLabel > text')?.textContent);
+          }
+        }
+        if (groups.some(group => group.length > 1)) return groups;
+      }
+    } catch (_) { /* A missing or malformed navigation file must not block reading. */ }
+    return null;
   }
 
   function loadChapterCached(idx) {
@@ -386,7 +458,7 @@
     waitForCustomFont(fontName, 450).then(() => {
       const anchor = initialRestoreAnchor || readingPosition || computeCurrentPosition();
       layoutPages();
-      if (anchor && (anchor.offset > 0 || anchor.context)) {
+      if (anchor && (anchor.offset > 0 || anchor.context || anchor.tocRow)) {
         jumpToProgress(anchor);
       }
       syncSlidersToState();
@@ -582,7 +654,7 @@
     layoutPages();
     if (anchor) {
       initialRestoreAnchor = anchor;
-      if (anchor.offset || anchor.context) jumpToProgress(anchor);
+      if (anchor.offset || anchor.context || anchor.tocRow) jumpToProgress(anchor);
     }
   }
 
@@ -596,8 +668,8 @@
 
     const isPageMode = state.progSliderMode === 'page' && s.pageMode !== 'scroll';
     $('progModeBtn').hidden = s.pageMode === 'scroll';
-    const index = isPageMode ? state.pageIndex : state.chapterIndex;
-    const count = isPageMode ? state.totalPages : state.chapters.length;
+    const index = isPageMode ? state.pageIndex : tocIndex;
+    const count = isPageMode ? state.totalPages : toc.length;
     const unit = isPageMode ? '页' : '章';
     $('hudPrevBtn').disabled = index === 0;
     $('hudNextBtn').disabled = index >= count - 1;
@@ -614,8 +686,7 @@
       const pRatio = totalP > 1 ? state.pageIndex / (totalP - 1) : 1;
       setSliderVisual('chapTrack', 'chapFill', 'chapThumb', pRatio, `${state.pageIndex + 1}`);
     } else {
-      const totalCh = Math.max(1, state.chapters.length);
-      const chRatio = totalCh > 1 ? state.chapterIndex / (totalCh - 1) : 1;
+      const chRatio = count > 1 ? index / (count - 1) : 1;
       setSliderVisual('chapTrack', 'chapFill', 'chapThumb', chRatio, '');
     }
 
@@ -645,13 +716,33 @@
 
   function buildTextMap() {
     const content = $('content');
-    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null);
+    const group = tocGroups?.[state.chapterIndex];
+    const anchors = new Map();
+    if (group) {
+      for (const row of group) {
+        row.start = 0;
+        row.segment = 0;
+        if (row.fragment) anchors.set(row.fragment, row);
+      }
+    }
+    const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT | (anchors.size ? NodeFilter.SHOW_ELEMENT : 0));
     const map = [];
     let full = '';
     let norm = '';
     const normToPlain = [];
     let node;
     while ((node = walker.nextNode())) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const key = node.id || node.getAttribute('name');
+        const row = anchors.get(key);
+        if (row) {
+          // Converted MOBI uses empty <a id="..."></a> before the heading.
+          row.start = full.length;
+          row.segment = map.length;
+          anchors.delete(key);
+        }
+        continue;
+      }
       const val = node.nodeValue || '';
       if (!val) continue;
       const start = full.length;
@@ -669,6 +760,14 @@
     state.normText = norm;
     state.normToPlain = normToPlain;
     state.textMap = map;
+    if (group) {
+      for (const row of group) {
+        if (!row.start) continue;
+        while (row.start < full.length && /\s/.test(full[row.start])) row.start++;
+        while (map[row.segment]?.end <= row.start) row.segment++;
+        if (!map[row.segment]) row.start = 0;
+      }
+    }
   }
 
   function resolveRangeFromOffsets(startOff, endOff) {
@@ -1283,7 +1382,8 @@
     }
     if (!rect) {
       // prog.offset is a UTF-8 byte offset aligned with kindle-legado.
-      targetOffset = prog.bookmark ? bookmarkOffset(prog.bookmark) : utf8ByteOffsetToCharIndex(state.plainText, prog.offset || 0);
+      targetOffset = prog.tocRow ? prog.tocRow.start
+        : prog.bookmark ? bookmarkOffset(prog.bookmark) : utf8ByteOffsetToCharIndex(state.plainText, prog.offset || 0);
       matchLen = Math.min(20, Math.max(1, state.plainText.length - targetOffset));
       if (prog.context && state.plainText) {
         const ctx = prog.context.trim();
@@ -1538,7 +1638,7 @@
       applyBionicToChapter();
       buildTextMap();
       layoutPages();
-      if (anchor && (anchor.offset > 0 || anchor.context)) {
+      if (anchor && (anchor.offset > 0 || anchor.context || anchor.tocRow)) {
         jumpToProgress(anchor);
       }
     }
@@ -1644,6 +1744,12 @@
   }
 
   function computeCurrentPosition() {
+    const target = initialRestoreAnchor?.tocRow;
+    if (target && target.index === state.chapterIndex) {
+      const start = target.start;
+      const context = state.plainText.slice(start, start + 24).trim().replace(/[\uD800-\uDBFF]$/, '');
+      return { offset: utf8ByteLen(state.plainText, start), context };
+    }
     const pos = visibleSnippetAt(state.pageIndex, 0, true);
     return { offset: utf8ByteLen(state.plainText, pos.charOffset), context: pos.context };
   }
@@ -1910,11 +2016,55 @@
       : state.syncStatus === 'pending' ? '待同步' : '同步进度';
   }
 
+  function currentTocIndex() {
+    const group = tocGroups?.[state.chapterIndex];
+    if (!group) return state.chapterIndex;
+    const selected = initialRestoreAnchor?.tocRow;
+    if (selected && selected.index === state.chapterIndex) return selected.number;
+    // Fonts and images can reflow without a resize. Compare live positions
+    // with the top of the scroll window or the end of the visible spread.
+    const scroll = state.settings.pageMode === 'scroll';
+    const edge = scroll ? $('viewport').getBoundingClientRect().top + 10
+      : $('stage').getBoundingClientRect().left + (state.pageIndex + 1) * state.pageStep - 4;
+    const range = document.createRange();
+    let lo = 0, hi = group.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const row = group[mid];
+      const seg = state.textMap[row.segment];
+      if (row.start && seg) {
+        range.setStart(seg.node, row.start - seg.start);
+        range.setEnd(seg.node, row.start - seg.start + 1);
+        const rect = range.getBoundingClientRect();
+        if ((scroll ? rect.top : rect.left) > edge) {
+          hi = mid;
+          continue;
+        }
+      }
+      lo = mid + 1;
+    }
+    // A document may begin midway through a section from the previous file.
+    return Math.max(0, group[0].number + lo - 1);
+  }
+
+  function openTocRow(number, remember = true) {
+    const row = toc[number];
+    if (!row || number === tocIndex) return;
+    if (remember) recordJumpOrigin();
+    if (!row.fragment) return openChapter(row.index, null);
+    state.progressTouched = true;
+    const anchor = { tocRow: row };
+    if (row.index !== state.chapterIndex) return openChapter(row.index, anchor);
+    initialRestoreAnchor = anchor;
+    jumpToProgress(anchor);
+    scheduleSaveProgress();
+  }
+
   function updateStatusStrip() {
     renderBookmark(false, nativeCurlActive ? nativeCurlOrigin?.preview : state.pageIndex);
     if (nativeCurlActive) return;
-    const ch = state.chapters[state.chapterIndex];
-    const chapTitle = (ch && ch.title) ? ch.title : `第 ${state.chapterIndex + 1} 章`;
+    tocIndex = currentTocIndex();
+    const chapTitle = toc[tocIndex]?.title || `第 ${tocIndex + 1} 章`;
     const st = computeBookPageStats();
 
     $('runningChap').textContent = chapTitle;
@@ -1927,8 +2077,8 @@
       $('statusProg').textContent = state.settings.pageMode === 'scroll' ? st.bookPct + '%' : `${st.bookCurPage}/${st.bookTotalPages}·${st.bookPct}%`;
     } else {
       $('statusProg').textContent = state.settings.pageMode !== 'scroll'
-        ? `目录 ${st.chapIdx + 1}/${st.totalCh} · ${st.chapPage}/${st.chapPages}页`
-        : `目录 ${st.chapIdx + 1}/${st.totalCh}`;
+        ? `目录 ${tocIndex + 1}/${toc.length} · ${st.chapPage}/${st.chapPages}页`
+        : `目录 ${tocIndex + 1}/${toc.length}`;
     }
 
     const isChapTop = state.settings.pageMode !== 'scroll'
@@ -1948,8 +2098,8 @@
     $('statAnnCount').textContent = `${activeAnnCnt} 条`;
 
     updateSyncAction();
-    $('prevChapBtn').disabled = state.chapterIndex === 0;
-    $('nextChapBtn').disabled = state.chapterIndex >= state.chapters.length - 1;
+    $('prevChapBtn').disabled = tocIndex === 0;
+    $('nextChapBtn').disabled = tocIndex >= toc.length - 1;
     $('jumpBackRow').hidden = !state.lastJumpFrom;
 
     if (state.hudOpen && state.hudPanelOpen) syncSlidersToState();
@@ -1980,6 +2130,7 @@
     readingPosition = scrollCandidate = null;
     state.chapterIndex = res.index;
     state.pageIndex = 0;
+    initialRestoreAnchor = restoreProg;
     // A TOC index includes covers, prefaces and other non-chapter entries.
     // Only split an explicit number when the title has a separate name.
     const chapTitle = res.title?.trim() || state.chapters[idx]?.title?.trim() || ('第 ' + (idx + 1) + ' 章');
@@ -1995,6 +2146,8 @@
     markSectionBreaks();
     $('viewport').scrollTop = 0;
     buildTextMap();
+    // Do not insert a future heading at an arbitrary file split.
+    $('chapHead').parentElement.hidden = !!tocGroups?.[idx]?.[0].start;
     applyAnnotationsToChapter();
     state.bionicWrapped = false;
     if (state.settings.bionicReading) {
@@ -2004,17 +2157,14 @@
     layoutPages();
     if (restoreProg) {
       ignoreScrollUntilMs = Date.now() + 200;
-      initialRestoreAnchor = restoreProg;
       jumpToProgress(restoreProg, opts);
     } else if (startAtEnd && state.settings.pageMode !== 'scroll') {
       state.progressTouched = true;
-      initialRestoreAnchor = null;
       state.pageIndex = Math.max(0, state.totalPages - 1);
       setStageX(-state.pageIndex * state.pageStep, false);
       if (!opts?.restoring) scheduleSaveProgress();
     } else {
       state.progressTouched = true;
-      initialRestoreAnchor = null;
       if (!opts?.restoring) scheduleSaveProgress();
     }
     const stage = $('stage');
@@ -2513,25 +2663,29 @@
     }
 
     if (state.drawerTab === 'toc') {
-      const bookmarks = new Set(state.annotations.filter(isBookmark).map(resolveAnnotationChapterIndex));
+      const bookmarks = new Set(state.annotations.filter(isBookmark).map(a => {
+        const index = resolveAnnotationChapterIndex(a);
+        const group = tocGroups?.[index];
+        if (!group) return index;
+        if (group.length === 1 || !a.start) return group[0].number;
+        // Only the loaded document has an exact native bookmark -> text map.
+        // Do not open other files to paint badges, or mark every sibling.
+        return bookmarkTocRows.get(a);
+      }));
       let curEl = null;
-      const indices = state.chapters.map((_, i) => i);
-      if (state.tocReversed) indices.reverse();
-      for (const idx of indices) {
-        const ch = state.chapters[idx];
+      const rows = state.tocReversed ? [...toc].reverse() : toc;
+      for (const row of rows) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        const isCur = idx === state.chapterIndex;
+        const isCur = row.number === tocIndex;
         btn.className = 'rb-toc-row' + (isCur ? ' is-cur' : '');
-        btn.classList.toggle('is-bookmarked', bookmarks.has(idx));
-        btn.textContent = ch.title || `第 ${idx + 1} 章`;
+        btn.classList.toggle('is-bookmarked', bookmarks.has(row.number));
+        btn.textContent = row.title || `第 ${row.number + 1} 章`;
         if (isCur) curEl = btn;
         btn.onclick = () => {
           closeSheet('drawerSheet');
           setHud(false);
-          if (idx === state.chapterIndex) return;
-          recordJumpOrigin();
-          openChapter(idx, null);
+          openTocRow(row.number);
         };
         list.appendChild(btn);
       }
@@ -3584,6 +3738,15 @@
         let at = 0, bottom = 0;
         if (a.start) {
           const i = bookmarkOffset(a);
+          const group = tocGroups?.[state.chapterIndex];
+          if (group?.length > 1) {
+            let number = Math.max(0, group[0].number - 1);
+            for (const row of group) {
+              if (row.start > i) break;
+              number = row.number;
+            }
+            bookmarkTocRows.set(a, number);
+          }
           const range = resolveRangeFromOffsets(i, i + 1);
           const rect = range && firstNonZeroRect(range.getClientRects());
           if (!rect) continue;
@@ -3698,20 +3861,16 @@
     if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
       turnPage(-1);
       syncSlidersToState();
-    } else if (state.chapterIndex > 0) {
-      openChapter(state.chapterIndex - 1, null);
-    }
+    } else openTocRow(tocIndex - 1, false);
   };
   $('hudNextBtn').onclick = () => {
     if (state.progSliderMode === 'page' && state.settings.pageMode !== 'scroll') {
       turnPage(1);
       syncSlidersToState();
-    } else if (state.chapterIndex + 1 < state.chapters.length) {
-      openChapter(state.chapterIndex + 1, null);
-    }
+    } else openTocRow(tocIndex + 1, false);
   };
-  $('prevChapBtn').onclick = () => { if (state.chapterIndex > 0) openChapter(state.chapterIndex - 1, null); };
-  $('nextChapBtn').onclick = () => { if (state.chapterIndex + 1 < state.chapters.length) openChapter(state.chapterIndex + 1, null); };
+  $('prevChapBtn').onclick = () => openTocRow(tocIndex - 1, false);
+  $('nextChapBtn').onclick = () => openTocRow(tocIndex + 1, false);
   $('jumpBackBtn').onclick = () => {
     if (!state.lastJumpFrom) return;
     const target = state.lastJumpFrom;
@@ -3737,14 +3896,14 @@
         $('progressPosition').textContent = (pIdx + 1) + ' / ' + total + ' 页';
         return;
       }
-      const total = Math.max(1, state.chapters.length);
+      const total = Math.max(1, toc.length);
       const idx = Math.round(ratio * (total - 1));
       if (lastDragChapIdx !== idx) {
         lastDragChapIdx = idx;
         triggerHapticTick();
       }
       setSliderVisual('chapTrack', 'chapFill', 'chapThumb', ratio, '');
-      const ch = state.chapters[idx];
+      const ch = toc[idx];
       $('progPreview').textContent = (ch && ch.title) ? ch.title : `第 ${idx + 1} 章`;
       $('progressPosition').textContent = (idx + 1) + ' / ' + total + ' 章';
     },
@@ -3757,12 +3916,7 @@
         jumpToChapterPage(pIdx);
         return;
       }
-      const total = Math.max(1, state.chapters.length);
-      const idx = Math.round(ratio * (total - 1));
-      if (idx !== state.chapterIndex) {
-        recordJumpOrigin();
-        openChapter(idx, null);
-      }
+      openTocRow(Math.round(ratio * Math.max(0, toc.length - 1)));
     }
   });
 
@@ -4995,7 +5149,7 @@
     }
     const anchor = initialRestoreAnchor || readingPosition;
     layoutPages();
-    if (anchor && (anchor.offset || anchor.context || anchor.annId)) jumpToProgress(anchor);
+    if (anchor && (anchor.offset || anchor.context || anchor.annId || anchor.tocRow)) jumpToProgress(anchor);
     syncSlidersToState();
   }
 
@@ -5026,6 +5180,16 @@
       $('sysDavSync').hidden = !state.dual;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
+      tocGroups = readEpubToc();
+      state.chapters.forEach((ch, index) => {
+        const group = tocGroups?.[index];
+        const fallback = { index, title: ch.title };
+        if (group && !group.length) group.push(fallback);
+        for (const row of group || [fallback]) {
+          row.number = toc.length;
+          toc.push(row);
+        }
+      });
       state.txtParts = !!init.txtParts;
       if (init.aiModel) {
         aiConfigCache.provider = init.aiProvider || aiConfigCache.provider;

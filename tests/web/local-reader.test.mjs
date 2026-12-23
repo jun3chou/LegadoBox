@@ -6,7 +6,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser.close(); });
 
-async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false, txtParts = false) {
+async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false, txtParts = false, epub = null) {
   const page = await browser.newPage({
     viewport: { width, height }, deviceScaleFactor: 2.75, isMobile: true, hasTouch: true,
   });
@@ -17,7 +17,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     await page.close();
     assert.deepEqual(errors, []);
   });
-  await page.addInitScript(({ mode, dark, titles, dual, txtParts }) => {
+  await page.addInitScript(({ mode, dark, titles, dual, txtParts, epub }) => {
     window.writes = [];
     window.queries = [];
     const progress = { chapter: 'local://book/2', chapterIndex: 2, offset: 0, finished: false };
@@ -66,11 +66,106 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
         return data;
       },
     };
-  }, {mode, dark: width > height, titles, dual, txtParts});
+    if (epub) {
+      const init = JSON.parse(BoxReader.getInitData());
+      BoxReader.getInitData = () => JSON.stringify({
+        ...init, format: 'epub', chapters: epub.chapters, annotations: epub.annotations || [],
+        progress: JSON.parse(sessionStorage.getItem('resume')) || { chapter: 'local://book/0', chapterIndex: 0 },
+      });
+      BoxReader.loadEpubResourceText = path => epub.files[path] || '';
+      BoxReader.loadChapter = index => JSON.stringify({
+        ok: true, index, title: epub.chapters[index].title, isEpub: true, html: epub.contents[index],
+      });
+    }
+  }, {mode, dark: width > height, titles, dual, txtParts, epub});
   await page.goto(new URL('../../android-app/app/src/main/assets/reader/reader.html', import.meta.url).href);
   await page.waitForSelector('#content p');
   return page;
 }
+
+function splitEpub() {
+  const body = '<p>路旁的树木渐渐染上秋色。</p>'.repeat(48);
+  const point = (title, src, children = '') =>
+    `<navPoint><navLabel><text>${title}</text></navLabel><content src="${src}"/>${children}</navPoint>`;
+  return {
+    chapters: [{ path: 'OPS/a.html', title: '序' }, { path: 'OPS/b.html', title: '下篇' }],
+    annotations: [{ id: 'bookmark', kind: 'bookmark', chapter: 'local://book/0',
+      start: Buffer.byteLength('开场\n' + '路旁的树木渐渐染上秋色。\n'.repeat(48)), after: '上篇的起点' }],
+    contents: [
+      `<a id="01"></a><p>开场</p>${body}<a id="02"></a><p>上篇的起点</p>${body}`,
+      `${body}<a id="03"></a><p>下篇的起点</p>${body}<p id="04">尾声</p>${body}`,
+    ],
+    files: {
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OPS/content.opf"/></rootfiles></container>',
+      'OPS/content.opf': '<package><manifest><item id="n" href="nav/list.ncx" media-type="application/x-dtbncx+xml"/></manifest><spine toc="n"/></package>',
+      'OPS/nav/list.ncx': `<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+        ${point('序', '../a.html#01', point('上篇', '../a.html#02'))}
+        ${point('下篇', '../b.html#03')}${point('尾声', '../b.html#04')}
+      </navMap></ncx>`,
+    },
+  };
+}
+
+test('EPUB 同一正文文件内的目录可分别跳转，倒序、跨文件和续读保留原同步索引', async t => {
+  for (const mode of ['paged', 'scroll']) {
+    const p = await reader(t, mode, 393, 851, null, false, false, splitEpub());
+    const click = selector => p.locator(selector).evaluate(el => el.click());
+    const visible = id => p.evaluate(id => {
+      const r = document.getElementById(id).nextElementSibling.getBoundingClientRect();
+      const v = document.getElementById('viewport').getBoundingClientRect();
+      return r.left < v.right && r.right > v.left && r.top < v.bottom && r.bottom > v.top;
+    }, id);
+    await click('#dockTocBtn');
+    const rows = p.locator('.rb-toc-row');
+    assert.deepEqual(await rows.allTextContents(), ['序', '上篇', '下篇', '尾声']);
+    assert.deepEqual(await p.locator('.rb-toc-row.is-bookmarked').allTextContents(), ['上篇']);
+    await rows.nth(1).evaluate(el => el.click());
+    assert.ok(await visible('02'));
+    assert.equal(await p.textContent('#runningChap'), '上篇');
+    const saved = await p.evaluate(() => { onBoxReaderFlush(); return writes.at(-1); });
+    assert.equal(saved.index, 0);
+    assert.ok(saved.offset > 0 && saved.context.startsWith('上篇的起点'));
+    await click('#dockTocBtn');
+    await click('#tocSortBtn');
+    assert.deepEqual(await rows.allTextContents(), ['尾声', '下篇', '上篇', '序']);
+    assert.equal(await p.textContent('.rb-toc-row.is-cur'), '上篇');
+    await rows.nth(1).evaluate(el => el.click());
+    assert.ok(await visible('03'));
+    assert.match(await p.textContent('#statusProg'), /目录 3\/4/);
+    assert.equal(await p.evaluate(() => { onBoxReaderFlush(); return writes.at(-1).index; }), 1);
+    await click('#nextChapBtn');
+    assert.equal(await p.textContent('#runningChap'), '尾声');
+    await click('#prevChapBtn');
+    assert.ok(await visible('03'));
+    await p.evaluate(s => sessionStorage.setItem('resume', JSON.stringify({ ...s, chapter: 'local://book/0', chapterIndex: 0 })), saved);
+    await p.reload();
+    await p.waitForSelector('#content p');
+    assert.ok(await visible('02'));
+    assert.equal(await p.textContent('#runningChap'), '上篇');
+    await p.evaluate(() => sessionStorage.setItem('resume', JSON.stringify({ chapter: 'local://book/1', chapterIndex: 1, offset: 0 })));
+    await p.reload();
+    await p.waitForSelector('#content p');
+    assert.equal(await p.textContent('#runningChap'), '上篇', '文件开头还在上一节');
+    assert.equal(await p.isVisible('#chapHead'), false);
+    await click('#nextChapBtn');
+    assert.ok(await visible('03'));
+  }
+});
+
+test('EPUB 3 只读取正文导航，保留未列出的文件，导航损坏时回退原目录', async t => {
+  const epub = splitEpub();
+  epub.files['OPS/content.opf'] = '<package><manifest><item properties="nav" href="toc.xhtml"/></manifest></package>';
+  epub.files['OPS/toc.xhtml'] = `<html xmlns:epub="http://www.idpf.org/2007/ops">
+    <nav epub:type="landmarks"><a href="b.html">地标</a></nav>
+    <nav epub:type="toc"><a href="a.html">序</a><a href="a.html#%30%32"><span>上篇</span></a>
+    <a href="a.html#02">重复</a><a href="https://example.org/b.html">外部</a></nav></html>`;
+  for (const valid of [true, false]) {
+    if (!valid) epub.files['OPS/toc.xhtml'] = '<html><nav>';
+    const p = await reader(t, 'scroll', 393, 851, null, false, false, epub);
+    await p.locator('#dockTocBtn').evaluate(el => el.click());
+    assert.deepEqual(await p.locator('.rb-toc-row').allTextContents(), valid ? ['序', '上篇', '下篇'] : ['序', '下篇']);
+  }
+});
 
 test('无目录 TXT 按分段续读和翻页，越界的同步位置不会落到末段或被误恢复', async t => {
   const p = await reader(t, 'scroll', 393, 851, null, false, true);
