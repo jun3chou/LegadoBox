@@ -267,7 +267,10 @@ let detail = '',
   davEditProfile = '',
   manageSub = '',
   confirmFont = '',
+  confirmUnlink = false,
   popTimer = 0,
+  resizeTimer = 0,
+  stageObserver = null,
   ticket = 0,
   timeout,
   shelfY = 0,
@@ -304,11 +307,15 @@ let heightMotion
 function sheet(html, name = '', update = false) {
   if (!update) ticket++
   clearTimeout(popTimer)
+  clearTimeout(resizeTimer)
+  stageObserver?.disconnect()
+  stageObserver = null
   const wasManage = panel.classList.contains('is-manage')
   panel.classList.remove('is-manage')
   root.classList.remove('sheet-scale')
   manageSub = ''
   confirmFont = ''
+  confirmUnlink = false
   const old = q('.content'),
     wasOpen = panel.classList.contains('show') && !wasManage,
     before = panel.getBoundingClientRect().height
@@ -363,8 +370,10 @@ function close() {
   if (panel.inert) return
   document.activeElement?.blur()
   clearTimeout(popTimer)
+  clearTimeout(resizeTimer)
   ticket++
   screen = detail = autoOpen = manageSub = confirmFont = davEditProfile = ''
+  confirmUnlink = false
   if (drag) {
     drag = null
     panel.style.transition = panel.style.transform = ''
@@ -1008,7 +1017,7 @@ function queueRow(r) {
 function manageRootHtml() {
   return (
     '<div class="stack-stage">' +
-    '<div class="stack-page page-root">' +
+    '<div class="stack-page page-root"><div class="page-body">' +
     '<div class="sheet-head"><h2>阅读管理</h2>' +
     '<button type="button" class="soft-close" data-act="close" aria-label="关闭">' + icon('close') + '</button></div>' +
     '<div class="collapse-box is-hidden" id="mQueueCollapse"><div>' +
@@ -1042,10 +1051,33 @@ function manageRootHtml() {
     launches.map((s, i) => '<button type="button" data-act="launch:' + i + '">' + s + '</button>').join('') +
     '</div></div>' +
     '</div>' +
-    '</div>' +
-    '<div class="stack-page page-sub" inert></div>' +
+    '</div></div>' +
+    '<div class="stack-page page-sub" inert><div class="page-body"></div></div>' +
     '</div>'
   )
+}
+function syncStageHeight(animate = false) {
+  const stage = panel.querySelector('.stack-stage')
+  if (!stage) return
+  const page = stage.classList.contains('has-sub')
+    ? stage.querySelector('.page-sub')
+    : stage.querySelector('.page-root')
+  const body = page?.querySelector('.page-body')
+  if (!body) return
+  const cs = getComputedStyle(document.documentElement)
+  const topIn = parseFloat(cs.getPropertyValue('--system-top')) || 0
+  const botIn = parseFloat(cs.getPropertyValue('--system-bottom')) || 0
+  const maxPanel = Math.min(innerHeight * 0.84, innerHeight - topIn - 24)
+  const maxStage = Math.max(180, maxPanel - 32 - botIn)
+  const targetH = Math.ceil(Math.min(body.offsetHeight + 20, maxStage))
+  clearTimeout(resizeTimer)
+  if (animate && !navReducedMotion.matches) {
+    stage.classList.add('is-resizing')
+    resizeTimer = setTimeout(() => stage.classList.remove('is-resizing'), 380)
+  } else {
+    stage.classList.remove('is-resizing')
+  }
+  stage.style.height = targetH + 'px'
 }
 function updateManageRoot() {
   if (!panel.classList.contains('is-manage') || !panel.querySelector('.page-root')) return
@@ -1087,21 +1119,33 @@ function openManage() {
   clearTimeout(popTimer)
   heightMotion?.cancel()
   detail = autoOpen = confirmFont = davEditProfile = ''
+  confirmUnlink = false
   manageSub = ''
   screen = 'manage'
   if (!panel.classList.contains('is-manage') || !panel.querySelector('.stack-stage')) {
+    stageObserver?.disconnect()
     const old = q('.content')
     const next = document.createElement('div')
     next.className = 'content'
     next.innerHTML = manageRootHtml()
     old.replaceWith(next)
     panel.classList.add('is-manage')
+    const rootBody = panel.querySelector('.page-root > .page-body')
+    if (rootBody && window.ResizeObserver) {
+      stageObserver = new ResizeObserver(() => {
+        const st = panel.querySelector('.stack-stage')
+        if (!manageSub && st && !st.classList.contains('is-resizing') && panel.classList.contains('show'))
+          syncStageHeight(false)
+      })
+      stageObserver.observe(rootBody)
+    }
   }
   const stage = panel.querySelector('.stack-stage')
   stage.classList.remove('has-sub')
   stage.querySelector('.page-root').inert = false
   stage.querySelector('.page-sub').inert = true
   updateManageRoot()
+  syncStageHeight(false)
   if (!panel.classList.contains('show')) void panel.offsetHeight
   panel.inert = false
   app.inert = dock.inert = true
@@ -1116,40 +1160,45 @@ function pushSub(name, html, update = false) {
   const stage = panel.querySelector('.stack-stage'),
     rootEl = stage.querySelector('.page-root'),
     subEl = stage.querySelector('.page-sub'),
+    subBody = subEl.querySelector('.page-body'),
     scroll = update ? subEl.scrollTop : 0,
     alreadyInSub = stage.classList.contains('has-sub')
   manageSub = name
   screen = name
   detail = autoOpen = ''
-  subEl.innerHTML = html
+  subBody.innerHTML = html
   subEl.scrollTop = scroll
   subEl.inert = false
   rootEl.inert = true
   if (!alreadyInSub && !navReducedMotion.matches) void subEl.offsetWidth
   stage.classList.add('has-sub')
+  syncStageHeight(true)
 }
 function popSub() {
   const stage = panel.querySelector('.stack-stage')
   if (!stage) return close()
   confirmFont = ''
+  confirmUnlink = false
   davEditProfile = ''
   manageSub = ''
   screen = 'manage'
   ticket++
   const rootEl = stage.querySelector('.page-root'),
-    subEl = stage.querySelector('.page-sub')
+    subEl = stage.querySelector('.page-sub'),
+    subBody = subEl.querySelector('.page-body')
   rootEl.inert = false
   subEl.inert = true
   stage.classList.remove('has-sub')
   updateManageRoot()
+  syncStageHeight(true)
   popTimer = setTimeout(() => {
-    if (!manageSub && !stage.classList.contains('has-sub')) subEl.innerHTML = ''
+    if (!manageSub && !stage.classList.contains('has-sub') && subBody) subBody.innerHTML = ''
   }, 380)
 }
-const subHead = (title, backAct = 'popSub') =>
+const subHead = (title, backAct = 'popSub', extra = '') =>
   '<div class="sheet-head is-sub">' +
   '<button type="button" class="naked-btn sub-back" data-act="' + backAct + '" aria-label="返回">' +
-  icon('left') + '</button><h2>' + title + '</h2></div>'
+  icon('left') + '</button><h2 class="cut">' + title + '</h2>' + extra + '</div>'
 function syncOpenManage() {
   if (panel.inert || !panel.classList.contains('is-manage')) return
   updateManageRoot()
@@ -1506,6 +1555,8 @@ function pendingMenu(update = false) {
 }
 function davMenu() {
   if (devices.length === 1) return davFor(0)
+  confirmUnlink = false
+  davEditProfile = ''
   pushSub(
     'dav',
     subHead('WebDAV') +
@@ -1514,7 +1565,7 @@ function davMenu() {
           devices
             .map((d, i) => {
               const linked = profiles.find((p) => p.id === d.profile)
-              const status = linked ? (linked.dual ? '已开启' : '仅原书') : '未关联'
+              const status = linked ? (linked.dual ? '已开启' : '仅原书') : '未配置'
               return (
                 '<button type="button" class="row-item" data-act="davFor:' +
                 i +
@@ -1532,28 +1583,7 @@ function davMenu() {
         : '<p class="m-empty">请先在设备页绑定 Kindle</p>'),
   )
 }
-function davSummary(device, profile) {
-  let host = '请检查地址'
-  try {
-    host = new URL(profile.url).host || host
-  } catch {}
-  return (
-    '<div class="block davSummary">' +
-    '<div class="row-item static">' +
-    '<div class="flex"><strong class="cut">' +
-    esc(device.label) +
-    '</strong><small class="cut">' +
-    esc(host) +
-    '</small></div>' +
-    '<button type="button" class="text-btn davEdit" data-act="editDav">编辑</button></div>' +
-    '<div class="row-item static davStatus"><span>阅读同步</span><span class="row-val ' +
-    (profile.dual ? 'enabled' : '') +
-    '">' +
-    (profile.dual ? '已开启' : '未开启') +
-    '</span></div></div>'
-  )
-}
-function davFor(i, expanded = false) {
+function davFor(i, importedCfg = null, update = false) {
   const d = devices[i]
   if (!d) {
     popSub()
@@ -1561,53 +1591,10 @@ function davFor(i, expanded = false) {
   }
   davDevice = d.device
   const linked = profiles.find((p) => p.id === d.profile)
-  const choices =
-    '<div class="block">' +
-    '<button type="button" class="row-item" data-act="import" ' +
-    (!d.live ? 'disabled' : '') +
-    '><span class="flex">从 Kindle 导入</span><span class="row-val">' +
-    (d.live ? '' : '离线') +
-    '</span>' +
-    icon('right') +
-    '</button>' +
-    '<button type="button" class="row-item" data-act="manual"><span class="flex">手动配置</span>' +
-    icon('right') +
-    '</button>' +
-    profiles
-      .map((p, j) =>
-        p === linked
-          ? ''
-          : '<button type="button" class="row-item" data-act="reuse:' +
-            j +
-            '"><span class="cut flex">' +
-            (p.dual ? '复用书库与同步' : '复用已有书库') +
-            '</span><span class="row-val">' +
-            esc(p.user) +
-            '</span>' +
-            icon('right') +
-            '</button>',
-      )
-      .join('') +
-    (linked ? '<button type="button" class="row-item davUnlink" data-act="unlink"><span>解除关联</span></button>' : '') +
-    '</div>'
-  pushSub(
-    'davFor',
-    subHead(devices.length > 1 ? esc(d.label) : 'WebDAV', devices.length > 1 ? 'webdav' : 'popSub') +
-      (linked
-        ? davSummary(d, linked) +
-          '<details class="davMore"' +
-          (expanded ? ' open' : '') +
-          '><summary>更多操作' +
-          icon('down') +
-          '</summary>' +
-          choices +
-          '</details>'
-        : choices) +
-      '<p class="error" role="alert"></p>',
-  )
-}
-function davForm(cfg = {}) {
-  davEditProfile = cfg.id || ''
+  const cfg = importedCfg || linked || {}
+  const editingExisting = !importedCfg && Boolean(linked?.id)
+  davEditProfile = editingExisting ? linked.id : ''
+  if (!update) confirmUnlink = false
   const field = (k, name, value, placeholder = '', type = 'text') =>
     '<label class="field-row"><span>' +
     name +
@@ -1620,15 +1607,35 @@ function davForm(cfg = {}) {
     '" placeholder="' +
     placeholder +
     '" autocomplete="off" autocapitalize="off" spellcheck="false"><span></span></label>'
+  const others = profiles
+    .map((p, j) =>
+      p === linked
+        ? ''
+        : '<button type="button" class="row-item" data-act="reuse:' +
+          j +
+          '"><span class="cut flex">' +
+          (p.dual ? '复用已有书库与同步' : '复用已有书库') +
+          '</span><span class="row-val">' +
+          esc(p.user) +
+          '</span>' +
+          icon('right') +
+          '</button>',
+    )
+    .filter(Boolean)
+    .join('')
+  const importBtn =
+    '<button type="button" class="text-btn dav-import" data-act="import"' +
+    (d.live ? '' : ' disabled') +
+    '>从 Kindle 导入</button>'
   pushSub(
-    'davForm',
-    subHead(cfg.id ? '编辑 WebDAV' : '连接 WebDAV', 'returnDav') +
+    'davFor',
+    subHead(devices.length > 1 ? esc(d.label) : 'WebDAV', devices.length > 1 ? 'webdav' : 'popSub', importBtn) +
       '<div class="block davFields">' +
       field('url', '地址', cfg.url, 'https://', 'url') +
       field('dir', '目录', cfg.dir ?? 'legado/books') +
       field('user', '账号', cfg.user, 'WebDAV 账号') +
       '<label class="field-row"><span>密码</span><input name="password" type="password" value="" placeholder="' +
-      (cfg.id ? '留空沿用旧密码' : '密码或授权码') +
+      (editingExisting ? '留空沿用旧密码' : '密码或授权码') +
       '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
       '<button type="button" class="naked-btn davEye" data-act="togglePwd" aria-label="显示密码">' +
       icon('eye') +
@@ -1638,8 +1645,17 @@ function davForm(cfg = {}) {
       '<input type="checkbox" role="switch" name="dual" ' +
       (cfg.dual ? 'checked' : '') +
       '></label></div>' +
+      (others ? '<div class="block">' + others + '</div>' : '') +
       '<p class="error" role="alert"></p>' +
-      '<button type="button" data-act="verify" class="primary-btn">验证并保存</button>',
+      '<button type="button" data-act="verify" class="primary-btn">保存</button>' +
+      (linked
+        ? '<div class="dav-foot">' +
+          (confirmUnlink
+            ? '<button type="button" data-act="remove" class="soft-btn err">确认解除关联</button>'
+            : '<button type="button" data-act="unlink" class="text-btn err">解除关联</button>') +
+          '</div>'
+        : ''),
+    update,
   )
 }
 function davRequest(op, args = {}) {
@@ -1648,10 +1664,10 @@ function davRequest(op, args = {}) {
   if (error) error.textContent = ''
   const trigger = scope?.querySelector('[data-act="' + (op === 'import' ? 'import' : 'verify') + '"]')
   if (trigger) {
-    trigger.textContent = op === 'import' ? '读取中…' : '验证中…'
+    trigger.textContent = op === 'import' ? '导入中…' : '保存中…'
     trigger.disabled = true
   }
-  scope?.querySelectorAll('.row-item, .davEdit, .davUnlink').forEach((n) => (n.disabled = true))
+  scope?.querySelectorAll('.row-item, .dav-import, [data-act="unlink"], [data-act="remove"]').forEach((n) => (n.disabled = true))
   send(op, { device: davDevice, ticket: ++ticket, ...args })
 }
 function result(r) {
@@ -1689,18 +1705,26 @@ function result(r) {
     root.classList.remove('refreshing')
     if (ticket === r.ticket) {
       if (r.error) {
-        if (screen === 'davFor') davFor(devices.findIndex((d) => d.device === davDevice), true)
-        const msg = q('.content .error')
-        if (msg) msg.textContent = r.error
-        const remove = q('.content [data-act="remove"]')
-        if (remove) remove.disabled = false
-        const button = q('.content [data-act="verify"]')
+        const scope = panel.querySelector('.page-sub') || panel.querySelector('.content')
+        scope?.querySelectorAll('.row-item, [data-act="unlink"], [data-act="remove"]').forEach((n) => (n.disabled = false))
+        const imp = scope?.querySelector('.dav-import')
+        if (imp) {
+          imp.textContent = '从 Kindle 导入'
+          imp.disabled = !devices.find((d) => d.device === davDevice)?.live
+        }
+        const button = scope?.querySelector('[data-act="verify"]')
         if (button) {
-          button.textContent = '验证并保存'
+          button.textContent = '保存'
           button.disabled = false
         }
-      } else if (r.op === 'import') davForm(r.config)
-      else {
+        const msg = scope?.querySelector('.error')
+        if (msg) msg.textContent = r.error
+        syncStageHeight(true)
+      } else if (r.op === 'import') {
+        const idx = devices.findIndex((d) => d.device === davDevice)
+        if (idx >= 0) davFor(idx, r.config, true)
+        toast('已读取配置，请填写密码')
+      } else {
         close()
         toast(r.warning || '书库设置已更新')
       }
@@ -1783,9 +1807,11 @@ function back() {
     return
   }
   if (!panel.inert) {
-    if (screen === 'davForm' || screen === 'unlink') act('returnDav')
-    else if (screen === 'davFor' && q('.page-sub .davMore[open]')) q('.page-sub .davMore').open = false
-    else if (screen === 'davFor' && devices.length > 1) davMenu()
+    if (screen === 'davFor' && confirmUnlink) {
+      confirmUnlink = false
+      const idx = devices.findIndex((d) => d.device === davDevice)
+      if (idx >= 0) davFor(idx, null, true)
+    } else if (screen === 'davFor' && devices.length > 1) davMenu()
     else if (manageSub) popSub()
     else close()
   } else if (choosing) act('endPick')
@@ -1860,19 +1886,6 @@ function act(action, trigger) {
     case 'davFor':
       davFor(n)
       break
-    case 'returnDav':
-      ticket++
-      davEditProfile = ''
-      davFor(devices.findIndex((d) => d.device === davDevice))
-      break
-    case 'manual':
-      ticket++
-      davEditProfile = ''
-      davForm()
-      break
-    case 'editDav':
-      davForm(profiles.find((p) => p.id === devices.find((d) => d.device === davDevice)?.profile))
-      break
     case 'togglePwd': {
       const inp = q('.page-sub input[name="password"]')
       const eye = q('.page-sub .davEye')
@@ -1890,17 +1903,14 @@ function act(action, trigger) {
     case 'reuse':
       davRequest('configure', { profile: profiles[n].id })
       break
-    case 'unlink':
-      pushSub(
-        'unlink',
-        subHead('解除关联', 'returnDav') +
-          '<p class="m-empty">不影响已缓存的书籍及其他设备。</p>' +
-          '<p class="error" role="alert"></p>' +
-          '<button type="button" data-act="remove" class="primary-btn err">解除关联</button>',
-      )
+    case 'unlink': {
+      confirmUnlink = true
+      const idx = devices.findIndex((d) => d.device === davDevice)
+      if (idx >= 0) davFor(idx, null, true)
       break
+    }
     case 'remove':
-      q('[data-act="remove"]').disabled = true
+      if (!confirmUnlink) break
       davRequest('configure', { remove: true })
       break
     case 'verify': {
@@ -1912,6 +1922,7 @@ function act(action, trigger) {
       if (davEditProfile) form.editProfile = davEditProfile
       if (!/^https:\/\//i.test(form.url.trim())) {
         scope.querySelector('.error').textContent = '请填写 HTTPS 地址'
+        syncStageHeight(true)
         return
       }
       davRequest('configure', form)

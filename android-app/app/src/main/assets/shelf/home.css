@@ -2110,7 +2110,8 @@ body {
 
 /* Unified spring management sheet & 2-layer push/pop stack */
 .panel.is-manage {
-  height: min(82%, calc(100% - var(--top) - 24px));
+  height: auto;
+  max-height: min(84%, calc(100% - var(--top) - 24px));
   background: var(--sheet-bg);
   border-radius: 28px 28px 0 0;
   transition:
@@ -2134,9 +2135,11 @@ body {
 }
 .stack-stage {
   position: relative;
-  flex: 1;
-  min-height: 0;
+  width: 100%;
   overflow: hidden;
+}
+.stack-stage.is-resizing {
+  transition: height 0.34s var(--spring);
 }
 .stack-page {
   position: absolute;
@@ -2153,6 +2156,13 @@ body {
   transition:
     transform 0.36s var(--spring),
     opacity 0.32s ease;
+}
+.page-body {
+  display: flex;
+  flex-direction: column;
+}
+.page-body > .block:last-child {
+  margin-bottom: 0;
 }
 .page-root {
   transform: translate3d(0, 0, 0);
@@ -2184,6 +2194,27 @@ body {
 .sheet-head.is-sub {
   justify-content: flex-start;
   gap: 2px;
+}
+.sheet-head.is-sub h2 {
+  flex: 1;
+  min-width: 0;
+}
+.dav-import {
+  font-size: 13px;
+  padding: 6px 0 6px 8px;
+}
+.dav-import:disabled {
+  color: var(--mut);
+  opacity: 0.45;
+}
+.dav-foot {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+.dav-foot .text-btn {
+  font-size: 13px;
+  padding: 6px 12px;
 }
 .sheet-head h2 {
   margin: 0;
@@ -2657,6 +2688,9 @@ body {
   height: 18px;
 }
 .panel.is-manage label.davSync {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   margin: 0;
   padding: 0 16px;
   min-height: 50px;
@@ -2666,6 +2700,9 @@ body {
 .panel.is-manage .davSync input {
   background: var(--soft-press);
   transition: background-color 0.22s ease;
+}
+.panel.is-manage .davSync input:focus {
+  outline: none;
 }
 .panel.is-manage .davSync input::before {
   transition: transform 0.26s var(--spring);
