@@ -18,7 +18,8 @@
       fontSize: 19,
       lineHeight: 1.85,
       marginH: 25,
-      marginV: 8,
+      marginTop: 8,
+      marginBottom: 8,
       fontFamily: 'system-serif',
       pageMode: 'paged',
       screenDirection: 'system',
@@ -94,14 +95,20 @@
   let selCheckTimer = null;
   let flashTimer = null;
   const defaultSettings = { ...state.settings };
-  const typeKeys = ['fontSize', 'marginH', 'marginV', 'fontWeight', 'fontFamily', 'lineHeight', 'firstLineIndent', 'paragraphSpacing'];
+  const maxVerticalMargin = 120;
+  function verticalMargins(source) {
+    // Both the current settings and custom presets used to store one margin.
+    const legacy = Number.isFinite(source.marginV) ? Math.min(40, source.marginV) : defaultSettings.marginTop;
+    const margin = value => Math.max(0, Math.min(maxVerticalMargin, Math.round(Number.isFinite(value) ? value : legacy)));
+    return { marginTop: margin(source.marginTop), marginBottom: margin(source.marginBottom) };
+  }
+  const typeKeys = ['fontSize', 'marginH', 'fontWeight', 'fontFamily', 'lineHeight', 'firstLineIndent', 'paragraphSpacing'];
   function typographyOf(source) {
-    const values = {};
+    const values = verticalMargins(source);
     for (const key of typeKeys) {
       const value = source[key];
       values[key] = typeof value === typeof defaultSettings[key] ? value : defaultSettings[key];
     }
-    values.marginV = Math.max(0, Math.min(40, Math.round(values.marginV)));
     return values;
   }
   const presets = [[17, 1.6, 20, 4], [19, 1.85, 25, 8], [21, 2, 30, 12]];
@@ -555,7 +562,7 @@
   function applySettingsToDom() {
     const s = state.settings;
     // Colors, feedback and button preferences do not change pagination.
-    const signature = [s.pageMode, s.landscapeLayout, s.fontSize, s.lineHeight, s.marginH, s.marginV, s.fontWeight, s.fontFamily,
+    const signature = [s.pageMode, s.landscapeLayout, s.fontSize, s.lineHeight, s.marginH, s.marginTop, s.marginBottom, s.fontWeight, s.fontFamily,
       s.firstLineIndent, s.paragraphSpacing, s.bionicReading, s.chapterStyle, s.showTopStatus, s.showClock,
       s.showProgress, s.showLine].join('|');
     const relayout = layoutSignature !== signature;
@@ -574,7 +581,8 @@
     root.setProperty('--rb-font-size', s.fontSize + 'px');
     root.setProperty('--rb-line-height', String(s.lineHeight));
     root.setProperty('--rb-pad-x', s.marginH + 'px');
-    root.setProperty('--rb-pad-y', s.marginV + 'px');
+    root.setProperty('--rb-pad-top', s.marginTop + 'px');
+    root.setProperty('--rb-pad-bottom', s.marginBottom + 'px');
 
     let ff = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans CJK SC", sans-serif';
     if (s.fontFamily === 'system-serif') {
@@ -618,7 +626,7 @@
     $('landscapeLayout').parentElement.hidden = isScroll;
     updateSegment('pageModeSeg', ['instant', 'paged', 'curl', 'scroll'].indexOf(mode));
     updateSegment('presets', s.activeType >= 0 ? presets.length + s.activeType : presets.findIndex(([size, lh, mg, mgV]) =>
-      s.fontSize === size && s.lineHeight === lh && s.marginH === mg && s.marginV === mgV));
+      s.fontSize === size && s.lineHeight === lh && s.marginH === mg && s.marginTop === mgV && s.marginBottom === mgV));
     updateSegment('footerPreset', s.showLine ? -1 : Object.values(footerPresets).findIndex(
       ([top, clock, progress]) => top === showTop && clock === showClock && progress === showProgress));
     updateSegment('chapterStyle', ['landscape', 'center', 'plain'].indexOf(s.chapterStyle));
@@ -663,7 +671,8 @@
     setSliderVisual('weightTrack', 'weightFill', 'weightThumb', (s.fontWeight - 300) / 400, s.fontWeight);
     setSliderVisual('fontTrack', 'fontFill', 'fontThumb', (s.fontSize - 13) / (30 - 13), s.fontSize);
     setSliderVisual('mgTrack', 'mgFill', 'mgThumb', (s.marginH - 12) / (44 - 12), s.marginH);
-    setSliderVisual('mgVTrack', 'mgVFill', 'mgVThumb', s.marginV / 40, s.marginV);
+    setSliderVisual('mgTopTrack', 'mgTopFill', 'mgTopThumb', s.marginTop / maxVerticalMargin, s.marginTop);
+    setSliderVisual('mgBottomTrack', 'mgBottomFill', 'mgBottomThumb', s.marginBottom / maxVerticalMargin, s.marginBottom);
     setSliderVisual('lhTrack', 'lhFill', 'lhThumb', (s.lineHeight - 1.4) / (2.4 - 1.4), s.lineHeight);
 
     const isPageMode = state.progSliderMode === 'page' && s.pageMode !== 'scroll';
@@ -3952,7 +3961,8 @@
   }
   bindTypeSlider('font', 'fontSize', 13, 30, 1);
   bindTypeSlider('mg', 'marginH', 12, 44, 1);
-  bindTypeSlider('mgV', 'marginV', 0, 40, 1);
+  bindTypeSlider('mgTop', 'marginTop', 0, maxVerticalMargin, 1);
+  bindTypeSlider('mgBottom', 'marginBottom', 0, maxVerticalMargin, 1);
   bindTypeSlider('lh', 'lineHeight', 1.4, 2.4, 0.05);
 
   bindTypeSlider('weight', 'fontWeight', 300, 700, 50);
@@ -3964,7 +3974,8 @@
       const oldFont = s.fontFamily;
       if (index < presets.length) {
         s.activeType = -1;
-        [s.fontSize, s.lineHeight, s.marginH, s.marginV] = presets[index];
+        [s.fontSize, s.lineHeight, s.marginH, s.marginTop] = presets[index];
+        s.marginBottom = s.marginTop;
       } else {
         s.activeType = index - presets.length;
         const saved = s.customTypes[s.activeType];
@@ -5216,7 +5227,9 @@
         updateDeviceStatus(init.deviceStatus);
       }
       window.onBoxReaderInsets(init.safeTopDp, init.safeBottomDp, init.safeLeftDp, init.safeRightDp);
-      state.settings = { ...state.settings, ...(init.settings || {}) };
+      const settings = init.settings || {};
+      state.settings = { ...state.settings, ...settings, ...verticalMargins(settings) };
+      delete state.settings.marginV;
       if (state.settings.theme === 'dusk') state.settings.theme = 'black';
       background.restore(init.hasBackgroundPhoto);
       const s = state.settings;

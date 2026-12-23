@@ -815,14 +815,20 @@ public class ReaderLogicTest {
     @Test
     public void verticalMarginDefaultsAndBoundsSurviveRestart() throws Exception {
         JSONObject old = new JSONObject().put("marginH", 31);
-        assertEquals(8, ReaderSettings.defaults().marginV);
-        assertEquals(8, ReaderSettings.fromJson(old).marginV);
-        ReaderSettings changed = ReaderSettings.fromJson(old.put("marginV", 19));
+        assertEquals(8, ReaderSettings.defaults().marginTop);
+        assertEquals(8, ReaderSettings.fromJson(old).marginBottom);
+        ReaderSettings legacy = ReaderSettings.fromJson(old.put("marginV", 19));
+        assertEquals(19, legacy.marginTop);
+        assertEquals(19, legacy.marginBottom);
+        assertFalse(legacy.toJson().has("marginV"));
+        ReaderSettings changed = ReaderSettings.fromJson(old.put("marginTop", 101).put("marginBottom", 0));
         ReaderSettings reopened = ReaderSettings.fromJson(changed.toJson());
-        assertEquals(19, reopened.marginV);
+        assertEquals(101, reopened.marginTop);
+        assertEquals(0, reopened.marginBottom);
         assertEquals(31, reopened.marginH);
-        assertEquals(0, ReaderSettings.fromJson(old.put("marginV", -1)).marginV);
-        assertEquals(40, ReaderSettings.fromJson(old.put("marginV", 100)).marginV);
+        ReaderSettings bounded = ReaderSettings.fromJson(old.put("marginTop", -1).put("marginBottom", 999));
+        assertEquals(0, bounded.marginTop);
+        assertEquals(120, bounded.marginBottom);
     }
 
     @Test
