@@ -211,7 +211,7 @@ final class ReaderMerge {
             versions.base.put(CLOUD, selected);
             if (positions.length() != 1 || !stored.containsKey(selected)) {
                 JSONObject value = stored.containsKey(selected) ? positions.getJSONObject(stored.get(selected))
-                                                                : position(url, target, meta.chapters.size());
+                                                                : anchors.wirePosition(url, target);
                 for (String k : keys(positions)) positions.remove(k);
                 positions.put(positionId(value), value);
                 changed = true;

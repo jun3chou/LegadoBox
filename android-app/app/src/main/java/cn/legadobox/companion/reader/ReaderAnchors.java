@@ -82,8 +82,11 @@ final class ReaderAnchors {
             loaded = index;
             text = "";
             try {
+                if (nativeTxt()) text = body(index);
+                else {
                 LocalBookEngine.ChapterContent content = LocalBookEngine.loadChapter(meta, file, index);
                 text = paragraphs(content.html, content.isEpub);
+                }
             } catch (IOException unavailable) {
                 return -1;
             }
@@ -91,6 +94,48 @@ final class ReaderAnchors {
         int at = text.indexOf(quote);
         if (at < 0 || text.indexOf(quote, at + 1) >= 0) return -1;
         return text.substring(0, at).getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    private boolean nativeTxt() {
+        return "txt".equals(meta.format) && "body.txt".equals(meta.fileName);
+    }
+
+    private String body(int index) throws IOException {
+        ChapterEntry c = meta.chapters.get(index);
+        if (c.start < 0 || c.end <= c.start || c.end - c.start > 2 * 1024 * 1024)
+            throw new IOException("正文目录无效，请重新取书");
+        byte[] bytes = new byte[(int)(c.end-c.start)];
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(file, "r")) {
+            f.seek(c.start);
+            f.readFully(bytes);
+        }
+        return StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+    }
+
+    static String fingerprint(byte[] bytes) {
+        long value = 0xcbf29ce484222325L;
+        for (byte b : bytes) value = (value ^ (b & 255)) * 0x100000001b3L;
+        return String.format("%016x", value);
+    }
+
+    org.json.JSONObject wirePosition(String url, ReadingProgress p) throws Exception {
+        org.json.JSONObject wire = NativeReaderData.position(url,p,meta.chapters.size());
+        if (nativeTxt()) {
+            byte[] raw = body(p.chapterIndex).getBytes(StandardCharsets.UTF_8);
+            if (p.offset >= raw.length || (raw[(int)p.offset] & 0xc0) == 0x80)
+                throw new IOException("阅读位置不在正文内，请重新定位");
+            String rest = new String(raw,(int)p.offset,raw.length-(int)p.offset,StandardCharsets.UTF_8);
+            if (!rest.startsWith(p.context)) throw new IOException("正文位置已变化，已保留手机进度");
+            return wire.put("document",fingerprint(raw)).put("context",NativeReaderData.fit(rest,96,false));
+        }
+        if (p.offset == 0 || !file.isFile()) return wire;
+        long start = locate(p.chapterIndex,p.context);
+        if (start >= 0) {
+            String context = NativeReaderData.fit(text.substring(text.indexOf(p.context)),96,false);
+            if (NativeReaderData.bytes(context) >= 24 && text.indexOf(context) == text.lastIndexOf(context))
+                return wire.put("offset",start).put("context",context);
+        }
+        throw new IOException("阅读位置过短或重复，请换一处再同步");
     }
 
     LocalBookEngine.ProgressEstimate estimate(ReadingProgress p) {

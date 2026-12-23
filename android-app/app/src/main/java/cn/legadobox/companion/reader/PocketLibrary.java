@@ -448,7 +448,14 @@ final class PocketLibrary {
             try {
                 dav.download(e.remote,info,tmp,progress);
                 check();
-                install(store,e,info,tmp);
+                if (!info.optString("bodySha256").isEmpty()) {
+                    File body = File.createTempFile("body", ".part", dir);
+                    try {
+                        TxtReader.normalize(tmp,body,info.getString("bodySha256"));
+                        check();
+                        install(store,e,info,body);
+                    } finally { if (body.exists()) body.delete(); }
+                } else install(store,e,info,tmp);
             } finally { if (tmp.exists()) tmp.delete(); }
         }
     }
@@ -466,7 +473,7 @@ final class PocketLibrary {
             // a successful DAV-only update, even when all dirty flags are clear.
             boolean keep = old != null && (store.dualEnabled(e.device)
                     || DualReaderSync.pending(store,e.device,e.id));
-            CachedBookMeta meta = new CachedBookMeta(e.id,b.optString("name"),b.optString("author"),format,e.remote,tmp.length(),"",
+            CachedBookMeta meta = new CachedBookMeta(e.id,b.optString("name"),b.optString("author"),format,info.optBoolean("nativeTxt") ? "body.txt" : e.remote,tmp.length(),"",
                     b.optBoolean("hasCover"),ReaderSyncManager.parseChapters(info.getJSONArray("chapters")),
                     keep ? old.baseProgress : p, keep ? old.localProgress : p, keep ? old.remoteProgress : p,
                     false,false,keep ? old.lastSyncedAt : 0,now,

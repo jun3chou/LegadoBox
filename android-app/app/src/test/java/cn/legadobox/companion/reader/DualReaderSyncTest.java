@@ -616,8 +616,16 @@ public class DualReaderSyncTest {
     }
 
     @Test
-    public void mobileSelectionUsesNativeUtf8Range() throws Exception {
+    public void shortAmbiguousProgressIsNotPublished() throws Exception {
         chapter("甲乙丙测试内容");
+        note("待同步");
+        assertFalse(sync("d", null).ok);
+        assertEquals("待同步",store.getAnnotations("d",book).get(0).note);
+    }
+
+    @Test
+    public void mobileSelectionUsesNativeUtf8Range() throws Exception {
+        chapter("甲乙丙测试内容后续唯一文本");
         note("原笔记");
         assertTrue(sync("d", null).ok);
         JSONObject item = marks().getJSONObject(keys(marks()).get(0));

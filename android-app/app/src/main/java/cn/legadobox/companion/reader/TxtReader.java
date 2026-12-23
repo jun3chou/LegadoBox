@@ -91,6 +91,40 @@ final class TxtReader {
         return decode(bytes, charset, start == 0);
     }
 
+    // DAV distributes the original. Reproduce the native normalized body
+    // off to the side and verify it before replacing a working cache.
+    static void normalize(java.io.File original, java.io.File dest, String expected) throws Exception {
+        try (RandomAccessFile f = new RandomAccessFile(original, "r")) {
+            byte[] sample = new byte[(int) Math.min(SAMPLE, f.length())];
+            f.readFully(sample);
+            Charset first = detect(sample, f.length() == sample.length);
+            java.util.Set<Charset> choices = new java.util.LinkedHashSet<>(
+                    java.util.Arrays.asList(first, UTF_8, GB18030, UTF_16LE, UTF_16BE));
+            for (Charset cs : choices) {
+                java.security.MessageDigest hash = java.security.MessageDigest.getInstance("SHA-256");
+                try (java.io.Reader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                             new java.io.FileInputStream(original), cs.newDecoder()));
+                     java.io.Writer out = new java.io.BufferedWriter(new java.io.OutputStreamWriter(
+                             new java.security.DigestOutputStream(new java.io.FileOutputStream(dest), hash), UTF_8))) {
+                    boolean cr = false, initial = true;
+                    for (int ch; (ch = in.read()) >= 0;) {
+                        if (Thread.currentThread().isInterrupted()) throw new IOException("已取消取书");
+                        boolean skip = initial && ch == 0xfeff || cr && ch == '\n';
+                        initial = false;
+                        cr = ch == '\r';
+                        if (!skip) out.write(cr || ch == '\f' ? '\n' : ch);
+                    }
+                } catch (java.nio.charset.CharacterCodingException invalid) {
+                    continue;
+                }
+                StringBuilder hex = new StringBuilder();
+                for (byte b : hash.digest()) hex.append(String.format("%02x", b & 255));
+                if (expected.equals(hex.toString())) return;
+            }
+        }
+        throw new IOException("正文与 Kindle 目录不匹配，请重新取书");
+    }
+
     static String decode(byte[] bytes) {
         if (bytes == null || bytes.length == 0) return "";
         return decode(bytes, detect(bytes, true), true);
