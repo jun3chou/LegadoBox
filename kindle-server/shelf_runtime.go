@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 )
 
 // Permissions are issued by an individual handler. Never allow a whole family
@@ -51,7 +52,16 @@ func (p shelfRequest) ready() error {
 	if p.app.isDeviceSleeping() {
 		return liveBlocked("设备已休眠")
 	}
-	return liveReady(p.app.root, minLiveImportMemAvailBytes)
+	minBytes := minLiveImportMemAvailBytes
+	if p.op == "export_cached_book" {
+		// Leave room for EPUB assembly, the reader and filesystem staging.
+		minBytes = 96 << 20
+		free, _, err := platformDiskUsage(p.app.root)
+		if err != nil || free < 64<<20 {
+			return liveBlocked("导出至少需要 64 MiB 可用空间")
+		}
+	}
+	return liveReady(p.app.root, minBytes)
 }
 
 func (p shelfRequest) authorize(root string, payload map[string]any) error {
@@ -61,6 +71,10 @@ func (p shelfRequest) authorize(root string, payload map[string]any) error {
 	view := payload["op"] == "shelf_view" && len(payload) == 1
 	allowed := false
 	switch p.op {
+	case "export_cached_book":
+		allowed = view || ((payload["format"] == "epub" || payload["format"] == "txt") && payload["inbox"] == filepath.Join(root, "kindle-legado", "inbox"))
+	case "upload_android_book":
+		allowed = view || payload["config"] == legadoWebDavConfigPath(root)
 	case "set_shelf_refresh":
 		_, ok := payload["skip"].(bool)
 		allowed = view || ok

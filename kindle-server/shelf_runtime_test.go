@@ -130,3 +130,59 @@ func TestLiveShelfSyncInfo(t *testing.T) {
 		t.Fatal("mutated native data")
 	}
 }
+
+func TestLiveShelfTransfers(t *testing.T) {
+	f := newLiveFixture(t)
+	const export = "/api/shelf/export-cached"
+	const book = `{"id":"BOOK","format":"txt"}`
+	const upload = "/api/android-books/upload"
+	f.mem = 68 << 20
+	f.post(t, export, book, 409)
+	if len(f.calls) != 0 {
+		t.Fatal(f.calls)
+	}
+	f.mem = 128 << 20
+	result := `{"status":"empty"}`
+	f.op = func(req map[string]any) string {
+		if req["binding"] != "ref" || req["id"] != liveID {
+			t.Fatal(req)
+		}
+		return result
+	}
+	f.post(t, export, book, 409)
+	result = `{"status":"exported","file":"../test.txt"}`
+	f.post(t, export, book, 502)
+	for _, format := range []string{"txt", "epub"} {
+		name := "test." + format
+		f.write(t, filepath.Join(f.a.root, "kindle-legado/exports", name), "native result")
+		result = `{"status":"exported","file":"` + name + `","exported":2,"total":5}`
+		out := f.post(t, export, strings.ReplaceAll(book, "txt", format), 200)
+		if !strings.Contains(out, `"native":true`) || !strings.Contains(out, `"exported":2`) {
+			t.Fatal(out)
+		}
+		r := httptest.NewRecorder()
+		f.h.ServeHTTP(r, httptest.NewRequest("GET", export+"/download?file="+name+"&native=1", nil))
+		if r.Code != 200 || r.Body.String() != "native result" {
+			t.Fatal(r.Code, r.Body)
+		}
+	}
+	for _, url := range []string{"http://127.0.0.1:9527/webdav", "https://dav.example.org/path"} {
+		f.write(t, legadoWebDavConfigPath(f.a.root), `{"url":"`+url+`"}`)
+		for _, status := range []string{"uploaded", "already_uploaded", "name_conflict", "original_missing", "changed"} {
+			result = `{"status":"` + status + `"}`
+			code := map[string]int{"uploaded": 200, "already_uploaded": 200, "name_conflict": 409, "original_missing": 404, "changed": 409}[status]
+			if out := f.post(t, upload, book, code); !strings.Contains(out, status) {
+				t.Fatal(out)
+			}
+		}
+	}
+	ctx, err := f.a.shelfContext(context.Background(), "upload_android_book", liveID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"sync_webdav", "import_android_book", "upload_android_book", "shelf_edit"} {
+		if checkLiveShelfWorker(ctx, f.a.root, map[string]any{"op": op, "id": liveID, "config": "wrong"}) == nil {
+			t.Fatal(op)
+		}
+	}
+}

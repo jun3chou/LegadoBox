@@ -1704,7 +1704,7 @@ function toggleShelfBookMoreMenu(e, bookId) {
     );
     if (is050) {
       topActs.push(
-        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();uploadBookToAndroidWebDav('${bid}')">` +
+        `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();uploadBookToAndroidWebDav('${bid}')">` +
           `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>上传到${bookUploadLibrary()}</span></span>` +
         `</button>`
       );
@@ -1725,10 +1725,10 @@ function toggleShelfBookMoreMenu(e, bookId) {
         `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();toggleBookSkipShelfRefresh('${bid}', ${!b.skipShelfRefresh})">` +
           `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg><span>${skipLabel}</span></span>` +
         `</button>`,
-        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'epub')">` +
+        `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'epub')">` +
           `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>导出缓存 EPUB</span></span>` +
         `</button>`,
-        `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'txt')">` +
+        `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();exportCachedBook('${bid}', 'txt')">` +
           `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg><span>导出缓存 TXT</span></span>` +
         `</button>`
       );
@@ -1864,7 +1864,9 @@ async function toggleBookSkipShelfRefresh(bookId, skip) {
 }
 
 async function exportCachedBook(bookId, format) {
-  if (!bookId || isLegadoLocked()) return;
+  if (!bookId || shelfGroupsLocked()) return;
+  if (L040.exportBusy) return toast('正在导出，请稍候');
+  L040.exportBusy = true;
   toast(`正在导出 ${String(format).toUpperCase()}…`);
   try {
     const r = await fetch('/api/shelf/export-cached', {
@@ -1879,9 +1881,11 @@ async function exportCachedBook(bookId, format) {
       throw new Error(d.error || '导出失败');
     }
     if (d.fileName) {
-      toast(`已导出 ${d.fileName}`, 'ok');
+      const {exported, total} = d.result || {};
+      if (exported > 0 && exported < total) toast(`已导出缓存的 ${exported} / ${total} 章`, 'warn');
+      else toast(`已导出 ${d.fileName}`, 'ok');
       const a = document.createElement('a');
-      a.href = '/api/shelf/export-cached/download?file=' + encodeURIComponent(d.fileName);
+      a.href = '/api/shelf/export-cached/download?file=' + encodeURIComponent(d.fileName) + (d.native ? '&native=1' : '');
       a.download = d.fileName;
       document.body.appendChild(a);
       a.click();
@@ -1891,6 +1895,8 @@ async function exportCachedBook(bookId, format) {
     }
   } catch (e) {
     toast(e.message || '导出失败', 'err');
+  } finally {
+    L040.exportBusy = false;
   }
 }
 
@@ -1899,7 +1905,7 @@ function bookUploadLibrary() {
 }
 
 async function uploadBookToAndroidWebDav(bookId) {
-  if (!bookId || isLegadoLocked()) return;
+  if (!bookId || shelfGroupsLocked()) return;
   if (L040.bookUploadBusy) return toast('正在上传书籍，请稍候');
   L040.bookUploadBusy = true;
   const library = bookUploadLibrary();

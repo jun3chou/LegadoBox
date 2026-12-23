@@ -138,7 +138,9 @@ func (a *App) handleShelfExportCached(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		ID     string `json:"id"`
@@ -154,21 +156,18 @@ func (a *App) handleShelfExportCached(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "请提供有效的书籍 ID 与导出格式（txt 或 epub）")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再导出缓存书籍",
-		})
+	ctx, err := a.shelfContext(r.Context(), "export_cached_book", id)
+	if err != nil {
+		writeWorkerOpError(w, err)
 		return
 	}
-	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+	if err := a.acquireOpLock(ctx, 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
 	defer a.opMu.Unlock()
 
-	refs, err := resolveWorkerBookRefs(r.Context(), a.root, []string{id})
+	refs, err := resolveWorkerBookRefs(ctx, a.root, []string{id})
 	if err != nil {
 		writeWorkerOpError(w, err)
 		return
@@ -179,13 +178,15 @@ func (a *App) handleShelfExportCached(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
-	exportsDir := filepath.Join(inboxDir, "exports")
+	// 0.7.1 writes beside inbox, earlier workers may write inside it.
+	native := isLegadoAtLeast(a.root, 0, 7, 1)
+	exportsDir := cacheExportDir(a.root, native)
 	if err := os.MkdirAll(exportsDir, 0o755); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+	rawRes, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 		"op":      "export_cached_book",
 		"id":      id,
 		"binding": refs[0]["binding"],
@@ -198,37 +199,61 @@ func (a *App) handleShelfExportCached(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var parsed map[string]any
-	_ = json.Unmarshal(rawRes, &parsed)
-	rawName := firstNonEmptyStr(parsed, "file", "path", "fileName", "filename")
-	safeName := sanitizeUploadFilename(filepath.Base(rawName))
-	if safeName == "" {
-		writeJSONError(w, http.StatusBadGateway, "导出成功但未返回有效文件名")
+	if json.Unmarshal(rawRes, &parsed) != nil || parsed == nil || parsed["ok"] == false {
+		writeJSONError(w, 502, "无法确认导出结果")
 		return
 	}
-
+	status, _ := parsed["status"].(string)
+	switch status {
+	case "empty":
+		writeJSONError(w, 409, "暂无可导出的缓存章节")
+		return
+	case "changed", "local":
+		writeJSONError(w, 409, "书籍已变化或不支持缓存导出，请刷新书架")
+		return
+	case "exported":
+	case "":
+		if native {
+			writeJSONError(w, 502, "未能确认导出结果")
+			return
+		}
+	default:
+		writeJSONError(w, 502, "未能确认导出结果")
+		return
+	}
+	rawName := firstNonEmptyStr(parsed, "file", "path", "fileName", "filename")
+	safeName := sanitizeUploadFilename(filepath.Base(rawName))
+	if safeName == "" || native && safeName != rawName || !strings.EqualFold(filepath.Ext(safeName), "."+format) {
+		writeJSONError(w, 502, "导出文件名无效")
+		return
+	}
 	dstPath := filepath.Join(exportsDir, safeName)
-	info, statErr := os.Stat(dstPath)
-	if statErr != nil || info.IsDir() {
-		// Fallback: check directly under inbox if worker placed it there.
+	info, statErr := os.Lstat(dstPath)
+	if !native && os.IsNotExist(statErr) {
 		altPath := filepath.Join(inboxDir, safeName)
-		if altInfo, altErr := os.Stat(altPath); altErr == nil && !altInfo.IsDir() {
-			if moveErr := os.Rename(altPath, dstPath); moveErr == nil {
-				info = altInfo
-				statErr = nil
-			}
+		if original, e := os.Lstat(altPath); e == nil && original.Mode().IsRegular() && os.Rename(altPath, dstPath) == nil {
+			info, statErr = os.Lstat(dstPath)
 		}
 	}
-	if statErr != nil || info.IsDir() {
-		writeJSONError(w, http.StatusNotFound, "未找到导出的缓存文件")
+	if statErr != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		writeJSONError(w, 404, "未找到有效的导出文件")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"fileName": safeName,
+		"native":   native,
 		"size":     info.Size(),
 		"result":   parsed,
 	})
+}
+
+func cacheExportDir(root string, native bool) string {
+	if native {
+		return filepath.Join(root, "kindle-legado", "exports")
+	}
+	return filepath.Join(root, "kindle-legado", "inbox", "exports")
 }
 
 func (a *App) handleShelfExportCachedDownload(w http.ResponseWriter, r *http.Request) {
@@ -246,8 +271,8 @@ func (a *App) handleShelfExportCachedDownload(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	p := filepath.Join(a.root, "kindle-legado", "inbox", "exports", safeName)
-	if !fileExists(p) {
+	p := filepath.Join(cacheExportDir(a.root, r.URL.Query().Get("native") == "1"), safeName)
+	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {
 		writeJSONError(w, http.StatusNotFound, "导出文件不存在")
 		return
 	}
@@ -369,7 +394,9 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		ID string `json:"id"`
@@ -383,12 +410,9 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再上传到同步书库",
-		})
+	ctx, err := a.shelfContext(r.Context(), "upload_android_book", id)
+	if err != nil {
+		writeWorkerOpError(w, err)
 		return
 	}
 	cfgPath, cfg, err := readLegadoWebDavConfig(a.root)
@@ -396,13 +420,13 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+	if err := a.acquireOpLock(ctx, 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
 	defer a.opMu.Unlock()
 
-	refs, err := resolveWorkerBookRefs(r.Context(), a.root, []string{id})
+	refs, err := resolveWorkerBookRefs(ctx, a.root, []string{id})
 	if err != nil {
 		writeWorkerOpError(w, err)
 		return
@@ -412,7 +436,7 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+	rawRes, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 		"op":      "upload_android_book",
 		"config":  cfgPath,
 		"id":      id,
