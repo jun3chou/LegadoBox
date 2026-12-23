@@ -136,11 +136,11 @@ func annotationFileStatSig(root, safeID string) fileSig {
 }
 
 func classifyAnnotationKind(raw rawAnnotationEntry) (kind, quote, note string) {
-	quote = strings.TrimSpace(raw.Quote)
+	quote = raw.Quote
 	if quote == "" {
 		quote = strings.TrimSpace(raw.Text)
 	}
-	note = strings.TrimSpace(raw.Note)
+	note = raw.Note
 	if note == "" {
 		note = strings.TrimSpace(raw.Comment)
 	}
@@ -149,6 +149,8 @@ func classifyAnnotationKind(raw rawAnnotationEntry) (kind, quote, note string) {
 		kind = strings.ToLower(strings.TrimSpace(raw.Type))
 	}
 	switch {
+	case raw.Start == raw.End && raw.Document != "" && kind == "":
+		kind = "bookmark"
 	case note != "":
 		kind = "note"
 	case kind == "bookmark":

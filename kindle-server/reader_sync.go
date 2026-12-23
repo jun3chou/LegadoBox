@@ -302,6 +302,7 @@ func readReaderAnnotationsChecked(root, safeID string) ([]ReaderAnnotationItem, 
 			return nil, errors.New("笔记条目格式异常")
 		}
 		raw := rawAnnotationEntry{}
+		raw.Document, _ = m["document"].(string)
 		if v, ok := m["kind"].(string); ok {
 			raw.Kind = v
 		}
@@ -436,10 +437,6 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 	}
 	safeID := sanitizeUploadFilename(book.ID)
 	a.refreshPhoneReadingDeviceName(r.Header.Get("X-LegadoBox-Client-Key"), resolveReaderClientName("", r.Header.Get("X-LegadoBox-Client-Name")))
-	if r.URL.Query().Get("dual") != "1" && a.opMu.TryLock() {
-		sanitizeLegacyAnnotationsFileIfNeeded(a.root, safeID, book.BookURL)
-		a.opMu.Unlock()
-	}
 	annotations, err := readReaderAnnotationsChecked(a.root, safeID)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "笔记读取失败，已保留原文件")
@@ -540,7 +537,8 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 	}
 	a.touchActivity()
 	var req readerSyncRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6<<20))
+	if err := dec.Decode(&req); err != nil || dec.Decode(new(any)) != io.EOF {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 		return
 	}
@@ -582,38 +580,41 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 	}
 	chapters := readLocalReaderChapters(bDir)
 
-	if req.Dual {
-		// Use the worker's own nonblocking lock before rechecking the snapshot.
-		// Never hold it while the client is reading or updating DAV.
-		unlock, err := lockReaderCommit(a.root)
+	unlock, err := lockReaderCommit(a.root)
+	if err != nil {
+		writeJSONError(w, 409, "开源阅读正在保存，请稍后重试")
+		return
+	}
+	defer unlock()
+	current, err := readReaderAnnotationsChecked(a.root, safeID)
+	if err != nil {
+		writeJSONError(w, 500, "标注文件异常，已保留原件")
+		return
+	}
+	if (req.Dual || req.ReaderRevision != "") && req.ReaderRevision != readerRevision(readReaderProgressState(a.root, book.ID, book.BookURL), current) {
+		writeJSONError(w, 409, "阅读记录已变化，请重新同步")
+		return
+	}
+	var writeMarks func() error
+	if len(req.Annotations) > 0 {
+		err = prepareReaderAnnotations(a.root, safeID, book.BookURL, req.Annotations, &writeMarks)
 		if err != nil {
-			writeJSONError(w, http.StatusConflict, "开源阅读正在保存，请稍后重试")
-			return
-		}
-		defer unlock()
-		current, err := readReaderAnnotationsChecked(a.root, safeID)
-		if err != nil || req.ReaderRevision != readerRevision(readReaderProgressState(a.root, book.ID, book.BookURL), current) {
-			writeJSONError(w, http.StatusConflict, "阅读记录已变化，请重新同步")
+			writeJSONError(w, 422, err.Error())
 			return
 		}
 	}
 	if req.ApplyProgress && req.Progress != nil {
 		if err := applyReaderProgressSync(a.root, book, safeID, bDir, filePath, format, chapters, *req.Progress); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			writeJSONError(w, 422, err.Error())
 			return
 		}
-		a.mirrorAndroidBookProgressWebDav(book, chapters, readReaderProgressState(a.root, book.ID, book.BookURL))
 	}
-
-	if len(req.Annotations) > 0 {
-		if err := mergeReaderAnnotationsSync(a.root, safeID, book.BookURL, req.Annotations); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error())
+	if writeMarks != nil {
+		if err := writeMarks(); err != nil {
+			writeJSONError(w, 500, err.Error())
 			return
 		}
-	} else if !req.Dual {
-		sanitizeLegacyAnnotationsFileIfNeeded(a.root, safeID, book.BookURL)
 	}
-
 	var deltaSec int64
 	if len(req.ReadingTime) > 0 || strings.TrimSpace(req.ClientID) != "" {
 		d, afterCommit, err := a.applyReaderReadingTimeSync(r.Context(), req.ClientID, clientName, book, req.ReadingTime, req.Dual)
@@ -622,6 +623,16 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		deltaSec, mirror = d, afterCommit
+	}
+	if req.ApplyProgress && req.Progress != nil {
+		sent := readReaderProgressState(a.root, book.ID, book.BookURL)
+		previous := mirror
+		mirror = func() {
+			a.mirrorAndroidBookProgressWebDav(book, chapters, sent)
+			if previous != nil {
+				previous()
+			}
+		}
 	}
 
 	a.invalidateStatusCache()
@@ -1110,11 +1121,9 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 	}
 	progPath := filepath.Join(progressDir, safeID+".json")
 
-	var obj map[string]any
-	if pb, err := os.ReadFile(progPath); err == nil {
-		dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(bytes.TrimPrefix(pb, []byte{0xEF, 0xBB, 0xBF}))))
-		dec.UseNumber()
-		_ = dec.Decode(&obj)
+	obj, err := readPositionObject(progPath)
+	if err != nil {
+		return err
 	}
 	if obj == nil {
 		obj = map[string]any{}
@@ -1131,7 +1140,7 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 			obj["toc"] = book.BookURL
 		}
 	}
-	if px, ok := jsonInt64Val(obj["px"]); !ok || px < 26 || px > 76 {
+	if px, ok := jsonInt64Val(obj["px"]); !ok || px < 26 || px > 96 {
 		obj["px"] = 42
 	}
 	delete(obj, "fixedPage")
@@ -1193,7 +1202,7 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 					eid, _ := e["id"].(string)
 					if strings.TrimSpace(eid) == book.ID {
 						ts := upd
-						if prev, ok := jsonInt64Val(e["lastOpened"]); ok && prev > 1_000_000_000_000 && ts < 1_000_000_000_000 {
+						if ts < 1_000_000_000_000 {
 							ts = ts * 1000
 						}
 						e["lastOpened"] = ts
@@ -1367,11 +1376,11 @@ func sanitizeNativeAnnotationMap(m map[string]any, hash, fallbackDoc, fallbackNo
 	if hash != "" && isAllDigits(chap) {
 		chap = fmt.Sprintf("local://%s/%s", hash, chap)
 	}
-	quote := strings.TrimSpace(raw.Quote)
+	quote := raw.Quote
 	if quote == "" {
 		quote = strings.TrimSpace(raw.Text)
 	}
-	note := strings.TrimSpace(raw.Note)
+	note := raw.Note
 	if note == "" {
 		note = strings.TrimSpace(raw.Comment)
 	}
@@ -1422,7 +1431,7 @@ func sanitizeNativeAnnotationMap(m map[string]any, hash, fallbackDoc, fallbackNo
 	if ak, ok := m["androidKey"].(string); ok && ak != "" {
 		rec["androidKey"] = ak
 	}
-	if an, ok := m["androidNote"].(string); ok && an != "" {
+	if an, ok := m["androidNote"].(string); ok {
 		rec["androidNote"] = an
 	}
 	if pg, ok := m["page"]; ok && pg != nil {
@@ -1447,6 +1456,13 @@ func isAllDigits(s string) bool {
 }
 
 func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderAnnotationItem) error {
+	var write func() error
+	if err := prepareReaderAnnotations(root, safeID, bookURL, incoming, &write); err != nil {
+		return err
+	}
+	return write()
+}
+func prepareReaderAnnotations(root, safeID, bookURL string, incoming []ReaderAnnotationItem, write *func() error) error {
 	hash := localBookHash(bookURL)
 	cands := annotationFileCandidates(root, safeID)
 	targetPath := cands[0]
@@ -1498,6 +1514,9 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 			}
 		} else {
 			if dec.Decode(&wrapperObj) != nil {
+				return invalid
+			}
+			if wrapperObj["version"] != json.Number("1") {
 				return invalid
 			}
 			arr, ok := wrapperObj["items"].([]any)
@@ -1556,12 +1575,20 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 		if seed == "" {
 			seed = sig
 		}
-		clean := sanitizeNativeAnnotationMap(m, hash, docForChapter(chap), seed)
+		clean := m
+		if wrapperObj == nil || m["kind"] != nil || m["id"] != nil || m["type"] != nil {
+			clean = sanitizeNativeAnnotationMap(m, hash, docForChapter(chap), seed)
+		} else if err := validateNativeMark(m, bookURL); err != nil {
+			return fmt.Errorf("原标注异常，已保留原件：%w", err)
+		}
 		score := nativeAnnotationRichness(m)
 		nonce, _ := clean["syncNonce"].(string)
 
 		if prevIdx, dup := indexByPos[posSig]; dup && (quote != "" || chap != "") {
 			prev := merged[prevIdx]
+			if cleanNonce, _ := prev["syncNonce"].(string); cleanNonce != "" && nonce != "" && cleanNonce != nonce && m["id"] == nil && m["kind"] == nil {
+				return errors.New("同位置存在不同标注，已保留原件")
+			}
 			if oldNote, _ := prev["note"].(string); oldNote != "" && note != "" && note != oldNote {
 				return errors.New("同一位置有多版笔记，已保留原文件")
 			}
@@ -1615,12 +1642,15 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 		if hash != "" && isAllDigits(chap) {
 			chap = fmt.Sprintf("local://%s/%s", hash, chap)
 		}
-		quote := strings.TrimSpace(inc.Quote)
-		note := strings.TrimSpace(inc.Note)
+		quote := inc.Quote
+		note := inc.Note
 		start := inc.Start
 		end := inc.End
-		if end < start {
-			end = start
+		if !inc.Deleted && (end < start || start < 0 || end > readerMaxProgressOff) {
+			return errors.New("标注范围无效")
+		}
+		if !inc.Deleted && kind == "bookmark" && (end != start || quote == "" && (inc.Document == "" || inc.Document == "0000000000000000")) {
+			return errors.New("书签未能定位，已保留原件")
 		}
 		id := strings.TrimSpace(inc.ID)
 		sig := annotationStableID(kind, chap, start, end, quote)
@@ -1693,8 +1723,8 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 			if isLowerHexLen(inc.Document, 16) {
 				rawRec["document"] = inc.Document
 			}
-			rawRec["before"] = inc.Before
-			rawRec["after"] = inc.After
+			rawRec["before"] = nativeSuffix(inc.Before, 48)
+			rawRec["after"] = nativePrefix(inc.After, 48)
 			rawRec["uniqueQuote"] = inc.UniqueQuote
 		}
 		clean := sanitizeNativeAnnotationMap(rawRec, hash, docForChapter(chap), seed)
@@ -1724,13 +1754,12 @@ func mergeReaderAnnotationsSync(root, safeID, bookURL string, incoming []ReaderA
 	if wrapperObj == nil {
 		wrapperObj = make(map[string]any, 2)
 	}
-	wrapperObj["version"] = 1
-	wrapperObj["items"] = finalList
-	outBytes, err := json.MarshalIndent(wrapperObj, "", "  ")
+	outBytes, err := encodeNativeMarks(wrapperObj, finalList, bookURL)
 	if err != nil {
-		return fmt.Errorf("序列化标注失败: %w", err)
+		return err
 	}
-	return writeFileAtomic0600(targetPath, outBytes)
+	*write = func() error { return writeFileAtomic0600(targetPath, outBytes) }
+	return nil
 }
 
 type legadoWebDavReadingBook struct {
@@ -1749,97 +1778,6 @@ type legadoWebDavReadingDevice struct {
 func phoneReadingStatsDeviceID(cid string) string {
 	sum := sha256.Sum256([]byte("legadobox-phone:" + cid))
 	return hex.EncodeToString(sum[:16])
-}
-
-func sanitizeLegacyAnnotationsFileIfNeeded(root, safeID, bookURL string) {
-	cands := annotationFileCandidates(root, safeID)
-	var targetPath string
-	for _, p := range cands {
-		if fileExists(p) {
-			targetPath = p
-			break
-		}
-	}
-	if targetPath == "" {
-		return
-	}
-	b, err := os.ReadFile(targetPath)
-	if err != nil {
-		return
-	}
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))
-	if len(trimmed) == 0 {
-		return
-	}
-	needsHeal := false
-	var items []map[string]any
-	if trimmed[0] == '[' {
-		needsHeal = true
-	} else if trimmed[0] == '{' {
-		var doc map[string]any
-		if json.Unmarshal(trimmed, &doc) != nil || doc == nil {
-			return
-		}
-		arr, ok := doc["items"].([]any)
-		if !ok {
-			return
-		}
-		for _, it := range arr {
-			if m, ok := it.(map[string]any); ok {
-				items = append(items, m)
-			}
-		}
-	} else {
-		return
-	}
-
-	if !needsHeal {
-		hash := localBookHash(bookURL)
-		seenPos := make(map[string]bool, len(items))
-		forbidden := []string{"id", "kind", "type", "text", "comment", "offset", "updatedAt", "deleted"}
-		for _, m := range items {
-			for _, k := range forbidden {
-				if _, exists := m[k]; exists {
-					needsHeal = true
-					break
-				}
-			}
-			if needsHeal {
-				break
-			}
-			raw := mapEntryToRawAnnotation(m)
-			chap := strings.TrimSpace(raw.Chapter)
-			if hash != "" && isAllDigits(chap) {
-				chap = fmt.Sprintf("local://%s/%s", hash, chap)
-			}
-			quote := strings.TrimSpace(raw.Quote)
-			if quote == "" {
-				quote = strings.TrimSpace(raw.Text)
-			}
-			start := raw.Start
-			if start == 0 && raw.Offset > 0 {
-				start = raw.Offset
-			}
-			end := raw.End
-			if end < start {
-				end = start
-			}
-			if quote != "" || chap != "" {
-				sig := annotationPosSig(chap, start, end, quote)
-				if seenPos[sig] {
-					needsHeal = true
-					break
-				}
-				seenPos[sig] = true
-			}
-		}
-	}
-	if !needsHeal {
-		return
-	}
-	if err := mergeReaderAnnotationsSync(root, safeID, bookURL, nil); err != nil {
-		log.Printf("[reader-sync] sanitize legacy annotations failed (%s): %v", safeID, err)
-	}
 }
 
 func (a *App) refreshPhoneReadingDeviceName(clientID, clientName string) {

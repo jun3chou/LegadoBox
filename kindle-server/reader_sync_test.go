@@ -65,7 +65,7 @@ func seedReaderSyncTestBook(t *testing.T, root string) {
 	}
 
 	// Existing Kindle annotation
-	anns := `[{"id":"k_orig_1","kind":"highlight","chapter":"local://h_epub1/0","quote":"第一章测试正文","start":0,"end":7,"updatedAt":1700000090}]`
+	anns := `[{"id":"k_orig_1","kind":"highlight","chapter":"local://h_epub1/0","quote":"第一章测试正文","start":0,"end":21,"updatedAt":1700000090}]`
 	if err := os.WriteFile(filepath.Join(progressDir, "b_epub.json.annotations.json"), []byte(anns), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -185,8 +185,8 @@ func TestReaderSyncProgressAnnotationsAndIdempotentReadingTime(t *testing.T) {
 
 	// Seed a native + legacy duplicate annotation to verify dedupe & native schema sanitization.
 	dupAnns := `{"version":1,"items":[
-		{"chapter":"local://h_epub1/0","document":"abcd1234abcd1234","start":0,"end":7,"quote":"第一章测试正文","note":"","before":"前文","after":"后文","uniqueQuote":true,"syncNonce":"0123456789abcdef0123456789abcdef"},
-		{"id":"k_orig_1","kind":"highlight","chapter":"local://h_epub1/0","quote":"第一章测试正文","start":0,"end":7,"updatedAt":1700000090}
+		{"chapter":"local://h_epub1/0","document":"abcd1234abcd1234","start":0,"end":21,"quote":"第一章测试正文","note":"","before":"前文","after":"后文","uniqueQuote":true,"syncNonce":"0123456789abcdef0123456789abcdef"},
+		{"id":"k_orig_1","kind":"highlight","chapter":"local://h_epub1/0","quote":"第一章测试正文","start":0,"end":21,"updatedAt":1700000090}
 	]}`
 	if err := os.WriteFile(filepath.Join(root, "kindle-legado", "data", "progress", "b_epub.json.annotations.json"), []byte(dupAnns), 0o644); err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestReaderSyncProgressAnnotationsAndIdempotentReadingTime(t *testing.T) {
 		"applyProgress":true,
 		"progress":{"chapterIndex":1,"offset":45,"context":"第二章测试","updatedAt":1700000200},
 		"annotations":[
-			{"id":"m_note_1","kind":"note","chapter":"local://h_epub1/1","quote":"第二章测试正文","note":"手机想法","start":0,"end":7,"updatedAt":1700000200}
+			{"id":"m_note_1","kind":"note","chapter":"local://h_epub1/1","quote":"第二章测试正文","note":"手机想法","start":0,"end":21,"updatedAt":1700000200}
 		],
 		"readingTime":{"` + today + `":180}
 	}`
@@ -328,10 +328,10 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Seed legacy duplicate/non-native annotation and omit annotations in sync request to verify auto-healing.
+	// Seed legacy duplicate/non-native annotation and omit annotations in sync request to verify unrelated writes leave marks untouched.
 	legacyDup := `{"version":1,"items":[
-		{"chapter":"local://h_epub1/0","document":"abcd1234abcd1234","start":0,"end":7,"quote":"第一章测试正文","note":"","before":"前文","after":"后文","uniqueQuote":true,"syncNonce":"0123456789abcdef0123456789abcdef"},
-		{"id":"k_orig_1","kind":"highlight","chapter":"local://h_epub1/0","quote":"第一章测试正文","start":0,"end":7,"updatedAt":1700000090}
+		{"chapter":"local://h_epub1/0","document":"abcd1234abcd1234","start":0,"end":21,"quote":"第一章测试正文","note":"","before":"前文","after":"后文","uniqueQuote":true,"syncNonce":"0123456789abcdef0123456789abcdef"},
+		{"id":"k_orig_1","kind":"highlight","chapter":"local://h_epub1/0","quote":"第一章测试正文","start":0,"end":21,"updatedAt":1700000090}
 	]}`
 	if err := os.WriteFile(filepath.Join(root, "kindle-legado", "data", "progress", "b_epub.json.annotations.json"), []byte(legacyDup), 0o644); err != nil {
 		t.Fatal(err)
@@ -382,22 +382,9 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 		t.Fatalf("unexpected bookProgress mirror: %s err=%v", bpRaw, err)
 	}
 
-	// Verify legacy annotations were automatically deduped & sanitized even though request omitted annotations.
-	healedBytes, err := os.ReadFile(filepath.Join(root, "kindle-legado", "data", "progress", "b_epub.json.annotations.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var healedDoc struct {
-		Version int              `json:"version"`
-		Items   []map[string]any `json:"items"`
-	}
-	if err := json.Unmarshal(healedBytes, &healedDoc); err != nil || healedDoc.Version != 1 || len(healedDoc.Items) != 1 {
-		t.Fatalf("expected auto-healed 1 native annotation, got err=%v doc=%s", err, healedBytes)
-	}
-	for _, forbidden := range []string{"id", "kind", "type", "text", "comment", "offset", "updatedAt", "deleted"} {
-		if _, exists := healedDoc.Items[0][forbidden]; exists {
-			t.Fatalf("expected %q stripped from auto-healed annotation: %s", forbidden, healedBytes)
-		}
+	// Syncing only time or progress must leave the original annotation file intact.
+	if b, err := os.ReadFile(filepath.Join(root, "kindle-legado/data/progress/b_epub.json.annotations.json")); err != nil || string(b) != legacyDup {
+		t.Fatal("non-mark sync modified annotations")
 	}
 
 	// Verify getMergedReadingStats shows readable phone name and does not double-count.
@@ -418,7 +405,7 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 		t.Fatalf("missing phone:phone1 in readingDevices: %+v", summaries)
 	}
 
-	// Verify GET /api/reader/bundle refreshes legacy phone name/subtitle and heals legacy annotations.
+	// Verify GET /api/reader/bundle refreshes legacy phone name/subtitle without writing annotations.
 	rLedger := loadReadingLedger(root)
 	rLedger.Devices["phone:phone1"].DeviceName = "23127PN0CC（手机）"
 	rLedger.Devices["phone:phone1"].ModelCode = "手机阅读"
@@ -453,17 +440,8 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var bundleHealedDoc struct {
-		Version int              `json:"version"`
-		Items   []map[string]any `json:"items"`
-	}
-	if err := json.Unmarshal(bundleHealedBytes, &bundleHealedDoc); err != nil || bundleHealedDoc.Version != 1 || len(bundleHealedDoc.Items) != 1 {
-		t.Fatalf("expected bundle to auto-heal 1 native annotation, got err=%v doc=%s", err, bundleHealedBytes)
-	}
-	for _, forbidden := range []string{"id", "kind", "type", "text", "comment", "offset", "updatedAt", "deleted"} {
-		if _, exists := bundleHealedDoc.Items[0][forbidden]; exists {
-			t.Fatalf("expected %q stripped after bundle heal: %s", forbidden, bundleHealedBytes)
-		}
+	if string(bundleHealedBytes) != legacyDup {
+		t.Fatal("bundle GET modified annotations")
 	}
 
 	// Case B: External WebDAV GET/PUT merge with If-Match while preserving Kindle bucket.
@@ -616,7 +594,7 @@ func TestReaderSyncProgressCanonicalizationAndSnapping(t *testing.T) {
 		"applyProgress":true,
 		"progress":{"chapter":"1","chapterIndex":1,"offset":8,"context":"第一段末尾。 第二段开头的正文内容"},
 		"annotations":[
-			{"id":"m_bare_1","kind":"highlight","chapter":"1","quote":"第二段开头","start":0,"end":5}
+			{"id":"m_bare_1","kind":"highlight","chapter":"1","quote":"第二段开头","start":0,"end":15}
 		]
 	}`
 	r1 := httptest.NewRequest(http.MethodPost, "/api/reader/sync", strings.NewReader(payload1))

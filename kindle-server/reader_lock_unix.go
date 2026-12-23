@@ -8,15 +8,41 @@ import (
 	"syscall"
 )
 
-func lockReaderCommit(root string) (func(), error) {
-	path := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-reading.lock")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
+func lockNativeFiles(root string, maintenanceOnly bool) (func(), error) {
+	base := filepath.Join(root, "kindle-legado")
+	state := filepath.Join(base, "data", "source-state")
+	if err := os.MkdirAll(state, 0755); err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		return nil, err
+	var held []*os.File
+	release := func() {
+		for i := len(held) - 1; i >= 0; i-- {
+			_ = held[i].Close()
+		}
+		held = nil
 	}
-	return func() { _ = f.Close() }, nil
+	paths := []string{filepath.Join(base, ".kindle-maintenance.lock")}
+	if !maintenanceOnly {
+		for _, name := range []string{"kindle-shelf.lock", "kindle-reading.lock", "kindle-reading-stats.lock"} {
+			paths = append(paths, filepath.Join(state, name))
+		}
+	}
+	for i, path := range paths {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		held = append(held, f)
+		mode := syscall.LOCK_EX
+		if i == 0 && !maintenanceOnly {
+			mode = syscall.LOCK_SH
+		}
+		if err = syscall.Flock(int(f.Fd()), mode|syscall.LOCK_NB); err != nil {
+			release()
+			return nil, err
+		}
+	}
+	return release, nil
 }
+func lockReaderCommit(root string) (func(), error) { return lockNativeFiles(root, false) }

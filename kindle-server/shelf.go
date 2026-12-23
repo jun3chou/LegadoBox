@@ -104,37 +104,37 @@ type ShelfGroup struct {
 }
 
 type ShelfBook struct {
-	ReaderProgress *ReaderProgressState `json:"readerProgress,omitempty"`
-	ReaderVersion    string   `json:"readerVersion,omitempty"`
-	ID               string   `json:"id"`
-	Intro            string   `json:"intro,omitempty"`
-	Name             string   `json:"name"`
-	Author           string   `json:"author"`
-	Source           string   `json:"source"`
-	IsLocal          bool     `json:"isLocal"`
-	BookURL          string   `json:"bookUrl"`
-	CoverFile        string   `json:"coverFile"`
-	HasCover         bool     `json:"hasCover"`
-	LastOpened       int64    `json:"lastOpened"`
-	ChapterTitle     string   `json:"chapterTitle"`
-	ChapterIndex     int      `json:"chapterIndex"`
-	ChapterTotal     int      `json:"chapterTotal"`
-	ProgressPct      int      `json:"progressPct"`
-	Finished         bool     `json:"finished"`
-	Context          string   `json:"context"`
-	HasLocalFile     bool     `json:"hasLocalFile"`
-	PageMode         bool     `json:"pageMode,omitempty"`
-	AnnotationsCount int      `json:"annotationsCount,omitempty"`
-	Binding          string   `json:"binding,omitempty"`
-	Pinned           bool     `json:"pinned,omitempty"`
-	GroupIDs         []string `json:"groupIds,omitempty"`
-	UnreadChapters   int      `json:"unreadChapters,omitempty"`
-	SkipShelfRefresh bool     `json:"skipShelfRefresh,omitempty"`
-	CloudOnly        bool     `json:"cloudOnly,omitempty"`
-	RemoteFile       string   `json:"remoteFile,omitempty"`
-	WordCount        int64    `json:"wordCount,omitempty"`
-	FileSize         int64    `json:"fileSize,omitempty"`
-	ManualRank       *int     `json:"manualRank,omitempty"`
+	ReaderProgress   *ReaderProgressState `json:"readerProgress,omitempty"`
+	ReaderVersion    string               `json:"readerVersion,omitempty"`
+	ID               string               `json:"id"`
+	Intro            string               `json:"intro,omitempty"`
+	Name             string               `json:"name"`
+	Author           string               `json:"author"`
+	Source           string               `json:"source"`
+	IsLocal          bool                 `json:"isLocal"`
+	BookURL          string               `json:"bookUrl"`
+	CoverFile        string               `json:"coverFile"`
+	HasCover         bool                 `json:"hasCover"`
+	LastOpened       int64                `json:"lastOpened"`
+	ChapterTitle     string               `json:"chapterTitle"`
+	ChapterIndex     int                  `json:"chapterIndex"`
+	ChapterTotal     int                  `json:"chapterTotal"`
+	ProgressPct      int                  `json:"progressPct"`
+	Finished         bool                 `json:"finished"`
+	Context          string               `json:"context"`
+	HasLocalFile     bool                 `json:"hasLocalFile"`
+	PageMode         bool                 `json:"pageMode,omitempty"`
+	AnnotationsCount int                  `json:"annotationsCount,omitempty"`
+	Binding          string               `json:"binding,omitempty"`
+	Pinned           bool                 `json:"pinned,omitempty"`
+	GroupIDs         []string             `json:"groupIds,omitempty"`
+	UnreadChapters   int                  `json:"unreadChapters,omitempty"`
+	SkipShelfRefresh bool                 `json:"skipShelfRefresh,omitempty"`
+	CloudOnly        bool                 `json:"cloudOnly,omitempty"`
+	RemoteFile       string               `json:"remoteFile,omitempty"`
+	WordCount        int64                `json:"wordCount,omitempty"`
+	FileSize         int64                `json:"fileSize,omitempty"`
+	ManualRank       *int                 `json:"manualRank,omitempty"`
 }
 
 func ReadLegadoShelf(root string) []ShelfBook {
@@ -1189,13 +1189,9 @@ func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error
 			return updated, fmt.Errorf("读取进度状态失败: %w", origErr)
 		}
 
-		var obj map[string]any
-		if origErr == nil {
-			if pb, readErr := os.ReadFile(progPath); readErr == nil {
-				dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(bytes.TrimPrefix(pb, []byte{0xEF, 0xBB, 0xBF}))))
-				dec.UseNumber()
-				_ = dec.Decode(&obj)
-			}
+		obj, readErr := readPositionObject(progPath)
+		if readErr != nil {
+			return updated, readErr
 		}
 		if !finished && obj != nil && isSyntheticManualProgress(obj, entry) {
 			if err := os.Remove(progPath); err != nil && !os.IsNotExist(err) {
@@ -1236,7 +1232,7 @@ func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error
 			if off, ok := jsonInt64Val(obj["offset"]); !ok || off < 0 || off > 2097152 {
 				obj["offset"] = 0
 			}
-			if px, ok := jsonInt64Val(obj["px"]); !ok || px < 26 || px > 76 {
+			if px, ok := jsonInt64Val(obj["px"]); !ok || px < 26 || px > 96 {
 				obj["px"] = 42
 			}
 			if _, ok := obj["context"].(string); !ok {
