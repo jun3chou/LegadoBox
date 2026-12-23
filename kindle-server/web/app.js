@@ -10413,3 +10413,35 @@ async function runBatchUpdateFlow(kind, opts = {}) {
     }
   }
 }
+
+async function checkNativeMarks(button, repair) {
+  const list = document.getElementById('nativeMarkIssues');
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/reader/repair', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify(repair || {})
+    });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || '检查失败');
+    if (repair) {
+      toast('已备份并修复本书标注', 'ok');
+      return await checkNativeMarks(button);
+    }
+    list.textContent = data.rows.length ? '' : '当前书架未发现异常标注';
+    for (const row of data.rows) {
+      const line = document.createElement('div');
+      line.textContent = row.name + ' · ' + (row.error || row.count + ' 条可修复');
+      if (row.revision) {
+        const fix = document.createElement('button');
+        fix.className = 'btn btn-soft btn-xs';
+        fix.textContent = '备份并修复';
+        fix.onclick = () => openConfirm('修复本书标注', '先保存原件，再按原文补全书签或缩短超限前后文。笔记全文保留。', '修复', false,
+          () => checkNativeMarks(fix, {id: row.id, revision: row.revision}));
+        line.appendChild(fix);
+      }
+      list.appendChild(line);
+    }
+  } catch (e) { toast(e.message, 'err'); }
+  finally { button.disabled = false; }
+}

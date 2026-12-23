@@ -222,7 +222,7 @@ func readBookAnnotationsForBook(root string, target ShelfBook) (BookAnnotationsR
 		Items: []BookAnnotation{},
 	}
 
-	safeID := sanitizeUploadFilename(target.ID)
+	safeID := target.progressID()
 	if safeID == "" {
 		return res, nil
 	}

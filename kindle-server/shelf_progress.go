@@ -62,7 +62,7 @@ func findLocalEpubFile(bDir string) string {
 }
 
 func findLocalTxtFile(bDir string) string {
-	for _, name := range []string{"original.txt", "book.txt"} {
+	for _, name := range []string{"body.txt", "original.txt", "book.txt"} {
 		p := filepath.Join(bDir, name)
 		if fileExists(p) {
 			return p

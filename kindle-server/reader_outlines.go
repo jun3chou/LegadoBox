@@ -23,6 +23,9 @@ func readerFile(root, bookURL string) (dir, path, format string) {
 	if path = findLocalEpubFile(dir); path != "" {
 		return dir, path, "epub"
 	}
+	if original := filepath.Join(dir, "original.txt"); fileExists(original) {
+		return dir, original, "txt"
+	}
 	return dir, findLocalTxtFile(dir), "txt"
 }
 
@@ -32,7 +35,7 @@ func readerVersion(dir, path string) string {
 		return ""
 	}
 	tag := formatFileETag(st)
-	for _, name := range []string{"epub.json", "epub-fixed.json", "index.json"} {
+	for _, name := range []string{"epub.json", "epub-fixed.json", "index.json", "body.txt"} {
 		if meta, e := os.Stat(filepath.Join(dir, name)); e == nil {
 			tag += name + formatFileETag(meta)
 		}
@@ -113,6 +116,13 @@ func (a *App) handleReaderOutlines(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		var bodySum string
+		if body := filepath.Join(dir, "body.txt"); format == "txt" && path != body && fileExists(body) {
+			bodySum, err = readerDigest(r.Context(), body)
+			if err != nil {
+				continue
+			}
+		}
 		sum, err := readerDigest(r.Context(), path)
 		if err != nil || readerVersion(dir, path) != version {
 			continue
@@ -121,7 +131,7 @@ func (a *App) handleReaderOutlines(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		out[book.ID] = map[string]any{"version": version, "sha256": sum, "bookUrl": book.BookURL, "format": format, "fileSize": st.Size(), "chapters": chapters, "progress": readReaderProgressState(a.root, book.ID, book.BookURL), "annotations": annotations}
+		out[book.ID] = map[string]any{"version": version, "nativeTxt": format == "txt" && fileExists(filepath.Join(dir, "body.txt")), "bodySha256": bodySum, "sha256": sum, "bookUrl": book.BookURL, "format": format, "fileSize": st.Size(), "chapters": chapters, "progress": readReaderProgressState(a.root, book.ID, book.BookURL), "annotations": annotations}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, map[string]any{"ok": true, "outlines": out})

@@ -104,6 +104,7 @@ type ShelfGroup struct {
 }
 
 type ShelfBook struct {
+	progressStem     string
 	ReaderProgress   *ReaderProgressState `json:"readerProgress,omitempty"`
 	ReaderVersion    string               `json:"readerVersion,omitempty"`
 	ID               string               `json:"id"`
@@ -204,7 +205,8 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 		}
 
 		// Read progress JSON and annotation count if present.
-		safeID := sanitizeUploadFilename(entry.ID)
+		safeID := entry.progressID()
+		book.progressStem = safeID
 		var prog rawProgressEntry
 		if safeID != "" {
 			if pb, err := os.ReadFile(filepath.Join(progressDir, safeID+".json")); err == nil {
@@ -427,7 +429,10 @@ func loadLocalChapterTitles(bDir string) []string {
 			continue
 		}
 		var meta rawEpubMeta
-		if json.Unmarshal(b, &meta) == nil && len(meta.Chapters) > 0 {
+		if json.Unmarshal(b, &meta) != nil {
+			meta.Chapters = nativeTXT(bDir, bytes.TrimSpace(b))
+		}
+		if len(meta.Chapters) > 0 {
 			titles := make([]string, len(meta.Chapters))
 			for i, ch := range meta.Chapters {
 				titles[i] = strings.TrimSpace(ch.Title)
@@ -505,7 +510,11 @@ func applyLocalBookMeta(bDir string, prog rawProgressEntry, book *ShelfBook, ext
 			PageCount    int                  `json:"pageCount"`
 			Count        int                  `json:"count"`
 		}
-		if json.Unmarshal(ib, &idxMeta) == nil {
+		err := json.Unmarshal(ib, &idxMeta)
+		if err != nil {
+			idxMeta.Chapters = nativeTXT(bDir, bytes.TrimSpace(ib))
+		}
+		if err == nil || len(idxMeta.Chapters) > 0 {
 			if book.Intro == "" {
 				book.Intro = idxMeta.shortIntro()
 			}
@@ -1021,6 +1030,9 @@ func resolveLocalBookTotalUnits(bDir string) int {
 			PageCount    int               `json:"pageCount"`
 			Count        int               `json:"count"`
 		}
+		if n := len(nativeTXT(bDir, bytes.TrimSpace(ib))); n > 0 {
+			return n
+		}
 		if json.Unmarshal(ib, &idxMeta) == nil {
 			switch {
 			case len(idxMeta.Chapters) > 0:
@@ -1049,11 +1061,17 @@ func resolveFinishedChapterValue(root string, entry rawShelfEntry, prog map[stri
 			if total := resolveLocalBookTotalUnits(filepath.Join(root, "kindle-legado", "data", "books", hash)); total > 0 {
 				return fmt.Sprintf("local://%s/%d", hash, total-1)
 			}
+			if isLowerHexLen(entry.ID, 32) {
+				return ""
+			}
 			if ch, _ := prog["chapter"].(string); strings.TrimSpace(ch) != "" {
 				return strings.TrimSpace(ch)
 			}
 			return fmt.Sprintf("local://%s/0", hash)
 		}
+	}
+	if isLowerHexLen(entry.ID, 32) {
+		return ""
 	}
 	if ch, _ := prog["chapter"].(string); strings.TrimSpace(ch) != "" {
 		return strings.TrimSpace(ch)
@@ -1118,6 +1136,11 @@ func isSyntheticManualProgress(obj map[string]any, entry rawShelfEntry) bool {
 
 // SetShelfBooksFinished marks or unmarks shelf books as finished in native kindle-legado progress files.
 func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error) {
+	unlock, lockErr := lockReaderCommit(root)
+	if lockErr != nil {
+		return 0, fmt.Errorf("%w: 书架或进度正在使用", ErrShelfConflict)
+	}
+	defer unlock()
 	if isLegadoRunningFn() {
 		return 0, fmt.Errorf("%w: 开源阅读运行中，请先退出后再修改已读完状态", ErrShelfConflict)
 	}
@@ -1175,7 +1198,7 @@ func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error
 
 	updated := 0
 	for _, entry := range matched {
-		safeID := sanitizeUploadFilename(entry.ID)
+		safeID := entry.progressID()
 		if safeID == "" {
 			continue
 		}
@@ -1214,6 +1237,9 @@ func SetShelfBooksFinished(root string, ids []string, finished bool) (int, error
 
 		if finished {
 			finCh := resolveFinishedChapterValue(root, entry, obj)
+			if finCh == "" {
+				return updated, fmt.Errorf("%w: 无法确认《%s》的末章，请在开源阅读中完成", ErrShelfBadInput, entry.Name)
+			}
 			if v, ok := jsonInt64Val(obj["version"]); !ok || v != 1 {
 				obj["version"] = 1
 			}

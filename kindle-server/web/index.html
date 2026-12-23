@@ -2304,6 +2304,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <button type="button" class="btn btn-xs" id="stBackupBtn" onclick="runLegadoStorageAction('backup')">立即备份</button>
           <button type="button" class="btn btn-soft btn-xs" id="stRestoreBtn" onclick="runLegadoStorageAction('restore')">恢复备份</button>
           <button type="button" class="btn btn-soft btn-xs btn-span-2" id="stClearBackupBtn" onclick="runLegadoStorageAction('clear_backup')">清理备份</button>
+          <button type="button" class="btn btn-soft btn-xs btn-span-2" onclick="checkNativeMarks(this)">检查旧标注</button><div id="nativeMarkIssues" class="btn-span-2"></div>
         </div>
       </div>
       <div class="sync-box" id="legadoExportsSection" style="display:none">

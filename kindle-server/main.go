@@ -730,7 +730,7 @@ func (a *App) snapshotStatus() StatusResponse {
 	var recentProgSig fileSig
 	var recentAnnSig fileSig
 	if c.recentBook != nil && c.recentBook.ID != "" {
-		if safeID := sanitizeUploadFilename(c.recentBook.ID); safeID != "" {
+		if safeID := c.recentBook.progressID(); safeID != "" {
 			recentProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
 			recentAnnSig = annotationFileStatSig(a.root, safeID)
 		}
@@ -743,7 +743,7 @@ func (a *App) snapshotStatus() StatusResponse {
 			if b.Finished {
 				finishedCount++
 			}
-			if safeID := sanitizeUploadFilename(b.ID); safeID != "" {
+			if safeID := b.progressID(); safeID != "" {
 				totalAnnotationsCount += countBookNotesAndHighlights(a.root, safeID)
 			}
 		}
@@ -753,7 +753,7 @@ func (a *App) snapshotStatus() StatusResponse {
 		if len(shelf) > 0 {
 			b := shelf[0]
 			recentCopy = &b
-			if safeID := sanitizeUploadFilename(b.ID); safeID != "" {
+			if safeID := b.progressID(); safeID != "" {
 				nextProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
 				nextAnnSig = annotationFileStatSig(a.root, safeID)
 			}

@@ -967,7 +967,7 @@ func pickCurrentReceiptBookWithProgress(root string, books []ShelfBook) ShelfBoo
 	progStem, progModNano, _ := findNewestProgressBook(root)
 	if progStem != "" && progModNano > shelfSig.modUnixNano {
 		for _, b := range books {
-			if b.ID == progStem || sanitizeUploadFilename(b.ID) == progStem {
+			if b.progressID() == progStem {
 				return b
 			}
 		}
@@ -2907,12 +2907,15 @@ func (a *App) receiptInputWatchSig(now time.Time) string {
 	progDirSig := fileStatSig(progressDir)
 	wpSig := fileStatSig(wallpaperSettingsPath(a.root))
 	tmplSig := fileStatSig(receiptTemplatePath(a.root))
-	_, _, newestProgSig := findNewestProgressBook(a.root)
+	newestStem, _, newestProgSig := findNewestProgressBook(a.root)
 
 	var bookProgSig fileSig
 	var bookAnnSig fileSig
 	if rc := a.getBoxConfig().ReceiptAuto; rc != nil && rc.LastRenderedBook != "" {
 		if safeID := sanitizeUploadFilename(rc.LastRenderedBook); safeID != "" {
+			if strings.HasPrefix(newestStem, safeID+".") {
+				safeID = newestStem
+			}
 			bookProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
 			bookAnnSig = annotationFileStatSig(a.root, safeID)
 		}

@@ -106,6 +106,13 @@ func readLocalReaderChapters(bDir string) []ReaderChapterMeta {
 		if err != nil {
 			continue
 		}
+		if native := nativeTXT(bDir, bytes.TrimSpace(b)); len(native) > 0 {
+			out := make([]ReaderChapterMeta, len(native))
+			for i, c := range native {
+				out[i] = ReaderChapterMeta{Index: i, Title: c.Title, Start: c.Start, End: c.End, Length: c.Length}
+			}
+			return out
+		}
 		var doc struct {
 			Chapters []struct {
 				rawBookChapterMeta
@@ -442,6 +449,11 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "笔记读取失败，已保留原文件")
 		return
 	}
+	chapters := readLocalReaderChapters(bDir)
+	if filepath.Base(filePath) == "body.txt" && len(chapters) == 0 {
+		writeJSONError(w, 422, "TXT 目录不完整，请重新导入")
+		return
+	}
 	progress := readReaderProgressState(a.root, book.ID, book.BookURL)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                  true,
@@ -450,7 +462,7 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 		"fileName":            filepath.Base(filePath),
 		"fileSize":            st.Size(),
 		"fileEtag":            formatFileETag(st),
-		"chapters":            readLocalReaderChapters(bDir),
+		"chapters":            chapters,
 		"progress":            progress,
 		"annotations":         annotations,
 		"readerRevision":      readerRevision(progress, annotations),
@@ -654,8 +666,8 @@ func (a *App) handleReaderSync(w http.ResponseWriter, r *http.Request) {
 const (
 	readerMaxChapterBytes = 4 << 20
 	readerMaxProgressOff  = 2097152
-	readerContextMaxRunes = 20
-	readerContextMaxBytes = 72
+	readerContextMaxRunes = 96
+	readerContextMaxBytes = 96
 )
 
 var (
@@ -1157,10 +1169,37 @@ func applyReaderProgressSync(root string, book ShelfBook, safeID, bDir, filePath
 	hash := localBookHash(book.BookURL)
 	chapterStr := fmt.Sprintf("local://%s/%d", hash, idx)
 	obj["chapter"] = chapterStr
-	// Always reset document hash so kindle-legado relocates via verified context + UTF-8 byte offset.
+	// Only publish a fingerprint when we have the exact native document.
 	obj["document"] = "0000000000000000"
 
-	off, ctx := reconcileReaderChapterProgress(filePath, format, chapters, idx, prog.Offset, prog.Context)
+	var off int64
+	var ctx string
+	if format == "txt" && filepath.Base(filePath) == "body.txt" {
+		body, err := nativeChapter(filePath, chapters, prog.ChapterIndex)
+		if err != nil {
+			return err
+		}
+		off, err = nativeOffset(body, prog.Offset, prog.Context)
+		if err != nil {
+			return err
+		}
+		ctx = nativePrefix(body[off:], 96)
+		obj["document"] = nativeDocument(body)
+	} else {
+		off, ctx = reconcileReaderChapterProgress(filePath, format, chapters, idx, prog.Offset, prog.Context)
+		if off > 0 && isLowerHexLen(safeID, 32) {
+			var parts []string
+			if format == "epub" && idx < len(chapters) {
+				parts, _ = extractEpubChapterParagraphs(filePath, chapters[idx].Path)
+			} else if format == "txt" {
+				parts, _ = extractTxtChapterParagraphs(filePath, chapters, idx)
+			}
+			text := strings.Join(parts, "\n")
+			if len(ctx) < 24 || strings.Index(text, ctx) < 0 || strings.Index(text, ctx) != strings.LastIndex(text, ctx) {
+				return errors.New("阅读位置过短或重复，已保留原进度，请换一处再同步")
+			}
+		}
+	}
 	obj["offset"] = off
 	obj["context"] = ctx
 
@@ -1246,7 +1285,8 @@ func (a *App) mirrorAndroidBookProgressWebDav(book ShelfBook, chapters []ReaderC
 	if !ReadLegadoWebDavStatus(a.root, a.port).MatchesBox {
 		return
 	}
-	apDir := strings.TrimSpace(ReadLegadoWebDavFullConfig(a.root, a.port).AndroidProgress.Directory)
+	ap := ReadLegadoWebDavFullConfig(a.root, a.port).AndroidProgress
+	apDir := strings.TrimSpace(ap.Directory)
 	if apDir == "" {
 		apDir = "legado"
 	}
@@ -1257,20 +1297,45 @@ func (a *App) mirrorAndroidBookProgressWebDav(book ShelfBook, chapters []ReaderC
 	if namePart == "" {
 		return
 	}
-	fileName := namePart + ".json"
-	if authorPart := sanitizeBookProgressPart(book.Author); authorPart != "" {
-		fileName = namePart + "_" + authorPart + ".json"
+	fileName := namePart + "_" + sanitizeBookProgressPart(book.Author) + ".json"
+	if len(fileName) > 255 {
+		return
 	}
 	relPath := apDir + "/bookProgress/" + fileName
 	chTitle := ""
 	if prog.ChapterIndex >= 0 && prog.ChapterIndex < len(chapters) {
 		chTitle = chapters[prog.ChapterIndex].Title
 	}
+	_, path, format := readerFile(a.root, book.BookURL)
+	var body string
+	if format == "txt" {
+		body, _ = nativeChapter(findLocalTxtFile(filepath.Dir(path)), chapters, prog.ChapterIndex)
+	} else if prog.ChapterIndex >= 0 && prog.ChapterIndex < len(chapters) {
+		parts, _ := extractEpubChapterParagraphs(path, chapters[prog.ChapterIndex].Path)
+		body = strings.Join(parts, "\n")
+	}
+	mapped, ok := androidOffset(body, chTitle, book.Name, prog.Offset, ap)
+	if !ok {
+		return
+	}
+	old, _, exists, err := a.readWebDavLocalFile(relPath)
+	if err != nil {
+		return
+	}
+	if exists {
+		var prev struct {
+			Name, Author   string
+			DurChapterTime int64
+		}
+		if json.Unmarshal(old, &prev) != nil || prev.Name != book.Name || prev.Author != book.Author || prev.DurChapterTime >= prog.UpdatedAt*1000 {
+			return
+		}
+	}
 	payload := map[string]any{
 		"name":            book.Name,
 		"author":          book.Author,
 		"durChapterIndex": prog.ChapterIndex,
-		"durChapterPos":   prog.Offset,
+		"durChapterPos":   mapped,
 		"durChapterTitle": chTitle,
 		"durChapterTime":  time.Now().UnixMilli(),
 	}
