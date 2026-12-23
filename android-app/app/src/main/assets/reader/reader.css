@@ -1401,13 +1401,6 @@ html.night .rb-toast {
   }
 }
 
-/* Small edge fades travel with the controls without painting a full-screen overlay. */
-.rb-top-bar::before, .rb-bottom-hud::before {
-  content: ""; position: absolute; pointer-events: none; left: -14px; right: -14px;
-  height: 38px; z-index: -1;
-}
-.rb-top-bar::before { top: 100%; background: linear-gradient(var(--rb-bg), transparent); }
-.rb-bottom-hud::before { bottom: 100%; background: linear-gradient(transparent, var(--rb-bg)); }
 .rb-app.is-hud-open .rb-sync-anchor-tag { display: none; }
 .rb-top-bar { padding: 7px 6px; }
 .rb-book-title { font: 700 17px var(--rb-serif); }
@@ -1424,7 +1417,6 @@ html.no-motion .rb-app *::after, html.no-motion .rb-app { animation: none !impor
 
 /* Switch both foreground and paper in the same frame on high-contrast themes. */
 html[data-theme="black"] .rb-app, .rb-app.is-hud-open { transition: none; }
-.rb-app.has-background .rb-bottom-hud::before, .rb-app.has-background .rb-top-bar::before { display: none; }
 
 /* Capture the actual composed paper without disturbing pagination or input. */
 .rb-app.is-capturing-paper > :not(.rb-page),
