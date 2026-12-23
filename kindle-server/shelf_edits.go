@@ -271,12 +271,33 @@ func (m editImages) stage(a *App, data []byte) error {
 	return e
 }
 
+// New native custom covers travel through cover_edits_v1. Keep an image for
+// legacy peers in the Box exchange but never replace a native book's base
+// cover with that thumbnail, including on a subsequent reset.
+var nativeCoverOrigin = editDigest([]byte("kindle-legado/cover_edits_v1"))
+
 type editFields struct{ name, author, cover, reset bool }
 
 // Older versions didn't record edits. Only selected books may seed missing
 // fields, and these values always lose to a normal edit on any device.
 func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, history bool) (int, error) {
-	live := history && (ctx.Value(shelfRequestKey{}) != nil || isLegadoRunningFn())
+	live := ctx.Value(shelfRequestKey{}) != nil || isLegadoRunningFn()
+	native := (fields.cover || fields.reset) && ReadLegadoVersion(a.root) == "0.7.1"
+	versions := map[string]os.FileInfo{}
+	remember := func(path string) error {
+		if !live {
+			return nil
+		}
+		fi, err := os.Lstat(path)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if fi != nil && !fi.Mode().IsRegular() {
+			return shelfChanged()
+		}
+		versions[path] = fi
+		return nil
+	}
 	snapshot := func() ([]byte, error) {
 		if live {
 			if err := liveReady(a.root, minLiveImportMemAvailBytes); err != nil {
@@ -324,7 +345,7 @@ func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, 
 		old := current[k]
 		next := old
 		set := func(dst *shelfValue, value, original string) {
-			if dst.Revision != 0 && (history || dst.Value == value) {
+			if dst.Revision != 0 && (history || (dst.Value == value && dst.Original == original)) {
 				return
 			}
 			rev := max(time.Now().UnixMilli(), dst.Revision+1)
@@ -339,13 +360,37 @@ func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, 
 		if fields.author {
 			set(&next.Author, cleanShelfText(b.Author), "")
 		}
+		origin := ""
+		path := filepath.Join(coverDir(a.root), b.CoverFile)
+		if native && isValidLegadoBookID(id) && !(history && old.Cover.Revision > 0) {
+			custom := filepath.Join(customCoverDir(a.root), id+".img")
+			if err := remember(custom); err != nil {
+				return 0, err
+			}
+			if fields.reset {
+				if nativeCoverPath(a.root, id+".img") != "" {
+					return 0, shelfChanged()
+				}
+				origin = nativeCoverOrigin
+			} else if fields.cover && nativeCoverPath(a.root, id+".img") != "" {
+				b.CoverFile = id + ".img"
+				path = custom
+				origin = nativeCoverOrigin
+			}
+		}
 		if fields.reset {
-			set(&next.Cover, "", "")
+			set(&next.Cover, "", origin)
 		} else if fields.cover && b.CoverFile != "" && !(history && old.Cover.Revision > 0) {
 			if sanitizeUploadFilename(b.CoverFile) != b.CoverFile {
 				return 0, ErrShelfBadInput
 			}
-			buf, err := makeSyncCover(filepath.Join(coverDir(a.root), b.CoverFile))
+			if origin == "" {
+				origin = editDigest([]byte(b.CoverFile))
+				if err := remember(path); err != nil {
+					return 0, err
+				}
+			}
+			buf, err := makeSyncCover(path)
 			if err != nil {
 				if history && os.IsNotExist(err) {
 					if next != old {
@@ -356,11 +401,11 @@ func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, 
 				return 0, fmt.Errorf("《%s》封面无法同步，请先重新设置封面", b.Name)
 			}
 			sum := editDigest(buf)
-			if sum != old.Cover.Value {
+			if sum != old.Cover.Value || old.Cover.Original != origin {
 				if e = images.stage(a, buf); e != nil {
 					return 0, e
 				}
-				set(&next.Cover, sum, editDigest([]byte(b.CoverFile)))
+				set(&next.Cover, sum, origin)
 			}
 		}
 		if next != old {
@@ -371,6 +416,15 @@ func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, 
 		latest, err := snapshot()
 		if err != nil {
 			return 0, err
+		}
+		for path, prev := range versions {
+			now, err := os.Lstat(path)
+			if prev == nil && os.IsNotExist(err) {
+				continue
+			}
+			if err != nil || prev == nil || !os.SameFile(prev, now) || prev.Size() != now.Size() || !prev.ModTime().Equal(now.ModTime()) {
+				return 0, shelfChanged()
+			}
 		}
 		if !bytes.Equal(latest, data) || a.isDeviceSleeping() || ctx.Err() != nil {
 			return 0, shelfChanged()
@@ -404,6 +458,7 @@ func (a *App) applyShelfEdits() error {
 	if e = json.Unmarshal(bytesTrimSpaceBOM(data), &rows); e != nil {
 		return e
 	}
+	var version string
 	dirty := false
 	for _, row := range rows {
 		get := func(k string) string { var s string; _ = json.Unmarshal(row[k], &s); return s }
@@ -430,6 +485,14 @@ func (a *App) applyShelfEdits() error {
 		c := change.Cover
 		if c.Revision == 0 {
 			continue
+		}
+		if c.Original == nativeCoverOrigin {
+			if version == "" {
+				version = ReadLegadoVersion(a.root)
+			}
+			if version == "0.7.1" {
+				continue
+			}
 		}
 		if c.Value == "" {
 			if get("coverFile") != "" {

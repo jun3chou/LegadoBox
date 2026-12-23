@@ -170,7 +170,11 @@ func TestLiveShelfGroups(t *testing.T) {
 	post(strings.Replace(remove, `["b"]`, `[]`, 1), "")
 	post(strings.Replace(remove, `"g"`, `"other"`, 1), "")
 	post(remove, "delete")
-	post(`{"action":"move_before","id":"second","before":"b"}`, "move_before")
+	move := `{"action":"move_before","id":"second","before":"b","expectedOrder":[{"id":"second"},{"id":"b","groupIds":["g"]}]}`
+	post(move, "move_before")
+	post(strings.Replace(move, `["g"]`, "[]", 1), "")
+	post(strings.Replace(move, `"id":"second"}`, `"id":"second","manualRank":0}`, 1), "")
+	post(strings.Replace(move, `"id":"second"}`, `"id":"second","pinned":true}`, 1), "")
 	post(`{"action":"move_before","id":"b","before":"g"}`, "")
 	for _, act := range []string{"delete", "remove", "move_to_group", "unknown"} {
 		post(`{"action":"`+act+`","group":"g","ids":["b"]}`, "")

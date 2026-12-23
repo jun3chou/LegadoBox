@@ -719,7 +719,7 @@ func fetchWorkerShelfView(ctx context.Context, root string) ([]ShelfGroup, map[s
 }
 
 func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []ShelfGroup) {
-	books, groups := ReadLegadoShelfWithMeta(root)
+	books, groups := shelfForDisplay(root)
 	if isLegadoRunningFn() {
 		return books, groups
 	}
@@ -1041,17 +1041,18 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Action          string   `json:"action"`
-		ExpectedName    string   `json:"expectedName"`
-		ExpectedMembers []string `json:"expectedMembers"`
-		DeferRefresh    bool     `json:"deferRefresh"`
-		Name            string   `json:"name"`
-		Group           string   `json:"group"`
-		Present         bool     `json:"present"`
-		Pinned          bool     `json:"pinned"`
-		ID              string   `json:"id"`
-		Before          string   `json:"before"`
-		IDs             []string `json:"ids"`
+		Action          string           `json:"action"`
+		ExpectedName    string           `json:"expectedName"`
+		ExpectedOrder   []shelfOrderItem `json:"expectedOrder"`
+		ExpectedMembers []string         `json:"expectedMembers"`
+		DeferRefresh    bool             `json:"deferRefresh"`
+		Name            string           `json:"name"`
+		Group           string           `json:"group"`
+		Present         bool             `json:"present"`
+		Pinned          bool             `json:"pinned"`
+		ID              string           `json:"id"`
+		Before          string           `json:"before"`
+		IDs             []string         `json:"ids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
@@ -1187,7 +1188,7 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 		}
 		editPayload["id"] = id
 		editPayload["before"] = before
-		if ctx.Value(liveShelfEditKey{}) != nil && (a.isDeviceSleeping() || !liveOrderTargets(a.root, id, before)) {
+		if ctx.Value(liveShelfEditKey{}) != nil && (a.isDeviceSleeping() || !liveOrderTargets(a.root, id, before, req.Group, req.ExpectedOrder)) {
 			writeJSONError(w, 409, "书架已变化，请刷新后重新排序")
 			return
 		}
@@ -1227,7 +1228,9 @@ func (a *App) handleShelfCoverReset(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if id == "" && r.Body != nil {
@@ -1242,34 +1245,22 @@ func (a *App) handleShelfCoverReset(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再恢复封面",
-		})
+	ctx, err := a.shelfContext(r.Context(), "set_shelf_cover", id)
+	if err != nil {
+		writeWorkerOpError(w, err)
 		return
 	}
-	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+	if err := a.acquireOpLock(ctx, 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
 	defer a.opMu.Unlock()
 
-	refs, err := resolveWorkerBookRefs(r.Context(), a.root, []string{id})
-	if err != nil {
-		writeWorkerOpError(w, err)
+	if isLegadoRunningFn() && !isValidLegadoBookID(id) {
+		writeJSONError(w, 409, "无效的书籍 ID")
 		return
 	}
-	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
-	_, err = runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
-		"op":      "set_shelf_cover",
-		"id":      refs[0]["id"],
-		"binding": refs[0]["binding"],
-		"inbox":   inboxDir,
-		"edit":    map[string]any{"action": "reset"},
-	}, 20*time.Second)
-	if err != nil {
+	if err := setNativeCover(ctx, a.root, id, nil); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
@@ -1295,7 +1286,9 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		ID        string   `json:"id"`
@@ -1306,15 +1299,16 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再刷新目录",
-		})
+	if isLegadoRunningFn() && (req.AllOnline || len(req.IDs) > 0 || strings.TrimSpace(req.ID) == "") {
+		writeJSONError(w, 409, "开源阅读运行中只支持单本刷新")
 		return
 	}
-	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+	ctx, err := a.shelfContext(r.Context(), "refresh_shelf_catalog", strings.TrimSpace(req.ID))
+	if err != nil {
+		writeWorkerOpError(w, err)
+		return
+	}
+	if err := a.acquireOpLock(ctx, 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
@@ -1356,7 +1350,7 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 		targets = targets[:30]
 	}
 
-	_, bookMap, err := fetchWorkerShelfView(r.Context(), a.root)
+	_, bookMap, err := fetchWorkerShelfView(ctx, a.root)
 	if err != nil {
 		writeWorkerOpError(w, err)
 		return
@@ -1377,11 +1371,15 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 	checked, updated, failed, skipped, limited := 0, 0, 0, 0, 0
 
 	for _, b := range targets {
-		if r.Context().Err() != nil {
+		if ctx.Err() != nil {
 			break
 		}
 		wb, ok := bookMap[b.ID]
 		if !ok || wb.Binding == "" {
+			if ctx.Value(shelfRequestKey{}) != nil {
+				writeWorkerOpError(w, liveBlocked("书架已变化，请刷新后重试"))
+				return
+			}
 			failed++
 			results = append(results, catalogResult{ID: b.ID, Name: b.Name, Status: "failed", Error: "缺少绑定信息"})
 			continue
@@ -1391,14 +1389,14 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 			results = append(results, catalogResult{ID: b.ID, Name: b.Name, Status: "skipped"})
 			continue
 		}
-		rawRes, opErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
+		rawRes, opErr := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 			"op":      "refresh_shelf_catalog",
 			"id":      b.ID,
 			"binding": wb.Binding,
 			"batch":   isBatch,
-		}, 20*time.Second)
+		}, 30*time.Second)
 		if opErr != nil {
-			if shouldFallbackWorkerToLocal(opErr) {
+			if ctx.Value(shelfRequestKey{}) != nil || shouldFallbackWorkerToLocal(opErr) {
 				writeWorkerOpError(w, opErr)
 				return
 			}
@@ -1416,6 +1414,10 @@ func (a *App) handleShelfRefreshCatalog(w http.ResponseWriter, r *http.Request) 
 		nextCheckAt := firstNonEmptyStr(parsed, "nextCheckAt")
 		if status == "limited" || status == "rate_limited" {
 			limitedSource = true
+		}
+		if ctx.Value(shelfRequestKey{}) != nil && status != "refreshed" && !limitedSource {
+			writeWorkerOpError(w, liveBlocked("书籍已变化或目录未刷新，请刷新书架后重试"))
+			return
 		}
 		if limitedSource {
 			status = "limited"
@@ -1459,7 +1461,9 @@ func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	var req struct {
 		ID           string `json:"id"`
@@ -1474,15 +1478,12 @@ func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "缺少书籍 ID")
 		return
 	}
-	if isLegadoRunningFn() {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"ok":    false,
-			"code":  "legado_running",
-			"error": "开源阅读运行中，请先退出后再搜索换源",
-		})
+	ctx, err := a.shelfContext(r.Context(), "switch_sources", id)
+	if err != nil {
+		writeWorkerOpError(w, err)
 		return
 	}
-	if err := a.acquireOpLock(r.Context(), 2*time.Second); err != nil {
+	if err := a.acquireOpLock(ctx, 2*time.Second); err != nil {
 		writeWorkerOpError(w, err)
 		return
 	}
@@ -1495,7 +1496,12 @@ func (a *App) handleShelfSwitchSources(w http.ResponseWriter, r *http.Request) {
 	if req.SourceOffset > 0 {
 		workerReq["sourceOffset"] = req.SourceOffset
 	}
-	rawRes, err := runAndDecodeWorkerOp(r.Context(), a.root, workerReq, 30*time.Second)
+	timeout := 30 * time.Second
+	if ctx.Value(shelfRequestKey{}) != nil {
+		// One explicit page, with native concurrency limited to four sources.
+		timeout = 28 * time.Second
+	}
+	rawRes, err := runAndDecodeWorkerOp(ctx, a.root, workerReq, timeout)
 	if err != nil {
 		writeWorkerOpError(w, err)
 		return

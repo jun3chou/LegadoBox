@@ -677,10 +677,10 @@ func RenameShelfBook(root, id, newName string) (ShelfBook, error) {
 // UpdateShelfBookMeta updates a book's display name (and optionally author) in
 // kindle-shelf.json while preserving all unknown fields written by kindle-legado.
 func UpdateShelfBookMeta(root, id, newName string, newAuthor *string) (ShelfBook, error) {
-	return updateShelfMeta(root, id, newName, newAuthor, &editFields{})
+	return updateShelfMeta(root, id, newName, newAuthor, &editFields{}, nil, nil)
 }
 
-func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFields) (ShelfBook, error) {
+func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFields, expected *rawShelfEntry, app *App) (ShelfBook, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return ShelfBook{}, fmt.Errorf("%w: 缺少书籍 ID", ErrShelfBadInput)
@@ -699,8 +699,27 @@ func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFi
 			return ShelfBook{}, fmt.Errorf("%w: 作者名称过长（最多 200 字且不超过 255 字节）", ErrShelfBadInput)
 		}
 	}
-	if isLegadoRunningFn() {
-		return ShelfBook{}, fmt.Errorf("%w: 检测到开源阅读正在运行，为防止书架数据被覆盖，请先退出开源阅读后再修改", ErrShelfConflict)
+	live := isLegadoRunningFn()
+	if live {
+		if expected == nil {
+			return ShelfBook{}, shelfChanged()
+		}
+		if err := liveReady(root, minLiveImportMemAvailBytes); err != nil {
+			return ShelfBook{}, err
+		}
+	}
+	var unlock func()
+	if live || ReadLegadoVersion(root) == "0.7.1" {
+		release, err := lockShelfSnapshot(root)
+		if err != nil {
+			return ShelfBook{}, fmt.Errorf("%w: 书架正在更新，请稍后重试", ErrShelfConflict)
+		}
+		unlock = release
+		defer func() {
+			if unlock != nil {
+				unlock()
+			}
+		}()
 	}
 
 	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
@@ -724,6 +743,10 @@ func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFi
 		}
 		entryID, _ := entry["id"].(string)
 		if strings.TrimSpace(entryID) == id {
+			get := func(k string) string { v, _ := entry[k].(string); return v }
+			if expected != nil && (expected.ID != id || strings.TrimSpace(get("name")) != expected.Name || strings.TrimSpace(get("author")) != expected.Author || get("source") != expected.Source || get("bookUrl") != expected.BookURL) {
+				return ShelfBook{}, shelfChanged()
+			}
 			fields.name = entry["name"] != cleaned
 			author, _ := entry["author"].(string)
 			fields.author = newAuthor != nil && author != cleanedAuthor
@@ -743,18 +766,20 @@ func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFi
 	if err != nil {
 		return ShelfBook{}, fmt.Errorf("序列化书架数据失败: %w", err)
 	}
-	tmpPath := shelfPath + ".tmp"
-	if err := os.WriteFile(tmpPath, outBytes, 0o644); err != nil {
-		_ = os.Remove(tmpPath)
-		return ShelfBook{}, fmt.Errorf("写入书架数据失败: %w", err)
+	if app.isDeviceSleeping() || !live && isLegadoRunningFn() {
+		return ShelfBook{}, shelfChanged()
 	}
-	if err := os.Rename(tmpPath, shelfPath); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := writeFileAtomic0600(shelfPath, outBytes); err != nil {
 		return ShelfBook{}, fmt.Errorf("更新 kindle-shelf.json 失败: %w", err)
+	}
+	if unlock != nil {
+		unlock()
+		unlock = nil
 	}
 
 	for _, b := range ReadLegadoShelf(root) {
 		if b.ID == id {
+			overlayCustomCover(root, &b)
 			return b, nil
 		}
 	}

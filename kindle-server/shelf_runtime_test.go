@@ -186,3 +186,243 @@ func TestLiveShelfTransfers(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveShelfCatalogAndCandidates(t *testing.T) {
+	f := newLiveFixture(t)
+	const refresh = "/api/shelf/refresh-catalog"
+	const body = `{"id":"BOOK"}`
+	for _, req := range []string{`{"allOnline":true}`, `{"ids":["BOOK"]}`, `{"id":"BOOK","allOnline":true}`} {
+		f.post(t, refresh, req, 409)
+	}
+	release, err := lockReaderCommit(f.a.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.post(t, refresh, body, 409)
+	release()
+	task := filepath.Join(f.a.root, "kindle-legado/data/progress", liveID+".json.download-task")
+	for _, status := range []string{"paused", "check-paused", "running", "unknown"} {
+		f.write(t, task, status+" 20 -")
+		f.post(t, refresh, body, 409)
+	}
+	if len(f.calls) != 0 {
+		t.Fatal(f.calls)
+	}
+	f.write(t, task, "cancelled 20 -")
+	result := `{"status":"refreshed","unread":3}`
+	f.op = func(req map[string]any) string {
+		if req["op"] != "refresh_shelf_catalog" || req["binding"] != "ref" || req["batch"] != false {
+			t.Fatal(req)
+		}
+		return result
+	}
+	if s := f.post(t, refresh, body, 200); !strings.Contains(s, `"updated":1`) {
+		t.Fatal(s)
+	}
+	result = `{"status":"changed"}`
+	f.post(t, refresh, body, 409)
+	result = `{"status":"limited","retryAfterSeconds":60}`
+	if s := f.post(t, refresh, body, 200); !strings.Contains(s, `"limited":1`) {
+		t.Fatal(s)
+	}
+	f.op = func(req map[string]any) string {
+		if req["op"] != "switch_sources" || req["sourceOffset"] != 3 {
+			t.Fatal(req)
+		}
+		return `{"books":[{"source":"候选","bookUrl":"next"}]}`
+	}
+	if s := f.post(t, "/api/shelf/switch-sources", `{"id":"BOOK","sourceOffset":3}`, 200); !strings.Contains(s, "候选") {
+		t.Fatal(s)
+	}
+	f.post(t, "/api/shelf/switch-prepare", `{"id":"BOOK","source":"候选","bookUrl":"next"}`, 409)
+	ctx, err := f.a.shelfContext(context.Background(), "switch_sources", liveID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"prepare_switch", "read_switch", "batch_switch_book", "shelf_view", "refresh_shelf_catalog"} {
+		if checkLiveShelfWorker(ctx, f.a.root, map[string]any{"op": op, "id": liveID}) == nil {
+			t.Fatal(op)
+		}
+	}
+}
+
+func TestLiveShelfMetadata(t *testing.T) {
+	f := newLiveFixture(t)
+	const req = `{"id":"BOOK","name":"新名","author":"新作者","expected":{"id":"BOOK","name":"书名","author":"作者","source":"source","bookUrl":"url"}}`
+	const path = "/api/shelf"
+	f.post(t, path, `{"id":"BOOK","name":"旧请求"}`, 409)
+	f.post(t, path, strings.Replace(req, "url", "stale", 1), 409)
+	release, err := lockShelfSnapshot(f.a.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.post(t, path, req, 409)
+	release()
+	raw, _ := os.ReadFile(shelfStatePath(f.a.root))
+	f.write(t, shelfStatePath(f.a.root), strings.Replace(string(raw), "111}", "222,\"other\":9007199254740993},{\"id\":\"another\",\"name\":\"新书\"}", 1))
+	if s := f.post(t, path, req, 200); !strings.Contains(s, `"syncWarning":""`) {
+		t.Fatal(s)
+	}
+	f.post(t, path, req, 409)
+	raw, _ = os.ReadFile(shelfStatePath(f.a.root))
+	for _, v := range []string{"222", "9007199254740993", "新名", "新作者", "新书"} {
+		if !strings.Contains(string(raw), v) {
+			t.Fatal(string(raw))
+		}
+	}
+	if len(f.calls) != 0 {
+		t.Fatal(f.calls)
+	}
+}
+
+func TestLiveShelfNativeCover(t *testing.T) {
+	f := newLiveFixture(t)
+	root := f.a.root
+	const upload = "/api/shelf/cover?id=" + liveID
+	const reset = "/api/shelf/cover/reset"
+	raw, _ := os.ReadFile(shelfStatePath(root))
+	f.write(t, shelfStatePath(root), strings.Replace(string(raw), "111}", "111,\"coverFile\":\"base.jpg\"}", 1))
+	f.write(t, filepath.Join(coverDir(root), "base.jpg"), "base")
+	f.post(t, upload, "bad", 400)
+	img := string(editCoverPNG(t, 103))
+	custom := filepath.Join(customCoverDir(root), liveID+".img")
+	var staged string
+	stale := true
+	f.op = func(req map[string]any) string {
+		if req["op"] != "set_shelf_cover" || req["binding"] != "ref" {
+			t.Fatal(req)
+		}
+		edit := req["edit"].(map[string]any)
+		if edit["action"] == "reset" {
+			if err := os.Remove(custom); err != nil {
+				t.Fatal(err)
+			}
+			return `{"status":"reset","coverFile":"base.jpg"}`
+		}
+		staged = filepath.Join(req["inbox"].(string), "covers", edit["name"].(string))
+		data, err := os.ReadFile(staged)
+		if err != nil || string(data) != img {
+			t.Fatal(staged, err)
+		}
+		if stale {
+			return `{"status":"changed"}`
+		}
+		f.write(t, custom, img)
+		return `{"status":"saved","coverFile":"` + liveID + `.img"}`
+	}
+	f.post(t, upload, img, 409)
+	if fileExists(staged) {
+		t.Fatal("temporary cover retained")
+	}
+	stale = false
+	if out := f.post(t, upload, img, 200); !strings.Contains(out, liveID+".img") || !strings.Contains(out, `"syncWarning":""`) || fileExists(staged) {
+		t.Fatal(out)
+	}
+	w := httptest.NewRecorder()
+	f.h.ServeHTTP(w, httptest.NewRequest("GET", "/api/shelf/cover?file="+liveID+".img", nil))
+	if w.Code != 200 || w.Body.String() != img || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal(w.Code)
+	}
+	if s := f.post(t, reset, `{"id":"BOOK"}`, 200); !strings.Contains(s, "base.jpg") || !strings.Contains(s, `"syncWarning":""`) {
+		t.Fatal(s)
+	}
+	isLegadoRunningFn = func() bool { return false }
+	if err := f.a.applyShelfEdits(); err != nil {
+		t.Fatal(err)
+	}
+	if b := ReadLegadoShelf(root)[0]; b.CoverFile != "base.jpg" || !b.HasCover {
+		t.Fatal(b)
+	}
+}
+
+func TestLiveShelfSleepAndVersion(t *testing.T) {
+	f := newLiveFixture(t)
+	for _, asleep := range []bool{true, false} {
+		f.a.sleeping.Store(asleep)
+		if !asleep {
+			f.write(t, filepath.Join(f.a.root, "kindle-legado/VERSION"), "0.7.2")
+		}
+		for _, path := range []string{"/api/shelf", "/api/shelf/cover?id=" + liveID, "/api/shelf/cover/reset", "/api/shelf/refresh-catalog", "/api/shelf/switch-sources", "/api/shelf/refresh-skip", "/api/shelf/export-cached", "/api/android-books/upload", "/api/shelf/edit", "/api/shelf/batch"} {
+			body := `{"id":"BOOK","ids":["BOOK"],"name":"new","expected":{},"format":"txt","action":"sync-info"}`
+			if path == "/api/shelf/edit" {
+				body = `{"action":"move_before","id":"BOOK","before":"b"}`
+			}
+			if path == "/api/shelf/refresh-catalog" {
+				body = `{"id":"BOOK"}`
+			}
+			f.post(t, path, body, 409)
+			if f.a.isDeviceSleeping() != asleep || len(f.calls) != 0 {
+				t.Fatal(path, f.calls)
+			}
+		}
+	}
+}
+
+func TestLiveShelfUploadDestinationChange(t *testing.T) {
+	f := newLiveFixture(t)
+	cfg := legadoWebDavConfigPath(f.a.root)
+	f.write(t, cfg, `{"url":"http://127.0.0.1:9527/webdav"}`)
+	worker := runWorkerOpFn
+	runWorkerOpFn = func(ctx context.Context, root string, payload any, d time.Duration) ([]byte, []byte, error) {
+		result, stderr, err := worker(ctx, root, payload, d)
+		f.write(t, cfg, `{"url":"https://dav.example.org/other"}`)
+		return result, stderr, err
+	}
+	f.post(t, "/api/android-books/upload", `{"id":"BOOK"}`, 409)
+	if strings.Join(f.calls, ",") != "shelf_view" {
+		t.Fatal(f.calls)
+	}
+}
+
+func TestLiveShelfCoverPeers(t *testing.T) {
+	const peerID = "43214321432143214321432143214321"
+	a, b, legacy := editTestBook(t, liveID), editTestBook(t, peerID), editTestBook(t, "legacy")
+	pb, pc := testLANServe(t, b, nil), testLANServe(t, legacy, nil)
+	for _, app := range []*App{a, b} {
+		if err := writeFileAtomic0600(filepath.Join(app.root, "kindle-legado", "VERSION"), []byte("0.7.1")); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(shelfStatePath(app.root))
+		data = []byte(strings.Replace(string(data), `"lastOpened":55`, `"lastOpened":55,"coverFile":"base.jpg"`, 1))
+		if err := writeFileAtomic0600(shelfStatePath(app.root), data); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeFileAtomic0600(filepath.Join(coverDir(app.root), "base.jpg"), editCoverPNG(t, 15)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Simulate native cover_edits_v1 files arriving independently of Box's
+	// LAN transfer. Box must not replace a full-size image or its fallback.
+	for _, app := range []*App{a, b} {
+		if err := writeFileAtomic0600(filepath.Join(customCoverDir(app.root), app.getDeviceID()+".img"), editCoverPNG(t, 188)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.recordEdits(context.Background(), []string{liveID}, editFields{cover: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	lanSyncOK(t, a, pb, "auto")
+	lanSyncOK(t, b, pc, "auto")
+	assertChange(t, legacy, "旧名", "原作者", 188)
+	for _, app := range []*App{a, b} {
+		items, _ := shelfForDisplay(app.root)
+		if editTestRead(t, app).CoverFile != "base.jpg" || items[0].CoverFile != app.getDeviceID()+".img" {
+			t.Fatal(items)
+		}
+		if err := os.Remove(filepath.Join(customCoverDir(app.root), app.getDeviceID()+".img")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := b.recordEdits(context.Background(), []string{peerID}, editFields{reset: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	lanSyncOK(t, a, pb, "auto")
+	lanSyncOK(t, a, pc, "auto")
+	assertChange(t, legacy, "旧名", "原作者", -1)
+	for _, app := range []*App{a, b} {
+		items, _ := shelfForDisplay(app.root)
+		if editTestRead(t, app).CoverFile != "base.jpg" || items[0].CoverFile != "base.jpg" || !items[0].HasCover {
+			t.Fatal(items)
+		}
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 )
 
 // Permissions are issued by an individual handler. Never allow a whole family
@@ -61,7 +63,13 @@ func (p shelfRequest) ready() error {
 			return liveBlocked("导出至少需要 64 MiB 可用空间")
 		}
 	}
-	return liveReady(p.app.root, minBytes)
+	if err := liveReady(p.app.root, minBytes); err != nil {
+		return err
+	}
+	if p.op == "refresh_shelf_catalog" && !catalogIdle(p.app.root) {
+		return liveBlocked("正在阅读、下载或刷新目录，请结束相关操作后再试")
+	}
+	return nil
 }
 
 func (p shelfRequest) authorize(root string, payload map[string]any) error {
@@ -71,6 +79,17 @@ func (p shelfRequest) authorize(root string, payload map[string]any) error {
 	view := payload["op"] == "shelf_view" && len(payload) == 1
 	allowed := false
 	switch p.op {
+	case "refresh_shelf_catalog":
+		allowed = view || payload["batch"] == false
+	case "switch_sources":
+		offset, ok := payload["sourceOffset"].(int)
+		allowed = len(payload) == 2 || (len(payload) == 3 && ok && offset > 0)
+	case "set_shelf_cover":
+		edit, _ := payload["edit"].(map[string]any)
+		name, _ := edit["name"].(string)
+		choose := edit["action"] == "choose" && strings.HasPrefix(name, "box-edit-") && filepath.Base(name) == name && len(edit) == 2
+		reset := edit["action"] == "reset" && len(edit) == 1
+		allowed = view || ((choose || reset) && payload["inbox"] == filepath.Join(root, "kindle-legado", "inbox"))
 	case "export_cached_book":
 		allowed = view || ((payload["format"] == "epub" || payload["format"] == "txt") && payload["inbox"] == filepath.Join(root, "kindle-legado", "inbox"))
 	case "upload_android_book":
@@ -79,28 +98,62 @@ func (p shelfRequest) authorize(root string, payload map[string]any) error {
 		_, ok := payload["skip"].(bool)
 		allowed = view || ok
 	}
+	if !view && p.op != "switch_sources" {
+		binding, _ := payload["binding"].(string)
+		allowed = allowed && binding != ""
+	}
 	if !allowed || (!view && (payload["op"] != p.op || payload["id"] != p.id)) {
 		return liveBlocked("阅读中不能执行此操作")
 	}
 	return p.ready()
 }
 
-// The native worker also validates both IDs under its shelf lock. Do not
-// accept a group ID here: sorting from the book menu only reorders books.
-func liveOrderTargets(root, id, before string) bool {
-	raw, err := os.ReadFile(shelfStatePath(root))
-	var books []struct {
-		ID string `json:"id"`
-	}
-	if err != nil || id == before || json.Unmarshal(bytesTrimSpaceBOM(raw), &books) != nil {
+// Compare both endpoints of a move with the ordering shown by the browser.
+// The worker will recheck IDs under its own lock before publishing the order.
+type shelfOrderItem struct {
+	ID         string   `json:"id"`
+	Pinned     bool     `json:"pinned"`
+	ManualRank *int     `json:"manualRank"`
+	LastOpened int64    `json:"lastOpened"`
+	GroupIDs   []string `json:"groupIds"`
+}
+
+func liveOrderTargets(root, id, before, group string, expected []shelfOrderItem) bool {
+	if id == before || len(expected) != 2 || expected[0].ID != id || expected[1].ID != before || expected[0].Pinned != expected[1].Pinned {
 		return false
 	}
-	var from, to bool
-	for _, b := range books {
-		from = from || b.ID == id
-		to = to || b.ID == before
+	raw, err := os.ReadFile(shelfStatePath(root))
+	var books []shelfOrderItem
+	if err != nil || json.Unmarshal(bytesTrimSpaceBOM(raw), &books) != nil {
+		return false
 	}
-	return from && to
+	_, members, pins := readShelfGroupsDisk(root, nil)
+	ranks := readShelfManualOrderDisk(root)
+	found := map[string]bool{}
+	for _, b := range books {
+		if b.ID != id && b.ID != before {
+			continue
+		}
+		prev := expected[0]
+		if b.ID == before {
+			prev = expected[1]
+		}
+		rank, has := ranks[b.ID]
+		if pins[b.ID] != prev.Pinned || has != (prev.ManualRank != nil) || has && rank != *prev.ManualRank || !has && b.LastOpened != prev.LastOpened {
+			return false
+		}
+		groups := members[b.ID]
+		if group != "" && !slices.Contains(groups, group) {
+			return false
+		}
+		slices.Sort(groups)
+		slices.Sort(prev.GroupIDs)
+		if !slices.Equal(groups, prev.GroupIDs) {
+			return false
+		}
+		found[b.ID] = true
+	}
+	return found[id] && found[before]
 }
 
 func shelfChanged() error {
@@ -113,6 +166,6 @@ func (a *App) beginShelfAction(w http.ResponseWriter) bool {
 		writeJSONError(w, 409, "设备已休眠，请唤醒后重试")
 		return false
 	}
-	a.touchActivity()
+	a.recordUserActivity()
 	return true
 }

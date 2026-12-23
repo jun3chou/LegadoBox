@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -261,7 +262,9 @@ func (a *App) handleShelfExportCachedDownload(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	a.touchActivity()
+	if !a.beginShelfAction(w) {
+		return
+	}
 
 	rawFile := strings.TrimSpace(r.URL.Query().Get("file"))
 	safeName := sanitizeUploadFilename(rawFile)
@@ -271,7 +274,12 @@ func (a *App) handleShelfExportCachedDownload(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	p := filepath.Join(cacheExportDir(a.root, r.URL.Query().Get("native") == "1"), safeName)
+	dir := cacheExportDir(a.root, r.URL.Query().Get("native") == "1")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		writeJSONError(w, 404, "导出目录不存在")
+		return
+	}
+	p := filepath.Join(dir, safeName)
 	if info, err := os.Lstat(p); err != nil || !info.Mode().IsRegular() {
 		writeJSONError(w, http.StatusNotFound, "导出文件不存在")
 		return
@@ -436,6 +444,15 @@ func (a *App) handleAndroidBooksUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Resolving the binding may take seconds. A settings change must not
+	// redirect a single upload to another library.
+	if ctx.Value(shelfRequestKey{}) != nil {
+		_, latest, err := readLegadoWebDavConfig(a.root)
+		if err != nil || !reflect.DeepEqual(cfg, latest) {
+			writeJSONError(w, 409, "书库配置已变化，请确认目标后重试")
+			return
+		}
+	}
 	rawRes, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 		"op":      "upload_android_book",
 		"config":  cfgPath,

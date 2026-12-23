@@ -1268,13 +1268,13 @@ function syncRunningLockUI(running) {
   const mezz = document.getElementById('shelfMezz');
   if (mezz) {
     mezz.querySelectorAll('[data-lock-title]').forEach(btn => {
-      btn.disabled = btn.hasAttribute('data-shelf-group') ? shelfGroupsLocked(running) : running;
+      btn.disabled = btn.matches('[data-shelf-group], [data-live-edit]') ? shelfGroupsLocked(running) : running;
       btn.title = btn.disabled ? '开源阅读运行中，已锁定' : btn.dataset.lockTitle;
     });
     const saveBtn = mezz.querySelector('#renameSaveBtn');
     if (saveBtn) {
-      saveBtn.disabled = running;
-      saveBtn.innerHTML = running ? `${ICON_LOCK_XS}<span>已锁定</span>` : '保存';
+      saveBtn.disabled = shelfGroupsLocked(running);
+      saveBtn.innerHTML = saveBtn.disabled ? `${ICON_LOCK_XS}<span>已锁定</span>` : '保存';
     }
   }
   updateShelfBatchBar();
@@ -5508,7 +5508,7 @@ function dismissShelfDetailLayer() {
 
 function buildShelfMezzHtml(b) {
   const isEditing = S.shelfEditingId === b.id;
-  const locked = isLegadoLocked();
+  const locked = shelfGroupsLocked();
 
   let progHtml = '';
   const progParts = [];
@@ -5549,8 +5549,8 @@ function buildShelfMezzHtml(b) {
       <div class="mezz-edit-field">
         <label>封面</label>
         <div class="mezz-edit-cover-acts">
-          <button type="button" class="btn btn-soft btn-xs" data-lock-title="更换封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()">更换封面</button>
-          ${canResetCover ? `<button type="button" class="btn btn-soft btn-xs" data-lock-title="恢复原封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="恢复原封面"'} onclick="resetShelfBookCover('${esc(b.id)}')">恢复原封面</button>` : ''}
+          <button type="button" class="btn btn-soft btn-xs" data-live-edit data-lock-title="更换封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="更换封面"'} onclick="triggerShelfCoverUpload()">更换封面</button>
+          ${canResetCover ? `<button type="button" class="btn btn-soft btn-xs" data-live-edit data-lock-title="恢复原封面" ${locked ? 'disabled title="开源阅读运行中，已锁定"' : 'title="恢复原封面"'} onclick="resetShelfBookCover('${esc(b.id)}')">恢复原封面</button>` : ''}
         </div>
       </div>
       <div class="mezz-edit-btns">
@@ -5724,12 +5724,13 @@ function clearField(inputId, btnId) {
 }
 
 function startBookRename() {
-  if (!S.shelfSelectedId || isLegadoLocked()) return;
+  if (!S.shelfSelectedId || shelfGroupsLocked()) return;
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   S.shelfEditingId = S.shelfSelectedId;
   const mezz = document.getElementById('shelfMezz');
   const b = S.shelf.find(x => x.id === S.shelfSelectedId);
   if (mezz && b) {
+    S.shelfEditOriginal = { id:b.id, name:b.name || '', author:b.author || '', source:b.source || '', bookUrl:b.bookUrl || '' };
     mezz.innerHTML = buildShelfMezzHtml(b);
     const inp = document.getElementById('renameInput');
     if (inp) {
@@ -5754,7 +5755,7 @@ async function saveBookRename() {
   const authInp = document.getElementById('authorInput');
   const btn = document.getElementById('renameSaveBtn');
   const bookId = S.shelfSelectedId;
-  if (!inp || !bookId) return;
+  if (!inp || !bookId || shelfGroupsLocked() || S.shelfEditOriginal?.id !== bookId) return;
   const nextName = inp.value.replace(/[\r\n]+/g, ' ').trim();
   const nextAuthor = authInp ? authInp.value.trim() : '';
   if (!nextName) { toast('书籍名称不能为空', 'warn'); inp.focus(); return; }
@@ -5763,7 +5764,7 @@ async function saveBookRename() {
     const r = await fetch('/api/shelf', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: bookId, name: nextName, author: nextAuthor })
+      body: JSON.stringify({ id: bookId, name: nextName, author: nextAuthor, expected: S.shelfEditOriginal })
     });
     const d = await r.json();
     if (!r.ok || !d.ok) throw new Error(d.error || '修改失败');
@@ -5775,7 +5776,7 @@ async function saveBookRename() {
     refreshStatus();
   } catch (e) {
     toast(e.message, 'err');
-    if (btn) btn.disabled = false;
+    if (btn) btn.disabled = shelfGroupsLocked();
   }
 }
 
@@ -5884,7 +5885,7 @@ async function cropWallpaperImage(file, targetW, targetH, quality = 0.9, mode = 
 }
 
 function triggerShelfCoverUpload() {
-  if (!S.shelfSelectedId || isLegadoLocked()) return;
+  if (!S.shelfSelectedId || shelfGroupsLocked()) return;
   S.shelfCoverTargetId = S.shelfSelectedId;
   document.getElementById('shelfCoverInput').click();
 }
@@ -5896,7 +5897,7 @@ async function handleShelfCoverFile(files) {
     document.getElementById('shelfCoverInput').value = '';
     return;
   }
-  if (isLegadoLocked()) {
+  if (shelfGroupsLocked()) {
     toast('开源阅读运行中，请退出后再修改封面', 'warn');
     S.shelfCoverTargetId = null;
     document.getElementById('shelfCoverInput').value = '';

@@ -314,6 +314,10 @@ func (a *App) touchActivity() {
 	if a.isDeviceSleeping() {
 		a.setDeviceSleeping(false)
 	}
+	a.recordUserActivity()
+}
+
+func (a *App) recordUserActivity() {
 	now := time.Now()
 	a.mu.Lock()
 	a.lastActive = now

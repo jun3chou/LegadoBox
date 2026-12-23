@@ -249,6 +249,14 @@ function setShelfGroupFilter(gid) {
 }
 
 function sync040RunningUI(running) {
+  if (document.getElementById('bookSwitchModal')?.classList.contains('is-visible') &&
+      L040.switchLocked !== running) {
+    const desc = document.getElementById('bookSwitchModalDesc');
+    if (desc && L040.switchIsSingle && L040.switchStep === 'sources' && L040.switchItems.length) {
+      desc.textContent = L040.switchDescBackup = switchCandidatesDescription(running);
+    }
+    renderBookSwitchList();
+  }
   if (running) closeShelfBookMoreMenu();
   const can040 = !!(S.shelfSupports040 || (S.shelfGroups || []).length > 0 || (typeof isLegadoVersion040Plus === 'function' && isLegadoVersion040Plus()));
   const grpItem = document.getElementById('shelfMoreGroupsItem');
@@ -985,7 +993,7 @@ function batchRemoveFromCurrentGroup() {
 }
 
 async function resetShelfBookCover(bookId) {
-  if (!bookId || isLegadoLocked()) return;
+  if (!bookId || shelfGroupsLocked()) return;
   try {
     toast('正在恢复原封面…');
     const r = await fetch('/api/shelf/cover/reset', {
@@ -1012,7 +1020,7 @@ async function resetShelfBookCover(bookId) {
 }
 
 async function refreshSingleBookCatalog(bookId) {
-  if (!bookId || isLegadoLocked() || L040.catalogBusy) return;
+  if (!bookId || shelfGroupsLocked() || L040.catalogBusy) return;
   await runCatalogRefresh({ id: bookId });
 }
 
@@ -1076,7 +1084,7 @@ async function runCatalogRefresh(payload) {
 }
 
 async function openBookSwitchModal(bookIds) {
-  if (isLegadoLocked()) {
+  if (shelfGroupsLocked() || (isLegadoLocked() && bookIds?.length !== 1)) {
     toast('开源阅读运行中，请先退出后再换源', 'warn');
     return;
   }
@@ -1128,6 +1136,11 @@ async function openBookSwitchModal(bookIds) {
   }
 }
 
+function switchCandidatesDescription(running) {
+  const action = running ? '退出开源阅读后可切换' : '点击即可切换';
+  return `找到 ${L040.switchItems.length} 个候选书源，${action}${L040.switchExtra || ''}。`;
+}
+
 async function fetchSingleSwitchSources(offset, append) {
   L040.switchLoading = true;
   renderBookSwitchList();
@@ -1162,8 +1175,8 @@ async function fetchSingleSwitchSources(offset, append) {
         const extraParts = [];
         if (st.unfinished > 0) extraParts.push(`另有 ${st.unfinished} 源未完成`);
         if (st.webViewRequired > 0) extraParts.push(`${st.webViewRequired} 需 WebView`);
-        const extra = extraParts.length ? `（${extraParts.join(' / ')}）` : '';
-        descEl.textContent = `找到 ${L040.switchItems.length} 个候选书源，点击即可切换${extra}。`;
+        L040.switchExtra = extraParts.length ? `（${extraParts.join(' / ')}）` : '';
+        descEl.textContent = switchCandidatesDescription(isLegadoLocked());
       } else {
         const emptyParts = [];
         if (st.unfinished > 0) emptyParts.push(`还有 ${st.unfinished} 源未完成`);
@@ -1184,7 +1197,7 @@ async function fetchSingleSwitchSources(offset, append) {
 }
 
 async function loadMoreSwitchSources() {
-  if (!L040.switchIsSingle || !L040.switchHasMore || L040.switchLoading) return;
+  if (shelfGroupsLocked() || !L040.switchIsSingle || !L040.switchHasMore || L040.switchLoading) return;
   await fetchSingleSwitchSources(L040.switchOffset, true);
 }
 
@@ -1210,6 +1223,7 @@ async function fetchBatchSwitchAllSources() {
 }
 
 function renderBookSwitchList() {
+  const locked = L040.switchLocked = isLegadoLocked();
   const box = document.getElementById('bookSwitchList');
   const moreBtn = document.getElementById('bookSwitchMoreBtn');
   const backBtn = document.getElementById('bookSwitchBackBtn');
@@ -1218,7 +1232,7 @@ function renderBookSwitchList() {
 
   if (moreBtn) {
     moreBtn.style.display = (!isChapters && L040.switchIsSingle && L040.switchHasMore) ? 'inline-flex' : 'none';
-    moreBtn.disabled = L040.switchLoading || L040.switchBusy;
+    moreBtn.disabled = shelfGroupsLocked() || L040.switchLoading || L040.switchBusy;
   }
   if (backBtn) {
     backBtn.style.display = isChapters ? 'inline-flex' : 'none';
@@ -1264,7 +1278,7 @@ function renderBookSwitchList() {
       box.innerHTML = '<div class="empty" style="padding:18px 8px">暂无匹配章节</div>';
       return;
     }
-    const disAttr = L040.switchBusy ? ' disabled' : '';
+    const disAttr = (locked || L040.switchBusy) ? ' disabled' : '';
     const rowsHtml = list.map(ch => {
       const num = (ch.index ?? 0) + 1;
       return `<div class="switch-row">
@@ -1300,11 +1314,11 @@ function renderBookSwitchList() {
     box.innerHTML = '<div class="empty" style="padding:18px 8px">暂无匹配书源</div>';
     return;
   }
-  const disAttr = L040.switchBusy ? ' disabled' : '';
+  const disAttr = (locked || L040.switchBusy) ? ' disabled' : '';
   box.innerHTML = filtered.map(it => {
     const meta = [it.lastChapter, it.wordCount].filter(Boolean).join(' · ') || it.author || it.source;
     const origIdx = L040.switchItems.indexOf(it);
-    const clickAttr = L040.switchIsSingle
+    const clickAttr = locked ? '' : L040.switchIsSingle
       ? `data-idx="${origIdx}" onclick="applyBookSourceSwitchByIdx(Number(this.dataset.idx))"`
       : `data-source="${esc(it.source)}" onclick="applyBookSourceSwitch(this.dataset.source)"`;
     return `<div class="switch-row">
@@ -1312,7 +1326,7 @@ function renderBookSwitchList() {
         <div class="switch-row-name">${esc(it.sourceName || it.source)}</div>
         <div class="switch-row-meta">${esc(meta)}</div>
       </div>
-      <button type="button" class="btn btn-xs"${disAttr} ${clickAttr}>切换</button>
+      <button type="button" class="btn btn-xs"${disAttr} ${clickAttr}>${locked ? '仅查看' : '切换'}</button>
     </div>`;
   }).join('');
 }
@@ -1712,10 +1726,10 @@ function toggleShelfBookMoreMenu(e, bookId) {
   }
   if (!b.isLocal) {
     topActs.push(
-      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();refreshSingleBookCatalog('${bid}')">` +
+      `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();refreshSingleBookCatalog('${bid}')">` +
         `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg><span>刷新目录</span></span>` +
       `</button>`,
-      `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();openBookSwitchModal(['${bid}'])">` +
+      `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();openBookSwitchModal(['${bid}'])">` +
         `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg><span>更换书源</span></span>` +
       `</button>`
     );
@@ -1740,7 +1754,7 @@ function toggleShelfBookMoreMenu(e, bookId) {
 
   const finishLabel = b.finished ? '取消已读完' : '标记为已读完';
   if (is070 && typeof getShelfPageState === 'function') {
-    const ordered = getShelfPageState().list.filter(item => !item.group);
+    const ordered = getShelfPageState().list.filter(item => !item.group && !!item.pinned === !!b.pinned);
     const curIdx = ordered.findIndex(x => x.id === b.id);
     if (curIdx > 0) {
       const firstId = ordered[0]?.id || '';
@@ -1765,7 +1779,7 @@ function toggleShelfBookMoreMenu(e, bookId) {
     `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();toggleBookFinished('${bid}', ${!b.finished})">` +
       `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg><span>${finishLabel}</span></span>` +
     `</button>`,
-    `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();startBookRename()">` +
+    `<button type="button" class="popover-item" role="menuitem" ${liveDisAttr} onclick="closeShelfBookMoreMenu();startBookRename()">` +
       `<span class="popover-item-l"><svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg><span>编辑书籍与封面</span></span>` +
     `</button>`
   );
@@ -1834,7 +1848,17 @@ if (!window._shelfMoreMenuListenersBound) {
 async function moveShelfBookBefore(bookId, beforeId) {
   if (!bookId || !beforeId || bookId === beforeId || shelfGroupsLocked()) return;
   try {
-    await postShelfEdit({ action: 'move_before', id: bookId, before: beforeId });
+    const payload = { action: 'move_before', id: bookId, before: beforeId };
+    if (isLegadoLocked()) {
+      payload.group = S.shelfGroupId || '';
+      payload.expectedOrder = [bookId, beforeId].map(id => {
+        const book = S.shelf.find(x => x.id === id);
+        if (!book) throw new Error('书架已变化，请刷新后重新排序');
+        const {pinned, manualRank, lastOpened, groupIds} = book;
+        return {id, pinned, manualRank, lastOpened, groupIds};
+      });
+    }
+    await postShelfEdit(payload);
     toast('已调整书籍排序', 'ok');
   } catch (e) {
     toast(e.message || '调整排序失败', 'err');

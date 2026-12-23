@@ -931,6 +931,66 @@ for (const running of [false, true]) test((running ? '阅读中 ' : '') + '长�
 });
 
 
+test('运行中单本菜单按版本开放，查看候选不会触发换源，保存带原信息', async t => {
+  const {page, tab, state} = await openBox(t);
+  state.status = {legadoVersion:'0.7.1', legadoRunning:true};
+  const books = Array.from({length:3}, (_,i) => ({
+    id:String(i+1).repeat(32), name:'书籍'+i, author:'作者', lastOpened:100-i,
+    source:i===1?'local-book':'s', bookUrl:'url'+i, isLocal:i===1, hasLocalFile:i===1
+  }));
+  let saved;
+  const ops = [];
+  await page.route('**/api/shelf', route => {
+    if (route.request().method()==='PATCH') {
+      saved = route.request().postDataJSON();
+      return route.fulfill({json:{ok:true,book:{...books[2], name:saved.name}}});
+    }
+    return route.fulfill({json:{ok:true,items:books,groups:[],supports040:true,supports070:true}});
+  });
+  await page.route('**/api/shelf/switch-*', route => {
+    ops.push(route.request().url().split('/').pop());
+    return route.fulfill({json:{ok:true,items:[{source:'候选',bookUrl:'next'}]}});
+  });
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length===3 && !finishTabMotion);
+  const setVersion = version => page.evaluate(v => {
+    Object.assign(S.status,{legadoRunning:true,legadoVersion:v});
+    syncRunningLockUI(true);
+  },version);
+  const tap = selector => page.locator(selector).tap();
+  const action = name => page.locator('#shelfBookMoreMenu button[onclick*="'+name+'"]');
+  await setVersion('0.7.1');
+  await tap('[data-book-id="'+books[2].id+'"]');
+  await tap('#shelfMoreBtn');
+  for (const name of ['startBookRename','refreshSingleBookCatalog','openBookSwitchModal',
+    'toggleBookSkipShelfRefresh','exportCachedBook','moveShelfBookBefore']) {
+    assert.ok(await action(name).first().isEnabled(),name);
+  }
+  assert.ok(await action('toggleBookFinished').isDisabled());
+  assert.ok(await page.locator('#shelfMoreRefreshItem').isDisabled());
+  await action('openBookSwitchModal').tap();
+  const choice = page.locator('#bookSwitchList .switch-row button');
+  await choice.waitFor();
+  assert.equal(await choice.innerText(),'仅查看');
+  assert.ok(await choice.isDisabled());
+  assert.deepEqual(ops,['switch-sources']);
+  await page.evaluate(() => closeModal('bookSwitchModal'));
+  await setVersion('0.7.0');
+  await tap('#shelfMoreBtn');
+  for (const name of ['startBookRename','refreshSingleBookCatalog','openBookSwitchModal','exportCachedBook']) {
+    assert.ok(await action(name).first().isDisabled(),name);
+  }
+  await setVersion('0.7.1');
+  await tap('#shelfMoreBtn');
+  await action('startBookRename').tap();
+  assert.equal(await page.locator('#shelfMezz [data-live-edit]:enabled').count(),2);
+  await page.locator('#renameInput').fill('新名字');
+  await tap('#renameSaveBtn');
+  await page.locator('#renameInput').waitFor({state:'hidden'});
+  assert.deepEqual(saved.expected,{id:books[2].id, name:'书籍2', author:'作者',source:'s',bookUrl:'url2'});
+  assert.equal(saved.name,'新名字');
+});
+
 test('运行中只对已验证版本开放分组和置顶，保留进度和删除书籍限制', async t => {
   const {page, tab, state} = await openBox(t);
   state.status = {legadoVersion:'0.7.1', legadoRunning:true};
@@ -970,6 +1030,7 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   await tap('#shelfHeadMoreBtn');
   await tap('#shelfMoreMultiItem');
   await page.locator('#shelfGrid [data-book-id]').first().tap();
+  assert.ok(await page.locator('#batchSyncInfoBtn').isEnabled());
   assert.ok(await page.locator('#batchPinToggleBtn').isEnabled());
   assert.ok(await page.locator('#batchGroupBooksBtn').isEnabled());
   assert.ok(await page.locator('#batchFinishToggleBtn').isDisabled());

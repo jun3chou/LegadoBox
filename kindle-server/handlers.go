@@ -760,7 +760,7 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("live") == "1" {
 			items, groups = ReadLegadoShelfLive(r.Context(), a.root)
 		} else {
-			items, groups = ReadLegadoShelfWithMeta(a.root)
+			items, groups = shelfForDisplay(a.root)
 		}
 		if r.URL.Query().Get("reader") == "1" {
 			for i := range items {
@@ -787,7 +787,9 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			"supports070": isLegadoAtLeast(a.root, 0, 7, 0),
 		})
 	case http.MethodPatch:
-		a.touchActivity()
+		if !a.beginShelfAction(w) {
+			return
+		}
 		if !a.opMu.TryLock() {
 			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
 			return
@@ -795,17 +797,23 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 		defer a.opMu.Unlock()
 
 		var req struct {
-			ID     string  `json:"id"`
-			Name   string  `json:"name"`
-			Author *string `json:"author"`
+			Expected *rawShelfEntry `json:"expected"`
+			ID       string         `json:"id"`
+			Name     string         `json:"name"`
+			Author   *string        `json:"author"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
 			return
 		}
 		var fields editFields
-		updated, err := updateShelfMeta(a.root, req.ID, req.Name, req.Author, &fields)
+		updated, err := updateShelfMeta(a.root, req.ID, req.Name, req.Author, &fields, req.Expected, a)
 		if err != nil {
+			var we *workerOpError
+			if errors.As(err, &we) {
+				writeWorkerOpError(w, err)
+				return
+			}
 			status := http.StatusInternalServerError
 			switch {
 			case errors.Is(err, ErrShelfConflict):
@@ -875,6 +883,11 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if path := nativeCoverPath(a.root, name); path != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeFile(w, r, path)
+			return
+		}
 		p := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", name)
 		if !fileExists(p) {
 			http.NotFound(w, r)
@@ -883,7 +896,9 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		http.ServeFile(w, r, p)
 	case http.MethodPost:
-		a.touchActivity()
+		if !a.beginShelfAction(w) {
+			return
+		}
 		if !a.opMu.TryLock() {
 			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
 			return
@@ -891,12 +906,49 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 		defer a.opMu.Unlock()
 
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
-		origName, imgData, err := readUploadBytesWithName(r, 10<<20)
+		ctx, err := a.shelfContext(r.Context(), "set_shelf_cover", id)
+		if err != nil {
+			writeWorkerOpError(w, err)
+			return
+		}
+		native := ReadLegadoVersion(a.root) == "0.7.1" && isValidLegadoBookID(id)
+		if !native && isLegadoRunningFn() {
+			writeJSONError(w, 409, "无法校验封面目标")
+			return
+		}
+		limit := int64(10 << 20)
+		if native {
+			limit = nativeCoverLimit
+		}
+		origName, imgData, err := readUploadBytesWithName(r, limit)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		updated, err := UpdateShelfBookCover(a.root, id, origName, imgData)
+		var updated ShelfBook
+		if native {
+			if len(imgData) == 0 {
+				writeJSONError(w, 400, "请选择封面图片")
+				return
+			}
+			if err = setNativeCover(ctx, a.root, id, imgData); err != nil {
+				writeWorkerOpError(w, err)
+				return
+			}
+			for _, book := range ReadLegadoShelf(a.root) {
+				if book.ID == id {
+					updated = book
+					overlayCustomCover(a.root,&updated)
+					break
+				}
+			}
+			if updated.ID == "" {
+				writeJSONError(w, 409, "书架已变化，请刷新后重试")
+				return
+			}
+		} else {
+			updated, err = UpdateShelfBookCover(a.root, id, origName, imgData)
+		}
 		if err != nil {
 			status := http.StatusInternalServerError
 			switch {
@@ -1101,6 +1153,15 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := a.recordEdits(ctx, cleanIDs, editFields{name: true, author: true, cover: true}, true)
 		if err != nil {
+			var we *workerOpError
+			if errors.As(err, &we) {
+				writeWorkerOpError(w, err)
+				return
+			}
+			if errors.Is(err, ErrShelfConflict) {
+				writeJSONError(w, 409, err.Error())
+				return
+			}
 			writeJSONError(w, 400, "未能补同步，请检查书籍和封面后重试："+err.Error())
 			return
 		}
