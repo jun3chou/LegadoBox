@@ -1,6 +1,7 @@
 import { chromium } from 'playwright'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
 let browser
@@ -33,7 +34,7 @@ const state = {
     }),
   ),
 }
-async function setup(t, width = 390, dark = false) {
+async function setup(t, width = 390, dark = false, legacy = false) {
   const page = await browser.newPage({
     viewport: { width, height: 844 },
     isMobile: true,
@@ -51,11 +52,19 @@ async function setup(t, width = 390, dark = false) {
     window.requests = []
     window.ShelfHost = { send: (s) => requests.push(JSON.parse(s)) }
   })
-  await page.route('https://shelf.invalid/**', (route) => {
+  if (legacy) await page.addInitScript(() => {
+    delete HTMLElement.prototype.inert
+    delete Element.prototype.getAnimations
+    SVGElement.prototype.animate = () => { throw new DOMException('Unsupported SVG animation') }
+  })
+  await page.route('https://shelf.invalid/**', async (route) => {
     const file = new URL(route.request().url()).pathname.substring(1)
-    return route.fulfill({
-      path: fileURLToPath(new URL('../../android-app/app/src/main/assets/shelf/' + file, import.meta.url)),
-    })
+    const path = fileURLToPath(new URL('../../android-app/app/src/main/assets/shelf/' + file, import.meta.url))
+    if (legacy && file.endsWith('.css')) {
+      const body = (await readFile(path, 'utf8')).replace(/\b(inset(?:-inline)?|aspect-ratio)\s*:/g, 'unsupported-$1:')
+      return route.fulfill({ contentType: 'text/css', body })
+    }
+    return route.fulfill({ path })
   })
   await page.goto('https://shelf.invalid/index.html')
   assert.deepEqual(errors, [])
@@ -79,6 +88,28 @@ async function setup(t, width = 390, dark = false) {
   await emit('result', { op: 'refresh' })
   return { page, emit, click, last, snap }
 }
+
+test('旧版 WebView 的阅读导航与原生触区对齐，动画不可用也能切页和打开书籍', async t => {
+  const { page, emit, click, last } = await setup(t, 360, false, true)
+  assert.equal((await last('tab')).reading, true)
+  assert.equal(await page.locator('.app').evaluate(el => el.offsetHeight), 844)
+  const cover = await page.locator('.grid .book .cover').first().boundingBox()
+  assert.ok(Math.abs(cover.height - cover.width * 1.5) < 1)
+  await emit('back')
+  assert.equal((await last('tab')).reading, false)
+  await emit('insets', { top: 24, bottom: 48 })
+  const nav = await page.locator('.nav-wrap').boundingBox()
+  assert.ok(Math.abs(nav.x + nav.width / 2 - 180) < 1)
+  assert.equal(nav.y, 844 - 48 - 77)
+  await page.touchscreen.tap(225, 844 - 48 - 44)
+  assert.equal((await last('tab')).reading, true)
+  await click('read:1')
+  await page.locator('.panel.show').waitFor()
+  await emit('result', { op: 'fetch', key: 'k0', cached: { ready: true } })
+  await page.waitForFunction(() => requests.some(r => r.op === 'open'))
+  assert.equal((await last('open')).key, 'k0')
+  assert.ok(await page.locator('.panel').isHidden())
+})
 
 test('已关联的 WebDAV 默认只展示当前配置，编辑时保留同步选项', async (t) => {
   const { page, click, emit, last, snap } = await setup(t, 400)

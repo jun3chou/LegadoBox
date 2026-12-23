@@ -150,7 +150,10 @@ small {
   width: 100%;
   height: 100%;
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: -1;
 }
 .hero > .cover {
@@ -316,7 +319,10 @@ small {
 .cover:after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: linear-gradient(90deg, #1008002b, transparent 3%, #ffffff30 4%, #1d120c18 5%, transparent 7%);
   box-shadow: inset 0 0 0 1px #302a1812;
   border-radius: inherit;
@@ -373,7 +379,10 @@ small {
 .reader,
 .notice {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   visibility: hidden;
   transition:
     visibility 0.28s,
@@ -491,7 +500,10 @@ small {
 }
 .notice {
   z-index: 8;
-  inset: auto auto 14% 50%;
+  top: auto;
+  right: auto;
+  bottom: 14%;
+  left: 50%;
   transform: translate(-50%, 6px);
   color: white;
   background: #1b2e28e8;
@@ -665,11 +677,12 @@ html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
 
 .nav-wrap {
   position: absolute;
-  inset-inline: 0;
-  margin-inline: auto;
+  /* Match the centered touch area in ShelfHomeView on older WebViews too. */
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   width: clamp(160px, 52vw, 256px);
   bottom: max(12px, calc(var(--hub-safe) + 4px));
-  margin-block: 0;
   z-index: 3;
 }
 .nav-bar {
@@ -782,6 +795,21 @@ html[data-theme='dark'] .nav-bar {
   display: block;
   position: relative;
   isolation: isolate;
+}
+@supports not (aspect-ratio: 2 / 3) {
+  /* Keep the virtual row probe and real books at the same height. */
+  .bookFace, .gridProbe .cover {
+    padding-top: 150%;
+  }
+  .bookFace .cover {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+  }
+  .hero > .cover { height: min(35vw, 140px); }
+  .sheetbook .cover { height: 88px; }
+  .taskBook .cover { height: 70px; }
 }
 .checkcircle {
   width: 23px;
@@ -1255,7 +1283,10 @@ body {
   -webkit-user-select: none;
 }
 .app {
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   background: var(--paper);
   opacity: 0;
   transform: translateX(20px);
@@ -1289,7 +1320,9 @@ body {
   position: absolute;
   z-index: 1;
   pointer-events: none;
-  inset: 0 0 auto;
+  top: 0;
+  right: 0;
+  left: 0;
   height: calc(var(--top) + 10px);
   background: linear-gradient(var(--paper) var(--top), transparent);
 }
@@ -1301,7 +1334,9 @@ body {
   content: '';
   position: absolute;
   pointer-events: none;
-  inset: auto 0 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   height: calc(var(--bottom) + 24px);
   background: linear-gradient(transparent, var(--paper) 100%);
 }
@@ -1350,7 +1385,10 @@ body {
 .book .cover[data-title]::before {
   content: attr(data-title);
   position: absolute;
-  inset: 12%;
+  top: 12%;
+  right: 12%;
+  bottom: 12%;
+  left: 12%;
   display: grid;
   align-content: center;
   text-align: center;
@@ -1361,7 +1399,10 @@ body {
 }
 .cover img {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;

@@ -92,7 +92,7 @@
     select.disabled = items.length <= 1;
     select.setAttribute('aria-label', '切换版本，当前查看 v' + version);
     const listOffset = list.scrollTop;
-    list.replaceChildren();
+    list.textContent = '';
     for (const row of items) {
       const option = document.createElement('button');
       option.type = 'button';

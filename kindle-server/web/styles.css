@@ -1527,7 +1527,7 @@
     isolation: isolate; container-type: inline-size;
   }
   .folder-pocket::before {
-    content: ""; position: absolute; inset: 33% 0 0; border-radius: 10cqw;
+    content: ""; position: absolute; top: 33%; right: 0; bottom: 0; left: 0; border-radius: 10cqw;
     background: var(--bag-back); box-shadow: 0 4cqw 7cqw -3cqw #19263838;
   }
   .folder-book, .detail-cover {
@@ -1546,7 +1546,7 @@
   .folder-pocket[data-size="2"] .folder-book:nth-child(2) { transform: rotate(5.5deg); }
   .folder-pocket[data-size="1"] .folder-book { transform: none; }
   .bag-lip {
-    position: absolute; inset: 67% -1% 0; background: var(--bag-front);
+    position: absolute; top: 67%; right: -1%; bottom: 0; left: -1%; background: var(--bag-front);
     border-radius: 5cqw 5cqw 10cqw 10cqw;
     box-shadow: inset 0 1px 1px #ffffffd6,inset 0 0 0 .6cqw #4e678432;
     -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px);
@@ -1721,22 +1721,29 @@
   html[data-theme="dark"] .book-cover {
     box-shadow: 0 4px 10px #0006, 0 1px 2px #0004;
   }
-  .folder-book canvas, .folder-book img:not([hidden]), .book-cover img:not([hidden]), [data-preview] canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  @supports not (aspect-ratio: 2 / 3) {
+    .recent-thumb { height: 75px; }
+    .book-cover::before, .detail-cover::before, .folder-book::before {
+      content: ""; display: block; padding-top: 150%;
+    }
+    .folder-pocket { padding-top: 150%; }
+  }
+  .folder-book canvas, .folder-book img:not([hidden]), .book-cover img:not([hidden]), [data-preview] canvas { position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
   /* Keep the rounded spine and hinge above artwork, images and cached canvases.
      The overlay belongs to the cover so it follows the fan and drag motion. */
   .book-cover::after {
-    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; border-radius: inherit;
     background: linear-gradient(90deg, #1008002b, transparent 3%, #ffffff30 4%, #1d120c18 5%, transparent 7%);
     box-shadow: inset 0 0 0 1px #302a1812;
   }
   .detail-cover::after, .folder-book::after {
-    content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+    content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; border-radius: inherit;
     background: linear-gradient(90deg, #101c2d54, #ffffff61 3%, #49322330 5.5%,
       #ffffff12 7%, transparent 10%, transparent 96%, #101c2d1c);
     box-shadow: inset 0 1px 1px #ffffff40, inset 0 -1px 1px #101c2d20;
   }
   .shelf-art {
-    position: absolute; inset: 0; isolation: isolate; overflow: hidden; background: var(--paper);
+    position: absolute; top: 0; right: 0; bottom: 0; left: 0; isolation: isolate; overflow: hidden; background: var(--paper);
     color: var(--print); padding: 16% 11%; font: 600 clamp(14px, 4vw, 21px)/1.35 "Songti SC", serif;
   }
   .shelf-art span {
@@ -2387,7 +2394,8 @@
 
   /* Modals */
   .modal-backdrop {
-    position: fixed; inset: 0; z-index: 60;
+    /* Without inset support the static position is below the whole page. */
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 60;
     background: var(--backdrop); overflow: hidden;
     display: none; align-items: center; justify-content: center; padding: 18px;
     overscroll-behavior: contain; touch-action: none;
@@ -4034,7 +4042,7 @@
   #releaseRetry { margin-top: 12px; }
   #releaseTop { padding: 12px; margin: 12px auto 0; font-size: 13px; font-weight: 500; color: var(--muted); }
   #releaseMenu {
-    position: absolute; inset: 0; background: var(--backdrop);
+    position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: var(--backdrop);
     transition: opacity 150ms ease, visibility 150ms;
   }
   #releaseMenu[aria-hidden="true"] { opacity: 0; visibility: hidden; pointer-events: none; }
