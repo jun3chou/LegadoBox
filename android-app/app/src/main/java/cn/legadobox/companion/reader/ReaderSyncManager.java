@@ -263,6 +263,25 @@ public final class ReaderSyncManager {
             File targetFile = store.getBookFile(dev.deviceId, bookId, format);
             String prevEtag = (existing != null && fileName.equals(existing.fileName) && targetFile.isFile() && targetFile.length() == fileSize && fileSize > 0) ? existing.fileEtag : "";
 
+            if (existing != null && "txt".equalsIgnoreCase(existing.format)
+                    && (!TxtIndexRecovery.same(existing.chapters, chapters)
+                        || (existing.chapters.isEmpty() && (existing.progressDirty || existing.annotationsDirty)))) {
+                if (chapters.isEmpty()) throw new IOException(TxtIndexRecovery.NO_INDEX);
+                File staged = File.createTempFile("txt-index", ".part", targetFile.getParentFile());
+                try {
+                    int code = downloadFile(dev.ip, dev.port, "/api/reader/file?id=" + encId, token, prevEtag, staged);
+                    if (code == 401) return new CacheResult(false, true, "需要重新验证 Kindle", null);
+                    if (code != 200 && code != 304) throw new IOException("获取 TXT 正文失败");
+                    if (code == 304 && (prevEtag.isEmpty() || !prevEtag.equals(fileEtag)))
+                        throw new IOException(TxtIndexRecovery.DIFFERENT);
+                    CachedBookMeta restored = TxtIndexRecovery.recover(store, dev.deviceId, existing,
+                            resp.json, code == 304 ? null : staged);
+                    return new CacheResult(true, false, "", restored);
+                } finally {
+                    staged.delete();
+                }
+            }
+
             int dlCode = downloadFile(dev.ip, dev.port, "/api/reader/file?id=" + encId, token, prevEtag, targetFile);
             if (dlCode == 401) return new CacheResult(false, true, "需要重新验证 Kindle", null);
             if (dlCode != 200 && dlCode != 304) {
@@ -357,6 +376,8 @@ public final class ReaderSyncManager {
             String remoteEtag = resp.json.optString("fileEtag", "");
             File existingFile = store.getBookFileIfPresent(dev.deviceId, recentBookId);
             if (existing != null && existingFile != null && existingFile.length() == fileSize && resp.json.optString("fileName").equals(existing.fileName) && remoteEtag.equals(existing.fileEtag)) {
+                // An unchanged file can acquire a new index. Never silently reinterpret saved offsets.
+                if (TxtIndexRecovery.missing(existing) || TxtIndexRecovery.changed(existing, resp.json)) return;
                 // Book file unchanged; if local is clean, silently refresh remote progress & annotations.
                 synchronized (store) {
                     existing = store.getBookMeta(dev.deviceId, recentBookId);
@@ -450,6 +471,8 @@ public final class ReaderSyncManager {
                     return new DualReaderSync(this::shelfRequest,store,device,bookId,clientId,clientName,resolution,cfg,new ReaderDav(cfg))
                             .run(dev,token);
                 }
+            } catch (TxtIndexRecovery.IndexProblem e) {
+                return new SyncResult(false, false, false, null, e.getMessage(), 0);
             } catch (Exception e) {
                 return new SyncResult(false,false,false,null,"同步未完成，请核对书籍和 WebDAV 配置，记录已保留",0);
             }
@@ -490,6 +513,16 @@ public final class ReaderSyncManager {
                 return new SyncResult(false, false, false, null, err, 0);
             }
 
+            boolean legacyMarks = resolution == null && meta.supersededRemote == null
+                    && TxtIndexRecovery.legacyMarksOnly(snapshot, bundleResp.json);
+            if (!legacyMarks && TxtIndexRecovery.reconcile(store, dev.deviceId, meta, bundleResp.json)) {
+                snapshot = store.snapshot(dev.deviceId, bookId);
+                meta = snapshot.meta;
+                held = meta.progressDirty && meta.localProgress.localOnly && resolution == null;
+                if (held) pushOnly = true;
+                localHasDirtyPos = !held && meta.progressDirty && !meta.localProgress.samePosition(meta.baseProgress);
+                hasDirtyTime = snapshot.seconds != null;
+            }
             long observedAt = System.currentTimeMillis();
             JSONObject remoteBook = bundleResp.json.optJSONObject("book");
             final boolean legadoRunning = bundleResp.json.optBoolean("legadoRunning", false);

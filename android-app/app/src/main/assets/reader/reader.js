@@ -129,11 +129,12 @@
   let ignoreScrollUntilMs = 0;
   let lastHapticMs = 0;
   let curlLayout = 0;
-  // Navigation rows can share a spine document. Keep state.chapters and all
+  // Navigation rows can share a spine document or TXT part. Keep state.chapters and all
   // persisted progress, annotation and preload indices in Kindle coordinates.
   const toc = [];
   const bookmarkTocRows = new WeakMap();
   let tocGroups = null;
+  let txtToc = false;
   let tocIndex = 0;
   let nativeCurlSeq = 0;
   let nativeCurlActive = false;
@@ -241,6 +242,43 @@
       }
     } catch (_) { /* A missing or malformed navigation file must not block reading. */ }
     return null;
+  }
+
+  function readTxtToc(rows) {
+    const groups = state.chapters.map(() => []);
+    const first = rows[0];
+    if (first.index || first.paragraph) groups[0].push({ index: 0, title: '开篇' });
+    for (const row of rows) {
+      row.fragment = 'txt-heading-' + row.paragraph;
+      groups[row.index].push(row);
+    }
+    return groups;
+  }
+
+  function markTxtHeadings(index) {
+    const paragraphs = $('content').children;
+    for (const row of tocGroups[index]) {
+      if (!row.fragment) continue;
+      const p = paragraphs[row.paragraph];
+      if (!p) continue;
+      const heading = document.createElement('h2');
+      heading.id = row.fragment;
+      heading.textContent = p.textContent;
+      p.replaceWith(heading);
+    }
+  }
+
+  function searchTitle(hit) {
+    if (txtToc) {
+      const group = tocGroups[hit.chapterIndex];
+      let number = group.previous;
+      for (const row of group) {
+        if (row.searchOffset > hit.offset) break;
+        number = row.number;
+      }
+      return toc[number].title;
+    }
+    return hit.chapterTitle || `第 ${(hit.chapterIndex || 0) + 1} 章`;
   }
 
   function loadChapterCached(idx) {
@@ -2028,6 +2066,7 @@
   function currentTocIndex() {
     const group = tocGroups?.[state.chapterIndex];
     if (!group) return state.chapterIndex;
+    if (!group.length) return group.previous;
     const selected = initialRestoreAnchor?.tocRow;
     if (selected && selected.index === state.chapterIndex) return selected.number;
     // Fonts and images can reflow without a resize. Compare live positions
@@ -2150,13 +2189,14 @@
     $('chapHead').textContent = title || chapTitle;
     bookmarkSource = null;
     $('content').innerHTML = res.html || '';
-    stripDuplicateLeadingTitle(chapTitle);
+    if (txtToc) markTxtHeadings(idx);
+    else stripDuplicateLeadingTitle(chapTitle);
     if (res.isEpub) markFootnoteImages($('content'));
     markSectionBreaks();
     $('viewport').scrollTop = 0;
     buildTextMap();
     // Do not insert a future heading at an arbitrary file split.
-    $('chapHead').parentElement.hidden = !!tocGroups?.[idx]?.[0].start;
+    $('chapHead').parentElement.hidden = txtToc || !!tocGroups?.[idx]?.[0].start;
     applyAnnotationsToChapter();
     state.bionicWrapped = false;
     if (state.settings.bionicReading) {
@@ -2657,7 +2697,7 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'rb-search-row';
-        const chLabel = hit.chapterTitle || `第 ${(hit.chapterIndex || 0) + 1} 章`;
+        const chLabel = searchTitle(hit);
         btn.innerHTML = `<div class="rb-search-chap">${escHtml(chLabel)}</div><div class="rb-search-snip">${highlightSnippetHtml(hit.snippet, hit.query || q)}</div>`;
         btn.onclick = () => {
           closeSheet('drawerSheet');
@@ -2676,6 +2716,8 @@
         const index = resolveAnnotationChapterIndex(a);
         const group = tocGroups?.[index];
         if (!group) return index;
+        if (!group.length || (txtToc && !a.start && group[0].paragraph)) return group.previous;
+        if (txtToc && group[0].paragraph) return bookmarkTocRows.get(a);
         if (group.length === 1 || !a.start) return group[0].number;
         // Only the loaded document has an exact native bookmark -> text map.
         // Do not open other files to paint badges, or mark every sibling.
@@ -3765,7 +3807,7 @@
         if (a.start) {
           const i = bookmarkOffset(a);
           const group = tocGroups?.[state.chapterIndex];
-          if (group?.length > 1) {
+          if (group?.length > 1 || (txtToc && group?.[0]?.paragraph)) {
             let number = Math.max(0, group[0].number - 1);
             for (const row of group) {
               if (row.start > i) break;
@@ -4389,7 +4431,7 @@
       btn.className = 'rb-search-row';
       const chap = document.createElement('div');
       chap.className = 'rb-search-chap';
-      chap.textContent = hit.chapterTitle || `第 ${(hit.chapterIndex || 0) + 1} 章`;
+      chap.textContent = searchTitle(hit);
       const snip = document.createElement('div');
       snip.className = 'rb-search-snip';
       const raw = String(hit.snippet || '');
@@ -4995,6 +5037,12 @@
   window.onBoxReaderSyncStart = () => setSyncStatus('syncing');
   window.onBoxReaderSyncResult = (res) => {
     if (!res) return;
+    if (res.reloadTxt) {
+      clearTimeout(saveTimer);
+      state.progressTouched = false;
+      location.reload();
+      return;
+    }
     if (typeof res.online === 'boolean') {
       state.online = res.online;
     }
@@ -5208,17 +5256,19 @@
       $('sysDavSync').hidden = !state.dual;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
-      tocGroups = readEpubToc();
+      state.txtParts = !!init.txtParts;
+      txtToc = state.txtParts && !!init.txtToc?.length;
+      tocGroups = txtToc ? readTxtToc(init.txtToc) : readEpubToc();
       state.chapters.forEach((ch, index) => {
         const group = tocGroups?.[index];
         const fallback = { index, title: ch.title };
-        if (group && !group.length) group.push(fallback);
+        if (txtToc) group.previous = Math.max(0, toc.length - 1);
+        else if (group && !group.length) group.push(fallback);
         for (const row of group || [fallback]) {
           row.number = toc.length;
           toc.push(row);
         }
       });
-      state.txtParts = !!init.txtParts;
       if (init.aiModel) {
         aiConfigCache.provider = init.aiProvider || aiConfigCache.provider;
         aiConfigCache.model = init.aiModel;
@@ -5291,7 +5341,9 @@
           jumpToProgress(initialRestoreAnchor, keepFlash ? { flashAnchor: true } : undefined);
         });
       }
-      if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
+      if (init.txtSyncResult) {
+        window.onBoxReaderSyncResult(init.txtSyncResult);
+      } else if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
         setSyncStatus('syncing');
         bridge.syncOnOpen();
       }

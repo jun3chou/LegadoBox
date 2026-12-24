@@ -265,6 +265,54 @@ public class DualReaderSyncTest {
     private int lanWrites;
     private IOException lanError;
     private JSONObject lanData;
+
+    @Test public void missingTxtIndexBlocksBothRoutesUntilVerifiedThenRoundTrips() throws Exception {
+        String first = "正文开头测试内容\n", second = "夏日\n湖边的树荫和小船\n";
+        File file = store.getBookFile("d", book, "txt");
+        java.nio.file.Files.write(file.toPath(), (first + second).getBytes("UTF-8"));
+        store.saveBookMeta("d", new CachedBookMeta(book, "sample", "", "txt", "body.txt",
+                file.length(), "body-v1", false, Collections.emptyList(), at(12), at(12), at(12),
+                false, false, 1, 1));
+        int offset = bytes(first + "夏日\n");
+        store.saveLocalProgress("d", book, new ReadingProgress(url+"/0", 0, offset, "湖边的树荫", false, 1));
+        store.updateBookmarks("d", book, new JSONArray().put(point(offset).put("quote", "湖边的树荫")));
+        store.upsertAnnotation("d", book, new ReaderAnnotation("m_note", "note", "0", "小船", "笔记",
+                offset+18, offset+24, 1, false));
+        assertThrows(TxtIndexRecovery.IndexProblem.class, () -> sync("d", null));
+        assertThrows(TxtIndexRecovery.IndexProblem.class, () -> both(null));
+        assertEquals(0, puts + lanWrites);
+        lanData.put("fileName", "body.txt").put("fileEtag", "body-v1").put("fileSize", file.length())
+                .put("format", "txt").put("book", binding().put("id", book)).put("chapters", new JSONArray()
+                        .put(new ChapterEntry(0, "春", "", 0, bytes(first), bytes(first)).toJson())
+                        .put(new ChapterEntry(1, "夏", "", bytes(first), file.length(), bytes(second)).toJson()));
+        SyncResult r = both(null);
+        assertTrue(r.message, r.ok && r.davComplete && r.lanConnected && r.dualConflict == null);
+        assertEquals(1, lanData.getJSONObject("progress").getInt("chapterIndex"));
+        assertEquals(7, lanData.getJSONObject("progress").getInt("offset"));
+        assertEquals(2, marks().length());
+        assertEquals(2, lanData.getJSONArray("annotations").length());
+        for (String key : keys(marks())) assertEquals(url + "/1", marks().getJSONObject(key).getString("chapter"));
+        int before = puts + lanWrites;
+        assertTrue(both(null).ok);
+        assertEquals(before, puts + lanWrites);
+        lanData.put("progress", at(12).toJson()).put("annotations", new JSONArray());
+        assertTrue(both(null).ok);
+        assertEquals(0, store.getBookMeta("d", book).localProgress.chapterIndex);
+        assertTrue(store.getAnnotations("d", book).isEmpty());
+        for (String key : keys(marks())) assertTrue(marks().isNull(key));
+    }
+
+    @Test public void changedIndexDoesNotLeakToCloudAfterDisconnect() throws Exception {
+        store.saveLocalProgress("d", book, at(19));
+        note("保留");
+        lanData = new JSONObject().put("book", binding()).put("readerRevision", "v1")
+                .put("chapters", new JSONArray().put(new ChapterEntry(0, "整本", "", 0, 46, 46).toJson()));
+        assertThrows(TxtIndexRecovery.IndexProblem.class, () -> both(null));
+        assertThrows(TxtIndexRecovery.IndexProblem.class, () -> sync("d", null));
+        assertEquals(0, puts + lanWrites);
+        assertTrue(store.getBookMeta("d", book).progressDirty);
+        assertEquals("保留", store.getAnnotations("d", book).get(0).note);
+    }
     private SyncResult both(String choice) throws Exception {
         cn.legadobox.companion.model.DeviceModels.DiscoveredDevice d =
                 new cn.legadobox.companion.model.DeviceModels.DiscoveredDevice();

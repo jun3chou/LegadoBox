@@ -5,6 +5,7 @@ import static java.nio.charset.StandardCharsets.UTF_16LE;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import cn.legadobox.companion.reader.ReaderModels.ChapterEntry;
+import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
@@ -13,6 +14,10 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CoderResult;
 import java.util.List;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** Reads the cached original. All chapter bounds refer to bytes in that file. */
 final class TxtReader {
@@ -20,6 +25,11 @@ final class TxtReader {
     private static final int CHUNK = 32 * 1024;
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final Charset GB18030 = Charset.forName("GB18030");
+    private static final String NUMBER = "[0-9０-９零〇一二三四五六七八九十百千万两]{1,12}";
+    private static final Pattern HEADING = Pattern.compile(
+            "第[ 　]*" + NUMBER + "[ 　]*[章回卷节篇部](?:[\\s　:：、·.—-].*)?");
+    private static final Pattern EXTRA = Pattern.compile(
+            "序章|楔子|尾声|后记|完本感言|番外(?:" + NUMBER + ")?(?:[\\s　:：、·.—-].*)?");
 
     private final RandomAccessFile file;
     private final long size;
@@ -49,8 +59,72 @@ final class TxtReader {
         return new ChapterEntry(index, "第 " + (index + 1) + " 部分", "", start, end, end - start);
     }
 
+    // Navigation only. Keep the same byte cuts for reading, search and saved positions.
+    static JSONArray partToc(File source) throws JSONException {
+        try (RandomAccessFile f = new RandomAccessFile(source, "r")) {
+            TxtReader reader = new TxtReader(f, java.util.Collections.emptyList());
+            JSONArray rows = new JSONArray();
+            String previous = "";
+            int numbered = 0;
+            boolean continuation = false;
+            String text = reader.read(0);
+            for (int i = 0; i < reader.count(); i++) {
+                if (Thread.currentThread().isInterrupted()) return null;
+                String next = i + 1 < reader.count() ? reader.read(i + 1) : "";
+                int paragraph = 0;
+                for (int start = 0, end; start < text.length(); start = end + 1) {
+                    end = lineEnd(text, start);
+                    String line = text.substring(start, end).trim();
+                    boolean atLineStart = !continuation;
+                    continuation = end == text.length() && (continuation || !line.isEmpty());
+                    // Count exactly the nonempty paragraphs emitted by txtToParagraphHtml.
+                    if (line.isEmpty()) continue;
+                    int anchor = paragraph++;
+                    if (!atLineStart || line.length() > 96) continue;
+                    // A title may straddle the cut. Anchor it to its first paragraph.
+                    if (end == text.length() && !next.isEmpty()) {
+                        line = text.substring(start) + next.substring(0, lineEnd(next, 0));
+                    }
+                    String title = line.replace('　', ' ').trim();
+                    if (title.length() > 96 || title.equals(previous)) continue;
+                    boolean chapter = HEADING.matcher(title).matches();
+                    if (!chapter && !EXTRA.matcher(title).matches()) continue;
+                    if (rows.length() >= 16384) return null;
+                    if (chapter) numbered++;
+                    // SearchMatch uses UTF-8 offsets in the decoded, untrimmed part.
+                    rows.put(new JSONObject().put("index", i).put("paragraph", anchor)
+                            .put("title", title).put("searchOffset", text.substring(0, start).getBytes(UTF_8).length));
+                    previous = title;
+                }
+                text = next;
+            }
+            return numbered >= 2 ? rows : null;
+        } catch (IOException unavailable) {
+            return null;
+        }
+    }
+
+    private static int lineEnd(String text, int start) {
+        while (start < text.length() && text.charAt(start) != '\n' && text.charAt(start) != '\r') start++;
+        return start;
+    }
+
     int count() {
         return chapters.isEmpty() ? partCount(size) : chapters.size();
+    }
+
+    // A verified identical file can only move a point into an overlapping range.
+    boolean overlaps(int index, TxtReader other, int target) {
+        ChapterEntry b = other.chapters.get(target);
+        long start = chapters.isEmpty() ? (long) index * CHUNK : chapters.get(index).start;
+        long end = chapters.isEmpty() ? start + CHUNK : indexedEnd(index);
+        return start >= 0 && start < other.indexedEnd(target) && b.start < end;
+    }
+
+    private long indexedEnd(int index) {
+        ChapterEntry entry = chapters.get(index);
+        if (entry.end > entry.start) return entry.end;
+        return index + 1 < chapters.size() ? chapters.get(index + 1).start : size;
     }
 
     String title(int index) {

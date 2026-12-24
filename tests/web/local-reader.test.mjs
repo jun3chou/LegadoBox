@@ -30,19 +30,20 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     }
     if (txtParts) {
       chapters.forEach((ch, i) => { ch.title = '第 ' + (i + 1) + ' 部分'; });
-      progress.chapterIndex = Number(sessionStorage.getItem('resume') || 321);
+      progress.chapterIndex = Number(sessionStorage.getItem('resume') || (txtParts.rows ? 0 : 321));
       progress.chapter = 'local://book/' + progress.chapterIndex;
     }
     const annotations = JSON.parse(sessionStorage.getItem('testMarks')) || [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
     window.BoxReader = {
       getInitData: () => JSON.stringify({
-        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations, txtParts,
+        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations,
+        txtParts: !!txtParts, txtToc: txtParts.rows,
         phoneReadingSec: 65000, bookReadingSec: 900000, safeBottomDp: 12,
         settings: JSON.parse(sessionStorage.getItem('readerTestSettings')) || { pageMode: mode, theme: dark ? 'dark' : 'light' },
       }),
       loadChapter: index => JSON.stringify({
         ok: true, index, title: chapters[index].title,
-        html: '<p>清晨的街道很安静。</p>' + Array.from({length: 150}, (_, i) =>
+        html: txtParts.contents?.[index] || '<p>清晨的街道很安静。</p>' + Array.from({length: 150}, (_, i) =>
           '<p>第' + i + '段，石板路上飘着桂花的香气。小巷里偶尔传来清脆的车铃声。</p>').join(''),
       }),
       saveProgress: (chapter, index, offset, context, finished) => writes.push({index, offset, context, finished}),
@@ -66,6 +67,17 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
         return data;
       },
     };
+    if (txtParts.recover) {
+      BoxReader.syncOnOpen = () => sessionStorage.setItem('syncCount', String(1 + Number(sessionStorage.getItem('syncCount'))));
+      if (sessionStorage.getItem('indexed')) {
+        const init = JSON.parse(BoxReader.getInitData());
+        chapters[1].title = '第二章 夏日';
+        BoxReader.getInitData = () => JSON.stringify({
+          ...init, txtParts: false, chapters, progress: {chapterIndex: 1, offset: 0},
+          txtSyncResult: {ok: true, silent: true},
+        });
+      }
+    }
     if (epub) {
       const init = JSON.parse(BoxReader.getInitData());
       BoxReader.getInitData = () => JSON.stringify({
@@ -165,6 +177,63 @@ test('EPUB 3 只读取正文导航，保留未列出的文件，导航损坏时�
     await p.locator('#dockTocBtn').evaluate(el => el.click());
     assert.deepEqual(await p.locator('.rb-toc-row').allTextContents(), valid ? ['序', '上篇', '下篇'] : ['序', '下篇']);
   }
+});
+
+test('TXT 标题导航跨分段、同段多章与续读仍使用原进度坐标', async t => {
+  const body = '<p>院子里有一棵树，树下摆着长凳。</p>\n'.repeat(60);
+  const txt = {
+    rows: [
+      { index: 0, paragraph: 1, title: '第一章 初春', searchOffset: 7 },
+      { index: 0, paragraph: 62, title: '第二章 入夏', searchOffset: 3000 },
+      { index: 2, paragraph: 60, title: '第三章 深秋', searchOffset: 2900 },
+    ],
+    contents: [
+      '<p>书名</p>\n<p>第一章 初春</p>\n' + body + '<p>第二章 入夏</p>\n' + body,
+      body, body + '<p>第三章 深秋</p>\n' + body,
+    ],
+  };
+  for (const mode of ['paged', 'scroll']) {
+    const p = await reader(t, mode, 393, 851, null, false, txt);
+    const click = selector => p.locator(selector).evaluate(el => el.click());
+    assert.equal(await p.isVisible('#chapHead'), false);
+    await click('#dockTocBtn');
+    const rows = p.locator('.rb-toc-row');
+    assert.deepEqual(await rows.allTextContents(), ['开篇', '第一章 初春', '第二章 入夏', '第三章 深秋']);
+    await p.fill('#drawerSearchInput', '树');
+    await p.evaluate(() => onBoxReaderSearchResults('树', [
+      { chapterIndex: 0, offset: 100 }, { chapterIndex: 0, offset: 3200 },
+      { chapterIndex: 1, offset: 100 }, { chapterIndex: 2, offset: 3050 },
+    ]));
+    assert.deepEqual(await p.locator('.rb-search-chap').allTextContents(),
+      ['第一章 初春', '第二章 入夏', '第二章 入夏', '第三章 深秋']);
+    await click('#drawerSearchClear');
+    await rows.nth(2).evaluate(el => el.click());
+    assert.equal(await p.textContent('#runningChap'), '第二章 入夏');
+    const saved = await p.evaluate(() => { onBoxReaderFlush(); return writes.at(-1); });
+    assert.equal(saved.index, 0);
+    assert.ok(saved.offset > 0 && saved.context.startsWith('第二章 入夏'));
+    await click('#nextChapBtn');
+    assert.equal(await p.textContent('#runningChap'), '第三章 深秋');
+    assert.equal(await p.evaluate(() => { onBoxReaderFlush(); return writes.at(-1).index; }), 2);
+    await p.evaluate(() => sessionStorage.setItem('resume', '1'));
+    await p.reload();
+    await p.waitForSelector('#content p');
+    assert.equal(await p.textContent('#runningChap'), '第二章 入夏');
+    assert.deepEqual(await p.evaluate(() => { onBoxReaderFlush(); return writes; }), []);
+    await click('#nextChapBtn');
+    assert.equal(await p.textContent('#runningChap'), '第三章 深秋');
+  }
+});
+
+test('TXT 恢复 Kindle 目录时重载一次，旧分段不回写也不重复同步', async t => {
+  const p = await reader(t, 'scroll', 393, 851, null, false, {recover: true});
+  await p.evaluate(() => {
+    sessionStorage.setItem('indexed', '1');
+    onBoxReaderSyncResult({reloadTxt: true});
+  });
+  await p.waitForFunction(() => document.querySelector('#runningChap')?.textContent === '第二章 夏日');
+  assert.equal(await p.evaluate(() => sessionStorage.getItem('syncCount')), '1');
+  assert.deepEqual(await p.evaluate(() => { onBoxReaderFlush(); return writes; }), []);
 });
 
 test('无目录 TXT 按分段续读和翻页，越界的同步位置不会落到末段或被误恢复', async t => {
