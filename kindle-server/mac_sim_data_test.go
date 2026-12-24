@@ -29,8 +29,8 @@ var simModels = map[string]modelEntry{
 }
 
 func simDefault() simConfig {
-	return simConfig{Model: "KT6", Battery: 82, Free: 9, Books: 8, Reader: "stopped",
-		BoxUpdate: "long", ReaderUpdate: "update", Network: "online", TestBuild: true}
+	return simConfig{Model: "KT6", Battery: 82, Free: 9, Books: 24, Reader: "stopped",
+		BoxUpdate: "long", ReaderUpdate: "latest", Network: "online", TestBuild: true}
 }
 
 func (c simConfig) valid() bool {
@@ -39,81 +39,30 @@ func (c simConfig) valid() bool {
 		return v == "latest" || v == "update" || v == "long" || v == "empty" || v == "installed"
 	}
 	return modelOK && c.Battery >= 0 && c.Battery <= 100 && c.Free >= 0 && c.Free <= 16 &&
-		(c.Books == 0 || c.Books == 8 || c.Books == 60) &&
+		(c.Books == 0 || c.Books == 8 || c.Books == 24 || c.Books == 60) &&
 		(c.Reader == "running" || c.Reader == "stopped" || c.Reader == "missing") &&
 		(c.Network == "online" || c.Network == "slow" || c.Network == "error" || c.Network == "fail" || c.Network == "offline") &&
 		validUpdate(c.BoxUpdate) && validUpdate(c.ReaderUpdate)
 }
 
-// Only synthetic files are written. Use the production readers for shelf,
-// progress and statistics, including their grouping by local day and year.
-func simSeed(root string, count int) error {
-	write := func(name string, data any) error {
-		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-			return err
-		}
-		var b []byte
-		switch v := data.(type) {
-		case string:
-			b = []byte(v)
-		case []byte:
-			b = v
-		default:
-			var err error
-			if b, err = json.Marshal(v); err != nil {
-				return err
-			}
-		}
-		return os.WriteFile(path, b, 0600)
-	}
-	titles := [][2]string{{"山海之间", "陈野"}, {"沿河散步", "林青"}, {"天文台的来信", "程夏"}, {"旧城书店", "方明"}, {"植物观察手记", "桑雨"}, {"雪线以北", "季川"}, {"小岛的四季", "南风"}, {"远行之前，写给未来的一封很长的信", "许宁"}}
-	now := time.Now()
-	shelf := make([]rawShelfEntry, 0, count)
-	rt := RawReadingV2{Version: 1, Books: map[string]*RawReadingV2Book{}, Daily: map[string]int64{}}
-	for i := 0; i < count; i++ {
-		id := fmt.Sprintf("demo-%03d", i+1)
-		title := titles[i%len(titles)]
-		name := title[0]
-		if i >= len(titles) {
-			name += fmt.Sprintf(" · 卷%d", i/len(titles)+1)
-		}
-		shelf = append(shelf, rawShelfEntry{ID: id, Name: name, Author: title[1], Source: "local-book", BookURL: "local://" + id, LastOpened: now.Add(-time.Duration(i*5+1) * time.Hour).Unix()})
-		book := &RawReadingV2Book{ID: id, Name: name, Daily: map[string]int64{}}
-		rt.Books[id] = book
-		for j := i; j < 84; j += count {
-			day := now.AddDate(0, 0, -j).Format("20060102")
-			sec := int64((17 + (j*19+12)%68) * 60)
-			book.Daily[day] = sec
-			rt.Daily[day] = sec
-			book.TotalSec += sec
-			rt.TotalSec += sec
-		}
-		prog := rawProgressEntry{Chapter: fmt.Sprintf("local://%s/%d", id, (i*7+4)%16), Context: "清晨，河面上的薄雾慢慢散开。"}
-		if i%6 == 3 {
-			prog.FinishedChapter = prog.Chapter
-		}
-		chapters := make([]rawBookChapterMeta, 16)
-		for n := range chapters {
-			chapters[n].Title = fmt.Sprintf("第 %d 章 · %s", n+1, title[0])
-		}
-		if err := write("kindle-legado/data/progress/"+id+".json", prog); err != nil {
-			return err
-		}
-		if err := write("kindle-legado/data/books/"+id+"/index.json", map[string]any{"chapters": chapters}); err != nil {
-			return err
-		}
-		if err := write("kindle-legado/data/books/"+id+"/original.txt", name+"\n\n"+prog.Context); err != nil {
-			return err
-		}
-	}
-	if err := write("kindle-legado/data/source-state/kindle-shelf.json", shelf); err != nil {
+func simWrite(root, name string, data any) error {
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	if err := write("kindle-legado/data/source-state/reading-time-v2", FormatReadingTimeV2(rt)); err != nil {
-		return err
+	var b []byte
+	switch v := data.(type) {
+	case string:
+		b = []byte(v)
+	case []byte:
+		b = v
+	default:
+		var err error
+		if b, err = json.Marshal(v); err != nil {
+			return err
+		}
 	}
-	return write("documents/模拟文档.txt", "这里是 Mac 模拟设备的临时文档。")
+	return os.WriteFile(path, b, 0600)
 }
 
 func (c simConfig) version(reader bool) string {

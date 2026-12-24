@@ -31,7 +31,7 @@ func TestMacSimHTTP(t *testing.T) {
 		w := httptest.NewRecorder()
 		s.handler(host, host == local).ServeHTTP(w, r)
 		if w.Code != code {
-			t.Fatalf("%s %s got %d, want %d", method, path, w.Code, code)
+			t.Fatalf("%s %s got %d, want %d: %s", method, path, w.Code, code, w.Body.String())
 		}
 		if cs := w.Result().Cookies(); len(cs) > 0 {
 			cookies[host] = cs
@@ -49,13 +49,91 @@ func TestMacSimHTTP(t *testing.T) {
 		return out
 	}
 	call(local, "GET", "/", nil, 200)
+	session := cookies[local][0]
+	if session.Name != "boxsim_9527_"+sessionCookieName || !session.HttpOnly {
+		t.Fatal("unscoped preview session")
+	}
+	other := *session
+	other.Name = "boxsim_9535_" + sessionCookieName
+	cookies[local] = []*http.Cookie{&other}
+	call(local, "GET", "/api/shelf", nil, 401)
+	cookies[local] = append(cookies[local], session)
 	st := call(local, "GET", "/api/status", nil, 200)
-	if st["shelfCount"] != float64(8) || st["modelCode"] != "KT6" || st["recentBook"] == nil {
+	if st["shelfCount"] != float64(24) || st["modelCode"] != "KT6" || st["recentBook"] == nil {
 		t.Fatal("default shelf")
 	}
 	if got := call(local, "GET", "/api/release-notes?app=box", nil, 200)["items"].([]any); len(got) < 2 || len(got[0].(map[string]any)["body"].(string)) < 1000 {
 		t.Fatal("missing history")
 	}
+	get := func(path string) map[string]any { t.Helper(); return call(local, "GET", "/api/"+path, nil, 200) }
+	post := func(path string, body any) map[string]any {
+		t.Helper()
+		return call(local, "POST", "/api/"+path, body, 200)
+	}
+	if st["legadoVersion"] != "0.7.1" || len(get("shelf")["groups"].([]any)) != 4 || get("reading-stats")["activeDays"].(float64) < 365 {
+		t.Fatal("default preview must include recent reader features, folders and history")
+	}
+	for path, want := range map[string]int{"annotations": 32, "dictionary/native?refresh=1": 3, "vocabulary": 16, "wallpapers": 6, "fonts": 2, "sources": 6} {
+		if got := len(get(path)["items"].([]any)); got != want {
+			t.Fatalf("%s items: %d, want %d", path, got, want)
+		}
+	}
+	if len(get("battery/history?range=7d")["samples"].([]any)) != 169 {
+		t.Fatal("battery history")
+	}
+	post("device/light", map[string]int{"frontlight": 17})
+	if get("device/light")["light"].(map[string]any)["frontlight"] != float64(17) {
+		t.Fatal("device light")
+	}
+	word := get("vocabulary")["items"].([]any)[0].(map[string]any)
+	post("vocabulary", map[string]any{"action": "master", "term": word["term"], "revision": word["revision"]})
+	search := post("search", map[string]string{"key": "山海"})["books"].([]any)
+	if len(search) != 2 {
+		t.Fatal("sample search should show both shelf and new books")
+	}
+	book := search[1].(map[string]any)
+	if book["onShelf"] == true || post("search/toc", book)["total"] != float64(16) || post("search/detail", book)["book"] == nil {
+		t.Fatal("search detail")
+	}
+	post("search/add", book)
+	post("search/add", book)
+	if len(get("shelf")["items"].([]any)) != 25 {
+		t.Fatal("idempotent add")
+	}
+	if len(post("zlib/search", map[string]string{"query": "山海"})["books"].([]any)) != 2 || len(get("kmoe/comic?key=demo-001")["comic"].(map[string]any)["volumes"].([]any)) != 8 {
+		t.Fatal("offline channels")
+	}
+	if len(get("webdav-books/list?id=books&path=/")["items"].([]any)) < 10 {
+		t.Fatal("sample WebDAV")
+	}
+	cloud := func() map[string]any { return get("sync/cloud-library")["library"].(map[string]any) }
+	if cloud()["mode"] != "dav" {
+		t.Fatal("cloud mode")
+	}
+	post("sync/apply-legado-webdav", map[string]bool{"enabled": true})
+	if cloud()["mode"] != "lan" {
+		t.Fatal("LAN mode")
+	}
+	call(local, "POST", "/api/sync/cloud-library", map[string]any{"ids": []string{"demo-001", "demo-032"}}, 400)
+	post("sync/cloud-library", map[string]any{"ids": []string{"demo-001"}})
+	if len(cloud()["books"].([]any)) != 31 || len(get("shelf")["items"].([]any)) != 25 {
+		t.Fatal("cloud deletion must preserve local copies")
+	}
+	post("kmoe/download", map[string]any{"items": []map[string]string{{"bookId": "demo-002", "volId": "1", "format": "epub"}}})
+	if get("kmoe/download/status")["task"].(map[string]any)["state"] != "done" || len(get("shelf")["items"].([]any)) != 26 {
+		t.Fatal("volume import")
+	}
+	post("books/import", nil)
+	if len(get("shelf")["items"].([]any)) != 28 {
+		t.Fatal("inbox import")
+	}
+	call(local, "POST", "/__sim/reset", map[string]any{}, 200)
+	if len(cloud()["books"].([]any)) != 32 || cloud()["mode"] != "dav" || len(get("shelf")["items"].([]any)) != 24 || get("device/light")["light"].(map[string]any)["frontlight"] != float64(12) {
+		t.Fatal("incomplete reset")
+	}
+	small := simDefault()
+	small.Books = 8
+	call(local, "POST", "/__sim/config", small, 200)
 	// Exercise the same route as the page, including a fresh GET after edits.
 	edit := func(body map[string]any, status int) map[string]any {
 		t.Helper()
