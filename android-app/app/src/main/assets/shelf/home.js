@@ -57,7 +57,7 @@ function mountains(k) {
       '"/><stop offset="1" stop-color="' +
       ink +
       '" stop-opacity="0"/></linearGradient></defs>'
-  s += c(301, 49, 14, '#c95a3c', 0.74)
+  s += c(324, 59, 12, '#c95a3c', 0.74)
   function ridge(ys, op, base, trees) {
     let d = 'M0 ' + base,
       forest = ''
@@ -89,7 +89,6 @@ function mountains(k) {
     '#385e5130',
     0.65,
   )
-  s += stroke('M248 55q5-2 7 2 1-5 6-6m-25 16q3-2 6 1 1-5 6-5m12-21q3-1 5 2 1-4 5-5', ink, 1.2)
   // Keep the hull inside the channel. Paint the near bank last so
   // ripples never run across its trees.
   const hero = k === 'hero'
@@ -313,7 +312,6 @@ function sheet(html, name = '', update = false) {
   stageObserver = null
   const wasManage = panel.classList.contains('is-manage')
   panel.classList.remove('is-manage')
-  root.classList.remove('sheet-scale')
   manageSub = ''
   confirmFont = ''
   confirmUnlink = false
@@ -383,7 +381,6 @@ function close() {
   app.inert = !reading
   dock.inert = false
   panel.classList.remove('show')
-  root.classList.remove('sheet-scale')
   q('.dim').classList.remove('show')
   panel.querySelectorAll('input').forEach((n) => (n.value = ''))
   nextCover()
@@ -636,7 +633,6 @@ function shelf() {
     (search ? '搜索结果' : '我的书架') +
     '</h2><small class="num"></small><span class="sp"></span>' +
     btn('sort', 'sort', sorts[options.sort], 'sort') +
-    (choosing ? '' : btn('pick', 'checkBox', '多选', 'sort')) +
     '</div>' +
     '<div class="row filters">' +
     tabs.map((name, i) => btn('tab:' + i, '', name, i === stateTab ? 'chosen' : '')).join('') +
@@ -996,11 +992,14 @@ function syncShelfChrome() {
   const heading = app.querySelector('.shelfHeading')
   if (heading) heading.textContent = search ? '搜索结果' : '我的书架'
   app.querySelectorAll('.filters [data-act^="tab:"]').forEach((b) => {
-    b.classList.toggle('chosen', Number(b.dataset.act.split(':')[1]) === stateTab)
+    const chosen = Number(b.dataset.act.split(':')[1]) === stateTab
+    b.classList.toggle('chosen', chosen)
+    b.setAttribute('aria-pressed', String(chosen))
   })
   setHtml(app.querySelector('[data-act="sort"]'), icon('sort') + sorts[options.sort])
   const devBtn = app.querySelector('.deviceFilter')
   if (devBtn) {
+    devBtn.hidden = devices.length < 2
     devBtn.classList.toggle('filtered', Boolean(source))
     setHtml(devBtn, icon('funnel') + esc(source?.label || ''))
   }
@@ -1078,28 +1077,30 @@ function manageRootHtml() {
     '<button type="button" class="text-btn err" data-act="clearJobs">清空</button>' +
     '</div></div><div id="mQueueList"></div></div></div></div>' +
     '<div class="block">' +
-    '<div class="storage-head">' +
-    '<div class="storage-top"><div class="storage-num"><strong id="mTotalMb">0.0</strong><span>MB</span></div>' +
-    '<button type="button" class="soft-btn" id="mCleanBtn" data-act="clean">清理</button></div>' +
-    '<div class="storage-bar"><i class="seg-book" id="mBarBook"></i><i class="seg-font" id="mBarFont"></i></div>' +
-    '<div class="storage-foot"><span id="mBookCount">已缓存 0 本</span><span id="mFontCount"></span></div>' +
+    '<button type="button" class="row-item" data-act="pick">' + icon('checkBox') +
+    '<span>批量缓存</span>' + icon('right') + '</button>' +
+    '<button type="button" class="row-item" id="mCleanBtn" data-act="clean">' + icon('layers') +
+    '<span>清理缓存</span><span class="row-val" id="mBookCount"></span>' + icon('right') + '</button>' +
+    '<button type="button" class="row-item" data-act="webdav">' + icon('cloud') + '<span>WebDAV</span>' +
+    '<span class="row-val" id="mDavVal">未配置</span>' + icon('right') + '</button>' +
+    '<div class="collapse-box is-hidden m-inner-collapse" id="mPendingCollapse"><div>' +
+    '<button type="button" class="row-item m-pending-row" data-act="pending">' + icon('sync') + '<span>待同步</span>' +
+    '<span class="row-val accent" id="mPendingVal"></span>' + icon('right') + '</button>' +
+    '</div></div>' +
     '</div>' +
+    '<div class="block">' +
+    '<button type="button" class="row-item" data-act="moreSettings" aria-expanded="false" aria-controls="mMore">' +
+    icon('slider') + '<span>更多设置</span>' + icon('down') + '</button>' +
+    '<div id="mMore" hidden>' +
     '<button type="button" class="row-item" data-act="plans"><span>自动缓存</span>' +
     '<span class="row-val" id="mPolicyVal">仅手动</span>' + icon('right') + '</button>' +
     '<button type="button" class="row-item" id="mFontsRow" data-act="fonts" hidden><span>本地字体</span>' +
     '<span class="row-val" id="mFontsVal"></span>' + icon('right') + '</button>' +
-    '</div>' +
-    '<div class="block">' +
-    '<button type="button" class="row-item" data-act="webdav"><span>WebDAV</span>' +
-    '<span class="row-val" id="mDavVal">未配置</span>' + icon('right') + '</button>' +
-    '<div class="collapse-box is-hidden m-inner-collapse" id="mPendingCollapse"><div>' +
-    '<button type="button" class="row-item m-pending-row" data-act="pending"><span>待同步</span>' +
-    '<span class="row-val accent" id="mPendingVal"></span>' + icon('right') + '</button>' +
-    '</div></div>' +
     '<div class="row-item static"><span>启动页</span>' +
     '<div class="seg-rail" id="mSegRail" style="--idx:0"><div class="seg-thumb"></div>' +
     launches.map((s, i) => '<button type="button" data-act="launch:' + i + '">' + s + '</button>').join('') +
     '</div></div>' +
+    '</div>' +
     '</div>' +
     '</div></div>' +
     '<div class="stack-page page-sub" inert><div class="page-body"></div></div>' +
@@ -1118,7 +1119,7 @@ function syncStageHeight(animate = false) {
   const topIn = parseFloat(cs.getPropertyValue('--system-top')) || 0
   const botIn = parseFloat(cs.getPropertyValue('--system-bottom')) || 0
   const maxPanel = Math.min(innerHeight * 0.84, innerHeight - topIn - 24)
-  const maxStage = Math.max(180, maxPanel - 32 - botIn)
+  const maxStage = Math.max(180, maxPanel - panel.querySelector('.grip').offsetHeight - botIn)
   const targetH = Math.ceil(Math.min(body.offsetHeight + 20, maxStage))
   clearTimeout(resizeTimer)
   if (animate && !navReducedMotion.matches) {
@@ -1133,24 +1134,18 @@ function updateManageRoot() {
   if (!panel.classList.contains('is-manage') || !panel.querySelector('.page-root')) return
   const queue = jobs(),
     saved = ready(),
-    bookBytes = saved.reduce((n, r) => n + r.size, 0),
-    fontBytes = fonts.reduce((n, f) => n + f.size, 0),
-    totalBytes = bookBytes + fontBytes,
     dirtyCount = rows.filter((r) => r.dirty).length
   const qBox = panel.querySelector('#mQueueCollapse')
   if (qBox) {
+    qBox.inert = !queue.length
     qBox.classList.toggle('is-hidden', !queue.length)
     panel.querySelector('#mQueueLabel').textContent = options.paused ? '已暂停' : '正在缓存 · ' + queue.length
     panel.querySelector('#mQueuePause').textContent = options.paused ? '继续' : '暂停'
     panel.querySelector('#mQueueList').innerHTML = queue.map(queueRow).join('')
   }
-  panel.querySelector('#mTotalMb').textContent = mb(totalBytes)
-  panel.querySelector('#mCleanBtn').disabled = !saved.length
-  const scale = Math.max(totalBytes, 20 * 1048576)
-  panel.querySelector('#mBarBook').style.width = bookBytes ? Math.max(6, (bookBytes / scale) * 100) + '%' : '0%'
-  panel.querySelector('#mBarFont').style.width = fontBytes ? Math.max(6, (fontBytes / scale) * 100) + '%' : '0%'
-  panel.querySelector('#mBookCount').textContent = '已缓存 ' + saved.length + ' 本'
-  panel.querySelector('#mFontCount').textContent = fonts.length ? '字体 ' + fonts.length + ' 款' : ''
+  panel.querySelector('[data-act="pick"]').hidden = !shelfList.some((r) => !r.ready && !queued(r))
+  panel.querySelector('#mCleanBtn').hidden = !saved.length
+  panel.querySelector('#mBookCount').textContent = saved.length + ' 本 · ' + total(saved) + ' MB'
   panel.querySelector('#mPolicyVal').textContent =
     options.policy === 4 ? options.group || '指定分组' : policyShort[options.policy] || '仅手动'
   const fontsRow = panel.querySelector('#mFontsRow')
@@ -1159,6 +1154,7 @@ function updateManageRoot() {
   panel.querySelector('#mDavVal').textContent =
     profiles.some((p) => p.dual) ? '已开启' : profiles.length ? profiles.length + ' 个书库' : '未配置'
   const pBox = panel.querySelector('#mPendingCollapse')
+  pBox.inert = !dirtyCount
   pBox.classList.toggle('is-hidden', !dirtyCount)
   panel.querySelector('#mPendingVal').textContent = dirtyCount + ' 本'
   const rail = panel.querySelector('#mSegRail')
@@ -1192,7 +1188,11 @@ function openManage() {
   }
   const stage = panel.querySelector('.stack-stage')
   stage.classList.remove('has-sub')
-  stage.querySelector('.page-root').inert = false
+  const rootPage = stage.querySelector('.page-root')
+  rootPage.inert = false
+  rootPage.scrollTop = 0
+  rootPage.querySelector('#mMore').hidden = true
+  rootPage.querySelector('[data-act="moreSettings"]').setAttribute('aria-expanded', 'false')
   stage.querySelector('.page-sub').inert = true
   updateManageRoot()
   syncStageHeight(false)
@@ -1200,7 +1200,6 @@ function openManage() {
   panel.inert = false
   app.inert = dock.inert = true
   panel.classList.add('show')
-  root.classList.add('sheet-scale')
   q('.dim').classList.add('show')
 }
 function pushSub(name, html, update = false) {
@@ -1363,9 +1362,8 @@ async function openBook(r, trigger) {
   }
   if (request.waiting) {
     close()
-    // Android reuses this frame for the return animation. Let layers
-    // finish closing and unscaling before PixelCopy.
-    const layers = [panel, q('.dim'), app.querySelector('main')].filter(Boolean)
+    // Android reuses this frame on return. Wait until the sheet and scrim leave it.
+    const layers = [panel, q('.dim')]
     if (panel.getAnimations && window.Animation && 'finished' in Animation.prototype) {
       const transitions = layers.flatMap(el => el.getAnimations())
       await Promise.all(transitions.map(a => a.finished.catch(() => {})))
@@ -1480,7 +1478,7 @@ function cleanMenu(update = false) {
     allElig = eligible.length > 0 && eligible.every((r) => clearing.has(r.key))
   pushSub(
     'clean',
-    subHead('清理原书') +
+    subHead('清理缓存') +
       '<div class="row quickClean">' +
       '<button type="button" data-act="finished" class="soft-btn ' +
       (allFin ? 'on' : 'neutral') +
@@ -1935,6 +1933,17 @@ function act(action, trigger) {
         send('refresh')
       }
       break
+    case 'moreSettings': {
+      const more = panel.querySelector('#mMore')
+      more.hidden = !more.hidden
+      trigger.setAttribute('aria-expanded', String(!more.hidden))
+      syncStageHeight(true)
+      if (!more.hidden) {
+        const page = panel.querySelector('.page-root')
+        page.scrollTop = page.scrollHeight
+      }
+      break
+    }
     case 'launch':
       startup = n
       save()
@@ -2143,6 +2152,7 @@ function act(action, trigger) {
       break
     }
     case 'pick':
+      close()
       search = false
       query = ''
       choosing = true
