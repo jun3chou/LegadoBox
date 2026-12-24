@@ -260,18 +260,16 @@
     pending = books;
     const n = books.length, linked = books.filter(b => b.onShelf).length;
     el('cloudPrompt').textContent = n === 1 ? '删除云端原书？' : `删除 ${n} 本云端原书？`;
-    el('cloudTarget').textContent = source() + ' · /' + library.directory;
     el('cloudFiles').innerHTML = books.slice(0, 12).map(b =>
-      `<div>${cover(b)}<span>${esc(b.file)}<small>${fmtBytes(b.size)}${b.onShelf ? ' · 书架《' + esc(b.name) + '》' : ''}</small></span></div>`
-    ).join('') + (n > 12 ? `<div>另有 ${n - 12} 本，共 ${bytes(books)}</div>` : '');
+      `<div>${cover(b)}<span>${esc(b.file)}</span></div>`
+    ).join('') + (n > 12 ? `<div>另有 ${n - 12} 本</div>` : '');
     el('cloudFiles').querySelectorAll('.cloud-cover').forEach((node, i) => covers?.preview(node, books[i]));
     el('cloudImpact').textContent = library.mode === 'lan'
-      ? '同步后，其他 Kindle 的 Box 同步库也会删除这些原书。'
-      : '将从外部 WebDAV 删除原书，使用该书库的设备将无法再下载这些文件。';
+      ? '各设备同步删除原书，保留本地副本。'
+      : '各设备将无法再从此书库下载。';
     detach.hidden = !linked;
     detach.setAttribute('aria-checked', 'false');
-    detach.lastElementChild.textContent = linked === n ? '同时从各设备书架移出' : `同时从各设备书架移出已匹配的 ${linked} 本`;
-    action('commit').textContent = n > 1 ? `确认删除 (${n})` : '确认删除';
+    detach.lastElementChild.textContent = linked === n ? '同时从各设备书架移出' : `同时从各设备书架移出 ${linked} 本`;
     modal.setAttribute('inert', '');
     openModal(confirm.id);
     confirm.querySelector('.cloud-confirm-body').scrollTop = 0;

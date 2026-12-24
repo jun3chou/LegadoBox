@@ -85,6 +85,9 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   await loc('#cloudConfirm.is-open').waitFor();
   assert.match(await transition('#cloudConfirm .modal-card'), /transform/);
   assert.equal(await loc('#cloudDetach').isVisible(), false);
+  assert.equal(await loc('#cloudFiles > div > span:last-child').textContent(), '文章/书.epub');
+  assert.doesNotMatch(await loc('#cloudConfirm').innerText(), /本机 Box|legado\/books|KB|MB/);
+  assert.match(await loc('#cloudImpact').innerText(), /同步删除/);
   await page.keyboard.press('Escape');
   await loc('#cloudConfirm').waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
@@ -97,6 +100,8 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   assert.equal(await loc('.cloud-book[aria-pressed=true]').count(), 2);
   assert.equal(loads, 1);
   await tap('remove');
+  assert.match(await loc('#cloudDetach').innerText(), /移出 1 本/);
+  assert.equal(await loc('#cloudDetach').getAttribute('aria-checked'), 'false');
   await tap('detach');
   await tap('commit');
   await loc('#cloudConfirm').waitFor({ state: 'hidden' });
@@ -120,6 +125,12 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   await loc('#cloudHero.external').waitFor();
   assert.equal(await loc('#cloudLibrary .modal-card').evaluate(e => getComputedStyle(e).transitionDuration), '0s');
   assert.match(await loc('#cloudOrigin').textContent(), /外部 WebDAV · dav.test/);
+  await loc('.cloud-book[data-id="first"]').tap();
+  await loc('#cloudConfirm.is-open').waitFor();
+  assert.doesNotMatch(await loc('#cloudConfirm').innerText(), /dav\.test|legado\/books|书架《/);
+  assert.match(await loc('#cloudImpact').innerText(), /无法再从此书库下载/);
+  assert.equal(await loc('#cloudDetach').getAttribute('aria-checked'), 'false');
+  await tap('cancel');
   mode = 'none';
   await tap('refresh');
   await loc('.cloud-empty button').waitFor();

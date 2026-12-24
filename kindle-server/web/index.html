@@ -2445,13 +2445,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </section>
 </div>
 <div class="modal-backdrop" id="cloudConfirm">
-  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudPrompt">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudPrompt" aria-describedby="cloudImpact">
     <h3 class="modal-title" id="cloudPrompt"></h3>
     <div class="cloud-confirm-body">
-      <div id="cloudTarget"></div>
       <div id="cloudFiles"></div>
       <p id="cloudImpact"></p>
-      <p>保留阅读器已下载的本地副本、进度和笔记。</p>
       <button type="button" role="checkbox" aria-checked="false" id="cloudDetach" data-cloud="detach" hidden>
         <span class="cloud-check"></span><span></span>
       </button>

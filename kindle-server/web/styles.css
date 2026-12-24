@@ -6610,13 +6610,11 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 .cloud-empty .ic { width:36px; height:36px; }
 #cloudConfirm { z-index:72; }
 #cloudConfirm .modal-card { text-align:left; }
-#cloudTarget { color:var(--cloud-accent); font-size:13px; font-weight:600; overflow-wrap:anywhere; }
-#cloudFiles { background:var(--surface); max-height:28vh; margin:14px 0; padding:0 12px; border-radius:12px; }
+#cloudFiles { background:var(--surface); max-height:28vh; margin:4px 0 10px; padding:0 12px; border-radius:12px; }
 #cloudFiles > div { display:flex; align-items:center; gap:12px; padding:10px 0; overflow-wrap:anywhere; font-size:14px; font-weight:600; }
 #cloudFiles > div + div { border-top:1px solid var(--border); }
-#cloudFiles small { display:block; color:var(--muted); margin-top:4px; font-weight:400; }
-#cloudConfirm p { font-size:13px; color:var(--muted); line-height:1.65; margin:8px 0; }
-#cloudConfirm #cloudDetach { font-size:13px; gap:8px; }
+#cloudImpact { font-size:14px; color:var(--muted); line-height:1.5; margin:0; }
+#cloudConfirm #cloudDetach { font-size:14px; gap:8px; }
 #cloudDetach .cloud-check { border-radius:6px; }
 #cloudConfirm .btn { min-height:44px; padding-inline:6px; }
 @media(max-width:360px){
