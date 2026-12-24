@@ -1915,12 +1915,28 @@
     showSyncIcon($('sysKindleSync'), status, error ? '同步异常：' + error : labels[status]);
   }
 
-  function showDavStatus(status) {
+  function showDavStatus(status, detail = '') {
     const labels = {
       idle: 'WebDAV', synced: '已同步到 WebDAV', pending: 'WebDAV 待同步',
       syncing: '正在与 WebDAV 同步', error: 'WebDAV 同步异常'
     };
-    showSyncIcon($('sysDavSync'), status, labels[status]);
+    const error = status === 'error' ? detail || 'WebDAV 同步异常' : '';
+    showSyncIcon($('sysDavSync'), status, error || labels[status]);
+    // Silent open sync must not interrupt reading. Keep the reason with the
+    // retry control, including when only one of the two channels succeeded.
+    let reason = $('davSyncReason');
+    if (!reason && error) {
+      reason = document.createElement('small');
+      reason.id = 'davSyncReason';
+      reason.setAttribute('role', 'status');
+      reason.style.cssText = 'font-size:12px;color:var(--rb-muted);text-align:center;overflow-wrap:anywhere';
+      $('quickSyncBtn').parentElement.after(reason);
+    }
+    if (reason) {
+      reason.hidden = !error;
+      reason.textContent = error;
+      if (state.hudOpen) syncHudHeightVar();
+    }
   }
 
   // The menu reports the whole attempt. Neither icon can acknowledge its peer.
@@ -1943,7 +1959,7 @@
       } else if (status === 'syncing' || status === 'pending') {
         dav = status;
       }
-      showDavStatus(dav);
+      showDavStatus(dav, result?.message || state.lastSyncError);
     }
     showKindleStatus(kindle);
     if (kindle === 'synced' || dav === 'synced') {

@@ -36,6 +36,81 @@ final class ReaderDav {
         auth = user.isEmpty() ? "" : Credentials.basic(user, cfg.optString("password"), StandardCharsets.UTF_8);
     }
 
+    // Only fixed messages or numeric status codes may reach UI/logcat. Never echo
+    // exception text from the network, a JSON parser or the user's filesystem.
+    static final class HttpFailure extends IOException {
+        final int code;
+
+        HttpFailure(String action, int code) {
+            super(action);
+            this.code = code;
+        }
+
+        String reason() {
+            String hint;
+            switch (code) {
+                case 401: hint = "请核对账号或授权码"; break;
+                case 403: hint = "访问被拒绝"; break;
+                case 404: hint = "找不到云端文件"; break;
+                case 423: hint = "文件已锁定"; break;
+                case 429: hint = "请求过于频繁，请稍后重试"; break;
+                case 507: hint = "云端空间不足"; break;
+                default: hint = code >= 300 && code < 400 ? "请核对跳转后的地址" : "请求失败";
+            }
+            return getMessage() + " " + code + "，" + hint;
+        }
+    }
+
+    static String reason(Exception e) {
+        if (e instanceof HttpFailure) return ((HttpFailure)e).reason();
+        if (e instanceof java.net.UnknownHostException) return "域名解析失败";
+        if (e instanceof javax.net.ssl.SSLException) return "安全连接失败";
+        if (e instanceof InterruptedIOException) return "请求超时或中断";
+        if (e instanceof java.net.ConnectException || e instanceof java.net.NoRouteToHostException)
+            return "无法连接服务器";
+        if (e instanceof java.net.SocketException || e instanceof EOFException) return "连接中断";
+        if (e instanceof org.json.JSONException || e instanceof NumberFormatException)
+            return "数据格式异常";
+        String message = e.getMessage();
+        if (message != null) {
+            switch (message) {
+                case "WebDAV 缺少强 ETag，已暂停写入": return "不支持安全写入";
+                case "章节标识无效，已保留手机记录":
+                case "书签未能定位，已保留在手机":
+                case "书签章节已变化":
+                case "标注锚点发生变化，已保留两个版本":
+                case "标注版本已删除":
+                case "标注超过单书容量，已保留原件":
+                case "书名或书籍数超过原生统计限制":
+                case "阅读位置过短或重复，请换一处再同步":
+                case "阅读位置不在正文内，请重新定位":
+                case "正文位置已变化，已保留手机进度":
+                case "正文目录无效，请重新取书":
+                case "章节定位失败":
+                case "无法识别云端位置":
+                case "云端位置无效":
+                case "书籍版本不一致":
+                case "原书绑定不一致":
+                case "标注与原书不匹配":
+                case "云端标注版本无法识别":
+                case "标注位置无法唯一确认，已保留原记录":
+                case "存在同位置的多条标注，已保留原记录":
+                case "笔记或划线超过原生限制，已保留手机全文":
+                case "标注位置无效，已保留手机原件":
+                case "无法唯一定位书签，已保留在手机":
+                case "旧书签无法定位，已保留在手机":
+                case "手机时长记录异常":
+                case "阅读日期无效":
+                case "阅读时长无效":
+                case "同步文件过大":
+                case "无法识别云端格式":
+                case "云端文件持续变化，请稍后重试":
+                    return message;
+            }
+        }
+        return e instanceof IOException ? "读写失败" : "处理失败";
+    }
+
     interface Change {
         boolean apply(JSONObject json) throws Exception;
     }
@@ -70,7 +145,7 @@ final class ReaderDav {
         HttpUrl target = request(file).build().url();
         HttpUrl tmp = root.newBuilder().addPathSegment(file + "." + UUID.randomUUID() + ".tmp").build();
         try (Response r = transport.newCall(at(tmp).header("If-None-Match", "*").put(data).build()).execute()) {
-            if (r.code() != 201) throw new IOException("WebDAV 临时文件写入失败");
+            if (r.code() != 201) throw new HttpFailure("暂存", r.code());
         }
         boolean moved = false;
         try (Response r = transport
@@ -80,7 +155,7 @@ final class ReaderDav {
                                         .build())
                         .execute()) {
             if (r.code() == 409 || r.code() == 412) return false;
-            if (r.code() != 201) throw new IOException("WebDAV 文件创建失败");
+            if (r.code() != 201) throw new HttpFailure("创建", r.code());
             moved = true;
             return true;
         } finally {
@@ -105,7 +180,7 @@ final class ReaderDav {
                     if (file.equals(NOTES)) doc.put("version", 1).put("books", new JSONObject());
                 } else {
                     if (response.code() != 200 || response.body() == null)
-                        throw new IOException("WebDAV 读取失败");
+                        throw new HttpFailure("读取", response.code());
                     tag = response.header("ETag", "");
                     if (response.body().contentLength() > LIMIT || response.body().source().request(LIMIT + 1L))
                         throw new IOException("同步文件过大");
@@ -135,7 +210,7 @@ final class ReaderDav {
             try (Response res = transport.newCall(put.build()).execute()) {
                 if (res.code() == 412 || res.code() == 409) continue;
                 if (res.code() == 200 || res.code() == 201 || res.code() == 204) return;
-                throw new IOException("WebDAV 写入失败");
+                throw new HttpFailure("写入", res.code());
             }
         }
         throw new IOException("云端文件持续变化，请稍后重试");

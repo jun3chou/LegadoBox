@@ -221,7 +221,7 @@ final class PocketLibrary {
     }
 
     // Home entry and explicit refresh only. No LAN probe when offline.
-    void refreshCloud(String device, boolean manual) throws Exception {
+    void refreshCloud(String device, boolean manual, String skipBook) throws Exception {
         BoundDevice bound=devices.findById(device);
         if (bound==null || !store.dualEnabled(device)) return;
         backfillConfigured(device);
@@ -230,6 +230,7 @@ final class PocketLibrary {
         for (int i=0;i<cached.size();i++) {
             check();
             CachedBookMeta m=cached.get(i);
+            if (m.bookId.equals(skipBook)) continue;
             if (!manual && i>0 && !m.progressDirty && !m.annotationsDirty
                     && !store.hasDirtyReadingTime(device,m.bookId) && !DualReaderSync.needsCloud(store,device,m.bookId)) continue;
             ReaderModels.SyncResult result=sync.syncReader(device,null,bound.clientToken,m.bookId,null,true);
@@ -237,11 +238,12 @@ final class PocketLibrary {
         }
     }
 
-    void refresh(String device) throws Exception {
+    void refresh(String device, String skipBook) throws Exception {
         String id = profile(device);
         // Same reconciliation as entering the device. Let the reader handle conflicts.
         List<String> pendingBooks=store.listPendingSyncBookIds(device);
         for (String bookId : pendingBooks) {
+            if (bookId.equals(skipBook)) continue;
             check();
             DiscoveredDevice live = online.apply(device);
             BoundDevice bound = devices.findById(device);
@@ -278,7 +280,7 @@ final class PocketLibrary {
         if (id.isEmpty()) return;
         // A failed DAV request must never prevent saving the live LAN shelf.
         if (store.dualEnabled(device)) {
-            if (pendingBooks.isEmpty()) refreshCloud(device,false);
+            if (pendingBooks.isEmpty()) refreshCloud(device,false,skipBook);
             else sync.backfillHistory(device,config(id));
         }
         if (!listings.containsKey(id)) {

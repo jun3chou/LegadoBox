@@ -23,6 +23,8 @@ public class DualReaderSyncTest {
     private int puts;
     private boolean race, weak, lost, offline;
     private Runnable during;
+    private String rejectFile, rejectMethod;
+    private int rejectCode;
     public DualReaderSyncTest() throws JSONException {}
 
     private ReadingProgress at(int offset) {
@@ -58,7 +60,9 @@ public class DualReaderSyncTest {
                                 String file = path.substring(path.lastIndexOf('/') + 1);
                                 JSONObject doc = server.get(file);
                                 int code = doc == null ? 404 : 200;
-                                if ("PUT".equals(req.method())) {
+                                if (file.equals(rejectFile) && req.method().equals(rejectMethod)) {
+                                    code = rejectCode;
+                                } else if ("PUT".equals(req.method())) {
                                     puts++;
                                     if (doc == null)
                                         assertEquals("*", req.header("If-None-Match"));
@@ -121,6 +125,58 @@ public class DualReaderSyncTest {
     private void note(String text) {
         store.upsertAnnotation(
                 "d", book, new ReaderAnnotation("m_1", "note", "0", "测试内容", text, 10, 22, 1, false));
+    }
+
+    @Test
+    public void offlineKindleDavFailureReportsStageAndPreservesUnsyncedRecords() throws Exception {
+        store.saveLocalProgress("d", book, at(19));
+        note("待重试");
+        store.addReadingSeconds("d", book, 45);
+        rejectMethod = "GET";
+        rejectFile = LIBRARY;
+        rejectCode = 401;
+        SyncResult result = sync("d", null);
+        assertFalse(result.ok);
+        assertTrue(result.message, result.message.contains("进度") && result.message.contains("401"));
+        assertEquals(0, puts);
+        assertTrue(store.getBookMeta("d", book).progressDirty);
+        assertTrue(store.getBookMeta("d", book).annotationsDirty);
+        assertTrue(store.hasDirtyReadingTime("d", book));
+
+        rejectCode = 429;
+        rejectMethod = "PUT";
+        rejectFile = NOTES;
+        result = sync("d", null);
+        assertFalse(result.ok);
+        assertTrue(result.message, result.message.contains("标注") && result.message.contains("429"));
+        assertFalse(store.getBookMeta("d", book).progressDirty);
+        assertTrue(store.getBookMeta("d", book).annotationsDirty);
+        assertEquals("待重试", store.getAnnotations("d", book).get(0).note);
+        assertEquals(45, phone().getLong("total"));
+
+        store.addReadingSeconds("d", book, 5);
+        rejectCode = 507;
+        rejectFile = TIME;
+        result = sync("d", null);
+        assertFalse(result.ok);
+        assertTrue(result.message, result.message.contains("时长") && result.message.contains("507"));
+        assertTrue(DualReaderSync.needsCloud(store, "d", book));
+        assertTrue(store.hasDirtyReadingTime("d", book));
+        rejectFile = null;
+        assertTrue(sync("d", null).davComplete);
+        assertTrue(sync("d", null).davComplete);
+        assertEquals(50, phone().getLong("total"));
+        assertEquals(1, marks().length());
+        assertFalse(DualReaderSync.needsCloud(store, "d", book));
+    }
+
+    @Test
+    public void diagnosticsNeverIncludeUntrustedMessages() {
+        assertEquals("域名解析失败", reason(new java.net.UnknownHostException("private-host")));
+        assertEquals("安全连接失败", reason(new javax.net.ssl.SSLException("private-certificate")));
+        assertEquals("请求超时或中断", reason(new java.net.SocketTimeoutException("private-url")));
+        assertEquals("数据格式异常", reason(new JSONException("private-data")));
+        assertEquals("读写失败", reason(new IOException("private-path")));
     }
 
     @Test
@@ -686,7 +742,9 @@ public class DualReaderSyncTest {
     public void shortAmbiguousProgressIsNotPublished() throws Exception {
         chapter("甲乙丙测试内容");
         note("待同步");
-        assertFalse(sync("d", null).ok);
+        SyncResult failed = sync("d", null);
+        assertFalse(failed.ok);
+        assertTrue(failed.message, failed.message.contains("阅读位置过短或重复"));
         assertEquals("待同步",store.getAnnotations("d",book).get(0).note);
     }
 

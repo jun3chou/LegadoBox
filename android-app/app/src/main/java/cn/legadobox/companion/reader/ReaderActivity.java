@@ -854,7 +854,7 @@ public final class ReaderActivity extends Activity {
                         webView.evaluateJavascript("window.onBoxReaderSyncStart?.()", null);
                 });
                 SyncResult r = syncManager.syncReader(deviceId, !launchedOnline && dualConfigured()?null:buildOnlineDevice(),clientToken,bookId,resArg,false);
-                if (!r.ok) {
+                if (!r.ok || (r.dual && !r.davComplete)) {
                     Log.w("LBReader", "sync failed silent=" + silent
                             + " unreachable=" + r.unreachable
                             + " needsAuth=" + r.needsAuth

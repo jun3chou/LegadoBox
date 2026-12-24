@@ -2309,3 +2309,21 @@ test('从外观整行触摸打开背景图，不依赖 WebView 补发点击，�
     await settle();
   }
 });
+
+test('Kindle 离线时红云保留 WebDAV 失败原因，静默同步不打断阅读，重试成功后清除', async t => {
+  const p = await reader(t, 'paged', 320, 568, null, true);
+  const message = 'WebDAV 标注 · 写入 429，请求过于频繁，请稍后重试';
+  await p.evaluate(message => onBoxReaderSyncResult({
+    dual:true, online:false, ok:false, silent:true, davComplete:false, message
+  }), message);
+  assert.equal(await p.getAttribute('#sysDavSync', 'aria-label'), message);
+  assert.equal(await p.getAttribute('#sysKindleSync', 'aria-label'), 'Kindle 离线');
+  assert.equal(await p.textContent('#quickSyncLabel'), '重试同步');
+  assert.equal(await p.textContent('#davSyncReason'), message);
+  assert.notEqual(await p.textContent('#toast'), message);
+  await p.evaluate(() => onBoxReaderSyncResult({
+    dual:true, online:false, ok:true, silent:true, davComplete:true, message:'已同步到 WebDAV'
+  }));
+  assert.equal(await p.textContent('#davSyncReason'), '');
+  assert.equal(await p.getAttribute('#sysDavSync', 'aria-label'), '已同步到 WebDAV');
+});

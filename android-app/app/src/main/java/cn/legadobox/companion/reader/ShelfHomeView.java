@@ -118,9 +118,24 @@ public final class ShelfHomeView extends WebView {
     }
     public void back() { emit("back",new JSONObject()); }
 
+    private ReaderExitSync returning;
+
+    public void readerReturning(String device, String book, boolean online) {
+        returning = new ReaderExitSync(device, book, online);
+    }
+
+    public void readerSyncFinished(String device, String book) {
+        if (returning == null || !book.equals(returning.skip(device, false, false))) return;
+        if (loaded && reading && resumed) {
+            try { submit(new JSONObject().put("op", "state")); }
+            catch (JSONException ignored) {}
+        }
+    }
+
     public void foreground(boolean visible) {
         resumed = visible;
         if (!visible) {
+            returning = null;
             returnFrame.clear();
             stopWork();
             worker.execute(cloudRefreshed::clear);
@@ -266,6 +281,7 @@ public final class ShelfHomeView extends WebView {
     }
 
     private void submit(JSONObject cmd) {
+        ReaderExitSync exit = returning;
         int expected = epoch;
         worker.execute(() -> {
             if (!valid(expected)) return;
@@ -291,15 +307,21 @@ public final class ShelfHomeView extends WebView {
                         if (manual) library.listings.clear();
                         for (BoundDevice b : library.devices.list()) {
                             if (!valid(expected)) return;
-                            if (library.online.apply(b.deviceId)==null) {
+                            boolean online = library.online.apply(b.deviceId) != null;
+                            String skip = exit == null ? "" : exit.skip(b.deviceId, manual, online);
+                            if (!online) {
                                 refreshed.remove(b.deviceId);
                                 if (library.store.dualEnabled(b.deviceId)) {
                                     any=true;
                                     if (cloudRefreshed.add(b.deviceId) || manual) {
                                         changed=true;
                                         emit("refreshing",new JSONObject());
-                                        try { library.refreshCloud(b.deviceId,manual); }
-                                        catch (Exception ex) { reply.put("error",friendly(ex)); }
+                                        try { library.refreshCloud(b.deviceId,manual,skip); }
+                                        catch (Exception ex) {
+                                            String error = friendly(ex);
+                                            if (error.startsWith("WebDAV ")) Log.w("LBReader", "cloud refresh: " + error);
+                                            reply.put("error",error);
+                                        }
                                     }
                                 }
                                 continue;
@@ -309,7 +331,7 @@ public final class ShelfHomeView extends WebView {
                             changed = true;
                             emit("refreshing",new JSONObject());
                             try {
-                                library.refresh(b.deviceId);
+                                library.refresh(b.deviceId,skip);
                                 refreshed.add(b.deviceId);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
                         }
@@ -341,7 +363,7 @@ public final class ShelfHomeView extends WebView {
                             emit("refreshing",new JSONObject());
                             reply = new JSONObject().put("op","refresh");
                             try {
-                                library.refresh(device);
+                                library.refresh(device,"");
                                 refreshed.add(device);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
                         }
@@ -410,7 +432,7 @@ public final class ShelfHomeView extends WebView {
     }
 
     private static String friendly(Exception ex) {
-        if (ex.getClass()==IOException.class && ex.getMessage()!=null && ex.getMessage().matches("[\\p{IsHan}a-zA-Z0-9 、，。；（）：]+"))
+        if (ex.getClass()==IOException.class && ex.getMessage()!=null && ex.getMessage().matches("[\\p{IsHan}a-zA-Z0-9 ·、，。；（）：]+"))
             return ex.getMessage();
         return "连接失败，请检查网络和书库配置";
     }

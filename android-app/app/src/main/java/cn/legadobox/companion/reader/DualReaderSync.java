@@ -103,9 +103,10 @@ final class DualReaderSync {
         return new ReaderMerge(child(state, part), choice, url, meta, annotations, bundle, anchors);
     }
 
-    private void report(Exception e) {
-        if (e instanceof IOException && e.getMessage() != null && e.getMessage().contains("ETag"))
-            problem = "WebDAV 不支持安全写入";
+    private void report(String stage, Exception e) {
+        // Report the first failed document. Other documents have independent
+        // receipts and can still be safely merged when the binding is verified.
+        if (problem.isEmpty()) problem = "WebDAV " + stage + " · " + ReaderDav.reason(e);
     }
 
     private void fallbackNotes() throws Exception {
@@ -117,7 +118,7 @@ final class DualReaderSync {
             // Don't submit a partially built patch or replace the phone's annotations.
             notes = plan("notes");
             notesUsable = false;
-            problem = "标注有冲突，已保留原记录";
+            report("标注", invalidAnnotations);
         }
     }
 
@@ -130,9 +131,10 @@ final class DualReaderSync {
             });
             cloudPosition = true;
         } catch (Exception e) {
-            report(e);
+            report("进度", e);
             boolean verified = positions != null && positions.bindingVerified;
-            if (positions != null && !verified) problem = "云端原书未匹配，已暂停写入";
+            if (positions != null && !verified && !(e instanceof ReaderDav.HttpFailure))
+                problem = "云端原书未匹配，已暂停写入";
             positions = plan("progress");
             if (bundle != null) positions.positions(null);
             // Never create orphan marks or time records for an unverified edition.
@@ -149,7 +151,7 @@ final class DualReaderSync {
             });
             cloudNotes = true;
         } catch (Exception e) {
-            report(e);
+            report("标注", e);
             fallbackNotes();
         }
         try {
@@ -169,7 +171,7 @@ final class DualReaderSync {
             });
             cloudTime = true;
         } catch (Exception e) {
-            report(e);
+            report("时长", e);
         }
     }
 
@@ -315,12 +317,12 @@ final class DualReaderSync {
             persist();
         }
         String message = conflict != null   ? "有冲突，请在阅读页选择版本"
-                : !problem.isEmpty()        ? problem
+                : !problem.isEmpty()        ? (lanOK ? "已同步到 Kindle，" : "") + problem
                 : stale && complete         ? "已同步到 WebDAV，" + lanProblem
                 : raced                     ? "新修改待同步"
                 : complete                  ? (lanOK ? "已同步到 Kindle 和 WebDAV" : "已同步到 WebDAV")
                 : lanOK                     ? "已同步到 Kindle，WebDAV 待重试"
-                                            : "同步未完成，记录已保留";
+                                            : "WebDAV 同步未完成，记录已保留";
         SyncResult r = new SyncResult((complete || lanOK) && conflict == null,
                 lanOK && bundle.optBoolean("legadoRunning"), false, null, message, 0);
         r.dual = true;
