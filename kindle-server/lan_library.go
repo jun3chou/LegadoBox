@@ -369,8 +369,9 @@ const lanLibraryPath = editsDir + "library_v1.json"
 // evidence of removal. Bind a native tombstone to both id and book URL.
 // The peer only needs digests, never the history, titles or source URLs.
 type lanShelfState struct {
-	Removed map[string]bool `json:"removed,omitempty"`
-	Active  map[string]bool `json:"active,omitempty"`
+	Removed    map[string]bool `json:"removed,omitempty"`
+	Active     map[string]bool `json:"active,omitempty"`
+	Unreliable bool            `json:"unreliable,omitempty"`
 }
 
 func libraryKey(id, url string) string {
@@ -414,23 +415,35 @@ func (a *App) lanShelfState(ctx context.Context, needActive bool) lanShelfState 
 	if len(state.Removed) == 0 && !needActive {
 		return state
 	}
-	// Do not interpret a missing, truncated or malformed shelf as empty.
+	// A new device can accept removals. A failed or unstable read must
+	// veto filtering on either side, even when Active is omitted on the wire.
 	path := shelfStatePath(a.root)
-	before := fileStatSig(path)
-	if !before.exists {
+	before, err := os.Stat(path)
+	if os.IsNotExist(err) && len(state.Removed) == 0 {
 		return lanShelfState{}
+	}
+	if err != nil || !before.Mode().IsRegular() {
+		return lanShelfState{Unreliable: true}
 	}
 	if needActive {
 		state.Active = map[string]bool{}
 	}
 	if err := readLibraryRecords(ctx, path, "", func(b libraryRecord) {
 		key := libraryKey(b.ID, b.URL)
+		if key == "" {
+			state.Unreliable = true
+			return
+		}
 		delete(state.Removed, key)
-		if needActive && key != "" {
+		if needActive {
 			state.Active[key] = true
 		}
-	}); err != nil || before != fileStatSig(path) {
-		return lanShelfState{}
+	}); err != nil || state.Unreliable {
+		return lanShelfState{Unreliable: true}
+	}
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return lanShelfState{Unreliable: true}
 	}
 	return state
 }

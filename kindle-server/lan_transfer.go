@@ -543,7 +543,7 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 	p.applyReading = m.ApplyReading
 	p.unpublished = m.Unpublished
 	p.shelfEdits = m.ShelfEdits && resp.Request.Header.Get("X-Box-Shelf-Edits") == "1"
-	if !p.shelfEdits {
+	if !p.shelfEdits || m.State.Unreliable {
 		p.removed = nil
 	} else if p.removed != nil {
 		for key := range m.State.Active {
@@ -551,9 +551,13 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 		}
 		if len(m.State.Removed) > 0 {
 			local := p.a.lanShelfState(p.ctx, true)
-			for key, removed := range m.State.Removed {
-				if removed && validSum(key) && !local.Active[key] {
-					p.removed[key] = true
+			if local.Unreliable {
+				p.removed = nil
+			} else {
+				for key, removed := range m.State.Removed {
+					if removed && validSum(key) && !local.Active[key] {
+						p.removed[key] = true
+					}
 				}
 			}
 		}

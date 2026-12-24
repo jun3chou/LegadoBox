@@ -1410,8 +1410,9 @@ func (a *App) handleSyncPeerHandoff(w http.ResponseWriter, r *http.Request) {
 // The overview and notes read the native peer aggregate and per-book
 // files. The native worker owns that conversion and device deduplication.
 type lanReadingResult struct {
-	Applied bool   `json:"applied"`
-	Hint    string `json:"hint,omitempty"`
+	Applied  bool   `json:"applied"`
+	Disabled bool   `json:"disabled,omitempty"`
+	Hint     string `json:"hint,omitempty"`
 }
 
 func (a *App) canApplyLANReading() bool {
@@ -1452,7 +1453,29 @@ func (a *App) unpublishedReading(ctx context.Context) bool {
 	return false
 }
 
+// The worker can omit a result for an empty collection. Check only that
+// case, without loading a potentially large reading history into memory.
+func (a *App) emptyLANReading(path string) bool {
+	data, err := readEditFile(a.lanPath(path), 64<<10)
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if path == lanAnnotationsPath {
+		var doc struct {
+			Version int
+			Books   map[string]json.RawMessage
+		}
+		return json.Unmarshal(data, &doc) == nil && doc.Version == 1 && doc.Books != nil && len(doc.Books) == 0
+	}
+	var devices map[string]json.RawMessage
+	return json.Unmarshal(data, &devices) == nil && devices != nil && len(devices) == 0
+}
+
 func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
+	cfg := ReadLegadoWebDavSyncContent(a.root)
+	if !cfg.Library && !cfg.Annotations {
+		return lanReadingResult{Disabled: true}
+	}
 	if !a.opMu.TryLock() {
 		return lanReadingResult{Hint: "本机忙，请稍后重新同步"}
 	}
@@ -1463,14 +1486,12 @@ func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
 	if isLegadoRunningFn() {
 		return lanReadingResult{Hint: "开源阅读运行中，请关书回到书架同步，或退出后重试"}
 	}
-	cfg := ReadLegadoWebDavSyncContent(a.root)
-	if !cfg.Library && !cfg.Annotations {
-		return lanReadingResult{Hint: "书架和标注同步已关闭"}
-	}
+	// A full pass includes stats and covers. The worker applies the
+	// separate group/source preference from webdav-sync.json itself.
 	raw, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
 		"op": "sync_webdav", "config": legadoWebDavConfigPath(a.root),
 		"progress":   filepath.Join(a.root, "kindle-legado", "data", "progress"),
-		"background": false, "checkpoint": false, "shelf_data": cfg.ShelfData,
+		"background": false, "checkpoint": false, "shelf_data": true,
 	}, 120*time.Second)
 	a.invalidateStatusCache()
 	type part struct {
@@ -1480,24 +1501,26 @@ func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
 	}
 	var result struct {
 		Status                    string
-		ReadingStats, Annotations part
+		ReadingStats, Annotations *part
+		CoversFailed              bool
 	}
 	if err != nil || json.Unmarshal(raw, &result) != nil || result.Status != "synced" {
 		return lanReadingResult{Hint: "同步库已更新，开源阅读未确认完成，请退出后重试"}
 	}
 	var hints []string
-	check := func(name string, present, enabled bool, item part) {
-		switch {
-		case !enabled:
-			hints = append(hints, name+"同步已关闭")
-		case !present:
-			hints = append(hints, "本轮未收到"+name+"，请在原设备关书同步后重试")
-		case item.Status != "synced" || item.Skipped > 0 || (item.Failed != nil && item.Failed != false && item.Failed != float64(0)):
+	check := func(name, path string, enabled bool, item *part) {
+		if !enabled || (item == nil && a.emptyLANReading(path)) {
+			return
+		}
+		if item == nil || item.Status != "synced" || item.Skipped > 0 || (item.Failed != nil && item.Failed != false && item.Failed != float64(0)) {
 			hints = append(hints, name+"未确认同步完整")
 		}
 	}
-	check("阅读时长", fileExists(a.lanPath(phoneStatsPath)), cfg.Library, result.ReadingStats)
-	check("笔记", fileExists(a.lanPath(lanAnnotationsPath)), cfg.Annotations, result.Annotations)
+	check("阅读时长", phoneStatsPath, cfg.Library, result.ReadingStats)
+	check("笔记", lanAnnotationsPath, cfg.Annotations, result.Annotations)
+	if cfg.Library && result.CoversFailed {
+		hints = append(hints, "部分封面同步失败")
+	}
 	return lanReadingResult{Applied: true, Hint: strings.Join(hints, "，")}
 }
 
@@ -1511,7 +1534,7 @@ func (peer lanPeer) applyReadingData() string {
 	if err == nil {
 		defer resp.Body.Close()
 		var result lanReadingResult
-		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) == nil && (result.Applied || result.Hint != "") {
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) == nil && (result.Applied || result.Disabled || result.Hint != "") {
 			return result.Hint
 		}
 	}

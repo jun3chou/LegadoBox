@@ -49,18 +49,24 @@ test('局域网同步显示每台设备未完成项，应用后清掉旧笔记�
   assert.equal(refresh,1);
 });
 
-test('按需下载是正常同步结果，不弹出空间不足或未完成提示', async () => {
-  let result;
+test('按需下载、空阅读记录和主动关闭同步不弹出未完成提示', async () => {
+  let result, localReading, outcome;
   const ctx = {
     S:{tab:3}, shelfData:{}, lanRunController:null, AbortController,
     document:{getElementById:()=>({})}, showSyncProgress(){}, renderSyncPeers(){},
     refreshStatus(){}, loadSyncPanel(){}, loadReadingStats(){},
-    fetch:async()=>({ok:true}), readSyncResult:async()=>({ok:true,syncedPeers:1,
-      outcomes:[{ok:true,deferredOriginals:5,deferredLocal:5}]}),
+    fetch:async()=>({ok:true}), readSyncResult:async()=>({ok:true,syncedPeers:1,localReading,outcomes:[outcome]}),
     toast(msg,level){result={msg,level}}, openConfirm(){assert.fail('unexpected warning')}
   };
   const run = vm.runInNewContext(src.slice(src.indexOf('function lanSyncNotice('),src.indexOf('/* WebDav Config */'))+'\nexecuteSyncRun',ctx);
+  outcome = {ok:true,deferredOriginals:5,deferredLocal:5};
   await run([], 'auto');
   assert.equal(result.level,'ok');
   assert.match(result.msg,/按需下载/);
+  outcome = {ok:true,deviceName:'甲',summary:'同步完成'};
+  for (localReading of [{applied:true},{applied:false,disabled:true}]) {
+    result = null;
+    await run([], 'auto');
+    assert.deepEqual(result,{msg:'甲：同步完成',level:'ok'});
+  }
 });

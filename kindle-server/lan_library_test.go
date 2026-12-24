@@ -235,6 +235,115 @@ func TestLANRemovedLibrary(t *testing.T) {
 	}
 }
 
+func TestLANRemovedLibraryShelfReliability(t *testing.T) {
+	testLANPeers(t)
+	const shelf = `[{"id":"x","bookUrl":"local://file"}]`
+	const library = `{"version":1,"books":{"x":{"binding":{"bookUrl":"local://file"}}}}`
+	for _, tc := range []struct {
+		name, data string
+		keep       bool
+	}{
+		{"new", "", false},
+		{"empty", "[]", false},
+		{"active", shelf, true},
+		{"truncated", shelf[:len(shelf)-1], true},
+		{"malformed", "[]garbage", true},
+		{"missing binding", `[{"id":"x"}]`, true},
+	} {
+		for _, caller := range []string{"A", "B"} {
+			t.Run(tc.name+"/"+caller, func(t *testing.T) {
+				a, b := testLANApp(t, "A"), testLANApp(t, "B")
+				for _, app := range []*App{a, b} {
+					seedLAN(t, app, lanLibraryPath, library, 1)
+				}
+				for path, data := range map[string]string{
+					shelfStatePath(a.root):   tc.data,
+					shelfStatePath(b.root):   "[]",
+					shelfRemovedPath(b.root): shelf,
+				} {
+					if data != "" {
+						if err := writeFileAtomic0600(path, []byte(data)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if caller == "B" {
+					a, b = b, a
+				}
+				lanSyncOK(t, a, testLANServe(t, b, nil), "auto")
+				for _, app := range []*App{a, b} {
+					doc := lanReadJSON[struct{ Books map[string]json.RawMessage }](t, app, lanLibraryPath)
+					if _, ok := doc.Books["x"]; ok != tc.keep {
+						t.Fatalf("%s: %s", app.getDeviceID(), doc.Books)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestLANReadingOutcomes(t *testing.T) {
+	orig, running := runWorkerOpFn, isLegadoRunningFn
+	defer func() { runWorkerOpFn, isLegadoRunningFn = orig, running }()
+	isLegadoRunningFn = func() bool { return false }
+	both := WebDavSyncContentConfig{Library: true, Annotations: true}
+	stats := lanStats(lanStat("A", "book", "20261223", 120))
+	notes := lanMarks(`"m":{"note":"saved"}`)
+	const cleared = `{"version":1,"books":{}}`
+	for _, tc := range []struct {
+		name                       string
+		cfg                        WebDavSyncContentConfig
+		stats, notes, fields, want string
+	}{
+		{"groups off", both, stats, notes, `,"readingStats":{"status":"synced"},"annotations":{"status":"synced"}`, ""},
+		{"no records", both, "", "", `,"readingStats":{"status":"synced","devices":0}`, ""},
+		{"cleared", both, "{}", cleared, "", ""},
+		{"notes off", WebDavSyncContentConfig{Library: true}, "", notes, "", ""},
+		{"library off", WebDavSyncContentConfig{Annotations: true}, stats, "", "", ""},
+		{"both off", WebDavSyncContentConfig{}, stats, notes, "", ""},
+		{"stats failed", both, "", "", `,"readingStats":{"status":"failed"}`, "阅读时长未确认同步完整"},
+		{"notes deferred", both, "", cleared, `,"annotations":{"status":"deferred"}`, "笔记未确认同步完整"},
+		{"skipped", both, "", "", `,"annotations":{"status":"synced","skipped":1}`, "笔记未确认同步完整"},
+		{"failed count", both, "", "", `,"annotations":{"status":"synced","failed":1}`, "笔记未确认同步完整"},
+		{"missing stats result", both, stats, "", "", "阅读时长未确认同步完整"},
+		{"missing notes result", both, "", notes, "", "笔记未确认同步完整"},
+		{"invalid notes", both, "", `{"version":1,"books":null}`, "", "笔记未确认同步完整"},
+		{"covers failed", both, "", "", `,"coversFailed":true`, "部分封面同步失败"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := testLANApp(t, "A")
+			if err := writeFileAtomic0600(filepath.Join(a.root, "kindle-legado", "VERSION"), []byte("0.7.1")); err != nil {
+				t.Fatal(err)
+			}
+			if err := ApplyLegadoWebDavConfig(a.root, a.port); err != nil {
+				t.Fatal(err)
+			}
+			if err := saveLegadoWebDavSyncContent(a.root, tc.cfg); err != nil {
+				t.Fatal(err)
+			}
+			for path, data := range map[string]string{phoneStatsPath: tc.stats, lanAnnotationsPath: tc.notes} {
+				if data != "" {
+					seedLAN(t, a, path, data, 1)
+				}
+			}
+			calls := 0
+			runWorkerOpFn = func(_ context.Context, _ string, raw any, _ time.Duration) ([]byte, []byte, error) {
+				calls++
+				req := decodeTestWorkerPayload(raw)
+				if req["shelf_data"] != true || req["checkpoint"] != false || req["background"] != false {
+					t.Error(req)
+				}
+				return []byte(`{"ok":true,"result":{"status":"synced"` + tc.fields + `}}`), nil, nil
+			}
+			result := a.applyLANReading(context.Background())
+			enabled := tc.cfg.Library || tc.cfg.Annotations
+			if result.Hint != tc.want || result.Applied != enabled || result.Disabled == enabled || calls > 1 || (calls == 1) != enabled {
+				t.Fatalf("result=%+v calls=%d", result, calls)
+			}
+		})
+	}
+}
+
 func TestLANManualNativeReading(t *testing.T) {
 	a, b := testLANApp(t, "A"), testLANApp(t, "B")
 	for _, app := range []*App{a, b} {
@@ -275,6 +384,19 @@ func TestLANManualNativeReading(t *testing.T) {
 	isLegadoRunningFn = func() bool { return true }
 	if result := run(); calls.Load() != 2 || strings.Count(result, "开源阅读运行中") != 2 {
 		t.Fatal(result, calls.Load())
+	}
+	for _, app := range []*App{a, b} {
+		if err := saveLegadoWebDavSyncContent(app.root, WebDavSyncContentConfig{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if result := run(); calls.Load() != 2 || !strings.Contains(result, `"disabled":true`) || strings.Contains(result, `"hint"`) || strings.Contains(result, `"readingHint"`) {
+		t.Fatal(result, calls.Load())
+	}
+	for _, app := range []*App{a, b} {
+		if err := saveLegadoWebDavSyncContent(app.root, WebDavSyncContentConfig{Library: true, Annotations: true}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := writeFileAtomic0600(legadoWebDavConfigPath(a.root), []byte(`{"url":"https://example.invalid"}`)); err != nil {
 		t.Fatal(err)
