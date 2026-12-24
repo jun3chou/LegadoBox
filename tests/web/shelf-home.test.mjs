@@ -152,7 +152,8 @@ test('WebDAV 小屏深色模式下离线禁用导入，返回不请求 Kindle', 
 test('WebDAV import, validation, shared library and back', async (t) => {
   const { page, click, emit, last, snap } = await setup(t)
   await snap('shelf-live')
-  assert.equal(await page.locator('.grid .book').count(), 8)
+  assert.equal(await page.locator('.grid .book').count(), 7)
+  assert.equal(await page.locator('.hero').getAttribute('data-book'), '2')
   assert.equal(await page.locator('img').count(), 0)
   await click('manage')
   await snap('shelf-manage')
@@ -226,8 +227,8 @@ test('下载后从原书架封面展开，截取的返回背景不含弹窗和�
   await emit('stop')
   await emit('state', { ...state, rows: state.rows.map(r => r.key === 'k0' ? { ...r, ready: true } : r) })
   assert.equal(await page.locator('.hero').getAttribute('data-book'), '1')
+  assert.equal(await page.locator('.grid .book[data-book="1"]').count(), 0)
   assert.equal(await page.locator('.panel.show, .dim.show').count(), 0)
-  assert.equal(await tile.evaluate(el => el.getBoundingClientRect().top / innerHeight), top)
 })
 
 test('下载弹窗正在收起时返回或切后台，待打开的阅读页失效', async t => {
@@ -384,19 +385,19 @@ test('最近阅读先在读、再未读、最后读完，合并同版本后按�
   }))
   const names = () => page.locator('.grid strong').allTextContents()
   await emit('state', {...state, rows:books})
-  assert.deepEqual(await names(), ['在读甲','在读乙','未读甲','未读乙','读完甲','读完乙'])
+  assert.deepEqual(await names(), ['在读乙','未读甲','未读乙','读完甲','读完乙'])
   assert.equal(await page.locator('.hero .headline').textContent(),'在读甲')
   await click('tab:3')
   assert.deepEqual(await names(), ['读完甲','读完乙'])
   await click('tab:0')
   await click('sort')
   await click('order:2')
-  assert.deepEqual(await names(), ['读完甲','读完乙','在读乙','在读甲','未读甲','未读乙'])
+  assert.deepEqual(await names(), ['读完甲','读完乙','在读乙','未读甲','未读乙'])
   await click('sort')
   await click('order:0')
   books[4].last = 85
   await emit('state', {...state, rows:books})
-  assert.deepEqual(await names(), ['在读乙','在读甲','未读甲','未读乙','读完甲','读完乙'])
+  assert.deepEqual(await names(), ['在读甲','未读甲','未读乙','读完甲','读完乙'])
   assert.equal(await page.locator('.hero .headline').textContent(),'在读乙')
 })
 
@@ -443,10 +444,26 @@ function largeShelf(extra = {}) {
 }
 
 test('千本书架逐帧快滑、反向和跳底无缺行，旋转和返回保留阅读位置', async (t) => {
-  const { page, emit } = await setup(t)
+  const { page, emit, click } = await setup(t)
   const library = largeShelf({ ready: true })
   await emit('insets', { top: 48, bottom: 24 })
   await emit('state', library)
+  assert.equal(await page.locator('.hero .headline').textContent(), '藏书0')
+  const keptVirtualId = await page.evaluate(() => {
+    const el = document.querySelector('.grid .book')
+    window.keptVirtualCard = el
+    return el?.dataset.book
+  })
+  await click('tab:1')
+  assert.equal(
+    await page.evaluate((id) => document.querySelector(`.grid .book[data-book="${id}"]`) === window.keptVirtualCard, keptVirtualId),
+    true,
+  )
+  await click('tab:0')
+  assert.equal(
+    await page.evaluate((id) => document.querySelector(`.grid .book[data-book="${id}"]`) === window.keptVirtualCard, keptVirtualId),
+    true,
+  )
   const stats = await page.evaluate(async () => {
     const main = document.querySelector('.app main')
     const grid = main.querySelector('.grid')
@@ -481,11 +498,11 @@ test('千本书架逐帧快滑、反向和跳底无缺行，旋转和返回保�
       })
       const top = grid.getBoundingClientRect().top
       const start = Math.max(0, Math.floor(-top / step))
-      const end = Math.min(334, Math.ceil((main.clientHeight - top) / step))
+      const end = Math.min(333, Math.ceil((main.clientHeight - top) / step))
       for (let i = start; i < end; i++) {
         const rowY = top + i * step
         if (rowY + step - gap <= 1 || rowY >= main.clientHeight - 1) continue
-        for (let j = 3 * i; j < Math.min(3 * i + 3, 1000); j++) {
+        for (let j = 3 * i + 1; j < Math.min(3 * i + 4, 1000); j++) {
           const card = visible.find((b) => b.querySelector('strong').textContent === '藏书' + j)
           if (!card || Math.abs(card.getBoundingClientRect().top - rowY) > 1)
             throw Error(
@@ -563,16 +580,16 @@ test('换封时保留离线旧图，按文件名去重，大卡片和网格同�
   await shelf(false, '', 'A.png')
   await page.waitForTimeout(220)
   assert.equal(await count(), 0)
-  assert.deepEqual(await sources(), ['/cover?k=k1', '/cover?k=k1'])
+  assert.deepEqual(await sources(), ['/cover?k=k1'])
   await shelf(true, '', 'A.png')
   await page.waitForFunction(() => requests.some(r => r.op === 'cover'))
   assert.deepEqual(await last('cover'), { op: 'cover', key: 'k1', coverFile: 'A.png' })
   await shelf(true, '', 'B.png')
   await emit('cover', { key: 'k1', ok: true, coverFile: 'A.png' })
   await page.waitForFunction(() => requests.some(r => r.coverFile === 'B.png'))
-  assert.deepEqual(await sources(), ['/cover?k=k1', '/cover?k=k1'])
+  assert.deepEqual(await sources(), ['/cover?k=k1'])
   await emit('cover', { key: 'k1', ok: true, coverFile: 'B.png' })
-  const updated = ['/cover?k=k1&v=B.png', '/cover?k=k1&v=B.png']
+  const updated = ['/cover?k=k1&v=B.png']
   assert.deepEqual(await sources(), updated)
   await shelf(true, 'B.png', 'B.png')
   await page.waitForTimeout(200)
@@ -659,7 +676,7 @@ test('本地封面快滑时保留书名，停稳后只加载附近图片', async
   assert.ok(files.every((key) => Number(key.slice(1)) < 40 || Number(key.slice(1)) > 380))
 })
 
-test('继续阅读和书架同一本书各自使用实际封面位置', async t => {
+test('继续阅读只在大卡显示，不重复出现在书架网格，各自使用实际封面位置', async t => {
   const { page, emit, last } = await setup(t)
   const coverBox = selector => page.locator(selector + ' .cover').evaluate(el => {
     const b = el.getBoundingClientRect()
@@ -667,15 +684,16 @@ test('继续阅读和书架同一本书各自使用实际封面位置', async t 
   })
   await page.evaluate(() => Promise.all(document.getAnimations()
     .filter(a => Number.isFinite(a.effect.getComputedTiming().endTime)).map(a => a.finished.catch(() => {}))))
+  assert.equal(await page.locator('.grid .book[data-book="2"]').count(), 0)
   const hero = await coverBox('.hero')
   await page.locator('.hero .cta').tap()
   assert.deepEqual(await last('open'), { op: 'open', key: 'k1', cover: hero })
   await emit('state', state)
-  const tile = '.grid .book[data-book="2"]'
+  const tile = '.grid .book[data-book="3"]'
   const grid = await coverBox(tile)
   assert.notDeepEqual(hero, grid)
   await page.locator(tile).tap()
-  assert.deepEqual(await last('open'), { op: 'open', key: 'k1', cover: grid })
+  assert.deepEqual(await last('open'), { op: 'open', key: 'k2', cover: grid })
 })
 
 test('手动更新只针对原设备，移除本地字体需要确认', async t => {
@@ -714,9 +732,9 @@ test('双入口底栏居中，封面按下不缩放，来源状态在作者行',
   })
   assert.ok(Math.abs(angle - 45) < 0.1)
   assert.doesNotMatch((await page.locator('.book .meta').allTextContents()).join(''), /未读|已读完|100%/)
-  assert.deepEqual(await page.locator('.book .readingPct').allTextContents(), ['33%', '26%', '17%'])
-  assert.equal(await page.locator('.book .author').count(), 8)
-  assert.equal(await page.locator('.book .meta .dirty').count(), 1)
+  assert.deepEqual(await page.locator('.book .readingPct').allTextContents(), ['33%', '17%'])
+  assert.equal(await page.locator('.book .author').count(), 7)
+  assert.equal(await page.locator('[data-act="tab:1"]').textContent(), '已缓存')
   assert.ok(await page.locator('.book .meta .availability').count() > 0)
   const tile = page.locator('.book .cover').first()
   const bounds = await tile.boundingBox()
@@ -740,8 +758,14 @@ test('双入口底栏居中，封面按下不缩放，来源状态在作者行',
 
 test('搜索平滑展开并同步筛选排序，支持清空与筛选范围重置', async (t) => {
   const { page, click } = await setup(t)
+  await page.evaluate(() => { window.keptCard = document.querySelector('.grid .book[data-book="3"]') })
+  await click('tab:1')
+  assert.equal(await page.evaluate(() => document.querySelector('.grid .book[data-book="3"]') === window.keptCard), true)
+  await click('tab:0')
+  assert.equal(await page.evaluate(() => document.querySelector('.grid .book[data-book="3"]') === window.keptCard), true)
   await click('find')
   assert.equal(await page.locator('.app.is-searching').count(), 1)
+  assert.equal(await page.locator('.hero-inner .hero').count(), 1)
   await page.locator('.bar-search input').fill('沿河')
   assert.equal(await page.locator('.search-clear.show').count(), 1)
   await click('tab:1')
@@ -758,6 +782,38 @@ test('搜索平滑展开并同步筛选排序，支持清空与筛选范围重�
   await click('clearFind')
   assert.equal(await page.locator('.bar-search input').inputValue(), '')
   assert.equal(await page.locator('.search-clear.show').count(), 0)
+  await click('cancel')
+  assert.equal(await page.locator('.app.is-searching').count(), 0)
+  assert.equal(await page.locator('.grid .book[data-book="2"]').count(), 0)
+})
+
+test('大卡唯一匹配标签时给出提示，切书返回后旧大卡排在书架首位', async (t) => {
+  const { page, emit, click } = await setup(t)
+  const solo = {
+    ...state,
+    rows: [
+      { ...state.rows[1], last: 100, ready: true, pc: 26 },
+      { ...state.rows[2], last: 90, ready: true, pc: 17 },
+    ],
+  }
+  await emit('state', { ...solo, rows: [solo.rows[0]] })
+  await click('tab:1')
+  assert.equal(await page.locator('.grid .book').count(), 0)
+  assert.match(await page.locator('.gridEmpty').textContent(), /当前阅读的书已显示在上方/)
+  await click('tab:0')
+  await emit('state', solo)
+  assert.equal(await page.locator('.hero .headline').textContent(), '沿河慢行')
+  await page.locator('.grid .book').first().tap()
+  await emit('stop')
+  await emit('state', {
+    ...solo,
+    rows: [
+      solo.rows[0],
+      { ...solo.rows[1], last: 110, pc: 20 },
+    ],
+  })
+  assert.equal(await page.locator('.hero .headline').textContent(), '三体')
+  assert.equal(await page.locator('.grid .book strong').first().textContent(), '沿河慢行')
 })
 
 test('阅读管理底板：无任务自动隐形、进度环与重试清空、清理切换及横向推页', async (t) => {

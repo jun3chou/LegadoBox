@@ -156,7 +156,7 @@ const policies = [
   '全部书籍',
 ]
 const policyShort = ['仅手动', '最近 1 本', '最近 5 本', '最近 10 本', '指定分组', '全部']
-const tabs = ['全部', '可离线', '在读', '已读完']
+const tabs = ['全部', '已缓存', '在读', '已读完']
 const navReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const navAnimations = []
 function stopNavMotion() {
@@ -271,6 +271,7 @@ let detail = '',
   popTimer = 0,
   resizeTimer = 0,
   stageObserver = null,
+  pinnedHeroKey = null,
   ticket = 0,
   timeout,
   shelfY = 0,
@@ -491,6 +492,9 @@ function coverDone(data) {
     r.cover = true
     r.coverSource = data.coverFile
     app.querySelectorAll('[data-book="' + r.i + '"] .cover').forEach((n) => (n.outerHTML = cover(r)))
+    const cached = cardCache.get(r.key)
+    if (cached && cached.node.isConnected) cached.html = bookCard(r)
+    else cardCache.delete(r.key)
   }
   nextCover()
 }
@@ -499,7 +503,9 @@ function cover(r, deferImage = false) {
     return (
       '<span class="cover" data-title="' +
       esc(r.name) +
-      '"><img alt="" loading="lazy" decoding="async" ' +
+      '"><img alt="" loading="lazy" decoding="' +
+      (deferImage ? 'async' : 'sync') +
+      '" ' +
       (deferImage ? 'data-src' : 'src') +
       '="/cover?k=' +
       encodeURIComponent(r.key) +
@@ -522,9 +528,14 @@ function cover(r, deferImage = false) {
 // Group only the visible shelf. Automatic downloads still follow timestamps.
 const readingGroup = (r) => (r.pc === 100 ? 2 : r.pc > 0 ? 0 : 1)
 const recentFirst = (a, b) => (b.last || 0) - (a.last || 0)
-function feature() {
+function heroBook() {
+  if (choosing) return null
+  if (pinnedHeroKey !== null) return pinnedHeroKey ? map.get(pinnedHeroKey) || null : null
   const eligible = (r) => r.ready && r.last && r.pc < 100 && (!filter || r.device === filter)
-  const r = rows.find((r) => eligible(r) && r.pc > 0) || rows.find(eligible)
+  return rows.find((r) => eligible(r) && r.pc > 0) || rows.find(eligible) || null
+}
+function feature() {
+  const r = heroBook()
   if (!r) return ''
   return (
     '<button class="hero" data-book="' +
@@ -561,9 +572,12 @@ function merged(all = false) {
   return [...list.values()]
 }
 function bookList() {
-  const term = query.toLowerCase().trim()
+  const term = query.toLowerCase().trim(),
+    hero = search ? null : heroBook(),
+    heroEdition = hero ? edition(hero) : ''
   const l = merged().filter(
     (r) =>
+      (!hero || (r.key !== hero.key && edition(r) !== heroEdition)) &&
       (!search || (r.name + ' ' + r.author).toLowerCase().includes(term)) &&
       [true, r.ready, r.pc > 0 && r.pc < 100, r.pc === 100][stateTab],
   )
@@ -612,9 +626,7 @@ function shelf() {
       '<button type="button" class="text-btn" data-act="cancel">取消</button>' +
       '</div>' +
       '</div>' +
-      '<div class="hero-collapse"><div class="hero-inner">' +
-      feature() +
-      '</div></div>'
+      '<div class="hero-collapse"><div class="hero-inner"></div></div>'
   }
   const source = devices.find((x) => x.device === filter)
   return (
@@ -694,9 +706,11 @@ function observeBooks(container) {
 // only on layout changes; scrolling only needs scrollTop and cached geometry.
 function virtualRows(main, grid, list, restoreY) {
   grid.classList.add('virtual')
-  grid.innerHTML =
-    '<div class="gridProbe" aria-hidden="true"><span class="cover"></span><strong>书</strong><span class="meta">0%</span></div>'
-  const probe = grid.firstElementChild
+  const probe = document.createElement('div')
+  probe.className = 'gridProbe'
+  probe.setAttribute('aria-hidden', 'true')
+  probe.innerHTML = '<span class="cover"></span><strong>书</strong><span class="meta">0%</span>'
+  grid.replaceChildren(probe)
   const mounted = new Map()
   let columns, step, offset, height, count, buffer, first, end, lastY, imageTimer
 
@@ -704,8 +718,14 @@ function virtualRows(main, grid, list, restoreY) {
   // opening local cover files for rows that only flash by during a fling.
   function loadNearbyImages() {
     for (const img of grid.querySelectorAll('img[data-src]')) {
+      img.decoding = 'sync'
       img.src = img.dataset.src
       img.removeAttribute('data-src')
+      if (!choosing) {
+        const book = img.closest('[data-book]')
+        const r = book && byIndex.get(+book.dataset.book)
+        if (r) cacheBookNode(r.key, bookCard(r, false), book)
+      }
     }
   }
 
@@ -740,10 +760,7 @@ function virtualRows(main, grid, list, restoreY) {
         row = document.createElement('div')
         row.className = 'shelfRow'
         row.style.top = i * step + 'px'
-        row.innerHTML = list
-          .slice(i * columns, (i + 1) * columns)
-          .map((r) => bookCard(r, fast))
-          .join('')
+        row.append(...list.slice(i * columns, (i + 1) * columns).map((r) => bookNode(r, fast)))
         previous.after(row)
         mounted.set(i, row)
         observeBooks(row)
@@ -802,6 +819,35 @@ function virtualRows(main, grid, list, restoreY) {
 
 let releaseGrid,
   shelfList = []
+const CARD_CACHE_LIMIT = 80
+const cardCache = new Map()
+const cardTpl = document.createElement('template')
+function cacheBookNode(key, html, node) {
+  cardCache.delete(key)
+  cardCache.set(key, { html, node })
+  if (cardCache.size <= CARD_CACHE_LIMIT) return
+  for (const [k, v] of cardCache) {
+    if (cardCache.size <= CARD_CACHE_LIMIT) break
+    if (!v.node.isConnected) cardCache.delete(k)
+  }
+}
+function bookNode(r, deferImage = false) {
+  const html = bookCard(r, deferImage)
+  if (choosing || deferImage) {
+    cardTpl.innerHTML = html
+    return cardTpl.content.firstElementChild
+  }
+  const hit = cardCache.get(r.key)
+  if (hit && hit.html === html) {
+    cardCache.delete(r.key)
+    cardCache.set(r.key, hit)
+    return hit.node
+  }
+  cardTpl.innerHTML = html
+  const node = cardTpl.content.firstElementChild
+  cacheBookNode(r.key, html, node)
+  return node
+}
 function grid(y = app.querySelector('main').scrollTop) {
   releaseGrid?.()
   const main = app.querySelector('main')
@@ -810,43 +856,51 @@ function grid(y = app.querySelector('main').scrollTop) {
   shelfList = list
   main.querySelector('.num').textContent = list.length + ' 本'
   updateSelection()
+  for (const k of cardCache.keys()) if (!map.has(k)) cardCache.delete(k)
   let virtual
   if (list.length > 36) {
     virtual = virtualRows(main, container, list, y)
   } else {
     container.classList.remove('virtual')
     container.style.height = ''
-    const term = query.toLowerCase().trim()
-    const scopeParts = []
-    if (search) {
-      if (stateTab !== 0) scopeParts.push(tabs[stateTab])
-      const activeDev = devices.find((d) => d.device === filter)
-      if (activeDev) scopeParts.push(activeDev.label)
-    }
-    const allCount =
-      search && scopeParts.length
-        ? merged(true).filter((r) => (r.name + ' ' + r.author).toLowerCase().includes(term)).length
-        : 0
-    container.innerHTML =
-      list.map((r) => bookCard(r)).join('') ||
-      '<div class="empty gridEmpty">' +
+    if (list.length) {
+      container.replaceChildren(...list.map((r) => bookNode(r)))
+    } else {
+      const term = query.toLowerCase().trim(),
+        hero = search ? null : heroBook(),
+        heroMatchesTab = hero && [true, hero.ready, hero.pc > 0 && hero.pc < 100, hero.pc === 100][stateTab]
+      const scopeParts = []
+      if (search) {
+        if (stateTab !== 0) scopeParts.push(tabs[stateTab])
+        const activeDev = devices.find((d) => d.device === filter)
+        if (activeDev) scopeParts.push(activeDev.label)
+      }
+      const allCount =
+        search && scopeParts.length
+          ? merged(true).filter((r) => (r.name + ' ' + r.author).toLowerCase().includes(term)).length
+          : 0
+      container.innerHTML =
+        '<div class="empty gridEmpty">' +
         icon('book') +
         '<br>' +
         (search
           ? scopeParts.length
             ? '当前仅在「' + esc(scopeParts.join(' · ')) + '」中搜索'
             : '没有找到这本书'
-          : rows.length
-            ? '暂无符合条件的书籍'
-            : devices.length
-              ? '连接 Kindle 后可在这里浏览书架'
-              : '先绑定一台 Kindle') +
+          : heroMatchesTab
+            ? '当前阅读的书已显示在上方'
+            : rows.length
+              ? '暂无符合条件的书籍'
+              : devices.length
+                ? '连接 Kindle 后可在这里浏览书架'
+                : '先绑定一台 Kindle') +
         (search && scopeParts.length
           ? btn('resetSearchFilter', '', allCount ? '查看全部 ' + allCount + ' 条结果' : '重置筛选', '')
           : !rows.length
             ? btn('home', '', '前往设备', '')
             : '') +
         '</div>'
+    }
     main.scrollTop = y
     observeBooks(container)
   }
@@ -929,6 +983,12 @@ function syncManageBadge() {
     dot.classList.toggle('calm', !hasFailed)
   }
 }
+function setHtml(el, html) {
+  if (el && el.dataset.sig !== html) {
+    el.dataset.sig = html
+    el.innerHTML = html
+  }
+}
 function syncShelfChrome() {
   const source = devices.find((x) => x.device === filter)
   app.classList.toggle('is-searching', search && !choosing)
@@ -939,25 +999,16 @@ function syncShelfChrome() {
   app.querySelectorAll('.filters [data-act^="tab:"]').forEach((b) => {
     b.classList.toggle('chosen', Number(b.dataset.act.split(':')[1]) === stateTab)
   })
-  const sortBtn = app.querySelector('[data-act="sort"]')
-  if (sortBtn) sortBtn.innerHTML = icon('sort') + sorts[options.sort]
+  setHtml(app.querySelector('[data-act="sort"]'), icon('sort') + sorts[options.sort])
   const devBtn = app.querySelector('.deviceFilter')
   if (devBtn) {
     devBtn.classList.toggle('filtered', Boolean(source))
-    devBtn.innerHTML = icon('funnel') + esc(source?.label || '')
+    setHtml(devBtn, icon('funnel') + esc(source?.label || ''))
   }
-  const snapBtn = app.querySelector('.snapshot')
-  if (snapBtn) snapBtn.innerHTML = icon('sync') + snapshotText(source)
+  setHtml(app.querySelector('.snapshot'), icon('sync') + snapshotText(source))
   const clrBtn = app.querySelector('.search-clear')
   if (clrBtn) clrBtn.classList.toggle('show', Boolean(query))
-  const heroInner = app.querySelector('.hero-inner')
-  if (heroInner) {
-    const nextHero = feature()
-    if (heroInner.dataset.sig !== nextHero) {
-      heroInner.dataset.sig = nextHero
-      heroInner.innerHTML = nextHero
-    }
-  }
+  setHtml(app.querySelector('.hero-inner'), feature())
   syncManageBadge()
 }
 function bindSearchInput() {
@@ -1299,7 +1350,13 @@ async function openBook(r, trigger) {
   const request = { waiting: !panel.inert }
   openPending = request
   const tile = trigger?.closest('.book, .hero, .taskRow')
-  if (view === 'shelf') readingOrder = new Map(shelfList.map((book, i) => [book.key, i]))
+  if (view === 'shelf') {
+    const prevHero = heroBook()
+    readingOrder = new Map([
+      ...(prevHero ? [[prevHero.key, -1]] : []),
+      ...shelfList.map((book, i) => [book.key, i]),
+    ])
+  }
   if (autoOpen === r.key) {
     // Clear the transfer progress without replacing the hero or moving the source book.
     grid()
@@ -1321,6 +1378,7 @@ async function openBook(r, trigger) {
     request.waiting = false
     if (!reading || !panel.inert) {
       openPending = false
+      pinnedHeroKey = null
       return
     }
   }
@@ -1674,6 +1732,7 @@ function result(r) {
   if (r.op === 'fetch') {
     if (active !== r.key) return
     if (r.cached && map.has(r.key)) {
+      if (autoOpen === r.key && pinnedHeroKey === null) pinnedHeroKey = heroBook()?.key || ''
       Object.assign(map.get(r.key), r.cached)
       rows.sort(recentFirst)
       options.jobs = options.jobs.filter((k) => k !== r.key)
@@ -1757,7 +1816,10 @@ window.shelfEvent = (event, payload) => {
       tab(payload.reading, true)
       break
     case 'state':
-      if (!openPending?.waiting) openPending = false
+      if (!openPending?.waiting) {
+        openPending = false
+        pinnedHeroKey = null
+      }
       state(payload)
       break
     case 'cover':
@@ -1790,6 +1852,7 @@ window.shelfEvent = (event, payload) => {
       pendingCover = ''
       seenCovers.clear()
       active = ''
+      pinnedHeroKey = null
       refreshing = openPending = false
       root.classList.remove('refreshing')
       if (['direct', 'davForm', 'davFor'].includes(screen)) close()
@@ -1802,6 +1865,7 @@ window.shelfEvent = (event, payload) => {
 function back() {
   if (openPending?.waiting) {
     openPending = false
+    pinnedHeroKey = null
     pump()
     nextCover()
     return
@@ -2031,9 +2095,9 @@ function act(action, trigger) {
       render(true)
       break
     case 'tab':
+      if (stateTab === n) break
       stateTab = n
       render(true)
-      motion(q('.grid'), [{ opacity: 0.25 }, { opacity: 1 }], 180)
       break
     case 'find': {
       search = true
