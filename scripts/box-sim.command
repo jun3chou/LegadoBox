@@ -4,6 +4,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/../kindle-server"
 export PATH="$PATH:$HOME/bin:/opt/homebrew/bin:/usr/local/go/bin"
+# A linked worktree may have its own preview port. Explicit overrides win.
+if [[ -z "${BOX_SIM_PORT:-}" && -f ../.git ]] &&
+   port_file=$(git rev-parse --git-path box-sim-port 2>/dev/null) &&
+   [[ -f "$port_file" ]] && read -r port < "$port_file" &&
+   [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )); then
+  BOX_SIM_PORT=$port
+fi
 export BOX_SIM_PORT="${BOX_SIM_PORT:-9527}"
 url="http://localhost:$BOX_SIM_PORT"
 if [[ $(uname -s) != Darwin ]]; then
