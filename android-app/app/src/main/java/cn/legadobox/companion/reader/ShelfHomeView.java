@@ -280,6 +280,40 @@ public final class ShelfHomeView extends WebView {
         return !disposed && reading && resumed && epoch==expected;
     }
 
+    private void downloadFile(JSONObject cmd) throws Exception {
+        String file = library.cloudFile(cmd,cmd.getString("token"));
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            File dir = getContext().getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS);
+            if (dir==null) throw new IOException("下载目录不可用");
+            File target = new File(dir,file);
+            if (!target.createNewFile()) throw new IOException("文件已存在");
+            try (OutputStream out = new FileOutputStream(target)) {
+                library.export(cmd,out);
+            } catch (Exception ex) { target.delete(); throw ex; }
+            return;
+        }
+        android.content.ContentResolver resolver = getContext().getContentResolver();
+        android.content.ContentValues values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME,file);
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                file.toLowerCase(Locale.ROOT).endsWith(".epub") ? "application/epub+zip" : "text/plain");
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,1);
+        Uri uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,values);
+        if (uri==null) throw new IOException("下载目录不可用");
+        try {
+            try (OutputStream out = resolver.openOutputStream(uri)) {
+                if (out==null) throw new IOException("无法创建文件");
+                library.export(cmd,out);
+            }
+            values.clear();
+            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING,0);
+            if (resolver.update(uri,values,null,null)!=1) throw new IOException("保存失败");
+        } catch (Exception ex) {
+            resolver.delete(uri,null,null);
+            throw ex;
+        }
+    }
+
     private void submit(JSONObject cmd) {
         ReaderExitSync exit = returning;
         int expected = epoch;
@@ -316,6 +350,7 @@ public final class ShelfHomeView extends WebView {
                                     if (cloudRefreshed.add(b.deviceId) || manual) {
                                         changed=true;
                                         emit("refreshing",new JSONObject());
+                                        reply.put("cloud",true);
                                         try { library.refreshCloud(b.deviceId,manual,skip); }
                                         catch (Exception ex) {
                                             String error = friendly(ex);
@@ -331,6 +366,7 @@ public final class ShelfHomeView extends WebView {
                             changed = true;
                             emit("refreshing",new JSONObject());
                             try {
+                                if (library.store.dualEnabled(b.deviceId)) reply.put("cloud",true);
                                 library.refresh(b.deviceId,skip);
                                 refreshed.add(b.deviceId);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
@@ -338,8 +374,21 @@ public final class ShelfHomeView extends WebView {
                         if (!changed && !manual) { emit("result",reply); return; }
                         if (manual && !any) reply.put("error","请先连接 Kindle");
                         break;
-                    case "import":
-                        reply.put("config",library.fromKindle(cmd.getString("device")));
+                    case "cloudList":
+                        reply.put("items",library.cloudList(cmd.getString("device")))
+                                .put("appFolder",android.os.Build.VERSION.SDK_INT<29);
+                        break;
+                    case "cloudDelete":
+                        library.deleteCloud(cmd,reply);
+                        break;
+                    case "cloudExport":
+                        downloadFile(cmd);
+                        break;
+                    case "retryRecords":
+                        library.retryRecords(cmd.getJSONArray("keys"));
+                        break;
+                    case "testDav":
+                        library.testDav(cmd);
                         break;
                     case "configure":
                         library.configure(cmd);
@@ -352,9 +401,7 @@ public final class ShelfHomeView extends WebView {
                                 reply.put("warning",friendly(failed));
                             }
                         }
-                        if (!cmd.optBoolean("remove") && library.online.apply(device)==null) {
-                            if (!reply.has("warning")) reply.put("warning","已验证，连接 Kindle 后可准备原书");
-                        } else if (!cmd.optBoolean("remove")) {
+                        if (!cmd.optBoolean("remove") && !PocketLibrary.PHONE.equals(device) && library.online.apply(device)!=null) {
                             // Unlock the form immediately after validation. Large libraries may
                             // need several serial requests to prepare their offline chapter maps.
                             sendState();
@@ -379,7 +426,13 @@ public final class ShelfHomeView extends WebView {
                         return;
                     case "fetch":
                         if (e==null) throw new IOException("书架已变化，请刷新");
-                        library.fetch(e,cmd.optBoolean("cloud"));
+                        String actual = library.fetch(e,cmd,origin -> {
+                            if (!valid(expected)) return;
+                            last[0] = -1;
+                            try { emit("transfer",new JSONObject().put("key",key).put("source",origin)); }
+                            catch (JSONException ignored) {}
+                        });
+                        reply.put("source",actual);
                         if (!valid(expected)) return;
                         File local = library.store.getCoverFile(e.device,e.id);
                         if (local!=null) covers.put(key,local);
@@ -423,7 +476,7 @@ public final class ShelfHomeView extends WebView {
             }
             if (!valid(expected)) return;
             try {
-                if (!"import".equals(op) && !"fetch".equals(op)) sendState();
+                if (!"testDav".equals(op) && !"fetch".equals(op) && !"cloudExport".equals(op)) sendState();
             } catch (Exception ignored) {
                 try { reply.put("error","无法读取本机书架"); } catch (JSONException ignoredAgain) {}
             }
