@@ -153,6 +153,8 @@ func (a *App) lockPart(path string) (func(), error) {
 	return func() { a.lan.transfers.Delete(path) }, nil
 }
 
+var errLANPartDigest = errors.New("文件校验失败")
+
 // Only complete, digest-verified parts participate in a transaction. A short
 // network read leaves a resumable prefix outside the published WebDAV tree.
 func (a *App) receivePart(ctx context.Context, part, sum string, offset, total int64, r io.Reader) error {
@@ -192,7 +194,7 @@ func (a *App) receivePart(ctx context.Context, part, sum string, offset, total i
 	}
 	if hex.EncodeToString(h.Sum(nil)) != sum {
 		_ = os.Remove(part)
-		return errors.New("文件校验失败")
+		return errLANPartDigest
 	}
 	st, e := f.Stat()
 	if e != nil {
@@ -403,6 +405,7 @@ type lanPeer struct {
 	catalog, supportsCatalog  bool
 	checkReading, unpublished bool
 	applyReading              bool
+	hasAlternate              bool
 	removed                   map[string]bool
 	shelfEdits                bool
 	a                         *App
@@ -589,6 +592,23 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 func fileAPI(it WebDavManifestItem) string {
 	return lanFileAPI + "?path=" + url.QueryEscape(it.RelPath) + "&sha=" + it.SHA256
 }
+
+// Only arm an idle timeout while this GET has another verified source.
+// A slow but continuously progressing book has no additional duration limit.
+const lanSourceIdle = 5 * time.Second
+
+type lanBookStream struct {
+	io.Reader
+	timer *time.Timer
+}
+
+func (s lanBookStream) Read(b []byte) (int, error) {
+	s.timer.Reset(lanSourceIdle)
+	n, err := s.Reader.Read(b)
+	s.timer.Stop()
+	return n, err
+}
+
 func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	part := p.a.partFile(it.RelPath, it.SHA256)
 	release, e := p.a.lockPart(part)
@@ -606,6 +626,14 @@ func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	if e = p.a.checkSpace(it.Size - off); e != nil {
 		return "", e
 	}
+	var idle *time.Timer
+	if p.hasAlternate {
+		var cancel context.CancelFunc
+		p.ctx, cancel = context.WithCancel(p.ctx)
+		defer cancel()
+		idle = time.AfterFunc(lanSourceIdle, cancel)
+		defer idle.Stop()
+	}
 	resp, e := p.request("GET", fileAPI(it), nil, -1, off)
 	if e != nil {
 		return "", e
@@ -614,7 +642,12 @@ func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	if off > 0 && resp.StatusCode != 206 || resp.ContentLength != it.Size-off {
 		return "", errLANChanged
 	}
-	return part, p.a.receivePart(p.ctx, part, it.SHA256, off, it.Size, lanReader{ctx: p.ctx, src: resp.Body, progress: lanProgressFrom(p.ctx)})
+	var body io.Reader = resp.Body
+	if idle != nil {
+		idle.Stop()
+		body = lanBookStream{body, idle}
+	}
+	return part, p.a.receivePart(p.ctx, part, it.SHA256, off, it.Size, lanReader{ctx: p.ctx, src: body, progress: lanProgressFrom(p.ctx)})
 }
 func (p lanPeer) push(it WebDavManifestItem, src string, off int64) error {
 	if off == it.Size && it.Size > 0 {
@@ -830,6 +863,69 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		}
 		return entry.local, entry.remote
 	}
+	// Check both the alternate filename and the native book_file lookup,
+	// even if the mirror batch originally contained just the book.
+	if paths != nil {
+		var extra []string
+		for _, key := range keys {
+			l, r := lookup(key)
+			if _, other, ok := lanBookCollision(*l, *r, direction); ok {
+				for _, name := range lanBookAlternates(key, other.SHA256) {
+					if _, exists := pairs[name]; !exists {
+						extra = append(extra, name)
+					}
+				}
+				location := bookLocationKey(other.SHA256)
+				if _, exists := pairs[location]; !exists {
+					extra = append(extra, location)
+				}
+			}
+		}
+		if len(extra) > 0 {
+			query := peer
+			more, err := query.listing(extra)
+			if err != nil {
+				return res, err
+			}
+			here, err := a.syncInventory(ctx, extra, peer.shelfEdits)
+			if err != nil {
+				return res, err
+			}
+			for i := range here {
+				pairs[here[i].RelPath] = pair{local: &here[i]}
+			}
+			for i := range more {
+				k := more[i].RelPath
+				entry := pairs[k]
+				entry.remote = &more[i]
+				pairs[k] = entry
+			}
+		}
+	}
+	split, locations, err := planBookNames(keys, lookup, direction)
+	if err != nil {
+		return res, err
+	}
+	if len(split) > 0 {
+		seen := make(map[string]bool, len(keys))
+		for _, k := range keys {
+			seen[k] = true
+		}
+		start := len(keys)
+		for k := range split {
+			if !seen[k] {
+				keys = append(keys, k)
+			}
+		}
+		for k := range locations {
+			if !seen[k] {
+				keys = append(keys, k)
+			}
+		}
+		if paths != nil {
+			res.bookPaths = slices.Clone(keys[start:])
+		}
+	}
 	sort.Slice(keys, func(i, j int) bool {
 		x, y := keys[i], keys[j]
 		if x == editsPath || y == editsPath {
@@ -884,12 +980,19 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		left, right := lookup(key)
 		l, r := *left, *right
 		filterLibrary := key == lanLibraryPath && len(peer.removed) > 0
-		if l.lanVersion.same(r.lanVersion) && !filterLibrary {
+		if l.lanVersion.same(r.lanVersion) && !filterLibrary && split[key].SHA256 == "" && locations[key] == "" {
 			res.SkippedFiles++
 			continue
 		}
 
-		target, stage, err := peer.resolve(l, r, loadEdits)
+		target, renamed := split[key]
+		var stage string
+		var err error
+		if filename := locations[key]; filename != "" {
+			target, stage, err = a.stageBookLocation(key, filename, l, r)
+		} else if !renamed {
+			target, stage, err = peer.resolve(l, r, loadEdits)
+		}
 		if err == nil && filterLibrary && !target.Deleted {
 			target, stage, err = peer.filterLibrary(target, stage, l.SHA256)
 			if err == nil && l.lanVersion.same(target.lanVersion) && r.lanVersion.same(target.lanVersion) {
@@ -1081,22 +1184,44 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	defer client.CloseIdleConnections()
 	var best WebDavManifestItem
 	var owner lanPeer
+	original := lanOriginal(key)
+	var sources []lanPeer
+	var unavailable error
+	// A broken device must not consume the entire reader request while
+	// another device has the book. Limit only the small single-file query.
+	list := func(remote *lanPeer) ([]WebDavManifestItem, error) {
+		if original && len(peers) > 1 {
+			query, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			probe := *remote
+			probe.ctx = query
+			return probe.listing([]string{key})
+		}
+		return remote.listing([]string{key})
+	}
 	for _, p := range peers {
 		remote := lanPeer{a: a, ctx: ctx, client: client, base: lanBase(p), token: a.getPeerToken(p.DeviceID), id: p.DeviceID}
-		items, e := remote.listing([]string{key})
+		items, e := list(&remote)
 		if e != nil {
 			if moved, ok := a.relocated(ctx, remote.id, remote.base, e); ok {
 				remote.base = lanBase(moved)
-				items, e = remote.listing([]string{key})
+				items, e = list(&remote)
 			}
 			if e != nil {
-				return e
+				if !original || ctx.Err() != nil {
+					return e
+				}
+				unavailable = e
+				continue
 			}
 		}
 		if len(items) == 0 {
 			continue
 		}
 		cand := items[0]
+		if !cand.Deleted && cand.SHA256 == best.SHA256 && !best.Deleted && cand.Size == best.Size {
+			sources = append(sources, remote)
+		}
 		if best.SHA256 != "" {
 			x, y := best.Clock.covers(cand.Clock), cand.Clock.covers(best.Clock)
 			if x && y && !cand.lanVersion.same(best.lanVersion) {
@@ -1114,12 +1239,15 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 				}
 			}
 		}
+		if cand.SHA256 != best.SHA256 || cand.Deleted != best.Deleted || cand.Size != best.Size {
+			sources = []lanPeer{remote}
+		}
 		best, owner = cand, remote
 	}
 	if best.SHA256 == "" {
-		return nil
+		return unavailable
 	}
-	if lanOriginal(key) {
+	if original {
 		a.webdavMu.Lock()
 		books, err := a.catalogLocked()
 		a.webdavMu.Unlock()
@@ -1143,22 +1271,23 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 		}
 	}
 	if !best.Deleted && (it.Deleted || it.SHA256 != best.SHA256) {
-		if _, e = owner.pull(best); e != nil {
-			moved, ok := a.relocated(ctx, owner.id, owner.base, e)
-			if !ok {
-				return e
+		if !original {
+			sources = []lanPeer{owner}
+		}
+		for i, source := range sources {
+			source.hasAlternate = i+1 < len(sources)
+			e = source.pullWithRelocation(best)
+			// An interrupted source may have left a corrupt prefix. After
+			// verification discarded it, retry the new source once from zero.
+			if i > 0 && errors.Is(e, errLANPartDigest) && ctx.Err() == nil {
+				e = source.pullWithRelocation(best)
 			}
-			owner.base = lanBase(moved)
-			items, err := owner.listing([]string{key})
-			if err != nil {
-				return err
+			if e == nil || ctx.Err() != nil {
+				break
 			}
-			if len(items) != 1 || !items[0].lanVersion.same(best.lanVersion) {
-				return errLANChanged
-			}
-			if _, e = owner.pull(best); e != nil {
-				return e
-			}
+		}
+		if e != nil {
+			return e
 		}
 	}
 	if key == lanLibraryPath && !best.Deleted && len(owner.removed) > 0 {
@@ -1168,6 +1297,27 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 		}
 	}
 	return a.applyLAN(ctx, []lanChange{{Path: key, Before: it.lanVersion, After: best.lanVersion, Size: best.Size, MTime: best.ModTimeUnix}}, false)
+}
+
+func (p lanPeer) pullWithRelocation(it WebDavManifestItem) error {
+	_, err := p.pull(it)
+	if err == nil {
+		return nil
+	}
+	moved, ok := p.a.relocated(p.ctx, p.id, p.base, err)
+	if !ok {
+		return err
+	}
+	p.base = lanBase(moved)
+	items, err := p.listing([]string{it.RelPath})
+	if err != nil {
+		return err
+	}
+	if len(items) != 1 || !items[0].lanVersion.same(it.lanVersion) {
+		return errLANChanged
+	}
+	_, err = p.pull(it)
+	return err
 }
 
 func lanClient() *http.Client {
@@ -1300,6 +1450,13 @@ func (a *App) mirrorLANBatch(batch []string) {
 			p = moved
 		}
 		a.rememberMirror(p)
+		// Include generated names in the rest of this mirror run, including
+		// the return pass to devices visited before the collision.
+		for _, key := range res.bookPaths {
+			if !slices.Contains(paths, key) {
+				paths = append(paths, key)
+			}
+		}
 		if res.PulledFiles > 0 {
 			revisit = i
 		}
@@ -1310,12 +1467,19 @@ func (a *App) mirrorLANBatch(batch []string) {
 			failed = true
 		}
 	}
-	if failed {
+	if failed && len(paths) == len(pending) {
 		return
 	}
 	a.webdavMu.Lock()
 	defer a.webdavMu.Unlock()
 	if a.loadIndexLocked() != nil {
+		return
+	}
+	if failed {
+		for _, key := range paths[len(pending):] {
+			a.lan.index.Pending[key] = true
+		}
+		_ = a.saveIndexLocked()
 		return
 	}
 	for path, version := range pending {

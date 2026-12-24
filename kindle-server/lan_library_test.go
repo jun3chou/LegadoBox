@@ -754,3 +754,188 @@ func TestLANCatalogLegacyAlias(t *testing.T) {
 	}
 	checkLAN(t, b, key, text)
 }
+
+func TestLANCatalogSameName(t *testing.T) {
+	const key = "legado/books/同名.txt"
+	const first = "first edition"
+	const second = "different book"
+	location := func(data string) string { return editsDir + "book_file_" + checkDigest(data) + ".json" }
+	for _, mode := range []string{"push", "pull", "auto", "reverse", "mirror"} {
+		t.Run(mode, func(t *testing.T) {
+			testLANPeers(t)
+			a, b, c := testLANApp(t, "A"), testLANApp(t, "B"), testLANApp(t, "C")
+			pa, pb := testLANServe(t, a, nil), testLANServe(t, b, nil)
+			seedLAN(t, a, key, first, 1)
+			seedLAN(t, b, key, second, 1)
+			for app, data := range map[*App]string{a: first, b: second} {
+				seedLAN(t, app, location(data), `"同名.txt"`, 1)
+			}
+			stats := lanStats(lanStat("A", "book", "20261223", 120))
+			notes := lanMarks(`"m":{"note":"saved"}`)
+			seedLAN(t, a, phoneStatsPath, stats, 1)
+			seedLAN(t, b, lanAnnotationsPath, notes, 1)
+			switch mode {
+			case "reverse":
+				lanSyncOK(t, b, pa, "auto")
+			case "mirror":
+				testLANPeers(t, pb)
+				a.mirrorLANBatch([]string{key, lanAnnotationsPath})
+			default:
+				lanSyncOK(t, a, pb, mode)
+			}
+			if mode != "pull" {
+				checkLAN(t, b, phoneStatsPath, stats)
+			}
+			if mode != "push" {
+				checkLAN(t, a, lanAnnotationsPath, notes)
+			}
+			if mode == "pull" || mode == "push" {
+				lanSyncOK(t, b, pa, "auto")
+			}
+			if err := a.verifyLAN(context.Background(), lanBase(pb), "", pb.DeviceID, nil); err != nil {
+				t.Fatal(err)
+			}
+			if again := lanSyncOK(t, b, pa, "auto"); again.PushedFiles+again.PulledFiles != 0 {
+				t.Fatal(again)
+			}
+			lanSyncOK(t, c, pa, "pull")
+			keep, other := first, second
+			if mode == "pull" || mode != "push" && checkDigest(first) > checkDigest(second) {
+				keep, other = other, keep
+			}
+			alias := "legado/books/同名-" + checkDigest(other)[:12] + ".txt"
+			for _, app := range []*App{a, b, c} {
+				checkLAN(t, app, location(other), fmt.Sprintf("%q", filepath.Base(alias)))
+				checkLAN(t, app, location(keep), `"同名.txt"`)
+				list := testLANReq(app, "PROPFIND", "/webdav/legado/books/", nil)
+				for _, k := range []string{key, alias} {
+					if !strings.Contains(list.Body.String(), formatWebDavHref(k, false)) {
+						t.Fatal(list.Body)
+					}
+				}
+			}
+			testLANPeers(t, pa, pb)
+			for k, data := range map[string]string{key: keep, alias: other} {
+				if fileExists(c.lanPath(k)) || fileExists(b.lanPath(k)) == fileExists(a.lanPath(k)) {
+					t.Fatal("unexpected original copies", k)
+				}
+				if w := testLANReq(c, "GET", "/webdav/"+k, nil); w.Code != 200 || w.Body.String() != data {
+					t.Fatal(k, w.Code, w.Body)
+				}
+			}
+			if mode == "auto" {
+				testLANPeers(t)
+				if w := testLANReq(c, "DELETE", "/webdav/"+alias, nil); w.Code != 204 {
+					t.Fatal(w.Code, w.Body)
+				}
+				waitLANIdle(t, c)
+				for _, peer := range []DiscoveredPeer{pa, pb} {
+					lanSyncOK(t, c, peer, "auto")
+				}
+				for _, app := range []*App{a, b, c} {
+					if fileExists(app.lanPath(alias)) {
+						t.Fatal("deleted alias still local")
+					}
+					list := testLANReq(app, "PROPFIND", "/webdav/legado/books/", nil)
+					if strings.Contains(list.Body.String(), formatWebDavHref(alias, false)) || !strings.Contains(list.Body.String(), formatWebDavHref(key, false)) {
+						t.Fatal(list.Body)
+					}
+				}
+				checkLAN(t, c, key, keep)
+			}
+		})
+	}
+}
+
+func TestLANCatalogPeerFailure(t *testing.T) {
+	const key = "legado/books/File.txt"
+	const data = "download from a healthy peer"
+	for _, mode := range []string{"list before", "list after", "download", "truncated", "corrupt", "bad prefix", "stalled", "all failed"} {
+		t.Run(mode, func(t *testing.T) {
+			testLANPeers(t)
+			badID := "A"
+			if mode == "list after" {
+				badID = "Z"
+			}
+			bad, good, client := testLANApp(t, badID), testLANApp(t, "B"), testLANApp(t, "C")
+			seedLAN(t, good, key, data, 1)
+			seedLAN(t, bad, key, data, 1)
+			pg := testLANServe(t, good, nil)
+			lanSyncOK(t, client, pg, "pull")
+			h := bad.routes()
+			var attempts atomic.Int32
+			pb := testLANServe(t, bad, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(mode, "list") || mode == "all failed" || r.URL.Path == lanFileAPI {
+					attempts.Add(1)
+					switch mode {
+					case "stalled":
+						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+						_, _ = w.Write([]byte(data[:5]))
+						w.(http.Flusher).Flush()
+						<-r.Context().Done()
+					case "bad prefix":
+						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+						_, _ = w.Write([]byte("wrong"))
+					case "truncated":
+						w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+						_, _ = w.Write([]byte(data[:5]))
+					case "corrupt":
+						_, _ = w.Write([]byte(strings.Repeat("?", len(data))))
+					default:
+						http.Error(w, "unavailable", 503)
+					}
+					return
+				}
+				h.ServeHTTP(w, r)
+			}))
+			if mode == "all failed" {
+				testLANPeers(t, pb)
+			} else {
+				testLANPeers(t, pb, pg)
+			}
+			w := testLANReq(client, "GET", "/webdav/"+key, nil)
+			if attempts.Load() != 1 {
+				t.Fatal("bad peer attempts", attempts.Load())
+			}
+			if mode == "all failed" {
+				if w.Code == 200 || fileExists(client.lanPath(key)) {
+					t.Fatal(w.Code, w.Body)
+				}
+				return
+			}
+			if w.Code != 200 || w.Body.String() != data {
+				t.Fatal(w.Code, w.Body)
+			}
+			checkLAN(t, client, key, data)
+		})
+	}
+}
+
+func TestLANCatalogMirrorThirdPeer(t *testing.T) {
+	const key = "legado/books/Book.epub"
+	for _, otherID := range []string{"A", "Z"} {
+		t.Run(otherID, func(t *testing.T) {
+			a, b, c := testLANApp(t, "M"), testLANApp(t, "B"), testLANApp(t, otherID)
+			seedLAN(t, a, key, "one", 1)
+			seedLAN(t, b, key, "two", 1)
+			// Force the normal native suffix to be occupied by a third book.
+			sum := max(checkDigest("one"), checkDigest("two"))
+			short := "legado/books/Book-" + sum[:12] + ".epub"
+			long := "legado/books/Book-" + sum[:24] + ".epub"
+			seedLAN(t, b, short, "do not overwrite", 1)
+			testLANPeers(t, testLANServe(t, b, nil), testLANServe(t, c, nil))
+			a.mirrorLANBatch([]string{key})
+			checkLAN(t, b, short, "do not overwrite")
+			for _, app := range []*App{a, b, c} {
+				checkLAN(t, app, bookLocationKey(sum), fmt.Sprintf("%q", filepath.Base(long)))
+				list := testLANReq(app, "PROPFIND", "/webdav/legado/books/", nil)
+				if !strings.Contains(list.Body.String(), formatWebDavHref(long, false)) {
+					t.Fatal(list.Body)
+				}
+			}
+			if fileExists(c.lanPath(key)) || fileExists(c.lanPath(long)) {
+				t.Fatal("mirror copied originals")
+			}
+		})
+	}
+}

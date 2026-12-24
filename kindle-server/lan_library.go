@@ -643,6 +643,7 @@ func (a *App) commitCatalogLocked(ctx context.Context, changes []lanChange) erro
 	files := make([]lanChange, 0, len(changes))
 	seen := make(map[string]bool)
 	dirty := false
+	var replaced []WebDavManifestItem
 	for _, c := range changes {
 		if !lanOriginal(c.Path) {
 			files = append(files, c)
@@ -669,6 +670,9 @@ func (a *App) commitCatalogLocked(ctx context.Context, changes []lanChange) erro
 				dirty = true
 			}
 		} else {
+			if !physical.Deleted && physical.SHA256 != "" && bookCollection(c.Path) != "" {
+				replaced = append(replaced, physical)
+			}
 			books[c.Path] = WebDavManifestItem{RelPath: c.Path, Size: c.Size, ModTimeUnix: c.MTime, lanVersion: c.After}
 			dirty = true
 		}
@@ -701,6 +705,17 @@ func (a *App) commitCatalogLocked(ctx context.Context, changes []lanChange) erro
 		}
 	}
 	if dirty {
+		for _, old := range replaced {
+			for _, name := range lanBookAlternates(old.RelPath, old.SHA256) {
+				alias := books[name]
+				if alias.SHA256 == old.SHA256 && alias.Clock["base-"+old.SHA256] > 0 {
+					if err := a.moveBookLocked(old, alias); err != nil {
+						return err
+					}
+					break
+				}
+			}
+		}
 		if err = os.Rename(pending, a.catalogPath()); err != nil {
 			return err
 		}
@@ -766,4 +781,116 @@ func (a *App) bookViewLocked(ctx context.Context, root string, books lanCatalog)
 		view[alias] = it
 	}
 	return view, ctx.Err()
+}
+
+// Match the native publisher's name_conflict retry. The digest belongs to
+// the book being renamed, so the reader's book_file_<hash> lookup stays unique.
+func lanBookAlternates(key, sum string) [2]string {
+	dir, name := filepath.Split(key)
+	ext := filepath.Ext(name)
+	stem := sanitizeAndTruncateBookNameUTF8(strings.TrimSuffix(name, ext), 200)
+	prefix := dir + stem + "-"
+	return [2]string{prefix + sum[:12] + ext, prefix + sum[:24] + ext}
+}
+
+// Only independently published, named originals can be split. Updates,
+// tombstones and content-addressed files retain normal version resolution.
+func lanBookCollision(l, r WebDavManifestItem, direction string) (keep, rename WebDavManifestItem, ok bool) {
+	if l.SHA256 == "" || r.SHA256 == "" || l.SHA256 == r.SHA256 || l.Deleted || r.Deleted ||
+		!lanOriginal(l.RelPath) || bookCollection(l.RelPath) == "" || l.Clock.covers(r.Clock) || r.Clock.covers(l.Clock) {
+		return
+	}
+	// For one-way sync keep the sender's name so it can serve the book
+	// immediately. Bidirectional runs choose the same pair from either end.
+	if direction == "pull" || (direction != "push" && l.SHA256 > r.SHA256) {
+		l, r = r, l
+	}
+	l.Clock = l.Clock.join(r.Clock)
+	r.Clock = lanClock{"base-" + r.SHA256: 1}
+	return l, r, true
+}
+
+func bookLocationKey(sum string) string { return editsDir + "book_file_" + sum + ".json" }
+
+func planBookNames(keys []string, lookup func(string) (*WebDavManifestItem, *WebDavManifestItem), direction string) (lanCatalog, map[string]string, error) {
+	var split lanCatalog
+	var locations map[string]string
+	for _, key := range keys {
+		l, r := lookup(key)
+		keep, other, ok := lanBookCollision(*l, *r, direction)
+		if !ok {
+			continue
+		}
+		if split == nil {
+			split = lanCatalog{}
+			locations = map[string]string{}
+		}
+		for _, alias := range lanBookAlternates(key, other.SHA256) {
+			x, y := lookup(alias)
+			available := func(it WebDavManifestItem) bool { return !it.Deleted && (it.SHA256 == "" || it.SHA256 == other.SHA256) }
+			if !available(*x) || !available(*y) || !available(split[alias]) {
+				continue
+			}
+			other.RelPath = alias
+			other.Clock = other.Clock.join(x.Clock).join(y.Clock)
+			split[key], split[alias] = keep, other
+			if filepath.Dir(key) == bookCollection(key) {
+				locations[bookLocationKey(other.SHA256)] = filepath.Base(alias)
+			}
+			break
+		}
+		if other.RelPath == key {
+			return nil, nil, &lanPathError{key, errLANConflict}
+		}
+	}
+	return split, locations, nil
+}
+
+func (a *App) stageBookLocation(key, filename string, l, r WebDavManifestItem) (WebDavManifestItem, string, error) {
+	raw, err := json.Marshal(filename)
+	if err != nil {
+		return l, "", err
+	}
+	sum := editDigest(raw)
+	it := WebDavManifestItem{RelPath: key, Size: int64(len(raw)), lanVersion: lanVersion{SHA256: sum, Clock: l.Clock.join(r.Clock)}}
+	it.lanVersion = it.next("book-name", sum, false)
+	stage := a.partFile(key, sum)
+	release, err := a.lockPart(stage)
+	if err != nil {
+		return l, "", err
+	}
+	defer release()
+	if err = writeFileAtomic0600(stage, raw); err != nil {
+		return l, "", err
+	}
+	return it, stage, nil
+}
+
+// Move only the device's own bytes, within the same directory. Release the
+// old index key first: after an interruption either filename is recoverable
+// as an unindexed original with its normal base-<digest> clock.
+func (a *App) moveBookLocked(old, alias WebDavManifestItem) error {
+	src, dst := a.lanPath(old.RelPath), a.lanPath(alias.RelPath)
+	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+		if err != nil {
+			return err
+		}
+		return errLANConflict
+	}
+	idx := a.lan.index
+	delete(idx.Versions, old.RelPath)
+	if err := a.saveIndexLocked(); err != nil {
+		a.lan.index = nil
+		return err
+	}
+	delete(a.webdavETagCache, old.RelPath)
+	if err := os.Rename(src, dst); err != nil {
+		return err
+	}
+	idx.Versions[alias.RelPath] = alias.lanVersion
+	if err := a.saveIndexLocked(); err != nil {
+		a.lan.index = nil
+		return err
+	}
+	return nil
 }

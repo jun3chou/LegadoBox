@@ -55,6 +55,7 @@ type webdavETagEntry struct {
 }
 
 type WebDavSyncResult struct {
+	bookPaths             []string
 	readingHint           string
 	applyPeer             bool
 	catalogIn, catalogOut int
