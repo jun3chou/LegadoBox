@@ -2245,6 +2245,75 @@ test('0.7.0 UI 存储维护按组清理，手动检查标注并拦截过期修�
   assert.match(await page.locator('#confirmDesc').innerText(), /上一份备份/);
 });
 
+test('词典与生词本切换不因加载收缩，保留筛选和滚动位置，重新打开会刷新', async t => {
+  const { page, state, tab, ready } = await openBox(t);
+  await page.setViewportSize({ width: 320, height: 690 });
+  state.status.legadoVersion = '0.7.1';
+  const packs = Array.from({ length: 12 }, (_, i) => ({ id: 'd' + i, name: '词典' + i, format: 'StarDict' }));
+  await page.route('**/api/dictionary/native*', route => route.fulfill({ json: { ok: true, supported: true, items: packs } }));
+  let reads = 0, release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route('**/api/vocabulary', async route => {
+    reads++;
+    await pending;
+    if (reads === 2) return route.fulfill({ status: 500, json: { ok: false } });
+    const items = Array.from({ length: reads === 1 ? 55 : 1 }, (_, i) => ({ term: 'vocab' + i, meaning: '释义' }));
+    return route.fulfill({ json: { ok: true, items } });
+  });
+  await page.reload();
+  await ready();
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').nth(2).tap();
+  const entry = page.locator('#dictSettingRow');
+  assert.equal(await entry.locator('.settings-label').textContent(), '词典与生词本');
+  await entry.tap();
+  const card = page.locator('#dictModal .modal-card');
+  const tabs = card.locator('#dictTabSeg button');
+  const settled = () => page.waitForFunction(() =>
+    document.querySelector('#dictModal.is-open .modal-card')?.getAnimations().length === 0);
+  await card.locator('#dictNativeList .dict-pack-row').first().waitFor();
+  await settled();
+  assert.equal(await card.locator('h3').textContent(), '词典与生词本');
+  const height = await card.evaluate(el => el.offsetHeight);
+  await tabs.last().tap();
+  await card.getByText('正在读取生词本…').waitFor();
+  await settled();
+  assert.equal(await card.evaluate(el => el.offsetHeight), height);
+  await tabs.first().tap();
+  await tabs.last().tap();
+  release();
+  const list = card.locator('#dictVocabList');
+  await list.locator('.vocab-term').first().waitFor();
+  await card.locator('#vocabSearchInput').fill('vocab');
+  await card.locator('[data-status="review"]').tap();
+  await list.evaluate(el => { el.scrollTop = 240; });
+  await tabs.first().tap();
+  await tabs.last().tap();
+  await tabs.last().tap();
+  assert.equal(await list.evaluate(el => el.scrollTop), 240);
+  assert.equal(await card.locator('#vocabSearchInput').inputValue(), 'vocab');
+  assert.equal(await card.locator('[data-status="review"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(reads, 1);
+
+  await card.locator('[title="关闭"]').tap();
+  await card.waitFor({ state: 'hidden' });
+  await entry.tap();
+  await list.getByText('重试').tap();
+  await list.locator('.vocab-term').waitFor();
+  await settled();
+  assert.equal(reads, 3);
+  assert.ok(await card.evaluate(el => el.offsetHeight) < height);
+  const motions = await card.evaluate(el => {
+    const count = () => el.getAnimations().filter(a => a.effect.getKeyframes().some(k => k.height)).length;
+    setDictTab('packs');
+    const first = count();
+    setDictTab('vocab');
+    return [first, count()];
+  });
+  assert.equal(motions[0], 1);
+  assert.ok(motions[1] <= 1);
+});
+
 test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async t => {
   const { page, tab, state, refresh } = await openBox(t);
 
@@ -2367,7 +2436,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   await page.locator('#legadoStorageModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#legadoStorageModal.is-open'));
 
-  // 3. 离线字典（仅 0.7.0 原生词典 + 生词本，无老版控件）切换与滑块动画
+  // 3. 词典与生词本（仅 0.7.0 原生词典 + 生词本，无老版控件）切换与滑块动画
   assert.equal(await page.locator('#dictPresetsSection').count(), 0);
   assert.equal(await page.locator('#dictRestoreBtn').count(), 0);
   assert.equal(await page.locator('#dictPacksList').count(), 0);

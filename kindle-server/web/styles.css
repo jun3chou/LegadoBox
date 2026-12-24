@@ -4113,7 +4113,6 @@
   .mini-btn.is-on {
     color: var(--ink); background: var(--surface); border-color: var(--border-strong);
   }
-  .dict-modal-card.show-vocab { height: min(610px, 85vh); height: min(610px, 85dvh); }
   #vocabExport { position: relative; z-index: 3; }
   #vocabExport summary { list-style: none; cursor: pointer; }
   #vocabExport summary::-webkit-details-marker { display: none; }

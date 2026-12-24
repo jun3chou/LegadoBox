@@ -6,7 +6,7 @@ S.dictBusy = false;
 S.dictIndexFailed = false;
 
 function isDictModalOpen() {
-  return !!document.getElementById('dictModal')?.classList.contains('is-visible');
+  return dictModal.classList.contains('is-visible');
 }
 
 function syncDictSettingRow() {
@@ -41,13 +41,11 @@ function updateDictRowSummary(st) {
   }
 }
 
-let dictResize;
+const dictModal = document.getElementById('dictModal');
+const dictCard = dictModal.querySelector('.dict-modal-card');
 function setDictTab(tab) {
-  const card = document.querySelector('#dictModal .dict-modal-card');
-  const switching = isDictModalOpen() && tab !== S.dictTab;
-  const animate = switching && card.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const previousHeight = animate ? card.offsetHeight : 0;
-  if (switching) dictResize?.cancel();
+  const switching = dictModal.classList.contains('is-open') && tab !== S.dictTab;
+  const previousHeight = switching ? dictCard.offsetHeight : 0;
   S.dictTab = tab === 'vocab' ? 'vocab' : 'packs';
   const targetIdx = S.dictTab === 'vocab' ? 1 : 0;
   const ind = document.getElementById('dictSegInd');
@@ -61,16 +59,16 @@ function setDictTab(tab) {
   const countChip = document.getElementById('dictCountChip');
   if (uploadBtn) uploadBtn.style.display = targetIdx === 0 ? '' : 'none';
   if (countChip) countChip.style.display = targetIdx === 0 ? '' : 'none';
-  card.classList.toggle('show-vocab', targetIdx === 1);
   vocabExport.open = false;
-  vocabExport.hidden = !targetIdx || !S.vocabItems.length;
-  if (targetIdx === 1) loadVocabulary();
-  if (animate && previousHeight !== card.offsetHeight) {
-    dictResize = card.animate(
-      [{ height: previousHeight + 'px' }, { height: card.offsetHeight + 'px' }],
-      { duration: 280, easing: 'cubic-bezier(.22,1,.36,1)' }
-    );
+  vocabExport.hidden = !targetIdx || !vocabReady || !S.vocabItems.length;
+  // Keep the sheet steady until real content replaces the loading message.
+  if (targetIdx && !vocabReady && !vocabSaving) {
+    if (previousHeight) dictCard.style.height = previousHeight + 'px';
+    loadVocabulary();
+  } else {
+    dictCard.style.removeProperty('height');
   }
+  if (switching) settingsSheets.get(dictModal)?.resizeFrom(previousHeight);
 }
 
 function syncDictRunningUI() {
@@ -206,6 +204,7 @@ async function loadNativeDict(refreshWorker = false) {
 }
 
 function openDictModal() {
+  vocabReady = false;
   S.dictIndexFailed = false;
   setDictTab(S.dictTab || 'packs');
   renderDictNativeSection();
@@ -326,6 +325,7 @@ const vocabSearch = document.getElementById('vocabSearchInput');
 const vocabList = document.getElementById('dictVocabList');
 let vocabStatus = 'all';
 let vocabMatches = [];
+let vocabReady = false;
 let vocabLoading = false;
 let vocabSaving = false;
 const vocabMask = document.getElementById('vocabMask');
@@ -342,7 +342,7 @@ vocabMask.addEventListener('click', () => {
   }
 });
 
-document.getElementById('dictModal').addEventListener('click', e => {
+dictModal.addEventListener('click', e => {
   if (!e.target.closest('#vocabExport summary')) vocabExport.open = false;
 });
 vocabExport.addEventListener('keydown', e => {
@@ -361,6 +361,7 @@ vocabFilters.addEventListener('click', e => {
 
 async function loadVocabulary() {
   if (vocabLoading || vocabSaving) return;
+  vocabReady = false;
   vocabLoading = true;
   vocabExport.hidden = true;
   vocabNotice.hidden = true;
@@ -375,6 +376,7 @@ async function loadVocabulary() {
     const d = await r.json();
     if (!r.ok || !d?.ok || !Array.isArray(d.items)) throw new Error();
     S.vocabItems = d.items;
+    vocabReady = true;
     vocabFilters.hidden = false;
     vocabSearch.disabled = false;
     vocabExport.hidden = S.dictTab !== 'vocab' || !d.items.length;
@@ -383,6 +385,11 @@ async function loadVocabulary() {
     vocabList.innerHTML = '<div class="empty" role="alert">生词本读取失败 <button type="button" class="btn btn-soft btn-xs" onclick="loadVocabulary()">重试</button></div>';
   } finally {
     vocabLoading = false;
+    if (dictCard.style.height) {
+      const height = dictCard.offsetHeight;
+      dictCard.style.removeProperty('height');
+      settingsSheets.get(dictModal)?.resizeFrom(height);
+    }
   }
 }
 

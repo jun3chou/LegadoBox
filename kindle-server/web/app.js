@@ -1003,9 +1003,9 @@ const settingsDialogs = new Set([
   'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'cloudConfirm',
   'confirmModal', 'qrModal'
 ]);
-const sheetCleanups = new WeakMap();
+const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
-  sheetCleanups.get(el)?.();
+  settingsSheets.get(el)?.dispose();
   const enabled = settingsDialogs.has(el.id) && S.tab === 3 && S.mgmtTab === 'settings';
   el.classList.toggle('settings-sheet', enabled);
   if (!enabled) return;
@@ -1046,15 +1046,26 @@ function prepareSettingsSheet(el) {
   }
   const observer = window.ResizeObserver && new ResizeObserver(resize);
   observer?.observe(card);
-  sheetCleanups.set(el, () => {
+  // If a tab changes mid-transition, start from the visible height.
+  function resizeFrom(height) {
+    if (motion) {
+      motion.onfinish = motion.oncancel = null;
+      motion.cancel();
+      motion = null;
+    }
+    previous = height;
+    resize();
+  }
+  function dispose() {
     observer?.disconnect();
     motion?.cancel();
     cancelAnimationFrame(frame);
     viewport?.removeEventListener('resize', fit);
     viewport?.removeEventListener('scroll', fit);
     window.removeEventListener('resize', fit);
-    sheetCleanups.delete(el);
-  });
+    settingsSheets.delete(el);
+  }
+  settingsSheets.set(el, { resizeFrom, dispose });
 }
 function openModal(id) {
   const el = document.getElementById(id);
@@ -1082,7 +1093,7 @@ function closeModal(id) {
   _openModals.delete(id);
   syncModalScrollLock();
   if (!el) return;
-  sheetCleanups.get(el)?.();
+  settingsSheets.get(el)?.dispose();
   el.classList.remove('is-open');
   // Let the panel finish its actual travel, including interrupted openings.
   // An older exit must never clear a reopened dialog or its replacement.
