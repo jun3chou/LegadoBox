@@ -722,6 +722,41 @@ public class DualReaderSyncTest {
     }
 
     @Test
+    public void twoNativeRangesCanReferToOneUniqueRenderedQuote() throws Exception {
+        note("原笔记");
+        assertTrue(sync("d", null).ok);
+        String before = canonical(marks());
+        ReaderAnnotation a = store.getAnnotations("d",book).get(0);
+        chapter("前文内容测试内容后续唯一文本");
+        ReaderAnnotation nativeCopy = ReaderAnnotation.fromJson(a.toJson().put("pending",false)
+                .put("document","1111222233334444").put("start",15).put("end",27));
+        store.replaceAnnotations("d",book,Collections.singletonList(nativeCopy),false);
+        SyncResult result = sync("d", null);
+        assertTrue(result.message, result.ok && result.davComplete);
+        assertEquals(before, canonical(marks()));
+        assertEquals(10, store.getAnnotations("d",book).get(0).start);
+    }
+
+    @Test
+    public void verifiedNativeReceiptCanRecoverOnlyTheCleanCopy() throws Exception {
+        JSONObject nativeMark = mark(url, new ReaderAnnotation("k", "highlight", "0", "测试内容", "", 10, 22, 1, false))
+                .put("uniqueQuote", true).put("document", "1111222233334444");
+        JSONObject data = new JSONObject().put(id(canonical(nativeMark)),nativeMark);
+        server.put(NOTES,new JSONObject().put("version",1).put("books",new JSONObject().put(book,
+                new JSONObject().put("binding",binding()).put("marks",data))));
+        assertTrue(sync("d",null).ok);
+        String before = canonical(marks());
+        ReaderAnnotation a = store.getAnnotations("d",book).get(0);
+        ReaderAnnotation shifted = ReaderAnnotation.fromJson(a.toJson().put("start",15).put("end",27));
+        store.replaceAnnotations("d",book,Collections.singletonList(shifted),false);
+        assertTrue(sync("d", null).ok);
+        assertEquals(before, canonical(marks()));
+        store.upsertAnnotation("d", book, new ReaderAnnotation(a.id, "note", "0", "测试内容", "编辑",15,27,2,false));
+        assertFalse(sync("d", null).ok);
+        assertEquals(before, canonical(marks()));
+    }
+
+    @Test
     public void alignedRangesDoNotSuppressCompetingNoteEdits() throws Exception {
         note("初始");
         assertTrue(sync("d", null).ok);
