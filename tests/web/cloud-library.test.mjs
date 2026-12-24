@@ -53,6 +53,17 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   assert.equal(loads, 0);
   await loc('#cloudLibraryRow').tap();
   await loc('#cloudList .cloud-book').first().waitFor();
+  const header = loc('#cloudLibrary .fm-preview-head');
+  assert.equal(await header.getByRole('heading', { name: '云端书库管理', level: 3 }).count(), 1);
+  assert.equal(await header.getByRole('button', { name: '关闭' }).count(), 1);
+  assert.ok(await header.evaluate(head => {
+    const title = head.querySelector('#cloudTitle');
+    const select = head.querySelector('[data-cloud="select"]');
+    const close = head.querySelector('[data-cloud="back"]');
+    return title.offsetLeft === head.offsetLeft && title.scrollWidth <= title.clientWidth &&
+      select.offsetLeft < close.offsetLeft && close.offsetHeight === head.offsetHeight &&
+      close.offsetWidth === close.offsetHeight;
+  }));
   const checkSpacing = async gap => {
     const spacing = await loc('#cloudList .cloud-book').evaluateAll(rows => {
       const cover = i => rows[i].querySelector('.cloud-cover').getBoundingClientRect();

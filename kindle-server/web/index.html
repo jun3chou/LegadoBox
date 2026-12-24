@@ -2401,10 +2401,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
 <div class="modal-backdrop" id="cloudLibrary">
   <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudTitle">
-    <header class="cloud-nav">
-      <button type="button" data-cloud="back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>设备</button>
-      <h2 id="cloudTitle">云端书库管理</h2>
-      <button type="button" data-cloud="select" hidden>选择</button>
+    <header class="fm-preview-head" style="margin-bottom:10px">
+      <h3 class="modal-title fm-preview-title" id="cloudTitle">云端书库管理</h3>
+      <button type="button" class="btn btn-soft btn-xs" data-cloud="select" hidden>选择</button>
+      <button type="button" class="mini-btn" title="关闭" aria-label="关闭" data-cloud="back">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
     </header>
     <div id="cloudHero" hidden>
       <svg class="cloud-art" aria-hidden="true" viewBox="0 0 150 96" fill="none" preserveAspectRatio="xMidYMax meet">

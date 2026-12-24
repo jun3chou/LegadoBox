@@ -6547,16 +6547,12 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   padding-inline:16px;
   display:flex; flex-direction:column; text-align:left; background:var(--bg); overflow:hidden;
 }
-#cloudLibrary button:not(.btn), #cloudDetach {
+#cloudLibrary button:not(.btn, .mini-btn), #cloudDetach {
   appearance:none; background:transparent; border:0; cursor:pointer; padding:0;
   color:inherit; font:inherit; display:flex; align-items:center; gap:5px; min-height:44px;
 }
-#cloudLibrary button:not(.btn):disabled { opacity:.58; cursor:default; }
+#cloudLibrary button:not(.btn, .mini-btn):disabled { opacity:.58; cursor:default; }
 #cloudLibrary[aria-busy="true"] .modal-card { pointer-events:none; }
-.cloud-nav { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; height:58px; flex:none; }
-.cloud-nav h2 { margin:0; font-size:17px; font-weight:650; }
-#cloudLibrary .cloud-nav button { justify-self:start; font-size:14px; gap:1px; margin-left:-5px; }
-#cloudLibrary .cloud-nav button:last-child { justify-self:end; font-weight:600; color:var(--cloud-accent); min-width:44px; justify-content:flex-end; }
 #cloudHero {
   background:linear-gradient(115deg,#163f3d,#22665c 72%,#418778);
   position:relative; color:#fff; padding:16px; overflow:hidden; border-radius:18px; flex:none;
@@ -6624,7 +6620,6 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 #cloudDetach .cloud-check { border-radius:6px; }
 #cloudConfirm .btn { min-height:44px; padding-inline:6px; }
 @media(max-width:360px){
-  #cloudLibrary .modal-card { padding-inline:11px; }
   #cloudList button.cloud-book { gap:7px; }
   .cloud-info strong { font-size:14px; }
   .cloud-cover { width:33px; height:47px; }
@@ -6632,8 +6627,8 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   #cloudBatch { font-size:11px; }
 }
 @media(prefers-reduced-motion:no-preference){
-  #cloudLibrary button:not(.btn), #cloudDetach, .cloud-check { transition:transform .16s var(--ease), background-color .2s var(--ease), color .2s var(--ease); }
-  #cloudLibrary button:not(.btn):active, #cloudDetach:active { transform:scale(.98); }
+  #cloudLibrary button:not(.btn, .mini-btn), #cloudDetach, .cloud-check { transition:transform .16s var(--ease), background-color .2s var(--ease), color .2s var(--ease); }
+  #cloudLibrary button:not(.btn, .mini-btn):active, #cloudDetach:active { transform:scale(.98); }
   #cloudOrder { transform:translateY(-5px) scale(.96); opacity:0; transition:opacity .16s,transform .2s var(--ease),visibility 0s .2s; }
   #cloudOrder.is-open { transform:none; opacity:1; transition-delay:0s; }
   #cloudBatch, #cloudFeedback, #cloudHero { animation:cloudReveal .23s var(--ease); }
@@ -6646,7 +6641,6 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   #cloudHero .cloud-art { display:none; }
   #cloudTotals { margin-top:3px; }
   #cloudTotals b { font-size:17px; }
-  .cloud-nav { height:44px; }
   #cloudLibrary .modal-card { overflow-y:auto; touch-action:pan-y; }
   #cloudConfirm .modal-card { padding-inline:14px; }
 }
@@ -6704,7 +6698,6 @@ html body .modal-backdrop.settings-sheet.is-visible {
 .settings-sheet.short-sheet #cloudHero .cloud-art { display: none; }
 .settings-sheet.short-sheet #cloudTotals { margin-top: 0; font-size: 12px; }
 .settings-sheet.short-sheet #cloudTotals b { font-size: 13px; }
-.settings-sheet.short-sheet .cloud-nav { height: 44px; }
 .settings-sheet.short-sheet .modal-card .settings-modal-body,
 .settings-sheet.short-sheet:not(.sorting) #cloudList, .settings-sheet.short-sheet .cloud-confirm-body {
   min-height: 48px;
