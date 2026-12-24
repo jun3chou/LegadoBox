@@ -237,6 +237,21 @@ final class DualReaderSync {
             } catch (IOException ignored) { /* DAV remains available. */
             }
         }
+        try {
+            if (state.optBoolean("txtIndexMismatch") && (bundle == null || !bundle.has("chapters")))
+                throw new IOException(TxtIndexRecovery.DIFFERENT);
+            if (TxtIndexRecovery.reconcile(store, device, meta, bundle)) {
+                snapshot();
+                anchors = new ReaderAnchors(store, device, meta);
+            }
+            state.remove("txtIndexMismatch");
+        } catch (Exception e) {
+            if (bundle != null) {
+                state.put("txtIndexMismatch", true);
+                persist();
+            }
+            throw new TxtIndexRecovery.IndexProblem(e instanceof IOException ? e.getMessage() : TxtIndexRecovery.DIFFERENT);
+        }
         cloud();
         String lanProblem = "";
         try {

@@ -113,6 +113,20 @@ final class TxtReader {
         return chapters.isEmpty() ? partCount(size) : chapters.size();
     }
 
+    // A verified identical file can only move a point into an overlapping range.
+    boolean overlaps(int index, TxtReader other, int target) {
+        ChapterEntry b = other.chapters.get(target);
+        long start = chapters.isEmpty() ? (long) index * CHUNK : chapters.get(index).start;
+        long end = chapters.isEmpty() ? start + CHUNK : indexedEnd(index);
+        return start >= 0 && start < other.indexedEnd(target) && b.start < end;
+    }
+
+    private long indexedEnd(int index) {
+        ChapterEntry entry = chapters.get(index);
+        if (entry.end > entry.start) return entry.end;
+        return index + 1 < chapters.size() ? chapters.get(index + 1).start : size;
+    }
+
     String title(int index) {
         return chapters.isEmpty() ? part(size, index).title : chapters.get(index).title;
     }

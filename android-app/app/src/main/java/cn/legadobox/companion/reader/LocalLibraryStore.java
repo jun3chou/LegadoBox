@@ -302,15 +302,76 @@ public final class LocalLibraryStore {
         }
     }
 
+    volatile long txtRevision;
+
     public synchronized CachedBookMeta getBookMeta(String deviceId, String bookId) {
-        File metaFile = new File(bookDir(deviceId, bookId), "meta.json");
+        return readMeta(new File(bookDir(deviceId, bookId), "meta.json"));
+    }
+
+    private CachedBookMeta readMeta(File metaFile) {
         JSONObject obj = readJsonObject(metaFile);
+        if (obj != null && obj.has("txtUpgrade")) {
+            try {
+                obj = finishTxtIndex(metaFile, obj.getJSONObject("txtUpgrade"));
+            } catch (Exception e) {
+                throw new IllegalStateException("TXT 目录更新未完成，已保留记录", e);
+            }
+        }
         return CachedBookMeta.fromJson(obj);
+    }
+
+    private static JSONArray savedMarks(List<ReaderAnnotation> list) throws Exception {
+        JSONArray out = new JSONArray();
+        for (ReaderAnnotation mark : list) out.put(mark.toJson().put("pending", mark.pending));
+        return out;
+    }
+
+    // A single atomic journal switches the body, notes and index together. Replay
+    // it before returning metadata if the process stopped between file renames.
+    synchronized void installTxtIndex(String device, CachedBookMeta old, List<ReaderAnnotation> original,
+                                     CachedBookMeta next, List<ReaderAnnotation> marks, File staged) throws Exception {
+        File dir = bookDir(device, old.bookId);
+        File meta = new File(dir, "meta.json");
+        CachedBookMeta current = getBookMeta(device, old.bookId);
+        JSONArray before = savedMarks(original);
+        if (current == null || !old.toJson().toString().equals(current.toJson().toString())
+                || !before.toString().equals(savedMarks(getAnnotations(device, old.bookId)).toString()))
+            throw new IOException("阅读记录已变化，请重新同步");
+        JSONObject backup = new JSONObject().put("meta", old.toJson()).put("marks", before);
+        writeAtomic(new File(dir, "txt-before-index.json"), backup.toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject change = new JSONObject().put("meta", next.toJson()).put("marks", savedMarks(marks))
+                .put("replaceBody", staged != null);
+        if (staged != null && !staged.renameTo(new File(dir, ".indexed-body")))
+            throw new IOException("无法暂存 TXT 正文");
+        writeAtomic(meta, new JSONObject().put("txtUpgrade", change).toString().getBytes(StandardCharsets.UTF_8));
+        finishTxtIndex(meta, change);
+        invalidateLibrary();
+    }
+
+    private JSONObject finishTxtIndex(File meta, JSONObject change) throws Exception {
+        File dir = meta.getParentFile();
+        File staged = new File(dir, ".indexed-body");
+        if (change.getBoolean("replaceBody") && staged.exists()
+                && !staged.renameTo(new File(dir, "original.txt"))) throw new IOException("无法更新 TXT 正文");
+        writeAtomic(new File(dir, "annotations.json"), change.getJSONArray("marks").toString().getBytes(StandardCharsets.UTF_8));
+        JSONObject result = change.getJSONObject("meta");
+        writeAtomic(meta, result.toString().getBytes(StandardCharsets.UTF_8));
+        txtRevision++;
+        return result;
     }
 
     public synchronized void saveBookMeta(String deviceId, CachedBookMeta meta) {
         invalidateLibrary();
         if (meta == null) return;
+        // An evicted TXT still owns its old records. A DAV re-download cannot
+        // silently attach those records to different byte ranges.
+        if ("txt".equalsIgnoreCase(meta.format) && !getBookFile(deviceId, meta.bookId, meta.format).isFile()) {
+            CachedBookMeta previous = getBookMeta(deviceId, meta.bookId);
+            if (TxtIndexRecovery.missing(previous) && !meta.chapters.isEmpty()
+                    && (previous.progressDirty || previous.annotationsDirty || previous.localProgress.offset > 0
+                        || previous.localProgress.chapterIndex > 0 || !getAnnotations(deviceId, meta.bookId).isEmpty()))
+                throw new IllegalStateException(TxtIndexRecovery.DIFFERENT);
+        }
         try {
             File metaFile = new File(bookDir(deviceId, meta.bookId), "meta.json");
             writeAtomic(metaFile, meta.toJson().toString().getBytes(StandardCharsets.UTF_8));
@@ -326,7 +387,7 @@ public final class LocalLibraryStore {
         if (dirs == null) return out;
         for (File d : dirs) {
             if (!d.isDirectory()) continue;
-            CachedBookMeta meta = CachedBookMeta.fromJson(readJsonObject(new File(d, "meta.json")));
+            CachedBookMeta meta = readMeta(new File(d, "meta.json"));
             if (meta != null && !meta.bookId.isEmpty() && getBookFile(deviceId, meta.bookId, meta.format).length() > 0) {
                 out.add(meta);
             }
@@ -375,7 +436,8 @@ public final class LocalLibraryStore {
     public synchronized void saveLocalProgress(String deviceId, String bookId, ReadingProgress progress) {
         CachedBookMeta meta = getBookMeta(deviceId, bookId);
         if (meta == null || progress == null) return;
-        boolean dirty = !progress.samePosition(meta.baseProgress);
+        boolean dirty = !progress.samePosition(meta.baseProgress)
+                || (TxtIndexRecovery.missing(meta) && !progress.context.equals(meta.baseProgress.context));
         long openedAt = Math.max(meta.lastOpenedAt, progress.updatedAt);
         CachedBookMeta updated = new CachedBookMeta(
                 meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
@@ -439,7 +501,9 @@ public final class LocalLibraryStore {
             JSONObject change = changes.getJSONObject(n);
             int chapter = change.getInt("chapter");
             long start = change.getLong("start");
-            if (chapter < 0 || chapter >= meta.chapters.size() || start < 0)
+            int count = TxtIndexRecovery.missing(meta)
+                    ? TxtReader.partCount(meta.fileSize) : meta.chapters.size();
+            if (chapter < 0 || chapter >= count || start < 0)
                 throw new IOException("书签位置无效");
             String key = String.valueOf(chapter);
             boolean remove = change.has("remove");

@@ -117,6 +117,8 @@ public final class ReaderActivity extends Activity {
     private String deviceName;
 
     private volatile CachedBookMeta bookMeta;
+    private volatile JSONObject txtSyncResult;
+    private volatile long txtRevision;
     private File bookFile;
     private volatile ReaderSettings currentSettings;
     private boolean hudVisible = false;
@@ -813,6 +815,11 @@ public final class ReaderActivity extends Activity {
                 co.put("remoteProgress", c.remoteProgress.toJson());
                 out.put("conflict", co);
             }
+            if (indexChanged()) {
+                // Never hand a conflict or new coordinates to a page with the old TOC.
+                txtSyncResult = out;
+                return new JSONObject().put("reloadTxt", true);
+            }
             if (r.ok) {
                 CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
                 if (fresh != null) {
@@ -878,13 +885,33 @@ public final class ReaderActivity extends Activity {
         return new long[]{ localSum, 0L, localSum };
     }
 
+    private boolean indexChanged() {
+        if (!"txt".equalsIgnoreCase(bookMeta.format) || txtRevision == libraryStore.txtRevision) return false;
+        synchronized (libraryStore) {
+            CachedBookMeta current = libraryStore.getBookMeta(deviceId, bookId);
+            if (current == null || !TxtIndexRecovery.same(bookMeta.chapters, current.chapters)) return true;
+            txtRevision = libraryStore.txtRevision;
+            return false;
+        }
+    }
+
     private final class ReaderBridge {
+        // The old WebView can flush a pending timer after the index was installed.
+        private void checkIndex() throws IOException {
+            if (indexChanged()) throw new IOException("TXT 目录已更新，请重新打开本书");
+        }
+
         @JavascriptInterface
         public String getInitData() {
             try {
-                CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
-                if (fresh != null) bookMeta = fresh;
+                synchronized (libraryStore) {
+                    CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
+                    if (fresh != null) bookMeta = fresh;
+                    txtRevision = libraryStore.txtRevision;
+                }
                 JSONObject res = new JSONObject();
+                res.put("txtSyncResult", txtSyncResult);
+                txtSyncResult = null;
                 res.put("ok", true);
                 res.put("bookId", bookMeta.bookId);
                 res.put("name", bookMeta.name);
@@ -996,9 +1023,12 @@ public final class ReaderActivity extends Activity {
             try {
                 long now = System.currentTimeMillis() / 1000L;
                 ReadingProgress p = new ReadingProgress(chapter, chapterIndex, offset, context, finished, now, localOnly);
-                libraryStore.saveLocalProgress(deviceId, bookId, p);
+                synchronized (libraryStore) {
+                    checkIndex();
+                    libraryStore.saveLocalProgress(deviceId, bookId, p);
+                }
                 return true;
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | IOException e) {
                 return false;
             }
         }
@@ -1011,7 +1041,10 @@ public final class ReaderActivity extends Activity {
         @JavascriptInterface
         public String updateBookmarks(String changes) {
             try {
-                return toActiveAnnJsonArray(libraryStore.updateBookmarks(deviceId, bookId, new JSONArray(changes)));
+                synchronized (libraryStore) {
+                    checkIndex();
+                    return toActiveAnnJsonArray(libraryStore.updateBookmarks(deviceId, bookId, new JSONArray(changes)));
+                }
             } catch (Exception ignored) {
                 return "null";
             }
@@ -1023,8 +1056,10 @@ public final class ReaderActivity extends Activity {
                 long now = System.currentTimeMillis() / 1000L;
                 String cleanId = (id != null && !id.trim().isEmpty()) ? id.trim() : ("m_" + System.currentTimeMillis());
                 ReaderAnnotation ann = new ReaderAnnotation(cleanId, kind, chapter, quote, note, start, end, now, false);
-                List<ReaderAnnotation> all = libraryStore.upsertAnnotation(deviceId, bookId, ann);
-                return toActiveAnnJsonArray(all);
+                synchronized (libraryStore) {
+                    checkIndex();
+                    return toActiveAnnJsonArray(libraryStore.upsertAnnotation(deviceId, bookId, ann));
+                }
             } catch (Throwable ignored) {
                 return "null";
             }
@@ -1033,8 +1068,10 @@ public final class ReaderActivity extends Activity {
         @JavascriptInterface
         public String deleteAnnotation(String id) {
             try {
-                List<ReaderAnnotation> all = libraryStore.deleteAnnotation(deviceId, bookId, id);
-                return toActiveAnnJsonArray(all);
+                synchronized (libraryStore) {
+                    checkIndex();
+                    return toActiveAnnJsonArray(libraryStore.deleteAnnotation(deviceId, bookId, id));
+                }
             } catch (Throwable ignored) {
                 return "null";
             }

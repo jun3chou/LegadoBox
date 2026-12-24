@@ -5037,6 +5037,12 @@
   window.onBoxReaderSyncStart = () => setSyncStatus('syncing');
   window.onBoxReaderSyncResult = (res) => {
     if (!res) return;
+    if (res.reloadTxt) {
+      clearTimeout(saveTimer);
+      state.progressTouched = false;
+      location.reload();
+      return;
+    }
     if (typeof res.online === 'boolean') {
       state.online = res.online;
     }
@@ -5335,7 +5341,9 @@
           jumpToProgress(initialRestoreAnchor, keepFlash ? { flashAnchor: true } : undefined);
         });
       }
-      if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
+      if (init.txtSyncResult) {
+        window.onBoxReaderSyncResult(init.txtSyncResult);
+      } else if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
         setSyncStatus('syncing');
         bridge.syncOnOpen();
       }

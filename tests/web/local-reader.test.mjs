@@ -67,6 +67,17 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
         return data;
       },
     };
+    if (txtParts.recover) {
+      BoxReader.syncOnOpen = () => sessionStorage.setItem('syncCount', String(1 + Number(sessionStorage.getItem('syncCount'))));
+      if (sessionStorage.getItem('indexed')) {
+        const init = JSON.parse(BoxReader.getInitData());
+        chapters[1].title = '第二章 夏日';
+        BoxReader.getInitData = () => JSON.stringify({
+          ...init, txtParts: false, chapters, progress: {chapterIndex: 1, offset: 0},
+          txtSyncResult: {ok: true, silent: true},
+        });
+      }
+    }
     if (epub) {
       const init = JSON.parse(BoxReader.getInitData());
       BoxReader.getInitData = () => JSON.stringify({
@@ -212,6 +223,17 @@ test('TXT 标题导航跨分段、同段多章与续读仍使用原进度坐标'
     await click('#nextChapBtn');
     assert.equal(await p.textContent('#runningChap'), '第三章 深秋');
   }
+});
+
+test('TXT 恢复 Kindle 目录时重载一次，旧分段不回写也不重复同步', async t => {
+  const p = await reader(t, 'scroll', 393, 851, null, false, {recover: true});
+  await p.evaluate(() => {
+    sessionStorage.setItem('indexed', '1');
+    onBoxReaderSyncResult({reloadTxt: true});
+  });
+  await p.waitForFunction(() => document.querySelector('#runningChap')?.textContent === '第二章 夏日');
+  assert.equal(await p.evaluate(() => sessionStorage.getItem('syncCount')), '1');
+  assert.deepEqual(await p.evaluate(() => { onBoxReaderFlush(); return writes; }), []);
 });
 
 test('无目录 TXT 按分段续读和翻页，越界的同步位置不会落到末段或被误恢复', async t => {
