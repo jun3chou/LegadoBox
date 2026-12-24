@@ -256,6 +256,23 @@ final class ReaderMerge {
         return result;
     }
 
+    // A phone-rendered paragraph can start at a different byte offset than
+    // the native document. Compare on the existing wire range only after the
+    // same logical highlight resolves uniquely to the phone's exact span.
+    private ReaderAnnotation onCloudRange(ReaderAnnotation phone, ReaderAnnotation cloud) throws Exception {
+        if (phone == null || phone.deleted || phone.start == phone.end || cloud.start == cloud.end
+                || (phone.start == cloud.start && phone.end == cloud.end)
+                || !phone.quote.equals(cloud.quote) || phone.quote.isEmpty()
+                || !chapter(url, phone.chapter).equals(chapter(url, cloud.chapter))) return phone;
+        ReaderAnnotation located = anchors.mark(cloud);
+        if (located.start != phone.start || located.end != phone.end) return phone;
+        // Only coordinates are equivalent. Keep the local edit and its dirty
+        // flag so independent changes to note text still require a choice.
+        return ReaderAnnotation.fromJson(cloud.toJson().put("id", phone.id)
+                .put("kind", phone.kind).put("updatedAt", phone.updatedAt)
+                .put("note", phone.note).put("pending", phone.pending));
+    }
+
     void notes(JSONObject doc) throws Exception {
         List<ReaderAnnotation> aligned = new ArrayList<>();
         for (ReaderAnnotation a : local) {
@@ -295,6 +312,7 @@ final class ReaderMerge {
         for (String key : union) {
             ReaderAnnotation p = phone.get(key), k = kindle.get(key);
             Map<String, ReaderAnnotation> candidates = remote.getOrDefault(key, Collections.emptyMap());
+            if (candidates.size() == 1) p = onCloudRange(p, candidates.values().iterator().next());
             Versions v = new Versions("mark:" + key);
             ReaderAnnotation sample = p != null ? p : k != null ? k : candidates.values().iterator().next();
             v.bookmark = "bookmark".equals(sample.kind);
@@ -366,8 +384,15 @@ final class ReaderMerge {
                         JSONObject original = marks.getJSONObject(current);
                         if (!delete) {
                             wire = new JSONObject(original.toString()).put("note", winner.note);
-                            if (!version(ReaderAnnotation.fromJson(wire)).equals(selected))
-                                throw new IOException("标注锚点发生变化，已保留两个版本");
+                            if (!version(ReaderAnnotation.fromJson(wire)).equals(selected)) {
+                                if (!chapter(url,c.chapter).equals(chapter(url,winner.chapter)))
+                                    throw new IOException("标注所在章节不同，已保留两个版本");
+                                if (!c.quote.equals(winner.quote))
+                                    throw new IOException("标注原文不同，已保留两个版本");
+                                if (c.start == c.end || winner.start == winner.end)
+                                    throw new IOException("书签位置不同，已保留两个版本");
+                                throw new IOException("划线位置无法唯一确认，已保留两个版本");
+                            }
                         }
                         marks.put(current, JSONObject.NULL);
                     }

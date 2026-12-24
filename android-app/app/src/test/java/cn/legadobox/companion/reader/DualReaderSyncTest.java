@@ -693,6 +693,69 @@ public class DualReaderSyncTest {
     }
 
     @Test
+    public void davMarkReanchoredOnPhoneRetainsNativeCoordinates() throws Exception {
+        note("原笔记");
+        assertTrue(sync("d", null).ok);
+        String key = keys(marks()).get(0);
+        String original = canonical(marks());
+        int written = puts;
+        // The rendered phone text locates this quote at 12, not the
+        // original wire offset 10. An unchanged note is not an edit.
+        chapter("前文内容测试内容后续唯一文本");
+        SyncResult second = sync("d", null);
+        assertTrue(second.message, second.ok && second.davComplete);
+        assertEquals(original, canonical(marks()));
+        assertEquals(written, puts);
+        assertEquals(1, store.getAnnotations("d", book).size());
+
+        note("补充说明");
+        assertTrue(sync("d", null).ok);
+        assertTrue(marks().isNull(key));
+        List<String> live = keys(marks());
+        live.remove(key);
+        assertEquals(1, live.size());
+        String next = live.get(0);
+        assertEquals(10, marks().getJSONObject(next).getInt("start"));
+        assertEquals("补充说明", marks().getJSONObject(next).getString("note"));
+        assertTrue(sync("d", null).ok);
+        assertEquals(written + 1, puts);
+    }
+
+    @Test
+    public void alignedRangesDoNotSuppressCompetingNoteEdits() throws Exception {
+        note("初始");
+        assertTrue(sync("d", null).ok);
+        String key = keys(marks()).get(0);
+        JSONObject edited = new JSONObject(marks().getJSONObject(key).toString()).put("note", "云端修改");
+        marks().put(key, JSONObject.NULL).put(id(canonical(edited)), edited);
+        String before = canonical(marks());
+        chapter("前文内容测试内容后续唯一文本");
+        note("手机修改");
+        SyncResult result = sync("d", null);
+        assertNotNull(result.dualConflict);
+        assertEquals(before, canonical(marks()));
+        assertEquals("手机修改", store.getAnnotations("d", book).get(0).note);
+        String chooseCloud = result.dualConflict.getJSONArray("options").getJSONObject(1).getString("action");
+        assertTrue(sync("d", chooseCloud).ok);
+        assertEquals("云端修改", store.getAnnotations("d", book).get(0).note);
+        assertEquals(before, canonical(marks()));
+    }
+
+    @Test
+    public void repeatedQuoteCannotAuthorizeChangingTheCloudRange() throws Exception {
+        note("保留");
+        assertTrue(sync("d", null).ok);
+        String before = canonical(marks());
+        chapter("测试内容测试内容");
+        store.upsertAnnotation("d", book, new ReaderAnnotation("m_1","note","0","测试内容","新版本",12,24,1,false));
+        SyncResult failed = sync("d", null);
+        assertFalse(failed.ok);
+        assertEquals(before, canonical(marks()));
+        assertEquals("新版本",store.getAnnotations("d",book).get(0).note);
+        assertTrue(store.getBookMeta("d",book).annotationsDirty);
+    }
+
+    @Test
     public void uniqueTextDeduplicatesBothCoordinatesAndReplays() throws Exception {
         chapter("前文内容测试内容");
         JSONObject all = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
