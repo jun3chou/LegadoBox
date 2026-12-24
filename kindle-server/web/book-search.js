@@ -1275,9 +1275,10 @@ async function openBookSearchDetail(idx) {
   const hasCached = !!BS.detailCache[k];
   BS.modalDetailLoading = !hasCached;
   renderBookDetailModal();
+  openModal('bookSearchDetailModal');
+  // Reset after display:none is lifted so the new book starts at its title.
   document.querySelector('#bookSearchDetailModal .bs-detail-scroll').scrollTop = 0;
   document.getElementById('bsDetailIntro').scrollTop = 0;
-  openModal('bookSearchDetailModal');
 
   if (hasCached) return;
 

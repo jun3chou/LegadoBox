@@ -189,7 +189,7 @@ test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情�
     document.getElementById('bsDetailLast').textContent = '新章节'.repeat(120);
   });
   for (const [id, body, action] of [['reportModal', '.report-preview-wrap', '#reportSaveBtn'],
-    ['bookSearchDetailModal', '.settings-modal-body', '#bsDetailAddBtn']]) {
+    ['bookSearchDetailModal', '.bs-detail-scroll', '#bsDetailAddBtn']]) {
     await page.evaluate(id => openModal(id), id);
     const button = page.locator(action);
     const before = await button.boundingBox();
@@ -198,6 +198,18 @@ test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情�
     assert.deepEqual(await button.boundingBox(), before);
     await page.evaluate(id => closeModal(id), id);
   }
+  await page.evaluate(() => {
+    BS.results = ['甲', '乙'].map(name => ({ name, source: '书源', bookUrl: name, lastChapter: '新章节'.repeat(120) }));
+    for (const item of BS.results) BS.detailCache[bsBookKey(item)] = item;
+    return openBookSearchDetail(0);
+  });
+  const detail = page.locator('#bookSearchDetailModal .bs-detail-scroll');
+  assert.ok(await detail.evaluate(el => { el.scrollTop = 120; return el.scrollTop > 0; }));
+  await page.locator('#bookSearchDetailModal [title="关闭"]').tap();
+  await detail.waitFor({state: 'hidden'});
+  await page.evaluate(() => openBookSearchDetail(1));
+  assert.equal(await page.locator('#bsDetailName').textContent(), '乙');
+  assert.equal(await detail.evaluate(el => el.scrollTop), 0);
 });
 
 test('设置底板适配软键盘可视区域，收起后恢复；内容变化动画和关闭清理', async t => {

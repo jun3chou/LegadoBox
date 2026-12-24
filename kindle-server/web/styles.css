@@ -6672,7 +6672,7 @@ html body .modal-backdrop.settings-sheet.is-visible {
 .settings-sheet .report-modal-card::before, .settings-sheet .kmoe-cover-stage::before { margin-bottom: 0; }
 .settings-sheet .kmoe-cover-stage .kmoe-cover-full { max-width: 100%; flex-shrink: 1; min-height: 0; }
 .settings-sheet .kmoe-vol-body > * { flex-shrink: 0; }
-.settings-sheet .modal-card .report-preview-wrap,
+.settings-sheet .modal-card .report-preview-wrap, .settings-sheet .modal-card .bs-detail-scroll,
 .settings-sheet .modal-card .settings-modal-body, .settings-sheet .ri-view,
 .settings-sheet .bu-scroll-body, .settings-sheet .release-pane, .settings-sheet #releaseBody,
 .settings-sheet #dictVocabList, .settings-sheet #cloudList, .settings-sheet #confirmDesc,

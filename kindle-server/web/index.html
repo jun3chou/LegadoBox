@@ -2025,30 +2025,28 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
-    <div class="settings-modal-body">
-      <div class="bs-detail-top">
-        <div class="bs-detail-cover" id="bsDetailCover"></div>
-        <div class="bs-detail-info">
-          <div class="bs-detail-name" id="bsDetailName">-</div>
-          <div class="bs-detail-author" id="bsDetailAuthor">-</div>
-          <div class="bs-detail-badges" id="bsDetailBadges"></div>
-          <div class="bs-detail-last" id="bsDetailLast"></div>
-        </div>
+    <div class="bs-detail-top">
+      <div class="bs-detail-cover" id="bsDetailCover"></div>
+      <div class="bs-detail-info">
+        <div class="bs-detail-name" id="bsDetailName">-</div>
+        <div class="bs-detail-author" id="bsDetailAuthor">-</div>
+        <div class="bs-detail-badges" id="bsDetailBadges"></div>
+        <div class="bs-detail-last" id="bsDetailLast"></div>
       </div>
-      <div class="bs-detail-intro-wrap">
-        <div class="bs-detail-sec-head">
-          <span>内容简介</span>
-          <span class="bs-detail-loading" id="bsDetailLoading" style="display:none">正在获取详情与封面…</span>
-        </div>
-        <div class="bs-detail-intro" id="bsDetailIntro">暂无简介</div>
+    </div>
+    <div class="bs-detail-intro-wrap">
+      <div class="bs-detail-sec-head">
+        <span>内容简介</span>
+        <span class="bs-detail-loading" id="bsDetailLoading" style="display:none">正在获取详情与封面…</span>
       </div>
-      <div class="bs-detail-toc-wrap">
-        <div class="bs-detail-sec-head">
-          <span>目录预览 <span id="bsDetailTocCount" style="font-weight:500;color:var(--muted)"></span></span>
-          <button type="button" class="btn btn-soft btn-xs" id="bsDetailTocBtn" onclick="loadBookDetailToc()">获取目录</button>
-        </div>
-        <div class="bs-toc-list" id="bsDetailTocList" style="display:none"></div>
+      <div class="bs-detail-intro" id="bsDetailIntro">暂无简介</div>
+    </div>
+    <div class="bs-detail-toc-wrap">
+      <div class="bs-detail-sec-head">
+        <span>目录预览 <span id="bsDetailTocCount" style="font-weight:500;color:var(--muted)"></span></span>
+        <button type="button" class="btn btn-soft btn-xs" id="bsDetailTocBtn" onclick="loadBookDetailToc()">获取目录</button>
       </div>
+      <div class="bs-toc-list" id="bsDetailTocList" style="display:none"></div>
     </div>
     <div class="modal-actions" style="margin-top:14px">
       <button class="btn btn-soft" type="button" onclick="closeModal('bookSearchDetailModal')">关闭</button>
