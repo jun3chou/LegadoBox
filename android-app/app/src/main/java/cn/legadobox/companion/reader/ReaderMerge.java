@@ -256,6 +256,32 @@ final class ReaderMerge {
         return result;
     }
 
+    // A phone-rendered paragraph can start at a different byte offset than
+    // the native document. A cached native anchor can also differ from BOTH
+    // rendered offsets. Compare both against the same chapter, not just one.
+    private ReaderAnnotation onCloudRange(ReaderAnnotation phone, ReaderAnnotation cloud, boolean knownRecord)
+            throws Exception {
+        if (phone == null || phone.deleted || phone.start == phone.end || cloud.start == cloud.end
+                || (phone.start == cloud.start && phone.end == cloud.end)
+                || !phone.quote.equals(cloud.quote) || phone.quote.isEmpty()
+                || !chapter(url, phone.chapter).equals(chapter(url, cloud.chapter))) return phone;
+        ReaderAnnotation located = anchors.mark(cloud);
+        ReaderAnnotation localRange = anchors.mark(phone);
+        if (located.start != localRange.start || located.end != localRange.end) {
+            // The native reader also records uniqueness in its own document.
+            // When our renderer cannot locate it, only reuse the *unchanged*
+            // receipt of an unedited copy. Never authorize a new write this way.
+            if (!knownRecord || phone.pending || !phone.note.equals(cloud.note) || !cloud.uniqueQuote
+                    || cloud.document.isEmpty() || cloud.document.equals("0000000000000000")
+                    || anchors.repeated(cloud)) return phone;
+        }
+        // Only coordinates are equivalent. Keep the local edit and its dirty
+        // flag so independent changes to note text still require a choice.
+        return ReaderAnnotation.fromJson(cloud.toJson().put("id", phone.id)
+                .put("kind", phone.kind).put("updatedAt", phone.updatedAt)
+                .put("note", phone.note).put("pending", phone.pending));
+    }
+
     void notes(JSONObject doc) throws Exception {
         List<ReaderAnnotation> aligned = new ArrayList<>();
         for (ReaderAnnotation a : local) {
@@ -296,6 +322,10 @@ final class ReaderMerge {
             ReaderAnnotation p = phone.get(key), k = kindle.get(key);
             Map<String, ReaderAnnotation> candidates = remote.getOrDefault(key, Collections.emptyMap());
             Versions v = new Versions("mark:" + key);
+            if (candidates.size() == 1) {
+                Map.Entry<String, ReaderAnnotation> only = candidates.entrySet().iterator().next();
+                p = onCloudRange(p, only.getValue(), only.getKey().equals(v.base.optString("record")));
+            }
             ReaderAnnotation sample = p != null ? p : k != null ? k : candidates.values().iterator().next();
             v.bookmark = "bookmark".equals(sample.kind);
             String prev = v.base.optString("record");
@@ -366,8 +396,25 @@ final class ReaderMerge {
                         JSONObject original = marks.getJSONObject(current);
                         if (!delete) {
                             wire = new JSONObject(original.toString()).put("note", winner.note);
-                            if (!version(ReaderAnnotation.fromJson(wire)).equals(selected))
-                                throw new IOException("标注锚点发生变化，已保留两个版本");
+                            if (!version(ReaderAnnotation.fromJson(wire)).equals(selected)) {
+                                if (!chapter(url,c.chapter).equals(chapter(url,winner.chapter)))
+                                    throw new IOException("标注所在章节不同，已保留两个版本");
+                                if (!c.quote.equals(winner.quote))
+                                    throw new IOException("标注原文不同，已保留两个版本");
+                                if (c.start == c.end || winner.start == winner.end)
+                                    throw new IOException("书签位置不同，已保留两个版本");
+                                // No identifiers, excerpts, coordinates or user content in diagnostics.
+                                java.util.logging.Logger.getLogger("LBReader").warning("mark range mismatch: "
+                                        + "edited=" + winner.pending + " source=" + (winner == k ? "lan" : "phone")
+                                        + " known=" + current.equals(prev) + " unique=" + c.uniqueQuote
+                                        + " sameDocument=" + c.document.equals(winner.document)
+                                        + " sameContext=" + (c.before.equals(winner.before) && c.after.equals(winner.after))
+                                        + " sameNonce=" + (!c.nonce.isEmpty() && c.nonce.equals(winner.nonce))
+                                        + " candidates=" + candidates.size());
+                                if (anchors.repeated(c))
+                                    throw new IOException("划线原文在本章重复，已保留两个版本");
+                                throw new IOException("本章未定位到划线原文，已保留两个版本");
+                            }
                         }
                         marks.put(current, JSONObject.NULL);
                     }

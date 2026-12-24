@@ -96,6 +96,18 @@ final class ReaderAnchors {
         return text.substring(0, at).getBytes(StandardCharsets.UTF_8).length;
     }
 
+    boolean repeated(ReaderAnnotation mark) {
+        if (mark.quote.isEmpty()) return false;
+        int index;
+        try {
+            index = Integer.parseInt(mark.chapter.substring(mark.chapter.lastIndexOf('/') + 1));
+        } catch (NumberFormatException invalid) {
+            return true; // Unknown chapters are never safe to reconcile.
+        }
+        locate(index, mark.quote);
+        return loaded == index && text != null && text.indexOf(mark.quote) != text.lastIndexOf(mark.quote);
+    }
+
     private boolean nativeTxt() {
         return "txt".equals(meta.format) && "body.txt".equals(meta.fileName);
     }

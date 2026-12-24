@@ -109,17 +109,105 @@ final class PocketLibrary {
                 .put("user", cfg.optString("user")).put("dual",cfg.optBoolean("dual"));
     }
 
-    JSONObject fromKindle(String device) throws Exception {
-        JSONObject cfg = request(device, "/api/webdav-config", null).getJSONObject("config");
-        if (!cfg.optBoolean("configured") || cfg.optBoolean("matchesBox")) throw new IOException("该 Kindle 未配置外部同步书库");
-        JSONObject ap = cfg.optJSONObject("androidProgress");
-        String dir = ap == null ? "legado" : ap.optString("directory", "legado");
-        String url = cfg.optString("url");
-        java.net.URI address = new java.net.URI(url);
-        if (address.getRawUserInfo()!=null || address.getRawQuery()!=null || address.getFragment()!=null)
-            throw new IOException("地址含凭据或参数，请手动配置");
-        return new JSONObject().put("url", url).put("user", cfg.optString("username"))
-                .put("dir", dir.replaceAll("/+$", "") + "/books");
+    static final String PHONE = "@phone";
+    private final Map<String,String> cloudFiles = new LinkedHashMap<>();
+    private String cloudProfile = "";
+    private ShelfDav directory;
+
+    JSONArray cloudList(String device) throws Exception {
+        String id = profile(device);
+        ShelfDav client = dav = new ShelfDav(config(id));
+        check();
+        JSONObject files = client.list();
+        check();
+        listings.put(id,files);
+        remap(id,files);
+        directory = client;
+        cloudProfile = id;
+        cloudFiles.clear();
+        JSONArray items = new JSONArray();
+        for (Iterator<String> it = files.keys(); it.hasNext();) {
+            String file = it.next(), token = UUID.randomUUID().toString();
+            cloudFiles.put(token,file);
+            items.put(new JSONObject().put("id",token).put("file",file).put("size",files.optLong(file))
+                    .put("deletable",client.revisions.containsKey(file)));
+        }
+        return items;
+    }
+
+    // Reuse verified chapter maps even with the Kindle offline.
+    private void remap(String id, JSONObject files) throws Exception {
+        ShelfDav.Directory index = new ShelfDav.Directory(files);
+        for (BoundDevice bound : devices.list()) {
+            String device = bound.deviceId;
+            if (!id.equals(profile(device))) continue;
+            JSONObject shelf = LocalLibraryStore.readJsonObject(store.shelfFile(device));
+            JSONArray books = shelf==null ? null : shelf.optJSONArray("items");
+            if (books==null) continue;
+            boolean changed = false;
+            for (int i=0; i<books.length(); i++) {
+                JSONObject book = books.getJSONObject(i);
+                if (!eligible(book)) continue;
+                String file = index.candidate(book);
+                if (!file.isEmpty()) {
+                    Entry candidate = new Entry(device,book);
+                    if (!matches(candidate,LocalLibraryStore.readJsonObject(outline(candidate)))) file = "";
+                }
+                if (file.equals(book.optString("davFile")) && (file.isEmpty() || id.equals(book.optString("davProfile")))) continue;
+                changed = true;
+                book.remove("davProfile");
+                book.remove("davFile");
+                if (!file.isEmpty()) book.put("davProfile",id).put("davFile",file);
+            }
+            if (changed) saveShelf(device,shelf);
+        }
+    }
+
+    String cloudFile(JSONObject cmd, String token) throws Exception {
+        check();
+        String file = cloudFiles.get(token);
+        if (file==null || directory==null || !cloudProfile.equals(profile(cmd.getString("device")))
+                || !listings.containsKey(cloudProfile) || !listings.get(cloudProfile).has(file))
+            throw new IOException("云端书库已变化，请刷新后重试");
+        dav = directory;
+        return file;
+    }
+
+    void export(JSONObject cmd, OutputStream out) throws Exception {
+        String file = cloudFile(cmd,cmd.getString("token"));
+        directory.exportOriginal(file,listings.get(cloudProfile).optLong(file),out,progress);
+        check();
+    }
+
+    void deleteCloud(JSONObject cmd, JSONObject reply) throws Exception {
+        if (!cmd.optBoolean("confirmed")) throw new IOException("请确认删除云端原书");
+        JSONArray tokens = cmd.getJSONArray("tokens"), removed = new JSONArray();
+        reply.put("removed",removed);
+        try {
+            for (int i=0; i<tokens.length(); i++) {
+                String token = tokens.getString(i), file = cloudFile(cmd,token);
+                directory.deleteOriginal(file,directory.revisions.get(file));
+                listings.get(cloudProfile).remove(file);
+                cloudFiles.remove(token);
+                removed.put(token);
+            }
+        } finally {
+            if (removed.length()>0) remap(cloudProfile,listings.get(cloudProfile));
+        }
+    }
+
+    void retryRecords(JSONArray keys) throws Exception {
+        int failed = 0;
+        for (int i=0;i<keys.length();i++) {
+            check();
+            Entry e = entries.get(keys.getString(i));
+            if (e==null) { failed++; continue; }
+            BoundDevice bound = devices.findById(e.device);
+            if (bound==null) { failed++; continue; }
+            ReaderModels.SyncResult result = sync.syncReader(e.device,online.apply(e.device),bound.clientToken,e.id,null,true);
+            if (!result.ok || result.needsAttention()) failed++;
+        }
+        if (failed>0) throw new IOException(failed+" 本未同步，请打开对应书籍处理");
     }
 
     static String resolvePassword(JSONObject cmd, JSONObject profiles) throws IOException {
@@ -151,9 +239,18 @@ final class PocketLibrary {
                 : String.join("、", parts) + "待同步";
     }
 
+    void testDav(JSONObject cmd) throws Exception {
+        JSONObject cfg = publicConfig(cmd).put("password",resolvePassword(cmd,secrets().getJSONObject("profiles")));
+        dav = new ShelfDav(cfg);
+        check();
+        dav.list();
+        check();
+    }
+
     void configure(JSONObject cmd) throws Exception {
         String device = cmd.getString("device");
-        if (!cmd.optBoolean("remove") && devices.findById(device) == null) throw new IOException("请先绑定 Kindle");
+        boolean standalone = PHONE.equals(device);
+        if (!standalone && !cmd.optBoolean("remove") && devices.findById(device)==null) throw new IOException("设备已移除");
         JSONObject next = new JSONObject(secrets().toString());
         JSONObject profiles = next.getJSONObject("profiles"), links = next.getJSONObject("links");
         String id = cmd.optString("profile");
@@ -169,23 +266,15 @@ final class PocketLibrary {
             } else {
                 cfg = profiles.getJSONObject(id);
             }
-            if (cfg.optBoolean("dual")) {
-                JSONObject response=request(device,"/api/webdav-config",null);
-                JSONObject target=response.getJSONObject("config");
-                if (response.optInt("readerDual")!=1) throw new IOException("请先更新 Kindle Box");
-                if (!target.optBoolean("configured") || target.optBoolean("matchesBox")
-                        || !target.optString("url").replaceAll("/+$","").equals(cfg.optString("url").trim().replaceAll("/+$",""))
-                        || !target.optString("username").equals(cfg.optString("user").trim()))
-                    throw new IOException("请使用对应 Kindle 的外部 WebDAV 地址和账号");
-                JSONObject scope=target.getJSONObject("syncContent");
-                if (!scope.optBoolean("library") || !scope.optBoolean("annotations"))
-                    throw new IOException("请先开启 Kindle 的书架进度和标注同步");
+            if (standalone && cfg.optBoolean("dual")) {
+                cfg = new JSONObject(cfg.toString()).put("dual",false);
+                id = UUID.randomUUID().toString();
             }
             dav = new ShelfDav(cfg);
             check();
             files = dav.list();
             check();
-            if (devices.findById(device)==null) throw new IOException("设备已移除");
+            if (!standalone && devices.findById(device)==null) throw new IOException("设备已移除");
             profiles.put(id, cfg);
             links.put(device, id);
         }
@@ -199,7 +288,12 @@ final class PocketLibrary {
         vault.save(next);
         secrets = next;
         listings.keySet().retainAll(active);
-        if (files != null) listings.put(id, files);
+        cloudFiles.clear();
+        directory = null;
+        if (files != null) {
+            listings.put(id, files);
+            remap(id,files);
+        }
     }
 
     private boolean matches(Entry e, JSONObject data) {
@@ -221,7 +315,7 @@ final class PocketLibrary {
     }
 
     // Home entry and explicit refresh only. No LAN probe when offline.
-    void refreshCloud(String device, boolean manual) throws Exception {
+    void refreshCloud(String device, boolean manual, String skipBook) throws Exception {
         BoundDevice bound=devices.findById(device);
         if (bound==null || !store.dualEnabled(device)) return;
         backfillConfigured(device);
@@ -230,18 +324,20 @@ final class PocketLibrary {
         for (int i=0;i<cached.size();i++) {
             check();
             CachedBookMeta m=cached.get(i);
+            if (m.bookId.equals(skipBook)) continue;
             if (!manual && i>0 && !m.progressDirty && !m.annotationsDirty
                     && !store.hasDirtyReadingTime(device,m.bookId) && !DualReaderSync.needsCloud(store,device,m.bookId)) continue;
             ReaderModels.SyncResult result=sync.syncReader(device,null,bound.clientToken,m.bookId,null,true);
-            if (!result.ok && result.dualConflict==null) throw new IOException(result.message);
+            if ((!result.ok || result.partial) && result.dualConflict==null) throw new IOException(result.message);
         }
     }
 
-    void refresh(String device) throws Exception {
+    void refresh(String device, String skipBook) throws Exception {
         String id = profile(device);
         // Same reconciliation as entering the device. Let the reader handle conflicts.
         List<String> pendingBooks=store.listPendingSyncBookIds(device);
         for (String bookId : pendingBooks) {
+            if (bookId.equals(skipBook)) continue;
             check();
             DiscoveredDevice live = online.apply(device);
             BoundDevice bound = devices.findById(device);
@@ -278,7 +374,7 @@ final class PocketLibrary {
         if (id.isEmpty()) return;
         // A failed DAV request must never prevent saving the live LAN shelf.
         if (store.dualEnabled(device)) {
-            if (pendingBooks.isEmpty()) refreshCloud(device,false);
+            if (pendingBooks.isEmpty()) refreshCloud(device,false,skipBook);
             else sync.backfillHistory(device,config(id));
         }
         if (!listings.containsKey(id)) {
@@ -385,7 +481,7 @@ final class PocketLibrary {
                 }
                 JSONObject row = new JSONObject().put("key",e.key).put("device",device).put("name",b.optString("name"))
                         .put("author",b.optString("author")).put("size",b.optLong("fileSize")).put("groups",b.optJSONArray("groupIds"))
-                        .put("edition",b.optString("bookUrl")).put("cloud",!e.remote.isEmpty()).put("localOnly",b.optBoolean("localOnly"))
+                        .put("edition",b.optString("bookUrl")).put("cloud",!e.remote.isEmpty()).put("remote",e.remote).put("localOnly",b.optBoolean("localOnly"))
                         .put("ready",m!=null).put("hasCover",!e.coverFile.isEmpty()).put("coverFile",e.coverFile)
                         .put("last",openedMillis(b.optLong("lastOpened"))).put("pc",Math.max(0,ShelfProgress.percent(b)))
                         .put("chapter",b.optString("chapterTitle"));
@@ -394,7 +490,7 @@ final class PocketLibrary {
                 rows.put(row);
             }
         }
-        return new JSONObject().put("devices",devs).put("rows",rows).put("profiles",profiles).put("warning",warning);
+        return new JSONObject().put("phoneProfile",secrets==null ? "" : profile(PHONE)).put("devices",devs).put("rows",rows).put("profiles",profiles).put("warning",warning);
     }
 
     private void populateCached(JSONObject row, Entry e, CachedBookMeta m) throws Exception {
@@ -407,7 +503,7 @@ final class PocketLibrary {
         row.put("ready",true).put("pc",display.percent).put("chapter",display.title)
                 .put("cached",m.cachedAt).put("last",Math.max(openedMillis(m.lastOpenedAt),openedMillis(e.book.optLong("lastOpened"))))
                 .put("size",store.getBookFile(e.device,e.id,m.format).length())
-                .put("dirty",dirty);
+                .put("dirty",dirty).put("dirtyCloud",dirtyCloud);
         if (dirty) row.put("dirtyLabel",buildDirtyLabel(dirtyProg,dirtyAnn,dirtyTime,dirtyCloud));
     }
 
@@ -459,39 +555,55 @@ final class PocketLibrary {
         throw new IOException(result.error);
     }
 
-    void fetch(Entry e, boolean useCloud) throws Exception {
-        if (devices.findById(e.device)==null) throw new IOException("设备已移除");
+    String fetch(Entry e, JSONObject cmd, Consumer<String> changed) throws Exception {
+        BoundDevice bound = devices.findById(e.device);
+        if (bound==null) throw new IOException("设备已移除");
+        String mode = cmd.optString("source","auto");
         synchronized (ReaderSyncManager.lockForBook(e.device,e.id)) {
             check();
-            if (store.getBookFileIfPresent(e.device,e.id)!=null && store.getBookMeta(e.device,e.id)!=null) return;
-            DiscoveredDevice live = online.apply(e.device);
-            if (live!=null && !useCloud) {
-                BoundDevice bound = devices.findById(e.device);
-                ReaderSyncManager.CacheResult result = sync.cacheBookFromKindle(live,bound.clientToken,e.id);
-                if (result.ok) return;
-                checkCacheResult(result, !e.remote.isEmpty());
-            }
+            if (store.getBookFileIfPresent(e.device,e.id)!=null && store.getBookMeta(e.device,e.id)!=null) return "local";
+            boolean cloud = !e.remote.isEmpty() && profile(e.device).equals(e.book.optString("davProfile"));
+            if ("cloud".equals(mode) && (!cloud || !cmd.optString("file").equals(e.remote)
+                    || !cmd.optString("profile").equals(profile(e.device))))
+                throw new IOException("书库已变化，请重新选择原书");
+            if (cloud && !"kindle".equals(mode)) {
+                changed.accept("cloud");
+                try {
+                    fetchCloud(e);
+                    return "cloud";
+                } catch (Exception failure) {
+                    check();
+                    if ("cloud".equals(mode) || online.apply(e.device)==null) throw failure;
+                    changed.accept("fallback");
+                }
+            } else changed.accept("kindle");
             check();
-            if (e.remote.isEmpty() || !profile(e.device).equals(e.book.optString("davProfile"))) throw new IOException("请等待 Kindle 上线");
-            JSONObject info = LocalLibraryStore.readJsonObject(outline(e));
-            if (!matches(e,info)) throw new IOException("请重新连接 Kindle 更新书架");
-            dav = new ShelfDav(config(profile(e.device)));
-            File dir = store.bookDir(e.device,e.id);
-            if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建缓存目录");
-            File tmp = File.createTempFile("dav",".part",dir);
-            try {
-                dav.download(e.remote,info,tmp,progress);
-                check();
-                if (!info.optString("bodySha256").isEmpty()) {
-                    File body = File.createTempFile("body", ".part", dir);
-                    try {
-                        TxtReader.normalize(tmp,body,info.getString("bodySha256"));
-                        check();
-                        install(store,e,info,body);
-                    } finally { if (body.exists()) body.delete(); }
-                } else install(store,e,info,tmp);
-            } finally { if (tmp.exists()) tmp.delete(); }
+            DiscoveredDevice live = online.apply(e.device);
+            if (live==null || !e.device.equals(live.deviceId)) throw new IOException("请等待 Kindle 上线");
+            checkCacheResult(sync.cacheBookFromKindle(live,bound.clientToken,e.id),false);
+            return "kindle";
         }
+    }
+
+    private void fetchCloud(Entry e) throws Exception {
+        JSONObject info = LocalLibraryStore.readJsonObject(outline(e));
+        if (!matches(e,info)) throw new IOException("请重新连接 Kindle 更新书架");
+        dav = new ShelfDav(config(profile(e.device)));
+        File dir = store.bookDir(e.device,e.id);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("无法创建缓存目录");
+        File tmp = File.createTempFile("dav",".part",dir);
+        try {
+            dav.download(e.remote,info,tmp,progress);
+            check();
+            if (!info.optString("bodySha256").isEmpty()) {
+                File body = File.createTempFile("body", ".part", dir);
+                try {
+                    TxtReader.normalize(tmp,body,info.getString("bodySha256"));
+                    check();
+                    install(store,e,info,body);
+                } finally { if (body.exists()) body.delete(); }
+            } else install(store,e,info,tmp);
+        } finally { if (tmp.exists()) tmp.delete(); }
     }
 
     static void install(LocalLibraryStore store, Entry e, JSONObject info, File tmp) throws Exception {

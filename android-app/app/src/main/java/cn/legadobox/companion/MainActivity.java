@@ -600,7 +600,10 @@ public class MainActivity extends Activity {
                 String book = data == null ? null : data.getStringExtra(ReaderActivity.EXTRA_RESULT_BOOK_ID);
                 BoundDevice bound = store.findById(device);
                 if (book != null && bound != null && !data.getBooleanExtra(ReaderActivity.EXTRA_SKIP_EXIT_SYNC, false)) {
-                    syncReaderBookAfterExit(device,shelfOnline(device), bound.clientToken, book);
+                    DiscoveredDevice live = shelfOnline(device);
+                    // onActivityResult precedes onResume. The exit task owns this book and its toast.
+                    if (shelfHome != null) shelfHome.readerReturning(device, book, live != null);
+                    syncReaderBookAfterExit(device, live, bound.clientToken, book);
                 }
             }
         }
@@ -3484,8 +3487,10 @@ public class MainActivity extends Activity {
                 return;
             }
             ReaderModels.SyncResult res = getReaderSyncManager().syncReader(device,dev,token,bookId,null,true);
+            if (res.needsAttention()) android.util.Log.w("LBReader", "exit sync: " + res.message);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
+                if (shelfHome != null) shelfHome.readerSyncFinished(device, bookId);
                 if (res.ok) {
                     if (res.needsAttention()) { toastWarn(res.message); return; }
                     if (shelfHome != null && shelfHome.isReading()) shelfHome.discoveryComplete();

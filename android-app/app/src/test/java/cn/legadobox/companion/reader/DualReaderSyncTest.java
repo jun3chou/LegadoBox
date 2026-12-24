@@ -23,6 +23,8 @@ public class DualReaderSyncTest {
     private int puts;
     private boolean race, weak, lost, offline;
     private Runnable during;
+    private String rejectFile, rejectMethod;
+    private int rejectCode;
     public DualReaderSyncTest() throws JSONException {}
 
     private ReadingProgress at(int offset) {
@@ -58,7 +60,9 @@ public class DualReaderSyncTest {
                                 String file = path.substring(path.lastIndexOf('/') + 1);
                                 JSONObject doc = server.get(file);
                                 int code = doc == null ? 404 : 200;
-                                if ("PUT".equals(req.method())) {
+                                if (file.equals(rejectFile) && req.method().equals(rejectMethod)) {
+                                    code = rejectCode;
+                                } else if ("PUT".equals(req.method())) {
                                     puts++;
                                     if (doc == null)
                                         assertEquals("*", req.header("If-None-Match"));
@@ -121,6 +125,58 @@ public class DualReaderSyncTest {
     private void note(String text) {
         store.upsertAnnotation(
                 "d", book, new ReaderAnnotation("m_1", "note", "0", "测试内容", text, 10, 22, 1, false));
+    }
+
+    @Test
+    public void offlineKindleDavFailureReportsStageAndPreservesUnsyncedRecords() throws Exception {
+        store.saveLocalProgress("d", book, at(19));
+        note("待重试");
+        store.addReadingSeconds("d", book, 45);
+        rejectMethod = "GET";
+        rejectFile = LIBRARY;
+        rejectCode = 401;
+        SyncResult result = sync("d", null);
+        assertFalse(result.ok);
+        assertTrue(result.message, result.message.contains("进度") && result.message.contains("401"));
+        assertEquals(0, puts);
+        assertTrue(store.getBookMeta("d", book).progressDirty);
+        assertTrue(store.getBookMeta("d", book).annotationsDirty);
+        assertTrue(store.hasDirtyReadingTime("d", book));
+
+        rejectCode = 429;
+        rejectMethod = "PUT";
+        rejectFile = NOTES;
+        result = sync("d", null);
+        assertFalse(result.ok);
+        assertTrue(result.message, result.message.contains("标注") && result.message.contains("429"));
+        assertFalse(store.getBookMeta("d", book).progressDirty);
+        assertTrue(store.getBookMeta("d", book).annotationsDirty);
+        assertEquals("待重试", store.getAnnotations("d", book).get(0).note);
+        assertEquals(45, phone().getLong("total"));
+
+        store.addReadingSeconds("d", book, 5);
+        rejectCode = 507;
+        rejectFile = TIME;
+        result = sync("d", null);
+        assertFalse(result.ok);
+        assertTrue(result.message, result.message.contains("时长") && result.message.contains("507"));
+        assertTrue(DualReaderSync.needsCloud(store, "d", book));
+        assertTrue(store.hasDirtyReadingTime("d", book));
+        rejectFile = null;
+        assertTrue(sync("d", null).davComplete);
+        assertTrue(sync("d", null).davComplete);
+        assertEquals(50, phone().getLong("total"));
+        assertEquals(1, marks().length());
+        assertFalse(DualReaderSync.needsCloud(store, "d", book));
+    }
+
+    @Test
+    public void diagnosticsNeverIncludeUntrustedMessages() {
+        assertEquals("域名解析失败", reason(new java.net.UnknownHostException("private-host")));
+        assertEquals("安全连接失败", reason(new javax.net.ssl.SSLException("private-certificate")));
+        assertEquals("请求超时或中断", reason(new java.net.SocketTimeoutException("private-url")));
+        assertEquals("数据格式异常", reason(new JSONException("private-data")));
+        assertEquals("读写失败", reason(new IOException("private-path")));
     }
 
     @Test
@@ -637,6 +693,104 @@ public class DualReaderSyncTest {
     }
 
     @Test
+    public void davMarkReanchoredOnPhoneRetainsNativeCoordinates() throws Exception {
+        note("原笔记");
+        assertTrue(sync("d", null).ok);
+        String key = keys(marks()).get(0);
+        String original = canonical(marks());
+        int written = puts;
+        // The rendered phone text locates this quote at 12, not the
+        // original wire offset 10. An unchanged note is not an edit.
+        chapter("前文内容测试内容后续唯一文本");
+        SyncResult second = sync("d", null);
+        assertTrue(second.message, second.ok && second.davComplete);
+        assertEquals(original, canonical(marks()));
+        assertEquals(written, puts);
+        assertEquals(1, store.getAnnotations("d", book).size());
+
+        note("补充说明");
+        assertTrue(sync("d", null).ok);
+        assertTrue(marks().isNull(key));
+        List<String> live = keys(marks());
+        live.remove(key);
+        assertEquals(1, live.size());
+        String next = live.get(0);
+        assertEquals(10, marks().getJSONObject(next).getInt("start"));
+        assertEquals("补充说明", marks().getJSONObject(next).getString("note"));
+        assertTrue(sync("d", null).ok);
+        assertEquals(written + 1, puts);
+    }
+
+    @Test
+    public void twoNativeRangesCanReferToOneUniqueRenderedQuote() throws Exception {
+        note("原笔记");
+        assertTrue(sync("d", null).ok);
+        String before = canonical(marks());
+        ReaderAnnotation a = store.getAnnotations("d",book).get(0);
+        chapter("前文内容测试内容后续唯一文本");
+        ReaderAnnotation nativeCopy = ReaderAnnotation.fromJson(a.toJson().put("pending",false)
+                .put("document","1111222233334444").put("start",15).put("end",27));
+        store.replaceAnnotations("d",book,Collections.singletonList(nativeCopy),false);
+        SyncResult result = sync("d", null);
+        assertTrue(result.message, result.ok && result.davComplete);
+        assertEquals(before, canonical(marks()));
+        assertEquals(10, store.getAnnotations("d",book).get(0).start);
+    }
+
+    @Test
+    public void verifiedNativeReceiptCanRecoverOnlyTheCleanCopy() throws Exception {
+        JSONObject nativeMark = mark(url, new ReaderAnnotation("k", "highlight", "0", "测试内容", "", 10, 22, 1, false))
+                .put("uniqueQuote", true).put("document", "1111222233334444");
+        JSONObject data = new JSONObject().put(id(canonical(nativeMark)),nativeMark);
+        server.put(NOTES,new JSONObject().put("version",1).put("books",new JSONObject().put(book,
+                new JSONObject().put("binding",binding()).put("marks",data))));
+        assertTrue(sync("d",null).ok);
+        String before = canonical(marks());
+        ReaderAnnotation a = store.getAnnotations("d",book).get(0);
+        ReaderAnnotation shifted = ReaderAnnotation.fromJson(a.toJson().put("start",15).put("end",27));
+        store.replaceAnnotations("d",book,Collections.singletonList(shifted),false);
+        assertTrue(sync("d", null).ok);
+        assertEquals(before, canonical(marks()));
+        store.upsertAnnotation("d", book, new ReaderAnnotation(a.id, "note", "0", "测试内容", "编辑",15,27,2,false));
+        assertFalse(sync("d", null).ok);
+        assertEquals(before, canonical(marks()));
+    }
+
+    @Test
+    public void alignedRangesDoNotSuppressCompetingNoteEdits() throws Exception {
+        note("初始");
+        assertTrue(sync("d", null).ok);
+        String key = keys(marks()).get(0);
+        JSONObject edited = new JSONObject(marks().getJSONObject(key).toString()).put("note", "云端修改");
+        marks().put(key, JSONObject.NULL).put(id(canonical(edited)), edited);
+        String before = canonical(marks());
+        chapter("前文内容测试内容后续唯一文本");
+        note("手机修改");
+        SyncResult result = sync("d", null);
+        assertNotNull(result.dualConflict);
+        assertEquals(before, canonical(marks()));
+        assertEquals("手机修改", store.getAnnotations("d", book).get(0).note);
+        String chooseCloud = result.dualConflict.getJSONArray("options").getJSONObject(1).getString("action");
+        assertTrue(sync("d", chooseCloud).ok);
+        assertEquals("云端修改", store.getAnnotations("d", book).get(0).note);
+        assertEquals(before, canonical(marks()));
+    }
+
+    @Test
+    public void repeatedQuoteCannotAuthorizeChangingTheCloudRange() throws Exception {
+        note("保留");
+        assertTrue(sync("d", null).ok);
+        String before = canonical(marks());
+        chapter("测试内容测试内容");
+        store.upsertAnnotation("d", book, new ReaderAnnotation("m_1","note","0","测试内容","新版本",12,24,1,false));
+        SyncResult failed = sync("d", null);
+        assertFalse(failed.ok);
+        assertEquals(before, canonical(marks()));
+        assertEquals("新版本",store.getAnnotations("d",book).get(0).note);
+        assertTrue(store.getBookMeta("d",book).annotationsDirty);
+    }
+
+    @Test
     public void uniqueTextDeduplicatesBothCoordinatesAndReplays() throws Exception {
         chapter("前文内容测试内容");
         JSONObject all = server.get(LIBRARY).getJSONObject("books").getJSONObject(book).getJSONObject("positions");
@@ -686,7 +840,9 @@ public class DualReaderSyncTest {
     public void shortAmbiguousProgressIsNotPublished() throws Exception {
         chapter("甲乙丙测试内容");
         note("待同步");
-        assertFalse(sync("d", null).ok);
+        SyncResult failed = sync("d", null);
+        assertFalse(failed.ok);
+        assertTrue(failed.message, failed.message.contains("阅读位置过短或重复"));
         assertEquals("待同步",store.getAnnotations("d",book).get(0).note);
     }
 
