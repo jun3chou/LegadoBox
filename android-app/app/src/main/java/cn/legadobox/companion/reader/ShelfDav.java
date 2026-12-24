@@ -99,7 +99,8 @@ final class ShelfDav {
         JSONObject files = new JSONObject();
         factory.newSAXParser().parse(new InputSource(new StringReader(xml)), new DefaultHandler() {
             String href, revision;
-            boolean collection, resource;
+            boolean collection, resource, inProps, propOK, propResource;
+            String propRevision;
             long length;
             boolean multi;
             final StringBuilder text = new StringBuilder();
@@ -107,13 +108,28 @@ final class ShelfDav {
                 text.setLength(0);
                 if ("multistatus".equals(name)) multi = true;
                 if ("response".equals(name)) { href = revision = ""; length = -1; collection = resource = false; }
+                if ("propstat".equals(name)) {
+                    inProps = true;
+                    propOK = propResource = false;
+                    propRevision = "";
+                }
                 if ("collection".equals(name)) collection = true;
-                if ("resourcetype".equals(name)) resource = true;
+                if (inProps && "DAV:".equals(uri) && "resourcetype".equals(name)) propResource = true;
             }
             @Override public void characters(char[] chars, int start, int len) { text.append(chars, start, len); }
             @Override public void endElement(String uri, String name, String q) {
                 String value = text.toString().trim();
-                if ("getetag".equals(name)) revision = value;
+                if (inProps && "DAV:".equals(uri)) {
+                    if ("status".equals(name)) propOK = value.matches("HTTP/[^ ]+ +200( .*)?");
+                    if ("getetag".equals(name)) propRevision = value;
+                    if ("propstat".equals(name)) {
+                        inProps = false;
+                        if (propOK) {
+                            resource |= propResource;
+                            if (!propRevision.isEmpty()) revision = propRevision;
+                        }
+                    }
+                }
                 if ("href".equals(name)) href = value;
                 if ("getcontentlength".equals(name)) try { length = Long.parseLong(value); } catch (NumberFormatException ignored) {}
                 if (!"response".equals(name) || href == null) return;
@@ -123,7 +139,7 @@ final class ShelfDav {
                     if (collection || !validFile(leaf)) return;
                     if (folder != null) {
                         HttpUrl resolved = folder.resolve(href);
-                        if (resolved == null || !resolved.pathSegments().equals(folder.newBuilder().addPathSegment(leaf).build().pathSegments())) return;
+                        if (resolved == null || !resolved.host().equals(folder.host()) || !resolved.pathSegments().equals(folder.newBuilder().addPathSegment(leaf).build().pathSegments())) return;
                     }
                     files.put(leaf, length);
                     if (resource && revision.matches("\\\"[!#-~]+\\\"")) revisions.put(leaf,revision);

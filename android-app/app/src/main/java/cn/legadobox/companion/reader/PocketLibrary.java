@@ -205,7 +205,7 @@ final class PocketLibrary {
             BoundDevice bound = devices.findById(e.device);
             if (bound==null) { failed++; continue; }
             ReaderModels.SyncResult result = sync.syncReader(e.device,online.apply(e.device),bound.clientToken,e.id,null,true);
-            if (!result.ok || result.dualConflict!=null) failed++;
+            if (!result.ok || result.needsAttention()) failed++;
         }
         if (failed>0) throw new IOException(failed+" 本未同步，请打开对应书籍处理");
     }
@@ -266,7 +266,10 @@ final class PocketLibrary {
             } else {
                 cfg = profiles.getJSONObject(id);
             }
-            if (standalone) cfg.put("dual",false);
+            if (standalone && cfg.optBoolean("dual")) {
+                cfg = new JSONObject(cfg.toString()).put("dual",false);
+                id = UUID.randomUUID().toString();
+            }
             dav = new ShelfDav(cfg);
             check();
             files = dav.list();
@@ -325,7 +328,7 @@ final class PocketLibrary {
             if (!manual && i>0 && !m.progressDirty && !m.annotationsDirty
                     && !store.hasDirtyReadingTime(device,m.bookId) && !DualReaderSync.needsCloud(store,device,m.bookId)) continue;
             ReaderModels.SyncResult result=sync.syncReader(device,null,bound.clientToken,m.bookId,null,true);
-            if (!result.ok && result.dualConflict==null) throw new IOException(result.message);
+            if ((!result.ok || result.partial) && result.dualConflict==null) throw new IOException(result.message);
         }
     }
 
