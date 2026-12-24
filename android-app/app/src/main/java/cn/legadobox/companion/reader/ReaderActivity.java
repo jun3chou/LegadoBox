@@ -899,7 +899,9 @@ public final class ReaderActivity extends Activity {
                 libraryStore.touchBookOpened(deviceId, bookId);
 
                 List<ChapterEntry> chapters = LocalBookEngine.readingChapters(bookFile, bookMeta.format, bookMeta.chapters);
-                res.put("txtParts", bookMeta.chapters.isEmpty() && !chapters.isEmpty());
+                boolean txtParts = bookMeta.chapters.isEmpty() && !chapters.isEmpty();
+                res.put("txtParts", txtParts);
+                if (txtParts) res.put("txtToc", TxtReader.partToc(bookFile));
                 long[] weights = LocalBookEngine.computeChapterWeights(bookFile, bookMeta.format, chapters);
                 JSONArray chArr = new JSONArray();
                 for (int i = 0; i < chapters.size(); i++) {
