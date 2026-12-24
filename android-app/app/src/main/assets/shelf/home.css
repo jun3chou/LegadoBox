@@ -2617,3 +2617,84 @@ body {
 .panel.is-manage .error:empty {
   display: none;
 }
+
+/* Shelf and cloud library */
+.cache-count, .taskLink, .account {
+  color: var(--mut);
+  font-size: 13px;
+  padding: 8px 0;
+}
+.cache-count[aria-pressed="true"], .taskLink { color: var(--green); }
+.taskLink:not([hidden]) { display: block; width: 100%; padding: 10px; margin: 0 0 12px; background: var(--soft); border-radius: 12px; }
+.book.uncached .cover { filter: grayscale(1); opacity: .54; }
+.book.uncached strong, .book.uncached .meta { color: var(--mut); }
+.book.locked .bookFace { opacity: .36; }
+.book.locked .checkcircle { display: none; }
+.book.uncached[aria-pressed=true] .cover { opacity: .87; }
+.solid.destructive { background: var(--err); color: white; }
+.minor.err, .dlmini[data-status=error], .cloudError { color: var(--err); }
+.dlmini .i { width: 27px; height: 27px; stroke-width: 1.7; }
+.dlmini[data-status=off] { color: var(--mut); }
+.dlmini[data-status=ok], .dlmini[data-status=busy], .cloudState.saved { color: #248263; }
+.dlmini[data-status=pending] { color: #c18018; }
+.spinCloud { transform-origin: 12px 13px; animation: webdav-spin .85s linear infinite; }
+@keyframes webdav-spin { to { transform: rotate(360deg); } }
+.cloudTitle, .cloudTools, .origin, .switch-source, .davActions, .pendingLink, .cloudError,
+.cloudRow, #cloudFoot, .fileBook, .pickMark, .account { display: flex; align-items: center; }
+.cloudTitle { margin: -4px -10px 12px; height: 44px; }
+.cloudTitle h2 { flex: 1; margin: 0; font-size: 19px; }
+.cloudTitle .naked-btn { width: 40px; }
+.cloudTitle .text-btn { margin-right: 10px; }
+.cloudTools { height: 46px; gap: 10px; }
+.cloudTools .account .i { width: 16px; }
+.cloudTools .naked-btn .i { width: 18px; }
+.pendingLink, .cloudError {
+  width: 100%; background: var(--block); padding: 12px; border-radius: 12px;
+  gap: 8px; font-size: 13px; text-align: left;
+}
+.pendingLink .i { color: #c18018; width: 17px; }
+.pendingLink span, .cloudError button { margin-left: auto; flex: none; font-weight: 600; }
+.cloudError { margin-top: 8px; }
+#cloudQuery { margin: 0 0 10px; background: var(--block); }
+#cloudList { max-height: 51vh; overflow-y: auto; overscroll-behavior: contain; }
+.cloudRow { gap: 12px; padding: 12px 0; width: 100%; text-align: left; }
+.cloudRow + .cloudRow { border-top: 1px solid var(--hair); }
+.cloudRow strong, .cloudRow small { display: block; }
+.cloudRow strong { font-size: 15px; font-weight: 550; }
+.cloudRow small { margin-top: 6px; font-size: 12px; color: var(--mut); }
+.cloudRow > .i { width: 19px; color: var(--mut); }
+.cloudRow .cover, .cloudRow .fileBook { width: 36px; height: 52px; border-radius: 4px; flex: none; }
+.cloudRow .fallback b { font-size: 6px; line-height: 1.4; }
+.cloudRow .fallback em { display: none; }
+.fileBook, .pickMark { background: var(--soft); color: var(--mut); justify-content: center; }
+.pickMark { width: 19px; height: 19px; border-radius: 50%; color: transparent; }
+.pickMark .i { width: 13px; }
+.pickMark.on { background: var(--accent); color: var(--accent-ink); }
+.cloudState { font-size: 12px; color: var(--mut); }
+#cloudFoot:not(:empty) { gap: 17px; font-size: 14px; padding-top: 14px; border-top: 1px solid var(--hair); }
+#cloudFoot span { margin-right: auto; }
+.fileName, .cloudError { overflow-wrap: anywhere; }
+.fileReview { max-height: 38vh; overflow: auto; }
+.emptyCloud { padding: 52px 0; text-align: center; }
+.panel p.explain { font-size: 14px; margin: 18px 0; line-height: 1.65; }
+.origin { justify-content: space-between; font-size: 14px; margin-bottom: 14px; }
+.switch-source { background: var(--soft); padding: 3px; border-radius: 10px; }
+.switch-source button { padding: 7px 13px; color: var(--mut); font-size: 13px; }
+.switch-source .on { background: var(--sheet-bg); border-radius: 8px; color: var(--ink); box-shadow: 0 1px 4px #0001; font-weight: 600; }
+.fallback-note { display: block; margin: 0 0 12px; font-size: 12px; }
+.panel .davFields { padding: 0 14px; background: var(--block); border: none; }
+.panel .davFields .field-row { grid-template-columns: 5em minmax(0, 1fr) auto; }
+.panel .davFields input { background: transparent; border: none; }
+.panel .davSync { display: flex; justify-content: space-between; align-items: center; margin: 12px 0; padding: 12px 14px; border-radius: 14px; background: var(--block); }
+.panel .davSync input { margin: 0; }
+.panel .error:empty { display: none; }
+.davActions { gap: 12px; margin: 15px 0 0; }
+.davActions button { height: 46px; margin: 0; border-radius: 14px; flex: 1; font-size: 14px; }
+@media (prefers-color-scheme:dark) {
+  .dlmini[data-status=ok], .dlmini[data-status=busy], .cloudState.saved, .taskLink { color: #59c497; }
+}
+.library [hidden], .panel [hidden] { display: none !important; }
+.cloudRow .fallback { padding: 3px; }
+.cloudRow .fallback i { display: none; }
+.cloudWorking { display: block; padding-bottom: 10px; color: var(--mut); }
+.sheetbook .fallback { padding: 5px; }
