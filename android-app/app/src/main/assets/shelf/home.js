@@ -155,7 +155,6 @@ const policies = [
   '全部书籍',
 ]
 const policyShort = ['仅手动', '最近 1 本', '最近 5 本', '最近 10 本', '指定分组', '全部']
-const tabs = ['全部', '已缓存', '在读', '已读完']
 const navReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const navAnimations = []
 function stopNavMotion() {
@@ -223,8 +222,7 @@ const root = document.body,
   dock = q('.nav-wrap')
 // Older WebViews do not reflect the initial inert attribute as a property.
 panel.inert = true
-const sorts = ['最近阅读', '书名排序', '阅读进度', '最近缓存'],
-  launches = ['设备', '阅读', '上次']
+const sorts = ['最近阅读', '书名排序', '阅读进度', '最近缓存']
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -238,8 +236,6 @@ let startup = 0,
   search = false,
   query = '',
   filter = '',
-  stateTab = 0,
-  taskTab = 0,
   choosing = false
 let fonts = [],
   renewing = '',
@@ -258,6 +254,7 @@ let active = '',
   progress = 0,
   refreshing = false,
   selected = new Set(),
+  beforePickY = 0,
   clearing = new Set()
 let detail = '',
   draft = 0,
@@ -572,29 +569,27 @@ function bookList() {
   const term = query.toLowerCase().trim(),
     hero = search ? null : heroBook(),
     heroEdition = hero ? edition(hero) : ''
-  const matchesTab = (r) => [true, r.ready, r.pc > 0 && r.pc < 100, r.pc === 100][stateTab]
   const l = merged().filter(
     (r) =>
       (!hero || (r.key !== hero.key && edition(r) !== heroEdition)) &&
-      (!search || (r.name + ' ' + r.author).toLowerCase().includes(term)) &&
-      matchesTab(r),
+      (!search || (r.name + ' ' + r.author).toLowerCase().includes(term)),
   )
   if (options.sort === 0) l.sort((a, b) => readingGroup(a) - readingGroup(b) || recentFirst(a, b))
   if (options.sort === 1) l.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
   if (options.sort === 2) l.sort((a, b) => b.pc - a.pc)
   if (options.sort === 3) l.sort((a, b) => (b.cached || 0) - (a.cached || 0))
   // Retain the source slot through the refresh triggered by returning from
-  // the reader. The next deliberate sort/filter/tab change releases it.
+  // the reader. The next deliberate sort or filter change releases it.
   if (readingOrder) l.sort((a, b) => (readingOrder.get(a.key) ?? Infinity) - (readingOrder.get(b.key) ?? Infinity))
-  return { list: l, heroMatchesTab: hero && matchesTab(hero) }
+  return { list: l, hero }
 }
 function shelf() {
   let h = '<main class="library">'
   if (choosing) {
     h +=
-      '<div class="line">' +
+      '<div class="line pick-header">' +
       btn('endPick', '', '取消', 'cancel') +
-      '<h3 class="selection-title">选择缓存书籍</h3>' +
+      '<h3 class="selection-title">选择书籍</h3>' +
       btn('pickAll', '', '全选', 'cancel') +
       '</div>'
   } else {
@@ -633,10 +628,7 @@ function shelf() {
     (search ? '搜索结果' : '我的书架') +
     '</h2><small class="num"></small><span class="sp"></span>' +
     btn('sort', 'sort', sorts[options.sort], 'sort') +
-    '</div>' +
-    '<div class="row filters">' +
-    tabs.map((name, i) => btn('tab:' + i, '', name, i === stateTab ? 'chosen' : '')).join('') +
-    btn('devices', 'funnel', esc(source?.label), 'deviceFilter' + (source ? ' filtered' : ''), '按设备筛选') +
+    btn('devices', 'funnel', '', 'deviceFilter', '按设备筛选') +
     '</div>' +
     '<div class="grid"></div><button class="snapshot" data-act="refresh">' +
     icon('sync') +
@@ -646,9 +638,8 @@ function shelf() {
   )
 }
 function bookCard(r, deferImage = false) {
-  const locked = choosing && (r.ready || queued(r))
   const flag =
-    choosing && !locked
+    choosing
       ? '<span class="checkcircle ' +
         (selected.has(r.key) ? 'checked' : '') +
         '">' +
@@ -657,7 +648,7 @@ function bookCard(r, deferImage = false) {
       : !choosing && r.pc === 100
         ? '<span class="finished-mark"><span>已读完</span></span>'
         : ''
-  const meta = locked
+  const meta = choosing && (r.ready || queued(r))
     ? r.ready
       ? '已缓存'
       : '已加入队列'
@@ -668,10 +659,8 @@ function bookCard(r, deferImage = false) {
     '<span class="availability" role="img" aria-label="' + (queued(r) ? '待缓存' : '未缓存') +
     '">' + icon(queued(r) ? 'clock' : 'tray') + '</span>'
   return (
-    '<button class="book ' +
-    (locked ? 'locked' : '') +
-    '" ' +
-    (locked ? 'disabled' : '') +
+    '<button class="book"' +
+    (choosing ? ' aria-pressed="' + selected.has(r.key) + '"' : '') +
     ' data-act="' +
     (choosing ? 'choose:' : 'read:') +
     r.i +
@@ -849,9 +838,13 @@ function grid(y = app.querySelector('main').scrollTop) {
   releaseGrid?.()
   const main = app.querySelector('main')
   const container = main.querySelector('.grid')
-  const { list, heroMatchesTab } = bookList()
+  const { list, hero: featured } = bookList()
   shelfList = list
-  main.querySelector('.num').textContent = list.length + (heroMatchesTab ? 1 : 0) + ' 本'
+  if (choosing) {
+    const visibleKeys = new Set(list.map(r => r.key))
+    for (const key of selected) if (!visibleKeys.has(key)) selected.delete(key)
+  }
+  main.querySelector('.num').textContent = list.length + (featured ? 1 : 0) + ' 本'
   updateSelection()
   for (const k of cardCache.keys()) if (!map.has(k)) cardCache.delete(k)
   let virtual
@@ -864,14 +857,9 @@ function grid(y = app.querySelector('main').scrollTop) {
       container.replaceChildren(...list.map((r) => bookNode(r)))
     } else {
       const term = query.toLowerCase().trim()
-      const scopeParts = []
-      if (search) {
-        if (stateTab !== 0) scopeParts.push(tabs[stateTab])
-        const activeDev = devices.find((d) => d.device === filter)
-        if (activeDev) scopeParts.push(activeDev.label)
-      }
+      const scope = search && devices.find((d) => d.device === filter)
       const allCount =
-        search && scopeParts.length
+        scope
           ? merged(true).filter((r) => (r.name + ' ' + r.author).toLowerCase().includes(term)).length
           : 0
       container.innerHTML =
@@ -879,17 +867,17 @@ function grid(y = app.querySelector('main').scrollTop) {
         icon('book') +
         '<br>' +
         (search
-          ? scopeParts.length
-            ? '当前仅在「' + esc(scopeParts.join(' · ')) + '」中搜索'
+          ? scope
+            ? '当前仅在「' + esc(scope.label) + '」中搜索'
             : '没有找到这本书'
-          : heroMatchesTab
+          : featured
             ? '当前阅读的书已显示在上方'
             : rows.length
               ? '暂无符合条件的书籍'
               : devices.length
                 ? '连接 Kindle 后可在这里浏览书架'
                 : '先绑定一台 Kindle') +
-        (search && scopeParts.length
+        (scope
           ? btn('resetSearchFilter', '', allCount ? '查看全部 ' + allCount + ' 条结果' : '重置筛选', '')
           : !rows.length
             ? btn('home', '', '前往设备', '')
@@ -925,25 +913,22 @@ function updateSelection(refresh = false) {
       const r = byIndex.get(+circle.closest('[data-book]').dataset.book)
       const checked = selected.has(r.key)
       if (circle.classList.contains('checked') === checked) continue
+      circle.closest('[data-book]').setAttribute('aria-pressed', String(checked))
       circle.classList.toggle('checked', checked)
       circle.innerHTML = checked ? icon('done') : ''
     }
   }
   if (choosing) {
     const items = pickList()
+    const one = selected.size === 1 ? map.get(selected.values().next().value) : null
+    const hint = selected.size === items.length ? total(items) + ' MB'
+      : one ? (one.ready ? '已缓存' : '已加入队列') : '可缓存 ' + items.length + ' 本'
     app.querySelector('.pickFoot').innerHTML =
-      '<span>已选 ' +
-      items.length +
-      ' 本<small>' +
-      total(items) +
-      ' MB</small></span><button class="solid" data-act="review" ' +
-      (!items.length ? 'disabled' : '') +
-      '>批量缓存</button>'
-    app.querySelector('[data-act="pickAll"]').textContent = shelfList.some(
-      (r) => !r.ready && !queued(r) && !selected.has(r.key),
-    )
-      ? '全选'
-      : '取消全选'
+      '<span>已选 ' + selected.size + ' 本<small>' + hint + '</small></span>' +
+      (one ? btn('source:' + one.i, '', '详情', 'text-btn') : '') +
+      '<button class="solid" data-act="review" ' + (!items.length ? 'disabled' : '') + '>批量缓存</button>'
+    app.querySelector('[data-act="pickAll"]').textContent =
+      shelfList.length && shelfList.every(r => selected.has(r.key)) ? '取消全选' : '全选'
   }
 }
 function progressBar() {
@@ -986,22 +971,19 @@ function setHtml(el, html) {
 }
 function syncShelfChrome() {
   const source = devices.find((x) => x.device === filter)
+  app.classList.toggle('picking', choosing)
   app.classList.toggle('is-searching', search && !choosing)
   app.classList.toggle('has-nav', !search && !choosing)
   dock.classList.toggle('hidden', search || choosing)
   const heading = app.querySelector('.shelfHeading')
   if (heading) heading.textContent = search ? '搜索结果' : '我的书架'
-  app.querySelectorAll('.filters [data-act^="tab:"]').forEach((b) => {
-    const chosen = Number(b.dataset.act.split(':')[1]) === stateTab
-    b.classList.toggle('chosen', chosen)
-    b.setAttribute('aria-pressed', String(chosen))
-  })
   setHtml(app.querySelector('[data-act="sort"]'), icon('sort') + sorts[options.sort])
   const devBtn = app.querySelector('.deviceFilter')
   if (devBtn) {
     devBtn.hidden = devices.length < 2
     devBtn.classList.toggle('filtered', Boolean(source))
-    setHtml(devBtn, icon('funnel') + esc(source?.label || ''))
+    devBtn.setAttribute('aria-label', source ? '按设备筛选，当前为' + source.label : '按设备筛选')
+    setHtml(devBtn, icon('funnel') + (source ? '<span class="cut">' + esc(source.label) + '</span>' : ''))
   }
   setHtml(app.querySelector('.snapshot'), icon('sync') + snapshotText(source))
   const clrBtn = app.querySelector('.search-clear')
@@ -1063,49 +1045,55 @@ function queueRow(r) {
     '</button></div>'
   )
 }
+function manageSection(id, symbol, title, body) {
+  return (
+    '<section class="manage-section">' +
+    '<button type="button" class="section-toggle" data-act="section:' + id +
+    '" aria-controls="m-' + id + '" aria-expanded="false">' +
+    '<span class="section-icon">' + icon(symbol) + '</span><span class="section-label">' + title + '</span>' +
+    '<span class="row-val" id="m-' + id + '-summary"></span>' + icon('down') + '</button>' +
+    '<div class="section-options" id="m-' + id + '" hidden>' + body + '</div></section>'
+  )
+}
+function manageOption(action, label, valueId = '') {
+  return (
+    '<button type="button" class="row-item" data-act="' + action + '"><span class="flex">' + label + '</span>' +
+    (valueId ? '<span class="row-val" id="' + valueId + '"></span>' : '') + icon('right') + '</button>'
+  )
+}
 function manageRootHtml() {
   return (
     '<div class="stack-stage">' +
     '<div class="stack-page page-root"><div class="page-body">' +
     '<div class="sheet-head"><h2>阅读管理</h2>' +
     '<button type="button" class="soft-close" data-act="close" aria-label="关闭">' + icon('close') + '</button></div>' +
-    '<div class="collapse-box is-hidden" id="mQueueCollapse"><div>' +
-    '<div class="block m-queue-block">' +
-    '<div class="m-queue-head"><span id="mQueueLabel">正在缓存</span>' +
-    '<div class="m-queue-acts">' +
-    '<button type="button" class="text-btn muted" id="mQueuePause" data-act="pause">暂停</button>' +
-    '<button type="button" class="text-btn err" data-act="clearJobs">清空</button>' +
-    '</div></div><div id="mQueueList"></div></div></div></div>' +
-    '<div class="block">' +
-    '<button type="button" class="row-item" data-act="pick">' + icon('checkBox') +
-    '<span>批量缓存</span>' + icon('right') + '</button>' +
-    '<button type="button" class="row-item" id="mCleanBtn" data-act="clean">' + icon('layers') +
-    '<span>清理缓存</span><span class="row-val" id="mBookCount"></span>' + icon('right') + '</button>' +
-    '<button type="button" class="row-item" data-act="webdav">' + icon('cloud') + '<span>WebDAV</span>' +
-    '<span class="row-val" id="mDavVal">未配置</span>' + icon('right') + '</button>' +
-    '<div class="collapse-box is-hidden m-inner-collapse" id="mPendingCollapse"><div>' +
-    '<button type="button" class="row-item m-pending-row" data-act="pending">' + icon('sync') + '<span>待同步</span>' +
-    '<span class="row-val accent" id="mPendingVal"></span>' + icon('right') + '</button>' +
-    '</div></div>' +
-    '</div>' +
-    '<div class="block">' +
-    '<button type="button" class="row-item" data-act="moreSettings" aria-expanded="false" aria-controls="mMore">' +
-    icon('slider') + '<span>更多设置</span>' + icon('down') + '</button>' +
-    '<div id="mMore" hidden>' +
-    '<button type="button" class="row-item" data-act="plans"><span>自动缓存</span>' +
-    '<span class="row-val" id="mPolicyVal">仅手动</span>' + icon('right') + '</button>' +
-    '<button type="button" class="row-item" id="mFontsRow" data-act="fonts" hidden><span>本地字体</span>' +
-    '<span class="row-val" id="mFontsVal"></span>' + icon('right') + '</button>' +
-    '<div class="row-item static"><span>启动页</span>' +
-    '<div class="seg-rail" id="mSegRail" style="--idx:0"><div class="seg-thumb"></div>' +
-    launches.map((s, i) => '<button type="button" data-act="launch:' + i + '">' + s + '</button>').join('') +
-    '</div></div>' +
-    '</div>' +
-    '</div>' +
+    manageSection('cache', 'layers', '缓存',
+      '<div id="mQueue" hidden><div class="m-queue-head"><span id="mQueueLabel"></span>' +
+      '<div class="m-queue-acts">' +
+      '<button type="button" class="text-btn muted" id="mQueuePause" data-act="pause">暂停</button>' +
+      '<button type="button" class="text-btn err" data-act="clearJobs">清空</button>' +
+      '</div></div><div id="mQueueList"></div></div>' +
+      manageOption('clean', '书籍缓存', 'mBookCount') +
+      manageOption('fonts', '字体缓存', 'mFontsVal') +
+      manageOption('plans', '自动缓存', 'mPolicyVal')
+    ) +
+    manageSection('sync', 'sync', '同步',
+      manageOption('pending', '待同步记录', 'mPendingVal') +
+      manageOption('webdav', 'WebDAV', 'mDavVal')
+    ) +
     '</div></div>' +
     '<div class="stack-page page-sub" inert><div class="page-body"></div></div>' +
     '</div>'
   )
+}
+function showManageSection(id) {
+  const page = panel.querySelector('.page-root')
+  for (const button of page.querySelectorAll('.section-toggle')) {
+    const body = document.getElementById(button.getAttribute('aria-controls'))
+    body.hidden = body.id !== 'm-' + id
+    button.setAttribute('aria-expanded', String(!body.hidden))
+  }
+  page.scrollTop = 0
 }
 function syncStageHeight(animate = false) {
   const stage = panel.querySelector('.stack-stage')
@@ -1135,33 +1123,29 @@ function updateManageRoot() {
   const queue = jobs(),
     saved = ready(),
     dirtyCount = rows.filter((r) => r.dirty).length
-  const qBox = panel.querySelector('#mQueueCollapse')
-  if (qBox) {
-    qBox.inert = !queue.length
-    qBox.classList.toggle('is-hidden', !queue.length)
-    panel.querySelector('#mQueueLabel').textContent = options.paused ? '已暂停' : '正在缓存 · ' + queue.length
-    panel.querySelector('#mQueuePause').textContent = options.paused ? '继续' : '暂停'
-    panel.querySelector('#mQueueList').innerHTML = queue.map(queueRow).join('')
-  }
-  panel.querySelector('[data-act="pick"]').hidden = !shelfList.some((r) => !r.ready && !queued(r))
-  panel.querySelector('#mCleanBtn').hidden = !saved.length
+  const queueLabel = (options.paused ? '已暂停' : '缓存队列') + ' · ' + queue.length + ' 本'
+  const space = saved.length || fonts.length ? total(saved.concat(fonts)) + ' MB' : '暂无缓存'
+  const failedCount = queue.filter(r => failed.has(r.key)).length
+  const dav = profiles.some(p => p.dual) ? '已开启' : profiles.length ? '仅原书' : '未配置'
+  panel.querySelector('#m-cache-summary').textContent =
+    failedCount ? failedCount + ' 本失败' : queue.length ? queueLabel : space
+  panel.querySelector('#m-sync-summary').textContent = dirtyCount ? dirtyCount + ' 本待同步' : 'WebDAV ' + dav
+
+  panel.querySelector('#mQueue').hidden = !queue.length
+  panel.querySelector('#mQueueLabel').textContent = queueLabel
+  panel.querySelector('#mQueuePause').textContent = options.paused ? '继续' : '暂停'
+  if (!panel.querySelector('#m-cache').hidden) panel.querySelector('#mQueueList').innerHTML = queue.map(queueRow).join('')
+  panel.querySelector('[data-act="clean"]').hidden = !saved.length
   panel.querySelector('#mBookCount').textContent = saved.length + ' 本 · ' + total(saved) + ' MB'
   panel.querySelector('#mPolicyVal').textContent =
     options.policy === 4 ? options.group || '指定分组' : policyShort[options.policy] || '仅手动'
-  const fontsRow = panel.querySelector('#mFontsRow')
-  fontsRow.hidden = !fonts.length
-  panel.querySelector('#mFontsVal').textContent = fonts.length ? total(fonts) + ' MB' : ''
-  panel.querySelector('#mDavVal').textContent =
-    profiles.some((p) => p.dual) ? '已开启' : profiles.length ? profiles.length + ' 个书库' : '未配置'
-  const pBox = panel.querySelector('#mPendingCollapse')
-  pBox.inert = !dirtyCount
-  pBox.classList.toggle('is-hidden', !dirtyCount)
+  panel.querySelector('[data-act="pending"]').hidden = !dirtyCount
   panel.querySelector('#mPendingVal').textContent = dirtyCount + ' 本'
-  const rail = panel.querySelector('#mSegRail')
-  rail.style.setProperty('--idx', String(startup))
-  rail.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', i === startup))
+  panel.querySelector('#mDavVal').textContent = dav
+  panel.querySelector('[data-act="fonts"]').hidden = !fonts.length
+  panel.querySelector('#mFontsVal').textContent = fonts.length ? fonts.length + ' 款 · ' + total(fonts) + ' MB' : ''
 }
-function openManage() {
+function openManage(section = '') {
   clearTimeout(popTimer)
   heightMotion?.cancel()
   detail = autoOpen = confirmFont = davEditProfile = ''
@@ -1188,11 +1172,8 @@ function openManage() {
   }
   const stage = panel.querySelector('.stack-stage')
   stage.classList.remove('has-sub')
-  const rootPage = stage.querySelector('.page-root')
-  rootPage.inert = false
-  rootPage.scrollTop = 0
-  rootPage.querySelector('#mMore').hidden = true
-  rootPage.querySelector('[data-act="moreSettings"]').setAttribute('aria-expanded', 'false')
+  stage.querySelector('.page-root').inert = false
+  showManageSection(section)
   stage.querySelector('.page-sub').inert = true
   updateManageRoot()
   syncStageHeight(false)
@@ -1317,7 +1298,7 @@ function state(data) {
   fonts = data.fonts || []
   devices = data.devices
   profiles = data.profiles
-  if (filter && !devices.some((d) => d.device === filter)) filter = ''
+  if (devices.length < 2 || !devices.some((d) => d.device === filter)) filter = ''
   groups = [...new Set(devices.flatMap((d) => (d.groups || []).map((g) => g.name)))]
   rows = data.rows.sort(recentFirst)
   map.clear()
@@ -1478,7 +1459,7 @@ function cleanMenu(update = false) {
     allElig = eligible.length > 0 && eligible.every((r) => clearing.has(r.key))
   pushSub(
     'clean',
-    subHead('清理缓存') +
+    subHead('清理书籍缓存') +
       '<div class="row quickClean">' +
       '<button type="button" data-act="finished" class="soft-btn ' +
       (allFin ? 'on' : 'neutral') +
@@ -1564,7 +1545,7 @@ function plans(update = false) {
 function fontsMenu(update = false) {
   pushSub(
     'fonts',
-    subHead('本地字体') +
+    subHead('字体缓存') +
       '<div class="block">' +
       fonts
         .map((f, i) => {
@@ -1888,7 +1869,7 @@ function act(action, trigger) {
   const [key, id] = action.split(':'),
     n = Number(id),
     r = byIndex.get(n)
-  if (['home','manage','refresh','filter','order','tab','find','cancel','pick'].includes(key)) readingOrder = null
+  if (['home','manage','refresh','filter','order','find','cancel','pick'].includes(key)) readingOrder = null
   switch (key) {
     case 'home':
       tab(false)
@@ -1933,21 +1914,10 @@ function act(action, trigger) {
         send('refresh')
       }
       break
-    case 'moreSettings': {
-      const more = panel.querySelector('#mMore')
-      more.hidden = !more.hidden
-      trigger.setAttribute('aria-expanded', String(!more.hidden))
+    case 'section':
+      showManageSection(trigger.getAttribute('aria-expanded') === 'true' ? '' : id)
+      if (id === 'cache') updateManageRoot()
       syncStageHeight(true)
-      if (!more.hidden) {
-        const page = panel.querySelector('.page-root')
-        page.scrollTop = page.scrollHeight
-      }
-      break
-    }
-    case 'launch':
-      startup = n
-      save()
-      updateManageRoot()
       break
     case 'pending':
       pendingMenu()
@@ -2102,11 +2072,6 @@ function act(action, trigger) {
       close()
       render(true)
       break
-    case 'tab':
-      if (stateTab === n) break
-      stateTab = n
-      render(true)
-      break
     case 'find': {
       search = true
       query = ''
@@ -2135,7 +2100,6 @@ function act(action, trigger) {
       break
     }
     case 'resetSearchFilter':
-      stateTab = 0
       filter = ''
       render(true)
       break
@@ -2151,27 +2115,38 @@ function act(action, trigger) {
       } else render()
       break
     }
-    case 'pick':
-      close()
-      search = false
-      query = ''
+    case 'pick': {
+      if (!r || choosing) break
+      const main = app.querySelector('main')
+      beforePickY = main.scrollTop
+      const top = trigger.getBoundingClientRect().top
       choosing = true
       selected.clear()
-      render()
+      selected.add(r.key)
+      render(false, beforePickY)
+      // Keep the pressed cover in view when the hero rejoins the grid.
+      const tile = app.querySelector('.grid [data-book="' + r.i + '"]')
+      if (tile) {
+        const page = app.querySelector('main')
+        const minY = page.querySelector('.pick-header').getBoundingClientRect().bottom
+        const maxY = page.getBoundingClientRect().bottom - tile.offsetHeight
+        page.scrollTop += tile.getBoundingClientRect().top - Math.max(minY, Math.min(top, maxY))
+      }
       break
+    }
     case 'endPick':
       choosing = false
       selected.clear()
-      render()
+      render(false, beforePickY)
       break
     case 'choose':
-      if (r && !r.ready && !queued(r)) {
+      if (r) {
         toggle(selected, r.key)
         updateSelection(true)
       }
       break
     case 'pickAll': {
-      const l = shelfList.filter((r) => !r.ready && !queued(r)),
+      const l = shelfList,
         all = l.every((r) => selected.has(r.key))
       for (const r of l) {
         if (all) selected.delete(r.key)
@@ -2213,9 +2188,9 @@ function act(action, trigger) {
       choosing = false
       selected.clear()
       close()
-      render()
+      render(false, beforePickY)
       enqueue(l)
-      openManage()
+      openManage('cache')
       break
     }
     case 'pause':
@@ -2278,7 +2253,7 @@ let hold,
   blockedUntil = 0,
   held = false
 document.addEventListener('click', (e) => {
-  if (performance.now() < blockedUntil) return
+  if (held || performance.now() < blockedUntil) return
   const b = e.target.closest('[data-act]')
   if (b && !b.disabled) act(b.dataset.act, b)
 })
@@ -2294,15 +2269,15 @@ document.addEventListener('pointerdown', (e) => {
     panel.style.transition = 'none'
     return
   }
-  const book = e.target.closest('[data-book]')
-  if (!book || choosing) return
+  const book = e.target.closest('.library [data-book]')
+  if (!book || choosing || e.button !== 0) return
   hold = {
     x,
     y,
     timer: setTimeout(() => {
-      if (!book.isConnected) return
+      if (!book.isConnected || app.inert || !panel.inert || !reading) return
       held = true
-      act('source:' + book.dataset.book)
+      act('pick:' + book.dataset.book, book)
     }, 450),
   }
 })
