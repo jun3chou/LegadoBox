@@ -114,6 +114,7 @@
   function sortMenu(open) {
     action('sort').setAttribute('aria-expanded', String(open));
     order.classList.toggle('is-open', open);
+    modal.classList.toggle('sorting', open);
     order.toggleAttribute('inert', !open);
     if (open) focus(order.querySelector('[aria-pressed="true"]'));
   }
@@ -273,6 +274,7 @@
     action('commit').textContent = n > 1 ? `确认删除 (${n})` : '确认删除';
     modal.setAttribute('inert', '');
     openModal(confirm.id);
+    confirm.querySelector('.cloud-confirm-body').scrollTop = 0;
     el('cloudFiles').scrollTop = 0;
     focus(action('cancel'));
   }

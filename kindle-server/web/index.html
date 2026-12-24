@@ -2279,7 +2279,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
 <!-- Legado 0.7.0 Storage & Backup Modal -->
 <div class="modal-backdrop" id="legadoStorageModal" onclick="if(event.target===this)closeModal('legadoStorageModal')">
-  <div class="modal-card settings-modal-card" style="max-width:460px;width:min(460px,94vw)">
+  <div class="modal-card settings-modal-card">
     <div class="fm-preview-head" style="margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
         <button type="button" class="mini-btn" id="stBackBtn" aria-label="返回存储与备份" style="display:none" onclick="showStoragePane('overview')">
@@ -2445,13 +2445,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="cloudConfirm">
   <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudPrompt">
     <h3 class="modal-title" id="cloudPrompt"></h3>
-    <div id="cloudTarget"></div>
-    <div id="cloudFiles"></div>
-    <p id="cloudImpact"></p>
-    <p>保留阅读器已下载的本地副本、进度和笔记。</p>
-    <button type="button" role="checkbox" aria-checked="false" id="cloudDetach" data-cloud="detach" hidden>
-      <span class="cloud-check"></span><span></span>
-    </button>
+    <div class="cloud-confirm-body">
+      <div id="cloudTarget"></div>
+      <div id="cloudFiles"></div>
+      <p id="cloudImpact"></p>
+      <p>保留阅读器已下载的本地副本、进度和笔记。</p>
+      <button type="button" role="checkbox" aria-checked="false" id="cloudDetach" data-cloud="detach" hidden>
+        <span class="cloud-check"></span><span></span>
+      </button>
+    </div>
     <div class="modal-actions">
       <button type="button" class="btn btn-soft" data-cloud="cancel">取消</button>
       <button type="button" class="btn btn-danger" data-cloud="commit">确认删除</button>

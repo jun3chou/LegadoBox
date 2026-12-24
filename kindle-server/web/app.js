@@ -996,10 +996,71 @@ function syncModalScrollLock() {
   if (_openModals.size && S.bookcaseSession) showBookcaseTools(false);
   document.documentElement.classList.toggle('is-modal-open', _openModals.size > 0);
 }
+// Shared dialogs (notably confirmModal) inherit the setting only for this opening.
+const settingsDialogs = new Set([
+  'fontsModal', 'dictModal', 'phoneCacheModal', 'legadoStorageModal',
+  'webdavModal', 'exchangeModal', 'androidBooksModal', 'readingImportModal',
+  'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'cloudConfirm',
+  'confirmModal', 'qrModal'
+]);
+const sheetCleanups = new WeakMap();
+function prepareSettingsSheet(el) {
+  sheetCleanups.get(el)?.();
+  const enabled = settingsDialogs.has(el.id) && S.tab === 3 && S.mgmtTab === 'settings';
+  el.classList.toggle('settings-sheet', enabled);
+  if (!enabled) return;
+  const card = el.querySelector('.modal-card');
+  const viewport = window.visualViewport;
+  let previous = 0, motion, frame;
+  function fit() {
+    const height = Math.round(viewport?.height || innerHeight);
+    const top = Math.round(viewport?.offsetTop || 0);
+    el.style.setProperty('--sheet-top', top + 'px');
+    el.style.setProperty('--sheet-height', height + 'px');
+    el.classList.toggle('short-sheet', height < 460);
+    previous = 0;
+    motion?.cancel();
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const field = document.activeElement;
+      if (card.contains(field) && field.matches('input, textarea')) {
+        field.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+    });
+  }
+  fit();
+  viewport?.addEventListener('resize', fit);
+  viewport?.addEventListener('scroll', fit);
+  window.addEventListener('resize', fit);
+  // Keep height intrinsic. Animate only between two measured sizes, never
+  // pin a height after the transition or measure our own intermediate frames.
+  function resize() {
+    if (motion || !el.classList.contains('is-open')) return;
+    const next = card.offsetHeight, from = previous;
+    previous = next;
+    if (!from || Math.abs(next - from) < 2 || navReducedMotion.matches || !card.animate) return;
+    motion = card.animate([{ height: from + 'px' }, { height: next + 'px' }],
+      { duration: 210, easing: 'cubic-bezier(.22,1,.36,1)' });
+    motion.onfinish = () => { motion = null; resize(); };
+    motion.oncancel = () => { motion = null; };
+  }
+  const observer = window.ResizeObserver && new ResizeObserver(resize);
+  observer?.observe(card);
+  sheetCleanups.set(el, () => {
+    observer?.disconnect();
+    motion?.cancel();
+    cancelAnimationFrame(frame);
+    viewport?.removeEventListener('resize', fit);
+    viewport?.removeEventListener('scroll', fit);
+    window.removeEventListener('resize', fit);
+    sheetCleanups.delete(el);
+  });
+}
 function openModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
   modalExits.delete(el);
+  prepareSettingsSheet(el);
   _openModals.add(id);
   syncModalScrollLock();
   el.classList.add('is-visible');
@@ -1021,6 +1082,7 @@ function closeModal(id) {
   _openModals.delete(id);
   syncModalScrollLock();
   if (!el) return;
+  sheetCleanups.get(el)?.();
   el.classList.remove('is-open');
   // Let the panel finish its actual travel, including interrupted openings.
   // An older exit must never clear a reopened dialog or its replacement.
@@ -1029,7 +1091,9 @@ function closeModal(id) {
   const hide = () => {
     if (modalExits.get(el) !== hide) return;
     modalExits.delete(el);
-    el.classList.remove('is-visible');
+    el.classList.remove('is-visible', 'settings-sheet', 'short-sheet');
+    el.style.removeProperty('--sheet-top');
+    el.style.removeProperty('--sheet-height');
     if (id === 'shelfDetail') document.getElementById('shelfDetailBody').textContent = '';
   };
   modalExits.set(el, hide);
@@ -1039,7 +1103,7 @@ function closeModal(id) {
 }
 function findModalScrollableTarget(target, card) {
   let cur = target;
-  const boundary = card.parentElement.classList.contains('shelf-sheet') ? card.parentElement : card;
+  const boundary = card.parentElement.matches('.shelf-sheet, .settings-sheet') ? card.parentElement : card;
   while (cur && cur !== boundary) {
     const st = getComputedStyle(cur);
     const oy = st.overflowY;

@@ -112,6 +112,95 @@ async function openBox(t, { companion = true, deviceScaleFactor = 1, legacy = fa
   return { page, state, pull, ready, refresh, tab };
 }
 
+test('设置弹窗统一贴底，短内容紧凑，长内容独立滚动，二次确认不影响其他页面', async t => {
+  const { page, tab } = await openBox(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').nth(2).tap();
+  for (const [width, height] of [[320, 580], [390, 844], [812, 375], [1024, 900]]) {
+    await page.setViewportSize({ width, height });
+    const results = await page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame);
+      const dialogs = ['fontsModal','dictModal','phoneCacheModal','legadoStorageModal','webdavModal',
+        'exchangeModal','androidBooksModal','readingImportModal','pairPinModal','batchUpdateModal',
+        'releaseModal','cloudLibrary','cloudConfirm','confirmModal','qrModal'];
+      const failures = [];
+      for (const id of dialogs) {
+        openModal(id);
+        await frame();
+        const card = document.querySelector('#' + id + ' .modal-card');
+        const rect = card.getBoundingClientRect();
+        if (Math.abs(rect.bottom - visualViewport.height) > 1 || rect.height > visualViewport.height * .92 + 1 ||
+            rect.width > 541 || card.scrollWidth > card.clientWidth + 1 || getComputedStyle(card).borderBottomLeftRadius !== '0px')
+          failures.push([id, rect.bottom, rect.height, rect.width, card.scrollWidth]);
+        closeModal(id);
+      }
+      return failures;
+    });
+    assert.deepEqual(results, [], width + 'px');
+  }
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.evaluate(() => {
+    openModal('fontsModal');
+    openConfirm('删除字体', '确定删除？', '删除', true);
+  });
+  const confirm = page.locator('#confirmModal .modal-card');
+  const short = await confirm.boundingBox();
+  assert.ok(short.height < 250);
+  await page.evaluate(() => document.getElementById('confirmDesc').textContent = '长说明'.repeat(400));
+  const full = await confirm.boundingBox();
+  assert.ok(Math.abs(full.height - 736) < 1 && Math.abs(full.y + full.height - 800) < 1);
+  const ok = page.locator('#confirmOkBtn'), before = await ok.boundingBox();
+  assert.ok(await page.locator('#confirmDesc').evaluate(el => { el.scrollTop = 80; return el.scrollTop > 0; }));
+  assert.deepEqual(await ok.boundingBox(), before);
+  await page.evaluate(() => { closeModal('confirmModal'); closeModal('fontsModal'); switchTab(1); openConfirm('书架','确认','确定',false); });
+  assert.equal(await page.locator('#confirmModal.settings-sheet').count(), 0);
+  const standard = await confirm.boundingBox();
+  assert.ok(Math.abs(standard.y + standard.height / 2 - 400) < 1);
+});
+
+test('设置底板适配软键盘可视区域，收起后恢复；内容变化动画和关闭清理', async t => {
+  const { page, tab } = await openBox(t);
+  await page.setViewportSize({ width: 390, height: 750 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').nth(2).tap();
+  await page.locator('#webdavSettingRow').tap();
+  const card = page.locator('#webdavModal .modal-card');
+  await page.waitForFunction(() => document.querySelector('#webdavModal.is-open .modal-card')?.getAnimations().length === 0);
+  await page.locator('#davCfgPass').focus();
+  await page.evaluate(() => {
+    Object.defineProperties(visualViewport, { height: {value: 320, configurable: true}, offsetTop: {value: 40, configurable: true} });
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  await page.waitForFunction(() => {
+    const field = document.querySelector('#davCfgPass').getBoundingClientRect();
+    const body = document.querySelector('#webdavModal .settings-modal-body').getBoundingClientRect();
+    return field.top >= body.top - 1 && field.bottom <= body.bottom + 1;
+  });
+  const small = await card.boundingBox();
+  assert.ok(Math.abs(small.y + small.height - 360) < 1 && small.height <= 295);
+  const save = await page.locator('#davCfgSaveAllBtn').boundingBox();
+  assert.ok(save.y + save.height <= 360);
+  await page.evaluate(() => {
+    delete visualViewport.height;
+    delete visualViewport.offsetTop;
+    visualViewport.dispatchEvent(new Event('resize'));
+  });
+  assert.ok((await card.boundingBox()).height > small.height);
+  await page.evaluate(() => { closeModal('webdavModal'); openConfirm('操作', '短说明', '确认', false); });
+  const panel = page.locator('#confirmModal .modal-card');
+  await page.waitForFunction(() => document.querySelector('#confirmModal.is-open .modal-card')?.getAnimations().length === 0);
+  await page.evaluate(() => document.getElementById('confirmDesc').textContent = '说明'.repeat(200));
+  await page.waitForFunction(() => document.querySelector('#confirmModal .modal-card').getAnimations().some(a =>
+    a.effect.getKeyframes().some(k => k.height)));
+  await page.evaluate(() => { closeModal('confirmModal'); openConfirm('再次打开', '短说明', '确认', false); });
+  await page.waitForFunction(() => document.querySelector('#confirmModal.is-open .modal-card')?.getAnimations().length === 0);
+  assert.ok((await panel.boundingBox()).height < 250);
+  await page.evaluate(() => closeModal('confirmModal'));
+  await panel.waitFor({state:'hidden'});
+  assert.equal(await page.locator('.settings-sheet').count(), 0);
+});
+
 test('WebDAV 云端同步仅编辑开源阅读的连接参数和三项同步内容', async t => {
   const { page, tab } = await openBox(t);
   const config = {
@@ -3139,7 +3228,7 @@ test('当前版本没有日志时不冒用新版，未安装时隐藏入口，�
   assert.equal(await link.isVisible(), false);
 });
 
-test('测试版序号常显，空、短、长日志和版本列表共用固定空间，切换与关闭动画完整', async t => {
+test('测试版序号常显，空、短、长日志和版本列表自适应高度，切换与关闭动画完整', async t => {
   const { page, state, tab } = await openBox(t);
   const version = '4.5.0-release-notes-r151-20261215';
   state.status.version = version;
@@ -3200,8 +3289,13 @@ test('测试版序号常显，空、短、长日志和版本列表共用固定�
   await settle();
   assert.match(await selector.innerText(), /r151/);
   assert.ok((await body.innerText()).includes(version));
-  const expected = await geometry();
-  assert.ok(expected[2][3] > 500);
+  const compact = await geometry();
+  assert.ok(compact[2][3] < 250);
+  const verifySheet = async () => {
+    const rect = await modal.locator('.release-sheet').boundingBox();
+    assert.ok(Math.abs(rect.y + rect.height - 780) < 1 && rect.height <= 780 * .92 + 1);
+  };
+  await verifySheet();
   for (const [index, long] of [[1, true], [2, false]]) {
     await selector.tap();
     await settle();
@@ -3211,7 +3305,10 @@ test('测试版序号常显，空、短、长日志和版本列表共用固定�
     assert.ok(await body.evaluate(el => el.getAnimations().some(a =>
       a.effect.getKeyframes().some(frame => frame.transform?.includes('translateX')))), 'animated change');
     await settle();
-    assert.deepEqual(await geometry(), expected);
+    await verifySheet();
+    const current = await geometry();
+    assert.ok(long ? current[2][3] > 500 : current[2][3] < 250);
+    assert.equal(current[0][0], compact[0][0]);
     assert.equal(await body.evaluate(el => el.scrollHeight > el.clientHeight), long);
   }
   await modal.evaluate(el => {

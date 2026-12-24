@@ -131,6 +131,14 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   await tap('remove');
   await loc('#cloudPrompt').waitFor();
   assert.match(await loc('#cloudPrompt').textContent(), /182 本/);
+  assert.ok(await loc('#cloudFiles').evaluate(list => {
+    const impact = document.getElementById('cloudImpact').getBoundingClientRect();
+    const choice = document.getElementById('cloudDetach').getBoundingClientRect();
+    const actions = document.querySelector('#cloudConfirm .modal-actions').getBoundingClientRect();
+    list.scrollTop = 50;
+    return list.scrollTop > 0 && impact.top >= list.getBoundingClientRect().bottom &&
+      choice.bottom <= actions.top && actions.bottom <= innerHeight;
+  }));
   await tap('cancel');
   assert.equal(writes.length, 2);
   assert.equal(loads, 4);

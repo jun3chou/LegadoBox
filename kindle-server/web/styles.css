@@ -4070,7 +4070,7 @@
     #releaseMenu, #releaseMenu #releaseList { transition: none; }
   }
   @media (min-width: 600px) {
-    #releaseModal { align-items: center; --dialog-offset: 18px; }
+    #releaseModal:not(.settings-sheet) { align-items: center; --dialog-offset: 18px; }
     .release-sheet { border-radius: 22px; padding-bottom: 0; }
   }
 
@@ -6547,7 +6547,7 @@ html[data-theme="dark"] .bc-scrim {
 html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dace; }
 #cloudLibrary [hidden], #cloudConfirm [hidden] { display:none !important; }
 #cloudLibrary .modal-card {
-  max-width:510px; height:100%; max-height:810px; padding:0 16px 12px;
+  padding-inline:16px;
   display:flex; flex-direction:column; text-align:left; background:var(--bg); overflow:hidden;
 }
 #cloudLibrary button:not(.btn), #cloudDetach {
@@ -6616,7 +6616,7 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 .cloud-empty { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:12px; min-height:75%; color:var(--muted); line-height:1.5; padding:18px; font-size:14px; text-align:center; }
 .cloud-empty .ic { width:36px; height:36px; }
 #cloudConfirm { z-index:72; }
-#cloudConfirm .modal-card { text-align:left; max-height:100%; }
+#cloudConfirm .modal-card { text-align:left; }
 #cloudTarget { color:var(--cloud-accent); font-size:13px; font-weight:600; overflow-wrap:anywhere; }
 #cloudFiles { background:var(--surface); max-height:28vh; margin:14px 0; padding:0 12px; border-radius:12px; }
 #cloudFiles > div { display:flex; align-items:center; gap:12px; padding:10px 0; overflow-wrap:anywhere; font-size:14px; font-weight:600; }
@@ -6626,10 +6626,6 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 #cloudConfirm #cloudDetach { font-size:13px; gap:8px; }
 #cloudDetach .cloud-check { border-radius:6px; }
 #cloudConfirm .btn { min-height:44px; padding-inline:6px; }
-@media(max-width:560px){
-  #cloudLibrary.modal-backdrop.is-visible { padding:0; --dialog-offset:100%; }
-  #cloudLibrary .modal-card { max-height:none; max-width:none; border:0; border-radius:0; padding-top:var(--safe-top); padding-bottom:max(12px,var(--safe-bottom)); }
-}
 @media(max-width:360px){
   #cloudLibrary .modal-card { padding-inline:11px; }
   #cloudList button.cloud-book { gap:7px; }
@@ -6655,6 +6651,60 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   #cloudTotals b { font-size:17px; }
   .cloud-nav { height:44px; }
   #cloudLibrary .modal-card { overflow-y:auto; touch-action:pan-y; }
-  #cloudList { min-height:120px; }
-  #cloudConfirm .modal-card { padding:14px; }
+  #cloudConfirm .modal-card { padding-inline:14px; }
+}
+
+/* Device settings. The backdrop follows the visual viewport above the keyboard. */
+html body .modal-backdrop.settings-sheet.is-visible {
+  top: var(--sheet-top, 0px); bottom: auto; height: var(--sheet-height, 100%);
+  align-items: flex-end; padding: 0; --dialog-offset: 100%;
+}
+.modal-backdrop.settings-sheet.is-visible > .modal-card {
+  display: flex; flex-direction: column; width: 100%; max-width: 540px;
+  height: auto; max-height: 92%; max-height: min(92%, calc(100% - var(--safe-top)));
+  border: 0; border-radius: 22px 22px 0 0; padding-top: 10px;
+  padding-bottom: calc(16px + var(--safe-bottom));
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+}
+.settings-sheet > .modal-card::before {
+  content: ""; width: 34px; height: 4px; flex: none; align-self: center;
+  background: var(--border-strong); border-radius: 4px; margin-bottom: 12px;
+}
+.settings-sheet .modal-card > *, .settings-sheet .settings-modal-body.stack > *,
+.settings-sheet .bu-section, .settings-sheet .ri-head { flex-shrink: 0; }
+.settings-sheet .modal-card .settings-modal-body, .settings-sheet .ri-view,
+.settings-sheet .bu-scroll-body, .settings-sheet .release-pane, .settings-sheet #releaseBody,
+.settings-sheet #dictVocabList, .settings-sheet #cloudList, .settings-sheet #confirmDesc,
+.settings-sheet .cloud-confirm-body {
+  flex: 0 1 auto; min-height: 0;
+}
+.settings-sheet #confirmDesc, .settings-sheet .cloud-confirm-body, .settings-sheet .bu-scroll-body {
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; overflow-wrap: anywhere;
+}
+.settings-sheet .modal-actions { flex: none; }
+.settings-sheet .cloud-confirm-body { display: flex; flex-direction: column; }
+.settings-sheet .cloud-confirm-body > * { flex: none; }
+.settings-sheet #cloudFiles { flex: 0 1 auto; min-height: 64px; max-height: none; }
+.settings-sheet.short-sheet .cloud-confirm-body { display: block; }
+.settings-sheet.short-sheet #cloudFiles { max-height: none; overflow: visible; }
+.settings-sheet .cloud-empty { min-height: 0; }
+.settings-sheet.sorting #cloudList { min-height: 132px; }
+.settings-sheet .release-header { padding-top: 0; }
+.settings-sheet .release-header::before { display: none; }
+.settings-sheet .release-pane { display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+.settings-sheet #releaseBody, .settings-sheet #releaseMenu { grid-area: 1 / 1; min-width: 0; }
+.settings-sheet #releaseMenu[aria-hidden="false"] {
+  position: relative; display: flex; flex-direction: column; min-height: 0;
+}
+.settings-sheet #releaseList { min-height: 0; }
+.settings-sheet .qr-img { align-self: center; }
+.settings-sheet.short-sheet > .modal-card::before { display: none; }
+.settings-sheet.short-sheet #cloudHero { padding: 6px 44px 6px 12px; }
+.settings-sheet.short-sheet #cloudHero .cloud-art { display: none; }
+.settings-sheet.short-sheet #cloudTotals { margin-top: 0; font-size: 12px; }
+.settings-sheet.short-sheet #cloudTotals b { font-size: 13px; }
+.settings-sheet.short-sheet .cloud-nav { height: 44px; }
+.settings-sheet.short-sheet .modal-card .settings-modal-body,
+.settings-sheet.short-sheet:not(.sorting) #cloudList, .settings-sheet.short-sheet .cloud-confirm-body {
+  min-height: 48px;
 }
