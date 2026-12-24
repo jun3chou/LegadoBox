@@ -1,0 +1,281 @@
+// The sync endpoint owns the source and revision. Only read it on explicit use.
+(() => {
+  const el = id => document.getElementById(id);
+  const modal = el('cloudLibrary'), confirm = el('cloudConfirm'), list = el('cloudList');
+  const query = el('cloudQuery'), order = el('cloudOrder'), detach = el('cloudDetach');
+  const action = name => document.querySelector(`[data-cloud="${name}"]`);
+  const endpoint = '/api/sync/cloud-library';
+  const sources = { lan: '局域网书库', dav: '外部 WebDAV', none: '未配置' };
+  let library, request, pending, previous, deleting = false, selecting = false;
+  let sort = 'recent', filtered = [], shown = 0;
+  const selected = new Set();
+  const bytes = books => fmtBytes(books.reduce((n, b) => n + b.size, 0));
+  const focus = node => node?.focus({ preventScroll: true });
+  const cover = b => `<span class="cloud-cover">${shelfCoverArt(b)}</span>`;
+  const source = () => sources[library.mode] + ' · ' + library.host;
+  const chosen = () => library.books.filter(b => selected.has(b.id));
+  const message = text => {
+    el('cloudFeedback').textContent = text;
+    el('cloudFeedback').hidden = !text;
+  };
+
+  function sortMenu(open) {
+    action('sort').setAttribute('aria-expanded', String(open));
+    order.classList.toggle('is-open', open);
+    order.toggleAttribute('inert', !open);
+    if (open) focus(order.querySelector('[aria-pressed="true"]'));
+  }
+
+  function closePrompt() {
+    pending = null;
+    modal.removeAttribute('inert');
+    closeModal(confirm.id);
+    focus(previous?.isConnected ? previous : action('back'));
+  }
+
+  function dismiss() {
+    if (pending) return closePrompt();
+    if (deleting) return;
+    if (order.classList.contains('is-open')) {
+      sortMenu(false);
+      focus(action('sort'));
+      return;
+    }
+    request?.abort();
+    request = null;
+    closeModal(modal.id);
+    focus(el('cloudLibraryRow'));
+  }
+
+  function empty(text, label, task) {
+    list.innerHTML = `<div class="cloud-empty"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a5 5 0 0 1-.9-9.9 7 7 0 0 1 13.3 1.3A4.4 4.4 0 0 1 18 19Z"/></svg>
+      <span>${esc(text)}</span>${label ? `<button type="button" class="btn btn-soft" data-cloud="${task}">${label}</button>` : ''}</div>`;
+  }
+
+  function updateBatch() {
+    const books = chosen();
+    const checkable = filtered.filter(b => !b.readOnly);
+    action('all').disabled = !checkable.length;
+    action('all').textContent = checkable.length && checkable.every(b => selected.has(b.id))
+      ? '取消全选' : query.value.trim() ? '全选结果' : '全选';
+    el('cloudPicked').textContent = `已选 ${books.length} 本 · ${bytes(books)}`;
+    action('remove').disabled = !books.length;
+  }
+
+  function appendBooks() {
+    const batch = filtered.slice(shown, shown + 60);
+    shown += batch.length;
+    list.insertAdjacentHTML('beforeend', batch.map(b => {
+      const picking = selecting && !b.readOnly;
+      const ext = b.file.split('.').pop().toUpperCase();
+      const meta = [b.author, ext].filter(Boolean).join(' · ');
+      const more = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.1M12 12h.1M19 12h.1"/></svg>';
+      return `<button type="button" class="cloud-book" data-id="${b.id}" ${b.readOnly ? 'disabled' : ''}
+        aria-label="${picking ? '选择' : '管理'}《${esc(b.name)}》 · ${esc(b.file)}" ${picking ? `aria-pressed="${selected.has(b.id)}"` : ''}>
+        ${picking ? '<span class="cloud-check"></span>' : ''}${cover(b)}
+        <span class="cloud-info"><strong>${esc(b.name)}</strong>
+          <span><span>${esc(meta)}</span>${b.removed ? '<em>已移出书架</em>' : ''}</span></span>
+        <span class="cloud-size">${fmtBytes(b.size)}</span>
+        ${b.readOnly ? '<small>只读</small>' : picking ? '' : more}</button>`;
+    }).join(''));
+  }
+
+  function renderList(reset = true) {
+    const term = query.value.trim().toLowerCase();
+    action('clear').hidden = !term;
+    filtered = library.books.filter(b => !term || [b.file, b.name, b.author].join(' ').toLowerCase().includes(term));
+    filtered.sort((a, b) => sort === 'name' ? a.name.localeCompare(b.name, 'zh-CN')
+      : sort === 'size' ? b.size - a.size : b.modified - a.modified);
+    action('select').textContent = selecting ? '取消' : '选择';
+    el('cloudBatch').hidden = !selecting;
+    if (selecting) updateBatch();
+    const keep = reset ? 0 : list.scrollTop;
+    const count = reset ? 0 : Math.min(shown, filtered.length);
+    shown = 0;
+    list.textContent = '';
+    if (!filtered.length) {
+      if (term) empty('没有找到相关书籍', '清空搜索', 'clear');
+      else empty('暂无云端原书');
+    } else {
+      do { appendBooks(); } while (shown < count);
+    }
+    list.scrollTop = keep;
+  }
+
+  function render() {
+    selecting = false;
+    selected.clear();
+    const configured = library.mode !== 'none';
+    const books = library.books;
+    el('cloudLibrarySource').textContent = sources[library.mode];
+    el('cloudHero').hidden = !configured;
+    el('cloudTools').hidden = !books.length;
+    action('select').hidden = !books.some(b => !b.readOnly);
+    el('cloudBatch').hidden = true;
+    if (!configured) return empty('开启局域网同步，或配置外部 WebDAV 后再管理书库。', '前往数据同步', 'back');
+    el('cloudHero').classList.toggle('external', library.mode === 'dav');
+    el('cloudOrigin').textContent = source();
+    const [n, unit] = bytes(books).split(' ');
+    el('cloudTotals').innerHTML = `<b>${books.length}</b> 本 <i></i> <b>${n}</b> ${unit}`;
+    if (!books.length) query.value = '';
+    renderList();
+  }
+
+  async function readResponse(response) {
+    if (response.status === 401) { showAuthGate(); throw new Error('请先解锁设备'); }
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || '无法读取书库');
+    return data;
+  }
+
+  async function load() {
+    request?.abort();
+    const current = request = new AbortController();
+    library = null;
+    filtered = [];
+    shown = 0;
+    selected.clear();
+    sortMenu(false);
+    message('');
+    query.value = '';
+    for (const id of ['cloudHero', 'cloudTools', 'cloudBatch']) el(id).hidden = true;
+    action('select').hidden = true;
+    empty('正在读取书库…');
+    try {
+      const data = await readResponse(await fetch(endpoint, { cache: 'no-store', signal: current.signal }));
+      if (current !== request) return;
+      library = data.library;
+      render();
+      if (library.books.some(b => b.readOnly)) message('部分文件缺少版本信息，仅可查看。');
+    } catch (e) {
+      if (current === request) empty(e.message || '读取失败', '重新加载', 'refresh');
+    } finally {
+      if (current === request) request = null;
+    }
+  }
+
+  function promptDelete(books) {
+    if (!books.length) return;
+    previous = document.activeElement;
+    pending = books;
+    const n = books.length, linked = books.filter(b => b.onShelf).length;
+    el('cloudPrompt').textContent = n === 1 ? '删除云端原书？' : `删除 ${n} 本云端原书？`;
+    el('cloudTarget').textContent = source() + ' · /' + library.directory;
+    el('cloudFiles').innerHTML = books.slice(0, 12).map(b =>
+      `<div>${cover(b)}<span>${esc(b.file)}<small>${fmtBytes(b.size)}${b.onShelf ? ' · 书架《' + esc(b.name) + '》' : ''}</small></span></div>`
+    ).join('') + (n > 12 ? `<div>另有 ${n - 12} 本，共 ${bytes(books)}</div>` : '');
+    el('cloudImpact').textContent = library.mode === 'lan'
+      ? '同步后，其他 Kindle 的 Box 同步库也会删除这些原书。'
+      : '将从外部 WebDAV 删除原书，使用该书库的设备将无法再下载这些文件。';
+    detach.hidden = !linked;
+    detach.setAttribute('aria-checked', 'false');
+    detach.lastElementChild.textContent = linked === n ? '同时从各设备书架移出' : `同时从各设备书架移出已匹配的 ${linked} 本`;
+    action('commit').textContent = n > 1 ? `确认删除 (${n})` : '确认删除';
+    modal.setAttribute('inert', '');
+    openModal(confirm.id);
+    el('cloudFiles').scrollTop = 0;
+    focus(action('cancel'));
+  }
+
+  async function commit() {
+    if (!pending || deleting) return;
+    const ids = pending.map(b => b.id);
+    const remove = !detach.hidden && detach.getAttribute('aria-checked') === 'true';
+    deleting = true;
+    closePrompt();
+    message('正在删除云端原书…');
+    modal.setAttribute('aria-busy', 'true');
+    query.disabled = true;
+    try {
+      const data = await readResponse(await fetch(endpoint, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, remove })
+      }));
+      const done = new Set(data.deleted);
+      library.books = library.books.filter(b => !done.has(b.id));
+      if (remove) shelfData.until = 0;
+      render();
+      const shelf = !remove ? '，书架不变' : data.warning ? '' : '，其他设备将在书架同步后更新';
+      message(`已删除 ${done.size} 本云端原书${shelf}${data.warning ? '。' + data.warning : ''}`);
+    } catch (e) {
+      message((e.message || '删除结果未确认') + '。请刷新书库核对。');
+    } finally {
+      deleting = false;
+      query.disabled = false;
+      modal.removeAttribute('aria-busy');
+      focus(action('back'));
+    }
+  }
+
+  function click(e) {
+    if (deleting || !_openModals.has(e.currentTarget.id)) return;
+    if (e.target === confirm || e.target === modal) return dismiss();
+    if (!e.target.closest('#cloudOrder,[data-cloud="sort"]')) sortMenu(false);
+    const button = e.target.closest('button');
+    if (!button || button.disabled) return;
+    const { cloud, id, sort: next } = button.dataset;
+    if (id) {
+      const b = filtered.find(item => item.id === id);
+      if (!b || b.readOnly) return;
+      if (!selecting) return promptDelete([b]);
+      if (selected.has(id)) selected.delete(id); else selected.add(id);
+      button.setAttribute('aria-pressed', String(selected.has(id)));
+      return updateBatch();
+    }
+    if (next) {
+      sort = next;
+      order.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+      action('sort').querySelector('span').textContent = button.textContent;
+      sortMenu(false);
+      focus(action('sort'));
+      return renderList();
+    }
+    switch (cloud) {
+      case 'back': case 'cancel': dismiss(); break;
+      case 'refresh': load(); break;
+      case 'clear': query.value = ''; renderList(); focus(query); break;
+      case 'sort': sortMenu(!order.classList.contains('is-open')); break;
+      case 'select': selecting = !selecting; selected.clear(); renderList(false); break;
+      case 'all': {
+        const ids = filtered.filter(b => !b.readOnly).map(b => b.id);
+        const clear = ids.every(id => selected.has(id));
+        ids.forEach(id => clear ? selected.delete(id) : selected.add(id));
+        list.querySelectorAll('[aria-pressed]').forEach(b => b.setAttribute('aria-pressed', String(selected.has(b.dataset.id))));
+        updateBatch();
+        break;
+      }
+      case 'remove': promptDelete(chosen()); break;
+      case 'detach': detach.setAttribute('aria-checked', String(detach.getAttribute('aria-checked') !== 'true')); break;
+      case 'commit': commit(); break;
+    }
+  }
+
+  el('cloudLibraryRow').addEventListener('click', () => {
+    openModal(modal.id);
+    focus(action('back'));
+    load();
+  });
+  modal.addEventListener('click', click);
+  confirm.addEventListener('click', click);
+  query.addEventListener('input', () => { if (library) renderList(); });
+  list.addEventListener('scroll', () => {
+    if (library && shown < filtered.length && list.scrollHeight - list.scrollTop - list.clientHeight < 240) appendBooks();
+  }, { passive: true });
+  window.addEventListener('keydown', e => {
+    const layer = pending ? confirm : modal;
+    if (!S.authenticated || !_openModals.has(layer.id) || e.isComposing) return;
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      e.preventDefault();
+      if (!e.repeat) dismiss();
+    } else if (e.key === 'Tab') {
+      const buttons = Array.from(layer.querySelectorAll('button:enabled,input:enabled'))
+        .filter(b => b.getClientRects().length && !b.closest('[inert]'));
+      const first = buttons[0], last = buttons[buttons.length - 1];
+      const cur = document.activeElement;
+      if (!layer.contains(cur) || cur === (e.shiftKey ? first : last)) {
+        e.preventDefault();
+        focus(e.shiftKey ? last : first);
+      }
+    }
+  }, true);
+})();

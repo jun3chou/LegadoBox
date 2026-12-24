@@ -8800,6 +8800,8 @@ function isLanSyncEnabled() {
 
 function syncWebdavReadonlyState() {
   const on = isLanSyncEnabled();
+  document.getElementById('cloudLibrarySource').textContent = on ? '局域网书库'
+    : S.webdavCfg?.configured && !S.webdavCfg.matchesBox ? '外部 WebDAV' : '未配置';
   const sw = document.getElementById('lanSyncSwitch');
   const body = document.getElementById('lanSyncBody');
   const sum = document.getElementById('lanSyncSummary');

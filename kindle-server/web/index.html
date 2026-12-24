@@ -1231,6 +1231,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </span>
               </div>
 
+              <button type="button" class="settings-row is-clickable" id="cloudLibraryRow" aria-haspopup="dialog">
+                <span class="settings-row-l">
+                  <span class="settings-ic" style="background:#6465d6" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><path d="M3 5q4-2 9 1 5-3 9-1v14q-4-2-9 1-5-3-9-1ZM12 6v14M6 9l3 .5M15 9.5l3-.5"/></svg></span>
+                  <span class="settings-label">云端书库管理</span>
+                </span>
+                <span class="settings-row-r"><span class="settings-val" id="cloudLibrarySource">未配置</span><svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg></span>
+              </button>
+
               <button type="button" class="settings-row is-clickable" id="exchangeSettingRow" style="display:none" onclick="openExchangeModal()">
                 <span class="settings-row-l">
                   <span class="settings-ic" style="background:#40a064" aria-hidden="true"><svg class="ic" viewBox="0 0 24 24"><path d="M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm3 14.5h4"/></svg></span>
@@ -2389,6 +2397,66 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <div class="list" id="phoneCacheList"></div>
     </div>
   </div>
+</div>
+
+<div class="modal-backdrop" id="cloudLibrary">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudTitle">
+    <header class="cloud-nav">
+      <button type="button" data-cloud="back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>设备</button>
+      <h2 id="cloudTitle">云端书库管理</h2>
+      <button type="button" data-cloud="select" hidden>选择</button>
+    </header>
+    <div id="cloudHero" hidden>
+      <svg class="cloud-art" aria-hidden="true" viewBox="0 0 150 96" fill="none" preserveAspectRatio="xMidYMax meet">
+       <circle cx="100" cy="55" r="48" fill="#ffffff" opacity=".055"/><circle cx="100" cy="55" r="40" stroke="#d3fff1" opacity=".19"/>
+       <g stroke="#cceee4" stroke-width="1.25" stroke-linejoin="round">
+       <path d="M31 80h109M47 80V34h11v46m3 0V22h15v58m3 0V39h9v41m6-51 12-3 15 51-12 3z" fill="#a6dfcf" fill-opacity=".15"/>
+       <path d="M47 41h11m-11 4h11m-11 27h11m3-41h15m-15 38h15m-15 4h15m3-29h9m-9 29h9m8-36 12-3m-1 39 12-3m-13-1 12-3"/>
+       <path d="M35 80V48h9v32m-9-25h9m-9 18h9" fill="#e8c590" fill-opacity=".6" stroke="#f9dba6"/>
+       <path d="M24 39h-6a5 5 0 0 1 .3-10 8 8 0 0 1 15.5-1.5 6 6 0 0 1 1 11.5H24m106-23v9m-4.5-4.5h9M21 59v6m-3-3h6" opacity=".78"/>
+       </g><path d="M65 22v15l4-3 4 3V22" fill="#f5cf8c"/></svg>
+      <div id="cloudOrigin"></div>
+      <div id="cloudTotals"></div>
+      <button type="button" data-cloud="refresh" aria-label="刷新书库"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1.6 7M4 4v6h6"/></svg></button>
+    </div>
+    <div id="cloudTools" hidden>
+      <label class="cloud-search"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input id="cloudQuery" type="text" autocomplete="off" placeholder="搜索书名或作者" aria-label="搜索书名或作者">
+        <button type="button" data-cloud="clear" aria-label="清空搜索" hidden>×</button>
+      </label>
+      <button type="button" data-cloud="sort" aria-expanded="false" aria-controls="cloudOrder">
+        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12M4 11h8M4 17h5M18 10v10m-3-3 3 3 3-3"/></svg><span>最近添加</span>
+      </button>
+      <div id="cloudOrder" role="group" aria-label="排序方式" inert>
+        <button type="button" data-sort="recent" aria-pressed="true">最近添加</button>
+        <button type="button" data-sort="size" aria-pressed="false">文件大小</button>
+        <button type="button" data-sort="name" aria-pressed="false">书名</button>
+      </div>
+    </div>
+    <div id="cloudBatch" hidden>
+      <button type="button" data-cloud="all">全选</button>
+      <span id="cloudPicked" role="status"></span>
+      <button type="button" data-cloud="remove" disabled>删除原书</button>
+    </div>
+    <div id="cloudFeedback" role="status" hidden></div>
+    <div id="cloudList"></div>
+  </section>
+</div>
+<div class="modal-backdrop" id="cloudConfirm">
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudPrompt">
+    <h3 class="modal-title" id="cloudPrompt"></h3>
+    <div id="cloudTarget"></div>
+    <div id="cloudFiles"></div>
+    <p id="cloudImpact"></p>
+    <p>保留阅读器已下载的本地副本、进度和笔记。</p>
+    <button type="button" role="checkbox" aria-checked="false" id="cloudDetach" data-cloud="detach" hidden>
+      <span class="cloud-check"></span><span></span>
+    </button>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-soft" data-cloud="cancel">取消</button>
+      <button type="button" class="btn btn-danger" data-cloud="commit">确认删除</button>
+    </div>
+  </section>
 </div>
 
 <!-- WebDAV Config Modal -->
@@ -4034,6 +4102,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <script src="/assets/zlib.js"></script>
 <script src="/assets/kmoe.js"></script>
 <script src="/assets/webdav-books.js"></script>
+<script src="/assets/cloud-library.js"></script>
 <script src="/assets/legado040.js"></script>
 <script src="/assets/dictionary.js"></script>
 </body>
