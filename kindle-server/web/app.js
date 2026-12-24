@@ -996,17 +996,25 @@ function syncModalScrollLock() {
   if (_openModals.size && S.bookcaseSession) showBookcaseTools(false);
   document.documentElement.classList.toggle('is-modal-open', _openModals.size > 0);
 }
-// Shared dialogs (notably confirmModal) inherit the setting only for this opening.
+// Scope shared confirmations to the page that opened them.
 const settingsDialogs = new Set([
   'fontsModal', 'dictModal', 'phoneCacheModal', 'legadoStorageModal',
   'webdavModal', 'exchangeModal', 'androidBooksModal', 'readingImportModal',
   'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'cloudConfirm',
   'confirmModal', 'qrModal'
 ]);
+const findDialogs = new Set([
+  'sourcesManageModal', 'srcTextModal', 'bookLinkModal', 'bookSearchDetailModal',
+  'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal',
+  'kmoeModal', 'kmoeComicModal', 'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal',
+  'confirmModal'
+]);
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
   settingsSheets.get(el)?.dispose();
-  const enabled = settingsDialogs.has(el.id) && S.tab === 3 && S.mgmtTab === 'settings';
+  const enabled = el.id === 'medalModal' || el.id === 'reportModal' ||
+    (S.tab === 2 && findDialogs.has(el.id)) ||
+    (S.tab === 3 && S.mgmtTab === 'settings' && settingsDialogs.has(el.id));
   el.classList.toggle('settings-sheet', enabled);
   if (!enabled) return;
   const card = el.querySelector('.modal-card');
@@ -1075,7 +1083,7 @@ function openModal(id) {
   _openModals.add(id);
   syncModalScrollLock();
   el.classList.add('is-visible');
-  if (id === 'shelfDetail' || el.classList.contains('shelf-sheet')) {
+  if (id === 'shelfDetail' || el.classList.contains('shelf-sheet') || el.classList.contains('settings-sheet')) {
     el.querySelector('.modal-card').scrollTop = 0;
   }
   requestAnimationFrame(() => {

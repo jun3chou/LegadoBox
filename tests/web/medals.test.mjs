@@ -458,6 +458,31 @@ run('weekly banner follows the gallery calendar and the three-of-five progress b
   assert.deepEqual(differences, []);
 });
 
+run('weekly detail fits the goals with a small bottom inset and scrolls on short screens', async t => {
+  const page = await browser.newPage({ viewport: {width: 390, height: 960}, isMobile: true, reducedMotion: 'reduce' });
+  t.after(() => page.close());
+  page.setDefaultTimeout(6500);
+  await page.route('**/api/reading-stats', route => route.fulfill({json: {
+    ok: true, today: '20261224', daily: [{ date: '20261224', sec: 60 }], totalSec: 60
+  }}));
+  await page.goto(base);
+  await page.waitForSelector('#medalBanner[data-medal-family=week] #openMedalsBtn');
+  await page.click('#openMedalsBtn');
+  await page.waitForSelector('#mdDetail .md-goals');
+  const gap = await page.locator('.md-goals').evaluate(el => innerHeight - el.getBoundingClientRect().bottom);
+  assert.ok(gap >= 12 && gap <= 20, 'bottom gap: ' + gap);
+  await page.setViewportSize({ width: 390, height: 490 });
+  await page.waitForFunction(() => {
+    const detail = document.getElementById('mdDetail');
+    detail.scrollTop = detail.scrollHeight;
+    const bottom = detail.querySelector('.md-goals').getBoundingClientRect().bottom;
+    return detail.scrollTop > 0 && bottom <= innerHeight && bottom > innerHeight - 21;
+  });
+  await page.click(act('back'));
+  await page.waitForSelector('#mdShelf');
+  assert.ok(await page.locator('#mdShelf').evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight > 100));
+});
+
 run('medal dialogs slide without blur or scale and bottom sheets travel their full height', async (t) => {
   const p = await setup(t, 550);
   const card = p.locator('#medalModal .md-card');
@@ -481,12 +506,7 @@ run('medal dialogs slide without blur or scale and bottom sheets travel their fu
     assert.equal(exit.blur, 'none');
     assert.equal(exit.fade, '0s');
     assert.equal(exit.scale, 1);
-    if (width === 550) {
-      assert(Math.abs(exit.gap) < 1 && Math.abs(exit.dy - exit.height) < 1);
-    } else {
-      assert(exit.gap > 0);
-      assert.equal(exit.dy, 18);
-    }
+    assert(Math.abs(exit.gap) < 1 && Math.abs(exit.dy - exit.height) < 1);
     await p.waitForSelector('#medalModal', { state: 'detached' });
   }
 });

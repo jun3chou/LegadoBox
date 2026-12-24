@@ -2815,7 +2815,6 @@
   }
 
   /* Reading Report Modal */
-  #reportModal { padding: 10px; }
   .report-modal-card {
     max-width: 480px; max-height: 92vh; max-height: 92dvh; padding: 14px;
     display: flex; flex-direction: column; gap: 14px; text-align: left; min-width: 0;
@@ -4600,9 +4599,8 @@
     padding: 10px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
   }
   .zlib-detail-desc.is-muted { color: var(--muted); }
-  #zlibDetailModal .modal-card { height: min(560px, 85vh); }
   #zlibDetailModal .modal-actions { flex-shrink: 0; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-  #zlibDetailBody { max-height: 30%; overflow: auto; flex: none; }
+  #zlibDetailBody { max-height: calc(var(--sheet-height, 100vh) * .28); overflow: auto; flex: none; touch-action: pan-y; }
   #zlibDetailTabs { margin: 12px 0 0; }
   #zlibDetailTabs button { min-height: 32px; }
   #zlibDetailTabs.show-comments .seg-ind { transform: translateX(100%); }
@@ -4625,8 +4623,8 @@
   #zlibCommentStatus button { display: block; margin: 8px auto 0; min-height: 36px; }
   #zlibCommentStatus button:only-child { width: 100%; margin: 0; }
   @media (max-height: 480px) {
-    #zlibDetailModal .modal-card { padding: 10px 14px; max-height: 94vh; height: 94vh; }
-    #zlibDetailBody { max-height: 19%; }
+    #zlibDetailModal .modal-card { padding-inline: 14px; }
+    #zlibDetailBody { max-height: calc(var(--sheet-height, 100vh) * .17); }
     #zlibDetailTabs { margin-top: 6px; }
     #zlibDetailModal .modal-actions { margin-top: 6px; padding-top: 6px; }
   }
@@ -6671,6 +6669,10 @@ html body .modal-backdrop.settings-sheet.is-visible {
 }
 .settings-sheet .modal-card > *, .settings-sheet .settings-modal-body.stack > *,
 .settings-sheet .bu-section, .settings-sheet .ri-head { flex-shrink: 0; }
+.settings-sheet .report-modal-card::before, .settings-sheet .kmoe-cover-stage::before { margin-bottom: 0; }
+.settings-sheet .kmoe-cover-stage .kmoe-cover-full { max-width: 100%; flex-shrink: 1; min-height: 0; }
+.settings-sheet .kmoe-vol-body > * { flex-shrink: 0; }
+.settings-sheet .modal-card .report-preview-wrap,
 .settings-sheet .modal-card .settings-modal-body, .settings-sheet .ri-view,
 .settings-sheet .bu-scroll-body, .settings-sheet .release-pane, .settings-sheet #releaseBody,
 .settings-sheet #dictVocabList, .settings-sheet #cloudList, .settings-sheet #confirmDesc,

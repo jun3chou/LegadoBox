@@ -159,6 +159,47 @@ test('设置弹窗统一贴底，短内容紧凑，长内容独立滚动，二�
   assert.ok(Math.abs(standard.y + standard.height / 2 - 400) < 1);
 });
 
+test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情独立滚动', async t => {
+  const { page, tab } = await openBox(t);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await tab(2);
+  for (const [width, height] of [[320, 568], [390, 880], [812, 375], [1024, 900]]) {
+    await page.setViewportSize({width, height});
+    const problems = await page.evaluate(async () => {
+      const bad = [];
+      for (const id of ['reportModal', 'bookLinkModal', 'sourcesManageModal', 'srcTextModal', 'bookSearchDetailModal',
+        'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal', 'kmoeModal', 'kmoeComicModal',
+        'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal', 'confirmModal']) {
+        openModal(id);
+        await new Promise(requestAnimationFrame);
+        const card = document.querySelector('#' + id + ' .modal-card');
+        const rect = card.getBoundingClientRect();
+        if (Math.abs(rect.bottom - visualViewport.height) > 1 || rect.height > visualViewport.height * .92 + 1 ||
+            card.scrollWidth > card.clientWidth + 1 || rect.width > 541) bad.push([id, rect.bottom, rect.width, card.scrollWidth]);
+        if (id === 'zlibDetailModal' && innerHeight > 800 && rect.height > 450) bad.push(['fixed height', rect.height]);
+        closeModal(id);
+      }
+      return bad;
+    });
+    assert.deepEqual(problems, [], width + 'px');
+  }
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    document.getElementById('reportCanvas').height = 5000;
+    document.getElementById('bsDetailLast').textContent = '新章节'.repeat(120);
+  });
+  for (const [id, body, action] of [['reportModal', '.report-preview-wrap', '#reportSaveBtn'],
+    ['bookSearchDetailModal', '.settings-modal-body', '#bsDetailAddBtn']]) {
+    await page.evaluate(id => openModal(id), id);
+    const button = page.locator(action);
+    const before = await button.boundingBox();
+    assert.ok(before.y + before.height <= 568);
+    assert.ok(await page.locator('#' + id + ' ' + body).evaluate(el => { el.scrollTop = 50; return el.scrollTop > 0; }));
+    assert.deepEqual(await button.boundingBox(), before);
+    await page.evaluate(id => closeModal(id), id);
+  }
+});
+
 test('设置底板适配软键盘可视区域，收起后恢复；内容变化动画和关闭清理', async t => {
   const { page, tab } = await openBox(t);
   await page.setViewportSize({ width: 390, height: 750 });
