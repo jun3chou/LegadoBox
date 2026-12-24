@@ -53,9 +53,9 @@ type PeerView struct {
 }
 
 type SyncPeerOutcome struct {
-	applyPeer         bool
-	ReadingHint       string `json:"readingHint,omitempty"`
-	deferred          map[string]lanVersionPair
+	applyPeer   bool
+	ReadingHint string `json:"readingHint,omitempty"`
+
 	DeferredOriginals int `json:"deferredOriginals,omitempty"`
 	DeferredLocal     int `json:"deferredLocal,omitempty"`
 
@@ -77,15 +77,9 @@ type SyncPeerOutcome struct {
 	keptOrder      *lanKeptOrder
 }
 
-func (o *SyncPeerOutcome) setDeferred(files map[string]lanVersionPair) {
-	o.deferred = files
-	o.DeferredOriginals = len(files)
-	o.DeferredLocal = 0
-	for _, pair := range files {
-		if pair.remote.SHA256 != "" {
-			o.DeferredLocal++
-		}
-	}
+func (o *SyncPeerOutcome) addCatalog(res WebDavSyncResult) {
+	o.DeferredOriginals += res.catalogIn + res.catalogOut
+	o.DeferredLocal += res.catalogIn
 }
 
 func (o *SyncPeerOutcome) setSyncSummary(summary string, kept *lanKeptOrder) {
@@ -95,7 +89,7 @@ func (o *SyncPeerOutcome) setSyncSummary(summary string, kept *lanKeptOrder) {
 		summary += " · 书架排序各自保留"
 	}
 	if o.DeferredOriginals > 0 {
-		summary += fmt.Sprintf(" · %d 个原书文件待下载", o.DeferredOriginals)
+		summary += fmt.Sprintf(" · %d 项书目按需下载", o.DeferredOriginals)
 	}
 	o.Summary = summary
 }
@@ -878,7 +872,7 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	out.SkippedFiles = davRes.SkippedFiles
 	out.applyPeer = davRes.applyPeer
 	out.ReadingHint = davRes.readingHint
-	out.setDeferred(davRes.deferred)
+	out.addCatalog(davRes)
 
 	out.OK = true
 	summary := fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长已合并", out.PulledFiles, out.PushedFiles)
@@ -1069,7 +1063,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			}
 			outcomes[i].PulledFiles += more.PulledFiles
 			outcomes[i].PushedFiles += more.PushedFiles
-			outcomes[i].setDeferred(more.deferred)
+			outcomes[i].addCatalog(more)
 			outcomes[i].applyPeer = more.applyPeer
 			if more.readingHint != "" {
 				outcomes[i].ReadingHint = more.readingHint
@@ -1086,8 +1080,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			}
 			progress.start("核对结果", i, len(targets))
 			markLAN(ctx, "核对结果")
-			verifyCtx := context.WithValue(ctx, deferredLANKey{}, outcomes[i].deferred)
-			if e := a.verifyLAN(verifyCtx, base, a.getPeerToken(target.DeviceID), target.DeviceID, outcomes[i].keptOrder); e != nil {
+			if e := a.verifyLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, outcomes[i].keptOrder); e != nil {
 				outcomes[i].OK = false
 				outcomes[i].Error = e.Error()
 			}

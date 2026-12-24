@@ -294,6 +294,19 @@ func (a *App) checkLibrary(ctx context.Context) (libraryReport, error) {
 	if ctx.Err() != nil {
 		return out, ctx.Err()
 	}
+	if remaining > 0 && a.lanProtocol() != 0 {
+		a.webdavMu.Lock()
+		catalog, err := a.catalogLocked()
+		a.webdavMu.Unlock()
+		if err != nil {
+			out.Incomplete = true
+		}
+		for _, it := range catalog {
+			if b := books[it.SHA256]; b != nil && b.Source == "missing" {
+				b.Source = "cloud"
+			}
+		}
+	}
 	for _, b := range books {
 		if out.Incomplete && b.Source == "missing" {
 			b.Source = "unknown"
@@ -508,4 +521,236 @@ func (p lanPeer) filterLibrary(it WebDavManifestItem, stage, localSum string) (W
 	it.lanVersion = it.next("removed-"+editDigest([]byte(p.a.getDeviceID())), sum, false)
 	it.Size = int64(len(data))
 	return it, dst, nil
+}
+
+// Only remote originals need entries in this private index. Never create a
+// placeholder in webdav-store: that would advertise a false download source.
+// All reads and writes are protected by webdavMu.
+type lanCatalog map[string]WebDavManifestItem
+
+func (a *App) catalogPath() string { return filepath.Join(a.lanDir(), "originals.json") }
+
+func (a *App) catalogLocked() (lanCatalog, error) {
+	if err := a.loadIndexLocked(); err != nil {
+		return nil, err
+	}
+	entries := lanCatalog{}
+	f, err := os.Open(a.catalogPath())
+	if os.IsNotExist(err) {
+		return entries, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err = readLANJSON(f, &entries); err != nil || entries == nil {
+		return nil, errors.New("原书目录损坏")
+	}
+	for k, it := range entries {
+		if !validLANPath(k) || !lanOriginal(k) || it.RelPath != k || !it.valid() || it.Deleted || it.Size < 0 || it.Size > maxWebDavFileBytes {
+			return nil, errors.New("原书目录记录异常")
+		}
+		// A completed download or deletion wins even after an interrupted
+		// catalogue cleanup. The file journal remains the commit point.
+		if v := a.lan.index.Versions[k]; v.Clock.covers(it.Clock) {
+			delete(entries, k)
+		}
+	}
+	return entries, nil
+}
+
+func (books lanCatalog) current(local WebDavManifestItem) (WebDavManifestItem, error) {
+	remote, ok := books[local.RelPath]
+	if !ok || local.Clock.covers(remote.Clock) {
+		return local, nil
+	}
+	if !remote.Clock.covers(local.Clock) {
+		return local, errLANConflict
+	}
+	return remote, nil
+}
+
+// Synchronization and verification see the logical directory. A single-file
+// fetch uses the physical inventory only, so an offline copy is never relayed
+// through another device that only knows its name.
+func (a *App) syncInventory(ctx context.Context, paths []string, edits bool) ([]WebDavManifestItem, error) {
+	items, err := a.shelfInventory(ctx, paths, edits)
+	if err != nil {
+		return nil, err
+	}
+	if paths != nil {
+		anyBook := false
+		for _, key := range paths {
+			if lanOriginal(key) {
+				anyBook = true
+				break
+			}
+		}
+		if !anyBook {
+			return items, nil
+		}
+	}
+	a.webdavMu.Lock()
+	defer a.webdavMu.Unlock()
+	books, err := a.catalogLocked()
+	if err != nil || len(books) == 0 {
+		return items, err
+	}
+	for i, it := range items {
+		if _, ok := books[it.RelPath]; ok {
+			if items[i], err = books.current(it); err != nil {
+				return nil, err
+			}
+			delete(books, it.RelPath)
+		}
+	}
+	if paths == nil {
+		for _, it := range books {
+			items = append(items, it)
+		}
+	} else {
+		for _, key := range paths {
+			if it, ok := books[key]; ok {
+				items = append(items, it)
+				delete(books, key)
+			}
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].RelPath < items[j].RelPath })
+	return items, nil
+}
+
+// Validate logical versions before replacing the directory. Keep deletions
+// in the ordinary journal, including tombstones for never-downloaded books.
+func (a *App) commitCatalogLocked(ctx context.Context, changes []lanChange) error {
+	books, err := a.catalogLocked()
+	if err != nil {
+		return err
+	}
+	files := make([]lanChange, 0, len(changes))
+	seen := make(map[string]bool)
+	dirty := false
+	for _, c := range changes {
+		if !lanOriginal(c.Path) {
+			files = append(files, c)
+			continue
+		}
+		k := strings.ToLower(c.Path)
+		if seen[k] || !c.After.Clock.covers(c.Before.Clock) || c.Before.Clock.covers(c.After.Clock) {
+			return errLANChanged
+		}
+		seen[k] = true
+		physical, err := a.itemContextLocked(ctx, c.Path)
+		if err != nil {
+			return err
+		}
+		current, err := books.current(physical)
+		if err != nil || !current.lanVersion.same(c.Before) {
+			return errLANChanged
+		}
+		if c.After.Deleted || !physical.Deleted && physical.SHA256 == c.After.SHA256 {
+			c.Before = physical.lanVersion
+			files = append(files, c)
+			if _, ok := books[c.Path]; ok {
+				delete(books, c.Path)
+				dirty = true
+			}
+		} else {
+			books[c.Path] = WebDavManifestItem{RelPath: c.Path, Size: c.Size, ModTimeUnix: c.MTime, lanVersion: c.After}
+			dirty = true
+		}
+	}
+	// Stage the directory before committing ordinary reader records, so a
+	// full disk cannot publish a batch whose catalogue never fit.
+	pending := a.catalogPath() + ".pending"
+	if dirty {
+		data, err := json.Marshal(books)
+		if err != nil {
+			return err
+		}
+		if len(data) > lanMaxMeta {
+			return errors.New("原书目录过大")
+		}
+		if err = a.checkSpace(int64(len(data))); err != nil {
+			return err
+		}
+		if err = writeFileAtomic0600(pending, data); err != nil {
+			return err
+		}
+		defer os.Remove(pending)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if len(files) > 0 {
+		if err = a.commitLocked(files, false); err != nil {
+			return err
+		}
+	}
+	if dirty {
+		if err = os.Rename(pending, a.catalogPath()); err != nil {
+			return err
+		}
+		a.bumpWebDavRev()
+	}
+	return nil
+}
+
+// Project legacy hash-addressed files into the native book browser too.
+// Resolve aliases back to their real LAN paths on GET, never create files
+// at the alias, and prefer the native filename when both formats exist.
+func (a *App) bookViewLocked(ctx context.Context, root string, books lanCatalog) (lanCatalog, error) {
+	view := lanCatalog{}
+	legacy := lanCatalog{}
+	named := map[string]bool{}
+	const old = editsDir + "files_v1/"
+	for key, it := range books {
+		if strings.HasPrefix(key, root+"/") {
+			view[key] = it
+			named[it.SHA256] = true
+		}
+		if strings.HasPrefix(key, old) && filepath.Dir(key) == strings.TrimSuffix(old, "/") {
+			legacy[key] = it
+		}
+	}
+	for key, v := range a.lan.index.Versions {
+		if v.Deleted {
+			continue
+		}
+		if strings.HasPrefix(key, root+"/") {
+			named[v.SHA256] = true
+		}
+		if strings.HasPrefix(key, old) && filepath.Dir(key) == strings.TrimSuffix(old, "/") && legacy[key].SHA256 == "" {
+			if st, err := os.Stat(a.lanPath(key)); err == nil && st.Mode().IsRegular() {
+				legacy[key] = WebDavManifestItem{RelPath: key, Size: st.Size(), ModTimeUnix: st.ModTime().Unix(), lanVersion: v}
+			}
+		}
+	}
+	if len(legacy) == 0 || root != ReadLegadoWebDavFullConfig(a.root, a.port).AndroidProgress.Directory+"/books" {
+		return view, nil
+	}
+	titles := map[string]string{}
+	_ = readLibraryRecords(ctx, a.lanPath(lanLibraryPath), "books", func(b libraryRecord) {
+		sum, ok := strings.CutPrefix(b.Binding.URL, "local://")
+		if ok && validSum(sum) && b.Name != "" {
+			titles[sum] = b.Name
+		}
+	})
+	for key, it := range legacy {
+		if named[it.SHA256] {
+			continue
+		}
+		name := filepath.Base(key)
+		ext := filepath.Ext(name)
+		if title := titles[it.SHA256]; title != "" && strings.TrimSuffix(name, ext) == it.SHA256 {
+			title = strings.NewReplacer("/", "_", "\\", "_").Replace(title)
+			name = strings.TrimLeft(sanitizeAndTruncateBookNameUTF8(title, 160), ".") + "-" + it.SHA256[:12] + ext
+		}
+		alias := root + "/" + name
+		if !lanOriginal(alias) || !validLANPath(alias) || view[alias].SHA256 != "" || a.lan.index.Versions[alias].SHA256 != "" || fileExists(a.lanPath(alias)) {
+			continue
+		}
+		view[alias] = it
+	}
+	return view, ctx.Err()
 }

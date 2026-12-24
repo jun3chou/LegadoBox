@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -135,7 +137,7 @@ func TestLANSpaceReadingAndOnDemand(t *testing.T) {
 			t.Fatal(w.Body)
 		}
 		for _, o := range r.Outcomes {
-			if (o.DeviceID == "B") != (o.DeferredOriginals == 1) {
+			if o.DeferredOriginals != 1-i {
 				t.Fatal(w.Body)
 			}
 		}
@@ -152,7 +154,13 @@ func TestLANSpaceReadingAndOnDemand(t *testing.T) {
 		if fileExists(b.lanPath(original)) {
 			t.Fatal("original should be deferred")
 		}
-		checkLAN(t, c, original, book)
+		if fileExists(c.lanPath(original)) {
+			t.Fatal("unexpected download on spacious peer")
+		}
+	}
+	report, err := b.checkLibrary(context.Background())
+	if err != nil || len(report.Books) != 1 || report.Books[0].Source != "cloud" {
+		t.Fatal(report, err)
 	}
 	// The native single-book GET can still fetch the omitted original.
 	testLANPeers(t, testLANServe(t, a, nil))
@@ -317,15 +325,18 @@ func TestLANSpaceLocalAndConcurrentChange(t *testing.T) {
 			}
 			listing.Items = append(listing.Items, WebDavManifestItem{RelPath: fmt.Sprintf("%sfiles_v1/%d", editsDir, i), Size: maxWebDavFileBytes, lanVersion: v})
 		}
+		sort.Slice(listing.Items, func(i, j int) bool { return listing.Items[i].RelPath < listing.Items[j].RelPath })
 		writeJSON(w, 200, listing)
 	}))
 	res := lanSyncOK(t, a, p, "auto")
-	if len(res.deferred) != n || res.PulledFiles != 2 || res.PushedFiles != 1 {
-		t.Fatal(len(res.deferred), res.PulledFiles, res.PushedFiles)
+	if res.catalogIn != n || res.catalogOut != 1 || res.PulledFiles != n+2 || res.PushedFiles != 1 {
+		t.Fatal(res)
 	}
-	checkLAN(t, b, other, "outgoing")
+	if fileExists(b.lanPath(other)) {
+		t.Fatal("outgoing book copied")
+	}
 	checkLAN(t, a, lanAnnotationsPath, lanMarks(`"m":{"note":"saved"}`))
-	ctx := context.WithValue(context.Background(), deferredLANKey{}, res.deferred)
+	ctx := context.Background()
 	if err := a.verifyLAN(ctx, lanBase(p), "", p.DeviceID, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -410,4 +421,214 @@ func TestLANFirstNativeExport(t *testing.T) {
 			checkLAN(t, dest, lanAnnotationsPath, marks)
 		})
 	}
+}
+
+func TestLANCatalogOfflineThenFetch(t *testing.T) {
+	a, b, c := testLANApp(t, "A"), testLANApp(t, "B"), testLANApp(t, "C")
+	testLANPeers(t)
+	const book = "legado/books/专栏/A & B.txt"
+	const data = "first edition"
+	seedLAN(t, a, book, data, 1)
+	seedLAN(t, a, "legado/books/cover.jpg", "cover", 1)
+	seedLAN(t, a, "legado/books/Second.epub", "second", 1)
+	seedLAN(t, b, "legado/books/Mine.txt", "mine", 1)
+	var sourceGets atomic.Int32
+	h := a.routes()
+	pa := testLANServe(t, a, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == lanFileAPI && lanOriginal(r.URL.Query().Get("path")) {
+			if r.Method != "GET" {
+				t.Errorf("unexpected request %s", r.Method)
+			}
+			sourceGets.Add(1)
+		}
+		h.ServeHTTP(w, r)
+	}))
+	pb := testLANServe(t, b, nil)
+	lanSyncOK(t, b, pa, "pull")
+	checkLAN(t, b, "legado/books/cover.jpg", "cover")
+	if fileExists(a.lanPath("legado/books/Mine.txt")) {
+		t.Fatal("pull uploaded an original")
+	}
+	lanSyncOK(t, c, pb, "auto")
+	// Reset the process-local index to exercise persisted catalogue loading.
+	c.webdavMu.Lock()
+	c.lan.index = nil
+	c.webdavMu.Unlock()
+	href := formatWebDavHref(book, false)
+	list := func(app *App, dir string) string {
+		t.Helper()
+		w := testLANReq(app, "PROPFIND", formatWebDavHref(dir, true), nil)
+		if w.Code != 207 {
+			t.Fatal(w.Code, w.Body)
+		}
+		var doc struct {
+			Hrefs []string `xml:"response>href"`
+		}
+		if err := xml.Unmarshal(w.Body.Bytes(), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(doc.Hrefs, "\n")
+	}
+	for _, app := range []*App{b, c} {
+		root := list(app, "legado/books")
+		if !strings.Contains(root, "Mine.txt") || !strings.Contains(root, "Second.epub") || !strings.Contains(root, formatWebDavHref("legado/books/专栏", true)) || strings.Contains(root, href) {
+			t.Fatal(root)
+		}
+		if sub := list(app, "legado/books/专栏"); strings.Count(sub, href) != 1 {
+			t.Fatal(sub)
+		}
+		w := testLANReq(app, "HEAD", href, nil)
+		if w.Code != 200 || w.Header().Get("ETag") != `"`+checkDigest(data)+`"` || w.Header().Get("Content-Length") != fmt.Sprint(len(data)) {
+			t.Fatal(w.Code, w.Header())
+		}
+		if fileExists(app.lanPath(book)) || fileExists(app.lanPath("legado/books/Second.epub")) {
+			t.Fatal("unexpected body")
+		}
+	}
+	testLANPeers(t, pb)
+	if w := testLANReq(c, "GET", href, nil); w.Code != 404 {
+		t.Fatal("catalogue is not an owner", w.Code, w.Body)
+	}
+	if sourceGets.Load() != 0 {
+		t.Fatal("discovery downloaded body")
+	}
+	testLANPeers(t, pa, pb)
+	for i := 0; i < 2; i++ {
+		w := testLANReq(c, "GET", href, nil)
+		if w.Code != 200 || w.Body.String() != data {
+			t.Fatal(w.Code, w.Body)
+		}
+		testLANPeers(t)
+	}
+	if sourceGets.Load() != 1 || fileExists(c.lanPath("legado/books/Second.epub")) {
+		t.Fatal("unrequested download", sourceGets.Load())
+	}
+	if sub := list(c, "legado/books/专栏"); strings.Count(sub, href) != 1 {
+		t.Fatal(sub)
+	}
+	if r := lanSyncOK(t, c, pb, "auto"); r.PushedFiles+r.PulledFiles != 0 {
+		t.Fatal(r)
+	}
+}
+func TestLANCatalogReplaceDeleteAndRepublish(t *testing.T) {
+	a, b, c := testLANApp(t, "A"), testLANApp(t, "B"), testLANApp(t, "C")
+	testLANPeers(t)
+	const key = "legado/books/book.txt"
+	const dav = "/webdav/" + key
+	pa, pb, pc := testLANServe(t, a, nil), testLANServe(t, b, nil), testLANServe(t, c, nil)
+	seedLAN(t, a, key, "old", 1)
+	lanSyncOK(t, a, pb, "push")
+	testLANPeers(t, pa)
+	if w := testLANReq(b, "GET", dav, nil); w.Code != 200 || w.Body.String() != "old" {
+		t.Fatal(w.Code, w.Body)
+	}
+	testLANPeers(t)
+	seedLAN(t, a, key, "new", 2)
+	lanSyncOK(t, a, pb, "auto")
+	checkLAN(t, b, key, "old")
+	if w := testLANReq(b, "GET", dav, nil); w.Code == 200 {
+		t.Fatal("stale edition served")
+	}
+	lanSyncOK(t, b, pc, "push")
+	testLANPeers(t, pb)
+	if w := testLANReq(c, "GET", dav, nil); w.Code == 200 {
+		t.Fatal("stale peer used")
+	}
+	testLANPeers(t, pa)
+	if w := testLANReq(b, "GET", dav, nil); w.Code != 200 || w.Body.String() != "new" {
+		t.Fatal(w.Code, w.Body)
+	}
+	testLANPeers(t)
+	if w := testLANReq(a, "DELETE", dav, nil); w.Code != 204 {
+		t.Fatal(w.Code, w.Body)
+	}
+	waitLANIdle(t, a)
+	lanSyncOK(t, c, pa, "pull")
+	lanSyncOK(t, c, pb, "auto")
+	for _, app := range []*App{b, c} {
+		if fileExists(app.lanPath(key)) || strings.Contains(testLANReq(app, "PROPFIND", "/webdav/legado/books/", nil).Body.String(), "book.txt") {
+			t.Fatal("deleted file visible")
+		}
+	}
+	seedLAN(t, a, key, "third", 3)
+	lanSyncOK(t, c, pa, "auto")
+	if fileExists(c.lanPath(key)) || !strings.Contains(testLANReq(c, "PROPFIND", "/webdav/legado/books/", nil).Body.String(), "book.txt") {
+		t.Fatal("republished file missing")
+	}
+	testLANPeers(t, pa)
+	if w := testLANReq(c, "GET", dav, nil); w.Code != 200 || w.Body.String() != "third" {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestLANCatalogConditionalAndSleep(t *testing.T) {
+	a, b := testLANApp(t, "A"), testLANApp(t, "B")
+	testLANPeers(t)
+	const key = "custom/books/novel.epub"
+	const dav = "/webdav/" + key
+	seedLAN(t, a, key, "first", 1)
+	pb := testLANServe(t, b, nil)
+	lanSyncOK(t, a, pb, "auto")
+	req := func(method, header, value string) int {
+		r := httptest.NewRequest(method, dav, strings.NewReader("second"))
+		r.RemoteAddr = "127.0.0.1:3232"
+		r.Header.Set(header, value)
+		w := httptest.NewRecorder()
+		b.handleWebDav(w, r)
+		waitLANIdle(t, b)
+		return w.Code
+	}
+	if req("PUT", "If-None-Match", "*") != 412 || req("DELETE", "If-Match", `"bad"`) != 412 || fileExists(b.lanPath(key)) {
+		t.Fatal("conditional write overwrote a reserved name")
+	}
+	b.setDeviceSleeping(true)
+	if w := testLANReq(b, "GET", dav, nil); w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+	b.setDeviceSleeping(false)
+	if req("PUT", "If-Match", `"`+checkDigest("first")+`"`) != 204 {
+		t.Fatal("conditional replacement")
+	}
+	lanSyncOK(t, a, pb, "auto")
+	checkLAN(t, a, key, "first")
+	testLANPeers(t, pb)
+	if w := testLANReq(a, "GET", dav, nil); w.Code != 200 || w.Body.String() != "second" {
+		t.Fatal(w.Code, w.Body)
+	}
+	testLANPeers(t)
+	c := testLANApp(t, "C")
+	pc := testLANServe(t, c, nil)
+	lanSyncOK(t, b, pc, "push")
+	if w := testLANReq(c, "DELETE", dav, nil); w.Code != 204 {
+		t.Fatal(w.Code, w.Body)
+	}
+	waitLANIdle(t, c)
+	lanSyncOK(t, b, pc, "auto")
+	if fileExists(b.lanPath(key)) {
+		t.Fatal("remote deletion not propagated")
+	}
+}
+
+func TestLANCatalogLegacyAlias(t *testing.T) {
+	a, b := testLANApp(t, "A"), testLANApp(t, "B")
+	const text = "legacy content"
+	sum := checkDigest(text)
+	key := editsDir + "files_v1/" + sum + ".txt"
+	seedLAN(t, a, key, text, 1)
+	seedLAN(t, a, lanLibraryPath, fmt.Sprintf(`{"version":1,"books":{"m":{"name":"Sample","binding":{"bookUrl":"local://%s"}}}}`, sum), 1)
+	pa := testLANServe(t, a, nil)
+	lanSyncOK(t, b, pa, "pull")
+	testLANPeers(t, pa)
+	name := "Sample-" + sum[:12] + ".txt"
+	for i := 0; i < 2; i++ {
+		list := testLANReq(b, "PROPFIND", "/webdav/legado/books/", nil)
+		if list.Code != 207 || strings.Count(list.Body.String(), name) != 1 {
+			t.Fatal(list.Code, list.Body)
+		}
+		if w := testLANReq(b, "GET", "/webdav/legado/books/"+name, nil); w.Code != 200 || w.Body.String() != text {
+			t.Fatal(w.Code, w.Body)
+		}
+		testLANPeers(t)
+	}
+	checkLAN(t, b, key, text)
 }

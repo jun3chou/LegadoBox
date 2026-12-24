@@ -9422,7 +9422,7 @@ async function readSyncResult(response) {
 function renderLibraryCheck(result, report) {
   const groups = [
     ['local', '本机正文已校验'], ['store', 'WebDAV 有完整原件'],
-    ['part', '暂存文件可恢复'], ['missing', '待从其他设备补齐'], ['unknown', '未能核实']
+    ['part', '暂存文件可恢复'], ['cloud', '云端书目 · 按需下载'], ['missing', '尚未找到原书'], ['unknown', '未能核实']
   ];
   const books = report.books || [];
   result.textContent = '已检查 ' + books.length + ' 本本地书';
@@ -9481,14 +9481,14 @@ function lanSyncNotice(d) {
     if (o.ok && o.deferredOriginals > 0) {
       deferred = true;
       const local = o.deferredLocal || 0;
-      if (local) issues.push('本机空间不足，' + local + ' 个原书文件待下载');
-      if (o.deferredOriginals > local) issues.push('对端空间不足，' + (o.deferredOriginals - local) + ' 个原书文件待下载');
+      if (local) issues.push('本机新增 ' + local + ' 项按需下载书目');
+      if (o.deferredOriginals > local) issues.push('对端新增 ' + (o.deferredOriginals - local) + ' 项按需下载书目');
     }
     if (o.readingHint) issues.push(o.readingHint);
     const name = o.deviceName || o.deviceId;
     if (issues.length) lines.push((name ? name + '\n' : '') + issues.join('\n'));
   }
-  if (deferred) lines.push('腾出空间后可再次同步，或在原设备在线时从书架选择「保存离线副本」。');
+  if (deferred) lines.push('原设备在线时，点书架封面或从「导入 → 云端书库」下载。打开后可保存离线副本。');
   return lines.join('\n\n');
 }
 
@@ -9524,7 +9524,7 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
     const okList = (d.outcomes || []).filter(o => o.ok);
     const kept = okList.filter(o => o.keptShelfOrder);
     const failed = !r.ok || !d.ok;
-    const pending = d.localReading?.hint || okList.some(o => o.deferredOriginals || o.readingHint);
+    const pending = d.localReading?.hint || okList.some(o => o.readingHint);
     if (failed || pending) {
       if (failed && !(d.outcomes || []).some(o => !o.ok)) throw new Error(d.error || '同步失败');
       const details = lanSyncNotice(d);
@@ -9537,6 +9537,8 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
       if (!okList.length) return;
     } else if (kept.length) {
       toast('同步完成，已保留各自的书架排序', 'ok');
+    } else if (okList.some(o => o.deferredOriginals)) {
+      toast('同步完成，原设备在线时点书架封面按需下载', 'ok');
     } else if (okList.length === 1) {
       toast(`${okList[0].deviceName}：${okList[0].summary}`, 'ok');
     } else {

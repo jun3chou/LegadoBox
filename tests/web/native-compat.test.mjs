@@ -41,10 +41,26 @@ test('局域网同步显示每台设备未完成项，应用后清掉旧笔记�
   const run = vm.runInNewContext(src.slice(src.indexOf('function lanSyncNotice('),src.indexOf('/* WebDav Config */'))+'\nexecuteSyncRun',ctx);
   await run([], 'auto');
   assert.match(text,/本机\n笔记未确认/);
-  assert.match(text,/甲\n已同步，书架排序有冲突，已各自保留\n本机空间不足，1 个原书文件待下载\n对端空间不足，3 个原书文件待下载/);
+  assert.match(text,/甲\n已同步，书架排序有冲突，已各自保留\n本机新增 1 项按需下载书目\n对端新增 3 项按需下载书目/);
   assert.match(text,/乙\n开源阅读运行中/);
   assert.match(text,/保存离线副本/);
   assert.equal(ctx.S.notesHub,null);
   assert.equal(ctx.shelfData.until,0);
   assert.equal(refresh,1);
+});
+
+test('按需下载是正常同步结果，不弹出空间不足或未完成提示', async () => {
+  let result;
+  const ctx = {
+    S:{tab:3}, shelfData:{}, lanRunController:null, AbortController,
+    document:{getElementById:()=>({})}, showSyncProgress(){}, renderSyncPeers(){},
+    refreshStatus(){}, loadSyncPanel(){}, loadReadingStats(){},
+    fetch:async()=>({ok:true}), readSyncResult:async()=>({ok:true,syncedPeers:1,
+      outcomes:[{ok:true,deferredOriginals:5,deferredLocal:5}]}),
+    toast(msg,level){result={msg,level}}, openConfirm(){assert.fail('unexpected warning')}
+  };
+  const run = vm.runInNewContext(src.slice(src.indexOf('function lanSyncNotice('),src.indexOf('/* WebDav Config */'))+'\nexecuteSyncRun',ctx);
+  await run([], 'auto');
+  assert.equal(result.level,'ok');
+  assert.match(result.msg,/按需下载/);
 });

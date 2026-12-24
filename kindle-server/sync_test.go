@@ -1461,7 +1461,8 @@ func TestWebDavGet404CrossPeerFallbackAndLocalHeal(t *testing.T) {
 	}
 }
 
-func TestWebDavPutAutoMirrorsToOnlinePeerAndIfNewerGuard(t *testing.T) {
+func TestWebDavPutAutoMirrorsCatalogAndIfNewerGuard(t *testing.T) {
+	testLANPeers(t)
 	origDiscover := discoverLANPeersFn
 	discoverLANPeersFn = func(_ int, _ string, _ time.Duration) ([]DiscoveredPeer, error) {
 		return nil, nil
@@ -1502,7 +1503,7 @@ func TestWebDavPutAutoMirrorsToOnlinePeerAndIfNewerGuard(t *testing.T) {
 		return nil
 	})
 
-	// Make Kindle A have slightly higher WebDavRev so PUT goes to A and mirrors to B.
+	// A publishes its catalogue automatically. B fetches the original only on GET.
 	_ = appA.writeWebDavLocalFile("kindle-legado/legado/seed.txt", []byte("seed"), time.Now().Unix()+10)
 
 	defer waitLANIdle(t, appA)
@@ -1516,18 +1517,17 @@ func TestWebDavPutAutoMirrorsToOnlinePeerAndIfNewerGuard(t *testing.T) {
 		t.Fatalf("expected 201 on PUT auto.mobi, got %d", putResp.StatusCode)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	var mirrored []byte
-	var exists bool
-	for time.Now().Before(deadline) {
-		mirrored, _, exists, _ = appB.readWebDavLocalFile("kindle-legado/legado/files_v1/auto.mobi")
-		if exists {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	waitLANIdle(t, appA)
+	if fileExists(appB.lanPath(editsDir + "files_v1/auto.mobi")) {
+		t.Fatal("mirror copied the original")
 	}
-	if !exists || string(mirrored) != "auto-mirrored-mobi" {
-		t.Fatalf("expected auto.mobi asynchronously mirrored to Kindle B, exists=%v body=%q", exists, string(mirrored))
+	list := testLANReq(appB, "PROPFIND", "/webdav/legado/books/", nil)
+	if list.Code != 207 || !strings.Contains(list.Body.String(), "auto.mobi") {
+		t.Fatal(list.Code, list.Body)
+	}
+	got := testLANReq(appB, "GET", "/webdav/legado/books/auto.mobi", nil)
+	if got.Code != 200 || got.Body.String() != "auto-mirrored-mobi" {
+		t.Fatal(got.Code, got.Body)
 	}
 
 	// ifNewer=1 guard must not overwrite newer local file with older payload.

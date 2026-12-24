@@ -55,13 +55,13 @@ type webdavETagEntry struct {
 }
 
 type WebDavSyncResult struct {
-	readingHint  string
-	applyPeer    bool
-	deferred     map[string]lanVersionPair
-	keptOrder    *lanKeptOrder
-	PulledFiles  int `json:"pulledFiles"`
-	PushedFiles  int `json:"pushedFiles"`
-	SkippedFiles int `json:"skippedFiles"`
+	readingHint           string
+	applyPeer             bool
+	catalogIn, catalogOut int
+	keptOrder             *lanKeptOrder
+	PulledFiles           int `json:"pulledFiles"`
+	PushedFiles           int `json:"pushedFiles"`
+	SkippedFiles          int `json:"skippedFiles"`
 }
 
 type LegadoWebDavStatus struct {
@@ -383,7 +383,7 @@ func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND")
 		w.WriteHeader(http.StatusOK)
 	case "PROPFIND":
-		if isLoopbackRemote(r.RemoteAddr) && a.lanProtocol() != 0 {
+		if isLoopbackRemote(r.RemoteAddr) && a.lanProtocol() != 0 && bookCollection(relPath) == "" {
 			a.retryLANPending()
 		}
 		a.handleWebDavPropfind(w, r, storeRoot, relPath, absPath)
@@ -446,6 +446,61 @@ type davMultiStatus struct {
 	Responses []davResponse `xml:"d:response"`
 }
 
+func bookCollection(key string) string {
+	dir, rest, ok := strings.Cut(key, "/")
+	if ok && (rest == "books" || strings.HasPrefix(rest, "books/")) {
+		return dir + "/books"
+	}
+	return ""
+}
+
+func originalProps(it WebDavManifestItem) davProp {
+	return davProp{GetContentLength: &it.Size, GetETag: `"` + it.SHA256 + `"`, GetLastModified: time.Unix(it.ModTimeUnix, 0).UTC().Format(http.TimeFormat)}
+}
+
+// The reader can open a directory before any file or parent exists locally.
+// Build only the requested levels from the last successful sync, without
+// discovery, peer requests or placeholder files.
+func (a *App) directoryPropsLocked(ctx context.Context, rel string, depth int) (map[string]davProp, error) {
+	root := bookCollection(rel)
+	if root == "" || a.lanProtocol() == 0 {
+		return nil, nil
+	}
+	books, err := a.catalogLocked()
+	if err != nil {
+		return nil, err
+	}
+	view, err := a.bookViewLocked(ctx, root, books)
+	if err != nil {
+		return nil, err
+	}
+	props := map[string]davProp{}
+	dir := davProp{ResourceType: davResourceType{Collection: &struct{}{}}}
+	for key, it := range view {
+		if key == rel {
+			props[rel] = originalProps(it)
+			continue
+		}
+		suffix, ok := strings.CutPrefix(key, rel+"/")
+		if !ok {
+			continue
+		}
+		props[rel] = dir
+		cur := rel
+		for i := 0; i < depth; i++ {
+			part, tail, more := strings.Cut(suffix, "/")
+			cur += "/" + part
+			if !more {
+				props[cur] = originalProps(it)
+				break
+			}
+			props[cur] = dir
+			suffix = tail
+		}
+	}
+	return props, nil
+}
+
 func (a *App) handleWebDavPropfind(w http.ResponseWriter, r *http.Request, storeRoot, relPath, absPath string) {
 	depth := strings.ToLower(strings.TrimSpace(r.Header.Get("Depth")))
 	if depth == "" {
@@ -460,10 +515,21 @@ func (a *App) handleWebDavPropfind(w http.ResponseWriter, r *http.Request, store
 	a.webdavMu.Lock()
 	defer a.webdavMu.Unlock()
 
-	info, err := os.Stat(absPath)
+	maxDepth := 0
+	if depth == "1" {
+		maxDepth = 1
+	} else if depth == "infinity" {
+		maxDepth = 4
+	}
+	virtual, err := a.directoryPropsLocked(r.Context(), relPath, maxDepth)
 	if err != nil {
+		lanHTTPError(w, err)
+		return
+	}
+	info, err := os.Stat(absPath)
+	if err != nil && !(os.IsNotExist(err) && len(virtual) > 0) {
 		if os.IsNotExist(err) {
-			http.Error(w, "Not Found", http.StatusNotFound)
+			http.NotFound(w, r)
 			return
 		}
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -473,6 +539,12 @@ func (a *App) handleWebDavPropfind(w http.ResponseWriter, r *http.Request, store
 	var responses []davResponse
 	addEntry := func(rel, abs string, st os.FileInfo) error {
 		isDir := st.IsDir()
+		if v, ok := virtual[rel]; ok {
+			if !isDir && v.GetETag != "" {
+				return nil
+			}
+			delete(virtual, rel)
+		}
 		prop := davProp{
 			GetLastModified: st.ModTime().UTC().Format(http.TimeFormat),
 		}
@@ -529,22 +601,27 @@ func (a *App) handleWebDavPropfind(w http.ResponseWriter, r *http.Request, store
 		return nil
 	}
 
-	maxDepth := 0
-	if depth == "1" {
-		maxDepth = 1
-	} else if depth == "infinity" {
-		maxDepth = 4
+	if info != nil {
+		if err := walkPropfind(relPath, absPath, info, maxDepth); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
-	if err := walkPropfind(relPath, absPath, info, maxDepth); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	names := make([]string, 0, len(virtual))
+	for name := range virtual {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		prop := virtual[name]
+		responses = append(responses, davResponse{Href: formatWebDavHref(name, prop.ResourceType.Collection != nil), PropStat: davPropStat{Prop: prop, Status: "HTTP/1.1 200 OK"}})
 	}
 
 	doc := davMultiStatus{
 		XmlnsD:    "DAV:",
 		Responses: responses,
 	}
-	xmlBytes, err := xml.MarshalIndent(doc, "", "  ")
+	xmlBytes, err := xml.Marshal(doc)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -585,7 +662,40 @@ func (a *App) handleWebDavMkcol(w http.ResponseWriter, relPath, absPath string) 
 func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, absPath string) {
 	a.webdavMu.Lock()
 	info, err := os.Stat(absPath)
-	if err != nil && os.IsNotExist(err) && r.Header.Get(webdavProxyHopHeader) == "" && a.isLanSyncEnabled() && relPath != "" {
+	canFetch := r.Header.Get(webdavProxyHopHeader) == "" && a.lanProtocol() != 0
+	var expected WebDavManifestItem
+	if canFetch && lanOriginal(relPath) {
+		books, e := a.catalogLocked()
+		if e == nil {
+			expected = books[relPath]
+			if root := bookCollection(relPath); root != "" && os.IsNotExist(err) && expected.SHA256 == "" {
+				var view lanCatalog
+				view, e = a.bookViewLocked(r.Context(), root, books)
+				if alias, ok := view[relPath]; ok {
+					expected = alias
+					relPath = alias.RelPath
+					absPath = a.lanPath(relPath)
+					info, err = os.Stat(absPath)
+				}
+			}
+		}
+		if e != nil {
+			a.webdavMu.Unlock()
+			lanHTTPError(w, e)
+			return
+		}
+		if r.Method == http.MethodHead && expected.SHA256 != "" {
+			a.webdavMu.Unlock()
+			prop := originalProps(expected)
+			w.Header().Set("ETag", prop.GetETag)
+			w.Header().Set("Content-Length", fmt.Sprint(expected.Size))
+			w.Header().Set("Last-Modified", prop.GetLastModified)
+			w.WriteHeader(200)
+			return
+		}
+	}
+	outdated := expected.SHA256 != "" && a.lan.index.Versions[relPath].SHA256 != expected.SHA256
+	if canFetch && relPath != "" && (os.IsNotExist(err) || outdated) && (r.Method != http.MethodHead || !lanOriginal(relPath)) {
 		a.webdavMu.Unlock()
 		if e := a.healLAN(r.Context(), relPath); e != nil {
 			lanHTTPError(w, e)
@@ -593,6 +703,11 @@ func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, a
 		}
 		a.webdavMu.Lock()
 		info, err = os.Stat(absPath)
+		if expected.SHA256 != "" && err == nil && !a.lan.index.Versions[relPath].Clock.covers(expected.Clock) {
+			a.webdavMu.Unlock()
+			http.NotFound(w, r)
+			return
+		}
 	}
 
 	if err != nil {
@@ -634,6 +749,21 @@ func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, a
 	http.ServeContent(w, r, filepath.Base(absPath), info.ModTime(), f)
 }
 
+// A published name reserves its WebDAV path even before its bytes arrive.
+// Evaluate conditions on that version but commit against the physical file.
+func (a *App) davItemLocked(key string) (WebDavManifestItem, WebDavManifestItem, error) {
+	physical, err := a.itemLocked(key)
+	if err != nil || !lanOriginal(key) || a.lanProtocol() == 0 {
+		return physical, physical, err
+	}
+	books, err := a.catalogLocked()
+	if err != nil {
+		return physical, physical, err
+	}
+	current, err := books.current(physical)
+	return physical, current, err
+}
+
 func (a *App) handleWebDavPut(w http.ResponseWriter, r *http.Request, relPath, absPath string) {
 	if relPath == "" {
 		http.Error(w, "Cannot PUT to root collection", http.StatusMethodNotAllowed)
@@ -641,7 +771,7 @@ func (a *App) handleWebDavPut(w http.ResponseWriter, r *http.Request, relPath, a
 	}
 
 	a.webdavMu.Lock()
-	it, err := a.itemLocked(relPath)
+	_, it, err := a.davItemLocked(relPath)
 	a.webdavMu.Unlock()
 	if err != nil {
 		if st, e := os.Stat(absPath); e == nil && st.IsDir() {
@@ -690,15 +820,19 @@ func (a *App) handleWebDavPut(w http.ResponseWriter, r *http.Request, relPath, a
 	}
 	newETag := `"` + sum + `"`
 	a.webdavMu.Lock()
-	now, err := a.itemLocked(relPath)
+	physical, now, err := a.davItemLocked(relPath)
 	if err == nil && !now.lanVersion.same(it.lanVersion) {
 		err = errLANChanged
 	}
 	if err == nil && !isLoopbackRemote(r.RemoteAddr) && a.lanProtocol() == 0 {
 		err = errLANChanged
 	}
-	if err == nil && currentETag != newETag {
-		c := lanChange{Path: relPath, Before: it.lanVersion, After: it.next(a.getDeviceID(), sum, false), Size: size, stage: tmp}
+	if err == nil && (currentETag != newETag || !physical.lanVersion.same(it.lanVersion)) {
+		after := it.lanVersion
+		if currentETag != newETag {
+			after = it.next(a.getDeviceID(), sum, false)
+		}
+		c := lanChange{Path: relPath, Before: physical.lanVersion, After: after, Size: size, stage: tmp}
 		err = a.commitLocked([]lanChange{c}, true)
 	}
 	a.webdavMu.Unlock()
@@ -778,6 +912,31 @@ func (a *App) handleWebDavDelete(w http.ResponseWriter, r *http.Request, relPath
 	a.webdavMu.Lock()
 	defer a.webdavMu.Unlock()
 
+	if lanOriginal(relPath) && a.lanProtocol() != 0 {
+		physical, it, err := a.davItemLocked(relPath)
+		if err != nil {
+			lanHTTPError(w, err)
+			return
+		}
+		if it.SHA256 == "" || it.Deleted {
+			http.NotFound(w, r)
+			return
+		}
+		etag := originalProps(it).GetETag
+		if im := r.Header.Get("If-Match"); im != "" && !matchIfMatch(im, etag, true) {
+			w.Header().Set("ETag", etag)
+			http.Error(w, "Precondition Failed", 412)
+			return
+		}
+		c := lanChange{Path: relPath, Before: physical.lanVersion, After: it.next(a.getDeviceID(), it.SHA256, true)}
+		if err = a.commitLocked([]lanChange{c}, true); err != nil {
+			lanHTTPError(w, err)
+			return
+		}
+		a.scheduleWebDavFileMirror(relPath)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	st, err := os.Stat(absPath)
 	if err != nil {
 		if os.IsNotExist(err) {
