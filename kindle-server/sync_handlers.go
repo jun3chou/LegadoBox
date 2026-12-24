@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -52,6 +53,12 @@ type PeerView struct {
 }
 
 type SyncPeerOutcome struct {
+	applyPeer         bool
+	ReadingHint       string `json:"readingHint,omitempty"`
+	deferred          map[string]lanVersionPair
+	DeferredOriginals int `json:"deferredOriginals,omitempty"`
+	DeferredLocal     int `json:"deferredLocal,omitempty"`
+
 	DeviceID       string `json:"deviceId"`
 	DeviceName     string `json:"deviceName"`
 	IP             string `json:"ip"`
@@ -70,11 +77,25 @@ type SyncPeerOutcome struct {
 	keptOrder      *lanKeptOrder
 }
 
+func (o *SyncPeerOutcome) setDeferred(files map[string]lanVersionPair) {
+	o.deferred = files
+	o.DeferredOriginals = len(files)
+	o.DeferredLocal = 0
+	for _, pair := range files {
+		if pair.remote.SHA256 != "" {
+			o.DeferredLocal++
+		}
+	}
+}
+
 func (o *SyncPeerOutcome) setSyncSummary(summary string, kept *lanKeptOrder) {
 	o.keptOrder = kept
 	o.KeptShelfOrder = kept != nil
 	if o.KeptShelfOrder {
 		summary += " · 书架排序各自保留"
+	}
+	if o.DeferredOriginals > 0 {
+		summary += fmt.Sprintf(" · %d 个原书文件待下载", o.DeferredOriginals)
 	}
 	o.Summary = summary
 }
@@ -855,11 +876,14 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	out.PulledFiles = davRes.PulledFiles
 	out.PushedFiles = davRes.PushedFiles
 	out.SkippedFiles = davRes.SkippedFiles
+	out.applyPeer = davRes.applyPeer
+	out.ReadingHint = davRes.readingHint
+	out.setDeferred(davRes.deferred)
 
 	out.OK = true
 	summary := fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长已合并", out.PulledFiles, out.PushedFiles)
 	if nativeStats {
-		summary = fmt.Sprintf("进度与统计(0.6.0原生) 拉取 %d / 推送 %d", out.PulledFiles, out.PushedFiles)
+		summary = fmt.Sprintf("同步库 拉取 %d / 推送 %d", out.PulledFiles, out.PushedFiles)
 	} else if out.PendingFlush {
 		summary = fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长待退出写入", out.PulledFiles, out.PushedFiles)
 	}
@@ -1001,6 +1025,12 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		defer progress.stop()
 		ctx = context.WithValue(ctx, lanProgressKey{}, progress)
 	}
+	var localReading lanReadingResult
+	canSend := slices.ContainsFunc(targets, func(t PeerView) bool { return t.LANProtocol == lanProtocol && !t.NeedsPin })
+	if canSend && req.Direction != "pull" && ctx.Err() == nil && a.canApplyLANReading() && a.unpublishedReading(ctx) {
+		progress.start("整理本机阅读记录", 0, len(targets))
+		localReading = a.applyLANReading(ctx)
+	}
 	outcomes := make([]SyncPeerOutcome, 0, len(targets))
 	for i, target := range targets {
 		if ctx.Err() != nil {
@@ -1039,6 +1069,11 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			}
 			outcomes[i].PulledFiles += more.PulledFiles
 			outcomes[i].PushedFiles += more.PushedFiles
+			outcomes[i].setDeferred(more.deferred)
+			outcomes[i].applyPeer = more.applyPeer
+			if more.readingHint != "" {
+				outcomes[i].ReadingHint = more.readingHint
+			}
 			outcomes[i].setSyncSummary(fmt.Sprintf("拉取 %d / 推送 %d", outcomes[i].PulledFiles, outcomes[i].PushedFiles), more.keptOrder)
 		}
 		for i, target := range targets {
@@ -1051,10 +1086,48 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			}
 			progress.start("核对结果", i, len(targets))
 			markLAN(ctx, "核对结果")
-			if e := a.verifyLAN(ctx, base, a.getPeerToken(target.DeviceID), target.DeviceID, outcomes[i].keptOrder); e != nil {
+			verifyCtx := context.WithValue(ctx, deferredLANKey{}, outcomes[i].deferred)
+			if e := a.verifyLAN(verifyCtx, base, a.getPeerToken(target.DeviceID), target.DeviceID, outcomes[i].keptOrder); e != nil {
 				outcomes[i].OK = false
 				outcomes[i].Error = e.Error()
 			}
+		}
+	}
+	// Only an explicit run may ask the native reader to consume the
+	// verified store. Never do this inside an automatic mirror or a GET.
+	applyLocal := false
+	for i, target := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		out := &outcomes[i]
+		if !out.OK {
+			continue
+		}
+		if req.Direction != "push" {
+			applyLocal = true
+		}
+		if !out.applyPeer || req.Direction == "pull" {
+			continue
+		}
+		progress.start("应用阅读数据", i, len(targets))
+		if moved, ok := movedPeer(ctx, target.DeviceID); ok {
+			target.IP, target.Port = moved.IP, moved.Port
+		}
+		peer := lanPeer{
+			a: a, ctx: ctx, base: "http://" + net.JoinHostPort(target.IP, strconv.Itoa(target.Port)),
+			id: target.DeviceID, token: a.getPeerToken(target.DeviceID),
+		}
+		if hint := peer.applyReadingData(); hint != "" || out.ReadingHint == "" {
+			out.ReadingHint = hint
+		}
+	}
+	if applyLocal && ctx.Err() == nil && a.canApplyLANReading() {
+		progress.phase("更新本机阅读数据")
+		previous := localReading
+		localReading = a.applyLANReading(ctx)
+		if previous.Hint != "" && !previous.Applied && localReading.Hint == "" {
+			localReading.Hint = "本机原有记录未确认传出，请再次同步"
 		}
 	}
 	okCount := 0
@@ -1094,6 +1167,7 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 		"totalTargets":        len(outcomes),
 		"outcomes":            outcomes,
 		"pendingReadingFlush": a.isPendingReadingFlush(),
+		"localReading":        localReading,
 	}
 	if ctx.Err() != nil {
 		result["error"] = "同步已中止"
@@ -1338,4 +1412,115 @@ func (a *App) handleSyncPeerHandoff(w http.ResponseWriter, r *http.Request) {
 		"ipUrl":   ipTarget,
 		"mdnsUrl": mdnsTarget,
 	})
+}
+
+// The overview and notes read the native peer aggregate and per-book
+// files. The native worker owns that conversion and device deduplication.
+type lanReadingResult struct {
+	Applied bool   `json:"applied"`
+	Hint    string `json:"hint,omitempty"`
+}
+
+func (a *App) canApplyLANReading() bool {
+	return a.lanProtocol() != 0 && isLegadoAtLeast(a.root, 0, 6, 0) && ReadLegadoWebDavStatus(a.root, a.port).MatchesBox
+}
+
+// On first use the native files can predate the local WebDAV store.
+// Only the explicit sender checks for unpublished history. Don't run a
+// native import ahead of filtering a potentially stale library index.
+func (a *App) unpublishedReading(ctx context.Context) bool {
+	if fileExists(a.lanPath(lanLibraryPath)) && len(a.lanShelfState(ctx, false).Removed) > 0 {
+		return false
+	}
+	dir := filepath.Join(a.root, "kindle-legado", "data")
+	cfg := ReadLegadoWebDavSyncContent(a.root)
+	if cfg.Library && !fileExists(a.lanPath(phoneStatsPath)) && fileExists(filepath.Join(dir, "source-state", "reading-time-v2")) {
+		return true
+	}
+	if !cfg.Annotations || fileExists(a.lanPath(lanAnnotationsPath)) {
+		return false
+	}
+	f, e := os.Open(filepath.Join(dir, "progress"))
+	if e != nil {
+		return false
+	}
+	defer f.Close()
+	for ctx.Err() == nil {
+		names, err := f.Readdirnames(64)
+		for _, name := range names {
+			if strings.HasSuffix(name, ".annotations.json") {
+				return true
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return false
+}
+
+func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
+	if !a.opMu.TryLock() {
+		return lanReadingResult{Hint: "本机忙，请稍后重新同步"}
+	}
+	defer a.opMu.Unlock()
+	if ctx.Err() != nil || !a.canApplyLANReading() {
+		return lanReadingResult{Hint: "同步已暂停"}
+	}
+	if isLegadoRunningFn() {
+		return lanReadingResult{Hint: "开源阅读运行中，请关书回到书架同步，或退出后重试"}
+	}
+	cfg := ReadLegadoWebDavSyncContent(a.root)
+	if !cfg.Library && !cfg.Annotations {
+		return lanReadingResult{Hint: "书架和标注同步已关闭"}
+	}
+	raw, err := runAndDecodeWorkerOp(ctx, a.root, map[string]any{
+		"op": "sync_webdav", "config": legadoWebDavConfigPath(a.root),
+		"progress":   filepath.Join(a.root, "kindle-legado", "data", "progress"),
+		"background": false, "checkpoint": false, "shelf_data": cfg.ShelfData,
+	}, 120*time.Second)
+	a.invalidateStatusCache()
+	type part struct {
+		Status  string
+		Skipped int
+		Failed  any
+	}
+	var result struct {
+		Status                    string
+		ReadingStats, Annotations part
+	}
+	if err != nil || json.Unmarshal(raw, &result) != nil || result.Status != "synced" {
+		return lanReadingResult{Hint: "同步库已更新，开源阅读未确认完成，请退出后重试"}
+	}
+	var hints []string
+	check := func(name string, present, enabled bool, item part) {
+		switch {
+		case !enabled:
+			hints = append(hints, name+"同步已关闭")
+		case !present:
+			hints = append(hints, "本轮未收到"+name+"，请在原设备关书同步后重试")
+		case item.Status != "synced" || item.Skipped > 0 || (item.Failed != nil && item.Failed != false && item.Failed != float64(0)):
+			hints = append(hints, name+"未确认同步完整")
+		}
+	}
+	check("阅读时长", fileExists(a.lanPath(phoneStatsPath)), cfg.Library, result.ReadingStats)
+	check("笔记", fileExists(a.lanPath(lanAnnotationsPath)), cfg.Annotations, result.Annotations)
+	return lanReadingResult{Applied: true, Hint: strings.Join(hints, "，")}
+}
+
+func (peer lanPeer) applyReadingData() string {
+	client := newWebDavStreamClient(125 * time.Second)
+	client.Timeout = 130 * time.Second
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	defer client.CloseIdleConnections()
+	peer.client = client
+	resp, err := peer.request("POST", lanFileAPI+"?apply=reading", http.NoBody, 0, 0)
+	if err == nil {
+		defer resp.Body.Close()
+		var result lanReadingResult
+		if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&result) == nil && (result.Applied || result.Hint != "") {
+			return result.Hint
+		}
+	}
+	return "同步库已更新，请在此设备上退出开源阅读后重新同步"
 }

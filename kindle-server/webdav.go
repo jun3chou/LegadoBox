@@ -55,6 +55,9 @@ type webdavETagEntry struct {
 }
 
 type WebDavSyncResult struct {
+	readingHint  string
+	applyPeer    bool
+	deferred     map[string]lanVersionPair
 	keptOrder    *lanKeptOrder
 	PulledFiles  int `json:"pulledFiles"`
 	PushedFiles  int `json:"pushedFiles"`

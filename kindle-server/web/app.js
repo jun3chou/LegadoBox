@@ -2789,6 +2789,10 @@ function applyStatusData(d, isSnapshot) {
     if (S.status) {
       if (S.status.shelfCount !== d.shelfCount || S.status.finishedCount !== d.finishedCount ||
           S.status.recentBook?.id !== d.recentBook?.id) shelfData.until = 0;
+      if (S.status.totalAnnotationsCount !== d.totalAnnotationsCount) {
+        S.notesHub = null;
+        shelfData.until = 0;
+      }
       if (S.status.inboxBooksCount !== d.inboxBooksCount) inboxData.until = 0;
     }
     S.statusFailStreak = 0;
@@ -9466,6 +9470,28 @@ async function checkLanLibrary() {
   }
 }
 
+function lanSyncNotice(d) {
+  const lines = [];
+  if (d.localReading?.hint) lines.push('本机\n' + d.localReading.hint);
+  let deferred = false;
+  for (const o of d.outcomes || []) {
+    const issues = [];
+    if (!o.ok) issues.push(o.error || '同步失败');
+    if (o.ok && o.keptShelfOrder) issues.push('已同步，书架排序有冲突，已各自保留');
+    if (o.ok && o.deferredOriginals > 0) {
+      deferred = true;
+      const local = o.deferredLocal || 0;
+      if (local) issues.push('本机空间不足，' + local + ' 个原书文件待下载');
+      if (o.deferredOriginals > local) issues.push('对端空间不足，' + (o.deferredOriginals - local) + ' 个原书文件待下载');
+    }
+    if (o.readingHint) issues.push(o.readingHint);
+    const name = o.deviceName || o.deviceId;
+    if (issues.length) lines.push((name ? name + '\n' : '') + issues.join('\n'));
+  }
+  if (deferred) lines.push('腾出空间后可再次同步，或在原设备在线时从书架选择「保存离线副本」。');
+  return lines.join('\n\n');
+}
+
 async function executeSyncRun(deviceIds, direction, peerIdx) {
   if (lanRunController) return;
   const run = lanRunController = new AbortController();
@@ -9497,21 +9523,19 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
     }
     const okList = (d.outcomes || []).filter(o => o.ok);
     const kept = okList.filter(o => o.keptShelfOrder);
-    if (!r.ok || !d.ok) {
-      const failures = (d.outcomes || []).filter(o => !o.ok);
-      if (!failures.length) throw new Error(d.error || '同步失败');
-      const details = failures.concat(kept).map(o => {
-        const name = o.deviceName || o.deviceId;
-        return (name ? name + '\n' : '') + (o.ok ? '已同步，书架排序有冲突，已各自保留' : o.error || '同步失败');
-      }).join('\n\n');
-      openConfirm(d.syncedPeers ? '部分设备同步失败' : '同步失败', '', '关闭', false, null, { notice: true });
+    const failed = !r.ok || !d.ok;
+    const pending = d.localReading?.hint || okList.some(o => o.deferredOriginals || o.readingHint);
+    if (failed || pending) {
+      if (failed && !(d.outcomes || []).some(o => !o.ok)) throw new Error(d.error || '同步失败');
+      const details = lanSyncNotice(d);
+      const title = failed ? (d.syncedPeers ? '部分设备同步失败' : '同步失败') : '同步库已更新，部分内容待完成';
+      openConfirm(title, '', '关闭', false, null, { notice: true });
       const body = document.createElement('span');
       body.style.cssText = 'display:block;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(52vh, calc(100vh - 180px));overflow-y:auto';
       body.textContent = details;
       document.getElementById('confirmDesc').append(body);
-      return;
-    }
-    if (kept.length) {
+      if (!okList.length) return;
+    } else if (kept.length) {
       toast('同步完成，已保留各自的书架排序', 'ok');
     } else if (okList.length === 1) {
       toast(`${okList[0].deviceName}：${okList[0].summary}`, 'ok');
@@ -9519,6 +9543,11 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
       toast(`已同步 ${d.syncedPeers} 台 Kindle`, 'ok');
     }
     if (typeof invalidateFilesCache === 'function') invalidateFilesCache();
+    if (d.localReading?.applied) {
+      S.notesHub = null;
+      shelfData.until = 0;
+      if (S.tab === 1 && S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') await loadAllNotesHub(true);
+    }
     await Promise.all([refreshStatus(), loadReadingStats(true), loadSyncPanel()]);
   } catch (e) {
     if (run.signal.aborted) toast('已取消同步，已提交的内容保留', 'warn');

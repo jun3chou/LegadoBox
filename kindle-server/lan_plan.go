@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // A full-length file left by another process still needs its digest checked.
@@ -114,6 +115,13 @@ func lanSpaceError(where string, need int64, free uint64) error {
 	return nil
 }
 
+type lanCapacityError struct {
+	error
+	pull, push bool
+}
+
+func (e *lanCapacityError) Unwrap() error { return e.error }
+
 func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 	var incoming, outgoing int64
 	var remoteFree uint64
@@ -123,6 +131,7 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 			return 0, e
 		}
 		b := &bodies[i]
+		b.offset = 0
 		it := b.item
 		if it.Size == 0 {
 			continue
@@ -166,17 +175,108 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 		}
 		outgoing += it.Size - b.offset
 	}
+	var shortage lanCapacityError
 	if incoming > 0 {
 		if free, total, e := platformDiskUsage(p.a.root); e == nil && total > 0 {
 			if e = lanSpaceError("本机", incoming, free); e != nil {
-				return 0, e
+				shortage.error, shortage.pull = e, true
 			}
 		}
 	}
 	if remoteKnown {
 		if e := lanSpaceError("对端", outgoing, remoteFree); e != nil {
-			return 0, e
+			shortage.error, shortage.push = e, true
 		}
 	}
+	if shortage.error != nil {
+		return 0, &shortage
+	}
 	return incoming + outgoing, nil
+}
+
+// Only originals have a separate on-demand GET path. Never omit a cover,
+// a delete, an update to an existing file, or arbitrary WebDAV data.
+func lanOriginal(path string) bool {
+	if strings.HasPrefix(path, editsDir+"files_v1/") {
+		return true
+	}
+	if strings.HasPrefix(path, "legado/books/") {
+		for _, ext := range supportedLocalBookExts {
+			if strings.HasSuffix(strings.ToLower(path), ext) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type lanVersionPair struct{ local, remote lanVersion }
+type deferredLANKey struct{}
+
+// Save both exact versions for the final multi-peer check. A concurrent
+// change to an omitted file still invalidates the plan.
+func (shortage *lanCapacityError) deferOriginals(bodies []lanBody, pulls, pushes []lanChange, deferred map[string]lanVersionPair) ([]lanBody, []lanChange, []lanChange) {
+	needed := map[string]bool{}
+	for _, b := range bodies {
+		if b.offset < b.item.Size && lanOriginal(b.item.RelPath) {
+			needed[b.item.RelPath] = true
+		}
+	}
+	filter := func(changes []lanChange, pull bool) []lanChange {
+		out := changes[:0]
+		for _, c := range changes {
+			if needed[c.Path] && c.Before.SHA256 == "" && !c.After.Deleted {
+				if pull {
+					deferred[c.Path] = lanVersionPair{remote: c.After}
+				} else {
+					deferred[c.Path] = lanVersionPair{local: c.After}
+				}
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	if shortage.pull {
+		pulls = filter(pulls, true)
+	}
+	if shortage.push {
+		pushes = filter(pushes, false)
+	}
+	out := bodies[:0]
+	for _, b := range bodies {
+		if _, skip := deferred[b.item.RelPath]; !skip {
+			out = append(out, b)
+		}
+	}
+	return out, pulls, pushes
+}
+
+func verifyDeferredLAN(items []WebDavManifestItem, deferred map[string]lanVersionPair, local bool) ([]WebDavManifestItem, error) {
+	out := items[:0]
+	want := 0
+	for _, pair := range deferred {
+		if (pair.local.SHA256 != "") == local {
+			want++
+		}
+	}
+	for _, it := range items {
+		pair, ok := deferred[it.RelPath]
+		if !ok {
+			out = append(out, it)
+			continue
+		}
+		expected := pair.remote
+		if local {
+			expected = pair.local
+		}
+		if !it.lanVersion.same(expected) {
+			return nil, &lanPathError{it.RelPath, errLANChanged}
+		}
+		want--
+	}
+	if want != 0 {
+		return nil, errLANChanged
+	}
+	return out, nil
 }
