@@ -575,11 +575,12 @@ function bookList() {
   const term = query.toLowerCase().trim(),
     hero = search ? null : heroBook(),
     heroEdition = hero ? edition(hero) : ''
+  const matchesTab = (r) => [true, r.ready, r.pc > 0 && r.pc < 100, r.pc === 100][stateTab]
   const l = merged().filter(
     (r) =>
       (!hero || (r.key !== hero.key && edition(r) !== heroEdition)) &&
       (!search || (r.name + ' ' + r.author).toLowerCase().includes(term)) &&
-      [true, r.ready, r.pc > 0 && r.pc < 100, r.pc === 100][stateTab],
+      matchesTab(r),
   )
   if (options.sort === 0) l.sort((a, b) => readingGroup(a) - readingGroup(b) || recentFirst(a, b))
   if (options.sort === 1) l.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
@@ -588,7 +589,7 @@ function bookList() {
   // Retain the source slot through the refresh triggered by returning from
   // the reader. The next deliberate sort/filter/tab change releases it.
   if (readingOrder) l.sort((a, b) => (readingOrder.get(a.key) ?? Infinity) - (readingOrder.get(b.key) ?? Infinity))
-  return l
+  return { list: l, heroMatchesTab: hero && matchesTab(hero) }
 }
 function shelf() {
   let h = '<main class="library">'
@@ -852,9 +853,9 @@ function grid(y = app.querySelector('main').scrollTop) {
   releaseGrid?.()
   const main = app.querySelector('main')
   const container = main.querySelector('.grid')
-  const list = bookList()
+  const { list, heroMatchesTab } = bookList()
   shelfList = list
-  main.querySelector('.num').textContent = list.length + ' 本'
+  main.querySelector('.num').textContent = list.length + (heroMatchesTab ? 1 : 0) + ' 本'
   updateSelection()
   for (const k of cardCache.keys()) if (!map.has(k)) cardCache.delete(k)
   let virtual
@@ -866,9 +867,7 @@ function grid(y = app.querySelector('main').scrollTop) {
     if (list.length) {
       container.replaceChildren(...list.map((r) => bookNode(r)))
     } else {
-      const term = query.toLowerCase().trim(),
-        hero = search ? null : heroBook(),
-        heroMatchesTab = hero && [true, hero.ready, hero.pc > 0 && hero.pc < 100, hero.pc === 100][stateTab]
+      const term = query.toLowerCase().trim()
       const scopeParts = []
       if (search) {
         if (stateTab !== 0) scopeParts.push(tabs[stateTab])

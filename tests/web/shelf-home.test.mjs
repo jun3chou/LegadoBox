@@ -676,6 +676,36 @@ test('本地封面快滑时保留书名，停稳后只加载附近图片', async
   assert.ok(files.every((key) => Number(key.slice(1)) < 40 || Number(key.slice(1)) > 380))
 })
 
+test('书架计数包含符合筛选的继续阅读大卡，同版、搜索和多选都只计一次', async t => {
+  const { page, emit, click } = await setup(t)
+  const check = async (total, tiles) => {
+    assert.equal(await page.locator('.shelfhead .num').textContent(), total + ' 本')
+    assert.equal(await page.locator('.grid .book').count(), tiles)
+  }
+  // 两台设备都有《沿河慢行》，合并后它只在大卡上显示。
+  await check(8, 7)
+  await click('tab:1')
+  await check(3, 2)
+  await click('tab:2')
+  await check(3, 2)
+  await click('tab:3')
+  await check(1, 1)
+  await click('tab:0')
+  await click('find')
+  await page.locator('.bar-search input').fill('沿河')
+  await check(1, 1)
+  await emit('back')
+  await click('pick')
+  await check(8, 8)
+  await click('endPick')
+  await emit('state', { ...state, rows: [state.rows[1]] })
+  await check(1, 0)
+  assert.match(await page.locator('.gridEmpty').textContent(), /当前阅读的书已显示在上方/)
+  await click('devices')
+  await click('filter:2')
+  await check(0, 0)
+})
+
 test('继续阅读只在大卡显示，不重复出现在书架网格，各自使用实际封面位置', async t => {
   const { page, emit, last } = await setup(t)
   const coverBox = selector => page.locator(selector + ' .cover').evaluate(el => {
