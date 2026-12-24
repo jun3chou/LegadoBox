@@ -220,10 +220,10 @@ const esc = (v) =>
   )
 const send = (op, args = {}) => ShelfHost.send(JSON.stringify({ op, ...args }))
 const options = { jobs: [], paused: false, sources: {} }
-let cachedOnly = false, deleteMode = false, sourceChoice = 'auto', transfer = ''
+let nativeHold = false, deleteMode = false, sourceChoice = 'auto', transfer = ''
 let phoneProfile = '', davDevice = '', cloudItems = [], cloudQuery = '', cloudPick = false
 let cloudSelected = new Set(), cloudAction = [], cloudBusy = '', cloudError = '', cloudOK = false
-let appFolder = false, cloudScroll = 0, exportProgress = 0
+let appFolder = false, exportProgress = 0
 let startup = 0,
   reading = false,
   search = false,
@@ -282,6 +282,49 @@ function motion(el, frames, duration = 240) {
   if (!navReducedMotion.matches && el?.animate)
     return el.animate(frames, { duration, easing: 'cubic-bezier(.21,.72,.22,1)' })
 }
+// Keep the shelf and each WebDAV page mounted while navigating deeper.
+const pages = []
+const currentPage = () => pages[pages.length - 1]
+const onPage = name => currentPage()?.dataset.page === name
+function syncLayers() {
+  app.inert = !reading || !!pages.length || !panel.inert
+  dock.inert = !!pages.length || !panel.inert
+  dock.classList.toggle('hidden', !!pages.length || search || choosing)
+  for (const page of pages) page.inert = page !== currentPage() || !panel.inert
+}
+function pushPage(name, html) {
+  ticket++
+  const page = document.createElement('section')
+  page.className = 'davPage'
+  page.dataset.page = name
+  page.innerHTML = html
+  page.setAttribute('aria-label', page.querySelector('h2').textContent)
+  pages.push(page)
+  root.insertBefore(page, q('.dim'))
+  syncLayers()
+  motion(page, [{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }], 255)
+  return page
+}
+function popPage(animate = true) {
+  const page = pages.pop()
+  if (!page) return
+  ticket++
+  page.inert = true
+  if (page.dataset.page === 'davForm') {
+    page.querySelector('input[name="password"]').value = ''
+    davEditProfile = ''
+  }
+  page.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'))
+  const exit = animate && motion(page, [{ transform: 'translateX(0)' }, { transform: 'translateX(100%)' }], 220)
+  if (exit) exit.onfinish = exit.oncancel = () => page.remove()
+  else page.remove()
+  syncLayers()
+  if (onPage('cloud')) paintCloud()
+  if (!pages.length) nextCover()
+}
+function clearPages() {
+  while (pages.length) popPage(false)
+}
 let heightMotion
 function sheet(html, name = '', update = false) {
   if (!update) ticket++
@@ -316,7 +359,7 @@ function sheet(html, name = '', update = false) {
   detail = ''
   autoOpen = ''
   panel.inert = false
-  app.inert = dock.inert = true
+  syncLayers()
   panel.classList.add('show')
   q('.dim').classList.add('show')
   if (wasOpen) {
@@ -339,14 +382,13 @@ function close() {
   if (panel.inert) return
   document.activeElement?.blur()
   ticket++
-  screen = detail = autoOpen = davEditProfile = ''
+  screen = detail = autoOpen = ''
   if (drag) {
     drag = null
     panel.style.transition = panel.style.transform = ''
   }
   panel.inert = true
-  app.inert = !reading
-  dock.inert = false
+  syncLayers()
   panel.classList.remove('show')
   q('.dim').classList.remove('show')
   panel.querySelectorAll('input').forEach((n) => (n.value = ''))
@@ -403,6 +445,7 @@ function nextCover() {
     refreshing ||
     !reading ||
     !panel.inert ||
+    pages.length ||
     document.hidden
   )
     return
@@ -457,7 +500,6 @@ function cover(r, deferImage = false) {
     '</em></span>'
   )
 }
-const readingGroup = (r) => (r.pc === 100 ? 2 : r.pc > 0 ? 0 : 1)
 const recentFirst = (a, b) => (b.last || 0) - (a.last || 0)
 function heroBook() {
   if (choosing) return null
@@ -508,11 +550,12 @@ function bookList() {
     heroEdition = hero ? edition(hero) : ''
   const l = merged().filter(
     (r) =>
-      (!cachedOnly || search || r.ready) && (!hero || (r.key !== hero.key && edition(r) !== heroEdition)) &&
+      (!hero || (r.key !== hero.key && edition(r) !== heroEdition)) &&
       (!search || (r.name + ' ' + r.author).toLowerCase().includes(term)),
   )
-  l.sort((a, b) => readingGroup(a) - readingGroup(b) || recentFirst(a, b))
-  if (readingOrder) l.sort((a, b) => (readingOrder.get(a.key) ?? Infinity) - (readingOrder.get(b.key) ?? Infinity))
+  l.sort((a, b) => Number(b.ready) - Number(a.ready) ||
+    (readingOrder && (readingOrder.get(a.key) ?? Infinity) - (readingOrder.get(b.key) ?? Infinity)) ||
+    recentFirst(a, b))
   return { list: l, hero }
 }
 function shelf() {
@@ -529,9 +572,6 @@ function shelf() {
       '<div class="line topbar-wrap">' +
       '<div class="bar-normal">' +
       '<h1>阅读</h1>' +
-      '<button type="button" class="naked-btn" data-act="find" aria-label="搜索">' +
-      icon('search') +
-      '</button>' +
       btn('manage', '', '', 'naked-btn dlmini', 'WebDAV') +
       '</div>' +
       '<div class="bar-search">' +
@@ -552,7 +592,7 @@ function shelf() {
     '<div class="row shelfhead"><h2 class="shelfHeading">' +
     (search ? '搜索结果' : '我的书架') +
     '</h2><small class="num"></small><span class="sp"></span>' +
-    btn('cached', '', '', 'cache-count', '已缓存') +
+    btn('find', 'search', '', 'naked-btn shelfSearch', '搜索书架') +
     btn('devices', 'funnel', '', 'deviceFilter', '按设备筛选') +
     '</div>' +
     '<button class="taskLink" data-act="tasks" hidden></button><div class="grid"></div><button class="snapshot" data-act="refresh">' +
@@ -892,14 +932,9 @@ function syncShelfChrome() {
   app.classList.toggle('picking', choosing)
   app.classList.toggle('is-searching', search && !choosing)
   app.classList.toggle('has-nav', !search && !choosing)
-  dock.classList.toggle('hidden', search || choosing)
+  syncLayers()
   const heading = app.querySelector('.shelfHeading')
   if (heading) heading.textContent = search ? '搜索结果' : '我的书架'
-  const count = app.querySelector('.cache-count')
-  count.hidden = search
-  count.textContent = cachedOnly ? '显示全部' : '已缓存 ' + merged().filter(r => r.ready).length + ' 本'
-  count.setAttribute('aria-label', count.textContent)
-  count.setAttribute('aria-pressed', String(cachedOnly))
   const task = app.querySelector('.taskLink')
   task.hidden = choosing || !options.jobs.length
   task.textContent = (options.paused ? '已暂停' : active ? '正在缓存' : '缓存队列') + ' · ' + options.jobs.length + ' 本'
@@ -973,8 +1008,8 @@ function queueRow(r) {
 }
 function syncOpenManage() {
   if (screen === 'tasks') taskSheet(true)
-  if (screen === 'cloud') paintCloud()
-  if (screen === 'pending') pendingMenu(true)
+  if (onPage('cloud')) paintCloud()
+  if (onPage('pending')) pendingMenu(true)
 }
 function render(keep = false, restoreY = 0) {
   const hasShelf = Boolean(app.querySelector('.library'))
@@ -1151,7 +1186,7 @@ function direct(r) {
     btn('close', '', '留在队列中', 'primary-btn') + btn('drop:' + r.i, '', '取消下载', 'minor'), 'direct')
   enqueue([r], true, sourceChoice)
 }
-const titleBar = (text, back = 'cloudBack', extra = '') =>
+const titleBar = (text, back = 'pageBack', extra = '') =>
   '<div class="cloudTitle">' + btn(back, 'left', '', 'naked-btn', '返回') + '<h2>' + text + '</h2>' + extra + '</div>'
 const accounts = () => [
   ...devices,
@@ -1159,7 +1194,10 @@ const accounts = () => [
 ]
 const currentDAV = () => accounts().find(d => d.device === davDevice)
 const linked = () => profiles.find(p => p.id === currentDAV()?.profile)
-const cloudBook = item => rows.find(r => r.device === davDevice && r.remote === item.file)
+function cloudBook(item) {
+  const matches = rows.filter(r => r.device === davDevice && r.remote === item.file)
+  return matches.find(r => r.ready) || matches[0]
+}
 const cloudRequest = (op, args = {}) => {
   if (cloudBusy) return
   cloudBusy = op
@@ -1169,13 +1207,20 @@ const cloudRequest = (op, args = {}) => {
   syncOpenManage()
 }
 function openCloud(index) {
-  if (cloudBusy) return toast('WebDAV 正在处理，请稍候')
+  if (cloudBusy) {
+    if (!pages.length && linked() && ['cloudExport', 'cloudDelete', 'cloudList', 'retryRecords'].includes(cloudBusy)) {
+      cloudPick = false
+      cloudSelected.clear()
+      return cloudPage()
+    }
+    return toast('WebDAV 正在处理，请稍候')
+  }
   const list = accounts()
   const d = list[index] || list.find(d => d.device === filter) || list.find(d => d.profile) || list[0]
   davDevice = d.device
   cloudItems = []
   cloudQuery = ''
-  cloudScroll = 0
+  clearPages()
   cloudSelected.clear()
   cloudPick = false
   if (!linked()) return davForm()
@@ -1183,73 +1228,81 @@ function openCloud(index) {
   cloudRequest('cloudList')
 }
 function cloudPage() {
-  if (!linked()) return close()
-  sheet(titleBar('云端书库', 'close',
+  if (!linked()) return davForm()
+  pushPage('cloud', titleBar('云端书库', 'pageBack',
     btn('cloudSearch', 'search', '', 'naked-btn', '搜索云端原书') +
     btn('davForm', 'gear', '', 'naked-btn', '连接设置')) +
     '<div class="cloudBody"><input id="cloudQuery" type="search" placeholder="搜索书名或文件名" hidden>' +
-    '<div id="cloudInfo"></div><div id="cloudList"></div><div id="cloudFoot"></div></div>', 'cloud')
+    '<div id="cloudInfo"></div><div id="cloudList"></div><div id="cloudFoot"></div></div>')
   const input = q('#cloudQuery')
   input.value = cloudQuery
   input.hidden = !cloudQuery
   input.oninput = () => { cloudQuery = input.value; paintCloud() }
   paintCloud()
-  q('#cloudList').scrollTop = cloudScroll
 }
 const remoteSize = f => f.size > 0 ? mb(f.size) + ' MB' : '大小未知'
 const scopedItems = () => cloudItems.filter(f => f.file.toLowerCase().includes(cloudQuery.toLowerCase().trim()))
 function paintCloud() {
-  if (screen !== 'cloud') return
+  if (!onPage('cloud')) return
   const pending = pendingRows().length
-  const visible = scopedItems()
+  const byFile = new Map()
+  for (const r of rows) {
+    if (r.device === davDevice && r.remote && (!byFile.has(r.remote) || r.ready)) byFile.set(r.remote, r)
+  }
+  const visible = scopedItems().sort((a,b) =>
+    Number(!!byFile.get(b.file)?.ready) - Number(!!byFile.get(a.file)?.ready) || a.i - b.i)
   const scope = accounts().length > 1 ? btn('accounts', '', esc(currentDAV()?.label) + ' ' + icon('down'), 'account', '选择书架') : ''
+  const status = cloudBusy === 'cloudList' ? '正在读取' : cloudBusy === 'cloudDelete' ? '正在删除'
+    : cloudBusy === 'cloudExport' ? '正在保存' : cloudBusy ? '正在同步' : cloudError ? '连接异常' : '已连接'
   setHtml(q('#cloudInfo'),
-    (cloudBusy && cloudBusy !== 'cloudList' ? '<small class="cloudWorking">' +
-      (cloudBusy === 'cloudDelete' ? '正在删除云端原书…' : cloudBusy === 'cloudExport' ? '正在保存原书…' : '正在同步…') + '</small>' : '') +
-    (pending ? btn('pending', 'clock', pending + ' 本阅读记录待同步<span>查看</span>', 'pendingLink', '查看待同步记录') : '') +
-    (cloudError ? '<div class="cloudError">' + esc(cloudError) + btn('reload', '', '刷新', 'text-btn') + '</div>' : '') +
-    '<div class="cloudTools">' + scope + '<small>' + (cloudBusy === 'cloudList' ? '正在读取…' : visible.length + ' 本') +
-    '</small><span class="sp"></span>' +
+    '<div class="cloudTools">' + scope + '<small><i class="connection' +
+    (cloudBusy ? ' busy' : cloudError ? ' error' : '') + '"></i>' + status + ' · ' + visible.length + ' 本</small>' +
+    '<span class="sp"></span>' +
     (cloudPick ? btn('cloudAll', '', visible.length && visible.every(f => cloudSelected.has(f.id)) ? '取消全选' : '全选', 'text-btn')
       : btn('reload', 'sync', '', 'naked-btn', '刷新')) +
-    btn('cloudPick', '', cloudPick ? '取消' : '多选', 'text-btn') + '</div>')
+    btn('cloudPick', '', cloudPick ? '取消' : '多选', 'text-btn') + '</div>' +
+    (pending ? btn('pending', 'clock', pending + ' 本阅读记录待同步<span>查看</span>', 'pendingLink', '查看待同步记录') : '') +
+    (cloudError ? '<div class="cloudError">' + esc(cloudError) + '</div>' : ''))
   const html = visible.map(f => {
-    const r = cloudBook(f)
+    const r = byFile.get(f.file)
     const running = (r && active === r.key) || (cloudBusy === 'cloudExport' && cloudAction[0] === f)
-    const state = running ? '<span ' + (r ? 'data-pct' : 'data-export') + '>' + (r ? progress : exportProgress) + '%</span>'
-      : r?.ready ? '已缓存' : r && queued(r) ? '已加入队列' : r ? '未缓存' : '仅云端'
-    return '<button class="cloudRow" data-act="cloudItem:' + f.i + '">' +
-      (r ? cover(r) : '<span class="fileBook">' + icon('book') + '</span>') +
-      '<span class="flex"><strong class="cut">' + esc(r?.name || f.file.replace(/\.(txt|epub)$/i, '')) +
-      '</strong><small>' + esc(f.file.split('.').pop().toUpperCase()) + ' · ' + remoteSize(f) + '</small></span>' +
-      '<span class="cloudState' + (r?.ready ? ' saved' : '') + '">' + state + '</span>' +
-      (cloudPick ? '<i class="pickMark' + (cloudSelected.has(f.id) ? ' on' : '') + '">' + icon('done') + '</i>' : icon('more')) +
-      '</button>'
+    const status = running ? '<span ' + (r ? 'data-pct' : 'data-export') + '>' + (r ? progress : exportProgress) + '%</span>'
+      : r?.ready ? '已缓存' : r && queued(r) ? '排队中' : ''
+    const name = esc(r?.name || f.file.replace(/\.(txt|epub)$/i, ''))
+    const info = (r ? cover(r) : '<span class="fileBook">' + icon('book') + '</span>') +
+      '<span class="flex"><strong class="cut">' + name +
+      '</strong><small>' + esc(f.file.split('.').pop().toUpperCase()) + ' · ' + remoteSize(f) + '</small></span>'
+    const badge = status ? '<span class="cloudState' + (r?.ready ? ' saved' : '') + '">' + status + '</span>' : ''
+    if (cloudPick) return '<button class="cloudRow" data-act="cloudItem:' + f.i + '" aria-pressed="' + cloudSelected.has(f.id) +
+      '">' + info + badge + '<i class="pickMark' + (cloudSelected.has(f.id) ? ' on' : '') + '">' + icon('done') + '</i></button>'
+    return '<div class="cloudRow">' + info + (badge || btn('cloudItem:' + f.i, '', '下载', 'downloadBook', '下载' + name)) + '</div>'
   }).join('')
   setHtml(q('#cloudList'), html || '<p class="emptyCloud">' +
     (cloudBusy ? '正在连接 WebDAV…' : cloudQuery ? '没有匹配的原书' : cloudError ? '书库暂不可用' : '此目录没有 EPUB 或 TXT 原书') + '</p>')
-  setHtml(q('#cloudFoot'), cloudPick ?
+  const foot = q('#cloudFoot')
+  setHtml(foot, cloudPick ?
     '<span>已选 ' + cloudSelected.size + ' 本</span>' + btn('cloudRemove', '', '删除云端', 'text-btn err') +
     btn('cloudGet', '', '批量下载', 'soft-btn on') : '')
+  if (cloudPick) {
+    foot.querySelector('[data-act="cloudRemove"]').disabled = !cloudSelected.size || !!cloudBusy
+    foot.querySelector('[data-act="cloudGet"]').disabled = !!cloudBusy || !cloudItems.some(f => {
+      if (!cloudSelected.has(f.id)) return false
+      const r = byFile.get(f.file)
+      return !r || (!r.ready && !queued(r))
+    })
+  }
 }
 function cloudItem(f) {
   if (cloudPick) {
     toggle(cloudSelected, f.id)
     return paintCloud()
   }
-  cloudScroll = q('#cloudList').scrollTop
   cloudAction = [f]
-  const r = cloudBook(f)
-  sheet(titleBar('云端原书') + '<h3 class="fileName">' + esc(f.file) + '</h3><p>' + remoteSize(f) +
-    (r?.ready ? ' · 本机已缓存' : r ? '' : ' · 未匹配书架版本') + '</p>' +
-    (r?.ready ? btn('read:' + r.i, '', '打开本机缓存', 'primary-btn') : r && queued(r) ? btn('tasks', '', '查看下载进度', 'primary-btn')
-      : btn('cloudGet', '', r ? '从 WebDAV 下载' : '下载到文件夹', 'primary-btn')) +
-    btn('cloudRemove', '', '删除云端原书', 'minor err'), 'cloudItem')
+  cloudConfirm(false)
 }
 function cloudConfirm(remove) {
   if (cloudBusy) return toast('请稍候')
   if (cloudPick) {
-    cloudScroll = q('#cloudList').scrollTop
     cloudAction = cloudItems.filter(f => cloudSelected.has(f.id))
   }
   if (!cloudAction.length) return toast('请先选择书籍')
@@ -1268,39 +1321,61 @@ function cloudConfirm(remove) {
     '</p><div class="fileReview">' + cloudAction.map(f => '<div class="review"><span class="cut">' + esc(f.file) +
       '</span><small>' + remoteSize(f) + '</small></div>').join('') + '</div>' +
     btn(remove ? 'confirmRemove' : 'confirmCloud', '', remove ? '确认删除云端原书' : '确认下载', 'primary-btn' + (remove ? ' err' : '')) +
-    btn('cloudBack', '', '取消', 'minor'), remove ? 'deleteCloud' : 'downloadCloud')
+    btn('close', '', '取消', 'minor'), remove ? 'deleteCloud' : 'downloadCloud')
 }
 function pendingMenu(update = false) {
   const list = pendingRows()
-  sheet(titleBar('待同步记录', linked() ? 'cloudBack' : 'close') + (list.length ? list.map(r =>
+  const page = update ? currentPage() : pushPage('pending', titleBar('待同步记录') +
+    '<div class="pageScroll"></div><div class="pendingActions"></div>')
+  setHtml(page.querySelector('.pageScroll'), list.length ? list.map(r =>
     '<div class="cloudRow">' + cover(r) + '<span class="flex"><strong class="cut">' + esc(r.name) +
     '</strong><small>' + esc(r.dirtyLabel || '阅读记录待同步') + '</small></span>' +
-    btn('retryRecord:' + r.i, '', '重试', 'soft-btn') + '</div>').join('') +
-    btn('retryRecord', '', cloudBusy ? '同步中…' : '全部重试', 'primary-btn') : '<p>暂无待同步记录</p>'), 'pending', update)
+    btn('retryRecord:' + r.i, '', '重试', 'soft-btn') + '</div>').join('') : '<p class="emptyCloud">暂无待同步记录</p>')
+  setHtml(page.querySelector('.pendingActions'), list.length ?
+    btn('retryRecord', '', cloudBusy ? '同步中…' : '全部重试', 'primary-btn') : '')
 }
 function davForm() {
   const cfg = linked() || {}
   davEditProfile = cfg.id || ''
   const field = (key, name, value, placeholder, type = 'text') =>
-    '<label class="field-row"><span>' + name + '</span><input name="' + key + '" type="' + type +
-    '" value="' + esc(value) + '" placeholder="' + placeholder + '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
-    (type === 'password' ? btn('togglePwd', 'eye', '', 'naked-btn davEye', '显示密码') : '') + '</label>'
-  sheet(titleBar(cfg.id ? '连接设置' : '连接 WebDAV', cfg.id ? 'cloudBack' : 'close') +
+    '<div class="davField"><label for="dav-' + key + '">' + name + '</label><div class="fieldInput">' +
+    '<input id="dav-' + key + '" name="' + key + '" type="' + type + '" value="' + esc(value) +
+    '" placeholder="' + placeholder + '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+    (type === 'password' ? btn('togglePwd', 'eye', '', 'naked-btn davEye', '显示密码') : '') + '</div></div>'
+  const page = pushPage('davForm', titleBar(cfg.id ? 'WebDAV 设置' : '连接 WebDAV', 'pageBack',
+    '<button data-submit data-act="verify" class="text-btn">保存</button>') +
+    '<div class="pageScroll davSettings">' +
     (accounts().length > 1 ? opt('accounts', 'device', '关联书架', esc(currentDAV()?.label)) : '') +
-    '<div class="davFields">' +
-    field('url', '地址', cfg.url, 'https://', 'url') + field('user', '账号', cfg.user, 'WebDAV 账号') +
+    field('url', '服务器地址', cfg.url, 'https://', 'url') + field('user', '账号', cfg.user, 'WebDAV 账号') +
     field('password', '密码', '', cfg.id ? '留空沿用旧密码' : '密码或授权码', 'password') +
-    field('dir', '书库目录', cfg.dir ?? 'legado/books', '原书所在目录') + '</div>' +
+    field('dir', '书库目录', cfg.dir ?? 'legado/books', '原书所在目录') +
     (davDevice === '@phone' ? '' :
       '<label class="davSync"><span>同步阅读记录</span><input type="checkbox" role="switch" name="dual" ' +
-      (cfg.dual ? 'checked' : '') + '></label>') +
-    '<p class="error" role="alert"></p><div class="davActions">' +
-    btn('testDav', '', '测试连接', 'soft-btn') + btn('verify', '', '保存', 'primary-btn') + '</div>' +
-    (cfg.id ? btn('unlink', '', '断开连接', 'minor err') : pendingRows().length ? btn('pending', '', '待同步记录', 'minor') : ''), 'davForm')
+      (!cfg.id || cfg.dual ? 'checked' : '') + '></label>') +
+    '<button data-submit data-act="testDav" class="verifyDav">测试连接</button>' +
+    '<p class="error" role="alert"></p>' +
+    (!cfg.id && pendingRows().length ? btn('pending', '', '待同步记录', 'minor') : '') + '</div>')
+  // Avoid moving focus to the button and dismissing the Android keyboard.
+  const eye = page.querySelector('.davEye')
+  eye.addEventListener('pointerdown', e => e.preventDefault())
+  eye.addEventListener('mousedown', e => e.preventDefault())
+  page.addEventListener('focusin', keepInputVisible)
+}
+function keepInputVisible() {
+  const input = document.activeElement
+  if (input?.matches('.fieldInput input')) requestAnimationFrame(() => {
+    if (input === document.activeElement) input.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  })
+}
+window.addEventListener('resize', keepInputVisible)
+function davWaiting(page, op = '') {
+  page.querySelectorAll('[data-submit]').forEach(b => b.disabled = !!op)
+  page.querySelector('[data-act="testDav"]').textContent = op === 'testDav' ? '连接中…' : '测试连接'
+  page.querySelector('[data-act="verify"]').textContent = op === 'configure' ? '保存中…' : '保存'
 }
 function submitDav(op) {
   if (cloudBusy) return
-  const scope = panel.querySelector('.content')
+  const scope = currentPage()
   const form = Object.fromEntries([...scope.querySelectorAll('input')].map(i => [i.name, i.value]))
   form.dual = !!scope.querySelector('input[name="dual"]')?.checked
   if (davEditProfile) form.editProfile = davEditProfile
@@ -1310,7 +1385,7 @@ function submitDav(op) {
     return
   }
   msg.textContent = ''
-  scope.querySelectorAll('.davActions button').forEach(b => b.disabled = true)
+  davWaiting(scope, op)
   cloudRequest(op, form)
 }
 
@@ -1334,16 +1409,24 @@ function result(r) {
       else toast('原书已保存到下载文件夹')
     } else if (r.op === 'retryRecords') {
       toast(r.error || (pendingRows().length ? '仍有记录待同步' : '阅读记录已同步'))
-    } else if (ticket === r.ticket) {
-      if (screen === 'davForm') {
-        panel.querySelectorAll('.davActions button').forEach(b => b.disabled = false)
-        panel.querySelector('.error').textContent = r.error || ''
+    } else if (ticket === r.ticket || (r.op === 'configure' && onPage('cloud'))) {
+      if (onPage('davForm')) {
+        davWaiting(currentPage())
+        currentPage().querySelector('.error').textContent = r.error || ''
       }
-      if (r.error && screen !== 'davForm') toast(r.error)
+      if (r.error && !onPage('davForm')) toast(r.error)
       if (!r.error && r.op === 'configure') {
-        if (linked()) openCloud(accounts().findIndex(d => d.device === davDevice))
-        else close()
-        toast(r.warning || (linked() ? '连接已保存' : '已断开连接'))
+        if (linked()) {
+          const prior = pages.find(p => p.dataset.page === 'cloud')
+          if (prior) {
+            if (onPage('davForm')) popPage()
+            cloudPick = false
+            cloudSelected.clear()
+            cloudItems = []
+            cloudRequest('cloudList')
+          } else openCloud(accounts().findIndex(d => d.device === davDevice))
+        }
+        toast(r.warning || '连接已保存')
       } else if (!r.error) toast('连接成功')
     }
     render(true)
@@ -1409,6 +1492,7 @@ window.shelfEvent = (event, payload) => {
       document.documentElement.style.setProperty('--system-bottom', payload.bottom + 'px')
       break
     case 'init':
+      nativeHold = !!payload.nativeHold
       // Only restore queues created by an explicit action in this UI.
       if (payload.options?.sources) {
         options.sources = payload.options.sources
@@ -1448,7 +1532,7 @@ window.shelfEvent = (event, payload) => {
     case 'progress':
       if (cloudBusy === 'cloudExport' && !payload.key) {
         exportProgress = payload.value
-        panel.querySelectorAll('[data-export]').forEach(el => el.textContent = exportProgress + '%')
+        root.querySelectorAll('[data-export]').forEach(el => el.textContent = exportProgress + '%')
         break
       }
       if (payload.key !== active) break
@@ -1478,7 +1562,14 @@ window.shelfEvent = (event, payload) => {
       root.classList.remove('refreshing')
       transfer = cloudBusy = ''
       cloudAction = []
-      if (screen) close()
+      if (!panel.inert) close()
+      for (const formPage of pages.filter(page => page.dataset.page === 'davForm')) {
+        const password = formPage.querySelector('input[name="password"]')
+        password.type = 'password'
+        formPage.querySelector('.davEye').innerHTML = icon('eye')
+        formPage.querySelector('.davEye').setAttribute('aria-label', '显示密码')
+        davWaiting(formPage)
+      }
       syncManageBadge()
       break
     case 'back':
@@ -1494,10 +1585,11 @@ function back() {
     nextCover()
     return
   }
-  if (!panel.inert) {
-    if (screen === 'cloud' && cloudPick) act('cloudPick')
-    else if (['cloudItem', 'downloadCloud', 'deleteCloud', 'pending', 'davForm', 'accounts', 'unlink'].includes(screen) && linked()) cloudPage()
-    else close()
+  if (!panel.inert) close()
+  else if (pages.length) {
+    if (onPage('cloud') && cloudPick) act('cloudPick')
+    else if (onPage('cloud') && !q('#cloudQuery').hidden) act('cloudSearch')
+    else popPage()
   } else if (choosing) act('endPick')
   else if (search) act('cancel')
   else tab(false)
@@ -1529,16 +1621,17 @@ function act(action, trigger) {
     case 'manage':
       openCloud()
       break
-    case 'cloudBack':
-      cloudPage()
+    case 'pageBack':
+      back()
       break
     case 'accounts':
       if (cloudBusy) break
-      sheet(titleBar('选择书架', linked() ? 'cloudBack' : 'close') +
-        accounts().map((d,i) => opt('account:' + i, 'device', esc(d.label), d.profile ? '已配置' : '未配置')).join(''), 'accounts')
+      pushPage('accounts', titleBar('选择书架', 'pageBack') + '<div class="pageScroll">' +
+        accounts().map((d,i) => opt('account:' + i, 'device', esc(d.label), d.profile ? '已配置' : '未配置')).join('') + '</div>')
       break
     case 'account':
-      openCloud(n)
+      if (accounts()[n]?.device === davDevice) popPage()
+      else openCloud(n)
       break
     case 'reload':
       if (cloudBusy) break
@@ -1554,7 +1647,8 @@ function act(action, trigger) {
       break
     }
     case 'cloudItem':
-      if (!cloudBusy && cloudItems[n]) cloudItem(cloudItems[n])
+      if (cloudBusy) toast('WebDAV 正在处理，请稍候')
+      else if (cloudItems[n]) cloudItem(cloudItems[n])
       break
     case 'cloudPick':
       if (cloudBusy) break
@@ -1571,13 +1665,14 @@ function act(action, trigger) {
     }
     case 'cloudGet':
     case 'cloudRemove':
+      if (!cloudPick || !onPage('cloud')) break
       cloudConfirm(key === 'cloudRemove')
       break
     case 'confirmRemove':
       if (cloudBusy || screen !== 'deleteCloud') break
       cloudPick = false
       cloudSelected.clear()
-      cloudPage()
+      close()
       cloudRequest('cloudDelete', { tokens: cloudAction.map(f => f.id), confirmed: true })
       break
     case 'confirmCloud': {
@@ -1586,7 +1681,7 @@ function act(action, trigger) {
       cloudAction = cloudAction.filter(f => !cloudBook(f))
       cloudPick = false
       cloudSelected.clear()
-      cloudPage()
+      close()
       if (list.length) enqueue(list, false, 'cloud')
       if (cloudAction.length) exportNext()
       break
@@ -1601,21 +1696,20 @@ function act(action, trigger) {
       if (!cloudBusy) davForm()
       break
     case 'togglePwd': {
-      const input = panel.querySelector('input[name="password"]')
+      const input = currentPage().querySelector('input[name="password"]')
+      const focused = input === document.activeElement
+      const start = input.selectionStart, end = input.selectionEnd, left = input.scrollLeft
       const show = input.type === 'password'
       input.type = show ? 'text' : 'password'
+      if (focused) {
+        input.focus({ preventScroll: true })
+        input.setSelectionRange(start, end)
+        input.scrollLeft = left
+      }
       trigger.setAttribute('aria-label', show ? '隐藏密码' : '显示密码')
       trigger.innerHTML = icon(show ? 'eyeOff' : 'eye')
       break
     }
-    case 'unlink':
-      if (cloudBusy) break
-      sheet('<h2>断开 WebDAV 连接？</h2><p>本机缓存、阅读记录和云端原书都会保留。</p>' +
-        btn('remove', '', '确认断开', 'primary-btn err') + btn('davForm', '', '取消', 'minor'), 'unlink')
-      break
-    case 'remove':
-      if (screen === 'unlink') cloudRequest('configure', { remove: true })
-      break
     case 'verify':
     case 'testDav':
       submitDav(key === 'verify' ? 'configure' : key)
@@ -1652,11 +1746,6 @@ function act(action, trigger) {
     case 'filter':
       filter = devices[n - 1]?.device || ''
       close()
-      render(true)
-      break
-    case 'cached':
-      cachedOnly = !cachedOnly
-      readingOrder = null
       render(true)
       break
     case 'find': {
@@ -1853,6 +1942,7 @@ let hold,
   held = false
 document.addEventListener('click', (e) => {
   if (held || performance.now() < blockedUntil) return
+  if (e.target.closest('[inert]')) return
   const b = e.target.closest('[data-act]')
   if (b && !b.disabled) act(b.dataset.act, b)
 })
@@ -1860,7 +1950,8 @@ document.addEventListener('contextmenu', (e) => {
   if (!e.target.closest('input')) e.preventDefault()
 })
 document.addEventListener('pointerdown', (e) => {
-  if (!e.isPrimary) return
+  if (!e.isPrimary) { cancelHold(); return }
+  held = false
   const { clientX: x, clientY: y } = e
   if (e.target.closest('.grip')) {
     drag = { y, time: performance.now(), dy: 0 }
@@ -1870,16 +1961,23 @@ document.addEventListener('pointerdown', (e) => {
   }
   const book = e.target.closest('.library [data-book]')
   if (!book || choosing || e.button !== 0) return
-  hold = {
-    x,
-    y,
-    timer: setTimeout(() => {
-      if (!book.isConnected || app.inert || !panel.inert || !reading) return
-      held = true
-      act('pick:' + book.dataset.book, book)
-    }, 450),
+  cancelHold()
+  hold = { x, y, id: book.dataset.book, timer: 0 }
+  if (!nativeHold || e.pointerType === 'mouse') {
+    hold.timer = setTimeout(() => selectHeldBook(x, y), 450)
   }
 })
+function selectHeldBook(x, y) {
+  if (choosing || app.inert || pages.length || !panel.inert || !reading || openPending) return false
+  const book = document.elementFromPoint(x, y)?.closest('.library [data-book]')
+  if (!book || (hold && hold.id !== book.dataset.book)) return false
+  cancelHold()
+  held = true
+  blockedUntil = performance.now() + 350
+  act('pick:' + book.dataset.book, book)
+  return choosing
+}
+window.shelfHold = (x, y) => selectHeldBook(x * innerWidth, y * innerHeight)
 function cancelHold() {
   if (hold) clearTimeout(hold.timer)
   hold = null

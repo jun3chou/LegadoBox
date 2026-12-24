@@ -1543,143 +1543,6 @@ body {
 .panel input:focus {
   outline: 1px solid var(--accent);
 }
-.davHeading,
-.davMore summary,
-.panel .davSync,
-.davStatus {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.davHeading {
-  margin: -8px 0 10px;
-}
-.davHeading h2 {
-  margin: 0;
-}
-.davDone,
-.davEdit {
-  color: var(--accent);
-  min-height: 44px;
-  font-size: 14px;
-  font-weight: 600;
-}
-.davDone {
-  min-width: 44px;
-  justify-content: flex-end;
-}
-.davHeading + p {
-  overflow-wrap: anywhere;
-}
-.davSummary,
-.davFields {
-  background: #52816511;
-  border: 1px solid var(--line);
-  border-radius: 17px;
-  padding: 0 15px;
-}
-.davSummary > .row:first-child {
-  gap: 12px;
-  padding: 14px 0;
-}
-.davSummary .row > .i {
-  width: 29px;
-  height: 29px;
-  color: var(--accent);
-}
-.davSummary strong,
-.davSummary small {
-  display: block;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.davSummary small,
-.davSync small {
-  display: block;
-  font-size: 13px;
-  margin-top: 4px;
-  color: var(--mut);
-}
-.davEdit {
-  flex: none;
-}
-.davEdit .i,
-.davStatus .i,
-.davMore summary .i {
-  width: 17px;
-  height: 17px;
-}
-.davStatus {
-  min-height: 47px;
-  font-size: 14px;
-  border-top: 1px solid var(--line);
-}
-.davStatus span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--mut);
-}
-.davStatus .enabled {
-  color: var(--accent);
-}
-.davMore summary {
-  cursor: pointer;
-  list-style: none;
-  min-height: 50px;
-  padding: 0 3px;
-  font-size: 14px;
-  color: var(--mut);
-}
-.davMore summary::-webkit-details-marker {
-  display: none;
-}
-.davMore[open] summary .i {
-  transform: rotate(180deg);
-}
-.davUnlink {
-  width: 100%;
-  min-height: 50px;
-  font-size: 14px;
-  border-top: 1px solid var(--line);
-  color: #bb4930;
-}
-.davHeading ~ .error:empty {
-  display: none;
-}
-.davFields label {
-  display: grid;
-  grid-template-columns: 5em minmax(0, 1fr);
-  align-items: center;
-  min-height: 53px;
-  font-size: 14px;
-  margin: 0;
-  color: var(--ink);
-}
-.davFields label + label {
-  border-top: 1px solid var(--line);
-}
-.davFields input {
-  background: none;
-  margin: 0;
-  padding: 11px 4px;
-  border-radius: 6px;
-  font-size: 15px;
-}
-.davFields input::placeholder {
-  color: var(--mut);
-}
-.davPwdWrap {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-.davPwdWrap input {
-  flex: 1;
-  min-width: 0;
-}
 .davEye {
   width: 34px;
   height: 34px;
@@ -1693,12 +1556,6 @@ body {
 }
 .davEye:active {
   background: #263d3210;
-}
-.panel .davSync {
-  color: var(--ink);
-  font-size: 15px;
-  margin: 18px 3px 19px;
-  cursor: pointer;
 }
 .davSync input {
   appearance: none;
@@ -1725,22 +1582,7 @@ body {
 .davSync input:checked::before {
   transform: translateX(18px);
 }
-@media (max-width: 360px) {
-  .davFields label {
-    grid-template-columns: 4.5em minmax(0, 1fr);
-  }
-  .davFields input::placeholder {
-    font-size: 13px;
-  }
-}
 @media (prefers-color-scheme: dark) {
-  .davSummary,
-  .davFields {
-    background: #81c9ae0f;
-  }
-  .davUnlink {
-    color: #ff9983;
-  }
   .davSync input:checked {
     background: #168368;
   }
@@ -2495,136 +2337,13 @@ body {
   margin: 0 0 12px;
   flex-wrap: wrap;
 }
-.panel.is-manage .davSummary,
-.panel.is-manage .davFields {
-  background: var(--block);
-  border: none;
-  border-radius: 18px;
-  padding: 0;
-}
-.panel.is-manage .davSummary strong {
-  display: block;
-  font-size: 15px;
-  font-weight: 600;
-}
-.panel.is-manage .davSummary small {
-  display: block;
-  font-size: 12.5px;
-  color: var(--mut);
-  margin-top: 2px;
-}
-.panel.is-manage .davSummary > .row-item:first-child {
-  padding-top: 12px;
-  padding-bottom: 12px;
-}
-.panel.is-manage .davStatus {
-  border-top: none;
-}
-.panel.is-manage .davStatus .enabled {
-  color: var(--accent);
-  font-weight: 550;
-}
-.panel.is-manage .davMore summary {
-  min-height: 44px;
-  padding: 0 4px;
-  font-size: 13px;
-  color: var(--mut);
-}
-.panel.is-manage .davUnlink {
-  color: var(--err);
-  justify-content: center;
-  min-height: 50px;
-  border-top: none;
-}
-.panel.is-manage .davFields label.field-row {
-  display: grid;
-  grid-template-columns: 3.6em minmax(0, 1fr) auto;
-  align-items: center;
-  min-height: 48px;
-  padding: 0 16px;
-  margin: 0;
-  gap: 6px;
-  font-size: 14px;
-  color: var(--mut);
-  position: relative;
-}
-.panel.is-manage .davFields label.field-row + label.field-row {
-  border-top: none;
-}
-.panel.is-manage .davFields label.field-row + label.field-row::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 16px;
-  right: 16px;
-  height: 1px;
-  background: var(--hair);
-}
-.panel.is-manage .davFields input {
-  background: transparent;
-  margin: 0;
-  padding: 10px 2px;
-  font-size: 14px;
-  color: var(--ink);
-  border-radius: 0;
-}
-.panel.is-manage .davFields input:focus {
-  outline: none;
-}
-.panel.is-manage .davEye {
-  width: 34px;
-  height: 34px;
-  color: var(--mut);
-  margin-right: -6px;
-}
-.panel.is-manage .davEye .i {
-  width: 18px;
-  height: 18px;
-}
-.panel.is-manage label.davSync {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 0;
-  padding: 0 16px;
-  min-height: 50px;
-  font-size: 14.5px;
-  color: var(--ink);
-}
-.panel.is-manage .davSync input {
-  background: var(--soft-press);
-  transition: background-color 0.22s ease;
-}
-.panel.is-manage .davSync input:focus {
-  outline: none;
-}
-.panel.is-manage .davSync input::before {
-  transition: transform 0.26s var(--spring);
-}
-.panel.is-manage .davSync input:checked {
-  background: var(--green);
-}
-.panel.is-manage .m-empty {
-  font-size: 13.5px;
-  color: var(--mut);
-  margin: 4px 4px 14px;
-}
-.panel.is-manage .error {
-  margin: 0 4px 8px;
-  font-size: 13px;
-  color: var(--err);
-}
-.panel.is-manage .error:empty {
-  display: none;
-}
-
 /* Shelf and cloud library */
-.cache-count, .taskLink, .account {
+.taskLink, .account {
   color: var(--mut);
   font-size: 13px;
   padding: 8px 0;
 }
-.cache-count[aria-pressed="true"], .taskLink { color: var(--green); }
+.taskLink { color: var(--green); }
 .taskLink:not([hidden]) { display: block; width: 100%; padding: 10px; margin: 0 0 12px; background: var(--soft); border-radius: 12px; }
 .book.uncached .cover { filter: grayscale(1); opacity: .54; }
 .book.uncached strong, .book.uncached .meta { color: var(--mut); }
@@ -2656,7 +2375,7 @@ body {
 .pendingLink span, .cloudError button { margin-left: auto; flex: none; font-weight: 600; }
 .cloudError { margin-top: 8px; }
 #cloudQuery { margin: 0 0 10px; background: var(--block); }
-#cloudList { max-height: 51vh; overflow-y: auto; overscroll-behavior: contain; }
+#cloudList { overflow-y: auto; overscroll-behavior: contain; }
 .cloudRow { gap: 12px; padding: 12px 0; width: 100%; text-align: left; }
 .cloudRow + .cloudRow { border-top: 1px solid var(--hair); }
 .cloudRow strong, .cloudRow small { display: block; }
@@ -2682,19 +2401,107 @@ body {
 .switch-source button { padding: 7px 13px; color: var(--mut); font-size: 13px; }
 .switch-source .on { background: var(--sheet-bg); border-radius: 8px; color: var(--ink); box-shadow: 0 1px 4px #0001; font-weight: 600; }
 .fallback-note { display: block; margin: 0 0 12px; font-size: 12px; }
-.panel .davFields { padding: 0 14px; background: var(--block); border: none; }
-.panel .davFields .field-row { grid-template-columns: 5em minmax(0, 1fr) auto; }
-.panel .davFields input { background: transparent; border: none; }
-.panel .davSync { display: flex; justify-content: space-between; align-items: center; margin: 12px 0; padding: 12px 14px; border-radius: 14px; background: var(--block); }
-.panel .davSync input { margin: 0; }
-.panel .error:empty { display: none; }
-.davActions { gap: 12px; margin: 15px 0 0; }
-.davActions button { height: 46px; margin: 0; border-radius: 14px; flex: 1; font-size: 14px; }
 @media (prefers-color-scheme:dark) {
   .dlmini[data-status=ok], .dlmini[data-status=busy], .cloudState.saved, .taskLink { color: #59c497; }
 }
 .library [hidden], .panel [hidden] { display: none !important; }
 .cloudRow .fallback { padding: 3px; }
 .cloudRow .fallback i { display: none; }
-.cloudWorking { display: block; padding-bottom: 10px; color: var(--mut); }
 .sheetbook .fallback { padding: 5px; }
+
+/* Independent WebDAV pages share the shelf's safe areas and paper color. */
+.app.is-searching .shelfSearch, .davPage [hidden] { display: none !important; }
+.shelfSearch .i { width: 21px; height: 21px; }
+.shelfSearch:last-of-type, .shelfSearch:has(+ [hidden]) { margin-right: -6px; }
+.davPage {
+  position: fixed;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--top) max(var(--pad), calc(50vw - 320px)) var(--bottom);
+  color: var(--ink);
+  background: var(--paper);
+}
+.davPage[inert] { pointer-events: none; }
+.davPage .cloudTitle { height: 58px; margin: 0 -10px; gap: 4px; flex: none; }
+.davPage .cloudTitle h2 { font-size: 20px; font-weight: 650; }
+.davPage .cloudTitle .naked-btn { width: 42px; height: 44px; }
+.davPage .cloudTitle .text-btn { font-size: 15px; padding: 12px 4px; color: var(--green); }
+.pageScroll, .davPage #cloudList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 18px;
+  scroll-padding: 12px;
+}
+.davPage .cloudBody { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.davPage .flex { flex: 1; min-width: 0; }
+.davPage #cloudQuery, .fieldInput input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  outline: none;
+  font-size: 16px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.davPage #cloudQuery { border-radius: 13px; padding: 12px 15px; margin: 6px 0 0; }
+.davPage #cloudQuery:focus, .fieldInput:focus-within { box-shadow: inset 0 0 0 1.5px var(--green); }
+.davPage .cloudTools { gap: 8px; height: 44px; margin-bottom: 4px; }
+.cloudTools small { display: flex; align-items: center; gap: 7px; color: var(--mut); font-size: 13px; }
+.cloudTools .account { max-width: 28%; overflow: hidden; white-space: nowrap; }
+.cloudTools .text-btn { padding: 10px 0 10px 5px; }
+.cloudTools .connection { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #29916d; }
+.cloudTools .connection.busy { background: #cc8d24; }
+.cloudTools .connection.error { background: var(--err); }
+.davPage .pendingLink, .davPage .cloudError { margin: 0 0 10px; min-height: 46px; padding: 12px 14px; font-size: 14px; }
+.davPage .pendingLink span { color: var(--green); font-size: 13px; }
+.davPage .cloudRow { padding: 13px 0; gap: 14px; }
+.davPage .cloudRow .cover, .davPage .cloudRow .fileBook { width: 42px; height: 62px; }
+.davPage .cloudRow .fallback b { font-size: 7px; }
+.davPage .cloudRow strong { font-size: 16px; font-weight: 600; }
+.davPage .cloudRow small { margin-top: 7px; font-size: 13px; }
+.davPage .cloudState, .downloadBook { min-width: 64px; text-align: center; font-size: 13px; font-weight: 500; }
+.davPage .cloudState.saved { color: var(--mut); }
+.downloadBook { height: 34px; border-radius: 18px; background: #24826314; color: var(--green); font-weight: 600; }
+.downloadBook:active { background: #24826325; }
+.davPage #cloudFoot:not(:empty) { padding: 12px 0; }
+.davPage button:disabled { opacity: .4; }
+.pendingActions:not(:empty) { padding: 8px 0 14px; }
+.pendingActions .primary-btn { margin: 0; }
+.davSettings { padding-top: 12px; }
+.davField { padding: 8px 0 12px; }
+.davField label { display: block; font-size: 14px; font-weight: 550; margin-bottom: 9px; }
+.fieldInput {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 6px 0 15px;
+  background: var(--block);
+  border-radius: 13px;
+}
+.fieldInput input {
+  height: 50px;
+  flex: 1 1 0;
+  width: 0;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+  background: transparent;
+  caret-color: var(--green);
+}
+.fieldInput .davEye { flex: 0 0 44px; }
+.davSettings .davSync { display: flex; justify-content: space-between; align-items: center; height: 56px; margin-top: 6px; }
+.davSettings .davSync input { border: none; }
+.davSettings .verifyDav { background: var(--soft); height: 48px; border-radius: 14px; font-size: 15px; font-weight: 600; margin: 20px 0 0; width: 100%; }
+.davSettings .error { font-size: 13px; color: var(--err); }
+@media (prefers-color-scheme: dark) {
+  .davPage .cloudTitle .text-btn, .davPage .pendingLink span, .downloadBook { color: #7ed9ba; }
+  .downloadBook { background: #4fb28d25; }
+}

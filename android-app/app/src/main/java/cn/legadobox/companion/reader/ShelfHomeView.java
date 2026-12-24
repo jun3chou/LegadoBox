@@ -7,6 +7,8 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.util.Log;
+import android.view.GestureDetector;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.webkit.*;
 import cn.legadobox.companion.install.AppSelfUpdateManager;
@@ -25,6 +27,7 @@ public final class ShelfHomeView extends WebView {
     private static final String ROOT = "https://shelf.invalid/";
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final PocketLibrary library;
+    private final GestureDetector shelfGestures;
     private final Consumer<String> cacheDiagnostics;
     private final SharedPreferences prefs;
     private final Consumer<Boolean> tabChanged;
@@ -59,6 +62,19 @@ public final class ShelfHomeView extends WebView {
                          Function<String,DiscoveredDevice> online, Consumer<Boolean> tabChanged,
                          OpenBook open) {
         super(context);
+        // Observe the same touch stream as WebView. Android handles touch slop,
+        // scroll and multi-touch cancellation even when the DOM replaces a cover.
+        shelfGestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
+            @Override public boolean onDown(MotionEvent event) { return true; }
+            @Override public void onLongPress(MotionEvent event) {
+                if (!loaded || !resumed || !reading || disposed || getWidth()<=0 || getHeight()<=0) return;
+                float x = event.getX()/getWidth(), y = event.getY()/getHeight();
+                evaluateJavascript("window.shelfHold && window.shelfHold(" + x + "," + y + ")", accepted -> {
+                    if ("true".equals(accepted) && reading && resumed && !disposed)
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                });
+            }
+        });
         this.tabChanged = tabChanged;
         this.open = open;
         prefs = context.getSharedPreferences("reader_home",Context.MODE_PRIVATE);
@@ -109,6 +125,7 @@ public final class ShelfHomeView extends WebView {
             if (Math.abs(ev.getX() - getWidth() / 2f) > half
                     || ev.getY() < getHeight() - bottomInset - 77 * dp) return false;
         }
+        if (reading && loaded && resumed && !disposed) shelfGestures.onTouchEvent(ev);
         return super.dispatchTouchEvent(ev);
     }
 
@@ -221,7 +238,7 @@ public final class ShelfHomeView extends WebView {
                         if ("ready".equals(op)) {
                             loaded = true;
                             pushSafeArea();
-                            emit("init",new JSONObject().put("reading",reading).put("startup",prefs.getInt("startup",0))
+                            emit("init",new JSONObject().put("nativeHold",true).put("reading",reading).put("startup",prefs.getInt("startup",0))
                                     .put("options",new JSONObject(prefs.getString("options","{}"))));
                             if (reading && resumed) update(false);
                         } else if ("prefs".equals(op)) {
