@@ -266,6 +266,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/sync/peers/handoff", a.requireAuth(a.handleSyncPeerHandoff))
 	mux.HandleFunc("/api/sync/library-check", a.requireAuth(a.handleLibraryCheck))
 	mux.HandleFunc("/api/sync/cloud-library", a.requireAuth(a.handleCloudLibrary))
+	mux.HandleFunc("/api/sync/cloud-library/cover", a.requireAuth(a.handleCloudCover))
 	mux.HandleFunc("/api/sync/run", a.requireAuth(a.handleSyncRun))
 	return gzipMiddleware(mux)
 }

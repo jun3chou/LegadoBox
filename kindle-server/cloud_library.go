@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,18 +33,23 @@ type cloudBook struct {
 	OnShelf  bool   `json:"onShelf,omitempty"`
 	ReadOnly bool   `json:"readOnly,omitempty"`
 
+	CoverFile  string `json:"coverFile,omitempty"`
+	CoverKey   string `json:"coverKey,omitempty"`
+	VerifyFile bool   `json:"verifyFile,omitempty"`
+
 	item    WebDavManifestItem
 	etag    string
 	shelfID string
 }
 
 type cloudLibrary struct {
-	Mode      string      `json:"mode"`
-	Host      string      `json:"host"`
-	Directory string      `json:"directory"`
-	Books     []cloudBook `json:"books"`
-	source    WebDavBookSource
-	client    *http.Client
+	Mode        string      `json:"mode"`
+	Host        string      `json:"host"`
+	Directory   string      `json:"directory"`
+	Books       []cloudBook `json:"books"`
+	CoverSource string      `json:"coverSource,omitempty"`
+	source      WebDavBookSource
+	client      *http.Client
 }
 
 var errCloudChanged = errors.New("书库或文件已变更，请刷新后重新选择")
@@ -254,11 +262,12 @@ func (c *cloudLibrary) listExternal(ctx context.Context) error {
 }
 
 type cloudBinding struct {
-	ID     string          `json:"id"`
-	URL    string          `json:"bookUrl"`
-	Name   string          `json:"name"`
-	Author string          `json:"author"`
-	File   shelfRemoteFile `json:"remoteFile"`
+	ID        string          `json:"id"`
+	URL       string          `json:"bookUrl"`
+	Name      string          `json:"name"`
+	Author    string          `json:"author"`
+	CoverFile string          `json:"coverFile"`
+	File      shelfRemoteFile `json:"remoteFile"`
 }
 
 func cloudBindings(file string) []cloudBinding {
@@ -282,7 +291,18 @@ func cloudBindings(file string) []cloudBinding {
 }
 
 // A matching title alone is never authority to remove a shelf entry.
-func (c *cloudLibrary) describe(root string) {
+func (c *cloudLibrary) describe(root string, display bool) {
+	candidates := map[string]cloudBinding{}
+	var custom map[string]bool
+	if display {
+		custom = make(map[string]bool)
+		entries, _ := os.ReadDir(customCoverDir(root))
+		for _, entry := range entries {
+			if entry.Type().IsRegular() {
+				custom[entry.Name()] = true
+			}
+		}
+	}
 	active, removed := map[string]cloudBinding{}, map[string]cloudBinding{}
 	counts := map[string]int{}
 	if c.Mode == "lan" {
@@ -299,6 +319,15 @@ func (c *cloudLibrary) describe(root string) {
 		if c.Mode == "dav" {
 			key = strings.TrimSpace(string(s.File))
 			if key == "" {
+				// Native 0.7.1 may only store remoteFile=true. A unique title is
+				// a lookup hint, never proof of identity or authority to delete.
+				if display {
+					if _, exists := candidates[s.Name]; exists {
+						candidates[s.Name] = cloudBinding{}
+					} else {
+						candidates[s.Name] = s
+					}
+				}
 				continue
 			}
 		}
@@ -324,6 +353,27 @@ func (c *cloudLibrary) describe(root string) {
 		b.Name, b.Author = s.Name, s.Author
 		if b.Name == "" {
 			b.Name = strings.TrimSuffix(path.Base(b.File), path.Ext(b.File))
+		}
+		if display {
+			hint := s
+			if c.Mode == "lan" {
+				b.CoverKey = b.item.SHA256
+			} else {
+				if !ok {
+					hint = candidates[strings.TrimSuffix(b.File, path.Ext(b.File))]
+					b.VerifyFile = hint.ID != ""
+				}
+				if hash, local := strings.CutPrefix(hint.URL, "local://"); local && validSum(hash) {
+					b.CoverKey = hash
+				}
+			}
+			if (b.OnShelf || b.VerifyFile) && hint.ID != "" && counts[hint.ID] == 1 && validSum(b.CoverKey) {
+				if name := hint.ID + ".img"; custom[name] && nativeCoverPath(root, name) != "" {
+					b.CoverFile = name
+				} else if f := hint.CoverFile; f != "" && sanitizeUploadFilename(f) == f {
+					b.CoverFile = f
+				}
+			}
 		}
 		// Bind confirmation to the actual source, file revision and shelf binding.
 		version, _ := json.Marshal([]any{c.Mode, c.source.DeviceRevision, c.Directory, b.File, b.Size, b.Modified, b.etag, b.item, b.shelfID, s.URL})
@@ -474,7 +524,7 @@ func (a *App) deleteCloud(ctx context.Context, c *cloudLibrary, req cloudDelete)
 		// A remote batch can take time. Recheck the binding in case the
 		// reader has since replaced an entry with the same shelf ID.
 		check := cloudLibrary{Mode: c.Mode, Directory: c.Directory, source: c.source, Books: chosen}
-		check.describe(a.root)
+		check.describe(a.root, false)
 		var ids []string
 		for _, b := range check.Books {
 			if shelf[b.shelfID] == b.ID {
@@ -561,9 +611,10 @@ func (a *App) handleCloudLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c.Mode != "none" {
-		c.describe(a.root)
+		c.describe(a.root, r.Method == http.MethodGet)
 	}
 	if r.Method == http.MethodGet {
+		c.CoverSource = c.coverSourceID()
 		writeJSON(w, 200, map[string]any{"ok": true, "library": c})
 		return
 	}
@@ -573,4 +624,120 @@ func (a *App) handleCloudLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "deleted": deleted, "warning": warning})
+}
+
+// Cover reads are optional and separate from listing and deleting originals.
+// Only fixed sync metadata names are allowed, never browser-provided paths.
+func (c *cloudLibrary) coverSourceID() string {
+	return editDigest([]byte(c.source.DeviceRevision + "\x00" + c.Directory))
+}
+
+func (a *App) cloudCoverData(ctx context.Context, c cloudLibrary, key string, limit int64) ([]byte, error) {
+	if c.Mode == "lan" {
+		if !a.cloudPathSafe(key) {
+			return nil, errCloudChanged
+		}
+		file := a.lanPath(key)
+		if st, err := os.Lstat(file); err != nil || !st.Mode().IsRegular() || st.Size() > limit {
+			return nil, errCloudChanged
+		}
+		return readEditFile(file, limit)
+	}
+	target, err := buildWebDavTargetURL(c.source.URL, key, false)
+	if err != nil {
+		return nil, err
+	}
+	client, err := newWebDavBooksHTTPClient(c.source, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := doWebDavRequest(ctx, client, c.source, "GET", target, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errCloudChanged
+	}
+	return readLimitedBytes(resp.Body, limit, "封面数据过大")
+}
+
+func (a *App) handleCloudCover(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodGet {
+		w.WriteHeader(405)
+		return
+	}
+	c, err := a.cloudSource()
+	q := r.URL.Query()
+	if err != nil || c.Mode == "none" || q.Get("source") != c.coverSourceID() {
+		w.WriteHeader(409)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	image, book := q.Get("image"), q.Get("book")
+	key, limit := editsDir+"shelf_covers_v1.json", int64(4<<20)
+	const maxPNG = 208 * 1024
+	switch {
+	case q.Has("image"):
+		if !validSum(image) || q.Has("book") {
+			w.WriteHeader(400)
+			return
+		}
+		key, limit = editsDir+"cover_thumbnail_"+image+".json", int64(base64.StdEncoding.EncodedLen(maxPNG)+2)
+	case q.Has("book"):
+		if c.Mode != "dav" || !validSum(book) {
+			w.WriteHeader(400)
+			return
+		}
+		key, limit = bookLocationKey(book), 1024
+	}
+	raw, err := a.cloudCoverData(ctx, c, key, limit)
+	if err != nil || !a.cloudCurrent(&c) {
+		w.WriteHeader(404)
+		return
+	}
+	if image == "" && book == "" {
+		var index map[string]string
+		if json.Unmarshal(raw, &index) != nil || index == nil {
+			w.WriteHeader(404)
+			return
+		}
+		for k, v := range index {
+			if !validSum(k) || !validSum(v) {
+				delete(index, k)
+			}
+		}
+		writeJSON(w, 200, index)
+		return
+	}
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		w.WriteHeader(404)
+		return
+	}
+	if book != "" {
+		if !validLANPath(value) || strings.Contains(value, "/") {
+			w.WriteHeader(404)
+			return
+		}
+		writeJSON(w, 200, value)
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(value)
+	if err != nil || len(data) > maxPNG || editDigest(data) != image {
+		w.WriteHeader(404)
+		return
+	}
+	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width > 360 || cfg.Height > 540 {
+		w.WriteHeader(404)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(data)
 }

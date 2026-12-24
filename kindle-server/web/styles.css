@@ -6598,11 +6598,13 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch;
 }
 #cloudList { flex:1; min-height:0; }
-#cloudLibrary .cloud-book { font-size:14px; border-bottom:1px solid var(--border); padding:12px 1px; text-align:left; width:100%; gap:11px; }
-#cloudLibrary .cloud-book:last-child { border:0; }
+#cloudList button.cloud-book { font-size:14px; border-bottom:1px solid var(--border); padding:8px 1px; text-align:left; width:100%; gap:11px; }
+#cloudList button.cloud-book:last-child { border:0; }
 #cloudLibrary .cloud-book .ic { color:var(--muted); margin:0 5px; }
 .cloud-cover { flex:none; position:relative; display:block; width:39px; height:55px; border-radius:3px 5px 5px 3px; overflow:hidden; box-shadow:0 2px 4px #0002; }
 .cloud-cover .shelf-art { font-size:8px; }
+.cloud-cover canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.cloud-cover canvas + .shelf-art { visibility:hidden; }
 .cloud-info { min-width:0; flex:1; display:block; }
 .cloud-info strong, .cloud-info > span > span { display:block; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .cloud-info strong { font-size:15px; font-weight:600; }
@@ -6630,7 +6632,7 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 }
 @media(max-width:360px){
   #cloudLibrary .modal-card { padding-inline:11px; }
-  #cloudLibrary .cloud-book { gap:7px; }
+  #cloudList button.cloud-book { gap:7px; }
   .cloud-info strong { font-size:14px; }
   .cloud-cover { width:33px; height:47px; }
   #cloudTotals b { font-size:22px; }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -241,5 +242,132 @@ func TestCloudLibraryGuards(t *testing.T) {
 	js := testLANReq(a, "GET", "/assets/cloud-library.js", nil)
 	if !strings.Contains(index.Body.String(), "/assets/cloud-library.js?v=") || js.Code != 200 || !strings.Contains(js.Body.String(), cloudAPI) {
 		t.Fatal("missing versioned asset")
+	}
+}
+
+func TestCloudLibraryCovers(t *testing.T) {
+	a := testLANApp(t, "covers")
+	const file = "legado/books/春日.epub"
+	seedLAN(t, a, file, "a", 1)
+	seedLAN(t, a, "legado/books/同名/春日.epub", "b", 2)
+	hash, other := checkDigest("a"), checkDigest("b")
+	png := editCoverPNG(t, 100)
+	image := editDigest(png)
+	index := fmt.Sprintf(`{"%s":"%s","bad":"invalid"}`, other, image)
+	thumb, _ := json.Marshal(base64.StdEncoding.EncodeToString(png))
+	thumbPath := editsDir + "cover_thumbnail_" + image + ".json"
+	seedLAN(t, a, editsDir+"shelf_covers_v1.json", index, 2)
+	seedLAN(t, a, thumbPath, string(thumb), 2)
+	id := strings.Repeat("a", 32)
+	if err := writeFileAtomic0600(shelfStatePath(a.root), []byte(fmt.Sprintf(`[{"id":"%s","bookUrl":"local://%s","coverFile":"original.png","name":"春日"}]`, id, hash))); err != nil {
+		t.Fatal(err)
+	}
+	c := getCloud(t, a)
+	if len(c.Books) != 2 || c.CoverSource == "" {
+		t.Fatal(c)
+	}
+	for _, b := range c.Books {
+		if b.File == "春日.epub" {
+			if b.CoverFile != "original.png" || b.CoverKey != hash {
+				t.Fatal(b)
+			}
+		} else if b.CoverFile != "" || b.CoverKey != other {
+			t.Fatal(b)
+		}
+	}
+	if err := writeFileAtomic0600(filepath.Join(customCoverDir(a.root), id+".img"), png); err != nil {
+		t.Fatal(err)
+	}
+	updated := getCloud(t, a)
+	for i, b := range updated.Books {
+		if b.ID != c.Books[i].ID || b.CoverKey == hash && b.CoverFile != id+".img" {
+			t.Fatal(b)
+		}
+	}
+	base := cloudAPI + "/cover?source=" + c.CoverSource
+	read := func(extra string, status int) []byte {
+		w := testLANReq(a, "GET", base+extra, nil)
+		if w.Code != status {
+			t.Fatalf("%s: %d", extra, w.Code)
+		}
+		return w.Body.Bytes()
+	}
+	var got map[string]string
+	if json.Unmarshal(read("", 200), &got) != nil || len(got) != 1 || got[other] != image {
+		t.Fatal(got)
+	}
+	if !bytes.Equal(read("&image="+image, 200), png) {
+		t.Fatal("image mismatch")
+	}
+	read("&image=../books/a", 400)
+	read("x", 409)
+	seedLAN(t, a, thumbPath, `"AAAA"`, 3)
+	read("&image="+image, 404)
+	a.sleeping.Store(true)
+	read("", 409)
+	a.sleeping.Store(false)
+	a.requirePin = true
+	read("", 401)
+}
+
+func TestCloudLibraryDAVCovers(t *testing.T) {
+	a := newTestAppNoPin(t.TempDir(), 9527, "daemon", "device", 0)
+	defer a.triggerShutdown()
+	hash := checkDigest("text")
+	png := editCoverPNG(t, 113)
+	image := editDigest(png)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != "GET" {
+			t.Error(r.Method)
+		}
+		switch r.URL.Path {
+		case "/nas/" + bookLocationKey(hash):
+			fmt.Fprint(w, `"春日.epub"`)
+		case "/nas/" + editsDir + "shelf_covers_v1.json":
+			fmt.Fprintf(w, `{"%s":"%s"}`, hash, image)
+		case "/nas/" + editsDir + "cover_thumbnail_" + image + ".json":
+			json.NewEncoder(w).Encode(png)
+		default:
+			t.Error("unexpected request", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	if err := SaveLegadoWebDavFullConfig(a.root, SaveLegadoWebDavRequest{URL: server.URL + "/nas/", Username: "reader", Password: "secret", AllowHttp: true, AndroidProgress: &AndroidProgressConfig{Directory: "我的书"}}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := a.cloudSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Books = []cloudBook{{File: "春日.epub"}, {File: "未知.pdf"}}
+	row := fmt.Sprintf(`{"id":"1","bookUrl":"local://%s","name":"春日","remoteFile":true}`, hash)
+	if err := writeFileAtomic0600(shelfStatePath(a.root), []byte("["+row+"]")); err != nil {
+		t.Fatal(err)
+	}
+	c.describe(a.root, true)
+	b := c.Books[0]
+	if !b.VerifyFile || b.CoverKey != hash || b.OnShelf || c.Books[1].CoverKey != "" || requests.Load() != 0 {
+		t.Fatal(c)
+	}
+	base := cloudAPI + "/cover?source=" + c.coverSourceID()
+	for suffix, want := range map[string]string{"&book=" + hash: `"春日.epub"`, "": image, "&image=" + image: string(png)} {
+		w := testLANReq(a, "GET", base+suffix, nil)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+			t.Fatal(suffix, w.Code)
+		}
+	}
+	if requests.Load() != 3 {
+		t.Fatal(requests.Load())
+	}
+	if err := writeFileAtomic0600(shelfStatePath(a.root), []byte("["+row+","+strings.Replace(row, hash, checkDigest("other"), 1)+"]")); err != nil {
+		t.Fatal(err)
+	}
+	c.Books = []cloudBook{{File: "春日.epub"}}
+	c.describe(a.root, true)
+	if c.Books[0].CoverKey != "" {
+		t.Fatal("ambiguous title")
 	}
 }

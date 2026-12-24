@@ -19,6 +19,98 @@
     el('cloudFeedback').hidden = !text;
   };
 
+  // A view owns its requests. Reuse loaded covers across sorting and selection.
+  let covers;
+  function watchCovers(data) {
+    if (!data.coverSource || !window.IntersectionObserver) return;
+    const base = endpoint + '/cover?source=' + encodeURIComponent(data.coverSource);
+    const controller = new AbortController(), { signal } = controller;
+    const visible = new Map(), books = new WeakMap(), cache = new Map();
+    let index, active = 0;
+    async function metadata(suffix) {
+      const r = await fetch(base + suffix, { signal });
+      return r.ok ? r.json() : null;
+    }
+    async function image(url) {
+      const img = new Image();
+      img.alt = '';
+      img.decoding = 'async';
+      img.src = url;
+      const cancel = () => img.removeAttribute('src');
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        return drawShelfThumbnail(img, canvas, 120) ? canvas : null;
+      } catch { return null; }
+      finally { signal.removeEventListener('abort', cancel); }
+    }
+    async function resolve(book, node) {
+      const key = book.coverKey;
+      if (book.verifyFile && await metadata('&book=' + key) !== book.file) return null;
+      if (!visible.has(node)) return;
+      if (book.coverFile) {
+        const local = await image('/api/shelf/cover?file=' + encodeURIComponent(book.coverFile));
+        if (local) return local;
+      }
+      if (!visible.has(node)) return;
+      if (!index) index = metadata('');
+      const hash = (await index)?.[key];
+      if (!hash || !/^[a-f0-9]{64}$/.test(hash)) return null;
+      if (visible.has(node)) return image(base + '&image=' + hash);
+    }
+    function drain() {
+      for (const [node, book] of visible) {
+        if (active >= 2) break;
+        if (node.firstElementChild?.tagName === 'CANVAS' || book.loadingCover) continue;
+        if (cache.has(book)) {
+          const img = cache.get(book);
+          if (img) node.prepend(img);
+          continue;
+        }
+        book.loadingCover = true;
+        active++;
+        resolve(book, node).catch(() => null).then(img => {
+          active--;
+          book.loadingCover = false;
+          if (signal.aborted) return;
+          if (img !== undefined) {
+            if (cache.size >= 32) cache.delete(cache.keys().next().value);
+            cache.set(book, img);
+          }
+          drain();
+        });
+      }
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (isIntersecting && list.contains(target)) visible.set(target, books.get(target));
+        else {
+          visible.delete(target);
+          target.querySelector('canvas')?.remove();
+        }
+      }
+      drain();
+    });
+    function reset() { observer.disconnect(); visible.clear(); }
+    return {
+      watch(row, book) {
+        if (!book.coverKey) return;
+        const node = row.querySelector('.cloud-cover');
+        books.set(node, book);
+        observer.observe(node);
+      },
+      preview(node, book) {
+        const image = cache.get(book);
+        if (!image) return;
+        const canvas = document.createElement('canvas');
+        if (drawShelfThumbnail(image, canvas, 120)) node.prepend(canvas);
+      },
+      reset,
+      stop() { reset(); controller.abort(); cache.clear(); }
+    };
+  }
+
   function sortMenu(open) {
     action('sort').setAttribute('aria-expanded', String(open));
     order.classList.toggle('is-open', open);
@@ -43,6 +135,8 @@
     }
     request?.abort();
     request = null;
+    covers?.stop();
+    covers = null;
     closeModal(modal.id);
     focus(el('cloudLibraryRow'));
   }
@@ -78,6 +172,7 @@
         <span class="cloud-size">${fmtBytes(b.size)}</span>
         ${b.readOnly ? '<small>只读</small>' : picking ? '' : more}</button>`;
     }).join(''));
+    if (covers) batch.forEach((book, i) => covers.watch(list.children[shown - batch.length + i], book));
   }
 
   function renderList(reset = true) {
@@ -92,6 +187,7 @@
     const keep = reset ? 0 : list.scrollTop;
     const count = reset ? 0 : Math.min(shown, filtered.length);
     shown = 0;
+    covers?.reset();
     list.textContent = '';
     if (!filtered.length) {
       if (term) empty('没有找到相关书籍', '清空搜索', 'clear');
@@ -129,6 +225,8 @@
   }
 
   async function load() {
+    covers?.stop();
+    covers = null;
     request?.abort();
     const current = request = new AbortController();
     library = null;
@@ -145,6 +243,7 @@
       const data = await readResponse(await fetch(endpoint, { cache: 'no-store', signal: current.signal }));
       if (current !== request) return;
       library = data.library;
+      covers = watchCovers(library);
       render();
       if (library.books.some(b => b.readOnly)) message('部分文件缺少版本信息，仅可查看。');
     } catch (e) {
@@ -164,6 +263,7 @@
     el('cloudFiles').innerHTML = books.slice(0, 12).map(b =>
       `<div>${cover(b)}<span>${esc(b.file)}<small>${fmtBytes(b.size)}${b.onShelf ? ' · 书架《' + esc(b.name) + '》' : ''}</small></span></div>`
     ).join('') + (n > 12 ? `<div>另有 ${n - 12} 本，共 ${bytes(books)}</div>` : '');
+    el('cloudFiles').querySelectorAll('.cloud-cover').forEach((node, i) => covers?.preview(node, books[i]));
     el('cloudImpact').textContent = library.mode === 'lan'
       ? '同步后，其他 Kindle 的 Box 同步库也会删除这些原书。'
       : '将从外部 WebDAV 删除原书，使用该书库的设备将无法再下载这些文件。';
@@ -195,7 +295,9 @@
       if (remove) shelfData.until = 0;
       render();
       const shelf = !remove ? '，书架不变' : data.warning ? '' : '，其他设备将在书架同步后更新';
-      message(`已删除 ${done.size} 本云端原书${shelf}${data.warning ? '。' + data.warning : ''}`);
+      const summary = `已删除 ${done.size} 本云端原书${shelf}`;
+      message(data.warning ? summary + '。' + data.warning : '');
+      if (!data.warning) toast(summary, 'ok');
     } catch (e) {
       message((e.message || '删除结果未确认') + '。请刷新书库核对。');
     } finally {
