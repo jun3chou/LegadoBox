@@ -142,16 +142,21 @@ Object.assign(icons, {
   auto: 'M20 8a9 9 0 0 0-16-1l-1 2m0-5v5h5m-4 7a9 9 0 0 0 16 1l1-2m0 5v-5h-5',
   pause: 'M9 5v14m6-14v14',
   resume: 'M6 4v16l13-8z',
+  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z',
+  eye: 'M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Zm10-3a3 3 0 1 0 .01 0',
+  eyeOff:
+    'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A9.8 9.8 0 0 1 12 5c6.2 0 10 7 10 7a17.6 17.6 0 0 1-3.1 4.1M6.3 6.3A17.7 17.7 0 0 0 2 12s3.8 7 10 7c1.6 0 3-.4 4.3-1',
 })
 const policies = [
-  '仅手动缓存',
+  '仅手动',
   '最近在读 1 本',
   '最近在读 5 本',
   '最近在读 10 本',
   '指定书架分组',
   '全部书籍',
 ]
-const tabs = ['全部', '可离线', '在读', '已读完']
+const policyShort = ['仅手动', '最近 1 本', '最近 5 本', '最近 10 本', '指定分组', '全部']
+const tabs = ['全部', '已缓存', '在读', '已读完']
 const navReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 const navAnimations = []
 function stopNavMotion() {
@@ -220,7 +225,7 @@ const root = document.body,
 // Older WebViews do not reflect the initial inert attribute as a property.
 panel.inert = true
 const sorts = ['最近阅读', '书名排序', '阅读进度', '最近缓存'],
-  launches = ['设备', '阅读', '记住上次页面']
+  launches = ['设备', '阅读', '上次']
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -259,6 +264,14 @@ let detail = '',
   draft = 0,
   draftGroup = '',
   davDevice = '',
+  davEditProfile = '',
+  manageSub = '',
+  confirmFont = '',
+  confirmUnlink = false,
+  popTimer = 0,
+  resizeTimer = 0,
+  stageObserver = null,
+  pinnedHeroKey = null,
   ticket = 0,
   timeout,
   shelfY = 0,
@@ -294,8 +307,18 @@ function motion(el, frames, duration = 240) {
 let heightMotion
 function sheet(html, name = '', update = false) {
   if (!update) ticket++
+  clearTimeout(popTimer)
+  clearTimeout(resizeTimer)
+  stageObserver?.disconnect()
+  stageObserver = null
+  const wasManage = panel.classList.contains('is-manage')
+  panel.classList.remove('is-manage')
+  root.classList.remove('sheet-scale')
+  manageSub = ''
+  confirmFont = ''
+  confirmUnlink = false
   const old = q('.content'),
-    wasOpen = panel.classList.contains('show'),
+    wasOpen = panel.classList.contains('show') && !wasManage,
     before = panel.getBoundingClientRect().height
   const next = document.createElement('div')
   next.className = 'content'
@@ -347,8 +370,11 @@ function sheet(html, name = '', update = false) {
 function close() {
   if (panel.inert) return
   document.activeElement?.blur()
+  clearTimeout(popTimer)
+  clearTimeout(resizeTimer)
   ticket++
-  screen = detail = autoOpen = ''
+  screen = detail = autoOpen = manageSub = confirmFont = davEditProfile = ''
+  confirmUnlink = false
   if (drag) {
     drag = null
     panel.style.transition = panel.style.transform = ''
@@ -357,6 +383,7 @@ function close() {
   app.inert = !reading
   dock.inert = false
   panel.classList.remove('show')
+  root.classList.remove('sheet-scale')
   q('.dim').classList.remove('show')
   panel.querySelectorAll('input').forEach((n) => (n.value = ''))
   nextCover()
@@ -465,6 +492,9 @@ function coverDone(data) {
     r.cover = true
     r.coverSource = data.coverFile
     app.querySelectorAll('[data-book="' + r.i + '"] .cover').forEach((n) => (n.outerHTML = cover(r)))
+    const cached = cardCache.get(r.key)
+    if (cached && cached.node.isConnected) cached.html = bookCard(r)
+    else cardCache.delete(r.key)
   }
   nextCover()
 }
@@ -473,7 +503,9 @@ function cover(r, deferImage = false) {
     return (
       '<span class="cover" data-title="' +
       esc(r.name) +
-      '"><img alt="" loading="lazy" decoding="async" ' +
+      '"><img alt="" loading="lazy" decoding="' +
+      (deferImage ? 'async' : 'sync') +
+      '" ' +
       (deferImage ? 'data-src' : 'src') +
       '="/cover?k=' +
       encodeURIComponent(r.key) +
@@ -496,9 +528,14 @@ function cover(r, deferImage = false) {
 // Group only the visible shelf. Automatic downloads still follow timestamps.
 const readingGroup = (r) => (r.pc === 100 ? 2 : r.pc > 0 ? 0 : 1)
 const recentFirst = (a, b) => (b.last || 0) - (a.last || 0)
-function feature() {
+function heroBook() {
+  if (choosing) return null
+  if (pinnedHeroKey !== null) return pinnedHeroKey ? map.get(pinnedHeroKey) || null : null
   const eligible = (r) => r.ready && r.last && r.pc < 100 && (!filter || r.device === filter)
-  const r = rows.find((r) => eligible(r) && r.pc > 0) || rows.find(eligible)
+  return rows.find((r) => eligible(r) && r.pc > 0) || rows.find(eligible) || null
+}
+function feature() {
+  const r = heroBook()
   if (!r) return ''
   return (
     '<button class="hero" data-book="' +
@@ -535,9 +572,12 @@ function merged(all = false) {
   return [...list.values()]
 }
 function bookList() {
-  const term = query.toLowerCase().trim()
+  const term = query.toLowerCase().trim(),
+    hero = search ? null : heroBook(),
+    heroEdition = hero ? edition(hero) : ''
   const l = merged().filter(
     (r) =>
+      (!hero || (r.key !== hero.key && edition(r) !== heroEdition)) &&
       (!search || (r.name + ' ' + r.author).toLowerCase().includes(term)) &&
       [true, r.ready, r.pc > 0 && r.pc < 100, r.pc === 100][stateTab],
   )
@@ -551,34 +591,47 @@ function bookList() {
   return l
 }
 function shelf() {
-  let h = '<main class="library"><div class="line">'
-  if (choosing)
+  let h = '<main class="library">'
+  if (choosing) {
     h +=
+      '<div class="line">' +
       btn('endPick', '', '取消', 'cancel') +
       '<h3 class="selection-title">选择缓存书籍</h3>' +
-      btn('pickAll', '', '全选', 'cancel')
-  else if (search)
+      btn('pickAll', '', '全选', 'cancel') +
+      '</div>'
+  } else {
     h +=
-      '<div class="find">' +
-      icon('search') +
-      '<input type="search" aria-label="搜索书名或作者" placeholder="搜索书名或作者"></div>' +
-      btn('cancel', '', '取消', 'cancel')
-  else
-    h +=
+      '<div class="line topbar-wrap">' +
+      '<div class="bar-normal">' +
       '<h1>阅读</h1>' +
-      btn('find', 'search', '', 'mini', '搜索') +
-      '<button class="mini dlmini" data-act="manager" aria-label="缓存管理">' +
-      icon('tray') +
-      (jobs().length ? '<b>' + jobs().length + '</b>' : '') +
+      '<button type="button" class="naked-btn" data-act="find" aria-label="搜索">' +
+      icon('search') +
       '</button>' +
-      btn('settings', 'slider', '', 'mini', '阅读设置')
+      '<button type="button" class="naked-btn dlmini" data-act="manage" aria-label="阅读管理">' +
+      '<svg class="ring-svg" viewBox="0 0 36 36" aria-hidden="true">' +
+      '<circle class="ring-track" cx="18" cy="18" r="15.5"/>' +
+      '<circle class="ring-val" cx="18" cy="18" r="15.5" stroke-dasharray="97.4" stroke-dashoffset="97.4"/>' +
+      '</svg>' +
+      icon('slider') +
+      '<span class="ring-dot" aria-hidden="true"></span>' +
+      '</button>' +
+      '</div>' +
+      '<div class="bar-search">' +
+      '<div class="search-pill">' +
+      icon('search') +
+      '<input type="search" enterkeyhint="search" aria-label="搜索书名或作者" placeholder="书名或作者">' +
+      '<button type="button" class="search-clear" data-act="clearFind" aria-label="清空搜索">' +
+      icon('close') +
+      '</button></div>' +
+      '<button type="button" class="text-btn" data-act="cancel">取消</button>' +
+      '</div>' +
+      '</div>' +
+      '<div class="hero-collapse"><div class="hero-inner"></div></div>'
+  }
   const source = devices.find((x) => x.device === filter)
-  const updated = Math.max(0, ...devices.filter((d) => !source || d === source).map((d) => d.updated || 0))
   return (
     h +
-    '</div>' +
-    (!search && !choosing ? feature() : '') +
-    '<div class="row shelfhead"><h2>' +
+    '<div class="row shelfhead"><h2 class="shelfHeading">' +
     (search ? '搜索结果' : '我的书架') +
     '</h2><small class="num"></small><span class="sp"></span>' +
     btn('sort', 'sort', sorts[options.sort], 'sort') +
@@ -590,17 +643,7 @@ function shelf() {
     '</div>' +
     '<div class="grid"></div><button class="snapshot" data-act="refresh">' +
     icon('sync') +
-    (refreshing
-      ? '正在更新书架'
-      : updated
-        ? '书架快照 · ' +
-          new Date(updated).toLocaleString('zh-CN', {
-            month: 'numeric',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        : '更新书架') +
+    snapshotText(source) +
     '</button></main>' +
     (choosing ? '<div class="pickFoot"></div>' : '')
   )
@@ -663,9 +706,11 @@ function observeBooks(container) {
 // only on layout changes; scrolling only needs scrollTop and cached geometry.
 function virtualRows(main, grid, list, restoreY) {
   grid.classList.add('virtual')
-  grid.innerHTML =
-    '<div class="gridProbe" aria-hidden="true"><span class="cover"></span><strong>书</strong><span class="meta">0%</span></div>'
-  const probe = grid.firstElementChild
+  const probe = document.createElement('div')
+  probe.className = 'gridProbe'
+  probe.setAttribute('aria-hidden', 'true')
+  probe.innerHTML = '<span class="cover"></span><strong>书</strong><span class="meta">0%</span>'
+  grid.replaceChildren(probe)
   const mounted = new Map()
   let columns, step, offset, height, count, buffer, first, end, lastY, imageTimer
 
@@ -673,8 +718,14 @@ function virtualRows(main, grid, list, restoreY) {
   // opening local cover files for rows that only flash by during a fling.
   function loadNearbyImages() {
     for (const img of grid.querySelectorAll('img[data-src]')) {
+      img.decoding = 'sync'
       img.src = img.dataset.src
       img.removeAttribute('data-src')
+      if (!choosing) {
+        const book = img.closest('[data-book]')
+        const r = book && byIndex.get(+book.dataset.book)
+        if (r) cacheBookNode(r.key, bookCard(r, false), book)
+      }
     }
   }
 
@@ -709,10 +760,7 @@ function virtualRows(main, grid, list, restoreY) {
         row = document.createElement('div')
         row.className = 'shelfRow'
         row.style.top = i * step + 'px'
-        row.innerHTML = list
-          .slice(i * columns, (i + 1) * columns)
-          .map((r) => bookCard(r, fast))
-          .join('')
+        row.append(...list.slice(i * columns, (i + 1) * columns).map((r) => bookNode(r, fast)))
         previous.after(row)
         mounted.set(i, row)
         observeBooks(row)
@@ -758,6 +806,8 @@ function virtualRows(main, grid, list, restoreY) {
   const resize = new ResizeObserver(measure)
   resize.observe(probe)
   resize.observe(main)
+  const heroWrap = main.querySelector('.hero-collapse')
+  if (heroWrap) resize.observe(heroWrap)
   return {
     paint,
     dispose() {
@@ -769,6 +819,35 @@ function virtualRows(main, grid, list, restoreY) {
 
 let releaseGrid,
   shelfList = []
+const CARD_CACHE_LIMIT = 80
+const cardCache = new Map()
+const cardTpl = document.createElement('template')
+function cacheBookNode(key, html, node) {
+  cardCache.delete(key)
+  cardCache.set(key, { html, node })
+  if (cardCache.size <= CARD_CACHE_LIMIT) return
+  for (const [k, v] of cardCache) {
+    if (cardCache.size <= CARD_CACHE_LIMIT) break
+    if (!v.node.isConnected) cardCache.delete(k)
+  }
+}
+function bookNode(r, deferImage = false) {
+  const html = bookCard(r, deferImage)
+  if (choosing || deferImage) {
+    cardTpl.innerHTML = html
+    return cardTpl.content.firstElementChild
+  }
+  const hit = cardCache.get(r.key)
+  if (hit && hit.html === html) {
+    cardCache.delete(r.key)
+    cardCache.set(r.key, hit)
+    return hit.node
+  }
+  cardTpl.innerHTML = html
+  const node = cardTpl.content.firstElementChild
+  cacheBookNode(r.key, html, node)
+  return node
+}
 function grid(y = app.querySelector('main').scrollTop) {
   releaseGrid?.()
   const main = app.querySelector('main')
@@ -777,26 +856,51 @@ function grid(y = app.querySelector('main').scrollTop) {
   shelfList = list
   main.querySelector('.num').textContent = list.length + ' 本'
   updateSelection()
+  for (const k of cardCache.keys()) if (!map.has(k)) cardCache.delete(k)
   let virtual
   if (list.length > 36) {
     virtual = virtualRows(main, container, list, y)
   } else {
     container.classList.remove('virtual')
     container.style.height = ''
-    container.innerHTML =
-      list.map((r) => bookCard(r)).join('') ||
-      '<div class="empty gridEmpty">' +
+    if (list.length) {
+      container.replaceChildren(...list.map((r) => bookNode(r)))
+    } else {
+      const term = query.toLowerCase().trim(),
+        hero = search ? null : heroBook(),
+        heroMatchesTab = hero && [true, hero.ready, hero.pc > 0 && hero.pc < 100, hero.pc === 100][stateTab]
+      const scopeParts = []
+      if (search) {
+        if (stateTab !== 0) scopeParts.push(tabs[stateTab])
+        const activeDev = devices.find((d) => d.device === filter)
+        if (activeDev) scopeParts.push(activeDev.label)
+      }
+      const allCount =
+        search && scopeParts.length
+          ? merged(true).filter((r) => (r.name + ' ' + r.author).toLowerCase().includes(term)).length
+          : 0
+      container.innerHTML =
+        '<div class="empty gridEmpty">' +
         icon('book') +
         '<br>' +
         (search
-          ? '没有找到这本书'
-          : rows.length
-            ? '暂无符合条件的书籍'
-            : devices.length
-              ? '连接 Kindle 后可在这里浏览书架'
-              : '先绑定一台 Kindle') +
-        (!rows.length ? btn('home', '', '前往设备', '') : '') +
+          ? scopeParts.length
+            ? '当前仅在「' + esc(scopeParts.join(' · ')) + '」中搜索'
+            : '没有找到这本书'
+          : heroMatchesTab
+            ? '当前阅读的书已显示在上方'
+            : rows.length
+              ? '暂无符合条件的书籍'
+              : devices.length
+                ? '连接 Kindle 后可在这里浏览书架'
+                : '先绑定一台 Kindle') +
+        (search && scopeParts.length
+          ? btn('resetSearchFilter', '', allCount ? '查看全部 ' + allCount + ' 条结果' : '重置筛选', '')
+          : !rows.length
+            ? btn('home', '', '前往设备', '')
+            : '') +
         '</div>'
+    }
     main.scrollTop = y
     observeBooks(container)
   }
@@ -856,117 +960,324 @@ function progressBar() {
     '%</small></span>'
   )
 }
-function taskRow(r) {
-  const running = active === r.key
-  const note = r.ready
-    ? r.dirty
-      ? '进度待同步'
-      : label(r)
-    : running
-      ? '正在从 ' + via(r) + ' 下载'
-      : failed.has(r.key)
-        ? esc(failed.get(r.key))
-        : options.paused
-          ? '已暂停'
-          : route(r)
-            ? '等待下载 · ' + via(r)
-            : '等待 ' + label(r) + ' 上线'
+function syncManageBadge() {
+  const btnEl = app.querySelector('.dlmini')
+  if (!btnEl) return
+  const qJobs = jobs()
+  const hasFailed = qJobs.some((r) => failed.has(r.key))
+  const downloading = Boolean(active && !options.paused && qJobs.some((r) => r.key === active))
+  const hasPending = rows.some((r) => r.dirty)
+  const ring = btnEl.querySelector('.ring-svg')
+  const arc = btnEl.querySelector('.ring-val')
+  const dot = btnEl.querySelector('.ring-dot')
+  if (ring && arc) {
+    ring.classList.toggle('show', downloading)
+    if (downloading) {
+      const pct = Math.max(8, progress || 0)
+      arc.setAttribute('stroke-dashoffset', (97.4 * (1 - pct / 100)).toFixed(1))
+    }
+  }
+  if (dot) {
+    const showDot = hasFailed || (!downloading && (qJobs.length > 0 || hasPending))
+    dot.classList.toggle('show', showDot)
+    dot.classList.toggle('calm', !hasFailed)
+  }
+}
+function setHtml(el, html) {
+  if (el && el.dataset.sig !== html) {
+    el.dataset.sig = html
+    el.innerHTML = html
+  }
+}
+function syncShelfChrome() {
+  const source = devices.find((x) => x.device === filter)
+  app.classList.toggle('is-searching', search && !choosing)
+  app.classList.toggle('has-nav', !search && !choosing)
+  dock.classList.toggle('hidden', search || choosing)
+  const heading = app.querySelector('.shelfHeading')
+  if (heading) heading.textContent = search ? '搜索结果' : '我的书架'
+  app.querySelectorAll('.filters [data-act^="tab:"]').forEach((b) => {
+    b.classList.toggle('chosen', Number(b.dataset.act.split(':')[1]) === stateTab)
+  })
+  setHtml(app.querySelector('[data-act="sort"]'), icon('sort') + sorts[options.sort])
+  const devBtn = app.querySelector('.deviceFilter')
+  if (devBtn) {
+    devBtn.classList.toggle('filtered', Boolean(source))
+    setHtml(devBtn, icon('funnel') + esc(source?.label || ''))
+  }
+  setHtml(app.querySelector('.snapshot'), icon('sync') + snapshotText(source))
+  const clrBtn = app.querySelector('.search-clear')
+  if (clrBtn) clrBtn.classList.toggle('show', Boolean(query))
+  setHtml(app.querySelector('.hero-inner'), feature())
+  syncManageBadge()
+}
+function bindSearchInput() {
+  const input = app.querySelector('.bar-search input')
+  if (!input) return
+  input.value = query
+  input.oninput = () => {
+    query = input.value
+    const clrBtn = app.querySelector('.search-clear')
+    if (clrBtn) clrBtn.classList.toggle('show', Boolean(query))
+    grid(0)
+  }
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      input.blur()
+    }
+  }
+}
+function snapshotText(source = devices.find((x) => x.device === filter)) {
+  const updated = Math.max(0, ...devices.filter((d) => !source || d === source).map((d) => d.updated || 0))
+  return refreshing
+    ? '正在更新书架'
+    : updated
+      ? '书架快照 · ' +
+        new Date(updated).toLocaleString('zh-CN', {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : '更新书架'
+}
+function queueRow(r) {
+  const running = active === r.key,
+    isFailed = !r.ready && !running && failed.has(r.key)
+  const status = running
+    ? '<span class="q-bar"><span data-transfer style="--pc:' + progress + '%"></span></span>'
+    : isFailed
+      ? '<span class="q-err cut">' + esc(failed.get(r.key)) + '</span>'
+      : '<span class="q-wait cut">' + (options.paused ? '已暂停' : route(r) ? '等待下载' : '等待上线') + '</span>'
   return (
-    '<div class="taskRow"><button class="taskBook" data-act="source:' +
-    r.i +
-    '">' +
-    cover(r) +
-    '<span class="taskInfo"><strong class="cut">' +
-    esc(r.name) +
-    '</strong><small class="cut">' +
-    note +
-    '</small>' +
-    (running ? progressBar() : '<small>' + mb(r.size) + ' MB</small>') +
-    '</span></button>' +
-    (r.ready
-      ? btn('read:' + r.i, '', '阅读', 'plainRead')
-      : btn('drop:' + r.i, 'close', '', 'mini', '取消缓存')) +
+    '<div class="row-item static q-row">' +
+    '<button type="button" class="q-info" data-act="source:' + r.i + '">' +
+    '<strong class="cut">' + esc(r.name) + '</strong>' + status +
+    '</button>' +
+    (running
+      ? '<span class="q-pct" data-pct>' + progress + '%</span>'
+      : isFailed
+        ? '<button type="button" class="soft-btn err" data-act="retry:' + r.i + '">重试</button>'
+        : '') +
+    '<button type="button" class="q-cancel" data-act="drop:' + r.i + '" aria-label="取消缓存">' +
+    icon('close') +
+    '</button></div>'
+  )
+}
+function manageRootHtml() {
+  return (
+    '<div class="stack-stage">' +
+    '<div class="stack-page page-root"><div class="page-body">' +
+    '<div class="sheet-head"><h2>阅读管理</h2>' +
+    '<button type="button" class="soft-close" data-act="close" aria-label="关闭">' + icon('close') + '</button></div>' +
+    '<div class="collapse-box is-hidden" id="mQueueCollapse"><div>' +
+    '<div class="block m-queue-block">' +
+    '<div class="m-queue-head"><span id="mQueueLabel">正在缓存</span>' +
+    '<div class="m-queue-acts">' +
+    '<button type="button" class="text-btn muted" id="mQueuePause" data-act="pause">暂停</button>' +
+    '<button type="button" class="text-btn err" data-act="clearJobs">清空</button>' +
+    '</div></div><div id="mQueueList"></div></div></div></div>' +
+    '<div class="block">' +
+    '<div class="storage-head">' +
+    '<div class="storage-top"><div class="storage-num"><strong id="mTotalMb">0.0</strong><span>MB</span></div>' +
+    '<button type="button" class="soft-btn" id="mCleanBtn" data-act="clean">清理</button></div>' +
+    '<div class="storage-bar"><i class="seg-book" id="mBarBook"></i><i class="seg-font" id="mBarFont"></i></div>' +
+    '<div class="storage-foot"><span id="mBookCount">已缓存 0 本</span><span id="mFontCount"></span></div>' +
+    '</div>' +
+    '<button type="button" class="row-item" data-act="plans"><span>自动缓存</span>' +
+    '<span class="row-val" id="mPolicyVal">仅手动</span>' + icon('right') + '</button>' +
+    '<button type="button" class="row-item" id="mFontsRow" data-act="fonts" hidden><span>本地字体</span>' +
+    '<span class="row-val" id="mFontsVal"></span>' + icon('right') + '</button>' +
+    '</div>' +
+    '<div class="block">' +
+    '<button type="button" class="row-item" data-act="webdav"><span>WebDAV</span>' +
+    '<span class="row-val" id="mDavVal">未配置</span>' + icon('right') + '</button>' +
+    '<div class="collapse-box is-hidden m-inner-collapse" id="mPendingCollapse"><div>' +
+    '<button type="button" class="row-item m-pending-row" data-act="pending"><span>待同步</span>' +
+    '<span class="row-val accent" id="mPendingVal"></span>' + icon('right') + '</button>' +
+    '</div></div>' +
+    '<div class="row-item static"><span>启动页</span>' +
+    '<div class="seg-rail" id="mSegRail" style="--idx:0"><div class="seg-thumb"></div>' +
+    launches.map((s, i) => '<button type="button" data-act="launch:' + i + '">' + s + '</button>').join('') +
+    '</div></div>' +
+    '</div>' +
+    '</div></div>' +
+    '<div class="stack-page page-sub" inert><div class="page-body"></div></div>' +
     '</div>'
   )
 }
-function manager() {
-  const saved = ready(),
-    queue = jobs(),
-    items = taskTab ? saved : queue
-  return (
-    '<main class="manager"><div class="line">' +
-    btn('unmanage', 'left', '', 'headBack', '返回书架') +
-    '<h1>缓存管理</h1>' +
-    btn('legend', 'info', '', 'mini', '来源说明') +
-    '</div>' +
-    '<div class="quota"><div><small>手机缓存</small><strong>' +
-    total(saved) +
-    ' <em>MB</em></strong>' +
-    btn('clean', 'trash', '清理缓存', 'clean') +
-    '</div><div class="capacity" style="--pc:' +
-    (saved.length / Math.max(1, rows.length)) * 100 +
-    '%"><span><b>' +
-    saved.length +
-    '</b> / ' +
-    rows.length +
-    '<small>可离线读</small></span></div></div>' +
-    '<div class="settingsList">' +
-    opt(
-      'plans',
-      'auto',
-      '自动缓存',
-      policies[options.policy] + (options.policy === 4 ? ' · ' + esc(options.group) : ''),
-    ) +
-    opt(
-      'webdav',
-      'dav',
-      'WebDAV 书库',
-      refreshing && profiles.length ? '更新中…' : profiles.length ? profiles.length + ' 个书库' : '未配置',
-    ) +
-    opt('batch', 'checkBox', '批量缓存', '选择书籍') +
-    (fonts.length ? opt('fonts', 'type', '已缓存字体', fonts.length + ' 款 · ' + total(fonts) + ' MB') : '') +
-    '</div>' +
-    '<div class="jobHeader">' +
-    btn('jobs:0', '', '待缓存 ' + queue.length, taskTab ? '' : 'on') +
-    btn('jobs:1', '', '已缓存 ' + saved.length, taskTab ? 'on' : '') +
-    '<span class="sp"></span>' +
-    (!taskTab && queue.length
-      ? btn('pause', options.paused ? 'resume' : 'pause', options.paused ? '继续' : '暂停', 'softext')
-      : '') +
-    '</div>' +
-    '<div class="tasks">' +
-    (items.length
-      ? items.map(taskRow).join('')
-      : '<div class="empty">' +
-        icon(taskTab ? 'tray' : 'done') +
-        '<br>' +
-        (taskTab ? '还没有下载原书' : '没有待缓存任务') +
-        '</div>') +
-    '</div></main>'
-  )
+function syncStageHeight(animate = false) {
+  const stage = panel.querySelector('.stack-stage')
+  if (!stage) return
+  const page = stage.classList.contains('has-sub')
+    ? stage.querySelector('.page-sub')
+    : stage.querySelector('.page-root')
+  const body = page?.querySelector('.page-body')
+  if (!body) return
+  const cs = getComputedStyle(document.documentElement)
+  const topIn = parseFloat(cs.getPropertyValue('--system-top')) || 0
+  const botIn = parseFloat(cs.getPropertyValue('--system-bottom')) || 0
+  const maxPanel = Math.min(innerHeight * 0.84, innerHeight - topIn - 24)
+  const maxStage = Math.max(180, maxPanel - 32 - botIn)
+  const targetH = Math.ceil(Math.min(body.offsetHeight + 20, maxStage))
+  clearTimeout(resizeTimer)
+  if (animate && !navReducedMotion.matches) {
+    stage.classList.add('is-resizing')
+    resizeTimer = setTimeout(() => stage.classList.remove('is-resizing'), 380)
+  } else {
+    stage.classList.remove('is-resizing')
+  }
+  stage.style.height = targetH + 'px'
+}
+function updateManageRoot() {
+  if (!panel.classList.contains('is-manage') || !panel.querySelector('.page-root')) return
+  const queue = jobs(),
+    saved = ready(),
+    bookBytes = saved.reduce((n, r) => n + r.size, 0),
+    fontBytes = fonts.reduce((n, f) => n + f.size, 0),
+    totalBytes = bookBytes + fontBytes,
+    dirtyCount = rows.filter((r) => r.dirty).length
+  const qBox = panel.querySelector('#mQueueCollapse')
+  if (qBox) {
+    qBox.classList.toggle('is-hidden', !queue.length)
+    panel.querySelector('#mQueueLabel').textContent = options.paused ? '已暂停' : '正在缓存 · ' + queue.length
+    panel.querySelector('#mQueuePause').textContent = options.paused ? '继续' : '暂停'
+    panel.querySelector('#mQueueList').innerHTML = queue.map(queueRow).join('')
+  }
+  panel.querySelector('#mTotalMb').textContent = mb(totalBytes)
+  panel.querySelector('#mCleanBtn').disabled = !saved.length
+  const scale = Math.max(totalBytes, 20 * 1048576)
+  panel.querySelector('#mBarBook').style.width = bookBytes ? Math.max(6, (bookBytes / scale) * 100) + '%' : '0%'
+  panel.querySelector('#mBarFont').style.width = fontBytes ? Math.max(6, (fontBytes / scale) * 100) + '%' : '0%'
+  panel.querySelector('#mBookCount').textContent = '已缓存 ' + saved.length + ' 本'
+  panel.querySelector('#mFontCount').textContent = fonts.length ? '字体 ' + fonts.length + ' 款' : ''
+  panel.querySelector('#mPolicyVal').textContent =
+    options.policy === 4 ? options.group || '指定分组' : policyShort[options.policy] || '仅手动'
+  const fontsRow = panel.querySelector('#mFontsRow')
+  fontsRow.hidden = !fonts.length
+  panel.querySelector('#mFontsVal').textContent = fonts.length ? total(fonts) + ' MB' : ''
+  panel.querySelector('#mDavVal').textContent =
+    profiles.some((p) => p.dual) ? '已开启' : profiles.length ? profiles.length + ' 个书库' : '未配置'
+  const pBox = panel.querySelector('#mPendingCollapse')
+  pBox.classList.toggle('is-hidden', !dirtyCount)
+  panel.querySelector('#mPendingVal').textContent = dirtyCount + ' 本'
+  const rail = panel.querySelector('#mSegRail')
+  rail.style.setProperty('--idx', String(startup))
+  rail.querySelectorAll('button').forEach((b, i) => b.classList.toggle('on', i === startup))
+}
+function openManage() {
+  clearTimeout(popTimer)
+  heightMotion?.cancel()
+  detail = autoOpen = confirmFont = davEditProfile = ''
+  confirmUnlink = false
+  manageSub = ''
+  screen = 'manage'
+  if (!panel.classList.contains('is-manage') || !panel.querySelector('.stack-stage')) {
+    stageObserver?.disconnect()
+    const old = q('.content')
+    const next = document.createElement('div')
+    next.className = 'content'
+    next.innerHTML = manageRootHtml()
+    old.replaceWith(next)
+    panel.classList.add('is-manage')
+    const rootBody = panel.querySelector('.page-root > .page-body')
+    if (rootBody && window.ResizeObserver) {
+      stageObserver = new ResizeObserver(() => {
+        const st = panel.querySelector('.stack-stage')
+        if (!manageSub && st && !st.classList.contains('is-resizing') && panel.classList.contains('show'))
+          syncStageHeight(false)
+      })
+      stageObserver.observe(rootBody)
+    }
+  }
+  const stage = panel.querySelector('.stack-stage')
+  stage.classList.remove('has-sub')
+  stage.querySelector('.page-root').inert = false
+  stage.querySelector('.page-sub').inert = true
+  updateManageRoot()
+  syncStageHeight(false)
+  if (!panel.classList.contains('show')) void panel.offsetHeight
+  panel.inert = false
+  app.inert = dock.inert = true
+  panel.classList.add('show')
+  root.classList.add('sheet-scale')
+  q('.dim').classList.add('show')
+}
+function pushSub(name, html, update = false) {
+  if (!update) ticket++
+  clearTimeout(popTimer)
+  if (!panel.classList.contains('is-manage') || !panel.querySelector('.stack-stage')) openManage()
+  const stage = panel.querySelector('.stack-stage'),
+    rootEl = stage.querySelector('.page-root'),
+    subEl = stage.querySelector('.page-sub'),
+    subBody = subEl.querySelector('.page-body'),
+    scroll = update ? subEl.scrollTop : 0,
+    alreadyInSub = stage.classList.contains('has-sub')
+  manageSub = name
+  screen = name
+  detail = autoOpen = ''
+  subBody.innerHTML = html
+  subEl.scrollTop = scroll
+  subEl.inert = false
+  rootEl.inert = true
+  if (!alreadyInSub && !navReducedMotion.matches) void subEl.offsetWidth
+  stage.classList.add('has-sub')
+  syncStageHeight(true)
+}
+function popSub() {
+  const stage = panel.querySelector('.stack-stage')
+  if (!stage) return close()
+  confirmFont = ''
+  confirmUnlink = false
+  davEditProfile = ''
+  manageSub = ''
+  screen = 'manage'
+  ticket++
+  const rootEl = stage.querySelector('.page-root'),
+    subEl = stage.querySelector('.page-sub'),
+    subBody = subEl.querySelector('.page-body')
+  rootEl.inert = false
+  subEl.inert = true
+  stage.classList.remove('has-sub')
+  updateManageRoot()
+  syncStageHeight(true)
+  popTimer = setTimeout(() => {
+    if (!manageSub && !stage.classList.contains('has-sub') && subBody) subBody.innerHTML = ''
+  }, 380)
+}
+const subHead = (title, backAct = 'popSub', extra = '') =>
+  '<div class="sheet-head is-sub">' +
+  '<button type="button" class="naked-btn sub-back" data-act="' + backAct + '" aria-label="返回">' +
+  icon('left') + '</button><h2 class="cut">' + title + '</h2>' + extra + '</div>'
+function syncOpenManage() {
+  if (panel.inert || !panel.classList.contains('is-manage')) return
+  updateManageRoot()
+  if (manageSub === 'clean') cleanMenu(true)
+  else if (manageSub === 'fonts') {
+    if (!fonts.length) popSub()
+    else fontsMenu(true)
+  } else if (manageSub === 'pending') {
+    if (!rows.some((r) => r.dirty)) popSub()
+    else pendingMenu(true)
+  }
 }
 function render(keep = false, restoreY = 0) {
-  const y = keep ? app.querySelector('main')?.scrollTop || 0 : restoreY,
-    nav = view === 'shelf' && !search && !choosing
-  if (search && keep && app.querySelector('.find input')) {
+  const hasShelf = Boolean(app.querySelector('.library'))
+  const sameMode = hasShelf && Boolean(app.querySelector('.pickFoot')) === choosing
+  if (keep && sameMode) {
+    syncShelfChrome()
     grid()
+    syncOpenManage()
     return
   }
+  const y = keep ? app.querySelector('main')?.scrollTop || 0 : restoreY
   releaseGrid?.()
-  app.classList.toggle('has-nav', nav)
-  dock.classList.toggle('hidden', !nav)
-  app.innerHTML = view === 'shelf' ? shelf() : manager()
-  if (view === 'shelf') grid(y)
-  else app.querySelector('main').scrollTop = y
-  const input = app.querySelector('.find input')
-  if (input) {
-    input.value = query
-    input.oninput = () => {
-      query = input.value
-      grid(0)
-    }
-    input.focus()
-  }
+  app.innerHTML = shelf()
+  syncShelfChrome()
+  bindSearchInput()
+  grid(y)
+  syncOpenManage()
 }
 
 const pickList = () => rows.filter((r) => selected.has(r.key) && !r.ready && !queued(r))
@@ -1039,36 +1350,35 @@ async function openBook(r, trigger) {
   const request = { waiting: !panel.inert }
   openPending = request
   const tile = trigger?.closest('.book, .hero, .taskRow')
-  if (view === 'shelf') readingOrder = new Map(shelfList.map((book, i) => [book.key, i]))
+  if (view === 'shelf') {
+    const prevHero = heroBook()
+    readingOrder = new Map([
+      ...(prevHero ? [[prevHero.key, -1]] : []),
+      ...shelfList.map((book, i) => [book.key, i]),
+    ])
+  }
   if (autoOpen === r.key) {
     // Clear the transfer progress without replacing the hero or moving the source book.
-    if (view === 'shelf') {
-      grid()
-      const count = q('.dlmini b')
-      if (count) {
-        const remaining = jobs().length
-        if (remaining) count.textContent = remaining
-        else count.remove()
-      }
-    } else render(true)
+    grid()
+    syncManageBadge()
   }
   if (request.waiting) {
     close()
-    // Android reuses this frame for the return animation. Let both layers
-    // finish closing and paint the uncovered shelf before PixelCopy.
-    const layers = [panel, q('.dim')]
+    // Android reuses this frame for the return animation. Let layers
+    // finish closing and unscaling before PixelCopy.
+    const layers = [panel, q('.dim'), app.querySelector('main')].filter(Boolean)
     if (panel.getAnimations && window.Animation && 'finished' in Animation.prototype) {
       const transitions = layers.flatMap(el => el.getAnimations())
       await Promise.all(transitions.map(a => a.finished.catch(() => {})))
     } else if (!navReducedMotion.matches) {
-      // The longest closing transition is the panel's 320ms slide.
-      await new Promise(resolve => setTimeout(resolve, 330))
+      await new Promise(resolve => setTimeout(resolve, 430))
     }
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     if (openPending !== request) return
     request.waiting = false
     if (!reading || !panel.inert) {
       openPending = false
+      pinnedHeroKey = null
       return
     }
   }
@@ -1164,183 +1474,265 @@ function direct(r) {
 }
 function cleanMenu(update = false) {
   const saved = ready(),
-    eligible = saved.filter((r) => !protectedCopy(r))
+    eligible = saved.filter((r) => !protectedCopy(r)),
+    finishedEligible = eligible.filter((r) => r.pc === 100)
   clearing = new Set(eligible.filter((r) => clearing.has(r.key)).map((r) => r.key))
-  sheet(
-    '<h2>清理缓存</h2><p>只清理手机原书。待同步和仅此一份的缓存已保护。</p><div class="row quickClean">' +
-      btn('finished', '', '已读完', '') +
-      btn('selectClean', '', '全部可清理', '') +
+  const allFin = finishedEligible.length > 0 && finishedEligible.every((r) => clearing.has(r.key)),
+    allElig = eligible.length > 0 && eligible.every((r) => clearing.has(r.key))
+  pushSub(
+    'clean',
+    subHead('清理原书') +
+      '<div class="row quickClean">' +
+      '<button type="button" data-act="finished" class="soft-btn ' +
+      (allFin ? 'on' : 'neutral') +
+      '"' +
+      (finishedEligible.length ? '' : ' disabled') +
+      '>已读完</button>' +
+      '<button type="button" data-act="selectClean" class="soft-btn ' +
+      (allElig ? 'on' : 'neutral') +
+      '"' +
+      (eligible.length ? '' : ' disabled') +
+      '>全部可清理</button>' +
       '</div>' +
+      '<div class="block">' +
       saved
         .map(
           (r) =>
-            '<button class="opt" data-act="purgePick:' +
+            '<button type="button" class="row-item" data-act="purgePick:' +
             r.i +
             '" ' +
             (protectedCopy(r) ? 'disabled' : '') +
-            '><span class="cut">' +
+            '><span class="cut flex">' +
             esc(r.name) +
-            '</span><small>' +
-            (protectedCopy(r) ? '已保护' : mb(r.size) + ' MB') +
-            '</small><i class="checkcircle ' +
-            (clearing.has(r.key) ? 'checked' : '') +
+            '</span><span class="row-val">' +
+            (protectedCopy(r) ? (r.dirty ? '待同步' : '已保护') : mb(r.size) + ' MB') +
+            '</span><span class="chk ' +
+            (clearing.has(r.key) ? 'on' : '') +
             '">' +
-            (clearing.has(r.key) ? icon('done') : '') +
-            '</i></button>',
+            icon('done') +
+            '</span></button>',
         )
         .join('') +
-      '<button data-act="purge" class="primary" ' +
+      '</div>' +
+      '<button type="button" data-act="purge" class="primary-btn m-sticky-cta" ' +
       (!clearing.size ? 'disabled' : '') +
-      '>清理 ' +
-      clearing.size +
-      ' 本 · ' +
-      total(eligible.filter((r) => clearing.has(r.key))) +
-      ' MB</button>',
-    'clean',
+      '>' +
+      (clearing.size
+        ? '清理 ' + clearing.size + ' 本 · ' + total(eligible.filter((r) => clearing.has(r.key))) + ' MB'
+        : '选择要清理的书籍') +
+      '</button>',
     update,
   )
 }
 function plans(update = false) {
-  sheet(
-    '<h2>自动缓存</h2><p>打开阅读页且 Kindle 在线时，逐本补齐所选原书。</p>' +
-      policies.map((name, i) => opt('plan:' + i, '', name, '', i === draft ? 'checked' : 'choice')).join('') +
-      (draft === 4
-        ? '<div class="row filters">' +
-          (groups.map((g, i) => btn('group:' + i, '', esc(g), draftGroup === g ? 'chosen' : '')).join('') ||
-            '暂无书架分组') +
-          '</div>'
-        : '') +
-      btn('savePlan', '', '保存策略', 'primary'),
+  pushSub(
     'plans',
+    subHead('自动缓存') +
+      '<div class="block">' +
+      policies
+        .map(
+          (name, i) =>
+            '<button type="button" class="row-item' +
+            (i === draft ? ' is-picked' : '') +
+            '" data-act="plan:' +
+            i +
+            '"><span class="flex">' +
+            name +
+            '</span>' +
+            (i === draft ? icon('done') : '') +
+            '</button>',
+        )
+        .join('') +
+      '</div>' +
+      (draft === 4
+        ? '<div class="row quickClean">' +
+          (groups
+            .map(
+              (g, i) =>
+                '<button type="button" data-act="group:' +
+                i +
+                '" class="soft-btn ' +
+                (draftGroup === g ? 'on' : 'neutral') +
+                '">' +
+                esc(g) +
+                '</button>',
+            )
+            .join('') || '<span class="row-val">暂无书架分组</span>') +
+          '</div>' +
+          '<button type="button" data-act="savePlan" class="primary-btn">保存</button>'
+        : ''),
     update,
   )
 }
-function settings() {
-  sheet(
-    '<h2>阅读设置</h2>' +
-      opt('start', 'reset', '默认启动页', launches[startup]) +
-      opt('pending', 'cloud', '待同步记录', rows.filter((r) => r.dirty).length + ' 本') +
-      opt('refresh', 'sync', '更新书架', refreshing ? '更新中' : '') +
-      btn('close', '', '完成', 'primary'),
-    'settings',
+function fontsMenu(update = false) {
+  pushSub(
+    'fonts',
+    subHead('本地字体') +
+      '<div class="block">' +
+      fonts
+        .map((f, i) => {
+          const armed = confirmFont === f.name
+          return (
+            '<div class="row-item static"><span class="cut flex">' +
+            esc(f.displayName || f.name) +
+            '</span><span class="row-val m-font-sz">' +
+            mb(f.size) +
+            ' MB</span>' +
+            (armed
+              ? '<button type="button" class="soft-btn err" data-act="removeFont:' + i + '">确认移除</button>'
+              : '<button type="button" class="text-btn err" data-act="font:' + i + '">移除</button>') +
+            '</div>'
+          )
+        })
+        .join('') +
+      '</div>',
+    update,
   )
 }
-function legend() {
-  sheet(
-    '<h2>书籍来源</h2><p>长按封面可查看书籍所在的 Kindle。</p>' +
-      [
-        ['book', '已缓存', '手机已有原书，可离线阅读'],
-        ['dav', '云下载', 'WebDAV 备有候选原书，下载后校验'],
-        ['tray', '下载', '从在线 Kindle 获取'],
-        ['device', '设备', '等待 Kindle 上线'],
-        ['clock', '待缓存', '已加入下载队列'],
-      ]
+function pendingMenu(update = false) {
+  const list = rows.filter((r) => r.dirty)
+  pushSub(
+    'pending',
+    subHead('待同步') +
+      '<div class="block">' +
+      list
         .map(
-          ([ic, t, d]) =>
-            '<div class="legendrow">' + icon(ic) + '<strong>' + t + '</strong><small>' + d + '</small></div>',
+          (r) =>
+            '<div class="row-item static"><span class="cut flex">' +
+            esc(r.name) +
+            '</span><span class="row-val m-font-sz">' +
+            esc(r.dirtyLabel || '待同步') +
+            '</span><button type="button" class="soft-btn" data-act="read:' +
+            r.i +
+            '">打开</button></div>',
         )
         .join('') +
-      btn('close', '', '知道了', 'primary'),
-    'legend',
+      '</div>',
+    update,
   )
-}
-function davHeading(title, action = 'close', label = '完成') {
-  return '<div class="davHeading"><h2>' + title + '</h2>' + btn(action, '', label, 'davDone') + '</div>'
 }
 function davMenu() {
   if (devices.length === 1) return davFor(0)
-  sheet(
-    davHeading('WebDAV 书库') +
-      (devices.length ? '<p>选择 Kindle</p>' : '<p>请先在设备页绑定 Kindle。</p>') +
-      devices.map((d, i) => {
-        const linked = profiles.find((p) => p.id === d.profile)
-        const status = linked ? (linked.dual ? '阅读同步已开启' : '仅原书') : '未关联'
-        return opt('davFor:' + i, 'device', esc(d.label), status)
-      }).join(''),
+  confirmUnlink = false
+  davEditProfile = ''
+  pushSub(
     'dav',
+    subHead('WebDAV') +
+      (devices.length
+        ? '<div class="block">' +
+          devices
+            .map((d, i) => {
+              const linked = profiles.find((p) => p.id === d.profile)
+              const status = linked ? (linked.dual ? '已开启' : '仅原书') : '未配置'
+              return (
+                '<button type="button" class="row-item" data-act="davFor:' +
+                i +
+                '"><span class="cut flex">' +
+                esc(d.label) +
+                '</span><span class="row-val">' +
+                status +
+                '</span>' +
+                icon('right') +
+                '</button>'
+              )
+            })
+            .join('') +
+          '</div>'
+        : '<p class="m-empty">请先在设备页绑定 Kindle</p>'),
   )
 }
-function davSummary(device, profile) {
-  // A malformed saved address must not lock the user out of editing it.
-  let host = '请检查服务地址'
-  try {
-    host = new URL(profile.url).host || host
-  } catch {}
-  return (
-    '<div class="davSummary">' +
-      '<div class="row">' + icon('dav') +
-      '<div class="flex"><strong>' + esc(device.label) + '</strong><small>' + esc(host) + '</small></div>' +
-      btn('editDav', 'pen', '编辑', 'davEdit', '编辑配置') + '</div>' +
-      '<div class="row davStatus">阅读同步<span class="' + (profile.dual ? 'enabled' : '') + '">' +
-      (profile.dual ? icon('done') + '已开启' : '未开启') + '</span></div></div>'
-  )
-}
-function davFor(i, expanded = false) {
+function davFor(i, importedCfg = null, update = false) {
   const d = devices[i]
   if (!d) {
-    close()
+    popSub()
     return
   }
   davDevice = d.device
   const linked = profiles.find((p) => p.id === d.profile)
-  const choices =
-    '<button class="opt" data-act="import" ' + (!d.live ? 'disabled' : '') + '>' +
-    icon('device') + '<span>从 Kindle 导入</span><small>' +
-    (d.live ? '需补填授权码' : '设备离线') + '</small>' + icon('right') + '</button>' +
-    opt('manual', 'pen', '手动配置') +
-    profiles
-      .map((p, j) =>
-        p === linked
-          ? ''
-          : opt('reuse:' + j, 'dav', p.dual ? '复用书库及阅读同步' : '使用已有书库', esc(p.user), '', esc(p.url + ' · ' + p.dir)),
-      )
-      .join('')
-  sheet(
-    (devices.length > 1 ? davHeading('WebDAV 书库', 'webdav', '返回') : davHeading('WebDAV 书库')) +
-      (linked
-        ? davSummary(d, linked) +
-          '<details class="davMore"' + (expanded ? ' open' : '') +
-          '><summary>更多操作' + icon('down') + '</summary>' + choices +
-          btn('unlink', '', '解除关联', 'davUnlink') + '</details>'
-        : '<p>' + esc(d.label) + '</p>' + choices) +
-      '<p class="error" role="alert"></p>',
-    'davFor',
-  )
-}
-function davForm(cfg = {}) {
+  const cfg = importedCfg || linked || {}
+  const editingExisting = !importedCfg && Boolean(linked?.id)
+  davEditProfile = editingExisting ? linked.id : ''
+  if (!update) confirmUnlink = false
   const field = (k, name, value, placeholder = '', type = 'text') =>
-    '<label>' + name + '<input name="' + k + '" type="' + type +
-    '" value="' + esc(value) + '" placeholder="' + placeholder +
-    '" autocomplete="off" autocapitalize="off" spellcheck="false"></label>'
-  sheet(
-    davHeading(cfg.id ? '编辑 WebDAV' : '连接 WebDAV', 'returnDav', '返回') +
-      '<p>' + esc(devices.find((d) => d.device === davDevice)?.label) + '</p>' +
-      '<div class="davFields">' +
-      field('url', '服务地址', cfg.url, 'https://', 'url') +
-      field('dir', '原书目录', cfg.dir ?? 'legado/books') +
+    '<label class="field-row"><span>' +
+    name +
+    '</span><input name="' +
+    k +
+    '" type="' +
+    type +
+    '" value="' +
+    esc(value) +
+    '" placeholder="' +
+    placeholder +
+    '" autocomplete="off" autocapitalize="off" spellcheck="false"><span></span></label>'
+  const others = profiles
+    .map((p, j) =>
+      p === linked
+        ? ''
+        : '<button type="button" class="row-item" data-act="reuse:' +
+          j +
+          '"><span class="cut flex">' +
+          (p.dual ? '复用已有书库与同步' : '复用已有书库') +
+          '</span><span class="row-val">' +
+          esc(p.user) +
+          '</span>' +
+          icon('right') +
+          '</button>',
+    )
+    .filter(Boolean)
+    .join('')
+  const importBtn =
+    '<button type="button" class="text-btn dav-import" data-act="import"' +
+    (d.live ? '' : ' disabled') +
+    '>从 Kindle 导入</button>'
+  pushSub(
+    'davFor',
+    subHead(devices.length > 1 ? esc(d.label) : 'WebDAV', devices.length > 1 ? 'webdav' : 'popSub', importBtn) +
+      '<div class="block davFields">' +
+      field('url', '地址', cfg.url, 'https://', 'url') +
+      field('dir', '目录', cfg.dir ?? 'legado/books') +
       field('user', '账号', cfg.user, 'WebDAV 账号') +
-      field('password', '密码', '', cfg.id ? '重新输入密码或授权码' : '密码或应用授权码', 'password') +
-      '</div><label class="davSync"><span>阅读同步<small>进度、时长、划线和笔记</small></span>' +
-      '<input type="checkbox" role="switch" name="dual" ' + (cfg.dual ? 'checked' : '') + '></label>' +
-      '<p class="error" role="alert"></p>' + btn('verify', '', '验证并保存', 'primary'),
-    'davForm',
+      '<label class="field-row"><span>密码</span><input name="password" type="password" value="" placeholder="' +
+      (editingExisting ? '留空沿用旧密码' : '密码或授权码') +
+      '" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+      '<button type="button" class="naked-btn davEye" data-act="togglePwd" aria-label="显示密码">' +
+      icon('eye') +
+      '</button></label>' +
+      '</div>' +
+      '<div class="block"><label class="row-item static davSync"><span>阅读同步</span>' +
+      '<input type="checkbox" role="switch" name="dual" ' +
+      (cfg.dual ? 'checked' : '') +
+      '></label></div>' +
+      (others ? '<div class="block">' + others + '</div>' : '') +
+      '<p class="error" role="alert"></p>' +
+      '<button type="button" data-act="verify" class="primary-btn">保存</button>' +
+      (linked
+        ? '<div class="dav-foot">' +
+          (confirmUnlink
+            ? '<button type="button" data-act="remove" class="soft-btn err">确认解除关联</button>'
+            : '<button type="button" data-act="unlink" class="text-btn err">解除关联</button>') +
+          '</div>'
+        : ''),
+    update,
   )
 }
 function davRequest(op, args = {}) {
-  const error = q('.content .error')
+  const scope = panel.querySelector('.page-sub') || panel.querySelector('.content')
+  const error = scope?.querySelector('.error')
   if (error) error.textContent = ''
-  const trigger = q('.content [data-act="' + (op === 'import' ? 'import' : 'verify') + '"]')
+  const trigger = scope?.querySelector('[data-act="' + (op === 'import' ? 'import' : 'verify') + '"]')
   if (trigger) {
-    trigger.textContent = op === 'import' ? '读取配置中…' : '正在验证…'
+    trigger.textContent = op === 'import' ? '导入中…' : '保存中…'
     trigger.disabled = true
   }
-  panel.querySelectorAll('.content .opt, .content .davEdit, .content .davUnlink').forEach((n) => (n.disabled = true))
+  scope?.querySelectorAll('.row-item, .dav-import, [data-act="unlink"], [data-act="remove"]').forEach((n) => (n.disabled = true))
   send(op, { device: davDevice, ticket: ++ticket, ...args })
 }
 function result(r) {
   if (r.op === 'fetch') {
     if (active !== r.key) return
     if (r.cached && map.has(r.key)) {
+      if (autoOpen === r.key && pinnedHeroKey === null) pinnedHeroKey = heroBook()?.key || ''
       Object.assign(map.get(r.key), r.cached)
       rows.sort(recentFirst)
       options.jobs = options.jobs.filter((k) => k !== r.key)
@@ -1372,18 +1764,26 @@ function result(r) {
     root.classList.remove('refreshing')
     if (ticket === r.ticket) {
       if (r.error) {
-        if (screen === 'davFor') davFor(devices.findIndex((d) => d.device === davDevice), true)
-        const msg = q('.content .error')
-        if (msg) msg.textContent = r.error
-        const remove = q('.content [data-act="remove"]')
-        if (remove) remove.disabled = false
-        const button = q('.content [data-act="verify"]')
+        const scope = panel.querySelector('.page-sub') || panel.querySelector('.content')
+        scope?.querySelectorAll('.row-item, [data-act="unlink"], [data-act="remove"]').forEach((n) => (n.disabled = false))
+        const imp = scope?.querySelector('.dav-import')
+        if (imp) {
+          imp.textContent = '从 Kindle 导入'
+          imp.disabled = !devices.find((d) => d.device === davDevice)?.live
+        }
+        const button = scope?.querySelector('[data-act="verify"]')
         if (button) {
-          button.textContent = '验证并保存'
+          button.textContent = '保存'
           button.disabled = false
         }
-      } else if (r.op === 'import') davForm(r.config)
-      else {
+        const msg = scope?.querySelector('.error')
+        if (msg) msg.textContent = r.error
+        syncStageHeight(true)
+      } else if (r.op === 'import') {
+        const idx = devices.findIndex((d) => d.device === davDevice)
+        if (idx >= 0) davFor(idx, r.config, true)
+        toast('已读取配置，请填写密码')
+      } else {
         close()
         toast(r.warning || '书库设置已更新')
       }
@@ -1416,7 +1816,10 @@ window.shelfEvent = (event, payload) => {
       tab(payload.reading, true)
       break
     case 'state':
-      if (!openPending?.waiting) openPending = false
+      if (!openPending?.waiting) {
+        openPending = false
+        pinnedHeroKey = null
+      }
       state(payload)
       break
     case 'cover':
@@ -1434,6 +1837,7 @@ window.shelfEvent = (event, payload) => {
       document
         .querySelectorAll('[data-transfer]')
         .forEach((n) => n.style.setProperty('--pc', progress + '%'))
+      syncManageBadge()
       break
     case 'result':
       result(payload)
@@ -1448,6 +1852,7 @@ window.shelfEvent = (event, payload) => {
       pendingCover = ''
       seenCovers.clear()
       active = ''
+      pinnedHeroKey = null
       refreshing = openPending = false
       root.classList.remove('refreshing')
       if (['direct', 'davForm', 'davFor'].includes(screen)) close()
@@ -1460,18 +1865,21 @@ window.shelfEvent = (event, payload) => {
 function back() {
   if (openPending?.waiting) {
     openPending = false
+    pinnedHeroKey = null
     pump()
     nextCover()
     return
   }
   if (!panel.inert) {
-    if (screen === 'davForm' || screen === 'unlink') act('returnDav')
-    else if (screen === 'davFor' && q('.content .davMore[open]')) q('.content .davMore').open = false
-    else if (screen === 'davFor' && devices.length > 1) davMenu()
+    if (screen === 'davFor' && confirmUnlink) {
+      confirmUnlink = false
+      const idx = devices.findIndex((d) => d.device === davDevice)
+      if (idx >= 0) davFor(idx, null, true)
+    } else if (screen === 'davFor' && devices.length > 1) davMenu()
+    else if (manageSub) popSub()
     else close()
   } else if (choosing) act('endPick')
   else if (search) act('cancel')
-  else if (view === 'manager') go('shelf')
   else tab(false)
 }
 function toggle(set, k) {
@@ -1483,7 +1891,7 @@ function act(action, trigger) {
   const [key, id] = action.split(':'),
     n = Number(id),
     r = byIndex.get(n)
-  if (['home','manager','refresh','filter','order','tab','find','cancel','batch'].includes(key)) readingOrder = null
+  if (['home','manage','refresh','filter','order','tab','find','cancel','pick'].includes(key)) readingOrder = null
   switch (key) {
     case 'home':
       tab(false)
@@ -1494,6 +1902,12 @@ function act(action, trigger) {
     case 'close':
       close()
       break
+    case 'manage':
+      openManage()
+      break
+    case 'popSub':
+      popSub()
+      break
     case 'renew':
       if (renewing || !r?.ready || route(r) !== 'kindle') break
       renewing = r.key
@@ -1501,70 +1915,34 @@ function act(action, trigger) {
       send('renew', { key: r.key })
       break
     case 'fonts':
-      sheet('<h2>已缓存字体</h2>' + fonts.map((f, i) =>
-        opt('font:' + i, 'type', esc(f.displayName || f.name), mb(f.size) + ' MB')).join(''), 'fonts')
+      confirmFont = ''
+      fontsMenu()
       break
     case 'font':
       if (fonts[n]) {
-        const font = fonts[n]
-        sheet('<h2>移除本地字体？</h2><p>' + esc(font.displayName || font.name) + '</p>' +
-          btn('removeFont:' + n, 'trash', '移除', 'primary') + btn('fonts', '', '取消', 'minor'), 'font')
-        panel.dataset.font = font.name
+        confirmFont = fonts[n].name
+        fontsMenu(true)
       }
       break
     case 'removeFont':
-      if (screen === 'font' && fonts[n]?.name === panel.dataset.font)
+      if (manageSub === 'fonts' && fonts[n]?.name === confirmFont) {
         send('removeFont', { name: fonts[n].name })
-      close()
-      break
-    case 'manager':
-      taskTab = 0
-      go('manager')
-      break
-    case 'unmanage':
-      go('shelf')
-      break
-    case 'jobs':
-      taskTab = n
-      render(true)
-      motion(q('.tasks'), [{ opacity: 0 }, { opacity: 1 }])
+        confirmFont = ''
+      }
       break
     case 'refresh':
-      close()
       if (!refreshing) {
         seenCovers.clear()
         send('refresh')
       }
       break
-    case 'settings':
-      settings()
-      break
-    case 'legend':
-      legend()
-      break
-    case 'start':
-      sheet(
-        '<h2>默认启动页</h2>' +
-          launches
-            .map((s, i) => opt('launch:' + i, '', s, '', startup === i ? 'checked' : 'choice'))
-            .join(''),
-        'start',
-      )
-      break
     case 'launch':
       startup = n
       save()
-      settings()
+      updateManageRoot()
       break
     case 'pending':
-      sheet(
-        '<h2>待同步记录</h2>' +
-          (rows
-            .filter((r) => r.dirty)
-            .map(taskRow)
-            .join('') || '<p>暂无待同步记录</p>') +
-          btn('close', '', '完成', 'primary'),
-      )
+      pendingMenu()
       break
     case 'webdav':
       davMenu()
@@ -1572,43 +1950,43 @@ function act(action, trigger) {
     case 'davFor':
       davFor(n)
       break
-    case 'returnDav':
-      ticket++
-      davFor(devices.findIndex((d) => d.device === davDevice))
+    case 'togglePwd': {
+      const inp = q('.page-sub input[name="password"]')
+      const eye = q('.page-sub .davEye')
+      if (!inp || !eye) break
+      const showing = inp.type === 'text'
+      inp.type = showing ? 'password' : 'text'
+      eye.setAttribute('aria-label', showing ? '显示密码' : '隐藏密码')
+      eye.innerHTML = icon(showing ? 'eye' : 'eyeOff')
       break
-    case 'manual':
-      ticket++
-      davForm()
-      break
-    case 'editDav':
-      davForm(profiles.find((p) => p.id === devices.find((d) => d.device === davDevice)?.profile))
-      break
+    }
     case 'import':
+      davEditProfile = ''
       davRequest('import')
       break
     case 'reuse':
       davRequest('configure', { profile: profiles[n].id })
       break
-    case 'unlink':
-      sheet(
-        '<h2>解除书库关联？</h2><p>不影响已经缓存的书籍及其他设备。</p>' +
-          btn('remove', '', '解除关联', 'primary') +
-          btn('returnDav', '', '取消', 'minor') +
-          '<p class="error"></p>',
-        'unlink',
-      )
+    case 'unlink': {
+      confirmUnlink = true
+      const idx = devices.findIndex((d) => d.device === davDevice)
+      if (idx >= 0) davFor(idx, null, true)
       break
+    }
     case 'remove':
-      q('[data-act="remove"]').disabled = true
+      if (!confirmUnlink) break
       davRequest('configure', { remove: true })
       break
     case 'verify': {
+      const scope = panel.querySelector('.page-sub') || panel.querySelector('.content')
       const form = Object.fromEntries(
-        [...panel.querySelectorAll('.content input')].map((i) => [i.name, i.value]),
+        [...scope.querySelectorAll('input')].map((i) => [i.name, i.value]),
       )
-      form.dual = panel.querySelector('.content input[name="dual"]').checked
+      form.dual = scope.querySelector('input[name="dual"]').checked
+      if (davEditProfile) form.editProfile = davEditProfile
       if (!/^https:\/\//i.test(form.url.trim())) {
-        q('.content .error').textContent = '请填写 HTTPS 地址'
+        scope.querySelector('.error').textContent = '请填写 HTTPS 地址'
+        syncStageHeight(true)
         return
       }
       davRequest('configure', form)
@@ -1618,18 +1996,27 @@ function act(action, trigger) {
       clearing.clear()
       cleanMenu()
       break
-    case 'finished':
-      clearing = new Set(
-        ready()
-          .filter((r) => r.pc === 100)
-          .map((r) => r.key),
-      )
+    case 'finished': {
+      const fin = ready()
+        .filter((r) => !protectedCopy(r) && r.pc === 100)
+        .map((r) => r.key)
+      const allSelected = fin.length > 0 && fin.every((k) => clearing.has(k))
+      for (const k of fin) {
+        if (allSelected) clearing.delete(k)
+        else clearing.add(k)
+      }
       cleanMenu(true)
       break
-    case 'selectClean':
-      clearing = new Set(ready().map((r) => r.key))
+    }
+    case 'selectClean': {
+      const eligibleKeys = ready()
+        .filter((r) => !protectedCopy(r))
+        .map((r) => r.key)
+      const allSelected = eligibleKeys.length > 0 && eligibleKeys.every((k) => clearing.has(k))
+      clearing = allSelected ? new Set() : new Set(eligibleKeys)
       cleanMenu(true)
       break
+    }
     case 'purgePick':
       if (r && !protectedCopy(r)) {
         toggle(clearing, r.key)
@@ -1640,7 +2027,7 @@ function act(action, trigger) {
       options.skip = [...new Set([...options.skip, ...clearing])]
       save()
       send('clean', { keys: [...clearing] })
-      close()
+      popSub()
       break
     case 'plans':
       draft = options.policy
@@ -1649,7 +2036,18 @@ function act(action, trigger) {
       break
     case 'plan':
       draft = n
-      plans(true)
+      if (n !== 4) {
+        options.policy = n
+        options.skip = []
+        save()
+        plan()
+        plans(true)
+        updateManageRoot()
+        if (navReducedMotion.matches) popSub()
+        else setTimeout(() => { if (manageSub === 'plans') popSub() }, 150)
+      } else {
+        plans(true)
+      }
       break
     case 'group':
       draftGroup = groups[n]
@@ -1664,9 +2062,8 @@ function act(action, trigger) {
       options.group = draftGroup
       options.skip = []
       save()
-      close()
       plan()
-      render(true)
+      popSub()
       break
     case 'devices':
       sheet(
@@ -1681,7 +2078,7 @@ function act(action, trigger) {
     case 'filter':
       filter = devices[n - 1]?.device || ''
       close()
-      render()
+      render(true)
       break
     case 'sort':
       sheet(
@@ -1698,30 +2095,57 @@ function act(action, trigger) {
       render(true)
       break
     case 'tab':
+      if (stateTab === n) break
       stateTab = n
       render(true)
-      motion(q('.grid'), [{ opacity: 0.25 }, { opacity: 1 }], 180)
       break
-    case 'find':
+    case 'find': {
       search = true
       query = ''
-      render()
+      const inp = app.querySelector('.bar-search input')
+      if (inp && !choosing) {
+        inp.value = ''
+        syncShelfChrome()
+        grid(0)
+        inp.focus()
+      } else {
+        render()
+        app.querySelector('.bar-search input')?.focus()
+      }
       break
-    case 'cancel':
-      search = false
+    }
+    case 'clearFind': {
       query = ''
-      render()
+      const inp = app.querySelector('.bar-search input')
+      if (inp) {
+        inp.value = ''
+        inp.focus()
+      }
+      const clrBtn = app.querySelector('.search-clear')
+      if (clrBtn) clrBtn.classList.remove('show')
+      grid(0)
       break
-    case 'batch':
-      go('shelf')
+    }
+    case 'resetSearchFilter':
       stateTab = 0
       filter = ''
-      search = false
-      choosing = true
-      selected.clear()
-      render()
+      render(true)
       break
+    case 'cancel': {
+      search = false
+      query = ''
+      const inp = app.querySelector('.bar-search input')
+      if (inp && !choosing) {
+        inp.value = ''
+        inp.blur()
+        syncShelfChrome()
+        grid(0)
+      } else render()
+      break
+    }
     case 'pick':
+      search = false
+      query = ''
       choosing = true
       selected.clear()
       render()
@@ -1777,21 +2201,42 @@ function act(action, trigger) {
     }
     case 'commit': {
       const l = pickList()
-      taskTab = 0
-      go('manager')
+      choosing = false
+      selected.clear()
+      close()
+      render()
       enqueue(l)
+      openManage()
       break
     }
     case 'pause':
       options.paused = !options.paused
       save()
-      close()
       if (options.paused && active) send('abort')
       else {
         failed.clear()
         pump()
       }
       render(true)
+      break
+    case 'retry':
+      if (!r) break
+      failed.delete(r.key)
+      options.paused = false
+      save()
+      pump()
+      render(true)
+      break
+    case 'clearJobs':
+      if (!options.jobs.length) break
+      options.skip = [...new Set([...options.skip, ...options.jobs])]
+      options.jobs = []
+      options.paused = false
+      failed.clear()
+      save()
+      if (active) send('abort')
+      render(true)
+      toast('已清空队列')
       break
     case 'source':
       if (r) source(r)
@@ -1809,7 +2254,7 @@ function act(action, trigger) {
       break
     case 'drop':
       if (!r) break
-      close()
+      if (!panel.classList.contains('is-manage')) close()
       options.jobs = options.jobs.filter((k) => k !== r.key)
       if (!options.jobs.length) options.paused = false
       options.skip.push(r.key)
