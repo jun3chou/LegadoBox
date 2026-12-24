@@ -20,7 +20,7 @@
             <option value="KT6">KT6</option><option value="PW5">KPW5</option>
             <option value="PW6">KPW6</option><option value="KOA3">Oasis 3</option>
           </select></label>
-          <label>书架<select name="books"><option value="0">空书架</option><option value="8">8 本书</option><option value="60">60 本书</option></select></label>
+          <label>书架<select name="books"><option value="0">空书架</option><option value="8">8 本书</option><option value="24">24 本 · 完整样例</option><option value="60">60 本书</option></select></label>
           <label>电量 <output></output><input type="range" min="0" max="100" name="battery"></label>
           <label>剩余空间 <output></output><input type="range" min="0" max="16" name="free"></label>
           <label>开源阅读<select name="reader">
@@ -36,7 +36,7 @@
           <label>LegadoBox<select name="boxUpdate">${updates}</select></label>
           <label>开源阅读<select name="readerUpdate">${updates}</select></label>
         </div>
-        <p>仅操作临时数据。切换书架数量会重建书架。</p>
+        <p>各模拟器独立。切换书架数量或重置会还原样例。</p>
         <div class="simLine" id="simLocal" hidden>
           <button id="simPhone" type="button">手机连接</button>
           <button id="simStop" type="button">停止服务</button>

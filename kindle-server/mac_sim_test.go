@@ -24,6 +24,8 @@ import (
 const simName = "Mac 模拟 Kindle"
 
 type macSim struct {
+	discovery      simDiscovery
+	light          DeviceLightState
 	mu             sync.Mutex
 	root           string
 	port           int
@@ -120,6 +122,8 @@ func (s *macSim) configure(c simConfig, reset bool) error {
 			old.triggerShutdown()
 			os.RemoveAll(old.root)
 		}
+		s.discovery = newSimDiscovery()
+		s.light = DeviceLightState{HasFrontlight: true, MaxFrontlight: 24, Frontlight: 12, MaxWarmth: 24, Warmth: 6}
 		s.data = data
 		s.routes = data.routes()
 	}
@@ -254,7 +258,7 @@ func (s *macSim) page(w http.ResponseWriter, r *http.Request, local bool) {
 	}
 	// Each browser discards only simulated status and changelogs on scenario change.
 	stamp := fmt.Sprintf("%s-%d", s.auth.bootID, s.revision)
-	html := strings.NewReplacer("<head>", `<head><script src="/__sim/cache.js" data-scenario="`+stamp+`"></script>`, "__UI_HASH__", simHash(), "__BOX_VERSION__", s.cfg.version(false),
+	html := strings.NewReplacer("<head>", `<head><script src="/__sim/cache.js" data-sample="`+s.data.bootID+`" data-scenario="`+stamp+`"></script>`, "__UI_HASH__", simHash(), "__BOX_VERSION__", s.cfg.version(false),
 		"</head>", `<link rel="stylesheet" href="/__sim/panel.css"></head>`,
 		`<div class="brand">`, `<div class="brand"><button type="button" id="simOpen">模拟</button>`,
 		"</body>", `<script src="/__sim/panel.js"></script></body>`).Replace(string(b))
@@ -312,6 +316,21 @@ func (s *macSim) handler(addr string, local bool) http.Handler {
 			}
 			s.page(w, r, local)
 			return
+		case "/api/qr.png":
+			if local && r.Method == "GET" && s.auth.isAuthenticated(r) {
+				address := "http://" + r.Host + "/"
+				if s.phone != nil {
+					address = "http://" + s.phone.Addr + "/"
+				}
+				png, err := RenderQRCardPNGWithOptions(address, address, "", s.auth.currentPin())
+				if err != nil {
+					writeJSONError(w, 500, "模拟二维码生成失败")
+					return
+				}
+				w.Header().Set("Content-Type", "image/png")
+				w.Write(png)
+				return
+			}
 		case "/api/settings/security":
 			if local && r.Method == "GET" && s.auth.isAuthenticated(r) {
 				s.auth.handleSecuritySettings(w, r)
@@ -370,6 +389,8 @@ func (s *macSim) status(host string) StatusResponse {
 	st.DeviceID, st.DeviceName, st.DeviceAlias = s.auth.getDeviceID(), simName, simName
 	st.TotalBytes, st.FreeBytes, st.RequirePin = 16<<30, uint64(c.Free)<<30, true
 	st.BootID, st.UIHash = fmt.Sprintf("%s-%d", s.auth.bootID, s.boot), simHash()
+	st.SourcesCount = len(s.discovery.sources)
+	st.LanSyncEnabled = s.discovery.lan
 	st.SelfUpdate = nil
 	if c.Network != "error" {
 		res := c.release(false)
@@ -448,10 +469,6 @@ func (s *macSim) api(w http.ResponseWriter, r *http.Request) {
 			s.cfg.Reader = "running"
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "message": "已切换模拟运行状态"})
-	case "GET /api/zlib/download/status", "GET /api/kmoe/download/status", "GET /api/webdav-books/download/status":
-		writeJSON(w, 200, map[string]any{"ok": true, "task": nil})
-	case "GET /api/sources", "GET /api/search/sources":
-		writeJSON(w, 200, map[string]any{"ok": true, "items": []any{}, "sources": []any{}})
 	case "POST /api/shelf/edit":
 		s.editShelfGroups(w, r)
 	case "GET /api/settings/security":
@@ -460,19 +477,25 @@ func (s *macSim) api(w http.ResponseWriter, r *http.Request) {
 	// discovery and external service calls must stay outside the simulator.
 	case "GET /manifest.json", "GET /icon.svg", "GET /api/reading-stats", "GET /api/shelf", "GET /api/books",
 		"GET /api/shelf/bookcase", "GET /api/shelf/annotations", "GET /api/annotations", "GET /api/reading-import/status",
-		"GET /api/legado/autostart", "GET /api/legado/storage", "GET /api/webdav-config", "GET /api/sync/config",
-		"GET /api/zlib/status", "GET /api/kmoe/status", "GET /api/webdav-books/status", "GET /api/dictionary/native",
-		"GET /api/wallpapers", "GET /api/fonts", "GET /api/battery/history", "GET /api/files", "GET /api/files/preview",
+		"GET /api/legado/autostart", "GET /api/legado/storage",
+		"PATCH /api/wallpapers", "GET /api/wallpapers/receipt-auto", "POST /api/wallpapers/receipt-auto", "POST /api/wallpapers/calendar-auto",
+		"GET /api/shelf/cover", "GET /api/shelf/download", "GET /api/books/download", "POST /api/shelf/colors",
+		"GET /api/vocabulary", "POST /api/vocabulary", "GET /api/wallpapers/file", "GET /api/fonts/file", "GET /api/files/download", "GET /api/legado/exports/download", "GET /api/reading-import/export",
+		"GET /api/wallpapers", "GET /api/fonts", "GET /api/files", "GET /api/files/preview",
 		"POST /api/shelf/finished", "POST /api/shelf/bookcase", "PATCH /api/shelf":
 		if path == "/api/shelf" && r.Method == "GET" {
-			r.URL.RawQuery = ""
+			q := r.URL.Query()
+			q.Del("live")
+			r.URL.RawQuery = q.Encode()
 		} // No Kindle worker.
-		if c.Reader == "running" && (path == "/api/shelf/finished" || r.Method == "PATCH") {
+		if c.Reader == "running" && (path == "/api/shelf/finished" || path == "/api/shelf" && r.Method == "PATCH") {
 			writeJSONError(w, 409, "请先退出开源阅读")
 			return
 		}
 		s.routes.ServeHTTP(w, r)
 	default:
-		writeJSONError(w, 501, "Mac 模拟器暂不支持此操作")
+		if !s.simDevice(w, r) && !s.simDiscover(w, r) {
+			writeJSONError(w, 501, "此操作需要连接真实设备或服务")
+		}
 	}
 }
