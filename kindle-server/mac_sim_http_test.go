@@ -49,6 +49,15 @@ func TestMacSimHTTP(t *testing.T) {
 		return out
 	}
 	call(local, "GET", "/", nil, 200)
+	session := cookies[local][0]
+	if session.Name != "boxsim_9527_"+sessionCookieName || !session.HttpOnly {
+		t.Fatal("unscoped preview session")
+	}
+	other := *session
+	other.Name = "boxsim_9535_" + sessionCookieName
+	cookies[local] = []*http.Cookie{&other}
+	call(local, "GET", "/api/shelf", nil, 401)
+	cookies[local] = append(cookies[local], session)
 	st := call(local, "GET", "/api/status", nil, 200)
 	if st["shelfCount"] != float64(24) || st["modelCode"] != "KT6" || st["recentBook"] == nil {
 		t.Fatal("default shelf")

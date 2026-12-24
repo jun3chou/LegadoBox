@@ -266,7 +266,33 @@ func (s *macSim) page(w http.ResponseWriter, r *http.Request, local bool) {
 	fmt.Fprint(w, html)
 }
 
+// Browsers share cookies across ports. Keep both session and trust cookies
+// scoped to this preview while using the regular authentication handlers.
+type simCookieWriter struct {
+	http.ResponseWriter
+	prefix string
+}
+
+func (w simCookieWriter) scopeCookies() {
+	for i, line := range w.Header().Values("Set-Cookie") {
+		if strings.HasPrefix(line, sessionCookieName+"=") || strings.HasPrefix(line, trustCookieName+"=") {
+			w.Header()["Set-Cookie"][i] = w.prefix + line
+		}
+	}
+}
+
+func (w simCookieWriter) WriteHeader(code int) {
+	w.scopeCookies()
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w simCookieWriter) Write(data []byte) (int, error) {
+	w.scopeCookies()
+	return w.ResponseWriter.Write(data)
+}
+
 func (s *macSim) handler(addr string, local bool) http.Handler {
+	prefix := "boxsim_" + strconv.Itoa(s.port) + "_"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -301,6 +327,17 @@ func (s *macSim) handler(addr string, local bool) http.Handler {
 				http.NotFound(w, r)
 				return
 			}
+		}
+		cookies := r.Cookies()
+		r.Header.Del("Cookie")
+		for _, cookie := range cookies {
+			if cookie.Name == prefix+sessionCookieName || cookie.Name == prefix+trustCookieName {
+				cookie.Name = strings.TrimPrefix(cookie.Name, prefix)
+				r.AddCookie(cookie)
+			}
+		}
+		if p == "/" || strings.HasPrefix(p, "/api/auth/") || p == "/api/settings/security" {
+			w = simCookieWriter{w, prefix}
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
