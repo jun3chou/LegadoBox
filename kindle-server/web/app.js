@@ -2789,6 +2789,10 @@ function applyStatusData(d, isSnapshot) {
     if (S.status) {
       if (S.status.shelfCount !== d.shelfCount || S.status.finishedCount !== d.finishedCount ||
           S.status.recentBook?.id !== d.recentBook?.id) shelfData.until = 0;
+      if (S.status.totalAnnotationsCount !== d.totalAnnotationsCount) {
+        S.notesHub = null;
+        shelfData.until = 0;
+      }
       if (S.status.inboxBooksCount !== d.inboxBooksCount) inboxData.until = 0;
     }
     S.statusFailStreak = 0;
@@ -9418,7 +9422,7 @@ async function readSyncResult(response) {
 function renderLibraryCheck(result, report) {
   const groups = [
     ['local', '本机正文已校验'], ['store', 'WebDAV 有完整原件'],
-    ['part', '暂存文件可恢复'], ['missing', '待从其他设备补齐'], ['unknown', '未能核实']
+    ['part', '暂存文件可恢复'], ['cloud', '云端书目 · 按需下载'], ['missing', '尚未找到原书'], ['unknown', '未能核实']
   ];
   const books = report.books || [];
   result.textContent = '已检查 ' + books.length + ' 本本地书';
@@ -9466,6 +9470,28 @@ async function checkLanLibrary() {
   }
 }
 
+function lanSyncNotice(d) {
+  const lines = [];
+  if (d.localReading?.hint) lines.push('本机\n' + d.localReading.hint);
+  let deferred = false;
+  for (const o of d.outcomes || []) {
+    const issues = [];
+    if (!o.ok) issues.push(o.error || '同步失败');
+    if (o.ok && o.keptShelfOrder) issues.push('已同步，书架排序有冲突，已各自保留');
+    if (o.ok && o.deferredOriginals > 0) {
+      deferred = true;
+      const local = o.deferredLocal || 0;
+      if (local) issues.push('本机新增 ' + local + ' 项按需下载书目');
+      if (o.deferredOriginals > local) issues.push('对端新增 ' + (o.deferredOriginals - local) + ' 项按需下载书目');
+    }
+    if (o.readingHint) issues.push(o.readingHint);
+    const name = o.deviceName || o.deviceId;
+    if (issues.length) lines.push((name ? name + '\n' : '') + issues.join('\n'));
+  }
+  if (deferred) lines.push('原设备在线时，点书架封面或从「导入 → 云端书库」下载。打开后可保存离线副本。');
+  return lines.join('\n\n');
+}
+
 async function executeSyncRun(deviceIds, direction, peerIdx) {
   if (lanRunController) return;
   const run = lanRunController = new AbortController();
@@ -9497,28 +9523,33 @@ async function executeSyncRun(deviceIds, direction, peerIdx) {
     }
     const okList = (d.outcomes || []).filter(o => o.ok);
     const kept = okList.filter(o => o.keptShelfOrder);
-    if (!r.ok || !d.ok) {
-      const failures = (d.outcomes || []).filter(o => !o.ok);
-      if (!failures.length) throw new Error(d.error || '同步失败');
-      const details = failures.concat(kept).map(o => {
-        const name = o.deviceName || o.deviceId;
-        return (name ? name + '\n' : '') + (o.ok ? '已同步，书架排序有冲突，已各自保留' : o.error || '同步失败');
-      }).join('\n\n');
-      openConfirm(d.syncedPeers ? '部分设备同步失败' : '同步失败', '', '关闭', false, null, { notice: true });
+    const failed = !r.ok || !d.ok;
+    const pending = d.localReading?.hint || okList.some(o => o.readingHint);
+    if (failed || pending) {
+      if (failed && !(d.outcomes || []).some(o => !o.ok)) throw new Error(d.error || '同步失败');
+      const details = lanSyncNotice(d);
+      const title = failed ? (d.syncedPeers ? '部分设备同步失败' : '同步失败') : '同步库已更新，部分内容待完成';
+      openConfirm(title, '', '关闭', false, null, { notice: true });
       const body = document.createElement('span');
       body.style.cssText = 'display:block;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(52vh, calc(100vh - 180px));overflow-y:auto';
       body.textContent = details;
       document.getElementById('confirmDesc').append(body);
-      return;
-    }
-    if (kept.length) {
+      if (!okList.length) return;
+    } else if (kept.length) {
       toast('同步完成，已保留各自的书架排序', 'ok');
+    } else if (okList.some(o => o.deferredOriginals)) {
+      toast('同步完成，原设备在线时点书架封面按需下载', 'ok');
     } else if (okList.length === 1) {
       toast(`${okList[0].deviceName}：${okList[0].summary}`, 'ok');
     } else {
       toast(`已同步 ${d.syncedPeers} 台 Kindle`, 'ok');
     }
     if (typeof invalidateFilesCache === 'function') invalidateFilesCache();
+    if (d.localReading?.applied) {
+      S.notesHub = null;
+      shelfData.until = 0;
+      if (S.tab === 1 && S.shelfMode === 'notes' && typeof loadAllNotesHub === 'function') await loadAllNotesHub(true);
+    }
     await Promise.all([refreshStatus(), loadReadingStats(true), loadSyncPanel()]);
   } catch (e) {
     if (run.signal.aborted) toast('已取消同步，已提交的内容保留', 'warn');

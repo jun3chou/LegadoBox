@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // A full-length file left by another process still needs its digest checked.
@@ -123,6 +124,7 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 			return 0, e
 		}
 		b := &bodies[i]
+		b.offset = 0
 		it := b.item
 		if it.Size == 0 {
 			continue
@@ -166,6 +168,7 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 		}
 		outgoing += it.Size - b.offset
 	}
+
 	if incoming > 0 {
 		if free, total, e := platformDiskUsage(p.a.root); e == nil && total > 0 {
 			if e = lanSpaceError("本机", incoming, free); e != nil {
@@ -178,5 +181,25 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 			return 0, e
 		}
 	}
+
 	return incoming + outgoing, nil
+}
+
+// Native originals live in the legacy content-addressed store or under
+// <androidProgress.directory>/books/. Covers and reader records still travel.
+func lanOriginal(key string) bool {
+	if strings.HasPrefix(key, editsDir+"files_v1/") {
+		return true
+	}
+	_, suffix, ok := strings.Cut(key, "/")
+	if !ok || !strings.HasPrefix(suffix, "books/") {
+		return false
+	}
+	name := strings.ToLower(suffix)
+	for _, ext := range supportedLocalBookExts {
+		if strings.HasSuffix(name, ext) {
+			return true
+		}
+	}
+	return false
 }

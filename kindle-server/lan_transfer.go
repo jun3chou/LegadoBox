@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,11 +52,15 @@ func (a *App) lanProtocol() int {
 }
 
 type lanListing struct {
-	ShelfEdits bool                 `json:"shelfEdits,omitempty"`
-	OK         bool                 `json:"ok"`
-	ID         string               `json:"id"`
-	Protocol   int                  `json:"protocol"`
-	Items      []WebDavManifestItem `json:"items"`
+	Catalog      bool                 `json:"catalog,omitempty"`
+	Unpublished  bool                 `json:"unpublished,omitempty"`
+	ApplyReading bool                 `json:"applyReading,omitempty"`
+	State        lanShelfState        `json:"shelfState,omitempty"`
+	ShelfEdits   bool                 `json:"shelfEdits,omitempty"`
+	OK           bool                 `json:"ok"`
+	ID           string               `json:"id"`
+	Protocol     int                  `json:"protocol"`
+	Items        []WebDavManifestItem `json:"items"`
 }
 
 func readLANJSON(r io.Reader, v any) error {
@@ -90,17 +95,22 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 	defer done()
 	var items []WebDavManifestItem
 	var e error
+	inventory := a.shelfInventory
+	catalog := r.Header.Get("X-Box-Catalog") == "1"
+	if catalog {
+		inventory = a.syncInventory
+	}
 	enabled := r.Header.Get("X-Box-Shelf-Edits") == "1" && ReadLegadoWebDavSyncContent(a.root).Library
 	switch r.Method {
 	case "GET":
-		items, e = a.shelfInventory(ctx, nil, enabled)
+		items, e = inventory(ctx, nil, enabled)
 	case "POST":
 		var paths []string
 		if readLANJSON(r.Body, &paths) != nil || paths == nil {
 			writeJSONError(w, 400, "无效的文件列表")
 			return
 		}
-		items, e = a.shelfInventory(ctx, paths, enabled)
+		items, e = inventory(ctx, paths, enabled)
 	default:
 		w.WriteHeader(405)
 		return
@@ -111,7 +121,18 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	a.learnLANCaller(ctx, r)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(lanListing{enabled, true, a.getDeviceID(), lanProtocol, items})
+	listing := lanListing{
+		Catalog:      catalog,
+		ApplyReading: r.Method == http.MethodGet && a.canApplyLANReading(),
+		ShelfEdits:   enabled, OK: true, ID: a.getDeviceID(), Protocol: lanProtocol, Items: items,
+	}
+	if listing.ApplyReading && r.Header.Get("X-Box-Check-Reading") == "1" {
+		listing.Unpublished = a.unpublishedReading(ctx)
+	}
+	if mode := r.Header.Get("X-Box-Shelf-State"); enabled && mode != "" {
+		listing.State = a.lanShelfState(ctx, mode == "both")
+	}
+	_ = json.NewEncoder(w).Encode(listing)
 }
 func (a *App) partFile(p, sum string) string {
 	h := sha256.Sum256([]byte(p))
@@ -131,6 +152,8 @@ func (a *App) lockPart(path string) (func(), error) {
 	}
 	return func() { a.lan.transfers.Delete(path) }, nil
 }
+
+var errLANPartDigest = errors.New("文件校验失败")
 
 // Only complete, digest-verified parts participate in a transaction. A short
 // network read leaves a resumable prefix outside the published WebDAV tree.
@@ -171,7 +194,7 @@ func (a *App) receivePart(ctx context.Context, part, sum string, offset, total i
 	}
 	if hex.EncodeToString(h.Sum(nil)) != sum {
 		_ = os.Remove(part)
-		return errors.New("文件校验失败")
+		return errLANPartDigest
 	}
 	st, e := f.Stat()
 	if e != nil {
@@ -189,6 +212,21 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(lanTransferTimeout))
 	if r.Method == "POST" {
+		if r.URL.Query().Get("apply") == "reading" {
+			ctx, done := a.lanContext(r.Context())
+			defer done()
+			if !a.lan.run.TryLock() {
+				writeJSONError(w, 409, "同步正在进行")
+				return
+			}
+			defer a.lan.run.Unlock()
+			if !a.canApplyLANReading() {
+				writeJSONError(w, 409, "本机同步配置已更改")
+				return
+			}
+			writeJSON(w, 200, a.applyLANReading(ctx))
+			return
+		}
 		var changes []lanChange
 		if e := readLANJSON(r.Body, &changes); e != nil || len(changes) == 0 {
 			writeJSONError(w, 400, "无效的同步提交")
@@ -197,7 +235,7 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 		ctx, done := a.lanContext(r.Context())
 		defer done()
 		defer a.trackInbound("接收提交")()
-		if e := a.applyLAN(ctx, changes); e != nil {
+		if e := a.applyLAN(ctx, changes, r.Header.Get("X-Box-Catalog") == "1"); e != nil {
 			lanHTTPError(w, e)
 			return
 		}
@@ -238,6 +276,10 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 	case "HEAD":
 		a.partHead(w, r, part, sum)
 	case "PUT":
+		if lanOriginal(p) {
+			writeJSONError(w, 409, "原书按需下载，请更新发送端 LegadoBox")
+			return
+		}
 		off, e := strconv.ParseInt(q.Get("offset"), 10, 64)
 		if e != nil || off < 0 || off > maxWebDavFileBytes || r.ContentLength < 0 || r.ContentLength > maxWebDavFileBytes-off {
 			w.WriteHeader(413)
@@ -265,8 +307,8 @@ func (a *App) handlePeerWebDavFile(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(405)
 	}
 }
-func (a *App) applyLAN(ctx context.Context, changes []lanChange) error {
-	if e := a.commitLANFiles(ctx, changes); e != nil {
+func (a *App) applyLAN(ctx context.Context, changes []lanChange, catalog bool) error {
+	if e := a.commitLANFiles(ctx, changes, catalog); e != nil {
 		return e
 	}
 	for _, c := range changes {
@@ -277,7 +319,8 @@ func (a *App) applyLAN(ctx context.Context, changes []lanChange) error {
 	return nil
 }
 
-func (a *App) commitLANFiles(ctx context.Context, changes []lanChange) error {
+func (a *App) commitLANFiles(ctx context.Context, changes []lanChange, catalog bool) error {
+	hasBooks := false
 	for i := range changes {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -285,6 +328,10 @@ func (a *App) commitLANFiles(ctx context.Context, changes []lanChange) error {
 		c := &changes[i]
 		if !validLANPath(c.Path) || !c.After.valid() || c.Size < 0 || c.Size > maxWebDavFileBytes {
 			return errors.New("同步文件参数异常")
+		}
+		if catalog && lanOriginal(c.Path) {
+			hasBooks = true
+			continue
 		}
 		if c.After.Deleted || (!c.Before.Deleted && c.After.SHA256 == c.Before.SHA256) {
 			continue
@@ -336,15 +383,35 @@ func (a *App) commitLANFiles(ctx context.Context, changes []lanChange) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if hasBooks {
+		return a.commitCatalogLocked(ctx, changes)
+	}
+	// Another sync could have published a newer edition during the GET.
+	if !catalog && len(changes) == 1 && lanOriginal(changes[0].Path) {
+		c := changes[0]
+		books, err := a.catalogLocked()
+		if err != nil {
+			return err
+		}
+		newer := books[c.Path]
+		if !c.After.Clock.covers(newer.Clock) || (newer.Clock.covers(c.After.Clock) && !c.After.same(newer.lanVersion)) {
+			return errLANChanged
+		}
+	}
 	return a.commitLocked(changes, false)
 }
 
 type lanPeer struct {
-	shelfEdits      bool
-	a               *App
-	ctx             context.Context
-	client          *http.Client
-	base, token, id string
+	catalog, supportsCatalog  bool
+	checkReading, unpublished bool
+	applyReading              bool
+	hasAlternate              bool
+	removed                   map[string]bool
+	shelfEdits                bool
+	a                         *App
+	ctx                       context.Context
+	client                    *http.Client
+	base, token, id           string
 }
 
 var errLANUnauthorized = errors.New("需要输入目标 Kindle 屏幕上的 4 位验证码")
@@ -395,8 +462,21 @@ func (p lanPeer) request(method, path string, body io.Reader, length int64, offs
 		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
 	r.Header.Set("X-Box-LAN", "2")
+	if p.catalog && (path == lanListAPI || path == lanFileAPI) {
+		r.Header.Set("X-Box-Catalog", "1")
+	}
+	if path == lanListAPI && p.checkReading {
+		r.Header.Set("X-Box-Check-Reading", "1")
+	}
 	if path == lanListAPI && ReadLegadoWebDavSyncContent(p.a.root).Library {
 		r.Header.Set("X-Box-Shelf-Edits", "1")
+		if p.removed != nil {
+			mode := "removed"
+			if len(p.removed) > 0 {
+				mode = "both"
+			}
+			r.Header.Set("X-Box-Shelf-State", mode)
+		}
 	}
 	if path == lanListAPI && p.a.port > 0 {
 		r.Header.Set("X-Box-Sender", p.a.getDeviceID())
@@ -440,6 +520,13 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 		b, _ := json.Marshal(paths)
 		body = strings.NewReader(string(b))
 	}
+	p.removed = nil
+	if paths == nil || slices.Contains(paths, lanLibraryPath) {
+		p.removed = p.a.lanShelfState(p.ctx, false).Removed
+		if p.removed == nil {
+			p.removed = map[string]bool{}
+		}
+	}
 	resp, e := p.request(method, lanListAPI, body, -1, 0)
 	if e != nil {
 		return nil, e
@@ -455,7 +542,29 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 	if !m.OK || m.Protocol != lanProtocol || m.ID != p.id {
 		return nil, errors.New("对端设备或同步协议不匹配")
 	}
+	p.supportsCatalog = m.Catalog
+	p.applyReading = m.ApplyReading
+	p.unpublished = m.Unpublished
 	p.shelfEdits = m.ShelfEdits && resp.Request.Header.Get("X-Box-Shelf-Edits") == "1"
+	if !p.shelfEdits || m.State.Unreliable {
+		p.removed = nil
+	} else if p.removed != nil {
+		for key := range m.State.Active {
+			delete(p.removed, key)
+		}
+		if len(m.State.Removed) > 0 {
+			local := p.a.lanShelfState(p.ctx, true)
+			if local.Unreliable {
+				p.removed = nil
+			} else {
+				for key, removed := range m.State.Removed {
+					if removed && validSum(key) && !local.Active[key] {
+						p.removed[key] = true
+					}
+				}
+			}
+		}
+	}
 	allowed := map[string]bool{}
 	for _, path := range paths {
 		allowed[path] = true
@@ -483,6 +592,23 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 func fileAPI(it WebDavManifestItem) string {
 	return lanFileAPI + "?path=" + url.QueryEscape(it.RelPath) + "&sha=" + it.SHA256
 }
+
+// Only arm an idle timeout while this GET has another verified source.
+// A slow but continuously progressing book has no additional duration limit.
+const lanSourceIdle = 5 * time.Second
+
+type lanBookStream struct {
+	io.Reader
+	timer *time.Timer
+}
+
+func (s lanBookStream) Read(b []byte) (int, error) {
+	s.timer.Reset(lanSourceIdle)
+	n, err := s.Reader.Read(b)
+	s.timer.Stop()
+	return n, err
+}
+
 func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	part := p.a.partFile(it.RelPath, it.SHA256)
 	release, e := p.a.lockPart(part)
@@ -500,6 +626,14 @@ func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	if e = p.a.checkSpace(it.Size - off); e != nil {
 		return "", e
 	}
+	var idle *time.Timer
+	if p.hasAlternate {
+		var cancel context.CancelFunc
+		p.ctx, cancel = context.WithCancel(p.ctx)
+		defer cancel()
+		idle = time.AfterFunc(lanSourceIdle, cancel)
+		defer idle.Stop()
+	}
 	resp, e := p.request("GET", fileAPI(it), nil, -1, off)
 	if e != nil {
 		return "", e
@@ -508,7 +642,12 @@ func (p lanPeer) pull(it WebDavManifestItem) (string, error) {
 	if off > 0 && resp.StatusCode != 206 || resp.ContentLength != it.Size-off {
 		return "", errLANChanged
 	}
-	return part, p.a.receivePart(p.ctx, part, it.SHA256, off, it.Size, lanReader{ctx: p.ctx, src: resp.Body, progress: lanProgressFrom(p.ctx)})
+	var body io.Reader = resp.Body
+	if idle != nil {
+		idle.Stop()
+		body = lanBookStream{body, idle}
+	}
+	return part, p.a.receivePart(p.ctx, part, it.SHA256, off, it.Size, lanReader{ctx: p.ctx, src: body, progress: lanProgressFrom(p.ctx)})
 }
 func (p lanPeer) push(it WebDavManifestItem, src string, off int64) error {
 	if off == it.Size && it.Size > 0 {
@@ -593,7 +732,7 @@ func (p lanPeer) resolve(l, r WebDavManifestItem, edits func() shelfChanges) (We
 	if l.RelPath == lanShelfOrderPath {
 		return l, "", errLANKeepOrder
 	}
-	if !strings.HasSuffix(strings.ToLower(l.RelPath), ".json") {
+	if lanOriginal(l.RelPath) || !strings.HasSuffix(strings.ToLower(l.RelPath), ".json") {
 		return l, "", errLANConflict
 	}
 	b, e := p.pull(r)
@@ -675,12 +814,22 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 	defer done()
 	client := lanClient()
 	defer client.CloseIdleConnections()
-	peer := lanPeer{false, a, ctx, client, base, token, id}
+	peer := lanPeer{catalog: true, a: a, ctx: ctx, client: client, base: base, token: token, id: id}
+	if moves := movesFor(ctx); paths == nil && moves != nil && !moves.auto && direction != "push" {
+		peer.checkReading = true
+	}
 	remote, e := peer.listing(paths)
+	if e == nil && peer.checkReading && peer.applyReading && peer.unpublished {
+		progress.phase("整理对端阅读记录")
+		res.readingHint = peer.applyReadingData()
+		peer.checkReading = false
+		remote, e = peer.listing(paths)
+	}
 	if e != nil {
 		return res, e
 	}
-	local, e := a.shelfInventory(ctx, paths, peer.shelfEdits)
+	res.applyPeer = peer.applyReading
+	local, e := a.syncInventory(ctx, paths, peer.shelfEdits)
 	if e != nil {
 		return res, e
 	}
@@ -713,6 +862,69 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 			entry.remote = &empty
 		}
 		return entry.local, entry.remote
+	}
+	// Check both the alternate filename and the native book_file lookup,
+	// even if the mirror batch originally contained just the book.
+	if paths != nil {
+		var extra []string
+		for _, key := range keys {
+			l, r := lookup(key)
+			if _, other, ok := lanBookCollision(*l, *r, direction); ok {
+				for _, name := range lanBookAlternates(key, other.SHA256) {
+					if _, exists := pairs[name]; !exists {
+						extra = append(extra, name)
+					}
+				}
+				location := bookLocationKey(other.SHA256)
+				if _, exists := pairs[location]; !exists {
+					extra = append(extra, location)
+				}
+			}
+		}
+		if len(extra) > 0 {
+			query := peer
+			more, err := query.listing(extra)
+			if err != nil {
+				return res, err
+			}
+			here, err := a.syncInventory(ctx, extra, peer.shelfEdits)
+			if err != nil {
+				return res, err
+			}
+			for i := range here {
+				pairs[here[i].RelPath] = pair{local: &here[i]}
+			}
+			for i := range more {
+				k := more[i].RelPath
+				entry := pairs[k]
+				entry.remote = &more[i]
+				pairs[k] = entry
+			}
+		}
+	}
+	split, locations, err := planBookNames(keys, lookup, direction)
+	if err != nil {
+		return res, err
+	}
+	if len(split) > 0 {
+		seen := make(map[string]bool, len(keys))
+		for _, k := range keys {
+			seen[k] = true
+		}
+		start := len(keys)
+		for k := range split {
+			if !seen[k] {
+				keys = append(keys, k)
+			}
+		}
+		for k := range locations {
+			if !seen[k] {
+				keys = append(keys, k)
+			}
+		}
+		if paths != nil {
+			res.bookPaths = slices.Clone(keys[start:])
+		}
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		x, y := keys[i], keys[j]
@@ -767,12 +979,27 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		}
 		left, right := lookup(key)
 		l, r := *left, *right
-		if l.lanVersion.same(r.lanVersion) {
+		filterLibrary := key == lanLibraryPath && len(peer.removed) > 0
+		if l.lanVersion.same(r.lanVersion) && !filterLibrary && split[key].SHA256 == "" && locations[key] == "" {
 			res.SkippedFiles++
 			continue
 		}
 
-		target, stage, err := peer.resolve(l, r, loadEdits)
+		target, renamed := split[key]
+		var stage string
+		var err error
+		if filename := locations[key]; filename != "" {
+			target, stage, err = a.stageBookLocation(key, filename, l, r)
+		} else if !renamed {
+			target, stage, err = peer.resolve(l, r, loadEdits)
+		}
+		if err == nil && filterLibrary && !target.Deleted {
+			target, stage, err = peer.filterLibrary(target, stage, l.SHA256)
+			if err == nil && l.lanVersion.same(target.lanVersion) && r.lanVersion.same(target.lanVersion) {
+				res.SkippedFiles++
+				continue
+			}
+		}
 		if err == errLANKeepOrder {
 			res.keptOrder = &lanKeptOrder{l.lanVersion, r.lanVersion}
 			res.SkippedFiles++
@@ -791,7 +1018,19 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		if direction == "push" {
 			pull = false
 		}
-		if !target.Deleted {
+		if lanOriginal(key) {
+			if push && !target.Deleted && !peer.supportsCatalog {
+				return res, errors.New("请更新对端 LegadoBox 以同步按需下载书目")
+			}
+			if !target.Deleted {
+				if pull && (l.Deleted || l.SHA256 != target.SHA256) {
+					res.catalogIn++
+				}
+				if push && (r.Deleted || r.SHA256 != target.SHA256) {
+					res.catalogOut++
+				}
+			}
+		} else if !target.Deleted {
 			if pull && stage == "" && (l.Deleted || l.SHA256 != target.SHA256) {
 				// The shelf index is merge input. Stage it before resolving native
 				// records, but publish it only with the validated batch.
@@ -887,8 +1126,17 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 	}
 	if len(pushes) > 0 {
 		a.webdavMu.Lock()
+		var books lanCatalog
 		for _, c := range pushes {
 			it, err := a.itemContextLocked(ctx, c.Path)
+			if err == nil && lanOriginal(c.Path) {
+				if books == nil {
+					books, err = a.catalogLocked()
+				}
+				if err == nil {
+					it, err = books.current(it)
+				}
+			}
 			original, _ := lookup(c.Path)
 			if err != nil || !it.lanVersion.same(original.lanVersion) {
 				a.webdavMu.Unlock()
@@ -905,7 +1153,7 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 	}
 	res.PushedFiles = len(pushes)
 	if len(pulls) > 0 {
-		if e = a.applyLAN(ctx, pulls); e != nil {
+		if e = a.applyLAN(ctx, pulls, true); e != nil {
 			return res, e
 		}
 		res.PulledFiles = len(pulls)
@@ -925,7 +1173,7 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	a.webdavMu.Lock()
 	it, e := a.itemLocked(key)
 	a.webdavMu.Unlock()
-	if e != nil || it.SHA256 != "" || a.isDeviceSleeping() {
+	if e != nil || (it.SHA256 != "" && !lanOriginal(key)) || a.isDeviceSleeping() {
 		return e
 	}
 	ctx, done := a.lanContext(ctx)
@@ -936,22 +1184,44 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	defer client.CloseIdleConnections()
 	var best WebDavManifestItem
 	var owner lanPeer
+	original := lanOriginal(key)
+	var sources []lanPeer
+	var unavailable error
+	// A broken device must not consume the entire reader request while
+	// another device has the book. Limit only the small single-file query.
+	list := func(remote *lanPeer) ([]WebDavManifestItem, error) {
+		if original && len(peers) > 1 {
+			query, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			probe := *remote
+			probe.ctx = query
+			return probe.listing([]string{key})
+		}
+		return remote.listing([]string{key})
+	}
 	for _, p := range peers {
-		remote := lanPeer{false, a, ctx, client, lanBase(p), a.getPeerToken(p.DeviceID), p.DeviceID}
-		items, e := remote.listing([]string{key})
+		remote := lanPeer{a: a, ctx: ctx, client: client, base: lanBase(p), token: a.getPeerToken(p.DeviceID), id: p.DeviceID}
+		items, e := list(&remote)
 		if e != nil {
 			if moved, ok := a.relocated(ctx, remote.id, remote.base, e); ok {
 				remote.base = lanBase(moved)
-				items, e = remote.listing([]string{key})
+				items, e = list(&remote)
 			}
 			if e != nil {
-				return e
+				if !original || ctx.Err() != nil {
+					return e
+				}
+				unavailable = e
+				continue
 			}
 		}
 		if len(items) == 0 {
 			continue
 		}
 		cand := items[0]
+		if !cand.Deleted && cand.SHA256 == best.SHA256 && !best.Deleted && cand.Size == best.Size {
+			sources = append(sources, remote)
+		}
 		if best.SHA256 != "" {
 			x, y := best.Clock.covers(cand.Clock), cand.Clock.covers(best.Clock)
 			if x && y && !cand.lanVersion.same(best.lanVersion) {
@@ -969,31 +1239,85 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 				}
 			}
 		}
+		if cand.SHA256 != best.SHA256 || cand.Deleted != best.Deleted || cand.Size != best.Size {
+			sources = []lanPeer{remote}
+		}
 		best, owner = cand, remote
 	}
 	if best.SHA256 == "" {
-		return nil
+		return unavailable
 	}
-	if !best.Deleted {
-		if _, e = owner.pull(best); e != nil {
-			moved, ok := a.relocated(ctx, owner.id, owner.base, e)
-			if !ok {
-				return e
-			}
-			owner.base = lanBase(moved)
-			items, err := owner.listing([]string{key})
-			if err != nil {
-				return err
-			}
-			if len(items) != 1 || !items[0].lanVersion.same(best.lanVersion) {
+	if original {
+		a.webdavMu.Lock()
+		books, err := a.catalogLocked()
+		a.webdavMu.Unlock()
+		if err != nil {
+			return err
+		}
+		current, err := books.current(it)
+		if err != nil {
+			return err
+		}
+		if !best.Clock.covers(current.Clock) {
+			if current.SHA256 != best.SHA256 || current.Deleted || best.Deleted {
 				return errLANChanged
 			}
-			if _, e = owner.pull(best); e != nil {
-				return e
-			}
+			best.Clock = best.Clock.join(current.Clock)
+		} else if current.Clock.covers(best.Clock) && !current.lanVersion.same(best.lanVersion) {
+			return errLANConflict
+		}
+		if it.lanVersion.same(best.lanVersion) {
+			return nil
 		}
 	}
-	return a.applyLAN(ctx, []lanChange{{Path: key, After: best.lanVersion, Size: best.Size, MTime: best.ModTimeUnix}})
+	if !best.Deleted && (it.Deleted || it.SHA256 != best.SHA256) {
+		if !original {
+			sources = []lanPeer{owner}
+		}
+		for i, source := range sources {
+			source.hasAlternate = i+1 < len(sources)
+			e = source.pullWithRelocation(best)
+			// An interrupted source may have left a corrupt prefix. After
+			// verification discarded it, retry the new source once from zero.
+			if i > 0 && errors.Is(e, errLANPartDigest) && ctx.Err() == nil {
+				e = source.pullWithRelocation(best)
+			}
+			if e == nil || ctx.Err() != nil {
+				break
+			}
+		}
+		if e != nil {
+			return e
+		}
+	}
+	if key == lanLibraryPath && !best.Deleted && len(owner.removed) > 0 {
+		best, _, e = owner.filterLibrary(best, a.partFile(key, best.SHA256), "")
+		if e != nil {
+			return e
+		}
+	}
+	return a.applyLAN(ctx, []lanChange{{Path: key, Before: it.lanVersion, After: best.lanVersion, Size: best.Size, MTime: best.ModTimeUnix}}, false)
+}
+
+func (p lanPeer) pullWithRelocation(it WebDavManifestItem) error {
+	_, err := p.pull(it)
+	if err == nil {
+		return nil
+	}
+	moved, ok := p.a.relocated(p.ctx, p.id, p.base, err)
+	if !ok {
+		return err
+	}
+	p.base = lanBase(moved)
+	items, err := p.listing([]string{it.RelPath})
+	if err != nil {
+		return err
+	}
+	if len(items) != 1 || !items[0].lanVersion.same(it.lanVersion) {
+		return errLANChanged
+	}
+	_, err = p.pull(it)
+	return err
 }
 
 func lanClient() *http.Client {
@@ -1012,12 +1336,12 @@ func (a *App) verifyLANOnce(ctx context.Context, base, token, id string, kept *l
 	defer done()
 	client := lanClient()
 	defer client.CloseIdleConnections()
-	peer := lanPeer{false, a, ctx, client, base, token, id}
+	peer := lanPeer{catalog: true, a: a, ctx: ctx, client: client, base: base, token: token, id: id}
 	remote, e := peer.listing(nil)
 	if e != nil {
 		return e
 	}
-	local, e := a.shelfInventory(ctx, nil, peer.shelfEdits)
+	local, e := a.syncInventory(ctx, nil, peer.shelfEdits)
 	if e != nil {
 		return e
 	}
@@ -1126,6 +1450,13 @@ func (a *App) mirrorLANBatch(batch []string) {
 			p = moved
 		}
 		a.rememberMirror(p)
+		// Include generated names in the rest of this mirror run, including
+		// the return pass to devices visited before the collision.
+		for _, key := range res.bookPaths {
+			if !slices.Contains(paths, key) {
+				paths = append(paths, key)
+			}
+		}
 		if res.PulledFiles > 0 {
 			revisit = i
 		}
@@ -1136,12 +1467,19 @@ func (a *App) mirrorLANBatch(batch []string) {
 			failed = true
 		}
 	}
-	if failed {
+	if failed && len(paths) == len(pending) {
 		return
 	}
 	a.webdavMu.Lock()
 	defer a.webdavMu.Unlock()
 	if a.loadIndexLocked() != nil {
+		return
+	}
+	if failed {
+		for _, key := range paths[len(pending):] {
+			a.lan.index.Pending[key] = true
+		}
+		_ = a.saveIndexLocked()
 		return
 	}
 	for path, version := range pending {
