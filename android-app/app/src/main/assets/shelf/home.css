@@ -858,16 +858,6 @@ html[data-theme='dark'] .nav-bar {
   height: 15px;
   stroke-width: 2;
 }
-.snapshot {
-  font-size: 12px;
-  color: #77847e;
-  margin: 23px auto 0;
-  padding: 8px 15px;
-}
-.snapshot .i {
-  width: 14px;
-  height: 14px;
-}
 .devicehint {
   font-size: 13px;
   color: var(--mut);
@@ -897,7 +887,7 @@ html[data-theme='dark'] .nav-bar {
 .pick-header .cancel:last-child {
   justify-content: flex-end;
 }
-.picking .shelfhead, .picking .snapshot {
+.picking .shelfhead {
   display: none;
 }
 .checkcircle {
@@ -1600,9 +1590,27 @@ body {
   color: var(--accent);
   margin: 12px auto;
 }
-.refreshing .snapshot .i {
-  animation: turn 1s linear infinite;
+.pullBadge {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  top: var(--top);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 8px 15px;
+  border-radius: 24px;
+  background: var(--sheet-bg);
+  box-shadow: 0 2px 14px #11182722;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+  will-change: transform, opacity;
 }
+.pullBadge .i { height: 17px; width: 17px; color: var(--green); }
+.pullBadge.running .i { animation: turn .85s linear infinite; }
 @keyframes turn {
   to {
     transform: rotate(360deg);
@@ -1634,7 +1642,6 @@ body {
   .sort,
   .legendrow .i,
   .minor,
-  .snapshot,
   .jobHeader button,
   .taskInfo small {
     color: var(--mut);
@@ -1727,28 +1734,22 @@ body {
 .bar-normal {
   gap: 2px;
   margin-right: -8px;
-  transition:
-    opacity 0.24s ease,
-    transform 0.32s var(--spring);
+  transition: opacity 120ms ease;
 }
 .app.is-searching .bar-normal {
   opacity: 0;
-  transform: translateX(-14px);
   pointer-events: none;
 }
 .bar-search {
   gap: 6px;
   opacity: 0;
-  transform: translateX(18px) scaleX(0.94);
-  transform-origin: right center;
+  transform: translate3d(0, 5px, 0);
   pointer-events: none;
-  transition:
-    opacity 0.24s ease,
-    transform 0.34s var(--spring);
+  transition: opacity 140ms ease-out, transform 160ms ease-out;
 }
 .app.is-searching .bar-search {
   opacity: 1;
-  transform: translateX(0) scaleX(1);
+  transform: translate3d(0, 0, 0);
   pointer-events: auto;
 }
 
@@ -1888,21 +1889,11 @@ body {
   color: var(--err);
 }
 
-.hero-collapse {
-  display: grid;
-  grid-template-rows: 1fr;
-  opacity: 1;
-  transition:
-    grid-template-rows 0.34s var(--spring),
-    opacity 0.24s ease;
-}
-.hero-collapse > .hero-inner {
-  overflow: hidden;
-}
-.app.is-searching .hero-collapse {
-  grid-template-rows: 0fr;
-  opacity: 0;
-  pointer-events: none;
+/* Let the grid settle once, without resizing it on every animation frame. */
+.hero-inner { overflow: hidden; }
+.app.is-searching .hero-collapse { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .bar-search, .bar-normal { transition: none; }
 }
 
 /* Root and detail views share the same bottom sheet. */
@@ -2354,7 +2345,7 @@ body {
 .minor.err, .dlmini[data-status=error], .cloudError { color: var(--err); }
 .dlmini .i { width: 27px; height: 27px; stroke-width: 1.7; }
 .dlmini[data-status=off] { color: var(--mut); }
-.dlmini[data-status=ok], .dlmini[data-status=busy], .cloudState.saved { color: #248263; }
+.dlmini[data-status=busy], .cloudState.saved { color: #248263; }
 .dlmini[data-status=pending] { color: #c18018; }
 .spinCloud { transform-origin: 12px 13px; animation: webdav-spin .85s linear infinite; }
 @keyframes webdav-spin { to { transform: rotate(360deg); } }
@@ -2402,7 +2393,7 @@ body {
 .switch-source .on { background: var(--sheet-bg); border-radius: 8px; color: var(--ink); box-shadow: 0 1px 4px #0001; font-weight: 600; }
 .fallback-note { display: block; margin: 0 0 12px; font-size: 12px; }
 @media (prefers-color-scheme:dark) {
-  .dlmini[data-status=ok], .dlmini[data-status=busy], .cloudState.saved, .taskLink { color: #59c497; }
+  .dlmini[data-status=busy], .cloudState.saved, .taskLink { color: #59c497; }
 }
 .library [hidden], .panel [hidden] { display: none !important; }
 .cloudRow .fallback { padding: 3px; }
@@ -2454,9 +2445,6 @@ body {
 .cloudTools small { display: flex; align-items: center; gap: 7px; color: var(--mut); font-size: 13px; }
 .cloudTools .account { max-width: 28%; overflow: hidden; white-space: nowrap; }
 .cloudTools .text-btn { padding: 10px 0 10px 5px; }
-.cloudTools .connection { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #29916d; }
-.cloudTools .connection.busy { background: #cc8d24; }
-.cloudTools .connection.error { background: var(--err); }
 .davPage .pendingLink, .davPage .cloudError { margin: 0 0 10px; min-height: 46px; padding: 12px 14px; font-size: 14px; }
 .davPage .pendingLink span { color: var(--green); font-size: 13px; }
 .davPage .cloudRow { padding: 13px 0; gap: 14px; }

@@ -275,7 +275,7 @@ public final class ShelfHomeView extends WebView {
     private void update(boolean manual) {
         if (!reading || !resumed || disposed) return;
         try {
-            submit(new JSONObject().put("op","state"));
+            if (!manual) submit(new JSONObject().put("op","state"));
             submit(new JSONObject().put("op","refresh").put("manual",manual));
         } catch (JSONException ignored) {}
     }
@@ -354,6 +354,7 @@ public final class ShelfHomeView extends WebView {
                     case "resumeQueue": sendState(); emit("resumeQueue",new JSONObject()); return;
                     case "refresh":
                         boolean manual = cmd.optBoolean("manual");
+                        reply.put("manual",manual);
                         boolean any = false, changed = false;
                         if (manual) library.listings.clear();
                         for (BoundDevice b : library.devices.list()) {
@@ -384,7 +385,7 @@ public final class ShelfHomeView extends WebView {
                             emit("refreshing",new JSONObject());
                             try {
                                 if (library.store.dualEnabled(b.deviceId)) reply.put("cloud",true);
-                                library.refresh(b.deviceId,skip);
+                                library.refresh(b.deviceId,skip,manual);
                                 refreshed.add(b.deviceId);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
                         }
@@ -427,7 +428,7 @@ public final class ShelfHomeView extends WebView {
                             emit("refreshing",new JSONObject());
                             reply = new JSONObject().put("op","refresh");
                             try {
-                                library.refresh(device,"");
+                                library.refresh(device,"",false);
                                 refreshed.add(device);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
                         }
