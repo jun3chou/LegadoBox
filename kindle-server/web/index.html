@@ -462,6 +462,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <span class="weekly-track" aria-hidden="true"><span id="weeklyFill"></span></span>
                   <span id="mbGems" aria-hidden="true"></span>
                 </span>
+                <span id="mbClaimTag" hidden aria-hidden="true">拆封</span>
               </span>
             </button>
             <div id="mbDots" role="group" aria-label="切换系列">
@@ -3836,7 +3837,218 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     const dots = [...document.querySelectorAll('#mbDots button')];
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const blank = { family: 'week', title: '阅读勋章', hint: '查看勋章馆', tile: 2 };
+    const claimTag = document.getElementById('mbClaimTag');
+    const claimPrefix = 'box.medals.claimed.v1:';
+    const claimPriority = { secret: 0, month: 1, hours: 2, week: 3 };
     let cards = [blank], active = 0, manual = false, lastStats;
+    let unclaimed = [], claimStats = null, pulseTimer = null;
+
+    function claimKey() {
+      const scopeId = S.status?.deviceId || (typeof _pageDeviceId === 'string' && _pageDeviceId) || location.host;
+      return claimPrefix + scopeId;
+    }
+    function readClaimStore() {
+      try {
+        const raw = localStorage.getItem(claimKey());
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || !parsed.seen || typeof parsed.seen !== 'object') return null;
+        return { v: 1, lastToday: typeof parsed.lastToday === 'string' ? parsed.lastToday : '', seen: parsed.seen };
+      } catch {
+        return null;
+      }
+    }
+    function writeClaimStore(store) {
+      try {
+        localStorage.setItem(claimKey(), JSON.stringify(store));
+      } catch {}
+    }
+    function collectEarnedAwards(stats, prevSeen) {
+      if (!stats?.ok || !validDay(civilDay(stats.today)) || (stats.daily && !Array.isArray(stats.daily))) return null;
+      const ledger = readingLedger(stats);
+      const today = ledger.today;
+      const items = [];
+      for (const [key, events] of ledger.periods) {
+        if (!events.length) continue;
+        const lastDay = events[events.length - 1][0];
+        const period = { today: lastDay, current: calendar(lastDay), periods: ledger.periods };
+        if (key.includes('W')) {
+          const card = weekly(period);
+          if (card.won) {
+            items.push({
+              id: card.id,
+              family: 'week',
+              year: period.current.year,
+              date: card.date || lastDay,
+              effectiveDate: card.date || lastDay,
+              level: 1,
+              priority: claimPriority.week,
+            });
+          }
+        } else {
+          const card = monthly(period);
+          if (card.level > 0) {
+            const prevLevel = Number(prevSeen?.[card.id] || 0);
+            const eff = prevLevel > 0 ? lastDay : (card.date || lastDay);
+            items.push({
+              id: card.id,
+              family: 'month',
+              year: Number(lastDay.slice(0, 4)),
+              date: card.date || lastDay,
+              effectiveDate: eff,
+              level: card.level,
+              prevLevel,
+              lastDay,
+              priority: claimPriority.month,
+            });
+          }
+        }
+      }
+      trees.forEach(([hours]) => {
+        const threshold = hours * 3600;
+        if (ledger.total < threshold) return;
+        const date = ledger.total === ledger.sum
+          ? (ledger.timeline.find(([, sec]) => sec >= threshold)?.[0] || '')
+          : '';
+        items.push({
+          id: 'hours-' + hours,
+          family: 'hours',
+          hours,
+          date,
+          effectiveDate: date,
+          level: 1,
+          priority: claimPriority.hours,
+        });
+      });
+      for (const card of earnedSecrets(ledger)) {
+        const key = card.id.split('-')[1] || '';
+        const settlesTomorrow = ['fish', 'minute', 'trio', 'six'].includes(key);
+        const eff = card.date ? (settlesTomorrow ? shift(card.date, 1) : card.date) : '';
+        items.push({
+          id: card.id,
+          family: 'secret',
+          year: card.year,
+          date: card.date || '',
+          effectiveDate: eff,
+          level: 1,
+          priority: claimPriority.secret,
+        });
+      }
+      return { today, items };
+    }
+    function sortPending(list) {
+      return list.sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        const da = a.effectiveDate || a.date || '';
+        const db = b.effectiveDate || b.date || '';
+        if (da !== db) return db.localeCompare(da);
+        if (a.hours && b.hours) return b.hours - a.hours;
+        return String(b.id).localeCompare(String(a.id));
+      });
+    }
+    function syncClaimVisuals() {
+      const hasAny = unclaimed.length > 0;
+      shortcut.classList.toggle('is-unclaimed', hasAny);
+      const card = cards[active];
+      const showOnBanner = hasAny && card && (!manual || unclaimed.some(u => u.family === card.family));
+      banner.classList.toggle('is-unclaimed', showOnBanner);
+      banner.dataset.unclaimed = showOnBanner ? 'true' : 'false';
+      if (claimTag) {
+        claimTag.hidden = !showOnBanner;
+        if (showOnBanner) {
+          claimTag.textContent = unclaimed.length > 1 ? '拆封 · ' + unclaimed.length : '拆封';
+        }
+      }
+    }
+    function syncUnclaimed(stats, force = false) {
+      if (!S.authenticated || !stats?.ok || !validDay(civilDay(stats.today)) || (stats.daily && !Array.isArray(stats.daily))) {
+        return;
+      }
+      if (!force && claimStats === stats) return;
+      claimStats = stats;
+      const stored = readClaimStore();
+      const collected = collectEarnedAwards(stats, stored?.seen);
+      if (!collected) {
+        unclaimed = [];
+        return;
+      }
+      const { today, items } = collected;
+      if (!stored) {
+        const seen = {};
+        for (const it of items) seen[it.id] = Math.max(seen[it.id] || 0, it.level);
+        writeClaimStore({ v: 1, lastToday: today, seen });
+        unclaimed = [];
+        return;
+      }
+      // Guard against backward clock jumps or synthetic tests switching to older dates.
+      if (stored.lastToday && today < shift(stored.lastToday, -2)) {
+        unclaimed = [];
+        return;
+      }
+      const seen = { ...stored.seen };
+      const windowStart = shift(today, -14);
+      const pending = [];
+      let dirty = false;
+      for (const it of items) {
+        const prev = Number(seen[it.id] || 0);
+        if (it.level <= prev) continue;
+        const eff = it.effectiveDate;
+        const inWindow = !eff || (eff >= windowStart && eff <= today);
+        if (inWindow) {
+          pending.push({ ...it, prevLevel: prev });
+        } else {
+          seen[it.id] = it.level;
+          dirty = true;
+        }
+      }
+      if (!stored.lastToday || today > stored.lastToday) {
+        stored.lastToday = today;
+        dirty = true;
+      }
+      if (dirty) writeClaimStore({ v: 1, lastToday: stored.lastToday, seen });
+      unclaimed = sortPending(pending);
+    }
+    function markClaimed(items, lastAward) {
+      if (!Array.isArray(items) || !items.length) return;
+      const stored = readClaimStore() || { v: 1, lastToday: civilDay(S.readingStats?.today || ''), seen: {} };
+      const seen = { ...stored.seen };
+      for (const it of items) {
+        if (!it?.id) continue;
+        const lvl = Number(it.level || 1);
+        seen[it.id] = Math.max(Number(seen[it.id] || 0), lvl);
+      }
+      const today = validDay(civilDay(S.readingStats?.today || '')) ? civilDay(S.readingStats.today) : stored.lastToday;
+      const nextLast = !stored.lastToday || (today && today > stored.lastToday) ? today : stored.lastToday;
+      writeClaimStore({ v: 1, lastToday: nextLast, seen });
+      claimStats = null;
+      if (S.readingStats) syncUnclaimed(S.readingStats, true);
+      if (lastAward?.family) {
+        const idx = cards.findIndex(c => c.family === lastAward.family);
+        if (idx >= 0) {
+          active = idx;
+          manual = false;
+        }
+      }
+      render();
+      if (lastAward && !banner.hidden) {
+        banner.classList.remove('is-claimed-pulse');
+        void banner.offsetWidth;
+        banner.classList.add('is-claimed-pulse');
+        if (pulseTimer) clearTimeout(pulseTimer);
+        pulseTimer = setTimeout(() => banner.classList.remove('is-claimed-pulse'), 720);
+      }
+    }
+    window.absorbMedalClaimBaseline = () => {
+      if (!S.authenticated || !S.readingStats?.ok) return;
+      const collected = collectEarnedAwards(S.readingStats, null);
+      if (!collected) return;
+      const seen = {};
+      for (const it of collected.items) seen[it.id] = Math.max(seen[it.id] || 0, it.level);
+      writeClaimStore({ v: 1, lastToday: collected.today, seen });
+      unclaimed = [];
+      claimStats = S.readingStats;
+      syncClaimVisuals();
+    };
 
     function weekly({today, current, periods}) {
       const monday = shift(today, -current.dow);
@@ -4012,6 +4224,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       coin.style.setProperty('--motif', (tile % 14 * 100 / 13) + '% ' + (Math.floor(tile / 14) * 100 / 9) + '%');
       document.getElementById('mbDots').hidden = cards.length < 2;
       dots.forEach((dot, i) => dot.setAttribute('aria-pressed', String(i === active)));
+      syncClaimVisuals();
       if (direction && !reduced.matches && content.animate) {
         content.getAnimations?.().forEach(a => a.cancel());
         content.animate([{transform:'translateX(' + direction * 32 + 'px)', opacity:.25},
@@ -4020,8 +4233,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     }
 
     function update() {
-      if (banner.hidden) return;
       const stats = S.readingStats;
+      syncUnclaimed(stats);
+      if (banner.hidden) {
+        syncClaimVisuals();
+        return;
+      }
       if (lastStats !== stats) {
         lastStats = stats;
         if (!stats?.ok || !validDay(civilDay(stats.today)) || (stats.daily && !Array.isArray(stats.daily))) cards = [blank];
@@ -4039,11 +4256,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         }
       }
       if (!manual || active >= cards.length) {
-        const [week, month, , secret] = cards;
-        const today = civilDay(stats?.today);
-        if (secret?.fresh) active = 3;
-        else if (!week.won || week.date === today) active = 0;
-        else active = month.done ? 2 : 1;
+        if (unclaimed.length > 0) {
+          const idx = cards.findIndex(c => c.family === unclaimed[0].family);
+          if (idx >= 0) active = idx;
+        } else {
+          const [week, month, , secret] = cards;
+          const today = civilDay(stats?.today);
+          if (secret?.fresh) active = 3;
+          else if (!week.won || week.date === today) active = 0;
+          else active = month.done ? 2 : 1;
+        }
       }
       render();
     }
@@ -4108,9 +4330,16 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     };
     button.onclick = e => {
       if (suppressTap && e.detail) return;
-      openReadingMedals(cards[active]);
+      if (unclaimed.length > 0 && banner.classList.contains('is-unclaimed')) {
+        openReadingMedals(cards[active], unclaimed.slice());
+      } else {
+        openReadingMedals(cards[active]);
+      }
     };
-    shortcut.onclick = () => openReadingMedals();
+    shortcut.onclick = () => {
+      if (unclaimed.length > 0) openReadingMedals(null, unclaimed.slice());
+      else openReadingMedals();
+    };
     new MutationObserver(update).observe(document.getElementById('stWeek'), {childList:true});
     const status = document.getElementById('view0');
     new MutationObserver(() => {
@@ -4136,14 +4365,23 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         });
       return cssReady;
     }
-    async function openReadingMedals(target) {
+    async function openReadingMedals(target, pendingAwards) {
       const entry = launcher.entry;
       if (!S.authenticated || entry.disabled) return;
       entry.disabled = true;
       entry.setAttribute('aria-busy', 'true');
       try {
         const [medals] = await Promise.all([import('/assets/reading-medals.js'), ensureMedalStyles()]);
-        if (S.authenticated && S.tab === 0) await medals.openMedals(launcher, target);
+        if (S.authenticated && S.tab === 0) {
+          if (Array.isArray(pendingAwards) && pendingAwards.length && typeof medals.openMedalClaim === 'function') {
+            await medals.openMedalClaim(launcher, pendingAwards, {
+              onClaim: markClaimed,
+              onOpenGallery: (galTarget) => medals.openMedals(launcher, galTarget),
+            });
+          } else {
+            await medals.openMedals(launcher, target);
+          }
+        }
       } catch (error) {
         console.error(error);
         toast('勋章加载失败，请重试', 'err');

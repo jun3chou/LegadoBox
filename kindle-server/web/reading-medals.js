@@ -6034,6 +6034,7 @@ function medalTemplate() {
        <canvas class="glPreview"></canvas><canvas class="cpuPreview" hidden></canvas>
      </div>
      <button data-action="next" aria-label="下一枚">${arrowIcon}</button>
+     <button type="button" data-action="fullscreen" aria-label="全屏 3D 鉴赏" title="全屏 3D 鉴赏">${medalIcon('M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5')}</button>
    </div>
    <div id="mdInfo">
      <h2 id="mdMedalName" aria-live="polite"></h2>
@@ -6048,6 +6049,945 @@ function medalTemplate() {
  </div></div></section>`;
 }
 let closingMedals;
+let spotlightOpen = false;
+let spotlightIgnorePop = false;
+const spotlightClamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
+const spotlightLerp = (a, b, t) => a + (b - a) * t;
+const spotlightEaseOutCubic = (t) => 1 - Math.pow(1 - spotlightClamp(t), 3);
+const spotlightEaseInOutCubic = (t) =>
+  t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const spotlightEaseOutBack = (t) => {
+  const c1 = 1.70158,
+    c3 = c1 + 1;
+  return 1 + c3 * Math.pow(spotlightClamp(t) - 1, 3) + c1 * Math.pow(spotlightClamp(t) - 1, 2);
+};
+
+function readMedalNickname() {
+  const scopeId = S.status?.deviceId || (typeof _pageDeviceId === 'string' && _pageDeviceId) || location.host;
+  try {
+    return localStorage.getItem('box.medals.name.v1:' + scopeId)?.trim().slice(0, 12) || '';
+  } catch {
+    return '';
+  }
+}
+
+function spotlightTheme(item) {
+  const enamel = item.medal?.enamel || '#1b6558';
+  const presets = {
+    week: {
+      glow: '#1f5e93',
+      accent: '#9fdcff',
+      ribbons: ['#f7d991', '#fff2cc', '#7ed0ff', '#3a86c8', '#5fa9e6', '#d9efff', enamel],
+    },
+    month: {
+      glow: '#6949a0',
+      accent: '#e2c5ff',
+      ribbons: ['#f7d88f', '#fff3cf', '#d5b0ff', '#8f6bc8', '#b593eb', '#e9dcfb', enamel],
+    },
+    hours: {
+      glow: '#166e53',
+      accent: '#a9e6b8',
+      ribbons: ['#f7d991', '#fff2cb', '#82d6a6', '#2b9468', '#52b88b', '#c9f3da', enamel],
+    },
+    secret: {
+      glow: '#7a4526',
+      accent: '#f8d27d',
+      ribbons: ['#f8d88e', '#ffecc0', '#d9a441', '#e07a5f', '#2ab194', '#fff5dc', enamel],
+    },
+  };
+  return presets[item.family] || presets.week;
+}
+
+function spotlightCopy(item, mode, nickname) {
+  const period = medalPeriod(item);
+  const isStarUp = item.family === 'month' && item.prevLevel > 0 && item.state?.level > item.prevLevel;
+  const starLevel = item.family === 'month' ? item.state?.level || 0 : 0;
+  const rating = starLevel ? '★'.repeat(starLevel) + '☆'.repeat(4 - starLevel) + '  ' + levels[starLevel - 1].name : '';
+  const dateText = item.date ? item.date.replaceAll('-', '.') : '';
+  let eyebrow = item.medal.series;
+  let mysteryTitle = period + '纪念章';
+  let mysteryMeta = nickname ? '已镌刻专属日期与署名' : '已镌刻专属日期';
+  if (mode === 'claim') {
+    if (item.family === 'secret') {
+      eyebrow = '✦ 发现隐藏彩蛋';
+      mysteryTitle = '一封隐藏来信';
+      mysteryMeta = (dateText ? dateText + ' · ' : '') + (nickname ? '已镌刻日期与署名' : '特别解锁');
+    } else if (isStarUp) {
+      eyebrow = '月章升星 · ' + levels[starLevel - 1].name;
+      mysteryTitle = period + '升星';
+      mysteryMeta = levels[item.prevLevel - 1].name + ' → ' + levels[starLevel - 1].name;
+    } else if (item.family === 'month') {
+      eyebrow = period + ' · 月纪念章';
+      mysteryTitle = period + '纪念章';
+      mysteryMeta = '达成 ' + levels[Math.max(0, starLevel - 1)].name + ' · 轻点揭晓';
+    } else if (item.family === 'hours') {
+      eyebrow = '累计里程碑 · ' + period;
+      mysteryTitle = '累计阅读里程碑';
+      mysteryMeta = '总时长突破 ' + period;
+    } else {
+      eyebrow = period + ' · 周纪念章';
+      mysteryTitle = period + '纪念章';
+      mysteryMeta = (dateText ? dateText + ' · ' : '') + '达成周阅读目标';
+    }
+  } else if (isStarUp || starLevel) {
+    eyebrow = item.medal.series + ' · ' + levels[starLevel - 1].name;
+  }
+  const meta =
+    item.family === 'secret'
+      ? '隐藏成就' + (dateText ? ' · ' + dateText + ' 发现' : '')
+      : item.family === 'month' && isStarUp
+        ? medalGridTitle(item) + ' · 升星达成'
+        : medalGridTitle(item) + (dateText ? ' · ' + dateText + ' 获得' : '');
+  return { eyebrow, mysteryTitle, mysteryMeta, title: item.medal.name, rating, meta, message: item.medal.message };
+}
+
+class RibbonShower {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.particles = [];
+    this.active = false;
+    this.elapsed = 0;
+    this.duration = 4.2;
+    this.w = 390;
+    this.h = 844;
+    this.dpr = 1;
+  }
+  resize() {
+    const rect = this.canvas.parentElement?.getBoundingClientRect();
+    this.w = Math.max(1, rect?.width || innerWidth);
+    this.h = Math.max(1, rect?.height || innerHeight);
+    this.dpr = Math.min(2, devicePixelRatio || 1);
+    this.canvas.width = Math.round(this.w * this.dpr);
+    this.canvas.height = Math.round(this.h * this.dpr);
+  }
+  spawn(colors) {
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      this.clear();
+      return;
+    }
+    this.resize();
+    this.particles = [];
+    this.elapsed = 0;
+    this.active = true;
+    const addWave = (count, delayBase, speedScale) => {
+      for (let i = 0; i < count; i++) {
+        const roll = Math.random();
+        const kind = roll < 0.6 ? 'ribbon' : roll < 0.85 ? 'foil' : 'spark';
+        const color = colors[Math.floor(Math.random() * colors.length)];
+        const u = Math.random() * 0.88 + 0.06 + (Math.random() - 0.5) * 0.12;
+        this.particles.push({
+          kind,
+          color,
+          x: spotlightClamp(u, 0.02, 0.98) * this.w,
+          y: -18 - Math.random() * 90,
+          vx: (Math.random() - 0.5) * 165 * speedScale + (u - 0.5) * 75,
+          vy: (165 + Math.random() * 210) * speedScale,
+          delay: delayBase + Math.random() * 0.34,
+          w: kind === 'ribbon' ? 4.5 + Math.random() * 4.5 : kind === 'foil' ? 6 + Math.random() * 5 : 2.5 + Math.random() * 2.5,
+          h: kind === 'ribbon' ? 18 + Math.random() * 16 : kind === 'foil' ? 6 + Math.random() * 5 : 2.5 + Math.random() * 2.5,
+          rot: Math.random() * Math.PI * 2,
+          vrot: (Math.random() - 0.5) * 7.5,
+          tilt: Math.random() * Math.PI * 2,
+          vtilt: 3.2 + Math.random() * 5.2,
+          swayAmp: 18 + Math.random() * 28,
+          swayFreq: 2.2 + Math.random() * 2.6,
+          phase: Math.random() * Math.PI * 2,
+          drag: kind === 'ribbon' ? 0.985 : kind === 'foil' ? 0.982 : 0.99,
+          gravity: kind === 'ribbon' ? 210 + Math.random() * 65 : kind === 'foil' ? 190 + Math.random() * 60 : 120 + Math.random() * 50,
+          life: 2.6 + Math.random() * 1.4,
+        });
+      }
+    };
+    addWave(68, 0, 1.0);
+    addWave(40, 0.28, 0.88);
+  }
+  clear() {
+    this.active = false;
+    this.particles = [];
+    this.elapsed = 0;
+    const ctx = this.ctx;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+  step(dt) {
+    if (!this.active) return false;
+    this.elapsed += dt;
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.w, this.h);
+    let alive = 0;
+    for (const p of this.particles) {
+      const age = this.elapsed - p.delay;
+      if (age < 0) {
+        alive++;
+        continue;
+      }
+      if (age > p.life || p.y > this.h + 50) continue;
+      alive++;
+      const damp = Math.pow(p.drag, dt * 60);
+      p.vx *= damp;
+      p.vy = (p.vy + p.gravity * dt) * damp;
+      if (p.vy > 280 && p.kind === 'ribbon') p.vy = spotlightLerp(p.vy, 280, dt * 3);
+      p.x += (p.vx + Math.sin(age * p.swayFreq + p.phase) * p.swayAmp) * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vrot * dt;
+      p.tilt += p.vtilt * dt;
+      const fade = age < 0.14 ? age / 0.14 : age > p.life - 0.85 ? spotlightClamp((p.life - age) / 0.85) : 1;
+      const flip = Math.cos(p.tilt);
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.globalAlpha =
+        fade * (p.kind === 'spark' ? 0.55 + 0.45 * Math.abs(Math.sin(age * 9 + p.phase)) : 0.94);
+      if (p.kind === 'ribbon') {
+        ctx.scale(Math.max(0.18, Math.abs(flip)), 1);
+        ctx.fillStyle = p.color;
+        const hw = p.w * 0.5,
+          hh = p.h * 0.5;
+        const bend = Math.sin(age * 5.2 + p.phase) * 3.4;
+        ctx.beginPath();
+        ctx.moveTo(-hw, -hh);
+        ctx.quadraticCurveTo(hw + bend, 0, -hw, hh);
+        ctx.lineTo(hw, hh);
+        ctx.quadraticCurveTo(hw * 2.2 + bend, 0, hw, -hh);
+        ctx.closePath();
+        ctx.fill();
+        if (0.72 + 0.28 * Math.abs(flip) > 0.88) {
+          ctx.fillStyle = 'rgba(255,252,240,0.52)';
+          ctx.fillRect(-hw * 0.35, -hh, p.w * 0.3, p.h);
+        }
+      } else if (p.kind === 'foil') {
+        ctx.scale(Math.max(0.22, Math.abs(flip)), 1);
+        ctx.fillStyle = p.color;
+        const s = p.w * 0.55;
+        ctx.beginPath();
+        ctx.moveTo(0, -s * 1.25);
+        ctx.lineTo(s, 0);
+        ctx.lineTo(0, s * 1.25);
+        ctx.lineTo(-s, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else {
+        const r = p.w * (0.7 + 0.45 * Math.abs(Math.sin(age * 8 + p.phase)));
+        ctx.fillStyle = '#fff6dc';
+        ctx.beginPath();
+        ctx.moveTo(0, -r * 1.5);
+        ctx.lineTo(r * 0.4, -r * 0.4);
+        ctx.lineTo(r * 1.5, 0);
+        ctx.lineTo(r * 0.4, r * 0.4);
+        ctx.lineTo(0, r * 1.5);
+        ctx.lineTo(-r * 0.4, r * 0.4);
+        ctx.lineTo(-r * 1.5, 0);
+        ctx.lineTo(-r * 0.4, -r * 0.4);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    if (alive === 0 || this.elapsed > this.duration) {
+      this.clear();
+      return false;
+    }
+    return true;
+  }
+}
+
+function spotlightTemplate() {
+  return `<div class="mc-backdrop" aria-hidden="true"></div>
+<div class="mc-aura" aria-hidden="true"></div>
+<div class="mc-ring" aria-hidden="true"></div>
+<canvas id="mcRibbonCanvas" class="mc-ribbon-canvas" aria-hidden="true"></canvas>
+<button type="button" class="mc-close" data-mc="close" aria-label="关闭">${medalIcon('M6 6l12 12M18 6L6 18')}</button>
+<div class="mc-top">
+  <div id="mcEyebrow" class="mc-eyebrow"></div>
+  <div id="mcDots" class="mc-dots" hidden></div>
+</div>
+<div class="mc-stage">
+  <div id="mcSurface" class="mc-surface" tabindex="0" role="button" aria-label="轻点勋章翻面揭晓">
+    <canvas class="glPreview"></canvas><canvas class="cpuPreview" hidden></canvas>
+  </div>
+  <div id="mcShadow" class="mc-shadow" aria-hidden="true"></div>
+  <div id="mcCopy" class="mc-copy">
+    <h2 id="mcName" class="mc-name" aria-live="polite"></h2>
+    <div id="mcRating" class="mc-rating"></div>
+    <div id="mcMeta" class="mc-meta"></div>
+    <p id="mcMessage" class="mc-message"></p>
+    <div id="mcHint" class="mc-hint"></div>
+  </div>
+</div>
+<div class="mc-actions">
+  <button type="button" id="mcPrimaryBtn" class="mc-btn"></button>
+  <button type="button" id="mcSubBtn" class="mc-sub-btn" hidden></button>
+</div>`;
+}
+
+function resolvePendingItems(stats, pendingAwards) {
+  if (!stats?.ok || !validDay(civilDay(stats.today)) || !Array.isArray(pendingAwards)) return [];
+  const fallbackYear = Number(civilDay(stats.today).slice(0, 4));
+  const cache = new Map();
+  const getCol = (y) => {
+    const key = Number(y) || fallbackYear;
+    if (!cache.has(key)) cache.set(key, collection(stats, key));
+    return cache.get(key);
+  };
+  const resolved = [];
+  for (const raw of pendingAwards) {
+    if (!raw?.id || !raw?.family) continue;
+    const col = getCol(raw.year);
+    const list = col.groups[raw.family] || [];
+    const hit = list.find((x) => x.medal.id === raw.id);
+    if (!hit || !hit.won) continue;
+    resolved.push({
+      ...hit,
+      claimMeta: raw,
+      prevLevel: Number(raw.prevLevel || 0),
+    });
+  }
+  return resolved;
+}
+
+function openSpotlightStage({ mode, items, launcher, returnFocus, onClaim, onOpenGallery, onClose }) {
+  if (!items?.length || document.getElementById('medalClaimOverlay')) return;
+  const isClaim = mode === 'claim';
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const deg = Math.PI / 180;
+  const hadModalOpen = document.documentElement.classList.contains('is-modal-open');
+  spotlightOpen = true;
+  document.documentElement.classList.add('is-modal-open');
+
+  const host = document.createElement('div');
+  host.id = 'medalClaimOverlay';
+  host.className = 'mc-overlay';
+  host.dataset.mode = mode;
+  host.setAttribute('role', 'dialog');
+  host.setAttribute('aria-modal', 'true');
+  host.setAttribute('aria-labelledby', 'mcName');
+  host.innerHTML = spotlightTemplate();
+  document.body.append(host);
+
+  const $ = (id) => host.querySelector('#mc' + id);
+  const auraEl = host.querySelector('.mc-aura');
+  const ringEl = host.querySelector('.mc-ring');
+  const surfaceEl = $('Surface');
+  const shadowEl = $('Shadow');
+  const copyEl = $('Copy');
+  const primaryBtn = $('PrimaryBtn');
+  const subBtn = $('SubBtn');
+  const closeBtn = host.querySelector('[data-mc="close"]');
+  const shower = new RibbonShower($('RibbonCanvas'));
+  const nickname = readMedalNickname();
+  const today = civilDay(S.readingStats?.today || '20260101');
+
+  let qIndex = 0;
+  let revealed = !isClaim;
+  let phase = 'opening';
+  let openProgress = reduced.matches ? 1 : 0;
+  let phaseT = 0;
+  let flipActive = false;
+  let flipT = 0;
+  let flipTriggeredBurst = false;
+  let burstAge = -1;
+  let medalAnimStart = 0;
+  let yaw = isClaim ? Math.PI - 0.22 : -0.18;
+  let pitch = isClaim ? 0.08 : 0.06;
+  let tx = yaw,
+    ty = pitch;
+  let vx = 0,
+    vy = 0,
+    sign = isClaim ? -1 : -1;
+  let drag = null;
+  let rafId = 0;
+  let lastNow = 0;
+  let virtualNow = 0;
+  let closed = false;
+  let renderer = null;
+  let flyTarget = { dx: 0, dy: 80 };
+  let claimedIds = new Set();
+  let lastClaimedItem = null;
+  let popped = false;
+  let openGalleryAfter = null;
+
+  const currentItem = () => items[qIndex] || items[0];
+
+  function pushHistory() {
+    try {
+      window.history.pushState({ medalSpotlight: true }, '');
+    } catch {}
+  }
+
+  function measureFlyTarget() {
+    const targetEl = launcher?.entry?.isConnected ? launcher.entry : document.getElementById('medalBanner');
+    if (!targetEl) {
+      flyTarget = { dx: 0, dy: 120 };
+      return;
+    }
+    const prev = surfaceEl.style.transform;
+    surfaceEl.style.transform = 'none';
+    const tr = targetEl.getBoundingClientRect();
+    const sr = surfaceEl.getBoundingClientRect();
+    surfaceEl.style.transform = prev;
+    if (!tr.width && !tr.height) {
+      flyTarget = { dx: 0, dy: 120 };
+      return;
+    }
+    flyTarget = {
+      dx: tr.left + Math.min(40, tr.width * 0.5) - (sr.left + sr.width * 0.5),
+      dy: tr.top + tr.height * 0.5 - (sr.top + sr.height * 0.5),
+    };
+  }
+
+  function syncCopy(showRevealed) {
+    const item = currentItem();
+    const theme = spotlightTheme(item);
+    const info = spotlightCopy(item, mode, nickname);
+    host.style.setProperty('--mc-glow', theme.glow);
+    host.style.setProperty('--mc-accent', theme.accent);
+    host.dataset.medalFamily = item.family;
+    $('Eyebrow').textContent = items.length > 1 ? info.eyebrow + ' · ' + (qIndex + 1) + ' / ' + items.length : info.eyebrow;
+    const dots = $('Dots');
+    dots.hidden = items.length < 2;
+    dots.innerHTML = items.length > 1 ? items.map((_, i) => `<i class="${i === qIndex ? 'is-active' : ''}"></i>`).join('') : '';
+
+    if (!showRevealed) {
+      $('Name').textContent = info.mysteryTitle;
+      $('Rating').textContent = '';
+      $('Meta').textContent = info.mysteryMeta;
+      $('Message').textContent = '';
+      $('Hint').textContent = '轻点勋章 · 翻面揭晓';
+      primaryBtn.textContent = '翻面揭晓';
+      primaryBtn.classList.add('is-unrevealed');
+      subBtn.hidden = true;
+      surfaceEl.setAttribute('aria-label', '轻点勋章翻面揭晓');
+    } else {
+      $('Name').textContent = info.title;
+      $('Rating').textContent = info.rating;
+      $('Meta').textContent = info.meta;
+      $('Message').textContent = info.message;
+      $('Hint').textContent = '可拖动旋转把玩 · 轻点翻看背面';
+      if (isClaim) {
+        const hasNext = qIndex < items.length - 1;
+        primaryBtn.textContent = hasNext ? '收下 · 下一枚' : '收入勋章馆';
+        primaryBtn.classList.remove('is-unrevealed');
+        subBtn.hidden = false;
+        subBtn.textContent = hasNext ? '全部收下' : '去勋章馆';
+      } else {
+        primaryBtn.textContent = '退出全屏';
+        primaryBtn.classList.add('is-unrevealed');
+        subBtn.hidden = true;
+      }
+      surfaceEl.setAttribute('aria-label', '拖动旋转，轻点翻面');
+    }
+  }
+
+  function ensureRenderer() {
+    if (!renderer) {
+      renderer = new StudioRenderer(surfaceEl, () => requestTick());
+    }
+    return renderer;
+  }
+
+  function drawMedal(nowSec) {
+    const item = currentItem();
+    const r = ensureRenderer();
+    const model = { ...item.medal, nickname };
+    const facingBack = Math.cos(yaw) < 0;
+    let drawYaw = yaw,
+      drawPitch = pitch,
+      hoverY = 0,
+      scale = 1,
+      opacity = 1;
+
+    if (phase === 'opening') {
+      const p = reduced.matches ? 1 : spotlightEaseOutBack(openProgress);
+      scale = spotlightLerp(0.58, 1, p);
+      hoverY = spotlightLerp(24, 0, spotlightEaseOutCubic(openProgress));
+      if (!reduced.matches) drawYaw += spotlightLerp(-0.32, 0, spotlightEaseOutCubic(openProgress));
+      opacity = spotlightClamp(openProgress * 1.8);
+    } else if (phase === 'closing') {
+      const p = spotlightEaseInOutCubic(phaseT);
+      if (isClaim) {
+        const txFly = flyTarget.dx * p;
+        const tyFly = flyTarget.dy * p;
+        scale = spotlightLerp(1, 0.17, p);
+        opacity = spotlightClamp(1 - Math.max(0, (p - 0.65) / 0.35));
+        surfaceEl.style.transform = `translate(${txFly.toFixed(1)}px, ${tyFly.toFixed(1)}px) scale(${scale.toFixed(3)})`;
+      } else {
+        scale = spotlightLerp(1, 0.86, p);
+        opacity = spotlightClamp(1 - p);
+        surfaceEl.style.transform = `translate(0px, ${(14 * p).toFixed(1)}px) scale(${scale.toFixed(3)})`;
+      }
+      surfaceEl.style.opacity = opacity.toFixed(3);
+    } else if (phase === 'switching') {
+      const p = phaseT;
+      if (p < 0.45) {
+        const k = spotlightEaseInOutCubic(p / 0.45);
+        surfaceEl.style.transform = `translate(${(-68 * k).toFixed(1)}px, 0px) scale(${spotlightLerp(1, 0.84, k).toFixed(3)})`;
+        surfaceEl.style.opacity = (1 - k).toFixed(3);
+      } else {
+        const k = spotlightEaseOutCubic((p - 0.45) / 0.55);
+        surfaceEl.style.transform = `translate(${(68 * (1 - k)).toFixed(1)}px, 0px) scale(${spotlightLerp(0.84, 1, k).toFixed(3)})`;
+        surfaceEl.style.opacity = k.toFixed(3);
+      }
+    }
+
+    if (phase === 'open' || phase === 'opening') {
+      if (isClaim && !revealed && !flipActive && !reduced.matches) {
+        drawYaw += Math.sin(nowSec * 1.4) * 0.1;
+        drawPitch += Math.sin(nowSec * 1.1) * 0.035;
+        hoverY += Math.sin(nowSec * 1.8) * 5;
+      } else if (revealed && !drag && !flipActive && !reduced.matches) {
+        hoverY += Math.sin(nowSec * 1.5) * 3.5;
+      }
+      if (flipActive) {
+        hoverY += -Math.sin(spotlightClamp(flipT) * Math.PI) * 18;
+        scale *= 1 + Math.sin(spotlightClamp(flipT) * Math.PI) * 0.1;
+      }
+      surfaceEl.style.transform = `translate(0px, ${hoverY.toFixed(1)}px) scale(${scale.toFixed(3)})`;
+      surfaceEl.style.opacity = opacity.toFixed(3);
+    }
+
+    shadowEl.style.opacity = phase === 'closing' ? (1 - phaseT).toFixed(2) : (0.72 * openProgress).toFixed(2);
+    shadowEl.style.transform = `scale(${(0.92 + -hoverY * 0.008).toFixed(3)})`;
+
+    let animation = null;
+    if (revealed && r.gpu && !reduced.matches && !facingBack) {
+      if (medalAnimStart === 0) medalAnimStart = nowSec;
+      const dur = model.duration || 5;
+      const spd = (model.speed || 100) / 100;
+      const t = (((nowSec - medalAnimStart) % dur) + dur) % dur;
+      const f = Math.max(0, Math.min(1, t / 0.25, (dur - t) / 0.42));
+      animation = { time: t * spd, span: dur * spd, amount: f * f * (3 - 2 * f) };
+    }
+
+    const size = Math.max(600, Math.min(1200, Math.round((surfaceEl.clientWidth || 300) * Math.max(2, devicePixelRatio || 1))));
+    r.draw(model, {
+      date: model.issue || item.date || today,
+      stamp: item.date || '已获得',
+      size,
+      yaw: drawYaw,
+      pitch: drawPitch,
+      moving: !!(drag || flipActive || Math.abs(vx) > 0.01 || Math.abs(vy) > 0.01),
+      animation,
+      frontOnly: false,
+      locked: false,
+    });
+    const faceLabel = facingBack ? '背面' : '正面';
+    if (surfaceEl.dataset.face !== faceLabel) surfaceEl.dataset.face = faceLabel;
+  }
+
+  function updateAuraAndRing(dt) {
+    const targetAura = revealed ? 0.6 : 0.34;
+    const baseScale = revealed ? 1.08 : 0.84;
+    if (burstAge >= 0) {
+      burstAge += dt;
+      const p = spotlightClamp(burstAge / 0.85);
+      ringEl.style.transform = `translate(-50%, -50%) scale(${spotlightLerp(0.66, 2.05, spotlightEaseOutCubic(p)).toFixed(3)})`;
+      ringEl.style.opacity = ((1 - p) * 0.88).toFixed(3);
+      const flare = Math.sin(spotlightClamp(burstAge / 0.55) * Math.PI) * 0.28;
+      auraEl.style.setProperty('--aura-opacity', ((targetAura + flare) * openProgress).toFixed(3));
+      auraEl.style.setProperty('--aura-scale', (baseScale + flare * 0.4).toFixed(3));
+      if (burstAge > 1.0) burstAge = -1;
+    } else {
+      ringEl.style.opacity = '0';
+      auraEl.style.setProperty('--aura-opacity', (targetAura * openProgress).toFixed(3));
+      auraEl.style.setProperty('--aura-scale', baseScale.toFixed(3));
+    }
+  }
+
+  function updateCopyFade() {
+    const show =
+      phase === 'closing'
+        ? Math.max(0, 1 - phaseT * 2.6)
+        : phase === 'switching'
+          ? phaseT < 0.45
+            ? 1 - phaseT / 0.45
+            : (phaseT - 0.45) / 0.55
+          : openProgress;
+    copyEl.style.opacity = spotlightClamp(show).toFixed(3);
+    copyEl.style.transform = `translateY(${spotlightLerp(10, 0, spotlightClamp(show)).toFixed(1)}px)`;
+    $('Eyebrow').style.opacity = spotlightClamp(openProgress).toFixed(3);
+    primaryBtn.style.opacity = spotlightClamp(phase === 'closing' ? 1 - phaseT * 2.8 : openProgress).toFixed(3);
+    subBtn.style.opacity = spotlightClamp(phase === 'closing' ? 1 - phaseT * 2.8 : openProgress).toFixed(3);
+  }
+
+  function commitClaim(list, focusItem) {
+    if (!isClaim || typeof onClaim !== 'function') return;
+    const fresh = list.filter((it) => it?.claimMeta && !claimedIds.has(it.claimMeta.id));
+    if (!fresh.length) return;
+    fresh.forEach((it) => claimedIds.add(it.claimMeta.id));
+    onClaim(
+      fresh.map((it) => it.claimMeta),
+      focusItem || fresh[fresh.length - 1]
+    );
+  }
+
+  function finalizeClose() {
+    if (closed) return;
+    closed = true;
+    spotlightOpen = false;
+    shower.clear();
+    document.removeEventListener('keydown', keys, true);
+    window.removeEventListener('popstate', onPop);
+    if (!popped && window.history.state?.medalSpotlight) {
+      spotlightIgnorePop = true;
+      const clearIgnore = () => {
+        spotlightIgnorePop = false;
+      };
+      window.addEventListener('popstate', () => setTimeout(clearIgnore, 0), { once: true });
+      setTimeout(clearIgnore, 300);
+      try {
+        window.history.back();
+      } catch {
+        clearIgnore();
+      }
+    }
+    renderer?.cpu.clear();
+    renderer?.gpu?.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    renderer = null;
+    host.remove();
+    if (!hadModalOpen && !document.getElementById('medalModal')) {
+      document.documentElement.classList.remove('is-modal-open');
+    }
+    if (openGalleryAfter && typeof onOpenGallery === 'function') {
+      const target = openGalleryAfter;
+      openGalleryAfter = null;
+      onOpenGallery(target);
+      return;
+    }
+    if (isClaim && lastClaimedItem && !document.getElementById('medalModal')) {
+      toast('已收入勋章馆 · ' + lastClaimedItem.medal.name, 'ok');
+    }
+    if (typeof onClose === 'function') onClose();
+    else (returnFocus || launcher?.entry)?.focus?.({ preventScroll: true });
+  }
+
+  function beginClose({ claimCurrent = false, claimAll = false, galleryTarget = null } = {}) {
+    if (closed || phase === 'closing') return;
+    if (isClaim) {
+      if (claimAll) {
+        commitClaim(items, items[items.length - 1]);
+        lastClaimedItem = items[items.length - 1];
+      } else if (claimCurrent && revealed) {
+        const cur = currentItem();
+        commitClaim([cur], cur);
+        lastClaimedItem = cur;
+      }
+      if (galleryTarget) openGalleryAfter = galleryTarget;
+      measureFlyTarget();
+    }
+    if (reduced.matches) {
+      finalizeClose();
+      return;
+    }
+    phase = 'closing';
+    phaseT = 0;
+    shower.clear();
+    requestTick();
+  }
+
+  function triggerRevealFlip() {
+    const canFlipPhase =
+      phase === 'open' || phase === 'opening' || (phase === 'switching' && phaseT >= 0.45);
+    if (!isClaim || revealed || flipActive || !canFlipPhase) return;
+    if (phase === 'opening' || phase === 'switching') {
+      openProgress = 1;
+      phase = 'open';
+      host.style.setProperty('--blur-p', '1');
+      host.style.opacity = '1';
+      surfaceEl.style.transform = 'translate(0px, 0px) scale(1)';
+      surfaceEl.style.opacity = '1';
+    }
+    if (reduced.matches) {
+      revealed = true;
+      yaw = tx = -0.18;
+      pitch = ty = 0.06;
+      syncCopy(true);
+      requestTick();
+      return;
+    }
+    flipActive = true;
+    flipT = 0;
+    flipTriggeredBurst = false;
+    requestTick();
+  }
+
+  function handlePrimary() {
+    if (!isClaim) {
+      beginClose();
+      return;
+    }
+    if (!revealed) {
+      triggerRevealFlip();
+      return;
+    }
+    const cur = currentItem();
+    commitClaim([cur], cur);
+    lastClaimedItem = cur;
+    if (qIndex < items.length - 1) {
+      phase = 'switching';
+      phaseT = 0;
+      shower.clear();
+      requestTick();
+    } else {
+      beginClose();
+    }
+  }
+
+  function step(dt, nowSec) {
+    let needMore = false;
+    if (phase === 'opening') {
+      openProgress = reduced.matches ? 1 : spotlightClamp(openProgress + dt / 0.42);
+      host.style.setProperty('--blur-p', spotlightEaseOutCubic(openProgress).toFixed(4));
+      host.style.opacity = spotlightClamp(openProgress * 2.2).toFixed(3);
+      if (openProgress >= 1) {
+        phase = 'open';
+        host.style.opacity = '1';
+      }
+      needMore = true;
+    } else if (phase === 'closing') {
+      phaseT = spotlightClamp(phaseT + dt / (isClaim ? 0.46 : 0.24));
+      openProgress = 1 - phaseT;
+      host.style.setProperty('--blur-p', (1 - spotlightEaseInOutCubic(phaseT)).toFixed(4));
+      host.style.opacity = (1 - Math.pow(phaseT, 2)).toFixed(3);
+      if (phaseT >= 1) {
+        finalizeClose();
+        return false;
+      }
+      needMore = true;
+    } else if (phase === 'switching') {
+      const prev = phaseT;
+      phaseT = spotlightClamp(phaseT + dt / 0.42);
+      if (prev < 0.45 && phaseT >= 0.45) {
+        qIndex++;
+        revealed = false;
+        flipActive = false;
+        flipT = 0;
+        flipTriggeredBurst = false;
+        medalAnimStart = 0;
+        yaw = tx = Math.PI - 0.22;
+        pitch = ty = 0.08;
+        vx = vy = 0;
+        syncCopy(false);
+      }
+      if (phaseT >= 1) {
+        phase = 'open';
+        surfaceEl.style.transform = 'translate(0px, 0px) scale(1)';
+        surfaceEl.style.opacity = '1';
+      }
+      needMore = true;
+    }
+
+    if (flipActive) {
+      flipT = spotlightClamp(flipT + dt / 0.7);
+      const p = spotlightEaseOutBack(flipT);
+      yaw = spotlightLerp(Math.PI - 0.22, -0.18, p);
+      pitch = spotlightLerp(0.08, 0.06, spotlightEaseOutCubic(flipT));
+      tx = yaw;
+      ty = pitch;
+      if (!flipTriggeredBurst && flipT >= 0.42) {
+        flipTriggeredBurst = true;
+        revealed = true;
+        medalAnimStart = nowSec;
+        burstAge = 0;
+        syncCopy(true);
+        shower.spawn(spotlightTheme(currentItem()).ribbons);
+      }
+      if (flipT >= 1) {
+        flipActive = false;
+        yaw = tx = -0.18;
+        pitch = ty = 0.06;
+      }
+      needMore = true;
+    } else if (revealed && !drag && (phase === 'open' || phase === 'opening')) {
+      if (vx || vy) {
+        const decay = Math.exp(-4.2 * dt);
+        const travel = (1 - decay) / 4.2;
+        tx += vx * travel;
+        ty = spotlightClamp(ty + vy * travel, -52 * deg, 52 * deg);
+        vx *= decay;
+        vy *= decay;
+        if (Math.hypot(vx, vy) < 4 * deg) vx = vy = 0;
+        needMore = true;
+      }
+      const follow = reduced.matches ? 1 : 1 - Math.exp(-9.5 * dt);
+      if (Math.abs(tx - yaw) > 0.05 * deg || Math.abs(ty - pitch) > 0.05 * deg) {
+        yaw += (tx - yaw) * follow;
+        pitch += (ty - pitch) * follow;
+        needMore = true;
+      } else {
+        yaw = tx;
+        pitch = ty;
+      }
+    }
+
+    if (phase === 'open' && !reduced.matches) needMore = true;
+    if (shower.step(dt)) needMore = true;
+    updateAuraAndRing(dt);
+    updateCopyFade();
+    drawMedal(nowSec);
+    return needMore;
+  }
+
+  function requestTick() {
+    if (closed || rafId) return;
+    lastNow = performance.now();
+    rafId = requestAnimationFrame(loop);
+  }
+  function loop(now) {
+    rafId = 0;
+    if (closed) return;
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+    lastNow = now;
+    virtualNow += dt;
+    if (step(dt, virtualNow) && !closed) rafId = requestAnimationFrame(loop);
+  }
+
+  function keys(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      beginClose({ claimCurrent: revealed });
+      return;
+    }
+    if (e.key === 'Tab') {
+      const nodes = [...host.querySelectorAll('button:enabled,[tabindex="0"]')].filter((n) => n.getClientRects().length);
+      if (!nodes.length) return;
+      const [first, last] = [nodes[0], nodes[nodes.length - 1]];
+      if (e.shiftKey ? document.activeElement === first : document.activeElement === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      }
+    }
+  }
+  function onPop() {
+    popped = true;
+    beginClose({ claimCurrent: revealed });
+  }
+
+  surfaceEl.addEventListener('pointerdown', (e) => {
+    const canFlipPhase =
+      phase === 'open' || (isClaim && !revealed && (phase === 'opening' || (phase === 'switching' && phaseT >= 0.45)));
+    if (closed || !canFlipPhase) return;
+    if (isClaim && !revealed) {
+      triggerRevealFlip();
+      return;
+    }
+    if (!e.isPrimary || e.button !== 0) return;
+    vx = vy = 0;
+    tx = yaw;
+    ty = pitch;
+    const sample = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    drag = { id: e.pointerId, down: sample, last: sample, moved: false, samples: [sample] };
+    surfaceEl.setPointerCapture(e.pointerId);
+  });
+  surfaceEl.addEventListener('pointermove', (e) => {
+    if (drag?.id !== e.pointerId) return;
+    const { down, last, samples } = drag;
+    const point = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+    if (!drag.moved && Math.hypot(point.x - down.x, point.y - down.y) < 7) return;
+    drag.moved = true;
+    const dx = point.x - last.x,
+      dy = point.y - last.y;
+    if (Math.abs(dx) >= 1) sign = Math.sign(dx);
+    tx += dx * 0.55 * deg;
+    ty = spotlightClamp(ty - dy * 0.45 * deg, -52 * deg, 52 * deg);
+    yaw = tx;
+    pitch = ty;
+    drag.last = point;
+    samples.push(point);
+    while (samples.length > 2 && samples[0].t < point.t - 80) samples.shift();
+    requestTick();
+  });
+  const endDrag = (e) => {
+    if (drag?.id !== e.pointerId) return;
+    const { samples, last, moved } = drag;
+    drag = null;
+    if (e.type !== 'pointerup') return;
+    if (!moved) {
+      const center = Math.round(yaw / Math.PI) * Math.PI;
+      tx = center + Math.PI * sign;
+      ty = 0;
+      requestTick();
+      return;
+    }
+    if (!reduced.matches && e.timeStamp - last.t < 80) {
+      const first = samples[0];
+      const dt = Math.max(0.016, (last.t - first.t) / 1000);
+      const fling = (d) => deg * Math.max(-220, Math.min(220, (d / dt) * 0.22));
+      vx = fling(last.x - first.x);
+      vy = fling(first.y - last.y);
+    }
+    requestTick();
+  };
+  surfaceEl.addEventListener('pointerup', endDrag);
+  surfaceEl.addEventListener('pointercancel', endDrag);
+  surfaceEl.addEventListener('lostpointercapture', endDrag);
+  surfaceEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (isClaim && !revealed) triggerRevealFlip();
+      else {
+        const center = Math.round(yaw / Math.PI) * Math.PI;
+        tx = center + Math.PI * sign;
+        ty = 0;
+        requestTick();
+      }
+    }
+  });
+
+  primaryBtn.addEventListener('click', handlePrimary);
+  subBtn.addEventListener('click', () => {
+    if (qIndex < items.length - 1) {
+      beginClose({ claimAll: true });
+    } else {
+      const cur = currentItem();
+      beginClose({
+        claimCurrent: true,
+        galleryTarget: { family: cur.family, id: cur.medal.id, year: cur.claimMeta?.year },
+      });
+    }
+  });
+  closeBtn.addEventListener('click', () => beginClose({ claimCurrent: revealed }));
+  host.addEventListener('click', (e) => {
+    if (e.target === host || e.target.classList.contains('mc-stage')) {
+      beginClose({ claimCurrent: revealed });
+    }
+  });
+
+  document.addEventListener('keydown', keys, true);
+  window.addEventListener('popstate', onPop);
+  syncCopy(!isClaim);
+  host.style.setProperty('--blur-p', reduced.matches ? '1' : '0');
+  host.style.opacity = reduced.matches ? '1' : '0';
+  pushHistory();
+  if (reduced.matches) {
+    phase = 'open';
+    step(0.016, 0);
+  } else {
+    requestTick();
+  }
+  (isClaim ? primaryBtn : closeBtn).focus({ preventScroll: true });
+}
+
+export async function openMedalClaim(launcher, pendingAwards, hooks = {}) {
+  if (closingMedals) await closingMedals;
+  if (!S.authenticated || S.tab !== 0 || document.getElementById('medalClaimOverlay')) return;
+  const items = resolvePendingItems(S.readingStats, pendingAwards);
+  if (!items.length) {
+    await openMedals(launcher);
+    return;
+  }
+  openSpotlightStage({
+    mode: 'claim',
+    items,
+    launcher,
+    returnFocus: launcher?.entry,
+    onClaim: hooks.onClaim,
+    onOpenGallery: hooks.onOpenGallery,
+  });
+}
+
 export async function openMedals(launcher, target) {
   // A tap can reach the banner while the previous, inert sheet is sliding out.
   if (closingMedals) await closingMedals;
@@ -6285,6 +7225,7 @@ export async function openMedals(launcher, target) {
     const index = visible.indexOf(item);
     action('prev').disabled = index <= 0;
     action('next').disabled = index < 0 || index === visible.length - 1;
+    action('fullscreen').disabled = !item.won;
     if (mystery) viewer.stop();
     else viewer.show(item, name, data.today);
     const p = medalProgress(item, data.total);
@@ -6401,6 +7342,7 @@ export async function openMedals(launcher, target) {
     launcher.entry.focus({ preventScroll: true });
   }
   function pop() {
+    if (spotlightOpen || spotlightIgnorePop) return;
     if ((!years.hidden || !bannerToggle.hidden) && S.authenticated) {
       goBack();
       push();
@@ -6416,6 +7358,7 @@ export async function openMedals(launcher, target) {
     } catch {}
   }
   function keys(e) {
+    if (spotlightOpen) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
@@ -6491,6 +7434,23 @@ export async function openMedals(launcher, target) {
     }
     if (id) inspect(visible.find((i) => i.medal.id === id));
     if (cmd === 'feature') inspect(feature);
+    if (cmd === 'fullscreen' && selected?.won) {
+      viewer.stop();
+      const targetItem = selected;
+      openSpotlightStage({
+        mode: 'inspect',
+        items: [targetItem],
+        launcher,
+        returnFocus: action('fullscreen'),
+        onClose: () => {
+          if (!closed && selected === targetItem) {
+            viewer.show(selected, name, data.today);
+          }
+          action('fullscreen')?.focus?.({ preventScroll: true });
+        },
+      });
+      return;
+    }
     if (cmd === 'next' || cmd === 'prev')
       inspect(visible[visible.indexOf(selected) + (cmd === 'next' ? 1 : -1)]);
   };
