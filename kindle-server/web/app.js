@@ -54,6 +54,9 @@ function normalizeShelfPageSize(v) {
   const n = Number(v);
   return [12, 18, 24, 0].includes(n) ? n : 12;
 }
+function normalizeShelfOrder(v) {
+  return v === 'manual' || v === 'title' ? v : 'recent';
+}
 function normalizeMgmtTab(name) {
   if (name === 'files') return 'files';
   if (name === 'sync' || name === 'system' || name === 'settings') return 'settings';
@@ -94,6 +97,7 @@ const S = {
   statsRankShowAll: false,
   shelf: [],
   shelfGroups: [],
+  shelfOrder: 'recent',
   shelfGroupId: '',
   shelfSupports040: false,
   shelfMode: 'books',
@@ -310,6 +314,8 @@ function compactBookForSnap(b) {
     isLocal: !!b.isLocal,
     cloudOnly: !!b.cloudOnly,
     lastOpened: b.lastOpened,
+    manualRank: typeof b.manualRank === 'number' && b.manualRank > 0 ? b.manualRank : undefined,
+    recentOrder: typeof b.recentOrder === 'number' && b.recentOrder > 0 ? b.recentOrder : undefined,
     wordCount: b.wordCount || undefined,
     fileSize: b.fileSize || undefined,
     chapterTotal: b.chapterTotal || undefined,
@@ -391,6 +397,7 @@ function hydrateUiSnapshot() {
     if (snap.shelf && Array.isArray(snap.shelf.items)) {
       S.shelf = snap.shelf.items;
       S.shelfGroups = Array.isArray(snap.shelf.groups) ? snap.shelf.groups : [];
+      S.shelfOrder = normalizeShelfOrder(snap.shelf.shelfOrder);
       S.shelfSupports040 = !!snap.shelf.supports040;
       S.shelfSnapshotTotal = typeof snap.shelf.totalCount === 'number' ? snap.shelf.totalCount : snap.shelf.items.length;
       renderShelf();
@@ -4116,6 +4123,21 @@ function shelfAuthorLabel(book) {
   return book.author || {cloud:'云端书籍', local:'本地书籍', online:'在线书源'}[shelfBookType(book)];
 }
 
+function buildShelfRecentRankMap(books) {
+  const rankMap = new Map();
+  const sorted = books.map((book, index) => ({ book, index }));
+  sorted.sort((a, b) => {
+    const oa = typeof a.book.recentOrder === 'number' && a.book.recentOrder > 0 ? a.book.recentOrder : 0;
+    const ob = typeof b.book.recentOrder === 'number' && b.book.recentOrder > 0 ? b.book.recentOrder : 0;
+    if (oa && ob && oa !== ob) return oa - ob;
+    const openedDiff = (b.book.lastOpened || 0) - (a.book.lastOpened || 0);
+    if (openedDiff) return openedDiff;
+    return a.index - b.index;
+  });
+  sorted.forEach((entry, idx) => rankMap.set(entry.book, idx + 1));
+  return rankMap;
+}
+
 function getFilteredShelf() {
   const q = (document.getElementById('shelfSearch').value || '').trim().toLowerCase();
   const arr = S.shelf.filter(b => {
@@ -4125,15 +4147,20 @@ function getFilteredShelf() {
     if (!q) return true;
     return (b.name || '').toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q);
   });
+  const orderMode = normalizeShelfOrder(S.shelfOrder);
+  const recentRank = buildShelfRecentRankMap(arr);
   arr.sort((a, b) => {
     if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-    const ra = typeof a.manualRank === 'number' ? a.manualRank : null;
-    const rb = typeof b.manualRank === 'number' ? b.manualRank : null;
-    if (ra !== null || rb !== null) {
-      if (ra !== null && rb !== null && ra !== rb) return ra - rb;
-      if (ra !== rb) return ra !== null ? -1 : 1;
+    if (orderMode === 'manual') {
+      const ra = typeof a.manualRank === 'number' && a.manualRank > 0 ? a.manualRank : 0;
+      const rb = typeof b.manualRank === 'number' && b.manualRank > 0 ? b.manualRank : 0;
+      if (ra !== rb) return ra > 0 && (!rb || ra < rb) ? -1 : 1;
+    } else if (orderMode === 'title') {
+      const na = a.name || '';
+      const nb = b.name || '';
+      if (na !== nb) return na < nb ? -1 : 1;
     }
-    return (b.lastOpened - a.lastOpened) || (a.name || '').localeCompare(b.name || '', 'zh-CN');
+    return recentRank.get(a) - recentRank.get(b);
   });
   return arr;
 }
@@ -6102,14 +6129,17 @@ async function loadBooks({ reuse = false } = {}) {
 }
 
 function applyShelfData(sd) {
+  const nextOrder = normalizeShelfOrder(sd.shelfOrder);
   const unchanged = renderedShelf?.items === S.shelf && S.shelfSnapshotTotal === null &&
     S.shelfSupports040 === !!sd.supports040 &&
+    S.shelfOrder === nextOrder &&
     JSON.stringify(S.shelf) === JSON.stringify(sd.items) &&
     JSON.stringify(S.shelfGroups) === JSON.stringify(sd.groups || []);
   if (!unchanged) {
     S.shelfSnapshotTotal = null;
     S.shelf = sd.items || [];
     S.shelfGroups = Array.isArray(sd.groups) ? sd.groups : [];
+    S.shelfOrder = nextOrder;
     S.shelfSupports040 = !!sd.supports040;
     if (S.shelfGroupId && !S.shelfGroups.some(g => g.id === S.shelfGroupId)) {
       S.shelfGroupId = '';
@@ -6123,6 +6153,7 @@ function applyShelfData(sd) {
       items: S.shelf.slice(0, 60).map(compactBookForSnap).filter(Boolean),
       totalCount: S.shelf.length,
       groups: S.shelfGroups,
+      shelfOrder: S.shelfOrder,
       supports040: S.shelfSupports040
     });
   } else if (S.shelfPendingInspect || renderedShelf.key !== shelfViewKey()) {

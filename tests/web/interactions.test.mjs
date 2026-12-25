@@ -1696,7 +1696,7 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   assert.equal(await page.locator('.folder-book:not(:has(canvas, img)) .shelf-art').count(), 1);
   assert.equal(await page.locator('#view1').evaluate(v => v.scrollWidth <= v.clientWidth), true);
   assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 12);
-  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 3);
+  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 2);
   assert.equal(await page.locator('#shelfGrid > [data-book-id="s12"]').count(), 0);
   const card = page.locator('#shelfGrid > [data-book-id]').first();
   assert.equal(await card.getAttribute('data-book-id'), 's0');
@@ -1723,11 +1723,13 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
         window.foldTransitions.push(e.target.parentElement.classList.contains('is-open'));
     });
   });
-  await page.locator('.shelf-folder').nth(2).tap();
+  await page.locator('#shelfNextBtn').tap();
+  await page.locator('.shelf-folder[data-group-id="c"]').tap();
   assert.match(await page.locator('#shelfFolderGrid').innerText(), /暂无书籍/);
   await page.locator('#shelfFolderBack').tap();
   await closed();
   assert.deepEqual(await page.evaluate(() => window.foldTransitions), [true, false]);
+  await page.locator('#shelfPrevBtn').tap();
   assert.deepEqual(await layout(), initial);
   const backgroundSearch = page.locator('#shelfFilterSlot input');
   const originalSearch = await backgroundSearch.boundingBox();
@@ -3833,6 +3835,72 @@ test('LegadoBox 手机版系统栏安全区覆盖书架、下拉刷新和书夹�
     bg.style.pointerEvents = '';
     return visible;
   }), true);
+});
+
+test('常规手机浏览器页签忽略顶部安全区环境变量，独立模式和伴侣端保留', async t => {
+  const { page } = await openBox(t, { companion: false });
+  const cssRule = await page.evaluate(() => {
+    const matched = [];
+    for (const sheet of document.styleSheets) {
+      let rules;
+      try { rules = sheet.cssRules; } catch { continue; }
+      for (const rule of rules) {
+        if (rule.selectorText === ':root' && rule.style.getPropertyValue('--safe-top')) {
+          matched.push(rule.style.getPropertyValue('--safe-top').trim());
+        }
+        if (rule.cssText && rule.cssText.includes('display-mode: standalone')) {
+          matched.push('standalone-media');
+        }
+        if (rule.selectorText === 'html:fullscreen') {
+          matched.push('fullscreen-separate');
+        }
+      }
+    }
+    return {
+      safeTop: getComputedStyle(document.documentElement).getPropertyValue('--safe-top').trim(),
+      matched,
+      hasCompanion: document.documentElement.classList.contains('companion'),
+      hasStandalone: document.documentElement.classList.contains('is-standalone'),
+    };
+  });
+  assert.equal(cssRule.hasCompanion, false);
+  assert.equal(cssRule.hasStandalone, false);
+  assert.equal(cssRule.safeTop, '0px');
+  assert.equal(cssRule.matched[0], 'var(--companion-safe-top, 0px)');
+  assert.ok(cssRule.matched.includes('standalone-media'));
+  assert.ok(cssRule.matched.includes('fullscreen-separate'));
+});
+
+test('网页书架按 Kindle 排序模式和分组混排规则对齐', async t => {
+  const { page, tab } = await openBox(t, { companion: false });
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const result = await page.evaluate(() => {
+    S.shelfGroups = [
+      { id: 'gp', name: '置顶组', pinned: true, manualRank: 5 },
+      { id: 'ga', name: '甲组', pinned: false, manualRank: 1 },
+      { id: 'ge', name: '空组', pinned: false, manualRank: 2 },
+    ];
+    S.shelf = [
+      { id: 'b_pin', name: '置顶书', isLocal: true, lastOpened: 10, pinned: true, recentOrder: 5, manualRank: 9 },
+      { id: 'b_new', name: 'Z最新', isLocal: true, lastOpened: 500, recentOrder: 1, manualRank: 4 },
+      { id: 'b_grp', name: 'B组内', isLocal: true, lastOpened: 400, recentOrder: 2, groupIds: ['ga'], manualRank: 6 },
+      { id: 'b_t1', name: 'C同时间先', isLocal: true, lastOpened: 300, recentOrder: 3, manualRank: 3 },
+      { id: 'b_t2', name: 'A同时间后', isLocal: true, lastOpened: 300, recentOrder: 4, manualRank: 7 },
+    ];
+    const orderFor = mode => {
+      S.shelfOrder = mode;
+      return getShelfPageState().list.map(it => it.group ? 'g:' + it.group.id : 'b:' + it.id);
+    };
+    return {
+      recent: orderFor('recent'),
+      title: orderFor('title'),
+      manual: orderFor('manual'),
+    };
+  });
+  assert.deepEqual(result.recent, ['g:gp', 'b:b_pin', 'b:b_new', 'g:ga', 'b:b_t1', 'b:b_t2', 'g:ge']);
+  assert.deepEqual(result.title, ['g:gp', 'b:b_pin', 'b:b_t2', 'b:b_t1', 'b:b_new', 'g:ga', 'g:ge']);
+  assert.deepEqual(result.manual, ['g:gp', 'b:b_pin', 'g:ga', 'g:ge', 'b:b_t1', 'b:b_new', 'b:b_t2']);
 });
 
 test('局域网同步逐台列出所有失败文件，长路径可滚动且按纯文本显示', async t => {
