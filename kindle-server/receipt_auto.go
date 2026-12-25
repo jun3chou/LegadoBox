@@ -44,8 +44,6 @@ var embeddedReceiptTypewriterTTF []byte
 const (
 	receiptWallpaperFileName = "reading-receipt.png"
 	receiptDefaultCooldown   = 600
-	receiptWatchInterval     = 3 * time.Second
-	receiptWatchIdleInterval = 30 * time.Second
 	receiptFontIdleEvictTTL  = 3 * time.Minute
 	receiptLogMaxBytes       = 64 * 1024
 	receiptLogKeepBytes      = 32 * 1024
@@ -57,9 +55,13 @@ const (
 )
 
 var (
-	receiptBookDebounce time.Duration = 20 * time.Second
-	receiptExitDebounce time.Duration = 8 * time.Second
-	receiptLogMu        sync.Mutex
+	receiptWatchInterval    time.Duration = 3 * time.Second
+	receiptWatchIdleInterval time.Duration = 30 * time.Second
+	receiptFSNotifyCoalesce time.Duration = 500 * time.Millisecond
+	receiptBookDebounce     time.Duration = 20 * time.Second
+	receiptExitDebounce     time.Duration = 8 * time.Second
+	readLegadoShelfFn                     = ReadLegadoShelf
+	receiptLogMu            sync.Mutex
 
 	receiptSerifPrimaryRe   = regexp.MustCompile(`(?i)(汇文|huiwen|明朝|mincho|古籍)`)
 	receiptSerifSecondaryRe = regexp.MustCompile(`(?i)(臻宋|书宋|标宋|方正.*宋|思源宋|宋体|song|serif)`)
@@ -973,6 +975,45 @@ func pickCurrentReceiptBookWithProgress(root string, books []ShelfBook) ShelfBoo
 		}
 	}
 	return top
+}
+
+// detectCurrentReceiptBookID determines the active receipt book ID using only
+// kindle-shelf.json and progress mtimes, skipping per-book progress/annotation/EPUB reads.
+func detectCurrentReceiptBookID(root string) (string, bool) {
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	shelfSig := fileStatSig(shelfPath)
+	b, err := os.ReadFile(shelfPath)
+	if err != nil {
+		return "", false
+	}
+	var raw []rawShelfEntry
+	if err := json.Unmarshal(b, &raw); err != nil || len(raw) == 0 {
+		return "", false
+	}
+	if len(raw) > 1 {
+		progStem, progModNano, _ := findNewestProgressBook(root)
+		if progStem != "" && progModNano > shelfSig.modUnixNano {
+			for _, e := range raw {
+				if e.progressID() == progStem {
+					return e.ID, e.ID != ""
+				}
+			}
+		}
+	}
+	bestIdx := 0
+	tie := false
+	for i := 1; i < len(raw); i++ {
+		if raw[i].LastOpened > raw[bestIdx].LastOpened {
+			bestIdx = i
+			tie = false
+		} else if raw[i].LastOpened == raw[bestIdx].LastOpened {
+			tie = true
+		}
+	}
+	if tie {
+		return "", false
+	}
+	return raw[bestIdx].ID, raw[bestIdx].ID != ""
 }
 
 var receiptSpaceRe = regexp.MustCompile(`\s+`)
@@ -2294,6 +2335,47 @@ func (a *App) computeReceiptDataSig(now time.Time) string {
 		progSig)
 }
 
+func receiptConfigSigFragment(rc *ReceiptAutoConfig) string {
+	style := receiptStyleCurrentBook
+	showNote := true
+	showEst := true
+	leftM, rightM := "today", "book"
+	billP, billL, billEx, billPr := "week", 5, true, true
+	calStart, calDailyMin, calBars := "mon", true, 2
+	pulseR, pulseCur, pulseTop, pulseTopMode := "16w", true, true, "year"
+	if rc != nil {
+		style = normalizeReceiptStyle(rc.Style)
+		showNote = receiptShowNoteEnabled(rc)
+		showEst = receiptShowEstRemainEnabled(rc)
+		leftM = normalizeReceiptMetric(rc.LeftMetric, "today")
+		rightM = normalizeReceiptMetric(rc.RightMetric, "book")
+		billP = normalizeBillPeriod(rc.BillPeriod)
+		billL = normalizeBillLimit(rc.BillLimit)
+		billEx = receiptBillShowExcerptEnabled(rc)
+		billPr = receiptBillShowProgressEnabled(rc)
+		calStart = normalizeCalWeekStart(rc.CalWeekStart)
+		calDailyMin = receiptCalShowDailyMinEnabled(rc)
+		calBars = normalizeCalMaxBars(rc.CalMaxBars)
+		pulseR = normalizePulseRange(rc.PulseRange)
+		pulseCur = receiptPulseShowCurrentEnabled(rc)
+		pulseTop = receiptPulseShowTopEnabled(rc)
+		pulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
+	}
+	return fmt.Sprintf("%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%s",
+		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseCur, pulseTop, pulseTopMode)
+}
+
+func receiptConfigMatchesSignature(rc *ReceiptAutoConfig) bool {
+	if rc == nil || rc.LastSignature == "" {
+		return false
+	}
+	parts := strings.Split(rc.LastSignature, "|")
+	if len(parts) != 28 {
+		return false
+	}
+	return strings.Join(parts[8:24], "|") == receiptConfigSigFragment(rc)
+}
+
 func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBook, ReadingStatsResponse, string, int64, int64, string, int) {
 	dataSig := a.computeReceiptDataSig(now)
 
@@ -2308,9 +2390,9 @@ func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBoo
 	a.receiptAutoMu.Unlock()
 
 	if !cacheHit {
-		shelf := ReadLegadoShelf(a.root)
+		shelf := readLegadoShelfFn(a.root)
 		book = pickCurrentReceiptBookWithProgress(a.root, shelf)
-		stats, _, _ = a.getMergedReadingStats(now)
+		stats, _, _ = a.getMergedReadingStatsWithShelf(now, shelf)
 
 		a.receiptAutoMu.Lock()
 		a.receiptStateSig = dataSig
@@ -2346,36 +2428,10 @@ func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBoo
 		}
 	}
 
-	style := receiptStyleCurrentBook
-	showNote := true
-	showEst := true
-	leftM, rightM := "today", "book"
-	billP, billL, billEx, billPr := "week", 5, true, true
-	calStart, calDailyMin, calBars := "mon", true, 2
-	pulseR, pulseCur, pulseTop, pulseTopMode := "16w", true, true, "year"
-	if rc != nil {
-		style = normalizeReceiptStyle(rc.Style)
-		showNote = receiptShowNoteEnabled(rc)
-		showEst = receiptShowEstRemainEnabled(rc)
-		leftM = normalizeReceiptMetric(rc.LeftMetric, "today")
-		rightM = normalizeReceiptMetric(rc.RightMetric, "book")
-		billP = normalizeBillPeriod(rc.BillPeriod)
-		billL = normalizeBillLimit(rc.BillLimit)
-		billEx = receiptBillShowExcerptEnabled(rc)
-		billPr = receiptBillShowProgressEnabled(rc)
-		calStart = normalizeCalWeekStart(rc.CalWeekStart)
-		calDailyMin = receiptCalShowDailyMinEnabled(rc)
-		calBars = normalizeCalMaxBars(rc.CalMaxBars)
-		pulseR = normalizePulseRange(rc.PulseRange)
-		pulseCur = receiptPulseShowCurrentEnabled(rc)
-		pulseTop = receiptPulseShowTopEnabled(rc)
-		pulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
-	}
-
 	// Signature tracks display fields (durations counted in whole minutes so minor second ticks do not churn).
-	sig := fmt.Sprintf("%s|%s|%d|%d|%d|%v|%d|%d|%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%s|%d|%d|%d|%d",
+	sig := fmt.Sprintf("%s|%s|%d|%d|%d|%v|%d|%d|%s|%d|%d|%d|%d",
 		todayStr, book.ID, book.ChapterIndex, book.ChapterTotal, pct, book.Finished, todaySec/60, bookTotalSec/60,
-		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseCur, pulseTop, pulseTopMode,
+		receiptConfigSigFragment(rc),
 		stats.WeekSec/60, stats.TotalSec/60, stats.CurrentStreak, len(stats.Books))
 
 	return book, stats, todayStr, todaySec, bookTotalSec, sig, pct
@@ -2412,11 +2468,25 @@ func pickReceiptNoteForRender(root, bookID, todayStr string, rc *ReceiptAutoConf
 	return &cand
 }
 
+type receiptGatheredState struct {
+	book         ShelfBook
+	stats        ReadingStatsResponse
+	todayStr     string
+	todaySec     int64
+	bookTotalSec int64
+	sig          string
+	pct          int
+}
+
 func (a *App) renderReceiptWallpaperNow(now time.Time, force bool, trigger string) error {
 	return a.renderReceiptWallpaperWithConfig(now, force, trigger, nil, "")
 }
 
 func (a *App) renderReceiptWallpaperWithConfig(now time.Time, force bool, trigger string, overrideCfg *ReceiptAutoConfig, persistMode string) error {
+	return a.renderReceiptWallpaperWithState(now, force, trigger, overrideCfg, persistMode, nil)
+}
+
+func (a *App) renderReceiptWallpaperWithState(now time.Time, force bool, trigger string, overrideCfg *ReceiptAutoConfig, persistMode string, preGathered *receiptGatheredState) error {
 	a.receiptRenderMu.Lock()
 	defer a.receiptRenderMu.Unlock()
 
@@ -2435,7 +2505,23 @@ func (a *App) renderReceiptWallpaperWithConfig(now time.Time, force bool, trigge
 	}
 	showNote := receiptShowNoteEnabled(rc)
 
-	book, stats, todayStr, todaySec, bookTotalSec, sig, pct := a.gatherReceiptState(now, rc)
+	var book ShelfBook
+	var stats ReadingStatsResponse
+	var todayStr string
+	var todaySec, bookTotalSec int64
+	var sig string
+	var pct int
+	if preGathered != nil {
+		book = preGathered.book
+		stats = preGathered.stats
+		todayStr = preGathered.todayStr
+		todaySec = preGathered.todaySec
+		bookTotalSec = preGathered.bookTotalSec
+		sig = preGathered.sig
+		pct = preGathered.pct
+	} else {
+		book, stats, todayStr, todaySec, bookTotalSec, sig, pct = a.gatherReceiptState(now, rc)
+	}
 
 	tFontStart := time.Now()
 	fs, err := a.openReceiptFontSetShared()
@@ -2792,21 +2878,8 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		}
 		defer a.lan.busy.endReceipt()
 	}
-	book, _, todayStr, todaySec, _, sig, _ := a.gatherReceiptState(now, rc)
-	if !force && sig == rc.LastSignature {
-		a.receiptAutoMu.Lock()
-		a.clearReceiptPendingStateLocked()
-		a.receiptAutoMu.Unlock()
-		return false, 0, nil
-	}
-
-	// Midnight 0-min guard for current-book mode: preserve last night's receipt until reading begins or book changes.
-	if style == receiptStyleCurrentBook && !force && rc.LastRenderedDate != "" && todayStr != rc.LastRenderedDate && todaySec < 60 && book.ID == rc.LastRenderedBook {
-		return false, 0, nil
-	}
-
+	exitReady := false
 	if !force {
-		exitReady := false
 		a.receiptAutoMu.Lock()
 		if a.receiptExitPending {
 			if isLegadoRunningFn() {
@@ -2833,6 +2906,47 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		}
 		a.receiptAutoMu.Unlock()
 
+		if !exitReady && rc.LastRenderedAt > 0 && rc.LastRenderedBook != "" && rc.LastSignature != "" {
+			cooldownSec := int64(receiptCooldownSec(rc))
+			elapsed := now.Unix() - rc.LastRenderedAt
+			todayStr := now.Format("20060102")
+			if elapsed >= 0 && elapsed < cooldownSec && rc.LastRenderedDate == todayStr && receiptConfigMatchesSignature(rc) {
+				dataSig := a.computeReceiptDataSig(now)
+				a.receiptAutoMu.Lock()
+				stateCacheHit := a.receiptStateSig == dataSig && a.receiptStateSig != ""
+				a.receiptAutoMu.Unlock()
+				if !stateCacheHit {
+					if curBookID, ok := detectCurrentReceiptBookID(a.root); ok && curBookID == rc.LastRenderedBook {
+						a.receiptAutoMu.Lock()
+						a.receiptBookPendingID = ""
+						a.receiptBookPendingSince = time.Time{}
+						a.receiptPendingRender = true
+						a.receiptAutoMu.Unlock()
+						rem := cooldownSec - elapsed
+						if rem < 1 {
+							rem = 1
+						}
+						return false, time.Duration(rem) * time.Second, nil
+					}
+				}
+			}
+		}
+	}
+
+	book, stats, todayStr, todaySec, bookTotalSec, sig, pct := a.gatherReceiptState(now, rc)
+	if !force && sig == rc.LastSignature {
+		a.receiptAutoMu.Lock()
+		a.clearReceiptPendingStateLocked()
+		a.receiptAutoMu.Unlock()
+		return false, 0, nil
+	}
+
+	// Midnight 0-min guard for current-book mode: preserve last night's receipt until reading begins or book changes.
+	if style == receiptStyleCurrentBook && !force && rc.LastRenderedDate != "" && todayStr != rc.LastRenderedDate && todaySec < 60 && book.ID == rc.LastRenderedBook {
+		return false, 0, nil
+	}
+
+	if !force {
 		if !exitReady {
 			bookChanged := book.ID != rc.LastRenderedBook
 			if bookChanged && rc.LastRenderedBook != "" {
@@ -2880,7 +2994,16 @@ func (a *App) maybeRenderReceiptAutoWithTrigger(now time.Time, force bool, trigg
 		}
 	}
 
-	if err := a.renderReceiptWallpaperNow(now, force, trigger); err != nil {
+	gathered := receiptGatheredState{
+		book:         book,
+		stats:        stats,
+		todayStr:     todayStr,
+		todaySec:     todaySec,
+		bookTotalSec: bookTotalSec,
+		sig:          sig,
+		pct:          pct,
+	}
+	if err := a.renderReceiptWallpaperWithState(now, force, trigger, nil, "", &gathered); err != nil {
 		errMsg := err.Error()
 		_, _ = a.updateBoxConfig(func(c *BoxConfig) error {
 			if c.ReceiptAuto != nil {
@@ -2936,11 +3059,21 @@ func (a *App) receiptInputWatchSig(now time.Time) string {
 	)
 }
 
-func chooseReceiptWatchInterval(hasRunWatch, legadoRunning bool) time.Duration {
-	if hasRunWatch && !legadoRunning {
+func chooseReceiptWatchInterval(hasFullWatch, hasRunWatch, legadoRunning bool) time.Duration {
+	if hasFullWatch || (hasRunWatch && !legadoRunning) {
 		return receiptWatchIdleInterval
 	}
 	return receiptWatchInterval
+}
+
+func shouldSkipReceiptWatchCheck(bypassWatchSig, sameSig, pending, cooldownArmed bool, trigger string) bool {
+	if bypassWatchSig || !sameSig {
+		return false
+	}
+	if !pending {
+		return true
+	}
+	return trigger == "poll" && cooldownArmed
 }
 
 func (a *App) watchReceiptAuto() {
@@ -2969,6 +3102,17 @@ func (a *App) watchReceiptAuto() {
 		}
 	}
 
+	var fsCoalesceTimer *time.Timer
+	var fsCoalesceCh <-chan time.Time
+	clearFSCoalesce := func() {
+		if fsCoalesceTimer != nil {
+			fsCoalesceTimer.Stop()
+			fsCoalesceTimer = nil
+		}
+		fsCoalesceCh = nil
+	}
+	defer clearFSCoalesce()
+
 	stopWatcher := func() {
 		if fsw != nil {
 			fsw.close()
@@ -2981,6 +3125,7 @@ func (a *App) watchReceiptAuto() {
 		}
 		tickerCh = nil
 		tickerInterval = 0
+		clearFSCoalesce()
 		clearCooldown()
 	}
 	defer stopWatcher()
@@ -3012,7 +3157,7 @@ func (a *App) watchReceiptAuto() {
 		} else {
 			fsw.ensureWatches()
 		}
-		wantInterval := chooseReceiptWatchInterval(fsw.hasRunWatch(), isLegadoRunningFn())
+		wantInterval := chooseReceiptWatchInterval(fsw.hasFullWatch(), fsw.hasRunWatch(), isLegadoRunningFn())
 		if a.isDeviceSleeping() && wantInterval < receiptWatchIdleInterval {
 			wantInterval = receiptWatchIdleInterval
 		}
@@ -3038,7 +3183,7 @@ func (a *App) watchReceiptAuto() {
 		pending := a.receiptPendingRender
 		a.receiptAutoMu.Unlock()
 
-		if !bypassWatchSig && sameSig && !pending {
+		if shouldSkipReceiptWatchCheck(bypassWatchSig, sameSig, pending, cooldownTimer != nil, trigger) {
 			return
 		}
 		_, retryAfter, err := a.maybeRenderReceiptAutoWithTrigger(now, false, trigger)
@@ -3058,6 +3203,18 @@ func (a *App) watchReceiptAuto() {
 		}
 	}
 
+	armFSCoalesce := func() {
+		if fsCoalesceTimer != nil {
+			return
+		}
+		if receiptFSNotifyCoalesce <= 0 {
+			checkNow(time.Now(), true, "inotify")
+			return
+		}
+		fsCoalesceTimer = time.NewTimer(receiptFSNotifyCoalesce)
+		fsCoalesceCh = fsCoalesceTimer.C
+	}
+
 	syncWatcher()
 
 	for {
@@ -3068,6 +3225,10 @@ func (a *App) watchReceiptAuto() {
 			checkNow(time.Now(), false, "notify")
 		case <-fsCh:
 			a.notifySyncLifecycle()
+			armFSCoalesce()
+		case <-fsCoalesceCh:
+			fsCoalesceTimer = nil
+			fsCoalesceCh = nil
 			checkNow(time.Now(), true, "inotify")
 		case <-cooldownCh:
 			cooldownTimer = nil

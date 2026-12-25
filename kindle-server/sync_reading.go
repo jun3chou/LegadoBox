@@ -1465,6 +1465,16 @@ func (a *App) getMergedReadingTime(now time.Time) ReadingTime {
 }
 
 func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []DeviceReadingSummary, bool) {
+	return a.getMergedReadingStatsWithShelf(now, nil)
+}
+
+func (a *App) getMergedReadingStatsWithShelf(now time.Time, shelf []ShelfBook) (ReadingStatsResponse, []DeviceReadingSummary, bool) {
+	resolveShelf := func() []ShelfBook {
+		if shelf == nil {
+			shelf = ReadLegadoShelf(a.root)
+		}
+		return shelf
+	}
 	ledger, local, hasLocal := a.readingOverviewSnapshot(now)
 
 	selfID := a.getDeviceID()
@@ -1511,13 +1521,13 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 				}
 			}
 			b := formatReadingTimeV2(doc, false)
-			if stats, ok := parseReadingStatsV2WithYearExtras(b, ReadLegadoShelf(a.root), now, curYearExtras); ok {
+			if stats, ok := parseReadingStatsV2WithYearExtras(b, resolveShelf(), now, curYearExtras); ok {
 				return stats, summaries, false
 			}
 		}
 	}
 	if len(ledger.Devices) <= 1 && !ledger.PendingFlush && !ledgerHasBookYearly(ledger) {
-		return ReadLegadoReadingStats(a.root, now), summaries, false
+		return readLegadoReadingStatsWithShelf(a.root, shelf, now), summaries, false
 	}
 	doc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ledger)
 	curYear := now.Format("2006")
@@ -1528,8 +1538,8 @@ func (a *App) getMergedReadingStats(now time.Time) (ReadingStatsResponse, []Devi
 		}
 	}
 	b := formatReadingTimeV2(doc, false)
-	if stats, ok := parseReadingStatsV2WithYearExtras(b, ReadLegadoShelf(a.root), now, curYearExtras); ok {
+	if stats, ok := parseReadingStatsV2WithYearExtras(b, resolveShelf(), now, curYearExtras); ok {
 		return stats, summaries, ledger.PendingFlush
 	}
-	return ReadLegadoReadingStats(a.root, now), summaries, ledger.PendingFlush
+	return readLegadoReadingStatsWithShelf(a.root, shelf, now), summaries, ledger.PendingFlush
 }

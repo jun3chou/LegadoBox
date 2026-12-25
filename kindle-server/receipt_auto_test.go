@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1430,17 +1431,45 @@ func TestReceiptInputWatchSigTracksLedger(t *testing.T) {
 func TestChooseReceiptWatchInterval(t *testing.T) {
 	cases := []struct {
 		name          string
+		hasFullWatch  bool
 		hasRunWatch   bool
 		legadoRunning bool
 		want          time.Duration
 	}{
-		{name: "running with run watch keeps 3s", hasRunWatch: true, legadoRunning: true, want: receiptWatchInterval},
-		{name: "running without run watch keeps 3s", hasRunWatch: false, legadoRunning: true, want: receiptWatchInterval},
-		{name: "idle without run watch keeps 3s", hasRunWatch: false, legadoRunning: false, want: receiptWatchInterval},
-		{name: "idle with run watch relaxes to 30s", hasRunWatch: true, legadoRunning: false, want: receiptWatchIdleInterval},
+		{name: "full watch running relaxes to 30s", hasFullWatch: true, hasRunWatch: true, legadoRunning: true, want: receiptWatchIdleInterval},
+		{name: "full watch idle relaxes to 30s", hasFullWatch: true, hasRunWatch: true, legadoRunning: false, want: receiptWatchIdleInterval},
+		{name: "run-only watch running keeps 3s", hasFullWatch: false, hasRunWatch: true, legadoRunning: true, want: receiptWatchInterval},
+		{name: "run-only watch idle relaxes to 30s", hasFullWatch: false, hasRunWatch: true, legadoRunning: false, want: receiptWatchIdleInterval},
+		{name: "no watch running keeps 3s", hasFullWatch: false, hasRunWatch: false, legadoRunning: true, want: receiptWatchInterval},
+		{name: "no watch idle keeps 3s", hasFullWatch: false, hasRunWatch: false, legadoRunning: false, want: receiptWatchInterval},
 	}
 	for _, tc := range cases {
-		if got := chooseReceiptWatchInterval(tc.hasRunWatch, tc.legadoRunning); got != tc.want {
+		if got := chooseReceiptWatchInterval(tc.hasFullWatch, tc.hasRunWatch, tc.legadoRunning); got != tc.want {
+			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestShouldSkipReceiptWatchCheck(t *testing.T) {
+	cases := []struct {
+		name           string
+		bypassWatchSig bool
+		sameSig        bool
+		pending        bool
+		cooldownArmed  bool
+		trigger        string
+		want           bool
+	}{
+		{name: "poll skips while cooldown timer is armed", sameSig: true, pending: true, cooldownArmed: true, trigger: "poll", want: true},
+		{name: "poll retries pending render when no cooldown timer", sameSig: true, pending: true, cooldownArmed: false, trigger: "poll", want: false},
+		{name: "notify still runs during cooldown for exit handling", sameSig: true, pending: true, cooldownArmed: true, trigger: "notify", want: false},
+		{name: "poll runs when disk signature changed", sameSig: false, pending: true, cooldownArmed: true, trigger: "poll", want: false},
+		{name: "bypass always runs for inotify", bypassWatchSig: true, sameSig: true, pending: true, cooldownArmed: true, trigger: "inotify", want: false},
+		{name: "bypass always runs for cooldown expiry", bypassWatchSig: true, sameSig: true, pending: true, cooldownArmed: false, trigger: "cooldown", want: false},
+		{name: "unchanged non-pending skips", sameSig: true, pending: false, cooldownArmed: false, trigger: "poll", want: true},
+	}
+	for _, tc := range cases {
+		if got := shouldSkipReceiptWatchCheck(tc.bypassWatchSig, tc.sameSig, tc.pending, tc.cooldownArmed, tc.trigger); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
 	}
@@ -1598,5 +1627,260 @@ func TestReceiptAutoExitDebounceAndReenterCancel(t *testing.T) {
 	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(48*time.Second), false)
 	if err != nil || !rendered || retryAfter != 0 {
 		t.Fatalf("exit settled at +48s: got rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+}
+
+func TestReceiptAutoCooldownFastPathAndSingleShelfRead(t *testing.T) {
+	oldShelfFn := readLegadoShelfFn
+	var shelfReads atomic.Int64
+	readLegadoShelfFn = func(root string) []ShelfBook {
+		shelfReads.Add(1)
+		return oldShelfFn(root)
+	}
+	defer func() { readLegadoShelfFn = oldShelfFn }()
+
+	root := t.TempDir()
+	baseNow := time.Date(2026, 12, 25, 10, 0, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
+	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: false, Name: receiptWallpaperFileName}); err != nil {
+		t.Fatalf("write wallpaper settings: %v", err)
+	}
+	_, _ = app.updateBoxConfig(func(c *BoxConfig) error {
+		c.ReceiptAuto = &ReceiptAutoConfig{
+			Enabled:     true,
+			ShowNote:    boolPtr(true),
+			CooldownSec: 600,
+		}
+		return nil
+	})
+
+	// Initial render reads shelf exactly once (reused for stats).
+	rendered, retryAfter, err := app.maybeRenderReceiptAuto(baseNow, false)
+	if err != nil || !rendered || retryAfter != 0 {
+		t.Fatalf("initial render: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := shelfReads.Load(); got != 1 {
+		t.Fatalf("expected 1 shelf read on initial render, got %d", got)
+	}
+
+	// Unchanged data inside cooldown -> memory cache hit, still 1 shelf read.
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(15*time.Second), false)
+	if err != nil || rendered || retryAfter != 0 {
+		t.Fatalf("unchanged check at +15s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := shelfReads.Load(); got != 1 {
+		t.Fatalf("expected 1 shelf read on unchanged check, got %d", got)
+	}
+
+	// Same-book reading-time updates inside cooldown -> fast path skips full shelf scan.
+	todayStr := baseNow.Format("20060102")
+	writeTestReadingTimeV2(t, root, todayStr, 1860, map[string]int64{"bookA": 3660}, nil)
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(30*time.Second), false)
+	if err != nil || rendered || retryAfter != 570*time.Second {
+		t.Fatalf("cooldown at +30s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	writeTestReadingTimeV2(t, root, todayStr, 1980, map[string]int64{"bookA": 3780}, nil)
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(60*time.Second), false)
+	if err != nil || rendered || retryAfter != 540*time.Second {
+		t.Fatalf("cooldown at +60s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	app.receiptAutoMu.Lock()
+	pending := app.receiptPendingRender
+	app.receiptAutoMu.Unlock()
+	if !pending {
+		t.Fatalf("expected receiptPendingRender=true during cooldown fast path")
+	}
+	if got := shelfReads.Load(); got != 1 {
+		t.Fatalf("expected 0 extra shelf reads during same-book cooldown, got total=%d", got)
+	}
+
+	// After cooldown expires -> performs single shelf read and renders.
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(601*time.Second), false)
+	if err != nil || !rendered || retryAfter != 0 {
+		t.Fatalf("post-cooldown render at +601s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := shelfReads.Load(); got != 2 {
+		t.Fatalf("expected 2 total shelf reads after post-cooldown render, got %d", got)
+	}
+}
+
+func TestReceiptAutoCooldownFastPathPreservesBookSwitchConfigAndExit(t *testing.T) {
+	oldBookDeb := receiptBookDebounce
+	oldExitDeb := receiptExitDebounce
+	oldLegadoRunning := isLegadoRunningFn
+	oldShelfFn := readLegadoShelfFn
+	receiptBookDebounce = 20 * time.Second
+	receiptExitDebounce = 8 * time.Second
+	var shelfReads atomic.Int64
+	readLegadoShelfFn = func(root string) []ShelfBook {
+		shelfReads.Add(1)
+		return oldShelfFn(root)
+	}
+	defer func() {
+		receiptBookDebounce = oldBookDeb
+		receiptExitDebounce = oldExitDeb
+		isLegadoRunningFn = oldLegadoRunning
+		readLegadoShelfFn = oldShelfFn
+	}()
+
+	root := t.TempDir()
+	baseNow := time.Date(2026, 12, 25, 11, 0, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, baseNow, 5000, 1000, 1800, 3600)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
+	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: false, Name: receiptWallpaperFileName}); err != nil {
+		t.Fatalf("write wallpaper settings: %v", err)
+	}
+	_, _ = app.updateBoxConfig(func(c *BoxConfig) error {
+		c.ReceiptAuto = &ReceiptAutoConfig{
+			Enabled:     true,
+			Style:       receiptStyleCurrentBook,
+			ShowNote:    boolPtr(true),
+			CooldownSec: 600,
+		}
+		return nil
+	})
+	running := true
+	isLegadoRunningFn = func() bool { return running }
+
+	// Initial render -> bookA (1 shelf read)
+	if rendered, _, err := app.maybeRenderReceiptAuto(baseNow, false); err != nil || !rendered {
+		t.Fatalf("initial render: rendered=%v err=%v", rendered, err)
+	}
+
+	// Switch book via newer progress/bookB.json while kindle-shelf.json still lists bookA newer.
+	progB := filepath.Join(root, "kindle-legado", "data", "progress", "bookB.json")
+	if err := os.WriteFile(progB, []byte(`{"context":"B progress","chapter":"ch1/2"}`), 0o644); err != nil {
+		t.Fatalf("write bookB progress: %v", err)
+	}
+	future := time.Now().Add(10 * time.Second)
+	_ = os.Chtimes(progB, future, future)
+
+	if id, ok := detectCurrentReceiptBookID(root); !ok || id != "bookB" {
+		t.Fatalf("expected detectCurrentReceiptBookID=bookB, got (%q, %v)", id, ok)
+	}
+	rendered, retryAfter, err := app.maybeRenderReceiptAuto(baseNow.Add(10*time.Second), false)
+	if err != nil || rendered || retryAfter != 20*time.Second {
+		t.Fatalf("bookB switch inside cooldown: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(30*time.Second), false)
+	if err != nil || !rendered || retryAfter != 0 {
+		t.Fatalf("bookB switch settled at +30s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := app.getBoxConfig().ReceiptAuto.LastRenderedBook; got != "bookB" {
+		t.Fatalf("expected bookB rendered, got %q", got)
+	}
+
+	// Config change inside cooldown bypasses fast path and renders new style immediately.
+	_, _ = app.updateBoxConfig(func(c *BoxConfig) error {
+		c.ReceiptAuto.Style = receiptStyleReadingPulse
+		return nil
+	})
+	if receiptConfigMatchesSignature(app.getBoxConfig().ReceiptAuto) {
+		t.Fatalf("expected config mismatch after style change")
+	}
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(40*time.Second), false)
+	if err != nil || rendered || retryAfter != 590*time.Second {
+		// Same bookB inside cooldown -> still observes 600s cooldown once full state check runs.
+		t.Fatalf("style change inside same-book cooldown at +40s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	// Legado exit inside cooldown defers 8s without extra shelf reads, then renders after 8s.
+	todayStr := baseNow.Format("20060102")
+	writeTestReadingTimeV2(t, root, todayStr, 1980, map[string]int64{"bookB": 3780}, nil)
+	running = false
+	readsBeforeExit := shelfReads.Load()
+	app.notifyReceiptLegadoExitAt(baseNow.Add(50 * time.Second))
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(53*time.Second), false)
+	if err != nil || rendered || retryAfter != 5*time.Second {
+		t.Fatalf("exit debounce at +53s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := shelfReads.Load(); got != readsBeforeExit {
+		t.Fatalf("expected 0 shelf reads during exit debounce wait, got %d -> %d", readsBeforeExit, got)
+	}
+	rendered, retryAfter, err = app.maybeRenderReceiptAuto(baseNow.Add(58*time.Second), false)
+	if err != nil || !rendered || retryAfter != 0 {
+		t.Fatalf("exit render at +58s: rendered=%v retry=%v err=%v", rendered, retryAfter, err)
+	}
+	if got := app.getBoxConfig().ReceiptAuto.Style; got != receiptStyleReadingPulse {
+		t.Fatalf("expected style reading_pulse, got %q", got)
+	}
+}
+
+func TestReceiptAutoWatchLoopSkipsPollDuringCooldown(t *testing.T) {
+	oldInterval := receiptWatchInterval
+	oldIdle := receiptWatchIdleInterval
+	oldCoalesce := receiptFSNotifyCoalesce
+	oldShelfFn := readLegadoShelfFn
+	receiptWatchInterval = 25 * time.Millisecond
+	receiptWatchIdleInterval = 25 * time.Millisecond
+	receiptFSNotifyCoalesce = 10 * time.Millisecond
+	var shelfReads atomic.Int64
+	readLegadoShelfFn = func(root string) []ShelfBook {
+		shelfReads.Add(1)
+		return oldShelfFn(root)
+	}
+	defer func() {
+		receiptWatchInterval = oldInterval
+		receiptWatchIdleInterval = oldIdle
+		receiptFSNotifyCoalesce = oldCoalesce
+		readLegadoShelfFn = oldShelfFn
+	}()
+
+	root := t.TempDir()
+	now := time.Now()
+	setupTestReceiptFixture(t, root, now, 5000, 1000, 1800, 3600)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	if _, _, err := validateAndSaveReceiptTemplate(root, makeTestReceiptTemplatePNG(t, 1072, 1448)); err != nil {
+		t.Fatalf("save template: %v", err)
+	}
+	if err := writeWallpaperSettings(root, WallpaperSettings{Mode: 2, Rotate: false, Name: receiptWallpaperFileName}); err != nil {
+		t.Fatalf("write wallpaper settings: %v", err)
+	}
+	_, _ = app.updateBoxConfig(func(c *BoxConfig) error {
+		c.ReceiptAuto = &ReceiptAutoConfig{
+			Enabled:     true,
+			ShowNote:    boolPtr(true),
+			CooldownSec: 600,
+		}
+		return nil
+	})
+
+	// Perform initial render, then advance reading time inside the 600s cooldown.
+	if rendered, _, err := app.maybeRenderReceiptAuto(now, false); err != nil || !rendered {
+		t.Fatalf("initial render: rendered=%v err=%v", rendered, err)
+	}
+	writeTestReadingTimeV2(t, root, now.Format("20060102"), 1980, map[string]int64{"bookA": 3780}, nil)
+	readsAfterInitial := shelfReads.Load()
+
+	done := make(chan struct{})
+	go func() {
+		app.watchReceiptAuto()
+		close(done)
+	}()
+
+	// Trigger first check (arms ~600s cooldownTimer via fast path), then let multiple 25ms poll ticks fire.
+	app.notifyReceiptWatch()
+	time.Sleep(160 * time.Millisecond)
+
+	app.triggerShutdown()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("watchReceiptAuto did not shut down cleanly")
+	}
+
+	if got := shelfReads.Load(); got != readsAfterInitial {
+		t.Fatalf("expected 0 extra shelf reads across poll ticks while cooldown armed, before=%d after=%d", readsAfterInitial, got)
 	}
 }

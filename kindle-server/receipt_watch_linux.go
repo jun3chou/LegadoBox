@@ -75,6 +75,15 @@ func (w *receiptFSWatcher) hasRunWatch() bool {
 	return len(w.runWDs) > 0
 }
 
+func (w *receiptFSWatcher) hasFullWatch() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.runWDs) > 0 && len(w.sourceStateWDs) > 0 && len(w.progressWDs) > 0
+}
+
 func (w *receiptFSWatcher) watchedSummary() string {
 	if w == nil {
 		return "inotify=false dirs=[]"

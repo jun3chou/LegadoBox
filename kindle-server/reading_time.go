@@ -315,14 +315,24 @@ func emptyReadingStatsResponse(format string, now time.Time) ReadingStatsRespons
 
 // ReadLegadoReadingStats builds full daily, yearly, streak, and top-book reading stats.
 func ReadLegadoReadingStats(root string, now time.Time) ReadingStatsResponse {
+	return readLegadoReadingStatsWithShelf(root, nil, now)
+}
+
+func readLegadoReadingStatsWithShelf(root string, shelf []ShelfBook, now time.Time) ReadingStatsResponse {
+	resolveShelf := func() []ShelfBook {
+		if shelf == nil {
+			shelf = ReadLegadoShelf(root)
+		}
+		return shelf
+	}
 	if combined, hasData, hasPeers := readCombinedDiskReadingV2(root, now); hasPeers && hasData {
-		if stats, ok := parseReadingStatsV2(formatReadingTimeV2(combined, false), ReadLegadoShelf(root), now); ok {
+		if stats, ok := parseReadingStatsV2(formatReadingTimeV2(combined, false), resolveShelf(), now); ok {
 			return stats
 		}
 	}
 	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
 	if b, err := os.ReadFile(filepath.Join(stateDir, "reading-time-v2")); err == nil {
-		if stats, ok := parseReadingStatsV2(b, ReadLegadoShelf(root), now); ok {
+		if stats, ok := parseReadingStatsV2(b, resolveShelf(), now); ok {
 			return stats
 		}
 	}
