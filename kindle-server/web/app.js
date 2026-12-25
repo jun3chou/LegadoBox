@@ -4839,6 +4839,7 @@ function updateShelfBatchBar() {
   byId('batchUnfinishBooksMenuBtn').hidden = !(unfinished && selected.some(b => b.finished));
   byId('batchSwitchBooksBtn').hidden = !selected.some(b => !b.isLocal);
   byId('batchExportBooksBtn').hidden = !selected.some(b => b.hasLocalFile);
+  byId('batchDeleteLocalBtn').hidden = !selected.some(b => b.hasLocalFile);
   byId('shelfBatchMoreMenuTitle').textContent = `已选 ${count} 本`;
 }
 
@@ -4916,10 +4917,43 @@ function batchSyncShelfInfo() {
   });
 }
 
+function batchDeleteLocalBooks() {
+  const ids = S.shelfSelectedIds.slice();
+  if (!ids.length || isLegadoLocked()) return;
+  const selSet = new Set(ids);
+  const localIds = S.shelf.filter(b => selSet.has(b.id) && b.hasLocalFile).map(b => b.id);
+  if (!localIds.length) return;
+  const skipped = ids.length - localIds.length;
+  const desc = skipped > 0
+    ? `仅删除其中 ${localIds.length} 本本地书的本机副本并移出本机书架（跳过 ${skipped} 本无本地副本的书），不影响其他已同步设备，保留阅读进度和笔记。`
+    : `仅删除所选 ${localIds.length} 本书的本机副本并移出本机书架，不影响其他已同步设备，保留阅读进度和笔记。`;
+  openConfirm('仅删本机副本', desc, `删除副本 (${localIds.length})`, true, async () => {
+    try {
+      const r = await fetch('/api/shelf/batch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete-local', ids: localIds })
+      });
+      if (r.status === 401) { showAuthGate(); return; }
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.error || '删除本地副本失败');
+      const removedSet = new Set(localIds);
+      S.shelf = S.shelf.filter(b => !removedSet.has(b.id));
+      S.shelfSelectedIds = S.shelfSelectedIds.filter(id => !removedSet.has(id));
+      if (!S.shelfSelectedIds.length) S.shelfMultiMode = false;
+      loadBooks();
+      refreshStatus();
+      toast(`已删除 ${d.deleted || localIds.length} 本本地副本（不影响其他设备，进度与笔记已保留）`, 'ok');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+}
+
 function batchDeleteShelfBooks() {
   const ids = S.shelfSelectedIds.slice();
   if (!ids.length || isLegadoLocked()) return;
-  openConfirm('从书架移除书籍', `确定将所选 ${ids.length} 本书籍移出书架吗？默认与开源阅读一致，保留本地原书、阅读进度与笔记。`, `移出 (${ids.length})`, true, async (purge) => {
+  openConfirm('从书架移除书籍', `确定将所选 ${ids.length} 本书籍移出书架吗？同步后将从所有已同步设备的书架一并移出，保留本地原书、阅读进度与笔记。`, `移出 (${ids.length})`, true, async (purge) => {
     try {
       const r = await fetch('/api/shelf/batch', {
         method: 'POST',
@@ -4939,7 +4973,7 @@ function batchDeleteShelfBooks() {
     } catch (e) {
       toast(e.message, 'err');
     }
-  }, { label: '同时彻底删除本地原书、阅读进度与笔记', checked: false });
+  }, { label: '同时彻底删除本机原书、阅读进度与笔记', checked: false });
 }
 
 // The same typeset cover is used for missing images and off-page previews.
@@ -6056,7 +6090,7 @@ function confirmDeleteShelfBook() {
   const b = S.shelf.find(x => x.id === S.shelfSelectedId);
   if (!b) return;
   const bookId = b.id;
-  openConfirm('从书架移除', `确定将「${b.name || '此书'}」移出书架吗？默认与开源阅读一致，保留本地原书、阅读进度与笔记。`, '移出', true, async (purge) => {
+  openConfirm('从书架移除', `确定将「${b.name || '此书'}」移出书架吗？同步后将从所有已同步设备的书架一并移出，保留本地原书、阅读进度与笔记。`, '移出', true, async (purge) => {
     try {
       const r = await fetch('/api/shelf?id=' + encodeURIComponent(bookId) + (purge ? '&purge=1' : ''), { method: 'DELETE' });
       const d = await r.json();
@@ -6069,7 +6103,7 @@ function confirmDeleteShelfBook() {
     } catch (e) {
       toast(e.message, 'err');
     }
-  }, { label: '同时彻底删除本地原书、阅读进度与笔记', checked: false });
+  }, { label: '同时彻底删除本机原书、阅读进度与笔记', checked: false });
 }
 
 // Each section can paint, fail and retry independently. A forced read supersedes

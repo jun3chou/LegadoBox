@@ -1171,6 +1171,40 @@ func (a *App) handleShelfBatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "queued": n})
+	case "delete-local":
+		if !a.opMu.TryLock() {
+			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")
+			return
+		}
+		defer a.opMu.Unlock()
+
+		deleted, err := removeShelfBooksWithOptions(r.Context(), a.root, cleanIDs, false, true)
+		if deleted > 0 {
+			a.invalidateStatusCache()
+		}
+		if err != nil {
+			var wErr *workerOpError
+			if errors.As(err, &wErr) {
+				writeWorkerOpError(w, err)
+				return
+			}
+			status := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, ErrShelfConflict):
+				status = http.StatusConflict
+			case errors.Is(err, ErrShelfBadInput):
+				status = http.StatusBadRequest
+			case errors.Is(err, ErrShelfNotFound):
+				status = http.StatusNotFound
+			}
+			writeJSONError(w, status, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"deleted":      deleted,
+			"deletedLocal": true,
+		})
 	case "delete":
 		if !a.opMu.TryLock() {
 			writeJSONError(w, http.StatusConflict, "后台正忙（正在更新或导入），请稍后再试")

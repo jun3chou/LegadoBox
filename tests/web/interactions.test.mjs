@@ -1240,6 +1240,71 @@ test('书架菜单按书籍类型显示，批量导出原地展开并保留两�
   assert.deepEqual(actions[1],{action:'exportBooks',ids:['other','local']});
 });
 
+test('批量仅删本机副本按本地文件显隐并跳过非本地书，移出书架提示跨设备影响', async t => {
+  const { page, tab } = await openBox(t);
+  await tab(1);
+  await page.waitForFunction(() => !S.shelfLoading && S.shelf.length === 2 && !finishTabMotion);
+  const tap = selector => page.locator(selector).tap();
+  const requests = [];
+  let shelfItems = [
+    { id: 'local', name: '本地原书', isLocal: true, hasLocalFile: true, lastOpened: 2 },
+    { id: 'cloud', name: '无本地副本', isLocal: true, hasLocalFile: false, lastOpened: 1 }
+  ];
+  await page.route('**/api/shelf', route => route.fulfill({ json: { ok: true, supports040: true, groups: [], items: shelfItems } }));
+  await page.route('**/api/shelf/batch', route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    if (body.action === 'delete-local') shelfItems = shelfItems.filter(b => !body.ids.includes(b.id));
+    return route.fulfill({ json: { ok: true, deleted: body.ids.length, deletedLocal: body.action === 'delete-local' } });
+  });
+  await page.evaluate(() => {
+    S.shelfSupports040 = true;
+    S.shelf = [
+      { id: 'local', name: '本地原书', isLocal: true, hasLocalFile: true, lastOpened: 2 },
+      { id: 'cloud', name: '无本地副本', isLocal: true, hasLocalFile: false, lastOpened: 1 }
+    ];
+    sync040RunningUI(false);
+    renderShelf();
+  });
+  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfMoreMultiItem');
+  // Only non-local book selected -> hide batchDeleteLocalBtn
+  await tap('[data-book-id="cloud"]');
+  await tap('#batchMoreBtn');
+  assert.ok(await page.locator('#batchDeleteLocalBtn').isHidden());
+  await tap('#batchDeleteBooksBtn');
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.match(await page.locator('#confirmDesc').innerText(), /同步后将从所有已同步设备的书架一并移出/);
+  await page.keyboard.press('Escape');
+  await page.locator('#confirmModal').waitFor({ state: 'hidden' });
+  await page.locator('#shelfBatchMoreMenu').waitFor({ state: 'hidden' });
+
+  // Add local book -> show batchDeleteLocalBtn, disable when running
+  await tap('[data-book-id="local"]');
+  await page.evaluate(() => { S.status = { ...(S.status || {}), legadoRunning: true }; syncRunningLockUI(true); });
+  await tap('#batchMoreBtn');
+  assert.ok(await page.locator('#batchDeleteLocalBtn').isVisible());
+  assert.ok(await page.locator('#batchDeleteLocalBtn').isDisabled());
+  await page.evaluate(() => { S.status = { ...(S.status || {}), legadoRunning: false }; syncRunningLockUI(false); });
+  assert.ok(await page.locator('#batchDeleteLocalBtn').isEnabled());
+  await tap('#batchDeleteLocalBtn');
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.match(await page.locator('#confirmDesc').innerText(), /跳过 1 本无本地副本的书/);
+  assert.match(await page.locator('#confirmDesc').innerText(), /不影响其他已同步设备/);
+  await tap('#confirmOkBtn');
+  await page.waitForFunction(() => S.shelf.length === 1 && S.shelf[0].id === 'cloud');
+  assert.deepEqual(requests, [{ action: 'delete-local', ids: ['local'] }]);
+
+  // Single-book detail remove prompt must warn about cross-device removal
+  await page.evaluate(() => { toggleShelfMultiMode(false); });
+  await tap('[data-book-id="cloud"]');
+  await page.locator('#shelfDetail.is-open').waitFor();
+  await tap('#shelfMoreBtn');
+  await page.locator('#shelfBookMoreMenu button:has-text("从书架移除")').tap();
+  await page.locator('#confirmModal.is-open').waitFor();
+  assert.match(await page.locator('#confirmDesc').innerText(), /同步后将从所有已同步设备的书架一并移出/);
+});
+
 test('透明封面在书架、书夹缩略图、组内和移出后保留原色与彩色底图', async t => {
   const {page, tab, ready} = await openBox(t, {companion:false});
   const book = {id:'art', name:'画册', groupIds:[], hasCover:true, coverFile:'art.png'};

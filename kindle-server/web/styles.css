@@ -3258,7 +3258,7 @@
       transition: grid-template-rows .22s var(--ease), opacity .14s ease, visibility .22s;
     }
   }
-  #shelfBatchMoreMenu #batchDeleteBooksBtn, .grp-actions .grp-delete { color: var(--err); }
+  #shelfBatchMoreMenu #batchDeleteLocalBtn, #shelfBatchMoreMenu #batchDeleteBooksBtn, .grp-actions .grp-delete { color: var(--err); }
   #shelfBatchMoreMenu #batchDeleteBooksBtn { background: var(--err-soft); margin-top: 8px; }
   .grp-add { background: var(--surface); }
   #shelfGroupsModal header { min-height: 36px; gap: 6px; }

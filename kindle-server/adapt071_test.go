@@ -457,3 +457,123 @@ func TestWebDav071SettingsPreserveLegacyMapping(t *testing.T) {
 		t.Fatal("invalid file replaced")
 	}
 }
+
+func TestShelfBatchDeleteLocalEndpoint(t *testing.T) {
+	origRunning, origWorker := isLegadoRunningFn, runWorkerOpFn
+	defer func() { isLegadoRunningFn, runWorkerOpFn = origRunning, origWorker }()
+	isLegadoRunningFn = func() bool { return false }
+
+	t.Run("worker-single", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+		if err := os.MkdirAll(stateDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		shelf := `[{"id":"b1","name":"本地书","source":"local-book","bookUrl":"local://h1"}]`
+		if err := os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(shelf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var seen []map[string]any
+		runWorkerOpFn = func(_ context.Context, _ string, raw any, _ time.Duration) ([]byte, []byte, error) {
+			p := decodeTestWorkerPayload(raw)
+			seen = append(seen, p)
+			switch p["op"] {
+			case "shelf_view":
+				return []byte(`{"ok":true,"result":{"groups":[],"books":[{"id":"b1","binding":"bind1"}]}}`), nil, nil
+			case "remove_book":
+				return []byte(`{"ok":true,"result":{"deletedLocal":true}}`), nil, nil
+			default:
+				t.Errorf("unexpected worker op: %+v", p)
+				return []byte(`{"ok":false,"error":"unexpected"}`), nil, nil
+			}
+		}
+		app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+		ts := httptest.NewServer(app.routes())
+		defer ts.Close()
+		resp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"delete-local","ids":["b1"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			OK           bool `json:"ok"`
+			Deleted      int  `json:"deleted"`
+			DeletedLocal bool `json:"deletedLocal"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK || !out.OK || out.Deleted != 1 || !out.DeletedLocal {
+			t.Fatalf("status=%d out=%+v", resp.StatusCode, out)
+		}
+		found := false
+		for _, op := range seen {
+			if op["op"] == "remove_book" && op["id"] == "b1" && op["delete_local"] == true {
+				found = true
+			}
+			if op["op"] == "shelf_edit" {
+				t.Fatalf("unexpected shelf_edit op: %+v", seen)
+			}
+		}
+		if !found {
+			t.Fatalf("expected remove_book(delete_local=true), got %+v", seen)
+		}
+	})
+
+	t.Run("fallback-batch", func(t *testing.T) {
+		root := t.TempDir()
+		stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+		progDir := filepath.Join(root, "kindle-legado", "data", "progress")
+		book1Dir := filepath.Join(root, "kindle-legado", "data", "books", "h1")
+		book2Dir := filepath.Join(root, "kindle-legado", "data", "books", "h2")
+		for _, d := range []string{stateDir, progDir, book1Dir, book2Dir} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		shelf := `[
+			{"id":"b1","name":"本地1","source":"local-book","bookUrl":"local://h1"},
+			{"id":"b2","name":"本地2","source":"local-book","bookUrl":"local://h2"}
+		]`
+		for p, data := range map[string]string{
+			filepath.Join(stateDir, "kindle-shelf.json"):          shelf,
+			filepath.Join(book1Dir, "original.epub"):              "one",
+			filepath.Join(book2Dir, "original.epub"):              "two",
+			filepath.Join(progDir, "b1.json"):                     `{"chapter":"1"}`,
+			filepath.Join(progDir, "b1.json.annotations.json"):    `{"version":1}`,
+		} {
+			if err := os.WriteFile(p, []byte(data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runWorkerOpFn = origWorker
+		app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+		ts := httptest.NewServer(app.routes())
+		defer ts.Close()
+		resp, err := http.Post(ts.URL+"/api/shelf/batch", "application/json", strings.NewReader(`{"action":"delete-local","ids":["b1","b2"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			OK           bool `json:"ok"`
+			Deleted      int  `json:"deleted"`
+			DeletedLocal bool `json:"deletedLocal"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK || !out.OK || out.Deleted != 2 || !out.DeletedLocal {
+			t.Fatalf("status=%d out=%+v", resp.StatusCode, out)
+		}
+		if fileExists(filepath.Join(book1Dir, "original.epub")) || fileExists(filepath.Join(book2Dir, "original.epub")) {
+			t.Fatal("expected local book files deleted")
+		}
+		if !fileExists(filepath.Join(progDir, "b1.json")) || !fileExists(filepath.Join(progDir, "b1.json.annotations.json")) {
+			t.Fatal("expected progress and annotations preserved")
+		}
+		if fileExists(filepath.Join(stateDir, "kindle-shelf_edits_v1.json")) {
+			t.Fatal("unexpected cross-device shelf_edits_v1 written")
+		}
+	})
+}
