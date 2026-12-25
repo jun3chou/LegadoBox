@@ -220,7 +220,7 @@ const esc = (v) =>
   )
 const send = (op, args = {}) => ShelfHost.send(JSON.stringify({ op, ...args }))
 const options = { jobs: [], paused: false, sources: {} }
-let nativeHold = false, deleteMode = false, sourceChoice = 'auto', transfer = ''
+let nativeHold = false, reviewMode = '', sourceChoice = 'auto', transfer = ''
 let phoneProfile = '', davDevice = '', cloudItems = [], cloudQuery = '', cloudPick = false
 let cloudSelected = new Set(), cloudAction = [], cloudBusy = '', cloudError = ''
 let appFolder = false, exportProgress = 0
@@ -271,7 +271,10 @@ const kindle = r => device(r)?.live && !r.localOnly
 const route = r => r.cloud ? 'cloud' : kindle(r) ? 'kindle' : ''
 const via = r => route(r) === 'cloud' ? 'WebDAV' : label(r)
 const pendingRows = () => rows.filter(r => r.dirty)
-const eligiblePick = r => deleteMode ? r.ready && !protectedCopy(r) : !r.ready && !queued(r)
+const canClean = r => r.ready && !protectedCopy(r)
+const canCache = r => !r.ready && !queued(r)
+const eligiblePick = r => canClean(r) || canCache(r)
+const lockReason = r => r.dirty ? '阅读记录待同步，暂不可删缓存' : r.localOnly ? '仅本机有原书，暂不可删缓存' : '已加入缓存队列'
 const jobs = () => options.jobs.map((k) => map.get(k)).filter(Boolean)
 const protectedCopy = (r) => r.dirty || r.localOnly
 const edition = (r) => (r.edition ? r.edition + '|' + r.size : r.key)
@@ -567,43 +570,40 @@ function bookList() {
   return { list: sortedShelf().filter(r => !hero || edition(r) !== featured), hero }
 }
 function shelf() {
-  let h = '<main class="library">'
-  if (choosing) {
-    h +=
-      '<div class="line pick-header">' +
-      btn('endPick', '', '取消', 'cancel') +
-      '<h3 class="selection-title">选择书籍</h3>' +
-      btn('pickAll', '', '全选', 'cancel') +
-      '</div>'
-  } else {
-    h +=
-      '<div class="line topbar-wrap">' +
-      '<div class="bar-normal">' +
-      '<h1>阅读</h1>' +
-      btn('manage', '', '', 'naked-btn dlmini', 'WebDAV') +
-      '</div>' +
-      '<div class="bar-search">' +
-      '<div class="search-pill">' +
-      icon('search') +
-      '<input type="search" enterkeyhint="search" aria-label="搜索书名或作者" placeholder="书名或作者">' +
-      '<button type="button" class="search-clear" data-act="clearFind" aria-label="清空搜索">' +
-      icon('close') +
-      '</button></div>' +
-      '<button type="button" class="text-btn" data-act="cancel">取消</button>' +
-      '</div>' +
-      '</div>' +
-      '<div class="hero-collapse"><div class="hero-inner"></div></div>'
-  }
   return (
-    h +
+    '<main class="library">' +
+    '<div class="line topbar-wrap">' +
+    '<div class="bar-normal">' +
+    '<h1>阅读</h1>' +
+    btn('manage', '', '', 'naked-btn dlmini', 'WebDAV') +
+    '</div>' +
+    '<div class="bar-search">' +
+    '<div class="search-pill">' +
+    icon('search') +
+    '<input type="search" enterkeyhint="search" aria-label="搜索书名或作者" placeholder="书名或作者">' +
+    '<button type="button" class="search-clear" data-act="clearFind" aria-label="清空搜索">' +
+    icon('close') +
+    '</button></div>' +
+    '<button type="button" class="text-btn" data-act="cancel">取消</button>' +
+    '</div>' +
+    '<div class="bar-pick pick-header">' +
+    btn('endPick', '', '取消', 'cancel') +
+    '<h3 class="selection-title">选择书籍</h3>' +
+    btn('pickAll', '', '全选', 'cancel') +
+    '</div>' +
+    '</div>' +
+    '<div class="hero-collapse"><div class="hero-inner"></div></div>' +
+    '<div class="shelf-body">' +
     '<div class="row shelfhead"><h2 class="shelfHeading">' +
     (search ? '搜索结果' : '我的书架') +
     '</h2><small class="num"></small><span class="sp"></span>' +
     btn('find', 'search', '', 'naked-btn shelfSearch', '搜索书架') +
     btn('devices', 'funnel', '', 'deviceFilter', '按设备筛选') +
+    btn('enterPick', '', '多选', 'text-btn shelfPickBtn', '多选书籍') +
     '</div>' +
-    '<button class="taskLink" data-act="tasks" hidden></button><div class="grid"></div></main>' +
-    (choosing ? '<div class="pickFoot"></div>' : '')
+    '<button class="taskLink" data-act="tasks" hidden></button><div class="grid"></div>' +
+    '</div></main>' +
+    '<div class="pickFoot" aria-hidden="true" inert></div>'
   )
 }
 function bookCard(r, deferImage = false) {
@@ -886,19 +886,42 @@ function updateSelection(refresh = false) {
   }
   if (choosing) {
     const items = pickList()
+    const cleanItems = items.filter(canClean)
+    const cacheItems = items.filter(canCache)
     const choices = shelfList.filter(eligiblePick)
-    const one = items.length === 1 ? items[0] : null
-    app.querySelector('.pickFoot').innerHTML =
-      '<span>已选 ' + items.length + ' 本<small>' + total(items) + ' MB</small></span>' +
-      (one && deleteMode ? btn('source:' + one.i, '', '详情', 'text-btn') : '') +
-      '<button class="solid' + (deleteMode ? ' destructive' : '') + '" data-act="review" ' +
-      (!items.length ? 'disabled' : '') + '>' + (deleteMode ? '批量删除' : '批量缓存') + '</button>'
+    const oneClean = items.length === 1 && cleanItems.length === 1 ? cleanItems[0] : null
+    const foot = app.querySelector('.pickFoot')
+    if (foot) {
+      let meta = '可混选已缓存与未缓存'
+      let acts =
+        '<button class="solid destructive compact" data-act="review:clean" disabled>删缓存</button>' +
+        '<button class="solid compact" data-act="review:cache" disabled>批量缓存</button>'
+      if (cleanItems.length && cacheItems.length) {
+        meta = '已缓存 ' + cleanItems.length + ' · 未缓存 ' + cacheItems.length
+        acts =
+          '<button class="solid destructive compact" data-act="review:clean">删缓存(' + cleanItems.length + ')</button>' +
+          '<button class="solid compact" data-act="review:cache">缓存(' + cacheItems.length + ')</button>'
+      } else if (cleanItems.length) {
+        meta = total(cleanItems) + ' MB'
+        acts =
+          (oneClean ? btn('source:' + oneClean.i, '', '详情', 'text-btn') : '') +
+          '<button class="solid destructive" data-act="review:clean">删除缓存</button>'
+      } else if (cacheItems.length) {
+        meta = total(cacheItems) + ' MB'
+        acts = '<button class="solid" data-act="review:cache">批量缓存</button>'
+      }
+      foot.innerHTML =
+        '<span class="pickStat">已选 ' + items.length + ' 本<small>' + meta + '</small></span>' +
+        '<div class="pickActs">' + acts + '</div>'
+    }
     const all = app.querySelector('[data-act="pickAll"]')
-    all.textContent = choices.length && choices.every(r => selected.has(r.key))
-      ? '取消全选' : deleteMode ? '全选已缓存' : '全选未缓存'
-    all.setAttribute('aria-label', all.textContent)
-    all.disabled = !choices.length
-    app.querySelector('.selection-title').textContent = deleteMode ? '已缓存' : '未缓存'
+    if (all) {
+      all.textContent = choices.length && choices.every(r => selected.has(r.key)) ? '取消全选' : '全选'
+      all.setAttribute('aria-label', all.textContent)
+      all.disabled = !choices.length
+    }
+    const title = app.querySelector('.selection-title')
+    if (title) title.textContent = '选择书籍'
   }
 }
 function progressBar() {
@@ -999,14 +1022,120 @@ function setHtml(el, html) {
     el.innerHTML = html
   }
 }
+function clearSearchState() {
+  cancelAnimationFrame(searchFrame)
+  search = false
+  searchIndex = null
+  query = ''
+  const input = app.querySelector('.bar-search input')
+  if (input) {
+    input.value = ''
+    input.blur()
+  }
+}
+function stopShelfAnimations(main) {
+  for (const el of main.querySelectorAll('.shelf-body, .hero-collapse')) {
+    el.getAnimations?.().forEach(a => a.cancel())
+  }
+  main.querySelectorAll('.hero-ghost').forEach(el => el.remove())
+}
+function transitionShelf(applyState, opts = {}) {
+  const main = app.querySelector('main.library')
+  const body = main?.querySelector('.shelf-body')
+  const heroWrap = main?.querySelector('.hero-collapse')
+  if (!main || !body || navReducedMotion.matches || !body.animate) {
+    applyState()
+    return
+  }
+  stopShelfAnimations(main)
+  const mainRect = main.getBoundingClientRect()
+  const beforeBodyTop = body.getBoundingClientRect().top
+  const heroRect = heroWrap?.getBoundingClientRect()
+  const hadHero = Boolean(
+    heroWrap &&
+      getComputedStyle(heroWrap).display !== 'none' &&
+      heroRect &&
+      heroRect.height > 0 &&
+      heroRect.bottom > mainRect.top + 8,
+  )
+  let heroGhost = null
+  if (hadHero && heroWrap.firstElementChild?.childElementCount) {
+    heroGhost = heroWrap.cloneNode(true)
+    heroGhost.classList.add('hero-ghost')
+    heroGhost.setAttribute('aria-hidden', 'true')
+    heroGhost.style.top = heroRect.top - mainRect.top + main.scrollTop + 'px'
+    heroGhost.style.height = heroRect.height + 'px'
+  }
+  applyState()
+  const afterHeroRect = heroWrap?.getBoundingClientRect()
+  const hasHeroNow = Boolean(
+    heroWrap &&
+      getComputedStyle(heroWrap).display !== 'none' &&
+      afterHeroRect &&
+      afterHeroRect.height > 0 &&
+      afterHeroRect.bottom > mainRect.top + 8,
+  )
+  if (hadHero && !hasHeroNow && heroGhost) {
+    main.appendChild(heroGhost)
+    const ghostAnim = heroGhost.animate(
+      [
+        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+        { opacity: 0, transform: 'translate3d(0, -14px, 0) scale(0.985)' },
+      ],
+      { duration: 190, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+    ghostAnim.finished.catch(() => {}).finally(() => heroGhost.remove())
+  } else if (!hadHero && hasHeroNow && heroWrap) {
+    heroWrap.animate(
+      [
+        { opacity: 0, transform: 'translate3d(0, -12px, 0) scale(0.985)' },
+        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
+      ],
+      { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+  }
+  const dy = Math.round(beforeBodyTop - body.getBoundingClientRect().top)
+  const limit = hadHero || hasHeroNow ? 420 : 120
+  if (Math.abs(dy) >= 4 && Math.abs(dy) <= limit) {
+    body.animate(
+      [{ transform: 'translate3d(0,' + dy + 'px,0)' }, { transform: 'translate3d(0,0,0)' }],
+      { duration: 220, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+  }
+  if (opts.popChecks) {
+    for (const circle of main.querySelectorAll('.grid .checkcircle')) {
+      circle.animate?.(
+        [
+          { opacity: 0, transform: 'scale(0.6)' },
+          { opacity: 1, transform: 'scale(1)' },
+        ],
+        { duration: 180, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+      )
+    }
+  }
+}
 function syncShelfChrome() {
   const source = devices.find((x) => x.device === filter)
+  const isSearch = search && !choosing
   app.classList.toggle('picking', choosing)
-  app.classList.toggle('is-searching', search && !choosing)
-  app.classList.toggle('has-nav', !search && !choosing)
+  app.classList.toggle('is-searching', isSearch)
+  app.classList.toggle('has-nav', !isSearch && !choosing)
+  const barNormal = app.querySelector('.bar-normal')
+  const barSearch = app.querySelector('.bar-search')
+  const barPick = app.querySelector('.bar-pick')
+  const foot = app.querySelector('.pickFoot')
+  if (barNormal) barNormal.inert = isSearch || choosing
+  if (barSearch) barSearch.inert = !isSearch
+  if (barPick) barPick.inert = !choosing
+  if (foot) {
+    foot.inert = !choosing
+    foot.setAttribute('aria-hidden', String(!choosing))
+  }
   syncLayers()
   const heading = app.querySelector('.shelfHeading')
-  if (heading) heading.textContent = search ? '搜索结果' : '我的书架'
+  if (heading) heading.textContent = isSearch ? '搜索结果' : '我的书架'
+  const pickBtn = app.querySelector('.shelfPickBtn')
+  if (pickBtn) pickBtn.hidden = !rows.length
   const task = app.querySelector('.taskLink')
   task.hidden = choosing || !options.jobs.length
   task.textContent = (options.paused ? '已暂停' : active ? '正在缓存' : '缓存队列') + ' · ' + options.jobs.length + ' 本'
@@ -1020,7 +1149,7 @@ function syncShelfChrome() {
   }
   const clrBtn = app.querySelector('.search-clear')
   if (clrBtn) clrBtn.classList.toggle('show', Boolean(query))
-  if (!search && !choosing) setHtml(app.querySelector('.hero-inner'), feature())
+  if (!isSearch && !choosing) setHtml(app.querySelector('.hero-inner'), feature())
   syncManageBadge()
 }
 function bindSearchInput() {
@@ -1076,26 +1205,24 @@ function syncOpenManage() {
 }
 function render(keep = false, restoreY = 0) {
   searchIndex = null
-  const hasShelf = Boolean(app.querySelector('.library'))
-  const sameMode = hasShelf && Boolean(app.querySelector('.pickFoot')) === choosing
-  if (keep && sameMode) {
+  const main = app.querySelector('main.library')
+  if (main) {
     syncShelfChrome()
-    grid()
+    grid(keep ? main.scrollTop : restoreY)
     syncOpenManage()
     return
   }
-  const y = keep ? app.querySelector('main')?.scrollTop || 0 : restoreY
   releaseGrid?.()
   app.innerHTML = shelf()
   syncShelfChrome()
   bindSearchInput()
-  const main = app.querySelector('main')
-  if (!choosing) bindPull(main, main, 'refresh')
-  grid(y)
+  bindPull(app.querySelector('main'), app.querySelector('main'), 'refresh')
+  grid(restoreY)
   syncOpenManage()
 }
 
-const pickList = () => rows.filter((r) => selected.has(r.key) && eligiblePick(r))
+const pickList = (kind = '') =>
+  rows.filter((r) => selected.has(r.key) && (kind === 'clean' ? canClean(r) : kind === 'cache' ? canCache(r) : eligiblePick(r)))
 function enqueue(list, open = false, mode = 'auto') {
   const keys = list.filter((r) => !r.ready).map((r) => r.key)
   if (!keys.length) return
@@ -1192,7 +1319,13 @@ async function openBook(r, trigger) {
       return
     }
   }
-  const source = tile?.isConnected ? tile : app.querySelector('.grid [data-book="' + r.i + '"]')
+  if (choosing) {
+    choosing = false
+    selected.clear()
+    syncShelfChrome()
+    grid(beforePickY)
+  }
+  const source = tile?.isConnected ? tile : app.querySelector('.grid [data-book="' + r.i + '"], .hero[data-book="' + r.i + '"]')
   send('open', { key: r.key, cover: coverBounds(source?.querySelector('.cover')) })
 }
 function read(r, trigger) {
@@ -1348,6 +1481,10 @@ function paintCloud() {
   }
   const visible = scopedItems().sort((a,b) =>
     Number(!!byFile.get(b.file)?.ready) - Number(!!byFile.get(a.file)?.ready) || a.i - b.i)
+  if (cloudPick) {
+    const visibleIds = new Set(visible.map(f => f.id))
+    for (const id of cloudSelected) if (!visibleIds.has(id)) cloudSelected.delete(id)
+  }
   const scope = accounts().length > 1
     ? btn('accounts', '', '<span class="cut">' + esc(currentDAV()?.label) + '</span>' + icon('down'), 'account', '选择书架')
     : ''
@@ -1414,7 +1551,15 @@ function downloadCloud(items) {
 }
 function confirmCloudRemoval(items) {
   if (cloudBusy || !items.length) return
-  if (items.some(f => !f.deletable)) return toast('服务器未提供可靠的文件版本，已阻止删除')
+  const locked = items.filter(f => !f.deletable)
+  if (locked.length) {
+    const first = cloudBook(locked[0])?.name || locked[0].file.replace(/\.(txt|epub)$/i, '')
+    return toast(
+      locked.length === 1
+        ? '《' + first + '》缺少服务器版本校验，暂不可删除云端文件'
+        : '《' + first + '》等 ' + locked.length + ' 本缺少服务器版本校验，暂不可删除云端文件',
+    )
+  }
   cloudAction = items
   sheet('<h2>删除 ' + items.length + ' 本云端原书？</h2>' +
     '<p class="explain">将删除 WebDAV 上的原文件，无法在这里撤销。手机缓存、Kindle 原书和阅读记录都会保留。</p>' +
@@ -1707,7 +1852,7 @@ function act(action, trigger) {
   const [key, id] = action.split(':'),
     n = Number(id),
     r = byIndex.get(n)
-  if (['home','manage','filter','find','cancel','pick'].includes(key)) readingOrder = null
+  if (['home','manage','filter','find','cancel','pick','enterPick'].includes(key)) readingOrder = null
   switch (key) {
     case 'home':
       tab(false)
@@ -1779,7 +1924,7 @@ function act(action, trigger) {
     case 'cloudGet':
     case 'cloudRemove': {
       if (!cloudPick || !onPage('cloud')) break
-      const items = cloudItems.filter(f => cloudSelected.has(f.id))
+      const items = scopedItems().filter(f => cloudSelected.has(f.id))
       if (key === 'cloudGet') downloadCloud(items)
       else confirmCloudRemoval(items)
       break
@@ -1850,13 +1995,15 @@ function act(action, trigger) {
     case 'find': {
       if (choosing || search) break
       beforeSearchY = app.querySelector('main').scrollTop
-      search = true
-      searchIndex = null
       const input = app.querySelector('.bar-search input')
-      input.value = query = ''
-      syncShelfChrome()
+      transitionShelf(() => {
+        search = true
+        searchIndex = null
+        input.value = query = ''
+        syncShelfChrome()
+        grid(0)
+      })
       input.focus({ preventScroll: true })
-      grid(0)
       break
     }
     case 'clearFind': {
@@ -1877,52 +2024,81 @@ function act(action, trigger) {
       render(true)
       break
     case 'cancel': {
-      cancelAnimationFrame(searchFrame)
-      search = false
-      searchIndex = null
-      query = ''
-      const input = app.querySelector('.bar-search input')
-      input.value = ''
-      input.blur()
-      syncShelfChrome()
-      grid(beforeSearchY)
+      transitionShelf(() => {
+        clearSearchState()
+        syncShelfChrome()
+        grid(beforeSearchY)
+      })
+      break
+    }
+    case 'enterPick': {
+      if (choosing) break
+      if (!merged().some(eligiblePick)) {
+        toast('当前没有可缓存或可删缓存的书籍')
+        break
+      }
+      const main = app.querySelector('main')
+      const wasSearch = search
+      beforePickY = wasSearch ? beforeSearchY : main.scrollTop
+      transitionShelf(() => {
+        if (wasSearch) clearSearchState()
+        choosing = true
+        reviewMode = ''
+        selected.clear()
+        syncShelfChrome()
+        grid(wasSearch ? beforeSearchY : main.scrollTop)
+      }, { popChecks: true })
       break
     }
     case 'pick': {
       if (!r || choosing) break
-      const main = app.querySelector('main')
-      beforePickY = main.scrollTop
-      const top = trigger.getBoundingClientRect().top
-      choosing = true
-      selected.clear()
-      deleteMode = !!r.ready
-      if (eligiblePick(r)) selected.add(r.key)
-      else toast(r.dirty ? '阅读记录待同步，暂不可删除' : r.localOnly ? '仅本机有原书，暂不可删除' : '已加入缓存队列')
-      render(false, beforePickY)
-      // Keep the pressed cover in view when the hero rejoins the grid.
-      const tile = app.querySelector('.grid [data-book="' + r.i + '"]')
-      if (tile) {
-        const page = app.querySelector('main')
-        const minY = page.querySelector('.pick-header').getBoundingClientRect().bottom
-        const maxY = page.getBoundingClientRect().bottom - tile.offsetHeight
-        page.scrollTop += tile.getBoundingClientRect().top - Math.max(minY, Math.min(top, maxY))
+      if (!eligiblePick(r)) {
+        toast(lockReason(r))
+        break
       }
+      const main = app.querySelector('main')
+      const wasSearch = search
+      beforePickY = wasSearch ? beforeSearchY : main.scrollTop
+      const top = trigger.getBoundingClientRect().top
+      transitionShelf(() => {
+        if (wasSearch) clearSearchState()
+        choosing = true
+        reviewMode = ''
+        selected.clear()
+        selected.add(r.key)
+        syncShelfChrome()
+        grid(wasSearch ? beforeSearchY : beforePickY)
+        // Keep the pressed cover in view when the hero rejoins the grid.
+        const tile = app.querySelector('.grid [data-book="' + r.i + '"]')
+        if (tile) {
+          const minY = main.querySelector('.topbar-wrap').getBoundingClientRect().bottom
+          const maxY = main.getBoundingClientRect().bottom - tile.offsetHeight
+          main.scrollTop += tile.getBoundingClientRect().top - Math.max(minY, Math.min(top, maxY))
+        }
+      }, { popChecks: true })
       break
     }
     case 'endPick':
-      choosing = false
-      selected.clear()
-      render(false, beforePickY)
+      transitionShelf(() => {
+        choosing = false
+        reviewMode = ''
+        selected.clear()
+        syncShelfChrome()
+        grid(beforePickY)
+      })
       break
     case 'choose':
-      if (r && eligiblePick(r)) {
-        toggle(selected, r.key)
-        updateSelection(true)
+      if (!r) break
+      if (!eligiblePick(r)) {
+        toast(lockReason(r))
+        break
       }
+      toggle(selected, r.key)
+      updateSelection(true)
       break
     case 'pickAll': {
       const l = shelfList.filter(eligiblePick),
-        all = l.every((r) => selected.has(r.key))
+        all = l.length > 0 && l.every((r) => selected.has(r.key))
       for (const r of l) {
         if (all) selected.delete(r.key)
         else selected.add(r.key)
@@ -1931,10 +2107,12 @@ function act(action, trigger) {
       break
     }
     case 'review': {
-      const l = pickList(),
+      const mode = id === 'clean' ? 'clean' : 'cache'
+      const l = pickList(mode),
         count = l.filter(route).length
       if (!l.length) break
-      if (deleteMode) {
+      reviewMode = mode
+      if (mode === 'clean') {
         sheet('<h2>删除 ' + l.length + ' 本本机缓存？</h2>' +
           '<p class="explain">释放 ' + total(l) + ' MB。阅读记录、Kindle 和 WebDAV 上的原书都会保留。</p>' +
           '<div class="fileReview">' + l.map(r => '<div class="review"><span class="cut">' + esc(r.name) + '</span></div>').join('') +
@@ -1968,12 +2146,18 @@ function act(action, trigger) {
       break
     }
     case 'commit': {
-      const l = pickList()
-      choosing = false
-      selected.clear()
+      const mode = reviewMode
+      const l = pickList(mode)
       close()
-      render(false, beforePickY)
-      if (deleteMode) send('clean', { keys: l.map(r => r.key) })
+      transitionShelf(() => {
+        choosing = false
+        reviewMode = ''
+        selected.clear()
+        syncShelfChrome()
+        grid(beforePickY)
+      })
+      if (!l.length) break
+      if (mode === 'clean') send('clean', { keys: l.map(r => r.key) })
       else { enqueue(l); taskSheet() }
       break
     }
@@ -2037,7 +2221,10 @@ function act(action, trigger) {
 let hold,
   drag,
   blockedUntil = 0,
-  held = false
+  held = false,
+  pointerDown = false,
+  holdMoved = false,
+  releasedAfterDown = false
 document.addEventListener('click', (e) => {
   if (held || performance.now() < blockedUntil) return
   if (e.target.closest('[inert]')) return
@@ -2049,6 +2236,9 @@ document.addEventListener('contextmenu', (e) => {
 })
 document.addEventListener('pointerdown', (e) => {
   if (!e.isPrimary) { cancelHold(); return }
+  pointerDown = true
+  holdMoved = false
+  releasedAfterDown = false
   held = false
   const { clientX: x, clientY: y } = e
   if (e.target.closest('.grip')) {
@@ -2062,32 +2252,43 @@ document.addEventListener('pointerdown', (e) => {
   cancelHold()
   hold = { x, y, id: book.dataset.book, timer: 0 }
   if (!nativeHold || e.pointerType === 'mouse') {
-    hold.timer = setTimeout(() => selectHeldBook(x, y), 450)
+    hold.timer = setTimeout(() => selectHeldBook(x, y, false), 450)
   }
 })
-function selectHeldBook(x, y) {
+function selectHeldBook(x, y, fromNative = false) {
   if (choosing || app.inert || pages.length || !panel.inert || !reading || openPending) return false
+  if (fromNative && (releasedAfterDown || holdMoved || (nativeHold && !pointerDown))) return false
   const book = document.elementFromPoint(x, y)?.closest('.library [data-book]')
   if (!book || (hold && hold.id !== book.dataset.book)) return false
+  const target = byIndex.get(+book.dataset.book)
   cancelHold()
-  held = true
+  if (pointerDown) held = true
   blockedUntil = performance.now() + 350
+  if (!target || !eligiblePick(target)) {
+    if (target) toast(lockReason(target))
+    return false
+  }
   act('pick:' + book.dataset.book, book)
   return choosing
 }
-window.shelfHold = (x, y) => selectHeldBook(x * innerWidth, y * innerHeight)
+window.shelfHold = (x, y) => selectHeldBook(x * innerWidth, y * innerHeight, true)
 function cancelHold() {
   if (hold) clearTimeout(hold.timer)
   hold = null
 }
 document.addEventListener('pointermove', (e) => {
   if (!e.isPrimary) return
-  if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 9) cancelHold()
+  if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 9) {
+    holdMoved = true
+    cancelHold()
+  }
   if (!drag) return
   drag.dy = Math.max(0, e.clientY - drag.y)
   panel.style.transform = 'translate3d(0,' + drag.dy + 'px,0)'
 })
 function release(e) {
+  pointerDown = false
+  releasedAfterDown = true
   if (held) {
     blockedUntil = performance.now() + 175
     held = false
