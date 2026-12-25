@@ -437,6 +437,7 @@ func (a *App) handleReaderBundle(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, status, err.Error())
 		return
 	}
+	overlayCustomCover(a.root, &book)
 	st, err := os.Stat(filePath)
 	if err != nil {
 		writeJSONError(w, http.StatusNotFound, "无法读取书籍文件信息")

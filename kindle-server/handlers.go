@@ -27,38 +27,38 @@ import (
 )
 
 type StatusResponse struct {
-	OK                  bool       `json:"ok"`
-	Version             string     `json:"version"`
-	UIHash              string     `json:"uiHash,omitempty"`
-	BootID              string     `json:"bootId,omitempty"`
-	DeviceName          string     `json:"deviceName"`
-	Port                int        `json:"port"`
-	LegadoVersion       string     `json:"legadoVersion"`
-	LegadoRunning       bool       `json:"legadoRunning"`
-	FreeBytes           uint64     `json:"freeBytes"`
-	TotalBytes          uint64     `json:"totalBytes"`
-	Mode                string     `json:"mode"`
-	IdleTimeoutSec      int64      `json:"idleTimeoutSec"`
-	IdleRemainingSec    int64      `json:"idleRemainingSec"`
-	RequirePin          bool       `json:"requirePin"`
-	SourcesCount        int         `json:"sourcesCount"`
-	ShelfCount            int         `json:"shelfCount"`
-	FinishedCount         int         `json:"finishedCount"`
-	TotalAnnotationsCount int         `json:"totalAnnotationsCount"`
-	RecentBook            *ShelfBook  `json:"recentBook,omitempty"`
-	ReadingTime         ReadingTime `json:"readingTime"`
-	InboxBooksCount     int         `json:"inboxBooksCount"`
-	LegadoBooksCount    int        `json:"legadoBooksCount"`
-	DocumentsBooksCount int        `json:"documentsBooksCount"`
-	WallpapersCount     int        `json:"wallpapersCount"`
-	CustomFontsCount    int        `json:"customFontsCount"`
-	DeviceID            string     `json:"deviceId,omitempty"`
-	DeviceAlias         string     `json:"deviceAlias,omitempty"`
-	SerialTail          string     `json:"serialTail,omitempty"`
-	KnownPeersCount     int        `json:"knownPeersCount,omitempty"`
-	LanSyncEnabled      bool       `json:"lanSyncEnabled,omitempty"`
-	PendingReadingFlush bool              `json:"pendingReadingFlush,omitempty"`
-	SelfUpdate          *SelfUpdateStatus `json:"selfUpdate,omitempty"`
+	OK                    bool              `json:"ok"`
+	Version               string            `json:"version"`
+	UIHash                string            `json:"uiHash,omitempty"`
+	BootID                string            `json:"bootId,omitempty"`
+	DeviceName            string            `json:"deviceName"`
+	Port                  int               `json:"port"`
+	LegadoVersion         string            `json:"legadoVersion"`
+	LegadoRunning         bool              `json:"legadoRunning"`
+	FreeBytes             uint64            `json:"freeBytes"`
+	TotalBytes            uint64            `json:"totalBytes"`
+	Mode                  string            `json:"mode"`
+	IdleTimeoutSec        int64             `json:"idleTimeoutSec"`
+	IdleRemainingSec      int64             `json:"idleRemainingSec"`
+	RequirePin            bool              `json:"requirePin"`
+	SourcesCount          int               `json:"sourcesCount"`
+	ShelfCount            int               `json:"shelfCount"`
+	FinishedCount         int               `json:"finishedCount"`
+	TotalAnnotationsCount int               `json:"totalAnnotationsCount"`
+	RecentBook            *ShelfBook        `json:"recentBook,omitempty"`
+	ReadingTime           ReadingTime       `json:"readingTime"`
+	InboxBooksCount       int               `json:"inboxBooksCount"`
+	LegadoBooksCount      int               `json:"legadoBooksCount"`
+	DocumentsBooksCount   int               `json:"documentsBooksCount"`
+	WallpapersCount       int               `json:"wallpapersCount"`
+	CustomFontsCount      int               `json:"customFontsCount"`
+	DeviceID              string            `json:"deviceId,omitempty"`
+	DeviceAlias           string            `json:"deviceAlias,omitempty"`
+	SerialTail            string            `json:"serialTail,omitempty"`
+	KnownPeersCount       int               `json:"knownPeersCount,omitempty"`
+	LanSyncEnabled        bool              `json:"lanSyncEnabled,omitempty"`
+	PendingReadingFlush   bool              `json:"pendingReadingFlush,omitempty"`
+	SelfUpdate            *SelfUpdateStatus `json:"selfUpdate,omitempty"`
 	SystemTelemetry
 }
 
@@ -893,6 +893,27 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 			http.ServeFile(w, r, path)
 			return
 		}
+		if hash, ok := parseEpubCoverFilename(name); ok {
+			if data, ct, etag, found := readEpubOriginalCoverBytes(a.root, hash); found {
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				w.Header().Set("Content-Type", ct)
+				w.Header().Set("ETag", etag)
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+				if etagMatches(r.Header.Get("If-None-Match"), etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				_, _ = w.Write(data)
+				return
+			}
+			if fb := epubFallbackCachedCoverPath(a.root, hash); fb != "" {
+				w.Header().Set("Cache-Control", "public, max-age=3600")
+				http.ServeFile(w, r, fb)
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
 		p := filepath.Join(a.root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", name)
 		if !fileExists(p) {
 			http.NotFound(w, r)
@@ -943,7 +964,7 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 			for _, book := range ReadLegadoShelf(a.root) {
 				if book.ID == id {
 					updated = book
-					overlayCustomCover(a.root,&updated)
+					overlayCustomCover(a.root, &updated)
 					break
 				}
 			}

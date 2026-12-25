@@ -384,6 +384,8 @@ func (c *cloudLibrary) describe(root string, display bool) {
 			if (b.OnShelf || b.VerifyFile) && hint.ID != "" && counts[hint.ID] == 1 && validSum(b.CoverKey) {
 				if name := hint.ID + ".img"; custom[name] && nativeCoverPath(root, name) != "" {
 					b.CoverFile = name
+				} else if ep := epubOriginalCoverName(root, hint.URL, hint.CoverFile); ep != "" {
+					b.CoverFile = ep
 				} else if f := hint.CoverFile; f != "" && sanitizeUploadFilename(f) == f {
 					b.CoverFile = f
 				}
