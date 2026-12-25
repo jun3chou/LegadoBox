@@ -125,9 +125,10 @@ type TrustedClientView struct {
 
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
-	PageTapOnly         bool                     `json:"pageTapOnly,omitempty"`
-	BLETurnEnabled      bool                     `json:"bleTurnEnabled,omitempty"`
-	RequirePin          *bool                    `json:"requirePin,omitempty"`
+	PageTapOnly            bool                     `json:"pageTapOnly,omitempty"`
+	BLETurnEnabled         bool                     `json:"bleTurnEnabled,omitempty"`
+	ButtonMapperConfigPath string                   `json:"buttonMapperConfigPath,omitempty"`
+	RequirePin             *bool                    `json:"requirePin,omitempty"`
 	RunMode             string                   `json:"runMode,omitempty"`
 	LanSyncEnabled      bool                     `json:"lanSyncEnabled,omitempty"`
 	AutoStartWithLegado bool                     `json:"autoStartWithLegado,omitempty"`

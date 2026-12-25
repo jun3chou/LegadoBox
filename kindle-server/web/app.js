@@ -1005,7 +1005,7 @@ function syncModalScrollLock() {
 }
 // Scope shared confirmations to the page that opened them.
 const settingsDialogs = new Set([
-  'fontsModal', 'dictModal', 'phoneCacheModal', 'legadoStorageModal',
+  'fontsModal', 'dictModal', 'phoneCacheModal', 'btMapperModal', 'legadoStorageModal',
   'webdavModal', 'exchangeModal', 'androidBooksModal', 'readingImportModal',
   'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'cloudConfirm',
   'confirmModal', 'qrModal'
@@ -2347,6 +2347,7 @@ function syncLegadoAutoStartUI() {
   item.title = locked
     ? '开源阅读运行中，请先退出后再调整'
     : '打开开源阅读时静默启动，非操作状态退出后 2 分钟自动关闭';
+  if (typeof syncBtMapperKeepAliveUI === 'function') syncBtMapperKeepAliveUI();
 }
 
 async function loadLegadoAutoStart() {
@@ -3042,6 +3043,9 @@ function applyStatusData(d, isSnapshot) {
     }
     if (typeof syncDictSettingRow === 'function') {
       syncDictSettingRow();
+    }
+    if (typeof syncBtMapperKeepAliveUI === 'function') {
+      syncBtMapperKeepAliveUI();
     }
     if (typeof renderWallpaperShowcase === 'function') {
       renderWallpaperShowcase(false);
@@ -9856,6 +9860,7 @@ async function runManualWebDavSync(triggerBtn) {
 /* Management Tab 3-Way Sub-Tabs */
 function loadSettingsRows(includeReadingImport) {
   const tasks = [loadFonts()];
+  if (typeof loadBtMapperStatus === 'function') tasks.push(loadBtMapperStatus(false));
   if (typeof loadNativeDict === 'function' && isLegadoVersion070Plus()) tasks.push(loadNativeDict(false));
   if (isLegadoVersion070Plus()) tasks.push(loadLegadoStorage());
   if (includeReadingImport && typeof loadReadingImportStatus === 'function') tasks.push(loadReadingImportStatus(false));

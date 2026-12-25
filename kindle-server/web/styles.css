@@ -6710,3 +6710,95 @@ html body .modal-backdrop.settings-sheet.is-visible {
 .settings-sheet.short-sheet:not(.sorting) #cloudList, .settings-sheet.short-sheet .cloud-confirm-body {
   min-height: 48px;
 }
+
+/* Bluetooth Page Turner (Button Mapper Bridge) */
+#btMapperModal .bm-keepalive {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  font-size: 12px; line-height: 1.5; color: var(--muted);
+}
+#btMapperModal .bm-keepalive[hidden] { display: none; }
+#btMapperModal .bm-keepalive-text { min-width: 0; overflow-wrap: anywhere; }
+#btMapperModal .bm-keepalive-tag { font-weight: 600; color: var(--warn); }
+#btMapperModal .bm-keepalive .btn { flex-shrink: 0; white-space: nowrap; }
+#btMapperModal .bm-body { gap: 12px; min-width: 0; }
+#btMapperModal .bm-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--border);
+  min-width: 0;
+}
+#btMapperModal .bm-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+#btMapperModal .bm-title { font-size: 14px; font-weight: 600; color: var(--ink); }
+#btMapperModal .bm-title-ok { font-size: 14px; font-weight: 600; color: var(--ok); }
+#btMapperModal .bm-sub { font-size: 12px; color: var(--muted); white-space: nowrap; }
+#btMapperModal .bm-sub.is-ok { color: var(--ok); }
+#btMapperModal .bm-path {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; color: var(--muted); overflow-wrap: anywhere;
+}
+#btMapperModal .bm-muted { font-size: 12px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+#btMapperModal .bm-err { font-size: 12px; color: var(--err); overflow-wrap: anywhere; }
+#btMapperModal .bm-sec { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+#btMapperModal .bm-sec-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 0 2px; font-size: 12px; font-weight: 600; color: var(--muted);
+}
+#btMapperModal .bm-list {
+  border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--card);
+}
+#btMapperModal .bm-map-row {
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; min-width: 0;
+}
+#btMapperModal .bm-map-row + .bm-map-row { border-top: 1px solid var(--border); }
+#btMapperModal .bm-map-row.is-compact {
+  flex-direction: row; align-items: center; justify-content: space-between; gap: 8px;
+}
+#btMapperModal .bm-map-title, #btMapperModal .bm-map-key { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+#btMapperModal .bm-map-old {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--muted); overflow-wrap: anywhere;
+}
+#btMapperModal .bm-map-new {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--info); overflow-wrap: anywhere;
+}
+#btMapperModal .bm-code-ok {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; color: var(--ok); white-space: nowrap; flex-shrink: 0;
+}
+#btMapperModal .bm-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#btMapperModal .bm-btn-main {
+  flex: 1 1 140px; min-height: 40px;
+  background: var(--accent); color: var(--accent-fg);
+}
+#btMapperModal .bm-btn-danger { color: var(--err); min-height: 40px; }
+#btMapperModal .bm-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+#btMapperModal .bm-field-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+#btMapperModal .bm-path-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
+#btMapperModal .bm-path-input {
+  flex: 1 1 auto; min-width: 0; width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+}
+#btMapperModal .bm-manual {
+  border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; font-size: 12px;
+}
+#btMapperModal .bm-manual summary {
+  cursor: pointer; font-weight: 600; color: var(--muted); user-select: none;
+}
+#btMapperModal .bm-manual-body {
+  margin-top: 10px; display: flex; flex-direction: column; gap: 8px;
+}
+#btMapperModal .bm-cmd-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 10px; background: var(--surface); min-width: 0;
+}
+#btMapperModal .bm-cmd-meta { min-width: 0; flex: 1 1 auto; }
+#btMapperModal .bm-cmd-label { font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+#btMapperModal .bm-cmd-meta code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; color: var(--ink); overflow-wrap: anywhere;
+}
