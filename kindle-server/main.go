@@ -47,6 +47,7 @@ type App struct {
 
 	requirePin     bool
 	activePin      string
+	localToken     string
 	sessions       map[string]time.Time
 	authFails      map[string][]time.Time
 	pairCodes      map[string]time.Time

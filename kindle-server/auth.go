@@ -53,6 +53,13 @@ func activePairFilePath(root string) string {
 	return filepath.Join(root, "legado-box", ".active-pair")
 }
 
+func localTokenFilePath(root string) string {
+	if runtime.GOOS == "linux" && filepath.Clean(root) == "/mnt/us" {
+		return "/tmp/legado-box.local-token"
+	}
+	return filepath.Join(root, "legado-box", ".local-token")
+}
+
 func loadSecurityConfig(root string) SecurityConfig {
 	cfg := loadBoxConfig(root)
 	if cfg.RequirePin == nil {
@@ -212,6 +219,8 @@ func (a *App) initAuth() {
 		a.handoffTickets = make(map[string]time.Time)
 	}
 	a.requirePin = cfg.RequirePin
+	a.localToken = generateHexToken(16)
+	_ = writeFileAtomic0600(localTokenFilePath(a.root), []byte(a.localToken+"\n"))
 	if cfg.RequirePin {
 		code := generateHexToken(6)
 		exp := time.Now().Add(defaultPairCodeTTL)
@@ -230,6 +239,7 @@ func (a *App) initAuth() {
 func (a *App) cleanupAuthFiles() {
 	_ = os.Remove(activePinFilePath(a.root))
 	_ = os.Remove(activePairFilePath(a.root))
+	_ = os.Remove(localTokenFilePath(a.root))
 }
 
 func (a *App) issuePairCodeLocked(ttl time.Duration, replaceExisting bool) (string, int64) {

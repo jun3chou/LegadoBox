@@ -1229,6 +1229,20 @@ func ApplySelfUpdate(root, zipPath string) (SelfUpdateResult, error) {
 		return SelfUpdateResult{}, fmt.Errorf("替换启动脚本失败: %w", err)
 	}
 
+	newBm := filepath.Join(staging, "legado-box", "bm.sh")
+	if fileExists(newBm) {
+		dstBm := filepath.Join(root, "legado-box", "bm.sh")
+		tmpBm := dstBm + ".new"
+		if err := copyFile(newBm, tmpBm, 0o755); err != nil {
+			_ = os.Remove(tmpBm)
+			return SelfUpdateResult{}, fmt.Errorf("写入翻页桥接脚本失败: %w", err)
+		}
+		if err := os.Rename(tmpBm, dstBm); err != nil {
+			_ = os.Remove(tmpBm)
+			return SelfUpdateResult{}, fmt.Errorf("替换翻页桥接脚本失败: %w", err)
+		}
+	}
+
 	assetsSrc := filepath.Join(staging, "legado-box", "assets")
 	if dirExists(assetsSrc) {
 		dstAssets := filepath.Join(root, "legado-box", "assets")
