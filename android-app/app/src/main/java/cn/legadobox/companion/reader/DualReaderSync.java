@@ -29,7 +29,7 @@ final class DualReaderSync {
     private String url;
     private ReaderMerge positions, notes;
     private ReaderAnchors anchors;
-    private boolean cloudPosition, cloudNotes, cloudTime, lanOK, previousPending;
+    private boolean cloudPosition, cloudNotes, cloudTime, lanOK, previousPending, cloudConnFailed;
     private boolean notesUsable = true;
     private long cloudTotal;
     private String problem = "";
@@ -106,6 +106,7 @@ final class DualReaderSync {
     private void report(String stage, Exception e) {
         // Report the first failed document. Other documents have independent
         // receipts and can still be safely merged when the binding is verified.
+        if (ReaderDav.isConnectionFailure(e)) cloudConnFailed = true;
         if (problem.isEmpty()) problem = "WebDAV " + stage + " · " + ReaderDav.reason(e);
     }
 
@@ -332,6 +333,7 @@ final class DualReaderSync {
         r.dualConflict = conflict;
         r.pending = raced || stale;
         r.partial = !complete || stale;
+        r.cloudConnectionFailed = cloudConnFailed;
         return r;
     }
 

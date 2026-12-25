@@ -227,4 +227,18 @@ public class PocketLibraryTest {
         JSONObject changedUser = new JSONObject(sameHostEdit.toString()).put("user", "other");
         assertThrows(IOException.class, () -> PocketLibrary.resolvePassword(changedUser, profiles));
     }
+
+    @Test public void connectionFailureClassifierAndPendingSyncException() {
+        assertTrue(ReaderDav.isConnectionFailure(new ReaderDav.HttpFailure("读取", 401)));
+        assertTrue(ReaderDav.isConnectionFailure(new java.net.UnknownHostException("host")));
+        assertTrue(ReaderDav.isConnectionFailure(new java.net.SocketTimeoutException("timeout")));
+        assertTrue(ReaderDav.isConnectionFailure(new java.net.ConnectException("refused")));
+        assertTrue(ReaderDav.isConnectionFailure(new javax.net.ssl.SSLException("tls")));
+        assertFalse(ReaderDav.isConnectionFailure(new IOException("存在同位置的多条标注，已保留原记录")));
+        assertFalse(ReaderDav.isConnectionFailure(new JSONException("missing book")));
+
+        PocketLibrary.PendingSync pending = new PocketLibrary.PendingSync("1 本未同步，请打开对应书籍处理");
+        assertTrue(pending instanceof IOException);
+        assertEquals("1 本未同步，请打开对应书籍处理", pending.getMessage());
+    }
 }

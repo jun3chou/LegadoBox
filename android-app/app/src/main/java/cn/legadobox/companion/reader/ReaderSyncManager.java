@@ -474,7 +474,9 @@ public final class ReaderSyncManager {
             } catch (TxtIndexRecovery.IndexProblem e) {
                 return new SyncResult(false, false, false, null, e.getMessage(), 0);
             } catch (Exception e) {
-                return new SyncResult(false,false,false,null,"同步未完成，请核对书籍和 WebDAV 配置，记录已保留",0);
+                SyncResult failed = new SyncResult(false,false,false,null,"同步未完成，请核对书籍和 WebDAV 配置，记录已保留",0);
+                failed.cloudConnectionFailed = true;
+                return failed;
             }
             if (dev == null || dev.ip == null || dev.ip.trim().isEmpty()) {
                 return new SyncResult(false, false, false, null, "Kindle 当前离线，进度已暂存本地", 0, true);

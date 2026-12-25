@@ -987,4 +987,44 @@ public class DualReaderSyncTest {
         assertEquals(canonical(unknown), canonical(marks().getJSONObject("other")));
         assertTrue(store.getAnnotations("d", book).isEmpty());
     }
+
+    @Test
+    public void cloudConnectionFailedDistinguishesProtectionPauseFromNetworkErrors() throws Exception {
+        // 1. Missing book in library_v1.json -> data protection pause, NOT a connection failure.
+        server.put(LIBRARY, new JSONObject().put("version", 1).put("books", new JSONObject()));
+        SyncResult missingBook = sync("d", null);
+        assertFalse(missingBook.ok);
+        assertFalse(missingBook.cloudConnectionFailed);
+        assertTrue(missingBook.message, missingBook.message.contains("云端原书未匹配"));
+
+        // 2. Duplicate highlights on phone -> protection pause, NOT a connection failure.
+        server.put(LIBRARY, library(12));
+        store.upsertAnnotation("d", book, new ReaderAnnotation("m_a", "highlight", "0", "测试内容", "", 10, 22, 1, false));
+        store.upsertAnnotation("d", book, new ReaderAnnotation("m_b", "highlight", "0", "测试内容", "", 10, 22, 2, false));
+        SyncResult dupMarks = sync("d", null);
+        assertFalse(dupMarks.ok);
+        assertFalse(dupMarks.cloudConnectionFailed);
+        assertTrue(dupMarks.message, dupMarks.message.contains("存在同位置的多条标注"));
+
+        // 3. HTTP 401 -> real connection failure.
+        store.replaceAnnotations("d", book, Collections.emptyList(), false);
+        rejectMethod = "GET";
+        rejectFile = LIBRARY;
+        rejectCode = 401;
+        SyncResult authFail = sync("d", null);
+        assertFalse(authFail.ok);
+        assertTrue(authFail.cloudConnectionFailed);
+        assertTrue(authFail.message, authFail.message.contains("401"));
+
+        // 4. Network error (UnknownHostException / SocketTimeoutException) -> real connection failure.
+        ReaderDav timeoutDav = new ReaderDav(config, new OkHttpClient.Builder()
+                .addInterceptor(chain -> {
+                    throw new java.net.SocketTimeoutException("timed out");
+                })
+                .build());
+        SyncResult timeoutFail = new DualReaderSync(null, store, "d", book, "phone1", "测试手机", null, config, timeoutDav)
+                .run(null, "");
+        assertFalse(timeoutFail.ok);
+        assertTrue(timeoutFail.cloudConnectionFailed);
+    }
 }

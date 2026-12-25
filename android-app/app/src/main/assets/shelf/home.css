@@ -2172,6 +2172,14 @@ body {
   width: 100%;
 }
 .davSettings .verifyDav:active { background: rgba(32, 102, 84, 0.18); }
+.davSettings .davUnlink {
+  height: 46px;
+  border-radius: 14px;
+  font-size: 14.5px;
+  font-weight: 600;
+  margin: 12px 0 0;
+  width: 100%;
+}
 .davSettings .error { font-size: 13px; color: var(--err); }
 @media (prefers-color-scheme: dark) {
   .davPage .cloudTitle .text-btn, .davPage .cloudTools .text-btn, .davPage .pendingLink span, .downloadBook { color: #7ed9ba; }
