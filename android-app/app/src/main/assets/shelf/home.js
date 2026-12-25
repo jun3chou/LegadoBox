@@ -211,8 +211,17 @@ const root = document.body,
   app = q('.app'),
   panel = q('.panel'),
   dock = q('.nav-wrap')
-// Older WebViews do not reflect the initial inert attribute as a property.
-panel.inert = true
+// Old WebViews store .inert as a plain property. Keep the attribute used by
+// CSS and the delegated click guard in sync with the layer state.
+const nativeInert = 'inert' in HTMLElement.prototype
+function setInert(el, value) {
+  el.inert = value
+  if (!nativeInert) {
+    if (value) el.setAttribute('inert', '')
+    else el.removeAttribute('inert')
+  }
+}
+setInert(panel, true)
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -310,10 +319,10 @@ const pages = []
 const currentPage = () => pages[pages.length - 1]
 const onPage = name => currentPage()?.dataset.page === name
 function syncLayers() {
-  app.inert = !reading || !!pages.length || !panel.inert
-  dock.inert = !!pages.length || !panel.inert
+  setInert(app, !reading || !!pages.length || !panel.inert)
+  setInert(dock, !!pages.length || !panel.inert)
   dock.classList.toggle('hidden', !!pages.length || search || choosing)
-  for (const page of pages) page.inert = page !== currentPage() || !panel.inert
+  for (const page of pages) setInert(page, page !== currentPage() || !panel.inert)
 }
 function pushPage(name, html) {
   ticket++
@@ -332,7 +341,7 @@ function popPage(animate = true) {
   const page = pages.pop()
   if (!page) return
   ticket++
-  page.inert = true
+  setInert(page, true)
   if (page.dataset.page === 'davForm') {
     page.querySelector('input[name="password"]').value = ''
     davEditProfile = ''
@@ -368,7 +377,7 @@ function sheet(html, name = '', update = false) {
       n.removeAttribute('value')
     })
     ghost.querySelectorAll('[data-act]').forEach((n) => n.removeAttribute('data-act'))
-    ghost.inert = true
+    setInert(ghost, true)
     Object.assign(ghost.style, { position: 'absolute', top: '36px', right: 0, bottom: 0, left: 0, pointerEvents: 'none' })
     panel.append(ghost)
     ghost.scrollTop = scroll
@@ -381,7 +390,7 @@ function sheet(html, name = '', update = false) {
   screen = name
   detail = ''
   autoOpen = ''
-  panel.inert = false
+  setInert(panel, false)
   syncLayers()
   panel.classList.add('show')
   q('.dim').classList.add('show')
@@ -410,7 +419,7 @@ function close() {
     drag = null
     panel.style.transition = panel.style.transform = ''
   }
-  panel.inert = true
+  setInert(panel, true)
   syncLayers()
   panel.classList.remove('show')
   q('.dim').classList.remove('show')
@@ -420,7 +429,7 @@ function close() {
 function tab(next, init = false) {
   reading = next
   root.classList.toggle('reading', next)
-  app.inert = !next
+  setInert(app, !next)
   document.querySelectorAll('.nav-btn').forEach((b, i) => {
     const selected = i === Number(next)
     b.classList.toggle('active', selected)
@@ -1223,11 +1232,11 @@ function syncShelfChrome() {
   const barSearch = app.querySelector('.bar-search')
   const barPick = app.querySelector('.bar-pick')
   const foot = app.querySelector('.pickFoot')
-  if (barNormal) barNormal.inert = isSearch || choosing
-  if (barSearch) barSearch.inert = !isSearch
-  if (barPick) barPick.inert = !choosing
+  if (barNormal) setInert(barNormal, isSearch || choosing)
+  if (barSearch) setInert(barSearch, !isSearch)
+  if (barPick) setInert(barPick, !choosing)
   if (foot) {
-    foot.inert = !choosing
+    setInert(foot, !choosing)
     foot.setAttribute('aria-hidden', String(!choosing))
   }
   syncLayers()
