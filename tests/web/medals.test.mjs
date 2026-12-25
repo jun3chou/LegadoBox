@@ -924,3 +924,78 @@ run('gallery detail opens frameless fullscreen 3D inspect for earned medals and 
   assert.ok(await p.locator('#medalModal.is-open #mdDetail').isVisible());
   await p.waitForSelector('#mdSurface[data-face="正面"]');
 });
+
+run('panel height stays stable across banner detail, gallery tabs, details, arrows and signature form', async (t) => {
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  t.after(() => p.close());
+  p.setDefaultTimeout(6500);
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  await p.route('**/api/reading-stats', (route) => route.fulfill({
+    json: {
+      ok: true,
+      today: '20261224',
+      format: 'v2',
+      hasData: true,
+      totalSec: 12 * 3600,
+      daily: [
+        { date: '20261221', sec: 3600 },
+        { date: '20261222', sec: 3600 },
+        { date: '20261223', sec: 3600 },
+        { date: '20261224', sec: 3600 },
+      ],
+    },
+  }));
+  await p.goto(base);
+  await p.waitForFunction(() => S.authenticated && S.readingStats?.today === '20261224' && !_statsReqLock);
+  const samples = [];
+  const sample = async (label) => {
+    await p.waitForTimeout(220);
+    const h = await p.locator('#medalModal .md-card').evaluate((el) => el.getBoundingClientRect().height);
+    samples.push({ label, h });
+  };
+
+  await p.click('#openMedalsBtn');
+  await p.waitForSelector('#medalModal.is-open #mdDetail .md-goals');
+  await sample('banner-detail');
+
+  await p.click(act('back'));
+  await p.waitForSelector('#mdShelf');
+  await sample('gallery-initial');
+
+  for (const family of ['week', 'month', 'hours', 'secret']) {
+    await p.click('[data-family=' + family + ']');
+    await sample('tab-' + family);
+  }
+
+  for (const family of ['secret', 'month', 'week']) {
+    await p.click('[data-family=' + family + ']');
+    await p.locator('#mdGrid .md-item').first().click();
+    await p.waitForSelector('#mdDetail .md-goals');
+    await sample('detail-' + family);
+    const bottomGap = await p.evaluate(() => {
+      const card = document.querySelector('#medalModal .md-card').getBoundingClientRect();
+      const goals = document.querySelector('#mdDetail .md-goals').getBoundingClientRect();
+      return card.bottom - goals.bottom;
+    });
+    assert.ok(bottomGap >= 12 && bottomGap <= 24, family + ' goals bottom gap: ' + bottomGap);
+    if (family === 'week') {
+      await p.click(act('next'));
+      await sample('detail-week-next');
+      await p.click(act('prev'));
+      await sample('detail-week-prev');
+      await p.click(act('name'));
+      await p.waitForSelector('#mdSignature:not([hidden])');
+      await sample('detail-signature-open');
+      await p.click(act('name'));
+      await sample('detail-signature-close');
+    }
+    await p.click(act('back'));
+    await p.waitForSelector('#mdShelf');
+  }
+
+  const heights = samples.map((s) => s.h);
+  const diff = Math.max(...heights) - Math.min(...heights);
+  assert.ok(diff <= 1, 'expected <=1px panel height diff, got ' + diff + ': ' + JSON.stringify(samples));
+  assert.deepEqual(errors, []);
+});
