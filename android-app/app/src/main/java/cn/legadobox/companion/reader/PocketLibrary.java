@@ -316,6 +316,10 @@ final class PocketLibrary {
 
     // Home entry and explicit refresh only. No LAN probe when offline.
     void refreshCloud(String device, boolean manual, String skipBook) throws Exception {
+        refreshCloud(device,manual,skipBook,Collections.emptySet());
+    }
+
+    private void refreshCloud(String device, boolean manual, String skipBook, Set<String> handled) throws Exception {
         BoundDevice bound=devices.findById(device);
         if (bound==null || !store.dualEnabled(device)) return;
         backfillConfigured(device);
@@ -324,7 +328,7 @@ final class PocketLibrary {
         for (int i=0;i<cached.size();i++) {
             check();
             CachedBookMeta m=cached.get(i);
-            if (m.bookId.equals(skipBook)) continue;
+            if (m.bookId.equals(skipBook) || handled.contains(m.bookId)) continue;
             if (!manual && i>0 && !m.progressDirty && !m.annotationsDirty
                     && !store.hasDirtyReadingTime(device,m.bookId) && !DualReaderSync.needsCloud(store,device,m.bookId)) continue;
             ReaderModels.SyncResult result=sync.syncReader(device,null,bound.clientToken,m.bookId,null,true);
@@ -332,10 +336,12 @@ final class PocketLibrary {
         }
     }
 
-    void refresh(String device, String skipBook) throws Exception {
+    void refresh(String device, String skipBook, boolean manual) throws Exception {
         String id = profile(device);
         // Same reconciliation as entering the device. Let the reader handle conflicts.
         List<String> pendingBooks=store.listPendingSyncBookIds(device);
+        Set<String> handled = new HashSet<>();
+        boolean incomplete = false;
         for (String bookId : pendingBooks) {
             if (bookId.equals(skipBook)) continue;
             check();
@@ -343,6 +349,10 @@ final class PocketLibrary {
             BoundDevice bound = devices.findById(device);
             if (live == null || bound == null) return;
             ReaderModels.SyncResult result = sync.syncBookWithKindle(live,bound.clientToken,bookId,null,true);
+            if (manual) {
+                handled.add(bookId);
+                if (!result.ok || result.needsAttention()) incomplete = true;
+            }
             if (result.needsAuth || result.unreachable) break;
         }
         long requestedAt = System.currentTimeMillis();
@@ -371,10 +381,16 @@ final class PocketLibrary {
         }
         shelf.put("updated", requestedAt);
         saveShelf(device, shelf);
-        if (id.isEmpty()) return;
+        if (id.isEmpty()) {
+            if (incomplete) throw new IOException("部分阅读记录未同步，请查看待同步记录");
+            return;
+        }
         // A failed DAV request must never prevent saving the live LAN shelf.
         if (store.dualEnabled(device)) {
-            if (pendingBooks.isEmpty()) refreshCloud(device,false,skipBook);
+            // A manual pull also reconciles cached titles without local changes.
+            // Pending titles just went through both endpoints in syncBookWithKindle.
+            if (manual) refreshCloud(device,true,skipBook,handled);
+            else if (pendingBooks.isEmpty()) refreshCloud(device,false,skipBook);
             else sync.backfillHistory(device,config(id));
         }
         if (!listings.containsKey(id)) {
@@ -410,6 +426,7 @@ final class PocketLibrary {
         if (!pending.isEmpty()) prepare(device,id,pending);
         write(store.shelfFile(device),shelf);
         if (oldServer) throw new IOException("请更新 LegadoBox Kindle 版以准备 WebDAV 原书");
+        if (incomplete) throw new IOException("部分阅读记录未同步，请查看待同步记录");
     }
 
     private void prepare(String device, String profile, Map<String,Entry> pending) throws Exception {
