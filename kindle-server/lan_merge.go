@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -11,7 +12,181 @@ import (
 
 var errLANConflict = errors.New("两端均有独立修改，已保留双方内容")
 
-const lanMergeLimit = 2 << 20
+const (
+	lanMergeLimit      = 2 << 20
+	lanShelfEditsPath  = editsDir + "shelf_edits_v1.json"
+	lanSourceEditsPath = editsDir + "source_edits_v1.json"
+	lanCoverEditsPath  = editsDir + "cover_edits_v1.json"
+)
+
+func validHexID(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+type lanBoolEdit struct {
+	Revision uint64 `json:"revision"`
+	Value    *bool  `json:"value"`
+}
+
+func boolEditAfter(a, b lanBoolEdit) bool {
+	if a.Revision != b.Revision {
+		return a.Revision > b.Revision
+	}
+	return *a.Value && !*b.Value
+}
+
+func decodeLANBoolEdits(raw []byte, keyLen int) (map[string]lanBoolEdit, error) {
+	if len(raw) > lanMergeLimit || !json.Valid(raw) {
+		return nil, errLANConflict
+	}
+	var out map[string]lanBoolEdit
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&out) != nil || out == nil {
+		return nil, errLANConflict
+	}
+	for k, e := range out {
+		if !validHexID(k, keyLen) || e.Revision == 0 || e.Revision == math.MaxUint64 || e.Value == nil {
+			return nil, errLANConflict
+		}
+	}
+	return out, nil
+}
+
+func mergeLANBoolEdits(left, right []byte, keyLen int) ([]byte, error) {
+	l, err := decodeLANBoolEdits(left, keyLen)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decodeLANBoolEdits(right, keyLen)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]lanBoolEdit, len(l)+len(r))
+	for k, v := range l {
+		out[k] = v
+	}
+	for k, v := range r {
+		cur, ok := out[k]
+		if !ok || boolEditAfter(v, cur) {
+			out[k] = v
+		}
+	}
+	if reflect.DeepEqual(l, r) && bytes.Compare(left, right) > 0 {
+		return right, nil
+	}
+	if reflect.DeepEqual(out, l) {
+		return left, nil
+	}
+	if reflect.DeepEqual(out, r) {
+		return right, nil
+	}
+	return marshalLANMerge(out)
+}
+
+type lanCoverEdit struct {
+	Revision uint64          `json:"revision"`
+	Value    json.RawMessage `json:"value"`
+}
+
+type lanCoverEntry struct {
+	Revision uint64
+	HasValue bool
+	Hash     string
+}
+
+type lanCoverWire struct {
+	Revision uint64  `json:"revision"`
+	Value    *string `json:"value"`
+}
+
+func coverEditAfter(a, b lanCoverEntry) bool {
+	if a.Revision != b.Revision {
+		return a.Revision > b.Revision
+	}
+	if a.HasValue != b.HasValue {
+		return a.HasValue
+	}
+	return a.HasValue && a.Hash > b.Hash
+}
+
+func decodeLANCoverEdits(raw []byte) (map[string]lanCoverEntry, error) {
+	if len(raw) > lanMergeLimit || !json.Valid(raw) {
+		return nil, errLANConflict
+	}
+	var doc map[string]lanCoverEdit
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&doc) != nil || doc == nil {
+		return nil, errLANConflict
+	}
+	out := make(map[string]lanCoverEntry, len(doc))
+	for k, e := range doc {
+		if !validHexID(k, 32) || e.Revision == 0 || e.Revision == math.MaxUint64 || len(e.Value) == 0 {
+			return nil, errLANConflict
+		}
+		trimmed := bytes.TrimSpace(e.Value)
+		if bytes.Equal(trimmed, []byte("null")) {
+			out[k] = lanCoverEntry{Revision: e.Revision}
+			continue
+		}
+		var hash string
+		if json.Unmarshal(trimmed, &hash) != nil || !validSum(hash) {
+			return nil, errLANConflict
+		}
+		out[k] = lanCoverEntry{Revision: e.Revision, HasValue: true, Hash: hash}
+	}
+	return out, nil
+}
+
+func mergeLANCoverEdits(left, right []byte) ([]byte, error) {
+	l, err := decodeLANCoverEdits(left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decodeLANCoverEdits(right)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]lanCoverEntry, len(l)+len(r))
+	for k, v := range l {
+		out[k] = v
+	}
+	for k, v := range r {
+		cur, ok := out[k]
+		if !ok || coverEditAfter(v, cur) {
+			out[k] = v
+		}
+	}
+	if reflect.DeepEqual(l, r) && bytes.Compare(left, right) > 0 {
+		return right, nil
+	}
+	if reflect.DeepEqual(out, l) {
+		return left, nil
+	}
+	if reflect.DeepEqual(out, r) {
+		return right, nil
+	}
+	wire := make(map[string]lanCoverWire, len(out))
+	for k, v := range out {
+		var p *string
+		if v.HasValue {
+			h := v.Hash
+			p = &h
+		}
+		wire[k] = lanCoverWire{Revision: v.Revision, Value: p}
+	}
+	return marshalLANMerge(wire)
+}
 
 // Only merge recognizable, individually versioned records. In particular,
 // never infer a revision from chapter number, byte offset, file mtime, or
@@ -20,11 +195,17 @@ func mergeLANJSON(path string, left, right []byte) ([]byte, error) {
 	if len(left) > lanMergeLimit || len(right) > lanMergeLimit || !strings.HasSuffix(strings.ToLower(path), ".json") {
 		return nil, errLANConflict
 	}
-	if path == editsPath {
+	switch path {
+	case editsPath:
 		return mergeShelfChanges(left, right)
-	}
-	if path == phoneStatsPath {
+	case phoneStatsPath:
 		return mergeLANStats(left, right)
+	case lanShelfEditsPath:
+		return mergeLANBoolEdits(left, right, 32)
+	case lanSourceEditsPath:
+		return mergeLANBoolEdits(left, right, 64)
+	case lanCoverEditsPath:
+		return mergeLANCoverEdits(left, right)
 	}
 	decode := func(b []byte) (map[string]any, error) {
 		var v map[string]any

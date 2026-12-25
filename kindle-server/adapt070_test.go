@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -705,5 +706,59 @@ func TestRollbackRouteRemoved(t *testing.T) {
 	stResp.Body.Close()
 	if bytes.Contains(stBody, []byte(`"backups"`)) {
 		t.Fatalf("expected /api/status not to expose backups field, got %s", string(stBody))
+	}
+}
+
+func TestRemoveShelfBooksBatchDeleteLocal(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shelf := `[
+		{"id":"b1","name":"本地1","source":"local-book","bookUrl":"local://h1"},
+		{"id":"b2","name":"本地2","source":"local-book","bookUrl":"local://h2"},
+		{"id":"w1","name":"网文","source":"https://example.com","bookUrl":"https://example.com/1"}
+	]`
+	if err := os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(shelf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origRunning, origWorker := isLegadoRunningFn, runWorkerOpFn
+	defer func() { isLegadoRunningFn, runWorkerOpFn = origRunning, origWorker }()
+	isLegadoRunningFn = func() bool { return false }
+
+	var seenOps []map[string]any
+	runWorkerOpFn = func(_ context.Context, _ string, raw any, _ time.Duration) ([]byte, []byte, error) {
+		p := decodeTestWorkerPayload(raw)
+		seenOps = append(seenOps, p)
+		switch p["op"] {
+		case "shelf_view":
+			return []byte(`{"ok":true,"result":{"groups":[],"books":[{"id":"b1","binding":"bind1"},{"id":"b2","binding":"bind2"},{"id":"w1","binding":"bindw"}]}}`), nil, nil
+		case "remove_book":
+			return []byte(`{"ok":true,"result":{"deletedLocal":true}}`), nil, nil
+		default:
+			t.Errorf("unexpected worker op: %+v", p)
+			return []byte(`{"ok":false,"error":"unexpected"}`), nil, nil
+		}
+	}
+
+	// Non-local book must be rejected before calling worker.
+	if _, err := removeShelfBooksWithOptions(context.Background(), root, []string{"b1", "w1"}, false, true); !errors.Is(err, ErrShelfBadInput) || len(seenOps) != 0 {
+		t.Fatalf("expected ErrShelfBadInput without worker calls, err=%v ops=%+v", err, seenOps)
+	}
+
+	n, err := removeShelfBooksWithOptions(context.Background(), root, []string{"b1", "b2"}, false, true)
+	if err != nil || n != 2 {
+		t.Fatalf("expected 2 deleted locally, n=%d err=%v", n, err)
+	}
+	var removed []string
+	for _, op := range seenOps {
+		if op["op"] == "remove_book" && op["delete_local"] == true {
+			id, _ := op["id"].(string)
+			removed = append(removed, id)
+		}
+	}
+	if strings.Join(removed, ",") != "b1,b2" {
+		t.Fatalf("expected sequential remove_book(delete_local=true) for b1,b2, got %+v", seenOps)
 	}
 }

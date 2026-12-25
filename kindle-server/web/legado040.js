@@ -2116,7 +2116,7 @@ function confirmDeleteLocalBookCopy(bookId) {
   if (!bookId || isLegadoLocked()) return;
   const b = (S.shelf || []).find(x => x.id === bookId);
   if (!b) return;
-  openConfirm('删除本地副本', `确定删除「${b.name || '此书'}」的本地副本并移出书架吗？将保留阅读进度和笔记。`, '删除副本', true, async () => {
+  openConfirm('删除本地副本', `仅删除「${b.name || '此书'}」的本机副本并移出本机书架，不影响其他已同步设备，保留阅读进度和笔记。`, '删除副本', true, async () => {
     try {
       const r = await fetch('/api/shelf?id=' + encodeURIComponent(bookId) + '&deleteLocal=1', { method: 'DELETE' });
       const d = await r.json();

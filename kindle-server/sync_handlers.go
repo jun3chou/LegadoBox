@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -780,79 +782,6 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	}
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(target.IP, strconv.Itoa(target.Port)))
 	peerToken := a.getPeerToken(target.DeviceID)
-	nativeStats := hasLegadoNativeReadingStatsSync(a.root) || isLegadoAtLeast(a.root, 0, 6, 0) || isVersionAtLeast(target.LegadoVersion, 0, 6, 0)
-
-	if !nativeStats {
-		localLedger, err := a.getExportableReadingLedger()
-		if err != nil {
-			out.Error = err.Error()
-			return out
-		}
-		payload, _ := json.Marshal(map[string]any{
-			"sender": a.buildSelfPeerInfo(),
-			"ledger": localLedger,
-		})
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/sync/peer/reading-merge", bytes.NewReader(payload))
-		if err != nil {
-			out.Error = err.Error()
-			return out
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Box-Target", target.DeviceID)
-		a.setPeerAuthHeaders(req, peerToken)
-		client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := client.Do(req)
-		var respBytes []byte
-		if err == nil {
-			respBytes, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-			resp.Body.Close()
-		}
-		if err != nil || resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode == 404 || resp.StatusCode == 409 {
-			cause := err
-			if cause == nil {
-				cause = errLANIdentity
-			}
-			if moved, ok := a.relocated(ctx, target.DeviceID, baseURL, cause); ok {
-				target.IP, target.Port = moved.IP, moved.Port
-				target.LegadoVersion = moved.LegadoVersion
-				return a.syncSinglePeer(ctx, target, direction)
-			}
-		}
-		if err != nil {
-			out.Error = fmt.Sprintf("连接失败: %v", err)
-			return out
-		}
-		if resp.StatusCode == http.StatusUnauthorized {
-			a.clearRejectedLANToken(ctx, target)
-			out.NeedsPin = true
-			out.Error = "需要输入目标 Kindle 屏幕上的 4 位验证码"
-			return out
-		}
-		var mr struct {
-			OK           bool          `json:"ok"`
-			Error        string        `json:"error"`
-			Changed      bool          `json:"changed"`
-			Flushed      bool          `json:"flushed"`
-			PendingFlush bool          `json:"pendingFlush"`
-			Ledger       ReadingLedger `json:"ledger"`
-		}
-		if err := json.Unmarshal(respBytes, &mr); err != nil || resp.StatusCode != http.StatusOK || !mr.OK {
-			msg := mr.Error
-			if msg == "" {
-				msg = fmt.Sprintf("阅读时长同步失败 (HTTP %d)", resp.StatusCode)
-			}
-			out.Error = msg
-			return out
-		}
-		_, localChanged, localFlushed, err := a.MergeReadingLedger(mr.Ledger)
-		if err != nil {
-			out.Error = fmt.Sprintf("本地合并时长失败: %v", err)
-			return out
-		}
-		out.ReadingMerged = localChanged || mr.Changed
-		out.ReadingFlushed = localFlushed
-		out.PendingFlush = a.isPendingReadingFlush()
-	}
 
 	davRes, err := a.syncLAN(ctx, baseURL, peerToken, target.DeviceID, direction, nil)
 	if moved, ok := movedPeer(ctx, target.DeviceID); ok {
@@ -875,12 +804,7 @@ func (a *App) syncSinglePeer(ctx context.Context, target PeerView, direction str
 	out.addCatalog(davRes)
 
 	out.OK = true
-	summary := fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长已合并", out.PulledFiles, out.PushedFiles)
-	if nativeStats {
-		summary = fmt.Sprintf("同步库 拉取 %d / 推送 %d", out.PulledFiles, out.PushedFiles)
-	} else if out.PendingFlush {
-		summary = fmt.Sprintf("进度 拉取 %d / 推送 %d · 时长待退出写入", out.PulledFiles, out.PushedFiles)
-	}
+	summary := fmt.Sprintf("同步库 拉取 %d / 推送 %d", out.PulledFiles, out.PushedFiles)
 	out.setSyncSummary(summary, davRes.keptOrder)
 
 	_ = a.upsertKnownPeer(KnownPeer{
@@ -1115,7 +1039,13 @@ func (a *App) handleSyncRun(w http.ResponseWriter, r *http.Request) {
 			out.ReadingHint = hint
 		}
 	}
-	if applyLocal && ctx.Err() == nil && a.canApplyLANReading() {
+	totalPulled := 0
+	for _, o := range outcomes {
+		if o.OK {
+			totalPulled += o.PulledFiles
+		}
+	}
+	if applyLocal && ctx.Err() == nil && a.canApplyLANReading() && !(localReading.Applied && localReading.Hint == "" && totalPulled == 0) {
 		progress.phase("更新本机阅读数据")
 		previous := localReading
 		localReading = a.applyLANReading(ctx)
@@ -1416,18 +1346,117 @@ type lanReadingResult struct {
 }
 
 func (a *App) canApplyLANReading() bool {
-	return a.lanProtocol() != 0 && isLegadoAtLeast(a.root, 0, 6, 0) && ReadLegadoWebDavStatus(a.root, a.port).MatchesBox
+	return a.lanProtocol() != 0 && isLegadoAtLeast(a.root, 0, 7, 0) && ReadLegadoWebDavStatus(a.root, a.port).MatchesBox
+}
+
+func (a *App) localWebDavAccountDigest() string {
+	b, err := os.ReadFile(legadoWebDavConfigPath(a.root))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		URL      string `json:"url"`
+		Username string `json:"username"`
+	}
+	if json.Unmarshal(b, &cfg) != nil || strings.TrimSpace(cfg.URL) == "" {
+		return ""
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode([2]string{strings.TrimRight(cfg.URL, "/"), cfg.Username}) != nil {
+		return ""
+	}
+	sum := sha256.Sum256(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+func (a *App) unpublishedNativeEdits(cfg WebDavSyncContentConfig) bool {
+	stateDir := filepath.Join(a.root, "kindle-legado", "data", "source-state")
+	boxAccount := a.localWebDavAccountDigest()
+	type ledgerDoc struct {
+		Account string          `json:"account"`
+		Entries json.RawMessage `json:"entries"`
+	}
+	loadLedger := func(name string) (json.RawMessage, bool) {
+		raw, err := readEditFile(filepath.Join(stateDir, name), lanMergeLimit)
+		if err != nil {
+			return nil, false
+		}
+		var doc ledgerDoc
+		if json.Unmarshal(raw, &doc) != nil || len(doc.Entries) == 0 {
+			return nil, false
+		}
+		if doc.Account != "" && boxAccount != "" && doc.Account != boxAccount {
+			return nil, false
+		}
+		return doc.Entries, true
+	}
+	checkBool := func(localName, storePath string, keyLen int) bool {
+		rawLocal, ok := loadLedger(localName)
+		if !ok {
+			return false
+		}
+		local, err := decodeLANBoolEdits(rawLocal, keyLen)
+		if err != nil || len(local) == 0 {
+			return false
+		}
+		rawRemote, err := readEditFile(a.lanPath(storePath), lanMergeLimit)
+		if err != nil {
+			return os.IsNotExist(err)
+		}
+		remote, err := decodeLANBoolEdits(rawRemote, keyLen)
+		if err != nil {
+			return false
+		}
+		for k, l := range local {
+			if r, exists := remote[k]; !exists || boolEditAfter(l, r) {
+				return true
+			}
+		}
+		return false
+	}
+	checkCover := func() bool {
+		rawLocal, ok := loadLedger("kindle-cover_edits_v1.json")
+		if !ok {
+			return false
+		}
+		local, err := decodeLANCoverEdits(rawLocal)
+		if err != nil || len(local) == 0 {
+			return false
+		}
+		rawRemote, err := readEditFile(a.lanPath(lanCoverEditsPath), lanMergeLimit)
+		if err != nil {
+			return os.IsNotExist(err)
+		}
+		remote, err := decodeLANCoverEdits(rawRemote)
+		if err != nil {
+			return false
+		}
+		for k, l := range local {
+			if r, exists := remote[k]; !exists || coverEditAfter(l, r) {
+				return true
+			}
+		}
+		return false
+	}
+	if cfg.Library && (checkBool("kindle-shelf_edits_v1.json", lanShelfEditsPath, 32) || checkCover()) {
+		return true
+	}
+	if cfg.ShelfData && checkBool("kindle-source_edits_v1.json", lanSourceEditsPath, 64) {
+		return true
+	}
+	return false
 }
 
 // On first use the native files can predate the local WebDAV store.
-// Only the explicit sender checks for unpublished history. Don't run a
-// native import ahead of filtering a potentially stale library index.
+// Only the explicit sender checks for unpublished history and edits.
 func (a *App) unpublishedReading(ctx context.Context) bool {
-	if fileExists(a.lanPath(lanLibraryPath)) && len(a.lanShelfState(ctx, false).Removed) > 0 {
-		return false
+	cfg := ReadLegadoWebDavSyncContent(a.root)
+	if a.unpublishedNativeEdits(cfg) {
+		return true
 	}
 	dir := filepath.Join(a.root, "kindle-legado", "data")
-	cfg := ReadLegadoWebDavSyncContent(a.root)
 	if cfg.Library && !fileExists(a.lanPath(phoneStatsPath)) && fileExists(filepath.Join(dir, "source-state", "reading-time-v2")) {
 		return true
 	}
@@ -1473,7 +1502,7 @@ func (a *App) emptyLANReading(path string) bool {
 
 func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
 	cfg := ReadLegadoWebDavSyncContent(a.root)
-	if !cfg.Library && !cfg.Annotations {
+	if !cfg.Library && !cfg.Annotations && !cfg.ShelfData {
 		return lanReadingResult{Disabled: true}
 	}
 	if !a.opMu.TryLock() {

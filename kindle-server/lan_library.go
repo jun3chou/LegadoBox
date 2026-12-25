@@ -148,7 +148,7 @@ func skipLibraryValue(d *json.Decoder) error {
 
 func (a *App) checkLibrary(ctx context.Context) (libraryReport, error) {
 	var out libraryReport
-	removed := a.lanShelfState(ctx, false).Removed
+	removed := a.localRemovedKeys(ctx)
 	books := map[string]*libraryFinding{}
 	add := func(b libraryRecord) {
 		url := b.URL
@@ -365,15 +365,6 @@ func (a *App) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 
 const lanLibraryPath = editsDir + "library_v1.json"
 
-// A missing file, an empty cache or an absent shelf row alone is never
-// evidence of removal. Bind a native tombstone to both id and book URL.
-// The peer only needs digests, never the history, titles or source URLs.
-type lanShelfState struct {
-	Removed    map[string]bool `json:"removed,omitempty"`
-	Active     map[string]bool `json:"active,omitempty"`
-	Unreliable bool            `json:"unreliable,omitempty"`
-}
-
 func libraryKey(id, url string) string {
 	if id == "" || url == "" {
 		return ""
@@ -381,159 +372,64 @@ func libraryKey(id, url string) string {
 	return editDigest([]byte(id + "\x00" + url))
 }
 
-func (a *App) lanShelfState(ctx context.Context, needActive bool) lanShelfState {
-	var state lanShelfState
+// A missing file, an empty cache or an absent shelf row alone is never
+// evidence of removal. Used only by the local checkLibrary report.
+func (a *App) localRemovedKeys(ctx context.Context) map[string]bool {
 	removals, e := os.Open(shelfRemovedPath(a.root))
-	if e == nil {
-		defer removals.Close()
-		data, err := readLimitedBytes(lanReader{ctx: ctx, src: removals}, lanMergeLimit, "删除记录过大")
-		var records []libraryRecord
-		if err == nil {
-			data = bytesTrimSpaceBOM(data)
-			if len(data) > 0 && data[0] == '{' {
-				var doc struct {
-					Items []libraryRecord `json:"items"`
-				}
-				err = json.Unmarshal(data, &doc)
-				records = doc.Items
-			} else {
-				err = json.Unmarshal(data, &records)
+	if e != nil {
+		return nil
+	}
+	defer removals.Close()
+	data, err := readLimitedBytes(lanReader{ctx: ctx, src: removals}, lanMergeLimit, "删除记录过大")
+	var records []libraryRecord
+	if err == nil {
+		data = bytesTrimSpaceBOM(data)
+		if len(data) > 0 && data[0] == '{' {
+			var doc struct {
+				Items []libraryRecord `json:"items"`
 			}
-		}
-		if err == nil && len(records) > 0 {
-			state.Removed = map[string]bool{}
-			for _, r := range records {
-				if r.URL == "" {
-					r.URL = r.Binding.URL
-				}
-				if key := libraryKey(r.ID, r.URL); key != "" {
-					state.Removed[key] = true
-				}
-			}
+			err = json.Unmarshal(data, &doc)
+			records = doc.Items
+		} else {
+			err = json.Unmarshal(data, &records)
 		}
 	}
-	if len(state.Removed) == 0 && !needActive {
-		return state
+	if err != nil || len(records) == 0 {
+		return nil
 	}
-	// A new device can accept removals. A failed or unstable read must
-	// veto filtering on either side, even when Active is omitted on the wire.
+	removed := map[string]bool{}
+	for _, r := range records {
+		if r.URL == "" {
+			r.URL = r.Binding.URL
+		}
+		if key := libraryKey(r.ID, r.URL); key != "" {
+			removed[key] = true
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
 	path := shelfStatePath(a.root)
 	before, err := os.Stat(path)
-	if os.IsNotExist(err) && len(state.Removed) == 0 {
-		return lanShelfState{}
-	}
 	if err != nil || !before.Mode().IsRegular() {
-		return lanShelfState{Unreliable: true}
+		return nil
 	}
-	if needActive {
-		state.Active = map[string]bool{}
-	}
+	unreliable := false
 	if err := readLibraryRecords(ctx, path, "", func(b libraryRecord) {
 		key := libraryKey(b.ID, b.URL)
 		if key == "" {
-			state.Unreliable = true
+			unreliable = true
 			return
 		}
-		delete(state.Removed, key)
-		if needActive {
-			state.Active[key] = true
-		}
-	}); err != nil || state.Unreliable {
-		return lanShelfState{Unreliable: true}
+		delete(removed, key)
+	}); err != nil || unreliable {
+		return nil
 	}
 	after, err := os.Stat(path)
 	if err != nil || !os.SameFile(before, after) || before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
-		return lanShelfState{Unreliable: true}
+		return nil
 	}
-	return state
-}
-
-// Filter only the native sync index. Leave originals, annotations, reading
-// history and the reader's own shelf untouched. Preserve unknown fields.
-func filterLANLibrary(data []byte, removed map[string]bool) ([]byte, error) {
-	var doc map[string]json.RawMessage
-	var books map[string]json.RawMessage
-	if len(removed) == 0 || json.Unmarshal(data, &doc) != nil || string(doc["version"]) != "1" || json.Unmarshal(doc["books"], &books) != nil {
-		return nil, nil
-	}
-	changed := false
-	for id, row := range books {
-		var b libraryRecord
-		if json.Unmarshal(row, &b) != nil {
-			continue
-		}
-		url := b.Binding.URL
-		if url == "" {
-			url = b.URL
-		}
-		if key := libraryKey(id, url); key != "" && removed[key] {
-			delete(books, id)
-			changed = true
-		}
-	}
-	if !changed {
-		return nil, nil
-	}
-	data, err := json.Marshal(books)
-	if err != nil {
-		return nil, err
-	}
-	doc["books"] = data
-	return marshalLANMerge(doc)
-}
-
-// Bind the filtered bytes to a new version, under the normal batch
-// preconditions. A pull of the unmodified index can reuse its staged file.
-func (p lanPeer) filterLibrary(it WebDavManifestItem, stage, localSum string) (WebDavManifestItem, string, error) {
-	if it.Size > lanMergeLimit {
-		return it, stage, errLANConflict
-	}
-	path := stage
-	if path == "" {
-		if it.SHA256 == localSum {
-			path = p.a.lanPath(it.RelPath)
-		} else {
-			var err error
-			stage, err = p.pull(it)
-			if err != nil {
-				return it, "", err
-			}
-			path = stage
-		}
-	}
-	data, err := readLANRecord(path, it.SHA256)
-	if err != nil {
-		return it, stage, err
-	}
-	data, err = filterLANLibrary(data, p.removed)
-	if data == nil || err != nil {
-		return it, stage, err
-	}
-	sum := editDigest(data)
-	dst := p.a.partFile(it.RelPath, sum)
-	release, err := p.a.lockPart(dst)
-	if err != nil {
-		return it, stage, err
-	}
-	defer release()
-	if err = p.a.checkSpace(int64(len(data))); err != nil {
-		return it, stage, err
-	}
-	if err = writeFileAtomic0600(dst, data); err != nil {
-		return it, stage, err
-	}
-	if stage != "" {
-		if done, e := p.a.lockPart(stage); e == nil {
-			p.a.lan.verified.Delete(stage)
-			_ = os.Remove(stage)
-			done()
-		}
-	}
-	// A one-way push does not advance the sender's own stored counter.
-	// Keep filtering separate from the native writer's next revision.
-	it.lanVersion = it.next("removed-"+editDigest([]byte(p.a.getDeviceID())), sum, false)
-	it.Size = int64(len(data))
-	return it, dst, nil
+	return removed
 }
 
 // Only remote originals need entries in this private index. Never create a

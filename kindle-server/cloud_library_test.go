@@ -40,11 +40,18 @@ func TestCloudLibraryLAN(t *testing.T) {
 	src, dst := testLANApp(t, "a"), testLANApp(t, "b")
 	peer := testLANServe(t, src, nil)
 	const book = "legado/books/推文/春.txt"
+	const dupA = "legado/books/dup-a.txt"
+	const dupB = "legado/books/dup-b.txt"
 	seedLAN(t, src, book, "original", 23)
+	seedLAN(t, src, bookLocationKey(checkDigest("original")), `"推文/春.txt"`, 23)
+	seedLAN(t, src, dupA, "shared", 23)
+	seedLAN(t, src, dupB, "shared", 23)
+	seedLAN(t, src, bookLocationKey(checkDigest("shared")), `"dup-b.txt"`, 23)
 	seedLAN(t, src, "legado/books/image.jpg", "cover", 23)
 	seedLAN(t, src, "elsewhere/books/x.txt", "different directory", 23)
 	lanSyncOK(t, dst, peer, "pull")
 	seedLAN(t, dst, "legado/books/local.epub", "local", 10)
+	seedLAN(t, dst, bookLocationKey(checkDigest("local")), `"local.epub"`, 10)
 	write := func(p, data string) {
 		t.Helper()
 		if err := writeFileAtomic0600(p, []byte(data)); err != nil {
@@ -57,25 +64,42 @@ func TestCloudLibraryLAN(t *testing.T) {
 	copyFile := filepath.Join(dst.root, "kindle-legado/data/books", checkDigest("local"), "book.epub")
 	write(copyFile, "local")
 	c := getCloud(t, dst)
-	if c.Mode != "lan" || len(c.Books) != 2 || fileExists(dst.lanPath(book)) {
+	if c.Mode != "lan" || c.Host != "已配对设备" || len(c.Books) != 4 || fileExists(dst.lanPath(book)) {
 		t.Fatal(c)
 	}
-	one, two := c.Books[0], c.Books[1]
-	if !one.OnShelf || one.Author != "作者" || two.File != "推文/春.txt" || !two.Removed || two.Name != "旧推文" {
+	var one, two, delDupA cloudBook
+	for _, b := range c.Books {
+		switch b.File {
+		case "local.epub":
+			one = b
+		case "推文/春.txt":
+			two = b
+		case "dup-a.txt":
+			delDupA = b
+		}
+	}
+	if !one.Local || !one.OnShelf || one.Author != "作者" || two.Local || !two.Removed || two.Name != "旧推文" {
 		t.Fatal(c)
 	}
 	postCloud(t, dst, 409, false, one.ID, one.ID)
 	postCloud(t, dst, 409, false, one.ID, "../legado/books/local.epub")
 	checkLAN(t, dst, "legado/books/local.epub", "local")
-	postCloud(t, dst, 200, false, one.ID, two.ID)
+	postCloud(t, dst, 200, false, one.ID, two.ID, delDupA.ID)
 	waitLANIdle(t, dst)
-	if len(getCloud(t, dst).Books) != 0 {
-		t.Fatal("deleted originals still listed")
+	// Only dup-b.txt remains, and its book_file pointer must survive.
+	if rem := getCloud(t, dst).Books; len(rem) != 1 || rem[0].File != "dup-b.txt" {
+		t.Fatalf("unexpected remaining books: %+v", rem)
 	}
 	lanSyncOK(t, dst, peer, "auto")
-	if len(getCloud(t, src).Books) != 0 || fileExists(src.lanPath(book)) {
-		t.Fatal("tombstone did not propagate")
+	if rem := getCloud(t, src).Books; len(rem) != 1 || rem[0].File != "dup-b.txt" || fileExists(src.lanPath(book)) {
+		t.Fatal("tombstone did not propagate", rem)
 	}
+	for _, gone := range []string{bookLocationKey(checkDigest("original")), bookLocationKey(checkDigest("local"))} {
+		if fileExists(dst.lanPath(gone)) || fileExists(src.lanPath(gone)) {
+			t.Fatalf("dangling pointer survived: %s", gone)
+		}
+	}
+	checkLAN(t, src, bookLocationKey(checkDigest("shared")), `"dup-b.txt"`)
 	checkLAN(t, src, "legado/books/image.jpg", "cover")
 	checkLAN(t, src, "elsewhere/books/x.txt", "different directory")
 	for p, want := range map[string]string{shelfStatePath(dst.root): shelf, copyFile: "local"} {
