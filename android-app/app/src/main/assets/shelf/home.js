@@ -257,7 +257,10 @@ let detail = '',
   screen = '',
   openPending = false
 q('.nav-bar').innerHTML = navButtons
-document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light'
+const darkScheme = matchMedia('(prefers-color-scheme:dark)')
+const syncTheme = () => { document.documentElement.dataset.theme = darkScheme.matches ? 'dark' : 'light' }
+syncTheme()
+darkScheme.addEventListener?.('change', syncTheme)
 const save = () => send('prefs', { startup, options })
 const device = (r) => devices.find((d) => d.device === r.device)
 const label = (r) => esc(device(r)?.label || 'Kindle')
@@ -1216,8 +1219,15 @@ const head = (r) =>
 function taskSheet(update = false) {
   const list = jobs()
   if (!list.length) return close()
-  sheet(titleBar('缓存队列', 'close', btn('pause', '', options.paused ? '继续' : '暂停', 'text-btn')) +
-    list.map(queueRow).join('') + btn('clearJobs', '', '清空队列', 'minor'), 'tasks', update)
+  sheet(
+    '<div class="sheetTitle"><h2>缓存队列</h2>' +
+    btn('pause', '', options.paused ? '继续' : '暂停', 'text-btn') +
+    '</div>' +
+    list.map(queueRow).join('') +
+    btn('clearJobs', '', '清空队列', 'minor'),
+    'tasks',
+    update,
+  )
 }
 function source(r, update = false) {
   if (!r.ready && queued(r) && !failed.has(r.key)) return taskSheet()
@@ -1295,13 +1305,36 @@ function cloudPage() {
   pushPage('cloud', titleBar('云端书库', 'pageBack',
     btn('cloudSearch', 'search', '', 'naked-btn', '搜索云端原书') +
     btn('davForm', 'gear', '', 'naked-btn', '连接设置')) +
-    '<div class="cloudBody"><input id="cloudQuery" type="search" placeholder="搜索书名或文件名" hidden>' +
+    '<div class="cloudBody"><div class="cloudSearchWrap" hidden>' +
+    icon('search') +
+    '<input id="cloudQuery" type="search" enterkeyhint="search" aria-label="搜索云端原书" placeholder="搜索书名或文件名">' +
+    '<button type="button" class="search-clear" data-act="clearCloudFind" aria-label="清空搜索">' +
+    icon('close') +
+    '</button></div>' +
     '<div id="cloudInfo"></div><div id="cloudList"></div><div id="cloudFoot"></div></div>')
   bindPull(q('.cloudBody'), q('#cloudList'), 'cloudList')
+  const wrap = q('.cloudSearchWrap')
   const input = q('#cloudQuery')
+  const clr = wrap.querySelector('.search-clear')
   input.value = cloudQuery
-  input.hidden = !cloudQuery
-  input.oninput = () => { cloudQuery = input.value; paintCloud() }
+  wrap.hidden = !cloudQuery
+  clr.classList.toggle('show', Boolean(cloudQuery))
+  function syncCloudQuery() {
+    cloudQuery = input.value
+    clr.classList.toggle('show', Boolean(cloudQuery))
+    paintCloud()
+  }
+  input.oninput = (e) => {
+    clr.classList.toggle('show', Boolean(input.value))
+    if (!e.isComposing) syncCloudQuery()
+  }
+  input.oncompositionend = syncCloudQuery
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      input.blur()
+    }
+  }
   paintCloud()
 }
 const remoteSize = f => f.size > 0 ? mb(f.size) + ' MB' : '大小未知'
@@ -1315,7 +1348,9 @@ function paintCloud() {
   }
   const visible = scopedItems().sort((a,b) =>
     Number(!!byFile.get(b.file)?.ready) - Number(!!byFile.get(a.file)?.ready) || a.i - b.i)
-  const scope = accounts().length > 1 ? btn('accounts', '', esc(currentDAV()?.label) + ' ' + icon('down'), 'account', '选择书架') : ''
+  const scope = accounts().length > 1
+    ? btn('accounts', '', '<span class="cut">' + esc(currentDAV()?.label) + '</span>' + icon('down'), 'account', '选择书架')
+    : ''
   const status = cloudBusy === 'cloudList' ? '正在读取' : cloudBusy === 'cloudDelete' ? '正在删除'
     : cloudBusy === 'cloudExport' ? '正在保存' : cloudBusy ? '正在同步' : ''
   setHtml(q('#cloudInfo'),
@@ -1328,7 +1363,7 @@ function paintCloud() {
   const html = visible.map(f => {
     const r = byFile.get(f.file)
     const running = (r && active === r.key) || (cloudBusy === 'cloudExport' && cloudAction[0] === f)
-    const status = running ? '<span ' + (r ? 'data-pct' : 'data-export') + '>' + (r ? progress : exportProgress) + '%</span>'
+    const status = running ? '下载 <span ' + (r ? 'data-pct' : 'data-export') + '>' + (r ? progress : exportProgress) + '%</span>'
       : r?.ready ? '已缓存' : r && queued(r) ? '排队中' : ''
     const name = esc(r?.name || f.file.replace(/\.(txt|epub)$/i, ''))
     const info = (r ? cover(r) : '<span class="fileBook">' + icon('book') + '</span>') +
@@ -1653,7 +1688,7 @@ function back() {
   if (!panel.inert) close()
   else if (pages.length) {
     if (onPage('cloud') && cloudPick) act('cloudPick')
-    else if (onPage('cloud') && !q('#cloudQuery').hidden) act('cloudSearch')
+    else if (onPage('cloud') && !q('.cloudSearchWrap')?.hidden) act('cloudSearch')
     else popPage()
   } else if (choosing) act('endPick')
   else if (search) act('cancel')
@@ -1699,10 +1734,29 @@ function act(action, trigger) {
       else openCloud(n)
       break
     case 'cloudSearch': {
+      const wrap = q('.cloudSearchWrap')
       const input = q('#cloudQuery')
-      input.hidden = !input.hidden
-      if (!input.hidden) input.focus()
-      else { input.value = cloudQuery = ''; paintCloud() }
+      const clr = wrap?.querySelector('.search-clear')
+      if (!wrap || !input) break
+      wrap.hidden = !wrap.hidden
+      if (!wrap.hidden) input.focus()
+      else {
+        input.value = cloudQuery = ''
+        clr?.classList.remove('show')
+        paintCloud()
+      }
+      break
+    }
+    case 'clearCloudFind': {
+      const input = q('#cloudQuery')
+      const clr = q('.cloudSearchWrap .search-clear')
+      cloudQuery = ''
+      if (input) {
+        input.value = ''
+        input.focus()
+      }
+      clr?.classList.remove('show')
+      paintCloud()
       break
     }
     case 'cloudItem':
@@ -1896,7 +1950,7 @@ function act(action, trigger) {
           count +
           ' 本可下载，' +
           (l.length - count) +
-          ' 本等待连接。</p>' +
+          ' 本等待连接。</p><div class="fileReview">' +
           l
             .map(
               (r) =>
@@ -1907,7 +1961,8 @@ function act(action, trigger) {
                 '</small></div>',
             )
             .join('') +
-          btn('commit', '', '确认缓存', 'primary') +
+          '</div>' +
+          btn('commit', '', '确认缓存', 'primary-btn') +
           btn('close', '', '返回选择', 'minor'),
       )
       break
