@@ -222,7 +222,21 @@ const send = (op, args = {}) => ShelfHost.send(JSON.stringify({ op, ...args }))
 const options = { jobs: [], paused: false, sources: {} }
 let nativeHold = false, reviewMode = '', sourceChoice = 'auto', transfer = ''
 let phoneProfile = '', davDevice = '', cloudItems = [], cloudQuery = '', cloudPick = false
-let cloudSelected = new Set(), cloudAction = [], cloudBusy = '', cloudError = '', cloudOK = false
+let cloudSelected = new Set(), cloudAction = [], cloudBusy = '', cloudError = '', cloudOK = false, cloudOkTimer = 0
+function clearCloudOK() {
+  clearTimeout(cloudOkTimer)
+  cloudOkTimer = 0
+  cloudOK = false
+}
+function markCloudOK() {
+  clearTimeout(cloudOkTimer)
+  cloudOK = true
+  cloudOkTimer = setTimeout(() => {
+    cloudOkTimer = 0
+    cloudOK = false
+    syncManageBadge()
+  }, 2600)
+}
 let appFolder = false, exportProgress = 0
 let startup = 0,
   reading = false,
@@ -1343,7 +1357,7 @@ function state(data) {
   devices = data.devices
   profiles = data.profiles
   if (!profiles.length) {
-    cloudOK = false
+    clearCloudOK()
     cloudError = ''
   }
   if (devices.length < 2 || !devices.some((d) => d.device === filter)) filter = ''
@@ -1731,7 +1745,8 @@ function result(r) {
   if (cloudBusy && r.op === cloudBusy) {
     cloudBusy = ''
     cloudError = r.error || ''
-    cloudOK = !r.error && profiles.length > 0
+    if (!r.error && profiles.length) markCloudOK()
+    else clearCloudOK()
     if (r.op === 'cloudList') {
       endPull('cloudList', !r.error)
       appFolder = !!r.appFolder
@@ -1775,7 +1790,8 @@ function result(r) {
     if (active !== r.key) return
     if (transfer === 'cloud') {
       cloudError = r.error || ''
-      cloudOK = !r.error
+      if (!r.error && profiles.length) markCloudOK()
+      else clearCloudOK()
     }
     transfer = ''
     if (r.cached && map.has(r.key)) {
@@ -1812,7 +1828,8 @@ function result(r) {
     if (r.error) toast(r.error)
     if (r.cloud) {
       cloudError = r.error || ''
-      cloudOK = !r.error
+      if (!r.error && profiles.length) markCloudOK()
+      else clearCloudOK()
     }
     // Native has already published the refreshed rows. Don't lay out that grid twice.
     if (!options.jobs.length) {
@@ -1905,6 +1922,7 @@ window.shelfEvent = (event, payload) => {
       pinnedHeroKey = null
       refreshing = openPending = false
       cancelPullImmediate()
+      clearCloudOK()
       transfer = cloudBusy = ''
       cloudAction = []
       if (!panel.inert) close()
