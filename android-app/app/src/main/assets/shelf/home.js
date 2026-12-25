@@ -222,7 +222,7 @@ const send = (op, args = {}) => ShelfHost.send(JSON.stringify({ op, ...args }))
 const options = { jobs: [], paused: false, sources: {} }
 let nativeHold = false, reviewMode = '', sourceChoice = 'auto', transfer = ''
 let phoneProfile = '', davDevice = '', cloudItems = [], cloudQuery = '', cloudPick = false
-let cloudSelected = new Set(), cloudAction = [], cloudBusy = '', cloudError = ''
+let cloudSelected = new Set(), cloudAction = [], cloudBusy = '', cloudError = '', cloudOK = false
 let appFolder = false, exportProgress = 0
 let startup = 0,
   reading = false,
@@ -592,6 +592,9 @@ function shelf() {
     btn('pickAll', '', '全选', 'cancel') +
     '</div>' +
     '</div>' +
+    '<div class="pullStage">' +
+    '<div class="pullSlot" aria-hidden="true"><span class="pullIcon"></span><span class="pullText"></span></div>' +
+    '<div class="pullContent">' +
     '<div class="hero-collapse"><div class="hero-inner"></div></div>' +
     '<div class="shelf-body">' +
     '<div class="row shelfhead"><h2 class="shelfHeading">' +
@@ -602,7 +605,7 @@ function shelf() {
     btn('enterPick', '', '多选', 'text-btn shelfPickBtn', '多选书籍') +
     '</div>' +
     '<button class="taskLink" data-act="tasks" hidden></button><div class="grid"></div>' +
-    '</div></main>' +
+    '</div></div></div></main>' +
     '<div class="pickFoot" aria-hidden="true" inert></div>'
   )
 }
@@ -731,7 +734,7 @@ function virtualRows(main, grid, list, restoreY) {
     const cols = css.gridTemplateColumns.split(' ').length
     const gap = parseFloat(css.rowGap)
     const pitch = probe.getBoundingClientRect().height + gap
-    const top = grid.offsetTop
+    const top = Math.round(grid.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop)
     const viewport = main.clientHeight
     if (!viewport || !pitch) return
     if (columns === cols && pitch === step && offset === top && height === viewport) return
@@ -934,65 +937,142 @@ function progressBar() {
   )
 }
 // Only intercept a downward drag that starts at the top of the visible list.
+const PULL_HOLD_Y = 48
+const PULL_ARM_Y = 52
+const PULL_MAX_Y = 92
+const PULL_EASE = '220ms cubic-bezier(0.22, 1, 0.36, 1)'
 let pendingPull = null
-function endPull(op) {
-  if (!pendingPull || (op && pendingPull.op !== op)) return
-  pendingPull.badge.remove()
-  pendingPull = null
+let pullCleanup = 0
+function resetPullVisual(content, slot) {
+  if (content) {
+    content.style.transition = ''
+    content.style.transform = ''
+  }
+  if (slot) {
+    slot.classList.remove('running', 'done')
+    slot.style.transition = ''
+    slot.style.opacity = ''
+    const ic = slot.querySelector('.pullIcon')
+    if (ic) ic.style.transform = ''
+  }
 }
-function bindPull(surface, list, op) {
+function settlePullBack(content, slot) {
+  if (content) {
+    content.style.transition = 'transform ' + PULL_EASE
+    content.style.transform = 'translate3d(0,0,0)'
+  }
+  if (slot) {
+    slot.style.transition = 'opacity 180ms ease'
+    slot.style.opacity = '0'
+  }
+  clearTimeout(pullCleanup)
+  pullCleanup = setTimeout(() => {
+    pullCleanup = 0
+    resetPullVisual(content, slot)
+  }, 240)
+}
+function cancelPullImmediate() {
+  clearTimeout(pullCleanup)
+  pullCleanup = 0
+  if (pendingPull) {
+    resetPullVisual(pendingPull.content, pendingPull.slot)
+    pendingPull = null
+  }
+  for (const stage of document.querySelectorAll('.pullStage')) {
+    resetPullVisual(stage.querySelector('.pullContent'), stage.querySelector('.pullSlot'))
+  }
+}
+function endPull(op, ok = false) {
+  if (!pendingPull || (op && pendingPull.op !== op)) return
+  const { content, slot, op: kind } = pendingPull
+  pendingPull = null
+  clearTimeout(pullCleanup)
+  if (ok && slot?.isConnected) {
+    slot.classList.remove('running')
+    slot.classList.add('done')
+    slot.querySelector('.pullIcon').innerHTML = icon('done')
+    slot.querySelector('.pullIcon').style.transform = ''
+    slot.querySelector('.pullText').textContent = kind === 'cloudList' ? '已刷新' : '已同步'
+    slot.style.opacity = '1'
+    pullCleanup = setTimeout(() => settlePullBack(content, slot), 420)
+  } else {
+    settlePullBack(content, slot)
+  }
+}
+function bindPull(surface, list, op, stage = surface) {
   const cloud = op === 'cloudList'
-  const threshold = 76
-  let start, badge, ready = false
+  const slot = stage.querySelector('.pullSlot')
+  const content = stage.querySelector('.pullContent')
+  let start, dragging = false, ready = false
   const allowed = () => reading && panel.inert && !openPending && !pendingPull && !cloudBusy &&
     (cloud ? onPage('cloud') && !cloudPick : !pages.length && !choosing && !search)
-  function reset() {
-    badge?.remove()
-    badge = start = null
+  function cancelDrag(animate = false) {
+    start = null
+    if (dragging) {
+      if (animate) settlePullBack(content, slot)
+      else resetPullVisual(content, slot)
+    }
+    dragging = false
     ready = false
   }
   surface.addEventListener('touchstart', event => {
-    reset()
+    if (pullCleanup && !pendingPull) {
+      clearTimeout(pullCleanup)
+      pullCleanup = 0
+      resetPullVisual(content, slot)
+    }
+    cancelDrag(false)
     if (!allowed() || event.touches.length !== 1 || list.scrollTop > 0 || event.target.closest('input, textarea')) return
     const touch = event.touches[0]
     start = { x: touch.clientX, y: touch.clientY }
   }, { passive: true })
   surface.addEventListener('touchmove', event => {
     if (!start) return
-    if (!allowed() || event.touches.length !== 1 || list.scrollTop > 0 || !event.cancelable) return reset()
+    if (!allowed() || event.touches.length !== 1 || list.scrollTop > 0 || !event.cancelable) return cancelDrag(true)
     const touch = event.touches[0]
-    const y = touch.clientY - start.y
+    const rawY = touch.clientY - start.y
     const x = Math.abs(touch.clientX - start.x)
-    if (!badge && Math.max(Math.abs(y), x) < 5) return
-    if (!badge && (y <= 0 || x >= y)) return reset()
+    if (!dragging && Math.max(Math.abs(rawY), x) < 6) return
+    if (!dragging && (rawY <= 0 || x >= rawY)) return cancelDrag(false)
     event.preventDefault()
     cancelHold()
-    if (!badge) {
-      badge = document.createElement('div')
-      badge.className = 'pullBadge'
-      badge.setAttribute('role', 'status')
-      badge.innerHTML = icon('sync') + '<span>' + (cloud ? '下拉刷新' : '下拉同步') + '</span>'
-      surface.parentElement.append(badge)
+    if (!dragging) {
+      dragging = true
+      clearTimeout(pullCleanup)
+      pullCleanup = 0
+      slot.classList.remove('running', 'done')
+      slot.querySelector('.pullIcon').innerHTML = icon('sync')
+      slot.querySelector('.pullText').textContent = cloud ? '下拉刷新' : '下拉同步'
+      slot.style.transition = 'none'
+      content.style.transition = 'none'
     }
-    const fraction = Math.max(0, Math.min(y / threshold, 1))
-    badge.style.opacity = fraction
-    badge.style.transform = 'translate(-50%,' + (fraction * 52 - 42) + 'px)'
-    badge.firstElementChild.style.transform = 'rotate(' + fraction * 270 + 'deg)'
-    const armed = y >= threshold
+    const dy = Math.round(PULL_MAX_Y * (1 - Math.exp(-Math.max(0, rawY) / 115)))
+    const fraction = Math.max(0, Math.min(dy / PULL_ARM_Y, 1))
+    content.style.transform = 'translate3d(0,' + dy + 'px,0)'
+    slot.style.opacity = String(fraction)
+    slot.querySelector('.pullIcon').style.transform = 'rotate(' + Math.round(fraction * 270) + 'deg)'
+    const armed = dy >= PULL_ARM_Y
     if (ready !== armed) {
       ready = armed
-      badge.lastElementChild.textContent = (ready ? '松开' : '下拉') + (cloud ? '刷新' : '同步')
+      slot.querySelector('.pullText').textContent = (ready ? '松开' : '下拉') + (cloud ? '刷新' : '同步')
     }
   }, { passive: false })
-  surface.addEventListener('touchcancel', reset, { passive: true })
+  surface.addEventListener('touchcancel', () => cancelDrag(true), { passive: true })
   surface.addEventListener('touchend', () => {
-    if (badge) blockedUntil = performance.now() + 200
-    if (!ready || !surface.isConnected || !allowed()) return reset()
-    pendingPull = { op, badge }
-    badge.classList.add('running')
-    badge.lastElementChild.textContent = cloud ? '刷新中' : '同步中'
-    badge = null
-    reset()
+    if (dragging) blockedUntil = performance.now() + 200
+    if (!ready || !surface.isConnected || !allowed()) return cancelDrag(true)
+    start = null
+    dragging = false
+    ready = false
+    pendingPull = { op, content, slot }
+    slot.classList.remove('done')
+    slot.classList.add('running')
+    slot.style.transition = 'opacity 140ms ease'
+    slot.style.opacity = '1'
+    slot.querySelector('.pullIcon').style.transform = ''
+    slot.querySelector('.pullText').textContent = cloud ? '刷新中…' : '同步中…'
+    content.style.transition = 'transform ' + PULL_EASE
+    content.style.transform = 'translate3d(0,' + PULL_HOLD_Y + 'px,0)'
     if (cloud) cloudRequest('cloudList')
     else {
       readingOrder = null
@@ -1008,13 +1088,15 @@ function syncManageBadge() {
   const busy = cloudBusy || transfer === 'cloud' ||
     ((refreshing || pendingPull?.op === 'refresh') && profiles.some(p => p.dual))
   const status = busy ? 'busy' : !profiles.length ? 'off' : cloudError ? 'error'
-    : pendingRows().length ? 'pending' : 'idle'
-  const labels = { busy: '传输中', error: '连接失败', pending: '待同步', idle: '已配置', off: '未配置' }
+    : pendingRows().length ? 'pending' : cloudOK ? 'ok' : 'idle'
+  const labels = { busy: '同步中', ok: '已同步', error: '连接失败', pending: '待同步', idle: '已配置', off: '未配置' }
   const marks = { pending: 'M12 10v3m0 3h.01', error: 'M10 11l4 4m0-4-4 4' }
   el.dataset.status = status
   el.setAttribute('aria-label', 'WebDAV ' + labels[status])
   setHtml(el, '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.3 18.8a5 5 0 0 1-.8-9.9 6.8 6.8 0 0 1 13.1.9 4.5 4.5 0 0 1-.6 9Z' +
-    (marks[status] || '') + '"/>' + (busy ? '<path class="spinCloud" d="M9 13a3 3 0 1 1 3 3"/>' : '') + '</svg>')
+    (marks[status] || '') + '"/>' +
+    (status === 'ok' ? '<path class="cloudOk" d="M8.8 13.3l2.1 2.1 4.6-4.8"/>' : '') +
+    (busy ? '<path class="spinCloud" d="M9 13a3 3 0 1 1 3 3"/>' : '') + '</svg>')
 }
 function setHtml(el, html) {
   if (el && el.dataset.sig !== html) {
@@ -1042,13 +1124,16 @@ function stopShelfAnimations(main) {
 function transitionShelf(applyState, opts = {}) {
   const main = app.querySelector('main.library')
   const body = main?.querySelector('.shelf-body')
+  const content = main?.querySelector('.pullContent')
   const heroWrap = main?.querySelector('.hero-collapse')
   if (!main || !body || navReducedMotion.matches || !body.animate) {
     applyState()
     return
   }
+  cancelPullImmediate()
   stopShelfAnimations(main)
   const mainRect = main.getBoundingClientRect()
+  const contentRect = content?.getBoundingClientRect() || mainRect
   const beforeBodyTop = body.getBoundingClientRect().top
   const heroRect = heroWrap?.getBoundingClientRect()
   const hadHero = Boolean(
@@ -1063,7 +1148,7 @@ function transitionShelf(applyState, opts = {}) {
     heroGhost = heroWrap.cloneNode(true)
     heroGhost.classList.add('hero-ghost')
     heroGhost.setAttribute('aria-hidden', 'true')
-    heroGhost.style.top = heroRect.top - mainRect.top + main.scrollTop + 'px'
+    heroGhost.style.top = heroRect.top - contentRect.top + 'px'
     heroGhost.style.height = heroRect.height + 'px'
   }
   applyState()
@@ -1076,7 +1161,7 @@ function transitionShelf(applyState, opts = {}) {
       afterHeroRect.bottom > mainRect.top + 8,
   )
   if (hadHero && !hasHeroNow && heroGhost) {
-    main.appendChild(heroGhost)
+    (content || main).appendChild(heroGhost)
     const ghostAnim = heroGhost.animate(
       [
         { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' },
@@ -1216,7 +1301,7 @@ function render(keep = false, restoreY = 0) {
   app.innerHTML = shelf()
   syncShelfChrome()
   bindSearchInput()
-  bindPull(app.querySelector('main'), app.querySelector('main'), 'refresh')
+  bindPull(app.querySelector('main'), app.querySelector('main'), 'refresh', app.querySelector('.pullStage'))
   grid(restoreY)
   syncOpenManage()
 }
@@ -1257,6 +1342,10 @@ function state(data) {
   phoneProfile = data.phoneProfile || ''
   devices = data.devices
   profiles = data.profiles
+  if (!profiles.length) {
+    cloudOK = false
+    cloudError = ''
+  }
   if (devices.length < 2 || !devices.some((d) => d.device === filter)) filter = ''
   rows = data.rows.sort(recentFirst)
   map.clear()
@@ -1438,14 +1527,18 @@ function cloudPage() {
   pushPage('cloud', titleBar('云端书库', 'pageBack',
     btn('cloudSearch', 'search', '', 'naked-btn', '搜索云端原书') +
     btn('davForm', 'gear', '', 'naked-btn', '连接设置')) +
-    '<div class="cloudBody"><div class="cloudSearchWrap" hidden>' +
+    '<div class="cloudBody pullStage">' +
+    '<div class="pullSlot" aria-hidden="true"><span class="pullIcon"></span><span class="pullText"></span></div>' +
+    '<div class="pullContent cloudPull">' +
+    '<div class="cloudSearchWrap" hidden>' +
     icon('search') +
     '<input id="cloudQuery" type="search" enterkeyhint="search" aria-label="搜索云端原书" placeholder="搜索书名或文件名">' +
     '<button type="button" class="search-clear" data-act="clearCloudFind" aria-label="清空搜索">' +
     icon('close') +
     '</button></div>' +
-    '<div id="cloudInfo"></div><div id="cloudList"></div><div id="cloudFoot"></div></div>')
-  bindPull(q('.cloudBody'), q('#cloudList'), 'cloudList')
+    '<div id="cloudInfo"></div><div id="cloudList"></div>' +
+    '</div><div id="cloudFoot"></div></div>')
+  bindPull(q('.cloudBody'), q('#cloudList'), 'cloudList', q('.cloudBody'))
   const wrap = q('.cloudSearchWrap')
   const input = q('#cloudQuery')
   const clr = wrap.querySelector('.search-clear')
@@ -1638,8 +1731,9 @@ function result(r) {
   if (cloudBusy && r.op === cloudBusy) {
     cloudBusy = ''
     cloudError = r.error || ''
+    cloudOK = !r.error && profiles.length > 0
     if (r.op === 'cloudList') {
-      endPull('cloudList')
+      endPull('cloudList', !r.error)
       appFolder = !!r.appFolder
       cloudItems = (r.items || []).map((f,i) => ({ ...f, i }))
       cloudSelected.clear()
@@ -1679,7 +1773,10 @@ function result(r) {
   }
   if (r.op === 'fetch') {
     if (active !== r.key) return
-    if (transfer === 'cloud') cloudError = r.error || ''
+    if (transfer === 'cloud') {
+      cloudError = r.error || ''
+      cloudOK = !r.error
+    }
     transfer = ''
     if (r.cached && map.has(r.key)) {
       delete options.sources[r.key]
@@ -1710,10 +1807,13 @@ function result(r) {
     toast(r.error || '离线缓存已更新')
   } else if (r.op === 'refresh') {
     refreshing = false
-    if (r.manual) endPull('refresh')
+    if (r.manual) endPull('refresh', !r.error)
     if (!options.paused && !r.error) failed.clear()
     if (r.error) toast(r.error)
-    if (r.cloud) cloudError = r.error || ''
+    if (r.cloud) {
+      cloudError = r.error || ''
+      cloudOK = !r.error
+    }
     // Native has already published the refreshed rows. Don't lay out that grid twice.
     if (!options.jobs.length) {
       syncManageBadge()
@@ -1804,7 +1904,7 @@ window.shelfEvent = (event, payload) => {
       active = ''
       pinnedHeroKey = null
       refreshing = openPending = false
-      endPull()
+      cancelPullImmediate()
       transfer = cloudBusy = ''
       cloudAction = []
       if (!panel.inert) close()
