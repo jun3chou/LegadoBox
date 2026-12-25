@@ -79,13 +79,21 @@ public class PocketLibraryTest {
             requests.add(req.method()+" "+req.url().encodedPath());
             boolean list = req.method().equals("PROPFIND");
             if (list) assertEquals("1",req.header("Depth"));
-            String data = list ? "<multistatus xmlns='DAV:'><response><href>https://elsewhere.invalid/path/test%20book.txt</href>"
+            String data = list ? "<multistatus xmlns='DAV:'>"
+                    +"<response><href>https://elsewhere.invalid/storage/legado/books/foreign.txt</href>"
+                    +"<propstat><prop><getcontentlength>3</getcontentlength></prop></propstat></response>"
+                    +"<response><href>/storage/other/outside.txt</href>"
+                    +"<propstat><prop><getcontentlength>3</getcontentlength></prop></propstat></response>"
+                    +"<response><href>/storage/legado/books/test%20book.txt</href>"
                     +"<propstat><prop><getcontentlength>3</getcontentlength></prop></propstat></response></multistatus>" : "abc";
             return new okhttp3.Response.Builder().protocol(okhttp3.Protocol.HTTP_1_1).code(list?207:200).message("OK")
                     .request(req).body(okhttp3.ResponseBody.create(data,okhttp3.MediaType.get("application/octet-stream"))).build();
         }).build();
         ShelfDav dav = new ShelfDav(config,fake);
         JSONObject files = dav.list();
+        assertFalse(files.has("foreign.txt"));
+        assertFalse(files.has("outside.txt"));
+        assertEquals(1,files.length());
         assertEquals(3,files.getInt("test book.txt"));
         File tmp = folder.newFile();
         dav.download("test book.txt",new JSONObject().put("format","txt").put("fileSize",3)
