@@ -29,6 +29,9 @@ const L040 = {
 
 function apply040ShelfPayload(d) {
   if (!d) return;
+  if (typeof d.shelfOrder === 'string') {
+    S.shelfOrder = normalizeShelfOrder(d.shelfOrder);
+  }
   if (Array.isArray(d.items)) {
     S.shelf = d.items;
   }
@@ -196,21 +199,56 @@ function updateBagOrder(edit, books, previous) {
 
 // A book can live in several folders. Unknown group ids must never hide it.
 function shelfHomeItems(books) {
-  const folders = new Map(S.shelfGroups.map(group => [group.id, {group, members:new Map(), bag:readBag(group.id)}]));
-  const pins = [], loose = [];
+  const recentRank = buildShelfRecentRankMap(books);
+  const folders = new Map(S.shelfGroups.map((group, groupIdx) => [
+    group.id,
+    { group, members: new Map(), bag: readBag(group.id), groupIdx, order: Infinity },
+  ]));
+  const rootBooks = [];
   for (const book of books) {
     let grouped = false;
+    const bookOrder = recentRank.get(book);
     for (const id of book.groupIds || []) {
       const folder = folders.get(id);
       if (!folder) continue;
       grouped = true;
       folder.members.set(book.id, book);
+      if (bookOrder < folder.order) folder.order = bookOrder;
     }
-    if (book.pinned) pins.push(book);
-    else if (!grouped) loose.push(book);
+    if (book.pinned || !grouped) rootBooks.push(book);
   }
-  const sorted = Array.from(folders.values()).sort((a,b) => Number(!!b.group.pinned) - Number(!!a.group.pinned));
-  return pins.concat(sorted, loose);
+  const tiles = [];
+  for (const book of rootBooks) {
+    tiles.push({
+      item: book,
+      pinRank: book.pinned ? 1 : 0,
+      order: recentRank.get(book),
+      manualRank: typeof book.manualRank === 'number' && book.manualRank > 0 ? book.manualRank : 0,
+      title: book.name || '',
+    });
+  }
+  for (const folder of folders.values()) {
+    tiles.push({
+      item: folder,
+      pinRank: folder.group.pinned ? 2 : 0,
+      order: folder.members.size ? folder.order : books.length + folder.groupIdx + 1,
+      manualRank: typeof folder.group.manualRank === 'number' && folder.group.manualRank > 0 ? folder.group.manualRank : 0,
+      title: folder.group.name || '',
+    });
+  }
+  const orderMode = normalizeShelfOrder(S.shelfOrder);
+  tiles.sort((a, b) => {
+    if (a.pinRank !== b.pinRank) return b.pinRank - a.pinRank;
+    if (orderMode === 'manual') {
+      if (a.manualRank !== b.manualRank) {
+        return a.manualRank > 0 && (!b.manualRank || a.manualRank < b.manualRank) ? -1 : 1;
+      }
+    } else if (orderMode === 'title') {
+      if (a.title !== b.title) return a.title < b.title ? -1 : 1;
+    }
+    return a.order - b.order;
+  });
+  return tiles.map(t => t.item);
 }
 
 function folderPocket({members, bag}, available = new Set()) {

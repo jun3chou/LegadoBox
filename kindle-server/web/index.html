@@ -25,6 +25,7 @@
     if(mc)mc.setAttribute('content',theme==='dark'?'dark':'only light');
     var ms=document.getElementById('metaStatusBar');
     if(ms)ms.setAttribute('content',theme==='dark'?'black-translucent':'default');
+    if(window.navigator&&window.navigator.standalone===true)de.classList.add('is-standalone');
     if(window.LegadoCompanion){
       if(typeof window.LegadoCompanion.getSafeBottomDp==='function'){
         var sb=Number(window.LegadoCompanion.getSafeBottomDp()||0);

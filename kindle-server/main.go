@@ -589,11 +589,7 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 
 	if needPeerShelf {
 		shelf := ReadLegadoShelf(a.root)
-		var recentCopy *ShelfBook
-		if len(shelf) > 0 {
-			b := shelf[0]
-			recentCopy = &b
-		}
+		recentCopy := pickRecentShelfBook(shelf)
 		a.statusCacheMu.Lock()
 		c = &a.statusCache
 		c.peerShelfCount = len(shelf)
@@ -751,13 +747,12 @@ func (a *App) snapshotStatus() StatusResponse {
 				totalAnnotationsCount += countBookNotesAndHighlights(a.root, safeID)
 			}
 		}
-		var recentCopy *ShelfBook
+		recentCopy := pickRecentShelfBook(shelf)
 		var nextProgSig fileSig
 		var nextAnnSig fileSig
-		if len(shelf) > 0 {
-			b := shelf[0]
-			recentCopy = &b
-			if safeID := b.progressID(); safeID != "" {
+		if recentCopy != nil {
+			overlayCustomCover(a.root, recentCopy)
+			if safeID := recentCopy.progressID(); safeID != "" {
 				nextProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
 				nextAnnSig = annotationFileStatSig(a.root, safeID)
 			}

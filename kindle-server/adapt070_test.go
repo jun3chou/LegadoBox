@@ -127,14 +127,21 @@ func TestShelfEdit070GroupPinMoveAndManualOrder(t *testing.T) {
 		"groups":[{"id":"g1","name":"Normal","pinned":false},{"id":"g2","name":"PinnedGrp","pinned":true}],
 		"members":{"g1":["b1"]}
 	}`), 0o644)
-	_ = os.WriteFile(filepath.Join(stateDir, "kindle-manual-order.json"), []byte(`["b1","b2"]`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-manual-order.json"), []byte(`["b1","g1","b2"]`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "shelf-order"), []byte("manual\n"), 0o644)
 
 	books, groups := ReadLegadoShelfWithMeta(root)
 	if len(groups) != 2 || groups[0].ID != "g2" || !groups[0].Pinned {
 		t.Fatalf("expected pinned group g2 sorted first, got %+v", groups)
 	}
-	if len(books) != 2 || books[0].ID != "b1" || books[0].ManualRank == nil || *books[0].ManualRank != 0 {
-		t.Fatalf("expected manual order b1 before b2, got %+v", books)
+	if groups[1].ID != "g1" || groups[1].ManualRank == nil || *groups[1].ManualRank != 2 {
+		t.Fatalf("expected group g1 manualRank=2, got %+v", groups[1])
+	}
+	if len(books) != 2 || books[0].ID != "b1" || books[0].ManualRank == nil || *books[0].ManualRank != 1 {
+		t.Fatalf("expected manual order b1 (rank=1) before b2, got %+v", books)
+	}
+	if books[1].ID != "b2" || books[1].ManualRank == nil || *books[1].ManualRank != 3 {
+		t.Fatalf("expected b2 manualRank=3, got %+v", books[1])
 	}
 
 	origRunning := isLegadoRunningFn
@@ -185,6 +192,110 @@ func TestShelfEdit070GroupPinMoveAndManualOrder(t *testing.T) {
 	}
 	if seenEdits[0]["action"] != "set_group_pinned" || seenEdits[1]["action"] != "move_to_group" || seenEdits[2]["action"] != "move_before" {
 		t.Fatalf("unexpected shelf_edit actions: %+v", seenEdits)
+	}
+}
+
+func TestShelfOrderModesLiveSyncAndMoveBeforeWritesManual(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.7.1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+		{"id":"z_tie1","name":"Zeta","lastOpened":200},
+		{"id":"a_tie2","name":"Alpha","lastOpened":200},
+		{"id":"m_pin","name":"Middle","lastOpened":50},
+		{"id":"b_new","name":"Beta","lastOpened":300}
+	]`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf-groups.json"), []byte(`{
+		"groups":[],
+		"pins":["m_pin"]
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-manual-order.json"), []byte(`["a_tie2","z_tie1","b_new"]`), 0o644)
+
+	idsOf := func(books []ShelfBook) []string {
+		out := make([]string, len(books))
+		for i, b := range books {
+			out[i] = b.ID
+		}
+		return out
+	}
+
+	// Missing shelf-order defaults to recent and ignores manual order; ties keep shelf file order.
+	books, _ := ReadLegadoShelfWithMeta(root)
+	if got := strings.Join(idsOf(books), ","); got != "m_pin,b_new,z_tie1,a_tie2" {
+		t.Fatalf("default recent order mismatch: %s", got)
+	}
+	if books[1].RecentOrder != 1 || books[2].RecentOrder != 2 || books[3].RecentOrder != 3 || books[0].RecentOrder != 4 {
+		t.Fatalf("unexpected recentOrder values: %+v", books)
+	}
+
+	// Explicit recent also ignores manual order.
+	_ = os.WriteFile(filepath.Join(stateDir, "shelf-order"), []byte("recent\n"), 0o644)
+	books, _ = ReadLegadoShelfWithMeta(root)
+	if got := strings.Join(idsOf(books), ","); got != "m_pin,b_new,z_tie1,a_tie2" {
+		t.Fatalf("recent order mismatch: %s", got)
+	}
+
+	// Title sorts pinned first, then UTF-8 name ascending.
+	_ = os.WriteFile(filepath.Join(stateDir, "shelf-order"), []byte("title\n"), 0o644)
+	books, _ = ReadLegadoShelfWithMeta(root)
+	if got := strings.Join(idsOf(books), ","); got != "m_pin,a_tie2,b_new,z_tie1" {
+		t.Fatalf("title order mismatch: %s", got)
+	}
+
+	// Manual sorts pinned first, then 1-based manualRank ascending.
+	_ = os.WriteFile(filepath.Join(stateDir, "shelf-order"), []byte("manual\n"), 0o644)
+	books, _ = ReadLegadoShelfWithMeta(root)
+	if got := strings.Join(idsOf(books), ","); got != "m_pin,a_tie2,z_tie1,b_new" {
+		t.Fatalf("manual order mismatch: %s", got)
+	}
+
+	origRunning := isLegadoRunningFn
+	origWorker := runWorkerOpFn
+	isLegadoRunningFn = func() bool { return false }
+	defer func() {
+		isLegadoRunningFn = origRunning
+		runWorkerOpFn = origWorker
+	}()
+
+	// Worker omitting manualRank must clear stale disk manualRank.
+	runWorkerOpFn = func(_ context.Context, _ string, rawPayload any, _ time.Duration) ([]byte, []byte, error) {
+		p := decodeTestWorkerPayload(rawPayload)
+		if p["op"] == "shelf_view" {
+			return []byte(`{"ok":true,"result":{"groups":[],"books":[{"id":"z_tie1","binding":"b1","manualRank":2},{"id":"a_tie2","binding":"b2"},{"id":"m_pin","binding":"b3","pinned":true},{"id":"b_new","binding":"b4","manualRank":1}]}}`), nil, nil
+		}
+		return []byte(`{"ok":true,"result":{"ok":true}}`), nil, nil
+	}
+	liveBooks, _ := ReadLegadoShelfLive(context.Background(), root)
+	if got := strings.Join(idsOf(liveBooks), ","); got != "m_pin,b_new,z_tie1,a_tie2" {
+		t.Fatalf("live manual order mismatch after clearing stale rank: %s", got)
+	}
+	if liveBooks[3].ManualRank != nil {
+		t.Fatalf("expected stale manualRank on a_tie2 to be cleared, got %v", *liveBooks[3].ManualRank)
+	}
+
+	// move_before persists manual\n into shelf-order and returns shelfOrder: "manual".
+	_ = os.WriteFile(filepath.Join(stateDir, "shelf-order"), []byte("recent\n"), 0o644)
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	resp, err := http.Post(ts.URL+"/api/shelf/edit", "application/json", strings.NewReader(`{"action":"move_before","id":"z_tie1","before":"b_new"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var editRes struct {
+		OK         bool   `json:"ok"`
+		ShelfOrder string `json:"shelfOrder"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&editRes)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != http.StatusOK || !editRes.OK || editRes.ShelfOrder != "manual" {
+		t.Fatalf("unexpected move_before response: status=%d err=%v body=%+v", resp.StatusCode, err, editRes)
+	}
+	rawOrder, err := os.ReadFile(shelfOrderPath(root))
+	if err != nil || string(rawOrder) != "manual\n" {
+		t.Fatalf("expected shelf-order written as manual\\n, got %q (err=%v)", string(rawOrder), err)
 	}
 }
 

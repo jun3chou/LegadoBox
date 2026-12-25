@@ -24,8 +24,33 @@ func shelfRemovedPath(root string) string {
 	return filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf-removed.json")
 }
 
+const (
+	shelfOrderRecent = "recent"
+	shelfOrderTitle  = "title"
+	shelfOrderManual = "manual"
+)
+
 func shelfManualOrderPath(root string) string {
 	return filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-manual-order.json")
+}
+
+func shelfOrderPath(root string) string {
+	return filepath.Join(root, "kindle-legado", "data", "source-state", "shelf-order")
+}
+
+func readShelfOrderModeDisk(root string) string {
+	b, err := os.ReadFile(shelfOrderPath(root))
+	if err != nil {
+		return shelfOrderRecent
+	}
+	switch strings.TrimSpace(string(bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF}))) {
+	case shelfOrderManual:
+		return shelfOrderManual
+	case shelfOrderTitle:
+		return shelfOrderTitle
+	default:
+		return shelfOrderRecent
+	}
 }
 
 func catalogUpdatesPath(root string) string {
@@ -76,7 +101,12 @@ func parseGroupEntry(raw any, fallbackID string) (ShelfGroup, bool) {
 		name = id
 	}
 	pinned, _ := m["pinned"].(bool)
-	return ShelfGroup{ID: id, Name: name, Pinned: pinned}, true
+	g := ShelfGroup{ID: id, Name: name, Pinned: pinned}
+	if v, ok := m["manualRank"].(float64); ok && int(v) > 0 {
+		r := int(v)
+		g.ManualRank = &r
+	}
+	return g, true
 }
 
 func extractMembershipKeys(raw any) []string {
@@ -226,6 +256,12 @@ func readShelfGroupsDisk(root string, knownBookIDs map[string]bool) ([]ShelfGrou
 				groups = append(groups, g)
 			}
 		}
+		sort.SliceStable(groups, func(i, j int) bool {
+			if groups[i].Name != groups[j].Name {
+				return groups[i].Name < groups[j].Name
+			}
+			return groups[i].ID < groups[j].ID
+		})
 	}
 
 	if members, ok := doc["members"].(map[string]any); ok && members != nil {
@@ -303,18 +339,20 @@ func readShelfManualOrderDisk(root string) map[string]int {
 			case string:
 				if id := strings.TrimSpace(item); id != "" {
 					if _, exists := ranks[id]; !exists {
-						ranks[id] = idx
+						ranks[id] = idx + 1
 					}
 				}
 			case map[string]any:
 				if id := firstNonEmptyStr(item, "id", "bookId", "key"); id != "" {
-					rank := idx
+					rank := idx + 1
 					if v, ok := item["manualRank"].(float64); ok {
 						rank = int(v)
 					} else if v, ok := item["rank"].(float64); ok {
 						rank = int(v)
 					}
-					ranks[id] = rank
+					if rank > 0 {
+						ranks[id] = rank
+					}
 				}
 			}
 		}
@@ -341,7 +379,7 @@ func readShelfManualOrderDisk(root string) map[string]int {
 		if id == "" {
 			continue
 		}
-		if num, ok := v.(float64); ok {
+		if num, ok := v.(float64); ok && int(num) > 0 {
 			ranks[id] = int(num)
 		}
 	}
@@ -750,29 +788,15 @@ func ReadLegadoShelfLive(ctx context.Context, root string) ([]ShelfBook, []Shelf
 			if rf := strings.TrimSpace(string(wb.RemoteFile)); rf != "" {
 				books[i].RemoteFile = rf
 			}
-			if wb.ManualRank != nil {
+			if wb.ManualRank != nil && *wb.ManualRank > 0 {
 				r := *wb.ManualRank
 				books[i].ManualRank = &r
+			} else {
+				books[i].ManualRank = nil
 			}
 		}
 	}
-	sort.SliceStable(books, func(i, j int) bool {
-		if books[i].Pinned != books[j].Pinned {
-			return books[i].Pinned
-		}
-		if books[i].ManualRank != nil || books[j].ManualRank != nil {
-			if books[i].ManualRank != nil && books[j].ManualRank != nil && *books[i].ManualRank != *books[j].ManualRank {
-				return *books[i].ManualRank < *books[j].ManualRank
-			}
-			if (books[i].ManualRank != nil) != (books[j].ManualRank != nil) {
-				return books[i].ManualRank != nil
-			}
-		}
-		if books[i].LastOpened != books[j].LastOpened {
-			return books[i].LastOpened > books[j].LastOpened
-		}
-		return books[i].Name < books[j].Name
-	})
+	sortShelfBooks(books, readShelfOrderModeDisk(root))
 	return books, groups
 }
 
@@ -1208,6 +1232,9 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	if action == "delete" {
 		_ = forgetShelfColor(a.root, strings.TrimSpace(req.Group))
 	}
+	if action == "move_before" && readShelfOrderModeDisk(a.root) != shelfOrderManual {
+		_ = writeBytesAtomic(shelfOrderPath(a.root), []byte(shelfOrderManual+"\n"), 0o644)
+	}
 	a.invalidateStatusCache()
 	// Intermediate group edits only need an acknowledgement. Avoid rebuilding
 	// the entire shelf (and launching shelf_view) for every selected group.
@@ -1217,9 +1244,10 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":     true,
-		"items":  items,
-		"groups": groups,
+		"ok":         true,
+		"items":      items,
+		"groups":     groups,
+		"shelfOrder": readShelfOrderModeDisk(a.root),
 	})
 }
 

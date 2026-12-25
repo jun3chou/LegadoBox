@@ -673,6 +673,51 @@ func TestStatusRecentBookAndUsage(t *testing.T) {
 	}
 }
 
+func TestStatusAndPeerRecentBookIgnoresPinAndSortOrder(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	_ = os.MkdirAll(stateDir, 0o755)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf.json"), []byte(`[
+		{"id":"alpha","name":"AAA","lastOpened":10},
+		{"id":"pinned","name":"BBB","lastOpened":20},
+		{"id":"manual","name":"CCC","lastOpened":30},
+		{"id":"latest","name":"ZZZ","lastOpened":99}
+	]`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-shelf-groups.json"), []byte(`{
+		"groups":[],
+		"pins":["pinned"]
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(stateDir, "kindle-manual-order.json"), []byte(`["manual","alpha","pinned","latest"]`), 0o644)
+
+	app := newTestAppNoPin(root, 9527, "manual", "Kindle", 15*time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	for _, mode := range []string{"recent", "title", "manual"} {
+		if err := os.WriteFile(filepath.Join(stateDir, "shelf-order"), []byte(mode+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		app.invalidateStatusCache()
+		resp, err := http.Get(ts.URL + "/api/status")
+		if err != nil {
+			t.Fatalf("GET /api/status (%s): %v", mode, err)
+		}
+		var st StatusResponse
+		err = json.NewDecoder(resp.Body).Decode(&st)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatalf("decode status (%s): %v", mode, err)
+		}
+		if st.RecentBook == nil || st.RecentBook.ID != "latest" {
+			t.Fatalf("mode %s: expected status recentBook=latest, got %+v", mode, st.RecentBook)
+		}
+		peer := app.snapshotPeerSummary(false)
+		if peer.RecentBook == nil || peer.RecentBook.ID != "latest" {
+			t.Fatalf("mode %s: expected peer recentBook=latest, got %+v", mode, peer.RecentBook)
+		}
+	}
+}
+
 func postMultipartFile(t *testing.T, url, filename string, data []byte) map[string]any {
 	t.Helper()
 	resp := postRawMultipart(t, url, filename, data)

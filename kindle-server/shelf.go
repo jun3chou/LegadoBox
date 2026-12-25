@@ -97,14 +97,17 @@ type rawPdfOutlineItem struct {
 }
 
 type ShelfGroup struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Count  int    `json:"count"`
-	Pinned bool   `json:"pinned,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Count      int    `json:"count"`
+	Pinned     bool   `json:"pinned,omitempty"`
+	ManualRank *int   `json:"manualRank,omitempty"`
 }
 
 type ShelfBook struct {
 	progressStem     string
+	shelfIndex       int
+	RecentOrder      int                  `json:"recentOrder,omitempty"`
 	ReaderProgress   *ReaderProgressState `json:"readerProgress,omitempty"`
 	ReaderVersion    string               `json:"readerVersion,omitempty"`
 	ID               string               `json:"id"`
@@ -143,6 +146,91 @@ func ReadLegadoShelf(root string) []ShelfBook {
 	return books
 }
 
+func compareShelfBooksRecent(a, b ShelfBook) int {
+	if a.LastOpened != b.LastOpened {
+		if a.LastOpened > b.LastOpened {
+			return -1
+		}
+		return 1
+	}
+	if a.shelfIndex != b.shelfIndex {
+		if a.shelfIndex < b.shelfIndex {
+			return -1
+		}
+		return 1
+	}
+	return 0
+}
+
+func assignShelfRecentOrder(books []ShelfBook) {
+	if len(books) == 0 {
+		return
+	}
+	idx := make([]int, len(books))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool {
+		return compareShelfBooksRecent(books[idx[i]], books[idx[j]]) < 0
+	})
+	for rank, bi := range idx {
+		books[bi].RecentOrder = rank + 1
+	}
+}
+
+func pickRecentShelfBook(books []ShelfBook) *ShelfBook {
+	if len(books) == 0 {
+		return nil
+	}
+	bestIdx := 0
+	for i := 1; i < len(books); i++ {
+		best := books[bestIdx]
+		cur := books[i]
+		if cur.RecentOrder > 0 && best.RecentOrder > 0 {
+			if cur.RecentOrder < best.RecentOrder {
+				bestIdx = i
+			}
+			continue
+		}
+		if compareShelfBooksRecent(cur, best) < 0 {
+			bestIdx = i
+		}
+	}
+	b := books[bestIdx]
+	return &b
+}
+
+func positiveRank(p *int) int {
+	if p != nil && *p > 0 {
+		return *p
+	}
+	return 0
+}
+
+func sortShelfBooks(books []ShelfBook, orderMode string) {
+	sort.SliceStable(books, func(i, j int) bool {
+		if books[i].Pinned != books[j].Pinned {
+			return books[i].Pinned
+		}
+		switch orderMode {
+		case shelfOrderManual:
+			ra := positiveRank(books[i].ManualRank)
+			rb := positiveRank(books[j].ManualRank)
+			if ra != rb {
+				return ra > 0 && (rb == 0 || ra < rb)
+			}
+		case shelfOrderTitle:
+			if books[i].Name != books[j].Name {
+				return books[i].Name < books[j].Name
+			}
+		}
+		if books[i].RecentOrder > 0 && books[j].RecentOrder > 0 && books[i].RecentOrder != books[j].RecentOrder {
+			return books[i].RecentOrder < books[j].RecentOrder
+		}
+		return compareShelfBooksRecent(books[i], books[j]) < 0
+	})
+}
+
 func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
 	b, err := os.ReadFile(shelfPath)
@@ -170,7 +258,7 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 	groupCounts := make(map[string]int, len(groupsMeta))
 
 	out := make([]ShelfBook, 0, len(raw))
-	for _, entry := range raw {
+	for idx, entry := range raw {
 		isLocal := entry.Source == "local-book" || strings.HasPrefix(entry.BookURL, "local://")
 		safeCover := sanitizeUploadFilename(entry.CoverFile)
 		hasCover := safeCover != "" && fileExists(filepath.Join(coversDir, safeCover))
@@ -182,6 +270,7 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 		}
 
 		book := ShelfBook{
+			shelfIndex:       idx,
 			ID:               entry.ID,
 			Intro:            entry.shortIntro(),
 			Name:             strings.TrimSpace(entry.Name),
@@ -199,7 +288,7 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 			CloudOnly:        entry.CloudOnly,
 			RemoteFile:       strings.TrimSpace(string(entry.RemoteFile)),
 		}
-		if rank, ok := manualOrderMap[trimID]; ok {
+		if rank, ok := manualOrderMap[trimID]; ok && rank > 0 {
 			r := rank
 			book.ManualRank = &r
 		}
@@ -245,25 +334,14 @@ func ReadLegadoShelfWithMeta(root string) ([]ShelfBook, []ShelfGroup) {
 
 	for i := range groupsMeta {
 		groupsMeta[i].Count = groupCounts[groupsMeta[i].ID]
+		if rank, ok := manualOrderMap[groupsMeta[i].ID]; ok && rank > 0 {
+			r := rank
+			groupsMeta[i].ManualRank = &r
+		}
 	}
 
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Pinned != out[j].Pinned {
-			return out[i].Pinned
-		}
-		if out[i].ManualRank != nil || out[j].ManualRank != nil {
-			if out[i].ManualRank != nil && out[j].ManualRank != nil && *out[i].ManualRank != *out[j].ManualRank {
-				return *out[i].ManualRank < *out[j].ManualRank
-			}
-			if (out[i].ManualRank != nil) != (out[j].ManualRank != nil) {
-				return out[i].ManualRank != nil
-			}
-		}
-		if out[i].LastOpened != out[j].LastOpened {
-			return out[i].LastOpened > out[j].LastOpened
-		}
-		return out[i].Name < out[j].Name
-	})
+	assignShelfRecentOrder(out)
+	sortShelfBooks(out, readShelfOrderModeDisk(root))
 	return out, groupsMeta
 }
 

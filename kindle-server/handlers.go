@@ -784,6 +784,7 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			"bagDevice":   a.getDeviceID(),
 			"bagColors":   visibleShelfColors(a.root, groups),
 			"groups":      groups,
+			"shelfOrder":  readShelfOrderModeDisk(a.root),
 			"supports040": isLegadoAtLeast(a.root, 0, 4, 0) || len(groups) > 0,
 			"supports060": isLegadoAtLeast(a.root, 0, 6, 0),
 			"supports070": isLegadoAtLeast(a.root, 0, 7, 0),
