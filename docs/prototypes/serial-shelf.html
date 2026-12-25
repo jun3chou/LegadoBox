@@ -1,0 +1,1654 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <meta name="color-scheme" content="light" />
+  <title>网络书籍同步 · LegadoBox 手机版交互原型</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      scrollbar-width: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    ::-webkit-scrollbar {
+      display: none;
+    }
+    :root {
+      --g: #206654;
+      --ink: #20332e;
+      --mute: #707c75;
+      --line: #233b2c18;
+      --paper: #fafaf6;
+      --soft: #e6f0e9;
+      --song: 'Songti SC', STSong, 'Noto Serif CJK SC', serif;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: radial-gradient(ellipse at 70% 25%, #faf9f0, transparent 70%), #e6ece5;
+      font:
+        15px/1.5 -apple-system,
+        BlinkMacSystemFont,
+        'PingFang SC',
+        'Microsoft YaHei',
+        sans-serif;
+    }
+    button,
+    input,
+    textarea {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      padding: 0;
+      min-width: 0;
+    }
+    button,
+    .row,
+    nav,
+    header,
+    .tabs,
+    .meta,
+    .sys,
+    .bar,
+    .action {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    button {
+      justify-content: center;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    button:active {
+      transform: scale(0.98);
+    }
+    button:disabled {
+      opacity: 0.46;
+      cursor: default;
+    }
+    :focus-visible {
+      outline: 2px solid #89bfae;
+      outline-offset: 1px;
+    }
+    .i {
+      width: 21px;
+      height: 21px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linejoin: round;
+      stroke-linecap: round;
+      flex: none;
+    }
+    h1,
+    h2,
+    h3,
+    p {
+      margin: 0;
+    }
+    small,
+    .sub {
+      font-size: 13px;
+      color: var(--mute);
+      font-weight: 400;
+    }
+    .grow {
+      flex: 1;
+      min-width: 0;
+    }
+    .green {
+      color: var(--g);
+    }
+    main {
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      gap: clamp(32px, 7vw, 118px);
+      min-height: 100dvh;
+      padding: 22px;
+    }
+    aside {
+      width: 312px;
+    }
+    .brand {
+      font-weight: 650;
+      font-size: 14px;
+      letter-spacing: 0.5px;
+      color: var(--g);
+    }
+    .brand .i {
+      width: 25px;
+      height: 25px;
+    }
+    aside h1 {
+      font: 700 36px/1.4 var(--song);
+      margin: 17px 0 5px;
+    }
+    aside p {
+      color: #65756e;
+      font-size: 14px;
+    }
+    #steps {
+      display: grid;
+      gap: 6px;
+      margin: 28px 0 24px;
+    }
+    #steps button {
+      width: 100%;
+      justify-content: flex-start;
+      text-align: left;
+      padding: 13px 15px;
+      border-radius: 16px;
+      gap: 15px;
+    }
+    #steps button:hover {
+      background: #ffffff73;
+    }
+    #steps .active {
+      background: #fffefa;
+      box-shadow: 0 5px 16px #2949390c;
+      color: var(--g);
+    }
+    #steps span {
+      display: block;
+      color: #78857b;
+      font-size: 13px;
+      margin-top: 2px;
+    }
+    #steps i {
+      font: italic 21px Georgia;
+      color: #7e9083;
+    }
+    #steps .active i {
+      color: var(--g);
+    }
+    #steps .i {
+      width: 16px;
+      margin-left: auto;
+    }
+    #remote {
+      border-top: 1px solid #254b3824;
+      padding: 18px 3px;
+      font-size: 14px;
+    }
+    #remote .i {
+      width: 17px;
+    }
+    .phone {
+      position: relative;
+      width: 390px;
+      height: min(844px, calc(100dvh - 46px));
+      min-height: 610px;
+      border-radius: 38px;
+      background: var(--paper);
+      box-shadow:
+        0 0 0 7px #25332f,
+        0 0 0 9px #91a096,
+        0 24px 65px #203d3540;
+      overflow: hidden;
+      isolation: isolate;
+      container-type: inline-size;
+      flex: none;
+    }
+    .sys {
+      height: 34px;
+      padding: 6px 23px 0;
+      font-weight: 620;
+      font-size: 13px;
+      gap: 5px;
+    }
+    .sys .i {
+      width: 18px;
+      height: 18px;
+    }
+    #view {
+      position: absolute;
+      inset: 34px 0 0;
+    }
+    .scroller {
+      height: 100%;
+      overflow: auto;
+      overscroll-behavior: contain;
+      padding: 0 19px 105px;
+    }
+    header {
+      height: 56px;
+      gap: 6px;
+    }
+    header h1 {
+      font-size: 26px;
+    }
+    .round {
+      width: 36px;
+      height: 38px;
+      border-radius: 50%;
+    }
+    .round .i {
+      width: 23px;
+      height: 23px;
+    }
+    .hero {
+      position: relative;
+      width: 100%;
+      isolation: isolate;
+      overflow: hidden;
+      text-align: left;
+      padding: 19px;
+      gap: 20px;
+      border-radius: 21px;
+      margin: 5px 0 22px;
+      background: linear-gradient(128deg, #e5e9da, #f7f3e6 54%, #eee8d5);
+    }
+    .art {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: -1;
+    }
+    .cover {
+      display: block;
+      position: relative;
+      aspect-ratio: 2/3;
+      border-radius: 3px 6px 6px 3px;
+      box-shadow:
+        0 4px 8px #332e2225,
+        0 1px 2px #332e2220;
+      overflow: hidden;
+    }
+    .cover svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .cover:after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        90deg,
+        #16100625,
+        transparent 2%,
+        #fff3 4%,
+        #23180728 6%,
+        transparent 9%,
+        transparent 95%,
+        #fff1
+      );
+      box-shadow: inset 0 0 0 1px #4b37201c;
+      border-radius: inherit;
+    }
+    .hero .cover {
+      width: 30%;
+      transform: rotate(-3deg);
+      box-shadow:
+        2px 6px 8px #47351e40,
+        1px 1px 2px #493b2930;
+    }
+    .hero strong {
+      font: 700 23px/1.4 var(--song);
+      display: block;
+    }
+    .hero .sub {
+      margin: 4px 0 9px;
+    }
+    .line {
+      font-size: 12px;
+      color: #395449;
+    }
+    .track {
+      background: #264e431c;
+      border-radius: 8px;
+      height: 5px;
+      overflow: hidden;
+      margin: 12px 0;
+    }
+    .track i {
+      display: block;
+      height: 100%;
+      background: #387563;
+      border-radius: 8px;
+      transition: width 0.16s;
+    }
+    .hero .track {
+      height: 3px;
+      max-width: 126px;
+      margin: 7px 0 15px;
+    }
+    .cta {
+      display: inline-flex;
+      align-items: center;
+      background: var(--g);
+      color: white;
+      border-radius: 30px;
+      padding: 8px 13px 8px 16px;
+      font-size: 14px;
+      gap: 6px;
+    }
+    .cta .i,
+    .compact .i,
+    .mini .i {
+      width: 16px;
+      height: 16px;
+    }
+    h2 {
+      font-size: 19px;
+    }
+    .compact {
+      font-size: 12px;
+      gap: 3px;
+      color: #64736b;
+      min-height: 32px;
+    }
+    .tabs {
+      gap: 6px;
+      padding: 12px 0 18px;
+      overflow: auto;
+    }
+    .tabs button,
+    .pill {
+      border-radius: 20px;
+      white-space: nowrap;
+      background: #eeefea;
+      color: #58665f;
+      font-size: 13px;
+      padding: 7px 13px;
+    }
+    .tabs .on,
+    .primary {
+      background: var(--g);
+      color: #fff;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 19px;
+    }
+    .book {
+      display: block;
+      text-align: left;
+      min-width: 0;
+      position: relative;
+    }
+    .book strong {
+      display: block;
+      font-size: 14px;
+      margin: 9px 0 3px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .meta {
+      color: var(--mute);
+      font-size: 12px;
+      gap: 4px;
+      white-space: nowrap;
+    }
+    .meta .i {
+      width: 14px;
+      height: 14px;
+      color: var(--g);
+    }
+    nav {
+      position: absolute;
+      bottom: 15px;
+      left: 18px;
+      right: 18px;
+      background: #fffffff2;
+      box-shadow:
+        0 8px 22px #192e461a,
+        0 2px 5px #142c4610;
+      backdrop-filter: blur(18px);
+      border-radius: 40px;
+      border: 1px solid #233b2c12;
+      padding: 4px;
+    }
+    nav button,
+    .tool {
+      flex: 1;
+      flex-direction: column;
+      gap: 3px;
+      height: 53px;
+      font-size: 11px;
+      color: #707b75;
+    }
+    nav .active {
+      color: var(--g);
+      background: #e7f1eb;
+      border-radius: 30px;
+      font-weight: 600;
+    }
+    nav .i {
+      width: 24px;
+      height: 24px;
+    }
+    #overlay:empty {
+      display: none;
+    }
+    #overlay {
+      position: absolute;
+      inset: 0;
+      background: #13262059;
+      display: flex;
+      align-items: end;
+      z-index: 3;
+    }
+    .sheet {
+      background: var(--paper);
+      width: 100%;
+      border-radius: 26px 26px 0 0;
+      padding: 0 21px max(23px, env(safe-area-inset-bottom));
+      max-height: 94%;
+      overflow: auto;
+      overscroll-behavior: contain;
+      box-shadow: 0 -8px 30px #11271f0e;
+    }
+    .enter {
+      animation: rise 0.2s ease-out;
+    }
+    @keyframes rise {
+      from {
+        transform: translateY(12px);
+        opacity: 0.75;
+      }
+    }
+    .handle {
+      width: 100%;
+      height: 27px;
+    }
+    .handle:before {
+      content: '';
+      width: 36px;
+      height: 4px;
+      background: #d4d9d2;
+      border-radius: 4px;
+    }
+    .title {
+      margin: 0 0 17px;
+      gap: 12px;
+    }
+    .title .cover {
+      width: 48px;
+    }
+    .title h2 {
+      font-size: 19px;
+      margin-bottom: 3px;
+    }
+    .title .round {
+      color: var(--mute);
+      background: #efefe9;
+      width: 31px;
+      height: 31px;
+    }
+    .title .i {
+      width: 17px;
+    }
+    .box {
+      background: #edf1e9;
+      border-radius: 16px;
+      padding: 14px 15px;
+      margin: 15px 0;
+    }
+    .box .row + .row {
+      margin-top: 10px;
+    }
+    .box b {
+      font-size: 14px;
+      font-weight: 560;
+    }
+    .box small {
+      display: block;
+      margin-top: 6px;
+    }
+    .box .i,
+    .choice .i,
+    .item .i {
+      width: 19px;
+      color: var(--g);
+    }
+    .tag {
+      display: inline-block;
+      font-size: 12px;
+      color: var(--g);
+      background: var(--soft);
+      padding: 4px 9px;
+      border-radius: 10px;
+    }
+    .caption {
+      font-size: 13px;
+      color: #6d7b72;
+      margin: 20px 0 7px;
+    }
+    .choice,
+    .item {
+      min-height: 53px;
+      border-bottom: 1px solid var(--line);
+      width: 100%;
+      text-align: left;
+      gap: 10px;
+      font-size: 15px;
+    }
+    .choice:last-child,
+    .item:last-child {
+      border: 0;
+    }
+    .choice i {
+      width: 19px;
+      height: 19px;
+      border: 1px solid #b5bfb7;
+      border-radius: 50%;
+    }
+    .choice.on {
+      font-weight: 600;
+      color: var(--g);
+    }
+    .choice.on i {
+      border: 5.5px solid var(--g);
+    }
+    .choice.on small {
+      color: var(--g);
+    }
+    .primary,
+    .secondary {
+      border-radius: 15px;
+      min-height: 49px;
+      font-size: 15px;
+      font-weight: 570;
+      flex: 1;
+      width: 100%;
+    }
+    .secondary {
+      background: var(--soft);
+      color: var(--g);
+    }
+    .action {
+      margin-top: 19px;
+      gap: 10px;
+    }
+    .field {
+      border-radius: 12px;
+      background: #e9ede6;
+      padding: 11px 12px;
+      width: 100%;
+      font-size: 16px;
+      outline-color: #7aa993;
+    }
+    .range {
+      margin-top: 10px;
+    }
+    .range input {
+      flex: 1;
+      text-align: center;
+    }
+    .warning {
+      color: #a95632;
+      font-size: 13px;
+      margin-top: 9px;
+    }
+    #notice {
+      position: absolute;
+      z-index: 6;
+      bottom: 94px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #20332eed;
+      color: white;
+      font-size: 14px;
+      padding: 11px 16px;
+      border-radius: 24px;
+      text-align: center;
+      width: max-content;
+      max-width: 90%;
+      pointer-events: none;
+    }
+    #notice:empty {
+      display: none;
+    }
+    .reader {
+      display: flex;
+      height: 100%;
+      flex-direction: column;
+      padding: 0 21px 16px;
+      background: #fafaf7;
+    }
+    .reader header {
+      height: 48px;
+      flex: none;
+    }
+    .reader article {
+      font-size: 19px;
+      line-height: 1.82;
+      flex: 1;
+      overflow: auto;
+      text-align: justify;
+      overscroll-behavior: contain;
+    }
+    .reader h2 {
+      font: 700 24px/1.5 var(--song);
+      margin: 17px 0 22px;
+    }
+    .reader p {
+      text-indent: 2em;
+      margin: 0 0 0.62em;
+    }
+    mark {
+      background: #efdfb7a0;
+      border-bottom: 1px solid #bb8c38;
+      color: inherit;
+    }
+    .reader footer {
+      font-size: 12px;
+      color: var(--mute);
+      padding: 8px 0;
+    }
+    .tools {
+      background: white;
+      box-shadow: 0 4px 19px #16382810;
+      border-radius: 21px;
+      padding: 8px 9px;
+    }
+    .tool {
+      font-size: 12px;
+      color: var(--ink);
+    }
+    .chapters {
+      height: min(390px, 47dvh);
+      overflow: auto;
+    }
+    .chapters button {
+      min-height: 47px;
+      font-size: 14px;
+    }
+    .chapters .here {
+      color: var(--g);
+      font-weight: 600;
+    }
+    .chapters small {
+      font-size: 12px;
+    }
+    .center {
+      text-align: center;
+      padding: 20px 0;
+    }
+    .center .i {
+      width: 37px;
+      height: 37px;
+      color: var(--g);
+    }
+    #remote button,
+    .mini {
+      gap: 5px;
+    }
+    @container (max-width:365px) {
+      .scroller,
+      .sheet {
+        padding-inline: 14px;
+      }
+      .tabs {
+        gap: 4px;
+      }
+      .tabs button {
+        padding: 7px 9px;
+      }
+      .grid {
+        gap: 14px;
+      }
+      .hero {
+        padding: 14px;
+        gap: 14px;
+      }
+      .hero strong {
+        font-size: 20px;
+      }
+      .choice {
+        font-size: 14px;
+      }
+      .choice small {
+        font-size: 12px;
+      }
+      .meta {
+        font-size: 11px;
+      }
+      .title {
+        gap: 8px;
+      }
+    }
+    @media (max-width: 760px) {
+      body {
+        background: var(--paper);
+      }
+      main {
+        display: block;
+        padding: 0;
+      }
+      aside {
+        display: none;
+      }
+      .phone {
+        width: 100%;
+        max-width: 520px;
+        margin: auto;
+        height: 100dvh;
+        min-height: 0;
+        border-radius: 0;
+        box-shadow: none;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * {
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+  <main>
+    <aside>
+      <div class="row brand" id="brand"></div>
+      <h1>网络书籍同步</h1>
+      <p>第一阶段 · 交互原型　/　模拟数据</p>
+      <div id="steps"></div>
+      <div id="remote" class="row"></div>
+    </aside>
+    <section class="phone" aria-label="手机预览">
+      <div class="sys"></div>
+      <div id="view"></div>
+      <div id="overlay"></div>
+      <div id="notice" role="status"></div>
+    </section>
+  </main>
+  <script>
+    // Reuse the shelf's line icons and landscape, inlined for an offline preview.
+    const icons = {
+      book: 'M3 4Q8 3 12 6Q16 3 21 4V19Q16 18 12 21Q8 18 3 19Z M12 6V21 M16 3V1',
+      toc: 'M8 5h13M8 12h13M8 19h13M3 5h.7M3 12h.7M3 19h.7',
+      progress: 'M12 3a9 9 0 1 1-6.36 2.64M12 3v9l5 3',
+      sun: 'M12 7a5 5 0 1 1-.01 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+      type: 'M2 19 8.5 4 15 19M4 14h9M15 7h7m-3.5 0v12',
+      mark: 'M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z',
+      gear: 'M10 2h4l.7 2.4 2 .9 2.4-1 2.3 3.4-1.7 2.1v4.4l1.7 2.1-2.3 3.4-2.4-1-2 .9L14 22h-4l-.7-2.4-2-.9-2.4 1-2.3-3.4 1.7-2.1V9.8L2.6 7.7l2.3-3.4 2.4 1 2-.9ZM12 8.5a3.5 3.5 0 1 0 .01 0',
+      left: 'm15 5-7 7 7 7',
+      right: 'm9 5 7 7-7 7',
+      down: 'm6 9 6 6 6-6',
+      done: 'm4 12 5 5L20 6',
+      reset: 'M4 11a8 8 0 1 1 1.5 6M4 5v6h6',
+      focus: 'M8 3H4v4M16 3h4v4M4 17v4h4M20 17v4h-4',
+      grid: 'M3 3h5v18H3zM10 3h4v18h-4zM16 3h5v18h-5z',
+      search: 'M10.5 3.5a7 7 0 1 1-.01 0M16 16l5 5',
+      sync: 'M4 10a8 8 0 0 1 15-2l1 2m0-5v5h-5M20 14a8 8 0 0 1-15 2l-1-2m0 5v-5h5',
+      slider: 'M3 7h5m4 0h9M3 17h11m4 0h3M10 5a2 2 0 1 0 .01 0M16 15a2 2 0 1 0 .01 0',
+      pen: 'M4 17 17 4l3 3L7 20H4ZM14 7l3 3M12 20h9',
+      note: 'M19 13v6q0 2-2 2H5q-2 0-2-2V7q0-2 2-2h6M9 12l9-9 3 3-9 9-4 1z',
+      copy: 'M9 8h12v13H9zM5 16H3V3h12v2',
+      spark: 'M11 3Q11 12 2 12Q11 12 11 21Q11 12 20 12Q11 12 11 3ZM19 2v6M16 5h6',
+      close: 'M6 6l12 12M6 18 18 6',
+      moon: 'M20 15A9 9 0 0 1 9 3a9 9 0 1 0 11 12Z',
+    }
+    const icon = (k) => '<svg aria-hidden="true" class="i" viewBox="0 0 24 24"><path d="' + icons[k] + '"/></svg>'
+    Object.assign(icons, {
+      device: 'M5 2.5h14q1.6 0 1.6 1.8v15.4q0 1.8-1.6 1.8H5q-1.6 0-1.6-1.8V4.3Q3.4 2.5 5 2.5ZM7 6h10v10H7zm4 13h2',
+      layers: 'm2 7 10-5 10 5-10 5ZM2 12l10 5 10-5M2 17l10 5 10-5',
+      plus: 'M12 4v16M4 12h16',
+      sort: 'M3 6h12M3 11h9M3 16h6M18 5v15m-4-4 4 4 4-4',
+      phone: 'M7 2h10q1 0 1 2v16q0 2-1 2H7q-1 0-1-2V4q0-2 1-2ZM11 19h2',
+      cloud: 'M6 17.5a4.9 4.9 0 0 1-.7-9.7A7 7 0 0 1 18.7 10a4 4 0 0 1-.5 7.5M8 14l4-4 4 4m-4-4v11',
+      list: 'M4 5h16M4 12h16M4 19h16',
+      info: 'M12 2a10 10 0 1 0 .01 0M12 11v6m0-10v.3',
+      battery: 'M3 6h16v12H3zM22 10v4M6 9h9v6H6z',
+      signal: 'M3 8Q12 0 21 8M6 12q6-6 12 0M9 16q3-3 6 0M12 20h.01',
+      more: 'M4 11a1 1 0 1 0 .01 0M12 11a1 1 0 1 0 .01 0M20 11a1 1 0 1 0 .01 0',
+    })
+    let seed = 127
+    const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647,
+      rep = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join(''),
+      c = (x, y, r, col, op = 1) =>
+        '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="' + col + '" opacity="' + op + '"/>',
+      path = (d, col) => '<path d="' + d + '" fill="' + col + '"/>',
+      stroke = (d, col, w = 1) => '<path d="' + d + '" fill="none" stroke="' + col + '" stroke-width="' + w + '"/>'
+    function mountains(k) {
+      let id = 'fog' + k,
+        ink = '#325a51',
+        s =
+          '<svg class="art" viewBox="0 0 360 178" preserveAspectRatio="none"><defs><linearGradient id="' +
+          id +
+          '" x2="0" y2="1"><stop stop-color="' +
+          ink +
+          '"/><stop offset="1" stop-color="' +
+          ink +
+          '" stop-opacity="0"/></linearGradient></defs>'
+      s += c(301, 49, 14, '#c95a3c', 0.74)
+      function ridge(ys, op, base, trees) {
+        let d = 'M0 ' + base,
+          forest = ''
+        for (let x = 0; x <= 360; x += 1.5) {
+          let u = (x / 360) * (ys.length - 1),
+            i = u | 0,
+            f = u - i,
+            y = ys[i] + ((ys[i + 1] ?? ys[i]) - ys[i]) * (f * f * (3 - 2 * f)) + Math.sin(x / 5) * 1.6 + rand() * 2
+          d += 'L' + x + ' ' + y.toFixed(1)
+          if (trees && rand() > 0.22 && y < base - 7) {
+            let h = 2 + rand() * 9
+            forest += 'M' + x + ' ' + y.toFixed(1) + 'l1 -' + h.toFixed(1) + ' 1 ' + h.toFixed(1)
+          }
+        }
+        s +=
+          '<g opacity="' +
+          op +
+          '">' +
+          path(d + 'L360 ' + base + 'Z', 'url(#' + id + ')') +
+          path(forest, ink) +
+          '</g>'
+      }
+      ridge([104, 100, 116, 122, 124, 125, 123, 119, 110, 93, 77, 84, 58, 68, 44], 0.27, 139, false)
+      ridge([77, 88, 107, 117, 128, 132, 138, 123, 122, 112, 96, 86, 90, 68], 0.35, 147, false)
+      ridge([100, 116, 119, 135, 142, 151, 152, 154, 145, 141, 135, 122, 110, 97, 90], 0.43, 166, true)
+      s += stroke(
+        rep(39, () => 'M' + ((rand() * 360) | 0) + ' ' + ((141 + rand() * 36) | 0) + 'h' + ((rand() * 32) | 0)),
+        '#385e5130',
+        0.65,
+      )
+      s += stroke('M248 55q5-2 7 2 1-5 6-6m-25 16q3-2 6 1 1-5 6-5m12-21q3-1 5 2 1-4 5-5', ink, 1.2)
+      // Keep the hull inside the channel. Paint the near bank last so
+      // ripples never run across its trees.
+      const hero = k === 'hero'
+      s +=
+        '<g transform="translate(' +
+        (hero ? '278 151) scale(.8)' : '192 151)') +
+        '">' +
+        stroke('M-19 4h35M-10 6h14m4 0h13M-4 8h12', '#36594d55', 0.8) +
+        path('M-13 0Q1 2 15 0L10 3H-9ZM0-2L0-22Q-7-14-8-3ZM2-2V-17L8-2Z', '#334d43') +
+        '</g>'
+      ridge(
+        hero
+          ? [146, 154, 160, 163, 170, 176, 181, 176, 173, 170, 173, 175, 171, 153, 127]
+          : [146, 154, 160, 163, 170, 176, 181, 176, 173, 169, 163, 145, 133, 122, 112],
+        0.6,
+        187,
+        true,
+      )
+      return s + '</svg>'
+    }
+    const heroArt = mountains('hero')
+    Object.assign(icons, {
+      download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+      check: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M8 12l3 3 5-6',
+      offline: 'M3 3l18 18M3 8Q6 5 8 5M13 4Q18 4 21 8M6 12q3-3 6-3m5 2 1 1M9 16q3-3 6 0M12 20h.01',
+      globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',
+      funnel: 'M3 5h18L14 13v6l-4 2v-8Z',
+    })
+    const $ = (s) => document.querySelector(s)
+    const button = (act, html, cls = '', label = '', disabled = false) =>
+      `<button class="${cls}" data-a="${act}" ${label ? 'aria-label="' + label + '"' : ''} ${disabled ? 'disabled' : ''}>${html}</button>`
+    const round = (act, ic, label) => button(act, icon(ic), 'round', label)
+    const escapeText = (s) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    const scenes = [
+      ['网络书架', '点开《长安夜渡》，选择缓存范围'],
+      ['章节缓存', '试试自定义范围、暂停和续传'],
+      ['离线阅读', '翻到下一章，划线或写笔记'],
+      ['目录与缺章', '查看本机缓存，连接后补齐章节'],
+      ['进度同步', '重连 Kindle，确认从哪里接着读'],
+    ]
+    const library = [
+      ['山野来信', '周屿', 0, 12, 36, '#e7dfbe', '#174b43', '#a53f2e'],
+      ['长安夜渡', '沈砚', 1, 500, 2446, '#153640', '#f6e7bf', '#e49349'],
+      ['北方以北', '闻溪', 1, 26, 398, '#e9d7b8', '#773020', '#be5033'],
+      ['云中旧事', '许清和', 0, 8, 24, '#d5dfdf', '#324b62', '#be5734'],
+      ['旧城春早', '鹿青', 1, 128, 560, '#9d4d38', '#ffefc4', '#f3c57c'],
+      ['潮汐之间', '南柯', 0, 7, 29, '#19374b', '#ded7bc', '#ea995a'],
+      ['雪满关山', '林鹤', 1, 61, 320, '#ebead7', '#456061', '#af4331'],
+      ['风起西洲', '江晚', 1, 48, 635, '#d5b983', '#343c33', '#9a422a'],
+      ['春日迟迟', '远山', 0, 20, 20, '#c0cbb0', '#335b50', '#a14938'],
+      ['灯塔之外', '方白', 1, 76, 142, '#384b44', '#fdebc7', '#df8150'],
+    ]
+    function cover(i) {
+      const [name, author, , , , bg, ink, sun] = library[i]
+      const night = [1, 4, 5, 9].includes(i)
+      const ridgeColor = night ? '#071e28' : ink
+      let scene = c(i % 2 ? 46 : 138, i % 2 ? 152 : 123, 26, sun, 0.95)
+      if (i === 1 || i === 4) {
+        scene += rep(42, (k) => c((k * 97) % 179, (k * 67) % 136, 0.7, ink, 0.48))
+        for (let k = 0; k < 3; k++) {
+          scene +=
+            `<g fill="${ridgeColor}" opacity="${0.33 + 0.3 * k}">` +
+            rep(
+              7,
+              (j) => `<rect x="${j * 31 - 8}" y="${183 + 12 * k - ((j * 13) % 21)}" width="32" height="70"/>`,
+            ) +
+            rep(
+              6,
+              (j) =>
+                `<g transform="translate(${j * 42 - 12 + k * 14} ${183 + 12 * k - ((j * 13) % 21)})"><path d="M-26 0Q-10 -3 0 -16Q8 -4 26 0Q21 7 0 6Q-20 7-26 0"/><path stroke="${sun}" stroke-width="5" stroke-dasharray="2 6" d="M-13 11h26"/></g>`,
+            ) +
+            '</g>'
+        }
+        scene +=
+          `<g transform="translate(125 146)" fill="#101f24"><path d="M-12 41L-9-9H9L12 41Z"/><path d="M0-51l2 18h-4Z"/>` +
+          rep(
+            4,
+            (k) =>
+              `<g transform="translate(0 ${k * 15 - 25}) scale(${0.7 + k * 0.14})"><path d="M-25 0Q-9 0 0-15Q9 0 25 0L13 4V15H-13V4Z"/><path d="M-9 8H9" stroke="#ffbe67" stroke-width="5" stroke-dasharray="2 3"/></g>`,
+          ) +
+          '</g>'
+        scene +=
+          path('M0 220H180V270H0Z', bg) +
+          rep(55, (k) =>
+            stroke(`M${(k * 71) % 175} ${221 + ((k * 47) % 46)}h${(k % 17) + 2}`, k % 3 ? ink : sun, 0.48),
+          )
+        scene += path('M35 240q17 2 48 0l-6 4H43Zm15-1q7-17 16 0Z', '#061922')
+      } else {
+        for (let layer = 0; layer < 5; layer++) {
+          let d = 'M0 270'
+          for (let x = 0; x <= 180; x += 2) {
+            let y =
+              154 +
+              layer * 20 +
+              Math.sin(x / 32 + i + layer * 1.4) * 24 +
+              Math.cos(x / 16 + layer) * 7 +
+              Math.sin(x * 123.2 + layer) * 2
+            d += `L${x} ${y.toFixed(1)}`
+          }
+          scene += `<g opacity="${0.16 + layer * 0.17}">${path(d + 'V270Z', ridgeColor)}</g>`
+        }
+        scene += stroke('M28 130q7-2 10 3 1-6 7-7m-23-11q5-1 8 3 2-6 7-6', ink, 1.4)
+        scene += rep(32, (k) => stroke(`M${(k * 71) % 175} ${230 + ((k * 41) % 38)}h${(k % 17) + 2}`, bg, 0.55))
+        if (i % 3 === 0)
+          scene += rep(
+            13,
+            (k) =>
+              `<g transform="translate(${(k * 11) % 53} ${180 + ((k * 67) % 64)}) scale(${0.6 + (k % 4) * 0.2})">${path('M0-45L-6-28H-3L-10-14H-6L-13 0H13L6-14H10L3-28H6Z', ridgeColor)}</g>`,
+          )
+      }
+      return `<span class="cover" aria-hidden="true"><svg viewBox="0 0 180 270"><rect width="180" height="270" fill="${bg}"/>${scene}<g fill="${ink}" text-anchor="middle" font-family="var(--song)"><text x="93" y="64" font-size="32" font-weight="700" letter-spacing="3">${name}</text><text x="94" y="92" font-size="12" letter-spacing="4">${author} 著</text></g><path d="M20 24h146" stroke="${ink}" stroke-width=".55"/></svg></span>`
+    }
+    const covers = library.map((_, i) => cover(i))
+    const seq = (a, b) => Array.from({ length: Math.max(0, b - a + 1) }, (_, k) => a + k)
+    const titles = [
+      '渡口初灯',
+      '一封旧信',
+      '城南有雪',
+      '长街夜雨',
+      '纸上山河',
+      '檐下听风',
+      '归舟',
+      '天欲晓',
+      '白石桥',
+      '西窗烛',
+    ]
+    const title = (n) => `第 ${n} 章　${n === 530 ? '江上故人' : titles[n % 10]}`
+    let previousPanel = '',
+      books,
+      id,
+      hero,
+      online,
+      scene,
+      tab,
+      page,
+      panel,
+      job,
+      clock,
+      query,
+      sort,
+      mode,
+      start,
+      end,
+      focusChapter,
+      tocTab,
+      hud,
+      noticeTimer
+    const book = () => books[id]
+    const tabs = ['全部', '网络', '已缓存', '在读', '已读完']
+    const pending = (b) => b.pos !== b.remote || b.changed || b.conflict
+    const pct = (b) => Math.round((100 * b.pos) / b.total)
+    function newScene(i) {
+      clearInterval(clock)
+      books = library.map(([name, author, web, pos, total], k) => ({
+        name,
+        author,
+        web,
+        pos,
+        total,
+        remote: pos,
+        max: k === 1 ? 800 : k === 4 ? 0 : web ? pos + 76 : total,
+        cache: new Set(web ? (k === 2 ? seq(26, 45) : []) : seq(1, total)),
+        marks: new Set(),
+        lines: new Set(),
+        notes: new Map(),
+        changed: false,
+      }))
+      scene = i
+      online = i < 2
+      hero = 0
+      id = 1
+      job = null
+      tab = 0
+      page = 'shelf'
+      panel = ''
+      query = null
+      sort = false
+      hud = true
+      tocTab = 0
+      if (i === 1) setupCache(500)
+      if (i >= 2) {
+        hero = 1
+        book().cache = new Set(seq(500, i === 3 ? 502 : 549))
+        page = 'reader'
+      }
+      if (i === 3) {
+        panel = 'toc'
+        focusChapter = 500
+      }
+      if (i === 4) {
+        const b = book()
+        b.pos = 530
+        b.changed = true
+        b.marks.add(530)
+        b.lines.add(529)
+        b.notes.set(529, '回头再看这一段。')
+        panel = 'sync'
+      }
+      paint()
+    }
+    function toast(s) {
+      clearTimeout(noticeTimer)
+      $('#notice').textContent = s
+      noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 2200)
+    }
+    function controls() {
+      $('#steps').innerHTML = scenes
+        .map(([a, b], i) =>
+          button(
+            'scene:' + i,
+            `<i>0${i + 1}</i><div><b>${a}</b><span>${b}</span></div>${i === scene ? icon('right') : ''}`,
+            i === scene ? 'active' : '',
+          ),
+        )
+        .join('')
+      $('#remote').innerHTML =
+        button('connect', icon(online ? 'signal' : 'offline') + (online ? '断开 Kindle' : '连接 Kindle')) +
+        '<span class="grow"></span>' +
+        button('reset', icon('reset') + '重置')
+      $('.sys').innerHTML = '9:41<div class="grow"></div>' + icon(online ? 'signal' : 'offline') + icon('battery')
+    }
+    function shelf() {
+      const h = books[hero],
+        search = query !== null
+      const list = books
+        .map((b, k) => k)
+        .filter((k) => {
+          const b = books[k]
+          return (
+            (search || k !== hero) &&
+            (!search || (b.name + b.author).includes(query.trim())) &&
+            [true, b.web, b.cache.size, b.pos < b.total, b.pos === b.total][tab]
+          )
+        })
+      if (sort) list.sort((a, b) => books[a].name.localeCompare(books[b].name, 'zh-CN'))
+      const top = search
+        ? `<header><input class="field" id="search" placeholder="书名或作者" aria-label="搜索" type="search">${button('cancelSearch', '取消', 'compact')}</header>`
+        : `<header><h1 class="grow">阅读</h1>${round('search', 'search', '搜索')}${round('manage', 'slider', '阅读管理')}</header>
+ ${button('open:' + hero, heroArt + covers[hero] + `<div class="grow"><strong>${h.name}</strong><div class="sub">${h.author}</div><div class="line">第 ${h.pos} 章　·　${pct(h)}%</div>${track(pct(h))}<div class="cta">继续阅读${icon('right')}</div></div>`, 'hero')}`
+      return `<div class="scroller">${top}
+ <div class="row"><h2>${search ? '搜索结果' : '我的书架'}</h2><small class="grow">${list.length} 本</small>
+ ${button('sort', icon('sort') + (sort ? '书名' : '最近阅读'), 'compact')}
+ ${button('device', icon(online ? 'signal' : 'offline') + (online ? 'KT6' : '已离线'), 'compact')}</div>
+ <div class="tabs">${tabs.map((t, k) => button('tab:' + k, t, k === tab ? 'on' : '')).join('')}</div>
+ <div class="results"><div class="grid">${list
+   .map((k) => {
+     const b = books[k]
+     return button(
+       'open:' + k,
+       covers[k] +
+         `<strong>${b.name}</strong><div class="meta">${b.web ? icon('globe') : ''}<span class="grow">${b.web ? (b.cache.size ? '已存 ' + b.cache.size + ' 章' : '未缓存') : b.author}</span>${pct(b)}%</div>`,
+       'book',
+     )
+   })
+   .join('')}</div>${list.length ? '' : '<div class="center sub">没有符合条件的书籍</div>'}</div>
+ </div><nav>${button('device', icon('device') + '设备')}${button('shelf', icon('book') + '阅读', 'active')}</nav>`
+    }
+    function track(p) {
+      return `<div class="track"><i style="width:${p}%"></i></div>`
+    }
+    const head = (name, sub = '', withBook = true) =>
+      `<div class="row title">${withBook ? covers[id] : ''}<div class="grow"><h2>${name}</h2>${sub ? '<div class="sub">' + sub + '</div>' : ''}</div>${round('close', 'close', '关闭')}</div>`
+    const primary = (act, label, disabled = false) => button(act, label, 'primary', label, disabled)
+    const secondary = (act, label) => button(act, label, 'secondary')
+    const actions = (...btns) => '<div class="action">' + btns.join('') + '</div>'
+    const item = (act, ic, label, extra = '') =>
+      button(act, icon(ic) + `<span class="grow">${label}</span><small>${extra}</small>` + icon('right'), 'item')
+    const info = (ic, name, value) =>
+      `<div class="row">${icon(ic)}<span class="grow sub">${name}</span><b>${value}</b></div>`
+    function setupCache(n) {
+      const b = book()
+      scene = 1
+      panel = 'cache'
+      mode = 0
+      start = n
+      end = Math.min(b.total, n + 49)
+      focusChapter = n
+    }
+    function ranges() {
+      const b = book(),
+        n = focusChapter
+      return [
+        [n, Math.min(b.total, n + 49)],
+        [n, Math.min(b.total, n + 99)],
+        [1, b.max],
+        [start, end],
+      ]
+    }
+    function selection() {
+      const b = book(),
+        [a, z] = ranges()[mode]
+      if (!Number.isInteger(a) || !Number.isInteger(z) || a < 1 || z < a || z > b.total)
+        return { error: '请输入 1 至 ' + b.total + ' 之间的有效范围' }
+      const all = seq(a, z),
+        needed = all.filter((n) => !b.cache.has(n)),
+        queue = needed.filter((n) => n <= b.max)
+      return { queue, skipped: all.length - needed.length, missing: needed.length - queue.length }
+    }
+    function cta() {
+      const { queue, missing, skipped, error } = selection()
+      if (error) return '<div class="warning">' + error + '</div>'
+      return (
+        (missing ? ' <div class="warning">' + missing + ' 章在 Kindle 上暂无缓存，将跳过</div>' : '') +
+        (skipped ? '<div class="sub" style="margin-top:9px">跳过手机已有的 ' + skipped + ' 章</div>' : '') +
+        actions(
+          !queue.length
+            ? primary('toc', '查看目录')
+            : online
+              ? primary('start', '缓存 ' + queue.length + ' 章')
+              : primary('connect', '连接 Kindle'),
+        )
+      )
+    }
+    function cachePanel() {
+      const b = book()
+      let html =
+        head('缓存章节', b.name + ' · 共 ' + b.total + ' 章') +
+        `<div class="box">${info('device', 'Kindle · KT6', b.max ? '已存第 1–' + b.max + ' 章' : '暂无缓存')}${info('phone', '本机', b.cache.size ? '已存 ' + b.cache.size + ' 章' : '未缓存')}</div>`
+      if (!b.max)
+        return (
+          html +
+          '<p class="sub">请先在 Kindle 上缓存这本书的正文。</p>' +
+          actions(secondary('close', '知道了'), primary('toc', '查看目录'))
+        )
+      html += `<div class="row caption"><span class="grow">选择范围</span>${button('toc', icon('toc') + '查看目录', 'mini green')}</div>`
+      html += [
+        '从第 ' + focusChapter + ' 章起 · 50 章',
+        '从第 ' + focusChapter + ' 章起 · 100 章',
+        'Kindle 全部缓存',
+        '自定义范围',
+      ]
+        .map((s, k) => {
+          const [a, z] = ranges()[k]
+          return button(
+            'mode:' + k,
+            `<i></i><span class="grow">${s}</span><small>${k === 3 ? '' : a + ' – ' + z + ' 章'}</small>`,
+            'choice ' + (mode === k ? 'on' : ''),
+          )
+        })
+        .join('')
+      if (mode === 3)
+        html += `<div class="row range"><input class="field" type="number" aria-label="起始章" id="start" value="${start}">至<input class="field" type="number" aria-label="结束章" id="end" value="${end}">章</div>`
+      return html + '<div id="cacheAction">' + cta() + '</div>'
+    }
+    function jobPanel() {
+      const b = books[job.key],
+        done = job.done,
+        total = job.queue.length,
+        percent = Math.round((100 * done) / total)
+      let heading = done === total ? '缓存完成' : job.paused ? (online ? '已暂停' : '连接已断开') : '正在缓存'
+      let a =
+        done === total
+          ? actions(secondary('toc', '查看目录'), primary('readJob', '开始阅读'))
+          : job.paused
+            ? actions(
+                secondary('stop', '结束任务'),
+                primary(online ? 'resume' : 'connect', online ? '继续缓存' : '重连并续传'),
+              )
+            : actions(secondary('pause', '暂停'), primary('close', '收起'))
+      return (
+        head(heading, b.name + ' · 仅传输手机缺少的章节') +
+        `<div class="box"><div class="row"><b class="grow">${done} / ${total} 章</b><b>${percent}%</b></div>${track(percent)}
+ <small>${done === total ? '已保存到手机，离线也可以阅读' : job.paused ? '已保存的章节会保留' : '正在传输第 ' + job.queue[done] + ' 章'}</small></div>` +
+        (done !== total && online ? item('connect', 'offline', '模拟断开 Kindle') : '') +
+        a
+      )
+    }
+    function resume() {
+      if (!online || !job) return
+      clearInterval(clock)
+      job.paused = false
+      clock = setInterval(() => {
+        const count = Math.min(job.queue.length - job.done, Math.ceil(job.queue.length / 60))
+        for (let j = 0; j < count; j++) books[job.key].cache.add(job.queue[job.done++])
+        if (job.done === job.queue.length) {
+          clearInterval(clock)
+          if (panel !== 'job') {
+            toast(books[job.key].name + ' · 缓存完成')
+            if (page === 'shelf' && !panel) paint(true)
+          }
+        }
+        if (panel === 'job') drawPanel()
+      }, 115)
+    }
+    function toc() {
+      const b = book()
+      const groups = ['目录', '书签', '划线与笔记']
+      const n = focusChapter
+      const rows = tocTab === 0 ? seq(1, b.total) : [...(tocTab === 1 ? b.marks : b.lines)].sort((x, y) => x - y)
+      return (
+        head(b.name, '共 ' + b.total + ' 章 · 本机已存 ' + b.cache.size + ' 章') +
+        `<div class="tabs">${groups.map((v, k) => button('tocTab:' + k, v, k === tocTab ? 'on' : '')).join('')}</div>
+ <div class="chapters">${
+   rows
+     .map((k) => {
+       let label = b.cache.has(k) ? '已缓存' : k <= b.max ? '仅 Kindle' : '未缓存'
+       return button(
+         'chapter:' + k,
+         `<div class="grow">${title(k)}${tocTab === 2 ? '<div class="sub">' + escapeText(b.notes.get(k) || '划线') + '</div>' : ''}</div><small class="${b.cache.has(k) ? 'green' : ''}">${label}</small>`,
+         'item ' + (b.pos === k ? 'here' : ''),
+       )
+     })
+     .join('') || '<div class="center sub">暂无记录</div>'
+ }</div>` +
+        actions(
+          secondary('locate', '定位当前章节'),
+          b.web ? primary('more', '缓存更多') : primary('close', '返回'),
+        )
+      )
+    }
+    function missing() {
+      const b = book(),
+        available = focusChapter <= b.max
+      return (
+        head('本机未缓存', title(focusChapter)) +
+        `<p class="sub">${available ? (online ? 'Kindle 已有这一章，可选择缓存范围。' : '连接 Kindle 后，可以从这一章开始缓存。') : 'Kindle 暂无这一章的正文，请先在 Kindle 上缓存。'}</p>` +
+        actions(
+          secondary('toc', '返回目录'),
+          available ? primary(online ? 'range' : 'reconnectRange', online ? '选择范围' : '连接 Kindle') : '',
+        )
+      )
+    }
+    const prose = [
+      [
+        '雨落在渡口的石阶上，像有人把一把碎米慢慢撒进河里。',
+        '陆循到的时候，最后一班渡船已经收了跳板。',
+        '他站在柳树下，望见对岸亮起一盏灯。灯光在水上颤了两下，忽然又灭了。',
+        '那是他们约定好的暗号。',
+        '三年前离开长安的那个晚上，他也是在这里等船。那时河面结着一层薄冰，船家用竹篙敲开一条路，送他过江。',
+        '“客官，还过河吗？”',
+        '他回过头，发现一只小船已经无声无息地靠上了石阶。撑船的人戴着斗笠，脚边放着一只眼熟的旧木箱。',
+      ],
+      [
+        '木箱没有上锁。箱盖上压着一封信，纸角已经被雨水洇湿。',
+        '他用手指轻轻拂去封口的水珠，借着船头那盏小灯，认出了落款处的字迹。',
+        '信里只有短短两行字。',
+        '明日卯时，东市旧书铺。记得把那把钥匙带来。',
+        '船离岸了。篙尖拨开浮在水面上的落叶，涟漪一直荡到桥洞深处。',
+        '陆循把信折好，藏进衣襟。那把钥匙已经在他身上放了整整三年。',
+      ],
+      [
+        '第二天清早，城南落了雪。',
+        '东市的店家还没开门，只有街角的馄饨摊冒着热气。陆循要了一碗，挑了个靠窗的位置坐下。',
+        '隔街的书铺换了招牌，檐下那串铜铃倒还在。风一过，铃声细碎，像从很远的地方传来。',
+        '他想起小时候，常常趴在这扇窗前，看父亲把一本本旧书重新装订好。',
+        '一碗馄饨刚吃完，对面铺子的门便开了。',
+      ],
+    ]
+    function reader() {
+      const b = book(),
+        n = b.pos
+      const text = prose[(n + 1) % 3]
+      const para = text
+        .map((s, k) => `<p>${k === 1 && b.lines.has(n) ? '<mark>' + s + '</mark>' : s}</p>`)
+        .join('')
+      return `<div class="reader">${hud ? `<header>${round('shelf', 'left', '返回书架')}<b class="grow">${b.name}</b>${button('device', online ? '已连接' : '离线阅读', 'tag')}${round('mark', 'mark', b.marks.has(n) ? '取消书签' : '添加书签')}</header>` : ''}
+ <article data-a="hud"><h2>${title(n)}</h2>${para}</article>
+ <footer class="row"><span class="grow">${b.marks.has(n) ? '已加书签 · ' : ''}第 ${n} / ${b.total} 章</span>${pending(b) ? '待同步 · ' : ''}${pct(b)}%</footer>
+ ${
+   hud
+     ? `<div class="tools"><div class="row">
+ ${button('prev', icon('left') + '上一章', 'compact', '上一章', n <= 1)}<div class="grow">${track(pct(b))}</div>${button('next', '下一章' + icon('right'), 'compact', '下一章', n >= b.total)}</div>
+ <div class="row">${[
+   ['toc', 'toc', '目录'],
+   ['line', 'pen', b.lines.has(n) ? '取消划线' : '划线'],
+   ['note', 'note', '笔记'],
+   ['sync', 'sync', '同步进度'],
+ ]
+   .map(([a, i, t]) => button(a, icon(i) + t, 'tool'))
+   .join('')}</div></div>`
+     : ''
+ }</div>`
+    }
+    function syncPanel() {
+      const b = book(),
+        dirty = pending(b),
+        conflict = b.conflict && online
+      return (
+        head(
+          panel === 'success' ? '同步完成' : conflict ? '两端都有新进度' : '同步进度',
+          b.name + ' · ' + (online ? 'Kindle 已连接' : 'Kindle 已离线'),
+        ) +
+        `<div class="box">${info('phone', '本机', title(b.pos))}${info('device', 'Kindle · KT6', title(b.remote))}</div>` +
+        info('mark', '书签、划线、笔记', b.marks.size + ' / ' + b.lines.size + ' / ' + b.notes.size) +
+        (conflict
+          ? '<p class="caption">选择两端保留的阅读位置，书签和笔记会一起合并。</p>' +
+            actions(secondary('keepRemote', '用 Kindle 进度'), primary('keepPhone', '用本机进度'))
+          : !dirty
+            ? actions(primary('close', '完成'))
+            : !online
+              ? '<p class="caption">进度与笔记已保存在手机上，连接后可同步。</p>' +
+                actions(secondary('close', '稍后'), primary('connect', '连接 Kindle'))
+              : actions(primary('send', '同步到 Kindle')) +
+                button('conflict', '模拟 Kindle 也读了几章', 'compact center', '模拟进度冲突'))
+      )
+    }
+    function manage() {
+      const dirty = books.filter(pending)
+      return (
+        head(panel === 'device' ? '设备' : '阅读管理', '', false) +
+        `<div class="box">${info('device', 'Kindle · KT6', online ? '已连接' : '已离线')}${actions(secondary('connect', online ? '断开连接' : '连接 Kindle'))}</div>` +
+        (job ? item('job', 'download', books[job.key].name, job.done + '/' + job.queue.length + ' 章') : '') +
+        dirty.map((b) => item('pending:' + books.indexOf(b), 'sync', b.name, '待同步')).join('') +
+        (panel === 'device'
+          ? item('scenes', 'layers', '切换演示场景', '模拟数据')
+          : item('device', 'device', '设备与演示场景')) +
+        item('reset', 'reset', '重置原型')
+      )
+    }
+    function panelHTML() {
+      const b = book()
+      switch (panel) {
+        case 'device':
+        case 'manage':
+          return manage()
+        case 'cache':
+          return cachePanel()
+        case 'job':
+          return jobPanel()
+        case 'sync':
+        case 'success':
+          return syncPanel()
+        case 'toc':
+          return toc()
+        case 'missing':
+          return missing()
+        case 'note':
+          return (
+            head('想法笔记', title(b.pos)) +
+            '<div class="box">' +
+            prose[(b.pos + 1) % 3][1] +
+            '</div><textarea id="memo" rows="4" class="field" placeholder="写下想法…">' +
+            escapeText(b.notes.get(b.pos) || '') +
+            '</textarea>' +
+            actions(secondary('close', '取消'), primary('save', '保存笔记'))
+          )
+        case 'scenes':
+          return (
+            head('演示场景', '切换场景会重置模拟数据', false) +
+            scenes.map(([t], i) => item('scene:' + i, 'layers', t)).join('')
+          )
+      }
+    }
+    function drawPanel() {
+      $('#overlay').innerHTML = panel
+        ? ' <section class="sheet" role="dialog" aria-modal="true">' +
+          button('close', '', 'handle', '收起') +
+          panelHTML() +
+          '</section>'
+        : ''
+      $('#view').inert = !!panel
+      if (panel && previousPanel !== panel) $('.sheet').classList.add('enter')
+      previousPanel = panel
+      if (panel === 'toc' && !tocTab) {
+        const el = $('.chapters')
+        const row = el.children[focusChapter - 1]
+        if (row) el.scrollTop = row.offsetTop - el.children[0].offsetTop
+      }
+    }
+    function paint(keep = false) {
+      const y = keep ? $('.scroller, article')?.scrollTop || 0 : 0
+      controls()
+      $('#view').innerHTML = page === 'reader' ? reader() : shelf()
+      if ($('#search')) $('#search').value = query
+      $('.scroller, article').scrollTop = y
+      drawPanel()
+    }
+    function read(n) {
+      const b = book()
+      focusChapter = n
+      if (!b.cache.has(n)) {
+        panel = 'missing'
+        drawPanel()
+        return
+      }
+      b.pos = n
+      hero = id
+      panel = ''
+      page = 'reader'
+      hud = true
+      scene = 2
+      paint()
+    }
+    function dismiss() {
+      if (page === 'reader' && id !== hero) {
+        page = 'shelf'
+        scene = 0
+      }
+      if (page === 'reader') {
+        scene = 2
+        id = hero
+      } else scene = 0
+      panel = ''
+      paint(true)
+    }
+    function connection() {
+      online = !online
+      if (!online && job) {
+        job.paused = true
+        clearInterval(clock)
+      } else if (online && job?.paused && panel === 'job') resume()
+      controls()
+      if (panel === 'note') return toast(online ? '已连接 Kindle' : 'Kindle 已断开')
+      if (panel) drawPanel()
+      else paint(true)
+      toast(online ? '已连接 Kindle' : 'Kindle 已断开')
+    }
+    // Scene shortcuts always start with independent sample data.
+    document.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-a]')
+      if (!el && e.target !== $('#overlay')) return
+      const [a, value] = (el?.dataset.a || 'close').split(':'),
+        k = Number(value)
+      const b = book()
+      $('#notice').textContent = ''
+      switch (a) {
+        case 'scene':
+          return newScene(k)
+        case 'reset':
+          return newScene(0)
+        case 'close':
+          return dismiss()
+        case 'manage':
+        case 'device':
+        case 'scenes':
+        case 'note':
+          panel = a
+          break
+        case 'connect':
+          return connection()
+        case 'shelf':
+          page = 'shelf'
+          panel = ''
+          scene = 0
+          query = null
+          tab = 0
+          return paint()
+        case 'sort':
+          sort = !sort
+          return paint()
+        case 'search':
+          query = ''
+          tab = 0
+          paint()
+          return $('#search').focus()
+        case 'cancelSearch':
+          query = null
+          return paint()
+        case 'tab':
+          tab = k
+          return paint()
+        case 'open':
+          id = k
+          focusChapter = book().pos
+          if (book().cache.has(book().pos)) return read(book().pos)
+          if (job?.key === id && job.done < job.queue.length) panel = 'job'
+          else setupCache(book().pos)
+          scene = 1
+          break
+        case 'range':
+        case 'reconnectRange':
+          online = true
+          setupCache(focusChapter)
+          break
+        case 'more': {
+          let n = b.pos
+          while (n < b.total && b.cache.has(n)) n++
+          setupCache(n)
+          break
+        }
+        case 'mode':
+          mode = k
+          break
+        case 'start': {
+          const { queue } = selection()
+          if (!queue?.length || !online) return
+          if (job && job.done < job.queue.length) {
+            if (job.key !== id) return toast('请先在阅读管理中完成当前缓存任务')
+            panel = 'job'
+            break
+          }
+          job = { queue, done: 0, key: id, paused: false, origin: focusChapter }
+          panel = 'job'
+          resume()
+          break
+        }
+        case 'job':
+          id = job.key
+          panel = 'job'
+          scene = 1
+          break
+        case 'pause':
+          job.paused = true
+          clearInterval(clock)
+          break
+        case 'resume':
+          resume()
+          break
+        case 'stop':
+          clearInterval(clock)
+          job = null
+          return dismiss()
+        case 'readJob':
+          return read(b.cache.has(job.origin) ? job.origin : job.queue[0])
+        case 'hud':
+          hud = !hud
+          return paint(true)
+        case 'prev':
+        case 'next':
+          return read(b.pos + (a === 'next' ? 1 : -1))
+        case 'toc':
+          tocTab = 0
+          focusChapter = b.pos
+          panel = 'toc'
+          scene = 3
+          break
+        case 'locate':
+          tocTab = 0
+          focusChapter = b.pos
+          break
+        case 'tocTab':
+          tocTab = k
+          break
+        case 'chapter':
+          return read(k)
+        case 'mark':
+        case 'line': {
+          const set = a === 'mark' ? b.marks : b.lines
+          if (a === 'line' && b.notes.has(b.pos)) return toast('这处划线附有笔记，已保留')
+          if (set.has(b.pos)) set.delete(b.pos)
+          else set.add(b.pos)
+          b.changed = true
+          paint(true)
+          return toast((set.has(b.pos) ? '已添加' : '已取消') + (a === 'mark' ? '书签' : '划线'))
+        }
+        case 'save': {
+          const text = $('#memo').value.trim()
+          if (!text) return toast('请先写下想法')
+          b.notes.set(b.pos, text)
+          b.lines.add(b.pos)
+          b.changed = true
+          panel = ''
+          paint(true)
+          return toast('笔记已保存到手机')
+        }
+        case 'pending':
+          id = k
+          panel = 'sync'
+          scene = 4
+          break
+        case 'sync':
+          panel = 'sync'
+          scene = 4
+          break
+        case 'conflict':
+          b.remote = Math.min(b.total, b.remote + 3)
+          b.conflict = true
+          break
+        case 'send':
+        case 'keepPhone':
+        case 'keepRemote':
+          if (!online) return toast('请先连接 Kindle')
+          if (a === 'keepRemote' && !b.cache.has(b.remote)) return toast('请先缓存 Kindle 所在章节')
+          if (a === 'keepRemote') b.pos = b.remote
+          if (page === 'reader' && id !== hero) page = 'shelf'
+          b.remote = b.pos
+          b.changed = false
+          b.conflict = false
+          panel = 'success'
+          return paint(true)
+      }
+      controls()
+      drawPanel()
+    })
+    document.addEventListener('input', (e) => {
+      const el = e.target
+      if (el.id === 'start' || el.id === 'end') {
+        if (el.id === 'start') start = el.valueAsNumber
+        else end = el.valueAsNumber
+        $('#cacheAction').innerHTML = cta()
+      } else if (el.id === 'search') {
+        query = el.value
+        const tmp = document.createElement('div')
+        tmp.innerHTML = shelf()
+        $('.results').innerHTML = tmp.querySelector('.results').innerHTML
+        $('.scroller .row small').textContent = tmp.querySelector('.scroller .row small').textContent
+      }
+    })
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (panel) {
+          dismiss()
+        } else if (page === 'reader') {
+          page = 'shelf'
+          scene = 0
+          paint()
+        }
+      }
+    })
+    $('#brand').innerHTML = icon('book') + 'LegadoBox 手机版'
+    newScene(0)
+  </script>
+</html>
