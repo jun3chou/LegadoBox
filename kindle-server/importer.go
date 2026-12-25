@@ -54,7 +54,7 @@ type liveWorkerGuard struct {
 
 var (
 	runLocalBookImportFn    = platformImportLocalBooks
-	runBookSourcesImportFn  = platformImportBookSources
+	runBookSourcesImportFn  = platformImportBookSourcesDir
 	liveMemAvailableBytesFn = platformMemAvailableBytes
 	liveLegadoImportBusyFn  = platformIsLegadoImportBusy
 )
@@ -302,7 +302,7 @@ func (a *App) watchInboxAutoCleanup() {
 	}
 }
 
-func (a *App) runAutoImportSources() SourceImportResult {
+func (a *App) runAutoImportSourcesFromDir(inboxDir string) SourceImportResult {
 	if !a.opMu.TryLock() {
 		return SourceImportResult{
 			AutoImported:   false,
@@ -316,7 +316,52 @@ func (a *App) runAutoImportSources() SourceImportResult {
 			FallbackReason: guard.Reason,
 		}
 	}
-	return runBookSourcesImportFn(a.root)
+	return runBookSourcesImportFn(a.root, inboxDir)
+}
+
+func (a *App) runAutoImportSources() SourceImportResult {
+	return a.runAutoImportSourcesFromDir(filepath.Join(a.root, "kindle-legado", "inbox"))
+}
+
+func (a *App) runAutoImportSourcesList(incoming []map[string]any) SourceImportResult {
+	if !a.opMu.TryLock() {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "后台正忙（正在更新或导入），书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入",
+		}
+	}
+	defer a.opMu.Unlock()
+	if guard := checkLiveSourceImportGuard(a.root); guard.Blocked {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: guard.Reason,
+		}
+	}
+	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "自动入库准备临时文件失败，书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入",
+			Detail:         err.Error(),
+		}
+	}
+	stageDir, err := os.MkdirTemp(inboxDir, ".import-stage-*")
+	if err != nil {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "自动入库准备临时文件失败，书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入",
+			Detail:         err.Error(),
+		}
+	}
+	defer os.RemoveAll(stageDir)
+	if err := writeSourcesAtomic(filepath.Join(stageDir, "sources.json"), incoming); err != nil {
+		return SourceImportResult{
+			AutoImported:   false,
+			FallbackReason: "自动入库准备临时文件失败，书源已保存到 inbox/sources.json，请稍后重试或在开源阅读手动导入",
+			Detail:         err.Error(),
+		}
+	}
+	return runBookSourcesImportFn(a.root, stageDir)
 }
 
 func sha256FileHex(p string) (string, error) {

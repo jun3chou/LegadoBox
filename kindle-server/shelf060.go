@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -11,6 +14,123 @@ import (
 	"strings"
 	"time"
 )
+
+func legadoSourceURLHash12(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return ""
+	}
+	sum := md5.Sum([]byte(u))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+func legadoSourceFileHash12(sourceID string) (string, bool) {
+	id := strings.TrimSpace(sourceID)
+	if id == "" || strings.ContainsAny(id, "/\\\x00") {
+		return "", false
+	}
+	stem, ok := strings.CutSuffix(id, ".legado.json")
+	if !ok {
+		return "", false
+	}
+	sep := strings.LastIndexByte(stem, '-')
+	if sep <= 0 {
+		return "", false
+	}
+	hash := stem[sep+1:]
+	if len(hash) != 12 {
+		return "", false
+	}
+	for i := 0; i < len(hash); i++ {
+		c := hash[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false
+		}
+	}
+	return hash, true
+}
+
+func readLegadoRuleSourceURL(root, sourceID string) string {
+	id := strings.TrimSpace(sourceID)
+	if id == "" || id == ".." || strings.ContainsAny(id, "/\\\x00") || !strings.HasSuffix(id, ".legado.json") || filepath.Base(id) != id {
+		return ""
+	}
+	rulePath := filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "data", "local", "book_sources", id)
+	b, err := os.ReadFile(rulePath)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		URL string `json:"bookSourceUrl"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(doc.URL)
+}
+
+func sha256HexString(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func loadDeletedLegadoSourceSHA256(root string) map[string]bool {
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	deleted := make(map[string]bool)
+	restored := make(map[string]bool)
+
+	if b, err := os.ReadFile(filepath.Join(stateDir, "kindle-source_edits_v1.json")); err == nil {
+		var ledger struct {
+			Entries map[string]struct {
+				Value bool `json:"value"`
+			} `json:"entries"`
+		}
+		if err := json.Unmarshal(b, &ledger); err == nil {
+			for k, v := range ledger.Entries {
+				if v.Value {
+					deleted[k] = true
+				} else {
+					restored[k] = true
+				}
+			}
+		}
+	}
+
+	if b, err := os.ReadFile(filepath.Join(stateDir, "kindle-source-changes.json")); err == nil {
+		var changes struct {
+			Retired map[string]string `json:"retired"`
+		}
+		if err := json.Unmarshal(b, &changes); err == nil {
+			for k := range changes.Retired {
+				if !restored[k] {
+					deleted[k] = true
+				}
+			}
+		}
+	}
+
+	return deleted
+}
+
+func pruneDeletedInboxSources(root string, existing []map[string]any) []map[string]any {
+	if len(existing) == 0 {
+		return existing
+	}
+	deleted := loadDeletedLegadoSourceSHA256(root)
+	if len(deleted) == 0 {
+		return existing
+	}
+	kept := make([]map[string]any, 0, len(existing))
+	for _, item := range existing {
+		rawU, _ := item["bookSourceUrl"].(string)
+		u := strings.TrimSpace(rawU)
+		if u != "" && (deleted[sha256HexString(u)] || (rawU != u && deleted[sha256HexString(rawU)])) {
+			continue
+		}
+		kept = append(kept, item)
+	}
+	return kept
+}
 
 func removeInboxSources(sourcesPath string, deleted map[string]bool, sources []WorkerSourceItem) error {
 	b, err := os.ReadFile(sourcesPath)
@@ -32,22 +152,49 @@ func removeInboxSources(sourcesPath string, deleted map[string]bool, sources []W
 	// two sources can share a name, and the UI may infer a URL from it.
 	urls := make(map[string]bool)
 	retained := make(map[string]bool)
+	deletedHashes := make(map[string]bool)
+	retainedHashes := make(map[string]bool)
+	for k := range deleted {
+		if h, ok := legadoSourceFileHash12(k); ok {
+			deletedHashes[h] = true
+		}
+	}
 	for _, item := range sources {
+		src := strings.TrimSpace(item.Source)
 		u := strings.TrimSpace(item.URL)
-		if deleted[strings.TrimSpace(item.Source)] {
+		if deleted[src] {
 			urls[u] = true
+			if h, ok := legadoSourceFileHash12(src); ok {
+				deletedHashes[h] = true
+			}
 		} else {
 			retained[u] = true
+			if h, ok := legadoSourceFileHash12(src); ok {
+				retainedHashes[h] = true
+			}
 		}
 	}
 	kept := make([]map[string]any, 0, len(list))
 	changed := false
 	for _, item := range list {
-		u, _ := item["bookSourceUrl"].(string)
-		u = strings.TrimSpace(u)
-		if u != "" && (deleted[u] || (urls[u] && !retained[u])) {
-			changed = true
-			continue
+		rawU, _ := item["bookSourceUrl"].(string)
+		u := strings.TrimSpace(rawU)
+		if u != "" {
+			match := deleted[u] || deleted[rawU] || (urls[u] && !retained[u])
+			if !match {
+				if h := legadoSourceURLHash12(u); h != "" && deletedHashes[h] && !retainedHashes[h] {
+					match = true
+				}
+			}
+			if !match && rawU != u {
+				if h := legadoSourceURLHash12(rawU); h != "" && deletedHashes[h] && !retainedHashes[h] {
+					match = true
+				}
+			}
+			if match {
+				changed = true
+				continue
+			}
 		}
 		kept = append(kept, item)
 	}
@@ -114,27 +261,38 @@ func (a *App) handleSourcesBatchDelete(w http.ResponseWriter, r *http.Request, r
 	}
 	defer a.opMu.Unlock()
 
-	// Resolve opaque IDs before deletion. The display cache may be missing
-	// or contain URLs inferred from a non-unique display name.
+	// Resolve opaque IDs before deletion. Real kindle-worker "sources" replies
+	// omit url, so read rule files for exact bookSourceUrl matching as well.
+	deleteKeys := make(map[string]bool, len(seen)*2)
+	for k := range seen {
+		deleteKeys[k] = true
+	}
 	var sources []WorkerSourceItem
-	for _, id := range targetSources {
-		if strings.HasPrefix(id, "https://") || strings.HasPrefix(id, "http://") {
-			continue
+	if _, statErr := os.Stat(sourcesPath); statErr == nil {
+		needSourcesOp := false
+		for _, id := range targetSources {
+			if strings.HasPrefix(id, "https://") || strings.HasPrefix(id, "http://") {
+				continue
+			}
+			needSourcesOp = true
+			if _, ok := legadoSourceFileHash12(id); !ok || len(targetSources) <= 64 {
+				if u := readLegadoRuleSourceURL(a.root, id); u != "" {
+					deleteKeys[u] = true
+				}
+			}
 		}
-		if _, err := os.Stat(sourcesPath); errors.Is(err, os.ErrNotExist) {
-			break
+		if needSourcesOp {
+			raw, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{"op": "sources"}, 15*time.Second)
+			if err != nil {
+				writeWorkerOpError(w, err)
+				return
+			}
+			sources, err = parseWorkerSourcesList(raw)
+			if err != nil {
+				writeJSONError(w, http.StatusBadGateway, err.Error())
+				return
+			}
 		}
-		raw, err := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{"op": "sources"}, 15*time.Second)
-		if err != nil {
-			writeWorkerOpError(w, err)
-			return
-		}
-		sources, err = parseWorkerSourcesList(raw)
-		if err != nil {
-			writeJSONError(w, http.StatusBadGateway, err.Error())
-			return
-		}
-		break
 	}
 	rawRes, wErr := runAndDecodeWorkerOp(r.Context(), a.root, map[string]any{
 		"op":      "delete_sources",
@@ -175,7 +333,7 @@ func (a *App) handleSourcesBatchDelete(w http.ResponseWriter, r *http.Request, r
 		writeJSONError(w, http.StatusConflict, "部分书源删除失败，导入文件尚未清理，请刷新后重试")
 		return
 	}
-	if err := removeInboxSources(sourcesPath, seen, sources); err != nil {
+	if err := removeInboxSources(sourcesPath, deleteKeys, sources); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "已执行书源删除，但清理 inbox/sources.json 失败，再次导入可能恢复旧书源："+err.Error())
 		return
 	}

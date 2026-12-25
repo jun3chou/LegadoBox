@@ -134,7 +134,7 @@ func platformImportLocalBooks(_ string) ImportResult {
 	}
 }
 
-func platformImportBookSources(_ string) SourceImportResult {
+func platformImportBookSourcesDir(_, _ string) SourceImportResult {
 	return SourceImportResult{
 		AutoImported:   false,
 		FallbackReason: "本地预览不支持调用 Kindle 原生解析器，书源已保存到 inbox/sources.json",

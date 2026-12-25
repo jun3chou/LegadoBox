@@ -1446,7 +1446,7 @@ func platformRunWorkerOp(ctx context.Context, root string, req any, timeout time
 	return execKindleWorkerContext(ctx, binDir, []string{"kindle-worker"}, stateDir, booksDir, progressDir, inboxDir, req, timeout, true)
 }
 
-func platformImportBookSources(root string) SourceImportResult {
+func platformImportBookSourcesDir(root, importInboxDir string) SourceImportResult {
 	const fallbackMsg = "自动入库未成功，书源已保存到 inbox/sources.json，请在开源阅读「搜书 → 书源管理 → 导入书源」手动导入"
 	if guard := checkLiveSourceImportGuard(root); guard.Blocked {
 		return SourceImportResult{
@@ -1467,7 +1467,13 @@ func platformImportBookSources(root string) SourceImportResult {
 	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
 	booksDir := filepath.Join(root, "kindle-legado", "data", "books")
 	progressDir := filepath.Join(root, "kindle-legado", "data", "progress")
-	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	inboxDir := strings.TrimSpace(importInboxDir)
+	if inboxDir == "" {
+		inboxDir = filepath.Join(root, "kindle-legado", "inbox")
+	}
+	if absDir, err := filepath.Abs(inboxDir); err == nil {
+		inboxDir = absDir
+	}
 	for _, d := range []string{stateDir, booksDir, progressDir, inboxDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return SourceImportResult{AutoImported: false, FallbackReason: fallbackMsg, Detail: err.Error()}

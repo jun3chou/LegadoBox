@@ -895,6 +895,289 @@ func TestRemoveInboxSourcesWriteFailure(t *testing.T) {
 	}
 }
 
+func TestSourceDeleteRealWorkerFileIDsThenMerge(t *testing.T) {
+	root := t.TempDir()
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(inboxDir), "VERSION"), []byte("0.7.1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sourcesPath := filepath.Join(inboxDir, "sources.json")
+	if err := os.WriteFile(sourcesPath, []byte(`[
+		{"bookSourceUrl":"https://old.example","bookSourceName":"同名","bookSourceGroup":"旧组","enabled":true},
+		{"bookSourceUrl":"https://keep.example","bookSourceName":"同名","bookSourceGroup":"留组","enabled":true}
+	]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldID := "same-" + legadoSourceURLHash12("https://old.example") + ".legado.json"
+	keepID := "same-" + legadoSourceURLHash12("https://keep.example") + ".legado.json"
+
+	running, worker, impFn := isLegadoRunningFn, runWorkerOpFn, runBookSourcesImportFn
+	defer func() {
+		isLegadoRunningFn, runWorkerOpFn, runBookSourcesImportFn = running, worker, impFn
+	}()
+	isLegadoRunningFn = func() bool { return false }
+	runWorkerOpFn = func(_ context.Context, _ string, p any, _ time.Duration) ([]byte, []byte, error) {
+		switch decodeTestWorkerPayload(p)["op"] {
+		case "sources":
+			// Real kindle-worker omits "url" completely.
+			return []byte(fmt.Sprintf(`{"ok":true,"result":[{"source":%q,"name":"同名","enabled":true},{"source":%q,"name":"同名","enabled":true}]}`, oldID, keepID)), nil, nil
+		case "delete_sources":
+			return []byte(`{"ok":true,"result":{"removed":1,"failed":0}}`), nil, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected op")
+	}
+
+	var capturedDir string
+	var capturedItems []SourceSummary
+	runBookSourcesImportFn = func(_, importDir string) SourceImportResult {
+		capturedDir = importDir
+		capturedItems = listSourceSummaries(filepath.Join(importDir, "sources.json"))
+		return SourceImportResult{AutoImported: true, ImportedCount: len(capturedItems)}
+	}
+
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	delResp, err := http.Post(ts.URL+"/api/sources/batch", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"action":"delete","sources":[%q]}`, oldID)))
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete failed: err=%v resp=%v", err, delResp)
+	}
+	delResp.Body.Close()
+
+	afterDel := listSourceSummaries(sourcesPath)
+	if len(afterDel) != 1 || afterDel[0].URL != "https://keep.example" {
+		t.Fatalf("expected only keep.example after deleting %s, got %+v", oldID, afterDel)
+	}
+
+	postResp, err := http.Post(ts.URL+"/api/sources?mode=merge", "application/json",
+		strings.NewReader(`{"rawJson":"[{\"bookSourceUrl\":\"https://new.example\",\"bookSourceName\":\"新源\"}]"}`))
+	if err != nil || postResp.StatusCode != http.StatusOK {
+		t.Fatalf("merge import failed: err=%v resp=%v", err, postResp)
+	}
+	postResp.Body.Close()
+
+	if capturedDir == "" || filepath.Clean(capturedDir) == filepath.Clean(inboxDir) {
+		t.Fatalf("expected temp staging dir distinct from inbox %q, got %q", inboxDir, capturedDir)
+	}
+	if _, err := os.Stat(capturedDir); !os.IsNotExist(err) {
+		t.Fatalf("expected staging dir %q removed after import, stat err=%v", capturedDir, err)
+	}
+	if len(capturedItems) != 1 || capturedItems[0].URL != "https://new.example" {
+		t.Fatalf("expected staging import to contain only new.example, got %+v", capturedItems)
+	}
+
+	finalItems := listSourceSummaries(sourcesPath)
+	if len(finalItems) != 2 || finalItems[0].URL != "https://keep.example" || finalItems[1].URL != "https://new.example" {
+		t.Fatalf("unexpected final inbox sources: %+v", finalItems)
+	}
+}
+
+func TestSourceDeleteByRuleFileWithoutHash12(t *testing.T) {
+	root := t.TempDir()
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	ruleDir := filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "data", "local", "book_sources")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(ruleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte("0.7.1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sourcesPath := filepath.Join(inboxDir, "sources.json")
+	if err := os.WriteFile(sourcesPath, []byte(`[
+		{"bookSourceUrl":"https://custom.example","bookSourceName":"无哈希源","enabled":true},
+		{"bookSourceUrl":"https://stay.example","bookSourceName":"保留源","enabled":true}
+	]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ruleDir, "custom.legado.json"), []byte(`{"bookSourceUrl":"https://custom.example","bookSourceName":"无哈希源"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	running, worker := isLegadoRunningFn, runWorkerOpFn
+	defer func() { isLegadoRunningFn, runWorkerOpFn = running, worker }()
+	isLegadoRunningFn = func() bool { return false }
+	runWorkerOpFn = func(_ context.Context, _ string, p any, _ time.Duration) ([]byte, []byte, error) {
+		switch decodeTestWorkerPayload(p)["op"] {
+		case "sources":
+			return []byte(`{"ok":true,"result":[{"source":"custom.legado.json","name":"无哈希源","enabled":true},{"source":"stay.legado.json","name":"保留源","enabled":true}]}`), nil, nil
+		case "delete_sources":
+			return []byte(`{"ok":true,"result":{"removed":1,"failed":0}}`), nil, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected op")
+	}
+
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	delResp, err := http.Post(ts.URL+"/api/sources/batch", "application/json",
+		strings.NewReader(`{"action":"delete","sources":["custom.legado.json"]}`))
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("delete failed: err=%v resp=%v", err, delResp)
+	}
+	delResp.Body.Close()
+
+	items := listSourceSummaries(sourcesPath)
+	if len(items) != 1 || items[0].URL != "https://stay.example" {
+		t.Fatalf("expected custom.example removed via rule file lookup, got %+v", items)
+	}
+}
+
+func TestSourceMergePrunesLegadoDeletedLedgerAndAllowsReimport(t *testing.T) {
+	root := t.TempDir()
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sourcesPath := filepath.Join(inboxDir, "sources.json")
+	if err := os.WriteFile(sourcesPath, []byte(`[
+		{"bookSourceUrl":"https://deleted-in-legado.example","bookSourceName":"已删"},
+		{"bookSourceUrl":"https://retired-only.example","bookSourceName":"已退役"},
+		{"bookSourceUrl":"https://keep.example","bookSourceName":"已恢复"},
+		{"bookSourceUrl":"https://pending.example","bookSourceName":"待入库"}
+	]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editsJSON := fmt.Sprintf(`{"account":"acct","entries":{%q:{"revision":1,"value":true},%q:{"revision":2,"value":false}}}`,
+		sha256HexString("https://deleted-in-legado.example"),
+		sha256HexString("https://keep.example"))
+	if err := os.WriteFile(filepath.Join(stateDir, "kindle-source_edits_v1.json"), []byte(editsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changesJSON := fmt.Sprintf(`{"generation":3,"retired":{%q:"retired.legado.json",%q:"keep.legado.json"}}`,
+		sha256HexString("https://retired-only.example"),
+		sha256HexString("https://keep.example"))
+	if err := os.WriteFile(filepath.Join(stateDir, "kindle-source-changes.json"), []byte(changesJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origImport := runBookSourcesImportFn
+	defer func() { runBookSourcesImportFn = origImport }()
+	var captured []SourceSummary
+	runBookSourcesImportFn = func(_, importDir string) SourceImportResult {
+		captured = listSourceSummaries(filepath.Join(importDir, "sources.json"))
+		return SourceImportResult{AutoImported: true, ImportedCount: len(captured)}
+	}
+
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	// 1. Merging a brand-new source prunes deleted-in-legado & retired-only, keeps keep & pending.
+	r1, err := http.Post(ts.URL+"/api/sources?mode=merge", "application/json",
+		strings.NewReader(`{"rawJson":"[{\"bookSourceUrl\":\"https://brand-new.example\",\"bookSourceName\":\"全新\"}]"}`))
+	if err != nil || r1.StatusCode != http.StatusOK {
+		t.Fatalf("first merge failed: err=%v resp=%v", err, r1)
+	}
+	r1.Body.Close()
+
+	if len(captured) != 1 || captured[0].URL != "https://brand-new.example" {
+		t.Fatalf("expected only brand-new passed to worker, got %+v", captured)
+	}
+	afterFirst := listSourceSummaries(sourcesPath)
+	if len(afterFirst) != 3 ||
+		afterFirst[0].URL != "https://keep.example" ||
+		afterFirst[1].URL != "https://pending.example" ||
+		afterFirst[2].URL != "https://brand-new.example" {
+		t.Fatalf("unexpected inbox after pruning: %+v", afterFirst)
+	}
+
+	// 2. Explicitly re-importing a previously deleted source is still allowed.
+	r2, err := http.Post(ts.URL+"/api/sources?mode=merge", "application/json",
+		strings.NewReader(`{"rawJson":"[{\"bookSourceUrl\":\"https://deleted-in-legado.example\",\"bookSourceName\":\"重导\"}]"}`))
+	if err != nil || r2.StatusCode != http.StatusOK {
+		t.Fatalf("explicit re-import failed: err=%v resp=%v", err, r2)
+	}
+	r2.Body.Close()
+
+	if len(captured) != 1 || captured[0].URL != "https://deleted-in-legado.example" {
+		t.Fatalf("expected explicit re-import passed to worker, got %+v", captured)
+	}
+	afterSecond := listSourceSummaries(sourcesPath)
+	if len(afterSecond) != 4 || afterSecond[3].URL != "https://deleted-in-legado.example" {
+		t.Fatalf("expected re-imported source present in inbox, got %+v", afterSecond)
+	}
+}
+
+func TestEnrichAndSyncEnabledByLegadoFileHash12(t *testing.T) {
+	root := t.TempDir()
+	inboxDir := filepath.Join(root, "kindle-legado", "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sourcesPath := filepath.Join(inboxDir, "sources.json")
+	if err := os.WriteFile(sourcesPath, []byte(`[
+		{"bookSourceUrl":"https://one.example","bookSourceName":"同名","bookSourceGroup":"第一组","enabled":true},
+		{"bookSourceUrl":"https://two.example","bookSourceName":"同名","bookSourceGroup":"第二组","enabled":true}
+	]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	idOne := "same-" + legadoSourceURLHash12("https://one.example") + ".legado.json"
+	idTwo := "same-" + legadoSourceURLHash12("https://two.example") + ".legado.json"
+
+	running, worker := isLegadoRunningFn, runWorkerOpFn
+	defer func() { isLegadoRunningFn, runWorkerOpFn = running, worker }()
+	isLegadoRunningFn = func() bool { return false }
+	runWorkerOpFn = func(_ context.Context, _ string, p any, _ time.Duration) ([]byte, []byte, error) {
+		switch decodeTestWorkerPayload(p)["op"] {
+		case "sources":
+			return []byte(fmt.Sprintf(`{"ok":true,"result":[{"source":%q,"name":"同名","enabled":true},{"source":%q,"name":"同名","enabled":true}]}`, idOne, idTwo)), nil, nil
+		case "set_source":
+			return []byte(`{"ok":true,"result":{"enabled":false}}`), nil, nil
+		}
+		return nil, nil, fmt.Errorf("unexpected op")
+	}
+
+	app := newTestAppNoPin(root, 0, "manual", "KT6", time.Minute)
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	getResp, err := http.Get(ts.URL + "/api/sources")
+	if err != nil || getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/sources failed: err=%v resp=%v", err, getResp)
+	}
+	var listRes struct {
+		Items []SourceSummary `json:"items"`
+	}
+	_ = json.NewDecoder(getResp.Body).Decode(&listRes)
+	getResp.Body.Close()
+
+	bySrc := make(map[string]SourceSummary, len(listRes.Items))
+	for _, it := range listRes.Items {
+		bySrc[it.Source] = it
+	}
+	if bySrc[idOne].URL != "https://one.example" || bySrc[idOne].Group != "第一组" {
+		t.Fatalf("expected %s enriched from one.example, got %+v", idOne, bySrc[idOne])
+	}
+	if bySrc[idTwo].URL != "https://two.example" || bySrc[idTwo].Group != "第二组" {
+		t.Fatalf("expected %s enriched from two.example, got %+v", idTwo, bySrc[idTwo])
+	}
+
+	batchResp, err := http.Post(ts.URL+"/api/sources/batch", "application/json",
+		strings.NewReader(fmt.Sprintf(`{"action":"disable","sources":[%q]}`, idTwo)))
+	if err != nil || batchResp.StatusCode != http.StatusOK {
+		t.Fatalf("batch disable failed: err=%v resp=%v", err, batchResp)
+	}
+	batchResp.Body.Close()
+
+	updated := listSourceSummaries(sourcesPath)
+	if len(updated) != 2 || !updated[0].Enabled || updated[1].Enabled {
+		t.Fatalf("expected only two.example disabled in inbox, got %+v", updated)
+	}
+}
+
 func TestReaderStatusPeerFileChanges(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "kindle-legado", "data", "source-state")

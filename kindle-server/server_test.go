@@ -3926,7 +3926,7 @@ func TestAutoImportBookSources(t *testing.T) {
 
 	calls := 0
 	var nextResult SourceImportResult
-	runBookSourcesImportFn = func(_ string) SourceImportResult {
+	runBookSourcesImportFn = func(_, _ string) SourceImportResult {
 		calls++
 		return nextResult
 	}

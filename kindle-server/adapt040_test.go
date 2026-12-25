@@ -848,7 +848,7 @@ func TestSourcesLiveWorkerSyncAndNoDelete040(t *testing.T) {
 
 	// 6. Low memory guardrail while Legado is running: GET falls back to cache, PATCH/batch return 409 low_memory, import skips worker
 	liveMemAvailableBytesFn = func() (uint64, bool) { return 32 << 20, true }
-	runBookSourcesImportFn = func(string) SourceImportResult {
+	runBookSourcesImportFn = func(string, string) SourceImportResult {
 		t.Fatalf("runBookSourcesImportFn should not be called when low_memory guard triggers")
 		return SourceImportResult{}
 	}

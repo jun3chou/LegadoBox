@@ -1611,7 +1611,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			var existing []map[string]any
 			if b, err := os.ReadFile(sourcesPath); err == nil && len(bytes.TrimSpace(b)) > 0 {
 				if parsed, err := parseBookSourcesJSON(b); err == nil {
-					existing = parsed
+					existing = pruneDeletedInboxSources(a.root, parsed)
 				}
 			}
 			finalList, added, updated = mergeBookSources(existing, incoming)
@@ -1622,7 +1622,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 		}
 		a.clearCachedWorkerSources()
 		a.invalidateStatusCache()
-		imp := a.runAutoImportSources()
+		imp := a.runAutoImportSourcesList(incoming)
 		info, _ := os.Stat(sourcesPath)
 		sz := int64(0)
 		if info != nil {
@@ -3732,11 +3732,17 @@ func isWorkerSourceFallbackErr(err error) bool {
 func enrichWorkerSourcesWithInbox(workerItems []WorkerSourceItem, sourcesPath string) []SourceSummary {
 	inbox := listSourceSummaries(sourcesPath)
 	byURL := make(map[string]SourceSummary, len(inbox))
+	byHash12 := make(map[string]SourceSummary, len(inbox))
 	byName := make(map[string]SourceSummary, len(inbox))
 	for _, meta := range inbox {
 		if u := strings.TrimSpace(meta.URL); u != "" {
 			if _, exists := byURL[u]; !exists {
 				byURL[u] = meta
+			}
+			if h := legadoSourceURLHash12(u); h != "" {
+				if _, exists := byHash12[h]; !exists {
+					byHash12[h] = meta
+				}
 			}
 		}
 		if n := strings.TrimSpace(meta.Name); n != "" {
@@ -3757,6 +3763,11 @@ func enrichWorkerSourcesWithInbox(workerItems []WorkerSourceItem, sourcesPath st
 		meta, hasMeta := byURL[u]
 		if !hasMeta && src != "" && src != u {
 			meta, hasMeta = byURL[src]
+		}
+		if !hasMeta {
+			if h, ok := legadoSourceFileHash12(src); ok {
+				meta, hasMeta = byHash12[h]
+			}
 		}
 		if !hasMeta && name != "" {
 			meta, hasMeta = byName[name]
@@ -3801,6 +3812,12 @@ func syncInboxSourceEnabled(sourcesPath string, updates map[string]bool) {
 	if err != nil {
 		return
 	}
+	hashUpdates := make(map[string]bool)
+	for k, v := range updates {
+		if h, ok := legadoSourceFileHash12(k); ok {
+			hashUpdates[h] = v
+		}
+	}
 	changed := false
 	for _, item := range list {
 		u, _ := item["bookSourceUrl"].(string)
@@ -3808,7 +3825,13 @@ func syncInboxSourceEnabled(sourcesPath string, updates map[string]bool) {
 		if u == "" {
 			continue
 		}
-		if val, ok := updates[u]; ok {
+		val, ok := updates[u]
+		if !ok {
+			if h := legadoSourceURLHash12(u); h != "" {
+				val, ok = hashUpdates[h]
+			}
+		}
+		if ok {
 			cur, hasCur := item["enabled"].(bool)
 			if !hasCur || cur != val {
 				item["enabled"] = val
