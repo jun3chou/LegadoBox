@@ -20,7 +20,7 @@ import (
 	"golang.org/x/image/font/sfnt"
 )
 
-var AppVersion = "5.2.3"
+var AppVersion = "5.2.4"
 
 //go:embed web/*
 var webAssetsFS embed.FS
