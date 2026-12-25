@@ -5,14 +5,16 @@
   const query = el('cloudQuery'), order = el('cloudOrder'), detach = el('cloudDetach');
   const action = name => document.querySelector(`[data-cloud="${name}"]`);
   const endpoint = '/api/sync/cloud-library';
-  const sources = { lan: '局域网书库', dav: '外部 WebDAV', none: '未配置' };
+  const sources = { lan: '局域网共享书库', dav: '外部 WebDAV', none: '未配置' };
   let library, request, pending, previous, deleting = false, selecting = false;
   let sort = 'recent', filtered = [], shown = 0;
   const selected = new Set();
   const bytes = books => fmtBytes(books.reduce((n, b) => n + b.size, 0));
   const focus = node => node?.focus({ preventScroll: true });
   const cover = b => `<span class="cloud-cover">${shelfCoverArt(b)}</span>`;
-  const source = () => sources[library.mode] + ' · ' + library.host;
+  const source = () => library.mode === 'lan'
+    ? (library.books.length ? `${sources.lan} · 共 ${bytes(library.books)}` : `${sources.lan} · ${library.host || '已配对设备'}`)
+    : sources[library.mode] + ' · ' + library.host;
   const chosen = () => library.books.filter(b => selected.has(b.id));
   const message = text => {
     el('cloudFeedback').textContent = text;
@@ -153,7 +155,9 @@
     action('all').disabled = !checkable.length;
     action('all').textContent = checkable.length && checkable.every(b => selected.has(b.id))
       ? '取消全选' : query.value.trim() ? '全选结果' : '全选';
-    el('cloudPicked').textContent = `已选 ${books.length} 本 · ${bytes(books)}`;
+    el('cloudPicked').textContent = library.mode === 'lan'
+      ? `已选 ${books.length} 本 · 本机 ${bytes(books.filter(b => b.local))}`
+      : `已选 ${books.length} 本 · ${bytes(books)}`;
     action('remove').disabled = !books.length;
   }
 
@@ -164,12 +168,13 @@
       const picking = selecting && !b.readOnly;
       const ext = b.file.split('.').pop().toUpperCase();
       const meta = [b.author, ext].filter(Boolean).join(' · ');
+      const place = library.mode === 'lan' ? (b.local ? '<em>本机已存</em>' : '<em>仅对端</em>') : '';
       const more = '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path stroke-width="3.5" d="M5 12h.1M12 12h.1M19 12h.1"/></svg>';
       return `<button type="button" class="cloud-book" data-id="${b.id}" ${b.readOnly ? 'disabled' : ''}
         aria-label="${picking ? '选择' : '管理'}《${esc(b.name)}》 · ${esc(b.file)}" ${picking ? `aria-pressed="${selected.has(b.id)}"` : ''}>
         ${picking ? '<span class="cloud-check"></span>' : ''}${cover(b)}
         <span class="cloud-info"><strong>${esc(b.name)}</strong>
-          <span><span>${esc(meta)}</span>${b.removed ? '<em>已移出书架</em>' : ''}</span></span>
+          <span><span>${esc(meta)}</span>${place}${b.removed ? '<em>已移出书架</em>' : ''}</span></span>
         <span class="cloud-size">${fmtBytes(b.size)}</span>
         ${b.readOnly ? '<small>只读</small>' : picking ? '' : more}</button>`;
     }).join(''));
@@ -212,8 +217,13 @@
     if (!configured) return empty('开启局域网同步，或配置外部 WebDAV 后再管理书库。', '前往数据同步', 'back');
     el('cloudHero').classList.toggle('external', library.mode === 'dav');
     el('cloudOrigin').textContent = source();
-    const [n, unit] = bytes(books).split(' ');
-    el('cloudTotals').innerHTML = `<b>${books.length}</b> 本 <i></i> <b>${n}</b> ${unit}`;
+    if (library.mode === 'lan') {
+      const [ln, lunit] = bytes(books.filter(b => b.local)).split(' ');
+      el('cloudTotals').innerHTML = `<b>${books.length}</b> 本 <i></i> 本机 <b>${ln}</b> ${lunit}`;
+    } else {
+      const [n, unit] = bytes(books).split(' ');
+      el('cloudTotals').innerHTML = `<b>${books.length}</b> 本 <i></i> <b>${n}</b> ${unit}`;
+    }
     if (!books.length) query.value = '';
     renderList();
   }
@@ -264,9 +274,16 @@
       `<div>${cover(b)}<span>${esc(b.file)}</span></div>`
     ).join('') + (n > 12 ? `<div>另有 ${n - 12} 本</div>` : '');
     el('cloudFiles').querySelectorAll('.cloud-cover').forEach((node, i) => covers?.preview(node, books[i]));
-    el('cloudImpact').textContent = library.mode === 'lan'
-      ? '各设备同步删除原书，保留本地副本。'
-      : '各设备将无法再从此书库下载。';
+    let impact;
+    if (library.mode === 'lan') {
+      const remoteN = books.filter(b => !b.local).length;
+      if (remoteN === n) impact = '这些原书仅存于其他设备，不占本机空间。确认后将从所有已配对设备的局域网书库同步删除，保留各设备已下载的本地副本。';
+      else if (remoteN > 0) impact = `将从所有已配对设备的局域网书库同步删除（含 ${remoteN} 本仅存于对端），保留各设备已下载的本地副本。`;
+      else impact = '将从所有已配对设备的局域网书库同步删除原书，保留各设备已下载的本地副本。';
+    } else {
+      impact = '各设备将无法再从此书库下载。';
+    }
+    el('cloudImpact').textContent = impact;
     detach.hidden = !linked;
     detach.setAttribute('aria-checked', 'false');
     detach.lastElementChild.textContent = linked === n ? '同时从各设备书架移出' : `同时从各设备书架移出 ${linked} 本`;

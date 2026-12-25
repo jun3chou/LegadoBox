@@ -14,9 +14,9 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   page.on('dialog', d => { errors.push(d.message()); d.dismiss(); });
   let loads = 0, mode = 'lan';
   const books = [
-    { id: 'first', name: '春日', file: '春日.txt', author: '张三', modified: 300, size: 1234, onShelf: true },
-    { id: 'other', name: '书 <b> & 山', file: '文章/书.epub', modified: 100, size: 987654, removed: true },
-    { id: 'locked', name: '只读', file: '只读.pdf', modified: 0, size: 99, readOnly: true }
+    { id: 'first', name: '春日', file: '春日.txt', author: '张三', modified: 300, size: 1234, onShelf: true, local: true },
+    { id: 'other', name: '书 <b> & 山', file: '文章/书.epub', modified: 100, size: 987654, removed: true, local: false },
+    { id: 'locked', name: '只读', file: '只读.pdf', modified: 0, size: 99, readOnly: true, local: false }
   ];
   await page.route('**/*', async route => {
     const req = route.request();
@@ -36,7 +36,7 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
         return ok({ deleted: ['first'], warning: '其他原书未确认删除' });
       }
       loads++;
-      return ok({ library: { mode, host: mode === 'lan' ? '本机 Box' : 'dav.test', directory: 'legado/books/', books: mode === 'none' ? [] : books } });
+      return ok({ library: { mode, host: mode === 'lan' ? '已配对设备' : 'dav.test', directory: 'legado/books/', books: mode === 'none' ? [] : books } });
     }
     if (name === '/api/status') return ok({ model: 'Kindle', mode: 'daemon', legadoVersion: '0.7.1' });
     if (name === '/api/sync/config') return ok({ lanSyncEnabled: true, readingDevices: [] });
@@ -77,7 +77,11 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   assert.match(await transition('#cloudLibrary .modal-card'), /transform/);
   assert.equal(await loc('#cloudLibrary select, #cloudConfirm input, #cloudLibrary input[type=checkbox]').count(), 0);
   assert.equal(await loc('#cloudLibrary .modal-card').evaluate(e => e.scrollWidth <= e.clientWidth), true);
-  assert.match(await loc('#cloudOrigin').textContent(), /本机 Box/);
+  assert.match(await loc('#cloudOrigin').textContent(), /局域网共享书库 · 共 /);
+  assert.match(await loc('#cloudTotals').textContent(), /本机/);
+  assert.equal(await loc('#cloudHero').evaluate(e => e.scrollWidth <= e.clientWidth), true);
+  assert.equal(await loc('.cloud-book[data-id="first"] em').textContent(), '本机已存');
+  assert.match(await loc('.cloud-book[data-id="other"]').innerText(), /仅对端/);
   await tap('sort');
   await loc('[data-sort="size"]').tap();
   assert.match(await loc('.cloud-book').first().innerText(), /书 <b> & 山/);
@@ -87,7 +91,7 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   assert.equal(await loc('#cloudDetach').isVisible(), false);
   assert.equal(await loc('#cloudFiles > div > span:last-child').textContent(), '文章/书.epub');
   assert.doesNotMatch(await loc('#cloudConfirm').innerText(), /本机 Box|legado\/books|KB|MB/);
-  assert.match(await loc('#cloudImpact').innerText(), /同步删除/);
+  assert.match(await loc('#cloudImpact').innerText(), /仅存于其他设备.*不占本机空间.*同步删除/);
   await page.keyboard.press('Escape');
   await loc('#cloudConfirm').waitFor({ state: 'hidden' });
   assert.deepEqual(writes, []);
@@ -100,6 +104,7 @@ test('设备书库按需加载，选择和排序不请求网络，取消和确�
   assert.equal(await loc('.cloud-book[aria-pressed=true]').count(), 2);
   assert.equal(loads, 1);
   await tap('remove');
+  assert.match(await loc('#cloudImpact').innerText(), /含 1 本仅存于对端/);
   assert.match(await loc('#cloudDetach').innerText(), /移出 1 本/);
   assert.equal(await loc('#cloudDetach').getAttribute('aria-checked'), 'false');
   await tap('detach');

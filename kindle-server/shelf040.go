@@ -870,6 +870,24 @@ func removeShelfBooksWithOptions(ctx context.Context, root string, ids []string,
 		return 0, fmt.Errorf("%w: 未找到对应的书架书籍", ErrShelfNotFound)
 	}
 
+	if deleteLocal {
+		for _, rem := range removedSnapshot {
+			src, _ := rem["source"].(string)
+			bookURL, _ := rem["bookUrl"].(string)
+			if b, ok := rem["binding"].(map[string]any); ok {
+				if src == "" {
+					src, _ = b["source"].(string)
+				}
+				if bookURL == "" {
+					bookURL, _ = b["bookUrl"].(string)
+				}
+			}
+			if src != "local-book" && !strings.HasPrefix(bookURL, "local://") {
+				return 0, fmt.Errorf("%w: 仅本地书籍支持仅删除本地副本", ErrShelfBadInput)
+			}
+		}
+	}
+
 	_, bookMap, viewErr := fetchWorkerShelfView(ctx, root)
 	if viewErr == nil {
 		bookRefs := make([]map[string]string, 0, len(cleanIDs))
@@ -887,27 +905,25 @@ func removeShelfBooksWithOptions(ctx context.Context, root string, ids []string,
 		}
 		if allResolved {
 			var opErr error
-			if deleteLocal && len(bookRefs) == 1 {
-				_, opErr = runAndDecodeWorkerOp(ctx, root, map[string]any{
-					"op":           "remove_book",
-					"id":           bookRefs[0]["id"],
-					"binding":      bookRefs[0]["binding"],
-					"delete_local": true,
-				}, 20*time.Second)
-				if opErr != nil && shouldFallbackWorkerToLocal(opErr) {
+			if deleteLocal {
+				deletedCount := 0
+				for _, ref := range bookRefs {
 					_, opErr = runAndDecodeWorkerOp(ctx, root, map[string]any{
-						"op": "shelf_edit",
-						"edit": map[string]any{
-							"action": "remove",
-							"books":  bookRefs,
-						},
+						"op":           "remove_book",
+						"id":           ref["id"],
+						"binding":      ref["binding"],
+						"delete_local": true,
 					}, 20*time.Second)
-					if opErr == nil && !purge {
-						remaining, _ := snapshotRawShelfEntries(root)
-						for _, rem := range removedSnapshot {
-							cleanupLocalBookFileOnly(root, rem, remaining)
+					if opErr != nil {
+						if deletedCount > 0 || !shouldFallbackWorkerToLocal(opErr) {
+							return deletedCount, opErr
 						}
+						break
 					}
+					deletedCount++
+				}
+				if opErr == nil {
+					return deletedCount, nil
 				}
 			} else {
 				editReq := map[string]any{
@@ -925,24 +941,18 @@ func removeShelfBooksWithOptions(ctx context.Context, root string, ids []string,
 						"binding": bookRefs[0]["binding"],
 					}, 20*time.Second)
 				}
-				if opErr == nil && deleteLocal && !purge {
-					remaining, _ := snapshotRawShelfEntries(root)
-					for _, rem := range removedSnapshot {
-						cleanupLocalBookFileOnly(root, rem, remaining)
+				if opErr == nil {
+					if purge {
+						remaining, _ := snapshotRawShelfEntries(root)
+						for _, rem := range removedSnapshot {
+							cleanupRemovedShelfEntry(root, rem, remaining)
+						}
 					}
+					return len(removedSnapshot), nil
 				}
-			}
-			if opErr == nil {
-				if purge {
-					remaining, _ := snapshotRawShelfEntries(root)
-					for _, rem := range removedSnapshot {
-						cleanupRemovedShelfEntry(root, rem, remaining)
-					}
+				if !shouldFallbackWorkerToLocal(opErr) {
+					return 0, opErr
 				}
-				return len(removedSnapshot), nil
-			}
-			if !shouldFallbackWorkerToLocal(opErr) {
-				return 0, opErr
 			}
 		}
 	} else if !shouldFallbackWorkerToLocal(viewErr) {

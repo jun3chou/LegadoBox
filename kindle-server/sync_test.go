@@ -547,8 +547,8 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 	if respSyncB.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 zero-config sync with no-PIN Kindle B, got %d: %s", respSyncB.StatusCode, string(syncBBody))
 	}
-	if stB := ReadLegadoReadingStats(rootB, time.Now()); stB.TotalSec != 800 {
-		t.Fatalf("expected Kindle B total=800s after no-PIN sync, got %d", stB.TotalSec)
+	if stB := ReadLegadoReadingStats(rootB, time.Now()); stB.TotalSec != 500 {
+		t.Fatalf("expected Kindle B local reading-time-v2 untouched (500s) without legacy reading-merge, got %d", stB.TotalSec)
 	}
 	if gotDAV, _, exists, _ := appB.readWebDavLocalFile("kindle-legado/library_v1/book1.json"); !exists || string(gotDAV) != `{"chapter":5,"offset":42}` {
 		t.Fatalf("expected WebDAV synced to Kindle B, exists=%v body=%q", exists, string(gotDAV))
@@ -609,8 +609,8 @@ func TestMultiKindleNoPinAndPinReuseSync(t *testing.T) {
 	if respSyncC.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 syncing with PIN-trusted Kindle C, got %d: %s", respSyncC.StatusCode, string(syncCBytes))
 	}
-	if stC := ReadLegadoReadingStats(rootC, time.Now()); stC.TotalSec != 1000 {
-		t.Fatalf("expected Kindle C total=1000s (300+500+200), got %d", stC.TotalSec)
+	if stC := ReadLegadoReadingStats(rootC, time.Now()); stC.TotalSec != 200 {
+		t.Fatalf("expected Kindle C local reading-time-v2 untouched (200s) without legacy reading-merge, got %d", stC.TotalSec)
 	}
 	if gotDAV, _, exists, _ := appC.readWebDavLocalFile("kindle-legado/library_v1/book1.json"); !exists || string(gotDAV) != `{"chapter":5,"offset":42}` {
 		t.Fatalf("expected WebDAV synced to Kindle C, exists=%v body=%q", exists, string(gotDAV))

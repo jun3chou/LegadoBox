@@ -31,6 +31,7 @@ type cloudBook struct {
 	Author   string `json:"author,omitempty"`
 	Removed  bool   `json:"removed,omitempty"`
 	OnShelf  bool   `json:"onShelf,omitempty"`
+	Local    bool   `json:"local,omitempty"`
 	ReadOnly bool   `json:"readOnly,omitempty"`
 
 	CoverFile  string `json:"coverFile,omitempty"`
@@ -66,7 +67,7 @@ func (a *App) cloudSource() (cloudLibrary, error) {
 	}
 	c.Directory = dir + "/books/"
 	if a.isLanSyncEnabled() {
-		c.Mode, c.Host = "lan", "本机 Box"
+		c.Mode, c.Host = "lan", "已配对设备"
 		c.source.DeviceRevision = "lan-" + a.getDeviceID()
 	} else if cfg.Configured && !cfg.MatchesBox {
 		src, err := a.deviceBookSource()
@@ -95,6 +96,12 @@ func (a *App) listLANCloud(ctx context.Context, c *cloudLibrary) error {
 	items, err := a.bookViewLocked(ctx, dir, catalog)
 	if err != nil {
 		return err
+	}
+	localKeys := make(map[string]bool, len(items))
+	for key, it := range items {
+		if _, inCatalog := catalog[it.RelPath]; !inCatalog {
+			localKeys[key] = true
+		}
 	}
 	// Include originals published here as well as remote-only catalogue entries.
 	// Never fetch from a peer or hash the reader's own offline copies.
@@ -138,8 +145,15 @@ func (a *App) listLANCloud(ctx context.Context, c *cloudLibrary) error {
 			}
 			it.Size, it.ModTimeUnix = st.Size(), st.ModTime().Unix()
 		}
-		items[key], e = catalog.current(it)
-		return e
+		cur, err := catalog.current(it)
+		if err != nil {
+			return err
+		}
+		items[key] = cur
+		if cur.SHA256 == it.SHA256 {
+			localKeys[key] = true
+		}
+		return nil
 	})
 	if err != nil {
 		return errors.New("本机同步书库读取失败，请检查书库后重试")
@@ -148,7 +162,7 @@ func (a *App) listLANCloud(ctx context.Context, c *cloudLibrary) error {
 		if it.Deleted || it.SHA256 == "" || !lanOriginal(key) {
 			continue
 		}
-		c.Books = append(c.Books, cloudBook{File: strings.TrimPrefix(key, c.Directory), Size: it.Size, Modified: it.ModTimeUnix, item: it})
+		c.Books = append(c.Books, cloudBook{File: strings.TrimPrefix(key, c.Directory), Size: it.Size, Modified: it.ModTimeUnix, Local: localKeys[key], item: it})
 	}
 	return nil
 }
@@ -413,6 +427,18 @@ func (a *App) deleteLANCloud(ctx context.Context, c *cloudLibrary, books []cloud
 	if err != nil {
 		return err
 	}
+	deletingPaths := make(map[string]bool, len(books))
+	for _, b := range books {
+		deletingPaths[b.item.RelPath] = true
+	}
+	remainingBySHA := map[string]bool{}
+	for _, b := range c.Books {
+		if !deletingPaths[b.item.RelPath] && b.item.SHA256 != "" {
+			remainingBySHA[b.item.SHA256] = true
+		}
+	}
+	cleanedLoc := map[string]bool{}
+	dirNoSlash := strings.TrimSuffix(c.Directory, "/")
 	changes := make([]lanChange, 0, len(books))
 	device := a.getDeviceID()
 	for _, b := range books {
@@ -430,6 +456,31 @@ func (a *App) deleteLANCloud(ctx context.Context, c *cloudLibrary, books []cloud
 			return errCloudChanged
 		}
 		changes = append(changes, lanChange{Path: key, Before: physical.lanVersion, After: current.next(device, current.SHA256, true)})
+
+		// Also remove dangling book_file_<hash>.json pointers so the reader does
+		// not treat a deleted cloud original as already uploaded.
+		if sum := current.SHA256; validSum(sum) {
+			locKey := bookLocationKey(sum)
+			if !cleanedLoc[locKey] && a.cloudPathSafe(locKey) {
+				if locItem, err := a.itemContextLocked(ctx, locKey); err == nil && locItem.SHA256 != "" && !locItem.Deleted {
+					shouldClean := !remainingBySHA[sum]
+					if !shouldClean {
+						if raw, err := readEditFile(a.lanPath(locKey), 4096); err == nil {
+							var pointed string
+							if json.Unmarshal(raw, &pointed) == nil {
+								if pointed == b.File || (filepath.Dir(key) == dirNoSlash && pointed == filepath.Base(key)) {
+									shouldClean = true
+								}
+							}
+						}
+					}
+					if shouldClean {
+						cleanedLoc[locKey] = true
+						changes = append(changes, lanChange{Path: locKey, Before: locItem.lanVersion, After: locItem.next(device, locItem.SHA256, true)})
+					}
+				}
+			}
+		}
 	}
 	if ctx.Err() != nil || !a.cloudCurrent(c) {
 		return errCloudChanged

@@ -183,103 +183,120 @@ func TestLANSpaceMetadataStillAtomic(t *testing.T) {
 	}
 }
 
-func TestLANRemovedLibrary(t *testing.T) {
-	for _, direction := range []string{"push", "pull", "mirror", "heal", "auto"} {
-		t.Run(direction, func(t *testing.T) {
-			a, b := testLANApp(t, "A"), testLANApp(t, "B")
-			pa, pb := testLANServe(t, a, nil), testLANServe(t, b, nil)
-			const raw = `{"version":1,"extra":5,"books":{"deleted":{"binding":{"bookUrl":"local://gone"}},"same":{"binding":{"bookUrl":"local://changed"}},"again":{"binding":{"bookUrl":"local://again"}},"other":{"binding":{"bookUrl":"local://other"}}}}`
-			seedLAN(t, a, lanTestBook, raw, 1)
-			for file, data := range map[string]string{
-				shelfRemovedPath(a.root): `{"items":[{"id":"deleted","bookUrl":"local://gone"},{"id":"same","bookUrl":"local://old"},{"id":"again","bookUrl":"local://again"},{"id":"other","bookUrl":"local://other"}]}`,
-				shelfStatePath(a.root):   `[{"id":"again","bookUrl":"local://again"}]`,
-				shelfStatePath(b.root):   `[{"id":"other","bookUrl":"local://other"}]`,
-			} {
-				if e := writeFileAtomic0600(file, []byte(data)); e != nil {
-					t.Fatal(e)
-				}
-			}
-			switch direction {
-			case "pull":
-				lanSyncOK(t, b, pa, "pull")
-			case "mirror":
-				testLANPeers(t, pb)
-				a.mirrorLANBatch([]string{lanTestBook})
-			case "heal":
-				testLANPeers(t, pa)
-				if e := b.healLAN(context.Background(), lanTestBook); e != nil {
-					t.Fatal(e)
-				}
-			case "auto":
-				seedLAN(t, b, lanTestBook, raw, 1)
-				lanSyncOK(t, b, pa, "auto")
-			default:
-				lanSyncOK(t, a, pb, "push")
-			}
-			check := func(app *App) {
-				doc := lanReadJSON[struct {
-					Extra int
-					Books map[string]json.RawMessage
-				}](t, app, lanTestBook)
-				if doc.Extra != 5 || len(doc.Books) != 3 || doc.Books["deleted"] != nil {
-					t.Fatal(doc)
-				}
-			}
-			check(b)
-			lanSyncOK(t, b, pa, "auto")
-			check(a)
-			if res := lanSyncOK(t, a, pb, "auto"); res.PushedFiles+res.PulledFiles != 0 {
-				t.Fatal(res)
-			}
-		})
+func TestLANLibraryNotFilteredByPeerLocalRemoval(t *testing.T) {
+	testLANPeers(t)
+	kpw, oa, third := testLANApp(t, "KPW"), testLANApp(t, "OA"), testLANApp(t, "C")
+	pKPW, pOA, pC := testLANServe(t, kpw, nil), testLANServe(t, oa, nil), testLANServe(t, third, nil)
+	const raw = `{"version":1,"books":{"kept":{"binding":{"bookUrl":"local://kept"}}}}`
+	seedLAN(t, oa, lanLibraryPath, raw, 1)
+	seedLAN(t, kpw, lanLibraryPath, raw, 1)
+	// KPW deleted only its local copy (recorded in kindle-shelf-removed.json, not shelf_edits_v1).
+	for file, data := range map[string]string{
+		shelfRemovedPath(kpw.root): `{"items":[{"id":"kept","bookUrl":"local://kept"}]}`,
+		shelfStatePath(kpw.root):   `[]`,
+		shelfStatePath(oa.root):    `[{"id":"kept","bookUrl":"local://kept"}]`,
+		shelfStatePath(third.root): `[]`,
+	} {
+		if e := writeFileAtomic0600(file, []byte(data)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	// Sync KPW <-> C while OA is offline, then C <-> OA, then KPW <-> OA.
+	lanSyncOK(t, kpw, pC, "auto")
+	lanSyncOK(t, third, pOA, "auto")
+	lanSyncOK(t, kpw, pOA, "auto")
+	_ = pKPW
+	for _, app := range []*App{kpw, oa, third} {
+		doc := lanReadJSON[struct{ Books map[string]json.RawMessage }](t, app, lanLibraryPath)
+		if doc.Books["kept"] == nil {
+			t.Fatalf("%s library_v1 was unexpectedly filtered: %s", app.getDeviceID(), doc.Books)
+		}
 	}
 }
 
-func TestLANRemovedLibraryShelfReliability(t *testing.T) {
+func TestLANConcurrentNativeEditsSync(t *testing.T) {
 	testLANPeers(t)
-	const shelf = `[{"id":"x","bookUrl":"local://file"}]`
-	const library = `{"version":1,"books":{"x":{"binding":{"bookUrl":"local://file"}}}}`
-	for _, tc := range []struct {
-		name, data string
-		keep       bool
-	}{
-		{"new", "", false},
-		{"empty", "[]", false},
-		{"active", shelf, true},
-		{"truncated", shelf[:len(shelf)-1], true},
-		{"malformed", "[]garbage", true},
-		{"missing binding", `[{"id":"x"}]`, true},
-	} {
-		for _, caller := range []string{"A", "B"} {
-			t.Run(tc.name+"/"+caller, func(t *testing.T) {
-				a, b := testLANApp(t, "A"), testLANApp(t, "B")
-				for _, app := range []*App{a, b} {
-					seedLAN(t, app, lanLibraryPath, library, 1)
-				}
-				for path, data := range map[string]string{
-					shelfStatePath(a.root):   tc.data,
-					shelfStatePath(b.root):   "[]",
-					shelfRemovedPath(b.root): shelf,
-				} {
-					if data != "" {
-						if err := writeFileAtomic0600(path, []byte(data)); err != nil {
-							t.Fatal(err)
-						}
-					}
-				}
-				if caller == "B" {
-					a, b = b, a
-				}
-				lanSyncOK(t, a, testLANServe(t, b, nil), "auto")
-				for _, app := range []*App{a, b} {
-					doc := lanReadJSON[struct{ Books map[string]json.RawMessage }](t, app, lanLibraryPath)
-					if _, ok := doc.Books["x"]; ok != tc.keep {
-						t.Fatalf("%s: %s", app.getDeviceID(), doc.Books)
-					}
-				}
-			})
+	a, b := testLANApp(t, "A"), testLANApp(t, "B")
+	pb := testLANServe(t, b, nil)
+	idA, idB := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	srcA, srcB := strings.Repeat("1", 64), strings.Repeat("2", 64)
+	hashA, hashB := strings.Repeat("d", 64), strings.Repeat("e", 64)
+
+	seedLAN(t, a, lanShelfEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, idA), 1)
+	seedLAN(t, b, lanShelfEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, idB), 2)
+	seedLAN(t, a, lanSourceEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, srcA), 1)
+	seedLAN(t, b, lanSourceEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":false}}`, srcB), 2)
+	seedLAN(t, a, lanCoverEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":"%s"}}`, idA, hashA), 1)
+	seedLAN(t, b, lanCoverEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":"%s"}}`, idB, hashB), 2)
+
+	lanSyncOK(t, a, pb, "auto")
+	for _, app := range []*App{a, b} {
+		shelf := lanReadJSON[map[string]lanBoolEdit](t, app, lanShelfEditsPath)
+		if len(shelf) != 2 || !*shelf[idA].Value || !*shelf[idB].Value {
+			t.Fatalf("%s shelf_edits_v1 mismatch: %+v", app.getDeviceID(), shelf)
+		}
+		sources := lanReadJSON[map[string]lanBoolEdit](t, app, lanSourceEditsPath)
+		if len(sources) != 2 || !*sources[srcA].Value || *sources[srcB].Value {
+			t.Fatalf("%s source_edits_v1 mismatch: %+v", app.getDeviceID(), sources)
+		}
+		covers := lanReadJSON[map[string]lanCoverWire](t, app, lanCoverEditsPath)
+		if len(covers) != 2 || covers[idA].Value == nil || *covers[idA].Value != hashA || covers[idB].Value == nil || *covers[idB].Value != hashB {
+			t.Fatalf("%s cover_edits_v1 mismatch: %+v", app.getDeviceID(), covers)
 		}
 	}
+}
+
+func TestLANPreSyncPublishesUnpublishedNativeEdits(t *testing.T) {
+	original, running := runWorkerOpFn, isLegadoRunningFn
+	defer func() { runWorkerOpFn, isLegadoRunningFn = original, running }()
+	isLegadoRunningFn = func() bool { return false }
+
+	kpw, oa := testLANApp(t, "KPW"), testLANApp(t, "OA")
+	for _, app := range []*App{kpw, oa} {
+		if err := writeFileAtomic0600(filepath.Join(app.root, "kindle-legado", "VERSION"), []byte("0.7.1")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ApplyLegadoWebDavConfig(app.root, app.port); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idA := strings.Repeat("a", 32)
+	published := fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, idA)
+	localEdit := fmt.Sprintf(`{"account":%q,"entries":%s}`, kpw.localWebDavAccountDigest(), published)
+	statePath := filepath.Join(kpw.root, "kindle-legado", "data", "source-state", "kindle-shelf_edits_v1.json")
+	if err := writeFileAtomic0600(statePath, []byte(localEdit)); err != nil {
+		t.Fatal(err)
+	}
+	// Seed an older library_v1 so the old guard would have suppressed unpublishedReading.
+	seedLAN(t, kpw, lanLibraryPath, `{"version":1,"books":{}}`, 1)
+	if err := writeFileAtomic0600(shelfRemovedPath(kpw.root), []byte(`[{"id":"old","bookUrl":"local://old"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic0600(shelfStatePath(kpw.root), []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+
+	var kpwCalls, oaCalls atomic.Int32
+	runWorkerOpFn = func(_ context.Context, root string, _ any, _ time.Duration) ([]byte, []byte, error) {
+		if root == kpw.root {
+			kpwCalls.Add(1)
+			if err := kpw.writeWebDavLocalFile(lanShelfEditsPath, []byte(published), 2); err != nil {
+				t.Error(err)
+			}
+		} else {
+			oaCalls.Add(1)
+			if !fileExists(oa.lanPath(lanShelfEditsPath)) {
+				t.Error("OA applyLANReading ran before receiving shelf_edits_v1")
+			}
+		}
+		return []byte(`{"ok":true,"result":{"status":"synced"}}`), nil, nil
+	}
+	testLANPeers(t, testLANServe(t, oa, nil))
+	w := testLANReq(kpw, "POST", "/api/sync/run", strings.NewReader(`{}`))
+	if w.Code != 200 || kpwCalls.Load() != 1 || oaCalls.Load() != 1 {
+		t.Fatalf("code=%d kpwCalls=%d oaCalls=%d body=%s", w.Code, kpwCalls.Load(), oaCalls.Load(), w.Body.String())
+	}
+	checkLAN(t, oa, lanShelfEditsPath, published)
 }
 
 func TestLANReadingOutcomes(t *testing.T) {

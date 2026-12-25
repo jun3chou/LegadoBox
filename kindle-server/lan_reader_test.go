@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -486,6 +487,81 @@ func TestLANReaderPhoneAndKindlePaths(t *testing.T) {
 		stats := lanReadJSON[map[string]legadoWebDavReadingDevice](t, app, phoneStatsPath)
 		if len(stats) != 3 || stats["A"].Total != 100 || stats["B"].Total != 100 || stats[phone].Total != 40 {
 			t.Fatal(stats)
+		}
+	}
+}
+
+func TestLANMergeNativeEditLedgers(t *testing.T) {
+	idA := strings.Repeat("a", 32)
+	idB := strings.Repeat("b", 32)
+	idC := strings.Repeat("c", 32)
+	srcA := strings.Repeat("1", 64)
+	srcB := strings.Repeat("2", 64)
+	hash1 := strings.Repeat("d", 64)
+	hash2 := strings.Repeat("e", 64)
+
+	// shelf_edits_v1.json: disjoint keys merge; higher rev wins; same rev true > false.
+	shelfL := fmt.Sprintf(`{"%s":{"revision":1,"value":false},"%s":{"revision":2,"value":false}}`, idA, idB)
+	shelfR := fmt.Sprintf(`{"%s":{"revision":1,"value":true},"%s":{"revision":1,"value":true},"%s":{"revision":3,"value":true}}`, idA, idB, idC)
+	mergedShelf, err := mergeLANJSON(lanShelfEditsPath, []byte(shelfL), []byte(shelfR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotShelf, err := decodeLANBoolEdits(mergedShelf, 32)
+	if err != nil || len(gotShelf) != 3 || !*gotShelf[idA].Value || *gotShelf[idB].Value || !*gotShelf[idC].Value {
+		t.Fatalf("mergedShelf=%s err=%v", mergedShelf, err)
+	}
+	// Idempotent & symmetric
+	mergedShelf2, err := mergeLANJSON(lanShelfEditsPath, []byte(shelfR), []byte(shelfL))
+	if err != nil || !bytes.Equal(mergedShelf, mergedShelf2) {
+		t.Fatalf("non-symmetric shelf merge: %s vs %s (%v)", mergedShelf, mergedShelf2, err)
+	}
+	// Identical JSON returns deterministically smallest bytes (' ' 0x20 < '"' 0x22)
+	altL := fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, idA)
+	altR := fmt.Sprintf(`{"%s":{"revision":1, "value":true}}`, idA)
+	tie, err := mergeLANJSON(lanShelfEditsPath, []byte(altL), []byte(altR))
+	if err != nil || string(tie) != altR {
+		t.Fatalf("tie=%q want=%q err=%v", tie, altR, err)
+	}
+
+	// source_edits_v1.json: 64-hex keys
+	srcL := fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, srcA)
+	srcR := fmt.Sprintf(`{"%s":{"revision":1,"value":false}}`, srcB)
+	mergedSrc, err := mergeLANJSON(lanSourceEditsPath, []byte(srcL), []byte(srcR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := decodeLANBoolEdits(mergedSrc, 64); err != nil || len(got) != 2 || !*got[srcA].Value || *got[srcB].Value {
+		t.Fatalf("mergedSrc=%s err=%v", mergedSrc, err)
+	}
+
+	// cover_edits_v1.json: Some > None, hash lexical order on tie, null preserved (no omitempty).
+	covL := fmt.Sprintf(`{"%s":{"revision":1,"value":null},"%s":{"revision":2,"value":"%s"},"%s":{"revision":4,"value":null}}`, idA, idB, hash1, idC)
+	covR := fmt.Sprintf(`{"%s":{"revision":1,"value":"%s"},"%s":{"revision":2,"value":"%s"},"%s":{"revision":3,"value":"%s"}}`, idA, hash1, idB, hash2, idC, hash1)
+	mergedCov, err := mergeLANJSON(lanCoverEditsPath, []byte(covL), []byte(covR))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mergedCov), fmt.Sprintf(`"%s":{"revision":4,"value":null}`, idC)) {
+		t.Fatalf("expected explicit null preserved in %s", mergedCov)
+	}
+	gotCov, err := decodeLANCoverEdits(mergedCov)
+	if err != nil || !gotCov[idA].HasValue || gotCov[idA].Hash != hash1 || gotCov[idB].Hash != hash2 || gotCov[idC].HasValue {
+		t.Fatalf("mergedCov=%s err=%v", mergedCov, err)
+	}
+
+	// Invalid cases must return errLANConflict.
+	for _, tc := range []struct{ path, l, r string }{
+		{lanShelfEditsPath, `{"bad":{"revision":1,"value":true}}`, `{}`},
+		{lanShelfEditsPath, fmt.Sprintf(`{"%s":{"revision":0,"value":true}}`, idA), `{}`},
+		{lanShelfEditsPath, fmt.Sprintf(`{"%s":{"revision":1}}`, idA), `{}`},
+		{lanShelfEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":true,"extra":1}}`, idA), `{}`},
+		{lanSourceEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":true}}`, idA), `{}`},
+		{lanCoverEditsPath, fmt.Sprintf(`{"%s":{"revision":1,"value":"not-a-hash"}}`, idA), `{}`},
+		{lanCoverEditsPath, fmt.Sprintf(`{"%s":{"revision":1}}`, idA), `{}`},
+	} {
+		if _, err := mergeLANJSON(tc.path, []byte(tc.l), []byte(tc.r)); !errors.Is(err, errLANConflict) {
+			t.Fatalf("expected conflict for %s %s, got %v", tc.path, tc.l, err)
 		}
 	}
 }
