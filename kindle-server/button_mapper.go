@@ -31,13 +31,14 @@ var (
 )
 
 type buttonMapperMapping struct {
-	Section   string `json:"section"`
-	Key       string `json:"key"`
-	Direction string `json:"direction"`
-	Current   string `json:"current"`
-	Target    string `json:"target"`
-	Bridged   bool   `json:"bridged"`
-	lineIdx   int
+	Section    string `json:"section"`
+	Key        string `json:"key"`
+	Direction  string `json:"direction"`
+	Current    string `json:"current"`
+	Target     string `json:"target"`
+	Bridged    bool   `json:"bridged"`
+	lineIdx    int
+	needsPatch bool
 }
 
 type buttonMapperStatus struct {
@@ -202,7 +203,7 @@ func isButtonMapperMappingSection(section string) bool {
 	}
 	kind := parts[len(parts)-1]
 	switch kind {
-	case "buttons", "dpad", "triggers", "gestures", "longpress", "dpad_longpress", "triggers_longpress":
+	case "buttons", "dpad", "triggers", "gestures", "longpress", "dpad_longpress", "triggers_longpress", "stick_left", "stick_right":
 		return true
 	default:
 		return false
@@ -250,17 +251,19 @@ func splitShellCommandTokens(s string) []string {
 	return tokens
 }
 
-func parsePageTurnAction(rhs string) (direction string, bridged bool, ok bool) {
+func parsePageTurnAction(rhs, bmPath string) (direction string, bridged bool, isBm bool, ok bool) {
 	tokens := splitShellCommandTokens(strings.TrimSpace(rhs))
 	if len(tokens) < 2 {
-		return "", false, false
+		return "", false, false, false
 	}
 	idx := 0
+	hasSh := false
 	exeBase := strings.ToLower(filepath.Base(tokens[0]))
 	if exeBase == "sh" {
+		hasSh = true
 		idx = 1
 		if len(tokens) < 3 {
-			return "", false, false
+			return "", false, false, false
 		}
 	}
 	scriptBase := strings.ToLower(filepath.Base(tokens[idx]))
@@ -269,33 +272,34 @@ func parsePageTurnAction(rhs string) (direction string, bridged bool, ok bool) {
 	case "auto.sh", "kindle.sh":
 		switch arg {
 		case "next_page", "next_page_tap":
-			return "next", false, true
+			return "next", false, false, true
 		case "prev_page", "prev_page_tap":
-			return "prev", false, true
+			return "prev", false, false, true
 		}
 	case "bm.sh":
 		if idx+2 == len(tokens) {
 			switch arg {
-			case "next":
-				return "next", true, true
-			case "prev":
-				return "prev", true, true
+			case "next", "prev":
+				canonical := hasSh && (bmPath == "" || filepath.Clean(tokens[idx]) == filepath.Clean(bmPath))
+				return arg, canonical, true, true
 			}
 		}
 	}
-	return "", false, false
+	return "", false, false, false
 }
 
 type parsedConfigLines struct {
-	lines        []string
-	hasCRLF      bool
-	trailingNL   bool
-	mappings     []buttonMapperMapping
-	unbridged    int
-	bridgedCount int
+	lines             []string
+	hasCRLF           bool
+	trailingNL        bool
+	mappings          []buttonMapperMapping
+	unbridged         int
+	bridgedCount      int
+	needsConfigPatch  bool
+	hasNonBmUnbridged bool
 }
 
-func parseButtonMapperConfig(data []byte, bmPath string) parsedConfigLines {
+func parseButtonMapperConfig(data []byte, bmPath string, bmScriptExists bool) parsedConfigLines {
 	hasCRLF := bytes.Contains(data, []byte("\r\n"))
 	trailingNL := bytes.HasSuffix(data, []byte("\n"))
 	norm := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -336,23 +340,32 @@ func parseButtonMapperConfig(data []byte, bmPath string) parsedConfigLines {
 		if key == "" || val == "" {
 			continue
 		}
-		dir, bridged, ok := parsePageTurnAction(val)
+		dir, canonical, isBm, ok := parsePageTurnAction(val, bmPath)
 		if !ok {
 			continue
 		}
+		needsPatch := !canonical
+		bridged := canonical && bmScriptExists
 		target := nextCmd
 		if dir == "prev" {
 			target = prevCmd
 		}
 		out.mappings = append(out.mappings, buttonMapperMapping{
-			Section:   section,
-			Key:       key,
-			Direction: dir,
-			Current:   val,
-			Target:    target,
-			Bridged:   bridged,
-			lineIdx:   i,
+			Section:    section,
+			Key:        key,
+			Direction:  dir,
+			Current:    val,
+			Target:     target,
+			Bridged:    bridged,
+			lineIdx:    i,
+			needsPatch: needsPatch,
 		})
+		if needsPatch {
+			out.needsConfigPatch = true
+		}
+		if !isBm {
+			out.hasNonBmUnbridged = true
+		}
 		if bridged {
 			out.bridgedCount++
 		} else {
@@ -366,7 +379,7 @@ func renderPatchedButtonMapperConfig(parsed parsedConfigLines) []byte {
 	lines := make([]string, len(parsed.lines))
 	copy(lines, parsed.lines)
 	for _, m := range parsed.mappings {
-		if m.Bridged || m.lineIdx < 0 || m.lineIdx >= len(lines) {
+		if !m.needsPatch || m.lineIdx < 0 || m.lineIdx >= len(lines) {
 			continue
 		}
 		raw := lines[m.lineIdx]
@@ -448,7 +461,7 @@ func (a *App) buildButtonMapperStatus(customPath string) buttonMapperStatus {
 		st.Error = fmt.Sprintf("无法读取配置文件: %v", err)
 		return st
 	}
-	parsed := parseButtonMapperConfig(data, bmPath)
+	parsed := parseButtonMapperConfig(data, bmPath, fileExists(bmPath))
 	st.Mappings = parsed.mappings
 	if st.Mappings == nil {
 		st.Mappings = []buttonMapperMapping{}
@@ -492,7 +505,7 @@ func (a *App) applyButtonMapperBridge(customPath string) (buttonMapperStatus, in
 		st := a.buildButtonMapperStatus(cfgPath)
 		return st, http.StatusInternalServerError, fmt.Sprintf("无法读取配置文件: %v", err)
 	}
-	parsed := parseButtonMapperConfig(data, bmPath)
+	parsed := parseButtonMapperConfig(data, bmPath, fileExists(bmPath))
 	if len(parsed.mappings) == 0 {
 		st := a.buildButtonMapperStatus(cfgPath)
 		return st, http.StatusBadRequest, "配置文件中未找到指向 auto.sh / kindle.sh 的翻页映射，请先绑定翻页键或使用手动命令"
@@ -509,39 +522,43 @@ func (a *App) applyButtonMapperBridge(customPath string) (buttonMapperStatus, in
 		return st, http.StatusOK, ""
 	}
 
-	nextFB, prevFB := parseFallbackConf(a.bmFallbackConfPath())
-	for _, m := range parsed.mappings {
-		if m.Bridged || strings.Contains(m.Current, "bm.sh") {
-			continue
+	if parsed.hasNonBmUnbridged {
+		nextFB, prevFB := parseFallbackConf(a.bmFallbackConfPath())
+		for _, m := range parsed.mappings {
+			if m.Bridged || strings.Contains(m.Current, "bm.sh") {
+				continue
+			}
+			if m.Direction == "next" && nextFB == "" {
+				nextFB = m.Current
+			}
+			if m.Direction == "prev" && prevFB == "" {
+				prevFB = m.Current
+			}
 		}
-		if m.Direction == "next" && nextFB == "" {
-			nextFB = m.Current
+		fbLines := []string{
+			"NEXT_FALLBACK=" + posixSingleQuote(nextFB),
+			"PREV_FALLBACK=" + posixSingleQuote(prevFB),
 		}
-		if m.Direction == "prev" && prevFB == "" {
-			prevFB = m.Current
-		}
-	}
-	fbLines := []string{
-		"NEXT_FALLBACK=" + posixSingleQuote(nextFB),
-		"PREV_FALLBACK=" + posixSingleQuote(prevFB),
-	}
-	if err := writeFileAtomicWithMode(a.bmFallbackConfPath(), []byte(strings.Join(fbLines, "\n")+"\n"), 0o600); err != nil {
-		st := a.buildButtonMapperStatus(cfgPath)
-		return st, http.StatusInternalServerError, fmt.Sprintf("写入回退配置失败: %v", err)
-	}
-
-	bakPath := cfgPath + buttonMapperBackupSuffix
-	if !fileExists(bakPath) {
-		if err := writeFileAtomicWithMode(bakPath, data, 0o644); err != nil {
+		if err := writeFileAtomicWithMode(a.bmFallbackConfPath(), []byte(strings.Join(fbLines, "\n")+"\n"), 0o600); err != nil {
 			st := a.buildButtonMapperStatus(cfgPath)
-			return st, http.StatusInternalServerError, fmt.Sprintf("备份原配置失败: %v", err)
+			return st, http.StatusInternalServerError, fmt.Sprintf("写入回退配置失败: %v", err)
+		}
+
+		bakPath := cfgPath + buttonMapperBackupSuffix
+		if !fileExists(bakPath) {
+			if err := writeFileAtomicWithMode(bakPath, data, 0o644); err != nil {
+				st := a.buildButtonMapperStatus(cfgPath)
+				return st, http.StatusInternalServerError, fmt.Sprintf("备份原配置失败: %v", err)
+			}
 		}
 	}
 
-	patched := renderPatchedButtonMapperConfig(parsed)
-	if err := writeFileAtomicWithMode(cfgPath, patched, 0o644); err != nil {
-		st := a.buildButtonMapperStatus(cfgPath)
-		return st, http.StatusInternalServerError, fmt.Sprintf("写入配置文件失败: %v", err)
+	if parsed.needsConfigPatch {
+		patched := renderPatchedButtonMapperConfig(parsed)
+		if err := writeFileAtomicWithMode(cfgPath, patched, 0o644); err != nil {
+			st := a.buildButtonMapperStatus(cfgPath)
+			return st, http.StatusInternalServerError, fmt.Sprintf("写入配置文件失败: %v", err)
+		}
 	}
 
 	defaultPath := filepath.Join(filepath.Clean(a.root), "kindle-button-mapper", "config.ini")
@@ -555,9 +572,14 @@ func (a *App) applyButtonMapperBridge(customPath string) (buttonMapperStatus, in
 	reloaded := reloadButtonMapperProcesses(pids)
 	st := a.buildButtonMapperStatus(cfgPath)
 	st.Reloaded = reloaded
-	if reloaded {
+	switch {
+	case !parsed.hasNonBmUnbridged && reloaded:
+		st.Message = "已补全翻页桥接配置并热重载 Button Mapper"
+	case !parsed.hasNonBmUnbridged:
+		st.Message = "已补全翻页桥接配置；启动 Button Mapper 后生效"
+	case reloaded:
 		st.Message = "已备份原配置、接入翻页桥接并热重载 Button Mapper"
-	} else {
+	default:
 		st.Message = "已备份原配置并接入翻页桥接；启动 Button Mapper 后生效"
 	}
 	return st, http.StatusOK, ""

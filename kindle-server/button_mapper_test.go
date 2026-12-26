@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -129,11 +131,35 @@ func TestBmShEndToEndFallback(t *testing.T) {
 	bmPath := app.bmScriptPath()
 	tokPath := localTokenFilePath(root)
 
-	var pageCalls []string
-	running := true
-	isLegadoRunningFn = func() bool { return running }
-	sendPageKey = func(dir string) error { pageCalls = append(pageCalls, dir); return nil }
-	turnPageFn = func(dir string, x, y float64) error { pageCalls = append(pageCalls, "tap:"+dir); return nil }
+	var (
+		callsMu   sync.Mutex
+		pageCalls []string
+		running   atomic.Bool
+	)
+	running.Store(true)
+	getCalls := func() []string {
+		callsMu.Lock()
+		defer callsMu.Unlock()
+		return append([]string(nil), pageCalls...)
+	}
+	resetCalls := func() {
+		callsMu.Lock()
+		pageCalls = nil
+		callsMu.Unlock()
+	}
+	isLegadoRunningFn = func() bool { return running.Load() }
+	sendPageKey = func(dir string) error {
+		callsMu.Lock()
+		pageCalls = append(pageCalls, dir)
+		callsMu.Unlock()
+		return nil
+	}
+	turnPageFn = func(dir string, x, y float64) error {
+		callsMu.Lock()
+		pageCalls = append(pageCalls, "tap:"+dir)
+		callsMu.Unlock()
+		return nil
+	}
 
 	srv := httptest.NewServer(app.routes())
 	defer srv.Close()
@@ -170,8 +196,8 @@ func TestBmShEndToEndFallback(t *testing.T) {
 
 	// 1. Legado running -> hits Box API, no fallback
 	run("next", port)
-	if strings.Join(pageCalls, ",") != "next" {
-		t.Fatalf("expected next via Box API, got %v", pageCalls)
+	if strings.Join(getCalls(), ",") != "next" {
+		t.Fatalf("expected next via Box API, got %v", getCalls())
 	}
 	if _, err := os.Stat(fbLog); !os.IsNotExist(err) {
 		t.Fatal("fallback should not run when Legado is active")
@@ -180,8 +206,8 @@ func TestBmShEndToEndFallback(t *testing.T) {
 	// 2. Sleeping (423) -> exit 0, no turn and no fallback
 	app.setDeviceSleeping(true)
 	run("prev", port)
-	if strings.Join(pageCalls, ",") != "next" {
-		t.Fatalf("expected no turn while sleeping, got %v", pageCalls)
+	if strings.Join(getCalls(), ",") != "next" {
+		t.Fatalf("expected no turn while sleeping, got %v", getCalls())
 	}
 	if _, err := os.Stat(fbLog); !os.IsNotExist(err) {
 		t.Fatal("fallback should not run while sleeping")
@@ -189,7 +215,7 @@ func TestBmShEndToEndFallback(t *testing.T) {
 	app.setDeviceSleeping(false)
 
 	// 3. Legado stopped (409) -> fallback to auto.sh
-	running = false
+	running.Store(false)
 	run("next", port)
 	gotFB, _ := os.ReadFile(fbLog)
 	if strings.TrimSpace(string(gotFB)) != "auto:next_page" {
@@ -214,6 +240,54 @@ func TestBmShEndToEndFallback(t *testing.T) {
 	gotFB, _ = os.ReadFile(fbLog)
 	if strings.TrimSpace(string(gotFB)) != "auto:prev_page" {
 		t.Fatalf("expected recursion guard -> auto:prev_page, got %q", string(gotFB))
+	}
+
+	// 6. Non-executable fallback script (e.g. noexec /mnt/us without "sh " prefix) still runs via /bin/sh
+	noExecScript := filepath.Join(root, "noexec-auto.sh")
+	if err := os.WriteFile(noExecScript, []byte("#!/bin/sh\necho \"noexec:$1\" >> '"+fbLog+"'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fbConfNoExec := "NEXT_FALLBACK=" + posixSingleQuote(noExecScript+" next_page") + "\nPREV_FALLBACK=''\n"
+	if err := os.WriteFile(app.bmFallbackConfPath(), []byte(fbConfNoExec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(fbLog)
+	cmdFail := exec.Command("/bin/sh", bmPath, "next")
+	cmdFail.Env = append(os.Environ(),
+		"LEGADOBOX_ROOT="+root,
+		"LEGADOBOX_DIR="+filepath.Join(root, "legado-box"),
+		"LEGADOBOX_PORT=1",
+		"LEGADOBOX_LOCAL_TOKEN="+tokPath,
+	)
+	outFail, err := cmdFail.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bm.sh noexec fallback failed: %v out=%s", err, string(outFail))
+	}
+	gotFB, _ = os.ReadFile(fbLog)
+	if strings.TrimSpace(string(gotFB)) != "noexec:next_page" {
+		t.Fatalf("expected noexec:next_page, got %q", string(gotFB))
+	}
+	if !strings.Contains(string(outFail), "bm.sh: local turn-page next failed") {
+		t.Fatalf("expected diagnostic stderr on loopback error, got %q", string(outFail))
+	}
+
+	// 7. Proxy env vars must not break loopback Legado turn-page
+	running.Store(true)
+	resetCalls()
+	cmdProxy := exec.Command("/bin/sh", bmPath, "next")
+	cmdProxy.Env = append(os.Environ(),
+		"LEGADOBOX_ROOT="+root,
+		"LEGADOBOX_DIR="+filepath.Join(root, "legado-box"),
+		"LEGADOBOX_PORT="+port,
+		"LEGADOBOX_LOCAL_TOKEN="+tokPath,
+		"http_proxy=http://127.0.0.1:1",
+		"HTTP_PROXY=http://127.0.0.1:1",
+	)
+	if outProxy, err := cmdProxy.CombinedOutput(); err != nil {
+		t.Fatalf("bm.sh with http_proxy failed: %v out=%s", err, string(outProxy))
+	}
+	if strings.Join(getCalls(), ",") != "next" {
+		t.Fatalf("expected loopback turn-page despite http_proxy, got %v", getCalls())
 	}
 }
 
@@ -345,5 +419,96 @@ func TestButtonMapperDiscoverApplyReloadRestore(t *testing.T) {
 	h.ServeHTTP(recJS, httptest.NewRequest(http.MethodGet, "/assets/bt-mapper.js", nil))
 	if recJS.Code != http.StatusOK {
 		t.Fatalf("GET /assets/bt-mapper.js = %d, want 200", recJS.Code)
+	}
+}
+
+func TestButtonMapperRepairsBareBmShAndMissingScript(t *testing.T) {
+	origFind, origSignal, origReader := findButtonMapperProcFn, signalButtonMapperProcFn, isLegadoRunningFn
+	defer func() {
+		findButtonMapperProcFn, signalButtonMapperProcFn, isLegadoRunningFn = origFind, origSignal, origReader
+	}()
+
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "kindle-button-mapper")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.ini")
+	bmPath := filepath.Join(root, "legado-box", "bm.sh")
+
+	// Simulate user config with bare bm.sh (missing leading "sh ", which fails on noexec /mnt/us)
+	// plus stick_left section support.
+	bareINI := "[device.hbtr]\nname = HBTR002-XT\n\n[device.hbtr.buttons]\n114 = " + bmPath + " next\n115 = " + bmPath + " prev\n\n[device.hbtr.stick_left]\nright = /mnt/us/kindle-button-mapper/scripts/auto.sh next_page\n"
+	if err := os.WriteFile(cfgPath, []byte(bareINI), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var signaled []int
+	findButtonMapperProcFn = func(string) ([]int, string) { return []int{303}, cfgPath }
+	signalButtonMapperProcFn = func(pid int) error { signaled = append(signaled, pid); return nil }
+	isLegadoRunningFn = func() bool { return false }
+
+	app := newTestAppNoPin(root, 0, "daemon", "PW4", 0)
+	defer app.cleanupAuthFiles()
+	h := app.routes()
+
+	// Probe must NOT report "active" for bare bm.sh without "sh "
+	recGet := httptest.NewRecorder()
+	h.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/api/device/button-mapper", nil))
+	var st buttonMapperStatus
+	if err := json.Unmarshal(recGet.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "ready" || len(st.Mappings) != 3 {
+		t.Fatalf("expected ready with 3 mappings (2 bare bm.sh + 1 stick_left), got state=%s mappings=%+v", st.State, st.Mappings)
+	}
+	for _, m := range st.Mappings {
+		if m.Bridged {
+			t.Fatalf("bare bm.sh or auto.sh must not be marked bridged: %+v", m)
+		}
+	}
+
+	// Apply repairs bare bm.sh -> "sh <bmPath> next|prev" and bridges stick_left
+	recApply := httptest.NewRecorder()
+	h.ServeHTTP(recApply, httptest.NewRequest(http.MethodPost, "/api/device/button-mapper", strings.NewReader(`{"action":"apply"}`)))
+	if recApply.Code != http.StatusOK {
+		t.Fatalf("apply code=%d body=%s", recApply.Code, recApply.Body.String())
+	}
+	if err := json.Unmarshal(recApply.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "active" || len(signaled) != 1 {
+		t.Fatalf("expected active after repair, got %+v signaled=%v", st, signaled)
+	}
+	patched, _ := os.ReadFile(cfgPath)
+	patchedStr := string(patched)
+	if !strings.Contains(patchedStr, "114 = "+formatBmCommand(bmPath, "next")+"\n") ||
+		!strings.Contains(patchedStr, "115 = "+formatBmCommand(bmPath, "prev")+"\n") ||
+		!strings.Contains(patchedStr, "right = "+formatBmCommand(bmPath, "next")+"\n") {
+		t.Fatalf("unexpected patched ini:\n%s", patchedStr)
+	}
+
+	// If bm.sh is later deleted while config.ini stays canonical, status must degrade to "ready"
+	// and apply must recreate bm.sh without overwriting backup or config.ini unnecessarily.
+	_ = os.Remove(bmPath)
+	_ = os.Remove(cfgPath + buttonMapperBackupSuffix)
+	recGet2 := httptest.NewRecorder()
+	h.ServeHTTP(recGet2, httptest.NewRequest(http.MethodGet, "/api/device/button-mapper", nil))
+	if err := json.Unmarshal(recGet2.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "ready" {
+		t.Fatalf("expected ready when bm.sh is missing on disk, got %+v", st)
+	}
+	recApply2 := httptest.NewRecorder()
+	h.ServeHTTP(recApply2, httptest.NewRequest(http.MethodPost, "/api/device/button-mapper", strings.NewReader(`{"action":"apply"}`)))
+	if recApply2.Code != http.StatusOK {
+		t.Fatalf("repair missing bm.sh code=%d body=%s", recApply2.Code, recApply2.Body.String())
+	}
+	if err := json.Unmarshal(recApply2.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "active" || !fileExists(bmPath) || fileExists(cfgPath+buttonMapperBackupSuffix) {
+		t.Fatalf("expected active with bm.sh recreated and no bogus backup, got %+v", st)
 	}
 }
