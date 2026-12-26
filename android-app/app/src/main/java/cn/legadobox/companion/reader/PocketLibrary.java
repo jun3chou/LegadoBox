@@ -196,8 +196,13 @@ final class PocketLibrary {
         }
     }
 
+    static final class PendingSync extends IOException {
+        PendingSync(String message) { super(message); }
+    }
+
     void retryRecords(JSONArray keys) throws Exception {
         int failed = 0;
+        boolean connFailed = false;
         for (int i=0;i<keys.length();i++) {
             check();
             Entry e = entries.get(keys.getString(i));
@@ -205,9 +210,15 @@ final class PocketLibrary {
             BoundDevice bound = devices.findById(e.device);
             if (bound==null) { failed++; continue; }
             ReaderModels.SyncResult result = sync.syncReader(e.device,online.apply(e.device),bound.clientToken,e.id,null,true);
-            if (!result.ok || result.needsAttention()) failed++;
+            if (!result.ok || result.needsAttention()) {
+                failed++;
+                if (result.cloudConnectionFailed) connFailed = true;
+            }
         }
-        if (failed>0) throw new IOException(failed+" 本未同步，请打开对应书籍处理");
+        if (failed>0) {
+            if (connFailed) throw new IOException(failed+" 本未同步，请检查 WebDAV 连接或打开对应书籍处理");
+            throw new PendingSync(failed+" 本未同步，请打开对应书籍处理");
+        }
     }
 
     static String resolvePassword(JSONObject cmd, JSONObject profiles) throws IOException {
@@ -325,6 +336,7 @@ final class PocketLibrary {
         backfillConfigured(device);
         List<CachedBookMeta> cached=store.listCachedBooks(device);
         cached.sort(Comparator.comparingLong((CachedBookMeta m)->m.lastOpenedAt).reversed());
+        String firstPending = null;
         for (int i=0;i<cached.size();i++) {
             check();
             CachedBookMeta m=cached.get(i);
@@ -332,8 +344,14 @@ final class PocketLibrary {
             if (!manual && i>0 && !m.progressDirty && !m.annotationsDirty
                     && !store.hasDirtyReadingTime(device,m.bookId) && !DualReaderSync.needsCloud(store,device,m.bookId)) continue;
             ReaderModels.SyncResult result=sync.syncReader(device,null,bound.clientToken,m.bookId,null,true);
-            if ((!result.ok || result.partial) && result.dualConflict==null) throw new IOException(result.message);
+            if ((!result.ok || result.partial) && result.dualConflict==null) {
+                if (result.cloudConnectionFailed) throw new IOException(result.message);
+                if (firstPending == null) firstPending = result.message.isEmpty() ? "部分阅读记录未同步，请查看待同步记录" : result.message;
+            } else if (result.dualConflict != null && firstPending == null) {
+                firstPending = "有冲突，请在阅读页选择版本";
+            }
         }
+        if (firstPending != null) throw new PendingSync(firstPending);
     }
 
     void refresh(String device, String skipBook, boolean manual) throws Exception {
@@ -342,6 +360,8 @@ final class PocketLibrary {
         List<String> pendingBooks=store.listPendingSyncBookIds(device);
         Set<String> handled = new HashSet<>();
         boolean incomplete = false;
+        boolean connFailed = false;
+        String pendingMessage = null;
         for (String bookId : pendingBooks) {
             if (bookId.equals(skipBook)) continue;
             check();
@@ -351,7 +371,11 @@ final class PocketLibrary {
             ReaderModels.SyncResult result = sync.syncBookWithKindle(live,bound.clientToken,bookId,null,true);
             if (manual) {
                 handled.add(bookId);
-                if (!result.ok || result.needsAttention()) incomplete = true;
+                if (!result.ok || result.needsAttention()) {
+                    incomplete = true;
+                    if (result.cloudConnectionFailed) connFailed = true;
+                    else if (pendingMessage == null && !result.message.isEmpty()) pendingMessage = result.message;
+                }
             }
             if (result.needsAuth || result.unreachable) break;
         }
@@ -382,16 +406,21 @@ final class PocketLibrary {
         shelf.put("updated", requestedAt);
         saveShelf(device, shelf);
         if (id.isEmpty()) {
-            if (incomplete) throw new IOException("部分阅读记录未同步，请查看待同步记录");
+            if (incomplete) throw new PendingSync(pendingMessage != null ? pendingMessage : "部分阅读记录未同步，请查看待同步记录");
             return;
         }
         // A failed DAV request must never prevent saving the live LAN shelf.
         if (store.dualEnabled(device)) {
             // A manual pull also reconciles cached titles without local changes.
             // Pending titles just went through both endpoints in syncBookWithKindle.
-            if (manual) refreshCloud(device,true,skipBook,handled);
-            else if (pendingBooks.isEmpty()) refreshCloud(device,false,skipBook);
-            else sync.backfillHistory(device,config(id));
+            try {
+                if (manual) refreshCloud(device,true,skipBook,handled);
+                else if (pendingBooks.isEmpty()) refreshCloud(device,false,skipBook);
+                else sync.backfillHistory(device,config(id));
+            } catch (PendingSync pendingOnly) {
+                incomplete = true;
+                if (pendingMessage == null) pendingMessage = pendingOnly.getMessage();
+            }
         }
         if (!listings.containsKey(id)) {
             dav = new ShelfDav(config(id));
@@ -426,7 +455,10 @@ final class PocketLibrary {
         if (!pending.isEmpty()) prepare(device,id,pending);
         write(store.shelfFile(device),shelf);
         if (oldServer) throw new IOException("请更新 LegadoBox Kindle 版以准备 WebDAV 原书");
-        if (incomplete) throw new IOException("部分阅读记录未同步，请查看待同步记录");
+        if (incomplete) {
+            if (connFailed) throw new IOException("部分阅读记录未同步，请查看待同步记录");
+            throw new PendingSync(pendingMessage != null ? pendingMessage : "部分阅读记录未同步，请查看待同步记录");
+        }
     }
 
     private void prepare(String device, String profile, Map<String,Entry> pending) throws Exception {

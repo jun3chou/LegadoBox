@@ -979,3 +979,82 @@ test('云端书库搜索和批量下载跳过已缓存书，删除只在确认�
   assert.deepEqual(await page.locator('#cloudList strong').allTextContents(), ['沿河慢行'])
   assert.equal(await last('clean'), undefined)
 })
+
+test('已关联 WebDAV 设置页支持断开连接并经二次确认回到书架，未关联时不显示', async t => {
+  const { page, emit, click, last, snap, openCloud } = await setup(t, 390)
+  // 未关联时不显示断开连接
+  await openCloud()
+  assert.equal(await page.locator('[data-act="unlinkDav"]').count(), 0)
+  await emit('back')
+
+  // 已关联时显示断开连接，取消不发请求，确认后发 configure(remove: true) 并回到书架
+  const profile = { ...state.profiles[0], dual: true, url: 'https://dav.example.org/dav' }
+  await emit('state', { ...state, devices: [{ ...state.devices[0], profile: profile.id }], profiles: [profile] })
+  await openCloud()
+  await click('davForm')
+  const unlinkBtn = page.locator('[data-act="unlinkDav"]')
+  assert.equal(await unlinkBtn.count(), 1)
+  assert.equal(await unlinkBtn.textContent(), '断开连接')
+  await snap('dav-unlink-light')
+  assert.ok(await page.locator('.davSettings').evaluate(el => el.scrollWidth <= el.clientWidth))
+
+  await click('unlinkDav')
+  assert.equal(await page.locator('.panel.show h2').textContent(), '断开 WebDAV 连接？')
+  await snap('dav-unlink-confirm')
+  await click('close')
+  assert.equal(await last('configure'), undefined)
+
+  await click('unlinkDav')
+  await click('confirmUnlinkDav')
+  const cmd = await last('configure')
+  assert.equal(cmd.device, 'a')
+  assert.equal(cmd.remove, true)
+  assert.equal(await unlinkBtn.textContent(), '断开中…')
+
+  await emit('state', { ...state, devices: state.devices.map(d => ({ ...d, profile: '' })), profiles: [] })
+  await emit('result', cmd)
+  assert.equal(await page.locator('.davPage').count(), 0)
+  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'off')
+  assert.equal(await page.locator('.dlmini').getAttribute('aria-label'), 'WebDAV 未配置')
+  assert.match(await page.locator('.notice').textContent(), /已断开 WebDAV 连接/)
+})
+
+test('小屏深色模式断开连接无溢出，且单本待同步不误标红叉连接失败', async t => {
+  const { page, emit, click, last, snap, openCloud } = await setup(t, 320, true)
+  const profile = { ...state.profiles[0], dual: true, url: 'https://dav.example.org/dav' }
+  await emit('state', {
+    ...state,
+    devices: [{ ...state.devices[0], profile: profile.id }],
+    profiles: [profile],
+    rows: state.rows.map((r, i) => (i === 1 ? { ...r, dirty: true, dirtyLabel: '云端记录待同步' } : r)),
+  })
+
+  // refresh 返回 pendingOnly: true 时，云朵保持待同步而非红叉连接失败
+  await emit('result', {
+    op: 'refresh',
+    cloud: true,
+    pendingOnly: true,
+    error: '云端原书未匹配，已暂停写入',
+  })
+  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'pending')
+  assert.equal(await page.locator('.dlmini').getAttribute('aria-label'), 'WebDAV 待同步')
+
+  // retryRecords 返回 pendingOnly: true 时同样不标红叉
+  await openCloud()
+  await click('pending')
+  await click('retryRecord:2')
+  const retryCmd = await last('retryRecords')
+  await emit('result', { ...retryCmd, pendingOnly: true, error: '1 本未同步，请打开对应书籍处理' })
+  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'pending')
+
+  // 真正的连接失败（无 pendingOnly）仍显示 error
+  await emit('result', { op: 'refresh', cloud: true, error: 'WebDAV 进度 · 读取 401，请核对账号或授权码' })
+  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'error')
+  assert.equal(await page.locator('.dlmini').getAttribute('aria-label'), 'WebDAV 连接失败')
+
+  // 深色 320px 下检查断开连接按钮不溢出
+  await emit('back')
+  await click('davForm')
+  assert.ok(await page.locator('.davSettings').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await snap('dav-unlink-dark-320')
+})

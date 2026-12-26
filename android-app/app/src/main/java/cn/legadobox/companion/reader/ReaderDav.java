@@ -61,6 +61,17 @@ final class ReaderDav {
         }
     }
 
+    static boolean isConnectionFailure(Exception e) {
+        return e instanceof HttpFailure
+                || e instanceof java.net.UnknownHostException
+                || e instanceof javax.net.ssl.SSLException
+                || e instanceof InterruptedIOException
+                || e instanceof java.net.ConnectException
+                || e instanceof java.net.NoRouteToHostException
+                || e instanceof java.net.SocketException
+                || e instanceof EOFException;
+    }
+
     static String reason(Exception e) {
         if (e instanceof HttpFailure) return ((HttpFailure)e).reason();
         if (e instanceof java.net.UnknownHostException) return "域名解析失败";

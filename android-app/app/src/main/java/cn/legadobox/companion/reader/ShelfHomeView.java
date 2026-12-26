@@ -370,6 +370,9 @@ public final class ShelfHomeView extends WebView {
                                         emit("refreshing",new JSONObject());
                                         reply.put("cloud",true);
                                         try { library.refreshCloud(b.deviceId,manual,skip); }
+                                        catch (PocketLibrary.PendingSync pendingOnly) {
+                                            reply.put("error",pendingOnly.getMessage()).put("pendingOnly",true);
+                                        }
                                         catch (Exception ex) {
                                             String error = friendly(ex);
                                             if (error.startsWith("WebDAV ")) Log.w("LBReader", "cloud refresh: " + error);
@@ -387,6 +390,8 @@ public final class ShelfHomeView extends WebView {
                                 if (library.store.dualEnabled(b.deviceId)) reply.put("cloud",true);
                                 library.refresh(b.deviceId,skip,manual);
                                 refreshed.add(b.deviceId);
+                            } catch (PocketLibrary.PendingSync pendingOnly) {
+                                reply.put("error",pendingOnly.getMessage()).put("pendingOnly",true);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
                         }
                         if (!changed && !manual) { emit("result",reply); return; }
@@ -427,9 +432,12 @@ public final class ShelfHomeView extends WebView {
                             emit("result",reply);
                             emit("refreshing",new JSONObject());
                             reply = new JSONObject().put("op","refresh");
+                            if (library.store.dualEnabled(device)) reply.put("cloud",true);
                             try {
                                 library.refresh(device,"",false);
                                 refreshed.add(device);
+                            } catch (PocketLibrary.PendingSync pendingOnly) {
+                                reply.put("error",pendingOnly.getMessage()).put("pendingOnly",true);
                             } catch (Exception ex) { reply.put("error",friendly(ex)); }
                         }
                         break;
@@ -489,6 +497,8 @@ public final class ShelfHomeView extends WebView {
                 try {
                     if (ex instanceof PocketLibrary.CachePaused) {
                         reply.put("error",ex.getMessage()).put("pauseQueue",true);
+                    } else if (ex instanceof PocketLibrary.PendingSync) {
+                        reply.put("error",ex.getMessage()).put("pendingOnly",true);
                     } else reply.put("error",friendly(ex));
                 } catch (JSONException ignored) {}
             }

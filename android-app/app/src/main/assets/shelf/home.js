@@ -1715,6 +1715,7 @@ function davForm() {
       (!cfg.id || cfg.dual ? 'checked' : '') + '></label>') +
     '<button data-submit data-act="testDav" class="verifyDav">测试连接</button>' +
     '<p class="error" role="alert"></p>' +
+    (cfg.id ? '<button type="button" data-submit data-act="unlinkDav" class="minor err davUnlink">断开连接</button>' : '') +
     (!cfg.id && pendingRows().length ? btn('pending', '', '待同步记录', 'minor') : '') + '</div>')
   // Avoid moving focus to the button and dismissing the Android keyboard.
   const eye = page.querySelector('.davEye')
@@ -1733,6 +1734,8 @@ function davWaiting(page, op = '') {
   page.querySelectorAll('[data-submit]').forEach(b => b.disabled = !!op)
   page.querySelector('[data-act="testDav"]').textContent = op === 'testDav' ? '连接中…' : '测试连接'
   page.querySelector('[data-act="verify"]').textContent = op === 'configure' ? '保存中…' : '保存'
+  const unlink = page.querySelector('[data-act="unlinkDav"]')
+  if (unlink) unlink.textContent = op === 'remove' ? '断开中…' : '断开连接'
 }
 function submitDav(op) {
   if (cloudBusy) return
@@ -1753,7 +1756,7 @@ function submitDav(op) {
 function result(r) {
   if (cloudBusy && r.op === cloudBusy) {
     cloudBusy = ''
-    cloudError = r.error || ''
+    cloudError = r.op === 'retryRecords' && r.pendingOnly ? '' : (r.error || '')
     if (!r.error && profiles.length) markCloudOK()
     else clearCloudOK()
     if (r.op === 'cloudList') {
@@ -1788,8 +1791,15 @@ function result(r) {
             cloudItems = []
             cloudRequest('cloudList')
           } else openCloud(accounts().findIndex(d => d.device === davDevice))
+        } else {
+          cloudItems = []
+          cloudSelected.clear()
+          cloudPick = false
+          cloudError = ''
+          clearCloudOK()
+          clearPages()
         }
-        toast(r.warning || '连接已保存')
+        toast(r.warning || (linked() ? '连接已保存' : '已断开 WebDAV 连接'))
       } else if (!r.error) toast('连接成功')
     }
     render(true)
@@ -1836,9 +1846,14 @@ function result(r) {
     if (!options.paused && !r.error) failed.clear()
     if (r.error) toast(r.error)
     if (r.cloud) {
-      cloudError = r.error || ''
-      if (!r.error && profiles.length) markCloudOK()
-      else clearCloudOK()
+      if (r.pendingOnly) {
+        cloudError = ''
+        clearCloudOK()
+      } else {
+        cloudError = r.error || ''
+        if (!r.error && profiles.length) markCloudOK()
+        else clearCloudOK()
+      }
     }
     // Native has already published the refreshed rows. Don't lay out that grid twice.
     if (!options.jobs.length) {
@@ -2090,6 +2105,23 @@ function act(action, trigger) {
     case 'verify':
     case 'testDav':
       submitDav(key === 'verify' ? 'configure' : key)
+      break
+    case 'unlinkDav':
+      if (!cloudBusy && linked()) {
+        sheet(
+          '<h2>断开 WebDAV 连接？</h2>' +
+            '<p class="explain">仅解除当前书架与该 WebDAV 账号的关联并移除本机保存的凭据，不会删除云端原书、Kindle 书籍或手机本地缓存。</p>' +
+            btn('confirmUnlinkDav', '', '确认断开连接', 'primary-btn err') +
+            btn('close', '', '取消', 'minor'),
+          'unlinkDav',
+        )
+      }
+      break
+    case 'confirmUnlinkDav':
+      if (cloudBusy || screen !== 'unlinkDav') break
+      close()
+      if (onPage('davForm')) davWaiting(currentPage(), 'remove')
+      cloudRequest('configure', { remove: true })
       break
     case 'tasks':
       taskSheet()
