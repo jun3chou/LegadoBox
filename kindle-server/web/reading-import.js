@@ -1209,6 +1209,7 @@
       }
       closeReadingImportModal();
       await Promise.all([loadReadingStats(true), refreshStatus()]);
+      window.absorbMedalClaimBaseline?.();
       const suffix = d.pendingFlush ? '（开源阅读退出后写入本机）' : '';
       toast(`已合并「${d.sourceName}」${fmtReadingTime(d.importedSec)}${suffix}`, 'ok', 3200);
     } catch (e) {
@@ -1399,6 +1400,7 @@
       }
       closeReadingImportModal();
       await Promise.all([loadReadingStats(true), refreshStatus()]);
+      window.absorbMedalClaimBaseline?.();
       toast(`已关联 ${d.changedCount} 本书籍`, 'ok', 2800);
     } catch (e) {
       toast('关联失败: ' + e.message, 'err');
@@ -1531,6 +1533,7 @@
           }
           renderPlatformsView();
           await Promise.all([loadReadingStats(true), refreshStatus()]);
+          window.absorbMedalClaimBaseline?.();
           toast(`已移除「${sourceName}」导入记录`, 'ok');
         } catch (e) {
           toast('移除失败: ' + e.message, 'err');
@@ -1575,6 +1578,7 @@
           }
           renderPlatformsView();
           await Promise.all([loadReadingStats(true), refreshStatus()]);
+          window.absorbMedalClaimBaseline?.();
           toast('已回滚至所选快照', 'ok', 2800);
         } catch (e) {
           toast('回滚失败: ' + e.message, 'err');

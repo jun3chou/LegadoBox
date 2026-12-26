@@ -246,6 +246,7 @@ run('320px, dark theme, Canvas fallback, all four families and locked artwork', 
 });
 run('existing stats refresh updates awards and handles an empty ledger', async (t) => {
   const p = await setup(t);
+  await p.click('[data-family=week]');
   await p.evaluate(() => {
     S.readingStats = { ok: true, today: '20260102', format: 'v2', daily: [], totalSec: 0 };
     renderReadingStatsCard();
@@ -759,5 +760,242 @@ run('report uses earned designs without loading 3D, exports the preview and keep
   await p.click('#mgmtTabSeg button:last-child');
   await p.click('#readingImportSettingRow');
   await p.waitForSelector('#readingImportModal.is-open .ri-platform-card');
+  assert.deepEqual(errors, []);
+});
+
+run('B+C pending claim banner, tap-to-flip ribbon rain, star-up queue, local persistence and import baseline', async (t) => {
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+  t.after(() => p.close());
+  p.setDefaultTimeout(7500);
+  const errors = [], assets = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  p.on('request', (r) => {
+    if (/\/reading-medals\.(js|css)$/.test(r.url())) assets.push(new URL(r.url()).pathname);
+  });
+
+  // 1. Initial load creates silent baseline (no unclaimed banner, no lazy load)
+  const baseStats = {
+    ok: true,
+    today: '20261220',
+    format: 'v2',
+    hasData: true,
+    totalSec: 9 * 3600,
+    daily: Array.from({ length: 8 }, (_, i) => ({ date: '202612' + String(i + 1).padStart(2, '0'), sec: 3600 })),
+  };
+  let serveStats = baseStats;
+  await p.route('**/api/reading-stats', (route) => route.fulfill({ json: serveStats }));
+  await p.goto(base);
+  await p.waitForFunction(() => S.authenticated && S.readingStats?.today === '20261220' && !_statsReqLock);
+  assert.equal(await p.locator('#medalBanner.is-unclaimed').count(), 0);
+  assert.equal(await p.locator('#medalShortcut.is-unclaimed').count(), 0);
+  assert.ok(await p.locator('#mbClaimTag').isHidden());
+  assert.deepEqual(assets, []);
+
+  // 2. Advance day and earn: month star-up (1* -> 2*), hours-10, and Christmas secret
+  const nextStats = {
+    ok: true,
+    today: '20261225',
+    format: 'v2',
+    hasData: true,
+    totalSec: 16 * 3600,
+    daily: [
+      ...baseStats.daily,
+      { date: '20261209', sec: 3600 },
+      { date: '20261210', sec: 3600 },
+      { date: '20261211', sec: 3600 },
+      { date: '20261212', sec: 3600 },
+      { date: '20261213', sec: 3600 },
+      { date: '20261214', sec: 3600 },
+      { date: '20261215', sec: 3600 },
+      { date: '20261225', sec: 3600 },
+    ],
+  };
+  await p.evaluate((st) => {
+    S.readingStats = st;
+    renderReadingStatsCard();
+  }, nextStats);
+  await p.waitForSelector('#medalBanner.is-unclaimed');
+  assert.ok(await p.locator('#mbClaimTag').isVisible());
+  assert.match(await p.innerText('#mbClaimTag'), /拆封 · \d+/);
+  assert.equal(await p.locator('#medalShortcut.is-unclaimed').count(), 1);
+  // Still lazy! No medal JS/CSS downloaded until tapped.
+  assert.deepEqual(assets, []);
+
+  // 3. Cancel while unrevealed keeps unclaimed state intact
+  await p.click('#openMedalsBtn');
+  await p.waitForSelector('#medalClaimOverlay[data-mode="claim"]');
+  assert.equal(await p.locator('#medalClaimOverlay .modal-card').count(), 0);
+  await p.waitForSelector('#mcSurface[data-face="背面"]');
+  await p.click('#medalClaimOverlay [data-mc="close"]');
+  await p.waitForSelector('#medalClaimOverlay', { state: 'detached' });
+  assert.equal(await p.locator('#medalBanner.is-unclaimed').count(), 1);
+
+  // 4. Open again, tap medal to flip -> ribbon canvas paints non-empty pixels
+  await p.click('#openMedalsBtn');
+  await p.waitForSelector('#medalClaimOverlay #mcSurface[data-face="背面"]');
+  await p.click('#mcSurface');
+  await p.waitForSelector('#mcSurface[data-face="正面"]');
+  await p.waitForTimeout(550);
+  const ribbonOpaque = await p.locator('#mcRibbonCanvas').evaluate((c) => {
+    const ctx = c.getContext('2d');
+    const data = ctx.getImageData(0, 0, c.width, Math.min(c.height, 420)).data;
+    let count = 0;
+    for (let i = 3; i < data.length; i += 16) if (data[i] > 20) count++;
+    return count;
+  });
+  assert(ribbonOpaque > 20, 'expected ribbon confetti pixels, got ' + ribbonOpaque);
+  assert.equal(await p.innerText('#mcName'), '圣诞来信');
+
+  // 5. Advance past second secret egg ('书架积灰') to month star-up (2*) and verify copy
+  await p.click('#mcPrimaryBtn');
+  await p.waitForFunction(() => document.querySelector('#mcEyebrow')?.textContent?.includes('2 / 3'));
+  await p.click('#mcPrimaryBtn'); // flip 书架积灰
+  await p.waitForSelector('#mcSurface[data-face="正面"]');
+  await p.waitForFunction(() => document.querySelector('#mcName')?.textContent === '书架积灰');
+  await p.click('#mcPrimaryBtn');
+  await p.waitForFunction(() => document.querySelector('#mcEyebrow')?.textContent?.includes('月章升星'));
+  await p.click('#mcPrimaryBtn'); // flip star-up medal
+  await p.waitForSelector('#mcSurface[data-face="正面"]');
+  await p.waitForFunction(() => document.querySelector('#mcRating')?.textContent?.includes('★★☆☆'));
+
+  // 6. Claim final item -> closes overlay and clears unclaimed state
+  await p.click('#mcPrimaryBtn');
+  await p.waitForSelector('#medalClaimOverlay', { state: 'detached' });
+  assert.equal(await p.locator('#medalBanner.is-unclaimed').count(), 0);
+  assert.equal(await p.locator('#medalShortcut.is-unclaimed').count(), 0);
+
+  // 7. Reloading with same stats does NOT re-trigger claim banner
+  serveStats = nextStats;
+  await p.reload();
+  await p.waitForFunction(() => S.authenticated && S.readingStats?.today === '20261225' && !_statsReqLock);
+  assert.equal(await p.locator('#medalBanner.is-unclaimed').count(), 0);
+
+  // 8. Import baseline absorption suppresses unclaimed banner for newly imported history
+  const importedStats = {
+    ...nextStats,
+    today: '20261226',
+    totalSec: 25 * 3600,
+  };
+  await p.evaluate((st) => {
+    S.readingStats = st;
+    renderReadingStatsCard();
+    window.absorbMedalClaimBaseline();
+  }, importedStats);
+  assert.equal(await p.locator('#medalBanner.is-unclaimed').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+run('gallery detail opens frameless fullscreen 3D inspect for earned medals and returns safely on Escape', async (t) => {
+  const p = await setup(t);
+  await p.evaluate(() => {
+    S.readingStats = {
+      ok: true,
+      today: '20260109',
+      format: 'v2',
+      hasData: true,
+      totalSec: 10800,
+      daily: ['20251229', '20251230', '20251231'].map((date) => ({ date, sec: 3600 })),
+    };
+    renderReadingStatsCard();
+  });
+  await p.click('[data-family=week]');
+  // Locked medal keeps fullscreen button disabled (not hidden)
+  await p.click('[data-id="week-2026-W02"]');
+  assert.ok(await p.locator(act('fullscreen')).isDisabled());
+  // Earned medal enables fullscreen frameless 3D inspect without ribbons
+  await p.click(act('back'));
+  await p.click('[data-id="week-2026-W01"]');
+  assert.ok(await p.locator(act('fullscreen')).isEnabled());
+  await p.click(act('fullscreen'));
+  await p.waitForSelector('#medalClaimOverlay[data-mode="inspect"] #mcSurface[data-face="正面"]');
+  assert.equal(await p.locator('#medalClaimOverlay .modal-card').count(), 0);
+  await p.waitForTimeout(350);
+  const ribbonPixels = await p.locator('#mcRibbonCanvas').evaluate((c) => {
+    const ctx = c.getContext('2d');
+    const data = ctx.getImageData(0, 0, c.width, c.height).data;
+    let count = 0;
+    for (let i = 3; i < data.length; i += 64) if (data[i] > 0) count++;
+    return count;
+  });
+  assert.equal(ribbonPixels, 0);
+  await p.keyboard.press('Escape');
+  await p.waitForSelector('#medalClaimOverlay', { state: 'detached' });
+  // Underlying medal gallery detail remains open
+  assert.ok(await p.locator('#medalModal.is-open #mdDetail').isVisible());
+  await p.waitForSelector('#mdSurface[data-face="正面"]');
+});
+
+run('panel height stays stable across banner detail, gallery tabs, details, arrows and signature form', async (t) => {
+  const p = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  t.after(() => p.close());
+  p.setDefaultTimeout(6500);
+  const errors = [];
+  p.on('pageerror', (e) => errors.push(e.message));
+  await p.route('**/api/reading-stats', (route) => route.fulfill({
+    json: {
+      ok: true,
+      today: '20261224',
+      format: 'v2',
+      hasData: true,
+      totalSec: 12 * 3600,
+      daily: [
+        { date: '20261221', sec: 3600 },
+        { date: '20261222', sec: 3600 },
+        { date: '20261223', sec: 3600 },
+        { date: '20261224', sec: 3600 },
+      ],
+    },
+  }));
+  await p.goto(base);
+  await p.waitForFunction(() => S.authenticated && S.readingStats?.today === '20261224' && !_statsReqLock);
+  const samples = [];
+  const sample = async (label) => {
+    await p.waitForTimeout(220);
+    const h = await p.locator('#medalModal .md-card').evaluate((el) => el.getBoundingClientRect().height);
+    samples.push({ label, h });
+  };
+
+  await p.click('#openMedalsBtn');
+  await p.waitForSelector('#medalModal.is-open #mdDetail .md-goals');
+  await sample('banner-detail');
+
+  await p.click(act('back'));
+  await p.waitForSelector('#mdShelf');
+  await sample('gallery-initial');
+
+  for (const family of ['week', 'month', 'hours', 'secret']) {
+    await p.click('[data-family=' + family + ']');
+    await sample('tab-' + family);
+  }
+
+  for (const family of ['secret', 'month', 'week']) {
+    await p.click('[data-family=' + family + ']');
+    await p.locator('#mdGrid .md-item').first().click();
+    await p.waitForSelector('#mdDetail .md-goals');
+    await sample('detail-' + family);
+    const bottomGap = await p.evaluate(() => {
+      const card = document.querySelector('#medalModal .md-card').getBoundingClientRect();
+      const goals = document.querySelector('#mdDetail .md-goals').getBoundingClientRect();
+      return card.bottom - goals.bottom;
+    });
+    assert.ok(bottomGap >= 12 && bottomGap <= 24, family + ' goals bottom gap: ' + bottomGap);
+    if (family === 'week') {
+      await p.click(act('next'));
+      await sample('detail-week-next');
+      await p.click(act('prev'));
+      await sample('detail-week-prev');
+      await p.click(act('name'));
+      await p.waitForSelector('#mdSignature:not([hidden])');
+      await sample('detail-signature-open');
+      await p.click(act('name'));
+      await sample('detail-signature-close');
+    }
+    await p.click(act('back'));
+    await p.waitForSelector('#mdShelf');
+  }
+
+  const heights = samples.map((s) => s.h);
+  const diff = Math.max(...heights) - Math.min(...heights);
+  assert.ok(diff <= 1, 'expected <=1px panel height diff, got ' + diff + ': ' + JSON.stringify(samples));
   assert.deepEqual(errors, []);
 });
