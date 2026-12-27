@@ -16,12 +16,6 @@ const (
 	kmoeDefaultFormat = "epub"
 )
 
-var kmoeDefaultDomains = []string{
-	"https://kxx.moe",
-	"https://kxo.moe",
-	"https://mox.moe",
-}
-
 type KmoeQuota struct {
 	TotalMB     float64 `json:"totalMb"`
 	UsedMB      float64 `json:"usedMb"`

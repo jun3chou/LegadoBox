@@ -1,0 +1,55 @@
+name: 问题反馈（Bug Report）
+description: 报告 LegadoBox Kindle 版或安卓版遇到的异常
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 涉及平台
+      options:
+        - LegadoBox Kindle 版
+        - LegadoBox 安卓版
+        - 双端协同 / 同步
+    validations:
+      required: true
+  - type: input
+    id: box-version
+    attributes:
+      label: LegadoBox 版本
+      placeholder: 例如：Kindle v5.2.4 / 安卓 v2.1.4
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备型号与系统固件版本
+      placeholder: 例如：KT6 5.20.2 / KPW5 5.16.x / 小米 14 Android 15
+    validations:
+      required: true
+  - type: input
+    id: legado-version
+    attributes:
+      label: 开源阅读（kindle-legado）版本
+      placeholder: 例如：0.7.1（不涉及可填「无」）
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰说明发生了什么，以及预期行为是什么。请勿粘贴 Cookie、密码、Token 或个人隐私信息。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图（可选）
+      description: 上传前请自行脱敏（移除验证码、账号、局域网/公网敏感信息）。

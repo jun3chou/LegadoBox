@@ -6,13 +6,13 @@
 
 ## 选哪个版本
 
-下表列出 2026-12-22 的正式版。后续版本以下载中心为准。
+下表列出 2026-12-25 的正式版。后续版本以下载中心为准。
 
 | 组件 | 安装文件 | 使用条件 |
 | --- | --- | --- |
-| [LegadoBox Kindle 版 v5.2.0](https://github.com/legadobox/releases/releases/tag/v5.2.0) | `legado-box-kindle-v5.2.0.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
-| [LegadoBox 安卓版 v2.1.0](https://github.com/legadobox/releases/releases/tag/android-v2.1.0) | `legado-box-android-v2.1.0.apk` | 可选，Android 8.0 及以上 |
-| 开源阅读 | `kindle-legado`，已适配到 `0.6.1` | 阅读器和工具箱独立更新，书架、搜书和阅读统计依赖阅读器数据 |
+| [LegadoBox Kindle 版 v5.2.4](https://github.com/legadobox/releases/releases/tag/v5.2.4) | `legado-box-kindle-v5.2.4.zip` | 已越狱的 Kindle，支持 KUAL 或书库脚本入口，兼容 `kindlehf` 和 `kindlepw2` |
+| [LegadoBox 安卓版 v2.1.4](https://github.com/legadobox/releases/releases/tag/android-v2.1.4) | `legado-box-android-v2.1.4.apk` | 可选，Android 8.0 及以上 |
+| 开源阅读 | `kindle-legado`，已适配到 `0.7.1` | 阅读器和工具箱独立更新，书架、搜书和阅读统计依赖阅读器数据 |
 
 ## 第一次连接
 
@@ -29,7 +29,7 @@
 | 传书、搜索书架、换源、改封面或汇总笔记 | 书架 → 书籍 / 笔记 |
 | 搜书、粘贴书籍链接、查找漫画 | 发现 → 我的书源或已配置的服务 |
 | 导入、筛选、启停或导出书源 | 发现 → 我的书源 → 管理书源 |
-| 配置 Z-Library 或 Kmoe 漫画 | 发现 → 切换到对应服务 → 点击右上角的「未配置」或剩余额度 |
+| 接入可选外部服务（Z-Library / Kmoe 等） | 发现 → 切换到对应服务 → 点击右上角「未配置」自行填写服务地址与凭据 |
 | 设置阅读小票、日历或自定义休眠图片 | 管理 → 壁纸 |
 | 浏览目录、上传和下载文件 | 管理 → 文件 |
 | 设置字体、离线字典、局域网同步、WebDAV 同步或导入阅读数据 | 管理 → 设置 |
@@ -71,6 +71,27 @@ npm --prefix tests/web test
 
 [Web 交互测试](tests/web/interactions.test.mjs) 使用独立的浏览器上下文，覆盖导航、书架搜索、升级刷新、地址换机、断线重连和失败反馈。测试使用临时数据，外部书源与在线更新请求由测试替代。LegadoBox 手机版的 WebView、USB 授权、实际墨水屏和休眠唤醒仍需真机验证。
 
+```sh
+# Kindle ARM32 静态构建（锁定 Go 1.22.x 以兼容老 Kindle 内核 Linux 2.6.31，配合 overlay 使用）
+(cd kindle-server && \
+  GOROOT_DIR="$(go env GOROOT)" && \
+  OVERLAY_JSON="$(mktemp)" && \
+  trap 'rm -f "$OVERLAY_JSON"' EXIT && \
+  printf '{"Replace":{"%s/src/runtime/internal/syscall/defs_linux_arm.go":"%s/build-patches/defs_linux_arm.go"}}\n' "$GOROOT_DIR" "$PWD" > "$OVERLAY_JSON" && \
+  CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -overlay "$OVERLAY_JSON" -trimpath -ldflags="-s -w" -o legado-box .)
+
+# LegadoBox 安卓版构建（未配置 android-app/.signing/ 时自动回退为 debug 签名）
+gradle --no-daemon -p android-app assembleRelease
+```
+
 三套日常 CI 仅在拉取请求命中对应路径时自动运行，也可在 GitHub Actions 中手动运行。推送 `main` 不会触发这三套检查。
 
-本地预检失败或中断时停止发布。重新预检从头执行，无需等待远端日常 CI。推送 `v<版本>` 或 `android-v<版本>` 标签后，[发布工作流](.github/workflows/release.yml)先运行对应端的单元测试，通过后再构建并发布到 GitHub 和 CNB。详见[发版规范](docs/开发规范.md#正式发版与更新日志规范必须遵守)和[分支与验证约定](AGENTS.md)。
+推送 `v<版本>` 或 `android-v<版本>` 标签后，[发布工作流](.github/workflows/release.yml)会先运行对应端的单元测试，通过后再构建并发布。
+
+## 开源协议与免责声明
+
+- 本项目以 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 协议开源。仓库包含及依赖的第三方组件版权信息见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **免责声明**：LegadoBox 仅为局域网设备管理与阅读辅助工具，**不内置、不托管、不提供任何受版权保护的电子书、漫画、书源或第三方站点默认域名**。自定义书源、WebDAV、Z-Library、Kmoe 等可选外部集成均需用户自行填写合规服务地址与账号凭据，因使用第三方服务产生的版权与合规责任由用户自行承担。
+- **安全边界**：Kindle 端服务面向受信任的家庭局域网（默认端口 `9527`，默认开启 4 位数字验证码），**请勿将端口暴露至公网**。详见 [SECURITY.md](SECURITY.md)。
+
+欢迎阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 参与贡献。
