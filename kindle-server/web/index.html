@@ -1508,7 +1508,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   <div class="modal-card bu-modal-card">
     <div class="report-modal-head" style="margin-bottom:10px">
       <h3 class="modal-title" style="margin:0">批量更新</h3>
-      <button class="icon-btn" id="buCloseBtn" type="button" title="关闭" onclick="closeBatchUpdateModal()" style="width:32px;height:32px;border-radius:10px">
+      <button class="mini-btn" id="buCloseBtn" type="button" title="关闭" onclick="closeBatchUpdateModal()">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
@@ -2230,10 +2230,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <a href="/api/vocabulary?format=md" download="vocabulary.md">Markdown <small>MD</small></a>
           </div>
         </details>
-        <button type="button" class="btn btn-xs" id="dictUploadBtn" onclick="document.getElementById('dictNativeFileInput').click()">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>上传</span>
-        </button>
         <button type="button" class="mini-btn" title="关闭" onclick="closeModal('dictModal')">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -2292,6 +2288,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <button type="button" class="vocab-dismiss" aria-label="关闭提示" onclick="this.parentElement.hidden=true">×</button>
       </div>
     </div>
+    <div class="modal-actions modal-foot-full" id="dictFooter">
+      <button type="button" class="btn" id="dictUploadBtn" onclick="document.getElementById('dictNativeFileInput').click()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>上传词典</span>
+      </button>
+    </div>
   </div>
 </div>
 
@@ -2300,7 +2302,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   <div class="modal-card settings-modal-card">
     <div class="fm-preview-head" style="margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
-        <button type="button" class="mini-btn" id="stBackBtn" aria-label="返回存储与备份" style="display:none" onclick="showStoragePane('overview')">
+        <button type="button" class="mini-btn" id="stBackBtn" title="返回" aria-label="返回存储与备份" style="display:none" onclick="showStoragePane('overview')">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>
         </button>
         <h3 class="modal-title fm-preview-title" id="stTitle">存储与备份</h3>
@@ -2377,15 +2379,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <h3 class="modal-title fm-preview-title">自定义字体</h3>
         <span class="chip sm" id="fontCount">0 个</span>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-        <button type="button" class="btn btn-xs" onclick="document.getElementById('fontInput').click()">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>上传</span>
-        </button>
-        <button type="button" class="mini-btn" title="关闭" onclick="closeModal('fontsModal')">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('fontsModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
     <input type="file" id="fontInput" class="hidden" multiple accept=".ttf,.otf,.ttc" onchange="handleFontFile(this.files)">
     <div class="prog-wrap" id="fontProgWrap" style="margin-bottom:8px">
@@ -2395,6 +2391,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/，支持 TTF / OTF / TTC。</div>
     <div class="settings-modal-body">
       <div class="list" id="fontsList"></div>
+    </div>
+    <div class="modal-actions modal-foot-full">
+      <button type="button" class="btn" id="fontUploadBtn" onclick="document.getElementById('fontInput').click()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>上传字体</span>
+      </button>
     </div>
   </div>
 </div>
@@ -2645,12 +2647,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="ri-view" id="riView_platforms">
       <div class="ri-head">
         <h3 class="modal-title fm-preview-title">导入阅读数据</h3>
-        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-          <button type="button" class="btn btn-soft btn-xs" id="riExportJsonBtn" onclick="exportReadingImportJSON()">导出 JSON</button>
-          <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
+        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
       <div class="settings-modal-body stack" style="gap:12px">
         <div class="ri-platform-list">
@@ -2693,19 +2692,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             </div>
             <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
-
-          <button type="button" class="ri-platform-card" onclick="openReadingImportView('generic')">
-            <div class="ri-platform-ic is-info">
-              <svg class="ic" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M10 13l-2 2 2 2"/><path d="M14 13l2 2-2 2"/></svg>
-            </div>
-            <div class="ri-platform-info">
-              <div class="ri-platform-title">
-                <span>通用 JSON</span>
-              </div>
-              <div class="ri-platform-sub">标准格式 JSON 文件</div>
-            </div>
-            <svg class="ic ic-xs" style="color:var(--muted)" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-          </button>
         </div>
 
         <div class="ri-sec" id="riSourcesSection" style="display:none">
@@ -2729,9 +2715,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <!-- View 2: WeRead Prompt Guide & JSON Input -->
     <div class="ri-view" id="riView_weread" style="display:none">
       <div class="ri-head">
-        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回</span>
+        <button type="button" class="ri-back-btn" title="返回" aria-label="返回" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <h3 class="modal-title fm-preview-title">微信读书导入</h3>
         <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
@@ -2803,9 +2788,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <!-- View 2b: KOReader Direct / Upload Import -->
     <div class="ri-view" id="riView_koreader" style="display:none">
       <div class="ri-head">
-        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回</span>
+        <button type="button" class="ri-back-btn" title="返回" aria-label="返回" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <h3 class="modal-title fm-preview-title">KOReader 导入</h3>
         <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
@@ -2844,9 +2828,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <!-- View 2c: Kindle Native CSV Upload -->
     <div class="ri-view" id="riView_kindle" style="display:none">
       <div class="ri-head">
-        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回</span>
+        <button type="button" class="ri-back-btn" title="返回" aria-label="返回" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <h3 class="modal-title fm-preview-title">Kindle 原生导入</h3>
         <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
@@ -2879,65 +2862,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </div>
 
-    <!-- View 3: Generic JSON Import -->
-    <div class="ri-view" id="riView_generic" style="display:none">
-      <div class="ri-head">
-        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回</span>
-        </button>
-        <h3 class="modal-title fm-preview-title">通用 JSON</h3>
-        <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-      <div class="settings-modal-body stack" style="gap:12px">
-        <div class="sync-box" style="padding:9px 11px">
-          <div class="ri-step-head">
-            <button type="button" class="ri-collapse-toggle" style="width:auto" onclick="toggleReadingGenericSchema()">
-              <svg class="ic ic-xs" id="riGenericSchemaChev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-              <span>查看标准格式（legadobox-reading-import-v1）</span>
-            </button>
-            <button type="button" class="btn btn-soft btn-xs" onclick="copyReadingGenericTemplate()">复制模板</button>
-          </div>
-          <pre class="ri-code-pre" id="riGenericSchemaPre" style="display:none;background:var(--card);border:1px solid var(--border);border-radius:9px"></pre>
-        </div>
-
-        <div class="ri-step-head">
-          <span class="dav-sub-title">导入方式</span>
-          <div class="seg seg-2" id="ri_genericTabSeg">
-            <div class="seg-ind" id="ri_genericTabInd"></div>
-            <button type="button" class="active" onclick="setReadingInputTab('generic', 'upload', 0)">上传文件</button>
-            <button type="button" onclick="setReadingInputTab('generic', 'paste', 1)">粘贴 JSON</button>
-          </div>
-        </div>
-
-        <div id="ri_genericUploadPane">
-          <input type="file" id="riGenericFileInput" class="hidden" onchange="handleReadingJsonFile('generic', this.files); this.value=''">
-          <label for="riGenericFileInput" class="ri-drop-label">
-            <svg class="ic" style="color:var(--muted)" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-            <span id="ri_genericFileLabel" style="font-size:12.5px;font-weight:600">点击选择 .json 文件</span>
-          </label>
-        </div>
-
-        <div id="ri_genericPastePane" style="display:none">
-          <textarea id="ri_genericPasteText" class="ri-textarea" placeholder="粘贴符合 legadobox-reading-import-v1 规范的 JSON"></textarea>
-        </div>
-
-        <div class="ri-inline-err" id="ri_genericError"></div>
-
-        <div style="display:flex;justify-content:flex-end">
-          <button type="button" class="btn btn-sm" id="ri_genericPreviewBtn" onclick="submitReadingImportPreview('generic')">解析并预览</button>
-        </div>
-      </div>
-    </div>
-
     <!-- View 4: Merge Preview & Fuzzy Book Matching -->
     <div class="ri-view" id="riView_preview" style="display:none">
       <div class="ri-head">
-        <button type="button" class="ri-back-btn" onclick="backFromReadingImportPreview()">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回</span>
+        <button type="button" class="ri-back-btn" title="返回" aria-label="返回" onclick="backFromReadingImportPreview()">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <h3 class="modal-title fm-preview-title" id="riPreviewTitle">导入预览</h3>
         <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">
@@ -3031,9 +2960,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <!-- View 6: Imported Source Book List (Missing from Shelf / Bound) -->
     <div class="ri-view" id="riView_books" style="display:none">
       <div class="ri-head">
-        <button type="button" class="ri-back-btn" onclick="openReadingImportView('platforms')">
-          <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回</span>
+        <button type="button" class="ri-back-btn" title="返回" aria-label="返回" onclick="openReadingImportView('platforms')">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <h3 class="modal-title fm-preview-title" id="riBooksTitle">来源书单</h3>
         <button type="button" class="mini-btn" title="关闭" onclick="closeReadingImportModal()">

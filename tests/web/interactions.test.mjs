@@ -3541,6 +3541,54 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   assert.deepEqual(await page.evaluate(() => window.sheetExit), ['transitionstart', 'transitionend']);
 });
 
+test('弹窗圆形关闭/无文字返回、底部上传主按钮、阅读导入精简及返回键逐层关闭', async t => {
+  const { page, tab } = await openBox(t);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').nth(2).tap();
+
+  // Dict & fonts upload moved to bottom primary bar with circular close buttons.
+  await page.evaluate(() => openModal('dictModal'));
+  await page.locator('#dictModal.is-open').waitFor();
+  assert.equal(await page.locator('#dictFooter #dictUploadBtn').count(), 1);
+  assert.equal(await page.locator('#dictModal .mini-btn[title="关闭"]').evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  await page.goBack();
+  await page.locator('#dictModal').waitFor({ state: 'hidden' });
+
+  await page.evaluate(() => openModal('fontsModal'));
+  await page.locator('#fontsModal.is-open').waitFor();
+  assert.equal(await page.locator('#fontsModal .modal-foot-full #fontUploadBtn').count(), 1);
+  assert.equal(await page.locator('#fontsModal .mini-btn[title="关闭"]').evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  await page.goBack();
+  await page.locator('#fontsModal').waitFor({ state: 'hidden' });
+
+  // Reading data import: no export JSON, no generic JSON, icon-only back, layer-by-layer goBack.
+  await page.locator('#readingImportSettingRow').tap();
+  await page.locator('#readingImportModal.is-open').waitFor();
+  assert.equal(await page.locator('#riExportJsonBtn').count(), 0);
+  assert.equal(await page.locator('#riView_generic').count(), 0);
+  assert.equal(await page.locator('#riView_platforms').innerText().then(s => s.includes('通用 JSON')), false);
+  await page.locator('#riView_platforms button.ri-platform-card').first().tap();
+  await page.locator('#riView_weread').waitFor({ state: 'visible' });
+  const backBtn = page.locator('#riView_weread .ri-back-btn');
+  assert.equal((await backBtn.innerText()).trim(), '');
+  assert.equal(await backBtn.evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  await page.goBack();
+  await page.locator('#riView_platforms').waitFor({ state: 'visible' });
+  assert.ok(await page.locator('#readingImportModal.is-open').isVisible());
+  await page.goBack();
+  await page.locator('#readingImportModal').waitFor({ state: 'hidden' });
+
+  // Nested confirm modal closes first on back, leaving underlying modal open.
+  await page.evaluate(() => { openModal('dictModal'); openConfirm('删除', '确定？', '删除', true); });
+  await page.locator('#confirmModal.is-open').waitFor();
+  await page.goBack();
+  await page.locator('#confirmModal').waitFor({ state: 'hidden' });
+  assert.ok(await page.locator('#dictModal.is-open').isVisible());
+  await page.goBack();
+  await page.locator('#dictModal').waitFor({ state: 'hidden' });
+});
+
 test('浏览器仅在手动扫描和菜单刷新时加强探测，未发现时标明上次地址', async t => {
   const { page, tab } = await openBox(t, { companion: false });
   const scans = [];

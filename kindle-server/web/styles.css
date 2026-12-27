@@ -4445,6 +4445,7 @@
   .ri-modal-card {
     max-width: 560px; width: min(560px, 94vw); max-height: 88vh;
     padding: 16px; display: flex; flex-direction: column; text-align: left;
+    overflow-x: hidden;
   }
   .ri-modal-card .settings-modal-body > * {
     flex-shrink: 0;
@@ -4452,15 +4453,21 @@
   .ri-view {
     display: flex; flex-direction: column; gap: 12px; min-height: 0; flex: 1;
   }
+  .ri-view.ri-enter-fwd { animation: riSlideFwd 0.22s var(--ease); }
+  .ri-view.ri-enter-back { animation: riSlideBack 0.22s var(--ease); }
+  @keyframes riSlideFwd { from { opacity: 0; transform: translateX(22px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes riSlideBack { from { opacity: 0; transform: translateX(-22px); } to { opacity: 1; transform: translateX(0); } }
+  @media (prefers-reduced-motion: reduce) {
+    .ri-view.ri-enter-fwd, .ri-view.ri-enter-back { animation: none; }
+  }
   .ri-head {
     display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
   }
   .ri-back-btn {
-    display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--border);
-    background: var(--surface); color: var(--ink); font-size: 12px; font-weight: 600;
-    padding: 5px 10px; border-radius: 9px; cursor: pointer; flex-shrink: 0;
+    border: 0; background: var(--surface); color: var(--ink);
+    width: 34px; height: 34px; padding: 0; border-radius: 50%;
+    display: inline-grid; place-items: center; cursor: pointer; flex-shrink: 0;
   }
-  .ri-back-btn:hover { border-color: var(--border-strong); }
   .ri-desc {
     font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: 0;
   }
@@ -6850,6 +6857,70 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   #cloudConfirm .modal-card { padding-inline:14px; }
 }
 
+/* Unified circular borderless close & back buttons matching #shelfDetailClose */
+.modal-card .mini-btn[title="关闭"],
+.modal-card .mini-btn[aria-label^="关闭"],
+.modal-card .mini-btn[aria-label^="返回"],
+.modal-card #stBackBtn,
+.modal-card #wdModalBackBtn,
+.modal-card #releaseClose,
+.modal-card #buCloseBtn,
+.modal-card .ri-back-btn,
+#shelfFolderBack,
+#cloudLibrary [data-cloud="back"] {
+  width: 34px; height: 34px; padding: 0; border-radius: 50%;
+  border: 0; background: var(--surface); color: var(--ink);
+  box-shadow: none; display: inline-grid; place-items: center; flex-shrink: 0;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.16s var(--ease), transform 0.16s var(--ease);
+}
+.modal-card .mini-btn[title="关闭"]:active,
+.modal-card .mini-btn[aria-label^="关闭"]:active,
+.modal-card .mini-btn[aria-label^="返回"]:active,
+.modal-card #stBackBtn:active,
+.modal-card #wdModalBackBtn:active,
+.modal-card #releaseClose:active,
+.modal-card #buCloseBtn:active,
+.modal-card .ri-back-btn:active,
+#shelfFolderBack:active,
+#cloudLibrary [data-cloud="back"]:active {
+  transform: scale(0.92);
+}
+@media (hover: hover) and (pointer: fine) {
+  .modal-card .mini-btn[title="关闭"]:hover,
+  .modal-card .mini-btn[aria-label^="关闭"]:hover,
+  .modal-card .mini-btn[aria-label^="返回"]:hover,
+  .modal-card #stBackBtn:hover,
+  .modal-card #wdModalBackBtn:hover,
+  .modal-card #releaseClose:hover,
+  .modal-card #buCloseBtn:hover,
+  .modal-card .ri-back-btn:hover,
+  #shelfFolderBack:hover,
+  #cloudLibrary [data-cloud="back"]:hover {
+    background: rgba(15, 23, 42, 0.09); color: var(--ink);
+  }
+  html[data-theme="dark"] .modal-card .mini-btn[title="关闭"]:hover,
+  html[data-theme="dark"] .modal-card .mini-btn[aria-label^="关闭"]:hover,
+  html[data-theme="dark"] .modal-card .mini-btn[aria-label^="返回"]:hover,
+  html[data-theme="dark"] .modal-card #stBackBtn:hover,
+  html[data-theme="dark"] .modal-card #wdModalBackBtn:hover,
+  html[data-theme="dark"] .modal-card #releaseClose:hover,
+  html[data-theme="dark"] .modal-card #buCloseBtn:hover,
+  html[data-theme="dark"] .modal-card .ri-back-btn:hover,
+  html[data-theme="dark"] #shelfFolderBack:hover,
+  html[data-theme="dark"] #cloudLibrary [data-cloud="back"]:hover {
+    background: rgba(255, 255, 255, 0.13); color: var(--ink);
+  }
+}
+.modal-actions.modal-foot-full {
+  display: flex; flex-direction: column;
+  margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border);
+}
+.modal-actions.modal-foot-full .btn {
+  width: 100%; min-height: 44px; border-radius: 14px; font-size: 14px;
+}
+#dictFooter:has(#dictUploadBtn[style*="display: none"]) { display: none; }
+
 /* Device settings. The backdrop follows the visual viewport above the keyboard. */
 html body .modal-backdrop.settings-sheet.is-visible {
   top: var(--sheet-top, 0px); bottom: auto; height: var(--sheet-height, 100%);
@@ -7167,14 +7238,34 @@ html body .modal-backdrop.settings-sheet.is-visible {
   }
   #shelfDetail .mezz-quote,
   #shelfDetailClose,
+  .modal-card .mini-btn[title="关闭"],
+  .modal-card .mini-btn[aria-label^="关闭"],
+  .modal-card .mini-btn[aria-label^="返回"],
+  .modal-card #stBackBtn,
+  .modal-card #wdModalBackBtn,
+  .modal-card #releaseClose,
+  .modal-card #buCloseBtn,
+  .modal-card .ri-back-btn,
+  #shelfFolderBack,
+  #cloudLibrary [data-cloud="back"],
   .settings-sheet .sync-box,
   .shelf-sheet header .mini-btn {
-    background: rgba(15, 23, 42, 0.045);
+    background: rgba(15, 23, 42, 0.055);
   }
   html[data-theme="dark"] #shelfDetail .mezz-quote,
   html[data-theme="dark"] #shelfDetailClose,
+  html[data-theme="dark"] .modal-card .mini-btn[title="关闭"],
+  html[data-theme="dark"] .modal-card .mini-btn[aria-label^="关闭"],
+  html[data-theme="dark"] .modal-card .mini-btn[aria-label^="返回"],
+  html[data-theme="dark"] .modal-card #stBackBtn,
+  html[data-theme="dark"] .modal-card #wdModalBackBtn,
+  html[data-theme="dark"] .modal-card #releaseClose,
+  html[data-theme="dark"] .modal-card #buCloseBtn,
+  html[data-theme="dark"] .modal-card .ri-back-btn,
+  html[data-theme="dark"] #shelfFolderBack,
+  html[data-theme="dark"] #cloudLibrary [data-cloud="back"],
   html[data-theme="dark"] .settings-sheet .sync-box,
   html[data-theme="dark"] .shelf-sheet header .mini-btn {
-    background: rgba(255, 255, 255, 0.07);
+    background: rgba(255, 255, 255, 0.085);
   }
 }

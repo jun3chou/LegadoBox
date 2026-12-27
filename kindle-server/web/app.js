@@ -1101,6 +1101,96 @@ function prepareSettingsSheet(el) {
   }
   settingsSheets.set(el, { resizeFrom, dispose });
 }
+const SELF_HISTORY_MODALS = new Set(['shelfDetail', 'shelfFolderModal', 'medalModal']);
+let boxModalSelfBack = false;
+let boxModalPopTimer = 0;
+
+function hasRegularModalLayer() {
+  if (_openModals.has('shelfDetail') || _openModals.has('medalModal') || (typeof shelfFolderOpen === 'function' && shelfFolderOpen())) {
+    return false;
+  }
+  for (const id of _openModals) {
+    if (!SELF_HISTORY_MODALS.has(id)) return true;
+  }
+  return false;
+}
+
+function pushBoxModalHistory() {
+  try {
+    if (!history.state?.boxModal) history.pushState({ boxModal: true }, '');
+  } catch {}
+}
+
+function scheduleBoxModalHistoryCleanup() {
+  clearTimeout(boxModalPopTimer);
+  boxModalPopTimer = setTimeout(() => {
+    boxModalPopTimer = 0;
+    if (!hasRegularModalLayer() && history.state?.boxModal) {
+      boxModalSelfBack = true;
+      try { history.back(); } catch { boxModalSelfBack = false; }
+    }
+  }, 0);
+}
+
+function dismissTopModalLayer() {
+  const releaseMenu = document.getElementById('releaseMenu');
+  if (releaseMenu && releaseMenu.getAttribute('aria-hidden') === 'false') {
+    document.getElementById('releaseSelect')?.click();
+    return true;
+  }
+  const vocabExport = document.getElementById('vocabExport');
+  if (vocabExport?.open) {
+    vocabExport.open = false;
+    return true;
+  }
+  const srcImport = document.getElementById('srcImportMenu');
+  if (srcImport?.classList.contains('is-open')) {
+    srcImport.classList.remove('is-open');
+    return true;
+  }
+  const srcBatch = document.getElementById('srcBatchMenu');
+  if (srcBatch?.classList.contains('is-open')) {
+    srcBatch.classList.remove('is-open');
+    return true;
+  }
+  let topId = '';
+  for (const id of _openModals) {
+    if (!SELF_HISTORY_MODALS.has(id)) topId = id;
+  }
+  if (!topId) return false;
+  if (topId === 'readingImportModal' && typeof window.stepBackReadingImport === 'function' && window.stepBackReadingImport()) {
+    return true;
+  }
+  if (topId === 'legadoStorageModal' && document.getElementById('stBackBtn')?.style.display !== 'none') {
+    showStoragePane('overview');
+    return true;
+  }
+  if (topId === 'webdavBooksModal' && document.getElementById('wdModalBackBtn')?.style.display !== 'none' && typeof window.showWebdavModalListView === 'function') {
+    window.showWebdavModalListView();
+    return true;
+  }
+  if (topId === 'releaseModal') {
+    document.getElementById('releaseClose')?.click();
+    return true;
+  }
+  if (topId === 'cloudLibrary') {
+    document.querySelector('#cloudLibrary [data-cloud="back"]')?.click();
+    return true;
+  }
+  const closers = {
+    batchUpdateModal: () => closeBatchUpdateModal(),
+    sourcesManageModal: () => closeSourcesManageModal(),
+    wpCropModal: () => closeWpCropModal(),
+    readingImportModal: () => window.closeReadingImportModal?.(),
+    zlibModal: () => window.closeZlibModal?.(),
+    kmoeModal: () => window.closeKmoeModal?.(),
+    webdavBooksModal: () => window.closeWebdavBooksModal?.(),
+  };
+  if (closers[topId]) closers[topId]();
+  else closeModal(topId);
+  return true;
+}
+
 function openModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -1108,6 +1198,10 @@ function openModal(id) {
   prepareSettingsSheet(el);
   _openModals.add(id);
   syncModalScrollLock();
+  if (!SELF_HISTORY_MODALS.has(id) && hasRegularModalLayer()) {
+    clearTimeout(boxModalPopTimer);
+    pushBoxModalHistory();
+  }
   el.classList.add('is-visible');
   if (id === 'shelfDetail' || el.classList.contains('shelf-sheet') || el.classList.contains('settings-sheet')) {
     el.querySelector('.modal-card').scrollTop = 0;
@@ -1126,6 +1220,9 @@ function closeModal(id) {
   const el = document.getElementById(id);
   _openModals.delete(id);
   syncModalScrollLock();
+  if (!SELF_HISTORY_MODALS.has(id) && !hasRegularModalLayer() && history.state?.boxModal) {
+    scheduleBoxModalHistoryCleanup();
+  }
   if (!el) return;
   settingsSheets.get(el)?.dispose();
   el.classList.remove('is-open');
@@ -4473,6 +4570,11 @@ if (history.state?.bookcase && history.length > 1 && performance.getEntriesByTyp
 }
 
 window.addEventListener('popstate', event => {
+  if (boxModalSelfBack) {
+    boxModalSelfBack = false;
+    if (hasRegularModalLayer()) pushBoxModalHistory();
+    return;
+  }
   if (shelfHistoryClosing && !event.state?.shelfDetail) {
     shelfHistoryClosing = false;
     if (_openModals.has('shelfDetail')) pushShelfDetailHistory();
@@ -4491,6 +4593,11 @@ window.addEventListener('popstate', event => {
       else setBagPalette(false);
       try { history.pushState({shelfFolder:true}, ''); } catch {}
     } else closeShelfFolder(false, true);
+    return;
+  }
+  if (!event.state?.boxModal && hasRegularModalLayer()) {
+    dismissTopModalLayer();
+    if (hasRegularModalLayer()) pushBoxModalHistory();
     return;
   }
   if (event.state?.bookcase) {
