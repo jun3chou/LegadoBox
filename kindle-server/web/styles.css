@@ -24,7 +24,7 @@
     --shadow-md: 0 12px 32px rgba(15, 23, 42, 0.08);
     --shadow-lg: 0 24px 60px rgba(15, 23, 42, 0.14);
     --glass: rgba(255, 255, 255, 0.86);
-    --backdrop: rgba(15, 23, 42, 0.28);
+    --backdrop: rgba(15, 23, 42, 0.18);
     --safe-top: var(--companion-safe-top, 0px);
     --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--companion-safe-bottom, 0px));
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -71,7 +71,7 @@
     --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.45);
     --shadow-lg: 0 28px 70px rgba(0, 0, 0, 0.65);
     --glass: rgba(18, 20, 24, 0.86);
-    --backdrop: rgba(0, 0, 0, 0.56);
+    --backdrop: rgba(0, 0, 0, 0.42);
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -1991,7 +1991,7 @@
   #shelfDetail .mezz-quote { background: var(--surface); border: none; padding: 12px; font-size: 13px; -webkit-line-clamp: 3; }
   @media (max-width: 599px) {
     #shelfDetail { padding: 0; align-items: flex-end; --dialog-offset: 100%; }
-    #shelfDetail .modal-card { max-width: none; border-radius: 24px 24px 0 0; }
+    #shelfDetail .modal-card { max-width: none; border-radius: 26px 26px 0 0; }
     #shelfDetailBody { padding-bottom: calc(18px + var(--safe-bottom)); }
   }
   @media (prefers-reduced-motion: reduce) {
@@ -3338,6 +3338,26 @@
     flex: none; display: flex; align-items: center; gap: 12px; min-height: 46px;
     padding: 0 12px; border-radius: 12px; font-size: 14px;
   }
+  #shelfBatchMoreMenu .modal-card > button:not([hidden]) {
+    position: relative; background: transparent; box-shadow: none; border: 0;
+    min-height: 48px; padding: 0 10px; font-size: 14.5px; font-weight: 500;
+    transition: background-color 0.15s var(--ease);
+  }
+  #shelfBatchMoreMenu .modal-card > button:not([hidden]) > .ic:first-child {
+    width: 19px; height: 19px; color: var(--muted); flex-shrink: 0;
+  }
+  #shelfBatchMoreMenu .modal-card > button:not([hidden]):not(#batchDeleteBooksBtn) ~ button:not([hidden]):not(#batchDeleteBooksBtn)::before {
+    content: ""; position: absolute; top: 0; left: 40px; right: 10px; height: 1px;
+    background: var(--border); pointer-events: none;
+  }
+  #shelfBatchMoreMenu .modal-card > button:not([hidden]):not(#batchDeleteBooksBtn):active {
+    background: rgba(15, 23, 42, 0.055);
+  }
+  html[data-theme="dark"] #shelfBatchMoreMenu .modal-card > button:not([hidden]):not(#batchDeleteBooksBtn):active {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  #shelfBatchMoreMenu .modal-card > button:hover::before,
+  #shelfBatchMoreMenu .modal-card > button:hover + button::before { opacity: 0; }
   #batchExportToggle .ic-sm { margin-left: auto; color: var(--muted); }
   #batchExportToggle[aria-expanded="true"] .ic-sm { transform: rotate(180deg); }
   #batchExportChoices {
@@ -3347,8 +3367,11 @@
   #batchExportChoices > div { display: flex; min-height: 0; gap: 8px; overflow: hidden; }
   #batchExportChoices button:not([hidden]) {
     display: flex; flex: 1; align-items: center; justify-content: center; gap: 7px;
-    height: 44px; margin: 2px 0 6px; font: inherit; font-size: 14px; font-weight: 500;
-    border: none; background: var(--surface); color: var(--ink); border-radius: 12px; cursor: pointer;
+    height: 44px; margin: 4px 0 8px; font: inherit; font-size: 14px; font-weight: 500;
+    border: none; background: rgba(15, 23, 42, 0.055); color: var(--ink); border-radius: 12px; cursor: pointer;
+  }
+  html[data-theme="dark"] #batchExportChoices button:not([hidden]) {
+    background: rgba(255, 255, 255, 0.08);
   }
   #batchExportChoices button:hover { background: var(--pill-bg); }
   #batchExportChoices button:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
@@ -3359,7 +3382,14 @@
     }
   }
   #shelfBatchMoreMenu #batchDeleteLocalBtn, #shelfBatchMoreMenu #batchDeleteBooksBtn, .grp-actions .grp-delete { color: var(--err); }
-  #shelfBatchMoreMenu #batchDeleteBooksBtn { background: var(--err-soft); margin-top: 8px; }
+  #shelfBatchMoreMenu #batchDeleteBooksBtn {
+    background: rgba(220, 38, 38, 0.10); color: var(--err); margin-top: 10px;
+    min-height: 46px; border-radius: 14px; justify-content: center; font-weight: 600;
+  }
+  html[data-theme="dark"] #shelfBatchMoreMenu #batchDeleteBooksBtn {
+    background: rgba(239, 68, 68, 0.16);
+  }
+  #shelfBatchMoreMenu #batchDeleteBooksBtn > .ic:first-child { color: inherit; }
   .grp-add { background: var(--surface); }
   #shelfGroupsModal header { min-height: 36px; gap: 6px; }
   #shelfGroupsModal .modal-title { margin-right: auto; }
@@ -3456,7 +3486,14 @@
   @media(max-width:640px) {
     .shelf-sheet { padding: 0; align-items: flex-end; --dialog-offset: 100%; }
     .shelf-sheet .modal-card {
-      max-width: none; border-radius: 24px 24px 0 0; padding-bottom: max(18px,var(--safe-bottom));
+      max-width: none; border-radius: 26px 26px 0 0; padding-bottom: max(18px,var(--safe-bottom));
+    }
+    #shelfBatchMoreMenu {
+      padding: 0 12px max(12px, var(--safe-bottom)); align-items: flex-end; justify-content: center;
+    }
+    #shelfBatchMoreMenu .modal-card {
+      width: 100%; max-width: 430px; border-radius: 26px; padding: 16px 14px 14px;
+      border: 1px solid var(--border);
     }
   }
   @media(prefers-reduced-motion:reduce) {
@@ -4097,7 +4134,7 @@
   #releaseModal { align-items: flex-end; padding: 0; --dialog-offset: 100%; }
   .release-sheet {
     max-width: 520px; height: 88%; max-height: 840px; display: flex; flex-direction: column; overflow: hidden;
-    padding: 0 0 var(--safe-bottom); border: 0; border-radius: 22px 22px 0 0; text-align: left;
+    padding: 0 0 var(--safe-bottom); border: 0; border-radius: 26px 26px 0 0; text-align: left;
   }
   .release-header { flex: none; padding: 10px 20px 14px; }
   .release-header::before {
@@ -6761,7 +6798,7 @@ html body .modal-backdrop.settings-sheet.is-visible {
 .modal-backdrop.settings-sheet.is-visible > .modal-card {
   display: flex; flex-direction: column; width: 100%; max-width: 540px;
   height: auto; max-height: 92%; max-height: min(92%, calc(100% - var(--safe-top)));
-  border: 0; border-radius: 22px 22px 0 0; padding-top: 10px;
+  border: 0; border-radius: 26px 26px 0 0; padding-top: 10px;
   padding-bottom: calc(16px + var(--safe-bottom));
   overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
 }
@@ -6998,5 +7035,40 @@ html body .modal-backdrop.settings-sheet.is-visible {
   .bc-close, .bc-details {
     backdrop-filter: blur(14px) saturate(150%);
     -webkit-backdrop-filter: blur(14px) saturate(150%);
+  }
+
+  /* Translucent glass bottom sheets & dialogs (keep #medalModal & #cloudLibrary native). */
+  .modal-backdrop:not(#medalModal):not(#cloudLibrary) > .modal-card {
+    background: rgba(255, 255, 255, 0.80);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border-color: rgba(255, 255, 255, 0.85);
+    box-shadow: 0 -8px 34px rgba(15, 23, 42, 0.10), 0 18px 46px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  }
+  html[data-theme="dark"] .modal-backdrop:not(#medalModal):not(#cloudLibrary) > .modal-card {
+    background: rgba(22, 26, 34, 0.80);
+    border-color: rgba(255, 255, 255, 0.15);
+    box-shadow: 0 -10px 38px rgba(0, 0, 0, 0.46), 0 20px 50px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
+  .settings-sheet > .modal-card::before,
+  .release-header::before {
+    width: 36px;
+    background: rgba(15, 23, 42, 0.14);
+  }
+  html[data-theme="dark"] .settings-sheet > .modal-card::before,
+  html[data-theme="dark"] .release-header::before {
+    background: rgba(255, 255, 255, 0.22);
+  }
+  #shelfDetail .mezz-quote,
+  #shelfDetailClose,
+  .settings-sheet .sync-box,
+  .shelf-sheet header .mini-btn {
+    background: rgba(15, 23, 42, 0.045);
+  }
+  html[data-theme="dark"] #shelfDetail .mezz-quote,
+  html[data-theme="dark"] #shelfDetailClose,
+  html[data-theme="dark"] .settings-sheet .sync-box,
+  html[data-theme="dark"] .shelf-sheet header .mini-btn {
+    background: rgba(255, 255, 255, 0.07);
   }
 }
