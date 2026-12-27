@@ -1,5 +1,4 @@
 /* Kmoe Manga Integration */
-const KMOE_DEFAULT_DOMAINS = ['https://kxx.moe', 'https://kxo.moe', 'https://mox.moe'];
 const KMOE_COVER_MAX_CONCURRENCY = 2;
 const KMOE_LARGE_WARN_MB = 32;
 const KMOE_ICON_SEARCH = '<svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>';
@@ -47,7 +46,7 @@ const KM = {
   coverQueue: [],
   coverActive: [],
   modalAuthMode: 'password',
-  modalDomains: KMOE_DEFAULT_DOMAINS.slice(),
+  modalDomains: [''],
   modalProbeByIdx: {},
   modalAdvOpen: false,
   modalSaving: false,
@@ -1109,7 +1108,7 @@ async function cancelKmoeDownload() {
 // ==================== Config Modal ====================
 
 function openKmoeModal() {
-  KM.modalDomains = KM.domains.length ? KM.domains.slice(0, 3) : KMOE_DEFAULT_DOMAINS.slice();
+  KM.modalDomains = KM.domains.length ? KM.domains.slice(0, 3) : [''];
   KM.modalProbeByIdx = {};
   KM.modalAuthMode = 'password';
   KM.modalAdvOpen = false;
@@ -1237,7 +1236,7 @@ function renderKmoeDomainRows() {
     return `
       <div class="zlib-domain-row" data-idx="${idx}">
         <div class="zlib-domain-field">
-          <input class="sync-input" type="url" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(d)}" placeholder="https://kxx.moe" oninput="onKmoeDomainInput(${idx}, this.value)">
+          <input class="sync-input" type="url" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(d)}" placeholder="https://你的镜像地址" oninput="onKmoeDomainInput(${idx}, this.value)">
           ${badgeHtml}
         </div>
         ${KM.modalDomains.length > 1 ? `<button type="button" class="mini-btn zlib-domain-del" title="移除" onclick="removeKmoeDomainRow(${idx})"><svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>` : ''}
@@ -1398,7 +1397,7 @@ async function logoutKmoe() {
     KM.followedError = '';
     stopKmoeTaskPolling();
     applyKmoeStatusData(d.status || {});
-    KM.modalDomains = KM.domains.length ? KM.domains.slice(0, 3) : KMOE_DEFAULT_DOMAINS.slice();
+    KM.modalDomains = KM.domains.length ? KM.domains.slice(0, 3) : [''];
     syncKmoeModalView();
     renderKmoeDomainRows();
     toast('已退出 Kmoe 账号', 'ok');

@@ -43,8 +43,8 @@ func withMockKmoeTransport(t *testing.T, rt http.RoundTripper) {
 func TestKmoeConfigAndCookies(t *testing.T) {
 	root := t.TempDir()
 	cfg := KmoeConfig{
-		Domains:      []string{"https://kxx.moe", "https://kxo.moe"},
-		ActiveDomain: "https://kxx.moe",
+		Domains:      []string{"https://kmoe.example.com", "https://kmoe-backup.example.com"},
+		ActiveDomain: "https://kmoe.example.com",
 		PreferFormat: "epub",
 		Cookies:      map[string]string{"VUID": "abc123", "VOMOE": "xyz"},
 		AccountLabel: "漫迷",
@@ -60,7 +60,7 @@ func TestKmoeConfigAndCookies(t *testing.T) {
 		t.Fatalf("expected 0600 mode, got %o", st.Mode().Perm())
 	}
 	loaded := loadKmoeConfig(root)
-	if loaded.ActiveDomain != "https://kxx.moe" || loaded.Cookies["VUID"] != "abc123" {
+	if loaded.ActiveDomain != "https://kmoe.example.com" || loaded.Cookies["VUID"] != "abc123" {
 		t.Fatalf("unexpected loaded config: %+v", loaded)
 	}
 
@@ -75,17 +75,23 @@ func TestKmoeConfigAndCookies(t *testing.T) {
 	if err != nil || c1["VUID"] != "u1" || c1["VOMOE"] != "k1" || c1["path"] != "" {
 		t.Fatalf("unexpected header cookie parse: %#v err=%v", c1, err)
 	}
-	c2, err := parseKmoeCookieInput("# Netscape\n.kxx.moe\tTRUE\t/\tTRUE\t0\tVUID\tu2\n")
+	c2, err := parseKmoeCookieInput("# Netscape\n.kmoe.example.com\tTRUE\t/\tTRUE\t0\tVUID\tu2\n")
 	if err != nil || c2["VUID"] != "u2" {
 		t.Fatalf("unexpected netscape cookie parse: %#v err=%v", c2, err)
 	}
 
 	// Domain normalization
-	if _, err := normalizeKmoeDomains([]string{"http://kxx.moe"}); err == nil {
+	if _, err := normalizeKmoeDomains([]string{"http://kmoe.example.com"}); err == nil {
 		t.Fatal("expected http scheme to be rejected")
 	}
 	if _, err := normalizeKmoeDomains([]string{"https://a.moe", "https://b.moe", "https://c.moe", "https://d.moe"}); err == nil {
 		t.Fatal("expected >3 domains to be rejected")
+	}
+	if hosts := kmoeTrustedHosts(nil, ""); len(hosts) != 0 {
+		t.Fatalf("expected no default trusted hosts, got %#v", hosts)
+	}
+	if hosts := kmoeTrustedHosts([]string{"https://kmoe.example.com"}, ""); len(hosts) != 1 || hosts[0] != "kmoe.example.com" {
+		t.Fatalf("unexpected trusted hosts: %#v", hosts)
 	}
 }
 
@@ -95,9 +101,9 @@ func TestKmoeParsers(t *testing.T) {
 	<script>
 	var page_now = '1';
 	disp_divpage(1, 20, 3, 'all');
-	disp_divinfo('1', 'https://kxx.moe/c/50076.htm', 'https://kxx.moe/cov/1.jpg', '0', '', '1', '', '1', '0', '海賊王 &amp; 航海王', '尾田榮一郎', '第110卷', '2026-12-01');
+	disp_divinfo('1', 'https://kmoe.example.com/c/50076.htm', 'https://kmoe.example.com/cov/1.jpg', '0', '', '1', '', '1', '0', '海賊王 &amp; 航海王', '尾田榮一郎', '第110卷', '2026-12-01');
 	</script>`
-	sr, err := parseKmoeSearchHTML(searchHTML, 1, "https://kxx.moe", []string{"kxx.moe"})
+	sr, err := parseKmoeSearchHTML(searchHTML, 1, "https://kmoe.example.com", []string{"kmoe.example.com"})
 	if err != nil {
 		t.Fatalf("parseKmoeSearchHTML failed: %v", err)
 	}
@@ -118,7 +124,7 @@ func TestKmoeParsers(t *testing.T) {
 	div_desc_content.innerHTML = "勇者一行人\u7684故事";
 	Kmoe.book(render_books, "a1b2c3d4e5f60708");
 	</script></body></html>`
-	det, hash, err := parseKmoeDetailHTML(detailHTML, "50076", "https://kxx.moe")
+	det, hash, err := parseKmoeDetailHTML(detailHTML, "50076", "https://kmoe.example.com")
 	if err != nil {
 		t.Fatalf("parseKmoeDetailHTML failed: %v", err)
 	}
@@ -127,7 +133,7 @@ func TestKmoeParsers(t *testing.T) {
 	}
 
 	// Blocked comic
-	if _, _, err := parseKmoeDetailHTML(`<input name="bookid" value="1"><font class="text_bglight_big">內容已屏蔽</font><script>Kmoe.book(cb,"abcdef123456")</script>`, "1", "https://kxx.moe"); kmoeErrCode(err) != "content_blocked" {
+	if _, _, err := parseKmoeDetailHTML(`<input name="bookid" value="1"><font class="text_bglight_big">內容已屏蔽</font><script>Kmoe.book(cb,"abcdef123456")</script>`, "1", "https://kmoe.example.com"); kmoeErrCode(err) != "content_blocked" {
 		t.Fatalf("expected content_blocked, got %v", err)
 	}
 
@@ -506,10 +512,10 @@ func TestKmoeFollowedLv1AndShelfAnnotation(t *testing.T) {
 	// 2. Followed HTML parsing
 	followHTML := `<table>
 	  <tr style="height:36px;"><td>#</td><td>書名</td><td>作者</td><td>更新</td><td>最新</td></tr>
-	  <tr style="height:36px;"><td>1</td><td><a href="https://kxx.moe/c/50076.htm">葬送的芙莉蓮</a></td><td>山田鐘人</td><td>2026-12-10</td><td>第 13 卷</td></tr>
+	  <tr style="height:36px;"><td>1</td><td><a href="https://kmoe.example.com/c/50076.htm">葬送的芙莉蓮</a></td><td>山田鐘人</td><td>2026-12-10</td><td>第 13 卷</td></tr>
 	  <tr style="height:36px;"><td>2</td><td><a href="/c/50017.htm">JOJO 6</a></td><td>荒木飛呂彥</td><td>2026-11-01</td><td>完結</td></tr>
 	</table>`
-	followed, err := parseKmoeFollowedHTML(followHTML, "https://kxx.moe", []string{"kxx.moe"})
+	followed, err := parseKmoeFollowedHTML(followHTML, "https://kmoe.example.com", []string{"kmoe.example.com"})
 	if err != nil || len(followed) != 2 {
 		t.Fatalf("parseKmoeFollowedHTML failed: %+v err=%v", followed, err)
 	}

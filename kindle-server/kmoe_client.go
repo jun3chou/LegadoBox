@@ -1293,9 +1293,6 @@ func kmoeTrustedHosts(domains []string, active string) []string {
 	for _, d := range domains {
 		add(d)
 	}
-	for _, d := range kmoeDefaultDomains {
-		add(d)
-	}
 	return hosts
 }
 
