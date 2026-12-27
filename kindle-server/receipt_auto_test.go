@@ -975,7 +975,7 @@ func TestReceiptAutoStylesAllVariantsRenderGray(t *testing.T) {
 		activeBook = shelf[0]
 	}
 
-	sizes := [][2]int{{1072, 1448}, {1236, 1648}}
+	sizes := [][2]int{{1072, 1448}, {1236, 1648}, {1264, 1680}}
 	for _, sz := range sizes {
 		w, h := sz[0], sz[1]
 		for _, period := range []string{"week", "7d", "month"} {
@@ -1005,16 +1005,80 @@ func TestReceiptAutoStylesAllVariantsRenderGray(t *testing.T) {
 
 		for _, rng := range []string{"16w", "year"} {
 			for _, topMode := range []string{"year", "total"} {
-				rc := &ReceiptAutoConfig{
-					PulseRange:       rng,
-					PulseShowCurrent: boolPtr(rng == "16w"),
-					PulseShowTop:     boolPtr(true),
-					PulseTopMode:     topMode,
+				for _, showTW := range []bool{true, false} {
+					rc := &ReceiptAutoConfig{
+						PulseRange:         rng,
+						PulseShowTodayWeek: boolPtr(showTW),
+						PulseShowCurrent:   boolPtr(rng == "16w"),
+						PulseShowTop:       boolPtr(true),
+						PulseTopMode:       topMode,
+					}
+					img := renderReadingPulseGray(root, now, w, h, fs, activeBook, 62, populatedStats, rc)
+					assertGrayImageNonUniform(t, fmt.Sprintf("pulse-%s-%s-tw%v-%dx%d", rng, topMode, showTW, w, h), img, w, h)
 				}
-				img := renderReadingPulseGray(root, now, w, h, fs, activeBook, 62, populatedStats, rc)
-				assertGrayImageNonUniform(t, fmt.Sprintf("pulse-%s-%s-%dx%d", rng, topMode, w, h), img, w, h)
 			}
 		}
+	}
+
+	// Verify PulseShowTodayWeek visually differs and reacts to TodaySec / WeekSec changes.
+	diffCount := func(a, b *image.Gray) int {
+		n := 0
+		for i := range a.Pix {
+			if a.Pix[i] != b.Pix[i] {
+				n++
+			}
+		}
+		return n
+	}
+	baseRC := &ReceiptAutoConfig{PulseRange: "16w", PulseShowTodayWeek: boolPtr(true), PulseShowCurrent: boolPtr(true), PulseShowTop: boolPtr(true)}
+	classicRC := &ReceiptAutoConfig{PulseRange: "16w", PulseShowTodayWeek: boolPtr(false), PulseShowCurrent: boolPtr(true), PulseShowTop: boolPtr(true)}
+	imgTW := renderReadingPulseGray(root, now, 1072, 1448, fs, activeBook, 62, populatedStats, baseRC)
+	imgClassic := renderReadingPulseGray(root, now, 1072, 1448, fs, activeBook, 62, populatedStats, classicRC)
+	if d := diffCount(imgTW, imgClassic); d < 500 {
+		t.Fatalf("expected visible diff between pulse today/week and classic layouts, got %d pixels", d)
+	}
+	statsMoreToday := populatedStats
+	statsMoreToday.TodaySec += 3600
+	imgMoreToday := renderReadingPulseGray(root, now, 1072, 1448, fs, activeBook, 62, statsMoreToday, baseRC)
+	if d := diffCount(imgTW, imgMoreToday); d < 50 {
+		t.Fatalf("expected visible diff when TodaySec changes with pulseShowTodayWeek=true, got %d pixels", d)
+	}
+	statsMoreWeek := populatedStats
+	statsMoreWeek.WeekSec += 7200
+	imgMoreWeek := renderReadingPulseGray(root, now, 1072, 1448, fs, activeBook, 62, statsMoreWeek, baseRC)
+	if d := diffCount(imgTW, imgMoreWeek); d < 50 {
+		t.Fatalf("expected visible diff when WeekSec changes with pulseShowTodayWeek=true, got %d pixels", d)
+	}
+
+	// Expanded current-book card when top books list is hidden (all sizes & ranges).
+	for _, sz := range sizes {
+		w, h := sz[0], sz[1]
+		for _, rng := range []string{"16w", "year"} {
+			rc := &ReceiptAutoConfig{
+				PulseRange:         rng,
+				PulseShowTodayWeek: boolPtr(true),
+				PulseShowCurrent:   boolPtr(true),
+				PulseShowTop:       boolPtr(false),
+				PulseTopMode:       "total",
+			}
+			img := renderReadingPulseGray(root, now, w, h, fs, activeBook, 62, populatedStats, rc)
+			assertGrayImageNonUniform(t, fmt.Sprintf("pulse-expanded-%s-%dx%d", rng, w, h), img, w, h)
+		}
+	}
+
+	// Switching year vs total scope affects top KPIs even when book ranking is hidden.
+	scopeStats := populatedStats
+	scopeStats.TotalSec = 360000
+	scopeStats.ActiveDays = 180
+	noTopYear := &ReceiptAutoConfig{PulseRange: "16w", PulseShowTodayWeek: boolPtr(true), PulseShowCurrent: boolPtr(true), PulseShowTop: boolPtr(false), PulseTopMode: "year"}
+	noTopTotal := &ReceiptAutoConfig{PulseRange: "16w", PulseShowTodayWeek: boolPtr(true), PulseShowCurrent: boolPtr(true), PulseShowTop: boolPtr(false), PulseTopMode: "total"}
+	imgNoTopYear := renderReadingPulseGray(root, now, 1072, 1448, fs, activeBook, 62, scopeStats, noTopYear)
+	imgNoTopTotal := renderReadingPulseGray(root, now, 1072, 1448, fs, activeBook, 62, scopeStats, noTopTotal)
+	if d := diffCount(imgNoTopYear, imgNoTopTotal); d < 300 {
+		t.Fatalf("expected visible KPI diff between year and total scope when top books hidden, got %d pixels", d)
+	}
+	if d := diffCount(imgTW, imgNoTopYear); d < 1000 {
+		t.Fatalf("expected visible diff between compact and expanded current-book card, got %d pixels", d)
 	}
 
 	// Empty reading stats and empty book must still render cleanly without panicking.
@@ -1882,5 +1946,73 @@ func TestReceiptAutoWatchLoopSkipsPollDuringCooldown(t *testing.T) {
 
 	if got := shelfReads.Load(); got != readsAfterInitial {
 		t.Fatalf("expected 0 extra shelf reads across poll ticks while cooldown armed, before=%d after=%d", readsAfterInitial, got)
+	}
+}
+
+func TestReceiptPulseShowTodayWeekAPIAndSignature(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	setupTestReceiptFixture(t, root, now, 5000, 1000, 1800, 3600)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	if !app.getReceiptAutoStatus().PulseShowTodayWeek {
+		t.Fatalf("expected PulseShowTodayWeek default to true")
+	}
+
+	// JSON POST false
+	reqJSON := httptest.NewRequest(http.MethodPost, "/api/wallpapers/receipt-auto", strings.NewReader(`{"enabled":true,"style":"reading_pulse","pulseShowTodayWeek":false}`))
+	reqJSON.Header.Set("Content-Type", "application/json")
+	recJSON := httptest.NewRecorder()
+	app.handleWallpaperReceiptAuto(recJSON, reqJSON)
+	if recJSON.Code != http.StatusOK {
+		t.Fatalf("json POST status=%d body=%s", recJSON.Code, recJSON.Body.String())
+	}
+	if app.getReceiptAutoStatus().PulseShowTodayWeek {
+		t.Fatalf("expected PulseShowTodayWeek=false after JSON POST")
+	}
+	if !receiptConfigMatchesSignature(app.getBoxConfig().ReceiptAuto) {
+		t.Fatalf("expected signature to match after JSON POST")
+	}
+
+	// Deep clone independence
+	cloned := cloneBoxConfig(app.getBoxConfig())
+	*cloned.ReceiptAuto.PulseShowTodayWeek = true
+	if app.getReceiptAutoStatus().PulseShowTodayWeek {
+		t.Fatalf("cloneBoxConfig did not deep-copy PulseShowTodayWeek")
+	}
+
+	// Changing PulseShowTodayWeek invalidates signature match
+	cfg := app.getBoxConfig().ReceiptAuto
+	cfg.PulseShowTodayWeek = boolPtr(true)
+	if receiptConfigMatchesSignature(cfg) {
+		t.Fatalf("expected signature mismatch when PulseShowTodayWeek toggled")
+	}
+
+	// Multipart POST true
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("enabled", "true")
+	_ = mw.WriteField("style", "reading_pulse")
+	_ = mw.WriteField("pulseShowTodayWeek", "true")
+	_ = mw.Close()
+	reqMP := httptest.NewRequest(http.MethodPost, "/api/wallpapers/receipt-auto", &body)
+	reqMP.Header.Set("Content-Type", mw.FormDataContentType())
+	recMP := httptest.NewRecorder()
+	app.handleWallpaperReceiptAuto(recMP, reqMP)
+	if recMP.Code != http.StatusOK {
+		t.Fatalf("multipart POST status=%d body=%s", recMP.Code, recMP.Body.String())
+	}
+	if !app.getReceiptAutoStatus().PulseShowTodayWeek {
+		t.Fatalf("expected PulseShowTodayWeek=true after multipart POST")
+	}
+	if !receiptConfigMatchesSignature(app.getBoxConfig().ReceiptAuto) {
+		t.Fatalf("expected signature to match after multipart POST")
+	}
+
+	// Legacy 28-segment signature must report mismatch so clients re-render automatically.
+	legacy := app.getBoxConfig().ReceiptAuto
+	legacy.LastSignature = "20261227|b1|1|10|50|false|10|20|reading_pulse|true|true|today|book|week|5|true|true|mon|true|2|16w|true|true|year|100|200|3|2"
+	if receiptConfigMatchesSignature(legacy) {
+		t.Fatalf("expected legacy signature without pulseShowTodayWeek to mismatch")
 	}
 }

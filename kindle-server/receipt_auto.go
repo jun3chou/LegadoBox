@@ -90,10 +90,11 @@ type ReceiptAutoStatus struct {
 	CalWeekStart     string `json:"calWeekStart"`
 	CalShowDailyMin  bool   `json:"calShowDailyMin"`
 	CalMaxBars       int    `json:"calMaxBars"`
-	PulseRange       string `json:"pulseRange"`
-	PulseShowCurrent bool   `json:"pulseShowCurrent"`
-	PulseShowTop     bool   `json:"pulseShowTop"`
-	PulseTopMode     string `json:"pulseTopMode"`
+	PulseRange         string `json:"pulseRange"`
+	PulseShowTodayWeek bool   `json:"pulseShowTodayWeek"`
+	PulseShowCurrent   bool   `json:"pulseShowCurrent"`
+	PulseShowTop       bool   `json:"pulseShowTop"`
+	PulseTopMode       string `json:"pulseTopMode"`
 	NoteCount        int    `json:"noteCount"`
 	PrevRunMode      string `json:"prevRunMode,omitempty"`
 	RunMode          string `json:"runMode,omitempty"`
@@ -350,6 +351,13 @@ func receiptCalShowDailyMinEnabled(rc *ReceiptAutoConfig) bool {
 	return receiptBoolOr(rc.CalShowDailyMin, true)
 }
 
+func receiptPulseShowTodayWeekEnabled(rc *ReceiptAutoConfig) bool {
+	if rc == nil {
+		return true
+	}
+	return receiptBoolOr(rc.PulseShowTodayWeek, true)
+}
+
 func receiptPulseShowCurrentEnabled(rc *ReceiptAutoConfig) bool {
 	if rc == nil {
 		return true
@@ -437,10 +445,11 @@ func (a *App) getReceiptAutoStatus() ReceiptAutoStatus {
 		CalWeekStart:     "mon",
 		CalShowDailyMin:  true,
 		CalMaxBars:       2,
-		PulseRange:       "16w",
-		PulseShowCurrent: true,
-		PulseShowTop:     true,
-		PulseTopMode:     "year",
+		PulseRange:         "16w",
+		PulseShowTodayWeek: true,
+		PulseShowCurrent:   true,
+		PulseShowTop:       true,
+		PulseTopMode:       "year",
 		NoteCount:        noteCount,
 		RunMode:          runMode,
 	}
@@ -463,6 +472,7 @@ func (a *App) getReceiptAutoStatus() ReceiptAutoStatus {
 	st.CalShowDailyMin = receiptCalShowDailyMinEnabled(rc)
 	st.CalMaxBars = normalizeCalMaxBars(rc.CalMaxBars)
 	st.PulseRange = normalizePulseRange(rc.PulseRange)
+	st.PulseShowTodayWeek = receiptPulseShowTodayWeekEnabled(rc)
 	st.PulseShowCurrent = receiptPulseShowCurrentEnabled(rc)
 	st.PulseShowTop = receiptPulseShowTopEnabled(rc)
 	st.PulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
@@ -1563,10 +1573,14 @@ func getDurationSegmentsGo(sec int64) []durationSeg {
 }
 
 func drawReceiptDurationValueGo(dst *image.Gray, fs *receiptFontSet, sec int64, x, baseline, maxW int, s float64) {
+	drawReceiptDurationValueSizedGo(dst, fs, sec, x, baseline, maxW, int(math.Round(48.0*s)), int(math.Round(28.0*s)), s)
+}
+
+func drawReceiptDurationValueSizedGo(dst *image.Gray, fs *receiptFontSet, sec int64, x, baseline, maxW, baseNumPx, minNumPx int, s float64) {
 	segs := getDurationSegmentsGo(sec)
-	numSize := int(math.Round(48.0 * s))
-	unitSize := int(math.Round(27.0 * s))
-	minNumSize := int(math.Round(28.0 * s))
+	numSize := baseNumPx
+	unitSize := int(math.Round(float64(numSize) * 0.56))
+	minNumSize := minNumPx
 
 	measureTotal := func(ns, us int) float64 {
 		var total float64
@@ -1959,10 +1973,11 @@ type receiptAutoPostReq struct {
 	CalWeekStart     *string
 	CalShowDailyMin  *bool
 	CalMaxBars       *int
-	PulseRange       *string
-	PulseShowCurrent *bool
-	PulseShowTop     *bool
-	PulseTopMode     *string
+	PulseRange         *string
+	PulseShowTodayWeek *bool
+	PulseShowCurrent   *bool
+	PulseShowTop       *bool
+	PulseTopMode       *string
 	CycleNote        bool
 	Refresh          bool
 	TemplateData     []byte
@@ -1984,6 +1999,7 @@ func (req receiptAutoPostReq) hasOptionPatch() bool {
 		req.CalShowDailyMin != nil ||
 		req.CalMaxBars != nil ||
 		req.PulseRange != nil ||
+		req.PulseShowTodayWeek != nil ||
 		req.PulseShowCurrent != nil ||
 		req.PulseShowTop != nil ||
 		req.PulseTopMode != nil
@@ -2033,6 +2049,9 @@ func applyReceiptAutoReqOptions(dst *ReceiptAutoConfig, req receiptAutoPostReq) 
 	}
 	if req.PulseRange != nil {
 		dst.PulseRange = normalizePulseRange(*req.PulseRange)
+	}
+	if req.PulseShowTodayWeek != nil {
+		dst.PulseShowTodayWeek = boolPtr(*req.PulseShowTodayWeek)
 	}
 	if req.PulseShowCurrent != nil {
 		dst.PulseShowCurrent = boolPtr(*req.PulseShowCurrent)
@@ -2151,6 +2170,10 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 			case "pulseRange":
 				v := strings.TrimSpace(val)
 				out.PulseRange = &v
+			case "pulseShowTodayWeek":
+				if b, ok := parseReceiptAutoBoolField(val); ok {
+					out.PulseShowTodayWeek = boolPtr(b)
+				}
 			case "pulseShowCurrent":
 				if b, ok := parseReceiptAutoBoolField(val); ok {
 					out.PulseShowCurrent = boolPtr(b)
@@ -2196,10 +2219,11 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 		CalWeekStart     *string `json:"calWeekStart"`
 		CalShowDailyMin  *bool   `json:"calShowDailyMin"`
 		CalMaxBars       *int    `json:"calMaxBars"`
-		PulseRange       *string `json:"pulseRange"`
-		PulseShowCurrent *bool   `json:"pulseShowCurrent"`
-		PulseShowTop     *bool   `json:"pulseShowTop"`
-		PulseTopMode     *string `json:"pulseTopMode"`
+		PulseRange         *string `json:"pulseRange"`
+		PulseShowTodayWeek *bool   `json:"pulseShowTodayWeek"`
+		PulseShowCurrent   *bool   `json:"pulseShowCurrent"`
+		PulseShowTop       *bool   `json:"pulseShowTop"`
+		PulseTopMode       *string `json:"pulseTopMode"`
 		CycleNote        bool    `json:"cycleNote"`
 		Refresh          bool    `json:"refresh"`
 	}
@@ -2224,6 +2248,7 @@ func readReceiptAutoRequest(r *http.Request) (receiptAutoPostReq, error) {
 	out.CalShowDailyMin = req.CalShowDailyMin
 	out.CalMaxBars = req.CalMaxBars
 	out.PulseRange = req.PulseRange
+	out.PulseShowTodayWeek = req.PulseShowTodayWeek
 	out.PulseShowCurrent = req.PulseShowCurrent
 	out.PulseShowTop = req.PulseShowTop
 	out.PulseTopMode = req.PulseTopMode
@@ -2342,7 +2367,7 @@ func receiptConfigSigFragment(rc *ReceiptAutoConfig) string {
 	leftM, rightM := "today", "book"
 	billP, billL, billEx, billPr := "week", 5, true, true
 	calStart, calDailyMin, calBars := "mon", true, 2
-	pulseR, pulseCur, pulseTop, pulseTopMode := "16w", true, true, "year"
+	pulseR, pulseTodayWeek, pulseCur, pulseTop, pulseTopMode := "16w", true, true, true, "year"
 	if rc != nil {
 		style = normalizeReceiptStyle(rc.Style)
 		showNote = receiptShowNoteEnabled(rc)
@@ -2357,23 +2382,26 @@ func receiptConfigSigFragment(rc *ReceiptAutoConfig) string {
 		calDailyMin = receiptCalShowDailyMinEnabled(rc)
 		calBars = normalizeCalMaxBars(rc.CalMaxBars)
 		pulseR = normalizePulseRange(rc.PulseRange)
+		pulseTodayWeek = receiptPulseShowTodayWeekEnabled(rc)
 		pulseCur = receiptPulseShowCurrentEnabled(rc)
 		pulseTop = receiptPulseShowTopEnabled(rc)
 		pulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
 	}
-	return fmt.Sprintf("%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%s",
-		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseCur, pulseTop, pulseTopMode)
+	return fmt.Sprintf("%s|%v|%v|%s|%s|%s|%d|%v|%v|%s|%v|%d|%s|%v|%v|%v|%s",
+		style, showNote, showEst, leftM, rightM, billP, billL, billEx, billPr, calStart, calDailyMin, calBars, pulseR, pulseTodayWeek, pulseCur, pulseTop, pulseTopMode)
 }
 
 func receiptConfigMatchesSignature(rc *ReceiptAutoConfig) bool {
 	if rc == nil || rc.LastSignature == "" {
 		return false
 	}
+	frag := receiptConfigSigFragment(rc)
+	fragCount := strings.Count(frag, "|") + 1
 	parts := strings.Split(rc.LastSignature, "|")
-	if len(parts) != 28 {
+	if len(parts) != 12+fragCount {
 		return false
 	}
-	return strings.Join(parts[8:24], "|") == receiptConfigSigFragment(rc)
+	return strings.Join(parts[8:8+fragCount], "|") == frag
 }
 
 func (a *App) gatherReceiptState(now time.Time, rc *ReceiptAutoConfig) (ShelfBook, ReadingStatsResponse, string, int64, int64, string, int) {

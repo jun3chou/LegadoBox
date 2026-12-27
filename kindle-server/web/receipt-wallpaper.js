@@ -697,11 +697,11 @@ function getLiveDurationSegments(sec) {
   return [{ text: String(m), num: true }, { text: ' 分钟', num: false }];
 }
 
-function drawLiveDurationValue(ctx, sec, x, baseline, maxW, s, stampFont, bodySerif) {
+function drawLiveDurationValue(ctx, sec, x, baseline, maxW, s, stampFont, bodySerif, baseNumPx, minNumPx) {
   const segs = getLiveDurationSegments(sec);
-  let numSize = Math.round(48 * s);
-  let unitSize = Math.round(27 * s);
-  const minNumSize = Math.round(28 * s);
+  let numSize = baseNumPx > 0 ? baseNumPx : Math.round(48 * s);
+  let unitSize = Math.round(numSize * 0.56);
+  const minNumSize = minNumPx > 0 ? minNumPx : Math.round(28 * s);
   const measureTotal = (ns, us) => {
     let total = 0;
     segs.forEach(seg => {
@@ -2059,12 +2059,14 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
 
   const dailyMap = new Map();
   let yearSec = 0;
+  let totalDailySec = 0;
   let yearActiveDays = 0;
   const monthlySec = new Array(12).fill(0);
   if (data.stats && Array.isArray(data.stats.daily)) {
     data.stats.daily.forEach(d => {
       if (d.sec <= 0) return;
       dailyMap.set(String(d.date), Number(d.sec));
+      totalDailySec += Number(d.sec);
       if (String(d.date).startsWith(yrPrefix) && String(d.date).length === 8) {
         yearSec += Number(d.sec);
         yearActiveDays++;
@@ -2078,65 +2080,97 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
     yearActiveDays = Math.max(12, data.currentStreak);
     for (let i = 0; i < 12; i++) monthlySec[i] = 1800 + ((i * 7 + 3) % 9) * 1200;
   }
-  const avgMin = Math.max(1, Math.round(yearSec / Math.max(1, yearActiveDays) / 60));
+  const isTotalScope = cfg.pulseTopMode === 'total';
+  let totalSec = Math.max(0, Number(data.totalSec || 0));
+  if (totalSec < totalDailySec) totalSec = totalDailySec;
+  if (totalSec < yearSec) totalSec = yearSec;
+  let totalActiveDays = Number((data.stats && data.stats.activeDays) || 0);
+  if (totalActiveDays <= 0) totalActiveDays = dailyMap.size;
+  if (totalActiveDays < yearActiveDays) totalActiveDays = yearActiveDays;
+
+  const scopeSec = isTotalScope ? totalSec : yearSec;
+  const scopeActiveDays = isTotalScope ? totalActiveDays : yearActiveDays;
+  const scopeBadge = isTotalScope ? 'ALL TIME' : `YEAR ${yr}`;
+  const scopeMidLabel = isTotalScope ? '全部累计阅读' : '今年累计阅读';
+  const scopeMidSub = isTotalScope ? `累计活跃 ${totalActiveDays} 天` : `年内活跃 ${yearActiveDays} 天`;
+  const avgMin = Math.max(1, Math.round(scopeSec / Math.max(1, scopeActiveDays) / 60));
+  const showTodayWeek = cfg.pulseShowTodayWeek !== false;
+  let todaySec = Math.max(0, Number(data.todaySec || 0));
+  if (todaySec === 0) todaySec = dailyMap.get(data.todayStr) || 0;
+  let weekSec = Math.max(0, Number(data.weekSec || 0));
+  if (weekSec < todaySec) weekSec = todaySec;
+  let monthSec = Math.max(0, Number(data.monthSec || 0));
+  if (monthSec === 0) {
+    const monthPrefix = data.todayStr.slice(0, 6);
+    dailyMap.forEach((sec, d) => {
+      if (String(d).startsWith(monthPrefix)) monthSec += sec;
+    });
+  }
+  if (monthSec === 0 && todaySec > 0) monthSec = todaySec;
 
   // Header
-  const logoY = g.cardTop + Math.round(38 * s);
-  const logoSize = Math.round(44 * s);
+  const logoY = g.cardTop + Math.round((showTodayWeek ? 28 : 38) * s);
+  const logoSize = Math.round((showTodayWeek ? 40 : 44) * s);
+  const headTextOff = Math.round((showTodayWeek ? 27 : 30) * s);
+  const headTextPx = Math.round((showTodayWeek ? 20 : 21) * s);
   const drawnW = drawLiveLegadoLogoMark(ctx, g.innerL, logoY, logoSize);
   ctx.fillStyle = '#1E1E1E';
-  ctx.font = `400 ${Math.round(21 * s)}px ${stampFont}`;
+  ctx.font = `400 ${headTextPx}px ${stampFont}`;
   ctx.textAlign = 'left';
-  ctx.fillText('KINDLE LEGADO', g.innerL + drawnW + Math.round(14 * s), logoY + Math.round(30 * s));
+  ctx.fillText('KINDLE LEGADO', g.innerL + drawnW + Math.round(14 * s), logoY + headTextOff);
   ctx.textAlign = 'right';
-  ctx.fillText(`YEAR ${yr}`, g.innerR, logoY + Math.round(30 * s));
+  ctx.fillText(scopeBadge, g.innerR, logoY + headTextOff);
 
-  const titleY = logoY + logoSize + Math.round(54 * s);
+  const titleY = logoY + logoSize + Math.round((showTodayWeek ? 46 : 54) * s);
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0D0D0D';
-  ctx.font = `700 ${Math.round(52 * s)}px ${stampFont}`;
+  ctx.font = `700 ${Math.round((showTodayWeek ? 48 : 52) * s)}px ${stampFont}`;
   ctx.fillText('READING PULSE', g.innerL, titleY);
 
-  const subY = titleY + Math.round(38 * s);
+  const subY = titleY + Math.round((showTodayWeek ? 32 : 38) * s);
   ctx.fillStyle = '#333333';
-  ctx.font = `400 ${Math.round(22 * s)}px ${stampFont}`;
+  ctx.font = `400 ${Math.round((showTodayWeek ? 21 : 22) * s)}px ${stampFont}`;
   ctx.fillText('阅读脉搏与长期节奏  ·  截至 ' + dateDot, g.innerL, subY);
 
-  const rule1Y = subY + Math.round(26 * s);
+  const rule1Y = subY + Math.round((showTodayWeek ? 20 : 26) * s);
   ctx.fillStyle = '#181818';
   ctx.fillRect(g.innerL, rule1Y, g.innerW, Math.max(2, Math.round(2 * s)));
 
-  const kpiTop = rule1Y + Math.round(24 * s);
-  const kpiBot = kpiTop + Math.round(120 * s);
+  // Top KPI Area: always keep the clean single-row 3-column KPI layout.
+  const kpiTop = rule1Y + Math.round((showTodayWeek ? 18 : 24) * s);
+  const kpiBot = kpiTop + Math.round((showTodayWeek ? 112 : 120) * s);
+  const vLinePad = Math.round((showTodayWeek ? 4 : 6) * s);
+  const lblOff = Math.round((showTodayWeek ? 22 : 26) * s);
+  const valOff = Math.round((showTodayWeek ? 70 : 76) * s);
+  const subKpiOff = Math.round((showTodayWeek ? 100 : 108) * s);
+  const rule2Y = kpiBot + Math.round((showTodayWeek ? 14 : 20) * s);
   const colW = g.innerW / 3.0;
   const kpis = [
     ['当前连续阅读', `${data.currentStreak} 天`, `最长连续 ${data.longestStreak} 天`],
-    ['今年累计阅读', fmtLiveShortMin(yearSec), `年内活跃 ${yearActiveDays} 天`],
-    ['日均阅读时长', `${avgMin} 分钟`, '本周 ' + fmtLiveShortMin(data.weekSec)]
+    [scopeMidLabel, fmtLiveShortMin(scopeSec), scopeMidSub],
+    ['日均阅读时长', `${avgMin} 分钟`, showTodayWeek ? ('本月 ' + fmtLiveShortMin(monthSec)) : ('本周 ' + fmtLiveShortMin(data.weekSec))]
   ];
   kpis.forEach((kp, idx) => {
     let kx = g.innerL + Math.round(idx * colW);
     if (idx > 0) {
       ctx.fillStyle = '#C8C8C8';
-      ctx.fillRect(kx, kpiTop + Math.round(6 * s), Math.max(1, Math.round(1.2 * s)), kpiBot - kpiTop - Math.round(12 * s));
+      ctx.fillRect(kx, kpiTop + vLinePad, Math.max(1, Math.round(1.2 * s)), kpiBot - kpiTop - vLinePad * 2);
       kx += Math.round(18 * s);
     }
     ctx.textAlign = 'left';
     ctx.fillStyle = '#4A4A4A';
     ctx.font = `400 ${Math.round(20 * s)}px ${bodySerif}`;
-    ctx.fillText(kp[0], kx, kpiTop + Math.round(26 * s));
+    ctx.fillText(kp[0], kx, kpiTop + lblOff);
     ctx.fillStyle = '#0D0D0D';
     ctx.font = `700 ${Math.round(40 * s)}px ${stampFont}`;
-    ctx.fillText(kp[1], kx, kpiTop + Math.round(76 * s));
+    ctx.fillText(kp[1], kx, kpiTop + valOff);
     ctx.fillStyle = '#666666';
     ctx.font = `400 ${Math.round(18 * s)}px ${bodySerif}`;
-    ctx.fillText(kp[2], kx, kpiTop + Math.round(108 * s));
+    ctx.fillText(kp[2], kx, kpiTop + subKpiOff);
   });
-
-  const rule2Y = kpiBot + Math.round(20 * s);
   ctx.fillStyle = '#CCCCCC';
   ctx.fillRect(g.innerL, rule2Y, g.innerW, Math.max(1, Math.round(1.5 * s)));
-  let curY = rule2Y + Math.round(38 * s);
+  let curY = rule2Y + Math.round((showTodayWeek ? 32 : 38) * s);
 
   if (cfg.pulseRange === 'year') {
     const hText = `${yr} 年度月度趋势`;
@@ -2209,7 +2243,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
     ctx.fillStyle = '#666666';
     ctx.fillText('多', g.innerR - Math.round(18 * s), curY - Math.round(2 * s));
 
-    curY += Math.round(32 * s);
+    curY += Math.round((showTodayWeek ? 28 : 32) * s);
     const labelLeftW = Math.round(34 * s);
     const cellGap = Math.round(8 * s);
     const colsCount = 16;
@@ -2240,7 +2274,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
         }
       }
     }
-    curY += Math.round(14 * s);
+    curY += Math.round((showTodayWeek ? 12 : 14) * s);
 
     const dayRowLbls = ['一', '', '三', '', '五', '', '日'];
     for (let row = 0; row < 7; row++) {
@@ -2273,18 +2307,220 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
         fillLiveRoundedRect(ctx, px, py, cellSize, cellSize, Math.max(3, Math.round(6 * s)), shade, shade === '#F0F0F0' ? '#D8D8D8' : null, 1);
       }
     }
-    curY += 7 * (cellSize + cellGap) + Math.round(18 * s);
+    curY += 7 * (cellSize + cellGap) + Math.round((showTodayWeek ? 14 : 18) * s);
   }
 
-  const footTextY = g.cardBottom - Math.round(36 * s);
-  const barcodeH = Math.round(68 * s);
-  const barcodeY = footTextY - Math.round(34 * s) - barcodeH;
-  const maxContentBot = barcodeY - Math.round(34 * s);
+  const footTextY = g.cardBottom - Math.round((showTodayWeek ? 30 : 36) * s);
+  const barcodeH = Math.round((showTodayWeek ? 56 : 68) * s);
+  const barcodeY = footTextY - Math.round((showTodayWeek ? 30 : 34) * s) - barcodeH;
+  const maxContentBot = barcodeY - Math.round((showTodayWeek ? 26 : 34) * s);
+  const botDashOff = Math.round((showTodayWeek ? 16 : 18) * s);
 
-  if (cfg.pulseShowCurrent && curY + Math.round(128 * s) < maxContentBot) {
+  // Reserve space at the bottom for the receipt-style "今日摘要 SUMMARY" block when enabled.
+  const sumBlockH = Math.round(154 * s);
+  let midBot = maxContentBot;
+  let sumDashY = 0;
+  if (showTodayWeek) {
+    if (!cfg.pulseShowCurrent && !cfg.pulseShowTop) {
+      sumDashY = curY + Math.max(0, Math.floor((maxContentBot - curY - sumBlockH) / 2));
+    } else {
+      sumDashY = maxContentBot - sumBlockH;
+    }
+    midBot = sumDashY - Math.round(10 * s);
+  }
+
+  const tightAll = showTodayWeek && cfg.pulseShowTop;
+  const curCheckH = tightAll ? 98 : (showTodayWeek ? 118 : 128);
+  const curPreGap = tightAll ? 14 : (showTodayWeek ? 18 : 22);
+  const curCardH = tightAll ? 82 : (showTodayWeek ? 96 : 102);
+  const curMetaOff = tightAll ? 25 : (showTodayWeek ? 30 : 32);
+  const curTitleOff = tightAll ? 55 : (showTodayWeek ? 64 : 68);
+  const curPctOff = tightAll ? 48 : (showTodayWeek ? 56 : 58);
+  const curBarOff = tightAll ? 68 : (showTodayWeek ? 79 : 84);
+  const curAfterH = tightAll ? 94 : (showTodayWeek ? 114 : 124);
+  const curMetaPx = tightAll ? 17 : 18;
+  const curTitlePx = tightAll ? 24 : 26;
+  const curPctPx = tightAll ? 28 : 32;
+  const curBarH = tightAll ? 4 : 5;
+
+  const expandedCurrent = cfg.pulseShowCurrent && !cfg.pulseShowTop && (midBot - curY) >= Math.round(216 * s);
+  if (expandedCurrent) {
     drawLiveDashedHLine(ctx, g.innerL, curY, g.innerR, '#CCCCCC', 1, Math.max(4, Math.round(6 * s)), Math.max(4, Math.round(6 * s)));
-    curY += Math.round(22 * s);
-    const cardH = Math.round(102 * s);
+    const availH = midBot - curY;
+    const maxSecH = showTodayWeek ? 272 : 312;
+    const minSecH = showTodayWeek ? 216 : 228;
+    const secPad = showTodayWeek ? 22 : 28;
+    const barOff = showTodayWeek ? 28 : 30;
+    const headOff = showTodayWeek ? 48 : 52;
+    const upperGap = showTodayWeek ? 38 : 44;
+    const maxCovH = showTodayWeek ? 178 : 204;
+
+    const sectionH = Math.min(Math.round(maxSecH * s), Math.max(Math.round(minSecH * s), availH - Math.round(secPad * s)));
+    const topY = curY + Math.max(Math.round(12 * s), Math.floor((availH - sectionH) / 2));
+    const botY = topY + sectionH;
+
+    // Lower band: open full-width progress bar aligned with current_book receipt style.
+    const progMetaY = botY;
+    const progBarY = botY - Math.round(barOff * s);
+    const progHeadY = botY - Math.round(headOff * s);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#111111';
+    ctx.font = `700 ${Math.round(22 * s)}px ${bodySerif}`;
+    ctx.fillText('阅读进度', g.innerL, progHeadY);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#0D0D0D';
+    ctx.font = `700 ${Math.round(34 * s)}px ${stampFont}`;
+    ctx.fillText(`${data.book.pct}%`, g.innerR, progHeadY);
+
+    const trackH = Math.max(3, Math.round(4 * s));
+    const fillH = Math.max(6, Math.round(8 * s));
+    ctx.fillStyle = '#C8C8C8';
+    ctx.fillRect(g.innerL, progBarY + Math.round((fillH - trackH) / 2), g.innerW, trackH);
+    if (data.book.pct > 0) {
+      ctx.fillStyle = '#0D0D0D';
+      ctx.fillRect(g.innerL, progBarY, Math.round(g.innerW * data.book.pct / 100), fillH);
+    }
+
+    const leftParts = [];
+    if (data.book.pageMode && data.book.chapterTotal > 0 && data.book.chapterIndex > 0) {
+      leftParts.push(`${data.book.chapterIndex} / ${data.book.chapterTotal} 页`);
+    } else if (data.book.chapterTotal > 0 && data.book.chapterIndex > 0) {
+      leftParts.push(`第 ${data.book.chapterIndex} / ${data.book.chapterTotal} 章`);
+    }
+    const bookTotalSec = Number(data.bookTotalSec || 0);
+    if (bookTotalSec > 0) leftParts.push('本书已读 ' + fmtLiveCompactDuration(bookTotalSec));
+    ctx.fillStyle = '#4A4A4A';
+    ctx.font = `400 ${Math.round(18 * s)}px ${stampFont}`;
+    if (leftParts.length > 0) {
+      ctx.textAlign = 'left';
+      ctx.fillText(leftParts.join('  ·  '), g.innerL, progMetaY);
+    }
+    let rightMeta = '';
+    if (data.book.finished) {
+      rightMeta = '已读完';
+    } else if (bookTotalSec >= 300 && data.book.pct >= 5 && data.book.pct < 100) {
+      const estRemain = Math.round((bookTotalSec * (100 - data.book.pct)) / data.book.pct);
+      if (estRemain > 0 && estRemain < 1000 * 3600) {
+        rightMeta = '预计剩余 ' + fmtLiveCompactDuration(estRemain);
+      }
+    }
+    if (rightMeta) {
+      ctx.textAlign = 'right';
+      ctx.fillText(rightMeta, g.innerR, progMetaY);
+    }
+
+    // Upper band: borderless cover + right title/author/quote directly on white paper.
+    const upperBot = progHeadY - Math.round(upperGap * s);
+    const availUpperH = Math.max(Math.round(116 * s), upperBot - topY);
+    const covH = Math.min(Math.round(maxCovH * s), availUpperH);
+    const covW = Math.round(covH / 1.36);
+    const covX = g.innerL;
+    const covY = topY + Math.max(0, Math.floor((availUpperH - covH) / 2));
+    const covRad = Math.max(4, Math.round(6 * s));
+    const coverImg = data.book.hasCover && data.book.coverFile ? ensureReceiptLiveCover(data.book.coverFile) : null;
+    if (coverImg && coverImg.width > 0) {
+      ctx.save();
+      fillLiveRoundedRect(ctx, covX, covY, covW, covH, covRad, null, null, 0);
+      ctx.clip();
+      ctx.filter = 'grayscale(1) contrast(1.06)';
+      ctx.drawImage(coverImg, covX, covY, covW, covH);
+      ctx.restore();
+      fillLiveRoundedRect(ctx, covX, covY, covW, covH, covRad, null, '#C8C8C8', Math.max(1, 1.5 * s));
+    } else {
+      const cs = Math.min(s, covW / 240);
+      fillLiveRoundedRect(ctx, covX, covY, covW, covH, covRad, '#F2F2F2', '#C8C8C8', Math.max(1, 1.5 * s));
+      ctx.fillStyle = '#CFCFCF';
+      ctx.fillRect(covX + Math.round(20 * cs), covY + Math.round(16 * cs), Math.max(1, Math.round(1.5 * cs)), covH - Math.round(32 * cs));
+      ctx.fillStyle = '#181818';
+      ctx.font = `700 ${Math.round(28 * cs)}px ${bodySerif}`;
+      ctx.textAlign = 'left';
+      const covLines = wrapLiveText(ctx, data.book.name || '暂无书名', covW - Math.round(52 * cs), 5);
+      covLines.forEach((ln, idx) => {
+        ctx.fillText(ln, covX + Math.round(32 * cs), covY + Math.round(64 * cs) + idx * Math.round(38 * cs));
+      });
+      if (data.book.author) {
+        ctx.fillStyle = '#666666';
+        ctx.font = `400 ${Math.round(18 * cs)}px ${bodySerif}`;
+        ctx.fillText(truncateLiveLine(ctx, data.book.author, covW - Math.round(52 * cs)), covX + Math.round(32 * cs), covY + covH - Math.round(28 * cs));
+      }
+    }
+
+    const rightX = covX + covW + Math.round(30 * s);
+    const rightW = g.innerR - rightX;
+    const eyeSize = Math.round(20 * s);
+
+    const displayTitle = String(data.book.name || '').trim() || '暂无在读书籍';
+    const cands = showTodayWeek ? [34, 30, 26] : [36, 32, 28];
+    let titleSize = Math.round(cands[0] * s);
+    let titleLines = [];
+    const rawLen = Array.from(displayTitle).length;
+    for (const cand of cands) {
+      titleSize = Math.round(cand * s);
+      ctx.font = `700 ${titleSize}px ${bodySerif}`;
+      const lines = wrapLiveText(ctx, displayTitle, rightW, 2);
+      titleLines = lines;
+      const lastLen = lines.length > 0 ? Array.from(lines[lines.length - 1]).length : 0;
+      const clipped = lines.length >= 2 && lines[1].endsWith('…');
+      if (lines.length <= 2 && (rawLen <= 14 || !clipped) && (lines.length === 1 || lastLen > 2)) {
+        break;
+      }
+    }
+    const titleLH = Math.round(titleSize * 1.24);
+    const authorPx = Math.round(20 * s);
+    ctx.font = `400 ${authorPx}px ${stampFont}`;
+    const authorLine = data.book.author ? truncateLiveLine(ctx, data.book.author, rightW) : '';
+
+    const noteQuote = String(data.noteQuote || '').trim();
+    let headH = eyeSize + Math.round(14 * s) + titleLines.length * titleLH;
+    if (authorLine) headH += Math.round(32 * s);
+    let quoteLines = [];
+    const quotePx = Math.round(20 * s);
+    const quoteLH = Math.round(28 * s);
+    if (noteQuote && covH - headH >= Math.round(48 * s)) {
+      const maxLines = covH - headH < Math.round(80 * s) ? 1 : 2;
+      ctx.font = `400 ${quotePx}px ${bodySerif}`;
+      quoteLines = wrapLiveText(ctx, `“${noteQuote}”`, rightW, maxLines);
+    }
+
+    let totalBlockH = headH;
+    if (quoteLines.length > 0) totalBlockH += Math.round(24 * s) + quoteLines.length * quoteLH;
+    const rightStartTop = covY + Math.max(0, Math.round((covH - totalBlockH) * 0.42));
+    let textY = rightStartTop + eyeSize;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#333333';
+    ctx.font = `700 ${eyeSize}px ${bodySerif}`;
+    ctx.fillText('当前在读', rightX, textY);
+    textY += Math.round(14 * s) + titleSize;
+    ctx.fillStyle = '#0D0D0D';
+    ctx.font = `700 ${titleSize}px ${bodySerif}`;
+    titleLines.forEach((ln, idx) => {
+      ctx.fillText(ln, rightX, textY + idx * titleLH);
+    });
+    textY += (titleLines.length - 1) * titleLH;
+    if (authorLine) {
+      textY += Math.round(32 * s);
+      ctx.fillStyle = '#555555';
+      ctx.font = `400 ${authorPx}px ${stampFont}`;
+      ctx.fillText(authorLine, rightX, textY);
+    }
+    if (quoteLines.length > 0) {
+      textY += Math.round(16 * s);
+      ctx.fillStyle = '#222222';
+      ctx.fillRect(rightX, textY, Math.round(30 * s), Math.max(2, Math.round(2.5 * s)));
+      textY += Math.round(26 * s);
+      ctx.fillStyle = '#222222';
+      ctx.font = `400 ${quotePx}px ${bodySerif}`;
+      quoteLines.forEach((ln, idx) => {
+        ctx.fillText(ln, rightX, textY + idx * quoteLH);
+      });
+    }
+
+    curY = botY + Math.round(12 * s);
+  } else if (cfg.pulseShowCurrent && curY + Math.round(curCheckH * s) < midBot) {
+    drawLiveDashedHLine(ctx, g.innerL, curY, g.innerR, '#CCCCCC', 1, Math.max(4, Math.round(6 * s)), Math.max(4, Math.round(6 * s)));
+    curY += Math.round(curPreGap * s);
+    const cardH = Math.round(curCardH * s);
     fillLiveRoundedRect(ctx, g.innerL, curY, g.innerW, cardH, Math.round(10 * s), '#F5F5F5', '#CFCFCF', Math.max(1, 1.2 * s));
 
     let metaLine = '当前在读';
@@ -2296,31 +2532,31 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
     }
     ctx.textAlign = 'left';
     ctx.fillStyle = '#4A4A4A';
-    ctx.font = `400 ${Math.round(18 * s)}px ${bodySerif}`;
-    ctx.fillText(truncateLiveLine(ctx, metaLine, g.innerW - 140 * s), g.innerL + Math.round(20 * s), curY + Math.round(32 * s));
+    ctx.font = `400 ${Math.round(curMetaPx * s)}px ${bodySerif}`;
+    ctx.fillText(truncateLiveLine(ctx, metaLine, g.innerW - 140 * s), g.innerL + Math.round(20 * s), curY + Math.round(curMetaOff * s));
 
     ctx.fillStyle = '#0D0D0D';
-    ctx.font = `700 ${Math.round(26 * s)}px ${bodySerif}`;
-    ctx.fillText(truncateLiveLine(ctx, data.book.name, g.innerW - 140 * s), g.innerL + Math.round(20 * s), curY + Math.round(68 * s));
+    ctx.font = `700 ${Math.round(curTitlePx * s)}px ${bodySerif}`;
+    ctx.fillText(truncateLiveLine(ctx, data.book.name, g.innerW - 140 * s), g.innerL + Math.round(20 * s), curY + Math.round(curTitleOff * s));
     ctx.textAlign = 'right';
-    ctx.font = `700 ${Math.round(32 * s)}px ${stampFont}`;
-    ctx.fillText(`${data.book.pct}%`, g.innerR - Math.round(20 * s), curY + Math.round(58 * s));
+    ctx.font = `700 ${Math.round(curPctPx * s)}px ${stampFont}`;
+    ctx.fillText(`${data.book.pct}%`, g.innerR - Math.round(20 * s), curY + Math.round(curPctOff * s));
 
     const barW = g.innerW - Math.round(40 * s);
-    const barY = curY + Math.round(84 * s);
-    const barH = Math.max(4, Math.round(5 * s));
+    const barY = curY + Math.round(curBarOff * s);
+    const barH = Math.max(4, Math.round(curBarH * s));
     ctx.fillStyle = '#D5D5D5';
     ctx.fillRect(g.innerL + Math.round(20 * s), barY, barW, barH);
     if (data.book.pct > 0) {
       ctx.fillStyle = '#141414';
       ctx.fillRect(g.innerL + Math.round(20 * s), barY, Math.round(barW * data.book.pct / 100), barH);
     }
-    curY += Math.round(124 * s);
+    curY += Math.round(curAfterH * s);
   }
 
-  if (cfg.pulseShowTop && curY + Math.round(130 * s) < maxContentBot) {
+  if (cfg.pulseShowTop && curY + Math.round(126 * s) < midBot) {
     drawLiveDashedHLine(ctx, g.innerL, curY, g.innerR, '#CCCCCC', 1, Math.max(4, Math.round(6 * s)), Math.max(4, Math.round(6 * s)));
-    curY += Math.round(32 * s);
+    curY += Math.round(((showTodayWeek && cfg.pulseShowCurrent) ? 24 : (showTodayWeek ? 28 : 32)) * s);
     const isTotal = cfg.pulseTopMode === 'total';
     const topHeading = isTotal ? '累计书目排行' : '年度书目排行';
     ctx.textAlign = 'left';
@@ -2331,7 +2567,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
     ctx.fillStyle = '#555555';
     ctx.font = `400 ${Math.round(19 * s)}px ${stampFont}`;
     ctx.fillText('TOP 3 BOOKS', g.innerL + Math.round(zw) + Math.round(12 * s), curY);
-    curY += Math.round(22 * s);
+    curY += Math.round(((showTodayWeek && cfg.pulseShowCurrent) ? 14 : (showTodayWeek ? 20 : 22)) * s);
 
     let topList = [];
     if (data.stats && Array.isArray(data.stats.books)) {
@@ -2349,7 +2585,8 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
       ];
     }
     const maxTopSec = Math.max(1, topList[0].sec);
-    const spacePerItem = Math.min(Math.round(54 * s), Math.max(Math.round(40 * s), Math.floor((maxContentBot - curY) / topList.length)));
+    const spacePerItem = Math.min(Math.round(54 * s), Math.max(Math.round(38 * s), Math.floor((midBot - curY) / topList.length)));
+    const barOff = spacePerItem < Math.round(44 * s) ? 29 : 32;
     const barShades = ['#111111', '#555555', '#888888'];
     topList.forEach((bk, idx) => {
       const y0 = curY + idx * spacePerItem;
@@ -2366,8 +2603,8 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
 
       const barLeft = g.innerL + Math.round(34 * s);
       const barMaxW = g.innerW - Math.round(34 * s);
-      const barY = y0 + Math.round(32 * s);
-      const barH = Math.max(4, Math.round(6 * s));
+      const barY = y0 + Math.round(barOff * s);
+      const barH = Math.max(4, Math.round(5 * s));
       ctx.fillStyle = '#EAEAEA';
       ctx.fillRect(barLeft, barY, barMaxW, barH);
       const fillW = Math.max(4, Math.round(barMaxW * (bk.sec / maxTopSec)));
@@ -2376,7 +2613,38 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
     });
   }
 
-  drawLiveDashedHLine(ctx, g.innerL, barcodeY - Math.round(18 * s), g.innerR, '#CCCCCC', 1, Math.max(4, Math.round(6 * s)), Math.max(4, Math.round(6 * s)));
+  if (showTodayWeek) {
+    drawLiveDashedHLine(ctx, g.innerL, sumDashY, g.innerR, '#CCCCCC', 1, Math.max(4, Math.round(6 * s)), Math.max(4, Math.round(6 * s)));
+    const sumHeadY = sumDashY + Math.round(36 * s);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#0D0D0D';
+    ctx.font = `700 ${Math.round(24 * s)}px ${bodySerif}`;
+    ctx.fillText('今日摘要', g.innerL, sumHeadY);
+    const sumZhW = ctx.measureText('今日摘要').width;
+    ctx.fillStyle = '#333333';
+    ctx.font = `400 ${Math.round(21 * s)}px ${stampFont}`;
+    ctx.fillText('SUMMARY', g.innerL + Math.round(sumZhW) + Math.round(12 * s), sumHeadY);
+    const sumRuleY = sumHeadY + Math.round(16 * s);
+    ctx.fillStyle = '#CCCCCC';
+    ctx.fillRect(g.innerL, sumRuleY, g.innerW, Math.max(1, Math.round(1.5 * s)));
+
+    const midX = Math.round(g.cardX + g.cardW / 2);
+    const leftMaxW = midX - g.innerL - Math.round(22 * s);
+    const rightColX = midX + Math.round(26 * s);
+    const rightMaxW = g.innerR - rightColX;
+    const sumColTop = sumRuleY + Math.round(18 * s);
+    ctx.fillStyle = '#B8B8B8';
+    ctx.fillRect(midX, sumColTop, Math.max(1, Math.round(1.2 * s)), Math.round(80 * s));
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#4A4A4A';
+    ctx.font = `400 ${Math.round(20 * s)}px ${bodySerif}`;
+    ctx.fillText('今日阅读时长', g.innerL, sumColTop + Math.round(20 * s));
+    ctx.fillText('本周阅读时长', rightColX, sumColTop + Math.round(20 * s));
+    drawLiveDurationValue(ctx, todaySec, g.innerL, sumColTop + Math.round(74 * s), leftMaxW, s, stampFont, bodySerif, Math.round(44 * s), Math.round(26 * s));
+    drawLiveDurationValue(ctx, weekSec, rightColX, sumColTop + Math.round(74 * s), rightMaxW, s, stampFont, bodySerif, Math.round(44 * s), Math.round(26 * s));
+  }
+
+  drawLiveDashedHLine(ctx, g.innerL, barcodeY - botDashOff, g.innerR, '#CCCCCC', 1, Math.max(4, Math.round(6 * s)), Math.max(4, Math.round(6 * s)));
   drawLiveBarcode(ctx, g.innerL, barcodeY, g.innerW, barcodeH, `pulse|${data.todayStr}|${cfg.pulseRange}`);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#333333';

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -1002,11 +1003,13 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 	s := g.s
 
 	pulseRange := "16w"
+	showTodayWeek := true
 	showCurrent := true
 	showTop := true
 	pulseTopMode := "year"
 	if rc != nil {
 		pulseRange = normalizePulseRange(rc.PulseRange)
+		showTodayWeek = receiptPulseShowTodayWeekEnabled(rc)
 		showCurrent = receiptPulseShowCurrentEnabled(rc)
 		showTop = receiptPulseShowTopEnabled(rc)
 		pulseTopMode = normalizePulseTopMode(rc.PulseTopMode)
@@ -1019,6 +1022,7 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 
 	dailyMap := make(map[string]int64, len(stats.Daily))
 	var yearSec int64
+	var totalDailySec int64
 	yearActiveDays := 0
 	var monthlySec [12]int64
 	for _, d := range stats.Daily {
@@ -1026,6 +1030,7 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 			continue
 		}
 		dailyMap[d.Date] += d.Sec
+		totalDailySec += d.Sec
 		if strings.HasPrefix(d.Date, yrPrefix) && len(d.Date) == 8 {
 			yearSec += d.Sec
 			yearActiveDays++
@@ -1044,50 +1049,141 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 			}
 		}
 	}
+	isTotalScope := pulseTopMode == "total"
+	totalSec := maxInt64(0, stats.TotalSec)
+	if totalSec < totalDailySec {
+		totalSec = totalDailySec
+	}
+	if totalSec < yearSec {
+		totalSec = yearSec
+	}
+	totalActiveDays := stats.ActiveDays
+	if totalActiveDays <= 0 {
+		totalActiveDays = len(dailyMap)
+	}
+	if totalActiveDays < yearActiveDays {
+		totalActiveDays = yearActiveDays
+	}
+
+	scopeSec := yearSec
+	scopeActiveDays := yearActiveDays
+	scopeBadge := fmt.Sprintf("YEAR %d", yr)
+	scopeMidLabel := "今年累计阅读"
+	scopeMidSub := fmt.Sprintf("年内活跃 %d 天", yearActiveDays)
+	if isTotalScope {
+		scopeSec = totalSec
+		scopeActiveDays = totalActiveDays
+		scopeBadge = "ALL TIME"
+		scopeMidLabel = "全部累计阅读"
+		scopeMidSub = fmt.Sprintf("累计活跃 %d 天", totalActiveDays)
+	}
+
 	var avgMin int64
-	if yearActiveDays > 0 {
-		avgMin = int64(math.Round(float64(yearSec) / float64(yearActiveDays) / 60.0))
+	if scopeActiveDays > 0 {
+		avgMin = int64(math.Round(float64(scopeSec) / float64(scopeActiveDays) / 60.0))
 	} else if stats.AvgDailySec > 0 {
 		avgMin = int64(math.Round(float64(stats.AvgDailySec) / 60.0))
 	}
+	todaySec := maxInt64(0, stats.TodaySec)
+	if todaySec == 0 {
+		todaySec = dailyMap[todayStr]
+	}
+	weekSec := maxInt64(0, stats.WeekSec)
+	if weekSec < todaySec {
+		weekSec = todaySec
+	}
+	monthSec := maxInt64(0, stats.MonthSec)
+	if monthSec == 0 {
+		monthPrefix := now.Format("200601")
+		for d, sec := range dailyMap {
+			if strings.HasPrefix(d, monthPrefix) {
+				monthSec += sec
+			}
+		}
+	}
+	if monthSec == 0 && todaySec > 0 {
+		monthSec = todaySec
+	}
 
 	// Header
-	logoY := g.cardTop + int(math.Round(38.0*s))
-	logoSize := int(math.Round(44.0 * s))
+	var logoY, logoSize, headTextOff, headTextPx, titleOff, titlePx, subOff, subPx, rule1Off int
+	if showTodayWeek {
+		logoY = g.cardTop + int(math.Round(28.0*s))
+		logoSize = int(math.Round(40.0 * s))
+		headTextOff = int(math.Round(27.0 * s))
+		headTextPx = int(math.Round(20.0 * s))
+		titleOff = int(math.Round(46.0 * s))
+		titlePx = int(math.Round(48.0 * s))
+		subOff = int(math.Round(32.0 * s))
+		subPx = int(math.Round(21.0 * s))
+		rule1Off = int(math.Round(20.0 * s))
+	} else {
+		logoY = g.cardTop + int(math.Round(38.0*s))
+		logoSize = int(math.Round(44.0 * s))
+		headTextOff = int(math.Round(30.0 * s))
+		headTextPx = int(math.Round(21.0 * s))
+		titleOff = int(math.Round(54.0 * s))
+		titlePx = int(math.Round(52.0 * s))
+		subOff = int(math.Round(38.0 * s))
+		subPx = int(math.Round(22.0 * s))
+		rule1Off = int(math.Round(26.0 * s))
+	}
 	drawnW := drawLegadoLogoMarkGray(canvas, g.innerL, logoY, logoSize)
-	fs.drawText(canvas, "KINDLE LEGADO", g.innerL+drawnW+int(math.Round(14.0*s)), logoY+int(math.Round(30.0*s)), int(math.Round(21.0*s)), 0x1E, true, false, "left")
-	fs.drawText(canvas, fmt.Sprintf("YEAR %d", yr), g.innerR, logoY+int(math.Round(30.0*s)), int(math.Round(21.0*s)), 0x1E, true, false, "right")
+	fs.drawText(canvas, "KINDLE LEGADO", g.innerL+drawnW+int(math.Round(14.0*s)), logoY+headTextOff, headTextPx, 0x1E, true, false, "left")
+	fs.drawText(canvas, scopeBadge, g.innerR, logoY+headTextOff, headTextPx, 0x1E, true, false, "right")
 
-	titleY := logoY + logoSize + int(math.Round(54.0*s))
-	fs.drawText(canvas, "READING PULSE", g.innerL, titleY, int(math.Round(52.0*s)), 0x0D, true, true, "left")
-	subY := titleY + int(math.Round(38.0*s))
-	fs.drawText(canvas, "阅读脉搏与长期节奏  ·  截至 "+dateDot, g.innerL, subY, int(math.Round(22.0*s)), 0x33, true, false, "left")
-	rule1Y := subY + int(math.Round(26.0*s))
+	titleY := logoY + logoSize + titleOff
+	fs.drawText(canvas, "READING PULSE", g.innerL, titleY, titlePx, 0x0D, true, true, "left")
+	subY := titleY + subOff
+	fs.drawText(canvas, "阅读脉搏与长期节奏  ·  截至 "+dateDot, g.innerL, subY, subPx, 0x33, true, false, "left")
+	rule1Y := subY + rule1Off
 	drawReceiptHLineGray(canvas, g.innerL, rule1Y, g.innerR, 0x18, maxInt(2, int(math.Round(2.0*s))))
 
-	// Top 3 KPI Columns
-	kpiTop := rule1Y + int(math.Round(24.0*s))
-	kpiBot := kpiTop + int(math.Round(120.0*s))
-	colW := float64(g.innerW) / 3.0
+	// Top KPI Area: always keep the original 3-column long-term KPI row at full size.
+	thirdSub := "本周 " + fmtShortMinGo(stats.WeekSec)
+	if showTodayWeek {
+		thirdSub = "本月 " + fmtShortMinGo(monthSec)
+	}
 	kpis := [][3]string{
 		{"当前连续阅读", fmt.Sprintf("%d 天", stats.CurrentStreak), fmt.Sprintf("最长连续 %d 天", stats.LongestStreak)},
-		{"今年累计阅读", fmtShortMinGo(yearSec), fmt.Sprintf("年内活跃 %d 天", yearActiveDays)},
-		{"日均阅读时长", fmt.Sprintf("%d 分钟", avgMin), "本周 " + fmtShortMinGo(stats.WeekSec)},
+		{scopeMidLabel, fmtShortMinGo(scopeSec), scopeMidSub},
+		{"日均阅读时长", fmt.Sprintf("%d 分钟", avgMin), thirdSub},
 	}
+
+	var kpiTop, kpiBot, vLinePad, lblOff, valOff, subKpiOff, rule2Y int
+	if showTodayWeek {
+		kpiTop = rule1Y + int(math.Round(18.0*s))
+		kpiBot = kpiTop + int(math.Round(112.0*s))
+		vLinePad = int(math.Round(4.0 * s))
+		lblOff = int(math.Round(22.0 * s))
+		valOff = int(math.Round(70.0 * s))
+		subKpiOff = int(math.Round(100.0 * s))
+		rule2Y = kpiBot + int(math.Round(14.0*s))
+	} else {
+		kpiTop = rule1Y + int(math.Round(24.0*s))
+		kpiBot = kpiTop + int(math.Round(120.0*s))
+		vLinePad = int(math.Round(6.0 * s))
+		lblOff = int(math.Round(26.0 * s))
+		valOff = int(math.Round(76.0 * s))
+		subKpiOff = int(math.Round(108.0 * s))
+		rule2Y = kpiBot + int(math.Round(20.0*s))
+	}
+	colW := float64(g.innerW) / 3.0
 	for idx, kp := range kpis {
 		kx := g.innerL + int(math.Round(float64(idx)*colW))
 		if idx > 0 {
-			drawReceiptVLineGray(canvas, kx, kpiTop+int(math.Round(6.0*s)), kpiBot-int(math.Round(6.0*s)), 0xC8, maxInt(1, int(math.Round(1.2*s))))
+			drawReceiptVLineGray(canvas, kx, kpiTop+vLinePad, kpiBot-vLinePad, 0xC8, maxInt(1, int(math.Round(1.2*s))))
 			kx += int(math.Round(18.0 * s))
 		}
-		fs.drawText(canvas, kp[0], kx, kpiTop+int(math.Round(26.0*s)), int(math.Round(20.0*s)), 0x4A, false, false, "left")
-		fs.drawText(canvas, kp[1], kx, kpiTop+int(math.Round(76.0*s)), int(math.Round(40.0*s)), 0x0D, true, true, "left")
-		fs.drawText(canvas, kp[2], kx, kpiTop+int(math.Round(108.0*s)), int(math.Round(18.0*s)), 0x66, false, false, "left")
+		fs.drawText(canvas, kp[0], kx, kpiTop+lblOff, int(math.Round(20.0*s)), 0x4A, false, false, "left")
+		fs.drawText(canvas, kp[1], kx, kpiTop+valOff, int(math.Round(40.0*s)), 0x0D, true, true, "left")
+		fs.drawText(canvas, kp[2], kx, kpiTop+subKpiOff, int(math.Round(18.0*s)), 0x66, false, false, "left")
 	}
-
-	rule2Y := kpiBot + int(math.Round(20.0*s))
 	drawReceiptHLineGray(canvas, g.innerL, rule2Y, g.innerR, 0xCC, maxInt(1, int(math.Round(1.5*s))))
 	curY := rule2Y + int(math.Round(38.0*s))
+	if showTodayWeek {
+		curY = rule2Y + int(math.Round(32.0*s))
+	}
 
 	if pulseRange == "year" {
 		fs.drawText(canvas, fmt.Sprintf("%d 年度月度趋势", yr), g.innerL, curY, int(math.Round(24.0*s)), 0x0D, false, true, "left")
@@ -1155,7 +1251,11 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		}
 		fs.drawText(canvas, "多", g.innerR-int(math.Round(18.0*s)), curY-int(math.Round(2.0*s)), int(math.Round(17.0*s)), 0x66, false, false, "left")
 
-		curY += int(math.Round(32.0 * s))
+		if showTodayWeek {
+			curY += int(math.Round(28.0 * s))
+		} else {
+			curY += int(math.Round(32.0 * s))
+		}
 		labelLeftW := int(math.Round(34.0 * s))
 		cellGap := int(math.Round(8.0 * s))
 		const colsCount = 16
@@ -1184,7 +1284,11 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 				}
 			}
 		}
-		curY += int(math.Round(14.0 * s))
+		if showTodayWeek {
+			curY += int(math.Round(12.0 * s))
+		} else {
+			curY += int(math.Round(14.0 * s))
+		}
 
 		dayRowLbls := []string{"一", "", "三", "", "五", "", "日"}
 		for row := 0; row < 7; row++ {
@@ -1215,20 +1319,230 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 				}
 			}
 		}
-		curY += 7*(cellSize+cellGap) + int(math.Round(18.0*s))
+		if showTodayWeek {
+			curY += 7*(cellSize+cellGap) + int(math.Round(14.0*s))
+		} else {
+			curY += 7*(cellSize+cellGap) + int(math.Round(18.0*s))
+		}
 	}
 
-	footTextY := g.cardBottom - int(math.Round(36.0*s))
-	barcodeH := int(math.Round(68.0 * s))
-	barcodeY := footTextY - int(math.Round(34.0*s)) - barcodeH
-	maxContentBot := barcodeY - int(math.Round(34.0*s))
+	var footTextY, barcodeH, barcodeY, maxContentBot, botDashOff int
+	if showTodayWeek {
+		footTextY = g.cardBottom - int(math.Round(30.0*s))
+		barcodeH = int(math.Round(56.0 * s))
+		barcodeY = footTextY - int(math.Round(30.0*s)) - barcodeH
+		maxContentBot = barcodeY - int(math.Round(26.0*s))
+		botDashOff = int(math.Round(16.0 * s))
+	} else {
+		footTextY = g.cardBottom - int(math.Round(36.0*s))
+		barcodeH = int(math.Round(68.0 * s))
+		barcodeY = footTextY - int(math.Round(34.0*s)) - barcodeH
+		maxContentBot = barcodeY - int(math.Round(34.0*s))
+		botDashOff = int(math.Round(18.0 * s))
+	}
 
-	if showCurrent && curY+int(math.Round(128.0*s)) < maxContentBot {
+	// Reserve space at the bottom for the receipt-style "今日摘要 SUMMARY" block when enabled.
+	sumBlockH := int(math.Round(154.0 * s))
+	midBot := maxContentBot
+	sumDashY := 0
+	if showTodayWeek {
+		if !showCurrent && !showTop {
+			sumDashY = curY + maxInt(0, (maxContentBot-curY-sumBlockH)/2)
+		} else {
+			sumDashY = maxContentBot - sumBlockH
+		}
+		midBot = sumDashY - int(math.Round(10.0*s))
+	}
+
+	curCheckH, curPreGap, cardH, curMetaOff, curTitleOff, curPctOff, curBarOff, curAfterH := 128.0, 22.0, 102.0, 32.0, 68.0, 58.0, 84.0, 124.0
+	curMetaPx, curTitlePx, curPctPx, curBarH := 18.0, 26.0, 32.0, 5.0
+	if showTodayWeek && showTop {
+		curCheckH, curPreGap, cardH, curMetaOff, curTitleOff, curPctOff, curBarOff, curAfterH = 98.0, 14.0, 82.0, 25.0, 55.0, 48.0, 68.0, 94.0
+		curMetaPx, curTitlePx, curPctPx, curBarH = 17.0, 24.0, 28.0, 4.0
+	} else if showTodayWeek {
+		curCheckH, curPreGap, cardH, curMetaOff, curTitleOff, curPctOff, curBarOff, curAfterH = 118.0, 18.0, 96.0, 30.0, 64.0, 56.0, 79.0, 114.0
+	}
+	expandedCurrent := showCurrent && !showTop && (midBot-curY) >= int(math.Round(216.0*s))
+	if expandedCurrent {
 		drawReceiptDashedHLineGray(canvas, g.innerL, curY, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
-		curY += int(math.Round(22.0 * s))
-		cardH := int(math.Round(102.0 * s))
-		fillRoundedGrayRect(canvas, g.innerL, curY, g.innerW, cardH, int(math.Round(10.0*s)), 0xF5)
-		strokeRoundedGrayRect(canvas, g.innerL, curY, g.innerW, cardH, int(math.Round(10.0*s)), math.Max(1.0, 1.2*s), 0xCF)
+		availH := midBot - curY
+		maxSecH, minSecH, secPad, barOff, headOff, upperGap, maxCovH := 312.0, 228.0, 28.0, 30.0, 52.0, 44.0, 204.0
+		if showTodayWeek {
+			maxSecH, minSecH, secPad, barOff, headOff, upperGap, maxCovH = 272.0, 216.0, 22.0, 28.0, 48.0, 38.0, 178.0
+		}
+		sectionH := minInt(int(math.Round(maxSecH*s)), maxInt(int(math.Round(minSecH*s)), availH-int(math.Round(secPad*s))))
+		topY := curY + maxInt(int(math.Round(12.0*s)), (availH-sectionH)/2)
+		botY := topY + sectionH
+
+		// Lower band: open full-width progress bar aligned with current_book receipt style.
+		progMetaY := botY
+		progBarY := botY - int(math.Round(barOff*s))
+		progHeadY := botY - int(math.Round(headOff*s))
+
+		fs.drawText(canvas, "阅读进度", g.innerL, progHeadY, int(math.Round(22.0*s)), 0x11, false, true, "left")
+		fs.drawText(canvas, fmt.Sprintf("%d%%", pct), g.innerR, progHeadY, int(math.Round(34.0*s)), 0x0D, true, true, "right")
+
+		trackH := maxInt(3, int(math.Round(4.0*s)))
+		fillH := maxInt(6, int(math.Round(8.0*s)))
+		fillGrayRect(canvas, g.innerL, progBarY+(fillH-trackH)/2, g.innerW, trackH, 0xC8)
+		if pct > 0 {
+			fillGrayRect(canvas, g.innerL, progBarY, int(math.Round(float64(g.innerW*pct)/100.0)), fillH, 0x0D)
+		}
+
+		var bookTotalSec int64
+		if book.ID != "" {
+			for _, bs := range stats.Books {
+				if bs.ID == book.ID {
+					bookTotalSec = maxInt64(0, bs.TotalSec)
+					break
+				}
+			}
+		}
+		var leftParts []string
+		if book.PageMode && book.ChapterTotal > 0 && book.ChapterIndex > 0 {
+			leftParts = append(leftParts, fmt.Sprintf("%d / %d 页", book.ChapterIndex, book.ChapterTotal))
+		} else if book.ChapterTotal > 0 && book.ChapterIndex > 0 {
+			leftParts = append(leftParts, fmt.Sprintf("第 %d / %d 章", book.ChapterIndex, book.ChapterTotal))
+		}
+		if bookTotalSec > 0 {
+			leftParts = append(leftParts, "本书已读 "+fmtCompactDurationGo(bookTotalSec))
+		}
+		metaPx := int(math.Round(18.0 * s))
+		if len(leftParts) > 0 {
+			fs.drawText(canvas, strings.Join(leftParts, "  ·  "), g.innerL, progMetaY, metaPx, 0x4A, true, false, "left")
+		}
+		rightMeta := ""
+		if book.Finished {
+			rightMeta = "已读完"
+		} else if bookTotalSec >= 300 && pct >= 5 && pct < 100 {
+			estRemain := int64(math.Round(float64(bookTotalSec*int64(100-pct)) / float64(pct)))
+			if estRemain > 0 && estRemain < 1000*3600 {
+				rightMeta = "预计剩余 " + fmtCompactDurationGo(estRemain)
+			}
+		}
+		if rightMeta != "" {
+			fs.drawText(canvas, rightMeta, g.innerR, progMetaY, metaPx, 0x4A, true, false, "right")
+		}
+
+		// Upper band: borderless cover + right title/author/quote directly on white paper.
+		upperBot := progHeadY - int(math.Round(upperGap*s))
+		availUpperH := maxInt(int(math.Round(116.0*s)), upperBot-topY)
+		covH := minInt(int(math.Round(maxCovH*s)), availUpperH)
+		covW := int(math.Round(float64(covH) / 1.36))
+		covX := g.innerL
+		covY := topY + maxInt(0, (availUpperH-covH)/2)
+
+		var coverImg image.Image
+		if book.HasCover && book.CoverFile != "" {
+			safeCover := sanitizeUploadFilename(book.CoverFile)
+			if safeCover != "" {
+				cand := filepath.Join(root, "kindle-legado", "data", "source-state", "reader", "cache", "covers", safeCover)
+				if img, err := decodeImageFile(cand); err == nil {
+					coverImg = img
+				}
+			}
+		}
+		covScale := math.Min(s, float64(covW)/240.0)
+		drawGrayscaleCoverGo(canvas, coverImg, covX, covY, covW, covH, maxInt(4, int(math.Round(6.0*s))), book, fs, covScale)
+
+		rightX := covX + covW + int(math.Round(30.0*s))
+		rightW := float64(g.innerR - rightX)
+		eyeSize := int(math.Round(20.0 * s))
+
+		displayTitle := book.Name
+		if strings.TrimSpace(displayTitle) == "" {
+			displayTitle = "暂无在读书籍"
+		}
+		titleSize := int(math.Round(34.0 * s))
+		var titleLines []string
+		rawLen := len([]rune(displayTitle))
+		cands := []int{36, 32, 28}
+		if showTodayWeek {
+			cands = []int{34, 30, 26}
+		}
+		for _, cand := range cands {
+			titleSize = int(math.Round(float64(cand) * s))
+			lines := wrapReceiptTextGo(displayTitle, rightW, 2, func(t string) float64 {
+				return fs.measureWidth(t, titleSize, false)
+			})
+			titleLines = lines
+			lastLen := 0
+			if len(lines) > 0 {
+				lastLen = len([]rune(lines[len(lines)-1]))
+			}
+			clipped := len(lines) >= 2 && strings.HasSuffix(lines[1], "…")
+			if len(lines) <= 2 && (rawLen <= 14 || !clipped) && (len(lines) == 1 || lastLen > 2) {
+				break
+			}
+		}
+		titleLH := int(math.Round(float64(titleSize) * 1.24))
+		authorPx := int(math.Round(20.0 * s))
+		authorLine := ""
+		if book.Author != "" {
+			authorLine = truncateReceiptLineGo(fs, book.Author, rightW, authorPx, false)
+		}
+
+		noteQuote := ""
+		if book.ID != "" {
+			notes := extractReceiptNotesForBook(root, book.ID)
+			if len(notes) > 0 {
+				if notes[0].Quote != "" {
+					noteQuote = notes[0].Quote
+				} else if notes[0].Note != "" {
+					noteQuote = notes[0].Note
+				}
+			}
+		}
+
+		headH := eyeSize + int(math.Round(14.0*s)) + len(titleLines)*titleLH
+		if authorLine != "" {
+			headH += int(math.Round(32.0 * s))
+		}
+		var quoteLines []string
+		quotePx := int(math.Round(20.0 * s))
+		quoteLH := int(math.Round(28.0 * s))
+		if noteQuote != "" && covH-headH >= int(math.Round(48.0*s)) {
+			maxLines := 2
+			if covH-headH < int(math.Round(80.0*s)) {
+				maxLines = 1
+			}
+			quoteLines = wrapReceiptTextGo("“"+noteQuote+"”", rightW, maxLines, func(t string) float64 {
+				return fs.measureWidth(t, quotePx, false)
+			})
+		}
+
+		totalBlockH := headH
+		if len(quoteLines) > 0 {
+			totalBlockH += int(math.Round(24.0*s)) + len(quoteLines)*quoteLH
+		}
+		rightStartTop := covY + maxInt(0, int(math.Round(float64(covH-totalBlockH)*0.42)))
+		textY := rightStartTop + eyeSize
+		fs.drawText(canvas, "当前在读", rightX, textY, eyeSize, 0x33, false, true, "left")
+		textY += int(math.Round(14.0*s)) + titleSize
+		for idx, ln := range titleLines {
+			fs.drawText(canvas, ln, rightX, textY+idx*titleLH, titleSize, 0x0D, false, true, "left")
+		}
+		textY += (len(titleLines) - 1) * titleLH
+		if authorLine != "" {
+			textY += int(math.Round(32.0 * s))
+			fs.drawText(canvas, authorLine, rightX, textY, authorPx, 0x55, true, false, "left")
+		}
+		if len(quoteLines) > 0 {
+			textY += int(math.Round(16.0 * s))
+			fillGrayRect(canvas, rightX, textY, int(math.Round(30.0*s)), maxInt(2, int(math.Round(2.5*s))), 0x22)
+			textY += int(math.Round(26.0 * s))
+			for idx, ln := range quoteLines {
+				fs.drawText(canvas, ln, rightX, textY+idx*quoteLH, quotePx, 0x22, false, false, "left")
+			}
+		}
+
+		curY = botY + int(math.Round(12.0*s))
+	} else if showCurrent && curY+int(math.Round(curCheckH*s)) < midBot {
+		drawReceiptDashedHLineGray(canvas, g.innerL, curY, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
+		curY += int(math.Round(curPreGap * s))
+		cardHInt := int(math.Round(cardH * s))
+		fillRoundedGrayRect(canvas, g.innerL, curY, g.innerW, cardHInt, int(math.Round(10.0*s)), 0xF5)
+		strokeRoundedGrayRect(canvas, g.innerL, curY, g.innerW, cardHInt, int(math.Round(10.0*s)), math.Max(1.0, 1.2*s), 0xCF)
 
 		metaLine := "当前在读"
 		if book.Author != "" {
@@ -1239,25 +1553,31 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		} else if book.ChapterTotal > 0 && book.ChapterIndex > 0 {
 			metaLine += fmt.Sprintf("  ·  第 %d/%d 章", book.ChapterIndex, book.ChapterTotal)
 		}
-		fs.drawText(canvas, metaLine, g.innerL+int(math.Round(20.0*s)), curY+int(math.Round(32.0*s)), int(math.Round(18.0*s)), 0x4A, false, false, "left")
+		fs.drawText(canvas, metaLine, g.innerL+int(math.Round(20.0*s)), curY+int(math.Round(curMetaOff*s)), int(math.Round(curMetaPx*s)), 0x4A, false, false, "left")
 
-		titleTrim := truncateReceiptLineGo(fs, book.Name, float64(g.innerW)-140.0*s, int(math.Round(26.0*s)), false)
-		fs.drawText(canvas, titleTrim, g.innerL+int(math.Round(20.0*s)), curY+int(math.Round(68.0*s)), int(math.Round(26.0*s)), 0x0D, false, true, "left")
-		fs.drawText(canvas, fmt.Sprintf("%d%%", pct), g.innerR-int(math.Round(20.0*s)), curY+int(math.Round(58.0*s)), int(math.Round(32.0*s)), 0x0D, true, true, "right")
+		titleTrim := truncateReceiptLineGo(fs, book.Name, float64(g.innerW)-140.0*s, int(math.Round(curTitlePx*s)), false)
+		fs.drawText(canvas, titleTrim, g.innerL+int(math.Round(20.0*s)), curY+int(math.Round(curTitleOff*s)), int(math.Round(curTitlePx*s)), 0x0D, false, true, "left")
+		fs.drawText(canvas, fmt.Sprintf("%d%%", pct), g.innerR-int(math.Round(20.0*s)), curY+int(math.Round(curPctOff*s)), int(math.Round(curPctPx*s)), 0x0D, true, true, "right")
 
 		barW := g.innerW - int(math.Round(40.0*s))
-		barY := curY + int(math.Round(84.0*s))
-		barH := maxInt(4, int(math.Round(5.0*s)))
+		barY := curY + int(math.Round(curBarOff*s))
+		barH := maxInt(4, int(math.Round(curBarH*s)))
 		fillGrayRect(canvas, g.innerL+int(math.Round(20.0*s)), barY, barW, barH, 0xD5)
 		if pct > 0 {
 			fillGrayRect(canvas, g.innerL+int(math.Round(20.0*s)), barY, int(math.Round(float64(barW*pct)/100.0)), barH, 0x14)
 		}
-		curY += int(math.Round(124.0 * s))
+		curY += int(math.Round(curAfterH * s))
 	}
 
-	if showTop && curY+int(math.Round(130.0*s)) < maxContentBot {
+	if showTop && curY+int(math.Round(126.0*s)) < midBot {
 		drawReceiptDashedHLineGray(canvas, g.innerL, curY, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
-		curY += int(math.Round(32.0 * s))
+		if showTodayWeek && showCurrent {
+			curY += int(math.Round(24.0 * s))
+		} else if showTodayWeek {
+			curY += int(math.Round(28.0 * s))
+		} else {
+			curY += int(math.Round(32.0 * s))
+		}
 		topHeading := "年度书目排行"
 		emptyText := "暂无年度阅读书目记录"
 		if pulseTopMode == "total" {
@@ -1267,7 +1587,13 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		fs.drawText(canvas, topHeading, g.innerL, curY, int(math.Round(23.0*s)), 0x0D, false, true, "left")
 		zw := fs.measureWidth(topHeading, int(math.Round(23.0*s)), false)
 		fs.drawText(canvas, "TOP 3 BOOKS", g.innerL+int(math.Round(zw))+int(math.Round(12.0*s)), curY, int(math.Round(19.0*s)), 0x55, true, false, "left")
-		curY += int(math.Round(22.0 * s))
+		if showTodayWeek && showCurrent {
+			curY += int(math.Round(14.0 * s))
+		} else if showTodayWeek {
+			curY += int(math.Round(20.0 * s))
+		} else {
+			curY += int(math.Round(22.0 * s))
+		}
 
 		topList := selectPulseTopBooks(stats.Books, pulseTopMode, 3)
 		if len(topList) == 0 {
@@ -1277,7 +1603,11 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 			if maxTopSec < 1 {
 				maxTopSec = 1
 			}
-			spacePerItem := minInt(int(math.Round(54.0*s)), maxInt(int(math.Round(40.0*s)), (maxContentBot-curY)/len(topList)))
+			spacePerItem := minInt(int(math.Round(54.0*s)), maxInt(int(math.Round(38.0*s)), (midBot-curY)/len(topList)))
+			barOff := 32.0
+			if spacePerItem < int(math.Round(44.0*s)) {
+				barOff = 29.0
+			}
 			barShades := []uint8{0x11, 0x55, 0x88}
 			for idx, bk := range topList {
 				y0 := curY + idx*spacePerItem
@@ -1288,8 +1618,8 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 
 				barLeft := g.innerL + int(math.Round(34.0*s))
 				barMaxW := g.innerW - int(math.Round(34.0*s))
-				barY := y0 + int(math.Round(32.0*s))
-				barH := maxInt(4, int(math.Round(6.0*s)))
+				barY := y0 + int(math.Round(barOff*s))
+				barH := maxInt(4, int(math.Round(5.0*s)))
 				fillGrayRect(canvas, barLeft, barY, barMaxW, barH, 0xEA)
 				fillW := maxInt(4, int(math.Round(float64(barMaxW)*float64(bk.sec)/float64(maxTopSec))))
 				fillGrayRect(canvas, barLeft, barY, fillW, barH, barShades[idx%len(barShades)])
@@ -1297,7 +1627,28 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		}
 	}
 
-	drawReceiptDashedHLineGray(canvas, g.innerL, barcodeY-int(math.Round(18.0*s)), g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
+	if showTodayWeek {
+		drawReceiptDashedHLineGray(canvas, g.innerL, sumDashY, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
+		sumHeadY := sumDashY + int(math.Round(36.0*s))
+		fs.drawText(canvas, "今日摘要", g.innerL, sumHeadY, int(math.Round(24.0*s)), 0x0D, false, true, "left")
+		sumZhW := fs.measureWidth("今日摘要", int(math.Round(24.0*s)), false)
+		fs.drawText(canvas, "SUMMARY", g.innerL+int(math.Round(sumZhW))+int(math.Round(12.0*s)), sumHeadY, int(math.Round(21.0*s)), 0x33, true, false, "left")
+		sumRuleY := sumHeadY + int(math.Round(16.0*s))
+		drawReceiptHLineGray(canvas, g.innerL, sumRuleY, g.innerR, 0xCC, maxInt(1, int(math.Round(1.5*s))))
+
+		midX := g.cardX + g.cardW/2
+		leftMaxW := midX - g.innerL - int(math.Round(22.0*s))
+		rightColX := midX + int(math.Round(26.0*s))
+		rightMaxW := g.innerR - rightColX
+		sumColTop := sumRuleY + int(math.Round(18.0*s))
+		drawReceiptVLineGray(canvas, midX, sumColTop, sumColTop+int(math.Round(80.0*s)), 0xB8, maxInt(1, int(math.Round(1.2*s))))
+		fs.drawText(canvas, "今日阅读时长", g.innerL, sumColTop+int(math.Round(20.0*s)), int(math.Round(20.0*s)), 0x4A, false, false, "left")
+		fs.drawText(canvas, "本周阅读时长", rightColX, sumColTop+int(math.Round(20.0*s)), int(math.Round(20.0*s)), 0x4A, false, false, "left")
+		drawReceiptDurationValueSizedGo(canvas, fs, todaySec, g.innerL, sumColTop+int(math.Round(74.0*s)), leftMaxW, int(math.Round(44.0*s)), int(math.Round(26.0*s)), s)
+		drawReceiptDurationValueSizedGo(canvas, fs, weekSec, rightColX, sumColTop+int(math.Round(74.0*s)), rightMaxW, int(math.Round(44.0*s)), int(math.Round(26.0*s)), s)
+	}
+
+	drawReceiptDashedHLineGray(canvas, g.innerL, barcodeY-botDashOff, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
 	drawReceiptBarcodeGo(canvas, g.innerL, barcodeY, g.innerW, barcodeH, fmt.Sprintf("pulse|%s|%s", todayStr, pulseRange))
 	fs.drawText(canvas, fmt.Sprintf("READING PULSE  ·  KINDLE LEGADO  ·  %s", todayStr), g.cardX+g.cardW/2, footTextY, int(math.Round(19.0*s)), 0x33, true, false, "center")
 

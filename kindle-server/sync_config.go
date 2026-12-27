@@ -65,10 +65,11 @@ type ReceiptAutoConfig struct {
 	CalWeekStart     string             `json:"calWeekStart,omitempty"`
 	CalShowDailyMin  *bool              `json:"calShowDailyMin,omitempty"`
 	CalMaxBars       int                `json:"calMaxBars,omitempty"`
-	PulseRange       string             `json:"pulseRange,omitempty"`
-	PulseShowCurrent *bool              `json:"pulseShowCurrent,omitempty"`
-	PulseShowTop     *bool              `json:"pulseShowTop,omitempty"`
-	PulseTopMode     string             `json:"pulseTopMode,omitempty"`
+	PulseRange         string             `json:"pulseRange,omitempty"`
+	PulseShowTodayWeek *bool              `json:"pulseShowTodayWeek,omitempty"`
+	PulseShowCurrent   *bool              `json:"pulseShowCurrent,omitempty"`
+	PulseShowTop       *bool              `json:"pulseShowTop,omitempty"`
+	PulseTopMode       string             `json:"pulseTopMode,omitempty"`
 	CooldownSec      int                `json:"cooldownSec,omitempty"`
 	PrevRunMode      string             `json:"prevRunMode,omitempty"`
 	PrevWallpaper    *WallpaperSettings `json:"prevWallpaper,omitempty"`
@@ -186,6 +187,7 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 		ra.BillShowExcerpt = cloneBoolPtr(cfg.ReceiptAuto.BillShowExcerpt)
 		ra.BillShowProgress = cloneBoolPtr(cfg.ReceiptAuto.BillShowProgress)
 		ra.CalShowDailyMin = cloneBoolPtr(cfg.ReceiptAuto.CalShowDailyMin)
+		ra.PulseShowTodayWeek = cloneBoolPtr(cfg.ReceiptAuto.PulseShowTodayWeek)
 		ra.PulseShowCurrent = cloneBoolPtr(cfg.ReceiptAuto.PulseShowCurrent)
 		ra.PulseShowTop = cloneBoolPtr(cfg.ReceiptAuto.PulseShowTop)
 		if cfg.ReceiptAuto.PrevWallpaper != nil {

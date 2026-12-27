@@ -37,6 +37,7 @@ function buildReceiptOptionKey(cfg) {
   } else {
     optsPart = [
       c.pulseRange || '16w',
+      c.pulseShowTodayWeek ? 1 : 0,
       c.pulseShowCurrent ? 1 : 0,
       c.pulseShowTop ? 1 : 0,
       c.pulseTopMode || 'year'
@@ -387,7 +388,7 @@ const RECEIPT_STYLE_META = [
   { key: 'current_book', name: '在读小票', sub: '当前在读、进度与双栏摘要' },
   { key: 'period_receipt', name: '周期账单', sub: '本周 / 近7天 / 本月书目明细' },
   { key: 'reading_calendar', name: '月度书历', sub: '全月真实分书连续轨迹' },
-  { key: 'reading_pulse', name: '阅读脉搏', sub: '连续打卡、热力图与书目排行' }
+  { key: 'reading_pulse', name: '阅读脉搏', sub: '今日与本周、热力图与书目排行' }
 ];
 
 const RECEIPT_LEFT_METRICS = [
@@ -634,6 +635,7 @@ function buildShowcaseScreenState(tab) {
       ra.calShowDailyMin === false ? 0 : 1,
       ra.calMaxBars || 2,
       ra.pulseRange || '16w',
+      ra.pulseShowTodayWeek === false ? 0 : 1,
       ra.pulseShowCurrent === false ? 0 : 1,
       ra.pulseShowTop === false ? 0 : 1,
       ra.pulseTopMode || 'year',
@@ -958,6 +960,7 @@ function getEffectiveReceiptConfig() {
     calShowDailyMin: merged.calShowDailyMin !== false,
     calMaxBars: Number(merged.calMaxBars) === 3 ? 3 : 2,
     pulseRange: merged.pulseRange === 'year' ? 'year' : '16w',
+    pulseShowTodayWeek: merged.pulseShowTodayWeek !== false,
     pulseShowCurrent: merged.pulseShowCurrent !== false,
     pulseShowTop: merged.pulseShowTop !== false,
     pulseTopMode: merged.pulseTopMode === 'total' ? 'total' : 'year',
@@ -1105,13 +1108,12 @@ function drawReceiptSchematicThumb(canvas, styleKey, cfg) {
   ctx.fillRect(0, 0, w, h);
   ctx.fillStyle = '#181818';
   ctx.fillRect(18, 20, 74, 8);
+  const kpiW = Math.floor((w - 36 - 12) / 3);
   ctx.fillStyle = '#1E1E1E';
-  ctx.fillRect(18, 40, 48, 28);
-  ctx.fillStyle = '#E5E4DE';
-  ctx.fillRect(76, 40, w - 94, 28);
+  ctx.fillRect(18, 40, kpiW, 24);
   ctx.fillStyle = '#555555';
-  ctx.fillRect(84, 48, w - 114, 5);
-  ctx.fillRect(84, 58, w - 128, 5);
+  ctx.fillRect(18 + kpiW + 6, 40, kpiW, 24);
+  ctx.fillRect(18 + (kpiW + 6) * 2, 40, kpiW, 24);
 
   if (cfg.pulseRange === 'year') {
     const bx = 20;
@@ -1124,7 +1126,7 @@ function drawReceiptSchematicThumb(canvas, styleKey, cfg) {
     });
   } else {
     const sx = 18;
-    const sy = 84;
+    const sy = 80;
     const cs = 7;
     const gap = 2.5;
     for (let col = 0; col < 16; col++) {
@@ -1136,12 +1138,35 @@ function drawReceiptSchematicThumb(canvas, styleKey, cfg) {
     }
   }
   ctx.fillStyle = '#D0CFC8';
-  ctx.fillRect(18, 168, w - 36, 1.5);
-  ctx.fillStyle = '#222222';
-  ctx.fillRect(18, 180, w - 58, 7);
-  ctx.fillStyle = '#6A6A6A';
-  ctx.fillRect(18, 194, w - 72, 6);
-  ctx.fillRect(18, 206, w - 88, 6);
+  ctx.fillRect(18, 162, w - 36, 1.5);
+  if (cfg.pulseShowCurrent && !cfg.pulseShowTop) {
+    ctx.fillStyle = '#DCDCD6';
+    ctx.fillRect(18, 170, 22, 30);
+    ctx.fillStyle = '#222222';
+    ctx.fillRect(46, 175, w - 68, 6);
+    ctx.fillStyle = '#7A7A7A';
+    ctx.fillRect(46, 186, w - 90, 4);
+    ctx.fillStyle = '#D0CFC8';
+    ctx.fillRect(18, 204, w - 36, 3);
+    ctx.fillStyle = '#222222';
+    ctx.fillRect(18, 204, Math.round((w - 36) * 0.64), 3);
+  } else if (cfg.pulseShowTop) {
+    ctx.fillStyle = '#222222';
+    ctx.fillRect(18, 172, w - 58, 6);
+    ctx.fillStyle = '#6A6A6A';
+    ctx.fillRect(18, 184, w - 72, 5);
+    ctx.fillRect(18, 195, w - 88, 5);
+  }
+  if (cfg.pulseShowTodayWeek !== false) {
+    const mid = Math.round(w / 2);
+    ctx.fillStyle = '#D0CFC8';
+    ctx.fillRect(18, 214, w - 36, 1.5);
+    ctx.fillStyle = '#1E1E1E';
+    ctx.fillRect(18, 222, mid - 26, 10);
+    ctx.fillRect(mid + 8, 222, w - 18 - (mid + 8), 10);
+    ctx.fillStyle = '#CFCFC8';
+    ctx.fillRect(mid, 220, 1.5, 14);
+  }
 }
 
 function makeReceiptSwitchRow(title, checked, field) {
@@ -1183,7 +1208,10 @@ function renderReceiptDock(visible) {
       cfg.showNote ? 1 : 0,
       cfg.billLimit, cfg.billShowProgress ? 1 : 0, cfg.billShowExcerpt ? 1 : 0,
       cfg.calWeekStart, cfg.calMaxBars,
-      cfg.pulseRange
+      cfg.pulseRange,
+      cfg.pulseShowTodayWeek ? 1 : 0,
+      cfg.pulseShowCurrent ? 1 : 0,
+      cfg.pulseShowTop ? 1 : 0
     ].join(':');
     if (strip.dataset.thumbSig !== thumbSig) {
       strip.dataset.thumbSig = thumbSig;
@@ -1234,9 +1262,10 @@ function renderReceiptDock(visible) {
     } else {
       listEl.innerHTML = [
         makeReceiptPillRow('节奏图表', [{ val: '16w', label: '近 16 周热力' }, { val: 'year', label: '全年 12 月柱图' }], cfg.pulseRange, 'pulseRange'),
+        makeReceiptPillRow('统计口径', [{ val: 'year', label: '年度统计' }, { val: 'total', label: '累计统计' }], cfg.pulseTopMode, 'pulseTopMode'),
+        makeReceiptSwitchRow('今日与本周', cfg.pulseShowTodayWeek, 'pulseShowTodayWeek'),
         makeReceiptSwitchRow('当前在读进度', cfg.pulseShowCurrent, 'pulseShowCurrent'),
-        makeReceiptSwitchRow('书目排行', cfg.pulseShowTop, 'pulseShowTop'),
-        makeReceiptPillRow('排行口径', [{ val: 'year', label: '年度排行' }, { val: 'total', label: '累计排行' }], cfg.pulseTopMode, 'pulseTopMode')
+        makeReceiptSwitchRow('书目排行', cfg.pulseShowTop, 'pulseShowTop')
       ].join('');
     }
   } else {
@@ -1250,8 +1279,6 @@ function renderReceiptDock(visible) {
       btn.classList.toggle('active', on);
     });
   }
-  const topModeRow = listEl.querySelector('[data-rs-pill="pulseTopMode"]')?.closest('.wp-rs-row');
-  if (topModeRow) topModeRow.style.display = cfg.pulseShowTop ? '' : 'none';
 }
 
 function applyReceiptOptionPatch(patch, opts = {}) {
