@@ -462,12 +462,23 @@
     }
     .nav-bar {
       background: #ffffffef; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
-      box-shadow: 0 8px 22px #192e461a, 0 2px 5px #142c4610; max-width: none; border-radius: 999px; padding: 4px 10px;
+      box-shadow: 0 8px 22px #192e461a, 0 2px 5px #142c4610; max-width: none; border-radius: 999px; padding: 3px 10px;
     }
     html[data-theme="dark"] .nav-bar { background: #161b24f2; box-shadow: 0 6px 22px #0007; }
-    .nav-btn { flex-direction: column; height: 55px; gap: 3px; font-size: 11px; line-height: 14px; padding: 0; border-radius: 999px; }
-    .nav-icon { width: 25px; height: 25px; }
-    .nav-dot { top: 5px; right: calc(50% - 17px); }
+    @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+      .nav-bar {
+        background: rgba(255, 255, 255, 0.72); border-color: rgba(255, 255, 255, 0.72);
+        backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+      }
+      html[data-theme="dark"] .nav-bar {
+        background: rgba(22, 27, 36, 0.68); border-color: rgba(255, 255, 255, 0.14);
+        box-shadow: 0 8px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+      }
+    }
+    .nav-btn { flex-direction: column; height: 46px; gap: 2px; font-size: 10.5px; line-height: 13px; padding: 0; border-radius: 999px; }
+    .nav-icon { width: 22px; height: 22px; }
+    .nav-dot { top: 4px; right: calc(50% - 15px); }
   }
   @media (max-width: 390px) {
     .brand-logo { width: 30px; height: 30px; border-radius: 9px; }
@@ -2710,14 +2721,30 @@
   }
   .shell > .shelf-batch-actions {
     z-index: 40; width: 100%; max-width: 420px; align-self: center; border: 1px solid var(--border);
-    box-shadow: 0 5px 22px #142c4614; margin-bottom: max(12px,calc(var(--safe-bottom) + 4px)); border-radius: 999px; padding: 4px 10px;
+    background: #ffffffef;
+    box-shadow: 0 8px 22px #192e461a, 0 2px 5px #142c4610; margin-bottom: max(12px,calc(var(--safe-bottom) + 4px)); border-radius: 999px; padding: 3px 10px;
   }
-  .shell > .shelf-batch-actions button { border-radius: 999px; }
+  html[data-theme="dark"] .shell > .shelf-batch-actions { background: #161b24f2; box-shadow: 0 6px 22px #0007; }
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .shell > .shelf-batch-actions {
+      background: rgba(255, 255, 255, 0.72); border-color: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(22px) saturate(180%); -webkit-backdrop-filter: blur(22px) saturate(180%);
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    }
+    html[data-theme="dark"] .shell > .shelf-batch-actions {
+      background: rgba(22, 27, 36, 0.68); border-color: rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.10);
+    }
+  }
   .shelf-batch-actions button {
     display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 4px;
     min-height: 54px; font-size: 12px; border-radius: 16px; transition: background-color .15s, color .15s;
   }
   .shelf-batch-actions svg { width: 21px; height: 21px; }
+  .shell > .shelf-batch-actions button {
+    min-height: 46px; gap: 2px; font-size: 10.5px; line-height: 13px; border-radius: 999px;
+  }
+  .shell > .shelf-batch-actions svg { width: 19px; height: 19px; }
   #batchMoreBtn svg { stroke-width: 3.5; }
   .shelf-batch-actions button:disabled, #shelfBatchMoreMenu button:disabled { opacity: .36; cursor: default; }
   #shelfFolderModal .shelf-batch-bar { margin: 0; padding: 14px 16px; border-radius: 22px 22px 0 0; }
@@ -2732,7 +2759,7 @@
   }
   @media(max-height:480px) {
     #shelfFolderModal .shelf-batch-bar { padding-block: 6px; }
-    .shelf-batch-actions button { min-height: 38px; flex-direction: row; }
+    .shelf-batch-actions button, .shell > .shelf-batch-actions button { min-height: 38px; flex-direction: row; }
   }
   @media(prefers-reduced-motion:no-preference) {
     .shelf-batch-actions { animation: shelfDockIn .22s var(--ease); }
