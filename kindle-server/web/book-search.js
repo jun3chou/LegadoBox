@@ -73,8 +73,12 @@ function initDiscoverLayout() {
     #unifiedSearchBar { gap:8px; margin-bottom:0 }
     #view2 .bs-controls-row { gap:7px }
     #discoverQueryInputWrap .input, #view2 .bs-controls-row .csel-btn {
-      height:38px; border:0; border-radius:999px; background:var(--surface);
-      font-size:13px; box-shadow:none;
+      height:38px; border:0; border-radius:999px; background:var(--card);
+      font-size:13px; box-shadow:0 1px 3px rgba(15,23,42,0.04);
+    }
+    html[data-theme="dark"] #discoverQueryInputWrap .input,
+    html[data-theme="dark"] #view2 .bs-controls-row .csel-btn {
+      background:var(--surface); box-shadow:none;
     }
     #discoverQueryInputWrap .input:focus { box-shadow:inset 0 0 0 1px var(--info) }
     #view2 .bs-controls-row .csel-btn { font-size:12px; padding:0 10px 0 12px }
@@ -119,17 +123,21 @@ function initDiscoverLayout() {
     }
     #bsDiagnostics::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--warn) }
     #bsDiagnostics[aria-expanded=true] svg { transform:rotate(90deg) }
-    #bookSearchDiagChips { background:var(--surface); padding:10px; border-radius:10px; font-size:12px; color:var(--muted) }
+    #bookSearchDiagChips { background:var(--card); padding:10px; border-radius:10px; font-size:12px; color:var(--muted); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #bookSearchDiagChips { background:var(--surface); box-shadow:none }
     #view2 .zlib-home-head { color:var(--ink); font-size:13px; padding:0 }
     #view2 .zlib-home-head span { display:flex; align-items:center; gap:6px }
-    #view2 .zlib-hist-chip { border:0; border-radius:999px; padding:7px 12px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+    #view2 .zlib-hist-chip { border:0; border-radius:999px; padding:7px 12px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:var(--card); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #view2 .zlib-hist-chip { background:var(--surface); box-shadow:none }
     #view2 .zlib-hist-chips { gap:8px }
     #view2 .zlib-empty-home { padding:8px 0 3px }
     #view2 .zlib-empty-box { padding:18px 4px 11px; gap:12px }
     #view2 .zlib-empty-box button { background:var(--info-soft); color:var(--info); border:0; box-shadow:none; border-radius:999px; min-height:34px; padding:0 14px }
-    #view2 .zlib-empty-icon { background:var(--surface); border:0; width:48px; height:48px; border-radius:16px }
+    #view2 .zlib-empty-icon { background:var(--card); border:0; width:48px; height:48px; border-radius:16px; box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #view2 .zlib-empty-icon { background:var(--surface); box-shadow:none }
     #view2 .zlib-empty-icon svg { width:24px; height:24px }
-    #view2 .zlib-quota-pill { border:0 }
+    #view2 .zlib-quota-pill { border:0; background:var(--card); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #view2 .zlib-quota-pill { background:var(--surface); box-shadow:none }
     #view2 .zlib-empty-box .zlib-quota-dot { display:none }
     #view2 .wd-dir-icon { background:var(--info-soft); color:var(--info) }
     #view2 .wd-dir-row { border-radius:0; padding-inline:0 }

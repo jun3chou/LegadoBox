@@ -538,25 +538,45 @@ test('顶栏随常驻和倒计时显示电量，窄屏无遮挡，离线或未�
   assert.ok(!state.calls.includes('/api/battery/history'));
 });
 
-test('顶栏单色按钮保留主题循环、截图和快捷控制', async t => {
+test('顶栏合胶囊保留截图与快捷控制，主题切换移入服务菜单', async t => {
   const { page } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 740 });
-  const buttons = page.locator('.top-actions > .icon-btn');
-  assert.equal(await buttons.count(), 3);
-  const modes = new Set();
-  for (let i = 0; i < 3; i++) {
-    await page.locator('#themeBtn').tap();
-    modes.add(await page.locator('#themeBtn').getAttribute('title'));
-    assert.ok(await buttons.evaluateAll(nodes => nodes.every(btn => {
-      const icon = btn.querySelector('svg');
-      return getComputedStyle(icon).stroke === getComputedStyle(btn).color &&
-        btn.offsetWidth === btn.offsetHeight && btn.offsetWidth >= 32;
-    })));
+  assert.equal(await page.locator('#themeBtn').count(), 0);
+  const buttons = page.locator('.top-pill-group > .icon-btn');
+  assert.equal(await buttons.count(), 2);
+  assert.ok(await buttons.evaluateAll(nodes => nodes.every(btn => {
+    const icon = btn.querySelector('svg');
+    return getComputedStyle(icon).stroke === getComputedStyle(btn).color &&
+      btn.offsetWidth === btn.offsetHeight && btn.offsetWidth >= 32;
+  })));
+
+  // Open service menu and test theme segmented control.
+  await page.locator('#connBtn').tap();
+  assert.ok(await page.locator('#serviceMenu').evaluate(el => el.classList.contains('is-open')));
+  const themeSeg = page.locator('#menuThemeSeg button[data-theme-pref]');
+  assert.equal(await themeSeg.count(), 3);
+  for (const pref of ['light', 'dark', 'auto']) {
+    await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).tap();
+    assert.equal(await page.evaluate(() => localStorage.getItem('kd_theme')), pref);
+    assert.equal(await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).getAttribute('aria-pressed'), 'true');
+    if (pref === 'light' || pref === 'dark') {
+      assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), pref);
+    }
   }
-  assert.equal(modes.size, 3);
+  await page.locator('#menuThemeSeg button[data-theme-pref="light"]').tap();
+  await page.locator('#connBtn').tap();
+  assert.equal(await page.locator('#serviceMenu').evaluate(el => el.classList.contains('is-open')), false);
+  // Regression: touch tap must not leave #connBtn stuck with gray hover surface.
+  await page.waitForTimeout(260);
+  assert.equal(await page.locator('#connBtn').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+
   await page.locator('#topDeviceCtrlBtn').tap();
-  assert.ok(await page.locator('#deviceCtrlMenu').isVisible());
+  assert.ok(await page.locator('#deviceCtrlMenu').evaluate(el => el.classList.contains('is-open')));
   await page.locator('#topDeviceCtrlBtn').tap();
+  assert.equal(await page.locator('#deviceCtrlMenu').evaluate(el => el.classList.contains('is-open')), false);
+  await page.waitForTimeout(260);
+  assert.equal(await page.locator('#topDeviceCtrlBtn').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+
   await page.route('**/api/screenshot?*', route => route.fulfill({
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="120"/>',
   }));

@@ -117,20 +117,20 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     </div>
 
     <div class="top-actions">
-      <button type="button" class="icon-btn" id="themeBtn" title="切换主题" onclick="cycleTheme()">
-        <svg class="ic" id="themeIcon" viewBox="0 0 24 24" aria-hidden="true"></svg>
-      </button>
-      <button type="button" class="icon-btn" id="topScreenshotBtn" title="截取 Kindle 屏幕" onclick="captureKindleScreenshot()">
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>
-          <circle cx="12" cy="12" r="4"/>
-        </svg>
-      </button>
-      <button type="button" class="icon-btn" id="topDeviceCtrlBtn" title="Kindle 快捷控制" onclick="toggleDeviceCtrlMenu(event)">
-        <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
-        </svg>
-      </button>
+      <div class="top-pill-group" role="group" aria-label="快捷工具">
+        <button type="button" class="icon-btn" id="topScreenshotBtn" title="截取 Kindle 屏幕" onclick="captureKindleScreenshot()">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/>
+            <circle cx="12" cy="12" r="4"/>
+          </svg>
+        </button>
+        <span class="top-pill-sep" aria-hidden="true"></span>
+        <button type="button" class="icon-btn" id="topDeviceCtrlBtn" title="Kindle 快捷控制" onclick="toggleDeviceCtrlMenu(event)">
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
+          </svg>
+        </button>
+      </div>
       <button class="status-pill-btn" id="connBtn" title="服务状态与控制" onclick="toggleMenu(event)">
         <i class="dot" id="connDot"></i>
         <span id="connText">连接中</span>
@@ -174,6 +174,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
       <div class="popover" id="serviceMenu">
         <div class="menu-switch-sec" id="menuSwitchSec"></div>
+        <div class="popover-sep"></div>
+        <div class="menu-theme-row" id="menuThemeRow">
+          <span class="menu-theme-label">外观</span>
+          <div class="menu-theme-seg" id="menuThemeSeg" role="group" aria-label="外观主题">
+            <button type="button" data-theme-pref="light" onclick="setThemePref('light', event)">浅色</button>
+            <button type="button" data-theme-pref="dark" onclick="setThemePref('dark', event)">深色</button>
+            <button type="button" data-theme-pref="auto" onclick="setThemePref('auto', event)">自动</button>
+          </div>
+        </div>
         <div class="popover-sep"></div>
         <button class="popover-item" onclick="openQrModal()">
           <span class="popover-item-l">

@@ -466,19 +466,31 @@ function applyTheme() {
   document.getElementById('metaColorScheme').setAttribute('content', resolved === 'dark' ? 'dark' : 'only light');
   document.getElementById('metaStatusBar').setAttribute('content', resolved === 'dark' ? 'black-translucent' : 'default');
   const icon = S.themePref === 'auto' ? ICON_AUTO : (S.themePref === 'dark' ? ICON_MOON : ICON_SUN);
-  document.getElementById('themeIcon').innerHTML = icon;
-  document.getElementById('themeBtn').title = S.themePref === 'auto' ? '主题：自动' : (S.themePref === 'dark' ? '主题：深色模式' : '主题：浅色模式');
+  const themeIcon = document.getElementById('themeIcon');
+  if (themeIcon) themeIcon.innerHTML = icon;
+  const themeBtn = document.getElementById('themeBtn');
+  if (themeBtn) themeBtn.title = S.themePref === 'auto' ? '主题：自动' : (S.themePref === 'dark' ? '主题：深色模式' : '主题：浅色模式');
+  document.querySelectorAll('#menuThemeSeg button[data-theme-pref]').forEach((btn) => {
+    const active = btn.dataset.themePref === S.themePref;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   const cb = getCompanionBridge();
   if (cb && typeof cb.syncTheme === 'function') {
     try { cb.syncTheme(resolved); } catch {}
   }
 }
-function cycleTheme() {
-  const order = ['auto', 'light', 'dark'];
-  S.themePref = order[(order.indexOf(S.themePref) + 1) % 3];
+function setThemePref(pref, e) {
+  if (e) e.stopPropagation();
+  if (pref !== 'auto' && pref !== 'light' && pref !== 'dark') return;
+  S.themePref = pref;
   localStorage.setItem('kd_theme', S.themePref);
   applyTheme();
   toast(S.themePref === 'auto' ? '已切换：自动' : (S.themePref === 'dark' ? '已切换：深色模式' : '已切换：浅色模式'));
+}
+function cycleTheme() {
+  const order = ['auto', 'light', 'dark'];
+  setThemePref(order[(order.indexOf(S.themePref) + 1) % 3]);
 }
 if (window.matchMedia) {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {

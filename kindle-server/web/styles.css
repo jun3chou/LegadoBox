@@ -181,14 +181,25 @@
   .brand-title { font-size: 17px; font-weight: 650; letter-spacing: -0.02em; white-space: nowrap; }
 
   .top-actions { display: flex; align-items: center; gap: 8px; position: relative; flex-shrink: 0; }
+  .top-pill-group {
+    display: inline-flex; align-items: center; height: 38px; padding: 0 2px;
+    border-radius: 999px; background: var(--card); border: 1px solid transparent;
+    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06); flex-shrink: 0;
+  }
+  .top-pill-sep {
+    width: 1px; height: 15px; background: rgba(15, 23, 42, 0.12); flex-shrink: 0;
+  }
   .icon-btn {
     width: 38px; height: 38px; border-radius: 999px;
     border: 1px solid transparent; background: var(--card); color: var(--ink);
     display: inline-grid; place-items: center; cursor: pointer; flex-shrink: 0;
     box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+    -webkit-tap-highlight-color: transparent;
     transition: transform 0.18s var(--ease), background-color 0.22s var(--ease), border-color 0.22s var(--ease);
   }
-  .icon-btn:hover { border-color: var(--border-strong); background: var(--surface); }
+  .top-pill-group .icon-btn {
+    width: 34px; height: 34px; background: transparent; border-color: transparent; box-shadow: none;
+  }
   .icon-btn:active { transform: scale(0.94); }
 
   .status-pill-btn {
@@ -197,14 +208,26 @@
     display: inline-flex; align-items: center; gap: 7px; cursor: pointer;
     font-size: 13px; font-weight: 550; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
     white-space: nowrap; flex-shrink: 0; max-width: 170px; min-width: 78px;
+    -webkit-tap-highlight-color: transparent;
     transition: transform 0.18s var(--ease), background-color 0.22s var(--ease), border-color 0.22s var(--ease);
   }
+  html[data-theme="dark"] .top-pill-group,
   html[data-theme="dark"] .icon-btn,
   html[data-theme="dark"] .status-pill-btn { border-color: var(--border); box-shadow: var(--shadow-sm); }
+  html[data-theme="dark"] .top-pill-group .icon-btn { border-color: transparent; box-shadow: none; }
+  html[data-theme="dark"] .top-pill-sep { background: rgba(255, 255, 255, 0.14); }
   #connText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   #topBattery { padding-left: 7px; border-left: 1px solid var(--border-strong); font-variant-numeric: tabular-nums; }
   #topBattery:empty, html.is-offline #topBattery { display: none; }
-  .status-pill-btn:hover { border-color: var(--border-strong); background: var(--surface); }
+  @media (hover: hover) and (pointer: fine) {
+    .icon-btn:hover { border-color: var(--border-strong); background: var(--surface); }
+    .top-pill-group .icon-btn:hover { border-color: transparent; background: rgba(15, 23, 42, 0.06); }
+    html[data-theme="dark"] .top-pill-group .icon-btn:hover { background: rgba(255, 255, 255, 0.08); }
+    .status-pill-btn:hover { border-color: var(--border-strong); background: var(--surface); }
+  }
+  .top-actions:has(#deviceCtrlMenu.is-open) #topDeviceCtrlBtn { background: rgba(15, 23, 42, 0.07); }
+  html[data-theme="dark"] .top-actions:has(#deviceCtrlMenu.is-open) #topDeviceCtrlBtn { background: rgba(255, 255, 255, 0.10); }
+  .top-actions:has(#serviceMenu.is-open) #connBtn { border-color: var(--border-strong); background: var(--surface); }
   .status-pill-btn:active { transform: scale(0.96); }
   .dot {
     width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
@@ -237,6 +260,24 @@
     display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .menu-switch-sec { padding: 2px 2px 4px; }
+  .menu-theme-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 8px 5px;
+  }
+  .menu-theme-label { font-size: 12.5px; font-weight: 550; color: var(--muted); white-space: nowrap; }
+  .menu-theme-seg {
+    display: inline-flex; align-items: center; padding: 2px; gap: 2px;
+    border-radius: 999px; background: var(--surface);
+  }
+  .menu-theme-seg button {
+    border: 0; background: transparent; color: var(--muted); font: inherit;
+    font-size: 12px; font-weight: 550; padding: 4px 10px; border-radius: 999px;
+    cursor: pointer; -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.18s var(--ease), color 0.18s var(--ease);
+  }
+  .menu-theme-seg button.is-active {
+    background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
   .menu-switch-head {
     display: flex; align-items: center; justify-content: space-between;
     padding: 4px 8px 4px; font-size: 11px; font-weight: 600; color: var(--muted);
@@ -448,6 +489,9 @@
     .brand-logo { width: 32px; height: 32px; border-radius: 10px; }
     .brand-title { font-size: 15.5px; }
     .top-actions { gap: 5px; }
+    .top-pill-group { height: 34px; padding: 0 1px; }
+    .top-pill-group .icon-btn { width: 32px; height: 32px; }
+    .top-pill-sep { height: 13px; }
     .icon-btn { width: 34px; height: 34px; }
     .status-pill-btn { height: 34px; padding: 0 9px; font-size: 12px; gap: 5px; max-width: 136px; min-width: 68px; }
     .popover { top: 40px; }
@@ -1040,7 +1084,7 @@
                 linear-gradient(112deg, var(--medal-a), var(--medal-b));
   }
   #medalBanner {
-    position: relative; isolation: isolate; overflow: hidden; border-radius: 14px;
+    position: relative; isolation: isolate; overflow: hidden; border-radius: 18px;
     background: #152235;
   }
   .mb-scenes, .mb-scenes span {
@@ -3173,6 +3217,22 @@
   }
 
   /* Unified Discover Search & Sources Modal */
+  #view2 > .stack > .card:first-child {
+    background: transparent; box-shadow: none; border: 0; border-radius: 0;
+    padding: 10px 0 16px;
+  }
+  @media (min-width: 361px) and (max-width: 640px) {
+    #view2 > .stack > .card:first-child { padding-inline: 6px; }
+  }
+  #view2 .bs-status-box:not(.is-err),
+  #view2 .zlib-task-bar {
+    background: var(--card); border-color: transparent;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  }
+  html[data-theme="dark"] #view2 .bs-status-box:not(.is-err),
+  html[data-theme="dark"] #view2 .zlib-task-bar {
+    background: var(--surface); border-color: var(--border); box-shadow: none;
+  }
   #view2 .shelf-card-head { flex-wrap: nowrap; }
   #view2 .shelf-head-actions { min-width: 0; flex-shrink: 1; }
   #bookSearchActions { gap: 6px; align-items: center; }
@@ -6963,6 +7023,11 @@ html body .modal-backdrop.settings-sheet.is-visible {
   .csel-opt:hover,
   .csel-opt.is-active {
     background: rgba(15, 23, 42, 0.055);
+  }
+  .menu-theme-seg { background: rgba(15, 23, 42, 0.06); }
+  html[data-theme="dark"] .menu-theme-seg { background: rgba(255, 255, 255, 0.08); }
+  html[data-theme="dark"] .menu-theme-seg button.is-active {
+    background: rgba(255, 255, 255, 0.16); color: var(--ink); box-shadow: none;
   }
   html[data-theme="dark"] .popover-addr,
   html[data-theme="dark"] .popover-item:hover,
