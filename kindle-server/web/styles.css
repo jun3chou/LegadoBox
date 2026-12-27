@@ -499,7 +499,7 @@
     .nav-wrap {
       position: fixed; left: 0; right: 0; margin: 0 auto;
       width: clamp(264px, 76vw, 316px); max-width: calc(100% - 28px);
-      bottom: max(12px, calc(var(--safe-bottom) + 4px)); z-index: 40;
+      bottom: max(24px, calc(var(--safe-bottom) + 16px)); z-index: 40;
     }
     .shell.is-pulling .nav-wrap,
     .shell.is-ptr-refreshing .nav-wrap,
@@ -595,7 +595,7 @@
     html.is-booting[data-init-tab="0"] #view0,
     html.is-booting[data-init-tab="1"] #view1,
     html.is-booting[data-init-tab="2"] #view2 {
-      padding-bottom: calc(96px + var(--safe-bottom));
+      padding-bottom: calc(108px + var(--safe-bottom));
     }
   }
 
@@ -2795,7 +2795,7 @@
   .shell > .shelf-batch-actions {
     z-index: 40; width: 100%; max-width: 420px; align-self: center; border: 1px solid var(--border);
     background: #ffffffef;
-    box-shadow: 0 8px 22px #192e461a, 0 2px 5px #142c4610; margin-bottom: max(12px,calc(var(--safe-bottom) + 4px)); border-radius: 999px; padding: 3px 10px;
+    box-shadow: 0 8px 22px #192e461a, 0 2px 5px #142c4610; margin-bottom: max(24px, calc(var(--safe-bottom) + 16px)); border-radius: 999px; padding: 3px 10px;
   }
   html[data-theme="dark"] .shell > .shelf-batch-actions { background: #161b24f2; box-shadow: 0 6px 22px #0007; }
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -2964,7 +2964,7 @@
     #mgmtPane_settings.is-active,
     html.is-booting[data-init-mgmt="wallpaper"] #mgmtPane_wallpaper,
     html.is-booting[data-init-mgmt="settings"] #mgmtPane_settings {
-      padding-bottom: calc(96px + var(--safe-bottom));
+      padding-bottom: calc(108px + var(--safe-bottom));
     }
   }
 
@@ -6861,6 +6861,47 @@ html body .modal-backdrop.settings-sheet.is-visible {
   border: 0; border-radius: 26px 26px 0 0; padding-top: 10px;
   padding-bottom: calc(16px + var(--safe-bottom));
   overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y;
+}
+.modal-backdrop.settings-sheet.is-fixed-sheet.is-visible > .modal-card {
+  height: min(82%, calc(100% - var(--safe-top)), 680px);
+}
+.modal-backdrop.settings-sheet.is-fixed-sheet.short-sheet.is-visible > .modal-card {
+  height: min(92%, calc(100% - var(--safe-top)));
+}
+.settings-sheet.is-fixed-sheet .modal-card .settings-modal-body,
+.settings-sheet.is-fixed-sheet .modal-card .ri-view,
+.settings-sheet.is-fixed-sheet .modal-card .bu-scroll-body,
+.settings-sheet.is-fixed-sheet .modal-card .release-pane,
+.settings-sheet.is-fixed-sheet .modal-card #releaseBody,
+.settings-sheet.is-fixed-sheet .modal-card #dictVocabList,
+.settings-sheet.is-fixed-sheet .modal-card #cloudList {
+  flex: 1 1 auto; min-height: 0;
+}
+
+/* Confirmation dialogs: centered floating card on desktop, bottom floating island on mobile. */
+.modal-backdrop.confirm-island > .modal-card {
+  display: flex; flex-direction: column;
+  max-height: min(86%, calc(100% - var(--safe-top) - 24px));
+  overflow: hidden; border-radius: 24px;
+}
+.modal-backdrop.confirm-island #confirmDesc,
+.modal-backdrop.confirm-island .cloud-confirm-body {
+  flex: 0 1 auto; min-height: 0;
+  overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; overflow-wrap: anywhere;
+}
+.modal-backdrop.confirm-island .cloud-confirm-body { display: flex; flex-direction: column; }
+.modal-backdrop.confirm-island .cloud-confirm-body > * { flex: none; }
+.modal-backdrop.confirm-island #cloudFiles { flex: 0 1 auto; min-height: 64px; max-height: none; }
+.modal-backdrop.confirm-island .modal-actions { flex: none; }
+@media (max-width: 640px) {
+  .modal-backdrop.confirm-island {
+    align-items: flex-end; justify-content: center;
+    padding: 0 12px max(16px, calc(var(--safe-bottom) + 12px));
+    --dialog-offset: 28px;
+  }
+  .modal-backdrop.confirm-island > .modal-card {
+    width: 100%; max-width: 430px; border-radius: 26px; padding: 18px 18px 16px;
+  }
 }
 .settings-sheet > .modal-card::before {
   content: ""; width: 34px; height: 4px; flex: none; align-self: center;

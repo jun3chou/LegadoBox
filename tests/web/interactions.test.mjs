@@ -123,7 +123,7 @@ test('设置弹窗统一贴底，短内容紧凑，长内容独立滚动，二�
       const frame = () => new Promise(requestAnimationFrame);
       const dialogs = ['fontsModal','dictModal','phoneCacheModal','legadoStorageModal','webdavModal',
         'exchangeModal','androidBooksModal','readingImportModal','pairPinModal','batchUpdateModal',
-        'releaseModal','cloudLibrary','cloudConfirm','confirmModal','qrModal'];
+        'releaseModal','cloudLibrary','qrModal'];
       const failures = [];
       for (const id of dialogs) {
         openModal(id);
@@ -145,18 +145,22 @@ test('设置弹窗统一贴底，短内容紧凑，长内容独立滚动，二�
     openConfirm('删除字体', '确定删除？', '删除', true);
   });
   const confirm = page.locator('#confirmModal .modal-card');
+  assert.equal(await page.locator('#confirmModal.settings-sheet').count(), 0);
   const short = await confirm.boundingBox();
   assert.ok(short.height < 250);
+  assert.ok(short.y + short.height < 800 - 10 && short.x >= 11 && short.width <= 368);
+  assert.equal(await confirm.evaluate(el => getComputedStyle(el).borderBottomLeftRadius), '26px');
   await page.evaluate(() => document.getElementById('confirmDesc').textContent = '长说明'.repeat(400));
   const full = await confirm.boundingBox();
-  assert.ok(Math.abs(full.height - 736) < 1 && Math.abs(full.y + full.height - 800) < 1);
+  assert.ok(full.height <= 800 * .86 + 1 && full.y + full.height < 800 - 10);
   const ok = page.locator('#confirmOkBtn'), before = await ok.boundingBox();
   assert.ok(await page.locator('#confirmDesc').evaluate(el => { el.scrollTop = 80; return el.scrollTop > 0; }));
   assert.deepEqual(await ok.boundingBox(), before);
+  await page.setViewportSize({ width: 1024, height: 800 });
   await page.evaluate(() => { closeModal('confirmModal'); closeModal('fontsModal'); switchTab(1); openConfirm('书架','确认','确定',false); });
   assert.equal(await page.locator('#confirmModal.settings-sheet').count(), 0);
   const standard = await confirm.boundingBox();
-  assert.ok(Math.abs(standard.y + standard.height / 2 - 400) < 1);
+  assert.ok(Math.abs(standard.y + standard.height / 2 - 400) < 2);
 });
 
 test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情独立滚动', async t => {
@@ -169,7 +173,7 @@ test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情�
       const bad = [];
       for (const id of ['reportModal', 'bookLinkModal', 'sourcesManageModal', 'srcTextModal', 'bookSearchDetailModal',
         'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal', 'kmoeModal', 'kmoeComicModal',
-        'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal', 'confirmModal']) {
+        'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal']) {
         openModal(id);
         await new Promise(requestAnimationFrame);
         const card = document.querySelector('#' + id + ' .modal-card');
@@ -240,16 +244,20 @@ test('设置底板适配软键盘可视区域，收起后恢复；内容变化�
     visualViewport.dispatchEvent(new Event('resize'));
   });
   assert.ok((await card.boundingBox()).height > small.height);
-  await page.evaluate(() => { closeModal('webdavModal'); openConfirm('操作', '短说明', '确认', false); });
-  const panel = page.locator('#confirmModal .modal-card');
-  await page.waitForFunction(() => document.querySelector('#confirmModal.is-open .modal-card')?.getAnimations().length === 0);
-  await page.evaluate(() => document.getElementById('confirmDesc').textContent = '说明'.repeat(200));
-  await page.waitForFunction(() => document.querySelector('#confirmModal .modal-card').getAnimations().some(a =>
+  await page.evaluate(() => { closeModal('webdavModal'); openModal('pairPinModal'); });
+  const panel = page.locator('#pairPinModal .modal-card');
+  await page.waitForFunction(() => document.querySelector('#pairPinModal.is-open .modal-card')?.getAnimations().length === 0);
+  const shortH = (await panel.boundingBox()).height;
+  assert.ok(shortH < 320);
+  await page.evaluate(() => {
+    const p = document.createElement('div');
+    p.id = 'testGrowProbe';
+    p.style.height = '180px';
+    document.querySelector('#pairPinModal .modal-card').appendChild(p);
+  });
+  await page.waitForFunction(() => document.querySelector('#pairPinModal .modal-card').getAnimations().some(a =>
     a.effect.getKeyframes().some(k => k.height)));
-  await page.evaluate(() => { closeModal('confirmModal'); openConfirm('再次打开', '短说明', '确认', false); });
-  await page.waitForFunction(() => document.querySelector('#confirmModal.is-open .modal-card')?.getAnimations().length === 0);
-  assert.ok((await panel.boundingBox()).height < 250);
-  await page.evaluate(() => closeModal('confirmModal'));
+  await page.evaluate(() => { document.getElementById('testGrowProbe')?.remove(); closeModal('pairPinModal'); });
   await panel.waitFor({state:'hidden'});
   assert.equal(await page.locator('.settings-sheet').count(), 0);
 });
@@ -2442,7 +2450,7 @@ test('词典与生词本切换不因加载收缩，保留筛选和滚动位置�
   await list.locator('.vocab-term').waitFor();
   await settled();
   assert.equal(reads, 3);
-  assert.ok(await card.evaluate(el => el.offsetHeight) < height);
+  assert.equal(await card.evaluate(el => el.offsetHeight), height);
   const motions = await card.evaluate(el => {
     const count = () => el.getAnimations().filter(a => a.effect.getKeyframes().some(k => k.height)).length;
     setDictTab('packs');
@@ -2450,8 +2458,8 @@ test('词典与生词本切换不因加载收缩，保留筛选和滚动位置�
     setDictTab('vocab');
     return [first, count()];
   });
-  assert.equal(motions[0], 1);
-  assert.ok(motions[1] <= 1);
+  assert.equal(motions[0], 0);
+  assert.equal(motions[1], 0);
 });
 
 test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async t => {
@@ -3499,7 +3507,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   assert.match(await selector.innerText(), /r151/);
   assert.ok((await body.innerText()).includes(version));
   const compact = await geometry();
-  assert.ok(compact[2][3] < 250);
+  assert.ok(compact[2][3] >= 480);
   const verifySheet = async () => {
     const rect = await modal.locator('.release-sheet').boundingBox();
     assert.ok(Math.abs(rect.y + rect.height - 780) < 1 && rect.height <= 780 * .92 + 1);
@@ -3508,7 +3516,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   for (const [index, long] of [[1, true], [2, false]]) {
     await selector.tap();
     await settle();
-    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 500));
+    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 480));
     assert.match(await options.first().innerText(), /r151/);
     await options.nth(index).tap();
     assert.ok(await body.evaluate(el => el.getAnimations().some(a =>
@@ -3516,7 +3524,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
     await settle();
     await verifySheet();
     const current = await geometry();
-    assert.ok(long ? current[2][3] > 500 : current[2][3] < 250);
+    assert.ok(Math.abs(current[2][3] - compact[2][3]) < 2);
     assert.equal(current[0][0], compact[0][0]);
     assert.equal(await body.evaluate(el => el.scrollHeight > el.clientHeight), long);
   }

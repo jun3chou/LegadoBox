@@ -82,7 +82,7 @@ function initDiscoverLayout() {
     }
     #discoverQueryInputWrap .input:focus { box-shadow:inset 0 0 0 1px var(--info) }
     #view2 .bs-controls-row .csel-btn { font-size:12px; padding:0 10px 0 12px }
-    #discoverSearchGoBtn:not(.is-stop) { background:var(--info); color:var(--bg) }
+    #discoverSearchGoBtn:not(.is-stop) { background:var(--accent); color:var(--accent-fg) }
     #discoverSearchGoBtn { width:38px; height:38px; border:0; border-radius:999px; box-shadow:none }
     #discoverSearchGoBtn svg { width:17px; height:17px }
     #view2 .zlib-switch-pane { padding-top:10px }
@@ -94,8 +94,11 @@ function initDiscoverLayout() {
     }
     #view2 .bs-res-meta { margin-top:4px }
     #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
-      color:var(--info); background:var(--info-soft); border:0; box-shadow:none;
+      color:var(--ink); background:var(--card); border:0; box-shadow:0 1px 3px rgba(15,23,42,0.06);
       min-width:64px; height:32px; padding:0 11px; border-radius:999px;
+    }
+    html[data-theme="dark"] #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
+      background:var(--surface); box-shadow:none;
     }
     #view2 .bs-res-actions .btn.bs-on-shelf {
       background:none; color:var(--ok); padding:0 4px; gap:2px;
@@ -132,7 +135,7 @@ function initDiscoverLayout() {
     #view2 .zlib-hist-chips { gap:8px }
     #view2 .zlib-empty-home { padding:8px 0 3px }
     #view2 .zlib-empty-box { padding:18px 4px 11px; gap:12px }
-    #view2 .zlib-empty-box button { background:var(--info-soft); color:var(--info); border:0; box-shadow:none; border-radius:999px; min-height:34px; padding:0 14px }
+    #view2 .zlib-empty-box button { background:var(--accent); color:var(--accent-fg); border:0; box-shadow:none; border-radius:999px; min-height:34px; padding:0 16px }
     #view2 .zlib-empty-icon { background:var(--card); border:0; width:48px; height:48px; border-radius:16px; box-shadow:0 1px 3px rgba(15,23,42,0.04) }
     html[data-theme="dark"] #view2 .zlib-empty-icon { background:var(--surface); box-shadow:none }
     #view2 .zlib-empty-icon svg { width:24px; height:24px }
@@ -145,7 +148,7 @@ function initDiscoverLayout() {
     :is(#bookSearchDetailModal,#zlibDetailModal,#kmoeComicModal) .modal-title {
       font-size:16px; font-weight:650; line-height:1.4; min-width:0;
     }
-    #bsDetailAddBtn, #zlibDetailDlBtn, #kmoeBatchDlBtn { background:var(--info); color:var(--bg); border:0 }
+    #bsDetailAddBtn, #zlibDetailDlBtn, #kmoeBatchDlBtn { background:var(--accent); color:var(--accent-fg); border:0 }
     .bs-detail-card .bs-detail-scroll { min-height:0; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y }
     #bsDetailBadges .chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; display:block }
     #bsDetailAuthor, #kmoeComicMeta { overflow-wrap:anywhere }

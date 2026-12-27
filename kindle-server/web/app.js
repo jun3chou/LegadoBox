@@ -1019,14 +1019,19 @@ function syncModalScrollLock() {
 const settingsDialogs = new Set([
   'fontsModal', 'dictModal', 'phoneCacheModal', 'btMapperModal', 'legadoStorageModal',
   'webdavModal', 'exchangeModal', 'androidBooksModal', 'readingImportModal',
-  'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'cloudConfirm',
-  'confirmModal', 'qrModal'
+  'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'qrModal'
 ]);
 const findDialogs = new Set([
   'sourcesManageModal', 'srcTextModal', 'bookLinkModal', 'bookSearchDetailModal',
   'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal',
-  'kmoeModal', 'kmoeComicModal', 'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal',
-  'confirmModal'
+  'kmoeModal', 'kmoeComicModal', 'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal'
+]);
+// Complex multi-tab, expandable, or async-list sheets use a stable fixed height so switching never jumps.
+const fixedSettingsDialogs = new Set([
+  'dictModal', 'readingImportModal', 'releaseModal', 'legadoStorageModal',
+  'btMapperModal', 'webdavModal', 'fontsModal', 'cloudLibrary',
+  'batchUpdateModal', 'exchangeModal', 'androidBooksModal',
+  'sourcesManageModal', 'zlibModal', 'kmoeModal', 'webdavBooksModal'
 ]);
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
@@ -1035,6 +1040,8 @@ function prepareSettingsSheet(el) {
     (S.tab === 2 && findDialogs.has(el.id)) ||
     (S.tab === 3 && S.mgmtTab === 'settings' && settingsDialogs.has(el.id));
   el.classList.toggle('settings-sheet', enabled);
+  const fixedHeight = enabled && fixedSettingsDialogs.has(el.id);
+  el.classList.toggle('is-fixed-sheet', fixedHeight);
   if (!enabled) return;
   const card = el.querySelector('.modal-card');
   const viewport = window.visualViewport;
@@ -1062,7 +1069,7 @@ function prepareSettingsSheet(el) {
   // Keep height intrinsic. Animate only between two measured sizes, never
   // pin a height after the transition or measure our own intermediate frames.
   function resize() {
-    if (motion || !el.classList.contains('is-open')) return;
+    if (fixedHeight || motion || !el.classList.contains('is-open')) return;
     const next = card.offsetHeight, from = previous;
     previous = next;
     if (!from || Math.abs(next - from) < 2 || navReducedMotion.matches || !card.animate) return;

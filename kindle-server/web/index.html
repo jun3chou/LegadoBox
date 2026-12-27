@@ -184,12 +184,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </div>
         </div>
         <div class="popover-sep"></div>
-        <button class="popover-item" onclick="openQrModal()">
-          <span class="popover-item-l">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM17 17h4v4h-4zM14 21h1M21 14v1"/></svg>
-            <span>扫码与地址</span>
-          </span>
-        </button>
         <button class="popover-item" id="modeMenuItem" onclick="toggleRunMode()">
           <span class="popover-item-l">
             <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
@@ -1768,7 +1762,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
-<div class="modal-backdrop" id="bcExitPrompt" role="dialog" aria-modal="true" aria-labelledby="bcExitHint">
+<div class="modal-backdrop confirm-island" id="bcExitPrompt" role="dialog" aria-modal="true" aria-labelledby="bcExitHint">
   <div class="modal-card">
     <h3 class="modal-title">退出书柜</h3>
     <p class="modal-desc" id="bcExitHint"></p>
@@ -1781,7 +1775,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 </div>
 
 <!-- Confirm Modal -->
-<div class="modal-backdrop" id="confirmModal" onclick="if(event.target===this)closeModal('confirmModal')">
+<div class="modal-backdrop confirm-island" id="confirmModal" onclick="if(event.target===this)closeModal('confirmModal')">
   <div class="modal-card">
     <h3 class="modal-title" id="confirmTitle">确认操作</h3>
     <p class="modal-desc" id="confirmDesc"></p>
@@ -2512,7 +2506,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div id="cloudList"></div>
   </section>
 </div>
-<div class="modal-backdrop" id="cloudConfirm">
+<div class="modal-backdrop confirm-island" id="cloudConfirm">
   <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloudPrompt" aria-describedby="cloudImpact">
     <h3 class="modal-title" id="cloudPrompt"></h3>
     <div class="cloud-confirm-body">
