@@ -2632,14 +2632,14 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     return {
       transform: ind.style.transform,
       uploadHidden: upBtn.style.display === 'none',
-      chipHidden: chip.style.display === 'none',
+      chipRemoved: chip === null,
       overflow: card.scrollWidth > card.clientWidth + 2,
       withinViewport: card.getBoundingClientRect().height <= window.innerHeight,
     };
   });
   assert.equal(dictVocabMetrics.transform, 'translateX(100%)');
   assert.equal(dictVocabMetrics.uploadHidden, true);
-  assert.equal(dictVocabMetrics.chipHidden, true);
+  assert.equal(dictVocabMetrics.chipRemoved, true);
   assert.equal(dictVocabMetrics.overflow, false);
   assert.equal(dictVocabMetrics.withinViewport, true);
 

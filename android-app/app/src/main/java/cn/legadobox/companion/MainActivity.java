@@ -449,6 +449,7 @@ public class MainActivity extends Activity {
             portalTransition.cancel();
         }
         cleanupBatchTempZip();
+        applyModalBackdropBlur(false);
         applySpotlightBackdropBlur(0f);
         if (spotlightBlurBmp != null) {
             if (!spotlightBlurBmp.isRecycled()) spotlightBlurBmp.recycle();
@@ -614,9 +615,9 @@ public class MainActivity extends Activity {
                 == Configuration.UI_MODE_NIGHT_YES;
         if (isDarkTheme) {
             cBg = Color.parseColor("#0B0C0E");
-            cCard = Color.parseColor("#16181C");
-            cSurface = Color.parseColor("#1F2329");
-            cBorder = Color.parseColor("#2A2F38");
+            cCard = Color.parseColor("#121418");
+            cSurface = Color.parseColor("#1A1D24");
+            cBorder = 0x17FFFFFF;
             cInk = Color.parseColor("#F3F4F6");
             cMuted = Color.parseColor("#9CA3AF");
             cOk = Color.parseColor("#22C55E");
@@ -624,10 +625,10 @@ public class MainActivity extends Activity {
             cPrimary = Color.parseColor("#F3F4F6");
             cPrimaryText = Color.parseColor("#111827");
         } else {
-            cBg = Color.parseColor("#F7F8FA");
+            cBg = Color.parseColor("#F3F4F7");
             cCard = Color.parseColor("#FFFFFF");
-            cSurface = Color.parseColor("#F1F3F6");
-            cBorder = Color.parseColor("#E5E7EB");
+            cSurface = Color.parseColor("#F2F4F7");
+            cBorder = 0x100F172A;
             cInk = Color.parseColor("#111827");
             cMuted = Color.parseColor("#6B7280");
             cOk = Color.parseColor("#16A34A");
@@ -762,7 +763,7 @@ public class MainActivity extends Activity {
                     insetLeftPx,
                     dp(14) + insetTopPx,
                     insetRightPx,
-                    dp(84) + Math.max(insetBottomPx, imeBottomPx)
+                    dp(90) + Math.max(insetBottomPx, imeBottomPx)
             );
         }
         if (shelfHome != null) {
@@ -782,15 +783,15 @@ public class MainActivity extends Activity {
         }
         if (modalOverlay != null) {
             modalOverlay.setPadding(
-                    dp(24) + insetLeftPx,
+                    dp(12) + insetLeftPx,
                     dp(20) + insetTopPx,
-                    dp(24) + insetRightPx,
-                    dp(20) + Math.max(insetBottomPx, imeBottomPx)
+                    dp(12) + insetRightPx,
+                    Math.max(dp(16), Math.max(insetBottomPx, imeBottomPx) + dp(12))
             );
         }
         if (toastPill != null && toastPill.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams tpLp = (FrameLayout.LayoutParams) toastPill.getLayoutParams();
-            int nextBottom = dp(86) + Math.max(insetBottomPx, imeBottomPx);
+            int nextBottom = dp(92) + Math.max(insetBottomPx, imeBottomPx);
             if (tpLp.bottomMargin != nextBottom) {
                 tpLp.bottomMargin = nextBottom;
                 toastPill.setLayoutParams(tpLp);
@@ -912,30 +913,42 @@ public class MainActivity extends Activity {
         topBar.addView(hubTitleArea, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         int ripple = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
+        LinearLayout topPillGroup = new LinearLayout(this);
+        topPillGroup.setOrientation(LinearLayout.HORIZONTAL);
+        topPillGroup.setGravity(Gravity.CENTER_VERTICAL);
+        topPillGroup.setPadding(dp(1), 0, dp(1), 0);
+        topPillGroup.setBackground(makeRoundedBg(cCard, isDarkTheme ? cBorder : 0x0F0F172A, dp(99)));
+        topPillGroup.setElevation(isDarkTheme ? 0 : dp(1));
+
         FrameLayout remote = new FrameLayout(this);
-        remote.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, ripple, dp(24)));
+        remote.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, ripple, dp(99)));
         remote.setContentDescription("音量键翻页遥控");
         hubRemoteIcon = new RemoteIconView(this);
         hubRemoteIcon.setIconColor(cInk);
-        remote.addView(hubRemoteIcon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        remote.addView(hubRemoteIcon, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
         hubRemoteActiveDot = addHubDot(remote, 0xFF10B981);
         remote.setOnClickListener(v -> {
             userInteractedHub = true;
             openRemoteTurnPage();
         });
-        topBar.addView(remote, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        topPillGroup.addView(remote, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        View topPillSep = new View(this);
+        topPillSep.setBackgroundColor(isDarkTheme ? 0x22FFFFFF : 0x140F172A);
+        topPillGroup.addView(topPillSep, new LinearLayout.LayoutParams(dp(1), dp(14)));
 
         hubOptions = new FrameLayout(this);
-        hubOptions.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, ripple, dp(22)));
+        hubOptions.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, Color.TRANSPARENT, ripple, dp(99)));
         MenuIconView sliders = new MenuIconView(this);
         sliders.configure(MenuIconView.Kind.SLIDERS, cInk);
-        hubOptions.addView(sliders, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        hubOptions.addView(sliders, new FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER));
         hubOptions.setOnClickListener(v -> {
             userInteractedHub = true;
             showHubMenu(v);
         });
         hubUpdateDot = addHubDot(hubOptions, 0xFFEF4444);
-        topBar.addView(hubOptions, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        topPillGroup.addView(hubOptions, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        topBar.addView(topPillGroup, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)));
         hubView.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -973,7 +986,7 @@ public class MainActivity extends Activity {
         qrCta.setGravity(Gravity.CENTER);
         qrCta.setElevation(dp(3));
         qrCta.setBackground(makeRippleRoundedBg(
-                cPrimary, cPrimary, isDarkTheme ? 0x26111827 : 0x33FFFFFF, dp(16)));
+                cPrimary, cPrimary, isDarkTheme ? 0x26111827 : 0x33FFFFFF, dp(99)));
         qrCta.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1052,9 +1065,9 @@ public class MainActivity extends Activity {
         badge.setStroke(Math.max(1, dp(1)), cBg);
         dot.setBackground(badge);
         dot.setVisibility(View.GONE);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP | Gravity.END);
-        lp.topMargin = dp(8);
-        lp.setMarginEnd(dp(7));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(8), dp(8), Gravity.TOP | Gravity.END);
+        lp.topMargin = dp(5);
+        lp.setMarginEnd(dp(4));
         parent.addView(dot, lp);
         return dot;
     }
@@ -1805,8 +1818,8 @@ public class MainActivity extends Activity {
         LinearLayout gridCard = new LinearLayout(this);
         gridCard.setOrientation(LinearLayout.VERTICAL);
         gridCard.setPadding(dp(14), dp(18), dp(14), dp(16));
-        gridCard.setElevation(dp(1));
-        gridCard.setBackground(makeRoundedBg(cCard, cBorder, dp(22)));
+        gridCard.setElevation(isDarkTheme ? dp(1) : dp(2));
+        gridCard.setBackground(makeRoundedBg(cCard, isDarkTheme ? cBorder : Color.TRANSPARENT, dp(20)));
         LinearLayout.LayoutParams gcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         gcLp.bottomMargin = dp(12);
@@ -2123,6 +2136,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void applyModalBackdropBlur(boolean active) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        RenderEffect fx = active
+                ? RenderEffect.createBlurEffect(dp(12), dp(12), Shader.TileMode.CLAMP)
+                : null;
+        if (homeHost != null) homeHost.setRenderEffect(fx);
+        if (webContainer != null) webContainer.setRenderEffect(fx);
+        if (!active && !spotlightOpen && hubView != null) {
+            hubView.setRenderEffect(null);
+        }
+    }
+
     private void applySpotlightBackdropBlur(float progress) {
         float p = Math.max(0f, Math.min(1f, progress));
         // The floating dock is drawn by the sibling shelf WebView.
@@ -2330,7 +2355,7 @@ public class MainActivity extends Activity {
         status.setIncludeFontPadding(false);
         final int rippleColor = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
 
-        slot.setElevation(dp(1));
+        slot.setElevation(isDarkTheme ? dp(1) : dp(2));
         LinearLayout.LayoutParams lp = slot.getLayoutParams() instanceof LinearLayout.LayoutParams
                 ? (LinearLayout.LayoutParams) slot.getLayoutParams()
                 : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -2338,7 +2363,7 @@ public class MainActivity extends Activity {
         slot.setLayoutParams(lp);
         slot.removeAllViews();
 
-        slot.setBackground(makeRippleRoundedBg(cCard, cBorder, rippleColor, dp(expanded ? 22 : 18)));
+        slot.setBackground(makeRippleRoundedBg(cCard, isDarkTheme ? cBorder : Color.TRANSPARENT, rippleColor, dp(expanded ? 20 : 18)));
         slot.setOnClickListener(v -> {
             userInteractedHub = true;
             enterHubDevice(dev, bound, status);
@@ -4111,9 +4136,9 @@ public class MainActivity extends Activity {
         final boolean dark = activeBarDark;
         final int inkColor = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
         final int mutedColor = dark ? Color.parseColor("#9CA3AF") : Color.parseColor("#6B7280");
-        final int cardBg = dark ? Color.parseColor("#1F232B") : Color.parseColor("#F6F7F9");
-        final int rowBg = dark ? Color.parseColor("#161920") : Color.parseColor("#FFFFFF");
-        final int borderCol = dark ? 0x1EFFFFFF : 0x120F172A;
+        final int cardBg = dark ? 0x17FFFFFF : 0x0A0F172A;
+        final int rowBg = dark ? Color.parseColor("#1A1E27") : Color.parseColor("#FFFFFF");
+        final int borderCol = dark ? 0x1AFFFFFF : 0x0E0F172A;
         final int okColor = dark ? Color.parseColor("#22C55E") : Color.parseColor("#16A34A");
         final int okSoft = dark ? 0x2622C55E : 0x1C16A34A;
         final int warnColor = dark ? Color.parseColor("#F59E0B") : Color.parseColor("#D97706");
@@ -4173,14 +4198,16 @@ public class MainActivity extends Activity {
         TextView globalCheckBtn = makeSheetChipButton("检查更新", softBg, 0, inkColor, rippleCol, dp(99));
         globalCheckBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         topHeader.addView(globalCheckBtn);
-        TextView close = updateText("×", 23, mutedColor, false);
+        TextView close = updateText("×", 20, inkColor, false);
         close.setContentDescription("关闭更新中心");
         close.setGravity(Gravity.CENTER);
-        close.setBackground(makeRippleRoundedBg(Color.TRANSPARENT, 0, rippleCol, dp(20)));
+        close.setBackground(makeRippleRoundedBg(softBg, Color.TRANSPARENT, rippleCol, dp(99)));
         close.setOnClickListener(v -> {
             if (modalCancelable) dismissModernModalSheet(null);
         });
-        topHeader.addView(close, dp(38), dp(38));
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        closeLp.setMarginStart(dp(8));
+        topHeader.addView(close, closeLp);
 
         final int maxScrollH = Math.min(dp(560), Math.round(getResources().getDisplayMetrics().heightPixels * 0.72f));
         ScrollView bodyScroll = new ScrollView(this) {
@@ -4205,7 +4232,7 @@ public class MainActivity extends Activity {
         LinearLayout androidCard = new LinearLayout(this);
         androidCard.setOrientation(LinearLayout.VERTICAL);
         androidCard.setPadding(dp(14), dp(4), dp(14), dp(12));
-        androidCard.setBackground(makeRoundedBg(cardBg, borderCol, dp(14)));
+        androidCard.setBackground(makeRoundedBg(cardBg, Color.TRANSPARENT, dp(16)));
         LinearLayout.LayoutParams acLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         acLp.bottomMargin = dp(10);
@@ -4451,7 +4478,7 @@ public class MainActivity extends Activity {
         LinearLayout kindlePanel = new LinearLayout(this);
         kindlePanel.setOrientation(LinearLayout.VERTICAL);
         kindlePanel.setPadding(dp(12), dp(12), dp(12), dp(8));
-        kindlePanel.setBackground(makeRoundedBg(cardBg, borderCol, dp(14)));
+        kindlePanel.setBackground(makeRoundedBg(cardBg, Color.TRANSPARENT, dp(16)));
         body.addView(kindlePanel);
         LinearLayout kindleHeader = new LinearLayout(this);
         kindleHeader.setGravity(Gravity.CENTER_VERTICAL);
@@ -4462,8 +4489,8 @@ public class MainActivity extends Activity {
         kindlePanel.addView(kindleHeader);
 
         LinearLayout tabBar = new LinearLayout(this);
-        tabBar.setPadding(dp(3), dp(3), dp(3), dp(3));
-        tabBar.setBackground(makeRoundedBg(softBg, 0, dp(12)));
+        tabBar.setPadding(dp(2), dp(2), dp(2), dp(2));
+        tabBar.setBackground(makeRoundedBg(softBg, Color.TRANSPARENT, dp(99)));
         kindlePanel.addView(tabBar);
 
         final TextView tabBoxBtn = new TextView(this);
@@ -4620,10 +4647,10 @@ public class MainActivity extends Activity {
                 boolean isBoxTab = activeTab[0] == 0;
                 tabBoxBtn.setText(updatableBoundCount > 0 ? ("LegadoBox · " + updatableBoundCount) : "LegadoBox");
                 tabBoxBtn.setTextColor(isBoxTab ? inkColor : mutedColor);
-                tabBoxBtn.setBackground(isBoxTab ? makeRoundedBg(rowBg, borderCol, dp(9)) : null);
+                tabBoxBtn.setBackground(isBoxTab ? makeRoundedBg(rowBg, dark ? borderCol : Color.TRANSPARENT, dp(99)) : null);
                 tabLegBtn.setText(legUpdatableBoundCount > 0 ? ("开源阅读 · " + legUpdatableBoundCount) : "开源阅读");
                 tabLegBtn.setTextColor(!isBoxTab ? inkColor : mutedColor);
-                tabLegBtn.setBackground(!isBoxTab ? makeRoundedBg(rowBg, borderCol, dp(9)) : null);
+                tabLegBtn.setBackground(!isBoxTab ? makeRoundedBg(rowBg, dark ? borderCol : Color.TRANSPARENT, dp(99)) : null);
 
                 SelfUpdateCheckResult activeChk = isBoxTab ? chk : legChk;
                 tabBoxBtn.setSelected(isBoxTab);
@@ -6440,12 +6467,12 @@ public class MainActivity extends Activity {
 
     private void beginPopover() {
         final boolean dark = isDarkTheme;
-        final int cardBg = dark ? Color.parseColor("#181B21") : Color.parseColor("#FFFFFF");
-        final int borderCol = dark ? 0x26FFFFFF : 0x160F172A;
+        final int cardBg = dark ? 0xE0181D26 : 0xEBFFFFFF;
+        final int borderCol = dark ? 0x29FFFFFF : 0xD9FFFFFF;
 
         popoverOverlay = new FrameLayout(this);
         View scrim = new View(this);
-        scrim.setBackgroundColor(dark ? 0x33000000 : 0x120F172A);
+        scrim.setBackgroundColor(dark ? 0x26000000 : 0x0A0F172A);
         scrim.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -6462,7 +6489,7 @@ public class MainActivity extends Activity {
         GradientDrawable cardBgDraw = new GradientDrawable();
         cardBgDraw.setColor(cardBg);
         cardBgDraw.setStroke(dp(1), borderCol);
-        cardBgDraw.setCornerRadius(dp(16));
+        cardBgDraw.setCornerRadius(dp(18));
         popoverCard.setBackground(cardBgDraw);
     }
 
@@ -7667,13 +7694,13 @@ public class MainActivity extends Activity {
         modalCancelable = cancelable;
 
         final boolean dark = activeBarDark;
-        final int scrimColor = dark ? 0x9E000000 : 0x5C0F172A;
-        final int sheetBgColor = dark ? Color.parseColor("#16181D") : Color.parseColor("#FFFFFF");
-        final int sheetStroke = dark ? 0x22FFFFFF : 0x120F172A;
+        final int scrimColor = dark ? 0x6B000000 : 0x2E0F172A;
+        final int sheetBgColor = dark ? 0xE0161A22 : 0xE6FFFFFF;
+        final int sheetStroke = dark ? 0x26FFFFFF : 0xDCFFFFFF;
         final int inkColor = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
         final int mutedColor = dark ? Color.parseColor("#9CA3AF") : Color.parseColor("#6B7280");
-        final int softBgColor = dark ? Color.parseColor("#22262E") : Color.parseColor("#F1F3F5");
-        final int softBorderColor = dark ? 0x1FFFFFFF : 0x140F172A;
+        final int softBgColor = dark ? 0x1CFFFFFF : 0x0E0F172A;
+        final int softBorderColor = 0;
         final int primaryBgColor = primaryDanger
                 ? Color.parseColor("#DC2626")
                 : (dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827"));
@@ -7684,10 +7711,10 @@ public class MainActivity extends Activity {
 
         modalOverlay = new FrameLayout(this);
         modalOverlay.setPadding(
-                dp(24) + insetLeftPx,
+                dp(12) + insetLeftPx,
                 dp(20) + insetTopPx,
-                dp(24) + insetRightPx,
-                dp(20) + Math.max(insetBottomPx, imeBottomPx)
+                dp(12) + insetRightPx,
+                Math.max(dp(16), Math.max(insetBottomPx, imeBottomPx) + dp(12))
         );
 
         modalScrim = new View(this);
@@ -7711,7 +7738,7 @@ public class MainActivity extends Activity {
         GradientDrawable sheetBg = new GradientDrawable();
         sheetBg.setColor(sheetBgColor);
         sheetBg.setStroke(dp(1), sheetStroke);
-        sheetBg.setCornerRadius(dp(20));
+        sheetBg.setCornerRadius(dp(26));
         modalSheet.setBackground(sheetBg);
         modalSheet.setPadding(dp(20), dp(20), dp(20), dp(18));
 
@@ -7749,7 +7776,7 @@ public class MainActivity extends Activity {
 
         boolean hasPrimary = primaryLabel != null && !primaryLabel.isEmpty();
         if (secondaryLabel != null && !secondaryLabel.isEmpty()) {
-            TextView secBtn = makeSheetChipButton(secondaryLabel, softBgColor, softBorderColor, inkColor, rippleColor, dp(13));
+            TextView secBtn = makeSheetChipButton(secondaryLabel, softBgColor, softBorderColor, inkColor, rippleColor, dp(14));
             secBtn.setGravity(Gravity.CENTER);
             secBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             secBtn.setOnClickListener(secondaryClick);
@@ -7761,7 +7788,7 @@ public class MainActivity extends Activity {
         TextView priBtn = null;
         if (hasPrimary) {
             priBtn = makeSheetChipButton(primaryLabel, primaryBgColor, 0, primaryTextColor,
-                    dark ? 0x26111827 : 0x33FFFFFF, dp(13));
+                    dark ? 0x26111827 : 0x33FFFFFF, dp(14));
             priBtn.setGravity(Gravity.CENTER);
             priBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             priBtn.setOnClickListener(primaryClick);
@@ -7771,9 +7798,9 @@ public class MainActivity extends Activity {
         if (btnRow.getChildCount() > 0) modalSheet.addView(btnRow);
         if (priBtn != null) modalSheet.setTag(priBtn);
 
-        int maxDialogW = Math.min(getResources().getDisplayMetrics().widthPixels - dp(48), dp(356));
+        int maxDialogW = Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(430));
         modalOverlay.addView(modalSheet, new FrameLayout.LayoutParams(
-                maxDialogW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                maxDialogW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         rootContainer.addView(modalOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (toastHost != null) {
@@ -7781,6 +7808,7 @@ public class MainActivity extends Activity {
         }
 
         modalOpen = true;
+        applyModalBackdropBlur(true);
         if (focusInput == null) {
             modalSheet.setFocusable(true);
             modalSheet.setFocusableInTouchMode(true);
@@ -7800,14 +7828,16 @@ public class MainActivity extends Activity {
             });
         }
         modalSheet.setAlpha(0f);
-        modalSheet.setScaleX(0.94f);
-        modalSheet.setScaleY(0.94f);
-        modalScrim.animate().alpha(1f).setDuration(170L).start();
+        modalSheet.setTranslationY(dp(26));
+        modalSheet.setScaleX(0.98f);
+        modalSheet.setScaleY(0.98f);
+        modalScrim.animate().alpha(1f).setDuration(190L).start();
         modalSheet.animate()
                 .alpha(1f)
+                .translationY(0f)
                 .scaleX(1f)
                 .scaleY(1f)
-                .setDuration(190L)
+                .setDuration(220L)
                 .setInterpolator(new DecelerateInterpolator(2.2f))
                 .withEndAction(new Runnable() {
                     @Override
@@ -7826,6 +7856,7 @@ public class MainActivity extends Activity {
             return;
         }
         modalOpen = false;
+        applyModalBackdropBlur(false);
         InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null && rootContainer != null) {
             imm.hideSoftInputFromWindow(rootContainer.getWindowToken(), 0);
@@ -7839,14 +7870,15 @@ public class MainActivity extends Activity {
 
         if (scrimRef != null) {
             scrimRef.animate().cancel();
-            scrimRef.animate().alpha(0f).setDuration(130L).start();
+            scrimRef.animate().alpha(0f).setDuration(140L).start();
         }
         sheetRef.animate().cancel();
         sheetRef.animate()
                 .alpha(0f)
-                .scaleX(0.95f)
-                .scaleY(0.95f)
-                .setDuration(135L)
+                .translationY(dp(22))
+                .scaleX(0.98f)
+                .scaleY(0.98f)
+                .setDuration(150L)
                 .setInterpolator(new AccelerateInterpolator(1.6f))
                 .withEndAction(new Runnable() {
                     @Override
@@ -8174,23 +8206,29 @@ public class MainActivity extends Activity {
                 boolean dark = activeBarDark;
                 int bgColor;
                 int fgColor;
+                int strokeColor;
                 if ("ok".equals(type)) {
-                    bgColor = Color.parseColor("#16A34A");
+                    bgColor = 0xDE16A34A;
                     fgColor = Color.WHITE;
+                    strokeColor = 0x38FFFFFF;
                 } else if ("warn".equals(type)) {
-                    bgColor = Color.parseColor("#D97706");
+                    bgColor = 0xDED97706;
                     fgColor = Color.WHITE;
+                    strokeColor = 0x38FFFFFF;
                 } else if ("err".equals(type)) {
-                    bgColor = dark ? Color.parseColor("#EF4444") : Color.parseColor("#DC2626");
+                    bgColor = dark ? 0xDEEF4444 : 0xDEDC2626;
                     fgColor = Color.WHITE;
+                    strokeColor = 0x38FFFFFF;
                 } else {
-                    bgColor = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
+                    bgColor = dark ? 0xDEF3F4F6 : 0xD4111827;
                     fgColor = dark ? Color.parseColor("#0B0C0E") : Color.WHITE;
+                    strokeColor = dark ? 0x8CFFFFFF : 0x29FFFFFF;
                 }
 
                 GradientDrawable gd = new GradientDrawable();
                 gd.setColor(bgColor);
-                gd.setCornerRadius(dp(14));
+                gd.setStroke(dp(1), strokeColor);
+                gd.setCornerRadius(dp(99));
                 toastPill.setBackground(gd);
                 toastPill.setTextColor(fgColor);
                 toastPill.setText(msg.trim());

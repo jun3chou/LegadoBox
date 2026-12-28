@@ -121,9 +121,12 @@ public final class ShelfHomeView extends WebView {
         if (!reading && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
             // Match the centered dock in home.css. Both sides belong to the native list.
             float dp = getResources().getDisplayMetrics().density;
-            float half = Math.max(80 * dp, Math.min(128 * dp, getWidth() * .26f));
+            float half = Math.max(76 * dp, Math.min(107 * dp, getWidth() * 0.22f)) + 4 * dp;
+            float dockBottom = Math.max(24 * dp, bottomInset + 16 * dp);
+            float dockTop = getHeight() - dockBottom - 58 * dp;
             if (Math.abs(ev.getX() - getWidth() / 2f) > half
-                    || ev.getY() < getHeight() - bottomInset - 77 * dp) return false;
+                    || ev.getY() < dockTop
+                    || ev.getY() > getHeight() - dockBottom + 6 * dp) return false;
         }
         if (reading && loaded && resumed && !disposed) shelfGestures.onTouchEvent(ev);
         return super.dispatchTouchEvent(ev);

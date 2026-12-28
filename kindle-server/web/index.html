@@ -2216,7 +2216,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="fm-preview-head" style="margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
         <h3 class="modal-title fm-preview-title">词典与生词本</h3>
-        <span class="chip sm" id="dictCountChip">-</span>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
         <details id="vocabExport" hidden>
@@ -2377,7 +2376,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="fm-preview-head" style="margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:8px;min-width:0">
         <h3 class="modal-title fm-preview-title">自定义字体</h3>
-        <span class="chip sm" id="fontCount">0 个</span>
       </div>
       <button type="button" class="mini-btn" title="关闭" onclick="closeModal('fontsModal')">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -2388,7 +2386,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <div class="prog-meta"><span id="fontProgName">上传中…</span><span id="fontProgPct">0%</span></div>
       <div class="bar" style="margin-top:0"><i id="fontProgBar"></i></div>
     </div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px">统一存放于 /mnt/us/fonts/，支持 TTF / OTF / TTC。</div>
     <div class="settings-modal-body">
       <div class="list" id="fontsList"></div>
     </div>
@@ -2529,14 +2526,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <div class="modal-backdrop" id="webdavModal" onclick="if(event.target===this)closeModal('webdavModal')">
   <div class="modal-card settings-modal-card">
     <div class="fm-preview-head" style="margin-bottom:10px">
-      <h3 class="modal-title fm-preview-title">云端同步</h3>
+      <h3 class="modal-title fm-preview-title">WebDAV 同步</h3>
       <button type="button" class="mini-btn" title="关闭" onclick="closeModal('webdavModal')">
         <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
     <div class="settings-modal-body stack" style="gap:10px">
       <div class="sync-box">
-        <div class="dav-sub-title">WebDAV</div>
         <div class="dav-field">
           <label for="davCfgUrl">服务器地址</label>
           <input class="sync-input" id="davCfgUrl" type="text" placeholder="请输入 WebDAV 服务器地址">

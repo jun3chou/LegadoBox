@@ -1177,7 +1177,7 @@ function dismissTopModalLayer() {
     return true;
   }
   if (topId === 'cloudLibrary') {
-    document.querySelector('#cloudLibrary [data-cloud="back"]')?.click();
+    document.querySelector('#cloudLibrary header [data-cloud="back"]')?.click();
     return true;
   }
   const closers = {

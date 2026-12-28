@@ -1490,6 +1490,44 @@
   .seg.seg-4 { grid-template-columns: repeat(4, 1fr); }
   .seg.seg-4 .seg-ind { width: calc(25% - 1.5px); }
   .seg.seg-4 button { padding: 6px 9px; }
+  /* Overview reading duration & rank segmented controls (Plan A: frameless soft pill) */
+  #statsChartSeg,
+  #statsRankSeg {
+    border: 0;
+    padding: 2px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.048);
+  }
+  html[data-theme="dark"] #statsChartSeg,
+  html[data-theme="dark"] #statsRankSeg {
+    background: rgba(255, 255, 255, 0.075);
+  }
+  #statsChartSeg .seg-ind,
+  #statsRankSeg .seg-ind {
+    top: 2px;
+    left: 2px;
+    height: calc(100% - 4px);
+    background: rgba(255, 255, 255, 0.94);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.04);
+  }
+  html[data-theme="dark"] #statsChartSeg .seg-ind,
+  html[data-theme="dark"] #statsRankSeg .seg-ind {
+    background: rgba(255, 255, 255, 0.16);
+    box-shadow: none;
+  }
+  #statsChartSeg .seg-ind { width: calc(25% - 1px); }
+  #statsRankSeg .seg-ind { width: calc(50% - 2px); }
+  #statsChartSeg button,
+  #statsRankSeg button {
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 550;
+    line-height: 1.35;
+  }
+  #statsChartSeg button.active,
+  #statsRankSeg button.active {
+    font-weight: 650;
+  }
   @media (max-width: 359px) {
     #statsChartSeg button { padding-inline: 7px; }
   }
@@ -4144,7 +4182,10 @@
   .release-row [hidden], #releaseModal [hidden], .release-row:not(.has-update) .update-menu button + button { display: none; }
   .update-actions {
     position: relative; gap: 0; max-width: none;
-    --action-bg: var(--info-soft); --action-fg: var(--info);
+    --action-bg: rgba(15, 23, 42, 0.06); --action-fg: var(--ink);
+  }
+  html[data-theme="dark"] .update-actions {
+    --action-bg: rgba(255, 255, 255, 0.09); --action-fg: var(--ink);
   }
   .has-update .update-actions { --action-bg: var(--accent); --action-fg: var(--accent-fg); }
   .update-actions > .btn {
@@ -4154,20 +4195,24 @@
   .update-actions > .btn::after { content: ""; position: absolute; inset: -4px 0; }
   .update-actions > .update-more { min-width: 33px; border-radius: 0 10px 10px 0; }
   .update-actions > .update-more::before {
-    content: ""; position: absolute; left: 0; height: 16px; width: 1px; background: currentColor; opacity: .28;
+    content: ""; position: absolute; left: 0; height: 16px; width: 1px; background: currentColor; opacity: .16;
   }
+  .has-update .update-actions > .update-more::before { opacity: .26; }
   .update-actions > .update-more::after { right: -10px; }
   .update-more svg { transition: transform 180ms var(--ease); }
   .update-more[aria-expanded="true"] svg { transform: rotate(180deg); }
   .update-menu {
-    top: calc(100% + 6px); width: 150px; padding: 4px; border-radius: 14px;
+    top: calc(100% + 5px); width: max-content; min-width: 108px; padding: 3px; border-radius: 12px;
     visibility: hidden;
   }
   .update-menu.is-open { visibility: visible; }
-  .update-menu.opens-up { top: auto; bottom: calc(100% + 6px); transform-origin: bottom right; }
-  .update-menu .popover-item { min-height: 44px; justify-content: flex-start; font-size: 13px; }
+  .update-menu.opens-up { top: auto; bottom: calc(100% + 5px); transform-origin: bottom right; }
+  .update-menu .popover-item {
+    min-height: 34px; padding: 6px 11px; border-radius: 9px; gap: 7px;
+    justify-content: flex-start; font-size: 12.5px; white-space: nowrap;
+  }
   .update-menu .popover-item + .popover-item { border-top: 1px solid var(--border); }
-  .update-menu .ic { color: var(--muted); width: 16px; height: 16px; }
+  .update-menu .ic { color: var(--muted); width: 14px; height: 14px; }
   @media (max-width: 429px) {
     .settings-row { padding-inline: 12px; }
     .settings-row-l { gap: 8px; }
@@ -6822,6 +6867,11 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 .cloud-book[aria-pressed="true"] .cloud-check, #cloudDetach[aria-checked="true"] .cloud-check { background:#08776d; border-color:#08776d; color:white; }
 .cloud-empty { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:12px; min-height:75%; color:var(--muted); line-height:1.5; padding:18px; font-size:14px; text-align:center; }
 .cloud-empty .ic { width:36px; height:36px; }
+.cloud-empty .btn {
+  min-height: 38px; padding: 0 20px; border-radius: 999px;
+  background: var(--accent); color: var(--accent-fg); border: 0;
+  font-size: 13.5px; font-weight: 600; width: auto;
+}
 #cloudConfirm { z-index:72; }
 #cloudConfirm .modal-card { text-align:left; }
 #cloudFiles { background:var(--surface); max-height:28vh; margin:4px 0 10px; padding:0 12px; border-radius:12px; }
@@ -6867,7 +6917,7 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 .modal-card #buCloseBtn,
 .modal-card .ri-back-btn,
 #shelfFolderBack,
-#cloudLibrary [data-cloud="back"] {
+#cloudLibrary header [data-cloud="back"] {
   width: 34px; height: 34px; padding: 0; border-radius: 50%;
   border: 0; background: var(--surface); color: var(--ink);
   box-shadow: none; display: inline-grid; place-items: center; flex-shrink: 0;
@@ -6883,7 +6933,7 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
 .modal-card #buCloseBtn:active,
 .modal-card .ri-back-btn:active,
 #shelfFolderBack:active,
-#cloudLibrary [data-cloud="back"]:active {
+#cloudLibrary header [data-cloud="back"]:active {
   transform: scale(0.92);
 }
 @media (hover: hover) and (pointer: fine) {
@@ -6896,7 +6946,7 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   .modal-card #buCloseBtn:hover,
   .modal-card .ri-back-btn:hover,
   #shelfFolderBack:hover,
-  #cloudLibrary [data-cloud="back"]:hover {
+  #cloudLibrary header [data-cloud="back"]:hover {
     background: rgba(15, 23, 42, 0.09); color: var(--ink);
   }
   html[data-theme="dark"] .modal-card .mini-btn[title="关闭"]:hover,
@@ -6908,7 +6958,7 @@ html[data-theme="dark"] :is(#cloudLibrary,#cloudConfirm) { --cloud-accent:#79dac
   html[data-theme="dark"] .modal-card #buCloseBtn:hover,
   html[data-theme="dark"] .modal-card .ri-back-btn:hover,
   html[data-theme="dark"] #shelfFolderBack:hover,
-  html[data-theme="dark"] #cloudLibrary [data-cloud="back"]:hover {
+  html[data-theme="dark"] #cloudLibrary header [data-cloud="back"]:hover {
     background: rgba(255, 255, 255, 0.13); color: var(--ink);
   }
 }
@@ -7003,6 +7053,18 @@ html body .modal-backdrop.settings-sheet.is-visible {
 .settings-sheet.short-sheet .cloud-confirm-body { display: block; }
 .settings-sheet.short-sheet #cloudFiles { max-height: none; overflow: visible; }
 .settings-sheet .cloud-empty { min-height: 0; }
+#cloudLibrary.settings-sheet.is-fixed-sheet.is-visible:has(.cloud-empty [data-cloud="back"]) > .modal-card {
+  height: auto;
+}
+#cloudLibrary.settings-sheet.is-fixed-sheet:has(.cloud-empty [data-cloud="back"]) #cloudList {
+  flex: 0 1 auto;
+}
+#cloudLibrary.settings-sheet.is-fixed-sheet:has(.cloud-empty [data-cloud="back"]) .cloud-empty {
+  min-height: 0; padding: 26px 18px 28px;
+}
+#cloudLibrary.settings-sheet.is-fixed-sheet:not(.short-sheet):not(:has(.cloud-empty [data-cloud="back"])) .cloud-empty {
+  min-height: 100%;
+}
 .settings-sheet.sorting #cloudList { min-height: 132px; }
 .settings-sheet .release-header { padding-top: 0; }
 .settings-sheet .release-header::before { display: none; }
@@ -7250,7 +7312,7 @@ html body .modal-backdrop.settings-sheet.is-visible {
   .modal-card #buCloseBtn,
   .modal-card .ri-back-btn,
   #shelfFolderBack,
-  #cloudLibrary [data-cloud="back"],
+  #cloudLibrary header [data-cloud="back"],
   #cloudLibrary .cloud-search,
   #cloudFeedback,
   .cloud-info em,
@@ -7269,7 +7331,7 @@ html body .modal-backdrop.settings-sheet.is-visible {
   html[data-theme="dark"] .modal-card #buCloseBtn,
   html[data-theme="dark"] .modal-card .ri-back-btn,
   html[data-theme="dark"] #shelfFolderBack,
-  html[data-theme="dark"] #cloudLibrary [data-cloud="back"],
+  html[data-theme="dark"] #cloudLibrary header [data-cloud="back"],
   html[data-theme="dark"] #cloudLibrary .cloud-search,
   html[data-theme="dark"] #cloudFeedback,
   html[data-theme="dark"] .cloud-info em,
