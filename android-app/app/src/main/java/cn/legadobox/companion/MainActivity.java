@@ -3795,7 +3795,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             if (isImage) {
-                                toastOk("已保存到相册：" + finalName);
+                                toastOk("保存成功");
                             } else {
                                 toastOk("已保存到下载：" + finalName);
                             }

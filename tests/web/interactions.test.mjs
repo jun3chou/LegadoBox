@@ -931,18 +931,23 @@ test('单条书摘制卡支持4套风格切换、开关与安卓桥接保存/分
   assert.equal(await page.locator('#qcNoteToggleWrap').isVisible(), true);
   assert.ok(await page.locator('#quoteCardModal .modal-card').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
   const snapshots = [];
+  const heights = [];
   for (const style of ['paper', 'receipt', 'ambient', 'dark']) {
     if (style !== 'paper') await page.locator(`#qcStyleBar button[data-style="${style}"]`).tap();
+    assert.equal(await page.locator('#qcCoverToggleWrap').isVisible(), style !== 'receipt');
     const info = await page.evaluate(() => {
       const c = document.getElementById('quoteCardCanvas');
-      return { w: c.width, h: c.height, urlLen: c.toDataURL('image/png').length };
+      const card = document.querySelector('#quoteCardModal .modal-card');
+      return { w: c.width, h: c.height, urlLen: c.toDataURL('image/png').length, modalH: Math.round(card.getBoundingClientRect().height) };
     });
     assert.equal(info.w, 1080);
     assert.ok(info.h >= 1440);
     assert.ok(info.urlLen > 5000);
     snapshots.push(info.urlLen);
+    heights.push(info.modalH);
   }
   assert.ok(new Set(snapshots).size >= 3);
+  assert.equal(new Set(heights).size, 1);
   await page.locator('#qcShowNote').evaluate(el => el.click());
   await page.locator('#qcShowCover').evaluate(el => el.click());
   await page.locator('#quoteCardShareBtn').tap();

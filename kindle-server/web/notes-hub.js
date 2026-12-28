@@ -673,7 +673,7 @@ function drawQuoteCardPaper(canvas, m) {
   ctx.fillStyle = '#6b7f7e';
   ctx.textAlign = 'right';
   ctx.font = `600 28px ${QC_SANS}`;
-  ctx.fillText(`EXCERPT · ${m.dateDot}`, W - 110, 152);
+  ctx.fillText(m.dateDot, W - 110, 152);
 
   let y = 326;
   ctx.fillStyle = '#132f36';
@@ -753,7 +753,7 @@ function drawQuoteCardReceipt(canvas, m) {
   }
   const noteH = m.note ? (noteLines.length * noteLH + 16) : 0;
   const contentH = 348 + bodyLines.length * bodyLH + (m.note ? 60 + noteH : 0) + 470;
-  const H = Math.max(1460, contentH);
+  const H = Math.max(1440, contentH);
   canvas.width = W;
   canvas.height = H;
 
@@ -836,10 +836,6 @@ function drawQuoteCardReceipt(canvas, m) {
     ctx.fillText(line, W - padX, my);
     my += 46;
   });
-
-  if (m.showCover && m.coverImg) {
-    drawQcMiniCover(ctx, m.coverImg, W - padX - 68, topY + 78, 68, 92, m.bookName, m.author);
-  }
 
   drawQcBarcode(ctx, W / 2, botY - 156, 560, 74, m.bookName + m.datePlain);
   ctx.textAlign = 'center';
@@ -1066,6 +1062,11 @@ function syncQuoteCardControls() {
   const hasSeparateNote = !!(_qcItem && String(_qcItem.quote || '').trim() && String(_qcItem.note || '').trim());
   const noteWrap = document.getElementById('qcNoteToggleWrap');
   if (noteWrap) noteWrap.hidden = !hasSeparateNote;
+  const hideCoverToggle = _qcStyle === 'receipt';
+  const coverWrap = document.getElementById('qcCoverToggleWrap');
+  if (coverWrap) coverWrap.hidden = hideCoverToggle;
+  const togglesRow = document.querySelector('#quoteCardModal .qc-toggles');
+  if (togglesRow) togglesRow.hidden = !hasSeparateNote && hideCoverToggle;
   const noteSw = document.getElementById('qcShowNote');
   if (noteSw) noteSw.checked = _qcShowNote;
   const covSw = document.getElementById('qcShowCover');
@@ -1140,7 +1141,7 @@ function saveQuoteCardPng() {
     }
     return;
   }
-  triggerCanvasDownload(canvas, fileName, '书摘卡片已保存');
+  triggerCanvasDownload(canvas, fileName, '保存成功');
 }
 
 async function shareQuoteCardPng() {

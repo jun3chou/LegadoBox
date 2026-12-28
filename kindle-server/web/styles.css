@@ -3068,20 +3068,26 @@
     padding: 14px 16px 16px; display: flex; flex-direction: column;
     gap: 12px; text-align: left; min-width: 0;
   }
+  #quoteCardModal.settings-sheet.is-visible > .modal-card {
+    height: min(82%, calc(100% - var(--safe-top)), 680px);
+  }
+  #quoteCardModal.settings-sheet.short-sheet.is-visible > .modal-card {
+    height: min(92%, calc(100% - var(--safe-top)));
+  }
   .qc-modal-head {
     display: flex; align-items: center; justify-content: space-between;
     gap: 10px; margin: 0;
   }
   .qc-modal-head .modal-title { margin: 0; }
   .qc-preview-wrap {
-    flex: 1 1 auto; min-height: 180px; overflow-y: auto; overscroll-behavior: contain;
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
     display: flex; align-items: flex-start; justify-content: center;
     padding: 14px; border-radius: 18px;
     background: rgba(15, 23, 42, 0.04); scrollbar-width: thin;
   }
   html[data-theme="dark"] .qc-preview-wrap { background: rgba(255, 255, 255, 0.045); }
   #quoteCardCanvas {
-    display: block; width: min(100%, 288px); height: auto;
+    display: block; margin: auto; width: min(100%, 288px); height: auto;
     border-radius: 14px;
     box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
   }
