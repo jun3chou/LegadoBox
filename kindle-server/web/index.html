@@ -226,13 +226,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </defs>
           <g class="nav-outline">
             <path d="M4 25a14 14 0 1 1 24 0Z"/>
-            <path d="M16 8v2M7 17h2m14 0h2M10 11l1.5 1.5M16 20l5-8"/>
+            <path d="M16 8v2M7 17h2m14 0h2M10 11l1.5 1.5"/>
+            <path class="nav-needle" d="M16 20l5-8"/>
             <circle cx="16" cy="20" r="1.5"/>
           </g>
           <g class="nav-color">
             <path d="M3.5 26a15 15 0 1 1 25 0Z" fill="url(#overviewDial)"/>
             <path d="M6 18a10 10 0 0 1 20 0" fill="none" stroke="#ccfff4" stroke-width="2.5" stroke-linecap="round"/>
-            <path class="nav-needle" d="M16 20l6-10" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
+            <path d="M16 20l6-10" stroke="#fff" stroke-width="2.8" stroke-linecap="round"/>
             <circle cx="16" cy="20" r="3" fill="#ffd587"/>
           </g>
         </svg>
@@ -247,19 +248,20 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </defs>
           <g class="nav-outline">
             <path d="M2 27h28"/>
-            <rect x="3" y="6" width="6" height="20" rx="1.6"/>
-            <rect x="11" y="4" width="6" height="22" rx="1.6"/>
-            <path d="m19 8 6-1 4 18-6 1zM22 20l5-1M4 11h4m4 10h4"/>
+            <rect class="nav-spine" x="3" y="6" width="6" height="20" rx="1.6"/>
+            <rect class="nav-spine" x="11" y="4" width="6" height="22" rx="1.6"/>
+            <path class="nav-lean" d="m19 8 6-1 4 18-6 1zM22 20l5-1"/>
+            <path d="M4 11h4m4 10h4"/>
           </g>
           <g class="nav-color">
             <rect x="1.2" y="26" width="29.6" height="3" rx="1.5" fill="#b95a2b"/>
-            <g class="nav-spine">
+            <g>
               <rect x="3" y="6" width="7" height="20" rx="1.9" fill="url(#navCoralGradient)"/><path d="M4.6 10h3.8M4.6 13h3.8" stroke="#fff0ca" stroke-width="1.45"/>
             </g>
-            <g class="nav-spine">
+            <g>
               <rect x="11" y="2.8" width="7.6" height="23.2" rx="2" fill="#ec7651"/><path d="M13 21h3.6M13 8h3.6" stroke="#ffe8ce" stroke-width="1.6"/>
             </g>
-            <g class="nav-lean">
+            <g>
               <g transform="rotate(-14 26 26)">
               <rect x="22.5" y="7" width="6.6" height="19" rx="1.7" fill="#eba126"/><path d="M24 11h3.6m-3.6 10h3.6" stroke-width="1.7" stroke="#fff3c9"/>
               </g>
@@ -277,7 +279,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </defs>
           <g class="nav-outline">
             <path d="M22.5 8V4H7a3 3 0 0 0-3 3v17a3 3 0 0 0 3 3h6M4 24c0-1.8 1.6-3.2 3.4-3.2H10M8.5 8h7"/>
-            <circle cx="20" cy="18" r="6.8"/><path d="m25 23 5 5" stroke-width="3"/>
+            <g class="nav-lens"><circle cx="20" cy="18" r="6.8"/><path d="m25 23 5 5" stroke-width="3"/></g>
           </g>
           <g class="nav-color">
             <rect x="2" y="3" width="21" height="26" rx="3.5" fill="#204ec4"/>
@@ -285,7 +287,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
             <path d="M5.5 24.2h15V27h-15a1.4 1.4 0 0 1 0-2.8" fill="#d7efff"/>
             <path d="M7 8h8m-8 4h4" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
             <path d="M17 3h4v7l-2-1.5-2 1.5Z" fill="#ffd06e"/>
-            <g class="nav-lens">
+            <g>
               <path d="m24 23 5 5" stroke="#173c93" stroke-width="4.6" stroke-linecap="round"/>
               <circle cx="20" cy="18.5" r="7.4" fill="#ecfaff" stroke="white" stroke-width="2.7"/>
               <circle cx="20" cy="18.5" r="7" fill="#a5e4ff" stroke="#174fbf" stroke-width="2.6"/>
@@ -304,14 +306,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           </defs>
           <g class="nav-outline">
             <path d="M26 15v11a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h9M15 25h2"/>
-            <path d="M11 11h6m-6 4h9m-9 4h6" stroke-width="1.9"/>
-            <path d="M25 2q.8 4.2 5 5-4.2.8-5 5-.8-4.2-5-5 4.2-.8 5-5Z" fill="currentColor" stroke-width="1.3"/>
+            <path class="nav-line" d="M11 11h6m-6 4h9m-9 4h6" stroke-width="1.9"/>
+            <path class="nav-shine" d="M25 2q.8 4.2 5 5-4.2.8-5 5-.8-4.2-5-5 4.2-.8 5-5Z" fill="currentColor" stroke-width="1.3"/>
           </g>
           <g class="nav-color">
             <rect x="4.4" y="2.2" width="22.4" height="27.6" rx="4" fill="url(#navReaderGradient)"/>
             <rect x="7.5" y="5.6" width="16.2" height="17.6" rx="1.6" fill="#f1ebff"/>
-            <path class="nav-line" d="M10.5 11h6.5m-6.5 4H20m-9.5 4h5" fill="none" stroke="#9774e7" stroke-linecap="round" stroke-width="1.8"/><path d="M14 26.4h3.2" stroke="white" stroke-width="1.6" stroke-linecap="round"/>
-            <path class="nav-shine" d="M25 1q1.1 5 6 6-4.9 1-6 6-1.1-5-6-6 4.9-1 6-6Z" stroke="white" stroke-width="1.1" fill="#ffd06f"/>
+            <path d="M10.5 11h6.5m-6.5 4H20m-9.5 4h5" fill="none" stroke="#9774e7" stroke-linecap="round" stroke-width="1.8"/><path d="M14 26.4h3.2" stroke="white" stroke-width="1.6" stroke-linecap="round"/>
+            <path d="M25 1q1.1 5 6 6-4.9 1-6 6-1.1-5-6-6 4.9-1 6-6Z" stroke="white" stroke-width="1.1" fill="#ffd06f"/>
           </g>
         </svg>
         <span>设备</span>
@@ -715,93 +717,35 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <section class="view" id="view2">
       <div class="stack">
         <div class="card">
-          <div class="card-head shelf-card-head">
-            <div id="discoverSearchHeadLeft">
-              <div class="csel discover-engine-sel align-left" id="searchEngineSel">
-                <button type="button" class="csel-btn" id="searchEngineSelBtn" title="切换搜书渠道" onclick="toggleCSelect('searchEngineSel', event)">
-                  <span class="csel-label" id="searchEngineSelLabel">我的书源</span>
-                  <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                </button>
-                <div class="csel-menu" id="searchEngineSelMenu"></div>
-              </div>
-            </div>
-            <div class="shelf-head-actions">
-              <div id="bookSearchActions" style="display:none">
-                <button type="button" class="btn btn-soft btn-xs" id="bsPreviewLinkBtn" title="粘贴书籍链接加入书架" onclick="openBookLinkModal()">链接加书</button>
-                <button type="button" class="btn btn-soft btn-xs" id="bsManageSourcesBtn" onclick="openSourcesManageModal()">管理书源</button>
-              </div>
-              <div id="zlibSearchActions" style="display:none;gap:8px;align-items:center">
-                <button type="button" class="zlib-quota-pill" id="zlibQuotaPill" title="点击配置 Z-Library" onclick="openZlibModal()">
-                  <span class="zlib-quota-dot"></span>
-                  <span class="quota-label" id="zlibQuotaPillText">未配置</span>
-                </button>
-              </div>
-              <div id="kmoeSearchActions" style="display:none;gap:8px;align-items:center">
-                <button type="button" class="zlib-quota-pill" id="kmoeQuotaPill" title="点击配置 Kmoe 漫画" onclick="openKmoeModal()">
-                  <span class="zlib-quota-dot"></span>
-                  <span class="quota-label" id="kmoeQuotaPillText">未配置</span>
-                </button>
-              </div>
-              <div id="webdavSearchActions" style="display:none;gap:8px;align-items:center">
-                <button type="button" class="zlib-quota-pill" id="webdavManagePill" title="管理 WebDAV 书库" onclick="openWebdavBooksModal()">
-                  <span class="zlib-quota-dot"></span>
-                  <span id="webdavManagePillText">未配置</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
           <div id="sourcesSearchPane">
-            <div class="bs-search-bar" id="unifiedSearchBar">
+            <div class="bs-search-bar discover-hero-bar" id="unifiedSearchBar">
+              <svg class="ic ic-sm discover-hero-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
               <div class="clearable-wrap bs-input-wrap" id="discoverQueryInputWrap">
-                <input class="input" id="discoverQueryInput" placeholder="书名、作者、ISBN" enterkeyhint="search" oninput="onDiscoverQueryInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();onDiscoverSearchGo();}">
+                <input class="input" id="discoverQueryInput" placeholder="搜索书名、作者或关键词" enterkeyhint="search" oninput="onDiscoverQueryInput()" onkeydown="if(event.key==='Enter'){event.preventDefault();onDiscoverSearchGo();}">
                 <button type="button" class="input-clear" id="discoverQueryClear" title="清空关键词" onclick="clearDiscoverQueryInput()">
                   <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
               </div>
-              <div class="bs-controls-row">
-                <div class="csel bs-scope-sel" id="bookSearchScope" style="display:none">
-                  <button type="button" class="csel-btn" id="bookSearchScopeBtn" title="选择搜索书源范围（可多选）" onclick="toggleCSelect('bookSearchScope', event)">
-                    <span class="csel-label" id="bookSearchScopeLabel">全部书源</span>
-                    <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="csel-menu" id="bookSearchScopeMenu" onclick="event.stopPropagation()"></div>
-                </div>
-                <div class="csel zlib-ext-sel" id="zlibExtSel" style="display:none">
-                  <button type="button" class="csel-btn" id="zlibExtSelBtn" title="筛选电子书格式" onclick="toggleCSelect('zlibExtSel', event)">
-                    <span class="csel-label" id="zlibExtSelLabel">EPUB</span>
-                    <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="csel-menu" id="zlibExtSelMenu"></div>
-                </div>
-                <div class="csel zlib-ext-sel" id="kmoeFormatSel" style="display:none">
-                  <button type="button" class="csel-btn" id="kmoeFormatSelBtn" title="默认漫画格式" onclick="toggleCSelect('kmoeFormatSel', event)">
-                    <span class="csel-label" id="kmoeFormatSelLabel">EPUB</span>
-                    <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="csel-menu" id="kmoeFormatSelMenu"></div>
-                </div>
-                <div class="csel zlib-ext-sel wd-source-sel" id="webdavSourceSel" style="display:none">
-                  <button type="button" class="csel-btn" id="webdavSourceSelBtn" title="切换 WebDAV 书库" onclick="toggleCSelect('webdavSourceSel', event)">
-                    <span class="csel-label" id="webdavSourceSelLabel">-</span>
-                    <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                  <div class="csel-menu" id="webdavSourceSelMenu"></div>
-                </div>
-                <button type="button" class="btn btn-sm bs-go-btn is-icon" id="discoverSearchGoBtn" title="搜索" aria-label="搜索" onclick="onDiscoverSearchGo()">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <button type="button" class="btn btn-sm bs-go-btn" id="discoverSearchGoBtn" title="搜索" aria-label="搜索" onclick="onDiscoverSearchGo()">搜索</button>
+            </div>
+
+            <div class="discover-chan-wrap" id="discoverChanWrap">
+              <div class="discover-chan-row" id="discoverChanRow" role="tablist" aria-label="搜书渠道">
+                <button type="button" class="discover-chan-pill is-active" data-engine="custom" role="tab" aria-selected="true" onclick="switchSearchEngine('custom')">我的书源</button>
+                <button type="button" class="discover-chan-pill" data-engine="zlib" role="tab" aria-selected="false" onclick="switchSearchEngine('zlib')">Z-Lib</button>
+                <button type="button" class="discover-chan-pill" data-engine="kmoe" role="tab" aria-selected="false" onclick="switchSearchEngine('kmoe')">Kmoe</button>
+                <button type="button" class="discover-chan-pill" data-engine="webdav" role="tab" aria-selected="false" onclick="switchSearchEngine('webdav')">WebDAV</button>
+              </div>
+              <div class="rel-wrap discover-tune-wrap" id="discoverTuneWrap">
+                <button type="button" class="discover-tune-btn" id="discoverTuneBtn" title="筛选与配置" aria-label="筛选与配置" aria-haspopup="true" aria-expanded="false" onclick="toggleDiscoverTuneMenu(event)">
+                  <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2" fill="currentColor" stroke="none"/><circle cx="16" cy="12" r="2" fill="currentColor" stroke="none"/><circle cx="11" cy="17" r="2" fill="currentColor" stroke="none"/></svg>
+                  <span class="discover-tune-dot" id="discoverTuneDot" hidden></span>
                 </button>
+                <div class="popover discover-tune-menu" id="discoverTuneMenu" role="menu" aria-label="渠道筛选与配置" onclick="event.stopPropagation()"></div>
               </div>
             </div>
 
             <div id="bsCustomPane" class="zlib-switch-pane is-active">
-            <div class="alert-strip" id="searchRunningAlert" style="display:none;margin-bottom:10px">
-              <div class="alert-strip-l">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                <span>开源阅读运行中，退出后即可搜书并加入书架</span>
-              </div>
-              <button type="button" class="btn btn-soft btn-xs" id="searchAlertStopBtn" onclick="stopLegadoApp()">退出</button>
-            </div>
 
             <div class="bs-status-box" id="bookSearchStatus" style="display:none">
               <div class="bs-status-top">
@@ -1641,52 +1585,34 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 <!-- Sources Manage Modal -->
 <div class="modal-backdrop" id="sourcesManageModal" onclick="if(event.target===this)closeSourcesManageModal()">
   <div class="modal-card settings-modal-card sources-modal-card">
-    <div class="fm-preview-head" style="margin-bottom:10px">
-      <div style="display:flex;align-items:center;gap:6px;min-width:0">
-        <h3 class="modal-title fm-preview-title">管理书源</h3>
-        <span class="discover-back-cnt" id="srcTabCount"></span>
-      </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0">
-        <div class="rel-wrap">
-          <button class="mini-btn primary" id="srcImportBtn" title="导入书源" onclick="toggleSrcImportMenu(event)">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    <div class="fm-preview-head src-modal-head">
+      <h3 class="modal-title fm-preview-title">管理书源</h3>
+      <div class="src-head-actions">
+        <div class="rel-wrap" id="srcMoreWrap">
+          <button type="button" class="mini-btn src-head-circle" id="srcMoreBtn" title="更多操作" aria-label="更多操作" aria-haspopup="true" aria-expanded="false" onclick="toggleSrcMoreMenu(event)">
+            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>
           </button>
-          <div class="popover menu-sm" id="srcImportMenu">
-            <button class="popover-item" onclick="pickSourceFile()">
-              <span>导入 JSON 文件（合并入库）</span>
+          <div class="popover menu-sm src-more-menu" id="srcMoreMenu" role="menu">
+            <button type="button" class="popover-item" id="srcRefreshBtn" onclick="document.getElementById('srcMoreMenu')?.classList.remove('is-open');loadSources(true)">
+              <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span>刷新书源</span>
             </button>
-            <button class="popover-item" onclick="openSrcTextModal()">
-              <span>粘贴文本 / 链接导入</span>
-            </button>
-            <div class="popover-sep"></div>
-            <button class="popover-item" onclick="syncSourcesToLegado()">
-              <span>同步暂存书源到开源阅读</span>
-            </button>
-          </div>
-        </div>
-        <div class="rel-wrap" id="srcBatchWrap" style="display:none">
-          <button class="mini-btn" id="srcBatchBtn" title="批量操作当前筛选" onclick="toggleSrcBatchMenu(event)">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
-          </button>
-          <div class="popover menu-sm" id="srcBatchMenu">
-            <button class="popover-item" id="srcBatchEnBtn" onclick="runSourceBatch('enable')">
+            <div class="popover-sep" id="srcBatchSep" style="display:none"></div>
+            <button type="button" class="popover-item" id="srcBatchEnBtn" style="display:none" onclick="runSourceBatch('enable')">
               <span id="srcBatchEnLbl">全部启用当前筛选</span>
             </button>
-            <button class="popover-item" id="srcBatchDisBtn" onclick="runSourceBatch('disable')">
+            <button type="button" class="popover-item" id="srcBatchDisBtn" style="display:none" onclick="runSourceBatch('disable')">
               <span id="srcBatchDisLbl">全部禁用当前筛选</span>
             </button>
-            <button class="popover-item danger" id="srcBatchDelBtn" style="display:none" onclick="runSourceBatch('delete')">
+            <button type="button" class="popover-item danger" id="srcBatchDelBtn" style="display:none" onclick="runSourceBatch('delete')">
               <span id="srcBatchDelLbl">删除当前筛选</span>
             </button>
             <div class="popover-sep" id="srcExportSep" style="display:none"></div>
-            <a class="popover-item" id="srcExportBtn" href="/api/sources?download=1" style="display:none" onclick="document.getElementById('srcBatchMenu')?.classList.remove('is-open')">
+            <a class="popover-item" id="srcExportBtn" href="/api/sources?download=1" style="display:none" onclick="document.getElementById('srcMoreMenu')?.classList.remove('is-open')">
               <span>导出暂存书源</span>
             </a>
           </div>
         </div>
-        <button type="button" class="mini-btn" id="srcRefreshBtn" title="刷新开源阅读书源列表" onclick="loadSources(true)">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-        </button>
         <button type="button" class="mini-btn" title="关闭" onclick="closeSourcesManageModal()">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -1695,28 +1621,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
     <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
 
-    <div class="alert-strip" id="srcRunningAlert" style="display:none;margin-bottom:10px">
-      <div class="alert-strip-l">
-        <svg class="ic ic-sm" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span>开源阅读运行中，请先退出后再刷新或启停书源</span>
-      </div>
-      <button type="button" class="btn btn-soft btn-xs" id="srcAlertStopBtn" onclick="stopLegadoApp()">退出</button>
-    </div>
-
-    <div class="filter-bar src-filter-bar" style="margin-bottom:10px">
-      <div class="seg" id="srcFilterSeg">
-        <div class="seg-ind" id="srcSegInd"></div>
-        <button class="active" type="button" onclick="setSourceStatusFilter('all', 0)">全部</button>
-        <button type="button" onclick="setSourceStatusFilter('enabled', 1)">已启用</button>
-        <button type="button" onclick="setSourceStatusFilter('disabled', 2)">已禁用</button>
-      </div>
+    <div class="src-search-row">
       <div class="clearable-wrap src-search-wrap" id="srcSearchWrap">
+        <svg class="ic ic-xs src-search-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input class="input" id="srcSearch" placeholder="筛选书源名称或分组" enterkeyhint="search" oninput="onSourceSearchInput()" onkeydown="if(event.key==='Enter'){this.blur();}">
         <button type="button" class="input-clear" id="srcSearchClear" title="清空搜索" onclick="clearSourceSearch()">
           <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
-      <div class="csel" id="srcGroupFilter" style="display:none;min-width:112px;max-width:176px">
+      <div class="csel src-group-pill" id="srcGroupFilter" style="display:none">
         <button type="button" class="csel-btn" id="srcGroupFilterBtn" title="筛选书源分组" onclick="toggleCSelect('srcGroupFilter', event)">
           <span class="csel-label" id="srcGroupFilterLabel">全部分组</span>
           <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
@@ -1725,32 +1638,42 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </div>
 
+    <div class="src-seg-row" id="srcFilterSeg" role="tablist" aria-label="书源状态筛选">
+      <button class="src-seg-pill active" type="button" role="tab" aria-selected="true" onclick="setSourceStatusFilter('all', 0)">全部</button>
+      <button class="src-seg-pill" type="button" role="tab" aria-selected="false" onclick="setSourceStatusFilter('enabled', 1)">已启用</button>
+      <button class="src-seg-pill" type="button" role="tab" aria-selected="false" onclick="setSourceStatusFilter('disabled', 2)">已禁用</button>
+    </div>
+
     <div class="inbox-warn" id="srcSizeWarn" style="margin-bottom:10px">
       <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       <span id="srcSizeWarnText"></span>
     </div>
     <div class="sync-tip" id="srcBackingNote" style="display:none;margin-bottom:8px"></div>
 
-    <div class="settings-modal-body sources-modal-body" id="sourcesModalBody">
+    <div class="settings-modal-body sources-modal-body" id="sourcesModalBody" onscroll="closeSrcRowMenu()">
       <div class="list" id="sourcesList"></div>
+      <div class="src-load-more-wrap" id="srcLoadMoreWrap" hidden>
+        <button type="button" class="src-load-more-btn" id="srcLoadMoreBtn" onclick="loadMoreSources()"></button>
+      </div>
     </div>
 
-    <div class="pager" id="srcPager" style="display:none">
-      <div class="csel is-sm align-left drop-up" id="srcPageSize">
-        <button type="button" class="csel-btn" id="srcPageSizeBtn" title="每页显示条数" onclick="toggleCSelect('srcPageSize', event)">
-          <span class="csel-label" id="srcPageSizeLabel">20 条/页</span>
-          <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-        </button>
-        <div class="csel-menu" id="srcPageSizeMenu"></div>
-      </div>
-      <div class="pager-nav">
-        <button class="mini-btn" id="srcPrevBtn" title="上一页" onclick="setSourcePage(-1)">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-        </button>
-        <span class="pager-info" id="srcPageInfo">-</span>
-        <button class="mini-btn" id="srcNextBtn" title="下一页" onclick="setSourcePage(1)">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
+    <div class="popover src-row-menu" id="srcRowMenu" role="menu" aria-label="书源操作" onclick="event.stopPropagation()"></div>
+
+    <div class="modal-actions modal-foot-full src-modal-foot">
+      <div class="rel-wrap src-import-wrap">
+        <button type="button" class="btn" id="srcImportBtn" aria-haspopup="true" aria-expanded="false" onclick="toggleSrcImportMenu(event)">+ 导入书源</button>
+        <div class="popover menu-sm src-import-menu" id="srcImportMenu" role="menu">
+          <button type="button" class="popover-item" onclick="pickSourceFile()">
+            <span>导入 JSON 文件（合并入库）</span>
+          </button>
+          <button type="button" class="popover-item" onclick="openSrcTextModal()">
+            <span>粘贴文本 / 链接导入</span>
+          </button>
+          <div class="popover-sep"></div>
+          <button type="button" class="popover-item" onclick="syncSourcesToLegado()">
+            <span>同步暂存书源到开源阅读</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -1877,9 +1800,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
 
 <!-- Paste / URL Source Import Modal -->
 <div class="modal-backdrop" id="srcTextModal" onclick="if(event.target===this)closeModal('srcTextModal')">
-  <div class="modal-card" style="max-width:440px;text-align:left">
-    <h3 class="modal-title" style="text-align:center">粘贴或链接导入书源</h3>
-    <p class="modal-desc" style="text-align:center;margin-bottom:10px">支持粘贴 Legado JSON 文本或 http/https 订阅链接，将自动合并去重并入库开源阅读</p>
+  <div class="modal-card src-text-card" style="max-width:440px;text-align:left">
+    <div class="fm-preview-head" style="margin-bottom:8px">
+      <h3 class="modal-title fm-preview-title">粘贴或链接导入书源</h3>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeModal('srcTextModal')">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <p class="modal-desc" style="margin-bottom:10px">支持粘贴 Legado JSON 文本或 http/https 订阅链接，将自动合并去重并入库开源阅读</p>
     <textarea class="input src-text-area" id="srcTextInput" placeholder="https://example.com/sources.json&#10;或直接粘贴 [{&quot;bookSourceUrl&quot;:...}]" oninput="syncSrcSubscribeVisibility()"></textarea>
     <label class="confirm-opt" id="srcSubscribeWrap" style="display:none;margin-top:8px">
       <input type="checkbox" id="srcSubscribeCheck">

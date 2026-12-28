@@ -97,7 +97,7 @@ function syncZlibSearchButton() {
   goBtn.disabled = !!ZL.searching;
   goBtn.title = '搜索';
   goBtn.setAttribute('aria-label', '搜索');
-  goBtn.innerHTML = ZL.searching ? ZLIB_ICON_SPIN : ZLIB_ICON_SEARCH;
+  goBtn.textContent = ZL.searching ? '搜索中' : '搜索';
 }
 
 function syncSearchEngineUI() {
@@ -105,12 +105,8 @@ function syncSearchEngineUI() {
   const isKmoe = ZL.engine === 'kmoe';
   const isWebdav = ZL.engine === 'webdav';
   const isCustom = !isZlib && !isKmoe && !isWebdav;
-  if (typeof setCSelectValue === 'function') {
-    setCSelectValue('searchEngineSel', ZL.engine);
-  } else {
-    const lbl = document.getElementById('searchEngineSelLabel');
-    if (lbl) lbl.textContent = isZlib ? 'Z-Library' : (isKmoe ? 'Kmoe 漫画' : (isWebdav ? 'WebDAV 书库' : '我的书源'));
-  }
+  if (typeof syncDiscoverChanTabs === 'function') syncDiscoverChanTabs();
+  if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
 
   const customPane = document.getElementById('bsCustomPane');
   const zlibPane = document.getElementById('bsZlibPane');
@@ -120,15 +116,6 @@ function syncSearchEngineUI() {
   if (zlibPane) zlibPane.classList.toggle('is-active', isZlib);
   if (kmoePane) kmoePane.classList.toggle('is-active', isKmoe);
   if (webdavPane) webdavPane.classList.toggle('is-active', isWebdav);
-
-  const customActs = document.getElementById('bookSearchActions');
-  const zlibActs = document.getElementById('zlibSearchActions');
-  const kmoeActs = document.getElementById('kmoeSearchActions');
-  const webdavActs = document.getElementById('webdavSearchActions');
-  if (customActs) customActs.style.display = isCustom ? 'flex' : 'none';
-  if (zlibActs) zlibActs.style.display = isZlib ? 'flex' : 'none';
-  if (kmoeActs) kmoeActs.style.display = isKmoe ? 'flex' : 'none';
-  if (webdavActs) webdavActs.style.display = isWebdav ? 'flex' : 'none';
 
   renderZlibEntryState();
   if (typeof renderKmoeEntryState === 'function') renderKmoeEntryState();
@@ -200,15 +187,14 @@ function shouldAutoRefreshZlibQuota() {
 }
 
 function renderZlibQuotaBadges() {
-  const text = formatZlibQuotaLabel();
-  const pill = document.getElementById('zlibQuotaPill');
-  const pillText = document.getElementById('zlibQuotaPillText');
-  if (pill) {
-    pill.setAttribute('aria-label', `配置 Z-Library，${text}`);
-    pill.classList.toggle('is-ready', ZL.configured);
-    pill.classList.toggle('is-exhausted', isZlibQuotaExhausted());
+  const sumQuota = document.getElementById('zlibSummaryQuota');
+  if (sumQuota) {
+    sumQuota.innerHTML = `<span class="dtune-dot${isZlibQuotaExhausted() ? ' is-err' : ''}"></span>${esc(formatZlibQuotaLabel())}`;
   }
-  if (pillText) pillText.textContent = text;
+  if (typeof syncDiscoverTuneDot === 'function') syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open') && typeof renderDiscoverTuneMenu === 'function') {
+    renderDiscoverTuneMenu();
+  }
 }
 
 function renderZlibEntryState(forceRender) {
@@ -787,7 +773,9 @@ function renderZlibResults() {
 
   const effExt = ZL.resultExt || ZL.ext;
   const showExtChip = effExt === 'all' || effExt === 'kindle';
-  list.innerHTML = discoverCount(ZL.books.length) + buildZlibListRowsHtml(ZL.books, 'search', showExtChip);
+  const quotaExtra = ZL.configured
+    ? `<span class="bs-summary-quota" id="zlibSummaryQuota"><span class="dtune-dot${isZlibQuotaExhausted() ? ' is-err' : ''}"></span>${esc(formatZlibQuotaLabel())}</span>` : '';
+  list.innerHTML = discoverCount(ZL.books.length, quotaExtra) + buildZlibListRowsHtml(ZL.books, 'search', showExtChip);
 
   enqueueZlibVisibleCovers();
 

@@ -479,9 +479,9 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
   await tab(1);
   assert.equal(await active.innerText(), '书架');
   assert.equal(await bar.evaluate(el => el.getAnimations({subtree:true}).length), 0);
-  assert.equal(await bar.locator('.nav-color:visible').count(), 1);
-  assert.equal(await bar.locator('.nav-outline:visible').count(), 3);
-  assert.ok(await active.locator('.nav-color').isVisible());
+  assert.equal(await bar.locator('.nav-color:visible').count(), 0);
+  assert.equal(await bar.locator('.nav-outline:visible').count(), 4);
+  assert.notEqual(await active.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
   assert.equal(await bar.locator('.nav-indicator').count(), 0);
 });
 
@@ -658,36 +658,50 @@ test('设备页不再加载搜书设置，找书页搜索后仍可管理书源�
   }
 
   await tab(2);
-  const actions = page.locator('#bookSearchActions');
-  const manage = actions.getByRole('button', { name: '管理书源' });
-  await manage.waitFor();
-  const row = await page.locator('#searchEngineSelBtn, #bookSearchActions button').evaluateAll(
-    buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
-  assert.equal(row.length, 3);
-  assert.ok(row.every(r => Math.abs(r.y - row[0].y) < 2 && r.right <= 320));
-  assert.ok(row[0].right <= row[1].left && row[1].right <= row[2].left);
-  await actions.getByRole('button', { name: '链接加书' }).tap();
-  await page.locator('#bookLinkModal button', { hasText: '取消' }).tap();
+  // T107: unified search bar + 4 channel pills + 1 right tune circle button, no 链接加书
+  assert.equal(await page.locator('#bsPreviewLinkBtn').count(), 0);
+  const chanCheck = await page.evaluate(() => {
+    const shellBg = getComputedStyle(document.querySelector('.shell')).backgroundImage;
+    const pills = Array.from(document.querySelectorAll('#discoverChanRow .discover-chan-pill'));
+    const tune = document.getElementById('discoverTuneBtn');
+    const items = [...pills, tune].map(el => el.getBoundingClientRect().toJSON());
+    return {
+      hasAmbient: shellBg.includes('radial-gradient'),
+      count: items.length,
+      sameRow: items.every(r => Math.abs(r.y + r.height / 2 - (items[0].y + items[0].height / 2)) < 2),
+      noOverlap: items.every((r, i) => i === 0 || items[i - 1].right <= r.left + 0.5),
+      fits320: items.every(r => r.right <= 320),
+    };
+  });
+  assert.equal(chanCheck.hasAmbient, true, 'shell 应启用柔光氛围底');
+  assert.equal(chanCheck.count, 5);
+  assert.equal(chanCheck.sameRow, true, '320px 下 4 渠道胶囊与筛选圆钮应同行');
+  assert.equal(chanCheck.noOverlap, true, '320px 下渠道胶囊不应重叠');
+  assert.equal(chanCheck.fits320, true, '320px 下渠道行不应溢出');
+
   await page.route(origin + '/api/search', route => route.fulfill({
-    json: { ok: true, books: [{ name: '山海经', source: '示例书源', bookUrl: 'local://sample' }] },
+    json: { ok: true, books: [{ name: '山海经', source: '示例书源', bookUrl: 'local://sample', lastChapter: '第12章 北海' }] },
   }));
   await page.locator('#discoverQueryInput').fill('山海');
   await page.locator('#discoverSearchGoBtn').tap();
   const result = page.locator('#bookSearchList .bs-res-title', { hasText: '山海经' });
   await result.waitFor();
+
+  await page.locator('#discoverTuneBtn').tap();
+  const manage = page.locator('#discoverTuneMenu #bsManageSourcesBtn');
+  await manage.waitFor({ state: 'visible' });
   await manage.tap();
   await page.locator('#sourcesManageModal.is-open #srcImportBtn').waitFor();
+  assert.equal(await page.locator('#srcPager').count(), 0);
   await page.locator('#sourcesManageModal button[title="关闭"]').tap();
   assert.equal(await page.locator('#discoverQueryInput').inputValue(), '山海');
   assert.ok(await result.isVisible());
 
-  for (const [engine, label] of [['zlib', 'Z-Library'], ['kmoe', 'Kmoe 漫画']]) {
-    await page.locator('#searchEngineSelBtn').tap();
-    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
-    assert.ok(!await manage.isVisible());
-    const pill = page.locator(`#${engine}QuotaPill`);
-    assert.equal(await pill.locator('svg').count(), 0);
-    await pill.tap();
+  for (const [engine, cfgBtnSel] of [['zlib', '#zlibConfigMenuBtn'], ['kmoe', '#kmoeConfigMenuBtn']]) {
+    await page.locator(`#discoverChanRow .discover-chan-pill[data-engine="${engine}"]`).tap();
+    await page.locator('#discoverTuneBtn').tap();
+    assert.equal(await page.locator('#discoverTuneMenu #bsManageSourcesBtn').count(), 0);
+    await page.locator(cfgBtnSel).tap();
     await page.locator(`#${engine}Modal.is-open button[title="关闭"]`).tap();
     await page.locator(`#${engine}Modal`).waitFor({ state: 'hidden' });
   }
@@ -709,10 +723,9 @@ test('没有启用书源时，切换我的书源与 Z-Library 保持最近搜索
     return (await heading.boundingBox()).y;
   };
   const top = await historyTop();
-  for (const label of ['Z-Library', '我的书源']) {
-    await page.locator('#searchEngineSelBtn').tap();
-    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
-    assert.ok(Math.abs(await historyTop() - top) < 1, label + ' 的最近搜索位置发生偏移');
+  for (const engine of ['zlib', 'custom']) {
+    await page.locator(`#discoverChanRow .discover-chan-pill[data-engine="${engine}"]`).tap();
+    assert.ok(Math.abs(await historyTop() - top) < 1, engine + ' 的最近搜索位置发生偏移');
   }
   await page.locator('#bookSearchList').getByRole('button', { name: '清空' }).tap();
   assert.equal(await page.locator('#bookSearchList').evaluate(el => el.offsetHeight), 0);
@@ -2947,8 +2960,7 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   // Switch to Discover -> WebDAV 书库
   await page.locator('#navBar button').nth(2).tap();
   await page.locator('#view2.is-active').waitFor();
-  await page.locator('#searchEngineSelBtn').tap();
-  await page.locator('#searchEngineSelMenu .csel-opt', { hasText: 'WebDAV 书库' }).tap();
+  await page.locator('#discoverChanRow .discover-chan-pill[data-engine="webdav"]').tap();
   await page.locator('#webdavEmptyBox').waitFor({ state: 'visible' });
 
   // Open add modal (empty state enters Edit View directly) and save -> closes modal
@@ -2966,8 +2978,9 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   await page.waitForFunction(() => WD.sources.length === 1);
   await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
 
-  // Reopen via Manage pill -> List View, add second source -> closes modal
-  await page.locator('#webdavManagePill').tap();
+  // Reopen via Tune menu -> List View, add second source -> closes modal
+  await page.locator('#discoverTuneBtn').tap();
+  await page.locator('#discoverTuneMenu #webdavManageMenuBtn').tap();
   await page.locator('#webdavBooksModal.is-open').waitFor();
   await page.locator('#wdModalListView.is-active').waitFor();
   await page.locator('#wdAddNewBtn').tap();
@@ -2982,7 +2995,8 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
 
   // Reopen Manage modal: verify List View has no Save button, delete is trash icon, secondary confirm works
-  await page.locator('#webdavManagePill').tap();
+  await page.locator('#discoverTuneBtn').tap();
+  await page.locator('#discoverTuneMenu #webdavManageMenuBtn').tap();
   await page.locator('#webdavBooksModal.is-open').waitFor();
   await page.locator('#wdModalListView.is-active').waitFor();
   assert.equal(await page.locator('#wdSaveBtn').isVisible(), false, 'list view must not show Save button');
@@ -3046,11 +3060,11 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   await page.locator('#webdavBooksModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
 
-  // Switch back to NAS主库 in external selector (which reflects reordered list)
-  await page.locator('#webdavSourceSelBtn').tap();
-  const selOrder = await page.locator('#webdavSourceSelMenu .csel-opt').allTextContents();
+  // Switch back to NAS主库 in Tune menu (which reflects reordered list)
+  await page.locator('#discoverTuneBtn').tap();
+  const selOrder = await page.locator('#discoverTuneMenu .dtune-check').allTextContents();
   assert.equal(selOrder[0].trim(), 'Alist副库');
-  await page.locator('#webdavSourceSelMenu .csel-opt', { hasText: 'NAS主库' }).tap();
+  await page.locator('#discoverTuneMenu .dtune-check', { hasText: 'NAS主库' }).tap();
   await page.waitForFunction(() => document.getElementById('webdavList')?.textContent?.includes('SlowBook.epub'));
 
   // Live filter in current directory
@@ -3125,10 +3139,10 @@ test('WebDAV 目录切换、带引号的路径、窄屏书名和书架状态', a
   assert.equal(await list.locator('.zlib-done-tag').innerText(), '待导入');
   await list.locator('.wd-book-title').tap();
   assert.equal(await list.locator('.wd-full').innerText(), name);
-  await page.locator('#webdavSourceSelBtn').tap();
-  const box = await page.locator('#webdavSourceSelMenu').boundingBox();
+  await page.locator('#discoverTuneBtn').tap();
+  const box = await page.locator('#discoverTuneMenu').boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 320);
-  await page.locator('#webdavSourceSelBtn').tap();
+  await page.locator('#discoverTuneBtn').tap();
   const requested = page.waitForRequest(req => new URL(req.url()).searchParams.get('path') === '/slow');
   await list.locator('.wd-dir-row', { hasText: 'slow' }).tap();
   await requested;

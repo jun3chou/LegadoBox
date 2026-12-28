@@ -74,7 +74,7 @@ function syncKmoeSearchButton() {
   goBtn.disabled = !!KM.searching;
   goBtn.title = '搜索';
   goBtn.setAttribute('aria-label', '搜索');
-  goBtn.innerHTML = KM.searching ? KMOE_ICON_SPIN : KMOE_ICON_SEARCH;
+  goBtn.textContent = KM.searching ? '搜索中' : '搜索';
 }
 
 function formatKmoeMB(mb) {
@@ -119,15 +119,14 @@ function shouldAutoRefreshKmoeQuota() {
 }
 
 function renderKmoeQuotaBadges() {
-  const text = formatKmoeQuotaLabel();
-  const pill = document.getElementById('kmoeQuotaPill');
-  const pillText = document.getElementById('kmoeQuotaPillText');
-  if (pill) {
-    pill.setAttribute('aria-label', `配置 Kmoe 漫画，${text}`);
-    pill.classList.toggle('is-ready', KM.configured);
-    pill.classList.toggle('is-exhausted', isKmoeQuotaExhausted());
+  const sumQuota = document.getElementById('kmoeSummaryQuota');
+  if (sumQuota) {
+    sumQuota.innerHTML = `<span class="dtune-dot${isKmoeQuotaExhausted() ? ' is-err' : ''}"></span>${esc(formatKmoeQuotaLabel())}`;
   }
-  if (pillText) pillText.textContent = text;
+  if (typeof syncDiscoverTuneDot === 'function') syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open') && typeof renderDiscoverTuneMenu === 'function') {
+    renderDiscoverTuneMenu();
+  }
 }
 
 function renderKmoeEntryState(forceRender) {
@@ -387,7 +386,9 @@ function renderKmoeResults() {
     return;
   }
 
-  listEl.innerHTML = discoverCount(KM.books.length) + KM.books.map((b, idx) => {
+  const quotaExtra = KM.configured
+    ? `<span class="bs-summary-quota" id="kmoeSummaryQuota"><span class="dtune-dot${isKmoeQuotaExhausted() ? ' is-err' : ''}"></span>${esc(formatKmoeQuotaLabel())}</span>` : '';
+  listEl.innerHTML = discoverCount(KM.books.length, quotaExtra) + KM.books.map((b, idx) => {
     const metaParts = [];
     if (b.author) metaParts.push(b.author);
     if (b.latest) metaParts.push(b.latest);
