@@ -57,8 +57,8 @@ async function openFind(t, items = sources) {
   await page.goto(origin + '/#sources');
   await page.waitForFunction(() => S.online && BS.sourcesLoaded && ZL.statusLoaded && KM.statusLoaded);
   async function channel(name) {
-    await page.locator('#searchEngineSelBtn').tap();
-    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: name }).tap();
+    const engine = name === 'Z-Library' ? 'zlib' : name === 'Kmoe' ? 'kmoe' : name === 'WebDAV' ? 'webdav' : 'custom';
+    await page.locator(`#discoverChanRow .discover-chan-pill[data-engine="${engine}"]`).tap();
   }
   return { page, calls, channel, input: page.locator('#discoverQueryInput') };
 }
@@ -85,16 +85,28 @@ test('找书保留同书多源，折叠诊断，章节和字数移到详情', as
   assert.match(await page.locator('#bsDetailBadges').innerText(), /12万/);
 });
 
-test('空书源能直接打开导入选项，全部停用时进入管理', async t => {
+test('空书源能直接打开文件导入，全部停用时可进入批量管理', async t => {
   const { page } = await openFind(t, []);
+  const fcPromise = page.waitForEvent('filechooser');
   await page.locator('#bsSourceGuide button', { hasText: '导入书源' }).tap();
-  await page.locator('#srcImportMenu.is-open').waitFor();
+  await fcPromise;
+  await page.locator('#sourcesManageModal.is-open').waitFor();
+  assert.equal(await page.locator('#sourcesList').innerText(), '');
+  assert.equal(await page.locator('#srcBatchToggleBtn').isHidden(), true);
   await page.locator('#sourcesManageModal button[title="关闭"]').tap();
   await page.locator('#sourcesManageModal').waitFor({ state: 'hidden' });
-  await page.evaluate(() => bsSyncFromManageSources([{ name: '古籍', source: 'a', enabled: false }]));
+  const disabledItems = [{ index: 0, name: '古籍', source: 'a', enabled: false }];
+  await page.route(origin + '/api/sources', route => route.fulfill({ json: { ok: true, items: disabledItems } }));
+  await page.evaluate(items => bsSyncFromManageSources(items), disabledItems);
   await page.locator('#bsSourceGuide button', { hasText: '启用书源' }).tap();
   await page.locator('#sourcesManageModal.is-open').waitFor();
-  assert.equal(await page.locator('#srcImportMenu.is-open').count(), 0);
+  await page.locator('#srcBatchToggleBtn').waitFor({ state: 'visible' });
+  await page.locator('#srcBatchToggleBtn').tap();
+  await page.locator('#srcBatchBar').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#srcImportBtn').isHidden(), true);
+  await page.locator('#srcBatchToggleBtn').tap();
+  await page.locator('#srcImportBtn').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#srcBatchBar').isHidden(), true);
 });
 
 test('切换渠道不自动搜索，点书名直接进入详情，WebDAV 回车不刷新', async t => {
@@ -219,7 +231,8 @@ test('WebDAV 只在选择引用时读取设备配置，测试与保存不携带�
   assert.deepEqual(submissions, [expected, expected]);
   assert.equal(reads, 1);
   revision = 'device-b';
-  await page.locator('#webdavManagePill').tap();
+  await page.locator('#discoverTuneBtn').tap();
+  await page.locator('#discoverTuneMenu #webdavManageMenuBtn').tap();
   await page.locator('.wd-source-meta').tap();
   await info.getByText('账号 · device-b').waitFor();
   assert.equal(await page.locator('#wdTestBtn').isDisabled(), true);

@@ -133,6 +133,7 @@ import cn.legadobox.companion.ui.KindleShowcaseViews.RemoteIconView;
 import cn.legadobox.companion.ui.PullToRefreshLayout;
 import cn.legadobox.companion.ui.KindleShowcaseViews.UpdateIconView;
 import cn.legadobox.companion.ui.ReleaseNotesView;
+import cn.legadobox.companion.util.ShareImageProvider;
 import cn.legadobox.companion.util.WebDownloadHelper;
 import java.io.File;
 import java.io.FileInputStream;
@@ -3363,6 +3364,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void shareImageDataUrl(final String dataUrl, final String fileName, final String mimeType) {
+            shareImageDataUrlInBackground(dataUrl, fileName, mimeType);
+        }
+
+        @JavascriptInterface
         public void onWebDownloadFailed(final String reason) {
             runOnUiThread(new Runnable() {
                 @Override
@@ -3789,7 +3795,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             if (isImage) {
-                                toastOk("已保存到相册：" + finalName);
+                                toastOk("保存成功");
                             } else {
                                 toastOk("已保存到下载：" + finalName);
                             }
@@ -3801,6 +3807,67 @@ public class MainActivity extends Activity {
                         public void run() {
                             String msg = e.getMessage() != null ? e.getMessage() : "写入失败";
                             toastErr("保存失败：" + msg);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void shareImageDataUrlInBackground(final String dataUrl, final String rawFileName, final String rawMimeType) {
+        bgExecutor.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    WebDownloadHelper.DecodedDataUrl decoded = WebDownloadHelper.decodeDataUrl(dataUrl);
+                    String chosenMime = (rawMimeType != null && !rawMimeType.trim().isEmpty())
+                            ? rawMimeType
+                            : decoded.mimeType;
+                    final String finalName = WebDownloadHelper.extractFileName(
+                            "", "filename=\"" + rawFileName + "\"", chosenMime);
+                    final String finalMime = WebDownloadHelper.normalizeMimeType(finalName, chosenMime);
+                    if (!WebDownloadHelper.isImageDownload(finalName, finalMime)) {
+                        throw new IllegalArgumentException("仅支持分享图片文件");
+                    }
+                    File dir = ShareImageProvider.getShareDir(getApplicationContext());
+                    String uniqueName = System.currentTimeMillis() + "-" + finalName;
+                    File outFile = new File(dir, uniqueName);
+                    int seq = 1;
+                    while (outFile.exists()) {
+                        outFile = new File(dir, System.currentTimeMillis() + "-" + seq + "-" + finalName);
+                        seq++;
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(decoded.bytes);
+                        fos.flush();
+                    }
+                    ShareImageProvider.pruneOldFiles(dir, 6);
+                    final Uri uri = ShareImageProvider.buildUri(getApplicationContext(), outFile);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            try {
+                                Intent share = new Intent(Intent.ACTION_SEND);
+                                share.setType(finalMime);
+                                share.putExtra(Intent.EXTRA_STREAM, uri);
+                                share.setClipData(ClipData.newRawUri(finalName, uri));
+                                share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                Intent chooser = Intent.createChooser(share, "分享书摘卡片");
+                                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                startActivity(chooser);
+                            } catch (Exception e) {
+                                String msg = e.getMessage() != null ? e.getMessage() : "无法打开分享面板";
+                                toastErr("分享失败：" + msg);
+                            }
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            String msg = e.getMessage() != null ? e.getMessage() : "生成图片失败";
+                            toastErr("分享失败：" + msg);
                         }
                     });
                 }

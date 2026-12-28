@@ -58,20 +58,14 @@ function syncWebdavRefreshButton() {
   btn.disabled = !!WD.loading;
   btn.title = '刷新当前目录';
   btn.setAttribute('aria-label', '刷新当前目录');
-  btn.innerHTML = WD.loading ? WD_ICON_SPIN : WD_ICON_REFRESH;
+  btn.textContent = WD.loading ? '刷新中' : '刷新';
 }
 
 function syncWebdavSourceSelect() {
-  const selEl = document.getElementById('webdavSourceSel');
-  if (selEl) {
-    const show = typeof ZL !== 'undefined' && ZL.engine === 'webdav' && WD.configured && WD.sources.length >= 2;
-    selEl.style.display = show ? '' : 'none';
+  if (typeof syncDiscoverTuneDot === 'function') syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open') && typeof renderDiscoverTuneMenu === 'function') {
+    renderDiscoverTuneMenu();
   }
-  if (typeof setCSelectOptions !== 'function') return;
-  const opts = WD.sources.map(s => ({ value: s.id, label: s.name || s.hostHint || 'WebDAV' }));
-  setCSelectOptions('webdavSourceSel', opts, WD.activeId, (val) => {
-    switchWebdavActiveSource(val);
-  });
 }
 
 function webdavVisible() {
@@ -145,13 +139,10 @@ function switchWebdavActiveSource(id) {
 }
 
 function renderWebdavManagePill() {
-  const pill = document.getElementById('webdavManagePill');
-  const txt = document.getElementById('webdavManagePillText');
-  if (pill) {
-    pill.classList.toggle('is-ready', WD.configured);
-    pill.style.display = WD.statusLoaded && !WD.configured ? 'none' : '';
+  if (typeof syncDiscoverTuneDot === 'function') syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open') && typeof renderDiscoverTuneMenu === 'function') {
+    renderDiscoverTuneMenu();
   }
-  if (txt) txt.textContent = WD.configured ? `管理 (${WD.sources.length})` : '未配置';
 }
 
 function renderWebdavEntryState() {

@@ -571,7 +571,7 @@ small {
   flex-shrink: 0;
 }
 .nav-bar {
-  --nav-muted: #72757c;
+  --nav-muted: #64748b;
   position: relative;
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -579,14 +579,15 @@ small {
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
   border-radius: 16px;
-  padding: 4px;
+  padding: 5px;
+  gap: 2px;
   width: 100%;
   transition:
     background-color 0.28s var(--ease),
     border-color 0.28s var(--ease);
 }
 html[data-theme='dark'] .nav-bar {
-  --nav-muted: #a2a5ac;
+  --nav-muted: #94a3b8;
 }
 .nav-btn {
   position: relative;
@@ -604,19 +605,10 @@ html[data-theme='dark'] .nav-bar {
   align-items: center;
   justify-content: center;
   gap: 6px;
-}
-.nav-btn[data-act='library'] {
-  --label: #0b745f;
-  --night: #77e5c6;
-  --glow: #0c998035;
-}
-.nav-btn[data-act='home'] {
-  --label: #6742b5;
-  --night: #ceb3ff;
-  --glow: #8660db35;
-}
-html[data-theme='dark'] .nav-btn {
-  --label: var(--night);
+  transition:
+    background-color 0.22s var(--ease),
+    color 0.22s var(--ease),
+    box-shadow 0.22s var(--ease);
 }
 /* Match the restored page before the navigation script loads. */
 html:not(.is-booting) .nav-btn.active,
@@ -624,17 +616,30 @@ html.is-booting[data-init-tab='0'] .nav-btn:nth-of-type(1),
 html.is-booting[data-init-tab='1'] .nav-btn:nth-of-type(2),
 html.is-booting[data-init-tab='2'] .nav-btn:nth-of-type(3),
 html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
-  color: var(--label);
-  font-weight: 700;
-  --nav-outline: none;
-  --nav-color: inline;
-  --nav-scale: 1.09;
-  --nav-shadow: drop-shadow(0 2px 2px var(--glow));
+  color: var(--ink);
+  font-weight: 650;
+  background: rgba(255, 255, 255, 0.80);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+  --nav-outline: inline;
+  --nav-color: none;
+  --nav-scale: 1;
+  --nav-shadow: none;
+}
+html[data-theme='dark']:not(.is-booting) .nav-btn.active,
+html[data-theme='dark'].is-booting[data-init-tab='0'] .nav-btn:nth-of-type(1),
+html[data-theme='dark'].is-booting[data-init-tab='1'] .nav-btn:nth-of-type(2),
+html[data-theme='dark'].is-booting[data-init-tab='2'] .nav-btn:nth-of-type(3),
+html[data-theme='dark'].is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
+  background: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+.nav-btn.active .nav-outline {
+  stroke-width: 2.1;
 }
 .nav-icon {
   display: block;
-  width: 21px;
-  height: 21px;
+  width: 19px;
+  height: 19px;
   overflow: visible;
   pointer-events: none;
   transform: scale(var(--nav-scale, 0.94));
@@ -645,7 +650,7 @@ html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   display: var(--nav-outline, inline);
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.2;
+  stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -656,19 +661,10 @@ html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   transform: scale(0.9);
 }
 .nav-leaf {
-  transform-origin: 16px 14px;
-}
-.nav-lean {
-  transform-origin: 26px 27px;
-}
-.nav-lens {
-  transform-origin: 20px 19px;
-}
-.nav-shine {
-  transform-origin: 25px 7px;
+  transform-origin: 12px 12px;
 }
 .nav-line {
-  transform-origin: 10px center;
+  transform-origin: 12px 18px;
 }
 .nav-dot {
   position: absolute;
@@ -687,6 +683,7 @@ html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-bar,
+  .nav-btn,
   .nav-icon {
     transition: none;
   }
@@ -703,24 +700,24 @@ html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   z-index: 3;
 }
 .nav-bar {
+  border: 0;
   background: #ffffffef;
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow:
-    0 8px 22px #192e461a,
-    0 2px 5px #142c4610;
+    0 8px 24px rgba(15, 23, 42, 0.10),
+    0 2px 6px rgba(15, 23, 42, 0.04);
   border-radius: 999px;
-  padding: 3px 8px;
+  padding: 5px;
 }
 html[data-theme='dark'] .nav-bar {
-  background: #161b24f2;
-  border-color: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 6px 22px #0007;
+  border: 0;
+  background: #1c212bf2;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
 }
 .nav-btn {
   flex-direction: column;
-  height: 46px;
+  height: 44px;
   gap: 2px;
   font-size: 10.5px;
   line-height: 13px;
@@ -728,44 +725,37 @@ html[data-theme='dark'] .nav-bar {
   border-radius: 999px;
 }
 .nav-icon {
-  width: 22px;
-  height: 22px;
+  width: 19px;
+  height: 19px;
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .reading .nav-bar {
-    background: rgba(255, 255, 255, 0.56);
-    border-color: rgba(255, 255, 255, 0.78);
+    border: 0;
+    background: rgba(255, 255, 255, 0.58);
     backdrop-filter: blur(16px) saturate(180%);
     -webkit-backdrop-filter: blur(16px) saturate(180%);
     box-shadow:
-      0 8px 26px rgba(15, 23, 42, 0.12),
-      0 1px 3px rgba(15, 23, 42, 0.06),
-      inset 0 1px 0.5px rgba(255, 255, 255, 0.92),
-      inset 0 -1px 0 rgba(15, 23, 42, 0.04);
+      0 8px 26px rgba(15, 23, 42, 0.10),
+      0 2px 6px rgba(15, 23, 42, 0.04);
   }
   html[data-theme='dark'] .reading .nav-bar {
-    background: rgba(24, 29, 38, 0.58);
-    border-color: rgba(255, 255, 255, 0.16);
-    box-shadow:
-      0 8px 28px rgba(0, 0, 0, 0.50),
-      inset 0 1px 0.5px rgba(255, 255, 255, 0.14);
+    border: 0;
+    background: rgba(28, 33, 43, 0.68);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
   }
   html:not(.reading) .nav-bar {
+    border: 0;
     background: rgba(255, 255, 255, 0.80);
-    border-color: rgba(255, 255, 255, 0.88);
     backdrop-filter: blur(16px) saturate(180%);
     -webkit-backdrop-filter: blur(16px) saturate(180%);
     box-shadow:
       0 8px 24px rgba(15, 23, 42, 0.10),
-      0 1px 3px rgba(15, 23, 42, 0.05),
-      inset 0 1px 0.5px rgba(255, 255, 255, 0.94);
+      0 2px 6px rgba(15, 23, 42, 0.04);
   }
   html[data-theme='dark']:not(.reading) .nav-bar {
-    background: rgba(24, 29, 38, 0.80);
-    border-color: rgba(255, 255, 255, 0.16);
-    box-shadow:
-      0 8px 26px rgba(0, 0, 0, 0.48),
-      inset 0 1px 0.5px rgba(255, 255, 255, 0.12);
+    border: 0;
+    background: rgba(28, 33, 43, 0.82);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
   }
   .panel {
     background: rgba(255, 255, 255, 0.80);

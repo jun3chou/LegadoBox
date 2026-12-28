@@ -56,52 +56,14 @@ const DISCOVER_HISTORY_MAX = 6;
 function initDiscoverLayout() {
   const style = document.createElement('style');
   style.textContent = `
-    #view2 .shelf-card-head { margin-bottom:12px }
-    #searchEngineSel { min-width:0 }
-    #searchEngineSelBtn {
-      font-size:16px; font-weight:650; border:0; width:auto; background:none;
-      padding:0; gap:5px; box-shadow:none;
-    }
-    #searchEngineSelBtn svg { width:16px; height:16px; color:var(--ink) }
-    #bookSearchActions { gap:15px }
-    #srcImportMenu { right:min(0px, calc(100vw - 380px)) }
-    #bookSearchActions button {
-      background:none; border:0; padding:0; font-size:12.5px;
-      font-weight:500; gap:4px; box-shadow:none;
-    }
-    #bookSearchActions svg { width:16px; height:16px }
-    #unifiedSearchBar { gap:8px; margin-bottom:0 }
-    #view2 .bs-controls-row { gap:7px }
-    #discoverQueryInputWrap .input, #view2 .bs-controls-row .csel-btn {
-      height:38px; border:0; border-radius:999px; background:var(--card);
-      font-size:13px; box-shadow:0 1px 3px rgba(15,23,42,0.04);
-    }
-    html[data-theme="dark"] #discoverQueryInputWrap .input,
-    html[data-theme="dark"] #view2 .bs-controls-row .csel-btn {
-      background:var(--surface); box-shadow:none;
-    }
-    #discoverQueryInputWrap .input:focus { box-shadow:inset 0 0 0 1px var(--info) }
-    #view2 .bs-controls-row .csel-btn { font-size:12px; padding:0 10px 0 12px }
-    #discoverSearchGoBtn:not(.is-stop) { background:var(--accent); color:var(--accent-fg) }
-    #discoverSearchGoBtn { width:38px; height:38px; border:0; border-radius:999px; box-shadow:none }
-    #discoverSearchGoBtn svg { width:17px; height:17px }
-    #view2 .zlib-switch-pane { padding-top:10px }
-    #view2 .bs-res-row { border-radius:0; padding:12px 0; gap:9px }
-    #view2 .bs-res-row:last-child { padding-bottom:4px }
+    #view2 .zlib-switch-pane { padding-top:4px }
     #view2 .bs-res-head { flex-wrap:nowrap; align-items:center }
     #view2 .bs-res-row:not(.is-expanded) :is(.bs-res-title,.bs-res-meta) {
       display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
     }
     #view2 .bs-res-meta { margin-top:4px }
-    #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
-      color:var(--ink); background:var(--card); border:0; box-shadow:0 1px 3px rgba(15,23,42,0.06);
-      min-width:64px; height:32px; padding:0 11px; border-radius:999px;
-    }
-    html[data-theme="dark"] #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
-      background:var(--surface); box-shadow:none;
-    }
     #view2 .bs-res-actions .btn.bs-on-shelf {
-      background:none; color:var(--ok); padding:0 4px; gap:2px;
+      background:none; color:var(--ok); padding:0 4px; gap:2px; box-shadow:none;
     }
     .bs-open, .bs-edition {
       font:inherit; text-align:left; color:inherit; padding:0; border:0;
@@ -126,24 +88,20 @@ function initDiscoverLayout() {
     }
     #bsDiagnostics::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--warn) }
     #bsDiagnostics[aria-expanded=true] svg { transform:rotate(90deg) }
-    #bookSearchDiagChips { background:var(--card); padding:10px; border-radius:10px; font-size:12px; color:var(--muted); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    #bookSearchDiagChips { background:var(--card); padding:10px; border-radius:14px; font-size:12px; color:var(--muted); box-shadow:0 2px 10px rgba(15,23,42,0.045) }
     html[data-theme="dark"] #bookSearchDiagChips { background:var(--surface); box-shadow:none }
     #view2 .zlib-home-head { color:var(--ink); font-size:13px; padding:0 }
     #view2 .zlib-home-head span { display:flex; align-items:center; gap:6px }
-    #view2 .zlib-hist-chip { border:0; border-radius:999px; padding:7px 12px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:var(--card); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    #view2 .zlib-hist-chip { border:0; border-radius:999px; padding:7px 12px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:rgba(255,255,255,0.88); box-shadow:0 2px 8px rgba(15,23,42,0.045) }
     html[data-theme="dark"] #view2 .zlib-hist-chip { background:var(--surface); box-shadow:none }
     #view2 .zlib-hist-chips { gap:8px }
     #view2 .zlib-empty-home { padding:8px 0 3px }
-    #view2 .zlib-empty-box { padding:18px 4px 11px; gap:12px }
-    #view2 .zlib-empty-box button { background:var(--accent); color:var(--accent-fg); border:0; box-shadow:none; border-radius:999px; min-height:34px; padding:0 16px }
-    #view2 .zlib-empty-icon { background:var(--card); border:0; width:48px; height:48px; border-radius:16px; box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    #view2 .zlib-empty-box { padding:26px 8px 16px; gap:12px }
+    #view2 .zlib-empty-box button { background:var(--accent); color:var(--accent-fg); border:0; box-shadow:none; border-radius:999px; min-height:36px; padding:0 18px }
+    #view2 .zlib-empty-icon { background:rgba(255,255,255,0.88); border:0; width:48px; height:48px; border-radius:16px; box-shadow:0 2px 10px rgba(15,23,42,0.05) }
     html[data-theme="dark"] #view2 .zlib-empty-icon { background:var(--surface); box-shadow:none }
     #view2 .zlib-empty-icon svg { width:24px; height:24px }
-    #view2 .zlib-quota-pill { border:0; background:var(--card); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
-    html[data-theme="dark"] #view2 .zlib-quota-pill { background:var(--surface); box-shadow:none }
-    #view2 .zlib-empty-box .zlib-quota-dot { display:none }
     #view2 .wd-dir-icon { background:var(--info-soft); color:var(--info) }
-    #view2 .wd-dir-row { border-radius:0; padding-inline:0 }
     #view2 .wd-dir-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
     :is(#bookSearchDetailModal,#zlibDetailModal,#kmoeComicModal) .modal-title {
       font-size:16px; font-weight:650; line-height:1.4; min-width:0;
@@ -152,21 +110,8 @@ function initDiscoverLayout() {
     .bs-detail-card .bs-detail-scroll { min-height:0; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y }
     #bsDetailBadges .chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; display:block }
     #bsDetailAuthor, #kmoeComicMeta { overflow-wrap:anywhere }
-    @media (max-width:360px) {
-      #bookSearchActions { gap:12px }
-      #bookSearchActions button { font-size:12px }
-      #bookSearchActions svg { display:none }
-      #unifiedSearchBar, #view2 .bs-controls-row { gap:5px }
-      #view2 .bs-controls-row .csel-btn { padding:0 8px 0 10px }
-      #discoverQueryInputWrap .input:placeholder-shown { padding-right:4px }
-    }
   `;
   document.head.append(style);
-
-  document.getElementById('bsPreviewLinkBtn').insertAdjacentHTML('afterbegin',
-    '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 .5l4-4a5 5 0 0 0-7-7l-2.4 2.4 M14 11a5 5 0 0 0-7-.5l-4 4a5 5 0 0 0 7 7l2.4-2.4"/></svg>');
-  document.getElementById('bsManageSourcesBtn').insertAdjacentHTML('afterbegin',
-    '<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h4v16H3zM9 4h4v16H9zM15 5l4-1 3 15-4 1z"/></svg>');
 
   document.getElementById('bookSearchStatusText').setAttribute('role', 'status');
   const input = document.getElementById('discoverQueryInput');
@@ -188,7 +133,6 @@ function initDiscoverLayout() {
     const empty = document.getElementById(id + 'EmptyBox');
     empty.querySelector('.zlib-empty-title').textContent = '连接 ' + name;
     empty.querySelector('.zlib-empty-sub').remove();
-    if (id !== 'webdav') empty.querySelector('button').remove();
   }
   document.getElementById('bookSearchList').insertAdjacentHTML('afterend',
     '<div id="bsSourceGuide" class="bs-empty-box zlib-empty-box" style="display:none"></div>');
@@ -196,20 +140,10 @@ function initDiscoverLayout() {
 
 initDiscoverLayout();
 
-// A single account button moves from the setup prompt to the toolbar on login.
-function positionDiscoverAccount(id, configured, loaded) {
-  const pill = document.getElementById(id + 'QuotaPill');
-  const setup = loaded && !configured;
-  const parent = document.getElementById(id + (setup ? 'EmptyBox' : 'SearchActions'));
-  if (pill.parentElement !== parent) parent.append(pill);
-  if (setup) {
-    document.getElementById(id + 'QuotaPillText').textContent = '前往配置';
-    pill.setAttribute('aria-label', '前往配置');
-  }
-}
+function positionDiscoverAccount() {}
 
-function discoverCount(count) {
-  return `<div class="bs-summary">${count} 条结果</div>`;
+function discoverCount(count, extraHtml) {
+  return `<div class="bs-summary-row"><div class="bs-summary">${count} 条结果</div>${extraHtml || ''}</div>`;
 }
 
 
@@ -365,16 +299,21 @@ function renderBookSearchScopeMenu() {
 
 function syncBookSearchScopeActiveClasses() {
   const menu = document.getElementById('bookSearchScopeMenu');
-  if (!menu) return;
-  const selSet = new Set(BS.scopes);
-  const allBtn = menu.querySelector('[data-bs-all]');
-  if (allBtn) allBtn.classList.toggle('is-active', BS.scopes.length === 0);
-  const enabled = BS.enabledList || [];
-  menu.querySelectorAll('[data-bs-idx]').forEach((el) => {
-    const idx = Number(el.getAttribute('data-bs-idx'));
-    const it = enabled[idx];
-    el.classList.toggle('is-active', !!(it && selSet.has(it.source)));
-  });
+  if (menu) {
+    const selSet = new Set(BS.scopes);
+    const allBtn = menu.querySelector('[data-bs-all]');
+    if (allBtn) allBtn.classList.toggle('is-active', BS.scopes.length === 0);
+    const enabled = BS.enabledList || [];
+    menu.querySelectorAll('[data-bs-idx]').forEach((el) => {
+      const idx = Number(el.getAttribute('data-bs-idx'));
+      const it = enabled[idx];
+      el.classList.toggle('is-active', !!(it && selSet.has(it.source)));
+    });
+  }
+  syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open')) {
+    renderDiscoverTuneMenu();
+  }
 }
 
 function selectAllBookSearchScopes(e) {
@@ -401,6 +340,176 @@ function toggleBookSearchScope(idx, e) {
   updateBookSearchScopeLabel();
 }
 
+function syncDiscoverChanTabs() {
+  const engine = typeof ZL !== 'undefined' ? ZL.engine : 'custom';
+  document.querySelectorAll('#discoverChanRow .discover-chan-pill').forEach(btn => {
+    const active = btn.dataset.engine === engine;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+}
+
+function syncDiscoverTuneDot() {
+  const dot = document.getElementById('discoverTuneDot');
+  if (!dot) return;
+  const engine = typeof ZL !== 'undefined' ? ZL.engine : 'custom';
+  let show = false;
+  let isErr = false;
+  if (engine === 'custom') {
+    show = BS.scopes.length > 0;
+  } else if (engine === 'zlib' && typeof ZL !== 'undefined') {
+    isErr = typeof isZlibQuotaExhausted === 'function' && isZlibQuotaExhausted();
+    show = isErr || (ZL.ext && ZL.ext !== 'epub');
+  } else if (engine === 'kmoe' && typeof KM !== 'undefined') {
+    isErr = typeof isKmoeQuotaExhausted === 'function' && isKmoeQuotaExhausted();
+    show = isErr || (KM.preferFormat && KM.preferFormat !== 'epub');
+  } else if (engine === 'webdav' && typeof WD !== 'undefined') {
+    show = WD.configured && WD.sources.length >= 2;
+  }
+  dot.hidden = !show;
+  dot.classList.toggle('is-err', isErr);
+}
+
+function closeDiscoverTuneMenu() {
+  document.getElementById('discoverTuneMenu')?.classList.remove('is-open');
+  const btn = document.getElementById('discoverTuneBtn');
+  if (btn) {
+    btn.classList.remove('is-open');
+    btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
+function toggleDiscoverTuneMenu(e) {
+  if (e) e.stopPropagation();
+  if (typeof closeAllCSelects === 'function') closeAllCSelects();
+  document.getElementById('serviceMenu')?.classList.remove('is-open');
+  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
+  const menu = document.getElementById('discoverTuneMenu');
+  const btn = document.getElementById('discoverTuneBtn');
+  if (!menu || !btn) return;
+  const willOpen = !menu.classList.contains('is-open');
+  if (willOpen) {
+    renderDiscoverTuneMenu();
+    menu.classList.add('is-open');
+    btn.classList.add('is-open');
+    btn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeDiscoverTuneMenu();
+  }
+}
+
+function setDiscoverZlibExt(ext) {
+  if (typeof ZL === 'undefined') return;
+  ZL.ext = ext || 'epub';
+  try { localStorage.setItem('kd_zlib_ext', ZL.ext); } catch (_) {}
+  syncDiscoverTuneDot();
+  renderDiscoverTuneMenu();
+  if (ZL.searched && (document.getElementById('discoverQueryInput')?.value || '').trim() && typeof startZlibSearch === 'function') {
+    startZlibSearch(1, false);
+  }
+}
+
+function setDiscoverKmoeFmt(fmt) {
+  if (typeof KM === 'undefined') return;
+  KM.preferFormat = fmt === 'mobi' ? 'mobi' : 'epub';
+  try { localStorage.setItem('kd_kmoe_fmt', KM.preferFormat); } catch (_) {}
+  syncDiscoverTuneDot();
+  renderDiscoverTuneMenu();
+}
+
+function renderDiscoverTuneMenu() {
+  const menu = document.getElementById('discoverTuneMenu');
+  if (!menu) return;
+  const engine = typeof ZL !== 'undefined' ? ZL.engine : 'custom';
+  const chev = '<svg class="ic ic-xs" viewBox="0 0 24 24" style="color:var(--muted)"><path d="m9 6 6 6-6 6"/></svg>';
+  const chk = '<svg class="ic" style="width:10px;height:10px;stroke-width:3" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+  const booksIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3-1 3 15-3 1z"/></svg>';
+  const userIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20c1.5-4 5-6 8-6s6.5 2 8 6"/></svg>';
+  const histIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>';
+  const cloudIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M7 19a5 5 0 0 1-1-9.9 6.5 6.5 0 0 1 12.7 1.3A4.4 4.4 0 0 1 18 19Z"/></svg>';
+
+  if (engine === 'custom') {
+    const enabled = BS.enabledList || [];
+    const selSet = new Set(BS.scopes);
+    const allLabel = BS.sourcesLoaded ? `全部书源 (${enabled.length})` : '全部书源';
+    let listHtml = `<button type="button" class="dtune-check${BS.scopes.length === 0 ? ' is-active' : ''}" onclick="selectAllBookSearchScopes(event)"><span>${esc(allLabel)}</span><span class="dtune-circle">${BS.scopes.length === 0 ? chk : ''}</span></button>`;
+    if (enabled.length > 0) {
+      listHtml += enabled.map((it, idx) => {
+        const on = selSet.has(it.source);
+        return `<button type="button" class="dtune-check${on ? ' is-active' : ''}" onclick="toggleBookSearchScope(${idx}, event)"><span>${esc(it.name || it.source)}</span><span class="dtune-circle">${on ? chk : ''}</span></button>`;
+      }).join('');
+    }
+    const cntText = BS.sourcesLoaded ? `${enabled.length} 个` : '';
+    menu.innerHTML = `<div class="dtune-sec-title">搜索书源</div>
+      <div class="dtune-scroll">${listHtml}</div>
+      <div class="dtune-sep"></div>
+      <button type="button" class="dtune-row" id="bsManageSourcesBtn" onclick="closeDiscoverTuneMenu();openSourcesManageModal()">
+        <span class="dtune-row-l">${booksIc}<span>管理书源</span></span>
+        <span class="dtune-row-r">${esc(cntText)}${chev}</span>
+      </button>`;
+    return;
+  }
+
+  if (engine === 'zlib' && typeof ZL !== 'undefined') {
+    const exts = [['epub', 'EPUB'], ['kindle', 'AZW3·MOBI'], ['pdf', 'PDF'], ['all', '全部']];
+    const fmtHtml = exts.map(([v, lbl]) =>
+      `<button type="button" class="dtune-fmt-pill${ZL.ext === v ? ' is-active' : ''}" onclick="setDiscoverZlibExt('${v}')">${lbl}</button>`
+    ).join('');
+    const err = typeof isZlibQuotaExhausted === 'function' && isZlibQuotaExhausted();
+    const quotaHtml = ZL.configured && typeof formatZlibQuotaLabel === 'function'
+      ? `<div class="dtune-quota"><span class="dtune-quota-l"><span class="dtune-dot${err ? ' is-err' : ''}"></span>今日额度</span><strong>${esc(formatZlibQuotaLabel())}</strong></div>` : '';
+    const dlHtml = ZL.configured
+      ? `<button type="button" class="dtune-row" onclick="closeDiscoverTuneMenu();openZlibDownloadedModal()"><span class="dtune-row-l">${histIc}<span>下载记录</span></span><span class="dtune-row-r">${chev}</span></button>` : '';
+    menu.innerHTML = `<div class="dtune-sec-title">格式筛选</div>
+      <div class="dtune-fmt-grid">${fmtHtml}</div>
+      <div class="dtune-sep"></div>
+      ${quotaHtml}
+      <button type="button" class="dtune-row" id="zlibConfigMenuBtn" onclick="closeDiscoverTuneMenu();openZlibModal()">
+        <span class="dtune-row-l">${userIc}<span>账号配置</span></span>
+        <span class="dtune-row-r">${ZL.configured ? '' : '未配置'}${chev}</span>
+      </button>
+      ${dlHtml}`;
+    return;
+  }
+
+  if (engine === 'kmoe' && typeof KM !== 'undefined') {
+    const fmts = [['epub', 'EPUB'], ['mobi', 'MOBI']];
+    const fmtHtml = fmts.map(([v, lbl]) =>
+      `<button type="button" class="dtune-fmt-pill${KM.preferFormat === v ? ' is-active' : ''}" onclick="setDiscoverKmoeFmt('${v}')">${lbl}</button>`
+    ).join('');
+    const err = typeof isKmoeQuotaExhausted === 'function' && isKmoeQuotaExhausted();
+    const quotaHtml = KM.configured && typeof formatKmoeQuotaLabel === 'function'
+      ? `<div class="dtune-quota"><span class="dtune-quota-l"><span class="dtune-dot${err ? ' is-err' : ''}"></span>今日额度</span><strong>${esc(formatKmoeQuotaLabel())}</strong></div>` : '';
+    menu.innerHTML = `<div class="dtune-sec-title">默认格式</div>
+      <div class="dtune-fmt-grid">${fmtHtml}</div>
+      <div class="dtune-sep"></div>
+      ${quotaHtml}
+      <button type="button" class="dtune-row" id="kmoeConfigMenuBtn" onclick="closeDiscoverTuneMenu();openKmoeModal()">
+        <span class="dtune-row-l">${userIc}<span>账号配置</span></span>
+        <span class="dtune-row-r">${KM.configured ? '' : '未配置'}${chev}</span>
+      </button>`;
+    return;
+  }
+
+  if (engine === 'webdav' && typeof WD !== 'undefined') {
+    let srcHtml = '';
+    if (WD.configured && WD.sources.length >= 2) {
+      srcHtml = `<div class="dtune-sec-title">切换书库</div><div class="dtune-scroll">` +
+        WD.sources.map(s => {
+          const on = s.id === WD.activeId;
+          return `<button type="button" class="dtune-check${on ? ' is-active' : ''}" onclick="switchWebdavActiveSource('${esc(s.id)}');closeDiscoverTuneMenu()"><span>${esc(s.name || s.hostHint || 'WebDAV')}</span><span class="dtune-circle">${on ? chk : ''}</span></button>`;
+        }).join('') +
+        `</div><div class="dtune-sep"></div>`;
+    }
+    const cntText = WD.configured ? `${WD.sources.length} 个` : '未配置';
+    menu.innerHTML = `${srcHtml}
+      <button type="button" class="dtune-row" id="webdavManageMenuBtn" onclick="closeDiscoverTuneMenu();openWebdavBooksModal()">
+        <span class="dtune-row-l">${cloudIc}<span>管理 WebDAV 书库</span></span>
+        <span class="dtune-row-r">${esc(cntText)}${chev}</span>
+      </button>`;
+  }
+}
+
 function initBookSearchScope() {
   if (typeof CSEL !== 'undefined') {
     CSEL['bookSearchScope'] = { multi: true };
@@ -417,6 +526,10 @@ function initBookSearchScope() {
   }
   renderBookSearchScopeMenu();
   updateBookSearchScopeLabel();
+  syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open')) {
+    renderDiscoverTuneMenu();
+  }
 }
 
 initBookSearchScope();
@@ -424,10 +537,6 @@ initBookSearchScope();
 function syncDiscoverUnifiedBar() {
   const bar = document.getElementById('unifiedSearchBar');
   const inp = document.getElementById('discoverQueryInput');
-  const scopeEl = document.getElementById('bookSearchScope');
-  const extEl = document.getElementById('zlibExtSel');
-  const kmoeFmtEl = document.getElementById('kmoeFormatSel');
-  const wdSrcEl = document.getElementById('webdavSourceSel');
   const engine = typeof ZL !== 'undefined' ? ZL.engine : 'custom';
   const isZlib = engine === 'zlib';
   const isKmoe = engine === 'kmoe';
@@ -437,13 +546,14 @@ function syncDiscoverUnifiedBar() {
     const showBar = isCustom || (isZlib && typeof ZL !== 'undefined' && ZL.configured) || (isKmoe && typeof KM !== 'undefined' && KM.configured) || (isWebdav && typeof WD !== 'undefined' && WD.configured);
     bar.style.display = showBar ? 'flex' : 'none';
   }
-  if (scopeEl) scopeEl.style.display = isCustom && (!BS.sourcesLoaded || BS.enabledList.length) ? '' : 'none';
-  if (extEl) extEl.style.display = isZlib ? '' : 'none';
-  if (kmoeFmtEl) kmoeFmtEl.style.display = isKmoe ? '' : 'none';
-  if (wdSrcEl) wdSrcEl.style.display = (isWebdav && typeof WD !== 'undefined' && WD.sources.length >= 2) ? '' : 'none';
   if (inp) {
     inp.enterKeyHint = isWebdav ? 'done' : 'search';
-    inp.placeholder = isZlib ? '书名、作者、ISBN' : (isKmoe ? '漫画名、作者' : (isWebdav ? '筛选当前目录' : '书名、作者或链接'));
+    inp.placeholder = isZlib ? '搜索书名、作者、ISBN' : (isKmoe ? '搜索漫画名、作者' : (isWebdav ? '筛选当前目录' : '搜索书名、作者或关键词'));
+  }
+  syncDiscoverChanTabs();
+  syncDiscoverTuneDot();
+  if (document.getElementById('discoverTuneMenu')?.classList.contains('is-open')) {
+    renderDiscoverTuneMenu();
   }
   if (isZlib) {
     if (typeof syncZlibSearchButton === 'function') syncZlibSearchButton();
@@ -471,14 +581,6 @@ function enterDiscoverSearchView() {
 syncBookSearchRunningState();
 
 function syncBookSearchRunningState() {
-  const alertEl = document.getElementById('searchRunningAlert');
-  if (alertEl) alertEl.style.display = 'none';
-
-  const linkBtn = document.getElementById('bsPreviewLinkBtn');
-  if (linkBtn) {
-    linkBtn.disabled = false;
-  }
-
   syncBookSearchButton();
   if (BS.modalIdx >= 0) renderBookDetailModalButtons();
 }
@@ -492,14 +594,14 @@ function syncBookSearchButton() {
     btn.classList.add('is-stop');
     btn.title = '停止搜索';
     btn.setAttribute('aria-label', '停止搜索');
-    btn.innerHTML = BS_ICON_STOP;
+    btn.textContent = '停止';
     return;
   }
   btn.classList.remove('is-stop');
   btn.disabled = false;
   btn.title = '搜索';
   btn.setAttribute('aria-label', '搜索');
-  btn.innerHTML = BS_ICON_SEARCH;
+  btn.textContent = '搜索';
 }
 
 function onDiscoverQueryInput() {
@@ -948,9 +1050,9 @@ function renderSourceGuide() {
     <div class="zlib-empty-icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/></svg></div>
     <div class="zlib-empty-title">${disabled ? '书源均未启用' : '还没有可用书源'}</div>
     <button type="button" class="btn btn-sm">${disabled ? '启用书源' : '导入书源'}</button>`;
-  guide.querySelector('button').onclick = event => {
+  guide.querySelector('button').onclick = () => {
     openSourcesManageModal();
-    if (!disabled) toggleSrcImportMenu(event);
+    if (!disabled) pickSourceFile();
   };
 }
 

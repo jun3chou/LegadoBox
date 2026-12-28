@@ -117,5 +117,11 @@
             android:authorities="${applicationId}.installfileprovider"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <provider
+            android:name=".util.ShareImageProvider"
+            android:authorities="${applicationId}.shareimageprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

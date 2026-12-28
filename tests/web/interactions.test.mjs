@@ -468,7 +468,7 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
     });
   });
   assert.deepEqual(currentParts, [
-    ['nav-needle'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line', 'nav-shine']
+    ['nav-needle'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line']
   ]);
   await page.locator('#view3.is-active').waitFor();
   assert.equal(await active.innerText(), '设备');
@@ -479,9 +479,9 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
   await tab(1);
   assert.equal(await active.innerText(), '书架');
   assert.equal(await bar.evaluate(el => el.getAnimations({subtree:true}).length), 0);
-  assert.equal(await bar.locator('.nav-color:visible').count(), 1);
-  assert.equal(await bar.locator('.nav-outline:visible').count(), 3);
-  assert.ok(await active.locator('.nav-color').isVisible());
+  assert.equal(await bar.locator('.nav-color:visible').count(), 0);
+  assert.equal(await bar.locator('.nav-outline:visible').count(), 4);
+  assert.notEqual(await active.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
   assert.equal(await bar.locator('.nav-indicator').count(), 0);
 });
 
@@ -565,13 +565,16 @@ test('顶栏合胶囊保留截图与快捷控制，主题切换移入服务菜�
   assert.equal(await themeSeg.count(), 3);
   for (const pref of ['light', 'dark', 'auto']) {
     await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).tap();
-    assert.equal(await page.evaluate(() => localStorage.getItem('kd_theme')), pref);
-    assert.equal(await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).getAttribute('aria-pressed'), 'true');
+    await page.waitForFunction(p => localStorage.getItem('kd_theme') === p &&
+      document.querySelector(`#menuThemeSeg button[data-theme-pref="${p}"]`)?.getAttribute('aria-pressed') === 'true', pref);
     if (pref === 'light' || pref === 'dark') {
-      assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), pref);
+      await page.waitForFunction(p => document.documentElement.getAttribute('data-theme') === p, pref);
     }
+    await page.waitForFunction(() => !document.documentElement.classList.contains('is-theme-transitioning'));
   }
   await page.locator('#menuThemeSeg button[data-theme-pref="light"]').tap();
+  await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'light' &&
+    !document.documentElement.classList.contains('is-theme-transitioning'));
   await page.locator('#connBtn').tap();
   assert.equal(await page.locator('#serviceMenu').evaluate(el => el.classList.contains('is-open')), false);
   // Regression: touch tap must not leave #connBtn stuck with gray hover surface.
@@ -658,36 +661,51 @@ test('设备页不再加载搜书设置，找书页搜索后仍可管理书源�
   }
 
   await tab(2);
-  const actions = page.locator('#bookSearchActions');
-  const manage = actions.getByRole('button', { name: '管理书源' });
-  await manage.waitFor();
-  const row = await page.locator('#searchEngineSelBtn, #bookSearchActions button').evaluateAll(
-    buttons => buttons.map(b => b.getBoundingClientRect().toJSON()));
-  assert.equal(row.length, 3);
-  assert.ok(row.every(r => Math.abs(r.y - row[0].y) < 2 && r.right <= 320));
-  assert.ok(row[0].right <= row[1].left && row[1].right <= row[2].left);
-  await actions.getByRole('button', { name: '链接加书' }).tap();
-  await page.locator('#bookLinkModal button', { hasText: '取消' }).tap();
+  // T107: unified search bar + 4 channel pills + 1 right tune circle button, no 链接加书
+  assert.equal(await page.locator('#bsPreviewLinkBtn').count(), 0);
+  const chanCheck = await page.evaluate(() => {
+    const bodyBg = getComputedStyle(document.body).backgroundImage;
+    const shellBg = getComputedStyle(document.querySelector('.shell')).backgroundColor;
+    const pills = Array.from(document.querySelectorAll('#discoverChanRow .discover-chan-pill'));
+    const tune = document.getElementById('discoverTuneBtn');
+    const items = [...pills, tune].map(el => el.getBoundingClientRect().toJSON());
+    return {
+      hasAmbient: bodyBg.includes('radial-gradient') && shellBg === 'rgba(0, 0, 0, 0)',
+      count: items.length,
+      sameRow: items.every(r => Math.abs(r.y + r.height / 2 - (items[0].y + items[0].height / 2)) < 2),
+      noOverlap: items.every((r, i) => i === 0 || items[i - 1].right <= r.left + 0.5),
+      fits320: items.every(r => r.right <= 320),
+    };
+  });
+  assert.equal(chanCheck.hasAmbient, true, 'body 应启用连续柔光氛围底且 shell 保持透明');
+  assert.equal(chanCheck.count, 5);
+  assert.equal(chanCheck.sameRow, true, '320px 下 4 渠道胶囊与筛选圆钮应同行');
+  assert.equal(chanCheck.noOverlap, true, '320px 下渠道胶囊不应重叠');
+  assert.equal(chanCheck.fits320, true, '320px 下渠道行不应溢出');
+
   await page.route(origin + '/api/search', route => route.fulfill({
-    json: { ok: true, books: [{ name: '山海经', source: '示例书源', bookUrl: 'local://sample' }] },
+    json: { ok: true, books: [{ name: '山海经', source: '示例书源', bookUrl: 'local://sample', lastChapter: '第12章 北海' }] },
   }));
   await page.locator('#discoverQueryInput').fill('山海');
   await page.locator('#discoverSearchGoBtn').tap();
   const result = page.locator('#bookSearchList .bs-res-title', { hasText: '山海经' });
   await result.waitFor();
+
+  await page.locator('#discoverTuneBtn').tap();
+  const manage = page.locator('#discoverTuneMenu #bsManageSourcesBtn');
+  await manage.waitFor({ state: 'visible' });
   await manage.tap();
   await page.locator('#sourcesManageModal.is-open #srcImportBtn').waitFor();
+  assert.equal(await page.locator('#srcPager').count(), 0);
   await page.locator('#sourcesManageModal button[title="关闭"]').tap();
   assert.equal(await page.locator('#discoverQueryInput').inputValue(), '山海');
   assert.ok(await result.isVisible());
 
-  for (const [engine, label] of [['zlib', 'Z-Library'], ['kmoe', 'Kmoe 漫画']]) {
-    await page.locator('#searchEngineSelBtn').tap();
-    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
-    assert.ok(!await manage.isVisible());
-    const pill = page.locator(`#${engine}QuotaPill`);
-    assert.equal(await pill.locator('svg').count(), 0);
-    await pill.tap();
+  for (const [engine, cfgBtnSel] of [['zlib', '#zlibConfigMenuBtn'], ['kmoe', '#kmoeConfigMenuBtn']]) {
+    await page.locator(`#discoverChanRow .discover-chan-pill[data-engine="${engine}"]`).tap();
+    await page.locator('#discoverTuneBtn').tap();
+    assert.equal(await page.locator('#discoverTuneMenu #bsManageSourcesBtn').count(), 0);
+    await page.locator(cfgBtnSel).tap();
     await page.locator(`#${engine}Modal.is-open button[title="关闭"]`).tap();
     await page.locator(`#${engine}Modal`).waitFor({ state: 'hidden' });
   }
@@ -709,10 +727,9 @@ test('没有启用书源时，切换我的书源与 Z-Library 保持最近搜索
     return (await heading.boundingBox()).y;
   };
   const top = await historyTop();
-  for (const label of ['Z-Library', '我的书源']) {
-    await page.locator('#searchEngineSelBtn').tap();
-    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: label }).tap();
-    assert.ok(Math.abs(await historyTop() - top) < 1, label + ' 的最近搜索位置发生偏移');
+  for (const engine of ['zlib', 'custom']) {
+    await page.locator(`#discoverChanRow .discover-chan-pill[data-engine="${engine}"]`).tap();
+    assert.ok(Math.abs(await historyTop() - top) < 1, engine + ' 的最近搜索位置发生偏移');
   }
   await page.locator('#bookSearchList').getByRole('button', { name: '清空' }).tap();
   assert.equal(await page.locator('#bookSearchList').evaluate(el => el.offsetHeight), 0);
@@ -805,38 +822,36 @@ test('书籍和笔记等高，横向切换可中断，减少动态效果时直�
   assert.equal(await page.locator('#notesExportBtn').getAttribute('href'), null);
 });
 
-test('全部、笔记、划线的选中底色和列表跟随切换，连续点击可中断', async t => {
+test('全部、笔记、划线收拢进全部按钮菜单并联动筛选与标签回显', async t => {
   const {page, tab, state} = await openBox(t);
   await tab(1);
   await page.locator('#shelfModeSeg button').last().tap();
   await page.waitForFunction(() => S.notesHub);
+  assert.equal(await page.locator('#notesBook').isVisible(), true);
+  assert.equal(await page.locator('#notesKindSeg').isVisible(), false);
   await page.emulateMedia({reducedMotion:'no-preference'});
-  const seg = page.locator('#notesKindSeg');
-  const views = await seg.evaluate(el => {
-    const list = document.getElementById('notesHubList');
-    const buttons = el.querySelectorAll('button');
-    const marker = () => getComputedStyle(el, '::before');
-    const size = parseFloat(marker().width);
-    return [1,2,0,2].map(i => {
-      buttons[i].click();
-      const active = el.querySelector('[aria-pressed=true]');
-      const motions = list.getAnimations();
-      const effect = motions[0].effect;
-      return [active === buttons[i], Math.abs(size - active.getBoundingClientRect().width) < 1,
-        marker().transitionProperty, motions.length, effect.getKeyframes()[0].transform];
-    });
+  await page.locator('#notesBookBtn').tap();
+  assert.equal(await page.locator('#notesBookBtn').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#notesKindSeg').isVisible(), true);
+  await page.locator('#notesKindSeg button[data-kind="note"]').tap();
+  const fadeCheck = await page.locator('#notesHubList').evaluate(() => {
+    const anims = document.getElementById('notesHubList').getAnimations();
+    if (!anims.length) return { ok: true, hasTx: false };
+    const kfs = anims[0].effect.getKeyframes();
+    return { ok: true, hasTx: kfs.some(k => typeof k.transform === 'string' && k.transform.includes('translateX')) };
   });
-  for (const [i, row] of views.entries()) {
-    assert.deepEqual(row, [true,true,'transform',1,i === 2 ? 'translateX(-8px)' : 'translateX(8px)']);
-  }
-  await seg.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
-  assert.ok(await seg.evaluate(el => {
-    const x = new DOMMatrix(getComputedStyle(el, '::before').transform).m41;
-    return Math.abs(x - el.querySelector('[aria-pressed=true]').offsetLeft) < 1;
-  }));
+  assert.equal(fadeCheck.hasTx, false);
+  assert.equal(await page.locator('#notesBookBtn').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#notesBookLabel').textContent(), '笔记');
+  assert.equal(await page.locator('#notesBookBtn').evaluate(el => document.activeElement === el), false);
+  await page.locator('#notesBookBtn').tap();
+  assert.equal(await page.locator('#notesKindSeg button[data-kind="note"]').getAttribute('aria-pressed'), 'true');
+  await page.locator('#notesKindSeg button[data-kind="highlight"]').tap();
+  assert.equal(await page.locator('#notesBookLabel').textContent(), '划线');
   await page.emulateMedia({reducedMotion:'reduce'});
-  await seg.locator('button').first().tap();
-  assert.equal(await seg.evaluate(el => el.getAnimations({subtree:true}).length), 0);
+  await page.locator('#notesBookBtn').tap();
+  await page.locator('#notesKindSeg button[data-kind="all"]').tap();
+  assert.equal(await page.locator('#notesBookLabel').textContent(), '全部');
   assert.equal(await page.locator('#notesHubList').evaluate(el => el.getAnimations().length), 0);
   assert.equal(state.calls.filter(p => p === '/api/annotations').length, 1);
 });
@@ -872,7 +887,9 @@ test('笔记按书籍、类型和正文组合筛选，保留分页、导出与�
   await page.locator('#notesBookMenu .csel-opt').nth(1).tap();
   assert.equal(await page.locator('#notesPageInfo').textContent(),'1 / 2');
   assert.equal(await page.locator('#notesExportBtn').getAttribute('href'),'/api/annotations?format=md&ids=b1');
-  await page.locator('#notesKindSeg button').nth(1).tap();
+  await page.locator('#notesBookBtn').tap();
+  await page.locator('#notesKindSeg button[data-kind="note"]').tap();
+  assert.equal(await page.locator('#notesBookLabel').textContent(),'江南游记·笔记');
   assert.equal(await cards.count(),6);
   await page.locator('#notesSearch').fill('江南2');
   assert.equal(await cards.count(),1);
@@ -894,6 +911,118 @@ test('笔记按书籍、类型和正文组合筛选，保留分页、导出与�
   assert.ok(await original.evaluate(el => el.isConnected));
   await page.locator('#shelfDetail.is-open').waitFor();
   assert.equal(await page.evaluate(() => S.shelfSelectedId),'b1');
+});
+
+test('单条书摘制卡支持4套风格切换、开关与安卓桥接保存/分享', async t => {
+  const {page, tab} = await openBox(t);
+  await page.route('**/api/annotations', route => route.fulfill({
+    json:{
+      ok:true,
+      books:[{bookId:'b1',bookName:'咸的玩笑',notes:1,highlights:1}],
+      items:[
+        {bookId:'b1',bookName:'咸的玩笑',author:'刘震云',chapterTitle:'第 7 节',kind:'note',quote:'世上许多事，起初不过是一句玩笑话。',note:'读来透亮。'},
+        {bookId:'b1',bookName:'咸的玩笑',author:'刘震云',chapterTitle:'第 12 节',kind:'highlight',quote:'被一句轻飘飘的话绊住了半辈子。',note:''}
+      ]
+    }
+  }));
+  await page.evaluate(() => {
+    window.__qcCalls = [];
+    window.LegadoCompanion = {
+      saveDownloadedDataUrl: (url, name, mime) => window.__qcCalls.push({fn:'save', ok:url.startsWith('data:image/png;base64,'), name, mime}),
+      shareImageDataUrl: (url, name, mime) => window.__qcCalls.push({fn:'share', ok:url.startsWith('data:image/png;base64,'), name, mime})
+    };
+  });
+  await page.setViewportSize({width:320,height:740});
+  await tab(1);
+  await page.locator('#shelfModeSeg button').last().tap();
+  await page.locator('.notes-hub-share-btn').first().waitFor();
+  await page.locator('.notes-hub-share-btn').first().tap();
+  await page.locator('#quoteCardModal.is-open').waitFor();
+  assert.equal(await page.locator('#qcStyleBar .is-active').getAttribute('data-style'), 'paper');
+  assert.equal(await page.locator('#qcNoteToggleWrap').isVisible(), true);
+  assert.ok(await page.locator('#quoteCardModal .modal-card').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const snapshots = [];
+  const heights = [];
+  for (const style of ['paper', 'receipt', 'ambient', 'dark']) {
+    if (style !== 'paper') await page.locator(`#qcStyleBar button[data-style="${style}"]`).tap();
+    assert.equal(await page.locator('#qcCoverToggleWrap').isVisible(), style !== 'receipt');
+    const info = await page.evaluate(() => {
+      const c = document.getElementById('quoteCardCanvas');
+      const card = document.querySelector('#quoteCardModal .modal-card');
+      return { w: c.width, h: c.height, urlLen: c.toDataURL('image/png').length, modalH: Math.round(card.getBoundingClientRect().height) };
+    });
+    assert.equal(info.w, 1080);
+    assert.ok(info.h >= 1440);
+    assert.ok(info.urlLen > 5000);
+    snapshots.push(info.urlLen);
+    heights.push(info.modalH);
+  }
+  assert.ok(new Set(snapshots).size >= 3);
+  assert.equal(new Set(heights).size, 1);
+  await page.locator('#qcShowNote').evaluate(el => el.click());
+  await page.locator('#qcShowCover').evaluate(el => el.click());
+  await page.locator('#quoteCardShareBtn').tap();
+  await page.locator('#quoteCardSaveBtn').tap();
+  const calls = await page.evaluate(() => window.__qcCalls);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(c => [c.fn, c.ok, c.mime]), [
+    ['share', true, 'image/png'],
+    ['save', true, 'image/png']
+  ]);
+  await page.waitForFunction(() => !document.getElementById('quoteCardModal').classList.contains('is-open'));
+  await page.locator('.notes-hub-share-btn').nth(1).tap();
+  await page.locator('#quoteCardModal.is-open').waitFor();
+  assert.equal(await page.locator('#qcNoteToggleWrap').isVisible(), false);
+});
+
+test('顶栏去箭头、概览胶囊对齐与书架/设备左右滑动切换', async t => {
+  const { page, tab } = await openBox(t);
+  assert.equal(await page.locator('#connBtn svg').count(), 0);
+  await page.waitForFunction(() => S.readingStats);
+  const pillHeights = await page.evaluate(() => {
+    const h = document.getElementById('heroLegadoOpenBtn');
+    const r = document.getElementById('openReportBtn');
+    const wasHidden = h.hidden;
+    if (wasHidden) h.hidden = false;
+    const hh = Math.round(h.getBoundingClientRect().height);
+    const rh = Math.round(r.getBoundingClientRect().height);
+    if (wasHidden) h.hidden = true;
+    return [hh, rh];
+  });
+  assert.deepEqual(pillHeights, [26, 26]);
+
+  await page.evaluate(() => {
+    window.__swipe = (selector, dx, dy = 0) => {
+      const target = document.querySelector(selector);
+      const rect = target.getBoundingClientRect();
+      const x0 = rect.left + rect.width * 0.5;
+      const y0 = rect.top + Math.min(80, rect.height * 0.5);
+      const mkTouch = (x, y) => new Touch({ identifier: 1, target, clientX: x, clientY: y });
+      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [mkTouch(x0, y0)], changedTouches: [mkTouch(x0, y0)] }));
+      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(x0 + dx * 0.5, y0 + dy * 0.5)], changedTouches: [mkTouch(x0 + dx * 0.5, y0 + dy * 0.5)] }));
+      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(x0 + dx, y0 + dy)], changedTouches: [mkTouch(x0 + dx, y0 + dy)] }));
+      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: [mkTouch(x0 + dx, y0 + dy)] }));
+    };
+  });
+
+  await tab(1);
+  await page.evaluate(() => window.__swipe('#shelfBooksPane', -110));
+  assert.equal(await page.evaluate(() => S.shelfMode), 'notes');
+  await page.evaluate(() => window.__swipe('#shelfNotesPane', 110));
+  assert.equal(await page.evaluate(() => S.shelfMode), 'books');
+
+  await tab(3);
+  await page.evaluate(() => setMgmtTab('wallpaper', 0));
+  await page.evaluate(() => window.__swipe('#wpDeviceStage', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'wallpaper');
+  await page.evaluate(() => window.__swipe('#wpModePillBar', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'wallpaper');
+  await page.evaluate(() => window.__swipe('#mgmtPane_wallpaper .wp-showcase-card', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'files');
+  await page.evaluate(() => window.__swipe('#mgmtPane_files .fm-card', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'settings');
+  await page.evaluate(() => window.__swipe('#mgmtPane_settings .settings-group', 110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'files');
 });
 
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
@@ -1177,7 +1306,7 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
     S.shelfSupports040 = true;
     renderShelf();
   });
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreGroupsItem');
   await tap('#shelfGroupsManageList .grp-summary');
   assert.equal(await page.locator('.grp-actions .grp-delete.is-locked').count(), 0);
@@ -1197,7 +1326,7 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   await apply(state.status);
   assert.equal(await controls.count(),2);
   await page.keyboard.press('Escape');
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreMultiItem');
   await page.locator('#shelfGrid [data-book-id]').first().tap();
   assert.ok(await page.locator('#batchSyncInfoBtn').isEnabled());
@@ -1231,8 +1360,8 @@ test('书架菜单按书籍类型显示，批量导出原地展开并保留两�
     ];
     renderShelf();
   });
-  const menu = page.locator('#shelfHeadMoreMenu button:visible');
-  await tap('#shelfHeadMoreBtn');
+  const menu = page.locator('#shelfMenuActions button:visible');
+  await tap('#shelfTypeBtn');
   assert.deepEqual(await menu.allInnerTexts(), ['多选书籍','分组管理']);
   assert.equal(await page.locator('#shelfMoreGroupsItem use').getAttribute('href'),
     await page.locator('#batchGroupBooksBtn use').getAttribute('href'));
@@ -1294,7 +1423,7 @@ test('批量仅删本机副本按本地文件显隐并跳过非本地书，移�
     sync040RunningUI(false);
     renderShelf();
   });
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreMultiItem');
   // Only non-local book selected -> hide batchDeleteLocalBtn
   await tap('[data-book-id="cloud"]');
@@ -1556,7 +1685,7 @@ test('调整分组暂存勾选，先加后移，失败仅重试剩余项，删�
   await page.locator('#bookGroupsModal').waitFor({state:'hidden'});
   assert.equal(edits.length,3);
   assert.deepEqual(items[0].groupIds,['b']);
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreGroupsItem');
   const row = page.locator('#shelfGroupsManageList [data-group-id="b"]');
   await row.locator('.grp-summary').tap();
@@ -1693,7 +1822,7 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
     renderShelf();
   }, {items,groups});
   const tap = selector => page.locator(selector).tap();
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreMultiItem');
   const buttons = () => page.locator('#shelfBatchActions button:visible').allTextContents();
   assert.deepEqual(await buttons(), ['分组','置顶','标为读完','更多']);
@@ -2947,8 +3076,7 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   // Switch to Discover -> WebDAV 书库
   await page.locator('#navBar button').nth(2).tap();
   await page.locator('#view2.is-active').waitFor();
-  await page.locator('#searchEngineSelBtn').tap();
-  await page.locator('#searchEngineSelMenu .csel-opt', { hasText: 'WebDAV 书库' }).tap();
+  await page.locator('#discoverChanRow .discover-chan-pill[data-engine="webdav"]').tap();
   await page.locator('#webdavEmptyBox').waitFor({ state: 'visible' });
 
   // Open add modal (empty state enters Edit View directly) and save -> closes modal
@@ -2966,8 +3094,9 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   await page.waitForFunction(() => WD.sources.length === 1);
   await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
 
-  // Reopen via Manage pill -> List View, add second source -> closes modal
-  await page.locator('#webdavManagePill').tap();
+  // Reopen via Tune menu -> List View, add second source -> closes modal
+  await page.locator('#discoverTuneBtn').tap();
+  await page.locator('#discoverTuneMenu #webdavManageMenuBtn').tap();
   await page.locator('#webdavBooksModal.is-open').waitFor();
   await page.locator('#wdModalListView.is-active').waitFor();
   await page.locator('#wdAddNewBtn').tap();
@@ -2982,7 +3111,8 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
 
   // Reopen Manage modal: verify List View has no Save button, delete is trash icon, secondary confirm works
-  await page.locator('#webdavManagePill').tap();
+  await page.locator('#discoverTuneBtn').tap();
+  await page.locator('#discoverTuneMenu #webdavManageMenuBtn').tap();
   await page.locator('#webdavBooksModal.is-open').waitFor();
   await page.locator('#wdModalListView.is-active').waitFor();
   assert.equal(await page.locator('#wdSaveBtn').isVisible(), false, 'list view must not show Save button');
@@ -3046,11 +3176,11 @@ test('webdav books multi-source browse, drag reorder, masked password, and downl
   await page.locator('#webdavBooksModal .mini-btn[title="关闭"]').tap();
   await page.waitForFunction(() => !document.querySelector('#webdavBooksModal.is-open'));
 
-  // Switch back to NAS主库 in external selector (which reflects reordered list)
-  await page.locator('#webdavSourceSelBtn').tap();
-  const selOrder = await page.locator('#webdavSourceSelMenu .csel-opt').allTextContents();
+  // Switch back to NAS主库 in Tune menu (which reflects reordered list)
+  await page.locator('#discoverTuneBtn').tap();
+  const selOrder = await page.locator('#discoverTuneMenu .dtune-check').allTextContents();
   assert.equal(selOrder[0].trim(), 'Alist副库');
-  await page.locator('#webdavSourceSelMenu .csel-opt', { hasText: 'NAS主库' }).tap();
+  await page.locator('#discoverTuneMenu .dtune-check', { hasText: 'NAS主库' }).tap();
   await page.waitForFunction(() => document.getElementById('webdavList')?.textContent?.includes('SlowBook.epub'));
 
   // Live filter in current directory
@@ -3125,10 +3255,10 @@ test('WebDAV 目录切换、带引号的路径、窄屏书名和书架状态', a
   assert.equal(await list.locator('.zlib-done-tag').innerText(), '待导入');
   await list.locator('.wd-book-title').tap();
   assert.equal(await list.locator('.wd-full').innerText(), name);
-  await page.locator('#webdavSourceSelBtn').tap();
-  const box = await page.locator('#webdavSourceSelMenu').boundingBox();
+  await page.locator('#discoverTuneBtn').tap();
+  const box = await page.locator('#discoverTuneMenu').boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 320);
-  await page.locator('#webdavSourceSelBtn').tap();
+  await page.locator('#discoverTuneBtn').tap();
   const requested = page.waitForRequest(req => new URL(req.url()).searchParams.get('path') === '/slow');
   await list.locator('.wd-dir-row', { hasText: 'slow' }).tap();
   await requested;
@@ -3971,8 +4101,10 @@ test('LegadoBox 手机版系统栏安全区覆盖书架、下拉刷新和书夹�
     renderShelf();
   });
   assert.equal((await box('.shell')).y,0);
-  assert.equal((await box('.shell .topbar')).y,baseline.y+48);
-  assert.equal((await box('#ptrBg')).y,48);
+  const topbarBox = await box('.shell .topbar');
+  assert.equal(topbarBox.y,baseline.y+48);
+  assert.ok((await box('#ptrBg')).y >= topbarBox.y + topbarBox.height);
+  assert.equal((await box('#ptrBg')).y, (await box('main.views')).y);
   const nav = await box('.nav-wrap');
   assert.ok(nav.y+nav.height <= 860-24);
   await page.locator('.shelf-folder').tap();
@@ -3984,9 +4116,12 @@ test('LegadoBox 手机版系统栏安全区覆盖书架、下拉刷新和书夹�
   await page.evaluate(() => window.onCompanionInsets(24, 24));
   assert.equal((await box('.shell .topbar')).y,baseline.y+24);
   await page.evaluate(() => window.onCompanionInsets(48, 24));
+  const viewsTopBefore = (await box('main.views')).y;
   await pull();
   await page.waitForSelector('.shell.is-ptr-refreshing:not(.is-ptr-snap)');
-  assert.equal((await box('.shell')).y, 64);
+  assert.equal((await box('.shell')).y, 0);
+  assert.equal((await box('.shell .topbar')).y, baseline.y + 48);
+  assert.equal((await box('main.views')).y, viewsTopBefore + 64);
   // The indicator ignores pointer events. Make it hittable to test actual occlusion.
   assert.equal(await page.evaluate(() => {
     const bg = document.querySelector('#ptrBg');
@@ -4182,7 +4317,7 @@ test('书架多选仅为选中的旧版书籍补同步信息', async t => {
     calls.push(route.request().postDataJSON());
     await route.fulfill({json:{ok:true, queued:1}});
   });
-  await page.locator('#shelfHeadMoreBtn').tap();
+  await page.locator('#shelfTypeBtn').tap();
   await page.locator('#shelfMoreMultiItem').tap();
   const card = page.locator('#shelfGrid [data-book-id]').first();
   const id = await card.getAttribute('data-book-id');
@@ -4237,4 +4372,64 @@ test('局域网书库检查仅手动触发，分类安全显示并可取消', as
   await page.locator('#lanRunCancel').tap();
   await result.getByText('已取消检查').waitFor();
   assert.ok(await button.isEnabled());
+});
+
+test('深浅色切换走圆形波纹 View Transition，减弱动态时跳过并清理过渡类', async t => {
+  const { page } = await openBox(t);
+  await page.locator('#connBtn').tap();
+  await page.locator('#serviceMenu.is-open').waitFor();
+  const trace = await page.evaluate(async () => {
+    const events = [];
+    const origVt = document.startViewTransition?.bind(document);
+    const origAnim = document.documentElement.animate.bind(document.documentElement);
+    document.startViewTransition = (cb) => {
+      events.push({ type: 'vt', hasVtClass: document.documentElement.classList.contains('is-theme-vt'),
+        hasNoTrans: document.documentElement.classList.contains('is-theme-transitioning') });
+      cb();
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    };
+    document.documentElement.animate = (keyframes, opts) => {
+      events.push({ type: 'anim', clipPath: keyframes.clipPath, duration: opts.duration, pseudo: opts.pseudoElement });
+      return { finished: Promise.resolve() };
+    };
+    const btn = document.querySelector('#menuThemeSeg button[data-theme-pref="dark"]');
+    btn.click();
+    await new Promise(r => setTimeout(r, 30));
+    const afterVt = {
+      theme: document.documentElement.getAttribute('data-theme'),
+      vtClass: document.documentElement.classList.contains('is-theme-vt'),
+      noTrans: document.documentElement.classList.contains('is-theme-transitioning'),
+    };
+    document.startViewTransition = origVt;
+    document.documentElement.animate = origAnim;
+    return { events, afterVt };
+  });
+  assert.equal(trace.events[0].type, 'vt');
+  assert.equal(trace.events[0].hasVtClass, true);
+  assert.equal(trace.events[0].hasNoTrans, true);
+  assert.equal(trace.events[1].type, 'anim');
+  assert.match(trace.events[1].clipPath[0], /^circle\(0px at /);
+  assert.match(trace.events[1].clipPath[1], /^circle\([\d.]+px at /);
+  assert.equal(trace.events[1].duration, 400);
+  assert.equal(trace.events[1].pseudo, '::view-transition-new(root)');
+  assert.equal(trace.afterVt.theme, 'dark');
+  assert.equal(trace.afterVt.vtClass, false);
+  assert.equal(trace.afterVt.noTrans, false);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reduced = await page.evaluate(() => {
+    let vtCalled = false;
+    const origVt = document.startViewTransition?.bind(document);
+    document.startViewTransition = (cb) => { vtCalled = true; cb(); return { ready: Promise.resolve(), finished: Promise.resolve() }; };
+    document.querySelector('#menuThemeSeg button[data-theme-pref="light"]').click();
+    const result = {
+      vtCalled,
+      theme: document.documentElement.getAttribute('data-theme'),
+      vtClass: document.documentElement.classList.contains('is-theme-vt'),
+      noTrans: document.documentElement.classList.contains('is-theme-transitioning'),
+    };
+    document.startViewTransition = origVt;
+    return result;
+  });
+  assert.deepEqual(reduced, { vtCalled: false, theme: 'light', vtClass: false, noTrans: false });
 });

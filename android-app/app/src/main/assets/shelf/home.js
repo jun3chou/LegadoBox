@@ -129,7 +129,7 @@ const opt = (act, ic, label, value = '', kind = '', sub = '') =>
   (kind === 'checked' ? icon('done') : kind === 'choice' ? '' : icon('right')) +
   '</button>'
 const navButtons =
-  '<button class="nav-btn" data-act="home"><svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">\n          <defs>\n            <linearGradient id="navReaderGradient" x2=".68" y2="1">\n              <stop stop-color="#b491ff"/><stop offset="1" stop-color="#6942cf"/>\n            </linearGradient>\n          </defs>\n          <g class="nav-outline">\n            <path d="M26 15v11a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h9M15 25h2"/>\n            <path d="M11 11h6m-6 4h9m-9 4h6" stroke-width="1.9"/>\n            <path d="M25 2q.8 4.2 5 5-4.2.8-5 5-.8-4.2-5-5 4.2-.8 5-5Z" fill="currentColor" stroke-width="1.3"/>\n          </g>\n          <g class="nav-color">\n            <rect x="4.4" y="2.2" width="22.4" height="27.6" rx="4" fill="url(#navReaderGradient)"/>\n            <rect x="7.5" y="5.6" width="16.2" height="17.6" rx="1.6" fill="#f1ebff"/>\n            <path class="nav-line" d="M10.5 11h6.5m-6.5 4H20m-9.5 4h5" fill="none" stroke="#9774e7" stroke-linecap="round" stroke-width="1.8"/><path d="M14 26.4h3.2" stroke="white" stroke-width="1.6" stroke-linecap="round"/>\n            <path class="nav-shine" d="M25 1q1.1 5 6 6-4.9 1-6 6-1.1-5-6-6 4.9-1 6-6Z" stroke="white" stroke-width="1.1" fill="#ffd06f"/>\n          </g>\n        </svg><span>设备</span></button><button class="nav-btn" data-act="library"><svg class="nav-icon" viewBox="0 0 32 32" aria-hidden="true">\n          <defs>\n            <linearGradient id="navBookGradient" x2=".68" y2="1">\n              <stop stop-color="#27d6ae"/><stop offset="1" stop-color="#00846f"/>\n            </linearGradient>\n          </defs>\n          <g class="nav-outline">\n            <path d="M16 8Q10 4 3 5v20q6-1 13 2 7-3 13-2V5Q22 4 16 8v19"/>\n            <path d="M7 11q3 0 5 1M7 16q3 0 5 1M21 6v8l2-1.5 2 1.5V5" stroke-width="1.8"/>\n          </g>\n          <g class="nav-color">\n            <path fill="#007563" d="M1.5 8q0-2 2-2 7 0 12.5 3 6-3 12.5-3 2 0 2 2v17q0 1.6-2 1.5Q21 25.5 16 29q-5-3.5-12.5-2.5Q1.5 27 1.5 25z"/>\n            <path fill="url(#navBookGradient)" d="M3 5.6Q3 4 5 4q6 0 11 3.3V27Q11 23.5 3 24Z"/>\n            <path fill="#35caae" d="M16 7.3Q21 4 27 4q2 0 2 1.6V24q-8-.5-13 3z"/>\n            <path fill="#03786c" opacity=".4" d="M16 7.3 18 6v20l-2 1z"/>\n            <path d="M6.5 10q3 .2 6 1.7m-6 3q3 .2 6 1.7" fill="none" stroke="#e5fff8" stroke-width="1.8" stroke-linecap="round"/>\n            <path class="nav-leaf" d="M16 7.3Q20 3 26 2.5V22q-6 .6-10 5Z" fill="#c6f9e9"/>\n            <path d="M21 4.2q2-1.1 4-1.4v10.8l-2-1.1-2 2Z" fill="#f69929"/>\n          </g>\n        </svg><span>阅读</span></button>'
+  '<button class="nav-btn" data-act="home"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><rect x="5" y="2" width="14" height="20" rx="3"/><line class="nav-line" x1="10" y1="18" x2="14" y2="18"/></g></svg><span>设备</span></button><button class="nav-btn" data-act="library"><svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v15.5a1.5 1.5 0 0 0-1.5-1.5H4.5A2.5 2.5 0 0 1 2 16.5Z"/><path class="nav-leaf" d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v15.5a1.5 1.5 0 0 1 1.5-1.5h6a2.5 2.5 0 0 0 2.5-2.5Z"/></g></svg><span>阅读</span></button>'
 Object.assign(icons, {
   tray: 'M4 14v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M12 3v12m-5-5 5 5 5-5',
   dav: 'M6 16H5a4.2 4.2 0 0 1 .6-8.3A6.6 6.6 0 0 1 18 8a4 4 0 0 1 .9 8H18M12 10v11m-4-4 4 4 4-4',
@@ -192,16 +192,6 @@ function playNavIcon(idx) {
       ],
       310,
       60,
-    )
-    run(
-      '.nav-shine',
-      [
-        { transform: 'scale(0) rotate(-40deg)' },
-        { transform: 'scale(1.4) rotate(5deg)', offset: 0.63 },
-        { transform: 'none' },
-      ],
-      395,
-      140,
     )
   }
 }
