@@ -21,12 +21,18 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorFilter;
 import android.graphics.Insets;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.media.MediaScannerConnection;
@@ -862,7 +868,7 @@ public class MainActivity extends Activity {
     private void buildHubView() {
         hubView = new LinearLayout(this);
         hubView.setOrientation(LinearLayout.VERTICAL);
-        hubView.setBackgroundColor(cBg);
+        hubView.setBackground(new AmbientGlowDrawable(getResources().getDisplayMetrics().density, isDarkTheme));
         hubView.setPadding(0, dp(14), 0, dp(16));
         final int side = dp(16);
 
@@ -959,7 +965,7 @@ public class MainActivity extends Activity {
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
-        scroll.setBackgroundColor(cBg);
+        scroll.setBackgroundColor(Color.TRANSPARENT);
 
         hubListContainer = new LinearLayout(this);
         hubListContainer.setOrientation(LinearLayout.VERTICAL);
@@ -973,7 +979,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         hubPull = new PullToRefreshLayout(this, cInk, cMuted, cOk, cBorder, isDarkTheme);
         hubPull.setContentView(scroll);
-        hubPull.setRevealBackground(cBg, cBg);
+        hubPull.setRevealBackground(Color.TRANSPARENT, Color.TRANSPARENT);
         hubPull.setOnRefreshListener(() -> {
             if (scanning) {
                 hubPull.finishRefreshing();
@@ -1180,7 +1186,7 @@ public class MainActivity extends Activity {
         webErrorOverlay = new LinearLayout(this);
         webErrorOverlay.setOrientation(LinearLayout.VERTICAL);
         webErrorOverlay.setGravity(Gravity.CENTER);
-        webErrorOverlay.setBackgroundColor(cBg);
+        webErrorOverlay.setBackground(new AmbientGlowDrawable(getResources().getDisplayMetrics().density, isDarkTheme));
         webErrorOverlay.setPadding(dp(28), dp(28), dp(28), dp(28));
         webErrorOverlay.setVisibility(View.GONE);
 
@@ -8388,5 +8394,83 @@ public class MainActivity extends Activity {
             }
         }
         return "";
+    }
+
+    /** Lightweight zero-bitmap ambient three-glow background matching web --bg-ambient. */
+    private static final class AmbientGlowDrawable extends Drawable {
+        private final int baseColor;
+        private final float density;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Shader[] shaders = new Shader[3];
+        private final float[] cxFrac = { 0.88f, 0.10f, 0.80f };
+        private final float[] cyFrac = { 0.08f, 0.24f, 0.82f };
+        private final float[] rxDp = { 280f, 250f, 310f };
+        private final float[] ryDp = { 210f, 210f, 260f };
+
+        AmbientGlowDrawable(float density, boolean dark) {
+            this.density = density > 0f ? density : 1f;
+            int[] colors;
+            if (dark) {
+                this.baseColor = 0xFF0B0C0E;
+                colors = new int[]{
+                        Color.argb(36, 99, 102, 241),
+                        Color.argb(28, 20, 184, 166),
+                        Color.argb(20, 245, 158, 11)
+                };
+            } else {
+                this.baseColor = 0xFFF3F4F7;
+                colors = new int[]{
+                        Color.argb(36, 99, 102, 241),
+                        Color.argb(33, 20, 184, 166),
+                        Color.argb(28, 245, 158, 11)
+                };
+            }
+            for (int i = 0; i < colors.length; i++) {
+                int c = colors[i];
+                shaders[i] = new RadialGradient(
+                        0f, 0f, 1f,
+                        new int[]{ c, c & 0x00FFFFFF },
+                        new float[]{ 0f, 0.72f },
+                        Shader.TileMode.CLAMP);
+            }
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            paint.setShader(null);
+            paint.setColor(baseColor);
+            canvas.drawRect(b, paint);
+            for (int i = 0; i < shaders.length; i++) {
+                float cx = b.left + b.width() * cxFrac[i];
+                float cy = b.top + b.height() * cyFrac[i];
+                float rx = rxDp[i] * density;
+                float ry = ryDp[i] * density;
+                paint.setShader(shaders[i]);
+                canvas.save();
+                canvas.translate(cx, cy);
+                canvas.scale(rx, ry);
+                canvas.drawCircle(0f, 0f, 1f, paint);
+                canvas.restore();
+            }
+            paint.setShader(null);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return PixelFormat.OPAQUE;
+        }
     }
 }

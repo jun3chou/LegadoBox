@@ -81,12 +81,13 @@
     .brand-title {overflow:hidden;text-overflow:ellipsis}
     #topScreenshotBtn,#topDeviceCtrlBtn,.top-pill-group,#heroLegadoOpenBtn,#openReportBtn,#recentEmptyRow,
     #shelfMoreWrap,#shelfUploadBtn,#bookcaseOpenBtn,#runningAlert,#inboxAlert,#legadoMissingBanner,
+    #shelfMenuActions,.shelf-menu-act-sep,#deviceCard .device-more,#metricBatCard .ic-sm,#metricStoreCard .ic-sm,#metricBatCard .battery-trend-link,
     #shelfModeSeg button+button,#shelfModeSeg .seg-ind,#view3>.stack>:not(#deviceCard):not(.offline-note),
     #view2>.stack,#metricWifiCard,#connBtn svg,#metricBatCard .metric-badge {display:none!important}
-    #shelfModeSeg {display:block;background:none;border:none;text-align:left}
-    #shelfModeSeg button {pointer-events:none;padding:0;font-weight:600}
+    html #shelfModeSeg {display:inline-flex!important;align-items:center;width:auto!important;max-width:none!important;height:auto!important;background:none!important;border:none!important;box-shadow:none!important;padding:0!important}
+    #shelfModeSeg button {pointer-events:none;padding:0!important;height:auto!important;font-size:16px;font-weight:650;color:var(--ink)!important}
+    #deviceCard summary,#metricBatCard,#metricStoreCard {pointer-events:none}
     #deviceCard .dev-metrics {grid-template-columns:repeat(2,minmax(0,1fr))}
-    #metricStoreCard {grid-column:1/-1}
     #recentQuote,.rank-list {pointer-events:none}
     .offline-note {font-size:13px;line-height:1.6;color:var(--muted);padding:12px 14px}
     #view2 .offline-note {margin-top:2px}
@@ -492,6 +493,7 @@
     origRenderShelf(...args);
     applyOfflineShelfBindings();
   };
+  window.__onShelfBatchAppend = applyOfflineShelfBindings;
 
   function mergeOfflineShelfProgress() {
     const snapItems = Array.isArray(cached?.shelf?.items) ? cached.shelf.items : [];
@@ -572,12 +574,14 @@
   applyOfflineRecentState();
   renderOfflineShelf();
 
-  note(byId('view2'), '找书、链接加书和书源管理需要连接 Kindle。', '找书');
+  note(byId('view2'), '找书和书源管理需要连接 Kindle。', '找书');
   function note(parent, text, title) {
     parent.prepend(makeNoteEl(text, title));
   }
   if (cached) {
     byId('chipUptime').textContent = stamp;
+    const devCard = byId('deviceCard');
+    if (devCard) devCard.open = true;
   } else {
     byId('deviceCard').style.display = 'none';
     byId('view3').firstElementChild.prepend(makeNoteEl([device.model, device.firmware, stamp].filter(Boolean).join(' · '), device.name));

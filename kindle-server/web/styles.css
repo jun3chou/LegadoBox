@@ -8012,3 +8012,9 @@ html body .modal-backdrop.settings-sheet.is-visible {
     background: rgba(255, 255, 255, 0.085);
   }
 }
+
+.shelf-lazy-sentinel {
+  height: 1px;
+  width: 100%;
+  pointer-events: none;
+}
