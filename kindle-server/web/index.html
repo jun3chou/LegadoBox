@@ -98,15 +98,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   </div>
 </div>
 
-<div class="ptr-bg" id="ptrBg" aria-hidden="true">
-  <svg class="ptr-ring" viewBox="0 0 24 24">
-    <circle class="ptr-track" cx="12" cy="12" r="9"/>
-    <circle class="ptr-arc" id="ptrArc" cx="12" cy="12" r="9"/>
-    <polyline class="ptr-check" points="8 12.5 11 15.5 16.5 9"/>
-  </svg>
-  <span class="ptr-text" id="ptrText">继续下拉刷新</span>
-</div>
-
 <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
   <path id="shelfGroupIcon" d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 3h18"/>
 </defs></svg>
@@ -265,6 +256,15 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <span id="legadoMissingBannerText">未检测到开源阅读，请准备好安装包后前往设置上传安装</span>
     </div>
     <button class="btn btn-xs" type="button" onclick="goToLegadoInstallEntry()">前往设置</button>
+  </div>
+
+  <div class="ptr-bg" id="ptrBg" aria-hidden="true">
+    <svg class="ptr-ring" viewBox="0 0 24 24">
+      <circle class="ptr-track" cx="12" cy="12" r="9"/>
+      <circle class="ptr-arc" id="ptrArc" cx="12" cy="12" r="9"/>
+      <polyline class="ptr-check" points="8 12.5 11 15.5 16.5 9"/>
+    </svg>
+    <span class="ptr-text" id="ptrText">继续下拉刷新</span>
   </div>
 
   <main class="views">

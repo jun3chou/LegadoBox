@@ -565,13 +565,16 @@ test('顶栏合胶囊保留截图与快捷控制，主题切换移入服务菜�
   assert.equal(await themeSeg.count(), 3);
   for (const pref of ['light', 'dark', 'auto']) {
     await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).tap();
-    assert.equal(await page.evaluate(() => localStorage.getItem('kd_theme')), pref);
-    assert.equal(await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).getAttribute('aria-pressed'), 'true');
+    await page.waitForFunction(p => localStorage.getItem('kd_theme') === p &&
+      document.querySelector(`#menuThemeSeg button[data-theme-pref="${p}"]`)?.getAttribute('aria-pressed') === 'true', pref);
     if (pref === 'light' || pref === 'dark') {
-      assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), pref);
+      await page.waitForFunction(p => document.documentElement.getAttribute('data-theme') === p, pref);
     }
+    await page.waitForFunction(() => !document.documentElement.classList.contains('is-theme-transitioning'));
   }
   await page.locator('#menuThemeSeg button[data-theme-pref="light"]').tap();
+  await page.waitForFunction(() => document.documentElement.getAttribute('data-theme') === 'light' &&
+    !document.documentElement.classList.contains('is-theme-transitioning'));
   await page.locator('#connBtn').tap();
   assert.equal(await page.locator('#serviceMenu').evaluate(el => el.classList.contains('is-open')), false);
   // Regression: touch tap must not leave #connBtn stuck with gray hover surface.
@@ -661,19 +664,20 @@ test('设备页不再加载搜书设置，找书页搜索后仍可管理书源�
   // T107: unified search bar + 4 channel pills + 1 right tune circle button, no 链接加书
   assert.equal(await page.locator('#bsPreviewLinkBtn').count(), 0);
   const chanCheck = await page.evaluate(() => {
-    const shellBg = getComputedStyle(document.querySelector('.shell')).backgroundImage;
+    const bodyBg = getComputedStyle(document.body).backgroundImage;
+    const shellBg = getComputedStyle(document.querySelector('.shell')).backgroundColor;
     const pills = Array.from(document.querySelectorAll('#discoverChanRow .discover-chan-pill'));
     const tune = document.getElementById('discoverTuneBtn');
     const items = [...pills, tune].map(el => el.getBoundingClientRect().toJSON());
     return {
-      hasAmbient: shellBg.includes('radial-gradient'),
+      hasAmbient: bodyBg.includes('radial-gradient') && shellBg === 'rgba(0, 0, 0, 0)',
       count: items.length,
       sameRow: items.every(r => Math.abs(r.y + r.height / 2 - (items[0].y + items[0].height / 2)) < 2),
       noOverlap: items.every((r, i) => i === 0 || items[i - 1].right <= r.left + 0.5),
       fits320: items.every(r => r.right <= 320),
     };
   });
-  assert.equal(chanCheck.hasAmbient, true, 'shell 应启用柔光氛围底');
+  assert.equal(chanCheck.hasAmbient, true, 'body 应启用连续柔光氛围底且 shell 保持透明');
   assert.equal(chanCheck.count, 5);
   assert.equal(chanCheck.sameRow, true, '320px 下 4 渠道胶囊与筛选圆钮应同行');
   assert.equal(chanCheck.noOverlap, true, '320px 下渠道胶囊不应重叠');
@@ -4097,8 +4101,10 @@ test('LegadoBox 手机版系统栏安全区覆盖书架、下拉刷新和书夹�
     renderShelf();
   });
   assert.equal((await box('.shell')).y,0);
-  assert.equal((await box('.shell .topbar')).y,baseline.y+48);
-  assert.equal((await box('#ptrBg')).y,48);
+  const topbarBox = await box('.shell .topbar');
+  assert.equal(topbarBox.y,baseline.y+48);
+  assert.ok((await box('#ptrBg')).y >= topbarBox.y + topbarBox.height);
+  assert.equal((await box('#ptrBg')).y, (await box('main.views')).y);
   const nav = await box('.nav-wrap');
   assert.ok(nav.y+nav.height <= 860-24);
   await page.locator('.shelf-folder').tap();
@@ -4110,9 +4116,12 @@ test('LegadoBox 手机版系统栏安全区覆盖书架、下拉刷新和书夹�
   await page.evaluate(() => window.onCompanionInsets(24, 24));
   assert.equal((await box('.shell .topbar')).y,baseline.y+24);
   await page.evaluate(() => window.onCompanionInsets(48, 24));
+  const viewsTopBefore = (await box('main.views')).y;
   await pull();
   await page.waitForSelector('.shell.is-ptr-refreshing:not(.is-ptr-snap)');
-  assert.equal((await box('.shell')).y, 64);
+  assert.equal((await box('.shell')).y, 0);
+  assert.equal((await box('.shell .topbar')).y, baseline.y + 48);
+  assert.equal((await box('main.views')).y, viewsTopBefore + 64);
   // The indicator ignores pointer events. Make it hittable to test actual occlusion.
   assert.equal(await page.evaluate(() => {
     const bg = document.querySelector('#ptrBg');
@@ -4363,4 +4372,64 @@ test('局域网书库检查仅手动触发，分类安全显示并可取消', as
   await page.locator('#lanRunCancel').tap();
   await result.getByText('已取消检查').waitFor();
   assert.ok(await button.isEnabled());
+});
+
+test('深浅色切换走圆形波纹 View Transition，减弱动态时跳过并清理过渡类', async t => {
+  const { page } = await openBox(t);
+  await page.locator('#connBtn').tap();
+  await page.locator('#serviceMenu.is-open').waitFor();
+  const trace = await page.evaluate(async () => {
+    const events = [];
+    const origVt = document.startViewTransition?.bind(document);
+    const origAnim = document.documentElement.animate.bind(document.documentElement);
+    document.startViewTransition = (cb) => {
+      events.push({ type: 'vt', hasVtClass: document.documentElement.classList.contains('is-theme-vt'),
+        hasNoTrans: document.documentElement.classList.contains('is-theme-transitioning') });
+      cb();
+      return { ready: Promise.resolve(), finished: Promise.resolve() };
+    };
+    document.documentElement.animate = (keyframes, opts) => {
+      events.push({ type: 'anim', clipPath: keyframes.clipPath, duration: opts.duration, pseudo: opts.pseudoElement });
+      return { finished: Promise.resolve() };
+    };
+    const btn = document.querySelector('#menuThemeSeg button[data-theme-pref="dark"]');
+    btn.click();
+    await new Promise(r => setTimeout(r, 30));
+    const afterVt = {
+      theme: document.documentElement.getAttribute('data-theme'),
+      vtClass: document.documentElement.classList.contains('is-theme-vt'),
+      noTrans: document.documentElement.classList.contains('is-theme-transitioning'),
+    };
+    document.startViewTransition = origVt;
+    document.documentElement.animate = origAnim;
+    return { events, afterVt };
+  });
+  assert.equal(trace.events[0].type, 'vt');
+  assert.equal(trace.events[0].hasVtClass, true);
+  assert.equal(trace.events[0].hasNoTrans, true);
+  assert.equal(trace.events[1].type, 'anim');
+  assert.match(trace.events[1].clipPath[0], /^circle\(0px at /);
+  assert.match(trace.events[1].clipPath[1], /^circle\([\d.]+px at /);
+  assert.equal(trace.events[1].duration, 400);
+  assert.equal(trace.events[1].pseudo, '::view-transition-new(root)');
+  assert.equal(trace.afterVt.theme, 'dark');
+  assert.equal(trace.afterVt.vtClass, false);
+  assert.equal(trace.afterVt.noTrans, false);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reduced = await page.evaluate(() => {
+    let vtCalled = false;
+    const origVt = document.startViewTransition?.bind(document);
+    document.startViewTransition = (cb) => { vtCalled = true; cb(); return { ready: Promise.resolve(), finished: Promise.resolve() }; };
+    document.querySelector('#menuThemeSeg button[data-theme-pref="light"]').click();
+    const result = {
+      vtCalled,
+      theme: document.documentElement.getAttribute('data-theme'),
+      vtClass: document.documentElement.classList.contains('is-theme-vt'),
+      noTrans: document.documentElement.classList.contains('is-theme-transitioning'),
+    };
+    document.startViewTransition = origVt;
+    return result;
+  });
+  assert.deepEqual(reduced, { vtCalled: false, theme: 'light', vtClass: false, noTrans: false });
 });

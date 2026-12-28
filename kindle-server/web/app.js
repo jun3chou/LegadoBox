@@ -9,6 +9,7 @@ window.onCompanionInsets = function(top, bottom) {
   root.classList.add('companion');
   root.style.setProperty('--companion-safe-top', Math.max(0, top) + 'px');
   root.style.setProperty('--companion-safe-bottom', Math.max(0, bottom) + 'px');
+  if (typeof window._syncPtrPosition === 'function') window._syncPtrPosition();
 };
 window.onCompanionPageReady = function(top, bottom, profileId, pendingColor) {
   window.onCompanionInsets(top, bottom);
@@ -459,9 +460,25 @@ const ICON_SUN = '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4
 const ICON_MOON = '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>';
 const ICON_AUTO = '<circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>';
 
-function applyTheme() {
+let _themeVtSeq = 0;
+let _themeBridgeTimer = null;
+let _themeFadeTimer = null;
+let _themeSafetyTimer = null;
+
+function resolveThemePref(pref) {
   const sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-  const resolved = S.themePref === 'auto' ? (sysDark ? 'dark' : 'light') : S.themePref;
+  return pref === 'auto' ? (sysDark ? 'dark' : 'light') : pref;
+}
+
+function syncCompanionTheme(resolved) {
+  const cb = getCompanionBridge();
+  if (cb && typeof cb.syncTheme === 'function') {
+    try { cb.syncTheme(resolved); } catch {}
+  }
+}
+
+function applyTheme({ deferBridge = false } = {}) {
+  const resolved = resolveThemePref(S.themePref);
   document.documentElement.setAttribute('data-theme', resolved);
   document.documentElement.style.colorScheme = resolved === 'dark' ? 'dark' : 'light';
   document.getElementById('metaTheme').setAttribute('content', resolved === 'dark' ? '#0b0c0e' : '#ffffff');
@@ -477,17 +494,110 @@ function applyTheme() {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
-  const cb = getCompanionBridge();
-  if (cb && typeof cb.syncTheme === 'function') {
-    try { cb.syncTheme(resolved); } catch {}
-  }
+  if (!deferBridge) syncCompanionTheme(resolved);
+  return resolved;
 }
+
+function getThemeOrigin(pref, e) {
+  if (e && typeof e.clientX === 'number' && typeof e.clientY === 'number' && (e.clientX > 0 || e.clientY > 0)) {
+    return { x: e.clientX, y: e.clientY };
+  }
+  const btn = document.querySelector(`#menuThemeSeg button[data-theme-pref="${pref}"]`) || document.getElementById('connBtn');
+  if (btn && typeof btn.getBoundingClientRect === 'function') {
+    const r = btn.getBoundingClientRect();
+    if (r.width > 0 || r.height > 0) {
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }
+  }
+  return { x: Math.max(0, window.innerWidth - 48), y: 32 };
+}
+
+function runThemeTransition(origin, applyFn, resolved, changed) {
+  const root = document.documentElement;
+  const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  clearTimeout(_themeBridgeTimer);
+  clearTimeout(_themeFadeTimer);
+  clearTimeout(_themeSafetyTimer);
+  const seq = ++_themeVtSeq;
+
+  if (!changed || prefersReduced) {
+    root.classList.remove('is-theme-vt', 'is-theme-transitioning', 'is-theme-fade');
+    applyFn();
+    syncCompanionTheme(resolved);
+    return;
+  }
+
+  if (typeof document.startViewTransition === 'function') {
+    root.classList.remove('is-theme-fade');
+    root.classList.add('is-theme-vt', 'is-theme-transitioning');
+    const x = origin.x;
+    const y = origin.y;
+    const endRadius = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    let vt = null;
+    try {
+      vt = document.startViewTransition(() => { applyFn(); });
+    } catch {
+      root.classList.remove('is-theme-vt', 'is-theme-transitioning');
+      applyFn();
+      syncCompanionTheme(resolved);
+      return;
+    }
+    _themeBridgeTimer = setTimeout(() => {
+      if (seq === _themeVtSeq) syncCompanionTheme(resolved);
+    }, 160);
+    const cleanup = () => {
+      if (seq !== _themeVtSeq) return;
+      clearTimeout(_themeSafetyTimer);
+      root.classList.remove('is-theme-vt', 'is-theme-transitioning');
+    };
+    _themeSafetyTimer = setTimeout(cleanup, 900);
+    if (vt && vt.ready && typeof vt.ready.then === 'function') {
+      vt.ready.then(() => {
+        if (seq !== _themeVtSeq || typeof root.animate !== 'function') return;
+        const anim = root.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 400,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+            pseudoElement: '::view-transition-new(root)',
+          }
+        );
+        if (anim && anim.finished && typeof anim.finished.catch === 'function') {
+          anim.finished.catch(() => {});
+        }
+      }).catch(() => {});
+    }
+    if (vt && vt.finished && typeof vt.finished.then === 'function') {
+      vt.finished.then(cleanup, cleanup);
+    } else {
+      cleanup();
+    }
+    return;
+  }
+
+  root.classList.add('is-theme-fade');
+  void root.offsetWidth;
+  applyFn();
+  syncCompanionTheme(resolved);
+  _themeFadeTimer = setTimeout(() => {
+    if (seq === _themeVtSeq) root.classList.remove('is-theme-fade');
+  }, 280);
+}
+
 function setThemePref(pref, e) {
   if (e) e.stopPropagation();
   if (pref !== 'auto' && pref !== 'light' && pref !== 'dark') return;
+  const prevResolved = document.documentElement.getAttribute('data-theme') || resolveThemePref(S.themePref);
+  const nextResolved = resolveThemePref(pref);
+  const origin = getThemeOrigin(pref, e);
   S.themePref = pref;
   localStorage.setItem('kd_theme', S.themePref);
-  applyTheme();
+  runThemeTransition(origin, () => applyTheme({ deferBridge: true }), nextResolved, prevResolved !== nextResolved);
   toast(S.themePref === 'auto' ? '已切换：自动' : (S.themePref === 'dark' ? '已切换：深色模式' : '已切换：浅色模式'));
 }
 function cycleTheme() {
@@ -10193,9 +10303,18 @@ function openMgmtTab(name) {
       !!document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open');
   }
 
+  function syncPtrPosition() {
+    const bg = document.getElementById('ptrBg');
+    const views = document.querySelector('main.views');
+    if (!bg || !views) return;
+    bg.style.top = `${views.offsetTop}px`;
+  }
+  window._syncPtrPosition = syncPtrPosition;
+  window.addEventListener('resize', syncPtrPosition, { passive: true });
+
   function canStartPull(target) {
     if (S.pullRefreshing || pullBlocked()) return false;
-    if (target && target.closest && target.closest('.nav-wrap')) return false;
+    if (target && target.closest && target.closest('.nav-wrap, .topbar')) return false;
     let el = target && target.nodeType === 1 ? target : (target ? target.parentElement : null);
     while (el && el !== document.body && el !== document.documentElement) {
       if (el.scrollTop > 1 && el.scrollHeight > el.clientHeight + 1) {
@@ -10209,15 +10328,17 @@ function openMgmtTab(name) {
 
   function applyPullVisual(y, isRefreshingState) {
     const shell = document.querySelector('.shell');
+    const views = document.querySelector('main.views');
     const bg = document.getElementById('ptrBg');
     const arc = document.getElementById('ptrArc');
     const txt = document.getElementById('ptrText');
-    if (!shell || !bg) return;
+    if (!shell || !views || !bg) return;
+    syncPtrPosition();
     const doneState = bg.classList.contains('is-done');
 
     const yPx = y > 0.5 ? `${y.toFixed(1)}px` : '0px';
     shell.style.setProperty('--ptr-y', yPx);
-    shell.style.transform = y > 0.5 ? `translate3d(0, ${yPx}, 0)` : '';
+    views.style.transform = y > 0.5 ? `translate3d(0, ${yPx}, 0)` : '';
     shell.classList.toggle('is-pulling', y > 0.5 && !isRefreshingState);
     shell.classList.toggle('is-ptr-refreshing', !!isRefreshingState);
 
@@ -10347,6 +10468,7 @@ function openMgmtTab(name) {
     const shell = document.querySelector('.shell');
     clearTimeout(springTimer);
     clearTimeout(snapTimer);
+    syncPtrPosition();
     if (shell) shell.classList.remove('is-ptr-spring', 'is-ptr-snap');
   }, { passive: true });
 

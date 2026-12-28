@@ -108,37 +108,27 @@
     height: 100vh; height: 100dvh;
     display: flex; flex-direction: column;
     padding: calc(12px + var(--safe-top)) 20px 0;
-    background: var(--bg-ambient);
+    background: transparent;
     overflow: hidden;
   }
-  .shell.is-pulling,
-  .shell.is-ptr-refreshing {
-    /* The safe inset is padding inside the moving sheet. Expose it as well
-       as the pull distance so it cannot paint over the refresh indicator. */
-    clip-path: inset(var(--safe-top) 0 0 round 18px 18px 0 0);
-    border-radius: 18px 18px 0 0;
-    box-shadow: 0 -2px 22px rgba(15, 23, 42, 0.08);
+  .shell.is-pulling > .views,
+  .shell.is-ptr-refreshing > .views {
     will-change: transform;
   }
-  [data-theme="dark"] .shell.is-pulling,
-  [data-theme="dark"] .shell.is-ptr-refreshing {
-    box-shadow: 0 -2px 26px rgba(0, 0, 0, 0.45);
-  }
-  .shell.is-ptr-spring,
-  .shell.is-ptr-spring .nav-wrap {
+  .shell.is-ptr-spring > .views {
     transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform;
   }
-  .shell.is-ptr-snap,
-  .shell.is-ptr-snap .nav-wrap {
+  .shell.is-ptr-snap > .views {
     transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
     will-change: transform;
   }
   .ptr-bg {
-    position: fixed;
-    top: var(--safe-top); left: 0; right: 0;
-    height: 60px;
-    z-index: 1;
+    position: absolute;
+    top: var(--ptr-top, calc(var(--safe-top) + 52px)); left: 0; right: 0;
+    height: clamp(0px, var(--ptr-y, 0px), 64px);
+    overflow: hidden;
+    z-index: 0;
     display: flex; align-items: center; justify-content: center; gap: 8px;
     color: var(--muted);
     font-size: 12.5px; font-weight: 600;
@@ -515,13 +505,6 @@
       position: fixed; left: 0; right: 0; margin: 0 auto;
       width: clamp(264px, 76vw, 316px); max-width: calc(100% - 28px);
       bottom: max(24px, calc(var(--safe-bottom) + 16px)); z-index: 40;
-    }
-    .shell.is-pulling .nav-wrap,
-    .shell.is-ptr-refreshing .nav-wrap,
-    .shell.is-ptr-spring .nav-wrap,
-    .shell.is-ptr-snap .nav-wrap {
-      transform: translate3d(0, calc(var(--ptr-y, 0px) * -1), 0);
-      will-change: transform;
     }
     .nav-bar {
       border: 0; background: #ffffffef; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
@@ -5876,6 +5859,27 @@ html.bc-switching #bookcaseToolbar { transition:none; }
 @keyframes bc-grid-depth {
   from { opacity:1; }
   to { opacity:.52; }
+}
+html.is-theme-vt::view-transition-old(root),
+html.is-theme-vt::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.is-theme-vt::view-transition-old(root) { z-index: 1; }
+html.is-theme-vt::view-transition-new(root) { z-index: 9999; }
+html.is-theme-transitioning *,
+html.is-theme-transitioning *::before,
+html.is-theme-transitioning *::after {
+  transition: none !important;
+}
+html.is-theme-fade,
+html.is-theme-fade body,
+html.is-theme-fade .card,
+html.is-theme-fade .nav-bar,
+html.is-theme-fade .modal-card,
+html.is-theme-fade .popover,
+html.is-theme-fade .settings-group {
+  transition: background-color 0.26s ease, color 0.26s ease, border-color 0.26s ease, box-shadow 0.26s ease !important;
 }
 html.bc-switching::view-transition-image-pair(root) { background:#211c19; isolation:isolate; }
 html.bc-switching::view-transition-old(root),
