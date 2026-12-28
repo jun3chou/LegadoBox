@@ -9,6 +9,8 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.json.*;
 import org.junit.*;
 import org.junit.rules.TemporaryFolder;
@@ -148,6 +150,119 @@ public class PocketLibraryTest {
             reopened.clearCoverFiles("device","book");
             assertEquals("",reopened.coverSource("device","book"));
             assertNull(reopened.getCoverFile("device","book"));
+        }
+    }
+
+    private static byte[] grayPng1x1() {
+        return Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==");
+    }
+
+    private static byte[] makeEpubWithCover(byte[] coverBytes, String coverName, String mediaType) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(bos)) {
+            zos.putNextEntry(new ZipEntry("META-INF/container.xml"));
+            zos.write("<container><rootfiles><rootfile full-path=\"content.opf\"/></rootfiles></container>".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry("content.opf"));
+            String opf = "<package><metadata><meta name=\"cover\" content=\"cv\"/></metadata><manifest>"
+                    + "<item id=\"cv\" href=\"" + coverName + "\" media-type=\"" + mediaType + "\"/>"
+                    + "</manifest></package>";
+            zos.write(opf.getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+            zos.putNextEntry(new ZipEntry(coverName));
+            zos.write(coverBytes);
+            zos.closeEntry();
+        }
+        return bos.toByteArray();
+    }
+
+    @Test public void ensureLocalCoverUpgradesLegacyGrayscalePngFromEpubWithoutOverridingCustomImg() throws Exception {
+        LocalLibraryStore store = new LocalLibraryStore(folder.getRoot());
+        byte[] gray = grayPng1x1();
+        byte[] colorJpg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x00, 0x10};
+        byte[] epubBytes = makeEpubWithCover(colorJpg, "cover.jpg", "image/jpeg");
+
+        // 1. Legacy grayscale cover.png without .img source heals directly from local book.epub
+        File epubFile = new File(store.bookDir("dev", "b1"), "book.epub");
+        epubFile.getParentFile().mkdirs();
+        Files.write(epubFile.toPath(), epubBytes);
+        store.saveCoverBytes("dev", "b1", gray, "png", "legacy_gray.png");
+        File healed = store.ensureLocalCoverFile("dev", "b1");
+        assertNotNull(healed);
+        assertEquals("cover.jpg", healed.getName());
+        assertArrayEquals(colorJpg, Files.readAllBytes(healed.toPath()));
+
+        // 2. Custom .img cover is never overridden even if grayscale PNG
+        File epubFile2 = new File(store.bookDir("dev", "b2"), "book.epub");
+        epubFile2.getParentFile().mkdirs();
+        Files.write(epubFile2.toPath(), epubBytes);
+        store.saveCoverBytes("dev", "b2", gray, "png", "b2.img");
+        File kept = store.ensureLocalCoverFile("dev", "b2");
+        assertNotNull(kept);
+        assertEquals("cover.png", kept.getName());
+        assertArrayEquals(gray, Files.readAllBytes(kept.toPath()));
+    }
+
+    @Test public void autoPrecacheRefreshesCoverWhenRemoteCoverFileChanges() throws Exception {
+        LocalLibraryStore store = new LocalLibraryStore(folder.getRoot());
+        ReaderSyncManager sync = new ReaderSyncManager(store, "client", "phone");
+        DiscoveredDevice dev = new DiscoveredDevice();
+        dev.deviceId = "dev";
+        dev.ip = "127.0.0.1";
+        byte[] gray = grayPng1x1();
+        byte[] colorJpg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02};
+        File bookFile = new File(store.bookDir("dev", "b1"), "book.epub");
+        bookFile.getParentFile().mkdirs();
+        Files.write(bookFile.toPath(), new byte[]{1, 2, 3, 4});
+        store.saveCoverBytes("dev", "b1", gray, "png", "old_gray.png");
+        ReaderModels.ReadingProgress emptyProg = new ReaderModels.ReadingProgress("", 0, 0L, "", false, 0L);
+        ReaderModels.CachedBookMeta meta = new ReaderModels.CachedBookMeta(
+                "b1", "咸的玩笑", "刘震云", "epub", "book.epub",
+                4L, "etag1", true, Collections.emptyList(),
+                emptyProg, emptyProg, emptyProg, false, false, 1L, 1L, null, 0L, 0L, 0L,
+                ShelfProgress.Stamp.observed(null, 0L)
+        );
+        store.saveBookMeta("dev", meta);
+        String newCover = "epub-" + "a".repeat(64) + ".jpg";
+        List<String> reqs = Collections.synchronizedList(new ArrayList<>());
+        try (ServerSocket server = new ServerSocket(0, 5, InetAddress.getByName(dev.ip))) {
+            dev.port = server.getLocalPort();
+            Thread fixture = new Thread(() -> {
+                while (!server.isClosed()) {
+                    try (Socket client = server.accept()) {
+                        BufferedReader in = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.US_ASCII));
+                        String path = in.readLine().split(" ")[1];
+                        reqs.add(path);
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty();) {}
+                        OutputStream out = client.getOutputStream();
+                        if (path.startsWith("/api/reader/bundle")) {
+                            byte[] body = new JSONObject()
+                                    .put("ok", true)
+                                    .put("fileSize", 4)
+                                    .put("fileName", "book.epub")
+                                    .put("fileEtag", "etag1")
+                                    .put("book", new JSONObject().put("id", "b1").put("hasCover", true).put("coverFile", newCover))
+                                    .put("progress", new JSONObject())
+                                    .put("annotations", new JSONArray())
+                                    .put("chapters", new JSONArray())
+                                    .toString().getBytes(StandardCharsets.UTF_8);
+                            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                            out.write(body);
+                        } else if (path.startsWith("/api/shelf/cover")) {
+                            out.write(("HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nConnection: close\r\nContent-Length: " + colorJpg.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                            out.write(colorJpg);
+                        } else {
+                            out.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                        }
+                    } catch (IOException | JSONException closed) { return; }
+                }
+            });
+            fixture.setDaemon(true);
+            fixture.start();
+            sync.autoPrecacheRecentBook(dev, "", "b1");
+            assertEquals(newCover, store.coverSource("dev", "b1"));
+            assertArrayEquals(colorJpg, Files.readAllBytes(store.getCoverFile("dev", "b1").toPath()));
+            assertTrue(reqs.stream().anyMatch(p -> p.equals("/api/shelf/cover?file=" + newCover)));
         }
     }
 

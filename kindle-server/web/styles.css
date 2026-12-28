@@ -218,7 +218,7 @@
   html[data-theme="dark"] .top-pill-sep { background: rgba(255, 255, 255, 0.14); }
   #connText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   #topBattery { padding-left: 7px; border-left: 1px solid var(--border-strong); font-variant-numeric: tabular-nums; }
-  #topBattery:empty, html.is-offline #topBattery { display: none; }
+  #topBattery:empty, html.is-offline #topBattery, html.is-offline .top-pill-group { display: none !important; }
   @media (hover: hover) and (pointer: fine) {
     .icon-btn:hover { border-color: var(--border-strong); background: var(--surface); }
     .top-pill-group .icon-btn:hover { border-color: transparent; background: rgba(15, 23, 42, 0.06); }
@@ -731,11 +731,15 @@
   #deviceCard #metricStoreCard { --metric-color: #4077df; grid-column: 2; }
   .dev-metric {
     display: flex; flex-direction: column; gap: 9px; min-width: 0;
-    padding: 13px 12px; border: 0; border-radius: 14px; background: var(--surface);
+    padding: 13px 12px; border: 1px solid transparent; border-radius: 16px; background: var(--card);
+    box-shadow: var(--shadow-sm);
     cursor: pointer; text-align: left; color: inherit; font: inherit;
-    transition: background .16s var(--ease), transform .12s var(--ease);
+    transition: background .16s var(--ease), box-shadow .16s var(--ease), transform .12s var(--ease);
   }
-  .dev-metric:hover { background: var(--pill-bg); }
+  html[data-theme="dark"] .dev-metric { border-color: var(--border); }
+  @media (hover: hover) and (pointer: fine) {
+    .dev-metric:hover { box-shadow: var(--shadow-md); }
+  }
   .dev-metric:active { transform: scale(.985); }
   .dev-metric-title {
     display: flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 550; white-space: nowrap;
@@ -751,8 +755,11 @@
   .dev-memory {
     --metric-color: #8063ce;
     grid-column: 1 / -1; display: flex; align-items: center; gap: 12px;
-    margin: 18px 3px 4px; font-size: 14px;
+    margin: 10px 0 2px; padding: 11px 14px; font-size: 14px;
+    background: var(--card); border: 1px solid transparent; border-radius: 14px;
+    box-shadow: var(--shadow-sm);
   }
+  html[data-theme="dark"] .dev-memory { border-color: var(--border); }
   .dev-memory .metric-sub { margin-left: auto; }
   @media (max-width: 375px) {
     .dev-metrics { column-gap: 8px; }
@@ -2780,13 +2787,22 @@
   .dav-field { display: flex; flex-direction: column; gap: 4px; }
   .dav-field label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
   .dav-field .sync-input {
-    flex: none; width: 100%; height: 38px; padding: 0 12px; font-size: 14px;
-    border-radius: 10px; border: 1px solid var(--border-strong); background: var(--card);
-    transition: border-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+    flex: none; width: 100%; height: 40px; padding: 0 13px; font-size: 14px;
+    border-radius: 12px; border: 1px solid rgba(15, 23, 42, 0.08);
+    background: rgba(255, 255, 255, 0.82); color: var(--ink);
+    transition: border-color 0.16s var(--ease), background-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
+  }
+  html[data-theme="dark"] .dav-field .sync-input {
+    background: rgba(255, 255, 255, 0.065);
+    border-color: rgba(255, 255, 255, 0.11);
   }
   .dav-field .sync-input:focus {
     border-color: var(--ink);
-    box-shadow: 0 0 0 2.5px var(--pill-bg);
+    background: var(--card);
+    box-shadow: 0 0 0 3px rgba(15, 23, 42, 0.06);
+  }
+  html[data-theme="dark"] .dav-field .sync-input:focus {
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.09);
   }
   .dav-toggle-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -4212,6 +4228,8 @@
     justify-content: flex-start; font-size: 12.5px; white-space: nowrap;
   }
   .update-menu .popover-item + .popover-item { border-top: 1px solid var(--border); }
+  .update-actions > .btn.is-locked { opacity: 0.58; gap: 4px; }
+  .update-menu .popover-item.is-locked { opacity: 0.58; }
   .update-menu .ic { color: var(--muted); width: 14px; height: 14px; }
   @media (max-width: 429px) {
     .settings-row { padding-inline: 12px; }
@@ -7053,16 +7071,19 @@ html body .modal-backdrop.settings-sheet.is-visible {
 .settings-sheet.short-sheet .cloud-confirm-body { display: block; }
 .settings-sheet.short-sheet #cloudFiles { max-height: none; overflow: visible; }
 .settings-sheet .cloud-empty { min-height: 0; }
+#cloudLibrary.settings-sheet.is-fixed-sheet.is-visible.is-cloud-unconfigured > .modal-card,
 #cloudLibrary.settings-sheet.is-fixed-sheet.is-visible:has(.cloud-empty [data-cloud="back"]) > .modal-card {
   height: auto;
 }
+#cloudLibrary.settings-sheet.is-fixed-sheet.is-cloud-unconfigured #cloudList,
 #cloudLibrary.settings-sheet.is-fixed-sheet:has(.cloud-empty [data-cloud="back"]) #cloudList {
   flex: 0 1 auto;
 }
+#cloudLibrary.settings-sheet.is-fixed-sheet.is-cloud-unconfigured .cloud-empty,
 #cloudLibrary.settings-sheet.is-fixed-sheet:has(.cloud-empty [data-cloud="back"]) .cloud-empty {
   min-height: 0; padding: 26px 18px 28px;
 }
-#cloudLibrary.settings-sheet.is-fixed-sheet:not(.short-sheet):not(:has(.cloud-empty [data-cloud="back"])) .cloud-empty {
+#cloudLibrary.settings-sheet.is-fixed-sheet:not(.short-sheet):not(.is-cloud-unconfigured):not(:has(.cloud-empty [data-cloud="back"])) .cloud-empty {
   min-height: 100%;
 }
 .settings-sheet.sorting #cloudList { min-height: 132px; }
@@ -7319,6 +7340,11 @@ html body .modal-backdrop.settings-sheet.is-visible {
   .settings-sheet .sync-box,
   .shelf-sheet header .mini-btn {
     background: rgba(15, 23, 42, 0.055);
+  }
+  .settings-sheet .sync-box {
+    border-color: transparent;
+    border-radius: 16px;
+    padding: 12px 14px;
   }
   html[data-theme="dark"] #shelfDetail .mezz-quote,
   html[data-theme="dark"] #shelfDetailClose,

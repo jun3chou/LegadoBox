@@ -3399,10 +3399,16 @@ test('开源阅读运行中仍可查看新版，缺少说明时显示对应空�
     S.legadoRemote = { hasUpdate: true, latestVersion: '0.7.0', downloadUrl: '/never-download' };
     renderLegadoRemoteUI();
   });
+  assert.equal(await page.locator('#sysLegadoRunningRow').count(), 0);
   assert.ok(await page.locator('#upRemoteBtn').isDisabled());
   await page.locator('#upMoreBtn').tap();
   assert.ok(await page.locator('#upUploadBtn').isDisabled());
   await page.keyboard.press('Escape');
+  await page.locator('#upRemoteBtn').click({ force: true });
+  await page.locator('#confirmModal.is-open.confirm-island').waitFor();
+  assert.equal(await page.locator('#confirmOkBtn').innerText(), '退出开源阅读');
+  await page.locator('#confirmModal .btn-soft').tap();
+  await page.locator('#confirmModal').waitFor({ state: 'hidden' });
   await link.tap();
   await page.getByText('暂无此版本的更新日志').waitFor();
   assert.equal(await page.locator('#releaseVersion').innerText(), 'v0.7.0');

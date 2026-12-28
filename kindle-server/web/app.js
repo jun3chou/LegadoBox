@@ -1450,24 +1450,38 @@ function syncRunningLockUI(running) {
   const installed = !S.status || isLegadoInstalled();
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
-    upBtn.disabled = running || legadoBusy;
+    upBtn.disabled = legadoBusy;
+    upBtn.setAttribute('aria-disabled', String(running || legadoBusy));
+    upBtn.classList.toggle('is-locked', running && !legadoBusy);
     upBtn.innerHTML = `${running ? ICON_LOCK_XS : ICON_UPLOAD_XS}<span>${installed ? '本地更新' : '本地安装'}</span>`;
   }
   const upCheckBtn = document.getElementById('upCheckBtn');
   if (upCheckBtn) {
-    upCheckBtn.disabled = !!S.legadoRemoteChecking || legadoBusy;
-    upCheckBtn.textContent = S.legadoRemoteChecking ? '检查中…' : '检查更新';
+    const busy = !!S.legadoRemoteChecking || legadoBusy;
+    upCheckBtn.disabled = busy;
+    upCheckBtn.setAttribute('aria-disabled', String(running || busy));
+    upCheckBtn.classList.toggle('is-locked', running && !busy);
+    upCheckBtn.innerHTML = S.legadoRemoteChecking
+      ? '检查中…'
+      : (running ? `${ICON_LOCK_XS}<span>检查更新</span>` : '检查更新');
   }
   const upRecheckBtn = document.getElementById('upRecheckBtn');
   if (upRecheckBtn) {
-    upRecheckBtn.disabled = !!S.legadoRemoteChecking || legadoBusy;
+    const busy = !!S.legadoRemoteChecking || legadoBusy;
+    upRecheckBtn.disabled = busy;
+    upRecheckBtn.setAttribute('aria-disabled', String(running || busy));
+    upRecheckBtn.classList.toggle('is-locked', running && !busy);
     upRecheckBtn.classList.toggle('is-spinning', !!S.legadoRemoteChecking);
   }
   const upRemoteBtn = document.getElementById('upRemoteBtn');
   if (upRemoteBtn) {
-    upRemoteBtn.disabled = running || legadoBusy || !!S.legadoRemoteChecking;
-    upRemoteBtn.textContent = legadoBusy ? (installed ? '更新中…' : '安装中…')
+    const busy = legadoBusy || !!S.legadoRemoteChecking;
+    upRemoteBtn.disabled = busy;
+    upRemoteBtn.setAttribute('aria-disabled', String(running || busy));
+    upRemoteBtn.classList.toggle('is-locked', running && !busy);
+    const label = legadoBusy ? (installed ? '更新中…' : '安装中…')
       : S.legadoRemoteChecking ? '检查中…' : (installed ? '立即更新' : '在线安装');
+    upRemoteBtn.innerHTML = (running && !busy) ? `${ICON_LOCK_XS}<span>${label}</span>` : label;
   }
   const saveAllBtn = document.getElementById('davCfgSaveAllBtn');
   if (saveAllBtn) {
@@ -1527,19 +1541,6 @@ function syncLegadoControlUI() {
   launch.classList.toggle('is-running', running && state !== 'starting');
   launch.querySelector('span').textContent = state === 'starting' ? '打开中…'
     : state === 'stopping' ? '退出中…' : running ? '退出阅读' : '打开阅读';
-
-  const sysRunningRow = document.getElementById('sysLegadoRunningRow');
-  const sysStopBtn = document.getElementById('sysLegadoStopBtn');
-  const showSysStop = running || state === 'stopping';
-  if (sysRunningRow) {
-    sysRunningRow.style.display = showSysStop ? 'flex' : 'none';
-  }
-  if (sysStopBtn) {
-    sysStopBtn.disabled = busy;
-    sysStopBtn.innerHTML = state === 'stopping'
-      ? '<span>退出中…</span>'
-      : `${ICON_EXIT_XS}<span>退出</span>`;
-  }
 
   const stopAlertBtn = document.getElementById('runningAlertStopBtn');
   if (stopAlertBtn) {
@@ -7498,7 +7499,32 @@ function renderLegadoRemoteUI() {
   syncRunningLockUI(isLegadoLocked());
 }
 
+function promptStopLegadoForUpdate() {
+  if (typeof closeUpdateMenu === 'function') closeUpdateMenu(false);
+  openConfirm(
+    '开源阅读运行中',
+    '更新前需先退出 Kindle 上的开源阅读，是否现在退出？',
+    '退出开源阅读',
+    false,
+    () => stopLegadoApp()
+  );
+}
+
+function triggerLegadoLocalUpload() {
+  if (isLegadoLocked()) {
+    promptStopLegadoForUpdate();
+    return;
+  }
+  if (S.legadoUpdating) return;
+  if (typeof closeUpdateMenu === 'function') closeUpdateMenu(false);
+  document.getElementById('upInput')?.click();
+}
+
 async function checkLegadoRemoteUpdate(force = false) {
+  if (force && isLegadoLocked()) {
+    promptStopLegadoForUpdate();
+    return;
+  }
   if (S.legadoRemoteChecking) return;
   if (!force && S.legadoRemote) {
     renderLegadoRemoteUI();
@@ -7532,7 +7558,7 @@ async function checkLegadoRemoteUpdate(force = false) {
 async function runRemoteLegadoUpdate() {
   if (S.isBusy || S.legadoUpdating || !S.legadoRemote?.downloadUrl) return;
   if (isLegadoLocked()) {
-    toast('开源阅读运行中，请退出后再更新', 'warn');
+    promptStopLegadoForUpdate();
     return;
   }
   const info = S.legadoRemote;
@@ -9118,7 +9144,7 @@ function syncWebdavReadonlyState() {
     if (chip) {
       chip.style.display = 'inline-flex';
       chip.textContent = '未配置';
-      chip.className = 'chip sm';
+      chip.className = 'settings-val';
     }
     if (rowSyncBtn) rowSyncBtn.style.display = 'none';
   }

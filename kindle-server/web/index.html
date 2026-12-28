@@ -1242,7 +1242,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <span class="settings-label">WebDAV 同步</span>
                 </span>
                 <span class="settings-row-r">
-                  <span class="chip sm" id="webdavCfgChip">未配置</span>
+                  <span class="settings-val" id="webdavCfgChip">未配置</span>
                   <button type="button" class="btn btn-soft btn-xs" id="webdavRowSyncBtn" style="display:none" onclick="event.stopPropagation();runManualWebDavSync(this)">立即同步</button>
                   <svg class="ic ic-xs settings-chev" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
                 </span>
@@ -1309,7 +1309,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                       <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
                     </button>
                     <div class="popover update-menu" id="upUpdateMenu" role="group" aria-label="开源阅读更新方式" inert>
-                      <button class="popover-item" id="upUploadBtn" type="button" onclick="document.getElementById('upInput').click()">
+                      <button class="popover-item" id="upUploadBtn" type="button" onclick="triggerLegadoLocalUpload()">
                         <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                         <span>本地更新</span>
                       </button>
@@ -1322,10 +1322,6 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 </div>
                 <input type="file" id="upInput" class="hidden" accept=".zip" onchange="handleUpdateFile(this.files)">
                 <div class="settings-sub-area">
-                  <div class="legado-running-row" id="sysLegadoRunningRow" style="display:none">
-                    <span>开源阅读运行中，更新前需先退出</span>
-                    <button class="btn btn-soft btn-xs" id="sysLegadoStopBtn" type="button" onclick="stopLegadoApp()"></button>
-                  </div>
                   <div class="prog-wrap" id="upProgWrap" style="margin-top:0">
                     <div class="prog-meta">
                       <span id="upProgName">正在上传…</span>
