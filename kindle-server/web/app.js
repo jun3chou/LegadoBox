@@ -833,8 +833,6 @@ function toggleCSelect(id, e) {
   const btn = document.getElementById(id + 'Btn');
   if (!root || (btn && btn.disabled)) return;
   document.getElementById('serviceMenu').classList.remove('is-open');
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
   closeAllCSelects(id);
@@ -897,8 +895,6 @@ function toggleShelfHeadMoreMenu(e) {
   closeAllCSelects();
   document.getElementById('serviceMenu')?.classList.remove('is-open');
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
@@ -938,8 +934,6 @@ function closePopovers() {
   closeUpdateMenu();
   document.getElementById('serviceMenu').classList.remove('is-open');
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
   closeShelfHeadMoreMenu();
@@ -950,8 +944,6 @@ function toggleMenu(e) {
   e.stopPropagation();
   closeAllCSelects();
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
   const menu = document.getElementById('serviceMenu');
@@ -968,29 +960,6 @@ function toggleMenu(e) {
     }
   }
 }
-function toggleSrcImportMenu(e) {
-  e.stopPropagation();
-  closeAllCSelects();
-  document.getElementById('serviceMenu').classList.remove('is-open');
-  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
-  closeSrcRowMenu();
-  const menu = document.getElementById('srcImportMenu');
-  const open = menu ? menu.classList.toggle('is-open') : false;
-  document.getElementById('srcImportBtn')?.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
-function toggleSrcMoreMenu(e) {
-  e.stopPropagation();
-  closeAllCSelects();
-  document.getElementById('serviceMenu').classList.remove('is-open');
-  document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportBtn')?.setAttribute('aria-expanded', 'false');
-  closeSrcRowMenu();
-  const menu = document.getElementById('srcMoreMenu');
-  const open = menu ? menu.classList.toggle('is-open') : false;
-  document.getElementById('srcMoreBtn')?.setAttribute('aria-expanded', open ? 'true' : 'false');
-}
 function closeSrcRowMenu() {
   document.getElementById('srcRowMenu')?.classList.remove('is-open');
   document.querySelectorAll('#sourcesList .src-row-more.is-open').forEach(b => b.classList.remove('is-open'));
@@ -1006,14 +975,6 @@ document.addEventListener('click', (e) => {
   }
   if (!e.target.closest('#topDeviceCtrlBtn') && !e.target.closest('#deviceCtrlMenu')) {
     document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
-  }
-  if (!e.target.closest('#srcImportBtn') && !e.target.closest('#srcImportMenu')) {
-    document.getElementById('srcImportMenu')?.classList.remove('is-open');
-    document.getElementById('srcImportBtn')?.setAttribute('aria-expanded', 'false');
-  }
-  if (!e.target.closest('#srcMoreBtn') && !e.target.closest('#srcMoreMenu')) {
-    document.getElementById('srcMoreMenu')?.classList.remove('is-open');
-    document.getElementById('srcMoreBtn')?.setAttribute('aria-expanded', 'false');
   }
   if (!e.target.closest('#srcRowMenu') && !e.target.closest('.src-row-more')) {
     closeSrcRowMenu();
@@ -1057,7 +1018,7 @@ const midFixedSettingsDialogs = new Set([
   'dictModal', 'readingImportModal', 'releaseModal', 'legadoStorageModal', 'webdavBooksModal'
 ]);
 const tallFixedSettingsDialogs = new Set([
-  'cloudLibrary', 'sourcesManageModal'
+  'cloudLibrary', 'sourcesManageModal', 'zlibDownloadedModal', 'kmoeFollowedModal'
 ]);
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
@@ -1182,16 +1143,8 @@ function dismissTopModalLayer() {
     closeSrcRowMenu();
     return true;
   }
-  const srcImport = document.getElementById('srcImportMenu');
-  if (srcImport?.classList.contains('is-open')) {
-    srcImport.classList.remove('is-open');
-    document.getElementById('srcImportBtn')?.setAttribute('aria-expanded', 'false');
-    return true;
-  }
-  const srcMore = document.getElementById('srcMoreMenu');
-  if (srcMore?.classList.contains('is-open')) {
-    srcMore.classList.remove('is-open');
-    document.getElementById('srcMoreBtn')?.setAttribute('aria-expanded', 'false');
+  if (document.getElementById('sourcesManageModal')?.classList.contains('is-open') && S.srcBatchMode) {
+    setSourceBatchMode(false);
     return true;
   }
   let topId = '';
@@ -6612,8 +6565,24 @@ function deleteBook(idx) {
 /* Sources & Pagination */
 function pickSourceFile() {
   S.srcMode = 'merge';
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
   document.getElementById('srcInput')?.click();
+}
+function setSourceBatchMode(on) {
+  S.srcBatchMode = !!on;
+  const toggleBtn = document.getElementById('srcBatchToggleBtn');
+  const importBtn = document.getElementById('srcImportBtn');
+  const batchBar = document.getElementById('srcBatchBar');
+  if (toggleBtn) {
+    toggleBtn.textContent = S.srcBatchMode ? '完成' : '批量';
+    toggleBtn.classList.toggle('is-active', S.srcBatchMode);
+    toggleBtn.setAttribute('aria-pressed', S.srcBatchMode ? 'true' : 'false');
+  }
+  if (importBtn) importBtn.hidden = S.srcBatchMode;
+  if (batchBar) batchBar.hidden = !S.srcBatchMode;
+}
+function toggleSourceBatchMode() {
+  closeSrcRowMenu();
+  setSourceBatchMode(!S.srcBatchMode);
 }
 function syncSourceGroupSelect() {
   const wrap = document.getElementById('srcGroupFilter');
@@ -6683,15 +6652,13 @@ function updateSourceCountText() {
 function openSourcesManageModal() {
   closePopovers();
   S.srcVisibleCount = 30;
+  setSourceBatchMode(false);
   openModal('sourcesManageModal');
   loadSources(false);
 }
 
 function closeSourcesManageModal() {
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportBtn')?.setAttribute('aria-expanded', 'false');
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreBtn')?.setAttribute('aria-expanded', 'false');
+  setSourceBatchMode(false);
   closeSrcRowMenu();
   closeAllCSelects();
   closeModal('sourcesManageModal');
@@ -6805,10 +6772,6 @@ function openSrcRowMenu(index, btn, e) {
     return;
   }
   closeAllCSelects();
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreBtn')?.setAttribute('aria-expanded', 'false');
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
-  document.getElementById('srcImportBtn')?.setAttribute('aria-expanded', 'false');
   closeSrcRowMenu();
 
   const is060 = isLegadoVersion060Plus();
@@ -6844,29 +6807,26 @@ function renderSources() {
   const box = document.getElementById('sourcesList');
   const moreWrap = document.getElementById('srcLoadMoreWrap');
   const moreBtn = document.getElementById('srcLoadMoreBtn');
-  const batchSep = document.getElementById('srcBatchSep');
+  const toggleBtn = document.getElementById('srcBatchToggleBtn');
   const enBtn = document.getElementById('srcBatchEnBtn');
   const disBtn = document.getElementById('srcBatchDisBtn');
   const delBtn = document.getElementById('srcBatchDelBtn');
-  const expSep = document.getElementById('srcExportSep');
-  const expBtn = document.getElementById('srcExportBtn');
   const is060 = isLegadoVersion060Plus();
-  const canExport = !!S.sourcesHasInboxFile || (S.sourcesBacking === 'inbox' && S.sources.length > 0);
-  if (batchSep) batchSep.style.display = list.length > 0 ? 'block' : 'none';
-  if (enBtn) enBtn.style.display = list.length > 0 ? 'flex' : 'none';
-  if (disBtn) disBtn.style.display = list.length > 0 ? 'flex' : 'none';
-  if (delBtn) delBtn.style.display = (is060 && list.length > 0) ? 'flex' : 'none';
+  if (toggleBtn) toggleBtn.hidden = !list.length;
+  if (!list.length && S.srcBatchMode) setSourceBatchMode(false);
+  if (delBtn) delBtn.hidden = !is060;
   if (list.length > 0) {
-    document.getElementById('srcBatchEnLbl').textContent = `全部启用 (${list.length} 条)`;
-    document.getElementById('srcBatchDisLbl').textContent = `全部禁用 (${list.length} 条)`;
-    const delLbl = document.getElementById('srcBatchDelLbl');
-    if (delLbl) delLbl.textContent = `删除当前筛选 (${list.length} 条)`;
+    if (enBtn) enBtn.setAttribute('aria-label', `全部启用当前筛选 (${list.length} 条)`);
+    if (disBtn) disBtn.setAttribute('aria-label', `全部禁用当前筛选 (${list.length} 条)`);
+    if (delBtn) delBtn.setAttribute('aria-label', `删除当前筛选 (${list.length} 条)`);
   }
-  if (expSep) expSep.style.display = canExport ? 'block' : 'none';
-  if (expBtn) expBtn.style.display = canExport ? 'flex' : 'none';
+  const importBtn = document.getElementById('srcImportBtn');
+  const batchBar = document.getElementById('srcBatchBar');
+  if (importBtn) importBtn.hidden = !!S.srcBatchMode;
+  if (batchBar) batchBar.hidden = !S.srcBatchMode;
 
   if (!list.length) {
-    box.innerHTML = `<div class="empty">${S.sources.length ? '没有符合筛选条件的书源' : '暂无已入库书源，可点击底部「导入书源」添加'}</div>`;
+    box.innerHTML = S.sources.length ? '<div class="empty">没有符合筛选条件的书源</div>' : '';
     if (moreWrap) moreWrap.hidden = true;
     return;
   }
@@ -6929,7 +6889,6 @@ function formatSourceImportToast(d) {
 }
 
 async function syncSourcesToLegado() {
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
   if (S.isBusy) return;
   S.isBusy = true;
   try {
@@ -7032,7 +6991,6 @@ function syncSrcSubscribeVisibility() {
   if (!show && chk) chk.checked = false;
 }
 function openSrcTextModal() {
-  document.getElementById('srcImportMenu')?.classList.remove('is-open');
   syncSrcSubscribeVisibility();
   openModal('srcTextModal');
   setTimeout(() => document.getElementById('srcTextInput')?.focus(), 80);
@@ -7137,8 +7095,6 @@ function deleteSingleSource(index) {
 }
 
 async function runSourceBatch(action) {
-  document.getElementById('srcMoreMenu')?.classList.remove('is-open');
-  document.getElementById('srcMoreBtn')?.setAttribute('aria-expanded', 'false');
   if (action !== 'enable' && action !== 'disable' && action !== 'delete') return;
   const list = getFilteredSources();
   if (!list.length || S.isBusy) return;
@@ -7166,6 +7122,7 @@ async function runSourceBatch(action) {
         }
         if (typeof bsInvalidateSearchSources === 'function') bsInvalidateSearchSources();
         toast(`已删除 ${d.affected} 条书源`, d.failed > 0 ? 'warn' : 'ok');
+        setSourceBatchMode(false);
         loadSources(true); refreshStatus();
       } catch (e) {
         toast(e.message || '批量删除失败', 'err');
@@ -7210,6 +7167,7 @@ async function runSourceBatch(action) {
     } else {
       toast(`已批量${verb} ${d.affected} 条书源`, 'ok');
     }
+    setSourceBatchMode(false);
     loadSources(); refreshStatus();
   } catch (e) {
     toast(e.message, 'err');
@@ -8939,12 +8897,11 @@ window.addEventListener('keydown', (e) => {
     }
   }
   if (document.getElementById('sourcesManageModal')?.classList.contains('is-open')) {
-    closeSourcesManageModal();
+    if (S.srcBatchMode) setSourceBatchMode(false);
+    else closeSourcesManageModal();
     return;
   }
   const sm = document.getElementById('serviceMenu');
-  const sim = document.getElementById('srcImportMenu');
-  const smm = document.getElementById('srcMoreMenu');
   const srm = document.getElementById('srcRowMenu');
   const dtm = document.getElementById('discoverTuneMenu');
   const shmm = document.getElementById('shelfHeadMoreMenu');
@@ -8952,7 +8909,7 @@ window.addEventListener('keydown', (e) => {
   const fmm = document.getElementById('fmMoreMenu');
   const frm = document.getElementById('fileRowMenu');
   const anyCsel = !!document.querySelector('.csel.is-open');
-  if (sm?.classList.contains('is-open') || sim?.classList.contains('is-open') || smm?.classList.contains('is-open')
+  if (sm?.classList.contains('is-open')
     || srm?.classList.contains('is-open') || dtm?.classList.contains('is-open')
     || shmm?.classList.contains('is-open')
     || fmu?.classList.contains('is-open') || fmm?.classList.contains('is-open') || frm?.classList.contains('is-open') || anyCsel) {

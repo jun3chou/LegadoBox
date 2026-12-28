@@ -1525,36 +1525,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
   <div class="modal-card settings-modal-card sources-modal-card">
     <div class="fm-preview-head src-modal-head">
       <h3 class="modal-title fm-preview-title">管理书源</h3>
-      <div class="src-head-actions">
-        <div class="rel-wrap" id="srcMoreWrap">
-          <button type="button" class="mini-btn src-head-circle" id="srcMoreBtn" title="更多操作" aria-label="更多操作" aria-haspopup="true" aria-expanded="false" onclick="toggleSrcMoreMenu(event)">
-            <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>
-          </button>
-          <div class="popover menu-sm src-more-menu" id="srcMoreMenu" role="menu">
-            <button type="button" class="popover-item" id="srcRefreshBtn" onclick="document.getElementById('srcMoreMenu')?.classList.remove('is-open');loadSources(true)">
-              <svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-              <span>刷新书源</span>
-            </button>
-            <div class="popover-sep" id="srcBatchSep" style="display:none"></div>
-            <button type="button" class="popover-item" id="srcBatchEnBtn" style="display:none" onclick="runSourceBatch('enable')">
-              <span id="srcBatchEnLbl">全部启用当前筛选</span>
-            </button>
-            <button type="button" class="popover-item" id="srcBatchDisBtn" style="display:none" onclick="runSourceBatch('disable')">
-              <span id="srcBatchDisLbl">全部禁用当前筛选</span>
-            </button>
-            <button type="button" class="popover-item danger" id="srcBatchDelBtn" style="display:none" onclick="runSourceBatch('delete')">
-              <span id="srcBatchDelLbl">删除当前筛选</span>
-            </button>
-            <div class="popover-sep" id="srcExportSep" style="display:none"></div>
-            <a class="popover-item" id="srcExportBtn" href="/api/sources?download=1" style="display:none" onclick="document.getElementById('srcMoreMenu')?.classList.remove('is-open')">
-              <span>导出暂存书源</span>
-            </a>
-          </div>
-        </div>
-        <button type="button" class="mini-btn" title="关闭" onclick="closeSourcesManageModal()">
-          <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
+      <button type="button" class="mini-btn" title="关闭" onclick="closeSourcesManageModal()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
 
     <input type="file" id="srcInput" class="hidden" accept=".json,application/json,text/plain" onchange="handleSourceFile(this.files)">
@@ -1576,10 +1549,13 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       </div>
     </div>
 
-    <div class="src-seg-row" id="srcFilterSeg" role="tablist" aria-label="书源状态筛选">
-      <button class="src-seg-pill active" type="button" role="tab" aria-selected="true" onclick="setSourceStatusFilter('all', 0)">全部</button>
-      <button class="src-seg-pill" type="button" role="tab" aria-selected="false" onclick="setSourceStatusFilter('enabled', 1)">已启用</button>
-      <button class="src-seg-pill" type="button" role="tab" aria-selected="false" onclick="setSourceStatusFilter('disabled', 2)">已禁用</button>
+    <div class="src-seg-bar">
+      <div class="src-seg-row" id="srcFilterSeg" role="tablist" aria-label="书源状态筛选">
+        <button class="src-seg-pill active" type="button" role="tab" aria-selected="true" onclick="setSourceStatusFilter('all', 0)">全部</button>
+        <button class="src-seg-pill" type="button" role="tab" aria-selected="false" onclick="setSourceStatusFilter('enabled', 1)">已启用</button>
+        <button class="src-seg-pill" type="button" role="tab" aria-selected="false" onclick="setSourceStatusFilter('disabled', 2)">已禁用</button>
+      </div>
+      <button type="button" class="src-batch-toggle" id="srcBatchToggleBtn" hidden aria-pressed="false" onclick="toggleSourceBatchMode()">批量</button>
     </div>
 
     <div class="inbox-warn" id="srcSizeWarn" style="margin-bottom:10px">
@@ -1598,20 +1574,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="popover src-row-menu" id="srcRowMenu" role="menu" aria-label="书源操作" onclick="event.stopPropagation()"></div>
 
     <div class="modal-actions modal-foot-full src-modal-foot">
-      <div class="rel-wrap src-import-wrap">
-        <button type="button" class="btn" id="srcImportBtn" aria-haspopup="true" aria-expanded="false" onclick="toggleSrcImportMenu(event)">+ 导入书源</button>
-        <div class="popover menu-sm src-import-menu" id="srcImportMenu" role="menu">
-          <button type="button" class="popover-item" onclick="pickSourceFile()">
-            <span>导入 JSON 文件（合并入库）</span>
-          </button>
-          <button type="button" class="popover-item" onclick="openSrcTextModal()">
-            <span>粘贴文本 / 链接导入</span>
-          </button>
-          <div class="popover-sep"></div>
-          <button type="button" class="popover-item" onclick="syncSourcesToLegado()">
-            <span>同步暂存书源到开源阅读</span>
-          </button>
-        </div>
+      <button type="button" class="btn src-import-btn" id="srcImportBtn" onclick="pickSourceFile()">+ 导入书源</button>
+      <div class="src-batch-bar" id="srcBatchBar" hidden>
+        <button type="button" class="src-batch-act" id="srcBatchEnBtn" onclick="runSourceBatch('enable')">全部启用</button>
+        <button type="button" class="src-batch-act" id="srcBatchDisBtn" onclick="runSourceBatch('disable')">全部禁用</button>
+        <button type="button" class="src-batch-act is-danger" id="srcBatchDelBtn" onclick="runSourceBatch('delete')">删除</button>
       </div>
     </div>
   </div>
@@ -2931,7 +2898,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="fm-preview-head" style="margin-bottom:8px">
       <h3 class="modal-title fm-preview-title">下载记录</h3>
       <div class="zlib-modal-head-acts">
-        <button type="button" class="zlib-text-btn" id="zlibDlHistRefreshBtn" onclick="loadZlibDownloadedHistory(1, false, true)">刷新</button>
+        <button type="button" class="mini-btn src-head-circle" id="zlibDlHistRefreshBtn" title="刷新" aria-label="刷新下载记录" onclick="loadZlibDownloadedHistory(1, false, true)">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
         <button type="button" class="mini-btn" title="关闭" onclick="closeZlibDownloadedModal()">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -3215,7 +3184,9 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div class="fm-preview-head" style="margin-bottom:8px">
       <h3 class="modal-title fm-preview-title">订阅收藏</h3>
       <div class="zlib-modal-head-acts">
-        <button type="button" class="zlib-text-btn" id="kmoeFollowRefreshBtn" onclick="loadKmoeFollowed(true)">刷新</button>
+        <button type="button" class="mini-btn src-head-circle" id="kmoeFollowRefreshBtn" title="刷新" aria-label="刷新订阅收藏" onclick="loadKmoeFollowed(true)">
+          <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
         <button type="button" class="mini-btn" title="关闭" onclick="closeKmoeFollowedModal()">
           <svg class="ic ic-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>

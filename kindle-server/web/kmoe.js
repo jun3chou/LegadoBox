@@ -1434,7 +1434,10 @@ async function loadKmoeFollowed(force) {
   KM.followedLoading = true;
   KM.followedError = '';
   const refBtn = document.getElementById('kmoeFollowRefreshBtn');
-  if (refBtn) refBtn.disabled = true;
+  if (refBtn) {
+    refBtn.disabled = true;
+    refBtn.classList.add('is-spinning');
+  }
   renderKmoeFollowedBody();
   try {
     const r = await fetch('/api/kmoe/followed');
@@ -1447,7 +1450,10 @@ async function loadKmoeFollowed(force) {
     KM.followedError = e.message || '加载失败';
   } finally {
     KM.followedLoading = false;
-    if (refBtn) refBtn.disabled = false;
+    if (refBtn) {
+      refBtn.disabled = false;
+      refBtn.classList.remove('is-spinning');
+    }
     renderKmoeFollowedBody();
   }
 }

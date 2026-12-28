@@ -646,7 +646,7 @@ function buildZlibDownloadedBodyHtml() {
   if (!ZL.downloadedBooks.length) {
     return '<div class="zlib-home-note">暂无下载记录</div>';
   }
-  let dlBody = buildZlibListRowsHtml(ZL.downloadedBooks, 'downloaded', true);
+  let dlBody = buildZlibListRowsHtml(ZL.downloadedBooks, 'downloaded', false);
   if (ZL.downloadedPage < ZL.downloadedTotalPages) {
     dlBody += `<div class="bs-more-wrap" style="display:flex"><button type="button" class="btn btn-soft btn-sm" id="zlibDlHistMoreBtn" onclick="loadZlibDownloadedHistory(${ZL.downloadedPage + 1}, true, true)">加载更多（第 ${ZL.downloadedPage}/${ZL.downloadedTotalPages} 页）</button></div>`;
   }
@@ -691,7 +691,7 @@ async function loadZlibDownloadedHistory(page, append, force) {
   const refBtn = document.getElementById('zlibDlHistRefreshBtn');
   if (refBtn) {
     refBtn.disabled = true;
-    refBtn.textContent = '刷新中…';
+    refBtn.classList.add('is-spinning');
   }
   const moreBtn = document.getElementById('zlibDlHistMoreBtn');
   if (moreBtn && append) {
@@ -723,7 +723,7 @@ async function loadZlibDownloadedHistory(page, append, force) {
     const btn = document.getElementById('zlibDlHistRefreshBtn');
     if (btn) {
       btn.disabled = false;
-      btn.textContent = '刷新';
+      btn.classList.remove('is-spinning');
     }
     if (ZL.downloadedModalOpen) {
       renderZlibDownloadedModalBody();

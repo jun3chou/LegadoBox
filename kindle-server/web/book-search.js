@@ -56,7 +56,6 @@ const DISCOVER_HISTORY_MAX = 6;
 function initDiscoverLayout() {
   const style = document.createElement('style');
   style.textContent = `
-    #srcImportMenu { right:0 }
     #view2 .zlib-switch-pane { padding-top:4px }
     #view2 .bs-res-head { flex-wrap:nowrap; align-items:center }
     #view2 .bs-res-row:not(.is-expanded) :is(.bs-res-title,.bs-res-meta) {
@@ -1051,9 +1050,9 @@ function renderSourceGuide() {
     <div class="zlib-empty-icon"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14"/></svg></div>
     <div class="zlib-empty-title">${disabled ? '书源均未启用' : '还没有可用书源'}</div>
     <button type="button" class="btn btn-sm">${disabled ? '启用书源' : '导入书源'}</button>`;
-  guide.querySelector('button').onclick = event => {
+  guide.querySelector('button').onclick = () => {
     openSourcesManageModal();
-    if (!disabled) toggleSrcImportMenu(event);
+    if (!disabled) pickSourceFile();
   };
 }
 

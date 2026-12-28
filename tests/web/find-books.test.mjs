@@ -85,16 +85,28 @@ test('找书保留同书多源，折叠诊断，章节和字数移到详情', as
   assert.match(await page.locator('#bsDetailBadges').innerText(), /12万/);
 });
 
-test('空书源能直接打开导入选项，全部停用时进入管理', async t => {
+test('空书源能直接打开文件导入，全部停用时可进入批量管理', async t => {
   const { page } = await openFind(t, []);
+  const fcPromise = page.waitForEvent('filechooser');
   await page.locator('#bsSourceGuide button', { hasText: '导入书源' }).tap();
-  await page.locator('#srcImportMenu.is-open').waitFor();
+  await fcPromise;
+  await page.locator('#sourcesManageModal.is-open').waitFor();
+  assert.equal(await page.locator('#sourcesList').innerText(), '');
+  assert.equal(await page.locator('#srcBatchToggleBtn').isHidden(), true);
   await page.locator('#sourcesManageModal button[title="关闭"]').tap();
   await page.locator('#sourcesManageModal').waitFor({ state: 'hidden' });
-  await page.evaluate(() => bsSyncFromManageSources([{ name: '古籍', source: 'a', enabled: false }]));
+  const disabledItems = [{ index: 0, name: '古籍', source: 'a', enabled: false }];
+  await page.route(origin + '/api/sources', route => route.fulfill({ json: { ok: true, items: disabledItems } }));
+  await page.evaluate(items => bsSyncFromManageSources(items), disabledItems);
   await page.locator('#bsSourceGuide button', { hasText: '启用书源' }).tap();
   await page.locator('#sourcesManageModal.is-open').waitFor();
-  assert.equal(await page.locator('#srcImportMenu.is-open').count(), 0);
+  await page.locator('#srcBatchToggleBtn').waitFor({ state: 'visible' });
+  await page.locator('#srcBatchToggleBtn').tap();
+  await page.locator('#srcBatchBar').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#srcImportBtn').isHidden(), true);
+  await page.locator('#srcBatchToggleBtn').tap();
+  await page.locator('#srcImportBtn').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#srcBatchBar').isHidden(), true);
 });
 
 test('切换渠道不自动搜索，点书名直接进入详情，WebDAV 回车不刷新', async t => {
