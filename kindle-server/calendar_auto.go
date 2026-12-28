@@ -614,7 +614,7 @@ func renderCalendarGrayImage(now time.Time, W, H int, fs *receiptFontSet, displa
 	if brandFont == nil {
 		brandFont = fs.typewriter
 	}
-	drawTrackedFontLabel(canvas, brandFont, "KINDLE LEGADO", marginSide, footCY, maxInt(12, int(math.Round(19.0*s))), 2.5*s, 0x8C)
+	drawTrackedFontLabel(canvas, brandFont, "LEGADO PLUS", marginSide, footCY, maxInt(12, int(math.Round(19.0*s))), 2.5*s, 0x8C)
 
 	wkPx := maxInt(15, int(math.Round(26.0*s)))
 	wkW := fs.measureWidth(lunar.WeekdayCN, wkPx, false)

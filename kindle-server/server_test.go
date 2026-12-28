@@ -3825,7 +3825,7 @@ func TestReadingReportYearAndBookshelf(t *testing.T) {
 		"READING REPORT",
 		"本年书架",
 		"共读 ",
-		"Kindle Legado × LegadoBox",
+		"Legado Plus × LegadoBox",
 		"layoutReportQuote",
 	} {
 		if !strings.Contains(repStr, want) {

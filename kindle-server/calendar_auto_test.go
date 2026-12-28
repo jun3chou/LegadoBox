@@ -98,7 +98,7 @@ func TestCalendarEmbeddedSerifFont(t *testing.T) {
 		t.Fatalf("getCalendarSerifFont failed: err=%v font=%v", err, f)
 	}
 	fs := &receiptFontSet{serif: f, typewriter: f}
-	for _, r := range "0123456789KINDLELEGADO" {
+	for _, r := range "0123456789LEGADOPLUS" {
 		if !fs.hasGlyph(f, r) {
 			t.Fatalf("embedded calendar-serif.ttf missing glyph %q", r)
 		}

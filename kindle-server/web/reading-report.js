@@ -789,7 +789,7 @@ function renderReadingReport() {
     reportText(ctx, source, 971, top + quoteHeight - 53, 30, 500, p.muted, 'right');
   }
   drawRule(ctx, 64, footTop + 15, 1016, p.line, 2);
-  reportText(ctx, 'Kindle Legado × LegadoBox', 64, footTop + 70, 28, 600, p.muted);
+  reportText(ctx, 'Legado Plus × LegadoBox', 64, footTop + 70, 28, 600, p.muted);
   reportText(ctx, fmtYmdHuman(data.todayStr), 1016, footTop + 70, 28, 500, p.muted, 'right');
 }
 

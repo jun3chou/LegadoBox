@@ -723,7 +723,7 @@ function buildShowcaseScreenState(tab) {
             ${rb.author ? `<div class="wp-eink-cover-author">${esc(rb.author)}</div>` : ''}
             <span class="wp-eink-cover-rule"></span>
           </div>
-          <div class="wp-eink-cover-foot">KINDLE LEGADO · 书籍封面</div>
+          <div class="wp-eink-cover-foot">LEGADO PLUS · 书籍封面</div>
         </div>`
       };
     }
