@@ -331,12 +331,13 @@ public final class ReaderSyncManager {
                     store.replaceAnnotations(dev.deviceId, bookId, remoteAnns, false);
                 }
             }
+            String coverFile = bookObj != null ? bookObj.optString("coverFile", "") : "";
             cacheCoverForBook(
                     dev, token, bookId,
-                    bookObj != null ? bookObj.optString("coverFile", "") : "",
+                    coverFile,
                     bookObj != null && bookObj.optBoolean("hasCover", false),
                     format,
-                    false
+                    !coverFile.trim().isEmpty()
             );
             return new CacheResult(true, false, "", meta);
         } catch (Throwable e) {
@@ -402,14 +403,15 @@ public final class ReaderSyncManager {
                         store.replaceAnnotations(dev.deviceId, recentBookId, remoteAnns, false);
                     }
                 }
-                if (store.getCoverFile(dev.deviceId, recentBookId) == null) {
-                    JSONObject bookObj = resp.json.optJSONObject("book");
+                JSONObject bookObj = resp.json.optJSONObject("book");
+                String coverFile = bookObj != null ? bookObj.optString("coverFile", "") : "";
+                if (store.getCoverFile(dev.deviceId, recentBookId) == null || !coverFile.trim().isEmpty()) {
                     cacheCoverForBook(
                             dev, token, recentBookId,
-                            bookObj != null ? bookObj.optString("coverFile", "") : "",
+                            coverFile,
                             bookObj != null && bookObj.optBoolean("hasCover", false),
                             existing.format,
-                            false
+                            !coverFile.trim().isEmpty()
                     );
                 }
                 return;

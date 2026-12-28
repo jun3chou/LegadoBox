@@ -210,6 +210,7 @@
     const configured = library.mode !== 'none';
     const books = library.books;
     el('cloudLibrarySource').textContent = sources[library.mode];
+    modal.classList.toggle('is-cloud-unconfigured', !configured);
     el('cloudHero').hidden = !configured;
     el('cloudTools').hidden = !books.length;
     action('select').hidden = !books.some(b => !b.readOnly);
@@ -235,7 +236,7 @@
     return data;
   }
 
-  async function load() {
+  async function load(keepUnconfigured = false) {
     covers?.stop();
     covers = null;
     request?.abort();
@@ -249,7 +250,10 @@
     query.value = '';
     for (const id of ['cloudHero', 'cloudTools', 'cloudBatch']) el(id).hidden = true;
     action('select').hidden = true;
-    empty('正在读取书库…');
+    if (!keepUnconfigured) {
+      modal.classList.remove('is-cloud-unconfigured');
+      empty('正在读取书库…');
+    }
     try {
       const data = await readResponse(await fetch(endpoint, { cache: 'no-store', signal: current.signal }));
       if (current !== request) return;
@@ -369,9 +373,16 @@
   }
 
   el('cloudLibraryRow').addEventListener('click', () => {
+    const preUnconfigured = el('cloudLibrarySource')?.textContent?.trim() === '未配置';
+    modal.classList.toggle('is-cloud-unconfigured', preUnconfigured);
+    if (preUnconfigured) {
+      for (const id of ['cloudHero', 'cloudTools', 'cloudBatch']) el(id).hidden = true;
+      action('select').hidden = true;
+      empty('开启局域网同步，或配置外部 WebDAV 后再管理书库。', '前往数据同步', 'back');
+    }
     openModal(modal.id);
     focus(action('back'));
-    load();
+    load(preUnconfigured);
   });
   modal.addEventListener('click', click);
   confirm.addEventListener('click', click);

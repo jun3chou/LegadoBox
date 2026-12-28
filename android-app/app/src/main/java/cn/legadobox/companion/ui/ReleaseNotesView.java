@@ -25,6 +25,7 @@ import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -63,19 +64,27 @@ public final class ReleaseNotesView extends Dialog {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         setCanceledOnTouchOutside(true);
         LinearLayout root = column();
-        root.setBackground(round(card, 20));
+        GradientDrawable sheetBg = new GradientDrawable();
+        sheetBg.setColor(dark ? 0xE2161A22 : 0xE8FFFFFF);
+        sheetBg.setStroke(dp(1), dark ? 0x26FFFFFF : 0xDCFFFFFF);
+        sheetBg.setCornerRadius(dp(26));
+        root.setBackground(sheetBg);
         root.setClipToOutline(true);
 
         LinearLayout header = row();
-        header.setPadding(dp(16), dp(10), dp(12), 0);
+        header.setPadding(dp(18), dp(14), dp(14), dp(4));
         TextView title = text(product + "更新日志", 16, ink, true);
         title.setCompoundDrawablesRelative(icon("日志", blue, 22), null, null, null);
         title.setCompoundDrawablePadding(dp(7));
         header.addView(title, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
-        TextView close = text("关闭", 13, muted, false);
-        close.setPadding(dp(8), dp(12), dp(6), dp(12));
+        TextView close = text("×", 20, ink, false);
+        close.setContentDescription("关闭");
+        close.setGravity(Gravity.CENTER);
+        close.setBackground(new RippleDrawable(
+                ColorStateList.valueOf(dark ? 0x26FFFFFF : 0x140F172A),
+                round(dark ? 0x1CFFFFFF : 0x0E0F172A, 99), null));
         close.setOnClickListener(v -> dismiss());
-        header.addView(close);
+        header.addView(close, new LinearLayout.LayoutParams(dp(34), dp(34)));
         root.addView(header);
 
         LinearLayout bar = row();
@@ -117,9 +126,19 @@ public final class ReleaseNotesView extends Dialog {
         Window window = getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.y = dp(16);
+            lp.dimAmount = dark ? 0.42f : 0.18f;
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                lp.setBlurBehindRadius(dp(20));
+            }
+            window.setAttributes(lp);
             DisplayMetrics metrics = context.getResources().getDisplayMetrics();
-            window.setLayout(Math.min(metrics.widthPixels - dp(36), dp(420)),
-                    Math.min(Math.round(metrics.heightPixels * .76f), dp(560)));
+            window.setLayout(Math.min(metrics.widthPixels - dp(24), dp(430)),
+                    Math.min(Math.round(metrics.heightPixels * .72f), dp(560)));
         }
     }
 

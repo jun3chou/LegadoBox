@@ -73,13 +73,17 @@ function initDiscoverLayout() {
     #unifiedSearchBar { gap:8px; margin-bottom:0 }
     #view2 .bs-controls-row { gap:7px }
     #discoverQueryInputWrap .input, #view2 .bs-controls-row .csel-btn {
-      height:38px; border:0; border-radius:11px; background:var(--surface);
-      font-size:13px; box-shadow:none;
+      height:38px; border:0; border-radius:999px; background:var(--card);
+      font-size:13px; box-shadow:0 1px 3px rgba(15,23,42,0.04);
+    }
+    html[data-theme="dark"] #discoverQueryInputWrap .input,
+    html[data-theme="dark"] #view2 .bs-controls-row .csel-btn {
+      background:var(--surface); box-shadow:none;
     }
     #discoverQueryInputWrap .input:focus { box-shadow:inset 0 0 0 1px var(--info) }
-    #view2 .bs-controls-row .csel-btn { font-size:12px }
-    #discoverSearchGoBtn:not(.is-stop) { background:var(--info); color:var(--bg) }
-    #discoverSearchGoBtn { width:38px; height:38px; border:0; box-shadow:none }
+    #view2 .bs-controls-row .csel-btn { font-size:12px; padding:0 10px 0 12px }
+    #discoverSearchGoBtn:not(.is-stop) { background:var(--accent); color:var(--accent-fg) }
+    #discoverSearchGoBtn { width:38px; height:38px; border:0; border-radius:999px; box-shadow:none }
     #discoverSearchGoBtn svg { width:17px; height:17px }
     #view2 .zlib-switch-pane { padding-top:10px }
     #view2 .bs-res-row { border-radius:0; padding:12px 0; gap:9px }
@@ -90,8 +94,11 @@ function initDiscoverLayout() {
     }
     #view2 .bs-res-meta { margin-top:4px }
     #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
-      color:var(--info); background:var(--info-soft); border:0; box-shadow:none;
-      min-width:64px; height:32px; padding:0 9px; border-radius:10px;
+      color:var(--ink); background:var(--card); border:0; box-shadow:0 1px 3px rgba(15,23,42,0.06);
+      min-width:64px; height:32px; padding:0 11px; border-radius:999px;
+    }
+    html[data-theme="dark"] #view2 :is(.bs-res-actions,.bs-res-act) .btn:where(:not(.is-busy)) {
+      background:var(--surface); box-shadow:none;
     }
     #view2 .bs-res-actions .btn.bs-on-shelf {
       background:none; color:var(--ok); padding:0 4px; gap:2px;
@@ -119,17 +126,21 @@ function initDiscoverLayout() {
     }
     #bsDiagnostics::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--warn) }
     #bsDiagnostics[aria-expanded=true] svg { transform:rotate(90deg) }
-    #bookSearchDiagChips { background:var(--surface); padding:10px; border-radius:10px; font-size:12px; color:var(--muted) }
+    #bookSearchDiagChips { background:var(--card); padding:10px; border-radius:10px; font-size:12px; color:var(--muted); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #bookSearchDiagChips { background:var(--surface); box-shadow:none }
     #view2 .zlib-home-head { color:var(--ink); font-size:13px; padding:0 }
     #view2 .zlib-home-head span { display:flex; align-items:center; gap:6px }
-    #view2 .zlib-hist-chip { border:0; border-radius:10px; padding:7px 11px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+    #view2 .zlib-hist-chip { border:0; border-radius:999px; padding:7px 12px; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; background:var(--card); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #view2 .zlib-hist-chip { background:var(--surface); box-shadow:none }
     #view2 .zlib-hist-chips { gap:8px }
     #view2 .zlib-empty-home { padding:8px 0 3px }
     #view2 .zlib-empty-box { padding:18px 4px 11px; gap:12px }
-    #view2 .zlib-empty-box button { background:var(--info-soft); color:var(--info); border:0; box-shadow:none; border-radius:10px; min-height:34px; padding:0 14px }
-    #view2 .zlib-empty-icon { background:var(--surface); border:0; width:48px; height:48px; border-radius:16px }
+    #view2 .zlib-empty-box button { background:var(--accent); color:var(--accent-fg); border:0; box-shadow:none; border-radius:999px; min-height:34px; padding:0 16px }
+    #view2 .zlib-empty-icon { background:var(--card); border:0; width:48px; height:48px; border-radius:16px; box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #view2 .zlib-empty-icon { background:var(--surface); box-shadow:none }
     #view2 .zlib-empty-icon svg { width:24px; height:24px }
-    #view2 .zlib-quota-pill { border:0 }
+    #view2 .zlib-quota-pill { border:0; background:var(--card); box-shadow:0 1px 3px rgba(15,23,42,0.04) }
+    html[data-theme="dark"] #view2 .zlib-quota-pill { background:var(--surface); box-shadow:none }
     #view2 .zlib-empty-box .zlib-quota-dot { display:none }
     #view2 .wd-dir-icon { background:var(--info-soft); color:var(--info) }
     #view2 .wd-dir-row { border-radius:0; padding-inline:0 }
@@ -137,7 +148,7 @@ function initDiscoverLayout() {
     :is(#bookSearchDetailModal,#zlibDetailModal,#kmoeComicModal) .modal-title {
       font-size:16px; font-weight:650; line-height:1.4; min-width:0;
     }
-    #bsDetailAddBtn, #zlibDetailDlBtn, #kmoeBatchDlBtn { background:var(--info); color:var(--bg); border:0 }
+    #bsDetailAddBtn, #zlibDetailDlBtn, #kmoeBatchDlBtn { background:var(--accent); color:var(--accent-fg); border:0 }
     .bs-detail-card .bs-detail-scroll { min-height:0; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y }
     #bsDetailBadges .chip { max-width:100%; overflow:hidden; text-overflow:ellipsis; display:block }
     #bsDetailAuthor, #kmoeComicMeta { overflow-wrap:anywhere }
@@ -146,7 +157,7 @@ function initDiscoverLayout() {
       #bookSearchActions button { font-size:12px }
       #bookSearchActions svg { display:none }
       #unifiedSearchBar, #view2 .bs-controls-row { gap:5px }
-      #view2 .bs-controls-row .csel-btn { padding:0 7px }
+      #view2 .bs-controls-row .csel-btn { padding:0 8px 0 10px }
       #discoverQueryInputWrap .input:placeholder-shown { padding-right:4px }
     }
   `;

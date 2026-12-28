@@ -79,7 +79,7 @@
   style.textContent = `
     .brand {min-width:0}
     .brand-title {overflow:hidden;text-overflow:ellipsis}
-    #topScreenshotBtn,#topDeviceCtrlBtn,#heroLegadoOpenBtn,#openReportBtn,#recentEmptyRow,
+    #topScreenshotBtn,#topDeviceCtrlBtn,.top-pill-group,#heroLegadoOpenBtn,#openReportBtn,#recentEmptyRow,
     #shelfMoreWrap,#shelfUploadBtn,#bookcaseOpenBtn,#runningAlert,#inboxAlert,#legadoMissingBanner,
     #shelfModeSeg button+button,#shelfModeSeg .seg-ind,#view3>.stack>:not(#deviceCard):not(.offline-note),
     #view2>.stack,#metricWifiCard,#connBtn svg,#metricBatCard .metric-badge {display:none!important}
@@ -132,8 +132,7 @@
     return prefix ? `${prefix} ${parts.join(' · ')}` : parts.join(' · ');
   }
 
-  const statusNoteEl = makeNoteEl(buildStatusNoteText(!!baseReadingStats));
-  byId('view0').firstElementChild.prepend(statusNoteEl);
+  const statusNoteEl = null;
 
   const shelfNoteEl = makeNoteEl('', '');
   byId('view1').prepend(shelfNoteEl);

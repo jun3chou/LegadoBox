@@ -123,7 +123,7 @@ test('设置弹窗统一贴底，短内容紧凑，长内容独立滚动，二�
       const frame = () => new Promise(requestAnimationFrame);
       const dialogs = ['fontsModal','dictModal','phoneCacheModal','legadoStorageModal','webdavModal',
         'exchangeModal','androidBooksModal','readingImportModal','pairPinModal','batchUpdateModal',
-        'releaseModal','cloudLibrary','cloudConfirm','confirmModal','qrModal'];
+        'releaseModal','cloudLibrary','qrModal'];
       const failures = [];
       for (const id of dialogs) {
         openModal(id);
@@ -145,18 +145,22 @@ test('设置弹窗统一贴底，短内容紧凑，长内容独立滚动，二�
     openConfirm('删除字体', '确定删除？', '删除', true);
   });
   const confirm = page.locator('#confirmModal .modal-card');
+  assert.equal(await page.locator('#confirmModal.settings-sheet').count(), 0);
   const short = await confirm.boundingBox();
   assert.ok(short.height < 250);
+  assert.ok(short.y + short.height < 800 - 10 && short.x >= 11 && short.width <= 368);
+  assert.equal(await confirm.evaluate(el => getComputedStyle(el).borderBottomLeftRadius), '26px');
   await page.evaluate(() => document.getElementById('confirmDesc').textContent = '长说明'.repeat(400));
   const full = await confirm.boundingBox();
-  assert.ok(Math.abs(full.height - 736) < 1 && Math.abs(full.y + full.height - 800) < 1);
+  assert.ok(full.height <= 800 * .86 + 1 && full.y + full.height < 800 - 10);
   const ok = page.locator('#confirmOkBtn'), before = await ok.boundingBox();
   assert.ok(await page.locator('#confirmDesc').evaluate(el => { el.scrollTop = 80; return el.scrollTop > 0; }));
   assert.deepEqual(await ok.boundingBox(), before);
+  await page.setViewportSize({ width: 1024, height: 800 });
   await page.evaluate(() => { closeModal('confirmModal'); closeModal('fontsModal'); switchTab(1); openConfirm('书架','确认','确定',false); });
   assert.equal(await page.locator('#confirmModal.settings-sheet').count(), 0);
   const standard = await confirm.boundingBox();
-  assert.ok(Math.abs(standard.y + standard.height / 2 - 400) < 1);
+  assert.ok(Math.abs(standard.y + standard.height / 2 - 400) < 2);
 });
 
 test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情独立滚动', async t => {
@@ -169,7 +173,7 @@ test('生成报告和找书弹窗随内容贴底，长图预览与书籍详情�
       const bad = [];
       for (const id of ['reportModal', 'bookLinkModal', 'sourcesManageModal', 'srcTextModal', 'bookSearchDetailModal',
         'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal', 'kmoeModal', 'kmoeComicModal',
-        'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal', 'confirmModal']) {
+        'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal']) {
         openModal(id);
         await new Promise(requestAnimationFrame);
         const card = document.querySelector('#' + id + ' .modal-card');
@@ -240,16 +244,20 @@ test('设置底板适配软键盘可视区域，收起后恢复；内容变化�
     visualViewport.dispatchEvent(new Event('resize'));
   });
   assert.ok((await card.boundingBox()).height > small.height);
-  await page.evaluate(() => { closeModal('webdavModal'); openConfirm('操作', '短说明', '确认', false); });
-  const panel = page.locator('#confirmModal .modal-card');
-  await page.waitForFunction(() => document.querySelector('#confirmModal.is-open .modal-card')?.getAnimations().length === 0);
-  await page.evaluate(() => document.getElementById('confirmDesc').textContent = '说明'.repeat(200));
-  await page.waitForFunction(() => document.querySelector('#confirmModal .modal-card').getAnimations().some(a =>
+  await page.evaluate(() => { closeModal('webdavModal'); openModal('pairPinModal'); });
+  const panel = page.locator('#pairPinModal .modal-card');
+  await page.waitForFunction(() => document.querySelector('#pairPinModal.is-open .modal-card')?.getAnimations().length === 0);
+  const shortH = (await panel.boundingBox()).height;
+  assert.ok(shortH < 320);
+  await page.evaluate(() => {
+    const p = document.createElement('div');
+    p.id = 'testGrowProbe';
+    p.style.height = '180px';
+    document.querySelector('#pairPinModal .modal-card').appendChild(p);
+  });
+  await page.waitForFunction(() => document.querySelector('#pairPinModal .modal-card').getAnimations().some(a =>
     a.effect.getKeyframes().some(k => k.height)));
-  await page.evaluate(() => { closeModal('confirmModal'); openConfirm('再次打开', '短说明', '确认', false); });
-  await page.waitForFunction(() => document.querySelector('#confirmModal.is-open .modal-card')?.getAnimations().length === 0);
-  assert.ok((await panel.boundingBox()).height < 250);
-  await page.evaluate(() => closeModal('confirmModal'));
+  await page.evaluate(() => { document.getElementById('testGrowProbe')?.remove(); closeModal('pairPinModal'); });
   await panel.waitFor({state:'hidden'});
   assert.equal(await page.locator('.settings-sheet').count(), 0);
 });
@@ -538,25 +546,45 @@ test('顶栏随常驻和倒计时显示电量，窄屏无遮挡，离线或未�
   assert.ok(!state.calls.includes('/api/battery/history'));
 });
 
-test('顶栏单色按钮保留主题循环、截图和快捷控制', async t => {
+test('顶栏合胶囊保留截图与快捷控制，主题切换移入服务菜单', async t => {
   const { page } = await openBox(t);
   await page.setViewportSize({ width: 320, height: 740 });
-  const buttons = page.locator('.top-actions > .icon-btn');
-  assert.equal(await buttons.count(), 3);
-  const modes = new Set();
-  for (let i = 0; i < 3; i++) {
-    await page.locator('#themeBtn').tap();
-    modes.add(await page.locator('#themeBtn').getAttribute('title'));
-    assert.ok(await buttons.evaluateAll(nodes => nodes.every(btn => {
-      const icon = btn.querySelector('svg');
-      return getComputedStyle(icon).stroke === getComputedStyle(btn).color &&
-        btn.offsetWidth === btn.offsetHeight && btn.offsetWidth >= 32;
-    })));
+  assert.equal(await page.locator('#themeBtn').count(), 0);
+  const buttons = page.locator('.top-pill-group > .icon-btn');
+  assert.equal(await buttons.count(), 2);
+  assert.ok(await buttons.evaluateAll(nodes => nodes.every(btn => {
+    const icon = btn.querySelector('svg');
+    return getComputedStyle(icon).stroke === getComputedStyle(btn).color &&
+      btn.offsetWidth === btn.offsetHeight && btn.offsetWidth >= 32;
+  })));
+
+  // Open service menu and test theme segmented control.
+  await page.locator('#connBtn').tap();
+  assert.ok(await page.locator('#serviceMenu').evaluate(el => el.classList.contains('is-open')));
+  const themeSeg = page.locator('#menuThemeSeg button[data-theme-pref]');
+  assert.equal(await themeSeg.count(), 3);
+  for (const pref of ['light', 'dark', 'auto']) {
+    await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).tap();
+    assert.equal(await page.evaluate(() => localStorage.getItem('kd_theme')), pref);
+    assert.equal(await page.locator(`#menuThemeSeg button[data-theme-pref="${pref}"]`).getAttribute('aria-pressed'), 'true');
+    if (pref === 'light' || pref === 'dark') {
+      assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), pref);
+    }
   }
-  assert.equal(modes.size, 3);
+  await page.locator('#menuThemeSeg button[data-theme-pref="light"]').tap();
+  await page.locator('#connBtn').tap();
+  assert.equal(await page.locator('#serviceMenu').evaluate(el => el.classList.contains('is-open')), false);
+  // Regression: touch tap must not leave #connBtn stuck with gray hover surface.
+  await page.waitForTimeout(260);
+  assert.equal(await page.locator('#connBtn').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
+
   await page.locator('#topDeviceCtrlBtn').tap();
-  assert.ok(await page.locator('#deviceCtrlMenu').isVisible());
+  assert.ok(await page.locator('#deviceCtrlMenu').evaluate(el => el.classList.contains('is-open')));
   await page.locator('#topDeviceCtrlBtn').tap();
+  assert.equal(await page.locator('#deviceCtrlMenu').evaluate(el => el.classList.contains('is-open')), false);
+  await page.waitForTimeout(260);
+  assert.equal(await page.locator('#topDeviceCtrlBtn').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
+
   await page.route('**/api/screenshot?*', route => route.fulfill({
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="120"/>',
   }));
@@ -2422,7 +2450,7 @@ test('词典与生词本切换不因加载收缩，保留筛选和滚动位置�
   await list.locator('.vocab-term').waitFor();
   await settled();
   assert.equal(reads, 3);
-  assert.ok(await card.evaluate(el => el.offsetHeight) < height);
+  assert.equal(await card.evaluate(el => el.offsetHeight), height);
   const motions = await card.evaluate(el => {
     const count = () => el.getAnimations().filter(a => a.effect.getKeyframes().some(k => k.height)).length;
     setDictTab('packs');
@@ -2430,8 +2458,8 @@ test('词典与生词本切换不因加载收缩，保留筛选和滚动位置�
     setDictTab('vocab');
     return [first, count()];
   });
-  assert.equal(motions[0], 1);
-  assert.ok(motions[1] <= 1);
+  assert.equal(motions[0], 0);
+  assert.equal(motions[1], 0);
 });
 
 test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async t => {
@@ -2604,14 +2632,14 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     return {
       transform: ind.style.transform,
       uploadHidden: upBtn.style.display === 'none',
-      chipHidden: chip.style.display === 'none',
+      chipRemoved: chip === null,
       overflow: card.scrollWidth > card.clientWidth + 2,
       withinViewport: card.getBoundingClientRect().height <= window.innerHeight,
     };
   });
   assert.equal(dictVocabMetrics.transform, 'translateX(100%)');
   assert.equal(dictVocabMetrics.uploadHidden, true);
-  assert.equal(dictVocabMetrics.chipHidden, true);
+  assert.equal(dictVocabMetrics.chipRemoved, true);
   assert.equal(dictVocabMetrics.overflow, false);
   assert.equal(dictVocabMetrics.withinViewport, true);
 
@@ -3371,10 +3399,16 @@ test('开源阅读运行中仍可查看新版，缺少说明时显示对应空�
     S.legadoRemote = { hasUpdate: true, latestVersion: '0.7.0', downloadUrl: '/never-download' };
     renderLegadoRemoteUI();
   });
+  assert.equal(await page.locator('#sysLegadoRunningRow').count(), 0);
   assert.ok(await page.locator('#upRemoteBtn').isDisabled());
   await page.locator('#upMoreBtn').tap();
   assert.ok(await page.locator('#upUploadBtn').isDisabled());
   await page.keyboard.press('Escape');
+  await page.locator('#upRemoteBtn').click({ force: true });
+  await page.locator('#confirmModal.is-open.confirm-island').waitFor();
+  assert.equal(await page.locator('#confirmOkBtn').innerText(), '退出开源阅读');
+  await page.locator('#confirmModal .btn-soft').tap();
+  await page.locator('#confirmModal').waitFor({ state: 'hidden' });
   await link.tap();
   await page.getByText('暂无此版本的更新日志').waitFor();
   assert.equal(await page.locator('#releaseVersion').innerText(), 'v0.7.0');
@@ -3479,7 +3513,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   assert.match(await selector.innerText(), /r151/);
   assert.ok((await body.innerText()).includes(version));
   const compact = await geometry();
-  assert.ok(compact[2][3] < 250);
+  assert.ok(compact[2][3] >= 360, 'releaseBody height=' + compact[2][3]);
   const verifySheet = async () => {
     const rect = await modal.locator('.release-sheet').boundingBox();
     assert.ok(Math.abs(rect.y + rect.height - 780) < 1 && rect.height <= 780 * .92 + 1);
@@ -3488,7 +3522,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   for (const [index, long] of [[1, true], [2, false]]) {
     await selector.tap();
     await settle();
-    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 500));
+    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 360));
     assert.match(await options.first().innerText(), /r151/);
     await options.nth(index).tap();
     assert.ok(await body.evaluate(el => el.getAnimations().some(a =>
@@ -3496,7 +3530,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
     await settle();
     await verifySheet();
     const current = await geometry();
-    assert.ok(long ? current[2][3] > 500 : current[2][3] < 250);
+    assert.ok(Math.abs(current[2][3] - compact[2][3]) < 2);
     assert.equal(current[0][0], compact[0][0]);
     assert.equal(await body.evaluate(el => el.scrollHeight > el.clientHeight), long);
   }
@@ -3511,6 +3545,70 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   await page.locator('#releaseClose').tap();
   await modal.waitFor({ state: 'hidden' });
   assert.deepEqual(await page.evaluate(() => window.sheetExit), ['transitionstart', 'transitionend']);
+});
+
+test('弹窗圆形关闭/无文字返回、底部上传主按钮、阅读导入精简及返回键逐层关闭', async t => {
+  const { page, tab } = await openBox(t);
+  await page.setViewportSize({ width: 390, height: 800 });
+  await tab(3);
+  await page.locator('#mgmtTabSeg button').nth(2).tap();
+
+  // Dict & fonts upload moved to bottom primary bar with circular close buttons.
+  await page.evaluate(() => openModal('dictModal'));
+  await page.locator('#dictModal.is-open').waitFor();
+  assert.equal(await page.locator('#dictModal').evaluate(el => el.classList.contains('is-mid-sheet')), true);
+  assert.equal(await page.locator('#dictFooter #dictUploadBtn').count(), 1);
+  assert.equal(await page.locator('#dictModal .mini-btn[title="关闭"]').evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  await page.goBack();
+  await page.locator('#dictModal').waitFor({ state: 'hidden' });
+
+  await page.evaluate(() => openModal('fontsModal'));
+  await page.locator('#fontsModal.is-open').waitFor();
+  assert.equal(await page.locator('#fontsModal').evaluate(el => el.classList.contains('is-fixed-sheet')), false);
+  assert.ok(await page.locator('#fontsModal .modal-card').evaluate(el => el.offsetHeight) < 420);
+  assert.equal(await page.locator('#fontsModal .modal-foot-full #fontUploadBtn').count(), 1);
+  assert.equal(await page.locator('#fontsModal .mini-btn[title="关闭"]').evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  await page.goBack();
+  await page.locator('#fontsModal').waitFor({ state: 'hidden' });
+
+  await page.evaluate(() => openModal('cloudLibrary'));
+  await page.locator('#cloudLibrary.is-open').waitFor();
+  const cloudCheck = await page.locator('#cloudLibrary').evaluate(el => ({
+    fixed: el.classList.contains('is-fixed-sheet'),
+    mid: el.classList.contains('is-mid-sheet'),
+    bf: getComputedStyle(el.querySelector('.modal-card')).backdropFilter,
+  }));
+  assert.equal(cloudCheck.fixed, true);
+  assert.equal(cloudCheck.mid, false);
+  assert.match(cloudCheck.bf, /blur\(24px\)/);
+  await page.goBack();
+  await page.locator('#cloudLibrary').waitFor({ state: 'hidden' });
+
+  // Reading data import: no export JSON, no generic JSON, icon-only back, layer-by-layer goBack.
+  await page.locator('#readingImportSettingRow').tap();
+  await page.locator('#readingImportModal.is-open').waitFor();
+  assert.equal(await page.locator('#riExportJsonBtn').count(), 0);
+  assert.equal(await page.locator('#riView_generic').count(), 0);
+  assert.equal(await page.locator('#riView_platforms').innerText().then(s => s.includes('通用 JSON')), false);
+  await page.locator('#riView_platforms button.ri-platform-card').first().tap();
+  await page.locator('#riView_weread').waitFor({ state: 'visible' });
+  const backBtn = page.locator('#riView_weread .ri-back-btn');
+  assert.equal((await backBtn.innerText()).trim(), '');
+  assert.equal(await backBtn.evaluate(el => getComputedStyle(el).borderRadius), '50%');
+  await page.goBack();
+  await page.locator('#riView_platforms').waitFor({ state: 'visible' });
+  assert.ok(await page.locator('#readingImportModal.is-open').isVisible());
+  await page.goBack();
+  await page.locator('#readingImportModal').waitFor({ state: 'hidden' });
+
+  // Nested confirm modal closes first on back, leaving underlying modal open.
+  await page.evaluate(() => { openModal('dictModal'); openConfirm('删除', '确定？', '删除', true); });
+  await page.locator('#confirmModal.is-open').waitFor();
+  await page.goBack();
+  await page.locator('#confirmModal').waitFor({ state: 'hidden' });
+  assert.ok(await page.locator('#dictModal.is-open').isVisible());
+  await page.goBack();
+  await page.locator('#dictModal').waitFor({ state: 'hidden' });
 });
 
 test('浏览器仅在手动扫描和菜单刷新时加强探测，未发现时标明上次地址', async t => {

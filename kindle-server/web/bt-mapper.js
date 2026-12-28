@@ -8,39 +8,39 @@
   const el = id => document.getElementById(id);
 
   function badgeMeta(st) {
-    if (!st) return { text: '', cls: 'chip sm', summary: '-' };
-    if (st.state === 'active') return { text: '已接入', cls: 'chip sm ok', summary: '' };
+    if (!st) return { text: '', cls: 'chip sm', rowCls: 'settings-val', summary: '-' };
+    if (st.state === 'active') return { text: '已接入', cls: 'chip sm ok', rowCls: 'chip sm ok', summary: '' };
     if (st.state === 'ready') {
       const unbridged = (st.mappings || []).filter(m => !m.bridged).length;
-      if (unbridged > 0) return { text: '可一键接入', cls: 'chip sm info', summary: '' };
-      return { text: '未绑定翻页', cls: 'chip sm', summary: '' };
+      if (unbridged > 0) return { text: '可一键接入', cls: 'chip sm info', rowCls: 'chip sm info', summary: '' };
+      return { text: '未绑定翻页', cls: 'chip sm', rowCls: 'settings-val', summary: '' };
     }
-    return { text: '未检测到', cls: 'chip sm', summary: '' };
+    return { text: '未检测到', cls: 'chip sm', rowCls: 'settings-val', summary: '' };
   }
 
-  function applyBadge(node, meta) {
+  function applyBadge(node, meta, useRowCls = false) {
     if (!node) return;
     if (!meta.text) {
       node.style.display = 'none';
       node.textContent = '';
-      node.className = 'chip sm';
+      node.className = useRowCls ? 'settings-val' : 'chip sm';
       return;
     }
     node.style.display = '';
     node.textContent = meta.text;
-    node.className = meta.cls;
+    node.className = useRowCls ? (meta.rowCls || meta.cls) : meta.cls;
   }
 
   function syncRow() {
     const badge = el('btMapperRowBadge');
     const summary = el('btMapperRowSummary');
     if (!_state) {
-      applyBadge(badge, { text: '', cls: 'chip sm' });
+      applyBadge(badge, { text: '', cls: 'chip sm', rowCls: 'settings-val' }, true);
       if (summary) summary.textContent = '-';
       return;
     }
     const meta = badgeMeta(_state);
-    applyBadge(badge, meta);
+    applyBadge(badge, meta, true);
     if (summary) summary.textContent = meta.summary || '';
   }
 

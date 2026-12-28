@@ -289,13 +289,38 @@
     }
   }
 
-  function showView(view) {
+  const RI_VIEW_DEPTH = { platforms: 0, weread: 1, koreader: 1, kindle: 1, rematch: 1, books: 1, preview: 2 };
+  function showView(view, dir) {
+    if (view === 'generic') view = 'platforms';
+    const prev = RI.view;
+    const modalOpen = !!document.getElementById('readingImportModal')?.classList.contains('is-open');
     RI.view = view;
-    const views = ['platforms', 'weread', 'koreader', 'kindle', 'generic', 'preview', 'rematch', 'books'];
+    const views = ['platforms', 'weread', 'koreader', 'kindle', 'preview', 'rematch', 'books'];
+    const motionClass = modalOpen && prev && prev !== view && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+      ? ((dir || ((RI_VIEW_DEPTH[view] ?? 1) >= (RI_VIEW_DEPTH[prev] ?? 0) ? 'fwd' : 'back')) === 'back' ? 'ri-enter-back' : 'ri-enter-fwd')
+      : '';
     views.forEach(v => {
       const el = document.getElementById('riView_' + v);
-      if (el) el.style.display = v === view ? 'flex' : 'none';
+      if (!el) return;
+      el.classList.remove('ri-enter-fwd', 'ri-enter-back');
+      if (v === view) {
+        el.style.display = 'flex';
+        if (motionClass) {
+          void el.offsetWidth;
+          el.classList.add(motionClass);
+          el.addEventListener('animationend', () => el.classList.remove(motionClass), { once: true });
+          setTimeout(() => el.classList.remove(motionClass), 260);
+        }
+      } else {
+        el.style.display = 'none';
+      }
     });
+  }
+  function stepBackReadingImport() {
+    if (!isModalOpen() || RI.view === 'platforms') return false;
+    if (RI.view === 'preview') backFromReadingImportPreview();
+    else openReadingImportView('platforms');
+    return true;
   }
 
   function renderKOReaderLocalBadge() {
@@ -1674,6 +1699,7 @@
   window.closeReadingImportModal = closeReadingImportModal;
   window.openPrimaryRematchModal = openPrimaryRematchModal;
   window.openReadingImportView = openReadingImportView;
+  window.stepBackReadingImport = stepBackReadingImport;
   window.toggleReadingImportBackups = toggleReadingImportBackups;
   window.toggleReadingPromptExpand = toggleReadingPromptExpand;
   window.copyReadingWereadPrompt = copyReadingWereadPrompt;

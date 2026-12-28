@@ -466,19 +466,31 @@ function applyTheme() {
   document.getElementById('metaColorScheme').setAttribute('content', resolved === 'dark' ? 'dark' : 'only light');
   document.getElementById('metaStatusBar').setAttribute('content', resolved === 'dark' ? 'black-translucent' : 'default');
   const icon = S.themePref === 'auto' ? ICON_AUTO : (S.themePref === 'dark' ? ICON_MOON : ICON_SUN);
-  document.getElementById('themeIcon').innerHTML = icon;
-  document.getElementById('themeBtn').title = S.themePref === 'auto' ? '主题：自动' : (S.themePref === 'dark' ? '主题：深色模式' : '主题：浅色模式');
+  const themeIcon = document.getElementById('themeIcon');
+  if (themeIcon) themeIcon.innerHTML = icon;
+  const themeBtn = document.getElementById('themeBtn');
+  if (themeBtn) themeBtn.title = S.themePref === 'auto' ? '主题：自动' : (S.themePref === 'dark' ? '主题：深色模式' : '主题：浅色模式');
+  document.querySelectorAll('#menuThemeSeg button[data-theme-pref]').forEach((btn) => {
+    const active = btn.dataset.themePref === S.themePref;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   const cb = getCompanionBridge();
   if (cb && typeof cb.syncTheme === 'function') {
     try { cb.syncTheme(resolved); } catch {}
   }
 }
-function cycleTheme() {
-  const order = ['auto', 'light', 'dark'];
-  S.themePref = order[(order.indexOf(S.themePref) + 1) % 3];
+function setThemePref(pref, e) {
+  if (e) e.stopPropagation();
+  if (pref !== 'auto' && pref !== 'light' && pref !== 'dark') return;
+  S.themePref = pref;
   localStorage.setItem('kd_theme', S.themePref);
   applyTheme();
   toast(S.themePref === 'auto' ? '已切换：自动' : (S.themePref === 'dark' ? '已切换：深色模式' : '已切换：浅色模式'));
+}
+function cycleTheme() {
+  const order = ['auto', 'light', 'dark'];
+  setThemePref(order[(order.indexOf(S.themePref) + 1) % 3]);
 }
 if (window.matchMedia) {
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -1007,14 +1019,19 @@ function syncModalScrollLock() {
 const settingsDialogs = new Set([
   'fontsModal', 'dictModal', 'phoneCacheModal', 'btMapperModal', 'legadoStorageModal',
   'webdavModal', 'exchangeModal', 'androidBooksModal', 'readingImportModal',
-  'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'cloudConfirm',
-  'confirmModal', 'qrModal'
+  'pairPinModal', 'batchUpdateModal', 'releaseModal', 'cloudLibrary', 'qrModal'
 ]);
 const findDialogs = new Set([
   'sourcesManageModal', 'srcTextModal', 'bookLinkModal', 'bookSearchDetailModal',
   'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal',
-  'kmoeModal', 'kmoeComicModal', 'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal',
-  'confirmModal'
+  'kmoeModal', 'kmoeComicModal', 'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal'
+]);
+// Multi-view switchable sheets use a compact-stable mid height; long list browsers use a tall height.
+const midFixedSettingsDialogs = new Set([
+  'dictModal', 'readingImportModal', 'releaseModal', 'legadoStorageModal', 'webdavBooksModal'
+]);
+const tallFixedSettingsDialogs = new Set([
+  'cloudLibrary', 'sourcesManageModal'
 ]);
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
@@ -1023,6 +1040,11 @@ function prepareSettingsSheet(el) {
     (S.tab === 2 && findDialogs.has(el.id)) ||
     (S.tab === 3 && S.mgmtTab === 'settings' && settingsDialogs.has(el.id));
   el.classList.toggle('settings-sheet', enabled);
+  const isMidFixed = enabled && midFixedSettingsDialogs.has(el.id);
+  const isTallFixed = enabled && tallFixedSettingsDialogs.has(el.id);
+  const fixedHeight = isMidFixed || isTallFixed;
+  el.classList.toggle('is-fixed-sheet', fixedHeight);
+  el.classList.toggle('is-mid-sheet', isMidFixed);
   if (!enabled) return;
   const card = el.querySelector('.modal-card');
   const viewport = window.visualViewport;
@@ -1050,7 +1072,7 @@ function prepareSettingsSheet(el) {
   // Keep height intrinsic. Animate only between two measured sizes, never
   // pin a height after the transition or measure our own intermediate frames.
   function resize() {
-    if (motion || !el.classList.contains('is-open')) return;
+    if (fixedHeight || motion || !el.classList.contains('is-open')) return;
     const next = card.offsetHeight, from = previous;
     previous = next;
     if (!from || Math.abs(next - from) < 2 || navReducedMotion.matches || !card.animate) return;
@@ -1082,6 +1104,96 @@ function prepareSettingsSheet(el) {
   }
   settingsSheets.set(el, { resizeFrom, dispose });
 }
+const SELF_HISTORY_MODALS = new Set(['shelfDetail', 'shelfFolderModal', 'medalModal']);
+let boxModalSelfBack = false;
+let boxModalPopTimer = 0;
+
+function hasRegularModalLayer() {
+  if (_openModals.has('shelfDetail') || _openModals.has('medalModal') || (typeof shelfFolderOpen === 'function' && shelfFolderOpen())) {
+    return false;
+  }
+  for (const id of _openModals) {
+    if (!SELF_HISTORY_MODALS.has(id)) return true;
+  }
+  return false;
+}
+
+function pushBoxModalHistory() {
+  try {
+    if (!history.state?.boxModal) history.pushState({ boxModal: true }, '');
+  } catch {}
+}
+
+function scheduleBoxModalHistoryCleanup() {
+  clearTimeout(boxModalPopTimer);
+  boxModalPopTimer = setTimeout(() => {
+    boxModalPopTimer = 0;
+    if (!hasRegularModalLayer() && history.state?.boxModal) {
+      boxModalSelfBack = true;
+      try { history.back(); } catch { boxModalSelfBack = false; }
+    }
+  }, 0);
+}
+
+function dismissTopModalLayer() {
+  const releaseMenu = document.getElementById('releaseMenu');
+  if (releaseMenu && releaseMenu.getAttribute('aria-hidden') === 'false') {
+    document.getElementById('releaseSelect')?.click();
+    return true;
+  }
+  const vocabExport = document.getElementById('vocabExport');
+  if (vocabExport?.open) {
+    vocabExport.open = false;
+    return true;
+  }
+  const srcImport = document.getElementById('srcImportMenu');
+  if (srcImport?.classList.contains('is-open')) {
+    srcImport.classList.remove('is-open');
+    return true;
+  }
+  const srcBatch = document.getElementById('srcBatchMenu');
+  if (srcBatch?.classList.contains('is-open')) {
+    srcBatch.classList.remove('is-open');
+    return true;
+  }
+  let topId = '';
+  for (const id of _openModals) {
+    if (!SELF_HISTORY_MODALS.has(id)) topId = id;
+  }
+  if (!topId) return false;
+  if (topId === 'readingImportModal' && typeof window.stepBackReadingImport === 'function' && window.stepBackReadingImport()) {
+    return true;
+  }
+  if (topId === 'legadoStorageModal' && document.getElementById('stBackBtn')?.style.display !== 'none') {
+    showStoragePane('overview');
+    return true;
+  }
+  if (topId === 'webdavBooksModal' && document.getElementById('wdModalBackBtn')?.style.display !== 'none' && typeof window.showWebdavModalListView === 'function') {
+    window.showWebdavModalListView();
+    return true;
+  }
+  if (topId === 'releaseModal') {
+    document.getElementById('releaseClose')?.click();
+    return true;
+  }
+  if (topId === 'cloudLibrary') {
+    document.querySelector('#cloudLibrary header [data-cloud="back"]')?.click();
+    return true;
+  }
+  const closers = {
+    batchUpdateModal: () => closeBatchUpdateModal(),
+    sourcesManageModal: () => closeSourcesManageModal(),
+    wpCropModal: () => closeWpCropModal(),
+    readingImportModal: () => window.closeReadingImportModal?.(),
+    zlibModal: () => window.closeZlibModal?.(),
+    kmoeModal: () => window.closeKmoeModal?.(),
+    webdavBooksModal: () => window.closeWebdavBooksModal?.(),
+  };
+  if (closers[topId]) closers[topId]();
+  else closeModal(topId);
+  return true;
+}
+
 function openModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -1089,6 +1201,10 @@ function openModal(id) {
   prepareSettingsSheet(el);
   _openModals.add(id);
   syncModalScrollLock();
+  if (!SELF_HISTORY_MODALS.has(id) && hasRegularModalLayer()) {
+    clearTimeout(boxModalPopTimer);
+    pushBoxModalHistory();
+  }
   el.classList.add('is-visible');
   if (id === 'shelfDetail' || el.classList.contains('shelf-sheet') || el.classList.contains('settings-sheet')) {
     el.querySelector('.modal-card').scrollTop = 0;
@@ -1107,6 +1223,9 @@ function closeModal(id) {
   const el = document.getElementById(id);
   _openModals.delete(id);
   syncModalScrollLock();
+  if (!SELF_HISTORY_MODALS.has(id) && !hasRegularModalLayer() && history.state?.boxModal) {
+    scheduleBoxModalHistoryCleanup();
+  }
   if (!el) return;
   settingsSheets.get(el)?.dispose();
   el.classList.remove('is-open');
@@ -1117,7 +1236,7 @@ function closeModal(id) {
   const hide = () => {
     if (modalExits.get(el) !== hide) return;
     modalExits.delete(el);
-    el.classList.remove('is-visible', 'settings-sheet', 'short-sheet');
+    el.classList.remove('is-visible', 'settings-sheet', 'short-sheet', 'is-fixed-sheet', 'is-mid-sheet');
     el.style.removeProperty('--sheet-top');
     el.style.removeProperty('--sheet-height');
     if (id === 'shelfDetail') document.getElementById('shelfDetailBody').textContent = '';
@@ -1331,24 +1450,38 @@ function syncRunningLockUI(running) {
   const installed = !S.status || isLegadoInstalled();
   const upBtn = document.getElementById('upUploadBtn');
   if (upBtn) {
-    upBtn.disabled = running || legadoBusy;
+    upBtn.disabled = legadoBusy;
+    upBtn.setAttribute('aria-disabled', String(running || legadoBusy));
+    upBtn.classList.toggle('is-locked', running && !legadoBusy);
     upBtn.innerHTML = `${running ? ICON_LOCK_XS : ICON_UPLOAD_XS}<span>${installed ? '本地更新' : '本地安装'}</span>`;
   }
   const upCheckBtn = document.getElementById('upCheckBtn');
   if (upCheckBtn) {
-    upCheckBtn.disabled = !!S.legadoRemoteChecking || legadoBusy;
-    upCheckBtn.textContent = S.legadoRemoteChecking ? '检查中…' : '检查更新';
+    const busy = !!S.legadoRemoteChecking || legadoBusy;
+    upCheckBtn.disabled = busy;
+    upCheckBtn.setAttribute('aria-disabled', String(running || busy));
+    upCheckBtn.classList.toggle('is-locked', running && !busy);
+    upCheckBtn.innerHTML = S.legadoRemoteChecking
+      ? '检查中…'
+      : (running ? `${ICON_LOCK_XS}<span>检查更新</span>` : '检查更新');
   }
   const upRecheckBtn = document.getElementById('upRecheckBtn');
   if (upRecheckBtn) {
-    upRecheckBtn.disabled = !!S.legadoRemoteChecking || legadoBusy;
+    const busy = !!S.legadoRemoteChecking || legadoBusy;
+    upRecheckBtn.disabled = busy;
+    upRecheckBtn.setAttribute('aria-disabled', String(running || busy));
+    upRecheckBtn.classList.toggle('is-locked', running && !busy);
     upRecheckBtn.classList.toggle('is-spinning', !!S.legadoRemoteChecking);
   }
   const upRemoteBtn = document.getElementById('upRemoteBtn');
   if (upRemoteBtn) {
-    upRemoteBtn.disabled = running || legadoBusy || !!S.legadoRemoteChecking;
-    upRemoteBtn.textContent = legadoBusy ? (installed ? '更新中…' : '安装中…')
+    const busy = legadoBusy || !!S.legadoRemoteChecking;
+    upRemoteBtn.disabled = busy;
+    upRemoteBtn.setAttribute('aria-disabled', String(running || busy));
+    upRemoteBtn.classList.toggle('is-locked', running && !busy);
+    const label = legadoBusy ? (installed ? '更新中…' : '安装中…')
       : S.legadoRemoteChecking ? '检查中…' : (installed ? '立即更新' : '在线安装');
+    upRemoteBtn.innerHTML = (running && !busy) ? `${ICON_LOCK_XS}<span>${label}</span>` : label;
   }
   const saveAllBtn = document.getElementById('davCfgSaveAllBtn');
   if (saveAllBtn) {
@@ -1408,19 +1541,6 @@ function syncLegadoControlUI() {
   launch.classList.toggle('is-running', running && state !== 'starting');
   launch.querySelector('span').textContent = state === 'starting' ? '打开中…'
     : state === 'stopping' ? '退出中…' : running ? '退出阅读' : '打开阅读';
-
-  const sysRunningRow = document.getElementById('sysLegadoRunningRow');
-  const sysStopBtn = document.getElementById('sysLegadoStopBtn');
-  const showSysStop = running || state === 'stopping';
-  if (sysRunningRow) {
-    sysRunningRow.style.display = showSysStop ? 'flex' : 'none';
-  }
-  if (sysStopBtn) {
-    sysStopBtn.disabled = busy;
-    sysStopBtn.innerHTML = state === 'stopping'
-      ? '<span>退出中…</span>'
-      : `${ICON_EXIT_XS}<span>退出</span>`;
-  }
 
   const stopAlertBtn = document.getElementById('runningAlertStopBtn');
   if (stopAlertBtn) {
@@ -2598,10 +2718,6 @@ function renderSecurityCard() {
   sw.setAttribute('aria-checked', S.requirePin ? 'true' : 'false');
   panel.classList.toggle('is-open', !!S.requirePin);
   valEl.textContent = S.securityPin || '----';
-  const sumEl = document.getElementById('secSummary');
-  if (sumEl) {
-    sumEl.textContent = S.requirePin ? ('验证码 ' + (S.securityPin || '----')) : '未开启';
-  }
   renderTrustedClients();
 }
 function fmtClientTime(unixSec) {
@@ -4454,6 +4570,11 @@ if (history.state?.bookcase && history.length > 1 && performance.getEntriesByTyp
 }
 
 window.addEventListener('popstate', event => {
+  if (boxModalSelfBack) {
+    boxModalSelfBack = false;
+    if (hasRegularModalLayer()) pushBoxModalHistory();
+    return;
+  }
   if (shelfHistoryClosing && !event.state?.shelfDetail) {
     shelfHistoryClosing = false;
     if (_openModals.has('shelfDetail')) pushShelfDetailHistory();
@@ -4472,6 +4593,11 @@ window.addEventListener('popstate', event => {
       else setBagPalette(false);
       try { history.pushState({shelfFolder:true}, ''); } catch {}
     } else closeShelfFolder(false, true);
+    return;
+  }
+  if (!event.state?.boxModal && hasRegularModalLayer()) {
+    dismissTopModalLayer();
+    if (hasRegularModalLayer()) pushBoxModalHistory();
     return;
   }
   if (event.state?.bookcase) {
@@ -7369,7 +7495,32 @@ function renderLegadoRemoteUI() {
   syncRunningLockUI(isLegadoLocked());
 }
 
+function promptStopLegadoForUpdate() {
+  if (typeof closeUpdateMenu === 'function') closeUpdateMenu(false);
+  openConfirm(
+    '开源阅读运行中',
+    '更新前需先退出 Kindle 上的开源阅读，是否现在退出？',
+    '退出开源阅读',
+    false,
+    () => stopLegadoApp()
+  );
+}
+
+function triggerLegadoLocalUpload() {
+  if (isLegadoLocked()) {
+    promptStopLegadoForUpdate();
+    return;
+  }
+  if (S.legadoUpdating) return;
+  if (typeof closeUpdateMenu === 'function') closeUpdateMenu(false);
+  document.getElementById('upInput')?.click();
+}
+
 async function checkLegadoRemoteUpdate(force = false) {
+  if (force && isLegadoLocked()) {
+    promptStopLegadoForUpdate();
+    return;
+  }
   if (S.legadoRemoteChecking) return;
   if (!force && S.legadoRemote) {
     renderLegadoRemoteUI();
@@ -7403,7 +7554,7 @@ async function checkLegadoRemoteUpdate(force = false) {
 async function runRemoteLegadoUpdate() {
   if (S.isBusy || S.legadoUpdating || !S.legadoRemote?.downloadUrl) return;
   if (isLegadoLocked()) {
-    toast('开源阅读运行中，请退出后再更新', 'warn');
+    promptStopLegadoForUpdate();
     return;
   }
   const info = S.legadoRemote;
@@ -8956,13 +9107,11 @@ function syncWebdavReadonlyState() {
     : S.webdavCfg?.configured && !S.webdavCfg.matchesBox ? '外部 WebDAV' : '未配置';
   const sw = document.getElementById('lanSyncSwitch');
   const body = document.getElementById('lanSyncBody');
-  const sum = document.getElementById('lanSyncSummary');
   if (sw) {
     sw.classList.toggle('is-on', on);
     sw.setAttribute('aria-checked', on ? 'true' : 'false');
   }
   if (body) body.classList.toggle('is-open', on);
-  if (sum) sum.textContent = on ? '已开启' : '已关闭';
 
   const row = document.getElementById('webdavSettingRow');
   if (row) row.classList.toggle('is-readonly', on);
@@ -8989,7 +9138,7 @@ function syncWebdavReadonlyState() {
     if (chip) {
       chip.style.display = 'inline-flex';
       chip.textContent = '未配置';
-      chip.className = 'chip sm';
+      chip.className = 'settings-val';
     }
     if (rowSyncBtn) rowSyncBtn.style.display = 'none';
   }

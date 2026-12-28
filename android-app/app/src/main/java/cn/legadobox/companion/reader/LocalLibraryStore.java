@@ -165,6 +165,7 @@ public final class LocalLibraryStore {
         }
         new File(dir, "cover.none").delete();
         new File(dir, "cover.source").delete();
+        new File(dir, "cover.gray-checked").delete();
     }
 
     public File saveCoverBytes(String deviceId, String bookId, byte[] bytes, String ext) {
@@ -186,11 +187,56 @@ public final class LocalLibraryStore {
         }
     }
 
+    private static boolean isGrayscalePngBytes(byte[] hdr) {
+        if (hdr == null || hdr.length < 26) return false;
+        if ((hdr[0] & 0xff) != 0x89 || hdr[1] != 'P' || hdr[2] != 'N' || hdr[3] != 'G'
+                || hdr[4] != '\r' || hdr[5] != '\n' || hdr[6] != 0x1a || hdr[7] != '\n') return false;
+        if (hdr[12] != 'I' || hdr[13] != 'H' || hdr[14] != 'D' || hdr[15] != 'R') return false;
+        int colorType = hdr[25] & 0xff;
+        return colorType == 0 || colorType == 4;
+    }
+
+    private static boolean isGrayscalePngFile(File file) {
+        if (file == null || !file.isFile() || file.length() < 26) return false;
+        byte[] hdr = new byte[26];
+        try (FileInputStream in = new FileInputStream(file)) {
+            int off = 0;
+            while (off < 26) {
+                int r = in.read(hdr, off, 26 - off);
+                if (r <= 0) return false;
+                off += r;
+            }
+            return isGrayscalePngBytes(hdr);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     public synchronized File ensureLocalCoverFile(String deviceId, String bookId) {
         File existing = getCoverFile(deviceId, bookId);
-        if (existing != null) return existing;
         File dir = bookDir(deviceId, bookId);
         File epub = new File(dir, "book.epub");
+        if (existing != null) {
+            if (epub.isFile() && epub.length() > 0
+                    && existing.getName().toLowerCase(Locale.US).endsWith(".png")
+                    && !coverSource(deviceId, bookId).endsWith(".img")
+                    && isGrayscalePngFile(existing)) {
+                File marker = new File(dir, "cover.gray-checked");
+                String stamp = String.valueOf(existing.lastModified());
+                if (!stamp.equals(readUtf8(marker))) {
+                    LocalBookEngine.CoverData data = LocalBookEngine.extractEpubCover(epub);
+                    if (data != null && data.bytes != null && data.bytes.length > 0 && !isGrayscalePngBytes(data.bytes)) {
+                        File replaced = saveCoverBytes(deviceId, bookId, data.bytes, data.ext);
+                        if (replaced != null) return replaced;
+                    }
+                    try {
+                        writeAtomic(marker, stamp.getBytes(StandardCharsets.UTF_8));
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+            return existing;
+        }
         if (!epub.isFile() || epub.length() == 0) return null;
         File none = new File(dir, "cover.none");
         if (none.isFile() && none.lastModified() >= epub.lastModified()) return null;
