@@ -10402,6 +10402,151 @@ function openMgmtTab(name) {
   document.addEventListener('touchcancel', finishTouch, { passive: true });
 })();
 
+/* Horizontal Swipe Switching for Shelf (Books/Notes) & Device Sub-Tabs */
+(function initSubTabSwipe() {
+  const MGMT_KEYS = ['wallpaper', 'files', 'settings'];
+  let active = false;
+  let lock = '';
+  let startX = 0;
+  let startY = 0;
+  let startT = 0;
+  let lastDx = 0;
+  let lastOffset = 0;
+  let tab = -1;
+  let curIdx = 0;
+  let maxIdx = 0;
+  let paneEl = null;
+
+  function swipeBlocked() {
+    return S.pullRefreshing || S.isBusy || S.restarting || document.hidden ||
+      document.documentElement.classList.contains('is-modal-open') ||
+      !!document.querySelector('.modal-backdrop.is-open, .popover.is-open, .auth-gate.is-open, .wp-lightbox.is-open, .csel.is-open');
+  }
+
+  function hasHorizScroller(target, boundary) {
+    let el = target && target.nodeType === 1 ? target : target?.parentElement;
+    while (el && el !== boundary && el !== document.body) {
+      const ox = getComputedStyle(el).overflowX;
+      if ((ox === 'auto' || ox === 'scroll') && el.scrollWidth > el.clientWidth + 2) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function shouldIgnoreTarget(target, curTab) {
+    if (!target?.closest) return false;
+    if (target.closest('input, textarea, select, [contenteditable], .nav-wrap, .topbar, .shelf-batch-actions, .csel-menu, [data-no-swipe]')) return true;
+    if (curTab === 1) {
+      if (useBookcaseView() || S.shelfMultiMode) return true;
+      if (target.closest('#shelfModeSeg')) return true;
+      return hasHorizScroller(target, document.getElementById('view1'));
+    }
+    if (curTab === 3) {
+      if (target.closest('#wpDeviceStage, #wpAppearanceBar, #wpModePillBar, .wp-filmstrip, #fmCrumb, #deviceCard, #mgmtTabSeg')) return true;
+      return hasHorizScroller(target, document.getElementById('view3'));
+    }
+    return true;
+  }
+
+  function getActivePane(curTab) {
+    if (curTab === 1) return document.getElementById(S.shelfMode === 'notes' ? 'shelfNotesPane' : 'shelfBooksPane');
+    if (curTab === 3) return document.getElementById('mgmtPane_' + S.mgmtTab);
+    return null;
+  }
+
+  document.addEventListener('touchstart', (e) => {
+    active = false;
+    lock = '';
+    lastDx = 0;
+    lastOffset = 0;
+    paneEl = null;
+    if (!e.touches || e.touches.length !== 1) return;
+    if ((S.tab !== 1 && S.tab !== 3) || swipeBlocked()) return;
+    if (shouldIgnoreTarget(e.target, S.tab)) return;
+    const viewEl = document.getElementById(S.tab === 1 ? 'view1' : 'view3');
+    if (!viewEl?.contains(e.target)) return;
+    tab = S.tab;
+    if (tab === 1) {
+      curIdx = S.shelfMode === 'notes' ? 1 : 0;
+      maxIdx = 1;
+    } else {
+      curIdx = Math.max(0, MGMT_KEYS.indexOf(S.mgmtTab));
+      maxIdx = MGMT_KEYS.length - 1;
+    }
+    paneEl = getActivePane(tab);
+    if (!paneEl) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    startT = Date.now();
+    active = true;
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!active || !e.touches || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - startX;
+    const dy = e.touches[0].clientY - startY;
+    if (!lock) {
+      if (Math.hypot(dx, dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.35) {
+        if (swipeBlocked()) { active = false; return; }
+        lock = 'h';
+      } else {
+        lock = 'v';
+        active = false;
+        return;
+      }
+    }
+    if (lock !== 'h') return;
+    e.preventDefault();
+    lastDx = dx;
+    if (navReducedMotion.matches || !paneEl) return;
+    const step = dx < 0 ? 1 : -1;
+    const hasNeighbor = curIdx + step >= 0 && curIdx + step <= maxIdx;
+    lastOffset = hasNeighbor
+      ? Math.max(-36, Math.min(36, dx * 0.22))
+      : Math.max(-14, Math.min(14, dx * 0.08));
+    paneEl.style.transform = `translate3d(${lastOffset.toFixed(1)}px, 0, 0)`;
+    paneEl.style.opacity = hasNeighbor ? String((1 - Math.min(0.18, Math.abs(lastOffset) / 180)).toFixed(3)) : '1';
+  }, { passive: false });
+
+  function finishSwipe(cancelled) {
+    if (!active) return;
+    const wasH = lock === 'h';
+    const dx = lastDx;
+    const off = lastOffset;
+    const el = paneEl;
+    const curTab = tab;
+    const idx = curIdx;
+    const max = maxIdx;
+    const elapsed = Date.now() - startT;
+    active = false;
+    lock = '';
+    paneEl = null;
+    if (!wasH || !el) return;
+    el.style.transform = '';
+    el.style.opacity = '';
+    const step = dx < 0 ? 1 : -1;
+    const nextIdx = idx + step;
+    const hasNeighbor = nextIdx >= 0 && nextIdx <= max;
+    const triggered = !cancelled && hasNeighbor &&
+      (Math.abs(dx) >= 48 || (Math.abs(dx) >= 28 && elapsed < 260));
+    if (triggered && S.tab === curTab && !swipeBlocked()) {
+      if (curTab === 1) switchShelfMode(nextIdx === 1 ? 'notes' : 'books', { animate: true });
+      else if (curTab === 3) setMgmtTab(MGMT_KEYS[nextIdx], nextIdx);
+      return;
+    }
+    if (!navReducedMotion.matches && Math.abs(off) > 1 && el.animate) {
+      el.animate([
+        { transform: `translate3d(${off.toFixed(1)}px, 0, 0)`, opacity: el.style.opacity || 1 },
+        { transform: 'translate3d(0, 0, 0)', opacity: 1 }
+      ], { duration: 180, easing: 'cubic-bezier(.22,.75,.25,1)' });
+    }
+  }
+
+  document.addEventListener('touchend', () => finishSwipe(false), { passive: true });
+  document.addEventListener('touchcancel', () => finishSwipe(true), { passive: true });
+})();
+
 /* Batch Update Modal (Multi-Kindle Host Relay) */
 function collectBatchDevices() {
   const selfName = getMenuCurrentDeviceName(S.status);

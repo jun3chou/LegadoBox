@@ -63,9 +63,10 @@ function closeNotesFilterMenu() {
   if (btn && document.activeElement === btn) btn.blur();
 }
 
+let _notesSearchTimer = 0;
+
 function setNotesKindFilter(kind) {
   const nextKind = NOTES_KIND_LABELS[kind] ? kind : 'all';
-  const order = { all: 0, note: 1, highlight: 2 };
   const prevKind = NOTES_KIND_LABELS[S.notesKind] ? S.notesKind : 'all';
   closeNotesFilterMenu();
   if (prevKind === nextKind) return;
@@ -76,9 +77,9 @@ function setNotesKindFilter(kind) {
   const list = document.getElementById('notesHubList');
   if (!navReducedMotion.matches && !document.hidden && list?.animate) {
     notesKindMotion = list.animate([
-      { transform: 'translateX(' + (order[nextKind] > order[prevKind] ? 8 : -8) + 'px)', opacity: .45 },
-      { transform: 'translateX(0)', opacity: 1 }
-    ], { duration: 200, easing: 'cubic-bezier(.22,.75,.25,1)' });
+      { opacity: 0.35 },
+      { opacity: 1 }
+    ], { duration: 160, easing: 'ease-out' });
   }
 }
 
@@ -97,12 +98,22 @@ function pickNotesBookFilter(idx) {
 function onNotesSearchInput() {
   syncClearBtn('notesSearch', 'notesSearchClear');
   S.notesPage = 1;
-  renderNotesHub();
+  clearTimeout(_notesSearchTimer);
+  if ((S.notesHub?.items?.length || 0) > 200) {
+    _notesSearchTimer = setTimeout(() => {
+      _notesSearchTimer = 0;
+      renderNotesHub();
+    }, 120);
+  } else {
+    renderNotesHub();
+  }
 }
 
 function clearNotesSearch() {
   const inp = document.getElementById('notesSearch');
   if (!inp) return;
+  clearTimeout(_notesSearchTimer);
+  _notesSearchTimer = 0;
   inp.value = '';
   syncClearBtn('notesSearch', 'notesSearchClear');
   S.notesPage = 1;
@@ -1110,7 +1121,7 @@ function getQuoteCardFileName() {
   return `legadobox-quote-${base}-${_qcStyle}.png`;
 }
 
-function triggerCanvasDownload(canvas, fileName, okMsg) {
+function triggerCanvasDownload(canvas, fileName, okMsg, onDone) {
   canvas.toBlob(blob => {
     if (!blob) {
       toast('图片导出失败', 'err');
@@ -1125,6 +1136,7 @@ function triggerCanvasDownload(canvas, fileName, okMsg) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
     toast(okMsg, 'ok');
+    if (typeof onDone === 'function') onDone();
   }, 'image/png');
 }
 
@@ -1136,12 +1148,13 @@ function saveQuoteCardPng() {
   if (bridge?.saveDownloadedDataUrl) {
     try {
       bridge.saveDownloadedDataUrl(canvas.toDataURL('image/png'), fileName, 'image/png');
+      closeModal('quoteCardModal');
     } catch {
       toast('图片导出失败', 'err');
     }
     return;
   }
-  triggerCanvasDownload(canvas, fileName, '保存成功');
+  triggerCanvasDownload(canvas, fileName, '保存成功', () => closeModal('quoteCardModal'));
 }
 
 async function shareQuoteCardPng() {

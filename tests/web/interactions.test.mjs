@@ -830,6 +830,13 @@ test('全部、笔记、划线收拢进全部按钮菜单并联动筛选与标�
   assert.equal(await page.locator('#notesBookBtn').getAttribute('aria-expanded'), 'true');
   assert.equal(await page.locator('#notesKindSeg').isVisible(), true);
   await page.locator('#notesKindSeg button[data-kind="note"]').tap();
+  const fadeCheck = await page.locator('#notesHubList').evaluate(() => {
+    const anims = document.getElementById('notesHubList').getAnimations();
+    if (!anims.length) return { ok: true, hasTx: false };
+    const kfs = anims[0].effect.getKeyframes();
+    return { ok: true, hasTx: kfs.some(k => typeof k.transform === 'string' && k.transform.includes('translateX')) };
+  });
+  assert.equal(fadeCheck.hasTx, false);
   assert.equal(await page.locator('#notesBookBtn').getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('#notesBookLabel').textContent(), '笔记');
   assert.equal(await page.locator('#notesBookBtn').evaluate(el => document.activeElement === el), false);
@@ -958,11 +965,60 @@ test('单条书摘制卡支持4套风格切换、开关与安卓桥接保存/分
     ['share', true, 'image/png'],
     ['save', true, 'image/png']
   ]);
-  await page.locator('#quoteCardModal .mini-btn').tap();
   await page.waitForFunction(() => !document.getElementById('quoteCardModal').classList.contains('is-open'));
   await page.locator('.notes-hub-share-btn').nth(1).tap();
   await page.locator('#quoteCardModal.is-open').waitFor();
   assert.equal(await page.locator('#qcNoteToggleWrap').isVisible(), false);
+});
+
+test('顶栏去箭头、概览胶囊对齐与书架/设备左右滑动切换', async t => {
+  const { page, tab } = await openBox(t);
+  assert.equal(await page.locator('#connBtn svg').count(), 0);
+  await page.waitForFunction(() => S.readingStats);
+  const pillHeights = await page.evaluate(() => {
+    const h = document.getElementById('heroLegadoOpenBtn');
+    const r = document.getElementById('openReportBtn');
+    const wasHidden = h.hidden;
+    if (wasHidden) h.hidden = false;
+    const hh = Math.round(h.getBoundingClientRect().height);
+    const rh = Math.round(r.getBoundingClientRect().height);
+    if (wasHidden) h.hidden = true;
+    return [hh, rh];
+  });
+  assert.deepEqual(pillHeights, [26, 26]);
+
+  await page.evaluate(() => {
+    window.__swipe = (selector, dx, dy = 0) => {
+      const target = document.querySelector(selector);
+      const rect = target.getBoundingClientRect();
+      const x0 = rect.left + rect.width * 0.5;
+      const y0 = rect.top + Math.min(80, rect.height * 0.5);
+      const mkTouch = (x, y) => new Touch({ identifier: 1, target, clientX: x, clientY: y });
+      target.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [mkTouch(x0, y0)], changedTouches: [mkTouch(x0, y0)] }));
+      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(x0 + dx * 0.5, y0 + dy * 0.5)], changedTouches: [mkTouch(x0 + dx * 0.5, y0 + dy * 0.5)] }));
+      target.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(x0 + dx, y0 + dy)], changedTouches: [mkTouch(x0 + dx, y0 + dy)] }));
+      target.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: [mkTouch(x0 + dx, y0 + dy)] }));
+    };
+  });
+
+  await tab(1);
+  await page.evaluate(() => window.__swipe('#shelfBooksPane', -110));
+  assert.equal(await page.evaluate(() => S.shelfMode), 'notes');
+  await page.evaluate(() => window.__swipe('#shelfNotesPane', 110));
+  assert.equal(await page.evaluate(() => S.shelfMode), 'books');
+
+  await tab(3);
+  await page.evaluate(() => setMgmtTab('wallpaper', 0));
+  await page.evaluate(() => window.__swipe('#wpDeviceStage', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'wallpaper');
+  await page.evaluate(() => window.__swipe('#wpModePillBar', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'wallpaper');
+  await page.evaluate(() => window.__swipe('#mgmtPane_wallpaper .wp-showcase-card', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'files');
+  await page.evaluate(() => window.__swipe('#mgmtPane_files .fm-card', -110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'settings');
+  await page.evaluate(() => window.__swipe('#mgmtPane_settings .settings-group', 110));
+  assert.equal(await page.evaluate(() => S.mgmtTab), 'files');
 });
 
 test('书架搜索、清空和收件箱失败时保留书架', async t => {
