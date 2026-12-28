@@ -137,13 +137,25 @@ function renderNotesHub() {
   if (displayedNotesHub !== hub) {
     const books = (hub.books || []).filter(b => b.notes || b.highlights);
     if (books.length < 2 || !books.some(b => b.bookId === S.notesBookId)) S.notesBookId = '';
-    setCSelectOptions('notesBook', [
-      { value: '', label: '全部' },
+    const totalCnt = books.reduce((sum, b) => sum + (b.notes || 0) + (b.highlights || 0), 0);
+    const opts = [
+      { value: '', label: '全部', count: totalCnt },
       ...books.map(b => ({
         value: b.bookId,
-        label: (b.bookName || b.bookId) + ' · ' + ((b.notes || 0) + (b.highlights || 0))
+        label: b.bookName || b.bookId,
+        count: (b.notes || 0) + (b.highlights || 0)
       }))
-    ], S.notesBookId, selectNotesBookFilter);
+    ];
+    CSEL.notesBook = { options: opts, value: S.notesBookId, onChange: selectNotesBookFilter };
+    const menu = document.getElementById('notesBookMenu');
+    if (menu) {
+      menu.innerHTML = `<div class="dtune-sec-title">按书籍筛选</div><div class="notes-book-scroll">${opts.map((o, idx) =>
+        `<button type="button" class="csel-opt${o.value === S.notesBookId ? ' is-active' : ''}" onclick="pickCSelect('notesBook', ${idx})"><span class="csel-opt-t">${esc(o.label)}</span><span class="notes-book-cnt">${o.count}</span>${CSEL_CHECK_SVG}</button>`
+      ).join('')}</div>`;
+    }
+    const active = opts.find(o => o.value === S.notesBookId);
+    const lbl = document.getElementById('notesBookLabel');
+    if (lbl) lbl.textContent = active ? active.label : '全部';
     document.getElementById('notesBook').hidden = books.length < 2;
     displayedNotesHub = hub;
   }

@@ -824,7 +824,11 @@ const CSEL_CHECK_SVG = '<svg class="ic ic-xs csel-check" viewBox="0 0 24 24"><po
 
 function closeAllCSelects(exceptId = '') {
   Object.keys(CSEL).forEach(k => {
-    if (k !== exceptId) document.getElementById(k)?.classList.remove('is-open');
+    if (k !== exceptId) {
+      document.getElementById(k)?.classList.remove('is-open');
+      const btn = document.getElementById(k + 'Btn');
+      if (btn && document.activeElement === btn) btn.blur();
+    }
   });
 }
 function toggleCSelect(id, e) {
@@ -837,7 +841,8 @@ function toggleCSelect(id, e) {
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
   if (typeof closeShelfTypeMenu === 'function') closeShelfTypeMenu();
   closeAllCSelects(id);
-  root.classList.toggle('is-open');
+  const open = root.classList.toggle('is-open');
+  if (!open && btn && document.activeElement === btn) btn.blur();
 }
 function setCSelectOptions(id, options, preferredVal, onChange) {
   const opts = options || [];
@@ -883,6 +888,8 @@ function pickCSelect(id, idx) {
   const changed = nextVal !== st.value;
   setCSelectValue(id, nextVal);
   document.getElementById(id)?.classList.remove('is-open');
+  const btn = document.getElementById(id + 'Btn');
+  if (btn && document.activeElement === btn) btn.blur();
   if (changed && typeof st.onChange === 'function') st.onChange(nextVal);
 }
 

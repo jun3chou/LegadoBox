@@ -2937,10 +2937,53 @@
   .notes-filter-bar .csel-btn { border-radius: 999px; padding: 0 11px 0 13px; }
   #notesBook { max-width: 40%; }
   #notesBook[hidden] { display: none; }
-  #notesBookBtn { min-width: 0; }
-  #notesBookMenu { width: min(76vw, 280px); }
+  #notesBookBtn { min-width: 0; -webkit-tap-highlight-color: transparent; outline: none; }
+  #notesBookBtn:focus:not(:focus-visible) { outline: none; }
+  #notesBook.is-open #notesBookBtn {
+    background: var(--accent); color: var(--accent-fg);
+    box-shadow: 0 4px 12px rgba(17, 24, 39, 0.18);
+  }
+  html[data-theme="dark"] #notesBook.is-open #notesBookBtn { box-shadow: none; }
+  #notesBookMenu {
+    top: calc(100% + 6px); right: 0; left: auto;
+    width: 228px; max-width: min(72vw, 228px); padding: 11px;
+    max-height: none; overflow: visible; border-radius: 18px;
+    background: rgba(255, 255, 255, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.90);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05);
+  }
+  html[data-theme="dark"] #notesBookMenu {
+    background: rgba(24, 29, 38, 0.88);
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    #notesBookMenu {
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      backdrop-filter: blur(24px) saturate(180%);
+    }
+  }
   #notesBook:not(.is-open) .csel-menu { visibility: hidden; }
-  #notesBookMenu .csel-opt-t { white-space: normal; overflow-wrap: anywhere; }
+  #notesBookMenu .notes-book-scroll {
+    max-height: 220px; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  #notesBookMenu .csel-opt {
+    min-height: 34px; padding: 6px 8px; border-radius: 10px;
+    font-size: 13px; font-weight: 550; gap: 8px;
+  }
+  #notesBookMenu .csel-opt.is-active {
+    background: rgba(15, 23, 42, 0.06); font-weight: 650;
+  }
+  html[data-theme="dark"] #notesBookMenu .csel-opt.is-active {
+    background: rgba(255, 255, 255, 0.10);
+  }
+  #notesBookMenu .csel-opt-t {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0;
+  }
+  #notesBookMenu .notes-book-cnt {
+    font-size: 11.5px; font-weight: 500; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums;
+  }
+  #notesBookMenu .csel-check { width: 14px; height: 14px; color: var(--ink); flex-shrink: 0; }
   .notes-kind-bar { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
   #notesKindSeg {
     display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
