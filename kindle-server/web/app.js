@@ -6590,11 +6590,11 @@ function syncSourceGroupSelect() {
   const groups = Array.from(new Set(S.sources.map(it => (it.group || '').trim()).filter(Boolean))).sort();
   if (!groups.length) {
     wrap.style.display = 'none';
-    setCSelectOptions('srcGroupFilter', [{ value: '', label: '全部分组' }], '', onSourceFilterChange);
+    setCSelectOptions('srcGroupFilter', [{ value: '', label: '全部' }], '', onSourceFilterChange);
     return;
   }
   wrap.style.display = 'inline-flex';
-  const opts = [{ value: '', label: '全部分组' }].concat(groups.map(g => ({ value: g, label: g })));
+  const opts = [{ value: '', label: '全部' }].concat(groups.map(g => ({ value: g, label: g })));
   setCSelectOptions('srcGroupFilter', opts, prev, onSourceFilterChange);
 }
 function setSourceStatusFilter(mode, idx) {
