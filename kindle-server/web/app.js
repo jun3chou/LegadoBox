@@ -2718,10 +2718,6 @@ function renderSecurityCard() {
   sw.setAttribute('aria-checked', S.requirePin ? 'true' : 'false');
   panel.classList.toggle('is-open', !!S.requirePin);
   valEl.textContent = S.securityPin || '----';
-  const sumEl = document.getElementById('secSummary');
-  if (sumEl) {
-    sumEl.textContent = S.requirePin ? ('验证码 ' + (S.securityPin || '----')) : '未开启';
-  }
   renderTrustedClients();
 }
 function fmtClientTime(unixSec) {
@@ -9111,13 +9107,11 @@ function syncWebdavReadonlyState() {
     : S.webdavCfg?.configured && !S.webdavCfg.matchesBox ? '外部 WebDAV' : '未配置';
   const sw = document.getElementById('lanSyncSwitch');
   const body = document.getElementById('lanSyncBody');
-  const sum = document.getElementById('lanSyncSummary');
   if (sw) {
     sw.classList.toggle('is-on', on);
     sw.setAttribute('aria-checked', on ? 'true' : 'false');
   }
   if (body) body.classList.toggle('is-open', on);
-  if (sum) sum.textContent = on ? '已开启' : '已关闭';
 
   const row = document.getElementById('webdavSettingRow');
   if (row) row.classList.toggle('is-readonly', on);
