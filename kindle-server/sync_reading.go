@@ -1513,15 +1513,8 @@ func (a *App) getMergedReadingStatsWithShelf(now time.Time, shelf []ShelfBook) (
 
 	if hasLegadoNativeReadingStatsSync(a.root) {
 		if doc, bookYearExtraByID, ok := a.combineNativeReading(local, hasLocal, ledger); ok {
-			curYear := now.Format("2006")
-			curYearExtras := make(map[string]int64)
-			for id, ym := range bookYearExtraByID {
-				if sec := ym[curYear]; sec > 0 {
-					curYearExtras[id] = sec
-				}
-			}
 			b := formatReadingTimeV2(doc, false)
-			if stats, ok := parseReadingStatsV2WithYearExtras(b, resolveShelf(), now, curYearExtras); ok {
+			if stats, ok := parseReadingStatsV2WithYearExtras(b, resolveShelf(), now, bookYearExtraByID); ok {
 				return stats, summaries, false
 			}
 		}
@@ -1530,15 +1523,8 @@ func (a *App) getMergedReadingStatsWithShelf(now time.Time, shelf []ShelfBook) (
 		return readLegadoReadingStatsWithShelf(a.root, shelf, now), summaries, false
 	}
 	doc, bookYearExtraByID := a.buildMergedReadingV2WithYearExtras(ledger)
-	curYear := now.Format("2006")
-	curYearExtras := make(map[string]int64)
-	for id, ym := range bookYearExtraByID {
-		if sec := ym[curYear]; sec > 0 {
-			curYearExtras[id] = sec
-		}
-	}
 	b := formatReadingTimeV2(doc, false)
-	if stats, ok := parseReadingStatsV2WithYearExtras(b, resolveShelf(), now, curYearExtras); ok {
+	if stats, ok := parseReadingStatsV2WithYearExtras(b, resolveShelf(), now, bookYearExtraByID); ok {
 		return stats, summaries, ledger.PendingFlush
 	}
 	return readLegadoReadingStatsWithShelf(a.root, shelf, now), summaries, ledger.PendingFlush

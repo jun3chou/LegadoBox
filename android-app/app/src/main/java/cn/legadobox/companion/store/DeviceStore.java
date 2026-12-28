@@ -353,6 +353,15 @@ public final class DeviceStore {
         return o;
     }
 
+    public static long effectiveTodaySec(long todaySec, long lastSeenUnix, long nowMs) {
+        if (todaySec <= 0L) return 0L;
+        if (lastSeenUnix <= 0L) return todaySec;
+        java.text.SimpleDateFormat fmt = new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US);
+        String seenDay = fmt.format(new java.util.Date(lastSeenUnix * 1000L));
+        String today = fmt.format(new java.util.Date(nowMs));
+        return seenDay.equals(today) ? todaySec : 0L;
+    }
+
     private static BoundDevice fromJson(JSONObject o) {
         BoundDevice d = new BoundDevice();
         d.deviceId = o.optString("deviceId", "");
@@ -376,6 +385,7 @@ public final class DeviceStore {
         d.requirePin = o.optBoolean("requirePin", true);
         d.lastUsedUnix = o.optLong("lastUsedUnix", 0L);
         d.lastSeenUnix = o.optLong("lastSeenUnix", 0L);
+        d.todaySec = effectiveTodaySec(d.todaySec, d.lastSeenUnix, System.currentTimeMillis());
         return d;
     }
 }

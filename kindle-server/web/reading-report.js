@@ -9,12 +9,129 @@ const _reportCoverCache = Object.create(null);
 // Covers, quotes and the medal mask can finish loading in any order. Reuse the
 // same dated ledger until the source snapshot changes.
 let reportSummary;
+let reportSelectedYear = '';
 let showReportMedals = true;
 try { showReportMedals = localStorage.getItem('kd_report_medals') !== 'off'; } catch {}
+
+function ensureReportYearStyle() {
+  if (document.getElementById('reportYearStyle')) return;
+  const style = document.createElement('style');
+  style.id = 'reportYearStyle';
+  style.textContent = `
+    .report-year-bar {
+      display: flex; align-items: center; gap: 6px; overflow-x: auto;
+      max-width: 100%; flex: 0 0 auto; scrollbar-width: none; padding: 1px 0;
+    }
+    .report-year-bar::-webkit-scrollbar { display: none; }
+    .report-year-bar[hidden] { display: none; }
+    .report-year-btn {
+      appearance: none; -webkit-appearance: none; flex: 0 0 auto;
+      border: 1px solid var(--border, #dce6df); background: transparent;
+      color: var(--muted, #607478); border-radius: 999px;
+      padding: 4px 10px; font-size: 12px; font-weight: 600;
+      line-height: 1.3; cursor: pointer; white-space: nowrap;
+    }
+    .report-year-btn[aria-selected="true"] {
+      background: #14766b; border-color: #14766b; color: #fff;
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+function getReportAvailableYears(rs, currentTodayStr) {
+  const currentYr = currentTodayStr.slice(0, 4);
+  const set = new Set();
+  if (/^\d{4}$/.test(currentYr)) set.add(currentYr);
+  if (rs && Array.isArray(rs.years)) {
+    rs.years.forEach(y => {
+      const ys = String(y?.year || '');
+      if (/^\d{4}$/.test(ys) && Number(y?.sec || 0) > 0 && ys <= currentYr) set.add(ys);
+    });
+  }
+  if (rs && Array.isArray(rs.daily)) {
+    rs.daily.forEach(d => {
+      const ds = String(d?.date || '').replaceAll('-', '');
+      const ys = ds.slice(0, 4);
+      if (/^\d{8}$/.test(ds) && Number(d?.sec || 0) > 0 && ys <= currentYr) set.add(ys);
+    });
+  }
+  return Array.from(set).sort((a, b) => b.localeCompare(a));
+}
+
+function syncReportYearBar(years, activeYr) {
+  const head = document.querySelector('#reportModal .report-modal-head');
+  if (!head) return;
+  ensureReportYearStyle();
+  let bar = document.getElementById('reportYearBar');
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'report-year-bar';
+    bar.id = 'reportYearBar';
+    bar.setAttribute('role', 'tablist');
+    bar.setAttribute('aria-label', '报告年份');
+    head.insertAdjacentElement('afterend', bar);
+  }
+  if (!Array.isArray(years) || years.length <= 1) {
+    bar.hidden = true;
+    bar.textContent = '';
+    return;
+  }
+  bar.hidden = false;
+  const sig = years.join(',') + '|' + activeYr;
+  if (bar.dataset.sig === sig) return;
+  bar.dataset.sig = sig;
+  bar.textContent = '';
+  years.forEach(y => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'report-year-btn';
+    btn.dataset.reportYear = y;
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-selected', y === activeYr ? 'true' : 'false');
+    btn.textContent = y + ' 年';
+    btn.onclick = () => {
+      if (reportSelectedYear === y) return;
+      reportSelectedYear = y;
+      const preview = document.querySelector('.report-preview-wrap');
+      if (preview) preview.scrollTop = 0;
+      renderReadingReport();
+    };
+    bar.appendChild(btn);
+  });
+}
+
+function buildReportSummaryInput(rs, yr, todayStr, isCurrentYear) {
+  if (isCurrentYear) return rs;
+  const input = { ...rs, today: todayStr };
+  if (Array.isArray(rs.years) && Number.isSafeInteger(rs.totalSec)) {
+    const yrNum = Number(yr);
+    const dailyByYear = new Map();
+    (Array.isArray(rs.daily) ? rs.daily : []).forEach(it => {
+      const d = String(it?.date || '').replaceAll('-', '');
+      if (/^\d{8}$/.test(d) && Number(it?.sec) > 0) {
+        const y = Number(d.slice(0, 4));
+        dailyByYear.set(y, (dailyByYear.get(y) || 0) + Number(it.sec));
+      }
+    });
+    let futureExtra = 0;
+    rs.years.forEach(y => {
+      const yNum = Number(y?.year);
+      const ySec = Number(y?.sec || 0);
+      if (yNum > yrNum && ySec > 0) {
+        futureExtra += Math.max(0, ySec - (dailyByYear.get(yNum) || 0));
+      }
+    });
+    if (futureExtra > 0) {
+      input.totalSec = Math.max(0, rs.totalSec - futureExtra);
+    }
+  }
+  return input;
+}
 
 async function openReportModal() {
   if (!S.online) return;
   reportSummary = null;
+  reportSelectedYear = '';
   openModal('reportModal');
   if (!S.readingStats && typeof loadReadingStats === 'function') {
     await loadReadingStats(true);
@@ -205,14 +322,21 @@ function computeStreakFromDaily(items) {
   return best;
 }
 
-function computeReportData() {
+function computeReportData(overrideYear) {
   const st = S.status || {};
   const rs = S.readingStats || {};
-  const todayStr = String(rs.today || fmtYmdDate(new Date())).replaceAll('-', '');
+  const currentTodayStr = String(rs.today || fmtYmdDate(new Date())).replaceAll('-', '');
+  const currentYr = currentTodayStr.slice(0, 4);
+  const years = getReportAvailableYears(rs, currentTodayStr);
+  const yr = (overrideYear && years.includes(overrideYear))
+    ? overrideYear
+    : (reportSelectedYear && years.includes(reportSelectedYear) ? reportSelectedYear : currentYr);
+  const isCurrentYear = yr === currentYr;
+  const todayStr = isCurrentYear ? currentTodayStr : (yr + '1231');
   const todayDt = parseYmdLocal(todayStr) || new Date();
-  const yr = todayStr.slice(0, 4);
-  if (reportSummary?.stats !== rs) {
-    reportSummary = {stats: rs, ...window.readingReportSummary(rs)};
+  if (reportSummary?.stats !== rs || reportSummary?.yr !== yr) {
+    const summaryInput = buildReportSummaryInput(rs, yr, todayStr, isCurrentYear);
+    reportSummary = {stats: rs, yr, ...window.readingReportSummary(summaryInput)};
   }
   const {daily, awards} = reportSummary;
   const title = `${yr} 阅读报告`;
@@ -229,12 +353,30 @@ function computeReportData() {
   const rawBooks = (rs.books && rs.books.length) ? rs.books : (rs.topBooksTotal || []);
   const enriched = rawBooks.map(b => {
     const sb = shelfById[b.id] || {};
+    let dailyYrSec = 0;
+    let dailyLastDate = '';
+    if (Array.isArray(b.daily)) {
+      b.daily.forEach(d => {
+        const dk = String(d?.date || '').replaceAll('-', '');
+        const ds = Number(d?.sec || 0);
+        if (dk.startsWith(yr) && ds > 0) {
+          dailyYrSec += ds;
+          if (dk > dailyLastDate) dailyLastDate = dk;
+        }
+      });
+    }
+    const yearlyMapSec = Number((b.yearly && b.yearly[yr]) || 0);
+    const yearSec = isCurrentYear
+      ? Math.max(Number(b.yearSec || 0), yearlyMapSec, dailyYrSec)
+      : Math.max(yearlyMapSec, dailyYrSec);
+    const rawLast = String(b.lastDate || '').replaceAll('-', '');
+    const lastDate = isCurrentYear ? rawLast : (dailyLastDate || (rawLast.startsWith(yr) ? rawLast : ''));
     return {
       id: b.id,
       name: b.name || sb.name || b.id,
       author: b.author || sb.author || '',
-      yearSec: b.yearSec || 0,
-      lastDate: b.lastDate || '',
+      yearSec,
+      lastDate,
       coverFile: b.coverFile || sb.coverFile || '',
       hasCover: !!(b.hasCover || sb.hasCover),
       finished: !!(b.finished || sb.finished)
@@ -251,6 +393,9 @@ function computeReportData() {
 
   return {
     title,
+    yr,
+    years,
+    isCurrentYear,
     awards,
     periodSec,
     activeDays,
@@ -462,7 +607,7 @@ function layoutReportMedals(awards) {
   return {groups, height:height ? height + 24 : 0};
 }
 
-function drawReportMedals(ctx, groups, top, atlas) {
+function drawReportMedals(ctx, groups, top, atlas, reportYear) {
   const p = REPORT_PALETTE;
   const step = 984 / REPORT_MEDAL_COLUMNS;
   // Reuse one scratch surface for every design, including long collections.
@@ -482,6 +627,10 @@ function drawReportMedals(ctx, groups, top, atlas) {
       const row = y + 92 + Math.floor(i / REPORT_MEDAL_COLUMNS) * REPORT_MEDAL_ROW;
       const [title, period] = award.title.split(' · ');
       let detail = period;
+      if (award.family === 'week') {
+        const mWeek = String(award.id || '').match(/^week-(\d{4})-W\d+$/);
+        if (mWeek && reportYear && mWeek[1] !== String(reportYear)) detail = mWeek[1] + ' ' + period;
+      }
       if (award.family === 'month') detail += '  ' + '★'.repeat(award.level);
       if (award.family === 'hours') detail = award.hours + ' 小时';
       if (award.family === 'secret') detail = Number(award.date.slice(5, 7)) + ' 月 ' + Number(award.date.slice(8)) + ' 日';
@@ -560,6 +709,7 @@ function renderReadingReport() {
   if (!canvas) return;
   const p = REPORT_PALETTE;
   const data = computeReportData();
+  syncReportYearBar(data.years, data.yr);
   const toggle = document.getElementById('reportShowMedals');
   toggle.disabled = !data.awards.length;
   toggle.checked = showReportMedals && !toggle.disabled;
@@ -597,12 +747,12 @@ function renderReadingReport() {
   let top = 518;
   if (count) {
     section(top + 83, '勋章收藏', '共获得 ' + count + ' 枚');
-    drawReportMedals(ctx, medals.groups, top, atlas);
+    drawReportMedals(ctx, medals.groups, top, atlas, data.yr);
     top += medals.height;
     drawRule(ctx, 64, top + 20, 1016, p.line, 2);
   }
 
-  section(top + 101, '近 26 周阅读足迹');
+  section(top + 101, data.isCurrentYear ? '近 26 周阅读足迹' : '下半年阅读足迹');
   reportText(ctx, '少', 772, top + 100, 29, 500, p.muted);
   p.hm.forEach((color, i) => fillRoundRect(ctx, 816 + i * 33, top + 76, 26, 26, 6, color));
   reportText(ctx, '多', 1016, top + 100, 29, 500, p.muted, 'right');
@@ -653,8 +803,9 @@ function downloadReportPng() {
     }
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
+    const data = computeReportData();
     a.href = url;
-    a.download = 'legadobox-report-year.png';
+    a.download = data.isCurrentYear ? 'legadobox-report-year.png' : ('legadobox-report-' + data.yr + '.png');
     document.body.appendChild(a);
     a.click();
     a.remove();

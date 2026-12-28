@@ -143,34 +143,102 @@
     return cached.shelf.items.find(b => b.id === bookId) || null;
   }
 
+  function localYmd(d) {
+    const dt = d instanceof Date ? d : new Date();
+    return `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}${String(dt.getDate()).padStart(2, '0')}`;
+  }
+
+  function parseYmdLocalOffline(s) {
+    const clean = String(s || '').replaceAll('-', '');
+    if (!/^\d{8}$/.test(clean)) return null;
+    return new Date(Number(clean.slice(0, 4)), Number(clean.slice(4, 6)) - 1, Number(clean.slice(6, 8)));
+  }
+
+  function weekStartYmd(d) {
+    const dt = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const wd = dt.getDay() === 0 ? 7 : dt.getDay();
+    dt.setDate(dt.getDate() - (wd - 1));
+    return localYmd(dt);
+  }
+
+  function monthStartYmd(d) {
+    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}01`;
+  }
+
+  function computeOfflineStreaks(dailyArr, todayYmd) {
+    const todayDt = parseYmdLocalOffline(todayYmd);
+    const todayDay = todayDt
+      ? Math.floor(Date.UTC(todayDt.getFullYear(), todayDt.getMonth(), todayDt.getDate()) / 86400000)
+      : null;
+    const nums = Array.from(new Set(
+      (Array.isArray(dailyArr) ? dailyArr : [])
+        .filter(it => it && Number(it.sec || 0) > 0)
+        .map(it => String(it.date || '').replaceAll('-', ''))
+        .filter(d => /^\d{8}$/.test(d) && (!todayYmd || d <= todayYmd))
+        .map(d => Math.floor(Date.UTC(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8))) / 86400000))
+    )).sort((a, b) => a - b);
+    let longest = 0;
+    let run = 0;
+    let prev = null;
+    for (let i = 0; i < nums.length; i++) {
+      run = (prev !== null && nums[i] === prev + 1) ? run + 1 : 1;
+      if (run > longest) longest = run;
+      prev = nums[i];
+    }
+    let current = 0;
+    if (todayDay !== null && nums.length > 0) {
+      const last = nums[nums.length - 1];
+      if (last === todayDay || last === todayDay - 1) {
+        current = 1;
+        for (let i = nums.length - 2; i >= 0; i--) {
+          if (nums[i] === nums[i + 1] - 1) current++;
+          else break;
+        }
+      }
+    }
+    return { current, longest };
+  }
+
   function applyOfflineReadingStats() {
     const pendingToday = Math.max(0, Number(localStats.pendingTodaySec || 0));
     const pendingWeek = Math.max(0, Number(localStats.pendingWeekSec || 0));
     const pendingTotal = Math.max(0, Number(localStats.pendingTotalSec || 0));
     const pendingDays = (localStats.pendingDays && typeof localStats.pendingDays === 'object') ? localStats.pendingDays : {};
-
-    if (baseReadingTime || pendingTotal > 0) {
-      status.readingTime = Object.assign({}, baseReadingTime || { hasData: true }, {
-        hasData: !!(baseReadingTime?.hasData || pendingTotal > 0),
-        todaySec: (baseReadingTime?.todaySec || 0) + pendingToday,
-        weekSec: (baseReadingTime?.weekSec || 0) + pendingWeek,
-        totalSec: (baseReadingTime?.totalSec || 0) + pendingTotal
-      });
-    }
+    const pendingDayKeys = Object.keys(pendingDays);
+    const now = new Date();
+    const nowTodayYmd = localYmd(now);
+    const nowWeekStart = weekStartYmd(now);
 
     if (baseReadingStats) {
       const merged = cloneJson(baseReadingStats);
-      merged.todaySec = (merged.todaySec || 0) + pendingToday;
-      merged.weekSec = (merged.weekSec || 0) + pendingWeek;
+      const baseToday = String(merged.today || '').replaceAll('-', '');
+      const effectiveToday = (baseToday && baseToday > nowTodayYmd) ? baseToday : nowTodayYmd;
+      const effectiveDt = parseYmdLocalOffline(effectiveToday) || now;
+      const effWeekStart = weekStartYmd(effectiveDt);
+      const effMonthStart = monthStartYmd(effectiveDt);
+      const effYear = effectiveToday.slice(0, 4);
+      const sameDay = baseToday === effectiveToday;
+      const sameWeek = !!(baseToday && baseToday >= effWeekStart && baseToday <= effectiveToday);
+      const sameMonth = !!(baseToday && baseToday >= effMonthStart && baseToday <= effectiveToday);
+
+      merged.today = effectiveToday;
       merged.totalSec = (merged.totalSec || 0) + pendingTotal;
       if (pendingTotal > 0) merged.hasData = true;
 
-      if (Object.keys(pendingDays).length > 0 && Array.isArray(merged.daily)) {
+      if (pendingDayKeys.length > 0) {
+        if (!Array.isArray(merged.daily)) merged.daily = [];
         const dayMap = new Map();
-        merged.daily.forEach(it => { if (it && it.date) dayMap.set(it.date, it); });
-        Object.keys(pendingDays).forEach(ymd => {
-          const add = Math.max(0, Number(pendingDays[ymd] || 0));
-          if (!add) return;
+        merged.daily.forEach(it => {
+          if (it && it.date) {
+            it.date = String(it.date).replaceAll('-', '');
+            dayMap.set(it.date, it);
+          }
+        });
+        const yearAdd = new Map();
+        pendingDayKeys.forEach(rawYmd => {
+          const ymd = String(rawYmd || '').replaceAll('-', '');
+          const add = Math.max(0, Number(pendingDays[rawYmd] || 0));
+          if (!/^\d{8}$/.test(ymd) || !add) return;
           const existing = dayMap.get(ymd);
           if (existing) existing.sec = (existing.sec || 0) + add;
           else {
@@ -178,20 +246,101 @@
             merged.daily.push(rec);
             dayMap.set(ymd, rec);
           }
+          const yrNum = Number(ymd.slice(0, 4));
+          yearAdd.set(yrNum, (yearAdd.get(yrNum) || 0) + add);
         });
         merged.daily.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+        if (yearAdd.size > 0) {
+          if (!Array.isArray(merged.years)) merged.years = [];
+          const yearMap = new Map();
+          merged.years.forEach(y => {
+            if (y && Number(y.year) > 0) yearMap.set(Number(y.year), y);
+          });
+          yearAdd.forEach((add, yrNum) => {
+            const existing = yearMap.get(yrNum);
+            if (existing) existing.sec = (existing.sec || 0) + add;
+            else {
+              const rec = { year: yrNum, sec: add };
+              merged.years.push(rec);
+              yearMap.set(yrNum, rec);
+            }
+          });
+          merged.years.sort((a, b) => Number(a.year) - Number(b.year));
+        }
       }
 
+      if (Array.isArray(merged.daily) && merged.daily.length > 0) {
+        let dailyToday = 0;
+        let dailyWeek = 0;
+        let dailyMonth = 0;
+        let activeDays = 0;
+        let sumDaily = 0;
+        merged.daily.forEach(it => {
+          const d = String(it?.date || '').replaceAll('-', '');
+          const sec = Math.max(0, Number(it?.sec || 0));
+          if (!/^\d{8}$/.test(d) || d > effectiveToday || sec <= 0) return;
+          activeDays++;
+          sumDaily += sec;
+          if (d === effectiveToday) dailyToday += sec;
+          if (d >= effWeekStart && d <= effectiveToday) dailyWeek += sec;
+          if (d >= effMonthStart && d <= effectiveToday) dailyMonth += sec;
+        });
+        if (sameDay) {
+          merged.todaySec = Math.max(dailyToday, (baseReadingStats.todaySec || 0) + pendingToday);
+          merged.weekSec = Math.max(dailyWeek, (baseReadingStats.weekSec || 0) + pendingWeek);
+          merged.monthSec = Math.max(dailyMonth, (baseReadingStats.monthSec || 0) + pendingToday);
+        } else {
+          merged.todaySec = Math.max(dailyToday, pendingToday);
+          merged.weekSec = Math.max(dailyWeek, pendingWeek);
+          merged.monthSec = Math.max(dailyMonth, pendingToday);
+        }
+        merged.activeDays = activeDays;
+        merged.avgDailySec = activeDays > 0 ? Math.floor(sumDaily / activeDays) : 0;
+        const streaks = computeOfflineStreaks(merged.daily, effectiveToday);
+        merged.currentStreak = streaks.current;
+        merged.longestStreak = Math.max(Number(baseReadingStats.longestStreak || 0), streaks.longest);
+      } else {
+        merged.todaySec = (sameDay ? (baseReadingStats.todaySec || 0) : 0) + pendingToday;
+        merged.weekSec = (sameWeek ? (baseReadingStats.weekSec || 0) : 0) + pendingWeek;
+        merged.monthSec = (sameMonth ? (baseReadingStats.monthSec || 0) : 0) + pendingToday;
+      }
+
+      const yearChanged = !!(baseToday && baseToday.slice(0, 4) !== effYear);
       if (Array.isArray(merged.books)) {
         merged.books = merged.books.map(b => {
           const lr = b && b.id ? localLib[b.id] : null;
-          if (!lr) return { ...b, hasCover: false, coverFile: '' };
+          let baseBookYearSec = Number(b.yearSec || 0);
+          if (yearChanged) {
+            baseBookYearSec = 0;
+            if (Array.isArray(b.daily)) {
+              b.daily.forEach(d => {
+                const dk = String(d?.date || '').replaceAll('-', '');
+                if (dk.startsWith(effYear) && Number(d?.sec || 0) > 0) baseBookYearSec += Number(d.sec);
+              });
+            }
+          }
+          if (!lr) {
+            return { ...b, yearSec: baseBookYearSec, hasCover: false, coverFile: '' };
+          }
           const addSec = Math.max(0, Number(lr.pendingReadingSec || 0));
+          const addYearSec = Math.max(0, Number(lr.pendingYearSec != null ? lr.pendingYearSec : addSec));
           return {
             ...b,
             totalSec: (b.totalSec || 0) + addSec,
+            yearSec: baseBookYearSec + addYearSec,
             ...coverFieldsFor(b.id, lr)
           };
+        });
+      }
+
+      if (baseReadingTime || pendingTotal > 0 || merged.hasData) {
+        status.readingTime = Object.assign({}, baseReadingTime || { hasData: true }, {
+          hasData: !!(baseReadingTime?.hasData || merged.hasData || pendingTotal > 0),
+          date: merged.today,
+          todaySec: merged.todaySec,
+          weekSec: merged.weekSec,
+          totalSec: Math.max(merged.totalSec || 0, (baseReadingTime?.totalSec || 0) + pendingTotal)
         });
       }
 
@@ -199,6 +348,19 @@
       S.authenticated = true;
       renderReadingStatsCard();
     } else {
+      if (baseReadingTime || pendingTotal > 0) {
+        const rtDay = String(baseReadingTime?.date || '').replaceAll('-', '')
+          || (snapshotSavedAtSec ? localYmd(new Date(snapshotSavedAtSec * 1000)) : '');
+        const sameDay = rtDay === nowTodayYmd;
+        const sameWeek = !!(rtDay && rtDay >= nowWeekStart && rtDay <= nowTodayYmd);
+        status.readingTime = Object.assign({}, baseReadingTime || { hasData: true }, {
+          hasData: !!(baseReadingTime?.hasData || pendingTotal > 0),
+          date: nowTodayYmd,
+          todaySec: (sameDay ? (baseReadingTime?.todaySec || 0) : 0) + pendingToday,
+          weekSec: (sameWeek ? (baseReadingTime?.weekSec || 0) : 0) + pendingWeek,
+          totalSec: (baseReadingTime?.totalSec || 0) + pendingTotal
+        });
+      }
       byId('readingStatsCard').style.display = 'none';
     }
     setNoteText(statusNoteEl, buildStatusNoteText(!!baseReadingStats));
