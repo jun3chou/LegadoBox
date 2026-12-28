@@ -138,7 +138,7 @@ function renderNotesHub() {
     const books = (hub.books || []).filter(b => b.notes || b.highlights);
     if (books.length < 2 || !books.some(b => b.bookId === S.notesBookId)) S.notesBookId = '';
     setCSelectOptions('notesBook', [
-      { value: '', label: '全部书籍' },
+      { value: '', label: '全部' },
       ...books.map(b => ({
         value: b.bookId,
         label: (b.bookName || b.bookId) + ' · ' + ((b.notes || 0) + (b.highlights || 0))

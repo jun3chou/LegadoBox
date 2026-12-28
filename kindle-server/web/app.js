@@ -835,6 +835,7 @@ function toggleCSelect(id, e) {
   document.getElementById('serviceMenu').classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
+  if (typeof closeShelfTypeMenu === 'function') closeShelfTypeMenu();
   closeAllCSelects(id);
   root.classList.toggle('is-open');
 }
@@ -885,25 +886,44 @@ function pickCSelect(id, idx) {
   if (changed && typeof st.onChange === 'function') st.onChange(nextVal);
 }
 
-function closeShelfHeadMoreMenu() {
-  document.getElementById('shelfHeadMoreMenu')?.classList.remove('is-open');
-  const btn = document.getElementById('shelfHeadMoreBtn');
+const SHELF_FILTER_LABELS = { all: '全部', local: '本地', cloud: '云端', online: '在线', finished: '已读完' };
+
+function syncShelfTypeUI(val) {
+  const mode = SHELF_FILTER_LABELS[val] ? val : 'all';
+  const lbl = document.getElementById('shelfTypeLabel');
+  if (lbl) lbl.textContent = SHELF_FILTER_LABELS[mode];
+  document.querySelectorAll('#shelfFilterPills .dtune-fmt-pill').forEach(btn => {
+    btn.classList.toggle('is-active', btn.dataset.filter === mode);
+  });
+}
+
+function pickShelfFilter(val) {
+  closeShelfTypeMenu();
+  setShelfFilter(val);
+}
+
+function closeShelfTypeMenu() {
+  const root = document.getElementById('shelfType');
+  const btn = document.getElementById('shelfTypeBtn');
+  root?.classList.remove('is-open');
   btn?.setAttribute('aria-expanded', 'false');
   if (btn && document.activeElement === btn) btn.blur();
 }
 
-function toggleShelfHeadMoreMenu(e) {
-  e.stopPropagation();
+function toggleShelfTypeMenu(e) {
+  if (e) e.stopPropagation();
   closeAllCSelects();
   document.getElementById('serviceMenu')?.classList.remove('is-open');
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
+  const root = document.getElementById('shelfType');
+  const btn = document.getElementById('shelfTypeBtn');
+  if (!root || (btn && btn.disabled)) return;
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
-  const menu = document.getElementById('shelfHeadMoreMenu');
-  if (!menu) return;
-  const open = menu.classList.toggle('is-open');
-  document.getElementById('shelfHeadMoreBtn')?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const open = root.classList.toggle('is-open');
+  btn?.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!open && btn && document.activeElement === btn) btn.blur();
 }
 
 function closeUpdateMenu(restoreFocus = false) {
@@ -938,7 +958,7 @@ function closePopovers() {
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
-  closeShelfHeadMoreMenu();
+  closeShelfTypeMenu();
   if (typeof closeFilesPopovers === 'function') closeFilesPopovers();
   closeAllCSelects();
 }
@@ -948,6 +968,7 @@ function toggleMenu(e) {
   document.getElementById('deviceCtrlMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
+  closeShelfTypeMenu();
   const menu = document.getElementById('serviceMenu');
   const open = menu.classList.toggle('is-open');
   if (open) {
@@ -984,8 +1005,8 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('#discoverTuneBtn') && !e.target.closest('#discoverTuneMenu')) {
     if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
   }
-  if (!e.target.closest('#shelfHeadMoreBtn') && !e.target.closest('#shelfHeadMoreMenu')) {
-    closeShelfHeadMoreMenu();
+  if (!e.target.closest('#shelfType')) {
+    closeShelfTypeMenu();
   }
   if (!e.target.closest('#fmUploadBtn') && !e.target.closest('#fmUploadMenu')
     && !e.target.closest('#fmMoreBtn') && !e.target.closest('#fmMoreMenu')
@@ -1138,6 +1159,10 @@ function dismissTopModalLayer() {
   const discoverTune = document.getElementById('discoverTuneMenu');
   if (discoverTune?.classList.contains('is-open') && typeof closeDiscoverTuneMenu === 'function') {
     closeDiscoverTuneMenu();
+    return true;
+  }
+  if (document.getElementById('shelfType')?.classList.contains('is-open')) {
+    closeShelfTypeMenu();
     return true;
   }
   const srcRowMenu = document.getElementById('srcRowMenu');
@@ -1718,6 +1743,7 @@ function toggleDeviceCtrlMenu(e) {
   document.getElementById('srcMoreMenu')?.classList.remove('is-open');
   closeSrcRowMenu();
   if (typeof closeDiscoverTuneMenu === 'function') closeDiscoverTuneMenu();
+  closeShelfTypeMenu();
   const menu = document.getElementById('deviceCtrlMenu');
   if (!menu) return;
   const open = menu.classList.toggle('is-open');
@@ -3187,7 +3213,7 @@ function openBookInShelfById(bookId) {
   S.shelfFilter = 'all';
   document.getElementById('shelfSearch').value = '';
   syncClearBtn('shelfSearch', 'shelfSearchClear');
-  setCSelectValue('shelfType', 'all');
+  syncShelfTypeUI('all');
   S.shelfGroupId = '';
   // Reuse the current page and its decoded covers for a note on this page.
   // Folded books, other pages, changed filters and in-flight loads need normal lookup.
@@ -3238,15 +3264,13 @@ function switchShelfMode(mode, { animate = true } = {}) {
   const notesPane = document.getElementById('shelfNotesPane');
   const inboxCard = document.getElementById('inboxCard');
   const upBtn = document.getElementById('shelfUploadBtn');
-  const moreWrap = document.getElementById('shelfMoreWrap');
   const expBtn = document.getElementById('notesExportBtn');
   if (booksPane) booksPane.style.display = next === 'books' ? 'block' : 'none';
   if (notesPane) notesPane.style.display = next === 'notes' ? 'block' : 'none';
   if (upBtn) upBtn.style.display = next === 'books' ? 'inline-flex' : 'none';
-  if (moreWrap) moreWrap.style.display = next === 'books' ? 'inline-flex' : 'none';
   updateBookcaseEntry();
   if (next !== 'books') {
-    closeShelfHeadMoreMenu();
+    closeShelfTypeMenu();
     S.shelfPendingInspect = '';
   } else if (S.tab === 1 && useBookcaseView()) {
     renderShelf();
@@ -4053,7 +4077,7 @@ function openFinishedInShelf() {
   document.getElementById('shelfSearch').value = '';
   syncClearBtn('shelfSearch', 'shelfSearchClear');
   S.shelfGroupId = '';
-  setCSelectValue('shelfType', 'finished');
+  syncShelfTypeUI('finished');
   S.shelfSelectedId = null;
   S.shelfEditingId = null;
   if (S.tab === 1) renderShelf();
@@ -4190,6 +4214,7 @@ function xhrPost(url, file, wrapId, nameId, pctId, barId, opts = {}) {
 function setShelfFilter(mode) {
   S.shelfPendingInspect = '';
   S.shelfFilter = mode;
+  syncShelfTypeUI(mode);
   S.shelfPage = 1;
   renderShelf();
 }
@@ -4701,7 +4726,7 @@ function renderShelf(drop = null) {
   if (shelfFolderOpen() && !S.shelfGroupId) return closeShelfFolder(true);
   if (typeof closeShelfBookMoreMenu === 'function') closeShelfBookMoreMenu();
   if (typeof sync040RunningUI === 'function') sync040RunningUI(isLegadoLocked());
-  setCSelectValue('shelfType', S.shelfFilter);
+  syncShelfTypeUI(S.shelfFilter);
   updateBookcaseEntry();
   const { list, totalPages, pageItems, available } = getShelfPageState();
   renderedShelf = { items: S.shelf, key: shelfViewKey() };
@@ -8906,14 +8931,14 @@ window.addEventListener('keydown', (e) => {
   const sm = document.getElementById('serviceMenu');
   const srm = document.getElementById('srcRowMenu');
   const dtm = document.getElementById('discoverTuneMenu');
-  const shmm = document.getElementById('shelfHeadMoreMenu');
+  const st = document.getElementById('shelfType');
   const fmu = document.getElementById('fmUploadMenu');
   const fmm = document.getElementById('fmMoreMenu');
   const frm = document.getElementById('fileRowMenu');
   const anyCsel = !!document.querySelector('.csel.is-open');
   if (sm?.classList.contains('is-open')
     || srm?.classList.contains('is-open') || dtm?.classList.contains('is-open')
-    || shmm?.classList.contains('is-open')
+    || st?.classList.contains('is-open')
     || fmu?.classList.contains('is-open') || fmm?.classList.contains('is-open') || frm?.classList.contains('is-open') || anyCsel) {
     closePopovers();
     return;
@@ -8953,13 +8978,7 @@ window.addEventListener('offline', () => {
   if (S.authenticated && S.online) refreshStatus(2000);
 });
 
-setCSelectOptions('shelfType', [
-  { value: 'all', label: '全部' },
-  { value: 'local', label: '本地' },
-  { value: 'cloud', label: '云端' },
-  { value: 'online', label: '在线' },
-  { value: 'finished', label: '已读完' }
-], S.shelfFilter, setShelfFilter);
+syncShelfTypeUI(S.shelfFilter || 'all');
 setCSelectOptions('shelfPageSize', [
   { value: '12', label: '12 本/页' },
   { value: '18', label: '18 本/页' },

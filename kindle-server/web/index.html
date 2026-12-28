@@ -510,28 +510,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <button type="button" class="mini-btn" title="传书" aria-label="传书" id="shelfUploadBtn" onclick="this.blur();document.getElementById('bookInput').click()">
                 <svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
-              <div class="rel-wrap" id="shelfMoreWrap">
-                <button type="button" class="mini-btn" id="shelfHeadMoreBtn" title="更多操作" aria-label="书架更多操作" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfHeadMoreMenu(event)">
-                  <svg class="ic ic-sm" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.7" fill="currentColor" stroke="none"/></svg>
-                </button>
-                <div class="popover" id="shelfHeadMoreMenu" role="menu" aria-label="书架操作">
-                  <button type="button" class="popover-item" id="shelfMoreMultiItem" role="menuitem" onclick="closeShelfHeadMoreMenu();toggleShelfMultiMode()">
-                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="13" height="13" rx="3"/><path d="M4 8a3 3 0 0 0-1 2.2V18a3 3 0 0 0 3 3h8a3 3 0 0 0 2.2-1"/></svg>
-                    <span>多选书籍</span>
-                  </button>
-                  <button type="button" class="popover-item" id="shelfMoreGroupsItem" role="menuitem" onclick="closeShelfHeadMoreMenu();openShelfGroupsModal()">
-                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#shelfGroupIcon"/></svg>
-                    <span>分组管理</span>
-                  </button>
-                  <button type="button" class="popover-item" id="shelfMoreRefreshItem" role="menuitem" onclick="closeShelfHeadMoreMenu();refreshAllShelfCatalog()">
-                    <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5M4.5 9a8 8 0 0 1 15.2.5M19.5 15a8 8 0 0 1-15.2-.5"/></svg>
-                    <span id="shelfMoreRefreshLbl">刷新目录</span>
-                  </button>
-                </div>
-              </div>
-              <a class="mini-btn" id="notesExportBtn" title="导出阅读笔记" aria-disabled="true" download style="display:none">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                <span>导出</span>
+              <a class="mini-btn" id="notesExportBtn" title="导出阅读笔记" aria-label="导出阅读笔记" aria-disabled="true" download style="display:none" onclick="this.blur()">
+                <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
               </a>
             </div>
           </div>
@@ -546,12 +526,33 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                 <svg class="ic ic-xs" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
               </button>
             </div>
-            <div class="csel" id="shelfType">
-              <button type="button" class="csel-btn" id="shelfTypeBtn" title="筛选书籍" onclick="closeShelfHeadMoreMenu();toggleCSelect('shelfType',event)">
+            <div class="csel shelf-tune-wrap" id="shelfType">
+              <button type="button" class="csel-btn" id="shelfTypeBtn" title="筛选与管理" aria-haspopup="menu" aria-expanded="false" onclick="toggleShelfTypeMenu(event)">
                 <svg class="ic ic-sm" id="shelfSegInd" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
                 <span class="csel-label" id="shelfTypeLabel">全部</span>
               </button>
-              <div class="csel-menu" id="shelfTypeMenu"></div>
+              <div class="csel-menu shelf-type-menu" id="shelfTypeMenu" role="menu" aria-label="书架筛选与操作">
+                <div class="dtune-sec-title">书籍筛选</div>
+                <div class="dtune-fmt-grid shelf-filter-grid" id="shelfFilterPills">
+                  <button type="button" class="dtune-fmt-pill is-active" data-filter="all" onclick="pickShelfFilter('all')">全部</button>
+                  <button type="button" class="dtune-fmt-pill" data-filter="local" onclick="pickShelfFilter('local')">本地</button>
+                  <button type="button" class="dtune-fmt-pill" data-filter="cloud" onclick="pickShelfFilter('cloud')">云端</button>
+                  <button type="button" class="dtune-fmt-pill" data-filter="online" onclick="pickShelfFilter('online')">在线</button>
+                  <button type="button" class="dtune-fmt-pill" data-filter="finished" onclick="pickShelfFilter('finished')">已读完</button>
+                </div>
+                <div class="dtune-sep shelf-menu-act-sep"></div>
+                <div class="shelf-menu-actions" id="shelfMenuActions">
+                  <button type="button" class="dtune-row" id="shelfMoreMultiItem" role="menuitem" onclick="closeShelfTypeMenu();toggleShelfMultiMode()">
+                    <span class="dtune-row-l"><svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="13" height="13" rx="3"/><path d="M4 8a3 3 0 0 0-1 2.2V18a3 3 0 0 0 3 3h8a3 3 0 0 0 2.2-1"/></svg><span>多选书籍</span></span>
+                  </button>
+                  <button type="button" class="dtune-row" id="shelfMoreGroupsItem" role="menuitem" onclick="closeShelfTypeMenu();openShelfGroupsModal()">
+                    <span class="dtune-row-l"><svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#shelfGroupIcon"/></svg><span>分组管理</span></span>
+                  </button>
+                  <button type="button" class="dtune-row" id="shelfMoreRefreshItem" role="menuitem" onclick="closeShelfTypeMenu();refreshAllShelfCatalog()">
+                    <span class="dtune-row-l"><svg class="ic ic-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v5h-5M4 19v-5h5M4.5 9a8 8 0 0 1 15.2.5M19.5 15a8 8 0 0 1-15.2-.5"/></svg><span id="shelfMoreRefreshLbl">刷新目录</span></span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
           </div>
@@ -600,7 +601,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <div class="csel" id="notesBook" hidden>
                 <button type="button" class="csel-btn" id="notesBookBtn" title="按书籍筛选" onclick="toggleCSelect('notesBook',event)">
                   <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
-                  <span class="csel-label" id="notesBookLabel">全部书籍</span>
+                  <span class="csel-label" id="notesBookLabel">全部</span>
                 </button>
                 <div class="csel-menu" id="notesBookMenu"></div>
               </div>

@@ -1190,7 +1190,7 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
     S.shelfSupports040 = true;
     renderShelf();
   });
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreGroupsItem');
   await tap('#shelfGroupsManageList .grp-summary');
   assert.equal(await page.locator('.grp-actions .grp-delete.is-locked').count(), 0);
@@ -1210,7 +1210,7 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   await apply(state.status);
   assert.equal(await controls.count(),2);
   await page.keyboard.press('Escape');
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreMultiItem');
   await page.locator('#shelfGrid [data-book-id]').first().tap();
   assert.ok(await page.locator('#batchSyncInfoBtn').isEnabled());
@@ -1244,8 +1244,8 @@ test('书架菜单按书籍类型显示，批量导出原地展开并保留两�
     ];
     renderShelf();
   });
-  const menu = page.locator('#shelfHeadMoreMenu button:visible');
-  await tap('#shelfHeadMoreBtn');
+  const menu = page.locator('#shelfMenuActions button:visible');
+  await tap('#shelfTypeBtn');
   assert.deepEqual(await menu.allInnerTexts(), ['多选书籍','分组管理']);
   assert.equal(await page.locator('#shelfMoreGroupsItem use').getAttribute('href'),
     await page.locator('#batchGroupBooksBtn use').getAttribute('href'));
@@ -1307,7 +1307,7 @@ test('批量仅删本机副本按本地文件显隐并跳过非本地书，移�
     sync040RunningUI(false);
     renderShelf();
   });
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreMultiItem');
   // Only non-local book selected -> hide batchDeleteLocalBtn
   await tap('[data-book-id="cloud"]');
@@ -1569,7 +1569,7 @@ test('调整分组暂存勾选，先加后移，失败仅重试剩余项，删�
   await page.locator('#bookGroupsModal').waitFor({state:'hidden'});
   assert.equal(edits.length,3);
   assert.deepEqual(items[0].groupIds,['b']);
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreGroupsItem');
   const row = page.locator('#shelfGroupsManageList [data-group-id="b"]');
   await row.locator('.grp-summary').tap();
@@ -1706,7 +1706,7 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
     renderShelf();
   }, {items,groups});
   const tap = selector => page.locator(selector).tap();
-  await tap('#shelfHeadMoreBtn');
+  await tap('#shelfTypeBtn');
   await tap('#shelfMoreMultiItem');
   const buttons = () => page.locator('#shelfBatchActions button:visible').allTextContents();
   assert.deepEqual(await buttons(), ['分组','置顶','标为读完','更多']);
@@ -4196,7 +4196,7 @@ test('书架多选仅为选中的旧版书籍补同步信息', async t => {
     calls.push(route.request().postDataJSON());
     await route.fulfill({json:{ok:true, queued:1}});
   });
-  await page.locator('#shelfHeadMoreBtn').tap();
+  await page.locator('#shelfTypeBtn').tap();
   await page.locator('#shelfMoreMultiItem').tap();
   const card = page.locator('#shelfGrid [data-book-id]').first();
   const id = await card.getAttribute('data-book-id');
