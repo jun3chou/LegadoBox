@@ -129,41 +129,56 @@
     height: clamp(0px, var(--ptr-y, 0px), 64px);
     overflow: hidden;
     z-index: 0;
-    display: flex; align-items: center; justify-content: center; gap: 8px;
+    display: flex; align-items: center; justify-content: center; gap: 7px;
     color: var(--muted);
-    font-size: 12.5px; font-weight: 600;
+    font-size: 12px; font-weight: 500; letter-spacing: 0.02em;
     opacity: 0; pointer-events: none;
     user-select: none; -webkit-user-select: none;
   }
-  .ptr-ring {
-    width: 18px; height: 18px;
-    transform: rotate(-90deg);
-    flex-shrink: 0;
-  }
-  .ptr-track {
-    fill: none; stroke: var(--border); stroke-width: 2.2;
-  }
-  .ptr-arc {
-    fill: none; stroke: var(--ink); stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-dasharray: 56.55;
-    stroke-dashoffset: 56.55;
-    transition: stroke 0.16s ease;
-  }
-  .ptr-bg.is-ready .ptr-arc,
-  .ptr-bg.is-refreshing .ptr-arc,
-  .ptr-bg.is-done .ptr-arc { stroke: var(--ok); }
-  .ptr-check {
-    display: none; fill: none; stroke: var(--ok); stroke-width: 2.4;
-    stroke-linecap: round; stroke-linejoin: round;
-  }
-  .ptr-bg.is-done .ptr-ring { transform: none; animation: none; }
-  .ptr-bg.is-done .ptr-check { display: inline; }
+  .ptr-bg.is-ready,
+  .ptr-bg.is-refreshing { color: var(--ink); }
   .ptr-bg.is-done { color: var(--ok); }
-  .ptr-bg.is-refreshing .ptr-ring { animation: ptrSpin 0.85s linear infinite; }
-  @keyframes ptrSpin {
-    from { transform: rotate(-90deg); }
-    to { transform: rotate(270deg); }
+  .ptr-kindle {
+    width: 24px; height: 24px;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+    transform-origin: 50% 62%;
+  }
+  .ptr-kindle-svg {
+    width: 24px; height: 24px;
+    display: block;
+    transform-origin: 50% 58%;
+    filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.14));
+  }
+  html[data-theme="dark"] .ptr-kindle-svg {
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.48));
+  }
+  .ptr-bg.is-wobbling .ptr-kindle { animation: ptrKindleWobble 0.72s ease-in-out infinite; }
+  .ptr-bg.is-refreshing .ptr-kindle { animation: ptrKindleWobble 0.54s ease-in-out infinite; }
+  .ptr-kindle.is-swap .ptr-kindle-svg { animation: ptrKindlePop 0.22s var(--ease); }
+  .ptr-bg.is-done .ptr-kindle { animation: none; }
+  .ptr-bg.is-done .ptr-kindle-svg { animation: ptrKindleDone 0.28s var(--ease) both; }
+  @keyframes ptrKindleWobble {
+    0%, 100% { transform: rotate(-6deg) translateY(0px); }
+    50% { transform: rotate(6deg) translateY(-1.5px); }
+  }
+  @keyframes ptrKindlePop {
+    0% { transform: scale(0.84); opacity: 0.6; }
+    60% { transform: scale(1.06); opacity: 1; }
+    100% { transform: scale(1); opacity: 1; }
+  }
+  @keyframes ptrKindleDone {
+    0% { transform: scale(0.86); }
+    60% { transform: scale(1.08); }
+    100% { transform: scale(1); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .ptr-bg.is-wobbling .ptr-kindle,
+    .ptr-bg.is-refreshing .ptr-kindle,
+    .ptr-kindle.is-swap .ptr-kindle-svg,
+    .ptr-bg.is-done .ptr-kindle-svg {
+      animation: none;
+    }
   }
 
   /* Header */

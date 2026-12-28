@@ -10282,12 +10282,77 @@ function openMgmtTab(name) {
   setMgmtTab(name);
 }
 
-/* Full-Page Pull-To-Refresh (Reveals background spinner) */
+/* Full-Page Pull-To-Refresh (Frameless cycling mini Kindle silhouettes) */
 (function initPullToRefresh() {
   const THRESHOLD = 66;
   const HOLD_Y = 64;
   const MAX_PULL = 112;
-  const CIRC = 56.55;
+
+  const PTR_KINDLE_VARIANTS = [
+    {
+      id: 'kt6-matcha',
+      screen: { x: 6.8, y: 4.5, w: 10.4, h: 12.6, rx: 0.9 },
+      check: 'M9.3 10.9l1.8 1.8 3.6-3.8',
+      body: `<rect x="4.5" y="2.2" width="15" height="19.6" rx="2.6" fill="#8DAA7E" stroke="rgba(255,255,255,0.42)" stroke-width="0.7"/>
+        <rect x="6.8" y="4.5" width="10.4" height="12.6" rx="0.9" fill="#F4F2EC" stroke="#6B855D" stroke-width="0.5"/>
+        <path d="M8.6 7.8h6.8M8.6 10.4h5.6M8.6 13h4.2" stroke="#9AA396" stroke-width="1" stroke-linecap="round"/>
+        <rect x="10" y="18.9" width="4" height="1" rx="0.5" fill="rgba(34,48,28,0.42)"/>`,
+    },
+    {
+      id: 'oasis-champagne',
+      screen: { x: 4.5, y: 5.5, w: 11.4, h: 13, rx: 0.9 },
+      check: 'M7.5 12.1l1.9 1.9 3.8-4',
+      body: `<rect x="2.4" y="3.5" width="19.2" height="17" rx="2.4" fill="#CBB899" stroke="rgba(255,255,255,0.48)" stroke-width="0.7"/>
+        <rect x="4.5" y="5.5" width="11.4" height="13" rx="0.9" fill="#F4F2EC" stroke="#A69476" stroke-width="0.45"/>
+        <path d="M6.4 9h7.6M6.4 11.7h6.4M6.4 14.4h5" stroke="#A8A193" stroke-width="1" stroke-linecap="round"/>
+        <rect x="18" y="8.2" width="1.6" height="3.1" rx="0.8" fill="#8C7A5C"/>
+        <rect x="18" y="12.7" width="1.6" height="3.1" rx="0.8" fill="#8C7A5C"/>`,
+    },
+    {
+      id: 'pw6-raspberry',
+      screen: { x: 5.9, y: 3.9, w: 12.2, h: 14.2, rx: 1 },
+      check: 'M9.2 11.1l1.9 1.9 3.8-4',
+      body: `<rect x="4" y="2" width="16" height="20" rx="2.8" fill="#A3405E" stroke="rgba(255,255,255,0.34)" stroke-width="0.7"/>
+        <rect x="5.9" y="3.9" width="12.2" height="14.2" rx="1" fill="#F4F2EC"/>
+        <path d="M7.9 7.2h8.2M7.9 9.8h6.8M7.9 12.4h7.4M7.9 15h4.5" stroke="#A89BA0" stroke-width="1" stroke-linecap="round"/>
+        <rect x="10.2" y="19.6" width="3.6" height="0.95" rx="0.48" fill="rgba(255,235,240,0.62)"/>`,
+    },
+    {
+      id: 'scribe-jade',
+      screen: { x: 5.6, y: 5.2, w: 9.8, h: 13.6, rx: 0.7 },
+      check: 'M7.9 12.1l1.7 1.7 3.5-3.7',
+      body: `<rect x="2.2" y="2.4" width="16.2" height="19.2" rx="2.4" fill="#53766B" stroke="rgba(255,255,255,0.36)" stroke-width="0.7"/>
+        <rect x="3.9" y="3.8" width="12.8" height="16.4" rx="1.2" fill="#F4F2EC"/>
+        <rect x="5.6" y="5.2" width="9.8" height="13.6" rx="0.7" fill="#EAE7DE" stroke="#CBC7BC" stroke-width="0.45"/>
+        <path d="M7.3 8.4h6.4M7.3 11h5.1M7.3 13.6h5.8" stroke="#9AA39F" stroke-width="0.95" stroke-linecap="round"/>
+        <rect x="19.8" y="3.5" width="2.1" height="14.5" rx="1" fill="#46685D" stroke="rgba(255,255,255,0.28)" stroke-width="0.5"/>
+        <path d="M19.8 18h2.1l-1.05 2.4z" fill="#E6E4DC"/>`,
+    },
+    {
+      id: 'kt7-alpine',
+      screen: { x: 6.4, y: 4.1, w: 11.2, h: 13.6, rx: 1 },
+      check: 'M9.3 11l1.8 1.8 3.6-3.8',
+      body: `<rect x="4.5" y="2.2" width="15" height="19.6" rx="2.6" fill="#7496B6" stroke="rgba(255,255,255,0.44)" stroke-width="0.7"/>
+        <rect x="6.4" y="4.1" width="11.2" height="13.6" rx="1" fill="#F4F2EC"/>
+        <path d="M8.3 7.5h7.4M8.3 10.1h6.2M8.3 12.7h4.8" stroke="#96A4B2" stroke-width="1" stroke-linecap="round"/>
+        <rect x="8.3" y="15.3" width="7.4" height="1.1" rx="0.55" fill="#DCE4EC"/>
+        <rect x="8.3" y="15.3" width="4.4" height="1.1" rx="0.55" fill="#5B80A3"/>
+        <rect x="10" y="19.1" width="4" height="0.95" rx="0.48" fill="rgba(24,42,58,0.42)"/>`,
+    },
+    {
+      id: 'voyage-black',
+      screen: { x: 7.2, y: 4.4, w: 9.6, h: 13.6, rx: 0.8 },
+      check: 'M9.3 11.3l1.8 1.8 3.6-3.8',
+      body: `<rect x="4" y="2" width="16" height="20" rx="2.6" fill="#2E323A" stroke="rgba(255,255,255,0.34)" stroke-width="0.8"/>
+        <rect x="7.2" y="4.4" width="9.6" height="13.6" rx="0.8" fill="#F4F2EC"/>
+        <path d="M8.8 7.8h6.4M8.8 10.5h5.2M8.8 13.2h5.8" stroke="#9CA3AF" stroke-width="0.95" stroke-linecap="round"/>
+        <circle cx="5.6" cy="8.7" r="0.65" fill="rgba(255,255,255,0.58)"/>
+        <rect x="5.3" y="11" width="0.6" height="4.2" rx="0.3" fill="rgba(255,255,255,0.58)"/>
+        <circle cx="18.4" cy="8.7" r="0.65" fill="rgba(255,255,255,0.58)"/>
+        <rect x="18.1" y="11" width="0.6" height="4.2" rx="0.3" fill="rgba(255,255,255,0.58)"/>
+        <rect x="10.2" y="19.6" width="3.6" height="0.9" rx="0.45" fill="rgba(255,255,255,0.42)"/>`,
+    },
+  ];
 
   let startX = 0;
   let startY = 0;
@@ -10296,6 +10361,51 @@ function openMgmtTab(name) {
   let pullY = 0;
   let springTimer = null;
   let snapTimer = null;
+  let ptrVariantIdx = 0;
+  let ptrCycleTimer = null;
+  let ptrCycleIntervalMs = 0;
+
+  function renderPtrKindle(idx, mode = 'normal', animateSwap = false) {
+    const slot = document.getElementById('ptrKindle');
+    if (!slot) return;
+    const v = PTR_KINDLE_VARIANTS[((idx % PTR_KINDLE_VARIANTS.length) + PTR_KINDLE_VARIANTS.length) % PTR_KINDLE_VARIANTS.length];
+    const doneOverlay = mode === 'done'
+      ? `<rect x="${v.screen.x}" y="${v.screen.y}" width="${v.screen.w}" height="${v.screen.h}" rx="${v.screen.rx}" fill="var(--ok)"/>
+         <path d="${v.check}" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+      : '';
+    slot.innerHTML = `<svg class="ptr-kindle-svg" viewBox="0 0 24 24" data-variant="${v.id}" aria-hidden="true">${v.body}${doneOverlay}</svg>`;
+    if (animateSwap) {
+      slot.classList.remove('is-swap');
+      void slot.offsetWidth;
+      slot.classList.add('is-swap');
+    } else {
+      slot.classList.remove('is-swap');
+    }
+  }
+
+  function startPtrCycle(intervalMs) {
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const effective = reduced ? 650 : intervalMs;
+    if (ptrCycleTimer && ptrCycleIntervalMs === effective) return;
+    stopPtrCycle();
+    ptrCycleIntervalMs = effective;
+    ptrCycleTimer = setInterval(() => {
+      const bg = document.getElementById('ptrBg');
+      if (bg && bg.classList.contains('is-done')) return;
+      ptrVariantIdx = (ptrVariantIdx + 1) % PTR_KINDLE_VARIANTS.length;
+      renderPtrKindle(ptrVariantIdx, 'normal', !reduced);
+    }, effective);
+  }
+
+  function stopPtrCycle() {
+    if (ptrCycleTimer) {
+      clearInterval(ptrCycleTimer);
+      ptrCycleTimer = null;
+    }
+    ptrCycleIntervalMs = 0;
+  }
+
+  renderPtrKindle(ptrVariantIdx, 'normal', false);
 
   function pullBlocked() {
     return useBookcaseView() || S.isBusy || S.restarting || document.hidden ||
@@ -10330,7 +10440,6 @@ function openMgmtTab(name) {
     const shell = document.querySelector('.shell');
     const views = document.querySelector('main.views');
     const bg = document.getElementById('ptrBg');
-    const arc = document.getElementById('ptrArc');
     const txt = document.getElementById('ptrText');
     if (!shell || !views || !bg) return;
     syncPtrPosition();
@@ -10346,21 +10455,24 @@ function openMgmtTab(name) {
     bg.style.opacity = y > 2 ? String(Math.min(1, progress * 1.15)) : '0';
     bg.classList.toggle('is-ready', !isRefreshingState && y >= THRESHOLD);
     bg.classList.toggle('is-refreshing', !!isRefreshingState);
+    bg.classList.toggle('is-wobbling', y > 4 && !doneState);
 
-    if (arc && !doneState) {
+    if (!doneState) {
       if (isRefreshingState) {
-        arc.style.strokeDashoffset = String((CIRC * 0.28).toFixed(2));
+        startPtrCycle(320);
+      } else if (y > 4) {
+        startPtrCycle(y >= THRESHOLD ? 320 : 380);
       } else {
-        arc.style.strokeDashoffset = String((CIRC * (1 - progress * 0.85)).toFixed(2));
+        stopPtrCycle();
       }
     }
     if (txt && !doneState) {
       if (isRefreshingState) {
-        txt.textContent = '正在刷新…';
+        txt.textContent = '正在刷新';
       } else if (y >= THRESHOLD) {
         txt.textContent = '松手刷新';
       } else {
-        txt.textContent = '继续下拉刷新';
+        txt.textContent = '下拉刷新';
       }
     }
   }
@@ -10368,13 +10480,17 @@ function openMgmtTab(name) {
   function springBack() {
     const shell = document.querySelector('.shell');
     const bg = document.getElementById('ptrBg');
+    stopPtrCycle();
     if (!shell) return;
     clearTimeout(springTimer);
     clearTimeout(snapTimer);
     shell.classList.remove('is-ptr-snap');
     shell.classList.add('is-ptr-spring');
     applyPullVisual(0, false);
-    if (bg) bg.style.opacity = '0';
+    if (bg) {
+      bg.classList.remove('is-wobbling');
+      bg.style.opacity = '0';
+    }
     springTimer = setTimeout(() => {
       shell.classList.remove('is-ptr-spring');
       shell.style.removeProperty('--ptr-y');
@@ -10439,16 +10555,22 @@ function openMgmtTab(name) {
       const elapsed = Date.now() - startAt;
       const wait = Math.max(0, 480 - elapsed);
       setTimeout(() => {
+        stopPtrCycle();
         const bg = document.getElementById('ptrBg');
-        const arc = document.getElementById('ptrArc');
         const txt = document.getElementById('ptrText');
-        if (bg) { bg.classList.remove('is-refreshing'); bg.classList.toggle('is-done', success); }
-        if (arc && success) arc.style.strokeDashoffset = '0';
+        if (bg) {
+          bg.classList.remove('is-refreshing', 'is-wobbling');
+          bg.classList.toggle('is-done', success);
+        }
+        if (success) renderPtrKindle(ptrVariantIdx, 'done', false);
         if (txt) txt.textContent = message;
         setTimeout(() => {
           S.pullRefreshing = false;
           springBack();
-          setTimeout(() => { if (bg) bg.classList.remove('is-done'); }, 320);
+          setTimeout(() => {
+            if (bg) bg.classList.remove('is-done');
+            renderPtrKindle(ptrVariantIdx, 'normal', false);
+          }, 320);
         }, 650);
       }, wait);
     }
