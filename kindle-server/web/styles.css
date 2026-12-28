@@ -7290,6 +7290,10 @@ html[data-theme="dark"] .src-row-more.is-open { background: rgba(255, 255, 255, 
   border: 1px solid rgba(15, 23, 42, 0.08);
   box-shadow: 0 12px 30px rgba(15, 23, 42, 0.15);
 }
+.src-row-menu .popover-item,
+.src-more-menu .popover-item {
+  justify-content: flex-start; gap: 9px; padding: 8px 10px;
+}
 html[data-theme="dark"] .src-row-menu {
   background: rgba(28, 33, 43, 0.94); border-color: rgba(255, 255, 255, 0.12);
 }

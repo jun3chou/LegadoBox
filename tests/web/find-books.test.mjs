@@ -57,8 +57,8 @@ async function openFind(t, items = sources) {
   await page.goto(origin + '/#sources');
   await page.waitForFunction(() => S.online && BS.sourcesLoaded && ZL.statusLoaded && KM.statusLoaded);
   async function channel(name) {
-    await page.locator('#searchEngineSelBtn').tap();
-    await page.locator('#searchEngineSelMenu .csel-opt', { hasText: name }).tap();
+    const engine = name === 'Z-Library' ? 'zlib' : name === 'Kmoe' ? 'kmoe' : name === 'WebDAV' ? 'webdav' : 'custom';
+    await page.locator(`#discoverChanRow .discover-chan-pill[data-engine="${engine}"]`).tap();
   }
   return { page, calls, channel, input: page.locator('#discoverQueryInput') };
 }
@@ -219,7 +219,8 @@ test('WebDAV 只在选择引用时读取设备配置，测试与保存不携带�
   assert.deepEqual(submissions, [expected, expected]);
   assert.equal(reads, 1);
   revision = 'device-b';
-  await page.locator('#webdavManagePill').tap();
+  await page.locator('#discoverTuneBtn').tap();
+  await page.locator('#discoverTuneMenu #webdavManageMenuBtn').tap();
   await page.locator('.wd-source-meta').tap();
   await info.getByText('账号 · device-b').waitFor();
   assert.equal(await page.locator('#wdTestBtn').isDisabled(), true);
