@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -291,20 +292,8 @@ func matchIfNoneMatch(header, currentETag string, exists bool, strongOnly bool) 
 	return false
 }
 
-func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID string) []DiscoveredPeer {
-	selfID := a.getDeviceID()
-	candidates := make(map[string]DiscoveredPeer)
-	if discovered, err := discoverAppUDPPeersFn(a, a.getDiscoverPort(), 400*time.Millisecond); err == nil {
-		for _, p := range discovered {
-			if p.DeviceID != "" && p.DeviceID != selfID && p.DeviceID != excludeDeviceID {
-				candidates[p.DeviceID] = p
-			}
-		}
-	}
-
-	known := a.listKnownPeers()
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	defer cancel()
+func (a *App) probeKnownWebDavPeers(ctx context.Context, selfID, excludeDeviceID string, known []KnownPeer, candidates map[string]DiscoveredPeer) {
+	var toProbe []KnownPeer
 	for _, kp := range known {
 		if kp.DeviceID == "" || kp.DeviceID == selfID || kp.DeviceID == excludeDeviceID || kp.IP == "" || kp.Port <= 0 {
 			continue
@@ -312,12 +301,30 @@ func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID str
 		if _, already := candidates[kp.DeviceID]; already {
 			continue
 		}
-		if probed, err := probePeerInfo(probeCtx, kp.IP, kp.Port); err == nil && probed.DeviceID == kp.DeviceID {
-			candidates[probed.DeviceID] = probed
-		}
+		toProbe = append(toProbe, kp)
 	}
+	if len(toProbe) == 0 || ctx.Err() != nil {
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, kp := range toProbe {
+		wg.Add(1)
+		go func(target KnownPeer) {
+			defer wg.Done()
+			if probed, err := probePeerInfo(probeCtx, target.IP, target.Port); err == nil && probed.DeviceID == target.DeviceID {
+				mu.Lock()
+				candidates[probed.DeviceID] = probed
+				mu.Unlock()
+			}
+		}(kp)
+	}
+	wg.Wait()
+}
 
-	a.findMissingLAN(ctx, known, candidates)
+func (a *App) filterOnlineWebDavPeers(ctx context.Context, excludeDeviceID string, known []KnownPeer, candidates map[string]DiscoveredPeer) []DiscoveredPeer {
 	peers := make([]DiscoveredPeer, 0, len(candidates))
 	for _, p := range candidates {
 		if ctx.Err() != nil || a.isDeviceSleeping() {
@@ -338,6 +345,40 @@ func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID str
 		return peers[i].DeviceID < peers[j].DeviceID
 	})
 	return peers
+}
+
+func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID string) []DiscoveredPeer {
+	selfID := a.getDeviceID()
+	candidates := make(map[string]DiscoveredPeer)
+	if discovered, err := discoverAppUDPPeersFn(a, a.getDiscoverPort(), 400*time.Millisecond); err == nil {
+		for _, p := range discovered {
+			if p.DeviceID != "" && p.DeviceID != selfID && p.DeviceID != excludeDeviceID {
+				candidates[p.DeviceID] = p
+			}
+		}
+	}
+
+	known := a.listKnownPeers()
+	a.probeKnownWebDavPeers(ctx, selfID, excludeDeviceID, known, candidates)
+	a.findMissingLAN(ctx, known, candidates)
+	return a.filterOnlineWebDavPeers(ctx, excludeDeviceID, known, candidates)
+}
+
+func (a *App) discoverMissingWebDavPeers(ctx context.Context, excludeDeviceID string, already map[string]DiscoveredPeer) []DiscoveredPeer {
+	known := a.listKnownPeers()
+	candidates := make(map[string]DiscoveredPeer, len(already))
+	for id, p := range already {
+		candidates[id] = p
+	}
+	a.findMissingLAN(ctx, known, candidates)
+	fresh := make(map[string]DiscoveredPeer)
+	for id, p := range candidates {
+		if _, existed := already[id]; !existed {
+			a.noteLANAddress(p)
+			fresh[id] = p
+		}
+	}
+	return a.filterOnlineWebDavPeers(ctx, excludeDeviceID, known, fresh)
 }
 
 func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
@@ -665,7 +706,7 @@ func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, a
 	info, err := os.Stat(absPath)
 	canFetch := r.Header.Get(webdavProxyHopHeader) == "" && a.lanProtocol() != 0
 	var expected WebDavManifestItem
-	if canFetch && lanOriginal(relPath) {
+	if r.Header.Get(webdavProxyHopHeader) == "" && a.isLanSyncEnabled() && lanOriginal(relPath) {
 		books, e := a.catalogLocked()
 		if e == nil {
 			expected = books[relPath]
@@ -685,7 +726,7 @@ func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, a
 			lanHTTPError(w, e)
 			return
 		}
-		if r.Method == http.MethodHead && expected.SHA256 != "" {
+		if canFetch && r.Method == http.MethodHead && expected.SHA256 != "" {
 			a.webdavMu.Unlock()
 			prop := originalProps(expected)
 			w.Header().Set("ETag", prop.GetETag)
@@ -704,16 +745,21 @@ func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, a
 		}
 		a.webdavMu.Lock()
 		info, err = os.Stat(absPath)
-		if expected.SHA256 != "" && err == nil && !a.lan.index.Versions[relPath].Clock.covers(expected.Clock) {
-			a.webdavMu.Unlock()
-			http.NotFound(w, r)
-			return
-		}
+	}
+	if expected.SHA256 != "" && err == nil && !a.lan.index.Versions[relPath].Clock.covers(expected.Clock) {
+		a.webdavMu.Unlock()
+		http.Error(w, "原书所在设备暂不在线，请确认对端已开启并重试", http.StatusServiceUnavailable)
+		return
 	}
 
 	if err != nil {
+		deleted := expected.SHA256 != "" && a.lan.index.Versions[relPath].Deleted && a.lan.index.Versions[relPath].Clock.covers(expected.Clock)
 		a.webdavMu.Unlock()
 		if os.IsNotExist(err) {
+			if expected.SHA256 != "" && !deleted {
+				http.Error(w, "原书所在设备暂不在线，请确认对端已开启并重试", http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, "Not Found", http.StatusNotFound)
 			return
 		}

@@ -230,6 +230,128 @@ func (a *App) handlePeerPair(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (a *App) handlePeerTrust(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 POST")
+		return
+	}
+	if target := strings.TrimSpace(r.Header.Get("X-Box-Target")); target != "" && target != a.getDeviceID() {
+		writeJSONError(w, http.StatusConflict, errLANIdentity.Error())
+		return
+	}
+	var req struct {
+		Sender    *DiscoveredPeer `json:"sender"`
+		PeerToken string          `json:"peerToken"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+		return
+	}
+	senderToken := strings.TrimSpace(req.PeerToken)
+	if req.Sender == nil || senderToken == "" {
+		writeJSONError(w, http.StatusBadRequest, "缺少配对信息")
+		return
+	}
+	senderID := strings.TrimSpace(req.Sender.DeviceID)
+	if senderID == "" || senderID == a.getDeviceID() {
+		writeJSONError(w, http.StatusBadRequest, "无效的来源设备")
+		return
+	}
+	senderIP := clientIPFromRequest(r)
+	if net.ParseIP(senderIP) == nil {
+		senderIP = strings.TrimSpace(req.Sender.IP)
+	}
+	known, hasKnown := a.knownAddress(senderID)
+	senderPort := req.Sender.Port
+	if senderPort <= 0 {
+		if hasKnown && known.Port > 0 {
+			senderPort = known.Port
+		} else {
+			senderPort = 9527
+		}
+	}
+	if a.isPinRequired() {
+		tok := strings.TrimSpace(r.Header.Get(syncPeerTokenHeader))
+		if tok == "" || a.trustedPeerIDForToken(tok) != senderID {
+			writeJSONError(w, http.StatusForbidden, "配对令牌与来源设备不匹配")
+			return
+		}
+	} else {
+		if cur := a.getPeerToken(senderID); cur != "" && cur != senderToken {
+			writeJSONError(w, http.StatusConflict, "已存在配对令牌")
+			return
+		}
+		if net.ParseIP(senderIP) == nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的来源地址")
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		probed, err := probePeerInfo(probeCtx, senderIP, senderPort)
+		if err != nil || probed.DeviceID != senderID {
+			writeJSONError(w, http.StatusForbidden, "无法验证来源设备身份")
+			return
+		}
+	}
+	a.touchActivity()
+	if err := a.upsertKnownPeer(KnownPeer{
+		DeviceID:     senderID,
+		DeviceAlias:  req.Sender.DeviceAlias,
+		DeviceName:   req.Sender.DeviceName,
+		Model:        req.Sender.Model,
+		ModelCode:    req.Sender.ModelCode,
+		ModelFamily:  req.Sender.ModelFamily,
+		SerialTail:   req.Sender.SerialTail,
+		MdnsHost:     req.Sender.MdnsHost,
+		IP:           senderIP,
+		Port:         senderPort,
+		RequirePin:   req.Sender.RequirePin,
+		PeerToken:    senderToken,
+		LastSeenUnix: time.Now().Unix(),
+	}); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (a *App) provisionReversePeerToken(ctx context.Context, baseURL, peerToken, targetDeviceID string) {
+	targetDeviceID = strings.TrimSpace(targetDeviceID)
+	if targetDeviceID == "" || targetDeviceID == a.getDeviceID() || a.isDeviceSleeping() {
+		return
+	}
+	reverseToken, err := a.issueTrustedPeerToken(targetDeviceID)
+	if err != nil || reverseToken == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{
+		"sender":    a.buildSelfPeerInfo(),
+		"peerToken": reverseToken,
+	})
+	if err != nil {
+		return
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, strings.TrimRight(baseURL, "/")+"/api/sync/peer/trust", bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Box-Target", targetDeviceID)
+	a.setPeerAuthHeaders(req, peerToken)
+	client := &http.Client{
+		Timeout:       4 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+}
+
 func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
 	if !a.isLanSyncEnabled() || a.isDeviceSleeping() {
 		writeJSONError(w, 403, "局域网同步已暂停")
@@ -755,6 +877,8 @@ func (a *App) handleSyncPairPeer(w http.ResponseWriter, r *http.Request) {
 			PeerToken:    pairRes.PeerToken,
 			LastSeenUnix: time.Now().Unix(),
 		})
+		peerBase := fmt.Sprintf("http://%s", net.JoinHostPort(ip, strconv.Itoa(port)))
+		a.provisionReversePeerToken(r.Context(), peerBase, pairRes.PeerToken, peerInfo.DeviceID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

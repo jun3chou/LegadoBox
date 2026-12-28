@@ -634,19 +634,23 @@ func (a *App) issueTrustedPeerToken(peerDeviceID string) (string, error) {
 	return tok, nil
 }
 
-func (a *App) isValidTrustedPeerToken(tok string) bool {
+func (a *App) trustedPeerIDForToken(tok string) string {
 	tok = strings.TrimSpace(tok)
 	if tok == "" {
-		return false
+		return ""
 	}
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
-	for _, expected := range a.boxCfg.TrustedPeers {
+	for id, expected := range a.boxCfg.TrustedPeers {
 		if expected != "" && len(tok) == len(expected) && subtle.ConstantTimeCompare([]byte(tok), []byte(expected)) == 1 {
-			return true
+			return id
 		}
 	}
-	return false
+	return ""
+}
+
+func (a *App) isValidTrustedPeerToken(tok string) bool {
+	return a.trustedPeerIDForToken(tok) != ""
 }
 
 func (a *App) getPeerToken(peerDeviceID string) string {

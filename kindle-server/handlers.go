@@ -250,6 +250,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/webdav/", a.handleWebDav)
 	mux.HandleFunc("/api/sync/info", a.handleSyncInfo)
 	mux.HandleFunc("/api/sync/peer/pair", a.handlePeerPair)
+	mux.HandleFunc("/api/sync/peer/trust", a.requireSyncPeerAuth(a.handlePeerTrust))
 	mux.HandleFunc("/api/sync/peer/handoff", a.requireSyncPeerAuth(a.handlePeerHandoff))
 	mux.HandleFunc("/api/sync/peer/reading-merge", a.requireSyncPeerAuth(a.handlePeerReadingMerge))
 	mux.HandleFunc("/api/sync/peer/webdav-manifest", a.requireSyncPeerAuth(a.handlePeerWebDavManifest))
