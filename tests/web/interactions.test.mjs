@@ -2979,6 +2979,12 @@ test('Z-Library 点击评论后才加载，回复、长评、分页和缓存互�
   assert.deepEqual(calls, [{ id: '101', offset: 0 }, { id: '101', offset: 8 }]);
   for (const [width, height] of [[320, 568], [740, 360], [390, 844]]) {
     await page.setViewportSize({ width, height });
+    await page.waitForFunction(expected => {
+      const m = document.querySelector('#zlibDetailModal.is-open');
+      return window.innerHeight === expected && m &&
+        m.style.getPropertyValue('--sheet-height') === expected + 'px' &&
+        m.querySelector('.modal-card')?.getAnimations().length === 0;
+    }, height);
     const fit = await modal.evaluate(el => {
       const panel = el.querySelector('#zlibDetailComments');
       const footer = el.querySelector('#zlibDetailDlBtn').getBoundingClientRect();
