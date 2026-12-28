@@ -742,8 +742,7 @@ test('设置半屏预览，列表可滚动，拖动跟手并从松手处继续�
   await settle();
   const box = await card.boundingBox();
   assert.ok(box.height <= 851 * .53);
-  const status = await p.locator('#statusStrip').boundingBox();
-  assert.ok(status.y + status.height <= box.y + 1);
+  assert.equal(await p.locator('#statusStrip').evaluate(el => getComputedStyle(el).visibility), 'hidden');
   assert.ok(await dragPanel(p, head, 38) > 30);
   await settle();
   assert.equal((await card.boundingBox()).y, box.y);

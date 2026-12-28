@@ -366,7 +366,7 @@
     }
     // Leave the current page in place until the whole sheet is offscreen.
     if (id === 'moreSheet') {
-      $('readerApp').classList.remove('settings-open', 'motion-open');
+      $('readerApp').classList.remove('settings-open');
       $('bottomHud').inert = !state.hudOpen;
     }
     if (id === 'conflictModal' && el.classList.contains('is-open')) {
@@ -2521,7 +2521,6 @@
 
   function showOptionsPage(target, animate = true) {
     const pageId = target === true ? 'motionSheet' : (target === false || !target ? 'readingOptions' : target);
-    $('readerApp').classList.toggle('motion-open', pageId === 'motionSheet');
     const page = $(pageId);
     transitionPage(page.parentElement, page, animate);
     const label = pageId === 'motionSheet' ? '手势与触感' : (pageId === 'footerCustomSheet' ? '自定义页眉页脚' : '阅读设置');
@@ -4696,6 +4695,13 @@
       state.phoneReadingSec = res.phoneReadingSec;
     } else if (!state.readingSecIsTotal && typeof res.bookReadingSec === 'number' && res.bookReadingSec >= 0) {
       state.phoneReadingSec = res.bookReadingSec;
+    }
+    if (typeof res.name === 'string' && res.name.trim()) {
+      state.name = res.name.trim();
+      $('bookTitle').textContent = state.name;
+    }
+    if (typeof res.author === 'string') {
+      state.author = res.author;
     }
     updateStatusStrip();
     if (res.conflict) {

@@ -1276,18 +1276,9 @@ mark.rb-search-hit {
 .rb-app.is-hud-open .rb-toast { bottom: calc(var(--rb-hud-h, 290px) + 14px); }
 
 .rb-app.has-top-menu .rb-running-head,
-.rb-app.is-hud-open:not(.settings-open) .rb-status-strip { visibility: hidden; }
-/* Preview real footer settings above the floating sheet without repaginating. */
-.rb-app.settings-open:not(.motion-open) .rb-status-strip {
-  bottom: calc(var(--rb-settings-height) + var(--rb-sheet-bottom-gap));
-  left: 0; right: 0;
-  padding: 13px calc(var(--rb-chrome-x) + var(--rb-safe-right)) 8px calc(var(--rb-chrome-x) + var(--rb-safe-left));
-  background: linear-gradient(transparent, var(--rb-bg) 30%);
-}
-.rb-app.settings-open .rb-status-right { pointer-events: none; }
-.rb-app.motion-open .rb-status-strip { visibility: hidden; }
+.rb-app.is-hud-open .rb-status-strip { visibility: hidden; }
 .rb-app.settings-open .rb-bottom-hud { transition: opacity .14s; }
-.rb-app.is-hud-open.settings-open .rb-toast { bottom: calc(var(--rb-settings-height) + var(--rb-sheet-bottom-gap) + 42px); }
+.rb-app.is-hud-open.settings-open .rb-toast { bottom: calc(var(--rb-settings-height) + var(--rb-sheet-bottom-gap) + 14px); }
 .rb-app.is-hud-open .rb-sync-anchor-tag { display: none; }
 
 /* Wallpaper & Background Editor */

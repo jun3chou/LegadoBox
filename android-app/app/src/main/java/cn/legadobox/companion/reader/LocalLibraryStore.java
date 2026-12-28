@@ -425,6 +425,70 @@ public final class LocalLibraryStore {
         }
     }
 
+    static String resolveBookName(JSONObject book, String fallback) {
+        String base = fallback != null ? fallback : "";
+        if (book == null) return base;
+        String name = book.optString("name", "").trim();
+        return name.isEmpty() ? base : name;
+    }
+
+    static String resolveBookAuthor(JSONObject book, String fallback) {
+        String base = fallback != null ? fallback : "";
+        if (book == null || !book.has("author") || book.isNull("author")) return base;
+        return book.optString("author", "").trim();
+    }
+
+    private static CachedBookMeta withBookMetadata(CachedBookMeta meta, String name, String author) {
+        if (meta == null) return null;
+        String nextName = name != null && !name.trim().isEmpty() ? name.trim() : meta.name;
+        String nextAuthor = author != null ? author.trim() : meta.author;
+        if (nextName.equals(meta.name) && nextAuthor.equals(meta.author)) return meta;
+        return new CachedBookMeta(
+                meta.bookId, nextName, nextAuthor, meta.format, meta.fileName,
+                meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
+                meta.baseProgress, meta.localProgress, meta.remoteProgress,
+                meta.progressDirty, meta.annotationsDirty, meta.lastSyncedAt, meta.cachedAt,
+                meta.supersededRemote, meta.supersededAt, meta.remoteReadingSec, meta.lastOpenedAt, meta.shelfStamp
+        );
+    }
+
+    synchronized CachedBookMeta syncBookMetadata(String deviceId, String bookId, String name, String author) {
+        CachedBookMeta meta = getBookMeta(deviceId, bookId);
+        CachedBookMeta updated = withBookMetadata(meta, name, author);
+        if (updated != null && updated != meta) saveBookMeta(deviceId, updated);
+        return updated;
+    }
+
+    synchronized void syncShelfMetadata(String deviceId, JSONObject shelf) {
+        JSONArray items = shelf == null ? null : shelf.optJSONArray("items");
+        if (items == null) return;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject book = items.optJSONObject(i);
+            if (book == null) continue;
+            String id = book.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+            CachedBookMeta meta = getBookMeta(deviceId, id);
+            CachedBookMeta updated = withBookMetadata(meta, resolveBookName(book, meta != null ? meta.name : ""), resolveBookAuthor(book, meta != null ? meta.author : ""));
+            if (updated != null && updated != meta) saveBookMeta(deviceId, updated);
+        }
+    }
+
+    synchronized CachedBookMeta reconcileWithShelf(String deviceId, String bookId) {
+        CachedBookMeta meta = getBookMeta(deviceId, bookId);
+        if (meta == null) return null;
+        JSONObject shelf = readJsonObject(shelfFile(deviceId));
+        JSONArray items = shelf == null ? null : shelf.optJSONArray("items");
+        if (items == null) return meta;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject book = items.optJSONObject(i);
+            if (book == null || !bookId.equals(book.optString("id", "").trim())) continue;
+            CachedBookMeta updated = withBookMetadata(meta, resolveBookName(book, meta.name), resolveBookAuthor(book, meta.author));
+            if (updated != meta) saveBookMeta(deviceId, updated);
+            return updated;
+        }
+        return meta;
+    }
+
     public synchronized List<CachedBookMeta> listCachedBooks(String deviceId) {
         List<CachedBookMeta> out = new ArrayList<>();
         File booksRoot = new File(deviceDir(deviceId), "books");
@@ -964,11 +1028,12 @@ public final class LocalLibraryStore {
                 boolean dirty = m.progressDirty || m.annotationsDirty || bookTimeDirty;
                 if (dirty) dirtyCount++;
 
+                JSONObject shelfBook = byId.get(m.bookId);
                 item.put("bookId", m.bookId);
-                item.put("name", m.name);
-                item.put("author", m.author);
+                item.put("name", resolveBookName(shelfBook, m.name));
+                item.put("author", resolveBookAuthor(shelfBook, m.author));
                 item.put("format", m.format);
-                ShelfProgress display = displayProgress(deviceId, m, byId.get(m.bookId), shelfAt);
+                ShelfProgress display = displayProgress(deviceId, m, shelfBook, shelfAt);
                 item.put("chapterIndex", display.index);
                 item.put("chapterTotal", display.total);
                 item.put("chapterTitle", display.title);

@@ -81,6 +81,7 @@ final class PocketLibrary {
 
     void saveShelf(String device, JSONObject shelf) throws IOException {
         write(store.shelfFile(device), shelf);
+        store.syncShelfMetadata(device, shelf);
         store.invalidateLibrary();
     }
 

@@ -373,10 +373,13 @@ public final class ReaderSyncManager {
             if (existing != null && existingFile != null && existingFile.length() == fileSize && resp.json.optString("fileName").equals(existing.fileName) && remoteEtag.equals(existing.fileEtag)) {
                 // An unchanged file can acquire a new index. Never silently reinterpret saved offsets.
                 if (TxtIndexRecovery.missing(existing) || TxtIndexRecovery.changed(existing, resp.json)) return;
-                // Book file unchanged; if local is clean, silently refresh remote progress & annotations.
+                // Book file unchanged; refresh remote metadata, and progress/annotations if local is clean.
+                JSONObject bookObj = resp.json.optJSONObject("book");
                 synchronized (store) {
                     existing = store.getBookMeta(dev.deviceId, recentBookId);
                     if (existing == null) return;
+                    String latestName = LocalLibraryStore.resolveBookName(bookObj, existing.name);
+                    String latestAuthor = LocalLibraryStore.resolveBookAuthor(bookObj, existing.author);
                     if (!existing.progressDirty && !existing.annotationsDirty) {
                         ReadingProgress remoteProg = ReadingProgress.fromJson(resp.json.optJSONObject("progress"));
                         List<ReaderAnnotation> remoteAnns = parseAnnotations(resp.json.optJSONArray("annotations"));
@@ -385,19 +388,20 @@ public final class ReaderSyncManager {
                         long nextSrAt = sameRemote ? existing.supersededAt : 0L;
                         long remoteSec = resp.json.optLong("bookTotalReadingSec", existing.remoteReadingSec);
                         CachedBookMeta refreshed = new CachedBookMeta(
-                                existing.bookId, existing.name, existing.author, existing.format, existing.fileName,
+                                existing.bookId, latestName, latestAuthor, existing.format, existing.fileName,
                                 existing.fileSize, existing.fileEtag, existing.hasCover,
                                 parseChapters(resp.json.optJSONArray("chapters")),
                                 remoteProg, remoteProg, remoteProg,
                                 false, false, System.currentTimeMillis() / 1000L, existing.cachedAt,
                                 nextSr, nextSrAt, remoteSec, existing.lastOpenedAt,
-                                ShelfProgress.Stamp.observed(resp.json.optJSONObject("book"), System.currentTimeMillis())
+                                ShelfProgress.Stamp.observed(bookObj, System.currentTimeMillis())
                         );
                         store.saveBookMeta(dev.deviceId, refreshed);
                         store.replaceAnnotations(dev.deviceId, recentBookId, remoteAnns, false);
+                    } else {
+                        store.syncBookMetadata(dev.deviceId, recentBookId, latestName, latestAuthor);
                     }
                 }
-                JSONObject bookObj = resp.json.optJSONObject("book");
                 String coverFile = bookObj != null ? bookObj.optString("coverFile", "") : "";
                 if (store.getCoverFile(dev.deviceId, recentBookId) == null || !coverFile.trim().isEmpty()) {
                     cacheCoverForBook(
@@ -502,6 +506,8 @@ public final class ReaderSyncManager {
             }
             long observedAt = System.currentTimeMillis();
             JSONObject remoteBook = bundleResp.json.optJSONObject("book");
+            String latestName = LocalLibraryStore.resolveBookName(remoteBook, meta.name);
+            String latestAuthor = LocalLibraryStore.resolveBookAuthor(remoteBook, meta.author);
             final boolean legadoRunning = bundleResp.json.optBoolean("legadoRunning", false);
             long bundleRemoteSec = bundleResp.json.optLong("bookTotalReadingSec", meta.remoteReadingSec);
             long nowSec = System.currentTimeMillis() / 1000L;
@@ -530,7 +536,7 @@ public final class ReaderSyncManager {
                     String lTitle = titleFor(meta.chapters, meta.localProgress);
                     String rTitle = titleFor(meta.chapters, remoteProg);
                     SyncConflict conflict = new SyncConflict(
-                            bookId, meta.name, meta.localProgress, remoteProg,
+                            bookId, latestName, meta.localProgress, remoteProg,
                             lTitle, rTitle, localEst.bookPct, remoteEst.bookPct,
                             localEst.chapterPct, remoteEst.chapterPct);
                     return new SyncResult(false, false, false, conflict, "两端均有新进度", 0);
@@ -545,6 +551,9 @@ public final class ReaderSyncManager {
 
             if (!applyProgress && !hasDirtyAnns && !hasDirtyTime) {
                 if (pushOnly) {
+                    if (!latestName.equals(meta.name) || !latestAuthor.equals(meta.author)) {
+                        store.syncBookMetadata(dev.deviceId, bookId, latestName, latestAuthor);
+                    }
                     return new SyncResult(true, legadoRunning, false, null, "", 0);
                 }
                 // Only pull remote progress & annotations down to local (safe even while kindle-legado is running).
@@ -559,7 +568,7 @@ public final class ReaderSyncManager {
                     nextSupersededAt = meta.supersededAt;
                 }
                 CachedBookMeta updated = new CachedBookMeta(
-                        meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
+                        meta.bookId, latestName, latestAuthor, meta.format, meta.fileName,
                         meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                         finalProg, finalProg, remoteProg,
                         false, false, nowSec, meta.cachedAt,
@@ -635,7 +644,7 @@ public final class ReaderSyncManager {
             if (pushOnly && !applyProgress) {
                 // Exit sync pushed annotations/readingTime only; never drag localProgress backward to mergedProg.
                 CachedBookMeta updated = new CachedBookMeta(
-                        meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
+                        meta.bookId, latestName, latestAuthor, meta.format, meta.fileName,
                         meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                         meta.baseProgress, meta.localProgress, mergedProg,
                         meta.progressDirty, false, nowSec, meta.cachedAt,
@@ -666,7 +675,7 @@ public final class ReaderSyncManager {
             }
 
             CachedBookMeta updated = new CachedBookMeta(
-                    meta.bookId, meta.name, meta.author, meta.format, meta.fileName,
+                    meta.bookId, latestName, latestAuthor, meta.format, meta.fileName,
                     meta.fileSize, meta.fileEtag, meta.hasCover, meta.chapters,
                     mergedProg, mergedProg, mergedProg,
                     false, false, nowSec, meta.cachedAt,
