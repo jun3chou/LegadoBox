@@ -2436,7 +2436,9 @@ public class MainActivity extends Activity {
         final String code = isOnline ? dev.modelCode : (bound != null ? bound.modelCode : "");
         final String model = isOnline ? dev.model : (bound != null ? bound.model : "");
         final String recentBook = isOnline ? dev.recentBookName : (bound != null ? bound.recentBookName : "");
-        final long todaySec = isOnline ? dev.todaySec : (bound != null ? bound.todaySec : 0L);
+        final long todaySec = isOnline
+                ? dev.todaySec
+                : (bound != null ? DeviceStore.effectiveTodaySec(bound.todaySec, bound.lastSeenUnix, System.currentTimeMillis()) : 0L);
         final int shelfCount = isOnline ? dev.shelfCount : (bound != null ? bound.shelfCount : 0);
 
         final int rippleColor = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
@@ -2684,7 +2686,9 @@ public class MainActivity extends Activity {
         final String code = isOnline ? dev.modelCode : (bound != null ? bound.modelCode : "");
         final String model = isOnline ? dev.model : (bound != null ? bound.model : "");
         final String recentBook = isOnline ? dev.recentBookName : (bound != null ? bound.recentBookName : "");
-        final long todaySec = isOnline ? dev.todaySec : (bound != null ? bound.todaySec : 0L);
+        final long todaySec = isOnline
+                ? dev.todaySec
+                : (bound != null ? DeviceStore.effectiveTodaySec(bound.todaySec, bound.lastSeenUnix, System.currentTimeMillis()) : 0L);
 
         final int rippleColor = isDarkTheme ? 0x26FFFFFF : 0x140F172A;
 
@@ -2845,7 +2849,7 @@ public class MainActivity extends Activity {
         fallback.legadoVersion = bound.legadoVersion;
         fallback.requirePin = bound.requirePin;
         fallback.shelfCount = bound.shelfCount;
-        fallback.todaySec = bound.todaySec;
+        fallback.todaySec = DeviceStore.effectiveTodaySec(bound.todaySec, bound.lastSeenUnix, System.currentTimeMillis());
         fallback.recentBookName = bound.recentBookName;
         return fallback;
     }

@@ -3118,7 +3118,7 @@ function applyStatusData(d, isSnapshot) {
       finEl.classList.toggle('is-zero', finCnt === 0);
     }
 
-    const rtSig = `${rt.date || ''}|${rt.todaySec || 0}|${rt.totalSec || 0}|${rt.hasData ? 1 : 0}|${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}`;
+    const rtSig = `${fmtYmdDate(new Date())}|${rt.date || ''}|${rt.todaySec || 0}|${rt.totalSec || 0}|${rt.hasData ? 1 : 0}|${d.shelfCount || 0}|${d.pendingReadingFlush ? 1 : 0}`;
     const pendStrip = document.getElementById('readingSyncPendingStrip');
     if (pendStrip) pendStrip.classList.toggle('is-open', !!d.pendingReadingFlush);
     const annCnt = d.totalAnnotationsCount || 0;
@@ -3634,7 +3634,15 @@ function renderChartPeriod(d, mode) {
     const end = new Date(start);
     end.setDate(start.getDate() + 6);
     const md = date => (date.getMonth() + 1) + '.' + String(date.getDate()).padStart(2, '0');
-    label = md(start) + ' – ' + md(end);
+    const mdPad = date => String(date.getMonth() + 1).padStart(2, '0') + '.' + String(date.getDate()).padStart(2, '0');
+    const ymd = date => date.getFullYear() + '.' + mdPad(date);
+    if (start.getFullYear() !== end.getFullYear()) {
+      label = ymd(start) + ' – ' + ymd(end);
+    } else if (start.getFullYear() !== today.getFullYear()) {
+      label = ymd(start) + ' – ' + mdPad(end);
+    } else {
+      label = md(start) + ' – ' + md(end);
+    }
   } else if (mode === 'month') label += ' ' + (start.getMonth() + 1) + ' 月';
   document.getElementById('chartPeriodLabel').textContent = label;
   return start;

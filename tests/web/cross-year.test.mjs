@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const receiptCode = fs.readFileSync(path.join(root, 'kindle-server/web/receipt-wallpaper.js'), 'utf8');
 const offlineCode = fs.readFileSync(path.join(root, 'android-app/app/src/main/assets/offline-entry.js'), 'utf8');
+const appCode = fs.readFileSync(path.join(root, 'kindle-server/web/app.js'), 'utf8');
 
 function makeRecordingCtx() {
   const texts = [];
@@ -268,4 +269,123 @@ test('offline-entry advances today, updates years, and resets stale period total
   assert.equal(w1.S.readingStats.weekSec, 600); // Must NOT add 2026-W53 weekSec
   assert.equal(w1.S.readingStats.monthSec, 600);
   assert.equal(w1.S.readingStats.currentStreak, 1);
+});
+
+function extractFunction(src, name) {
+  const marker = `function ${name}(`;
+  const start = src.indexOf(marker);
+  assert.ok(start >= 0, `function ${name} not found`);
+  const bodyStart = src.indexOf('{', start);
+  let depth = 0;
+  for (let i = bodyStart; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error(`unclosed function ${name}`);
+}
+
+test('app.js renderChartPeriod adds year for cross-year and past-year weeks while keeping current-year format', () => {
+  const els = new Map();
+  const getEl = (id) => {
+    if (!els.has(id)) els.set(id, { hidden: false, disabled: false, textContent: '', attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } });
+    return els.get(id);
+  };
+  const S = { chartPeriodStart: '' };
+  const sandbox = {
+    Date, Math, Number, String, Array, Object,
+    S,
+    document: { getElementById: getEl },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext([
+    extractFunction(appCode, 'parseYmdLocal'),
+    extractFunction(appCode, 'fmtYmdDate'),
+    extractFunction(appCode, 'chartStart'),
+    extractFunction(appCode, 'renderChartPeriod'),
+  ].join('\n\n'), sandbox, { filename: 'app-chart-period.js' });
+
+  const daily = [{ date: '20261214', sec: 1200 }, { date: '20261228', sec: 1200 }, { date: '20270101', sec: 1200 }];
+
+  sandbox.S.chartPeriodStart = '';
+  sandbox.renderChartPeriod({ today: '20261228', daily }, 'week');
+  assert.equal(getEl('chartPeriodLabel').textContent, '2026.12.28 – 2027.01.03');
+
+  sandbox.S.chartPeriodStart = '';
+  sandbox.renderChartPeriod({ today: '20270101', daily }, 'week');
+  assert.equal(getEl('chartPeriodLabel').textContent, '2026.12.28 – 2027.01.03');
+
+  sandbox.S.chartPeriodStart = '20261214';
+  sandbox.renderChartPeriod({ today: '20270105', daily }, 'week');
+  assert.equal(getEl('chartPeriodLabel').textContent, '2026.12.14 – 12.20');
+
+  sandbox.S.chartPeriodStart = '';
+  sandbox.renderChartPeriod({ today: '20261214', daily }, 'week');
+  assert.equal(getEl('chartPeriodLabel').textContent, '12.14 – 12.20');
+});
+
+test('app.js rtSig includes local date so midnight rollover triggers one stats refresh without extra same-day polls', () => {
+  const sigMatch = appCode.match(/const rtSig = `[^`]+`;/);
+  assert.ok(sigMatch, 'rtSig assignment not found in app.js');
+  assert.ok(sigMatch[0].includes('fmtYmdDate(new Date())'), `expected fmtYmdDate(new Date()) in ${sigMatch[0]}`);
+
+  const RealDate = Date;
+  let nowIso = '2026-12-31T23:59:00';
+  class MockDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(nowIso);
+      else super(...args);
+    }
+    static now() { return new RealDate(nowIso).getTime(); }
+  }
+  const S = {
+    readingStats: { ok: true, today: '20261231' },
+    readingStatsSig: '',
+    pullRefreshing: false,
+    tab: 0,
+  };
+  let statsFreshUntil = 0;
+  let calls = 0;
+  const sandbox = {
+    Date: MockDate, Number, String, Boolean,
+    S,
+    statsFreshUntil,
+    loadReadingStats() { calls++; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(extractFunction(appCode, 'fmtYmdDate'), sandbox);
+  const checkPoll = (d) => {
+    const rt = d.readingTime || {};
+    sandbox.d = d;
+    sandbox.rt = rt;
+    sandbox.statsFreshUntil = statsFreshUntil;
+    vm.runInContext(`(() => {
+      ${sigMatch[0]}
+      if (!S.readingStats || S.readingStatsSig !== rtSig) {
+        const changed = S.readingStatsSig && S.readingStatsSig !== rtSig;
+        S.readingStatsSig = rtSig;
+        if (changed) statsFreshUntil = 0;
+        if (!(S.pullRefreshing && S.tab === 0) && Date.now() >= statsFreshUntil) loadReadingStats(false);
+      }
+    })()`, sandbox);
+    statsFreshUntil = sandbox.statsFreshUntil;
+  };
+  const payload = {
+    shelfCount: 10,
+    pendingReadingFlush: false,
+    readingTime: { hasData: true, date: '20261230', todaySec: 0, totalSec: 3600 },
+  };
+
+  checkPoll(payload);
+  assert.equal(calls, 1);
+
+  nowIso = '2026-12-31T23:59:30';
+  checkPoll(payload);
+  assert.equal(calls, 1);
+
+  nowIso = '2027-01-01T00:01:00';
+  checkPoll(payload);
+  assert.equal(calls, 2);
 });
