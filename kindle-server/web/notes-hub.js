@@ -618,8 +618,6 @@ function buildQuoteCardModel() {
   const shelfBook = Array.isArray(S.shelf) ? S.shelf.find(b => b.id === _qcItem.bookId) : null;
   const bookName = _qcItem.bookName || shelfBook?.name || _qcItem.bookId || '我的书摘';
   const author = _qcItem.author || shelfBook?.author || '';
-  const loc = _qcItem.chapterTitle || (_qcItem.page > 0 ? `第 ${_qcItem.page} 页` : '');
-  const subParts = [author, loc].filter(Boolean);
   const coverFile = (shelfBook?.hasCover && shelfBook.coverFile) ? shelfBook.coverFile : '';
   const coverImg = _qcShowCover && coverFile ? getQcCoverCached(coverFile) : null;
   return {
@@ -627,8 +625,7 @@ function buildQuoteCardModel() {
     note,
     bookName,
     author,
-    loc,
-    sub: subParts.join(' · '),
+    sub: author,
     showCover: _qcShowCover,
     coverImg,
     dateDot: qcFormatToday('.'),
@@ -718,7 +715,7 @@ function drawQuoteCardPaper(canvas, m) {
   ctx.fillStyle = '#132f36';
   ctx.font = `700 36px ${QC_SANS}`;
   const titleLine = qcWrapLines(ctx, `《${m.bookName}》`, W - metaX - 310, 1)[0];
-  ctx.fillText(titleLine, metaX, footY + 54);
+  ctx.fillText(titleLine, metaX, footY + (m.sub ? 54 : 76));
   if (m.sub) {
     ctx.fillStyle = '#607478';
     ctx.font = `500 28px ${QC_SANS}`;
@@ -728,9 +725,9 @@ function drawQuoteCardPaper(canvas, m) {
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#7c8f8e';
-  ctx.font = `600 25px ${QC_SANS}`;
-  ctx.fillText('Kindle Legado', W - padX, footY + 54);
-  ctx.fillText('× LegadoBox', W - padX, footY + 94);
+  ctx.font = `600 24px ${QC_SANS}`;
+  ctx.fillText('LEGADO PLUS', W - padX, footY + 54);
+  ctx.fillText('× LEGADOBOX', W - padX, footY + 94);
 }
 
 function drawQuoteCardReceipt(canvas, m) {
@@ -755,7 +752,7 @@ function drawQuoteCardReceipt(canvas, m) {
     noteLines = qcWrapLines(tmp, m.note, maxW - 124);
   }
   const noteH = m.note ? (noteLines.length * noteLH + 16) : 0;
-  const contentH = 348 + bodyLines.length * bodyLH + (m.note ? 60 + noteH : 0) + 510;
+  const contentH = 348 + bodyLines.length * bodyLH + (m.note ? 60 + noteH : 0) + 470;
   const H = Math.max(1460, contentH);
   canvas.width = W;
   canvas.height = H;
@@ -816,7 +813,7 @@ function drawQuoteCardReceipt(canvas, m) {
     });
   }
 
-  const dashY2 = botY - 378;
+  const dashY2 = botY - 332;
   ctx.save();
   ctx.setLineDash([12, 10]);
   qcDrawRule(ctx, padX, dashY2, W - padX, '#d4d4d8', 3.5);
@@ -824,8 +821,7 @@ function drawQuoteCardReceipt(canvas, m) {
 
   const metaRows = [
     ['BOOK', `《${m.bookName}》`, true],
-    ...(m.author ? [['AUTHOR', m.author, false]] : []),
-    ...(m.loc ? [['LOC', m.loc, false]] : [])
+    ...(m.author ? [['AUTHOR', m.author, false]] : [])
   ];
   let my = dashY2 + 64;
   metaRows.forEach(([k, v, bold]) => {
@@ -849,7 +845,7 @@ function drawQuoteCardReceipt(canvas, m) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#52525b';
   ctx.font = `400 23px ${qcTypewriterFont()}`;
-  ctx.fillText('KINDLE LEGADO × LEGADOBOX', W / 2, botY - 48);
+  ctx.fillText('LEGADO PLUS × LEGADOBOX', W / 2, botY - 48);
 }
 
 function drawQuoteCardAmbient(canvas, m) {
@@ -910,7 +906,7 @@ function drawQuoteCardAmbient(canvas, m) {
   ctx.textAlign = 'left';
   ctx.fillStyle = '#0f172a';
   ctx.font = `700 38px ${QC_SANS}`;
-  ctx.fillText(qcWrapLines(ctx, `《${m.bookName}》`, W - metaX - padX, 1)[0], metaX, cardY + 124);
+  ctx.fillText(qcWrapLines(ctx, `《${m.bookName}》`, W - metaX - padX, 1)[0], metaX, cardY + (m.sub ? 124 : 148));
   if (m.sub) {
     ctx.fillStyle = '#64748b';
     ctx.font = `500 29px ${QC_SANS}`;
@@ -947,8 +943,8 @@ function drawQuoteCardAmbient(canvas, m) {
 
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(51, 65, 85, 0.72)';
-  ctx.font = `500 27px ${QC_SANS}`;
-  ctx.fillText(`${m.dateDot} · Kindle Legado × LegadoBox`, W / 2, cardY + cardH + 68);
+  ctx.font = `500 26px ${QC_SANS}`;
+  ctx.fillText(`${m.dateDot} · LEGADO PLUS × LEGADOBOX`, W / 2, cardY + cardH + 68);
 }
 
 function drawQuoteCardDark(canvas, m) {
@@ -1036,7 +1032,7 @@ function drawQuoteCardDark(canvas, m) {
   ctx.textAlign = 'left';
   ctx.fillStyle = '#f3efe6';
   ctx.font = `600 36px ${QC_SANS}`;
-  ctx.fillText(qcWrapLines(ctx, `《${m.bookName}》`, W - metaX - 310, 1)[0], metaX, footY + 56);
+  ctx.fillText(qcWrapLines(ctx, `《${m.bookName}》`, W - metaX - 310, 1)[0], metaX, footY + (m.sub ? 56 : 78));
   if (m.sub) {
     ctx.fillStyle = 'rgba(237, 234, 226, 0.52)';
     ctx.font = `500 28px ${QC_SANS}`;
@@ -1044,9 +1040,9 @@ function drawQuoteCardDark(canvas, m) {
   }
   ctx.textAlign = 'right';
   ctx.fillStyle = 'rgba(237, 234, 226, 0.38)';
-  ctx.font = `500 25px ${QC_SANS}`;
-  ctx.fillText('Kindle Legado', W - padX, footY + 56);
-  ctx.fillText('× LegadoBox', W - padX, footY + 96);
+  ctx.font = `500 24px ${QC_SANS}`;
+  ctx.fillText('LEGADO PLUS', W - padX, footY + 56);
+  ctx.fillText('× LEGADOBOX', W - padX, footY + 96);
 }
 
 function renderQuoteCard() {
