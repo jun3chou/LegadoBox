@@ -468,7 +468,7 @@ test('导航只点亮并播放当前图标，支持连点、刷新和减少动�
     });
   });
   assert.deepEqual(currentParts, [
-    ['nav-needle'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line', 'nav-shine']
+    ['nav-needle'], ['nav-lean', 'nav-spine', 'nav-spine'], ['nav-lens'], ['nav-line']
   ]);
   await page.locator('#view3.is-active').waitFor();
   assert.equal(await active.innerText(), '设备');

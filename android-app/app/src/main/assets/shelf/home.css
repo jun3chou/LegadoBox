@@ -579,7 +579,7 @@ small {
   border: 1px solid var(--border);
   box-shadow: var(--shadow-sm);
   border-radius: 16px;
-  padding: 4px;
+  padding: 5px;
   gap: 2px;
   width: 100%;
   transition:
@@ -618,7 +618,7 @@ html.is-booting[data-init-tab='2'] .nav-btn:nth-of-type(3),
 html.is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   color: var(--ink);
   font-weight: 650;
-  background: rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.80);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
   --nav-outline: inline;
   --nav-color: none;
@@ -634,12 +634,12 @@ html[data-theme='dark'].is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 .nav-btn.active .nav-outline {
-  stroke-width: 2.3;
+  stroke-width: 2.1;
 }
 .nav-icon {
   display: block;
-  width: 21px;
-  height: 21px;
+  width: 19px;
+  height: 19px;
   overflow: visible;
   pointer-events: none;
   transform: scale(var(--nav-scale, 0.94));
@@ -650,7 +650,7 @@ html[data-theme='dark'].is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   display: var(--nav-outline, inline);
   fill: none;
   stroke: currentColor;
-  stroke-width: 2.2;
+  stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -661,19 +661,10 @@ html[data-theme='dark'].is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
   transform: scale(0.9);
 }
 .nav-leaf {
-  transform-origin: 16px 14px;
-}
-.nav-lean {
-  transform-origin: 26px 27px;
-}
-.nav-lens {
-  transform-origin: 20px 19px;
-}
-.nav-shine {
-  transform-origin: 25px 7px;
+  transform-origin: 12px 12px;
 }
 .nav-line {
-  transform-origin: 10px center;
+  transform-origin: 12px 18px;
 }
 .nav-dot {
   position: absolute;
@@ -692,6 +683,7 @@ html[data-theme='dark'].is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
 }
 @media (prefers-reduced-motion: reduce) {
   .nav-bar,
+  .nav-btn,
   .nav-icon {
     transition: none;
   }
@@ -716,7 +708,7 @@ html[data-theme='dark'].is-booting[data-init-tab='3'] .nav-btn:nth-of-type(4) {
     0 8px 22px #192e461a,
     0 2px 5px #142c4610;
   border-radius: 999px;
-  padding: 4px;
+  padding: 5px;
 }
 html[data-theme='dark'] .nav-bar {
   background: #161b24f2;
@@ -725,7 +717,7 @@ html[data-theme='dark'] .nav-bar {
 }
 .nav-btn {
   flex-direction: column;
-  height: 46px;
+  height: 44px;
   gap: 2px;
   font-size: 10.5px;
   line-height: 13px;
@@ -733,8 +725,8 @@ html[data-theme='dark'] .nav-bar {
   border-radius: 999px;
 }
 .nav-icon {
-  width: 22px;
-  height: 22px;
+  width: 19px;
+  height: 19px;
 }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .reading .nav-bar {

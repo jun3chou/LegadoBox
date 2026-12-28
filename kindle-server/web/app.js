@@ -675,16 +675,12 @@ function playNavIcon(idx) {
   } else if (idx === 2) {
     run('.nav-lens', [
       { transform: 'translate(0,0)' },
-      { transform: 'translate(-7px,-4px) scale(1.06)', offset: .36 },
-      { transform: 'translate(1px,-2px)', offset: .8 },
+      { transform: 'translate(-3.5px,-2px) scale(1.06)', offset: .36 },
+      { transform: 'translate(.5px,-1px)', offset: .8 },
       { transform: 'none' }
     ], 510, 0);
   } else if (idx === 3) {
     run('.nav-line', [{ transform: 'scaleX(.05)', opacity: 0 }, { transform: 'none', opacity: 1 }], 310, 60);
-    run('.nav-shine', [
-      { transform: 'scale(0) rotate(-40deg)' }, { transform: 'scale(1.4) rotate(5deg)', offset: .63 },
-      { transform: 'none' }
-    ], 395, 140);
   }
 }
 
