@@ -271,9 +271,10 @@ type ReadingBookStat struct {
 	HasCover   bool   `json:"hasCover"`
 	InShelf    bool   `json:"inShelf"`
 	Finished   bool   `json:"finished,omitempty"`
-	TotalSec   int64  `json:"totalSec"`
-	RecentSec  int64  `json:"recentSec"`
-	YearSec    int64  `json:"yearSec"`
+	TotalSec   int64            `json:"totalSec"`
+	RecentSec  int64            `json:"recentSec"`
+	YearSec    int64            `json:"yearSec"`
+	Yearly     map[string]int64 `json:"yearly,omitempty"`
 	LastDate   string           `json:"lastDate,omitempty"`
 	ActiveDays int              `json:"activeDays"`
 	Daily      []ReadingDayStat `json:"daily,omitempty"`
@@ -370,7 +371,7 @@ func parseReadingStatsV2(b []byte, shelf []ShelfBook, now time.Time) (ReadingSta
 	return parseReadingStatsV2WithYearExtras(b, shelf, now, nil)
 }
 
-func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Time, extraYearByID map[string]int64) (ReadingStatsResponse, bool) {
+func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Time, extraYearlyByID map[string]map[string]int64) (ReadingStatsResponse, bool) {
 	trimmed := bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 	rawLines := strings.Split(strings.ReplaceAll(string(trimmed), "\r\n", "\n"), "\n")
 
@@ -532,6 +533,7 @@ func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Tim
 	allBooks := make([]ReadingBookStat, 0, len(bookOrder))
 	for _, id := range bookOrder {
 		bs := *bookMap[id]
+		yearly := map[string]int64{}
 		if dm := bookDailyMap[id]; len(dm) > 0 {
 			ds := make([]string, 0, len(dm))
 			for d := range dm {
@@ -548,18 +550,32 @@ func parseReadingStatsV2WithYearExtras(b []byte, shelf []ShelfBook, now time.Tim
 				if d >= recentCutoff {
 					bs.RecentSec += sec
 				}
-				if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
-					bs.YearSec += sec
+				if len(d) >= 4 && sec > 0 {
+					yearly[d[:4]] += sec
 				}
 			}
 			bs.Daily = daily
 			bs.ActiveDays = len(daily)
 		}
-		if ey := extraYearByID[id]; ey > 0 {
-			bs.YearSec += ey
-			if bs.TotalSec > 0 && bs.YearSec > bs.TotalSec {
-				bs.YearSec = bs.TotalSec
+		if ym := extraYearlyByID[id]; len(ym) > 0 {
+			for yr, ey := range ym {
+				if len(yr) == 4 && ey > 0 {
+					yearly[yr] += ey
+				}
 			}
+		}
+		if bs.TotalSec > 0 {
+			for yr, sec := range yearly {
+				if sec > bs.TotalSec {
+					yearly[yr] = bs.TotalSec
+				}
+			}
+		}
+		if len(yearly) > 0 {
+			bs.Yearly = yearly
+			bs.YearSec = yearly[yearPrefix]
+		} else {
+			bs.YearSec = 0
 		}
 		if sb, ok := shelfByID[id]; ok {
 			bs.InShelf = true
@@ -631,21 +647,37 @@ func sumBookDailyYearSec(daily []ReadingDayStat, yearPrefix string) int64 {
 	return sum
 }
 
+func bookExtraYearly(b ReadingBookStat, yearPrefix string) map[string]int64 {
+	extras := map[string]int64{}
+	if len(b.Yearly) > 0 {
+		for yr, sec := range b.Yearly {
+			if len(yr) != 4 || sec <= 0 {
+				continue
+			}
+			if extra := sec - sumBookDailyYearSec(b.Daily, yr); extra > 0 {
+				extras[yr] += extra
+			}
+		}
+	} else if b.YearSec > 0 && yearPrefix != "" {
+		if extra := b.YearSec - sumBookDailyYearSec(b.Daily, yearPrefix); extra > 0 {
+			extras[yearPrefix] += extra
+		}
+	}
+	return extras
+}
+
 func mergeReadingBookStatsByName(books []ReadingBookStat, recentCutoff, yearPrefix string) []ReadingBookStat {
 	type mergedGroup struct {
-		stat         ReadingBookStat
-		bestSec      int64
-		extraYearSec int64
-		daily        map[string]int64
+		stat        ReadingBookStat
+		bestSec     int64
+		extraYearly map[string]int64
+		daily       map[string]int64
 	}
 	groups := make([]mergedGroup, 0, len(books))
 	byName := make(map[string][]int, len(books))
 
 	for _, b := range books {
-		bExtraYear := b.YearSec - sumBookDailyYearSec(b.Daily, yearPrefix)
-		if bExtraYear < 0 {
-			bExtraYear = 0
-		}
+		bExtraYearly := bookExtraYearly(b, yearPrefix)
 		nameKey := strings.TrimSpace(b.Name)
 		matchIdx := -1
 		if nameKey != "" && nameKey != b.ID {
@@ -668,12 +700,22 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, recentCutoff, yearPref
 					}
 				}
 			}
+			cp := b
+			if len(b.Yearly) > 0 {
+				ym := make(map[string]int64, len(b.Yearly))
+				for yr, sec := range b.Yearly {
+					if len(yr) == 4 && sec > 0 {
+						ym[yr] = sec
+					}
+				}
+				cp.Yearly = ym
+			}
 			gi := len(groups)
 			groups = append(groups, mergedGroup{
-				stat:         b,
-				bestSec:      b.TotalSec,
-				extraYearSec: bExtraYear,
-				daily:        dm,
+				stat:        cp,
+				bestSec:     b.TotalSec,
+				extraYearly: bExtraYearly,
+				daily:       dm,
 			})
 			if nameKey != "" && nameKey != b.ID {
 				byName[nameKey] = append(byName[nameKey], gi)
@@ -715,7 +757,9 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, recentCutoff, yearPref
 		dst.InShelf = dst.InShelf || b.InShelf
 		dst.Finished = dst.Finished || b.Finished
 		dst.TotalSec += b.TotalSec
-		g.extraYearSec += bExtraYear
+		for yr, extra := range bExtraYearly {
+			g.extraYearly[yr] += extra
+		}
 
 		if len(b.Daily) > 0 {
 			if g.daily == nil {
@@ -739,7 +783,6 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, recentCutoff, yearPref
 			daily := make([]ReadingDayStat, 0, len(ds))
 			dst.LastDate = ""
 			dst.RecentSec = 0
-			dst.YearSec = 0
 			for _, d := range ds {
 				sec := g.daily[d]
 				daily = append(daily, ReadingDayStat{Date: d, Sec: sec})
@@ -749,18 +792,34 @@ func mergeReadingBookStatsByName(books []ReadingBookStat, recentCutoff, yearPref
 				if d >= recentCutoff {
 					dst.RecentSec += sec
 				}
-				if yearPrefix != "" && strings.HasPrefix(d, yearPrefix) {
-					dst.YearSec += sec
-				}
 			}
-			dst.YearSec += g.extraYearSec
 			dst.Daily = daily
 			dst.ActiveDays = len(daily)
-		} else {
-			dst.YearSec += bExtraYear
 		}
-		if dst.TotalSec > 0 && dst.YearSec > dst.TotalSec {
-			dst.YearSec = dst.TotalSec
+		yearly := map[string]int64{}
+		for d, sec := range g.daily {
+			if len(d) >= 4 && sec > 0 {
+				yearly[d[:4]] += sec
+			}
+		}
+		for yr, extra := range g.extraYearly {
+			if len(yr) == 4 && extra > 0 {
+				yearly[yr] += extra
+			}
+		}
+		if dst.TotalSec > 0 {
+			for yr, sec := range yearly {
+				if sec > dst.TotalSec {
+					yearly[yr] = dst.TotalSec
+				}
+			}
+		}
+		if len(yearly) > 0 {
+			dst.Yearly = yearly
+			dst.YearSec = yearly[yearPrefix]
+		} else {
+			dst.Yearly = nil
+			dst.YearSec = 0
 		}
 	}
 

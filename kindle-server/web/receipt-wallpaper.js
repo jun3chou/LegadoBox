@@ -1035,19 +1035,26 @@ function collectReceiptLivePreviewData() {
     });
   }
 
-  const todaySec = Number(rt.todaySec || (rs ? rs.todaySec : 0) || 2520);
-  const totalSec = Number(rt.totalSec || (rs ? rs.totalSec : 0) || 126000);
-  const weekSec = Number((rs ? rs.weekSec : 0) || Math.max(todaySec, 11400));
-  const monthSec = Number((rs ? rs.monthSec : 0) || Math.max(weekSec, 34200));
-  const currentStreak = Number((rs ? rs.currentStreak : 0) || 7);
-  const longestStreak = Number((rs ? rs.longestStreak : 0) || Math.max(currentStreak, 14));
+  const hasRealStats = !!rs;
+  const hasRealRt = !!(rt && rt.hasData);
+  const rtSameDay = hasRealRt && (!rt.date || String(rt.date).replaceAll('-', '') === todayStr);
+  const todaySec = hasRealStats
+    ? Math.max(0, Number(rs.todaySec != null ? rs.todaySec : 0), rtSameDay ? Number(rt.todaySec || 0) : 0)
+    : (rtSameDay ? Math.max(0, Number(rt.todaySec || 0)) : (hasRealRt ? 0 : 2520));
+  const totalSec = hasRealStats
+    ? Math.max(0, Number(rs.totalSec != null ? rs.totalSec : (rt.totalSec || 0)))
+    : (hasRealRt ? Math.max(0, Number(rt.totalSec || 0)) : 126000);
+  const weekSec = hasRealStats ? Math.max(0, Number(rs.weekSec || 0)) : Math.max(todaySec, 11400);
+  const monthSec = hasRealStats ? Math.max(0, Number(rs.monthSec || 0)) : Math.max(weekSec, 34200);
+  const currentStreak = hasRealStats ? Math.max(0, Number(rs.currentStreak || 0)) : 7;
+  const longestStreak = hasRealStats ? Math.max(currentStreak, Number(rs.longestStreak || 0)) : Math.max(currentStreak, 14);
 
   let bookTotalSec = 0;
   if (rs && Array.isArray(rs.books) && book.id) {
     const matched = rs.books.find(b => String(b.id) === book.id);
     if (matched) bookTotalSec = Number(matched.totalSec || 0);
   }
-  if (bookTotalSec <= 0) bookTotalSec = Math.max(todaySec, 8400);
+  if (!hasRealStats && bookTotalSec <= 0) bookTotalSec = Math.max(todaySec, 8400);
 
   const noteQuote = String(ra.lastNoteQuote || '').trim()
     || '一个人生命中最大的幸运，莫过于在他年富力强时发现了自己的人生使命。';
@@ -1515,23 +1522,26 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
 
   const fmtDot = (dt) => `${dt.getFullYear()}.${String(dt.getMonth() + 1).padStart(2, '0')}.${String(dt.getDate()).padStart(2, '0')}`;
   const fmtMd = (dt) => `${String(dt.getMonth() + 1).padStart(2, '0')}.${String(dt.getDate()).padStart(2, '0')}`;
+  const fmtRange = (a, b) => a.getFullYear() !== b.getFullYear()
+    ? `${fmtDot(a)} – ${fmtDot(b)}`
+    : `${fmtDot(a)} – ${fmtMd(b)}`;
   let startDt, endDt, titleLabel, subLabel;
   if (cfg.billPeriod === '7d') {
     startDt = new Date(data.now.getFullYear(), data.now.getMonth(), data.now.getDate() - 6);
     endDt = data.now;
     titleLabel = '近七日书单';
-    subLabel = `${fmtDot(startDt)} – ${fmtMd(endDt)}`;
+    subLabel = fmtRange(startDt, endDt);
   } else if (cfg.billPeriod === 'month') {
     startDt = new Date(data.now.getFullYear(), data.now.getMonth(), 1);
     endDt = data.now;
     titleLabel = '本月书单';
-    subLabel = `${fmtDot(startDt)} – ${fmtMd(endDt)}`;
+    subLabel = fmtRange(startDt, endDt);
   } else {
     const wd = data.now.getDay() === 0 ? 7 : data.now.getDay();
     startDt = new Date(data.now.getFullYear(), data.now.getMonth(), data.now.getDate() - (wd - 1));
     endDt = new Date(startDt.getFullYear(), startDt.getMonth(), startDt.getDate() + 6);
     titleLabel = '本周书单';
-    subLabel = `${fmtDot(startDt)} – ${fmtMd(endDt)}`;
+    subLabel = fmtRange(startDt, endDt);
   }
   const startStr = fmtLiveYmd(startDt);
   const endStr = fmtLiveYmd(endDt);
@@ -1569,7 +1579,7 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
     });
     items.sort((a, b) => b.sec - a.sec || b.lastDate.localeCompare(a.lastDate) || a.name.localeCompare(b.name));
   }
-  if (items.length === 0) {
+  if (!data.stats && items.length === 0) {
     items = [
       { id: 'd1', name: data.book.name, author: data.book.author || '茨威格', sec: Math.max(data.todaySec, 5400), pct: data.book.pct, hasPct: true, finished: false, quote: data.noteQuote },
       { id: 'd2', name: '百年孤独', author: '马尔克斯', sec: 3900, pct: 48, hasPct: true, finished: false, quote: '过去都是假的，回忆没有归路。' },
@@ -1595,8 +1605,8 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
     });
   }
   const totalBillSec = Math.max(periodDailySec, allBooksSec);
-  if (activeDays === 0) activeDays = Math.min(7, Math.max(1, shown.length));
-  const avgSec = Math.round(totalBillSec / activeDays);
+  if (!data.stats && activeDays === 0) activeDays = Math.min(7, Math.max(1, shown.length));
+  const avgSec = activeDays > 0 ? Math.round(totalBillSec / activeDays) : 0;
 
   // Header (aligned with renderPeriodBillGray L428-455)
   const topY = g.cardTop + Math.round(44 * s);
@@ -1646,6 +1656,14 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
 
   const listTop = rule2Y + Math.round(26 * s);
   const listBot = botAreaTop - Math.round(16 * s);
+  if (shown.length === 0) {
+    const midY = Math.round((listTop + listBot) / 2);
+    const emptyBillText = totalBillSec > 0 ? '本周期记录均来自未分书外部导入' : `${titleLabel}暂无阅读记录`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#555555';
+    ctx.font = `400 ${Math.round(28 * s)}px ${bodySerif}`;
+    ctx.fillText(emptyBillText, g.cardX + g.cardW / 2, midY);
+  } else {
   const slotH = Math.max(Math.round(110 * s), Math.floor((listBot - listTop) / shown.length));
   const quoteMaxLines = limit <= 3 ? 2 : 1;
   const numPx = Math.round(24 * s);
@@ -1714,6 +1732,7 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
       drawLiveDashedHLine(ctx, g.innerL, y0 + slotH - Math.round(12 * s), g.innerR, '#D4D4D4', Math.max(1, Math.round(1.2 * s)), Math.max(3, Math.round(5 * s)), Math.max(3, Math.round(5 * s)));
     }
   });
+  }
 
   // Bottom Barcode + Total
   const bcW = Math.round(g.innerW * 0.48);
@@ -1817,7 +1836,7 @@ function drawLiveReadingCalendar(ctx, W, H, cfg, data) {
       monthActiveDays++;
     }
   }
-  if (monthActiveDays === 0) {
+  if (!data.stats && monthActiveDays === 0) {
     const b1Daily = new Array(daysInMonth + 1).fill(0);
     const b2Daily = new Array(daysInMonth + 1).fill(0);
     const b3Daily = new Array(daysInMonth + 1).fill(0);
@@ -2075,7 +2094,11 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
       }
     });
   }
-  if (yearSec === 0) {
+  if (yearSec === 0 && data.stats && Array.isArray(data.stats.years)) {
+    const ys = data.stats.years.find(y => Number(y.year) === yr && Number(y.sec) > 0);
+    if (ys) yearSec = Number(ys.sec);
+  }
+  if (!data.stats && yearSec === 0) {
     yearSec = data.totalSec;
     yearActiveDays = Math.max(12, data.currentStreak);
     for (let i = 0; i < 12; i++) monthlySec[i] = 1800 + ((i * 7 + 3) % 9) * 1200;
@@ -2093,7 +2116,12 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
   const scopeBadge = isTotalScope ? 'ALL TIME' : `YEAR ${yr}`;
   const scopeMidLabel = isTotalScope ? '全部累计阅读' : '今年累计阅读';
   const scopeMidSub = isTotalScope ? `累计活跃 ${totalActiveDays} 天` : `年内活跃 ${yearActiveDays} 天`;
-  const avgMin = Math.max(1, Math.round(scopeSec / Math.max(1, scopeActiveDays) / 60));
+  let avgMin = 0;
+  if (scopeActiveDays > 0) {
+    avgMin = Math.round(scopeSec / scopeActiveDays / 60);
+  } else if (isTotalScope && data.stats && Number(data.stats.avgDailySec) > 0) {
+    avgMin = Math.round(Number(data.stats.avgDailySec) / 60);
+  }
   const showTodayWeek = cfg.pulseShowTodayWeek !== false;
   let todaySec = Math.max(0, Number(data.todaySec || 0));
   if (todaySec === 0) todaySec = dailyMap.get(data.todayStr) || 0;
@@ -2295,7 +2323,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
         }
         const sec = dailyMap.get(dStr) || 0;
         let shade = '#F0F0F0';
-        if (dailyMap.size === 0) {
+        if (!data.stats && dailyMap.size === 0) {
           shade = shades[(col * 3 + row * 5) % 4];
         } else if (sec >= 4200) {
           shade = '#141414';
@@ -2572,18 +2600,24 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
     let topList = [];
     if (data.stats && Array.isArray(data.stats.books)) {
       topList = data.stats.books
-        .map(b => ({ name: String(b.name || ''), sec: Number(isTotal ? b.totalSec : (b.yearSec || b.totalSec || 0)) }))
+        .map(b => ({ name: String(b.name || ''), sec: Number(isTotal ? b.totalSec : b.yearSec) || 0 }))
         .filter(b => b.sec > 0)
         .sort((a, b) => b.sec - a.sec)
         .slice(0, 3);
     }
-    if (topList.length === 0) {
+    if (!data.stats && topList.length === 0) {
       topList = [
         { name: data.book.name, sec: data.bookTotalSec },
         { name: '百年孤独', sec: 18400 },
         { name: '卡拉马佐夫兄弟', sec: 12600 }
       ];
     }
+    if (topList.length === 0) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#666666';
+      ctx.font = `400 ${Math.round(19 * s)}px ${bodySerif}`;
+      ctx.fillText(isTotal ? '暂无阅读书目记录' : '暂无年度阅读书目记录', g.innerL, curY + Math.round(24 * s));
+    } else {
     const maxTopSec = Math.max(1, topList[0].sec);
     const spacePerItem = Math.min(Math.round(54 * s), Math.max(Math.round(38 * s), Math.floor((midBot - curY) / topList.length)));
     const barOff = spacePerItem < Math.round(44 * s) ? 29 : 32;
@@ -2611,6 +2645,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
       ctx.fillStyle = barShades[idx % barShades.length];
       ctx.fillRect(barLeft, barY, fillW, barH);
     });
+    }
   }
 
   if (showTodayWeek) {

@@ -283,16 +283,23 @@ type periodBillBookItem struct {
 	Quote    string
 }
 
+func fmtPeriodRangeLabel(start, end time.Time) string {
+	if start.Year() != end.Year() {
+		return fmt.Sprintf("%s – %s", start.Format("2006.01.02"), end.Format("2006.01.02"))
+	}
+	return fmt.Sprintf("%s – %s", start.Format("2006.01.02"), end.Format("01.02"))
+}
+
 func periodRangeBounds(now time.Time, period string) (startStr, endStr, titleLabel, subLabel string) {
 	switch normalizeBillPeriod(period) {
 	case "7d":
 		start := now.AddDate(0, 0, -6)
 		return start.Format("20060102"), now.Format("20060102"), "近七日书单",
-			fmt.Sprintf("%s – %s", start.Format("2006.01.02"), now.Format("01.02"))
+			fmtPeriodRangeLabel(start, now)
 	case "month":
 		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
 		return start.Format("20060102"), now.Format("20060102"), "本月书单",
-			fmt.Sprintf("%s – %s", start.Format("2006.01.02"), now.Format("01.02"))
+			fmtPeriodRangeLabel(start, now)
 	default: // "week"
 		wd := int(now.Weekday())
 		if wd == 0 {
@@ -301,7 +308,7 @@ func periodRangeBounds(now time.Time, period string) (startStr, endStr, titleLab
 		start := now.AddDate(0, 0, -(wd - 1))
 		end := start.AddDate(0, 0, 6)
 		return start.Format("20060102"), end.Format("20060102"), "本周书单",
-			fmt.Sprintf("%s – %s", start.Format("2006.01.02"), end.Format("01.02"))
+			fmtPeriodRangeLabel(start, end)
 	}
 }
 
@@ -998,6 +1005,16 @@ func pulseHeatmapColumnMonth(colMon, today time.Time) time.Month {
 	return ref.Month()
 }
 
+func computePulseAvgMin(scopeSec int64, scopeActiveDays int, isTotalScope bool, fallbackAvgDailySec int64) int64 {
+	if scopeActiveDays > 0 {
+		return int64(math.Round(float64(scopeSec) / float64(scopeActiveDays) / 60.0))
+	}
+	if isTotalScope && fallbackAvgDailySec > 0 {
+		return int64(math.Round(float64(fallbackAvgDailySec) / 60.0))
+	}
+	return 0
+}
+
 func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFontSet, book ShelfBook, pct int, stats ReadingStatsResponse, rc *ReceiptAutoConfig) *image.Gray {
 	canvas, g := drawPerforatedPaperCardGray(W, H)
 	s := g.s
@@ -1078,12 +1095,7 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		scopeMidSub = fmt.Sprintf("累计活跃 %d 天", totalActiveDays)
 	}
 
-	var avgMin int64
-	if scopeActiveDays > 0 {
-		avgMin = int64(math.Round(float64(scopeSec) / float64(scopeActiveDays) / 60.0))
-	} else if stats.AvgDailySec > 0 {
-		avgMin = int64(math.Round(float64(stats.AvgDailySec) / 60.0))
-	}
+	avgMin := computePulseAvgMin(scopeSec, scopeActiveDays, isTotalScope, stats.AvgDailySec)
 	todaySec := maxInt64(0, stats.TodaySec)
 	if todaySec == 0 {
 		todaySec = dailyMap[todayStr]

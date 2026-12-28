@@ -854,6 +854,7 @@ public final class LocalLibraryStore {
             }
             Date nowDate = new Date();
             String todayYmd = new SimpleDateFormat("yyyyMMdd", Locale.US).format(nowDate);
+            String yearPrefix = todayYmd.substring(0, 4);
             String weekStart = weekStartYmd(nowDate);
             JSONObject rtRoot = readJsonObject(new File(deviceDir(deviceId), "reading_time.json"));
 
@@ -882,6 +883,7 @@ public final class LocalLibraryStore {
                 }
 
                 long bookPendingSec = 0L;
+                long bookPendingYearSec = 0L;
                 boolean bookTimeDirty = false;
                 if (rtRoot != null) {
                     JSONObject bookRt = rtRoot.optJSONObject(m.bookId);
@@ -897,6 +899,7 @@ public final class LocalLibraryStore {
                                 if (v <= 0) continue;
                                 aggPendingDays.put(k, aggPendingDays.getOrDefault(k, 0L) + v);
                                 pendingTotalSec += v;
+                                if (k.startsWith(yearPrefix)) bookPendingYearSec += v;
                                 if (k.equals(todayYmd)) pendingTodaySec += v;
                                 if (k.compareTo(weekStart) >= 0 && k.compareTo(todayYmd) <= 0) pendingWeekSec += v;
                             }
@@ -906,6 +909,7 @@ public final class LocalLibraryStore {
                             pendingTotalSec += bookPendingSec;
                             if (days != null && days.optLong(todayYmd, 0) > 0) {
                                 aggPendingDays.put(todayYmd, aggPendingDays.getOrDefault(todayYmd, 0L) + bookPendingSec);
+                                bookPendingYearSec += bookPendingSec;
                                 pendingTodaySec += bookPendingSec;
                                 pendingWeekSec += bookPendingSec;
                             }
@@ -933,6 +937,7 @@ public final class LocalLibraryStore {
                 item.put("cachedAt", m.cachedAt);
                 item.put("localBytes", localBytes);
                 item.put("pendingReadingSec", bookPendingSec);
+                item.put("pendingYearSec", bookPendingYearSec);
                 books.put(m.bookId, item);
             }
 
