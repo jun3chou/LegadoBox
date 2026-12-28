@@ -598,19 +598,12 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
                   <svg class="ic ic-xs" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
                 </button>
               </div>
-              <div class="csel" id="notesBook" hidden>
-                <button type="button" class="csel-btn" id="notesBookBtn" title="按书籍筛选" onclick="toggleCSelect('notesBook',event)">
+              <div class="csel" id="notesBook">
+                <button type="button" class="csel-btn" id="notesBookBtn" title="筛选笔记与划线" aria-haspopup="menu" aria-expanded="false" onclick="toggleCSelect('notesBook',event)">
                   <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
                   <span class="csel-label" id="notesBookLabel">全部</span>
                 </button>
-                <div class="csel-menu" id="notesBookMenu"></div>
-              </div>
-            </div>
-            <div class="notes-kind-bar">
-              <div id="notesKindSeg" role="group" aria-label="标注类型">
-                <button type="button" aria-pressed="true" onclick="setNotesKindFilter('all', 0)">全部<span id="notesAllCnt">0</span></button>
-                <button type="button" aria-pressed="false" onclick="setNotesKindFilter('note', 1)">笔记<span id="notesOnlyCnt">0</span></button>
-                <button type="button" aria-pressed="false" onclick="setNotesKindFilter('highlight', 2)">划线<span id="hlOnlyCnt">0</span></button>
+                <div class="csel-menu" id="notesBookMenu" role="menu" aria-label="筛选笔记与划线"></div>
               </div>
             </div>
             <div class="notes-hub-list" id="notesHubList"></div>
@@ -1751,6 +1744,47 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <button class="btn" type="button" id="reportSaveBtn" onclick="downloadReportPng()" title="保存为 PNG">
         <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
         保存长图
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- Single Quote Share Card Modal -->
+<div class="modal-backdrop" id="quoteCardModal" onclick="if(event.target===this)closeModal('quoteCardModal')">
+  <div class="modal-card qc-modal-card">
+    <div class="qc-modal-head">
+      <h3 class="modal-title">书摘卡片</h3>
+      <button type="button" class="mini-btn" onclick="closeModal('quoteCardModal')" aria-label="关闭">
+        <svg class="ic ic-sm" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="qc-preview-wrap" tabindex="0" role="region" aria-label="书摘卡片预览">
+      <canvas id="quoteCardCanvas" width="1080" height="1440" role="img" aria-label="书摘分享卡片"></canvas>
+    </div>
+    <div class="qc-style-bar" id="qcStyleBar" role="tablist" aria-label="卡片风格">
+      <button type="button" class="qc-style-pill is-active" role="tab" aria-selected="true" data-style="paper" onclick="setQuoteCardStyle('paper')">纸墨书笺</button>
+      <button type="button" class="qc-style-pill" role="tab" aria-selected="false" data-style="receipt" onclick="setQuoteCardStyle('receipt')">书摘票根</button>
+      <button type="button" class="qc-style-pill" role="tab" aria-selected="false" data-style="ambient" onclick="setQuoteCardStyle('ambient')">封面氛围</button>
+      <button type="button" class="qc-style-pill" role="tab" aria-selected="false" data-style="dark" onclick="setQuoteCardStyle('dark')">墨夜黑卡</button>
+    </div>
+    <div class="qc-toggles">
+      <label class="qc-toggle" id="qcNoteToggleWrap">
+        <span>显示批注</span>
+        <input type="checkbox" role="switch" class="switch" id="qcShowNote" checked onchange="toggleQuoteCardOption('note', this.checked)">
+      </label>
+      <label class="qc-toggle" id="qcCoverToggleWrap">
+        <span>显示封面</span>
+        <input type="checkbox" role="switch" class="switch" id="qcShowCover" checked onchange="toggleQuoteCardOption('cover', this.checked)">
+      </label>
+    </div>
+    <div class="qc-actions">
+      <button type="button" class="btn btn-soft qc-act-btn" id="quoteCardShareBtn" onclick="shareQuoteCardPng()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+        <span>分享</span>
+      </button>
+      <button type="button" class="btn qc-act-btn" id="quoteCardSaveBtn" onclick="saveQuoteCardPng()">
+        <svg class="ic ic-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
+        <span>保存图片</span>
       </button>
     </div>
   </div>

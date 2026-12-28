@@ -827,6 +827,7 @@ function closeAllCSelects(exceptId = '') {
     if (k !== exceptId) {
       document.getElementById(k)?.classList.remove('is-open');
       const btn = document.getElementById(k + 'Btn');
+      if (btn?.getAttribute('aria-haspopup') === 'menu') btn.setAttribute('aria-expanded', 'false');
       if (btn && document.activeElement === btn) btn.blur();
     }
   });
@@ -842,6 +843,7 @@ function toggleCSelect(id, e) {
   if (typeof closeShelfTypeMenu === 'function') closeShelfTypeMenu();
   closeAllCSelects(id);
   const open = root.classList.toggle('is-open');
+  if (btn?.getAttribute('aria-haspopup') === 'menu') btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   if (!open && btn && document.activeElement === btn) btn.blur();
 }
 function setCSelectOptions(id, options, preferredVal, onChange) {
@@ -1053,7 +1055,7 @@ const tallFixedSettingsDialogs = new Set([
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
   settingsSheets.get(el)?.dispose();
-  const enabled = el.id === 'medalModal' || el.id === 'reportModal' ||
+  const enabled = el.id === 'medalModal' || el.id === 'reportModal' || el.id === 'quoteCardModal' ||
     (S.tab === 2 && findDialogs.has(el.id)) ||
     (S.tab === 3 && S.mgmtTab === 'settings' && settingsDialogs.has(el.id));
   el.classList.toggle('settings-sheet', enabled);

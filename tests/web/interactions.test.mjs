@@ -818,38 +818,29 @@ test('书籍和笔记等高，横向切换可中断，减少动态效果时直�
   assert.equal(await page.locator('#notesExportBtn').getAttribute('href'), null);
 });
 
-test('全部、笔记、划线的选中底色和列表跟随切换，连续点击可中断', async t => {
+test('全部、笔记、划线收拢进全部按钮菜单并联动筛选与标签回显', async t => {
   const {page, tab, state} = await openBox(t);
   await tab(1);
   await page.locator('#shelfModeSeg button').last().tap();
   await page.waitForFunction(() => S.notesHub);
+  assert.equal(await page.locator('#notesBook').isVisible(), true);
+  assert.equal(await page.locator('#notesKindSeg').isVisible(), false);
   await page.emulateMedia({reducedMotion:'no-preference'});
-  const seg = page.locator('#notesKindSeg');
-  const views = await seg.evaluate(el => {
-    const list = document.getElementById('notesHubList');
-    const buttons = el.querySelectorAll('button');
-    const marker = () => getComputedStyle(el, '::before');
-    const size = parseFloat(marker().width);
-    return [1,2,0,2].map(i => {
-      buttons[i].click();
-      const active = el.querySelector('[aria-pressed=true]');
-      const motions = list.getAnimations();
-      const effect = motions[0].effect;
-      return [active === buttons[i], Math.abs(size - active.getBoundingClientRect().width) < 1,
-        marker().transitionProperty, motions.length, effect.getKeyframes()[0].transform];
-    });
-  });
-  for (const [i, row] of views.entries()) {
-    assert.deepEqual(row, [true,true,'transform',1,i === 2 ? 'translateX(-8px)' : 'translateX(8px)']);
-  }
-  await seg.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
-  assert.ok(await seg.evaluate(el => {
-    const x = new DOMMatrix(getComputedStyle(el, '::before').transform).m41;
-    return Math.abs(x - el.querySelector('[aria-pressed=true]').offsetLeft) < 1;
-  }));
+  await page.locator('#notesBookBtn').tap();
+  assert.equal(await page.locator('#notesBookBtn').getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#notesKindSeg').isVisible(), true);
+  await page.locator('#notesKindSeg button[data-kind="note"]').tap();
+  assert.equal(await page.locator('#notesBookBtn').getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.locator('#notesBookLabel').textContent(), '笔记');
+  assert.equal(await page.locator('#notesBookBtn').evaluate(el => document.activeElement === el), false);
+  await page.locator('#notesBookBtn').tap();
+  assert.equal(await page.locator('#notesKindSeg button[data-kind="note"]').getAttribute('aria-pressed'), 'true');
+  await page.locator('#notesKindSeg button[data-kind="highlight"]').tap();
+  assert.equal(await page.locator('#notesBookLabel').textContent(), '划线');
   await page.emulateMedia({reducedMotion:'reduce'});
-  await seg.locator('button').first().tap();
-  assert.equal(await seg.evaluate(el => el.getAnimations({subtree:true}).length), 0);
+  await page.locator('#notesBookBtn').tap();
+  await page.locator('#notesKindSeg button[data-kind="all"]').tap();
+  assert.equal(await page.locator('#notesBookLabel').textContent(), '全部');
   assert.equal(await page.locator('#notesHubList').evaluate(el => el.getAnimations().length), 0);
   assert.equal(state.calls.filter(p => p === '/api/annotations').length, 1);
 });
@@ -885,7 +876,9 @@ test('笔记按书籍、类型和正文组合筛选，保留分页、导出与�
   await page.locator('#notesBookMenu .csel-opt').nth(1).tap();
   assert.equal(await page.locator('#notesPageInfo').textContent(),'1 / 2');
   assert.equal(await page.locator('#notesExportBtn').getAttribute('href'),'/api/annotations?format=md&ids=b1');
-  await page.locator('#notesKindSeg button').nth(1).tap();
+  await page.locator('#notesBookBtn').tap();
+  await page.locator('#notesKindSeg button[data-kind="note"]').tap();
+  assert.equal(await page.locator('#notesBookLabel').textContent(),'江南游记·笔记');
   assert.equal(await cards.count(),6);
   await page.locator('#notesSearch').fill('江南2');
   assert.equal(await cards.count(),1);
@@ -907,6 +900,64 @@ test('笔记按书籍、类型和正文组合筛选，保留分页、导出与�
   assert.ok(await original.evaluate(el => el.isConnected));
   await page.locator('#shelfDetail.is-open').waitFor();
   assert.equal(await page.evaluate(() => S.shelfSelectedId),'b1');
+});
+
+test('单条书摘制卡支持4套风格切换、开关与安卓桥接保存/分享', async t => {
+  const {page, tab} = await openBox(t);
+  await page.route('**/api/annotations', route => route.fulfill({
+    json:{
+      ok:true,
+      books:[{bookId:'b1',bookName:'咸的玩笑',notes:1,highlights:1}],
+      items:[
+        {bookId:'b1',bookName:'咸的玩笑',author:'刘震云',chapterTitle:'第 7 节',kind:'note',quote:'世上许多事，起初不过是一句玩笑话。',note:'读来透亮。'},
+        {bookId:'b1',bookName:'咸的玩笑',author:'刘震云',chapterTitle:'第 12 节',kind:'highlight',quote:'被一句轻飘飘的话绊住了半辈子。',note:''}
+      ]
+    }
+  }));
+  await page.evaluate(() => {
+    window.__qcCalls = [];
+    window.LegadoCompanion = {
+      saveDownloadedDataUrl: (url, name, mime) => window.__qcCalls.push({fn:'save', ok:url.startsWith('data:image/png;base64,'), name, mime}),
+      shareImageDataUrl: (url, name, mime) => window.__qcCalls.push({fn:'share', ok:url.startsWith('data:image/png;base64,'), name, mime})
+    };
+  });
+  await page.setViewportSize({width:320,height:740});
+  await tab(1);
+  await page.locator('#shelfModeSeg button').last().tap();
+  await page.locator('.notes-hub-share-btn').first().waitFor();
+  await page.locator('.notes-hub-share-btn').first().tap();
+  await page.locator('#quoteCardModal.is-open').waitFor();
+  assert.equal(await page.locator('#qcStyleBar .is-active').getAttribute('data-style'), 'paper');
+  assert.equal(await page.locator('#qcNoteToggleWrap').isVisible(), true);
+  assert.ok(await page.locator('#quoteCardModal .modal-card').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const snapshots = [];
+  for (const style of ['paper', 'receipt', 'ambient', 'dark']) {
+    if (style !== 'paper') await page.locator(`#qcStyleBar button[data-style="${style}"]`).tap();
+    const info = await page.evaluate(() => {
+      const c = document.getElementById('quoteCardCanvas');
+      return { w: c.width, h: c.height, urlLen: c.toDataURL('image/png').length };
+    });
+    assert.equal(info.w, 1080);
+    assert.ok(info.h >= 1440);
+    assert.ok(info.urlLen > 5000);
+    snapshots.push(info.urlLen);
+  }
+  assert.ok(new Set(snapshots).size >= 3);
+  await page.locator('#qcShowNote').evaluate(el => el.click());
+  await page.locator('#qcShowCover').evaluate(el => el.click());
+  await page.locator('#quoteCardShareBtn').tap();
+  await page.locator('#quoteCardSaveBtn').tap();
+  const calls = await page.evaluate(() => window.__qcCalls);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls.map(c => [c.fn, c.ok, c.mime]), [
+    ['share', true, 'image/png'],
+    ['save', true, 'image/png']
+  ]);
+  await page.locator('#quoteCardModal .mini-btn').tap();
+  await page.waitForFunction(() => !document.getElementById('quoteCardModal').classList.contains('is-open'));
+  await page.locator('.notes-hub-share-btn').nth(1).tap();
+  await page.locator('#quoteCardModal.is-open').waitFor();
+  assert.equal(await page.locator('#qcNoteToggleWrap').isVisible(), false);
 });
 
 test('书架搜索、清空和收件箱失败时保留书架', async t => {

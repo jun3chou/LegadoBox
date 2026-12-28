@@ -1857,8 +1857,6 @@
     background: var(--surface); box-shadow: none;
   }
   #view1 .shelf-batch-bar { background: transparent; position: relative; }
-  #view1 #notesKindSeg button::before { background: var(--card); }
-  html[data-theme="dark"] #view1 #notesKindSeg button::before { background: var(--surface); }
   @media (min-width: 361px) and (max-width: 640px) {
     html:not(.is-bookcase) #view1 > .stack > .card:first-child { padding-inline: 6px; }
   }
@@ -2935,8 +2933,7 @@
   .notes-filter-bar { flex-wrap: nowrap; margin-bottom: 12px; }
   .notes-filter-bar .input { border-radius: 999px; padding-left: 14px; }
   .notes-filter-bar .csel-btn { border-radius: 999px; padding: 0 11px 0 13px; }
-  #notesBook { max-width: 40%; }
-  #notesBook[hidden] { display: none; }
+  #notesBook { max-width: 46%; }
   #notesBookBtn { min-width: 0; -webkit-tap-highlight-color: transparent; outline: none; }
   #notesBookBtn:focus:not(:focus-visible) { outline: none; }
   #notesBook.is-open #notesBookBtn {
@@ -2946,14 +2943,14 @@
   html[data-theme="dark"] #notesBook.is-open #notesBookBtn { box-shadow: none; }
   #notesBookMenu {
     top: calc(100% + 6px); right: 0; left: auto;
-    width: 228px; max-width: min(72vw, 228px); padding: 11px;
+    width: 228px; max-width: min(76vw, 228px); padding: 11px;
     max-height: none; overflow: visible; border-radius: 18px;
     background: rgba(255, 255, 255, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.90);
     box-shadow: 0 14px 36px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.05);
   }
   html[data-theme="dark"] #notesBookMenu {
-    background: rgba(24, 29, 38, 0.88);
+    background: rgba(24, 29, 38, 0.90);
     border-color: rgba(255, 255, 255, 0.12);
   }
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -2963,6 +2960,22 @@
     }
   }
   #notesBook:not(.is-open) .csel-menu { visibility: hidden; }
+  #notesKindSeg.notes-kind-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+  }
+  #notesKindSeg.notes-kind-grid .dtune-fmt-pill {
+    gap: 2.5px; padding: 0 4px; font-size: 11.5px; white-space: nowrap;
+    -webkit-tap-highlight-color: transparent; outline: none;
+  }
+  #notesKindSeg.notes-kind-grid .dtune-fmt-pill:focus:not(:focus-visible) { outline: none; }
+  #notesKindSeg.notes-kind-grid .dtune-fmt-pill span {
+    font-size: 10.5px; opacity: 0.72; font-variant-numeric: tabular-nums;
+  }
+  #notesKindSeg.notes-kind-grid .dtune-fmt-pill.is-active,
+  html[data-theme="dark"] #notesKindSeg.notes-kind-grid .dtune-fmt-pill.is-active {
+    background: var(--accent); color: var(--accent-fg);
+  }
+  #notesKindSeg.notes-kind-grid .dtune-fmt-pill.is-active span { opacity: 0.82; }
   #notesBookMenu .notes-book-scroll {
     max-height: 220px; overflow-y: auto; overscroll-behavior: contain;
     display: flex; flex-direction: column; gap: 2px;
@@ -2984,54 +2997,138 @@
     font-size: 11.5px; font-weight: 500; color: var(--muted); flex-shrink: 0; font-variant-numeric: tabular-nums;
   }
   #notesBookMenu .csel-check { width: 14px; height: 14px; color: var(--ink); flex-shrink: 0; }
-  .notes-kind-bar { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
-  #notesKindSeg {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
-    width: max-content; max-width: 100%; position: relative; isolation: isolate;
+  .notes-hub-list { display: flex; flex-direction: column; gap: 12px; }
+  .notes-hub-card {
+    position: relative; padding: 15px 15px 12px; border-radius: 18px;
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.03);
+    overflow-wrap: anywhere;
   }
-  #notesKindSeg::before, #notesKindSeg button::before {
-    content: ''; position: absolute; inset: 0; border-radius: 16px; pointer-events: none;
+  html[data-theme="dark"] .notes-hub-card {
+    background: rgba(255, 255, 255, 0.06);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24), inset 0 0 0 1px rgba(255, 255, 255, 0.06);
   }
-  #notesKindSeg::before {
-    grid-area: 1 / 1 / 2 / 2; z-index: -1; background: var(--ink);
-    transform: translateX(calc(var(--kind-index, 0) * (100% + 6px)));
+  .notes-hub-mark {
+    position: absolute; top: 4px; left: 11px;
+    font-family: Georgia, serif; font-size: 38px; line-height: 1;
+    color: rgba(20, 118, 107, 0.16); pointer-events: none; user-select: none;
   }
-  #notesKindSeg button::before { z-index: -2; background: var(--surface); }
-  #notesKindSeg button {
-    position: relative; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 0;
-    height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: transparent;
-    font-size: 13px; font-weight: 550; color: var(--muted); white-space: nowrap; cursor: pointer;
-  }
-  #notesKindSeg button[aria-pressed="true"] { color: var(--card); }
-  @media (prefers-reduced-motion: no-preference) {
-    #notesKindSeg::before { transition: transform 210ms cubic-bezier(.22,.75,.25,1); }
-    #notesKindSeg button { transition: color 150ms ease; }
-  }
-  #notesKindSeg span { font-variant-numeric: tabular-nums; font-size: 12px; opacity: .85; overflow: hidden; text-overflow: ellipsis; }
-  @media (max-width: 360px) {
-    #notesKindSeg button { padding-inline: 8px; }
-  }
-  .notes-hub-card { padding: 18px 0 14px; overflow-wrap: anywhere; }
-  .notes-hub-card + .notes-hub-card { border-top: 1px solid var(--border); }
+  html[data-theme="dark"] .notes-hub-mark { color: rgba(45, 212, 191, 0.20); }
   .notes-hub-quote {
-    margin: 0; padding: 0 2px 0 12px; border-left: 3px solid #edb963;
-    color: var(--ink); font-size: 15px; line-height: 1.75; white-space: pre-wrap;
+    position: relative; margin: 0; padding: 8px 2px 0;
+    color: var(--ink); font-size: 14.5px; line-height: 1.72; white-space: pre-wrap;
   }
   .notes-hub-note {
-    display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.65;
-    color: var(--ink); white-space: pre-wrap;
+    display: flex; gap: 7px; align-items: flex-start;
+    padding: 8px 10px; border-radius: 11px;
+    background: rgba(20, 118, 107, 0.065); color: #164e49;
+    font-size: 13px; line-height: 1.55; white-space: pre-wrap;
+  }
+  html[data-theme="dark"] .notes-hub-note {
+    background: rgba(45, 212, 191, 0.10); color: #b7e4dc;
   }
   .notes-hub-quote + .notes-hub-note { margin-top: 10px; }
-  .notes-hub-note svg { margin-top: 4px; color: var(--online-fg); }
-  .notes-hub-book-btn {
-    display: flex; align-items: center; gap: 6px; min-height: 30px; max-width: 100%; margin-top: 7px;
-    border: 0; background: none; color: var(--muted); padding: 0; cursor: pointer;
-    font-size: 12px; line-height: 1.5; text-align: left;
+  .notes-hub-note svg { margin-top: 3px; color: #14766b; flex-shrink: 0; }
+  html[data-theme="dark"] .notes-hub-note svg { color: #5eead4; }
+  .notes-hub-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; margin-top: 10px;
   }
-  .notes-hub-book-btn:hover { color: var(--ink); }
+  .notes-hub-book-btn {
+    display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 28px;
+    border: 0; background: none; color: var(--muted); padding: 0; cursor: pointer;
+    font-size: 12px; line-height: 1.45; text-align: left;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .notes-hub-book-btn:hover { color: var(--ink); }
+  }
   .notes-hub-title, .notes-hub-loc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .notes-hub-title { font-weight: 550; }
   .notes-hub-title:not(:last-of-type) { max-width: 58%; }
+  .notes-hub-share-btn {
+    height: 28px; padding: 0 10px; border: 0; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.055); color: var(--ink);
+    font-size: 11.5px; font-weight: 600;
+    display: inline-flex; align-items: center; gap: 4px;
+    cursor: pointer; flex-shrink: 0; white-space: nowrap;
+    -webkit-tap-highlight-color: transparent; outline: none;
+    transition: background-color 0.15s var(--ease), transform 0.15s var(--ease);
+  }
+  html[data-theme="dark"] .notes-hub-share-btn { background: rgba(255, 255, 255, 0.10); }
+  .notes-hub-share-btn:focus:not(:focus-visible) { outline: none; }
+  .notes-hub-share-btn:active { transform: scale(0.96); }
+  @media (hover: hover) and (pointer: fine) {
+    .notes-hub-share-btn:hover { background: rgba(20, 118, 107, 0.12); color: #0f6259; }
+    html[data-theme="dark"] .notes-hub-share-btn:hover { background: rgba(45, 212, 191, 0.18); color: #99f6e4; }
+  }
+
+  /* Single Quote Share Card Modal */
+  .qc-modal-card {
+    max-width: 460px; max-height: 92vh; max-height: 92dvh;
+    padding: 14px 16px 16px; display: flex; flex-direction: column;
+    gap: 12px; text-align: left; min-width: 0;
+  }
+  .qc-modal-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; margin: 0;
+  }
+  .qc-modal-head .modal-title { margin: 0; }
+  .qc-preview-wrap {
+    flex: 1 1 auto; min-height: 180px; overflow-y: auto; overscroll-behavior: contain;
+    display: flex; align-items: flex-start; justify-content: center;
+    padding: 14px; border-radius: 18px;
+    background: rgba(15, 23, 42, 0.04); scrollbar-width: thin;
+  }
+  html[data-theme="dark"] .qc-preview-wrap { background: rgba(255, 255, 255, 0.045); }
+  #quoteCardCanvas {
+    display: block; width: min(100%, 288px); height: auto;
+    border-radius: 14px;
+    box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+  }
+  .qc-style-bar {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+  }
+  .qc-style-pill {
+    height: 32px; padding: 0 4px; border: 0; border-radius: 999px;
+    background: rgba(15, 23, 42, 0.055); color: var(--muted);
+    font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; outline: none;
+    transition: background-color 0.16s var(--ease), color 0.16s var(--ease);
+  }
+  html[data-theme="dark"] .qc-style-pill { background: rgba(255, 255, 255, 0.09); }
+  .qc-style-pill:focus:not(:focus-visible) { outline: none; }
+  .qc-style-pill.is-active,
+  html[data-theme="dark"] .qc-style-pill.is-active {
+    background: var(--accent); color: var(--accent-fg);
+  }
+  .qc-toggles {
+    display: flex; align-items: center; justify-content: center;
+    gap: 28px; padding: 2px 4px;
+  }
+  .qc-toggle {
+    display: inline-flex; align-items: center; gap: 9px;
+    font-size: 13px; font-weight: 550; color: var(--ink);
+    cursor: pointer; white-space: nowrap;
+  }
+  .qc-toggle[hidden] { display: none; }
+  .qc-toggle .switch { appearance: none; -webkit-appearance: none; margin: 0; }
+  .qc-toggle .switch:checked { background: var(--accent); border-color: var(--accent); }
+  .qc-toggle .switch:checked::after { transform: translateX(16px); background: var(--accent-fg); }
+  .qc-actions {
+    display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px;
+  }
+  .qc-act-btn {
+    height: 44px; border-radius: 999px; font-size: 14px; font-weight: 650;
+    justify-content: center; gap: 7px; white-space: nowrap;
+  }
+  #quoteCardShareBtn { background: rgba(15, 23, 42, 0.065); color: var(--ink); border: 0; }
+  html[data-theme="dark"] #quoteCardShareBtn { background: rgba(255, 255, 255, 0.10); }
+  #quoteCardSaveBtn { background: var(--accent); color: var(--accent-fg); border: 0; }
+  @media (max-width: 359px) {
+    .qc-modal-card { padding: 12px; gap: 10px; }
+    .qc-style-pill { font-size: 11px; }
+    .qc-toggles { gap: 18px; }
+  }
 
   /* Management Tab Sub-Panes */
   .mgmt-toolbar { display: flex; align-items: center; flex-shrink: 0; }
@@ -7561,7 +7658,7 @@ html body .modal-backdrop.settings-sheet.is-visible {
 }
 .settings-sheet .modal-card > *, .settings-sheet .settings-modal-body.stack > *,
 .settings-sheet .bu-section, .settings-sheet .ri-head { flex-shrink: 0; }
-.settings-sheet .report-modal-card::before, .settings-sheet .kmoe-cover-stage::before { margin-bottom: 0; }
+.settings-sheet .report-modal-card::before, .settings-sheet .qc-modal-card::before, .settings-sheet .kmoe-cover-stage::before { margin-bottom: 0; }
 .settings-sheet .kmoe-cover-stage .kmoe-cover-full { max-width: 100%; flex-shrink: 1; min-height: 0; }
 .settings-sheet .kmoe-vol-body > * { flex-shrink: 0; }
 .settings-sheet .modal-card .report-preview-wrap, .settings-sheet .modal-card .bs-detail-scroll,
