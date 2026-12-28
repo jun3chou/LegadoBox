@@ -3507,7 +3507,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   assert.match(await selector.innerText(), /r151/);
   assert.ok((await body.innerText()).includes(version));
   const compact = await geometry();
-  assert.ok(compact[2][3] >= 480);
+  assert.ok(compact[2][3] >= 360, 'releaseBody height=' + compact[2][3]);
   const verifySheet = async () => {
     const rect = await modal.locator('.release-sheet').boundingBox();
     assert.ok(Math.abs(rect.y + rect.height - 780) < 1 && rect.height <= 780 * .92 + 1);
@@ -3516,7 +3516,7 @@ test('测试版序号常显，空、短、长日志和版本列表自适应高�
   for (const [index, long] of [[1, true], [2, false]]) {
     await selector.tap();
     await settle();
-    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 480));
+    assert.ok(await page.locator('#releaseList').evaluate(el => el.clientHeight >= 360));
     assert.match(await options.first().innerText(), /r151/);
     await options.nth(index).tap();
     assert.ok(await body.evaluate(el => el.getAnimations().some(a =>
@@ -3550,6 +3550,7 @@ test('弹窗圆形关闭/无文字返回、底部上传主按钮、阅读导入�
   // Dict & fonts upload moved to bottom primary bar with circular close buttons.
   await page.evaluate(() => openModal('dictModal'));
   await page.locator('#dictModal.is-open').waitFor();
+  assert.equal(await page.locator('#dictModal').evaluate(el => el.classList.contains('is-mid-sheet')), true);
   assert.equal(await page.locator('#dictFooter #dictUploadBtn').count(), 1);
   assert.equal(await page.locator('#dictModal .mini-btn[title="关闭"]').evaluate(el => getComputedStyle(el).borderRadius), '50%');
   await page.goBack();
@@ -3557,10 +3558,25 @@ test('弹窗圆形关闭/无文字返回、底部上传主按钮、阅读导入�
 
   await page.evaluate(() => openModal('fontsModal'));
   await page.locator('#fontsModal.is-open').waitFor();
+  assert.equal(await page.locator('#fontsModal').evaluate(el => el.classList.contains('is-fixed-sheet')), false);
+  assert.ok(await page.locator('#fontsModal .modal-card').evaluate(el => el.offsetHeight) < 420);
   assert.equal(await page.locator('#fontsModal .modal-foot-full #fontUploadBtn').count(), 1);
   assert.equal(await page.locator('#fontsModal .mini-btn[title="关闭"]').evaluate(el => getComputedStyle(el).borderRadius), '50%');
   await page.goBack();
   await page.locator('#fontsModal').waitFor({ state: 'hidden' });
+
+  await page.evaluate(() => openModal('cloudLibrary'));
+  await page.locator('#cloudLibrary.is-open').waitFor();
+  const cloudCheck = await page.locator('#cloudLibrary').evaluate(el => ({
+    fixed: el.classList.contains('is-fixed-sheet'),
+    mid: el.classList.contains('is-mid-sheet'),
+    bf: getComputedStyle(el.querySelector('.modal-card')).backdropFilter,
+  }));
+  assert.equal(cloudCheck.fixed, true);
+  assert.equal(cloudCheck.mid, false);
+  assert.match(cloudCheck.bf, /blur\(24px\)/);
+  await page.goBack();
+  await page.locator('#cloudLibrary').waitFor({ state: 'hidden' });
 
   // Reading data import: no export JSON, no generic JSON, icon-only back, layer-by-layer goBack.
   await page.locator('#readingImportSettingRow').tap();

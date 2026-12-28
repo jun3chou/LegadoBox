@@ -1026,12 +1026,12 @@ const findDialogs = new Set([
   'zlibModal', 'zlibDownloadedModal', 'zlibDetailModal', 'webdavBooksModal',
   'kmoeModal', 'kmoeComicModal', 'kmoeWarnModal', 'kmoeCoverModal', 'kmoeFollowedModal'
 ]);
-// Complex multi-tab, expandable, or async-list sheets use a stable fixed height so switching never jumps.
-const fixedSettingsDialogs = new Set([
-  'dictModal', 'readingImportModal', 'releaseModal', 'legadoStorageModal',
-  'btMapperModal', 'webdavModal', 'fontsModal', 'cloudLibrary',
-  'batchUpdateModal', 'exchangeModal', 'androidBooksModal',
-  'sourcesManageModal', 'zlibModal', 'kmoeModal', 'webdavBooksModal'
+// Multi-view switchable sheets use a compact-stable mid height; long list browsers use a tall height.
+const midFixedSettingsDialogs = new Set([
+  'dictModal', 'readingImportModal', 'releaseModal', 'legadoStorageModal', 'webdavBooksModal'
+]);
+const tallFixedSettingsDialogs = new Set([
+  'cloudLibrary', 'sourcesManageModal'
 ]);
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
@@ -1040,8 +1040,11 @@ function prepareSettingsSheet(el) {
     (S.tab === 2 && findDialogs.has(el.id)) ||
     (S.tab === 3 && S.mgmtTab === 'settings' && settingsDialogs.has(el.id));
   el.classList.toggle('settings-sheet', enabled);
-  const fixedHeight = enabled && fixedSettingsDialogs.has(el.id);
+  const isMidFixed = enabled && midFixedSettingsDialogs.has(el.id);
+  const isTallFixed = enabled && tallFixedSettingsDialogs.has(el.id);
+  const fixedHeight = isMidFixed || isTallFixed;
   el.classList.toggle('is-fixed-sheet', fixedHeight);
+  el.classList.toggle('is-mid-sheet', isMidFixed);
   if (!enabled) return;
   const card = el.querySelector('.modal-card');
   const viewport = window.visualViewport;
@@ -1233,7 +1236,7 @@ function closeModal(id) {
   const hide = () => {
     if (modalExits.get(el) !== hide) return;
     modalExits.delete(el);
-    el.classList.remove('is-visible', 'settings-sheet', 'short-sheet');
+    el.classList.remove('is-visible', 'settings-sheet', 'short-sheet', 'is-fixed-sheet', 'is-mid-sheet');
     el.style.removeProperty('--sheet-top');
     el.style.removeProperty('--sheet-height');
     if (id === 'shelfDetail') document.getElementById('shelfDetailBody').textContent = '';
