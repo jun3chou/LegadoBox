@@ -5411,42 +5411,88 @@
   }
 
 /* Shelf header */
-#view1 .shelf-card-head { gap: 4px; flex-wrap: nowrap; margin-bottom: 14px; }
-#view1 .shelf-head-actions { gap: 2px; }
+#view1 .shelf-card-head { gap: 8px; flex-wrap: nowrap; align-items: center; margin-bottom: 14px; }
+#view1 .shelf-head-actions { gap: 6px; }
 #shelfModeSeg {
-  --tab-gap: clamp(10px, 4vw, 22px);
-  max-width: calc(100% - 144px);
-  min-width: 0; flex-shrink: 1; background: none; border: 0; border-radius: 0; padding: 0; gap: var(--tab-gap);
+  max-width: calc(100% - 148px);
+  min-width: 0; flex-shrink: 1; height: 36px; padding: 0; gap: 0;
+  background: rgba(15, 23, 42, 0.055); border: 0; border-radius: 999px;
+}
+html[data-theme="dark"] #shelfModeSeg {
+  background: rgba(255, 255, 255, 0.08);
 }
 #mgmtTabSeg .seg-ind, #shelfModeSeg .seg-ind { transition: transform 240ms cubic-bezier(.32,.12,.26,1); }
 #shelfModeSeg .seg-ind {
-  left: 0; top: auto; bottom: 0; width: calc((100% + var(--tab-gap)) / 2); height: 3px;
-  background: none; box-shadow: none;
+  left: 0; top: 0; bottom: 0; width: 50%; height: 100%; padding: 3px;
+  background: none; box-shadow: none; pointer-events: none;
 }
-#shelfModeInd::before { content: ""; display: block; width: 24px; height: 100%; margin-left: 3px; border-radius: 3px; background: #ed842c; }
+#shelfModeInd::before {
+  content: ""; display: block; width: 100%; height: 100%; margin: 0; border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08);
+}
+html[data-theme="dark"] #shelfModeInd::before {
+  background: rgba(255, 255, 255, 0.16); box-shadow: none;
+}
 #shelfModeSeg button {
-  display: flex; align-items: baseline; min-width: 0; height: 36px; padding: 5px 0 7px;
-  line-height: 24px; font-size: 16px; font-weight: 500; touch-action: manipulation;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  min-width: 0; height: 36px; padding: 0 14px; line-height: 1;
+  font-size: 13.5px; font-weight: 550; color: var(--muted);
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent; outline: none;
 }
-#shelfModeSeg button.active { font-weight: 700; }
-#shelfModeSeg .seg-cnt { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+#shelfModeSeg button.active { color: var(--ink); font-weight: 650; }
+#shelfModeSeg .seg-cnt { overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; margin-left: 0; opacity: 0.65; }
 @media (prefers-reduced-motion: reduce) {
   #mgmtTabSeg .seg-ind, #mgmtTabSeg button, #shelfModeSeg .seg-ind, #shelfModeSeg button { transition: none; }
 }
 #view1 .shelf-head-actions .mini-btn {
-  width: 36px; height: 36px; color: var(--ink); border: none; box-shadow: none; background: none;
+  width: 36px; height: 36px; padding: 0; border: 0; border-radius: 999px;
+  color: var(--ink); outline: none; -webkit-tap-highlight-color: transparent;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 0 0 1px rgba(255, 255, 255, 0.72);
 }
-#view1 .shelf-head-actions .mini-btn:hover { background: var(--surface); }
-#view1 .shelf-head-actions .mini-btn svg { width: 20px; height: 20px; }
+html[data-theme="dark"] #view1 .shelf-head-actions .mini-btn {
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  #view1 .shelf-head-actions .mini-btn {
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    backdrop-filter: blur(12px) saturate(160%);
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  #view1 .shelf-head-actions .mini-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.94); border-color: transparent;
+  }
+  html[data-theme="dark"] #view1 .shelf-head-actions .mini-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
+  }
+}
+#view1 .shelf-head-actions .mini-btn:focus:not(:focus-visible) { outline: none; }
+#view1 .shelf-head-actions .mini-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+#view1 .shelf-head-actions .mini-btn:active:not(:disabled) { transform: scale(0.93); }
+#shelfMoreWrap:has(#shelfHeadMoreMenu.is-open) #shelfHeadMoreBtn {
+  background: var(--accent); color: var(--accent-fg);
+  box-shadow: 0 4px 12px rgba(17, 24, 39, 0.18);
+}
+html[data-theme="dark"] #shelfMoreWrap:has(#shelfHeadMoreMenu.is-open) #shelfHeadMoreBtn {
+  box-shadow: none;
+}
+#view1 .shelf-head-actions .mini-btn svg { width: 17px; height: 17px; }
 #bookcaseOpenBtn[hidden] { display: none; }
-#view1 #notesExportBtn, #view1 #bookcaseOpenBtn:not([hidden]) { display: inline-flex; width: auto; padding: 0 6px; gap: 4px; font-size: 12px; }
-#view1 #notesExportBtn { padding-right: 2px; text-decoration: none; font-size: 13px; }
-#view1 #notesExportBtn svg { width: 17px; height: 17px; }
+#view1 #notesExportBtn, #view1 #bookcaseOpenBtn:not([hidden]) {
+  display: inline-flex; width: auto; padding: 0 12px; gap: 5px;
+  font-size: 12.5px; font-weight: 600; text-decoration: none;
+}
+#view1 #notesExportBtn svg, #view1 #bookcaseOpenBtn svg { width: 16px; height: 16px; }
 #notesExportBtn[aria-disabled="true"] { opacity: .45; pointer-events: none; }
 @media (max-width: 365px) {
+  #view1 .shelf-head-actions { gap: 5px; }
   #bookcaseOpenBtn span { display: none; }
-  #shelfModeSeg { max-width: calc(100% - 116px); }
-  #shelfModeSeg button { font-size: 14px; }
+  #view1 #bookcaseOpenBtn:not([hidden]) { width: 36px; padding: 0; }
+  #shelfModeSeg { max-width: calc(100% - 122px); }
+  #shelfModeSeg button { font-size: 13px; padding: 0 10px; }
 }
 
 /* Full-screen bookcase */

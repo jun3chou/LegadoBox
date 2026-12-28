@@ -503,11 +503,11 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
               <button type="button" aria-pressed="false" aria-controls="shelfNotesPane" onclick="switchShelfMode('notes')">笔记<span class="seg-cnt" id="notesTabCount">0</span></button>
             </div>
             <div class="shelf-head-actions">
-              <button type="button" class="mini-btn" id="bookcaseOpenBtn" title="打开书柜" aria-label="打开书柜" aria-controls="shelfBookcase" onclick="transitionBookcase(true)" hidden>
+              <button type="button" class="mini-btn" id="bookcaseOpenBtn" title="打开书柜" aria-label="打开书柜" aria-controls="shelfBookcase" onclick="this.blur();transitionBookcase(true)" hidden>
                 <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h5v16H3zM8 6h5v14H8zM14 5l4-1 4 15-4 1zM3 8h5M8 16h5"/></svg>
                 <span>书柜</span>
               </button>
-              <button type="button" class="mini-btn" title="传书" aria-label="传书" id="shelfUploadBtn" onclick="document.getElementById('bookInput').click()">
+              <button type="button" class="mini-btn" title="传书" aria-label="传书" id="shelfUploadBtn" onclick="this.blur();document.getElementById('bookInput').click()">
                 <svg class="ic" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
               <div class="rel-wrap" id="shelfMoreWrap">

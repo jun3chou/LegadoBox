@@ -887,7 +887,9 @@ function pickCSelect(id, idx) {
 
 function closeShelfHeadMoreMenu() {
   document.getElementById('shelfHeadMoreMenu')?.classList.remove('is-open');
-  document.getElementById('shelfHeadMoreBtn')?.setAttribute('aria-expanded', 'false');
+  const btn = document.getElementById('shelfHeadMoreBtn');
+  btn?.setAttribute('aria-expanded', 'false');
+  if (btn && document.activeElement === btn) btn.blur();
 }
 
 function toggleShelfHeadMoreMenu(e) {
