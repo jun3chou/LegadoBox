@@ -484,7 +484,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
       <div class="stack">
         <div class="card">
           <div class="shelf-batch-bar" id="shelfBatchBar" hidden>
-            <button id="shelfPageAll" type="button" onclick="shelfSelectPageAll()">全选本页</button>
+            <button id="shelfPageAll" type="button" onclick="shelfSelectPageAll()">全选</button>
             <button id="shelfBatchClear" type="button" onclick="shelfClearSelection()" title="清空选择">
               <span aria-live="polite" id="shelfBatchCount">已选 0 本</span>
               <svg class="ic ic-xs" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m9 9 6 6m0-6-6 6"/></svg>
@@ -561,27 +561,8 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
           <div class="import-summary" id="bookImportSummary" style="display:none"></div>
 
           <div class="shelf-grid" id="shelfGrid"></div>
+          <div id="shelfLazySentinel" class="shelf-lazy-sentinel" aria-hidden="true" hidden></div>
           <div class="bookcase-stage" id="shelfBookcase" tabindex="-1" role="region" aria-label="拟物书柜" style="display:none"></div>
-          <div id="shelfPagerSlot">
-          <div class="pager" id="shelfPager" style="display:none">
-            <div class="csel is-sm align-left drop-up" id="shelfPageSize">
-              <button type="button" class="csel-btn" id="shelfPageSizeBtn" title="每页显示本数" onclick="toggleCSelect('shelfPageSize', event)">
-                <span class="csel-label" id="shelfPageSizeLabel">12 本/页</span>
-                <svg class="ic ic-xs csel-chev" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <div class="csel-menu" id="shelfPageSizeMenu"></div>
-            </div>
-            <div class="pager-nav">
-              <button class="mini-btn" id="shelfPrevBtn" title="上一页" onclick="setShelfPage(-1)">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-              </button>
-              <span class="pager-info" id="shelfPageInfo">-</span>
-              <button class="mini-btn" id="shelfNextBtn" title="下一页" onclick="setShelfPage(1)">
-                <svg class="ic ic-sm" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-              </button>
-            </div>
-          </div>
-          </div>
 
           </div>
           <div id="shelfNotesPane" style="display:none">
@@ -1944,6 +1925,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
     <div id="shelfBagPalette" role="group" aria-label="选择书袋颜色" hidden></div>
     <div id="shelfFolderBody">
       <div class="shelf-grid" id="shelfFolderGrid"></div>
+      <div id="shelfFolderLazySentinel" class="shelf-lazy-sentinel" aria-hidden="true" hidden></div>
     </div>
   </section>
 </div>

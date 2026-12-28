@@ -1192,7 +1192,7 @@ body {
   bottom: 0;
   left: 0;
   overflow: hidden;
-  background: var(--paper);
+  background: var(--paper-ambient, var(--paper));
   opacity: 0;
   transform: translateX(20px);
   pointer-events: none;
@@ -1229,12 +1229,12 @@ body {
   right: 0;
   left: 0;
   height: calc(var(--top) + 10px);
-  background: linear-gradient(var(--paper) var(--top), transparent);
+  background: linear-gradient(rgba(243, 244, 247, 0.55) var(--top), transparent);
 }
 .app.has-nav main {
   padding-bottom: calc(108px + var(--bottom));
 }
-/* The list scrolls under the dock, fading into the page at the gesture area. */
+/* The list scrolls under the dock, fading gently at the gesture area. */
 .app.has-nav::after {
   content: '';
   position: absolute;
@@ -1243,7 +1243,13 @@ body {
   bottom: 0;
   left: 0;
   height: calc(var(--bottom) + 24px);
-  background: linear-gradient(transparent, var(--paper) 100%);
+  background: linear-gradient(transparent, rgba(243, 244, 247, 0.6) 100%);
+}
+html[data-theme='dark'] .app::before {
+  background: linear-gradient(rgba(11, 12, 14, 0.55) var(--top), transparent);
+}
+html[data-theme='dark'] .app.has-nav::after {
+  background: linear-gradient(transparent, rgba(11, 12, 14, 0.6) 100%);
 }
 .app .flex {
   flex: 1;
@@ -1483,7 +1489,7 @@ html[data-theme='dark'] .pullKindleSvg {
 .pullContent {
   position: relative;
   z-index: 1;
-  background: var(--paper);
+  background: transparent;
 }
 @media (max-width: 360px) {
   body {
@@ -1589,6 +1595,11 @@ html[data-theme='dark'] .pullKindleSvg {
 body {
   --spring: cubic-bezier(0.22, 1, 0.36, 1);
   --paper: #f3f4f7;
+  --paper-ambient:
+    radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.14), transparent 72%),
+    radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.13), transparent 72%),
+    radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.11), transparent 72%),
+    var(--paper);
   --sheet-bg: #fff;
   --block: #ffffff;
   --soft: rgba(15, 23, 42, 0.055);
@@ -1605,6 +1616,11 @@ body {
 @media (prefers-color-scheme: dark) {
   body {
     --paper: #0b0c0e;
+    --paper-ambient:
+      radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.14), transparent 72%),
+      radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.11), transparent 72%),
+      radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.08), transparent 72%),
+      var(--paper);
     --sheet-bg: #121418;
     --block: #1a1d24;
     --ink: #f3f4f6;
@@ -1620,6 +1636,14 @@ body {
     --err-soft: rgba(248,113,113,.14);
   }
 }
+html[data-theme='dark'] body {
+  --paper: #0b0c0e;
+  --paper-ambient:
+    radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.14), transparent 72%),
+    radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.11), transparent 72%),
+    radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.08), transparent 72%),
+    var(--paper);
+}
 @media (prefers-color-scheme: dark) {
   .panel {
     background: rgba(22, 26, 34, 0.82);
@@ -1631,7 +1655,7 @@ body {
   }
 }
 .app > main {
-  background: var(--paper);
+  background: transparent;
 }
 
 .topbar-wrap {
@@ -1640,15 +1664,21 @@ body {
   height: 54px;
   margin: 0 calc(-1 * var(--pad));
   padding: 0 var(--pad);
-  background: var(--paper);
+  background: transparent;
 }
 .app.picking .topbar-wrap,
 .app.is-searching .topbar-wrap {
   position: sticky;
   top: 0;
   z-index: 4;
-  background: var(--paper);
-  box-shadow: 0 -100px 0 var(--paper);
+  background: rgba(243, 244, 247, 0.78);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: none;
+}
+html[data-theme='dark'] .app.picking .topbar-wrap,
+html[data-theme='dark'] .app.is-searching .topbar-wrap {
+  background: rgba(11, 12, 14, 0.78);
 }
 .app.picking .topbar-wrap {
   margin-bottom: 10px;

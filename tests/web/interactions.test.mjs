@@ -1559,7 +1559,6 @@ test('叠书封面复用两本原图，慢写入立即入袋，失败恢复原�
   });
   await page.evaluate(books => {
     S.shelf = books;
-    S.shelfPageSize = 12;
     S.shelfSupports040 = true;
     renderShelf();
   }, items);
@@ -1818,7 +1817,6 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   await page.evaluate(({items,groups}) => {
     S.shelf = items;
     S.shelfGroups = groups;
-    S.shelfPageSize = 12;
     renderShelf();
   }, {items,groups});
   const tap = selector => page.locator(selector).tap();
@@ -1831,13 +1829,16 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
   await tap('#shelfBatchClear');
   assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 0 本');
   await tap('#shelfGrid [data-book-id="b0"]');
-  await tap('#shelfNextBtn');
-  await tap('#shelfPageAll');
-  assert.equal(await page.locator('#shelfPageAll').textContent(), '取消本页');
+  await tap('#shelfGrid [data-book-id="b12"]');
   assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 2 本');
   await tap('#shelfPageAll');
-  assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), ['b0']);
+  assert.equal(await page.locator('#shelfPageAll').textContent(), '取消全选');
+  assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 13 本');
   await tap('#shelfPageAll');
+  assert.equal(await page.locator('#shelfPageAll').textContent(), '全选');
+  assert.equal(await page.locator('#shelfBatchCount').textContent(), '已选 0 本');
+  await tap('#shelfGrid [data-book-id="b0"]');
+  await tap('#shelfGrid [data-book-id="b12"]');
   await page.evaluate(() => {
     window.moreMotion = [];
     document.querySelector('#shelfBatchMoreMenu .modal-card').addEventListener('transitionrun', e => {
@@ -1870,7 +1871,7 @@ test('多选跨页保留选择、分组半选、新建并加入与安全移除',
     {action:'set_membership',group:'b',ids:['b0','b12'],present:true}]);
   assert.deepEqual(items[0].groupIds,['a','b']);
   await tap('#bookGroupsModal footer button:last-child');
-  assert.deepEqual(await page.evaluate(() => [S.shelfMultiMode,S.shelfSelectedIds,S.shelfPage]), [false,[],1]);
+  assert.deepEqual(await page.evaluate(() => [S.shelfMultiMode,S.shelfSelectedIds]), [false,[]]);
   assert.ok(await page.locator('#shelfBatchActions').isHidden());
   await tap('#shelfGrid .shelf-folder[data-group-id="b"]');
   await tap('#shelfFolderSelect');
@@ -1917,8 +1918,8 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   await page.locator('.shelf-folder canvas').nth(1).waitFor();
   assert.equal(await page.locator('.folder-book:not(:has(canvas, img)) .shelf-art').count(), 1);
   assert.equal(await page.locator('#view1').evaluate(v => v.scrollWidth <= v.clientWidth), true);
-  assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 12);
-  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 2);
+  assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 14);
+  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 3);
   assert.equal(await page.locator('#shelfGrid > [data-book-id="s12"]').count(), 0);
   const card = page.locator('#shelfGrid > [data-book-id]').first();
   assert.equal(await card.getAttribute('data-book-id'), 's0');
@@ -1945,13 +1946,11 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
         window.foldTransitions.push(e.target.parentElement.classList.contains('is-open'));
     });
   });
-  await page.locator('#shelfNextBtn').tap();
   await page.locator('.shelf-folder[data-group-id="c"]').tap();
   assert.match(await page.locator('#shelfFolderGrid').innerText(), /暂无书籍/);
   await page.locator('#shelfFolderBack').tap();
   await closed();
   assert.deepEqual(await page.evaluate(() => window.foldTransitions), [true, false]);
-  await page.locator('#shelfPrevBtn').tap();
   assert.deepEqual(await layout(), initial);
   const backgroundSearch = page.locator('#shelfFilterSlot input');
   const originalSearch = await backgroundSearch.boundingBox();
