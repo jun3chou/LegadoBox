@@ -92,8 +92,7 @@ public class CacheRecoveryTest {
             dev.version = version;
             CacheResult result = fetch();
             assertTrue(result.error.contains("5.1.0"));
-            assertThrows(PocketLibrary.CachePaused.class, () -> PocketLibrary.checkCacheResult(result, false));
-            PocketLibrary.checkCacheResult(result, true);
+            assertThrows(PocketLibrary.CachePaused.class, () -> PocketLibrary.checkCacheResult(result));
         }
         assertEquals(0, bundles.get());
         for (String version : new String[]{"5.0.1-mobile-reader-r9","v5.1.0","5.10.0",""}) {
@@ -114,7 +113,7 @@ public class CacheRecoveryTest {
         assertFalse(book.pauseQueue);
         assertEquals("未找到书籍", book.error);
         assertEquals(IOException.class, assertThrows(IOException.class,
-                () -> PocketLibrary.checkCacheResult(book, false)).getClass());
+                () -> PocketLibrary.checkCacheResult(book)).getClass());
         assertEquals(2, bundles.get());
         assertEquals(0, files.get());
     }
@@ -132,14 +131,13 @@ public class CacheRecoveryTest {
         assertFalse(logs.toString().contains(dev.ip));
     }
 
-    @Test public void malformedResponseStopsAfterTwoRetriesAndAllowsCloud() throws Exception {
+    @Test public void malformedResponseStopsAfterTwoRetries() throws Exception {
         responses = new Reply[]{new Reply(200, "application/json", "{\"book\":")};
         CacheResult result = fetch();
         assertTrue(result.error.contains("解析"));
         assertEquals(3, bundles.get());
         assertEquals(0, files.get());
-        assertThrows(PocketLibrary.CachePaused.class, () -> PocketLibrary.checkCacheResult(result, false));
-        PocketLibrary.checkCacheResult(result, true);
+        assertThrows(PocketLibrary.CachePaused.class, () -> PocketLibrary.checkCacheResult(result));
     }
 
     @Test public void noRetryOutsideShelfAndNoDownloadOfIncompleteBundle() {
@@ -170,11 +168,11 @@ public class CacheRecoveryTest {
         assertEquals(0, files.get());
     }
 
-    @Test public void authNeitherRetriesNorFallsBackToCloud() {
+    @Test public void authDoesNotRetryAndPausesQueue() throws Exception {
         responses = new Reply[]{new Reply(401, "application/json", "{}")};
         CacheResult result = fetch();
         assertTrue(result.needsAuth);
-        assertThrows(PocketLibrary.CachePaused.class, () -> PocketLibrary.checkCacheResult(result, true));
+        assertThrows(PocketLibrary.CachePaused.class, () -> PocketLibrary.checkCacheResult(result));
         assertEquals(1, bundles.get());
     }
 

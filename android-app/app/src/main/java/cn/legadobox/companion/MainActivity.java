@@ -971,10 +971,16 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        hubPull = new PullToRefreshLayout(this, cInk, cMuted, cOk, cBorder);
+        hubPull = new PullToRefreshLayout(this, cInk, cMuted, cOk, cBorder, isDarkTheme);
         hubPull.setContentView(scroll);
-        hubPull.setRefreshInHeader(true);
-        hubPull.setOnRefreshListener(this::refreshHub);
+        hubPull.setRevealBackground(cBg, cBg);
+        hubPull.setOnRefreshListener(() -> {
+            if (scanning) {
+                hubPull.finishRefreshing();
+                return;
+            }
+            refreshHub();
+        });
         hubView.addView(hubPull, scrollLp);
 
         // Thumb-friendly Bottom Action Dock
@@ -1615,6 +1621,7 @@ public class MainActivity extends Activity {
     private void finishHubDiscovery() {
         if (hubDisposed || isFinishing()) return;
         scanning = false;
+        if (hubPull != null) hubPull.finishRefreshing();
         if (shelfHome != null) shelfHome.discoveryComplete();
         renderHubList();
     }
@@ -3518,16 +3525,14 @@ public class MainActivity extends Activity {
             if (meta == null) return;
             boolean dirtyPos = meta.progressDirty && meta.localProgress != null && !meta.localProgress.samePosition(meta.baseProgress);
             boolean dirtyTime = ls.hasDirtyReadingTime(device, bookId);
-            if (!ls.dualEnabled(device) && (dev==null || (!dirtyPos && !meta.annotationsDirty && !dirtyTime))) {
+            if (dev == null || (!dirtyPos && !meta.annotationsDirty && !dirtyTime)) {
                 return;
             }
-            ReaderModels.SyncResult res = getReaderSyncManager().syncReader(device,dev,token,bookId,null,true);
-            if (res.needsAttention()) android.util.Log.w("LBReader", "exit sync: " + res.message);
+            ReaderModels.SyncResult res = getReaderSyncManager().syncBookWithKindle(dev, token, bookId, null, true);
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (shelfHome != null) shelfHome.readerSyncFinished(device, bookId);
                 if (res.ok) {
-                    if (res.needsAttention()) { toastWarn(res.message); return; }
                     if (shelfHome != null && shelfHome.isReading()) shelfHome.discoveryComplete();
                     final String msg;
                     if (res.legadoRunning && (res.message.contains("书架") || res.message.contains("重进"))) {
@@ -3554,11 +3559,6 @@ public class MainActivity extends Activity {
         bgExecutor.submit(() -> {
             List<ReaderModels.SyncResult> results = getReaderSyncManager().syncAllPending(dev, token);
             for (final ReaderModels.SyncResult r : results) {
-                if (r.needsAttention()) {
-                    if (interactive) runOnUiThread(() -> toastWarn(r.message));
-                    if (interactive) return;
-                    continue;
-                }
                 if (r.conflict != null) {
                     if (interactive) {
                         runOnUiThread(() -> showSyncConflictDialog(dev, token, r.conflict));

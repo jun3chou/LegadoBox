@@ -96,18 +96,6 @@ final class ReaderAnchors {
         return text.substring(0, at).getBytes(StandardCharsets.UTF_8).length;
     }
 
-    boolean repeated(ReaderAnnotation mark) {
-        if (mark.quote.isEmpty()) return false;
-        int index;
-        try {
-            index = Integer.parseInt(mark.chapter.substring(mark.chapter.lastIndexOf('/') + 1));
-        } catch (NumberFormatException invalid) {
-            return true; // Unknown chapters are never safe to reconcile.
-        }
-        locate(index, mark.quote);
-        return loaded == index && text != null && text.indexOf(mark.quote) != text.lastIndexOf(mark.quote);
-    }
-
     private boolean nativeTxt() {
         return "txt".equals(meta.format) && "body.txt".equals(meta.fileName);
     }
@@ -128,37 +116,6 @@ final class ReaderAnchors {
         long value = 0xcbf29ce484222325L;
         for (byte b : bytes) value = (value ^ (b & 255)) * 0x100000001b3L;
         return String.format("%016x", value);
-    }
-
-    org.json.JSONObject wirePosition(String url, ReadingProgress p) throws Exception {
-        org.json.JSONObject wire = NativeReaderData.position(url,p,meta.chapters.size());
-        if (nativeTxt()) {
-            byte[] raw = body(p.chapterIndex).getBytes(StandardCharsets.UTF_8);
-            if (p.offset >= raw.length || (raw[(int)p.offset] & 0xc0) == 0x80)
-                throw new IOException("阅读位置不在正文内，请重新定位");
-            String rest = new String(raw,(int)p.offset,raw.length-(int)p.offset,StandardCharsets.UTF_8);
-            if (!rest.startsWith(p.context)) throw new IOException("正文位置已变化，已保留手机进度");
-            return wire.put("document",fingerprint(raw)).put("context",NativeReaderData.fit(rest,96,false));
-        }
-        if (p.offset == 0 || !file.isFile()) return wire;
-        long start = locate(p.chapterIndex,p.context);
-        if (start >= 0) {
-            String context = NativeReaderData.fit(text.substring(text.indexOf(p.context)),96,false);
-            if (NativeReaderData.bytes(context) >= 24 && text.indexOf(context) == text.lastIndexOf(context))
-                return wire.put("offset",start).put("context",context);
-        }
-        throw new IOException("阅读位置过短或重复，请换一处再同步");
-    }
-
-    LocalBookEngine.ProgressEstimate estimate(ReadingProgress p) {
-        return LocalBookEngine.computeWeightedProgress(file, meta.format, meta.chapters, p);
-    }
-
-    ReadingProgress position(ReadingProgress p) {
-        if (p.localOnly || p.finished || p.context.trim().length() < 4) return p;
-        long start = locate(p.chapterIndex, p.context);
-        if (start < 0 || p.offset == start) return p;
-        return new ReadingProgress(p.chapter, p.chapterIndex, start, p.context, false, p.updatedAt);
     }
 
     ReaderAnnotation mark(ReaderAnnotation a) throws Exception {

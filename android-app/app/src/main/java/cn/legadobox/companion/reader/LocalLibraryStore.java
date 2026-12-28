@@ -70,13 +70,12 @@ public final class LocalLibraryStore {
     }
 
 
-    ShelfVault vault;
-
-    public boolean dualEnabled(String device) { return vault!=null && vault.enabled(device); }
-
     public LocalLibraryStore(Context context) {
         this(new File(context.getFilesDir(), "reader_library"));
-        vault = new ShelfVault(context);
+        try {
+            File legacy = new File(context.getNoBackupFilesDir(), "reader-dav.bin");
+            if (legacy.exists()) legacy.delete();
+        } catch (Throwable ignored) {}
     }
 
     public LocalLibraryStore(File rootDir) {
@@ -813,8 +812,7 @@ public final class LocalLibraryStore {
     /** Evict only the original. Keep the chapter map, notes and sync ledger. */
     synchronized boolean evictOriginal(String deviceId, String bookId) {
         CachedBookMeta meta = getBookMeta(deviceId, bookId);
-        if (meta == null || meta.progressDirty || meta.annotationsDirty || hasDirtyReadingTime(deviceId, bookId)
-                || (dualEnabled(deviceId) && DualReaderSync.needsCloud(this,deviceId,bookId))) return false;
+        if (meta == null || meta.progressDirty || meta.annotationsDirty || hasDirtyReadingTime(deviceId, bookId)) return false;
         File file = getBookFile(deviceId, bookId, meta.format);
         if (!file.isFile() || !file.delete()) return false;
         invalidateLibrary();
@@ -877,7 +875,7 @@ public final class LocalLibraryStore {
     public synchronized List<String> listPendingSyncBookIds(String deviceId) {
         List<String> ids = new ArrayList<>();
         for (CachedBookMeta m : listCachedBooks(deviceId)) {
-            if (m.progressDirty || m.annotationsDirty || hasDirtyReadingTime(deviceId, m.bookId) || (dualEnabled(deviceId) && DualReaderSync.pending(this,deviceId,m.bookId))) {
+            if (m.progressDirty || m.annotationsDirty || hasDirtyReadingTime(deviceId, m.bookId)) {
                 ids.add(m.bookId);
             }
         }

@@ -13,9 +13,8 @@ after(async () => browser.close())
 const state = {
   devices: [
     { device: 'a', label: 'KT6', live: true, updated: 1723000000000, groups: [{ id: 'g1', name: '随笔' }] },
-    { device: 'b', label: 'KPW5', live: false, profile: 'cloud' },
+    { device: 'b', label: 'KPW5', live: false },
   ],
-  profiles: [{ id: 'cloud', url: 'https://dav.example.org/', user: 'reader', dir: 'legado/books' }],
   rows: ['长安的荔枝', '沿河慢行', '三体', '边城', '飞鸟集', '山月记', '故乡', '沿河慢行', '<img src=x>'].map(
     (name, i) => ({
       name,
@@ -28,12 +27,12 @@ const state = {
       chapter: '第一章',
       last: 100 - i,
       ready: [1, 2, 4].includes(i),
-      cloud: i === 0,
       dirty: i === 1,
       groups: ['g1'],
     }),
   ),
 }
+const allOnline = { ...state, devices: state.devices.map((d) => ({ ...d, live: true })) }
 async function longPressBook(page, selector = '.grid .book') {
   const tile = page.locator(selector).first()
   await tile.click({ trial: true })
@@ -98,23 +97,17 @@ async function setup(t, width = 390, dark = false, legacy = false) {
   await click('library')
   await emit('state', state)
   await emit('result', { op: 'refresh' })
-  const openCloud = async (items = []) => {
-    await click('manage')
-    const request = await last('cloudList')
-    assert.ok(request)
-    await emit('result', { ...request, items })
-    return request
-  }
   const searchFor = async (query, count) => {
     await page.locator('.bar-search input').fill(query)
     // The shelf applies input once per animation frame.
     await page.waitForFunction(n => document.querySelector('.shelfhead .num').textContent === n + ' 本', count)
   }
-  return { page, emit, click, last, snap, openCloud, searchFor }
+  return { page, emit, click, last, snap, searchFor }
 }
 
 test('旧版 WebView 的阅读导航与原生触区对齐，动画不可用也能切页和打开书籍', async t => {
   const { page, emit, click, last } = await setup(t, 360, false, true)
+  await emit('state', allOnline)
   assert.equal((await last('tab')).reading, true)
   assert.equal(await page.locator('.app').evaluate(el => el.offsetHeight), 844)
   const cover = await page.locator('.grid .book .cover').first().boundingBox()
@@ -124,7 +117,7 @@ test('旧版 WebView 的阅读导航与原生触区对齐，动画不可用也�
   await emit('insets', { top: 24, bottom: 48 })
   const nav = await page.locator('.nav-wrap').boundingBox()
   assert.ok(Math.abs(nav.x + nav.width / 2 - 180) < 1)
-  assert.equal(nav.y, 844 - 48 - 77)
+  assert.equal(nav.y, 844 - 48 - 16 - 54)
   await page.touchscreen.tap(225, 844 - 48 - 44)
   assert.equal((await last('tab')).reading, true)
   await click('read:1')
@@ -139,90 +132,21 @@ test('旧版 WebView 的阅读导航与原生触区对齐，动画不可用也�
   assert.ok(await page.locator('.panel').isHidden())
 })
 
-test('已关联的 WebDAV 从云端书库进入设置，测试连接不会保存，返回丢弃修改', async t => {
-  const { page, click, emit, last, snap, openCloud } = await setup(t, 400)
-  const profile = { ...state.profiles[0], dual: true, url: 'https://dav.example.org/dav' }
-  await emit('state', { ...state, devices: [{ ...state.devices[0], profile: profile.id }], profiles: [profile] })
-  assert.equal((await openCloud()).device, 'a')
-  await click('davForm')
-  const sub = page.locator('.davSettings')
-  assert.equal(await sub.locator('[name=url]').inputValue(), profile.url)
-  assert.equal(await sub.locator('[name=dual]').isChecked(), true)
-  assert.equal(await sub.locator('[name=password]').inputValue(), '')
-  assert.equal(await sub.locator('[name=password]').getAttribute('placeholder'), '留空沿用旧密码')
-  await snap('dav-linked')
-  await sub.locator('[name=dual]').uncheck()
-  await click('testDav')
-  const testRequest = await last('testDav')
-  assert.equal(testRequest.dual, false)
-  assert.equal(testRequest.editProfile, profile.id)
-  await emit('result', testRequest)
-  await emit('back')
-  await sub.waitFor({ state: 'detached' })
-  await click('davForm')
-  assert.equal(await sub.locator('[name=dual]').isChecked(), true)
-  assert.equal(await last('configure'), undefined)
-})
-
-test('小屏深色模式下离线设备可以编辑 WebDAV，返回不请求 Kindle', async t => {
-  const { page, click, emit, last, snap, openCloud } = await setup(t, 320, true)
-  await emit('state', { ...state, devices: [state.devices[0], { ...state.devices[1], label: 'Kindle 测试设备'.repeat(4) }] })
-  assert.equal((await openCloud()).device, 'b')
-  await click('davForm')
-  const sub = page.locator('.davSettings')
-  assert.equal(await sub.locator('[name=dual]').isChecked(), false)
-  assert.equal(await sub.locator('[name=url]').isEditable(), true)
-  await snap('dav-dark')
-  assert.ok(await sub.evaluate(el => el.scrollWidth <= el.clientWidth))
-  await emit('back')
-  await sub.waitFor({ state: 'detached' })
-  assert.equal(await page.locator('#cloudInfo .account').count(), 1)
-  assert.equal(await last('import'), undefined)
-  assert.equal(await last('configure'), undefined)
-})
-
-test('切换未关联的书架，校验 HTTPS 和账号，保存后刷新对应云端书库', async t => {
-  const { page, click, emit, last, snap, openCloud } = await setup(t)
+test('Kindle direct download opens only while requested, no duplicate cache job', async (t) => {
+  const { page, click, emit, last, snap } = await setup(t)
   await snap('shelf-live')
   assert.equal(await page.locator('.grid .book').count(), 7)
   assert.equal(await page.locator('.hero').getAttribute('data-book'), '2')
   assert.equal(await page.locator('img').count(), 0)
-  await openCloud()
-  await click('accounts')
-  await click('account:0')
-  const form = page.locator('.davSettings')
-  await click('verify')
-  assert.equal(await form.locator('.error').textContent(), '请填写 HTTPS 地址')
-  assert.equal(await last('configure'), undefined)
-  await form.locator('[name=url]').fill(state.profiles[0].url)
-  await form.locator('[name=user]').fill('reader')
-  await form.locator('[name=password]').fill('testing')
-  await click('verify')
-  const cmd = await last('configure')
-  assert.equal(cmd.device, 'a')
-  assert.equal(cmd.password, 'testing')
-  assert.equal(cmd.dual, true)
-  assert.equal(cmd.dir, 'legado/books')
-  await emit('result', { ticket: cmd.ticket, op: 'configure', error: '请检查账号' })
-  assert.equal(await form.locator('.error').textContent(), '请检查账号')
-  await click('verify')
-  await emit('state', { ...state, devices: state.devices.map(d => ({ ...d, profile: 'cloud' })) })
-  await emit('result', await last('configure'))
-  assert.equal((await last('cloudList')).device, 'a')
-  assert.equal(await page.locator('.library').count(), 1)
-  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(requests.filter(r => r.op === 'prefs'))), /testing/)
-})
-
-test('cloud download opens only while requested, no duplicate cache job', async (t) => {
-  const { page, click, emit, last } = await setup(t)
+  await emit('state', allOnline)
   await click('read:1')
   assert.equal(await last('fetch'), undefined)
   await click('direct:1')
-  assert.deepEqual(await last('fetch'), { op: 'fetch', key: 'k0', cloud: true, source: 'auto', file: '', profile: 'cloud' })
+  assert.deepEqual(await last('fetch'), { op: 'fetch', key: 'k0' })
   assert.deepEqual((await last('prefs')).options.jobs, ['k0'])
   await emit('progress', { key: 'k0', value: 41 })
   assert.equal(await page.locator('.panel [data-pct]').textContent(), '41%')
-  await emit('state', { ...state, rows: state.rows.map((r, i) => (i ? r : { ...r, ready: true })) })
+  await emit('state', { ...allOnline, rows: allOnline.rows.map((r, i) => (i ? r : { ...r, ready: true })) })
   await emit('result', { op: 'fetch', key: 'k0' })
   await page.waitForFunction(() => requests.some(r => r.op === 'open'))
   assert.equal((await last('open')).key, 'k0')
@@ -232,6 +156,7 @@ test('cloud download opens only while requested, no duplicate cache job', async 
 
 test('下载后从原书架封面展开，截取的返回背景不含弹窗和遮罩', async t => {
   const { page, click, emit, last } = await setup(t)
+  await emit('state', allOnline)
   const tile = page.locator('.grid .book[data-book="1"] .cover')
   await page.evaluate(() => {
     const send = ShelfHost.send
@@ -252,9 +177,8 @@ test('下载后从原书架封面展开，截取的返回背景不含弹窗和�
   await page.waitForFunction(() => framesAtOpen.length)
   assert.deepEqual(await page.evaluate(() => framesAtOpen), [['hidden', 'hidden']])
   assert.equal((await last('open')).cover.t, top)
-  assert.notEqual(await page.locator('.dlmini').getAttribute('data-status'), 'busy')
   await emit('stop')
-  await emit('state', { ...state, rows: state.rows.map(r => r.key === 'k0' ? { ...r, ready: true } : r) })
+  await emit('state', { ...allOnline, rows: allOnline.rows.map(r => r.key === 'k0' ? { ...r, ready: true } : r) })
   assert.equal(await page.locator('.hero').getAttribute('data-book'), '1')
   assert.equal(await page.locator('.grid .book[data-book="1"]').count(), 0)
   assert.equal(await page.locator('.panel.show, .dim.show').count(), 0)
@@ -263,7 +187,7 @@ test('下载后从原书架封面展开，截取的返回背景不含弹窗和�
 test('下载弹窗正在收起时返回或切后台，待打开的阅读页失效', async t => {
   const { page, click, emit, last } = await setup(t)
   for (const event of ['back', 'stop']) {
-    await emit('state', state)
+    await emit('state', allOnline)
     await click('read:1')
     await click('direct:1')
     assert.equal((await last('fetch')).key, 'k0')
@@ -305,8 +229,8 @@ test('旧 WebView 混选分流，离线任务等待上线，待同步和仅本�
   assert.equal(await page.locator('.pickFoot[inert]').count(), 1)
 })
 
-test('搜索与设备筛选，关闭设置后忽略迟到的测试结果，支持减少动态效果', async t => {
-  const { page, click, emit, last, searchFor, openCloud } = await setup(t, 430)
+test('搜索与设备筛选，支持减少动态效果', async t => {
+  const { page, click, emit, searchFor } = await setup(t, 430)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await click('find')
   await searchFor('沿河', 1)
@@ -315,24 +239,17 @@ test('搜索与设备筛选，关闭设置后忽略迟到的测试结果，支�
   await click('devices')
   await click('filter:2')
   assert.equal(await page.locator('.book').count(), 3)
-  await openCloud()
-  await click('davForm')
-  await click('testDav')
-  const request = await last('testDav')
-  await emit('back')
-  await emit('result', { ...request, error: '连接已超时' })
-  assert.equal(await page.locator('.davSettings').count(), 0)
-  assert.equal(await page.locator('#cloudList').count(), 1)
-  assert.equal(await last('configure'), undefined)
 })
 
 test('关闭下载不自动打开，混选仅缓存未缓存书，取消后继续下一本', async t => {
   const { page, click, emit, last } = await setup(t)
+  await emit('state', allOnline)
   await click('read:1')
   await click('direct:1')
   await emit('back')
   await emit('result', { op: 'fetch', key: 'k0', cached: { ready: true } })
   assert.equal(await last('open'), undefined)
+  await emit('state', { ...state, rows: state.rows.map(r => r.key === 'k0' ? { ...r, ready: true } : r) })
   await longPressBook(page, '.grid [data-book="3"]')
   await click('pickAll')
   await click('review:cache')
@@ -437,7 +354,7 @@ test('系统栏下延伸背景和遮罩，导航、面板和多选按钮避开�
   assert.equal((await box('.app')).y,0)
   assert.equal(await bottom('.app'),844)
   assert.equal((await box('.library .line')).y,48)
-  assert.equal(await bottom('.nav-wrap'),844-24-12)
+  assert.equal(await bottom('.nav-wrap'),844-24-16)
   await click('devices')
   assert.equal((await box('.dim')).y,0)
   assert.equal(await bottom('.dim'),844)
@@ -450,7 +367,7 @@ test('系统栏下延伸背景和遮罩，导航、面板和多选按钮避开�
   await emit('insets',{top:24,bottom:0})
   await page.setViewportSize({width:400,height:540})
   assert.equal((await box('.library .line')).y,24)
-  assert.equal(await bottom('.nav-wrap'),528)
+  assert.equal(await bottom('.nav-wrap'),540-24)
   await click('read:1')
   assert.ok((await box('.panel')).y >= 24)
 })
@@ -556,9 +473,6 @@ test('千本书架逐帧快滑、反向和跳底无缺行，旋转和返回保�
   const saved = await anchor()
   assert.ok(saved[1])
   await emit('state', library)
-  assert.deepEqual(await anchor(), saved)
-  await page.evaluate(() => document.querySelector('.app [data-act="manage"]').click())
-  await emit('back')
   assert.deepEqual(await anchor(), saved)
   await page.setViewportSize({ width: 844, height: 390 })
   await page.waitForFunction(() => document.querySelector('.app .shelfRow').childElementCount > 3)
@@ -774,8 +688,8 @@ test('双入口底栏居中，封面按下不缩放，进度在作者行', async
   const { page, click } = await setup(t, 400)
   await page.waitForTimeout(320)
   const dock = await page.locator('.nav-wrap').boundingBox()
-  assert.equal(dock.width, 208)
-  assert.equal(dock.x, 96)
+  assert.equal(dock.width, 176)
+  assert.equal(dock.x, 112)
   assert.equal(await page.locator('.bookFace > :not(.cover, .finished-mark)').count(), 0)
   assert.equal(await page.locator('.bookFace .finished-mark').count(), 1)
   const ribbon = page.locator('.book[data-book="5"] .finished-mark > span')
@@ -802,10 +716,8 @@ test('双入口底栏居中，封面按下不缩放，进度在作者行', async
   assert.deepEqual(await hero.boundingBox(), start)
   await page.mouse.move(2, 2)
   await page.mouse.up()
-  assert.equal(await page.locator('.bar-normal button').count(), 1)
-  await click('manage')
-  assert.equal(await page.locator('.cloudTitle h2').textContent(), '云端书库')
-  await click('pageBack')
+  assert.equal(await page.locator('.bar-normal button').count(), 0)
+  assert.equal(await page.locator('.dlmini').count(), 0)
   await longPressBook(page)
   assert.ok(await page.locator('.bookFace .checkcircle').count() > 0)
   assert.equal(await page.locator('.bookFace .finished-mark').count(), 0)
@@ -870,28 +782,56 @@ test('书架只有大卡时给出提示，切书返回后旧大卡排在书架�
   assert.equal(await page.locator('.grid .book strong').first().textContent(), '沿河慢行')
 })
 
-test('未关联设备进入设置后书架保持原位，返回恢复交互，深色模式正常', async t => {
-  const { page, emit, click } = await setup(t)
-  const bounds = () => page.locator('.hero').boundingBox()
-  const color = selector => page.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  await emit('state', { ...state, devices: [state.devices[0]], rows: [state.rows[1]] })
-  assert.equal(await page.locator('.deviceFilter').isHidden(), true)
-  assert.equal(await color('.library'), 'rgb(255, 255, 255)')
-  await page.locator('.app').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
-  const start = await bounds()
-  await click('manage')
-  assert.equal(await page.locator('.cloudTitle h2').textContent(), '连接 WebDAV')
-  assert.equal(await page.locator('.app[inert]').count(), 1)
-  assert.equal(await page.locator('[data-act="pending"]').count(), 1)
-  assert.deepEqual(await bounds(), start)
+test('阅读页移除 WebDAV 入口与文案，仅保留 Kindle 直连下载与清理提示', async t => {
+  const { page, click, emit } = await setup(t)
+  assert.equal(await page.locator('.dlmini, .davPage, [data-act="manage"]').count(), 0)
+  assert.equal(await page.locator('.bar-normal button').count(), 0)
+  await emit('state', allOnline)
+  await click('read:1')
+  const sheetText = await page.locator('.panel.show').textContent()
+  assert.doesNotMatch(sheetText, /WebDAV|云端/)
+  assert.match(sheetText, /下载来源KPW5/)
   await emit('back')
-  assert.equal(await page.locator('.davPage, .app[inert]').count(), 0)
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await click('manage')
-  assert.equal(await color('.library'), 'rgb(11, 12, 14)')
-  assert.notEqual(await color('.davPage'), 'rgb(255, 255, 255)')
-  assert.deepEqual(await bounds(), start)
+  await longPressBook(page, '.grid .book[data-book="3"]')
+  await click('review:clean')
+  const cleanText = await page.locator('.panel.show').textContent()
+  assert.doesNotMatch(cleanText, /WebDAV|云端/)
+  assert.match(cleanText, /阅读记录和 Kindle 上的原书都会保留/)
+})
+
+test('阅读页下拉刷新同步为 6 款无胶囊小 Kindle 轮换轻晃与绿屏对勾，顶栏固定', async t => {
+  const { page, emit, last } = await setup(t)
+  const topBefore = await page.locator('.topbar-wrap').boundingBox()
+  const cdp = await page.context().newCDPSession(page)
+  const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+  try {
+    await send('touchStart', [{ x: 180, y: 260 }])
+    await send('touchMove', [{ x: 180, y: 310 }])
+    await page.waitForFunction(() => document.querySelector('.pullSlot')?.classList.contains('is-wobbling'))
+    const initialVariant = await page.locator('.pullKindleSvg').getAttribute('data-variant')
+    assert.equal(initialVariant, 'kt6-matcha')
+    assert.equal(await page.locator('.pullText').textContent(), '下拉同步')
+    assert.equal((await page.locator('.topbar-wrap').boundingBox()).y, topBefore.y)
+    await send('touchMove', [{ x: 180, y: 440 }])
+    await page.waitForFunction(() => document.querySelector('.pullSlot')?.classList.contains('is-ready'))
+    assert.equal(await page.locator('.pullText').textContent(), '松手同步')
+    await page.waitForTimeout(420)
+    const cycledVariant = await page.locator('.pullKindleSvg').getAttribute('data-variant')
+    assert.notEqual(cycledVariant, initialVariant)
+    await send('touchEnd', [])
+    await page.waitForFunction(() => document.querySelector('.pullSlot')?.classList.contains('running'))
+    assert.equal(await page.locator('.pullText').textContent(), '正在同步')
+    assert.ok(await last('refresh'))
+    await emit('result', { op: 'refresh', manual: true })
+    await page.waitForFunction(() => document.querySelector('.pullSlot')?.classList.contains('done'), { timeout: 2000 })
+    assert.equal(await page.locator('.pullText').textContent(), '已同步')
+    assert.equal(await page.locator('.pullKindleSvg rect[fill="var(--green)"]').count(), 1)
+    await page.waitForFunction(() => !document.querySelector('.pullSlot')?.classList.contains('done'), { timeout: 2500 })
+    assert.equal(await page.locator('.pullText').textContent(), '下拉同步')
+    assert.equal((await page.locator('.topbar-wrap').boundingBox()).y, topBefore.y)
+  } finally {
+    await cdp.detach()
+  }
 })
 
 test('无任务隐藏队列，显示进度和失败原因，重试后清空并保留启动选项', async t => {
@@ -914,147 +854,4 @@ test('无任务隐藏队列，显示进度和失败原因，重试后清空并�
   assert.equal((await last('prefs')).startup, 2)
   assert.equal(await page.locator('.taskLink').isHidden(), true)
   assert.equal(await page.locator('.panel.show').count(), 0)
-})
-
-test('待同步记录显示原因并支持单本和全部重试，WebDAV 密码可显隐和留空', async t => {
-  const { page, emit, click, last, openCloud } = await setup(t)
-  const profile = { ...state.profiles[0], dual: true, url: 'https://dav.example.org/dav' }
-  await emit('state', {
-    ...state,
-    devices: [{ ...state.devices[0], profile: profile.id }],
-    profiles: [profile],
-    rows: state.rows.map((r, i) => (i === 1 ? { ...r, dirtyLabel: '进度与划线笔记待同步' } : { ...r, dirty: i === 2 })),
-  })
-  await openCloud()
-  await click('pending')
-  assert.match(await page.locator('[data-page="pending"]').textContent(), /进度与划线笔记待同步/)
-  await click('retryRecord:2')
-  assert.deepEqual((await last('retryRecords')).keys, ['k1'])
-  await emit('result', await last('retryRecords'))
-  await click('retryRecord')
-  assert.deepEqual((await last('retryRecords')).keys, ['k1','k2'])
-  await emit('result', await last('retryRecords'))
-  await emit('back')
-  await click('davForm')
-  const pwd = page.locator('.davSettings input[name="password"]')
-  assert.equal(await pwd.getAttribute('type'), 'password')
-  assert.equal(await pwd.getAttribute('placeholder'), '留空沿用旧密码')
-  await click('togglePwd')
-  assert.equal(await pwd.getAttribute('type'), 'text')
-  await click('verify')
-  const cmd = await last('configure')
-  assert.equal(cmd.editProfile, profile.id)
-  assert.equal(cmd.password, '')
-})
-
-test('云端书库搜索和批量下载跳过已缓存书，删除只在确认后提交所选云端文件', async t => {
-  const { page, emit, click, last, openCloud } = await setup(t)
-  const items = ['长安.epub', '沿河.txt'].map((file, i) => ({ file, id: 'f' + i, deletable: true }))
-  await emit('state', { ...state, rows: state.rows.map((r, i) => i < 2 ? { ...r, device: 'b', remote: items[i].file } : r) })
-  await openCloud(items)
-  assert.deepEqual(await page.locator('#cloudList strong').allTextContents(), ['沿河慢行', '长安的荔枝'])
-  await click('cloudSearch')
-  await page.locator('#cloudQuery').fill('长安')
-  assert.equal(await page.locator('#cloudList .cloudRow').count(), 1)
-  await click('clearCloudFind')
-  await click('cloudPick')
-  await click('cloudAll')
-  await click('cloudGet')
-  assert.deepEqual((await last('prefs')).options.jobs, ['k0'])
-  assert.equal((await last('fetch')).source, 'cloud')
-  await emit('result', { op: 'fetch', key: 'k0', cached: { ready: true } })
-  assert.equal(await last('open'), undefined)
-  await click('cloudPick')
-  await click('cloudItem:0')
-  await click('cloudRemove')
-  assert.equal(await last('cloudDelete'), undefined)
-  await emit('back')
-  assert.equal(await last('cloudDelete'), undefined)
-  await click('cloudRemove')
-  await click('confirmRemove')
-  const cmd = await last('cloudDelete')
-  assert.deepEqual(cmd.tokens, ['f0'])
-  assert.equal(cmd.confirmed, true)
-  await emit('result', { ...cmd, removed: cmd.tokens })
-  assert.deepEqual(await page.locator('#cloudList strong').allTextContents(), ['沿河慢行'])
-  assert.equal(await last('clean'), undefined)
-})
-
-test('已关联 WebDAV 设置页支持断开连接并经二次确认回到书架，未关联时不显示', async t => {
-  const { page, emit, click, last, snap, openCloud } = await setup(t, 390)
-  // 未关联时不显示断开连接
-  await openCloud()
-  assert.equal(await page.locator('[data-act="unlinkDav"]').count(), 0)
-  await emit('back')
-
-  // 已关联时显示断开连接，取消不发请求，确认后发 configure(remove: true) 并回到书架
-  const profile = { ...state.profiles[0], dual: true, url: 'https://dav.example.org/dav' }
-  await emit('state', { ...state, devices: [{ ...state.devices[0], profile: profile.id }], profiles: [profile] })
-  await openCloud()
-  await click('davForm')
-  const unlinkBtn = page.locator('[data-act="unlinkDav"]')
-  assert.equal(await unlinkBtn.count(), 1)
-  assert.equal(await unlinkBtn.textContent(), '断开连接')
-  await snap('dav-unlink-light')
-  assert.ok(await page.locator('.davSettings').evaluate(el => el.scrollWidth <= el.clientWidth))
-
-  await click('unlinkDav')
-  assert.equal(await page.locator('.panel.show h2').textContent(), '断开 WebDAV 连接？')
-  await snap('dav-unlink-confirm')
-  await click('close')
-  assert.equal(await last('configure'), undefined)
-
-  await click('unlinkDav')
-  await click('confirmUnlinkDav')
-  const cmd = await last('configure')
-  assert.equal(cmd.device, 'a')
-  assert.equal(cmd.remove, true)
-  assert.equal(await unlinkBtn.textContent(), '断开中…')
-
-  await emit('state', { ...state, devices: state.devices.map(d => ({ ...d, profile: '' })), profiles: [] })
-  await emit('result', cmd)
-  assert.equal(await page.locator('.davPage').count(), 0)
-  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'off')
-  assert.equal(await page.locator('.dlmini').getAttribute('aria-label'), 'WebDAV 未配置')
-  assert.match(await page.locator('.notice').textContent(), /已断开 WebDAV 连接/)
-})
-
-test('小屏深色模式断开连接无溢出，且单本待同步不误标红叉连接失败', async t => {
-  const { page, emit, click, last, snap, openCloud } = await setup(t, 320, true)
-  const profile = { ...state.profiles[0], dual: true, url: 'https://dav.example.org/dav' }
-  await emit('state', {
-    ...state,
-    devices: [{ ...state.devices[0], profile: profile.id }],
-    profiles: [profile],
-    rows: state.rows.map((r, i) => (i === 1 ? { ...r, dirty: true, dirtyLabel: '云端记录待同步' } : r)),
-  })
-
-  // refresh 返回 pendingOnly: true 时，云朵保持待同步而非红叉连接失败
-  await emit('result', {
-    op: 'refresh',
-    cloud: true,
-    pendingOnly: true,
-    error: '云端原书未匹配，已暂停写入',
-  })
-  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'pending')
-  assert.equal(await page.locator('.dlmini').getAttribute('aria-label'), 'WebDAV 待同步')
-
-  // retryRecords 返回 pendingOnly: true 时同样不标红叉
-  await openCloud()
-  await click('pending')
-  await click('retryRecord:2')
-  const retryCmd = await last('retryRecords')
-  await emit('result', { ...retryCmd, pendingOnly: true, error: '1 本未同步，请打开对应书籍处理' })
-  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'pending')
-
-  // 真正的连接失败（无 pendingOnly）仍显示 error
-  await emit('result', { op: 'refresh', cloud: true, error: 'WebDAV 进度 · 读取 401，请核对账号或授权码' })
-  assert.equal(await page.locator('.dlmini').getAttribute('data-status'), 'error')
-  assert.equal(await page.locator('.dlmini').getAttribute('aria-label'), 'WebDAV 连接失败')
-
-  // 深色 320px 下检查断开连接按钮不溢出
-  await emit('back')
-  await click('davForm')
-  assert.ok(await page.locator('.davSettings').evaluate(el => el.scrollWidth <= el.clientWidth))
-  await snap('dav-unlink-dark-320')
 })

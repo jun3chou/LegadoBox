@@ -6,7 +6,7 @@ let browser;
 before(async () => { browser = await chromium.launch(); });
 after(async () => { await browser.close(); });
 
-async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, dual = false, txtParts = false, epub = null) {
+async function reader(t, mode = 'paged', width = 393, height = 851, titles = null, txtParts = false, epub = null) {
   const page = await browser.newPage({
     viewport: { width, height }, deviceScaleFactor: 2.75, isMobile: true, hasTouch: true,
   });
@@ -17,7 +17,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     await page.close();
     assert.deepEqual(errors, []);
   });
-  await page.addInitScript(({ mode, dark, titles, dual, txtParts, epub }) => {
+  await page.addInitScript(({ mode, dark, titles, txtParts, epub }) => {
     window.writes = [];
     window.queries = [];
     const progress = { chapter: 'local://book/2', chapterIndex: 2, offset: 0, finished: false };
@@ -36,7 +36,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
     const annotations = JSON.parse(sessionStorage.getItem('testMarks')) || [{id: 'a', chapter: 'local://book/2', quote: '清晨的街道', note: '关于小城的记忆', start: 0, end: 5}];
     window.BoxReader = {
       getInitData: () => JSON.stringify({
-        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: !dual, dual, progress, chapters, annotations,
+        ok: true, bookId: 'book', name: '小城的春日', format: 'txt', online: true, progress, chapters, annotations,
         txtParts: !!txtParts, txtToc: txtParts.rows,
         phoneReadingSec: 65000, bookReadingSec: 900000, safeBottomDp: 12,
         settings: JSON.parse(sessionStorage.getItem('readerTestSettings')) || { pageMode: mode, theme: dark ? 'dark' : 'light' },
@@ -89,7 +89,7 @@ async function reader(t, mode = 'paged', width = 393, height = 851, titles = nul
         ok: true, index, title: epub.chapters[index].title, isEpub: true, html: epub.contents[index],
       });
     }
-  }, {mode, dark: width > height, titles, dual, txtParts, epub});
+  }, {mode, dark: width > height, titles, txtParts, epub});
   await page.goto(new URL('../../android-app/app/src/main/assets/reader/reader.html', import.meta.url).href);
   await page.waitForSelector('#content p');
   return page;
@@ -120,7 +120,7 @@ function splitEpub() {
 
 test('EPUB 同一正文文件内的目录可分别跳转，倒序、跨文件和续读保留原同步索引', async t => {
   for (const mode of ['paged', 'scroll']) {
-    const p = await reader(t, mode, 393, 851, null, false, false, splitEpub());
+    const p = await reader(t, mode, 393, 851, null, false, splitEpub());
     const click = selector => p.locator(selector).evaluate(el => el.click());
     const visible = id => p.evaluate(id => {
       const r = document.getElementById(id).nextElementSibling.getBoundingClientRect();
@@ -173,7 +173,7 @@ test('EPUB 3 只读取正文导航，保留未列出的文件，导航损坏时�
     <a href="a.html#02">重复</a><a href="https://example.org/b.html">外部</a></nav></html>`;
   for (const valid of [true, false]) {
     if (!valid) epub.files['OPS/toc.xhtml'] = '<html><nav>';
-    const p = await reader(t, 'scroll', 393, 851, null, false, false, epub);
+    const p = await reader(t, 'scroll', 393, 851, null, false, epub);
     await p.locator('#dockTocBtn').evaluate(el => el.click());
     assert.deepEqual(await p.locator('.rb-toc-row').allTextContents(), valid ? ['序', '上篇', '下篇'] : ['序', '下篇']);
   }
@@ -193,7 +193,7 @@ test('TXT 标题导航跨分段、同段多章与续读仍使用原进度坐标'
     ],
   };
   for (const mode of ['paged', 'scroll']) {
-    const p = await reader(t, mode, 393, 851, null, false, txt);
+    const p = await reader(t, mode, 393, 851, null, txt);
     const click = selector => p.locator(selector).evaluate(el => el.click());
     assert.equal(await p.isVisible('#chapHead'), false);
     await click('#dockTocBtn');
@@ -226,7 +226,7 @@ test('TXT 标题导航跨分段、同段多章与续读仍使用原进度坐标'
 });
 
 test('TXT 恢复 Kindle 目录时重载一次，旧分段不回写也不重复同步', async t => {
-  const p = await reader(t, 'scroll', 393, 851, null, false, {recover: true});
+  const p = await reader(t, 'scroll', 393, 851, null, {recover: true});
   await p.evaluate(() => {
     sessionStorage.setItem('indexed', '1');
     onBoxReaderSyncResult({reloadTxt: true});
@@ -237,7 +237,7 @@ test('TXT 恢复 Kindle 目录时重载一次，旧分段不回写也不重复�
 });
 
 test('无目录 TXT 按分段续读和翻页，越界的同步位置不会落到末段或被误恢复', async t => {
-  const p = await reader(t, 'scroll', 393, 851, null, false, true);
+  const p = await reader(t, 'scroll', 393, 851, null, true);
   assert.equal(await p.textContent('#runningChap'), '第 1 部分');
   assert.equal(await p.isDisabled('#nextChapBtn'), false);
   assert.deepEqual(await p.evaluate(() => { onBoxReaderFlush(); return writes; }), []);
@@ -899,7 +899,7 @@ test('翻页保留普通 Kindle 图标，进度菜单提示待同步，同步时
     BoxReader.syncNow = () => window.syncCalls++;
   });
   const icon = p.locator('#sysKindleSync');
-  assert.equal(await p.isVisible('#sysDavSync'), false);
+  assert.equal(await p.locator('#sysDavSync').count(), 0);
   const spinner = icon.locator('.rb-ks-spin');
   const device = icon.locator('.rb-ks-device');
   const appearance = () => icon.evaluate(el => {
@@ -1652,105 +1652,6 @@ test('连点最多等待三次，退后台清空剩余请求', async t => {
   assert.equal(await p.evaluate(() => turns.length), 6);
 });
 
-test('云端笔记冲突显示各版内容，点击只确认所见版本', async t => {
-  const p = await reader(t);
-  await p.evaluate(() => {
-    BoxReader.syncNow = (id) => { window.resolved = id; };
-    window.onBoxReaderSyncResult({dual:true, dualConflict:{title:'选择要保留的笔记',options:[
-      {source:'手机',text:'第一版',action:'a'},
-      {source:'Kindle',text:'第二版',action:'b'},
-      {source:'WebDAV',text:'<em>第三版</em>',action:'c'}
-    ]}});
-  });
-  const cards = p.locator('#conflictModal .rb-conflict-card');
-  assert.equal(await cards.count(),3);
-  assert.equal(await cards.nth(2).locator('em').count(),0);
-  await cards.nth(2).tap();
-  assert.equal(await p.evaluate(() => window.resolved),'c');
-});
-
-test('Kindle 写锁不误报冲突，WebDAV 成功后保留手动重试', async t => {
-  const p = await reader(t, 'paged', 393, 851, null, true);
-  const message = '已同步到 WebDAV，Kindle 待同步';
-  await p.evaluate(message => {
-    window.syncCalls = 0;
-    BoxReader.syncNow = () => { window.syncCalls++; };
-    window.onBoxReaderSyncResult({dual:true, online:true, ok:true, silent:false,
-      partial:true, hasUnsynced:true, lanPending:true, davComplete:true, message});
-  }, message);
-  assert.equal(await p.textContent('#toast.is-warn'), message);
-  assert.equal(await p.getAttribute('#sysKindleSync','aria-label'), 'Kindle 待同步');
-  assert.equal(await p.isVisible('#sysKindleSync .rb-ks-ok'), false);
-  assert.equal(await p.isVisible('#sysDavSync .rb-ks-ok'), true);
-  assert.equal(await p.textContent('#quickSyncLabel'), '待同步');
-  assert.equal(await p.getAttribute('#conflictModal', 'aria-hidden'), 'true');
-  assert.equal(await p.locator('#conflictModal.is-open').count(), 0);
-  assert.equal(await p.evaluate(() => window.syncCalls), 0);
-  await p.touchscreen.tap(190,380);
-  await p.locator('#dockProgressBtn').tap();
-  await p.locator('#quickSyncBtn').tap();
-  assert.equal(await p.evaluate(() => window.syncCalls), 1);
-  await p.evaluate(() => window.onBoxReaderSyncResult({
-    ok:true, dual:true, online:true, davComplete:true, message:'已同步到 Kindle 和 WebDAV'
-  }));
-  assert.equal(await p.textContent('#quickSyncLabel'), '已同步');
-});
-
-test('仅 WebDAV 成功不会把离线 Kindle 显示为在线', async t => {
-  const p = await reader(t, 'paged', 393, 851, null, true);
-  await p.evaluate(() => window.onBoxReaderSyncStart());
-  assert.equal(await p.isVisible('#sysKindleSync .rb-ks-slash'), true);
-  assert.equal(await p.isVisible('#sysDavSync .rb-ks-spin'), true);
-  await p.evaluate(() => window.onBoxReaderSyncResult({
-    dual: true, online: false, ok: true, silent: true, davComplete:true, message: '已同步到 WebDAV'
-  }));
-  assert.equal(await p.getAttribute('#sysKindleSync','aria-label'),'Kindle 离线');
-  assert.equal(await p.isVisible('#sysKindleSync .rb-ks-slash'), true);
-  assert.equal(await p.isVisible('#sysKindleSync .rb-ks-ok'), false);
-  assert.equal(await p.getAttribute('#sysDavSync','aria-label'),'已同步到 WebDAV');
-  assert.equal(await p.isVisible('#sysDavSync .rb-ks-ok'), true);
-  assert.equal(await p.textContent('#quickSyncLabel'),'已同步');
-  assert.equal(await p.locator('#quickSyncBtn.is-online').count(),0);
-});
-
-test('双通道图标分别显示成功、错误和待处理状态，对勾复位不清除另一端的错误', async t => {
-  const p = await reader(t, 'paged', 320, 568, null, true);
-  await p.clock.install();
-  const result = data => p.evaluate(data => onBoxReaderSyncResult({dual:true, silent:true, ...data}), data);
-  const icons = () => p.evaluate(() => ['sysKindleSync','sysDavSync'].map(id =>
-    Array.from(document.getElementById(id).querySelectorAll('.rb-ks-g'))
-      .filter(el => getComputedStyle(el).display !== 'none').map(el => el.classList[1]).join()));
-  await p.evaluate(() => { onBoxReaderOnlineChanged(true); onBoxReaderSyncStart(); });
-  assert.deepEqual(await icons(), ['rb-ks-spin','rb-ks-spin']);
-  assert.deepEqual(await p.locator('#sysDavSync svg').evaluate(el => {
-    const {width, height} = el.getBoundingClientRect();
-    return [width, height, getComputedStyle(el).strokeWidth];
-  }), [15, 15, '1.55px']);
-  const rings = await p.locator('#runningSys .rb-ks-spin').evaluateAll(nodes => nodes.map(el => {
-    const css = getComputedStyle(el);
-    const path = el.querySelector('path');
-    const matrix = path.getScreenCTM();
-    return [css.animationName, css.animationDuration, css.animationTimingFunction,
-      Math.round(path.getTotalLength() * Math.hypot(matrix.a, matrix.b) * 10)];
-  }));
-  assert.deepEqual(rings[0], rings[1]);
-  await result({ok:true, online:true, davComplete:true});
-  assert.deepEqual(await icons(), ['rb-ks-ok','rb-ks-ok']);
-  await result({ok:true, online:true, partial:true, davComplete:false, hasUnsynced:true});
-  assert.deepEqual(await icons(), ['rb-ks-ok','rb-ks-err']);
-  await p.clock.runFor(2600);
-  assert.deepEqual(await icons(), ['','rb-ks-err']);
-  await result({ok:false, online:false, davComplete:false});
-  assert.deepEqual(await icons(), ['rb-ks-slash','rb-ks-err']);
-  await result({ok:true, online:false, davComplete:true});
-  await p.clock.runFor(2600);
-  assert.deepEqual(await icons(), ['rb-ks-slash','']);
-  await result({ok:false, online:true, davComplete:true, dualConflict:{
-    title:'选择阅读位置', options:[{source:'手机', action:'p', text:'示例'}]}});
-  assert.deepEqual(await icons(), ['','']);
-  assert.equal(await p.getAttribute('#conflictModal','aria-hidden'),'false');
-});
-
 test('阅读位置冲突弹窗暂停计时，选定后继续累计', async t => {
   const p = await reader(t);
   await p.clock.install();
@@ -1763,7 +1664,11 @@ test('阅读位置冲突弹窗暂停计时，选定后继续累计', async t => 
   });
   await p.clock.runFor(10200);
   await p.evaluate(() => window.onBoxReaderSyncResult({
-    dual:true, dualConflict:{title:'选择阅读位置',options:[{source:'手机',text:'正文',action:'a'}]}
+    conflict: {
+      localProgress: { chapterIndex: 1, offset: 900 },
+      remoteProgress: { chapterIndex: 1, offset: 1200 },
+      localPct: 30, remotePct: 40, localChapterPct: 50, remoteChapterPct: 60
+    }
   }));
   await p.clock.runFor(35000);
   assert.equal(await p.evaluate(() => elapsed), 0);
@@ -1772,15 +1677,15 @@ test('阅读位置冲突弹窗暂停计时，选定后继续累计', async t => 
   assert.equal(await p.evaluate(() => elapsed), 30);
 });
 
-test('双通道冲突显示实际章名和进度，百分比相同时按原文位置比较，允许选回较早处', async t => {
-  const p = await reader(t, 'paged', 320, 680, ['封面','序','一','二','三','四','第三章'], true);
+test('Kindle 直连冲突显示实际章名和进度，百分比相同时按原文位置比较，允许选回较早处', async t => {
+  const p = await reader(t, 'paged', 320, 680, ['封面','序','一','二','三','四','第三章']);
+  assert.equal(await p.locator('#sysDavSync').count(), 0);
   await p.evaluate(() => {
     BoxReader.syncNow = id => { window.chosen = id; };
-    const choice = (source, offset, action) => ({
-      source, action, bookPct: 38, chapterPct: 69, progress: {chapterIndex: 6, offset, context: '一段正文'}
-    });
-    window.onBoxReaderSyncResult({dual: true, dualConflict: {
-      title: '选择阅读位置', options: [choice('手机', 1800, 'a'), choice('Kindle', 1801, 'b')]
+    window.onBoxReaderSyncResult({ conflict: {
+      localProgress: { chapterIndex: 6, offset: 1800, context: '一段正文' },
+      remoteProgress: { chapterIndex: 6, offset: 1801, context: '一段正文' },
+      localPct: 38, remotePct: 38, localChapterPct: 69, remoteChapterPct: 69
     }});
   });
   const cards = p.locator('#conflictModal .rb-conflict-card');
@@ -1791,29 +1696,30 @@ test('双通道冲突显示实际章名和进度，百分比相同时按原文�
   assert.equal(await cards.nth(1).locator('.rb-conflict-meta').textContent(), '第三章 · 本章 69%');
   assert.ok(await cards.evaluateAll(list => list.every(el => el.scrollWidth <= el.clientWidth)));
   await cards.first().tap();
-  assert.equal(await p.evaluate(() => window.chosen), 'a');
+  assert.equal(await p.evaluate(() => window.chosen), 'local');
 });
 
-test('读完优先于更大偏移，切回局域网时手机也可领先', async t => {
+test('读完优先于更大偏移，手机与 Kindle 直连冲突可选择领先端', async t => {
   const p = await reader(t);
   await p.evaluate(() => {
     BoxReader.syncNow = id => { window.chosen = id; };
-    window.onBoxReaderSyncResult({dual:true, dualConflict:{title:'选择阅读位置', options:[
-      {source:'手机',progress:{chapterIndex:1,offset:900},bookPct:40,chapterPct:80},
-      {source:'Kindle',progress:{chapterIndex:2,offset:800},bookPct:90,chapterPct:70},
-      {source:'WebDAV',progress:{chapterIndex:2,offset:0,finished:true},bookPct:100,chapterPct:100}
-    ]}});
+    window.onBoxReaderSyncResult({ conflict: {
+      localProgress: { chapterIndex: 1, offset: 900 },
+      remoteProgress: { chapterIndex: 2, offset: 0, finished: true },
+      localPct: 40, remotePct: 100, localChapterPct: 80, remoteChapterPct: 100
+    }});
   });
   const ahead = p.locator('#conflictModal .is-ahead');
-  assert.equal(await ahead.locator('strong').textContent(),'WebDAV');
-  assert.equal(await ahead.locator('.rb-conflict-percent').textContent(),'已读完');
-  await p.evaluate(() => window.onBoxReaderSyncResult({conflict:{
-    localProgress:{chapterIndex:2,offset:0},remoteProgress:{chapterIndex:1,offset:19000},
-    localPct:67,remotePct:65,localChapterPct:0,remoteChapterPct:95
+  assert.equal(await ahead.locator('strong').textContent(), 'Kindle');
+  assert.equal(await ahead.locator('.rb-conflict-percent').textContent(), '已读完');
+  await p.evaluate(() => window.onBoxReaderSyncResult({ conflict: {
+    localProgress: { chapterIndex: 2, offset: 0 },
+    remoteProgress: { chapterIndex: 1, offset: 19000 },
+    localPct: 67, remotePct: 65, localChapterPct: 0, remoteChapterPct: 95
   }}));
-  assert.equal(await ahead.locator('strong').textContent(),'手机');
+  assert.equal(await ahead.locator('strong').textContent(), '手机');
   await ahead.tap();
-  assert.equal(await p.evaluate(() => window.chosen),'local');
+  assert.equal(await p.evaluate(() => window.chosen), 'local');
 });
 
 // A paragraph may span two columns, so test the target text itself.
@@ -2308,22 +2214,4 @@ test('从外观整行触摸打开背景图，不依赖 WebView 补发点击，�
     await p.locator('#backgroundDone').tap();
     await settle();
   }
-});
-
-test('Kindle 离线时红云保留 WebDAV 失败原因，静默同步不打断阅读，重试成功后清除', async t => {
-  const p = await reader(t, 'paged', 320, 568, null, true);
-  const message = 'WebDAV 标注 · 写入 429，请求过于频繁，请稍后重试';
-  await p.evaluate(message => onBoxReaderSyncResult({
-    dual:true, online:false, ok:false, silent:true, davComplete:false, message
-  }), message);
-  assert.equal(await p.getAttribute('#sysDavSync', 'aria-label'), message);
-  assert.equal(await p.getAttribute('#sysKindleSync', 'aria-label'), 'Kindle 离线');
-  assert.equal(await p.textContent('#quickSyncLabel'), '重试同步');
-  assert.equal(await p.textContent('#davSyncReason'), message);
-  assert.notEqual(await p.textContent('#toast'), message);
-  await p.evaluate(() => onBoxReaderSyncResult({
-    dual:true, online:false, ok:true, silent:true, davComplete:true, message:'已同步到 WebDAV'
-  }));
-  assert.equal(await p.textContent('#davSyncReason'), '');
-  assert.equal(await p.getAttribute('#sysDavSync', 'aria-label'), '已同步到 WebDAV');
 });

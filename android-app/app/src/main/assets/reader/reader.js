@@ -1915,59 +1915,17 @@
     showSyncIcon($('sysKindleSync'), status, error ? '同步异常：' + error : labels[status]);
   }
 
-  function showDavStatus(status, detail = '') {
-    const labels = {
-      idle: 'WebDAV', synced: '已同步到 WebDAV', pending: 'WebDAV 待同步',
-      syncing: '正在与 WebDAV 同步', error: 'WebDAV 同步异常'
-    };
-    const error = status === 'error' ? detail || 'WebDAV 同步异常' : '';
-    showSyncIcon($('sysDavSync'), status, error || labels[status]);
-    // Silent open sync must not interrupt reading. Keep the reason with the
-    // retry control, including when only one of the two channels succeeded.
-    let reason = $('davSyncReason');
-    if (!reason && error) {
-      reason = document.createElement('small');
-      reason.id = 'davSyncReason';
-      reason.setAttribute('role', 'status');
-      reason.style.cssText = 'font-size:12px;color:var(--rb-muted);text-align:center;overflow-wrap:anywhere';
-      $('quickSyncBtn').parentElement.after(reason);
-    }
-    if (reason) {
-      reason.hidden = !error;
-      reason.textContent = error;
-      if (state.hudOpen) syncHudHeightVar();
-    }
-  }
-
-  // The menu reports the whole attempt. Neither icon can acknowledge its peer.
-  function setSyncStatus(status, result) {
+  function setSyncStatus(status) {
     clearTimeout(syncedResetTimer);
     state.syncStatus = status;
     updateSyncAction();
-    let kindle = status;
-    let dav = 'idle';
-    if (state.dual) {
-      if (!state.online) kindle = 'offline';
-      if (result && result.dual) {
-        const unresolved = result.dualConflict || result.conflict;
-        if (state.online) kindle = result.lanPending || unresolved ? 'pending' : 'synced';
-        dav = !result.davComplete ? 'error' : unresolved ? 'pending' : 'synced';
-      } else if (status === 'error') {
-        // Setup failed before the two routes reported separate results.
-        kindle = state.online ? 'online' : 'offline';
-        dav = 'error';
-      } else if (status === 'syncing' || status === 'pending') {
-        dav = status;
-      }
-      showDavStatus(dav, result?.message || state.lastSyncError);
-    }
-    showKindleStatus(kindle);
-    if (kindle === 'synced' || dav === 'synced') {
+    showKindleStatus(status);
+    if (status === 'synced') {
       syncedResetTimer = setTimeout(() => {
-        if (kindle === 'synced') showKindleStatus(state.online ? 'online' : 'offline');
-        if (dav === 'synced') showDavStatus('idle');
         if (state.syncStatus === 'synced') {
-          state.syncStatus = state.online ? 'online' : 'offline';
+          const next = state.online ? 'online' : 'offline';
+          state.syncStatus = next;
+          showKindleStatus(next);
           updateSyncAction();
         }
       }, 2500);
@@ -1975,7 +1933,7 @@
   }
 
   function markSyncPendingIfOnline() {
-    if ((state.online || state.dual) && (state.syncStatus === 'online' || state.syncStatus === 'synced')) {
+    if (state.online && (state.syncStatus === 'online' || state.syncStatus === 'synced')) {
       setSyncStatus('pending');
     }
   }
@@ -2074,7 +2032,7 @@
     btn.disabled = busy;
     btn.classList.toggle('is-online', !!state.online);
     btn.dataset.sync = state.syncStatus;
-    $('quickSyncLabel').textContent = busy ? '同步中' : !state.online && !state.dual ? '尝试同步'
+    $('quickSyncLabel').textContent = busy ? '同步中' : !state.online ? '尝试同步'
       : state.syncStatus === 'error' ? '重试同步' : state.syncStatus === 'synced' ? '已同步'
       : state.syncStatus === 'pending' ? '待同步' : '同步进度';
   }
@@ -3731,7 +3689,7 @@
 
   $('backBtn').onclick = () => {
     const cur = currentProgressSnapshot();
-    if ((state.online || state.dual) && state.progressTouched && detectLargeBackwardJump(cur, state.syncedAnchor)) {
+    if (state.online && state.progressTouched && detectLargeBackwardJump(cur, state.syncedAnchor)) {
       openBackJumpModal('exit', cur, state.syncedAnchor);
       return;
     }
@@ -3740,7 +3698,7 @@
 
   function triggerSyncNow() {
     const cur = currentProgressSnapshot();
-    if ((state.online || state.dual) && detectLargeBackwardJump(cur, state.syncedAnchor)) {
+    if (state.online && detectLargeBackwardJump(cur, state.syncedAnchor)) {
       openBackJumpModal('sync', cur, state.syncedAnchor);
       return;
     }
@@ -4959,11 +4917,6 @@
   };
   window.onBoxReaderOnlineChanged = (online) => {
     state.online = !!online;
-    if (state.dual) {
-      showKindleStatus(!state.online ? 'offline' : state.progressTouched ? 'pending' : 'online');
-      updateSyncAction();
-      return;
-    }
     if (state.online) {
       if (state.syncStatus === 'offline' || state.syncStatus === 'error') {
         state.lastSyncError = '';
@@ -5074,11 +5027,11 @@
       state.phoneReadingSec = res.bookReadingSec;
     }
     updateStatusStrip();
-    if (res.dualConflict || res.conflict) {
+    if (res.conflict) {
       state.lastSyncError = '';
-      setSyncStatus('pending', res);
+      setSyncStatus('pending');
       const c = res.conflict;
-      showReaderConflict(res.dualConflict || {
+      showReaderConflict({
         title: '选择阅读位置',
         options: [
           {source: '手机', action: 'local', progress: c.localProgress, chapterTitle: c.localChapterTitle,
@@ -5092,20 +5045,20 @@
     if (res.ok && (res.hasUnsynced || saveTimer !== null || isSheetOpen('noteModal') || hasActiveSelection())) {
       if (res.remoteProgress) state.syncedAnchor = { ...res.remoteProgress };
       state.lastSyncError = '';
-      setSyncStatus('pending', res);
-      if (!res.silent) showToast(res.dual ? res.message : '新修改待同步', 'warn');
+      setSyncStatus('pending');
+      if (!res.silent) showToast('新修改待同步', 'warn');
       return;
     }
     if (res.silent) {
       if (!res.ok) {
         if (res.unreachable) {
           state.lastSyncError = '';
-          setSyncStatus('offline', res);
+          setSyncStatus('offline');
           updateStatusStrip();
           return;
         }
         state.lastSyncError = res.message || '同步未完成';
-        setSyncStatus('error', res);
+        setSyncStatus('error');
         updateStatusStrip();
         if (res.needsAuth) {
           showToast(res.message || '需要重新验证 Kindle', 'warn');
@@ -5113,7 +5066,7 @@
         return;
       }
       state.lastSyncError = '';
-      setSyncStatus(res.partial ? 'pending' : 'synced', res);
+      setSyncStatus('synced');
       const annsChanged = Array.isArray(res.annotations)
         && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
       if (annsChanged) {
@@ -5135,7 +5088,7 @@
         if (state.hudOpen) setHud(false);
         const opened = openChapter(next.chapterIndex || 0, next, false, 0, { flashAnchor: true, fromSync: true });
         state.progressTouched = false;
-        if (opened) showToast(res.dual ? '已更新阅读位置' : '已更新到 Kindle 最新进度', 'ok');
+        if (opened) showToast('已更新到 Kindle 最新进度', 'ok');
       } else if (annsChanged) {
         refreshChapterMarksInPlace();
       }
@@ -5144,7 +5097,7 @@
     }
     if (res.ok) {
       state.lastSyncError = '';
-      setSyncStatus(res.partial ? 'pending' : 'synced', res);
+      setSyncStatus('synced');
       const annsChanged = Array.isArray(res.annotations)
         && JSON.stringify(res.annotations) !== JSON.stringify(state.annotations);
       if (annsChanged) {
@@ -5268,8 +5221,6 @@
       state.name = init.name;
       state.author = init.author;
       state.format = init.format;
-      state.dual = !!init.dual;
-      $('sysDavSync').hidden = !state.dual;
       state.online = !!init.online;
       state.chapters = init.chapters || [];
       state.txtParts = !!init.txtParts;
@@ -5359,7 +5310,7 @@
       }
       if (init.txtSyncResult) {
         window.onBoxReaderSyncResult(init.txtSyncResult);
-      } else if ((state.online || init.dual) && bridge && bridge.syncOnOpen) {
+      } else if (state.online && bridge && bridge.syncOnOpen) {
         setSyncStatus('syncing');
         bridge.syncOnOpen();
       }

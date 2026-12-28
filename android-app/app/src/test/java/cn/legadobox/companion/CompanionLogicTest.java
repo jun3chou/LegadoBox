@@ -600,6 +600,12 @@ public class CompanionLogicTest {
         assertEquals(PullState.PULLING, PullToRefreshLayout.resolvePullState(30f, 62f, false));
         assertEquals(PullState.READY, PullToRefreshLayout.resolvePullState(62f, 62f, false));
         assertEquals(PullState.REFRESHING, PullToRefreshLayout.resolvePullState(0f, 62f, true));
+
+        assertEquals(6, PullToRefreshLayout.KINDLE_VARIANT_COUNT);
+        assertEquals(1, PullToRefreshLayout.nextVariantIndex(0));
+        assertEquals(5, PullToRefreshLayout.nextVariantIndex(4));
+        assertEquals(0, PullToRefreshLayout.nextVariantIndex(5));
+        assertEquals(0, PullToRefreshLayout.nextVariantIndex(-1));
     }
 
     @Test

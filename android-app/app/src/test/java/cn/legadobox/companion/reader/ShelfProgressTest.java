@@ -20,7 +20,7 @@ public class ShelfProgressTest {
 
     @Before public void setup() {
         store = new LocalLibraryStore(folder.getRoot());
-        pocket = new PocketLibrary(store, null, null, null, null);
+        pocket = new PocketLibrary(store, null, null, null);
     }
 
     private void cache(String device) throws Exception {

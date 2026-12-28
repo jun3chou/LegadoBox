@@ -357,7 +357,7 @@ public final class ReaderActivity extends Activity {
             if (!launchedOnline) scheduleOfflineProbe(OFFLINE_PROBE_INTERVAL_MS);
             return;
         }
-        if (hasPausedOnce && webPageReady && (launchedOnline || dualConfigured())) {
+        if (hasPausedOnce && webPageReady && launchedOnline) {
             long now = SystemClock.uptimeMillis();
             if (now - lastAutoSyncMs >= 3000L) {
                 lastAutoSyncMs = now;
@@ -457,9 +457,9 @@ public final class ReaderActivity extends Activity {
         final String tok = clientToken;
         final String bid = bookId;
         final Runnable submitExitSync = () -> {
-            if (!skipExitSync && (launchedOnline || dualConfigured()) && bookMeta != null && mgr != null && bgExecutor != null && !bgExecutor.isShutdown()) {
+            if (!skipExitSync && launchedOnline && bookMeta != null && mgr != null && bgExecutor != null && !bgExecutor.isShutdown()) {
                 try {
-                    bgExecutor.submit(() -> mgr.syncReader(deviceId,launchedOnline?dev:null,tok,bid,null,true));
+                    bgExecutor.submit(() -> mgr.syncBookWithKindle(dev, tok, bid, null, true));
                 } catch (Throwable ignored) {
                 }
             }
@@ -560,10 +560,6 @@ public final class ReaderActivity extends Activity {
             }
         } catch (Throwable ignored) {
         }
-    }
-
-    private boolean dualConfigured() {
-        return libraryStore!=null && libraryStore.vault!=null && libraryStore.vault.enabled(deviceId);
     }
 
     private DiscoveredDevice buildOnlineDevice() {
@@ -787,12 +783,7 @@ public final class ReaderActivity extends Activity {
             out.put("unreachable", r.unreachable);
             out.put("message", r.message);
             out.put("readingTimeDeltaSec", r.readingTimeDeltaSec);
-            if (r.dual) {
-                out.put("dual", true).put("partial", r.partial)
-                        .put("online", r.lanConnected || r.lanPending)
-                        .put("lanPending", r.lanPending).put("davComplete", r.davComplete);
-                if (r.dualConflict!=null) out.put("dualConflict",r.dualConflict);
-            } else if (r.ok) {
+            if (r.ok) {
                 launchedOnline = true;
                 out.put("online", true);
                 uiHandler.post(this::cancelOfflineProbe);
@@ -826,7 +817,7 @@ public final class ReaderActivity extends Activity {
                     bookMeta = fresh;
                     out.put("progress", fresh.localProgress.toJson());
                     out.put("remoteProgress", fresh.remoteProgress.toJson());
-                    out.put("hasUnsynced", r.pending || fresh.progressDirty || fresh.annotationsDirty
+                    out.put("hasUnsynced", fresh.progressDirty || fresh.annotationsDirty
                             || libraryStore.hasDirtyReadingTime(deviceId, bookId));
                     long[] rtInfo = resolveBookReadingTimeDisplay(fresh);
                     out.put("bookReadingSec", rtInfo[0]);
@@ -853,8 +844,8 @@ public final class ReaderActivity extends Activity {
                     if (webView != null && !isFinishing() && !isDestroyed())
                         webView.evaluateJavascript("window.onBoxReaderSyncStart?.()", null);
                 });
-                SyncResult r = syncManager.syncReader(deviceId, !launchedOnline && dualConfigured()?null:buildOnlineDevice(),clientToken,bookId,resArg,false);
-                if (!r.ok || (r.dual && !r.davComplete)) {
+                SyncResult r = syncManager.syncBookWithKindle(buildOnlineDevice(), clientToken, bookId, resArg, false);
+                if (!r.ok) {
                     Log.w("LBReader", "sync failed silent=" + silent
                             + " unreachable=" + r.unreachable
                             + " needsAuth=" + r.needsAuth
@@ -917,11 +908,6 @@ public final class ReaderActivity extends Activity {
                 res.put("name", bookMeta.name);
                 res.put("author", bookMeta.author);
                 res.put("format", bookMeta.format);
-                // This bridge runs off the UI thread, including after process recreation.
-                if (!dualConfigured() && libraryStore.vault!=null) {
-                    try { libraryStore.vault.syncConfig(deviceId); } catch (Exception ignored) {}
-                }
-                res.put("dual", dualConfigured());
                 res.put("online", launchedOnline && buildOnlineDevice() != null);
                 libraryStore.touchBookOpened(deviceId, bookId);
 
@@ -1164,7 +1150,7 @@ public final class ReaderActivity extends Activity {
 
         @JavascriptInterface
         public void syncOnOpen() {
-            if (!dualConfigured() && (!launchedOnline || buildOnlineDevice() == null)) return;
+            if (!launchedOnline || buildOnlineDevice() == null) return;
             lastAutoSyncMs = SystemClock.uptimeMillis();
             dispatchSync(null, true);
         }

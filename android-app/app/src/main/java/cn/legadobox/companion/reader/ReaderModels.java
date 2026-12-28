@@ -702,10 +702,6 @@ public final class ReaderModels {
         public final String message;
         public final long readingTimeDeltaSec;
         public final boolean unreachable;
-        JSONObject dualConflict;
-        boolean dual, lanConnected, lanPending, davComplete, pending, partial, cloudConnectionFailed;
-
-        public boolean needsAttention() { return dual && (!ok || partial || dualConflict!=null); }
 
         public SyncResult(boolean ok, boolean legadoRunning, boolean needsAuth, SyncConflict conflict, String message, long readingTimeDeltaSec) {
             this(ok, legadoRunning, needsAuth, conflict, message, readingTimeDeltaSec, false);

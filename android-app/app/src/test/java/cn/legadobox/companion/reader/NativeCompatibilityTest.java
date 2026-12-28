@@ -5,7 +5,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import org.json.JSONObject;
 import org.junit.Test;
 
 public class NativeCompatibilityTest {
@@ -27,19 +26,5 @@ public class NativeCompatibilityTest {
             Files.deleteIfExists(dest);
             Files.deleteIfExists(dir);
         }
-    }
-
-    @Test public void historyWindowDoesNotRecountOldDays() throws Exception {
-        Map<String, Long> samples = new TreeMap<>();
-        for (int i=0;i<931;i++) samples.put(java.time.LocalDate.of(2020,1,1).plusDays(i)
-                .format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE), 2L);
-        JSONObject doc = new JSONObject();
-        assertTrue(NativeReaderData.time(doc,"id","book","书",samples));
-        assertFalse(NativeReaderData.time(doc,"id","book","书",samples));
-        JSONObject phone = doc.getJSONObject(NativeReaderData.phoneId("id"));
-        assertEquals(1862,phone.getLong("total"));
-        assertEquals(930,phone.getJSONObject("days").length());
-        assertEquals(930,phone.getJSONObject("books").getJSONObject("book").getJSONObject("days").length());
-        assertThrows(java.io.IOException.class, () -> NativeReaderData.time(doc,"id","book","书",Collections.singletonMap("20260230",3L)));
     }
 }
