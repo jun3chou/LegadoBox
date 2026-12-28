@@ -431,7 +431,7 @@ func TestBookSearchAssetsAndUIWiring(t *testing.T) {
 	if versionedPath == "" {
 		t.Fatalf("index.html missing 12-hex-char versioned /assets/book-search.js URL")
 	}
-	for _, marker := range []string{`id="searchEngineSel"`, `id="unifiedSearchBar"`, `id="sourcesSearchPane"`, `id="bsManageSourcesBtn"`, `id="sourcesManageModal"`, `class="csel discover-engine-sel align-left"`, `id="bookSearchDetailModal"`} {
+	for _, marker := range []string{`id="discoverChanWrap"`, `id="discoverChanRow"`, `id="discoverTuneBtn"`, `id="discoverTuneMenu"`, `id="unifiedSearchBar"`, `id="sourcesSearchPane"`, `id="sourcesManageModal"`, `id="bookSearchDetailModal"`} {
 		if !strings.Contains(html, marker) {
 			t.Fatalf("index.html missing %s", marker)
 		}
@@ -441,8 +441,12 @@ func TestBookSearchAssetsAndUIWiring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET %s: %v", versionedPath, err)
 	}
+	jsBytes, _ := io.ReadAll(jsResp.Body)
 	jsResp.Body.Close()
 	if jsResp.StatusCode != http.StatusOK || !strings.Contains(jsResp.Header.Get("Content-Type"), "application/javascript") {
 		t.Fatalf("unexpected asset response: status=%d ct=%q", jsResp.StatusCode, jsResp.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(string(jsBytes), `id="bsManageSourcesBtn"`) {
+		t.Fatalf("book-search.js missing id=\"bsManageSourcesBtn\"")
 	}
 }
