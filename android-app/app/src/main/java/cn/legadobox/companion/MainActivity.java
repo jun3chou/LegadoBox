@@ -964,6 +964,7 @@ public class MainActivity extends Activity {
         scroll.setFillViewport(true);
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.setVerticalScrollBarEnabled(false);
+        scroll.setHorizontalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
         scroll.setBackgroundColor(Color.TRANSPARENT);
 
@@ -1264,6 +1265,7 @@ public class MainActivity extends Activity {
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
         webView.setBackgroundColor(isDarkTheme ? Color.parseColor("#0B0C0E") : Color.parseColor("#FFFFFF"));
+        webView.setHorizontalScrollBarEnabled(false);
         webStage.addView(webView, 0, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }

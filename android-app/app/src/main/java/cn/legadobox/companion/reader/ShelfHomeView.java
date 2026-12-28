@@ -85,6 +85,7 @@ public final class ShelfHomeView extends WebView {
         library = new PocketLibrary(LocalLibraryStore.shared(context), devices, managers, online);
         setBackgroundColor(Color.TRANSPARENT);
         setVerticalScrollBarEnabled(false);
+        setHorizontalScrollBarEnabled(false);
         setOverScrollMode(OVER_SCROLL_NEVER);
         WebSettings settings = getSettings();
         settings.setAllowContentAccess(false);
