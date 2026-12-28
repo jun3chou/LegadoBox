@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"image"
+	"image/color"
+	"image/png"
 	"math"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	xdraw "golang.org/x/image/draw"
 )
 
 func drawReceiptHLineGray(dst *image.Gray, x1, y, x2 int, shade uint8, thick int) {
@@ -98,12 +103,22 @@ type receiptTicketGeom struct {
 	innerW     int
 }
 
+const (
+	legadoLogoCropX = 21
+	legadoLogoCropY = 44
+	legadoLogoCropW = 214
+	legadoLogoCropH = 168
+)
+
 var (
 	receiptPaperCacheMu sync.Mutex
 	receiptPaperW       int
 	receiptPaperH       int
 	receiptPaperImg     *image.Gray
 	receiptPaperGeom    receiptTicketGeom
+
+	receiptLogoCacheMu sync.Mutex
+	receiptLogoGrayImg *image.Gray
 )
 
 func evictReceiptPaperCardCache() {
@@ -113,6 +128,10 @@ func evictReceiptPaperCardCache() {
 	receiptPaperImg = nil
 	receiptPaperGeom = receiptTicketGeom{}
 	receiptPaperCacheMu.Unlock()
+
+	receiptLogoCacheMu.Lock()
+	receiptLogoGrayImg = nil
+	receiptLogoCacheMu.Unlock()
 }
 
 // drawPerforatedPaperCardGray prepares a crisp light-paper backdrop with a subtle shadow and scalloped white receipt card.
@@ -188,15 +207,71 @@ func drawPerforatedPaperCardGray(W, H int) (*image.Gray, receiptTicketGeom) {
 	return canvas, geom
 }
 
+func loadReceiptLogoGray() *image.Gray {
+	receiptLogoCacheMu.Lock()
+	if receiptLogoGrayImg != nil {
+		img := receiptLogoGrayImg
+		receiptLogoCacheMu.Unlock()
+		return img
+	}
+	receiptLogoCacheMu.Unlock()
+
+	data, err := webAssetsFS.ReadFile("web/legado-logo.png")
+	if err != nil {
+		return nil
+	}
+	decoded, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	crop := image.Rect(legadoLogoCropX, legadoLogoCropY, legadoLogoCropX+legadoLogoCropW, legadoLogoCropY+legadoLogoCropH).Intersect(decoded.Bounds())
+	if crop.Empty() {
+		crop = decoded.Bounds()
+	}
+	gray := image.NewGray(image.Rect(0, 0, crop.Dx(), crop.Dy()))
+	for py := 0; py < crop.Dy(); py++ {
+		for px := 0; px < crop.Dx(); px++ {
+			gray.SetGray(px, py, color.GrayModel.Convert(decoded.At(crop.Min.X+px, crop.Min.Y+py)).(color.Gray))
+		}
+	}
+
+	receiptLogoCacheMu.Lock()
+	receiptLogoGrayImg = gray
+	receiptLogoCacheMu.Unlock()
+	return gray
+}
+
 func drawLegadoLogoMarkGray(dst *image.Gray, x, y, size int) int {
-	w := maxInt(10, int(math.Round(float64(size)*0.86)))
-	rad := maxInt(2, int(math.Round(float64(size)*0.16)))
-	fillRoundedGrayRect(dst, x, y, w, size, rad, 0x18)
-	fillGrayRect(dst, x+int(math.Round(float64(w)*0.62)), y, maxInt(2, int(math.Round(float64(w)*0.18))), maxInt(2, int(math.Round(float64(size)*0.28))), 0xFF)
-	fillGrayRect(dst, x+int(math.Round(float64(w)*0.22)), y+int(math.Round(float64(size)*0.36)), maxInt(2, int(math.Round(float64(w)*0.44))), maxInt(2, int(math.Round(float64(size)*0.08))), 0xFF)
-	fillGrayRect(dst, x+int(math.Round(float64(w)*0.22)), y+int(math.Round(float64(size)*0.50)), maxInt(2, int(math.Round(float64(w)*0.34))), maxInt(2, int(math.Round(float64(size)*0.07))), 0xBD)
-	fillRoundedGrayRect(dst, x+int(math.Round(float64(w)*0.18)), y+int(math.Round(float64(size)*0.72)), maxInt(4, int(math.Round(float64(w)*0.68))), maxInt(3, int(math.Round(float64(size)*0.18))), maxInt(1, int(math.Round(float64(size)*0.05))), 0xEA)
-	return w
+	drawH := maxInt(8, int(math.Round(float64(size)*0.90)))
+	drawW := maxInt(10, int(math.Round(float64(drawH)*float64(legadoLogoCropW)/float64(legadoLogoCropH))))
+	drawY := y + int(math.Round(float64(size-drawH)*0.80))
+	if dst == nil {
+		return drawW
+	}
+	if src := loadReceiptLogoGray(); src != nil {
+		dstRect := image.Rect(x, drawY, x+drawW, drawY+drawH)
+		xdraw.BiLinear.Scale(dst, dstRect, src, src.Bounds(), xdraw.Src, nil)
+		return drawW
+	}
+	// Fallback simplified open-book + white plus mark when embedded PNG is unavailable.
+	spineGap := maxInt(2, int(math.Round(float64(drawW)*0.04)))
+	pageW := maxInt(4, (drawW-spineGap)/2)
+	pageH := maxInt(6, int(math.Round(float64(drawH)*0.88)))
+	rad := maxInt(2, int(math.Round(float64(drawH)*0.12)))
+	rightX := x + pageW + spineGap
+	fillRoundedGrayRect(dst, x, drawY, pageW, pageH, rad, 0x10)
+	fillRoundedGrayRect(dst, rightX, drawY, drawW-pageW-spineGap, pageH, rad, 0x10)
+	// White plus on right page upper-center.
+	rPageW := drawW - pageW - spineGap
+	armThick := maxInt(2, int(math.Round(float64(drawH)*0.14)))
+	armLen := maxInt(armThick+2, int(math.Round(float64(rPageW)*0.56)))
+	plusCX := rightX + rPageW/2
+	plusCY := drawY + int(math.Round(float64(pageH)*0.40))
+	fillGrayRect(dst, plusCX-armLen/2, plusCY-armThick/2, armLen, armThick, 0xFF)
+	fillGrayRect(dst, plusCX-armThick/2, plusCY-armLen/2, armThick, armLen, 0xFF)
+	// Center spine white cutout.
+	fillGrayRect(dst, x+pageW, drawY, spineGap, drawH, 0xFF)
+	return drawW
 }
 
 func truncateReceiptLineGo(fs *receiptFontSet, text string, maxW float64, px int, stampMode bool) string {
@@ -436,7 +511,7 @@ func renderPeriodBillGray(root string, now time.Time, W, H int, fs *receiptFontS
 	topY := g.cardTop + int(math.Round(44.0*s))
 	logoSize := int(math.Round(44.0 * s))
 	drawnW := drawLegadoLogoMarkGray(canvas, g.innerL, topY, logoSize)
-	fs.drawText(canvas, "KINDLE LEGADO", g.innerL+drawnW+int(math.Round(12.0*s)), topY+int(math.Round(29.0*s)), int(math.Round(20.0*s)), 0x1E, true, false, "left")
+	fs.drawText(canvas, "LEGADO PLUS", g.innerL+drawnW+int(math.Round(12.0*s)), topY+int(math.Round(29.0*s)), int(math.Round(20.0*s)), 0x1E, true, false, "left")
 
 	fs.drawText(canvas, "统计周期："+subLabel, g.innerL, topY+int(math.Round(86.0*s)), int(math.Round(21.0*s)), 0x44, true, false, "left")
 	activeBookMeta := fmt.Sprintf("阅读活跃：%d 天  ·  书目 %d 本", activeDays, totalBookCount)
@@ -692,7 +767,7 @@ func renderReadingCalendarGray(root string, now time.Time, W, H int, fs *receipt
 
 	monthEn := strings.ToUpper(mon.String()[:3])
 	fs.drawText(canvas, fmt.Sprintf("%d月 · %s %d", int(mon), monthEn, yr), innerL, topY+int(math.Round(48.0*s)), int(math.Round(58.0*s)), 0x0D, false, true, "left")
-	fs.drawText(canvas, "KINDLE LEGADO  ·  READING CALENDAR", innerL, topY+int(math.Round(86.0*s)), int(math.Round(20.0*s)), 0x55, true, false, "left")
+	fs.drawText(canvas, "LEGADO PLUS  ·  READING CALENDAR", innerL, topY+int(math.Round(86.0*s)), int(math.Round(20.0*s)), 0x55, true, false, "left")
 
 	// Right 3-stat summary box
 	statW := int(math.Round(350.0 * s))
@@ -1141,7 +1216,7 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 		rule1Off = int(math.Round(26.0 * s))
 	}
 	drawnW := drawLegadoLogoMarkGray(canvas, g.innerL, logoY, logoSize)
-	fs.drawText(canvas, "KINDLE LEGADO", g.innerL+drawnW+int(math.Round(14.0*s)), logoY+headTextOff, headTextPx, 0x1E, true, false, "left")
+	fs.drawText(canvas, "LEGADO PLUS", g.innerL+drawnW+int(math.Round(14.0*s)), logoY+headTextOff, headTextPx, 0x1E, true, false, "left")
 	fs.drawText(canvas, scopeBadge, g.innerR, logoY+headTextOff, headTextPx, 0x1E, true, false, "right")
 
 	titleY := logoY + logoSize + titleOff
@@ -1662,7 +1737,7 @@ func renderReadingPulseGray(root string, now time.Time, W, H int, fs *receiptFon
 
 	drawReceiptDashedHLineGray(canvas, g.innerL, barcodeY-botDashOff, g.innerR, 0xCC, 1, maxInt(4, int(math.Round(6.0*s))), maxInt(4, int(math.Round(6.0*s))))
 	drawReceiptBarcodeGo(canvas, g.innerL, barcodeY, g.innerW, barcodeH, fmt.Sprintf("pulse|%s|%s", todayStr, pulseRange))
-	fs.drawText(canvas, fmt.Sprintf("READING PULSE  ·  KINDLE LEGADO  ·  %s", todayStr), g.cardX+g.cardW/2, footTextY, int(math.Round(19.0*s)), 0x33, true, false, "center")
+	fs.drawText(canvas, fmt.Sprintf("READING PULSE  ·  LEGADO PLUS  ·  %s", todayStr), g.cardX+g.cardW/2, footTextY, int(math.Round(19.0*s)), 0x33, true, false, "center")
 
 	return canvas
 }

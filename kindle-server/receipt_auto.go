@@ -2602,6 +2602,18 @@ func (a *App) renderReceiptWallpaperWithState(now time.Time, force bool, trigger
 		}
 		logoY := cardTop + int(math.Round(38.0*s))
 		logoSize := int(math.Round(46.0 * s))
+		// Upgrade legacy v1/v2 baked header logo & old brand text to Legado Plus branding.
+		if rc == nil || rc.TemplateVersion < 3 {
+			eraseX := maxInt(cardX+2, innerL-int(math.Round(4.0*s)))
+			eraseY := maxInt(cardTop+2, logoY-int(math.Round(6.0*s)))
+			noWidth := int(math.Round(fs.measureWidth("NO."+todayStr, int(math.Round(21.0*s)), true)))
+			eraseRight := minInt(innerL+int(math.Round(460.0*s)), innerR-noWidth-int(math.Round(20.0*s)))
+			if eraseRight > eraseX {
+				fillGrayRect(canvas, eraseX, eraseY, eraseRight-eraseX, logoSize+int(math.Round(12.0*s)), 0xFF)
+			}
+			drawnLogoW := drawLegadoLogoMarkGray(canvas, innerL, logoY, logoSize)
+			fs.drawText(canvas, "LEGADO PLUS", innerL+drawnLogoW+int(math.Round(14.0*s)), logoY+int(math.Round(31.0*s)), int(math.Round(21.0*s)), 0x1E, true, false, "left")
+		}
 		fs.drawText(canvas, "NO."+todayStr, innerR, logoY+int(math.Round(31.0*s)), int(math.Round(21.0*s)), 0x1E, true, false, "right")
 
 		titleY := logoY + logoSize + int(math.Round(58.0*s))

@@ -2016,3 +2016,198 @@ func TestReceiptPulseShowTodayWeekAPIAndSignature(t *testing.T) {
 		t.Fatalf("expected legacy signature without pulseShowTodayWeek to mismatch")
 	}
 }
+
+func TestDrawLegadoLogoMarkGrayMatchesNewIcon(t *testing.T) {
+	evictReceiptPaperCardCache()
+	canvas := image.NewGray(image.Rect(0, 0, 160, 140))
+	for i := range canvas.Pix {
+		canvas.Pix[i] = 0xFF
+	}
+
+	x, y, size := 50, 50, 46
+	drawnW := drawLegadoLogoMarkGray(canvas, x, y, size)
+	// Open-book aspect (214/168 ~= 1.2738) with drawH = round(46*0.90) = 41 -> drawW = 52.
+	if drawnW <= size || drawnW != 52 {
+		t.Fatalf("expected wider Legado Plus open-book drawnW=52 (> %d), got %d", size, drawnW)
+	}
+
+	drawH := int(float64(size)*0.90 + 0.5)
+	drawY := y + int(float64(size-drawH)*0.80+0.5)
+	// Left and right halves must contain dark book ink.
+	leftDark, rightDark := 0, 0
+	for py := drawY; py < drawY+drawH; py++ {
+		for px := x; px < x+drawnW/2-2; px++ {
+			if canvas.GrayAt(px, py).Y < 60 {
+				leftDark++
+			}
+		}
+		for px := x + drawnW/2 + 2; px < x+drawnW; px++ {
+			if canvas.GrayAt(px, py).Y < 60 {
+				rightDark++
+			}
+		}
+	}
+	if leftDark < 150 || rightDark < 100 {
+		t.Fatalf("expected dark ink on both pages, got leftDark=%d rightDark=%d", leftDark, rightDark)
+	}
+
+	// Center spine vertical strip must remain clearly lighter than adjacent dark pages (bilinear anti-aliased).
+	spineX := x + drawnW/2
+	spineLight := 0
+	for py := drawY; py < drawY+drawH; py++ {
+		if canvas.GrayAt(spineX, py).Y > 180 {
+			spineLight++
+		}
+	}
+	if spineLight < drawH-12 {
+		t.Fatalf("expected crisp light center spine strip, got spineLight=%d/%d", spineLight, drawH)
+	}
+
+	// Right-page upper-center must contain the white '+' cutout surrounded by dark ink.
+	rightWhite := 0
+	for py := drawY + drawH/5; py < drawY+drawH*3/5; py++ {
+		for px := x + drawnW*5/8; px < x+drawnW*7/8; px++ {
+			if canvas.GrayAt(px, py).Y > 240 {
+				rightWhite++
+			}
+		}
+	}
+	if rightWhite < 20 {
+		t.Fatalf("expected white '+' cutout on right page, got %d white pixels", rightWhite)
+	}
+
+	// evictReceiptPaperCardCache must clear receiptLogoGrayImg and allow re-drawing.
+	evictReceiptPaperCardCache()
+	receiptLogoCacheMu.Lock()
+	cleared := receiptLogoGrayImg == nil
+	receiptLogoCacheMu.Unlock()
+	if !cleared {
+		t.Fatalf("expected evictReceiptPaperCardCache to clear receiptLogoGrayImg")
+	}
+	canvas2 := image.NewGray(image.Rect(0, 0, 160, 140))
+	for i := range canvas2.Pix {
+		canvas2.Pix[i] = 0xFF
+	}
+	if w2 := drawLegadoLogoMarkGray(canvas2, x, y, size); w2 != drawnW {
+		t.Fatalf("expected redraw after eviction to return %d, got %d", drawnW, w2)
+	}
+}
+
+func TestReceiptCurrentBookLegacyTemplateHeaderUpgrade(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 28, 16, 0, 0, 0, time.Local)
+	setupTestReceiptFixture(t, root, now, 6000, 2000, 1800, 5400)
+
+	app := newTestAppNoPin(root, 0, "daemon", "Kindle", 0)
+	defer app.triggerShutdown()
+	ts := httptest.NewServer(app.routes())
+	defer ts.Close()
+
+	W, H := 1072, 1448
+	cardX := int(float64(W)*0.016 + 0.5)
+	cardW := W - cardX*2
+	cardTop := int(float64(H)*0.024 + 0.5)
+	cardBottom := int(float64(H)*0.976 + 0.5)
+	padX := int(float64(cardW)*0.052 + 0.5)
+	innerL := cardX + padX
+	innerR := cardX + cardW - padX
+	logoY := cardTop + 38
+	logoSize := 46
+
+	// Build a legacy v2 template with an intentional black marker band in the old header area.
+	tmpl := image.NewNRGBA(image.Rect(0, 0, W, H))
+	for y := cardTop; y < cardBottom; y++ {
+		for x := cardX; x < cardX+cardW; x++ {
+			tmpl.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	for y := logoY; y < logoY+logoSize; y++ {
+		for x := innerL; x < innerL+340; x++ {
+			tmpl.SetNRGBA(x, y, color.NRGBA{R: 0, G: 0, B: 0, A: 255})
+		}
+	}
+	var tmplBuf bytes.Buffer
+	if err := png.Encode(&tmplBuf, tmpl); err != nil {
+		t.Fatalf("encode legacy template: %v", err)
+	}
+
+	uploadTemplate := func(ver string) {
+		t.Helper()
+		var form bytes.Buffer
+		mw := multipart.NewWriter(&form)
+		_ = mw.WriteField("enabled", "true")
+		_ = mw.WriteField("style", receiptStyleCurrentBook)
+		_ = mw.WriteField("templateVersion", ver)
+		_ = mw.WriteField("templateFont", "")
+		fw, err := mw.CreateFormFile("template", "receipt-template.png")
+		if err != nil {
+			t.Fatalf("CreateFormFile: %v", err)
+		}
+		_, _ = fw.Write(tmplBuf.Bytes())
+		_ = mw.Close()
+		resp, err := http.Post(ts.URL+"/api/wallpapers/receipt-auto", mw.FormDataContentType(), &form)
+		if err != nil {
+			t.Fatalf("upload template v%s: %v", ver, err)
+		}
+		var body struct {
+			OK          bool              `json:"ok"`
+			Error       string            `json:"error"`
+			ReceiptAuto ReceiptAutoStatus `json:"receiptAuto"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || !body.OK {
+			t.Fatalf("upload v%s failed: status=%d err=%q", ver, resp.StatusCode, body.Error)
+		}
+		wantVer := 2
+		if ver == "3" {
+			wantVer = 3
+		}
+		if body.ReceiptAuto.TemplateVersion != wantVer {
+			t.Fatalf("expected TemplateVersion=%d, got %d", wantVer, body.ReceiptAuto.TemplateVersion)
+		}
+	}
+
+	// Uploading legacy v2 must erase the stale marker band and draw the new icon + LEGADO PLUS.
+	uploadTemplate("2")
+	img := decodeTestGrayPNG(t, receiptWallpaperPath(root))
+
+	// Old marker band to the right of "LEGADO PLUS" (innerL+260..innerL+339) must be pure white.
+	for y := logoY + 2; y < logoY+logoSize-2; y++ {
+		for x := innerL + 260; x < innerL+340; x++ {
+			if got := img.GrayAt(x, y).Y; got != 0xFF {
+				t.Fatalf("expected legacy marker band cleared to 0xFF at (%d,%d), got %d", x, y, got)
+			}
+		}
+	}
+	// New icon region (innerL..innerL+52) must have dark ink.
+	iconDark := 0
+	for y := logoY; y < logoY+logoSize; y++ {
+		for x := innerL; x < innerL+52; x++ {
+			if img.GrayAt(x, y).Y < 60 {
+				iconDark++
+			}
+		}
+	}
+	if iconDark < 250 {
+		t.Fatalf("expected new icon dark pixels in upgraded header, got %d", iconDark)
+	}
+	// Right-side "NO." date stamp must still be present.
+	noDark := 0
+	for y := logoY; y < logoY+logoSize; y++ {
+		for x := innerR - 180; x < innerR; x++ {
+			if img.GrayAt(x, y).Y < 80 {
+				noDark++
+			}
+		}
+	}
+	if noDark < 40 {
+		t.Fatalf("expected right-side NO. text preserved, got %d dark pixels", noDark)
+	}
+
+	// Uploading v3 template must persist TemplateVersion=3 cleanly.
+	uploadTemplate("3")
+	if got := app.getReceiptAutoStatus().TemplateVersion; got != 3 {
+		t.Fatalf("expected persisted TemplateVersion=3, got %d", got)
+	}
+}

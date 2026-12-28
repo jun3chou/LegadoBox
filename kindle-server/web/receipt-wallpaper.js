@@ -1,5 +1,5 @@
 /* Kindle-side Automatic Reading Receipt Wallpaper Switch & Template Generator */
-const RECEIPT_TEMPLATE_VERSION = 2;
+const RECEIPT_TEMPLATE_VERSION = 3;
 
 const RECEIPT_AUTO_STATE = {
   busy: false,
@@ -138,26 +138,69 @@ function ensureReceiptLogo() {
 }
 
 function drawReceiptLogoMark(ctx, x, y, size) {
+  const drawH = Math.max(8, Math.round(size * 0.90));
+  const drawW = Math.max(10, Math.round(drawH * (214 / 168)));
+  const drawY = y + Math.round((size - drawH) * 0.80);
   const img = RECEIPT_AUTO_STATE.logoImg;
   if (img && img.width && img.height) {
-    // Official 0.4.0 launch-icon.png is 256x256 with white margin; icon bounds are (40,32)-(205,223).
-    const sx = Math.round(img.width * 34 / 256);
-    const sy = Math.round(img.height * 26 / 256);
-    const sw = Math.round(img.width * 180 / 256);
-    const sh = Math.round(img.height * 204 / 256);
-    const drawW = Math.round(size * (sw / sh));
-    ctx.drawImage(img, sx, sy, sw, sh, x, y, drawW, size);
+    // Legado plus v0.7.4 launch-icon.png is 256x256 grayscale; content bounds are (22,45)-(233,210).
+    const sx = Math.round(img.width * 21 / 256);
+    const sy = Math.round(img.height * 44 / 256);
+    const sw = Math.round(img.width * 214 / 256);
+    const sh = Math.round(img.height * 168 / 256);
+    ctx.drawImage(img, sx, sy, sw, sh, x, drawY, drawW, drawH);
     return drawW;
   }
-  const w = Math.round(size * 0.86);
-  fillRoundRect(ctx, x, y, w, size, Math.round(size * 0.14), '#1C1C1C', null);
+  // Fallback open-book + white plus vector mark (standard Canvas 2D primitives only).
+  const midX = x + drawW * 0.50;
+  const spineHalf = Math.max(1, drawW * 0.018);
+  const lEdge = x;
+  const rEdge = x + drawW;
+  const topOutY = drawY + drawH * 0.02;
+  const topDipY = drawY + drawH * 0.14;
+  const botTipY = drawY + drawH;
+  const botOutY = drawY + drawH * 0.83;
+  const cr = drawH * 0.09;
+
+  ctx.save();
+  ctx.fillStyle = '#0F0F0F';
+  // Left page
+  ctx.beginPath();
+  ctx.moveTo(lEdge, topOutY + cr);
+  ctx.quadraticCurveTo(lEdge, topOutY, lEdge + cr, topOutY);
+  ctx.quadraticCurveTo(midX - drawW * 0.12, topOutY, midX - spineHalf, topDipY);
+  ctx.lineTo(midX - spineHalf, botTipY);
+  ctx.quadraticCurveTo(midX - drawW * 0.14, botOutY - drawH * 0.02, lEdge + cr, botOutY);
+  ctx.quadraticCurveTo(lEdge, botOutY, lEdge, botOutY - cr);
+  ctx.closePath();
+  ctx.fill();
+  // Right page
+  ctx.beginPath();
+  ctx.moveTo(rEdge, topOutY + cr);
+  ctx.quadraticCurveTo(rEdge, topOutY, rEdge - cr, topOutY);
+  ctx.quadraticCurveTo(midX + drawW * 0.12, topOutY, midX + spineHalf, topDipY);
+  ctx.lineTo(midX + spineHalf, botTipY);
+  ctx.quadraticCurveTo(midX + drawW * 0.14, botOutY - drawH * 0.02, rEdge - cr, botOutY);
+  ctx.quadraticCurveTo(rEdge, botOutY, rEdge, botOutY - cr);
+  ctx.closePath();
+  ctx.fill();
+  // Curved bottom-right page flourish
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(x + Math.round(w * 0.64), y, Math.round(w * 0.18), Math.round(size * 0.28));
-  ctx.fillRect(x + Math.round(w * 0.22), y + Math.round(size * 0.34), Math.round(w * 0.44), Math.round(size * 0.08));
-  ctx.fillStyle = '#B8B8B8';
-  ctx.fillRect(x + Math.round(w * 0.22), y + Math.round(size * 0.48), Math.round(w * 0.34), Math.round(size * 0.07));
-  fillRoundRect(ctx, x + Math.round(w * 0.18), y + Math.round(size * 0.72), Math.round(w * 0.72), Math.round(size * 0.2), Math.round(size * 0.06), '#EAEAEA', null);
-  return w;
+  ctx.beginPath();
+  ctx.moveTo(midX + spineHalf + drawW * 0.03, drawY + drawH * 0.89);
+  ctx.quadraticCurveTo(rEdge - drawW * 0.24, drawY + drawH * 0.66, rEdge - drawW * 0.03, drawY + drawH * 0.56);
+  ctx.quadraticCurveTo(rEdge - drawW * 0.10, drawY + drawH * 0.77, midX + spineHalf + drawW * 0.03, drawY + drawH * 0.89);
+  ctx.closePath();
+  ctx.fill();
+  // White plus sign on right page upper-center
+  const pCX = midX + drawW * 0.26;
+  const pCY = drawY + drawH * 0.35;
+  const pLen = drawW * 0.26;
+  const pThick = Math.max(2, drawH * 0.12);
+  ctx.fillRect(pCX - pLen / 2, pCY - pThick / 2, pLen, pThick);
+  ctx.fillRect(pCX - pThick / 2, pCY - pLen / 2, pThick, pLen);
+  ctx.restore();
+  return drawW;
 }
 
 function renderReceiptTemplatePngBlob() {
@@ -203,7 +246,7 @@ function renderReceiptTemplatePngBlob() {
 
   tctx.fillStyle = '#1E1E1E';
   tctx.font = `400 ${Math.round(21 * s)}px ${stampFont}`;
-  tctx.fillText('KINDLE LEGADO', innerL + drawnLogoW + Math.round(14 * s), logoY + Math.round(31 * s));
+  tctx.fillText('LEGADO PLUS', innerL + drawnLogoW + Math.round(14 * s), logoY + Math.round(31 * s));
 
   const titleY = logoY + logoSize + Math.round(58 * s);
   tctx.fillStyle = '#0D0D0D';
@@ -827,19 +870,7 @@ function drawLiveDashedRect(ctx, x, y, w, h, color) {
 }
 
 function drawLiveLegadoLogoMark(ctx, x, y, size) {
-  if (RECEIPT_AUTO_STATE.logoImg && RECEIPT_AUTO_STATE.logoImg.width > 0) {
-    return drawReceiptLogoMark(ctx, x, y, size);
-  }
-  const w = Math.max(10, Math.round(size * 0.86));
-  const rad = Math.max(2, Math.round(size * 0.16));
-  fillLiveRoundedRect(ctx, x, y, w, size, rad, '#181818', null, 0);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(x + Math.round(w * 0.62), y, Math.max(2, Math.round(w * 0.18)), Math.max(2, Math.round(size * 0.28)));
-  ctx.fillRect(x + Math.round(w * 0.22), y + Math.round(size * 0.36), Math.max(2, Math.round(w * 0.44)), Math.max(2, Math.round(size * 0.08)));
-  ctx.fillStyle = '#BDBDBD';
-  ctx.fillRect(x + Math.round(w * 0.22), y + Math.round(size * 0.50), Math.max(2, Math.round(w * 0.34)), Math.max(2, Math.round(size * 0.07)));
-  fillLiveRoundedRect(ctx, x + Math.round(w * 0.18), y + Math.round(size * 0.72), Math.max(4, Math.round(w * 0.68)), Math.max(3, Math.round(size * 0.18)), Math.max(1, Math.round(size * 0.05)), '#EAEAEA', null, 0);
-  return w;
+  return drawReceiptLogoMark(ctx, x, y, size);
 }
 
 function drawLivePerforatedPaperCard(ctx, W, H) {
@@ -1219,7 +1250,7 @@ function drawLiveCurrentBook(ctx, W, H, cfg, data) {
   tctx.fillStyle = '#1E1E1E';
   tctx.font = `400 ${Math.round(21 * s)}px ${stampFont}`;
   tctx.textAlign = 'left';
-  tctx.fillText('KINDLE LEGADO', innerL + drawnLogoW + Math.round(14 * s), logoY + Math.round(31 * s));
+  tctx.fillText('LEGADO PLUS', innerL + drawnLogoW + Math.round(14 * s), logoY + Math.round(31 * s));
   tctx.textAlign = 'right';
   tctx.fillText('NO.' + data.todayStr, innerR, logoY + Math.round(31 * s));
 
@@ -1615,7 +1646,7 @@ function drawLivePeriodBill(ctx, W, H, cfg, data) {
   ctx.fillStyle = '#1E1E1E';
   ctx.font = `400 ${Math.round(20 * s)}px ${stampFont}`;
   ctx.textAlign = 'left';
-  ctx.fillText('KINDLE LEGADO', g.innerL + drawnW + Math.round(12 * s), topY + Math.round(29 * s));
+  ctx.fillText('LEGADO PLUS', g.innerL + drawnW + Math.round(12 * s), topY + Math.round(29 * s));
 
   ctx.fillStyle = '#444444';
   ctx.font = `400 ${Math.round(21 * s)}px ${stampFont}`;
@@ -1879,7 +1910,7 @@ function drawLiveReadingCalendar(ctx, W, H, cfg, data) {
   ctx.fillText(`${mon}月 · ${monEn} ${yr}`, innerL, topY + Math.round(48 * s));
   ctx.fillStyle = '#555555';
   ctx.font = `400 ${Math.round(20 * s)}px ${stampFont}`;
-  ctx.fillText('KINDLE LEGADO  ·  READING CALENDAR', innerL, topY + Math.round(86 * s));
+  ctx.fillText('LEGADO PLUS  ·  READING CALENDAR', innerL, topY + Math.round(86 * s));
 
   const statW = Math.round(350 * s);
   const statX = innerR - statW;
@@ -2145,7 +2176,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
   ctx.fillStyle = '#1E1E1E';
   ctx.font = `400 ${headTextPx}px ${stampFont}`;
   ctx.textAlign = 'left';
-  ctx.fillText('KINDLE LEGADO', g.innerL + drawnW + Math.round(14 * s), logoY + headTextOff);
+  ctx.fillText('LEGADO PLUS', g.innerL + drawnW + Math.round(14 * s), logoY + headTextOff);
   ctx.textAlign = 'right';
   ctx.fillText(scopeBadge, g.innerR, logoY + headTextOff);
 
@@ -2684,7 +2715,7 @@ function drawLiveReadingPulse(ctx, W, H, cfg, data) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#333333';
   ctx.font = `400 ${Math.round(19 * s)}px ${stampFont}`;
-  ctx.fillText(`READING PULSE  ·  KINDLE LEGADO  ·  ${data.todayStr}`, g.cardX + g.cardW / 2, footTextY);
+  ctx.fillText(`READING PULSE  ·  LEGADO PLUS  ·  ${data.todayStr}`, g.cardX + g.cardW / 2, footTextY);
 }
 
 function renderReceiptLivePreviewDataUrl(cfg) {
