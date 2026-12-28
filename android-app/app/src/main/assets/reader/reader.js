@@ -150,20 +150,6 @@
   let lookupTargetQuery = '';
   let lookupSearchMode = false;
   let lookupSearchLoading = false;
-  let aiReqSeq = 0;
-  let aiStreaming = false;
-  let aiHistory = [];
-  let aiTargetSel = null;
-  let aiContextSnippet = '';
-  let aiPendingPromptAfterSave = null;
-  let aiConfigCache = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', apiKey: '', model: 'deepseek-chat' };
-  const AI_PRESETS = {
-    deepseek: { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-    qwen:     { label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-    zhipu:    { label: '智谱', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
-    openai:   { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-    custom:   { label: '自定义', baseUrl: '', model: '' }
-  };
   const loadedFontFaces = new Set();
   const chapterCache = new Map();
 
@@ -398,10 +384,6 @@
       clearTimeout(searchTimer);
       if (state.searchLoading && bridge && bridge.searchBook) bridge.searchBook('');
       state.searchLoading = false;
-    }
-    if (id === 'aiSheet' && aiStreaming) {
-      aiStreaming = false;
-      if (bridge && bridge.cancelAi) bridge.cancelAi();
     }
     if (id === 'lookupSheet') {
       lookupSearchMode = false;
@@ -671,7 +653,19 @@
     const speed = ['slow', 'normal', 'fast'].indexOf(s.turnSpeed);
     updateSegment('turnSpeed', speed);
     $('turnSpeed').parentElement.hidden = isScroll || mode === 'instant';
-    $('speedCaption').textContent = $('turnSpeed').parentElement.hidden ? '' : ['舒缓', '标准', '快速'][speed];
+    const gestureCount = ['pullBookmark', 'pinchFont', 'swipeProgress', 'twoTapNight'].filter(k => s[k]).length
+      + (!isScroll && s.tapLeftNext ? 1 : 0);
+    $('speedCaption').textContent = $('turnSpeed').parentElement.hidden
+      ? `${gestureCount} 项手势`
+      : `${gestureCount} 项手势 · ${['舒缓', '标准', '快速'][speed]}翻页`;
+    const footerCount = [showTop, showClock, showProgress, !!s.showLine].filter(Boolean).length;
+    const footerCaption = $('footerCustomCaption');
+    if (footerCaption) footerCaption.textContent = footerCount ? `${footerCount} 项已开` : '全部隐藏';
+    const weightLabel = fw <= 350 ? '较细' : fw >= 600 ? '加粗' : fw >= 500 ? '中等' : '常规';
+    const typeAdvCaption = $('typeAdvancedCaption');
+    if (typeAdvCaption) {
+      typeAdvCaption.textContent = `边距 ${s.marginH}/${s.marginTop}${s.marginBottom !== s.marginTop ? '/' + s.marginBottom : ''} · ${weightLabel}`;
+    }
     ['motion', 'haptic', 'showLine', 'pullBookmark', 'pinchFont', 'swipeProgress', 'twoTapNight'].forEach(k => $(k + 'Switch').setAttribute('aria-checked', String(s[k])));
 
     $('volTurnSwitch').setAttribute('aria-checked', String(!!s.volumeTurn));
@@ -2112,9 +2106,11 @@
     const totalSec = Math.max(state.bookReadingSec + state.activeSeconds, phoneSec);
     $('statReadMin').textContent = formatReadingDuration(totalSec);
     const readLabelEl = $('statReadLabel');
-    if (readLabelEl) readLabelEl.textContent = '本书累计时长';
-    const phoneEl = $('statPhoneMin');
-    if (phoneEl) phoneEl.textContent = formatReadingDuration(phoneSec);
+    if (readLabelEl) {
+      readLabelEl.textContent = phoneSec > 0 && totalSec >= phoneSec + 60
+        ? `本书累计 · 手机 ${formatReadingDuration(phoneSec)}`
+        : '本书累计时长';
+    }
 
     const activeAnnCnt = state.annotations.filter(a => !a.deleted && !isBookmark(a)).length;
     $('statAnnCount').textContent = `${activeAnnCnt} 条`;
@@ -2523,11 +2519,13 @@
     };
   }
 
-  function showOptionsPage(motion, animate = true) {
-    $('readerApp').classList.toggle('motion-open', motion);
-    const page = $(motion ? 'motionSheet' : 'readingOptions');
+  function showOptionsPage(target, animate = true) {
+    const pageId = target === true ? 'motionSheet' : (target === false || !target ? 'readingOptions' : target);
+    $('readerApp').classList.toggle('motion-open', pageId === 'motionSheet');
+    const page = $(pageId);
     transitionPage(page.parentElement, page, animate);
-    $('moreSheet').querySelector('.rb-sheet').setAttribute('aria-label', motion ? '动画与触感' : '阅读设置');
+    const label = pageId === 'motionSheet' ? '手势与触感' : (pageId === 'footerCustomSheet' ? '自定义页眉页脚' : '阅读设置');
+    $('moreSheet').querySelector('.rb-sheet').setAttribute('aria-label', label);
   }
 
   function syncTopMenu() {
@@ -2558,7 +2556,9 @@
   }
 
   function openHudPanel(panel, animate = true) {
-    const direction = panel === 'background' ? 1 : state.hudPanelOpen === 'background' && panel === 'appearance' ? -1 : 0;
+    const prev = state.hudPanelOpen;
+    const direction = (panel === 'background' || panel === 'typography-advanced') ? 1
+      : ((prev === 'background' && panel === 'appearance') || (prev === 'typography-advanced' && panel === 'typography')) ? -1 : 0;
     state.hudPanelOpen = panel;
     const body = $('bottomHud').querySelector('.rb-hud-body');
     const next = panel ? body.querySelector('[data-panel="' + panel + '"]') : null;
@@ -2566,7 +2566,9 @@
     body.classList.toggle('is-appearance', panel === 'appearance' || panel === 'background');
     transitionPage(body, next, animate, direction);
     $('openBackground').setAttribute('aria-expanded', String(panel === 'background'));
-    const dockPanel = panel === 'background' ? 'appearance' : panel;
+    const advBtn = $('openTypeAdvanced');
+    if (advBtn) advBtn.setAttribute('aria-expanded', String(panel === 'typography-advanced'));
+    const dockPanel = panel === 'background' ? 'appearance' : (panel === 'typography-advanced' ? 'typography' : panel);
     document.querySelectorAll('.rb-dock-btn[data-panel]').forEach(btn => {
       const active = btn.dataset.panel === dockPanel;
       btn.classList.toggle('is-active', active);
@@ -2800,7 +2802,6 @@
     const left = parseFloat(safe.getPropertyValue('--rb-safe-left')) || 0;
     const right = parseFloat(safe.getPropertyValue('--rb-safe-right')) || 0;
     const cx = Math.max(left + barW / 2 + 12, Math.min(vw - right - barW / 2 - 12, selCx));
-    const arrowX = Math.max(18, Math.min(barW - 18, selCx - (cx - barW / 2)));
     const safeTop = parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue('--rb-safe-top')) || 0;
     let top = rect.top - barH - 12;
     let isBelow = false;
@@ -2808,7 +2809,6 @@
       isBelow = true;
       top = Math.min(vh - barH - 24, rect.bottom + 28);
     }
-    bar.style.setProperty('--rb-sel-arrow-x', `${Math.round(arrowX)}px`);
     bar.style.left = `${Math.round(cx)}px`;
     bar.style.top = `${Math.round(Math.max(12, top))}px`;
     bar.classList.toggle('is-below', isBelow);
@@ -3140,6 +3140,7 @@
 
   function gestureHint(title, text = '', ratio = null, size = null) {
     const el = $('gestureHint');
+    el.classList.remove('is-brightness');
     el.classList.toggle('is-seeking', ratio !== null);
     el.classList.toggle('is-sizing', size !== null);
     $('gestureTitle').style.fontSize = size ? size + 'px' : '';
@@ -3171,7 +3172,8 @@
       }
     }
     gesture = null;
-    $('gestureHint').classList.remove('is-visible');
+    const hint = $('gestureHint');
+    hint.classList.remove('is-visible', 'is-brightness');
   }
 
   function startTwoTouch(e) {
@@ -3362,14 +3364,13 @@
       state.brightness = next;
       bridge.setBrightness(next);
       syncSlidersToState();
-      const hud = $('brightHud');
-      hud.textContent = `亮度 ${Math.round(next * 100)}%`;
-      hud.classList.add('is-open');
-      hud.setAttribute('aria-hidden', 'false');
+      gestureHint(`亮度 ${Math.round(next * 100)}%`, '', next);
+      const hint = $('gestureHint');
+      hint.classList.remove('is-seeking');
+      hint.classList.add('is-brightness');
       clearTimeout(brightTimer);
       brightTimer = setTimeout(() => {
-        hud.classList.remove('is-open');
-        hud.setAttribute('aria-hidden', 'true');
+        hint.classList.remove('is-visible', 'is-brightness');
       }, 900);
       return;
     }
@@ -4096,12 +4097,24 @@
       persistSettings();
     };
   });
-  $('openMotion').onclick = () => showOptionsPage(true);
-  $('motionBack').onclick = () => showOptionsPage(false);
+  const typeAdvBtn = $('openTypeAdvanced');
+  if (typeAdvBtn) typeAdvBtn.onclick = () => openHudPanel('typography-advanced');
+  const typeAdvBack = $('typeAdvancedBack');
+  const typeAdvDone = $('typeAdvancedDone');
+  if (typeAdvBack) typeAdvBack.onclick = () => openHudPanel('typography');
+  if (typeAdvDone) typeAdvDone.onclick = () => openHudPanel('typography');
+  $('openMotion').onclick = () => showOptionsPage('motionSheet');
+  $('motionBack').onclick = () => showOptionsPage('readingOptions');
+  const footerCustomBtn = $('openFooterCustom');
+  if (footerCustomBtn) footerCustomBtn.onclick = () => showOptionsPage('footerCustomSheet');
+  const footerCustomBack = $('footerCustomBack');
+  if (footerCustomBack) footerCustomBack.onclick = () => showOptionsPage('readingOptions');
   $('settingsDone').onclick = $('motionDone').onclick = () => {
     setHud(false);
     closeSheet('moreSheet');
   };
+  const footerCustomDone = $('footerCustomDone');
+  if (footerCustomDone) footerCustomDone.onclick = $('settingsDone').onclick;
   document.querySelectorAll('[data-choice]').forEach(btn => {
     btn.onclick = () => {
       const key = btn.parentElement.id;
@@ -4296,75 +4309,6 @@
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function renderAiMarkdownSafe(raw) {
-    const src = String(raw || '').replace(/\r\n/g, '\n');
-    const blocks = src.split(/\n{2,}/);
-    const fmtInline = (t) => escapeTextHtml(t)
-      .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    return blocks.map(blk => {
-      const lines = blk.split('\n').filter(l => l.trim().length > 0);
-      if (!lines.length) return '';
-      if (lines.every(l => /^\s*[-*•]\s+/.test(l))) {
-        return '<ul>' + lines.map(l => '<li>' + fmtInline(l.replace(/^\s*[-*•]\s+/, '')) + '</li>').join('') + '</ul>';
-      }
-      return '<p>' + lines.map(fmtInline).join('<br>') + '</p>';
-    }).join('');
-  }
-
-  function extractSelectionContext(sel) {
-    const plain = state.plainText || '';
-    if (!sel || !plain) return '';
-    const s = Math.max(0, Number(sel.start || 0) - 100);
-    const e = Math.min(plain.length, Number(sel.end || 0) + 100);
-    return plain.slice(s, e).replace(/\s+/g, ' ').trim();
-  }
-
-  function syncAiConfigSummary() {
-    const configured = !!(aiConfigCache && aiConfigCache.baseUrl && aiConfigCache.apiKey && aiConfigCache.model);
-    const sumEl = $('aiConfigSummary');
-    if (sumEl) sumEl.textContent = configured ? aiConfigCache.model : '未配置';
-    const chipEl = $('aiModelChip');
-    if (chipEl) chipEl.textContent = configured ? aiConfigCache.model : '点击配置';
-  }
-
-  function loadAiConfigFromBridge() {
-    if (bridge && bridge.getAiConfig) {
-      try {
-        const obj = JSON.parse(bridge.getAiConfig() || '{}');
-        if (obj && typeof obj === 'object') {
-          aiConfigCache = {
-            provider: obj.provider || 'deepseek',
-            baseUrl: obj.baseUrl || '',
-            apiKey: obj.apiKey || '',
-            model: obj.model || ''
-          };
-        }
-      } catch (_) {}
-    }
-    syncAiConfigSummary();
-    return aiConfigCache;
-  }
-
-  function showAiConfigPane(show) {
-    const cfgPane = $('aiConfigPane');
-    const chatPane = $('aiChatPane');
-    if (cfgPane) cfgPane.hidden = !show;
-    if (chatPane) chatPane.hidden = show;
-    if (show) {
-      const cfg = loadAiConfigFromBridge();
-      const baseEl = $('aiBaseUrlInput');
-      const keyEl = $('aiApiKeyInput');
-      const modelEl = $('aiModelInput');
-      if (baseEl) baseEl.value = cfg.baseUrl || '';
-      if (keyEl) keyEl.value = cfg.apiKey || '';
-      if (modelEl) modelEl.value = cfg.model || '';
-      document.querySelectorAll('#aiPresets button').forEach(btn => {
-        btn.classList.toggle('is-active', btn.dataset.provider === (cfg.provider || 'custom'));
-      });
-    }
-  }
-
   function switchLookupTab(tab) {
     const isSearch = tab === 'search';
     lookupSearchMode = isSearch;
@@ -4483,122 +4427,14 @@
     }
   }
 
-  function renderAiMessages() {
-    const box = $('aiMessages');
-    if (!box) return;
-    const shown = aiHistory.filter(m => m.role !== 'system');
-    if (!shown.length) {
-      box.innerHTML = '<div class="rb-lookup-empty">点上方快捷问法，或直接输入问题。</div>';
-      $('aiActions').hidden = true;
-      return;
-    }
-    box.replaceChildren();
-    let hasAssistant = false;
-    shown.forEach((m, idx) => {
-      const div = document.createElement('div');
-      div.className = 'rb-ai-msg ' + (m.role === 'user' ? 'is-user' : (m.error ? 'is-err' : 'is-assistant'));
-      if (m.role === 'user') {
-        div.textContent = m.displayText || m.content;
-      } else if (m.error) {
-        div.textContent = m.content;
-      } else {
-        hasAssistant = hasAssistant || !!m.content;
-        div.innerHTML = renderAiMarkdownSafe(m.content) + (aiStreaming && idx === shown.length - 1 ? '<span class="rb-ai-cursor"></span>' : '');
-      }
-      box.append(div);
-    });
-    $('aiActions').hidden = !hasAssistant || aiStreaming;
-    box.scrollTop = box.scrollHeight;
-  }
-
-  function setAiStreamingState(active) {
-    aiStreaming = active;
-    $('aiSendBtn').hidden = active;
-    $('aiStopBtn').hidden = !active;
-  }
-
-  function sendAiPrompt(userText, displayLabel) {
-    const clean = String(userText || '').trim();
-    if (!clean) return;
-    const cfg = loadAiConfigFromBridge();
-    if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) {
-      aiPendingPromptAfterSave = { userText: clean, displayLabel };
-      showAiConfigPane(true);
-      return;
-    }
-    if (!aiHistory.length) {
-      const chapTitle = (state.chapters[state.chapterIndex] && state.chapters[state.chapterIndex].title) || '';
-      const sysParts = ['你是一位克制、准确的阅读助手，回答尽量简洁清晰，使用中文。'];
-      if (state.name) sysParts.push(`当前书籍：《${state.name}》${state.author ? '（' + state.author + '）' : ''}。`);
-      if (chapTitle) sysParts.push(`当前章节：${chapTitle}。`);
-      if (aiTargetSel && aiTargetSel.quote) sysParts.push(`用户选中原文：「${aiTargetSel.quote}」`);
-      if (aiContextSnippet) sysParts.push(`上下文语境：${aiContextSnippet}`);
-      aiHistory.push({ role: 'system', content: sysParts.join('\n') });
-    }
-    aiHistory.push({ role: 'user', content: clean, displayText: displayLabel || clean });
-    aiHistory.push({ role: 'assistant', content: '' });
-    setAiStreamingState(true);
-    renderAiMessages();
-    const reqId = ++aiReqSeq;
-    const payload = aiHistory.slice(0, -1).map(m => ({ role: m.role, content: m.content }));
-    if (bridge && bridge.askAi) {
-      bridge.askAi(reqId, JSON.stringify(payload));
-    } else {
-      aiHistory[aiHistory.length - 1] = { role: 'assistant', content: 'AI 问答仅支持在 LegadoBox 手机版中使用', error: true };
-      setAiStreamingState(false);
-      renderAiMessages();
-    }
-  }
-
-  function openAiForSelection(sel, autoExplain) {
-    aiTargetSel = sel ? { ...sel } : null;
-    aiContextSnippet = sel ? extractSelectionContext(sel) : '';
-    aiHistory = [];
-    aiPendingPromptAfterSave = null;
-    const qEl = $('aiQuotePreview');
-    if (aiTargetSel && aiTargetSel.quote) {
-      qEl.textContent = aiTargetSel.quote;
-      qEl.hidden = false;
-    } else {
-      qEl.hidden = true;
-    }
-    const cfg = loadAiConfigFromBridge();
-    const configured = !!(cfg.baseUrl && cfg.apiKey && cfg.model);
-    setAiStreamingState(false);
-    openSheet('aiSheet');
-    if (!configured) {
-      aiPendingPromptAfterSave = autoExplain && aiTargetSel
-        ? { userText: `请结合语境简要解释这段选文：「${aiTargetSel.quote}」`, displayLabel: '解释含义' }
-        : null;
-      showAiConfigPane(true);
-      return;
-    }
-    showAiConfigPane(false);
-    renderAiMessages();
-    if (autoExplain && aiTargetSel && aiTargetSel.quote) {
-      sendAiPrompt(`请结合语境简要解释这段选文：「${aiTargetSel.quote}」`, '解释含义');
-    }
-  }
-
   if ($('selLookupBtn')) {
     $('selLookupBtn').onclick = () => {
       const sel = state.pendingSel;
       if (!sel || !sel.quote) return;
-      aiTargetSel = { ...sel };
       state.pendingSel = null;
       window.getSelection()?.removeAllRanges();
       hideSelectionBar();
       openLookupForText(sel.quote);
-    };
-  }
-  if ($('selAiBtn')) {
-    $('selAiBtn').onclick = () => {
-      const sel = state.pendingSel;
-      if (!sel || !sel.quote) return;
-      state.pendingSel = null;
-      window.getSelection()?.removeAllRanges();
-      hideSelectionBar();
-      openAiForSelection(sel, true);
     };
   }
   if ($('lookupTabDict')) $('lookupTabDict').onclick = () => switchLookupTab('dict');
@@ -4618,142 +4454,6 @@
         renderDrawerList();
         bridge && bridge.searchBook && bridge.searchBook(q);
       }
-    };
-  }
-  if ($('lookupAskAiBtn')) {
-    $('lookupAskAiBtn').onclick = () => {
-      const sel = aiTargetSel || { quote: lookupTargetQuery, start: 0, end: 0 };
-      closeSheet('lookupSheet');
-      openAiForSelection(sel, true);
-    };
-  }
-  if ($('openAiConfigRow')) {
-    $('openAiConfigRow').onclick = () => {
-      closeSheet('moreSheet');
-      aiTargetSel = null;
-      aiContextSnippet = '';
-      aiPendingPromptAfterSave = null;
-      $('aiQuotePreview').hidden = true;
-      openSheet('aiSheet');
-      showAiConfigPane(true);
-    };
-  }
-  if ($('aiModelChip')) $('aiModelChip').onclick = () => showAiConfigPane(true);
-  if ($('aiConfigToggleBtn')) {
-    $('aiConfigToggleBtn').onclick = () => showAiConfigPane($('aiConfigPane').hidden);
-  }
-  if ($('aiConfigCancelBtn')) {
-    $('aiConfigCancelBtn').onclick = () => {
-      const cfg = loadAiConfigFromBridge();
-      if (cfg.baseUrl && cfg.apiKey && cfg.model) showAiConfigPane(false);
-      else closeSheet('aiSheet');
-    };
-  }
-  document.querySelectorAll('#aiPresets button').forEach(btn => {
-    btn.onclick = () => {
-      const p = btn.dataset.provider;
-      const preset = AI_PRESETS[p];
-      if (!preset) return;
-      document.querySelectorAll('#aiPresets button').forEach(b => b.classList.toggle('is-active', b === btn));
-      if (preset.baseUrl) $('aiBaseUrlInput').value = preset.baseUrl;
-      if (preset.model) $('aiModelInput').value = preset.model;
-    };
-  });
-  if ($('aiKeyToggleBtn')) {
-    $('aiKeyToggleBtn').onclick = () => {
-      const inp = $('aiApiKeyInput');
-      const show = inp.type === 'password';
-      inp.type = show ? 'text' : 'password';
-      $('aiKeyToggleBtn').textContent = show ? '隐藏' : '显示';
-    };
-  }
-  if ($('aiConfigSaveBtn')) {
-    $('aiConfigSaveBtn').onclick = () => {
-      const activePresetBtn = document.querySelector('#aiPresets button.is-active');
-      const cfg = {
-        provider: activePresetBtn ? activePresetBtn.dataset.provider : 'custom',
-        baseUrl: ($('aiBaseUrlInput').value || '').trim(),
-        apiKey: ($('aiApiKeyInput').value || '').trim(),
-        model: ($('aiModelInput').value || '').trim()
-      };
-      if (!cfg.baseUrl || !cfg.apiKey || !cfg.model) {
-        showToast('请完整填写 Base URL、API Key 和模型名', 'warn');
-        return;
-      }
-      if (bridge && bridge.saveAiConfig) bridge.saveAiConfig(JSON.stringify(cfg));
-      aiConfigCache = cfg;
-      syncAiConfigSummary();
-      showToast('AI 配置已保存', 'ok');
-      showAiConfigPane(false);
-      if (aiPendingPromptAfterSave) {
-        const next = aiPendingPromptAfterSave;
-        aiPendingPromptAfterSave = null;
-        sendAiPrompt(next.userText, next.displayLabel);
-      } else {
-        renderAiMessages();
-      }
-    };
-  }
-  document.querySelectorAll('#aiQuickPrompts button').forEach(btn => {
-    btn.onclick = () => {
-      if (aiStreaming) return;
-      const q = aiTargetSel && aiTargetSel.quote ? `：「${aiTargetSel.quote}」` : '';
-      const kind = btn.dataset.prompt;
-      if (kind === 'explain') sendAiPrompt(`请简要解释这段文字的含义${q}`, '解释含义');
-      else if (kind === 'context') sendAiPrompt(`请结合当前上下文分析这段文字的作用或深意${q}`, '结合语境');
-      else if (kind === 'translate') sendAiPrompt(`请把这段文字自然地翻译成中文（若是中文则译为英文）${q}`, '翻译');
-      else if (kind === 'background') sendAiPrompt(`请简述这段文字涉及的人物、典故或背景知识${q}`, '人物/背景');
-    };
-  });
-  if ($('aiSendBtn')) {
-    $('aiSendBtn').onclick = () => {
-      const inp = $('aiFollowInput');
-      const val = (inp.value || '').trim();
-      if (!val || aiStreaming) return;
-      inp.value = '';
-      sendAiPrompt(val, val);
-    };
-  }
-  if ($('aiFollowInput')) {
-    $('aiFollowInput').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        $('aiSendBtn').click();
-      }
-    });
-  }
-  if ($('aiStopBtn')) {
-    $('aiStopBtn').onclick = () => {
-      if (bridge && bridge.cancelAi) bridge.cancelAi();
-      setAiStreamingState(false);
-      renderAiMessages();
-    };
-  }
-  if ($('aiCopyBtn')) {
-    $('aiCopyBtn').onclick = () => {
-      const last = [...aiHistory].reverse().find(m => m.role === 'assistant' && !m.error && m.content);
-      if (!last) return;
-      if (bridge && bridge.copyText) bridge.copyText(last.content);
-      else if (navigator.clipboard) navigator.clipboard.writeText(last.content).catch(() => {});
-      showToast('已复制回答', 'ok');
-    };
-  }
-  if ($('aiSaveNoteBtn')) {
-    $('aiSaveNoteBtn').onclick = () => {
-      const last = [...aiHistory].reverse().find(m => m.role === 'assistant' && !m.error && m.content);
-      if (!last) return;
-      if (!aiTargetSel || !aiTargetSel.quote) {
-        showToast('当前没有关联的原文选段', 'warn');
-        return;
-      }
-      saveSelectedAnnotation('note', last.content, '', {
-        chapter: currentChapterKey(),
-        quote: aiTargetSel.quote,
-        start: aiTargetSel.start || 0,
-        end: aiTargetSel.end || 0
-      });
-      showToast('已存为想法笔记', 'ok');
-      closeSheet('aiSheet');
     };
   }
   const noteCopyBtn = $('noteCopyBtn');
@@ -4832,19 +4532,20 @@
   window.onBoxReaderBack = () => {
     if (background.cancelCrop()) return;
     if (nativeCurlActive) { cancelNativeCurlIfActive(); return; }
-    if (isSheetOpen('aiSheet')) { closeSheet('aiSheet'); return; }
     if (isSheetOpen('lookupSheet')) { closeSheet('lookupSheet'); return; }
     if (isSheetOpen('backJumpModal')) { state.pendingBackJumpAction = null; closeSheet('backJumpModal'); return; }
     if (isSheetOpen('conflictModal')) { closeSheet('conflictModal'); return; }
     if (isSheetOpen('footnoteSheet')) { closeSheet('footnoteSheet'); return; }
     if (isSheetOpen('fontSheet')) { closeSheet('fontSheet'); return; }
-    if (isSheetOpen('moreSheet') && $('motionSheet').classList.contains('is-active')) { showOptionsPage(false); return; }
+    if (isSheetOpen('moreSheet') && ($('motionSheet').classList.contains('is-active') || $('footerCustomSheet').classList.contains('is-active'))) {
+      showOptionsPage('readingOptions'); return;
+    }
     if (isSheetOpen('moreSheet')) { closeSheet('moreSheet'); return; }
     if (isSheetOpen('drawerSheet')) { closeSheet('drawerSheet'); return; }
     if (isSheetOpen('noteModal')) { closeSheet('noteModal'); return; }
     if (hasActiveSelection()) { dismissActiveSelection(false); return; }
     if (state.hudOpen && state.hudPanelOpen) {
-      openHudPanel(state.hudPanelOpen === 'background' ? 'appearance' : null);
+      openHudPanel(state.hudPanelOpen === 'background' ? 'appearance' : (state.hudPanelOpen === 'typography-advanced' ? 'typography' : null));
       return;
     }
     if (state.hudOpen) { setHud(false); return; }
@@ -4877,36 +4578,6 @@
   window.onBoxReaderLookupResult = (reqId, res) => {
     if (reqId !== lookupReqSeq) return;
     renderLookupDictResult(res);
-  };
-  window.onBoxReaderAiDelta = (reqId, chunk) => {
-    if (reqId !== aiReqSeq || !aiStreaming) return;
-    const last = aiHistory[aiHistory.length - 1];
-    if (last && last.role === 'assistant') {
-      last.content += String(chunk || '');
-      renderAiMessages();
-    }
-  };
-  window.onBoxReaderAiDone = (reqId) => {
-    if (reqId !== aiReqSeq) return;
-    setAiStreamingState(false);
-    const last = aiHistory[aiHistory.length - 1];
-    if (last && last.role === 'assistant' && !last.content) {
-      last.content = '（未收到回答内容）';
-      last.error = true;
-    }
-    renderAiMessages();
-  };
-  window.onBoxReaderAiError = (reqId, msg) => {
-    if (reqId !== aiReqSeq) return;
-    setAiStreamingState(false);
-    const last = aiHistory[aiHistory.length - 1];
-    if (last && last.role === 'assistant') {
-      last.content = msg || '请求失败';
-      last.error = true;
-    } else {
-      aiHistory.push({ role: 'assistant', content: msg || '请求失败', error: true });
-    }
-    renderAiMessages();
   };
   window.onBoxReaderSystemThemeChanged = (isDark) => {
     const next = !!isDark;
@@ -5236,12 +4907,6 @@
           toc.push(row);
         }
       });
-      if (init.aiModel) {
-        aiConfigCache.provider = init.aiProvider || aiConfigCache.provider;
-        aiConfigCache.model = init.aiModel;
-        if (!init.aiConfigured) aiConfigCache.apiKey = '';
-      }
-      syncAiConfigSummary();
       state.progress = init.progress || state.progress;
       state.syncedAnchor = init.remoteProgress || (init.progress ? { ...init.progress } : null);
       state.annotations = init.annotations || [];
