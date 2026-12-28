@@ -53,17 +53,17 @@
     color-scheme: dark only;
     --bg: #0b0c0e;
     --bg-ambient:
-      radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.14), transparent 72%),
-      radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.11), transparent 72%),
-      radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.08), transparent 72%),
+      radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.11), transparent 72%),
+      radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.09), transparent 72%),
+      radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.065), transparent 72%),
       var(--bg);
     --surface: #1a1d24;
     --card: #121418;
-    --ink: #f3f4f6;
-    --muted: #9ca3af;
-    --border: rgba(255, 255, 255, 0.09);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --accent: #f9fafb;
+    --ink: #cfd1d6;
+    --muted: #868b96;
+    --border: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.13);
+    --accent: #cfd1d6;
     --accent-fg: #0b0c0e;
     --pill-bg: #222630;
     --pill-active: #2c313e;
@@ -1923,6 +1923,11 @@
   }
   html[data-theme="dark"] .book-cover {
     box-shadow: 0 4px 10px #0006, 0 1px 2px #0004;
+  }
+  html[data-theme="dark"] .book-cover img,
+  html[data-theme="dark"] .detail-cover img,
+  html[data-theme="dark"] .folder-book img {
+    filter: brightness(0.82) saturate(0.94);
   }
   @supports not (aspect-ratio: 2 / 3) {
     .recent-thumb { height: 75px; }
@@ -7890,9 +7895,9 @@ html body .modal-backdrop.settings-sheet.is-visible {
     -webkit-backdrop-filter: blur(16px) saturate(180%);
   }
   html[data-theme="dark"] .toast {
-    background: rgba(243, 244, 246, 0.80);
-    color: #0b0c0e;
-    border-color: rgba(255, 255, 255, 0.55);
+    background: rgba(34, 36, 40, 0.92);
+    color: #cfd1d6;
+    border-color: rgba(255, 255, 255, 0.10);
   }
   .toast.ok,
   html[data-theme="dark"] .toast.ok {

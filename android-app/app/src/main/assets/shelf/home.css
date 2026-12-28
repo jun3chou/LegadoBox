@@ -1525,12 +1525,15 @@ html[data-theme='dark'] .pullKindleSvg {
     background: var(--soft);
   }
   .notice {
-    background: rgba(243, 244, 246, 0.82);
-    color: #0b0c0e;
-    border: 1px solid rgba(255, 255, 255, 0.55);
+    background: rgba(34, 36, 40, 0.92);
+    color: #cfd1d6;
+    border: 1px solid rgba(255, 255, 255, 0.10);
   }
   .cover {
     background: #1f242c;
+  }
+  .cover img {
+    filter: brightness(0.82) saturate(0.94);
   }
   .book .cover[data-title]::before {
     color: #9ca3af;
@@ -1557,11 +1560,11 @@ html[data-theme='dark'] .pullKindleSvg {
   .library .hero {
     background: linear-gradient(128deg, #16221e 2%, #1d2b26 54%, #151f1c);
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-    color: #eef3f0;
+    color: #cfd6d2;
   }
   .hero .art {
-    opacity: 0.45;
-    filter: brightness(1.4) saturate(0.85);
+    opacity: 0.34;
+    filter: brightness(1.1) saturate(0.8);
   }
   .hero > .cover {
     box-shadow:
@@ -1617,20 +1620,20 @@ body {
   body {
     --paper: #0b0c0e;
     --paper-ambient:
-      radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.14), transparent 72%),
-      radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.11), transparent 72%),
-      radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.08), transparent 72%),
+      radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.11), transparent 72%),
+      radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.09), transparent 72%),
+      radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.065), transparent 72%),
       var(--paper);
     --sheet-bg: #121418;
     --block: #1a1d24;
-    --ink: #f3f4f6;
-    --mut: #9ca3af;
+    --ink: #cfd1d6;
+    --mut: #868b96;
     --soft: #222630;
     --soft-press: #2c313e;
-    --hair: rgba(255,255,255,.09);
+    --hair: rgba(255,255,255,.075);
     --handle: rgba(255,255,255,.16);
     --backdrop: rgba(0,0,0,.42);
-    --accent: #f9fafb;
+    --accent: #cfd1d6;
     --accent-ink: #0b0c0e;
     --err: #f87171;
     --err-soft: rgba(248,113,113,.14);
@@ -1639,9 +1642,9 @@ body {
 html[data-theme='dark'] body {
   --paper: #0b0c0e;
   --paper-ambient:
-    radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.14), transparent 72%),
-    radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.11), transparent 72%),
-    radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.08), transparent 72%),
+    radial-gradient(280px 210px at 88% 8%, rgba(99, 102, 241, 0.11), transparent 72%),
+    radial-gradient(250px 210px at 10% 24%, rgba(20, 184, 166, 0.09), transparent 72%),
+    radial-gradient(310px 260px at 80% 82%, rgba(245, 158, 11, 0.065), transparent 72%),
     var(--paper);
 }
 @media (prefers-color-scheme: dark) {

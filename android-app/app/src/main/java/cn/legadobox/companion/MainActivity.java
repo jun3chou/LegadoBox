@@ -624,12 +624,12 @@ public class MainActivity extends Activity {
             cBg = Color.parseColor("#0B0C0E");
             cCard = Color.parseColor("#121418");
             cSurface = Color.parseColor("#1A1D24");
-            cBorder = 0x17FFFFFF;
-            cInk = Color.parseColor("#F3F4F6");
-            cMuted = Color.parseColor("#9CA3AF");
-            cOk = Color.parseColor("#22C55E");
-            cWarn = Color.parseColor("#F59E0B");
-            cPrimary = Color.parseColor("#F3F4F6");
+            cBorder = 0x14FFFFFF;
+            cInk = Color.parseColor("#CFD1D6");
+            cMuted = Color.parseColor("#868B96");
+            cOk = Color.parseColor("#3AA96B");
+            cWarn = Color.parseColor("#D69628");
+            cPrimary = Color.parseColor("#CFD1D6");
             cPrimaryText = Color.parseColor("#111827");
         } else {
             cBg = Color.parseColor("#F3F4F7");

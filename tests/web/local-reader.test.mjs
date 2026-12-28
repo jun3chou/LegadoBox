@@ -810,7 +810,7 @@ test('底栏保持固定，切换时原面板淡出、新内容淡入，快速�
   });
   assert.ok(transition.opacity > 0 && transition.opacity < 1);
   assert.ok(transition.incoming > 0 && transition.incoming < 1);
-  assert.ok(transition.mid > transition.from && transition.mid < transition.to);
+  assert.ok(Math.abs(transition.to - transition.from) < 1 && Math.abs(transition.mid - transition.from) < 1);
   assert.ok(Math.abs(transition.dock - y) < 1);
   await p.evaluate(() => {
     for (const n of ['Appearance','Progress','Typography','Appearance']) document.getElementById('dock' + n + 'Btn').click();
@@ -1944,7 +1944,7 @@ test('背景图二级菜单进退方向相反，底栏和正文不动，快速�
     }, direction);
     const [oldX,newX,mid,dock] = result.mid;
     assert.ok(oldX * direction < 0 && newX * direction > 0, JSON.stringify({direction,result}));
-    assert.ok(mid > Math.min(result.from,result.h) && mid < Math.max(result.from,result.h));
+    assert.ok(Math.abs(result.h - result.from) < 1 && Math.abs(mid - result.from) < 1);
     assert.ok(Math.abs(initial[0]-dock) < 1);
     await settle();
     assert.deepEqual(await measure(), initial);

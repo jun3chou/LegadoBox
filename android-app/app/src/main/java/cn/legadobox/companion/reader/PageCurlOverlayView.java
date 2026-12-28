@@ -54,7 +54,7 @@ public final class PageCurlOverlayView extends FrameLayout implements TextureVie
             case "green" -> 0xFFE3EDE4;
             case "gray" -> 0xFFE4E7E9;
             case "black" -> 0xFF000000;
-            case "dark" -> 0xFF182024;
+            case "dark" -> 0xFF161718;
             default -> 0xFFFAFAF7;
         };
     }
