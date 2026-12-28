@@ -189,7 +189,7 @@ final class TxtIndexRecovery {
             }
         }
         long now = System.currentTimeMillis()/1000L;
-        CachedBookMeta next = new CachedBookMeta(old.bookId, old.name, old.author, old.format, name,
+        CachedBookMeta next = new CachedBookMeta(old.bookId, LocalLibraryStore.resolveBookName(book, old.name), LocalLibraryStore.resolveBookAuthor(book, old.author), old.format, name,
                 body.length(), bundle.optString("fileEtag"), old.hasCover, chapters,
                 keep ? old.baseProgress : remote, local, remote, keep, old.annotationsDirty,
                 old.lastSyncedAt, Math.max(now, old.cachedAt + 1), null, 0, old.remoteReadingSec, old.lastOpenedAt);

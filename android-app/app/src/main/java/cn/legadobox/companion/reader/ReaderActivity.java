@@ -172,7 +172,7 @@ public final class ReaderActivity extends Activity {
         }
         syncManager = new ReaderSyncManager(libraryStore, deviceStore.getOrCreateClientKey(), resolvePhoneDeviceName());
 
-        bookMeta = libraryStore.getBookMeta(deviceId, bookId);
+        bookMeta = libraryStore.reconcileWithShelf(deviceId, bookId);
         bookFile = libraryStore.getBookFileIfPresent(deviceId, bookId);
         currentSettings = libraryStore.getSettings();
 
@@ -815,6 +815,8 @@ public final class ReaderActivity extends Activity {
                 CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
                 if (fresh != null) {
                     bookMeta = fresh;
+                    out.put("name", fresh.name);
+                    out.put("author", fresh.author);
                     out.put("progress", fresh.localProgress.toJson());
                     out.put("remoteProgress", fresh.remoteProgress.toJson());
                     out.put("hasUnsynced", fresh.progressDirty || fresh.annotationsDirty
@@ -896,7 +898,7 @@ public final class ReaderActivity extends Activity {
         public String getInitData() {
             try {
                 synchronized (libraryStore) {
-                    CachedBookMeta fresh = libraryStore.getBookMeta(deviceId, bookId);
+                    CachedBookMeta fresh = libraryStore.reconcileWithShelf(deviceId, bookId);
                     if (fresh != null) bookMeta = fresh;
                     txtRevision = libraryStore.txtRevision;
                 }
