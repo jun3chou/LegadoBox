@@ -331,6 +331,7 @@ function renderMenuPeers() {
     settingsBuBtn.style.display = (!IS_COMPANION_APP && peers.some(p => p.online)) ? '' : 'none';
   }
 }
+if (getCompanionBridge()) renderMenuPeers();
 
 let lanRunController = null;
 let lanTransferStart = 0;

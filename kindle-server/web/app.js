@@ -216,7 +216,6 @@ applyTheme();
   if (_cb && typeof _cb.notifyBridgeReady === 'function') {
     try { _cb.notifyBridgeReady(); } catch {}
   }
-  if (_cb) renderMenuPeers();
 }
 
 function fmtBytes(b) {
