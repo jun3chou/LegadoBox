@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const receiptCode = fs.readFileSync(path.join(root, 'kindle-server/web/receipt-wallpaper.js'), 'utf8');
 const offlineCode = fs.readFileSync(path.join(root, 'android-app/app/src/main/assets/offline-entry.js'), 'utf8');
-const appCode = fs.readFileSync(path.join(root, 'kindle-server/web/app.js'), 'utf8');
+const appCode = [
+  fs.readFileSync(path.join(root, 'kindle-server/web/app.js'), 'utf8'),
+  fs.readFileSync(path.join(root, 'kindle-server/web/app-stats.js'), 'utf8'),
+].join('\n');
 
 function makeRecordingCtx() {
   const texts = [];

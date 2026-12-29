@@ -999,8 +999,12 @@ func TestWebUIRemovedManualPeer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read web/app.js: %v", err)
 	}
+	syncBytes, err := webAssetsFS.ReadFile("web/app-sync.js")
+	if err != nil {
+		t.Fatalf("read web/app-sync.js: %v", err)
+	}
 	idx := string(idxBytes)
-	js := string(appBytes)
+	js := string(appBytes) + "\n" + string(syncBytes)
 
 	for _, forbidden := range []string{"syncManualBox", "toggleManualPeerBox", "addManualPeer", "/api/sync/peers/manual", "removeManualPeer"} {
 		if strings.Contains(idx, forbidden) {
@@ -1727,11 +1731,15 @@ func TestWebUIOfflinePeerSwitchFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read web/app.js: %v", err)
 	}
+	syncBytes, err := webAssetsFS.ReadFile("web/app-sync.js")
+	if err != nil {
+		t.Fatalf("read web/app-sync.js: %v", err)
+	}
 	cssBytes, err := webAssetsFS.ReadFile("web/styles.css")
 	if err != nil {
 		t.Fatalf("read web/styles.css: %v", err)
 	}
-	js := string(appBytes)
+	js := string(appBytes) + "\n" + string(syncBytes)
 	css := string(cssBytes)
 
 	for _, want := range []string{
