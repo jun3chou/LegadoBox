@@ -311,24 +311,45 @@ public final class KindleBoxApi {
         public final String firmware;
         public final int batteryLevel;
         public final boolean batteryCharging;
+        public final boolean batteryFull;
+        public final String batteryStatus;
 
         public StatusExtras(String firmware, int batteryLevel, boolean batteryCharging) {
+            this(firmware, batteryLevel, batteryCharging, false, batteryCharging ? "Charging" : "");
+        }
+
+        public StatusExtras(String firmware, int batteryLevel, boolean batteryCharging,
+                            boolean batteryFull, String batteryStatus) {
             this.firmware = firmware != null ? firmware : "";
             this.batteryLevel = batteryLevel;
             this.batteryCharging = batteryCharging;
+            this.batteryFull = batteryFull;
+            this.batteryStatus = batteryStatus != null ? batteryStatus : "";
         }
     }
 
     public static StatusExtras fetchStatusExtras(String ip, int port, String clientToken) {
+        return fetchStatusExtrasWithTimeout(ip, port, clientToken, 2000, 2500);
+    }
+
+    public static StatusExtras fetchBatteryStatus(String ip, int port, String clientToken) {
+        return fetchStatusExtrasWithTimeout(ip, port, clientToken, 3000, 4500);
+    }
+
+    private static StatusExtras fetchStatusExtrasWithTimeout(
+            String ip, int port, String clientToken, int connectTimeoutMs, int readTimeoutMs) {
         if (ip == null || ip.trim().isEmpty()) return null;
         int p = port > 0 ? port : 9527;
-        JSONObject stObj = getJsonObject(ip.trim(), p, "/api/status?passive=1", clientToken, 2000, 2500);
+        JSONObject stObj = getJsonObject(ip.trim(), p, "/api/status?passive=1", clientToken,
+                connectTimeoutMs, readTimeoutMs);
         if (stObj == null) return null;
         String fw = stObj.optString("firmware", "").trim();
         int lvl = stObj.optInt("batteryLevel", -1);
         if (lvl < 0 || lvl > 100) lvl = -1;
-        boolean charging = "charging".equalsIgnoreCase(stObj.optString("batteryStatus", "").trim());
-        return new StatusExtras(fw, lvl, charging);
+        String statusRaw = stObj.optString("batteryStatus", "").trim();
+        boolean charging = "charging".equalsIgnoreCase(statusRaw);
+        boolean full = "full".equalsIgnoreCase(statusRaw);
+        return new StatusExtras(fw, lvl, charging, full, statusRaw);
     }
 
     public static String fetchFirmwareFromStatus(String ip, int port, String clientToken) {

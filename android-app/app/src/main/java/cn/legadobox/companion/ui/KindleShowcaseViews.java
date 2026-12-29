@@ -544,7 +544,7 @@ public final class KindleShowcaseViews {
 
     public static final class MenuIconView extends View {
         public enum Kind {
-            SLIDERS, INFO, RENAME, PALETTE, STAR, BOOK, LOCK, POWER, TRASH
+            SLIDERS, BELL, INFO, RENAME, PALETTE, STAR, BOOK, LOCK, POWER, TRASH
         }
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -594,6 +594,17 @@ public final class KindleShowcaseViews {
                         canvas.drawCircle(x, y, radius, paint);
                         canvas.drawLine(x + radius, y, ox + 22f * u, y, paint);
                     }
+                    break;
+                case BELL:
+                    path.moveTo(ox + 18f * u, oy + 8.5f * u);
+                    path.cubicTo(ox + 18f * u, oy + 5.2f * u, ox + 15.3f * u, oy + 2.8f * u, ox + 12f * u, oy + 2.8f * u);
+                    path.cubicTo(ox + 8.7f * u, oy + 2.8f * u, ox + 6f * u, oy + 5.2f * u, ox + 6f * u, oy + 8.5f * u);
+                    path.cubicTo(ox + 6f * u, oy + 14.5f * u, ox + 3.5f * u, oy + 16.5f * u, ox + 3.5f * u, oy + 16.5f * u);
+                    path.lineTo(ox + 20.5f * u, oy + 16.5f * u);
+                    path.cubicTo(ox + 20.5f * u, oy + 16.5f * u, ox + 18f * u, oy + 14.5f * u, ox + 18f * u, oy + 8.5f * u);
+                    canvas.drawPath(path, paint);
+                    rect.set(ox + 9.8f * u, oy + 17.5f * u, ox + 14.2f * u, oy + 21.1f * u);
+                    canvas.drawArc(rect, 0f, 180f, false, paint);
                     break;
                 case INFO:
                     canvas.drawCircle(ox + 12f * u, oy + 12f * u, 9f * u, paint);

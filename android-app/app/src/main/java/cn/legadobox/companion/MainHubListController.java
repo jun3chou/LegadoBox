@@ -1331,6 +1331,9 @@ final class MainHubListController {
                                         live.batteryCharging = extras.batteryCharging;
                                     }
                                 }
+                                if (!extras.batteryFull) {
+                                    host.maybeAutoStartChargeMonitor(dev);
+                                }
                             }
                             if (changed) {
                                 host.runOnUiThread(new Runnable() {

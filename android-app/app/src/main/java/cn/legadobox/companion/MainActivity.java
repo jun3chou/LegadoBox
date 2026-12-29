@@ -127,6 +127,8 @@ import cn.legadobox.companion.ui.Kindle3DInspectView;
 import cn.legadobox.companion.ui.KindlePortalTransition;
 import cn.legadobox.companion.ui.KindleShellPalette;
 import cn.legadobox.companion.ui.KindleShellPalette.ShellColor;
+import cn.legadobox.companion.charge.ChargeMonitorPrefs;
+import cn.legadobox.companion.charge.ChargeMonitorService;
 import cn.legadobox.companion.ui.KindleShowcaseViews.KindleSilhouetteView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.LayoutModeIconView;
 import cn.legadobox.companion.ui.KindleShowcaseViews.MenuIconView;
@@ -177,6 +179,8 @@ public class MainActivity extends Activity {
     static final int REQ_INSTALL_WIZARD = 1007;
     static final int REQ_UNKNOWN_APP_SOURCES = 1008;
     static final int REQ_LOCAL_READER = 1009;
+    static final int REQ_CHARGE_NOTIF_PERM = 1010;
+    Runnable pendingChargeNotifPermGrant;
 
     DeviceStore store;
     LocalLibraryStore libraryStore;
@@ -521,6 +525,14 @@ public class MainActivity extends Activity {
                 launchQrScanner();
             } else {
                 toast("需要相机权限才能扫码绑定 Kindle");
+            }
+        } else if (requestCode == REQ_CHARGE_NOTIF_PERM) {
+            Runnable callback = pendingChargeNotifPermGrant;
+            pendingChargeNotifPermGrant = null;
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                if (callback != null) callback.run();
+            } else {
+                toastWarn("需要通知权限才能发送充满提醒");
             }
         }
     }
@@ -1343,6 +1355,7 @@ public class MainActivity extends Activity {
                                 }
                                 if (store.findById(dev.deviceId) != null) {
                                     store.upsertDiscovered(dev, false);
+                                    maybeAutoStartChargeMonitor(dev);
                                 } else {
                                     tryPendingPreseedAuth(dev);
                                 }
@@ -1390,6 +1403,7 @@ public class MainActivity extends Activity {
                     onlineMap.clear();
                     onlineMap.putAll(filtered);
                 }
+                checkAutoStartChargeMonitorAll();
 
                 long elapsed = System.currentTimeMillis() - scanStartedAtMs;
                 long delay = (elapsed < 650L) ? (650L - elapsed) : 0L;
@@ -1409,6 +1423,57 @@ public class MainActivity extends Activity {
                 }, delay);
             }
         });
+    }
+
+    boolean hasNotificationPermission() {
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    void requestNotificationPermission(Runnable onGranted) {
+        if (hasNotificationPermission()) {
+            if (onGranted != null) onGranted.run();
+            return;
+        }
+        pendingChargeNotifPermGrant = onGranted;
+        awaitingInternalActivityResult = true;
+        requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_CHARGE_NOTIF_PERM);
+    }
+
+    void maybeAutoStartChargeMonitor(DiscoveredDevice dev) {
+        if (dev == null || dev.deviceId == null || dev.deviceId.isEmpty() || store == null) return;
+        BoundDevice bound = store.findById(dev.deviceId);
+        if (bound == null) return;
+        boolean monitoringThis = ChargeMonitorPrefs.isActive(this)
+                && dev.deviceId.equals(ChargeMonitorPrefs.getDeviceId(this));
+        if (!dev.batteryCharging) {
+            if (!monitoringThis) {
+                ChargeMonitorPrefs.clearSuppressed(this, dev.deviceId);
+            }
+            return;
+        }
+        if (!ChargeMonitorPrefs.isEnabled(this) || !hasNotificationPermission()) return;
+        int threshold = ChargeMonitorPrefs.getThreshold(this);
+        if (dev.batteryLevel >= 0 && dev.batteryLevel >= threshold) return;
+        if (ChargeMonitorPrefs.isSuppressed(this, dev.deviceId)) return;
+        String token = bound.clientToken != null ? bound.clientToken : "";
+        if (monitoringThis) {
+            ChargeMonitorPrefs.updateTargetEndpoint(this, dev.ip, dev.port, token);
+            return;
+        }
+        if (ChargeMonitorPrefs.isActive(this)) return;
+        ChargeMonitorService.startForDevice(
+                this, dev.deviceId, dev.displayName(), dev.ip, dev.port, token, dev.batteryLevel);
+    }
+
+    void checkAutoStartChargeMonitorAll() {
+        List<DiscoveredDevice> snapshot;
+        synchronized (onlineMap) {
+            snapshot = new ArrayList<>(onlineMap.values());
+        }
+        for (DiscoveredDevice dev : snapshot) {
+            maybeAutoStartChargeMonitor(dev);
+        }
     }
 
     void finishHubDiscovery() {
