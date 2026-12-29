@@ -1318,19 +1318,19 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   await page.evaluate(() => {
     S.shelfGroups = [{ id: 'a', name: '长分组'.repeat(10), count: 2 },
       { id: 'b', name: '另一个组', count: 1 }, { id: 'c', name: '空组', count: 0 }];
-    S.shelf = Array.from({ length: 13 }, (_, i) => ({
-      id: 's' + i, name: '藏书' + i, author: '作者', isLocal: true, lastOpened: 13 - i,
-      pinned: i === 0, groupIds: i === 0 ? ['a', 'b'] : i === 12 ? ['a'] : ['stale'],
-      hasCover: i === 0 || i === 12, coverFile: i + '.png', progressPct: 18
+    S.shelf = Array.from({ length: 25 }, (_, i) => ({
+      id: 's' + i, name: '藏书' + i, author: '作者', isLocal: true, lastOpened: 25 - i,
+      pinned: i === 0, groupIds: i === 0 ? ['a', 'b'] : i === 24 ? ['a'] : ['stale'],
+      hasCover: i === 0 || i === 24, coverFile: i + '.png', progressPct: 18
     }));
     renderShelf();
   });
   await page.locator('.shelf-folder canvas').nth(1).waitFor();
   assert.equal(await page.locator('.folder-book:not(:has(canvas, img)) .shelf-art').count(), 1);
   assert.equal(await page.locator('#view1').evaluate(v => v.scrollWidth <= v.clientWidth), true);
-  assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 14);
-  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 3);
-  assert.equal(await page.locator('#shelfGrid > [data-book-id="s12"]').count(), 0);
+  assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 24);
+  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 2);
+  assert.equal(await page.locator('#shelfGrid > [data-book-id="s24"]').count(), 0);
   const card = page.locator('#shelfGrid > [data-book-id]').first();
   assert.equal(await card.getAttribute('data-book-id'), 's0');
   const layout = () => page.evaluate(() => [document.getElementById('view1').scrollTop,
@@ -1356,12 +1356,19 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
         window.foldTransitions.push(e.target.parentElement.classList.contains('is-open'));
     });
   });
-  await page.locator('.shelf-folder[data-group-id="c"]').tap();
+  await page.evaluate(() => loadMoreShelfItems());
+  assert.equal(await page.locator('#shelfGrid > .shelf-item').count(), 27);
+  assert.equal(await page.locator('#shelfGrid > .shelf-folder').count(), 3);
+  const emptyFolder = page.locator('.shelf-folder[data-group-id="c"]');
+  await emptyFolder.scrollIntoViewIfNeeded();
+  const afterLazy = await layout();
+  await emptyFolder.tap();
   assert.match(await page.locator('#shelfFolderGrid').innerText(), /暂无书籍/);
   await page.locator('#shelfFolderBack').tap();
   await closed();
   assert.deepEqual(await page.evaluate(() => window.foldTransitions), [true, false]);
-  assert.deepEqual(await layout(), initial);
+  assert.deepEqual(await layout(), afterLazy);
+  await page.evaluate(() => { document.getElementById('view1').scrollTop = 0; });
   const backgroundSearch = page.locator('#shelfFilterSlot input');
   const originalSearch = await backgroundSearch.boundingBox();
   await page.locator('.shelf-folder').first().tap();
@@ -1369,7 +1376,7 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   assert.deepEqual(await backgroundSearch.boundingBox(), originalSearch);
   assert.equal(await page.locator('#shelfSearch').count(), 1);
   assert.equal(await backgroundSearch.evaluate(el => !!el.closest('[inert]')), true);
-  await page.locator('#shelfSearch').fill('藏书12');
+  await page.locator('#shelfSearch').fill('藏书24');
   assert.equal(await backgroundSearch.inputValue(), '');
   assert.equal(await contents.count(), 1);
   await page.locator('#shelfTypeBtn').tap();
@@ -1377,11 +1384,11 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   assert.equal(await contents.count(), 0);
   await page.touchscreen.tap(5, 10);
   await closed();
-  assert.deepEqual(await page.evaluate(() => [S.shelfGroupId, S.shelfPage, S.shelfFilter]), ['', 1, 'all']);
+  assert.deepEqual(await page.evaluate(() => [S.shelfGroupId, S.shelfVisibleCount, S.shelfFilter]), ['', 27, 'all']);
   assert.equal(await page.locator('#shelfSearch').inputValue(), '');
   assert.equal(await backgroundSearch.evaluate(el => !!el.closest('[inert]')), false);
-  await page.locator('#shelfSearch').fill('藏书12');
-  assert.equal(await card.getAttribute('data-book-id'), 's12');
+  await page.locator('#shelfSearch').fill('藏书24');
+  assert.equal(await card.getAttribute('data-book-id'), 's24');
   await page.locator('#shelfSearchClear').tap();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.locator('.shelf-folder').first().tap();
@@ -1393,18 +1400,18 @@ test('同屏收纳与置顶、文件夹开合、组内筛选与全局搜索、�
   assert.ok(await modal.isVisible());
   await page.locator('#shelfFolderSelect').tap();
   await contents.nth(1).tap();
-  assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), ['s12']);
+  assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), ['s24']);
   assert.equal(await page.locator('#shelfFolderSelect').isVisible(), false);
   await page.evaluate(() => {
-    S.shelf[12].groupIds = [];
+    S.shelf[24].groupIds = [];
     renderShelf();
   });
   assert.deepEqual(await page.evaluate(() => S.shelfSelectedIds), []);
   await page.locator('#shelfBatchDoneBtn').tap();
   await page.goBack();
   await closed();
-  await page.evaluate(() => setShelfPage(1));
-  assert.equal(await page.locator('#shelfGrid > [data-book-id="s12"]').count(), 1);
+  await page.evaluate(() => loadMoreShelfItems());
+  assert.equal(await page.locator('#shelfGrid > [data-book-id="s24"]').count(), 1);
 });
 
 test('书架详情不介入进度冲突，手动同步后提示在 Kindle 开源阅读中处理', async t => {

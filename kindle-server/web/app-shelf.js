@@ -2235,10 +2235,10 @@ function readShelfSection(section, url, reuse, apply) {
 async function loadBooks({ reuse = false } = {}) {
   const target = S.shelfPendingInspect;
   if (target && !S.shelf.some(b => b.id === target)) shelfData.until = 0;
-  const colorRevision = bagSync.revision;
+  const colorRevision = typeof bagSync !== 'undefined' ? bagSync.revision : 0;
   const shelf = readShelfSection(shelfData, '/api/shelf', reuse, data => {
     // An older GET must not undo an acknowledged color change.
-    if (colorRevision === bagSync.revision) applyBagColors(data);
+    if (typeof bagSync !== 'undefined' && colorRevision === bagSync.revision && typeof applyBagColors === 'function') applyBagColors(data);
     applyShelfData(data);
   });
   const inbox = readShelfSection(inboxData, '/api/books?target=legado', reuse, applyInboxData);

@@ -2963,6 +2963,11 @@ async function bootstrapApp() {
   if (entry && S.authenticated && S.tab === 0 && !document.hidden) entry.click();
 }
 
+function waitForDomReady() {
+  if (document.readyState !== 'loading') return Promise.resolve();
+  return new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
+}
+
 async function authenticateAndStart() {
   const params = new URLSearchParams(location.search || '');
   const pairCode = (params.get('pair') || '').trim();
@@ -2994,6 +2999,7 @@ async function authenticateAndStart() {
       });
       const pd = await pr.json().catch(() => ({}));
       if (pr.ok && pd.ok) {
+        await waitForDomReady();
         notifyCompanionClientTokenBound(pd.clientToken);
         hideAuthGate();
         if (!hydrateUiSnapshot()) renderShelfPlaceholders();
@@ -3016,6 +3022,7 @@ async function authenticateAndStart() {
       });
       const td = await tr.json().catch(() => ({}));
       if (tr.ok && td.ok) {
+        await waitForDomReady();
         notifyCompanionClientTokenBound(td.clientToken);
         hideAuthGate();
         if (!hydrateUiSnapshot()) renderShelfPlaceholders();
@@ -3038,6 +3045,7 @@ async function authenticateAndStart() {
     S.authenticated = !!d.authenticated;
     verified = r.ok && d.ok && S.authenticated;
     if (S.requirePin && !S.authenticated) {
+      await waitForDomReady();
       showAuthGate(d.deviceName || '');
       if (authErrHint) {
         const errEl = document.getElementById('authGateErr');
@@ -3048,6 +3056,7 @@ async function authenticateAndStart() {
   } catch {} finally {
     if (abortTimer) clearTimeout(abortTimer);
   }
+  await waitForDomReady();
   hideAuthGate();
   if (!hydrateUiSnapshot()) renderShelfPlaceholders();
   applyInitialTab();

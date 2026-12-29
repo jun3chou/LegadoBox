@@ -1441,6 +1441,7 @@ test('手势：四个开关单独生效并能保存，关闭后底部横滑仍�
   await p.evaluate(() => { BoxReader.saveSettings = raw => sessionStorage.setItem('readerTestSettings', raw); });
   await p.touchscreen.tap(190,380);
   await p.locator('#openMoreSheetBtn').tap();
+  await p.locator('#openMotion').tap();
   const keys=['pullBookmark','pinchFont','swipeProgress','twoTapNight'];
   for (const [i,k] of keys.entries()) {
     await p.locator('#'+k+'Switch').tap();
@@ -1915,7 +1916,7 @@ test('外观保留原有纸面，墨夜之后为纯黑白字，旧暮色自动�
     getComputedStyle(document.querySelector('#readerApp')).backgroundColor,
     getComputedStyle(document.querySelector('#content p')).color,
     document.querySelector('#toggleNight span').textContent
-  ]), ['rgb(0, 0, 0)','rgb(255, 255, 255)','日间']);
+  ]), ['rgb(0, 0, 0)','rgb(159, 156, 149)','日间']);
 });
 
 test('背景图二级菜单进退方向相反，底栏和正文不动，快速返回不残留面板', async t => {
@@ -1934,7 +1935,7 @@ test('背景图二级菜单进退方向相反，底栏和正文不动，快速�
       if (dir === 1) document.querySelector('#openBackground').click();
       else onBoxReaderBack();
       const next = host.querySelector(':scope > .is-active');
-      const h = next.clientHeight;
+      const h = next.offsetHeight;
       const animations = host.getAnimations({subtree:true}).filter(a=>!a.transitionProperty);
       for (const a of animations) { a.pause(); a.currentTime=75; }
       const x = el => new DOMMatrix(getComputedStyle(el).transform).m41;

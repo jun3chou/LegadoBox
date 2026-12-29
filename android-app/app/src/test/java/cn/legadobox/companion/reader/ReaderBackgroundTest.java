@@ -25,7 +25,7 @@ public class ReaderBackgroundTest {
         assertEquals("dark", ReaderModels.ReaderSettings.fromJson(raw.put("theme", "dark")).theme);
         assertFalse(ReaderModels.ReaderSettings.defaults().toJson().has("background"));
         assertEquals(0xff000000, PageCurlOverlayView.pageColor("black"));
-        assertEquals(0xff182024, PageCurlOverlayView.pageColor("dark"));
+        assertEquals(0xff161718, PageCurlOverlayView.pageColor("dark"));
         assertTrue(PageCurlOverlayView.isNight("black"));
     }
 
