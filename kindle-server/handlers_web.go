@@ -18,7 +18,7 @@ var (
 
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "cloud-library.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js", "bt-mapper.js"}
+		names := []string{"styles.css", "app.js", "app-stats.js", "app-shelf.js", "app-sources.js", "app-device.js", "app-sync.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "cloud-library.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js", "bt-mapper.js"}
 		hashes := make(map[string]string, len(names))
 		for _, name := range names {
 			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
@@ -71,7 +71,7 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	switch name {
 	case "styles.css", "reading-medals.css":
 		ct = "text/css; charset=utf-8"
-	case "app.js", "reading-medals.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "cloud-library.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js", "bt-mapper.js":
+	case "app.js", "app-stats.js", "app-shelf.js", "app-sources.js", "app-device.js", "app-sync.js", "reading-medals.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "cloud-library.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js", "bt-mapper.js":
 		ct = "application/javascript; charset=utf-8"
 	case "receipt-typewriter.woff2":
 		ct = "font/woff2"
