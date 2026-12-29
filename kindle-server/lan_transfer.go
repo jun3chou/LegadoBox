@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -57,6 +58,7 @@ type lanListing struct {
 	ApplyReading   bool                 `json:"applyReading,omitempty"`
 	ShelfEdits     bool                 `json:"shelfEdits,omitempty"`
 	NeedsPeerToken bool                 `json:"needsPeerToken,omitempty"`
+	PeerTokenFP    string               `json:"peerTokenFp,omitempty"`
 	OK             bool                 `json:"ok"`
 	ID             string               `json:"id"`
 	Protocol       int                  `json:"protocol"`
@@ -122,12 +124,17 @@ func (a *App) handlePeerWebDavManifest(w http.ResponseWriter, r *http.Request) {
 	a.learnLANCaller(ctx, r)
 	w.Header().Set("Content-Type", "application/json")
 	senderID := strings.TrimSpace(r.Header.Get("X-Box-Sender"))
-	needsPeerToken := senderID != "" && senderID != a.getDeviceID() && a.getPeerToken(senderID) == ""
+	var storedPeerTok string
+	if senderID != "" && senderID != a.getDeviceID() {
+		storedPeerTok = a.getPeerToken(senderID)
+	}
+	needsPeerToken := senderID != "" && senderID != a.getDeviceID() && storedPeerTok == ""
 	listing := lanListing{
 		Catalog:        catalog,
 		ApplyReading:   r.Method == http.MethodGet && a.canApplyLANReading(),
 		ShelfEdits:     enabled,
 		NeedsPeerToken: needsPeerToken,
+		PeerTokenFP:    peerTokenFingerprint(storedPeerTok),
 		OK:             true, ID: a.getDeviceID(), Protocol: lanProtocol, Items: items,
 	}
 	if listing.ApplyReading && r.Header.Get("X-Box-Check-Reading") == "1" {
@@ -409,6 +416,7 @@ type lanPeer struct {
 	hasAlternate              bool
 	shelfEdits                bool
 	needsPeerToken            bool
+	peerTokenFP               string
 	a                         *App
 	ctx                       context.Context
 	client                    *http.Client
@@ -538,6 +546,7 @@ func (p *lanPeer) listing(paths []string) ([]WebDavManifestItem, error) {
 	p.unpublished = m.Unpublished
 	p.shelfEdits = m.ShelfEdits && ReadLegadoWebDavSyncContent(p.a.root).Library
 	p.needsPeerToken = m.NeedsPeerToken
+	p.peerTokenFP = strings.TrimSpace(m.PeerTokenFP)
 	allowed := map[string]bool{}
 	for _, path := range paths {
 		allowed[path] = true
@@ -802,8 +811,11 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		return res, e
 	}
 	moves := movesFor(ctx)
-	if peer.needsPeerToken && a.isPinRequired() && (peer.token != "" || (moves != nil && !moves.auto)) {
-		a.provisionReversePeerToken(ctx, peer.base, peer.token, peer.id)
+	if a.isPinRequired() && (peer.token != "" || (moves != nil && !moves.auto)) {
+		stalePeerToken := peer.peerTokenFP != "" && peer.peerTokenFP != a.trustedPeerTokenFingerprint(peer.id)
+		if peer.needsPeerToken || stalePeerToken {
+			a.provisionReversePeerToken(ctx, peer.base, peer.token, peer.id)
+		}
 	}
 	res.applyPeer = peer.applyReading
 	local, e := a.syncInventory(ctx, paths, peer.shelfEdits)
@@ -1149,7 +1161,8 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	defer done()
 	// Fast pass first (UDP + concurrent known-peer probe) without subnet scan.
 	peers := a.discoverOnlineWebDavPeers(ctx, "")
-	ctx = withLANMoves(ctx, true)
+	// On-demand download is user-initiated; do not let background mirror cooldown block recovery.
+	ctx = withLANMoves(ctx, false)
 	client := lanClient()
 	defer client.CloseIdleConnections()
 	var best WebDavManifestItem
@@ -1172,13 +1185,18 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 		}
 		for _, p := range candidates {
 			remote := lanPeer{a: a, ctx: ctx, client: client, base: lanBase(p), token: a.getPeerToken(p.DeviceID), id: p.DeviceID}
+			curIP, curPort := p.IP, p.Port
 			items, e := list(&remote)
 			if e != nil {
 				if moved, ok := a.relocated(ctx, remote.id, remote.base, e); ok {
 					remote.base = lanBase(moved)
+					curIP, curPort = moved.IP, moved.Port
 					items, e = list(&remote)
 				}
 				if e != nil {
+					if errors.Is(e, errLANUnauthorized) {
+						a.clearRejectedLANToken(ctx, PeerView{DeviceID: remote.id, IP: curIP, Port: curPort})
+					}
 					if !original || ctx.Err() != nil {
 						return e
 					}
@@ -1220,11 +1238,21 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 	if e := probePeers(peers); e != nil {
 		return e
 	}
+	seen := make(map[string]DiscoveredPeer, len(peers))
+	for _, p := range peers {
+		seen[p.DeviceID] = p
+	}
 	if best.SHA256 == "" && ctx.Err() == nil && !a.isDeviceSleeping() {
-		seen := make(map[string]DiscoveredPeer, len(peers))
-		for _, p := range peers {
-			seen[p.DeviceID] = p
+		if retried := a.retryMissingKnownWebDavPeers(ctx, "", seen); len(retried) > 0 {
+			for _, p := range retried {
+				seen[p.DeviceID] = p
+			}
+			if e := probePeers(retried); e != nil {
+				return e
+			}
 		}
+	}
+	if best.SHA256 == "" && ctx.Err() == nil && !a.isDeviceSleeping() {
 		if extra := a.discoverMissingWebDavPeers(ctx, "", seen); len(extra) > 0 {
 			if e := probePeers(extra); e != nil {
 				return e
@@ -1232,6 +1260,9 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 		}
 	}
 	if best.SHA256 == "" {
+		if original {
+			log.Printf("[lan] on-demand fetch missed key=%q peers=%d err=%v", key, len(seen), unavailable)
+		}
 		return unavailable
 	}
 	if original {
@@ -1274,6 +1305,9 @@ func (a *App) healLAN(ctx context.Context, key string) error {
 			}
 		}
 		if e != nil {
+			if original {
+				log.Printf("[lan] on-demand pull failed key=%q sources=%d err=%v", key, len(sources), e)
+			}
 			return e
 		}
 	}

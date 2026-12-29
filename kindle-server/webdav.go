@@ -306,7 +306,7 @@ func (a *App) probeKnownWebDavPeers(ctx context.Context, selfID, excludeDeviceID
 	if len(toProbe) == 0 || ctx.Err() != nil {
 		return
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	probeCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -364,15 +364,77 @@ func (a *App) discoverOnlineWebDavPeers(ctx context.Context, excludeDeviceID str
 	return a.filterOnlineWebDavPeers(ctx, excludeDeviceID, known, candidates)
 }
 
+// Retry unreached known peers and recent hints with the single-connection
+// manual probe budget so a Kindle waking from Wi-Fi power save can answer
+// without needing a full subnet scan.
+func (a *App) retryMissingKnownWebDavPeers(ctx context.Context, excludeDeviceID string, already map[string]DiscoveredPeer) []DiscoveredPeer {
+	if ctx.Err() != nil || a.isDeviceSleeping() || a.lanProtocol() == 0 {
+		return nil
+	}
+	selfID := a.getDeviceID()
+	known := a.listKnownPeers()
+	knownMap := make(map[string]KnownPeer, len(known))
+	missing := make(map[string]bool)
+	for _, kp := range known {
+		if kp.DeviceID == "" || kp.DeviceID == selfID || kp.DeviceID == excludeDeviceID {
+			continue
+		}
+		knownMap[kp.DeviceID] = kp
+		if _, existed := already[kp.DeviceID]; !existed && kp.IP != "" && kp.Port > 0 {
+			missing[kp.DeviceID] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	candidates := make(map[string]DiscoveredPeer, len(already))
+	for id, p := range already {
+		candidates[id] = p
+	}
+	a.lan.recent.retry(ctx, candidates, knownMap, missing)
+	fresh := make(map[string]DiscoveredPeer)
+	for id, p := range candidates {
+		if id == "" || id == selfID || id == excludeDeviceID {
+			continue
+		}
+		if _, existed := already[id]; !existed {
+			a.noteLANAddress(p)
+			fresh[id] = p
+		}
+	}
+	return a.filterOnlineWebDavPeers(ctx, excludeDeviceID, known, fresh)
+}
+
 func (a *App) discoverMissingWebDavPeers(ctx context.Context, excludeDeviceID string, already map[string]DiscoveredPeer) []DiscoveredPeer {
+	if ctx.Err() != nil || a.isDeviceSleeping() || a.lanProtocol() == 0 {
+		return nil
+	}
+	selfID := a.getDeviceID()
 	known := a.listKnownPeers()
 	candidates := make(map[string]DiscoveredPeer, len(already))
 	for id, p := range already {
 		candidates[id] = p
 	}
-	a.findMissingLAN(ctx, known, candidates)
+	if m := movesFor(ctx); m != nil && !m.auto {
+		sub, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		if peers, _ := discoverSubnetPeersFn(sub, a.port, selfID); len(peers) > 0 {
+			for _, p := range peers {
+				if p.DeviceID != "" && p.DeviceID != selfID && p.DeviceID != excludeDeviceID && ctx.Err() == nil {
+					if _, existed := candidates[p.DeviceID]; !existed {
+						candidates[p.DeviceID] = p
+					}
+				}
+			}
+		}
+	} else {
+		a.findMissingLAN(ctx, known, candidates)
+	}
 	fresh := make(map[string]DiscoveredPeer)
 	for id, p := range candidates {
+		if id == "" || id == selfID || id == excludeDeviceID {
+			continue
+		}
 		if _, existed := already[id]; !existed {
 			a.noteLANAddress(p)
 			fresh[id] = p
@@ -744,6 +806,11 @@ func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, a
 			return
 		}
 		a.webdavMu.Lock()
+		if loadErr := a.loadIndexLocked(); loadErr != nil {
+			a.webdavMu.Unlock()
+			lanHTTPError(w, loadErr)
+			return
+		}
 		info, err = os.Stat(absPath)
 	}
 	if expected.SHA256 != "" && err == nil && !a.lan.index.Versions[relPath].Clock.covers(expected.Clock) {

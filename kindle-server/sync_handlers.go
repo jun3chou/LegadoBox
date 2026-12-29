@@ -272,9 +272,24 @@ func (a *App) handlePeerTrust(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.isPinRequired() {
 		tok := strings.TrimSpace(r.Header.Get(syncPeerTokenHeader))
-		if tok == "" || a.trustedPeerIDForToken(tok) != senderID {
+		owner := a.trustedPeerIDForToken(tok)
+		if owner == "" {
 			writeJSONError(w, http.StatusForbidden, "配对令牌与来源设备不匹配")
 			return
+		}
+		if owner != senderID {
+			if !strings.HasPrefix(owner, "peer-") || net.ParseIP(senderIP) == nil {
+				writeJSONError(w, http.StatusForbidden, "配对令牌与来源设备不匹配")
+				return
+			}
+			probeCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			probed, err := probePeerInfo(probeCtx, senderIP, senderPort)
+			if err != nil || probed.DeviceID != senderID {
+				writeJSONError(w, http.StatusForbidden, "无法验证来源设备身份")
+				return
+			}
+			a.rebindTrustedPeerToken(owner, senderID, tok)
 		}
 	} else {
 		if cur := a.getPeerToken(senderID); cur != "" && cur != senderToken {
