@@ -1076,6 +1076,101 @@ func TestLANCatalogBidirectionalPairAndBackfill(t *testing.T) {
 			t.Fatalf("expected A token preserved, got %q", b.getPeerToken("A"))
 		}
 	})
+
+	t.Run("stale-token-backfill-and-clear", func(t *testing.T) {
+		testLANPeers(t)
+		a, b := testLANApp(t, "A"), testLANApp(t, "B")
+		if _, err := a.setRequirePin(true, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.setRequirePin(true, false); err != nil {
+			t.Fatal(err)
+		}
+		pa, pb := testLANServe(t, a, nil), testLANServe(t, b, nil)
+		pa.RequirePin, pb.RequirePin = true, true
+		a.port, b.port = pa.Port, pb.Port
+
+		// A has a valid token for B, while B holds a stale non-empty token for A.
+		tokB, err := b.issueTrustedPeerToken("A")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.upsertKnownPeer(KnownPeer{DeviceID: "B", IP: pb.IP, Port: pb.Port, RequirePin: true, PeerToken: tokB}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.upsertKnownPeer(KnownPeer{DeviceID: "A", IP: pa.IP, Port: pa.Port, RequirePin: true, PeerToken: "stale-old-token"}); err != nil {
+			t.Fatal(err)
+		}
+		seedLAN(t, a, key, data, 1)
+
+		// Sync A -> B detects the mismatched fingerprint and overwrites B's stale token.
+		if _, err := a.syncLAN(context.Background(), lanBase(pb), tokB, "B", "auto", nil); err != nil {
+			t.Fatal(err)
+		}
+		if tok := b.getPeerToken("A"); tok == "" || tok == "stale-old-token" {
+			t.Fatalf("expected stale token replaced on B, got %q", tok)
+		}
+		testLANPeers(t, pa)
+		got := testLANReq(b, http.MethodGet, formatWebDavHref(key, false), nil)
+		if got.Code != http.StatusOK || got.Body.String() != data {
+			t.Fatalf("on-demand download failed after stale token backfill: %d %s", got.Code, got.Body.String())
+		}
+
+		// If B ever encounters a 401 during on-demand healLAN, it clears the confirmed-rejected token.
+		const key2 = "legado/books/新书2.epub"
+		seedLAN(t, a, key2, data, 2)
+		if _, err := a.syncLAN(context.Background(), lanBase(pb), tokB, "B", "auto", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.upsertKnownPeer(KnownPeer{DeviceID: "A", IP: pa.IP, Port: pa.Port, RequirePin: true, PeerToken: "broken-again"}); err != nil {
+			t.Fatal(err)
+		}
+		failed := testLANReq(b, http.MethodGet, formatWebDavHref(key2, false), nil)
+		if failed.Code == http.StatusOK {
+			t.Fatalf("expected failure with broken token, got 200")
+		}
+		if b.getPeerToken("A") != "" {
+			t.Fatalf("expected rejected token cleared after 401, got %q", b.getPeerToken("A"))
+		}
+	})
+
+	t.Run("legacy-peer-key-trust", func(t *testing.T) {
+		testLANPeers(t)
+		a, b := testLANApp(t, "A"), testLANApp(t, "B")
+		if _, err := a.setRequirePin(true, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.setRequirePin(true, false); err != nil {
+			t.Fatal(err)
+		}
+		pa, pb := testLANServe(t, a, nil), testLANServe(t, b, nil)
+		pa.RequirePin, pb.RequirePin = true, true
+		a.port, b.port = pa.Port, pb.Port
+
+		// Legacy pairing stored A's token under "peer-xxxxxxxx" instead of "A".
+		tokB, err := b.issueTrustedPeerToken("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.upsertKnownPeer(KnownPeer{DeviceID: "B", IP: pb.IP, Port: pb.Port, RequirePin: true, PeerToken: tokB}); err != nil {
+			t.Fatal(err)
+		}
+		seedLAN(t, a, key, data, 1)
+		if _, err := a.syncLAN(context.Background(), lanBase(pb), tokB, "B", "auto", nil); err != nil {
+			t.Fatal(err)
+		}
+		if b.getPeerToken("A") == "" {
+			t.Fatal("expected reverse token backfilled via legacy peer- key")
+		}
+		if owner := b.trustedPeerIDForToken(tokB); owner != "A" {
+			t.Fatalf("expected legacy trusted token rebound to A, got %q", owner)
+		}
+		testLANPeers(t, pa)
+		got := testLANReq(b, http.MethodGet, formatWebDavHref(key, false), nil)
+		if got.Code != http.StatusOK || got.Body.String() != data {
+			t.Fatalf("on-demand download failed after legacy key backfill: %d %s", got.Code, got.Body.String())
+		}
+	})
 }
 
 func TestLANHealDiscoveryConcurrentAndFallback(t *testing.T) {
@@ -1167,6 +1262,82 @@ func TestLANHealDiscoveryConcurrentAndFallback(t *testing.T) {
 		testLANPeers(t, pa)
 		if got := testLANReq(b, http.MethodGet, "/webdav/"+key, nil); got.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 after peer deleted original, got %d %s", got.Code, got.Body.String())
+		}
+	})
+
+	t.Run("cooldown-does-not-block-ondemand", func(t *testing.T) {
+		testLANPeers(t)
+		a, b := testLANApp(t, "A"), testLANApp(t, "B")
+		seedLAN(t, a, key, data, 1)
+		pa := testLANServe(t, a, nil)
+		lanSyncOK(t, b, pa, "pull")
+		if err := b.upsertKnownPeer(KnownPeer{DeviceID: "A", IP: "127.0.0.1", Port: 1, LastSyncUnix: 1}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate background mirrorLANBatch having consumed the 5-minute address search cooldown.
+		if !b.reserveAddressSearch() {
+			t.Fatal("expected initial cooldown reservation")
+		}
+		var scans atomic.Int32
+		discoverSubnetPeersFn = func(context.Context, int, string) ([]DiscoveredPeer, error) {
+			scans.Add(1)
+			return []DiscoveredPeer{pa}, nil
+		}
+		got := testLANReq(b, http.MethodGet, "/webdav/"+key, nil)
+		if got.Code != http.StatusOK || got.Body.String() != data || scans.Load() != 1 {
+			t.Fatalf("expected on-demand download to bypass mirror cooldown, code=%d scans=%d body=%s", got.Code, scans.Load(), got.Body.String())
+		}
+	})
+
+	t.Run("slow-known-peer-retry-skips-subnet", func(t *testing.T) {
+		testLANPeers(t)
+		a, b := testLANApp(t, "A"), testLANApp(t, "B")
+		seedLAN(t, a, key, data, 1)
+		var infoCalls atomic.Int32
+		h := a.routes()
+		pa := testLANServe(t, a, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/sync/info" && infoCalls.Add(1) == 1 {
+				select {
+				case <-time.After(1400 * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			h.ServeHTTP(w, r)
+		}))
+		lanSyncOK(t, b, pa, "pull")
+		if err := b.upsertKnownPeer(KnownPeer{DeviceID: "A", IP: pa.IP, Port: pa.Port, LastSyncUnix: 1}); err != nil {
+			t.Fatal(err)
+		}
+		var scans atomic.Int32
+		discoverSubnetPeersFn = func(context.Context, int, string) ([]DiscoveredPeer, error) {
+			scans.Add(1)
+			return nil, nil
+		}
+		got := testLANReq(b, http.MethodGet, "/webdav/"+key, nil)
+		if got.Code != http.StatusOK || got.Body.String() != data || scans.Load() != 0 {
+			t.Fatalf("expected slow-known retry to reach A without subnet scan, code=%d scans=%d body=%s", got.Code, scans.Load(), got.Body.String())
+		}
+	})
+
+	t.Run("unrecorded-pin-off-peer-fallback", func(t *testing.T) {
+		testLANPeers(t)
+		a, b := testLANApp(t, "A"), testLANApp(t, "B")
+		seedLAN(t, a, key, data, 1)
+		pa := testLANServe(t, a, nil)
+		lanSyncOK(t, b, pa, "pull")
+		// B has no KnownPeers entry for A (e.g. PIN disabled on A, one-sided sync, UDP blocked).
+		if err := b.removeKnownPeer("A"); err != nil {
+			t.Fatal(err)
+		}
+		var scans atomic.Int32
+		discoverSubnetPeersFn = func(context.Context, int, string) ([]DiscoveredPeer, error) {
+			scans.Add(1)
+			return []DiscoveredPeer{pa}, nil
+		}
+		got := testLANReq(b, http.MethodGet, "/webdav/"+key, nil)
+		if got.Code != http.StatusOK || got.Body.String() != data || scans.Load() != 1 {
+			t.Fatalf("expected subnet fallback for unrecorded peer, code=%d scans=%d body=%s", got.Code, scans.Load(), got.Body.String())
 		}
 	})
 }

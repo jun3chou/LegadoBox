@@ -653,6 +653,47 @@ func (a *App) isValidTrustedPeerToken(tok string) bool {
 	return a.trustedPeerIDForToken(tok) != ""
 }
 
+func peerTokenFingerprint(tok string) string {
+	tok = strings.TrimSpace(tok)
+	if tok == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("legadobox-peer-fp-v1:" + tok))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (a *App) trustedPeerTokenFingerprint(peerDeviceID string) string {
+	peerDeviceID = strings.TrimSpace(peerDeviceID)
+	if peerDeviceID == "" {
+		return ""
+	}
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	return peerTokenFingerprint(a.boxCfg.TrustedPeers[peerDeviceID])
+}
+
+func (a *App) rebindTrustedPeerToken(oldKey, newDeviceID, tok string) {
+	oldKey = strings.TrimSpace(oldKey)
+	newDeviceID = strings.TrimSpace(newDeviceID)
+	tok = strings.TrimSpace(tok)
+	if oldKey == "" || newDeviceID == "" || tok == "" || oldKey == newDeviceID {
+		return
+	}
+	_, _ = a.updateBoxConfig(func(cfg *BoxConfig) error {
+		if cfg.TrustedPeers == nil {
+			return nil
+		}
+		if strings.TrimSpace(cfg.TrustedPeers[oldKey]) != tok {
+			return nil
+		}
+		if strings.TrimSpace(cfg.TrustedPeers[newDeviceID]) == "" {
+			cfg.TrustedPeers[newDeviceID] = tok
+		}
+		delete(cfg.TrustedPeers, oldKey)
+		return nil
+	})
+}
+
 func (a *App) getPeerToken(peerDeviceID string) string {
 	peerDeviceID = strings.TrimSpace(peerDeviceID)
 	if peerDeviceID == "" {
