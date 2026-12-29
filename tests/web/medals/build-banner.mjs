@@ -112,7 +112,7 @@ async function update(file, pattern, replacement) {
   if (!pattern.test(text)) throw Error('Missing banner in ' + file);
   await writeFile(url, text.replace(pattern, replacement));
 }
-await update('styles.css', /--weekly-mask: url\("[^"]*"\)/, '--weekly-mask: url("data:image/png;base64,' + png.toString('base64') + '")');
-await update('index.html', /    \/\/ BEGIN generated medal rules[\s\S]*?    \/\/ END generated medal rules/,
-  '    // BEGIN generated medal rules (tests/web/medals/build-banner.mjs)\n' +
-  rules.replace(/^/gm, '    ').replace(/ +$/gm, '') + '\n    // END generated medal rules');
+await update('medal-banner-mask.css', /--weekly-mask: url\("[^"]*"\)/, '--weekly-mask: url("data:image/png;base64,' + png.toString('base64') + '")');
+await update('medal-banner.js', /  \/\/ BEGIN generated medal rules[\s\S]*?  \/\/ END generated medal rules/,
+  '  // BEGIN generated medal rules (tests/web/medals/build-banner.mjs)\n' +
+  rules.replace(/^/gm, '  ').replace(/ +$/gm, '') + '\n  // END generated medal rules');

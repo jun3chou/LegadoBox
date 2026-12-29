@@ -13,20 +13,54 @@ var (
 	webAssetMetaOnce  sync.Once
 	webIndexVersioned []byte
 	webAssetHashes    map[string]string
+	webAssetTypes     map[string]string
 	webUIHash         string
 )
 
+func webAssetContentType(name string) string {
+	switch {
+	case strings.HasSuffix(name, ".css"):
+		return "text/css; charset=utf-8"
+	case strings.HasSuffix(name, ".js"):
+		return "application/javascript; charset=utf-8"
+	case strings.HasSuffix(name, ".woff2"):
+		return "font/woff2"
+	case strings.HasSuffix(name, ".png"):
+		return "image/png"
+	default:
+		return ""
+	}
+}
+
 func initWebAssets() {
 	webAssetMetaOnce.Do(func() {
-		names := []string{"styles.css", "app.js", "app-stats.js", "app-shelf.js", "app-sources.js", "app-device.js", "app-sync.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "receipt-typewriter.woff2", "legado-logo.png", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "cloud-library.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js", "bt-mapper.js"}
-		hashes := make(map[string]string, len(names))
-		for _, name := range names {
-			if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
-				sum := sha256.Sum256(b)
-				hashes[name] = fmt.Sprintf("%x", sum[:6])
+		entries, err := webAssetsFS.ReadDir("web")
+		hashes := make(map[string]string)
+		types := make(map[string]string)
+		var names []string
+		if err == nil {
+			for _, entry := range entries {
+				if entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				if name == "index.html" {
+					continue
+				}
+				ct := webAssetContentType(name)
+				if ct == "" {
+					continue
+				}
+				if b, err := webAssetsFS.ReadFile("web/" + name); err == nil {
+					sum := sha256.Sum256(b)
+					hashes[name] = fmt.Sprintf("%x", sum[:6])
+					types[name] = ct
+					names = append(names, name)
+				}
 			}
 		}
 		webAssetHashes = hashes
+		webAssetTypes = types
 		if idx, err := webAssetsFS.ReadFile("web/index.html"); err == nil {
 			s := string(idx)
 			for _, name := range names {
@@ -67,17 +101,12 @@ func (a *App) handleWebAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	initWebAssets()
 	name := strings.TrimPrefix(r.URL.Path, "/assets/")
-	var ct string
-	switch name {
-	case "styles.css", "reading-medals.css":
-		ct = "text/css; charset=utf-8"
-	case "app.js", "app-stats.js", "app-shelf.js", "app-sources.js", "app-device.js", "app-sync.js", "reading-medals.js", "notes-hub.js", "reading-report.js", "reading-import.js", "receipt-wallpaper.js", "wallpaper-showcase.js", "files.js", "book-search.js", "zlib.js", "kmoe.js", "webdav-books.js", "cloud-library.js", "legado040.js", "dictionary.js", "bookcase.js", "release-notes.js", "bt-mapper.js":
-		ct = "application/javascript; charset=utf-8"
-	case "receipt-typewriter.woff2":
-		ct = "font/woff2"
-	case "legado-logo.png":
-		ct = "image/png"
-	default:
+	if name == "" || strings.Contains(name, "/") || strings.Contains(name, "..") {
+		http.NotFound(w, r)
+		return
+	}
+	ct := webAssetTypes[name]
+	if ct == "" {
 		http.NotFound(w, r)
 		return
 	}

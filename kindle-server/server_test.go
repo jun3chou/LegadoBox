@@ -2662,6 +2662,13 @@ func TestGzipAndStaticAssets(t *testing.T) {
 	}{
 		{"/", "text/html"},
 		{"/assets/styles.css", "text/css"},
+		{"/assets/medal-banner-mask.css", "text/css"},
+		{"/assets/styles-device.css", "text/css"},
+		{"/assets/styles-bookcase.css", "text/css"},
+		{"/assets/styles-discover.css", "text/css"},
+		{"/assets/medal-banner.js", "application/javascript"},
+		{"/assets/app-snapshot.js", "application/javascript"},
+		{"/assets/app-theme.js", "application/javascript"},
 		{"/assets/app.js", "application/javascript"},
 		{"/assets/notes-hub.js", "application/javascript"},
 		{"/assets/reading-report.js", "application/javascript"},
@@ -3557,6 +3564,13 @@ func TestWebAssetCacheBusting(t *testing.T) {
 	}
 	for _, prefix := range []string{
 		"/assets/styles.css?v=",
+		"/assets/medal-banner-mask.css?v=",
+		"/assets/styles-device.css?v=",
+		"/assets/styles-bookcase.css?v=",
+		"/assets/styles-discover.css?v=",
+		"/assets/medal-banner.js?v=",
+		"/assets/app-snapshot.js?v=",
+		"/assets/app-theme.js?v=",
 		"/assets/app.js?v=",
 		"/assets/notes-hub.js?v=",
 		"/assets/reading-report.js?v=",

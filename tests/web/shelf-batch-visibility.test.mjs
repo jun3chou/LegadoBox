@@ -15,11 +15,13 @@ test('旧版 WebView 首屏隐藏多选栏，书架多选只显示当前可用�
   // Exercise the real initial markup before any startup code can change hidden attributes.
   page.setDefaultTimeout(4000);
   // An unknown pseudo-class invalidates the whole selector list in legacy WebViews.
-  const css = (await asset('styles.css')).replaceAll(':has(', ':unsupported-has(').replaceAll(':is(', ':unsupported-is(');
+  const degrade = css => css.replaceAll(':has(', ':unsupported-has(').replaceAll(':is(', ':unsupported-is(');
   await page.route('**/*', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: await asset('index.html') });
-    if (path === '/assets/styles.css') return route.fulfill({ contentType: 'text/css', body: css });
+    if (path.startsWith('/assets/') && path.endsWith('.css')) {
+      return route.fulfill({ contentType: 'text/css', body: degrade(await asset(path.slice('/assets/'.length))) });
+    }
     return route.abort();
   });
   await page.goto('http://localhost/');

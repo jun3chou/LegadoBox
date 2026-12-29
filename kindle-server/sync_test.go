@@ -1735,12 +1735,16 @@ func TestWebUIOfflinePeerSwitchFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read web/app-sync.js: %v", err)
 	}
-	cssBytes, err := webAssetsFS.ReadFile("web/styles.css")
-	if err != nil {
-		t.Fatalf("read web/styles.css: %v", err)
+	var cssParts []string
+	for _, cssName := range []string{"web/styles.css", "web/medal-banner-mask.css", "web/styles-device.css", "web/styles-bookcase.css", "web/styles-discover.css"} {
+		b, err := webAssetsFS.ReadFile(cssName)
+		if err != nil {
+			t.Fatalf("read %s: %v", cssName, err)
+		}
+		cssParts = append(cssParts, string(b))
 	}
 	js := string(appBytes) + "\n" + string(syncBytes)
-	css := string(cssBytes)
+	css := strings.Join(cssParts, "\n")
 
 	for _, want := range []string{
 		"function buildDirectPeerUrl(",

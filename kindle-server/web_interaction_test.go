@@ -74,7 +74,14 @@ func TestWebInteractions(t *testing.T) {
 	}))
 	defer mockDav.Close()
 
-	cmd := exec.Command("node", "--test", "interactions.test.mjs", "find-books.test.mjs", "local-reader.test.mjs")
+	cmd := exec.Command("node", "--test",
+		"interactions-nav.test.mjs",
+		"interactions-shelf.test.mjs",
+		"interactions-discover.test.mjs",
+		"interactions-device.test.mjs",
+		"find-books.test.mjs",
+		"local-reader.test.mjs",
+	)
 	cmd.Dir = filepath.Join("..", "tests", "web")
 	cmd.Env = append(os.Environ(), "BOX_TEST_URL="+server.URL, "BOX_WEBDAV_MOCK_URL="+mockDav.URL)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
