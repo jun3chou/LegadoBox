@@ -241,8 +241,8 @@ public final class ReaderActivity extends Activity {
                         if ("/reader.css".equals(path)) {
                             return new WebResourceResponse("text/css", "UTF-8", assets.open("reader/reader.css"));
                         }
-                        if ("/reader.js".equals(path)) {
-                            return new WebResourceResponse("application/javascript", "UTF-8", assets.open("reader/reader.js"));
+                        if (path.matches("/reader(?:-[a-z0-9-]+)?\\.js")) {
+                            return new WebResourceResponse("application/javascript", "UTF-8", assets.open("reader" + path));
                         }
                         if ("/background.js".equals(path)) {
                             return new WebResourceResponse("application/javascript", "UTF-8", assets.open("reader/background.js"));
