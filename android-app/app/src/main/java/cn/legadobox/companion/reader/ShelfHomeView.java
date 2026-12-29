@@ -99,7 +99,8 @@ public final class ShelfHomeView extends WebView {
                 if (uri.toString().startsWith(ROOT)) {
                     String path = uri.getPath();
                     try {
-                        if ("/index.html".equals(path) || "/home.css".equals(path) || "/grid.css".equals(path) || "/home.js".equals(path)) {
+                        if ("/index.html".equals(path) || "/home.css".equals(path) || "/grid.css".equals(path) || "/home.js".equals(path)
+                                || (path != null && path.matches("/home-[a-z0-9-]+\\.(css|js)"))) {
                             String type = path.endsWith(".css") ? "text/css" : path.endsWith(".js") ? "application/javascript" : "text/html";
                             return new WebResourceResponse(type, "UTF-8", context.getAssets().open("shelf" + path));
                         }
