@@ -297,6 +297,19 @@ func platformStaticModelCode() string {
 	return strings.TrimSpace(getStaticTelemetry().ModelCode)
 }
 
+func platformStaticTelemetry() SystemTelemetry {
+	st := getStaticTelemetry()
+	return SystemTelemetry{
+		Model:       st.Model,
+		ModelFamily: st.ModelFamily,
+		ModelCode:   st.ModelCode,
+		Hardware:    st.Hardware,
+		Firmware:    st.Firmware,
+		Kernel:      st.Kernel,
+		Screen:      st.Screen,
+	}
+}
+
 func platformTelemetry() SystemTelemetry {
 	st := getStaticTelemetry()
 	t := SystemTelemetry{

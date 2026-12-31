@@ -65,6 +65,18 @@ func platformDeferSuspend(_ int) {}
 
 func platformStaticModelCode() string { return "PW5" }
 
+func platformStaticTelemetry() SystemTelemetry {
+	return SystemTelemetry{
+		Model:       "Kindle Paperwhite 5 (本地预览)",
+		ModelFamily: "paperwhite",
+		ModelCode:   "PW5",
+		Hardware:    "Local Preview",
+		Firmware:    "Kindle 5.20.2",
+		Kernel:      runtime.GOOS + "/" + runtime.GOARCH,
+		Screen:      "1072x1448",
+	}
+}
+
 func platformBatteryTelemetry() SystemTelemetry {
 	return SystemTelemetry{
 		BatteryLevel:     82,

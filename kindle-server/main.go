@@ -558,11 +558,7 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 	c := &a.statusCache
 	needReadingTime := !c.readingTimeReady || c.readingTimeSig != rtSig || c.readingTimeV2Sig != rtV2Sig || c.readingPeersSig != peersSig || c.readingTimeDate != todayStr
 	readingTime := c.readingTime
-	if !c.legadoVerReady || c.legadoVerSig != legadoVerSig {
-		c.legadoVersion = ReadLegadoVersion(a.root)
-		c.legadoVerSig = legadoVerSig
-		c.legadoVerReady = true
-	}
+	needLegadoVer := !c.legadoVerReady || c.legadoVerSig != legadoVerSig
 	legadoVersion := c.legadoVersion
 
 	needPeerShelf := c.peerShelfAt.IsZero() || now.Sub(c.peerShelfAt) >= peerShelfTTL || c.peerShelfFileSig != shelfSig
@@ -573,6 +569,17 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 		recent = &b
 	}
 	a.statusCacheMu.Unlock()
+
+	if needLegadoVer {
+		ver := ReadLegadoVersion(a.root)
+		a.statusCacheMu.Lock()
+		c = &a.statusCache
+		c.legadoVersion = ver
+		c.legadoVerSig = legadoVerSig
+		c.legadoVerReady = true
+		legadoVersion = ver
+		a.statusCacheMu.Unlock()
+	}
 
 	if needReadingTime {
 		rt := a.getMergedReadingTime(now)
@@ -589,11 +596,10 @@ func (a *App) snapshotPeerSummary(includeDisk bool) peerSummary {
 	}
 
 	if needPeerShelf {
-		shelf := ReadLegadoShelf(a.root)
-		recentCopy := pickRecentShelfBook(shelf)
+		peerCount, recentCopy := ReadLegadoShelfSummary(a.root)
 		a.statusCacheMu.Lock()
 		c = &a.statusCache
-		c.peerShelfCount = len(shelf)
+		c.peerShelfCount = peerCount
 		c.peerRecentBook = recentCopy
 		c.peerShelfFileSig = shelfSig
 		c.peerShelfAt = now
@@ -711,22 +717,11 @@ func (a *App) snapshotStatus() StatusResponse {
 	a.statusCacheMu.Lock()
 	c = &a.statusCache
 
-	if !c.legadoVerReady || c.legadoVerSig != legadoVerSig {
-		c.legadoVersion = ReadLegadoVersion(a.root)
-		c.legadoVerSig = legadoVerSig
-		c.legadoVerReady = true
-	}
+	needLegadoVer := !c.legadoVerReady || c.legadoVerSig != legadoVerSig
 	legadoVersion := c.legadoVersion
 
-	if !c.sourcesReady || c.sourcesSig != sourcesSig {
-		c.sourcesCount = countSourcesFile(a.root)
-		c.sourcesSig = sourcesSig
-		c.sourcesReady = true
-	}
+	needSources := !c.sourcesReady || c.sourcesSig != sourcesSig
 	sourcesCount := c.sourcesCount
-	if hasWorkerSources {
-		sourcesCount = len(cachedWorkerSources)
-	}
 
 	var recentProgSig fileSig
 	var recentAnnSig fileSig
@@ -736,38 +731,7 @@ func (a *App) snapshotStatus() StatusResponse {
 			recentAnnSig = annotationFileStatSig(a.root, safeID)
 		}
 	}
-	if c.shelfAt.IsZero() || now.Sub(c.shelfAt) >= dirTTL || c.shelfFileSig != shelfSig || c.progressDirSig != progressDirSig || c.recentProgSig != recentProgSig || c.recentAnnSig != recentAnnSig {
-		shelf := ReadLegadoShelf(a.root)
-		finishedCount := 0
-		totalAnnotationsCount := 0
-		for _, b := range shelf {
-			if b.Finished {
-				finishedCount++
-			}
-			if safeID := b.progressID(); safeID != "" {
-				totalAnnotationsCount += countBookNotesAndHighlights(a.root, safeID)
-			}
-		}
-		recentCopy := pickRecentShelfBook(shelf)
-		var nextProgSig fileSig
-		var nextAnnSig fileSig
-		if recentCopy != nil {
-			overlayCustomCover(a.root, recentCopy)
-			if safeID := recentCopy.progressID(); safeID != "" {
-				nextProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
-				nextAnnSig = annotationFileStatSig(a.root, safeID)
-			}
-		}
-		c.shelfCount = len(shelf)
-		c.finishedCount = finishedCount
-		c.totalAnnotationsCount = totalAnnotationsCount
-		c.recentBook = recentCopy
-		c.shelfFileSig = shelfSig
-		c.progressDirSig = progressDirSig
-		c.recentProgSig = nextProgSig
-		c.recentAnnSig = nextAnnSig
-		c.shelfAt = now
-	}
+	needShelf := c.shelfAt.IsZero() || now.Sub(c.shelfAt) >= dirTTL || c.shelfFileSig != shelfSig || c.progressDirSig != progressDirSig || c.recentProgSig != recentProgSig || c.recentAnnSig != recentAnnSig
 	shelfCount := c.shelfCount
 	finishedCount := c.finishedCount
 	totalAnnotationsCount := c.totalAnnotationsCount
@@ -777,36 +741,138 @@ func (a *App) snapshotStatus() StatusResponse {
 		recent = &b
 	}
 
-	if c.inboxAt.IsZero() || now.Sub(c.inboxAt) >= dirTTL || c.inboxDirSig != inboxDirSig {
-		c.inboxBooksCount = len(listBooksInDir(inboxDir, false))
-		c.inboxDirSig = inboxDirSig
-		c.inboxAt = now
-	}
+	needInbox := c.inboxAt.IsZero() || now.Sub(c.inboxAt) >= dirTTL || c.inboxDirSig != inboxDirSig
 	inboxBooks := c.inboxBooksCount
 
-	if c.docsAt.IsZero() || now.Sub(c.docsAt) >= dirTTL || c.docsDirSig != docsDirSig {
-		c.docsBooksCount = len(listBooksInDir(docsDir, true))
-		c.docsDirSig = docsDirSig
-		c.docsAt = now
-	}
+	needDocs := c.docsAt.IsZero() || now.Sub(c.docsAt) >= dirTTL || c.docsDirSig != docsDirSig
 	docsBooks := c.docsBooksCount
 
-	if c.wpAt.IsZero() || now.Sub(c.wpAt) >= dirTTL || c.wpDirSig != wpDirSig {
-		wallpapers := listUserWallpapers(a.root)
-		c.wallpapersCount = len(wallpapers)
-		c.wpDirSig = wpDirSig
-		c.wpAt = now
-	}
+	needWp := c.wpAt.IsZero() || now.Sub(c.wpAt) >= dirTTL || c.wpDirSig != wpDirSig
 	wallpapersCount := c.wallpapersCount
 
-	if c.fontsAt.IsZero() || now.Sub(c.fontsAt) >= dirTTL || c.sharedFontsDirSig != sharedFontsDirSig {
-		c.customFontsCount = countCustomFonts(a.root)
-		c.sharedFontsDirSig = sharedFontsDirSig
-		c.fontsAt = now
-	}
+	needFonts := c.fontsAt.IsZero() || now.Sub(c.fontsAt) >= dirTTL || c.sharedFontsDirSig != sharedFontsDirSig
 	customFontsCount := c.customFontsCount
 
 	a.statusCacheMu.Unlock()
+
+	var (
+		newLegadoVer     string
+		newSourcesCount  int
+		newShelfCount    int
+		newFinishedCount int
+		newTotalAnnCount int
+		newRecentCopy    *ShelfBook
+		nextProgSig      fileSig
+		nextAnnSig       fileSig
+		newInboxCount    int
+		newDocsCount     int
+		newWpCount       int
+		newFontsCount    int
+	)
+	if needLegadoVer {
+		newLegadoVer = ReadLegadoVersion(a.root)
+		legadoVersion = newLegadoVer
+	}
+	if needSources {
+		newSourcesCount = countSourcesFile(a.root)
+		sourcesCount = newSourcesCount
+	}
+	if needShelf {
+		shelf := ReadLegadoShelf(a.root)
+		newShelfCount = len(shelf)
+		for _, b := range shelf {
+			if b.Finished {
+				newFinishedCount++
+			}
+			if safeID := b.progressID(); safeID != "" {
+				newTotalAnnCount += countBookNotesAndHighlights(a.root, safeID)
+			}
+		}
+		newRecentCopy = pickRecentShelfBook(shelf)
+		if newRecentCopy != nil {
+			overlayCustomCover(a.root, newRecentCopy)
+			if safeID := newRecentCopy.progressID(); safeID != "" {
+				nextProgSig = fileStatSig(filepath.Join(progressDir, safeID+".json"))
+				nextAnnSig = annotationFileStatSig(a.root, safeID)
+			}
+		}
+		shelfCount = newShelfCount
+		finishedCount = newFinishedCount
+		totalAnnotationsCount = newTotalAnnCount
+		if newRecentCopy != nil {
+			b := *newRecentCopy
+			recent = &b
+		} else {
+			recent = nil
+		}
+	}
+	if needInbox {
+		newInboxCount = len(listBooksInDir(inboxDir, false))
+		inboxBooks = newInboxCount
+	}
+	if needDocs {
+		newDocsCount = len(listBooksInDir(docsDir, true))
+		docsBooks = newDocsCount
+	}
+	if needWp {
+		newWpCount = len(listUserWallpapers(a.root))
+		wallpapersCount = newWpCount
+	}
+	if needFonts {
+		newFontsCount = countCustomFonts(a.root)
+		customFontsCount = newFontsCount
+	}
+
+	if needLegadoVer || needSources || needShelf || needInbox || needDocs || needWp || needFonts {
+		a.statusCacheMu.Lock()
+		c = &a.statusCache
+		if needLegadoVer {
+			c.legadoVersion = newLegadoVer
+			c.legadoVerSig = legadoVerSig
+			c.legadoVerReady = true
+		}
+		if needSources {
+			c.sourcesCount = newSourcesCount
+			c.sourcesSig = sourcesSig
+			c.sourcesReady = true
+		}
+		if needShelf {
+			c.shelfCount = newShelfCount
+			c.finishedCount = newFinishedCount
+			c.totalAnnotationsCount = newTotalAnnCount
+			c.recentBook = newRecentCopy
+			c.shelfFileSig = shelfSig
+			c.progressDirSig = progressDirSig
+			c.recentProgSig = nextProgSig
+			c.recentAnnSig = nextAnnSig
+			c.shelfAt = now
+		}
+		if needInbox {
+			c.inboxBooksCount = newInboxCount
+			c.inboxDirSig = inboxDirSig
+			c.inboxAt = now
+		}
+		if needDocs {
+			c.docsBooksCount = newDocsCount
+			c.docsDirSig = docsDirSig
+			c.docsAt = now
+		}
+		if needWp {
+			c.wallpapersCount = newWpCount
+			c.wpDirSig = wpDirSig
+			c.wpAt = now
+		}
+		if needFonts {
+			c.customFontsCount = newFontsCount
+			c.sharedFontsDirSig = sharedFontsDirSig
+			c.fontsAt = now
+		}
+		a.statusCacheMu.Unlock()
+	}
+
+	if hasWorkerSources {
+		sourcesCount = len(cachedWorkerSources)
+	}
 
 	selfID := a.getDeviceID()
 	knownPeersCount := 0

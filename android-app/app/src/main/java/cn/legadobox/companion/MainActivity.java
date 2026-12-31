@@ -206,6 +206,8 @@ public class MainActivity extends Activity {
     DiscoveredDevice quickBookTarget = null;
     String activeBaseUrl = "";
     volatile boolean scanning = false;
+    boolean activeScanManual = false;
+    boolean pendingManualRefresh = false;
     volatile boolean hubDisposed;
     boolean userInteractedHub = false;
     String retryDeviceId;
@@ -373,6 +375,7 @@ public class MainActivity extends Activity {
         applySystemBarStyle();
 
         handleIncomingShareIntent(getIntent());
+        KindleBoxApi.initNetworkContext(getApplicationContext());
         startDiscovery(false);
         registerNetworkCallback();
         initAppSelfUpdateAutoCheck();
@@ -457,6 +460,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         hubDisposed = true;
+        pendingManualRefresh = false;
         ApkInstallResultReceiver.setListener(null);
         stopActiveDeviceWatch();
         unregisterNetworkCallback();
@@ -1001,13 +1005,7 @@ public class MainActivity extends Activity {
         hubPull = new PullToRefreshLayout(this, cInk, cMuted, cOk, cBorder, isDarkTheme);
         hubPull.setContentView(scroll);
         hubPull.setRevealBackground(Color.TRANSPARENT, Color.TRANSPARENT);
-        hubPull.setOnRefreshListener(() -> {
-            if (scanning) {
-                hubPull.finishRefreshing();
-                return;
-            }
-            refreshHub();
-        });
+        hubPull.setOnRefreshListener(this::refreshHub);
         hubView.addView(hubPull, scrollLp);
 
         // Thumb-friendly Bottom Action Dock
@@ -1107,9 +1105,16 @@ public class MainActivity extends Activity {
     }
 
     void refreshHub() {
-        if (scanning) return;
         userInteractedHub = true;
         removedDeviceIds.clear();
+        if (scanning) {
+            if (!activeScanManual) {
+                pendingManualRefresh = true;
+            } else if (hubPull != null) {
+                hubPull.finishRefreshing();
+            }
+            return;
+        }
         startDiscovery(true);
     }
 
@@ -1311,6 +1316,7 @@ public class MainActivity extends Activity {
     void startDiscovery(final boolean manual) {
         if (scanning || hubDisposed || isFinishing()) return;
         scanning = true;
+        activeScanManual = manual;
         synchronized (onlineMap) { scanOverrides.clear(); }
         batteryFallbackTried.clear();
         scanStartedAtMs = System.currentTimeMillis();
@@ -1479,6 +1485,11 @@ public class MainActivity extends Activity {
     void finishHubDiscovery() {
         if (hubDisposed || isFinishing()) return;
         scanning = false;
+        if (pendingManualRefresh) {
+            pendingManualRefresh = false;
+            startDiscovery(true);
+            return;
+        }
         if (hubPull != null) hubPull.finishRefreshing();
         if (shelfHome != null) shelfHome.discoveryComplete();
         renderHubList();

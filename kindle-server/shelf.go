@@ -146,6 +146,36 @@ func ReadLegadoShelf(root string) []ShelfBook {
 	return books
 }
 
+func ReadLegadoShelfSummary(root string) (int, *ShelfBook) {
+	shelfPath := filepath.Join(root, "kindle-legado", "data", "source-state", "kindle-shelf.json")
+	b, err := os.ReadFile(shelfPath)
+	if err != nil {
+		return 0, nil
+	}
+	var raw []rawShelfEntry
+	if err := json.Unmarshal(b, &raw); err != nil || len(raw) == 0 {
+		return 0, nil
+	}
+	bestIdx := 0
+	for i := 1; i < len(raw); i++ {
+		if raw[i].LastOpened > raw[bestIdx].LastOpened {
+			bestIdx = i
+		}
+	}
+	entry := raw[bestIdx]
+	recent := &ShelfBook{
+		shelfIndex:  bestIdx,
+		RecentOrder: 1,
+		ID:          entry.ID,
+		Name:        strings.TrimSpace(entry.Name),
+		Author:      strings.TrimSpace(entry.Author),
+		Source:      entry.Source,
+		BookURL:     entry.BookURL,
+		LastOpened:  entry.LastOpened,
+	}
+	return len(raw), recent
+}
+
 func compareShelfBooksRecent(a, b ShelfBook) int {
 	if a.LastOpened != b.LastOpened {
 		if a.LastOpened > b.LastOpened {

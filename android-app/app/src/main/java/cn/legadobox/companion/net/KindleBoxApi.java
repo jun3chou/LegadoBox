@@ -1,5 +1,11 @@
 package cn.legadobox.companion.net;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
 import cn.legadobox.companion.model.DeviceModels.ShareAction;
 import java.io.BufferedOutputStream;
@@ -8,11 +14,16 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import org.json.JSONObject;
 
 public final class KindleBoxApi {
@@ -22,10 +33,27 @@ public final class KindleBoxApi {
 
     private static final int USER_CONNECT_MS = 2500;
     private static final int USER_READ_MS = 6000;
+    private static volatile Context appContext;
+
+    public static void initNetworkContext(Context context) {
+        appContext = context != null ? context.getApplicationContext() : null;
+    }
+
+    static boolean isConnectTimeout(Throwable e) {
+        if (!(e instanceof SocketTimeoutException)) return false;
+        String msg = e.getMessage();
+        if (msg == null) return false;
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("failed to connect") || lower.contains("connect timed out");
+    }
 
     // Only display fixed diagnostics. Exceptions and response bodies may contain private data.
     private static String networkReason(Exception e) {
-        if (e instanceof SocketTimeoutException) return "响应超时";
+        if (e instanceof SocketTimeoutException) {
+            return isConnectTimeout(e)
+                    ? "连接超时，请检查局域网权限或关闭移动数据重试"
+                    : "响应超时，请确认 Kindle 亮屏并重试";
+        }
         if (e instanceof SecurityException) return "请检查应用联网权限";
         if (e instanceof UnknownHostException) return "地址无法解析";
         if (e instanceof IOException) return "网络连接失败，请检查地址和联网权限";
@@ -601,7 +629,47 @@ public final class KindleBoxApi {
     }
 
     public static DiscoveredDevice probeUserAddress(String ip, int port) throws IOException {
-        return probeInfo(ip, port, USER_CONNECT_MS, USER_READ_MS);
+        try {
+            return probeInfo(ip, port, USER_CONNECT_MS, USER_READ_MS);
+        } catch (SocketTimeoutException e) {
+            if (!isConnectTimeout(e)) {
+                DiscoveredDevice lite = probeLiteInfo(ip, port, USER_CONNECT_MS, 3000);
+                if (lite != null) return lite;
+            }
+            throw e;
+        }
+    }
+
+    public static DiscoveredDevice probeLiteInfo(String ip, int port, int connectMs, int readMs) {
+        if (ip == null || ip.trim().isEmpty()) return null;
+        int p = port > 0 ? port : 9527;
+        HttpURLConnection conn = null;
+        try {
+            conn = openConn("http://" + ip.trim() + ":" + p + "/api/auth/status", "GET", connectMs, readMs, null);
+            conn.setInstanceFollowRedirects(false);
+            if (conn.getResponseCode() != 200) return null;
+            JSONObject obj = new JSONObject(readStream(conn.getInputStream()));
+            if (!obj.optBoolean("ok", true)) return null;
+            String devId = obj.isNull("deviceId") ? "" : obj.optString("deviceId", "").trim();
+            if (devId.isEmpty()) return null;
+            DiscoveredDevice d = new DiscoveredDevice();
+            d.deviceId = devId;
+            d.deviceAlias = obj.optString("deviceAlias", "");
+            d.deviceName = obj.optString("deviceName", "Kindle");
+            d.model = obj.optString("model", "");
+            d.modelCode = obj.optString("modelCode", "");
+            d.mdnsHost = obj.optString("mdnsHost", "");
+            d.ip = ip.trim();
+            d.port = p;
+            d.requirePin = obj.optBoolean("requirePin", true);
+            d.batteryLevel = -1;
+            d.healthFallback = true;
+            return d;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     public static DiscoveredDevice probeInfo(String ip, int port, int timeoutMs) throws IOException {
@@ -1196,8 +1264,118 @@ public final class KindleBoxApi {
         }
     }
 
+    static byte[] parseIPv4Bytes(String host) {
+        if (host == null) return null;
+        String[] parts = host.trim().split("\\.", -1);
+        if (parts.length != 4) return null;
+        byte[] ip = new byte[4];
+        for (int i = 0; i < 4; i++) {
+            if (!parts[i].matches("0|[1-9][0-9]{0,2}")) return null;
+            int n = Integer.parseInt(parts[i]);
+            if (n > 255) return null;
+            ip[i] = (byte) n;
+        }
+        return ip;
+    }
+
+    private static boolean isPrivateIPv4Bytes(byte[] raw) {
+        if (raw == null || raw.length != 4) return false;
+        int b0 = raw[0] & 0xFF;
+        int b1 = raw[1] & 0xFF;
+        return b0 == 10 || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168);
+    }
+
+    static boolean isPrivateOrLoopbackIPv4(String host) {
+        byte[] raw = parseIPv4Bytes(host);
+        if (raw == null) return false;
+        return (raw[0] & 0xFF) == 127 || isPrivateIPv4Bytes(raw);
+    }
+
+    private static boolean matchesIPv4Prefix(byte[] target, byte[] netAddr, int prefixLen) {
+        if (target == null || netAddr == null || target.length != 4 || netAddr.length != 4) return false;
+        if (prefixLen <= 0 || prefixLen > 32) return false;
+        int fullBytes = prefixLen / 8;
+        for (int i = 0; i < fullBytes; i++) {
+            if (target[i] != netAddr[i]) return false;
+        }
+        int remBits = prefixLen % 8;
+        if (remBits > 0) {
+            int mask = (0xFF << (8 - remBits)) & 0xFF;
+            return (target[fullBytes] & mask) == (netAddr[fullBytes] & mask);
+        }
+        return true;
+    }
+
+    static Network findMatchingWifiNetwork(String host) {
+        byte[] target = parseIPv4Bytes(host);
+        if (target == null || !isPrivateIPv4Bytes(target)) return null;
+        Context ctx = appContext;
+        if (ctx == null) return null;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            Network[] networks = cm.getAllNetworks();
+            if (networks == null) return null;
+            for (Network net : networks) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    continue;
+                }
+                LinkProperties lp = cm.getLinkProperties(net);
+                if (lp == null) continue;
+                for (LinkAddress la : lp.getLinkAddresses()) {
+                    if (!(la.getAddress() instanceof Inet4Address)) continue;
+                    if (matchesIPv4Prefix(target, la.getAddress().getAddress(), la.getPrefixLength())) {
+                        return net;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    public static HttpURLConnection openDirectUrlConnection(String urlStr) throws IOException {
+        URL url = new URL(urlStr);
+        String host = url.getHost();
+        if (isPrivateOrLoopbackIPv4(host)) {
+            Network wifiNet = findMatchingWifiNetwork(host);
+            if (wifiNet != null) {
+                try {
+                    return (HttpURLConnection) wifiNet.openConnection(url, Proxy.NO_PROXY);
+                } catch (Throwable ignored) {
+                }
+            }
+            return (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+        }
+        return (HttpURLConnection) url.openConnection();
+    }
+
+    public static Socket connectLanSocket(String ip, int port, int timeoutMs) throws IOException {
+        Network wifiNet = findMatchingWifiNetwork(ip);
+        if (wifiNet != null) {
+            Socket bound = null;
+            try {
+                bound = wifiNet.getSocketFactory().createSocket();
+                bound.connect(new InetSocketAddress(ip, port), timeoutMs);
+                return bound;
+            } catch (Throwable ignored) {
+                if (bound != null) {
+                    try {
+                        bound.close();
+                    } catch (IOException closeIgnored) {
+                    }
+                }
+            }
+        }
+        Socket s = new Socket();
+        s.connect(new InetSocketAddress(ip, port), timeoutMs);
+        return s;
+    }
+
     private static HttpURLConnection openConn(String urlStr, String method, int connectMs, int readMs, String clientToken) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        HttpURLConnection conn = openDirectUrlConnection(urlStr);
         conn.setRequestMethod(method);
         conn.setConnectTimeout(connectMs);
         conn.setReadTimeout(readMs);

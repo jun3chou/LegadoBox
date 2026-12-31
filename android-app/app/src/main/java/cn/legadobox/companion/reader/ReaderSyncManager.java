@@ -881,7 +881,7 @@ public final class ReaderSyncManager {
     }
 
     private HttpURLConnection openConn(String urlStr, String method, int connectMs, int readMs, String clientToken) throws IOException {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        HttpURLConnection conn = KindleBoxApi.openDirectUrlConnection(urlStr);
         if (cancelled) throw new InterruptedIOException();
         if (transfer != null) {
             current = conn;

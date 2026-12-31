@@ -1,6 +1,11 @@
 package cn.legadobox.companion.net;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
 import android.net.wifi.WifiManager;
@@ -65,11 +70,6 @@ public final class LanDiscoveryEngine {
         final boolean manual = mode != ScanMode.AUTOMATIC;
         // mDNS callbacks can overlap direct requests and TCP discovery. Claim each endpoint once.
         final Set<String> queried = ConcurrentHashMap.newKeySet();
-        if (manual && savedDevices != null) {
-            for (BoundDevice b : savedDevices) {
-                if (b.lastIp != null && !b.lastIp.isEmpty()) queried.add(b.baseUrl());
-            }
-        }
         final Map<String, DiscoveredDevice> found = new ConcurrentHashMap<>();
         final AtomicBoolean closed = new AtomicBoolean();
         final DeviceFoundCallback publish = device -> {
@@ -145,7 +145,7 @@ public final class LanDiscoveryEngine {
             if (manual) {
                 for (DiscoveredDevice d : found.values()) queried.add(d.baseUrl());
             }
-            discoverSubnetTcp(DEFAULT_HTTP_PORT, publish, manual, queried);
+            discoverSubnetTcp(context, DEFAULT_HTTP_PORT, publish, manual, queried);
         }
 
         synchronized (found) {
@@ -409,8 +409,8 @@ public final class LanDiscoveryEngine {
         }
     }
 
-    private static void discoverSubnetTcp(int port, DeviceFoundCallback cb, boolean manual, Set<String> queried) {
-        List<String> targets = collectLocalSubnetTargets(512, manual);
+    private static void discoverSubnetTcp(Context context, int port, DeviceFoundCallback cb, boolean manual, Set<String> queried) {
+        List<String> targets = collectLocalSubnetTargets(context, 512, manual);
         if (targets.isEmpty()) return;
 
         int workers = Math.min(48, targets.size());
@@ -421,8 +421,8 @@ public final class LanDiscoveryEngine {
                 public void run() {
                     String endpoint = "http://" + ip + ":" + port;
                     if (manual && queried.contains(endpoint)) return;
-                    try (Socket s = new Socket()) {
-                        s.connect(new InetSocketAddress(ip, port), manual ? 400 : 220);
+                    try (Socket s = KindleBoxApi.connectLanSocket(ip, port, manual ? 400 : 280)) {
+                        // Port accepted TCP connection.
                     } catch (Exception e) {
                         return;
                     }
@@ -430,6 +430,11 @@ public final class LanDiscoveryEngine {
                     try {
                         DiscoveredDevice d = probeCandidate(ip, port, manual);
                         cb.onDeviceFound(d);
+                    } catch (SocketTimeoutException e) {
+                        DiscoveredDevice lite = KindleBoxApi.probeLiteInfo(ip, port, 1000, 2000);
+                        if (lite != null) {
+                            cb.onDeviceFound(lite);
+                        }
                     } catch (Exception ignored) {
                     }
                 }
@@ -437,7 +442,7 @@ public final class LanDiscoveryEngine {
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(manual ? 6500 : 2200, TimeUnit.MILLISECONDS);
+            pool.awaitTermination(manual ? 6500 : 3000, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
             pool.shutdownNow();
         } finally {
@@ -446,7 +451,7 @@ public final class LanDiscoveryEngine {
     }
 
     static DiscoveredDevice probeCandidate(String ip, int port, boolean manual) throws java.io.IOException {
-        return manual ? KindleBoxApi.probeInfo(ip, port, 1200, 2500) : KindleBoxApi.probeInfo(ip, port, 800);
+        return manual ? KindleBoxApi.probeInfo(ip, port, 1200, 2500) : KindleBoxApi.probeInfo(ip, port, 900, 1800);
     }
 
     public static DiscoveredDevice parseUdpReply(String rawJson, String senderIp, String expectedNonce) {
@@ -501,8 +506,9 @@ public final class LanDiscoveryEngine {
         return new ArrayList<>(addrs);
     }
 
-    private static List<String> collectLocalSubnetTargets(int maxTargets, boolean manual) {
+    private static List<String> collectLocalSubnetTargets(Context context, int maxTargets, boolean manual) {
         Set<String> localIps = new LinkedHashSet<>();
+        Set<String> seenIfAddr = new LinkedHashSet<>();
         List<InterfaceNet> hotspotNets = new ArrayList<>();
         List<InterfaceNet> wifiNets = new ArrayList<>();
         List<InterfaceNet> otherNets = new ArrayList<>();
@@ -523,8 +529,12 @@ public final class LanDiscoveryEngine {
                     if (ipStr != null) localIps.add(ipStr);
                     if (!isPrivateIPv4Bytes(raw)) continue;
 
-                    InterfaceNet net = new InterfaceNet(raw, ia.getNetworkPrefixLength());
-                    if (name.contains("ap") || name.contains("swlan") || name.contains("softap")) {
+                    int prefixLen = ia.getNetworkPrefixLength();
+                    if (ipStr != null) seenIfAddr.add(ipStr + "/" + prefixLen);
+                    InterfaceNet net = new InterfaceNet(raw, prefixLen);
+                    if (name.contains("ap") || name.contains("swlan") || name.contains("softap")
+                            || name.equals("wlan1") || name.equals("wlan2")
+                            || name.startsWith("tether") || name.startsWith("rndis")) {
                         hotspotNets.add(net);
                     } else if (name.startsWith("wlan") || name.startsWith("eth")) {
                         wifiNets.add(net);
@@ -534,6 +544,40 @@ public final class LanDiscoveryEngine {
                 }
             }
         } catch (Exception ignored) {
+        }
+
+        if (context != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) context.getApplicationContext()
+                        .getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network[] networks = cm.getAllNetworks();
+                    if (networks != null) {
+                        for (Network net : networks) {
+                            NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                            if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                    && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
+                                continue;
+                            }
+                            LinkProperties lp = cm.getLinkProperties(net);
+                            if (lp == null) continue;
+                            for (LinkAddress la : lp.getLinkAddresses()) {
+                                if (!(la.getAddress() instanceof Inet4Address)) continue;
+                                byte[] raw = la.getAddress().getAddress();
+                                String ipStr = la.getAddress().getHostAddress();
+                                if (ipStr != null) localIps.add(ipStr);
+                                if (!isPrivateIPv4Bytes(raw)) continue;
+                                int prefixLen = la.getPrefixLength();
+                                String key = ipStr + "/" + prefixLen;
+                                if (ipStr != null && !seenIfAddr.add(key)) continue;
+                                wifiNets.add(new InterfaceNet(raw, prefixLen));
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
         }
 
         Set<String> targets = new LinkedHashSet<>();
@@ -553,19 +597,26 @@ public final class LanDiscoveryEngine {
             return new ArrayList<>(targets);
         }
 
-        int expandedSubnets = 0;
+        List<List<String>> primary = new ArrayList<>();
+        Set<String> seenFirstHost = new LinkedHashSet<>();
         for (InterfaceNet net : ordered) {
-            if (expandedSubnets >= 2) break;
+            if (primary.size() >= 2) break;
             List<String> hosts = expandSlash24(net.ipv4, net.prefixLen, localIps);
-            if (!hosts.isEmpty()) {
-                expandedSubnets++;
-                for (String h : hosts) {
-                    targets.add(h);
-                    if (targets.size() >= maxTargets) {
-                        return new ArrayList<>(targets);
-                    }
+            if (!hosts.isEmpty() && seenFirstHost.add(hosts.get(0))) {
+                primary.add(hosts);
+            }
+        }
+        for (int i = 0; targets.size() < maxTargets; i++) {
+            boolean any = false;
+            for (List<String> hosts : primary) {
+                if (i >= hosts.size()) continue;
+                any = true;
+                targets.add(hosts.get(i));
+                if (targets.size() >= maxTargets) {
+                    return new ArrayList<>(targets);
                 }
             }
+            if (!any) break;
         }
         return new ArrayList<>(targets);
     }
@@ -614,7 +665,7 @@ public final class LanDiscoveryEngine {
     }
 
     public static List<String> collectLanHosts(int maxTargets) {
-        return collectLocalSubnetTargets(maxTargets > 0 ? maxTargets : 254, false);
+        return collectLocalSubnetTargets(null, maxTargets > 0 ? maxTargets : 254, false);
     }
 
     public static String pickLocalLanIp() {

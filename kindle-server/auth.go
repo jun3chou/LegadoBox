@@ -680,7 +680,7 @@ func (a *App) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
 		return
 	}
-	tel := platformTelemetry()
+	tel := platformStaticTelemetry()
 	trustedID := a.matchedTrustedClientID(r)
 	if trustedID != "" {
 		hdrName, hdrKey := readClientMetaHeaders(r)
