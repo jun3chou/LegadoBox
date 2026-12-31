@@ -323,27 +323,108 @@
   const claimPriority = { secret: 0, month: 1, hours: 2, week: 3 };
   let cards = [blank], active = 0, manual = false, lastStats;
   let unclaimed = [], claimStats = null, pulseTimer = null;
+  let serverStatusSynced = !!(S.status?.ok && S.online);
+  let lastPushedSig = '';
 
   function claimKey() {
     const scopeId = S.status?.deviceId || (typeof _pageDeviceId === 'string' && _pageDeviceId) || location.host;
     return claimPrefix + scopeId;
   }
-  function readClaimStore() {
+  function normalizeClaimStore(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const seen = (raw.seen && typeof raw.seen === 'object') ? raw.seen : {};
+    const lastToday = typeof raw.lastToday === 'string' && validDay(raw.lastToday) ? raw.lastToday : '';
+    if (!lastToday && Object.keys(seen).length === 0) return null;
+    const cleanSeen = {};
+    for (const [k, v] of Object.entries(seen)) {
+      const n = Number(v);
+      if (k && Number.isFinite(n) && n > 0) cleanSeen[k] = n;
+    }
+    return { v: 1, lastToday, seen: cleanSeen };
+  }
+  function readLocalClaimStore() {
     try {
       const raw = localStorage.getItem(claimKey());
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object' || !parsed.seen || typeof parsed.seen !== 'object') return null;
-      return { v: 1, lastToday: typeof parsed.lastToday === 'string' ? parsed.lastToday : '', seen: parsed.seen };
+      return raw ? normalizeClaimStore(JSON.parse(raw)) : null;
     } catch {
       return null;
     }
   }
-  function writeClaimStore(store) {
-    try {
-      localStorage.setItem(claimKey(), JSON.stringify(store));
-    } catch {}
+  function readServerClaimStore() {
+    return normalizeClaimStore(S.status?.medals);
   }
+  function mergeClaimStores(a, b) {
+    if (!a && !b) return null;
+    if (!a) return { v: 1, lastToday: b.lastToday, seen: { ...b.seen } };
+    if (!b) return { v: 1, lastToday: a.lastToday, seen: { ...a.seen } };
+    const seen = { ...a.seen };
+    for (const [k, v] of Object.entries(b.seen)) {
+      seen[k] = Math.max(Number(seen[k] || 0), Number(v || 0));
+    }
+    const lastToday = !a.lastToday ? b.lastToday : (!b.lastToday || a.lastToday >= b.lastToday ? a.lastToday : b.lastToday);
+    return { v: 1, lastToday, seen };
+  }
+  function claimStoresEqual(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    if ((a.lastToday || '') !== (b.lastToday || '')) return false;
+    const ak = Object.keys(a.seen || {});
+    const bk = Object.keys(b.seen || {});
+    if (ak.length !== bk.length) return false;
+    for (const k of ak) {
+      if (Number(a.seen[k]) !== Number(b.seen[k])) return false;
+    }
+    return true;
+  }
+  function readClaimStore() {
+    return mergeClaimStores(readLocalClaimStore(), readServerClaimStore());
+  }
+  function syncClaimStoreToServer(store) {
+    if (!store || !S.authenticated || !S.online || document.documentElement.classList.contains('is-offline')) return;
+    const payload = { v: 1, lastToday: store.lastToday || '', seen: store.seen || {} };
+    const sig = JSON.stringify(payload);
+    if (sig === lastPushedSig) return;
+    lastPushedSig = sig;
+    fetch('/api/medals/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: sig,
+      keepalive: true,
+    }).then(r => (r.ok ? r.json() : null)).then(data => {
+      if (data?.ok && data.medals && S.status && typeof S.status === 'object') {
+        S.status.medals = data.medals;
+      }
+    }).catch(() => {
+      if (lastPushedSig === sig) lastPushedSig = '';
+    });
+  }
+  function writeClaimStore(store, pushServer = true) {
+    const clean = { v: 1, lastToday: store?.lastToday || '', seen: store?.seen || {} };
+    try {
+      localStorage.setItem(claimKey(), JSON.stringify(clean));
+    } catch {}
+    if (S.status && typeof S.status === 'object') {
+      const cur = (S.status.medals && typeof S.status.medals === 'object') ? S.status.medals : {};
+      S.status.medals = { ...cur, v: 1, lastToday: clean.lastToday, seen: { ...clean.seen } };
+    }
+    if (pushServer) syncClaimStoreToServer(clean);
+  }
+  window.onServerMedalState = (serverMedals, isSnapshot) => {
+    if (!isSnapshot) serverStatusSynced = true;
+    const local = readLocalClaimStore();
+    const remote = normalizeClaimStore(serverMedals);
+    const merged = mergeClaimStores(local, remote);
+    if (merged && !claimStoresEqual(merged, local)) {
+      writeClaimStore(merged, false);
+    }
+    if (!isSnapshot && merged && !claimStoresEqual(merged, remote)) {
+      syncClaimStoreToServer(merged);
+    }
+    if (S.readingStats?.ok) {
+      syncUnclaimed(S.readingStats, true);
+      render();
+    }
+  };
   function collectEarnedAwards(stats, prevSeen) {
     if (!stats?.ok || !validDay(civilDay(stats.today)) || (stats.daily && !Array.isArray(stats.daily))) return null;
     const ledger = readingLedger(stats);
@@ -443,6 +524,9 @@
   }
   function syncUnclaimed(stats, force = false) {
     if (!S.authenticated || !stats?.ok || !validDay(civilDay(stats.today)) || (stats.daily && !Array.isArray(stats.daily))) {
+      return;
+    }
+    if (!serverStatusSynced && !readLocalClaimStore() && !S.status?.ok) {
       return;
     }
     if (!force && claimStats === stats) return;

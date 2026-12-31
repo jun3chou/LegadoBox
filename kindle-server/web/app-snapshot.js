@@ -79,7 +79,7 @@ function compactStatusForSnap(d) {
     'recentBook', 'readingTime', 'finishedCount', 'shelfCount',
     'totalAnnotationsCount', 'inboxBooksCount', 'customFontsCount',
     'selfUpdate', 'version', 'mode', 'idleTimeoutSec', 'idleRemainingSec',
-    'knownPeersCount', 'lanSyncEnabled', 'pendingReadingFlush', 'requirePin',
+    'knownPeersCount', 'lanSyncEnabled', 'pendingReadingFlush', 'requirePin', 'medals',
     'kindleScreenSize', 'screenWidth', 'screenHeight', 'legadoFrontlight', 'legadoWarmth'
   ];
   const out = {};

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -44,6 +45,7 @@ type StatusResponse struct {
 	LanSyncEnabled        bool              `json:"lanSyncEnabled,omitempty"`
 	PendingReadingFlush   bool              `json:"pendingReadingFlush,omitempty"`
 	SelfUpdate            *SelfUpdateStatus `json:"selfUpdate,omitempty"`
+	Medals                *MedalState       `json:"medals,omitempty"`
 	SystemTelemetry
 }
 
@@ -89,6 +91,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
 	mux.HandleFunc("/api/reading-stats/book/delete", a.requireAuth(a.handleDeleteReadingBook))
+	mux.HandleFunc("/api/medals/state", a.requireAuth(a.handleMedalState))
 	mux.HandleFunc("/api/reading-import/status", a.requireAuth(a.handleReadingImportStatus))
 	mux.HandleFunc("/api/reading-import/preview", a.requireAuth(a.handleReadingImportPreview))
 	mux.HandleFunc("/api/reading-import/apply", a.requireAuth(a.handleReadingImportApply))
@@ -306,6 +309,34 @@ func (a *App) handleReadingStats(w http.ResponseWriter, r *http.Request) {
 		Devices:              devices,
 		PendingFlush:         pendingFlush,
 	})
+}
+
+func (a *App) handleMedalState(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"medals": a.getMedalState(),
+		})
+	case http.MethodPost:
+		var req MedalState
+		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "无效的 JSON 请求体")
+			return
+		}
+		updated, err := a.mergeMedalState(req)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"medals": updated,
+		})
+	default:
+		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET/POST")
+	}
 }
 
 func (a *App) resolveAccessIP(r *http.Request) string {

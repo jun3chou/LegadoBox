@@ -124,24 +124,33 @@ type TrustedClientView struct {
 	Current      bool   `json:"current,omitempty"`
 }
 
+// MedalState persists claimed medal baselines and the engraved card nickname in config.json.
+type MedalState struct {
+	Version   int            `json:"v,omitempty"`
+	LastToday string         `json:"lastToday,omitempty"`
+	Seen      map[string]int `json:"seen,omitempty"`
+	Nickname  *string        `json:"nickname,omitempty"`
+}
+
 // BoxConfig is the unified configuration persisted in <root>/legado-box/config.json.
 type BoxConfig struct {
 	PageTapOnly            bool                     `json:"pageTapOnly,omitempty"`
 	BLETurnEnabled         bool                     `json:"bleTurnEnabled,omitempty"`
 	ButtonMapperConfigPath string                   `json:"buttonMapperConfigPath,omitempty"`
 	RequirePin             *bool                    `json:"requirePin,omitempty"`
-	RunMode             string                   `json:"runMode,omitempty"`
-	LanSyncEnabled      bool                     `json:"lanSyncEnabled,omitempty"`
-	AutoStartWithLegado bool                     `json:"autoStartWithLegado,omitempty"`
-	DeviceID            string                   `json:"deviceId,omitempty"`
-	DeviceAlias         string                   `json:"deviceAlias,omitempty"`
-	SavedExternalWebDav *SavedWebDavSnapshot     `json:"savedExternalWebDav,omitempty"`
-	TrustedPeers        map[string]string        `json:"trustedPeers,omitempty"`
-	KnownPeers          []KnownPeer              `json:"knownPeers,omitempty"`
-	TrustedClients      []TrustedClient          `json:"trustedClients,omitempty"`
-	ReceiptAuto         *ReceiptAutoConfig       `json:"receiptAuto,omitempty"`
-	CalendarAuto        *CalendarAutoConfig      `json:"calendarAuto,omitempty"`
-	SystemScreensaver   *SystemScreensaverConfig `json:"systemScreensaver,omitempty"`
+	RunMode                string                   `json:"runMode,omitempty"`
+	LanSyncEnabled         bool                     `json:"lanSyncEnabled,omitempty"`
+	AutoStartWithLegado    bool                     `json:"autoStartWithLegado,omitempty"`
+	DeviceID               string                   `json:"deviceId,omitempty"`
+	DeviceAlias            string                   `json:"deviceAlias,omitempty"`
+	SavedExternalWebDav    *SavedWebDavSnapshot     `json:"savedExternalWebDav,omitempty"`
+	TrustedPeers           map[string]string        `json:"trustedPeers,omitempty"`
+	KnownPeers             []KnownPeer              `json:"knownPeers,omitempty"`
+	TrustedClients         []TrustedClient          `json:"trustedClients,omitempty"`
+	ReceiptAuto            *ReceiptAutoConfig       `json:"receiptAuto,omitempty"`
+	CalendarAuto           *CalendarAutoConfig      `json:"calendarAuto,omitempty"`
+	SystemScreensaver      *SystemScreensaverConfig `json:"systemScreensaver,omitempty"`
+	Medals                 *MedalState              `json:"medals,omitempty"`
 }
 
 var (
@@ -208,6 +217,7 @@ func cloneBoxConfig(cfg BoxConfig) BoxConfig {
 		ss := *cfg.SystemScreensaver
 		cp.SystemScreensaver = &ss
 	}
+	cp.Medals = cloneMedalState(cfg.Medals)
 	return cp
 }
 
@@ -383,6 +393,135 @@ func (a *App) updateBoxConfig(fn func(*BoxConfig) error) (BoxConfig, error) {
 	}
 	a.boxCfg = next
 	return cloneBoxConfig(next), nil
+}
+
+func cloneMedalState(src *MedalState) *MedalState {
+	if src == nil {
+		return nil
+	}
+	cp := &MedalState{
+		Version:   src.Version,
+		LastToday: src.LastToday,
+	}
+	if len(src.Seen) > 0 {
+		cp.Seen = make(map[string]int, len(src.Seen))
+		for k, v := range src.Seen {
+			cp.Seen[k] = v
+		}
+	}
+	if src.Nickname != nil {
+		nick := *src.Nickname
+		cp.Nickname = &nick
+	}
+	return cp
+}
+
+func medalStateEqual(a, b *MedalState) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.Version != b.Version || a.LastToday != b.LastToday {
+		return false
+	}
+	if (a.Nickname == nil) != (b.Nickname == nil) {
+		return false
+	}
+	if a.Nickname != nil && *a.Nickname != *b.Nickname {
+		return false
+	}
+	if len(a.Seen) != len(b.Seen) {
+		return false
+	}
+	for k, v := range a.Seen {
+		if bv, ok := b.Seen[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func applyMedalStateMerge(cur *MedalState, in MedalState) (*MedalState, bool) {
+	next := cloneMedalState(cur)
+	if next == nil {
+		next = &MedalState{}
+	}
+	day := strings.TrimSpace(in.LastToday)
+	if len(day) == 10 {
+		if _, err := time.Parse("2006-01-02", day); err == nil {
+			if next.LastToday == "" || day > next.LastToday {
+				next.LastToday = day
+			}
+		}
+	}
+	if len(in.Seen) > 0 {
+		if next.Seen == nil {
+			next.Seen = make(map[string]int, len(in.Seen))
+		}
+		for rawKey, lvl := range in.Seen {
+			key := strings.TrimSpace(rawKey)
+			if key == "" || len(key) > 64 || lvl <= 0 {
+				continue
+			}
+			if lvl > 10 {
+				lvl = 10
+			}
+			prev, exists := next.Seen[key]
+			if !exists && len(next.Seen) >= 512 {
+				continue
+			}
+			if lvl > prev {
+				next.Seen[key] = lvl
+			}
+		}
+		if len(next.Seen) == 0 {
+			next.Seen = nil
+		}
+	}
+	if in.Nickname != nil {
+		nick := strings.TrimSpace(*in.Nickname)
+		runes := []rune(nick)
+		if len(runes) > 12 {
+			nick = strings.TrimSpace(string(runes[:12]))
+		}
+		next.Nickname = &nick
+	}
+	if next.LastToday == "" && len(next.Seen) == 0 && next.Nickname == nil {
+		return cloneMedalState(cur), false
+	}
+	next.Version = 1
+	if medalStateEqual(cur, next) {
+		return cloneMedalState(cur), false
+	}
+	return next, true
+}
+
+func (a *App) getMedalState() *MedalState {
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+	return cloneMedalState(a.boxCfg.Medals)
+}
+
+func (a *App) mergeMedalState(in MedalState) (*MedalState, error) {
+	a.configMu.Lock()
+	_, changed := applyMedalStateMerge(a.boxCfg.Medals, in)
+	current := cloneMedalState(a.boxCfg.Medals)
+	a.configMu.Unlock()
+	if !changed {
+		return current, nil
+	}
+	updated, err := a.updateBoxConfig(func(cfg *BoxConfig) error {
+		if next, ok := applyMedalStateMerge(cfg.Medals, in); ok {
+			cfg.Medals = next
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cloneMedalState(updated.Medals), nil
 }
 
 func (a *App) getDeviceID() string {

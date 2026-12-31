@@ -2216,6 +2216,9 @@ function applyStatusData(d, isSnapshot) {
     }
   }
   S.status = d;
+  if (typeof window.onServerMedalState === 'function') {
+    window.onServerMedalState(d.medals || null, !!isSnapshot);
+  }
   if (typeof d.requirePin === 'boolean') S.requirePin = d.requirePin;
 
     const dot = document.getElementById('connDot');

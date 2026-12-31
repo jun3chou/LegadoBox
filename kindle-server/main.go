@@ -917,6 +917,7 @@ func (a *App) snapshotStatus() StatusResponse {
 		LanSyncEnabled:      a.isLanSyncEnabled(),
 		PendingReadingFlush: a.isPendingReadingFlush(),
 		SelfUpdate:          a.getSelfUpdateSnapshot(),
+		Medals:              a.getMedalState(),
 		SystemTelemetry:     tel,
 	}
 }
