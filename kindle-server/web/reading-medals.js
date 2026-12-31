@@ -6062,7 +6062,24 @@ const spotlightEaseOutBack = (t) => {
   return 1 + c3 * Math.pow(spotlightClamp(t) - 1, 3) + c1 * Math.pow(spotlightClamp(t) - 1, 2);
 };
 
+function persistMedalNickname(nick) {
+  if (S.status && typeof S.status === 'object') {
+    const cur = (S.status.medals && typeof S.status.medals === 'object') ? S.status.medals : {};
+    S.status.medals = { ...cur, v: 1, nickname: nick };
+  }
+  if (!S.authenticated || !S.online || document.documentElement.classList.contains('is-offline')) return;
+  fetch('/api/medals/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nickname: nick }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
 function readMedalNickname() {
+  if (typeof S.status?.medals?.nickname === 'string') {
+    return S.status.medals.nickname.trim().slice(0, 12);
+  }
   const scopeId = S.status?.deviceId || (typeof _pageDeviceId === 'string' && _pageDeviceId) || location.host;
   try {
     return localStorage.getItem('box.medals.name.v1:' + scopeId)?.trim().slice(0, 12) || '';
@@ -7003,10 +7020,10 @@ export async function openMedals(launcher, target) {
   const thumbnails = new MedalRenderer();
   const scopeId = S.status?.deviceId || _pageDeviceId || location.host;
   const storageKey = 'box.medals.name.v1:' + scopeId;
-  let name = '';
-  try {
-    name = localStorage.getItem(storageKey)?.trim().slice(0, 12) || '';
-  } catch {}
+  let name = readMedalNickname();
+  if (typeof S.status?.medals?.nickname !== 'string' && name) {
+    persistMedalNickname(name);
+  }
   $('Name').value = name;
   let data,
     stats,
@@ -7456,12 +7473,13 @@ export async function openMedals(launcher, target) {
   };
   $('Signature').onsubmit = (e) => {
     e.preventDefault();
-    name = $('Name').value.trim();
+    name = $('Name').value.trim().slice(0, 12);
     try {
       localStorage.setItem(storageKey, name);
     } catch {
       toast('署名仅在本次打开时有效');
     }
+    persistMedalNickname(name);
     $('Signature').hidden = true;
     if (selected?.won) viewer.show(selected, name, data.today, true);
     else toast(name ? '已保存背面署名' : '已清除背面署名');

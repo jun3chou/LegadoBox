@@ -783,6 +783,31 @@ run('B+C pending claim banner, tap-to-flip ribbon rain, star-up queue, local per
     daily: Array.from({ length: 8 }, (_, i) => ({ date: '202612' + String(i + 1).padStart(2, '0'), sec: 3600 })),
   };
   let serveStats = baseStats;
+  let simMedals = null;
+  await p.route('**/api/status*', async (route) => {
+    const resp = await route.fetch();
+    const json = await resp.json();
+    if (simMedals) json.medals = simMedals;
+    else delete json.medals;
+    await route.fulfill({ response: resp, json });
+  });
+  await p.route('**/api/medals/state', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON() || {};
+      const next = simMedals ? { ...simMedals, seen: { ...(simMedals.seen || {}) } } : { v: 1, lastToday: '', seen: {} };
+      if (typeof body.lastToday === 'string' && (!next.lastToday || body.lastToday > next.lastToday)) {
+        next.lastToday = body.lastToday;
+      }
+      if (body.seen && typeof body.seen === 'object') {
+        for (const [k, v] of Object.entries(body.seen)) {
+          next.seen[k] = Math.max(Number(next.seen[k] || 0), Number(v || 0));
+        }
+      }
+      if (typeof body.nickname === 'string') next.nickname = body.nickname;
+      simMedals = next;
+    }
+    await route.fulfill({ json: { ok: true, medals: simMedals } });
+  });
   await p.route('**/api/reading-stats', (route) => route.fulfill({ json: serveStats }));
   await p.goto(base);
   await p.waitForFunction(() => S.authenticated && S.readingStats?.today === '20261220' && !_statsReqLock);
