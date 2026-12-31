@@ -211,6 +211,7 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
   assert.equal(hiddenWhenMissing.storageHidden, true);
   assert.equal(hiddenWhenMissing.dictHidden, true);
 
+  await page.evaluate(() => { S.legadoMissingAcknowledged = true; closeModal('legadoMissingModal'); });
   state.status.legadoVersion = '0.7.0';
   await refresh('刷新成功', '/api/settings/security');
   await page.locator('#legadoStorageRow').waitFor({ state: 'visible' });
