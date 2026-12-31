@@ -8,7 +8,7 @@ import android.os.SystemClock;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 public final class ChargeMonitorPrefs {
-    public static final int[] THRESHOLD_OPTIONS = {80, 90, 95, 98, 100};
+    public static final int[] THRESHOLD_OPTIONS = {80, 90, 100};
     public static final int DEFAULT_THRESHOLD = 100;
 
     private static final String PREF_NAME = "legadobox_charge_monitor";
@@ -75,16 +75,19 @@ public final class ChargeMonitorPrefs {
         notifyChanged();
     }
 
+    public static int normalizeThreshold(int val) {
+        if (val <= 85) return 80;
+        if (val < 95) return 90;
+        return 100;
+    }
+
     public static int getThreshold(Context ctx) {
         int val = prefs(ctx).getInt(KEY_THRESHOLD, DEFAULT_THRESHOLD);
-        if (val < 50) return 50;
-        if (val > 100) return 100;
-        return val;
+        return normalizeThreshold(val);
     }
 
     public static void setThreshold(Context ctx, int threshold) {
-        int clamped = Math.max(50, Math.min(100, threshold));
-        prefs(ctx).edit().putInt(KEY_THRESHOLD, clamped).apply();
+        prefs(ctx).edit().putInt(KEY_THRESHOLD, normalizeThreshold(threshold)).apply();
         notifyChanged();
     }
 

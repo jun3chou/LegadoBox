@@ -413,10 +413,10 @@ public class ChargeMonitorService extends Service {
 
         NotificationChannel alert = new NotificationChannel(
                 CHANNEL_ALERT,
-                "Kindle 充满电提醒",
+                "Kindle 充电提醒",
                 NotificationManager.IMPORTANCE_HIGH
         );
-        alert.setDescription("Kindle 达到设定充电阈值或充满时的提醒通知");
+        alert.setDescription("Kindle 充电达到设定电量时的提醒通知");
         alert.enableVibration(true);
         alert.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(alert);
@@ -430,7 +430,7 @@ public class ChargeMonitorService extends Service {
 
         String title = lvl >= 0
                 ? (devName + " 充电中 · " + lvl + "%")
-                : (devName + " 充电监测中");
+                : (devName + " 充电提醒");
         String text;
         if (!note.isEmpty()) {
             text = (lvl >= 0 ? ("上次 " + lvl + "% · ") : "") + note;
@@ -463,7 +463,7 @@ public class ChargeMonitorService extends Service {
                 .setProgress(100, Math.max(0, Math.min(100, lvl)), lvl < 0)
                 .addAction(new Notification.Action.Builder(
                         android.R.drawable.ic_menu_close_clear_cancel,
-                        "停止监测",
+                        "停止提醒",
                         stopPi
                 ).build());
         return b.build();

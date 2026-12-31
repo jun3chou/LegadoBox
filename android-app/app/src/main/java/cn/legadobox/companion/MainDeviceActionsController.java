@@ -50,7 +50,6 @@ import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
-import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.transition.ChangeBounds;
 import android.transition.Fade;
@@ -90,7 +89,6 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Spinner;
-import android.widget.Switch;
 import android.widget.TextView;
 import cn.legadobox.companion.charge.ChargeMonitorPrefs;
 import cn.legadobox.companion.charge.ChargeMonitorService;
@@ -193,15 +191,9 @@ final class MainDeviceActionsController {
 
         MenuIconView bell = new MenuIconView(host);
         bell.configure(MenuIconView.Kind.BELL, host.cInk);
-        LinearLayout chargeRow = makePopoverActionRow(bell, "充满电提醒", host.cInk, ripple,
+        LinearLayout chargeRow = makePopoverActionRow(bell, "充电提醒", host.cInk, ripple,
                 v -> dismissPopoverMenu(this::showChargeMonitorSheet));
-        if (ChargeMonitorPrefs.isActive(host)) {
-            View dot = new View(host);
-            dot.setBackground(host.makeRoundedBg(0xFF10B981, Color.TRANSPARENT, host.dp(4)));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(host.dp(8), host.dp(8));
-            lp.setMarginStart(host.dp(8));
-            chargeRow.addView(dot, lp);
-        } else if (ChargeMonitorPrefs.isEnabled(host)) {
+        if (ChargeMonitorPrefs.isEnabled(host)) {
             TextView badge = new TextView(host);
             badge.setText(ChargeMonitorPrefs.getThreshold(host) + "%");
             badge.setTextColor(host.isDarkTheme ? 0xFF9CA3AF : 0xFF6B7280);
@@ -339,39 +331,6 @@ final class MainDeviceActionsController {
                     });
                 }
             }));
-        }
-
-        final boolean monitoringThis = !devId.isEmpty()
-                && ChargeMonitorPrefs.isActive(host)
-                && devId.equals(ChargeMonitorPrefs.getDeviceId(host));
-        final boolean canQuickStartCharge = !monitoringThis
-                && onlineDev != null
-                && bound != null
-                && onlineDev.batteryCharging
-                && ChargeMonitorPrefs.isEnabled(host)
-                && (onlineDev.batteryLevel < 0 || onlineDev.batteryLevel < ChargeMonitorPrefs.getThreshold(host));
-        if (monitoringThis) {
-            host.popoverCard.addView(makePopoverActionRow(MenuIconView.Kind.BELL, "停止充电提醒", inkCol, rippleCol,
-                    v -> dismissPopoverMenu(() -> {
-                        ChargeMonitorService.stop(host, true);
-                        host.toast("已停止充电提醒");
-                    })));
-        } else if (canQuickStartCharge) {
-            host.popoverCard.addView(makePopoverActionRow(MenuIconView.Kind.BELL, "开始充电提醒", inkCol, rippleCol,
-                    v -> dismissPopoverMenu(() -> {
-                        Runnable startTask = () -> {
-                            String token = bound.clientToken != null ? bound.clientToken : "";
-                            ChargeMonitorService.startForDevice(
-                                    host, onlineDev.deviceId, onlineDev.displayName(),
-                                    onlineDev.ip, onlineDev.port, token, onlineDev.batteryLevel);
-                            host.toast("已开始监测「" + dispName + "」充电");
-                        };
-                        if (host.hasNotificationPermission()) {
-                            startTask.run();
-                        } else {
-                            host.requestNotificationPermission(startTask);
-                        }
-                    })));
         }
 
         if (onlineDev != null || bound != null) {
@@ -645,7 +604,8 @@ final class MainDeviceActionsController {
         final boolean dark = host.activeBarDark;
         final int inkCol = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
         final int mutedCol = dark ? Color.parseColor("#9CA3AF") : Color.parseColor("#6B7280");
-        final int cardBg = dark ? 0x16FFFFFF : 0x0A0F172A;
+        final int trackBg = dark ? 0x14FFFFFF : 0x0E0F172A;
+        final int offSelBg = dark ? 0x29FFFFFF : Color.WHITE;
         final int selBg = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
         final int selText = dark ? Color.parseColor("#111827") : Color.WHITE;
         final int ripple = dark ? 0x26FFFFFF : 0x140F172A;
@@ -667,220 +627,93 @@ final class MainDeviceActionsController {
         };
         body.setOrientation(LinearLayout.VERTICAL);
 
-        // 1. Toggle row
-        LinearLayout toggleRow = new LinearLayout(host);
-        toggleRow.setOrientation(LinearLayout.HORIZONTAL);
-        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
-        toggleRow.setBackground(host.makeRoundedBg(cardBg, Color.TRANSPARENT, host.dp(16)));
-        toggleRow.setPadding(host.dp(14), host.dp(12), host.dp(12), host.dp(12));
+        LinearLayout segTrack = new LinearLayout(host);
+        segTrack.setOrientation(LinearLayout.HORIZONTAL);
+        segTrack.setGravity(Gravity.CENTER_VERTICAL);
+        segTrack.setClipToPadding(false);
+        segTrack.setClipChildren(false);
+        segTrack.setBackground(host.makeRoundedBg(trackBg, Color.TRANSPARENT, host.dp(14)));
+        int pad = host.dp(4);
+        segTrack.setPadding(pad, pad, pad, pad);
 
-        LinearLayout toggleText = new LinearLayout(host);
-        toggleText.setOrientation(LinearLayout.VERTICAL);
-        TextView toggleTitle = new TextView(host);
-        toggleTitle.setText("开启充满电提醒");
-        toggleTitle.setTextColor(inkCol);
-        toggleTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        toggleTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView toggleSub = new TextView(host);
-        toggleSub.setText("仅在检测到已绑定 Kindle 充电时启动");
-        toggleSub.setTextColor(mutedCol);
-        toggleSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        toggleSub.setPadding(0, host.dp(2), 0, 0);
-        toggleText.addView(toggleTitle);
-        toggleText.addView(toggleSub);
-        toggleRow.addView(toggleText, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final Switch enableSwitch = new Switch(host);
-        enableSwitch.setChecked(ChargeMonitorPrefs.isEnabled(host));
-        final boolean[] suppressSwitchEvent = {false};
-        enableSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
-            if (suppressSwitchEvent[0]) return;
-            if (isChecked) {
-                if (!host.hasNotificationPermission()) {
-                    suppressSwitchEvent[0] = true;
-                    enableSwitch.setChecked(false);
-                    suppressSwitchEvent[0] = false;
-                    host.requestNotificationPermission(() -> {
-                        ChargeMonitorPrefs.setEnabled(host, true);
-                        host.checkAutoStartChargeMonitorAll();
-                        if (refreshHolder[0] != null) refreshHolder[0].run();
-                    });
+        final int[] segments = {0, 80, 90, 100};
+        final TextView[] segViews = new TextView[segments.length];
+        for (int i = 0; i < segments.length; i++) {
+            final int val = segments[i];
+            String label = val == 0 ? "关闭" : (val + "%");
+            TextView seg = makeSheetChipButton(label, Color.TRANSPARENT, 0,
+                    val == 0 ? mutedCol : inkCol, ripple, host.dp(10));
+            seg.setGravity(Gravity.CENTER);
+            seg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            seg.setTypeface(Typeface.DEFAULT_BOLD);
+            seg.setOnClickListener(v -> {
+                if (val == 0) {
+                    ChargeMonitorPrefs.setEnabled(host, false);
+                    ChargeMonitorService.stop(host, false);
+                    if (refreshHolder[0] != null) refreshHolder[0].run();
                     return;
                 }
-                ChargeMonitorPrefs.setEnabled(host, true);
-                host.checkAutoStartChargeMonitorAll();
-            } else {
-                ChargeMonitorPrefs.setEnabled(host, false);
-                ChargeMonitorService.stop(host, false);
-            }
-            if (refreshHolder[0] != null) refreshHolder[0].run();
-        });
-        toggleRow.setOnClickListener(v -> enableSwitch.toggle());
-        toggleRow.addView(enableSwitch, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        body.addView(toggleRow, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 2. Threshold chips
-        TextView thrLabel = new TextView(host);
-        thrLabel.setText("提醒阈值");
-        thrLabel.setTextColor(mutedCol);
-        thrLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        thrLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        thrLabel.setPadding(host.dp(4), host.dp(16), host.dp(4), host.dp(8));
-        body.addView(thrLabel);
-
-        LinearLayout chipRow = new LinearLayout(host);
-        chipRow.setOrientation(LinearLayout.HORIZONTAL);
-        chipRow.setGravity(Gravity.CENTER_VERTICAL);
-        final int[] options = ChargeMonitorPrefs.THRESHOLD_OPTIONS;
-        final TextView[] chipViews = new TextView[options.length];
-        for (int i = 0; i < options.length; i++) {
-            final int val = options[i];
-            TextView chip = makeSheetChipButton(val + "%", cardBg, 0, inkCol, ripple, host.dp(12));
-            chip.setGravity(Gravity.CENTER);
-            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            chip.setOnClickListener(v -> {
-                int prevThr = ChargeMonitorPrefs.getThreshold(host);
-                ChargeMonitorPrefs.setThreshold(host, val);
-                if (ChargeMonitorPrefs.isActive(host)) {
-                    ChargeMonitorService.refreshConfig(host);
-                } else if (ChargeMonitorPrefs.isEnabled(host) && val > prevThr) {
-                    List<DiscoveredDevice> snapshot;
-                    synchronized (host.onlineMap) {
-                        snapshot = new ArrayList<>(host.onlineMap.values());
+                final Runnable applyThreshold = () -> {
+                    boolean wasEnabled = ChargeMonitorPrefs.isEnabled(host);
+                    int prevThr = ChargeMonitorPrefs.getThreshold(host);
+                    ChargeMonitorPrefs.setThreshold(host, val);
+                    if (!wasEnabled) {
+                        ChargeMonitorPrefs.setEnabled(host, true);
                     }
-                    for (DiscoveredDevice d : snapshot) {
-                        int supLvl = ChargeMonitorPrefs.getSuppressedLevel(host, d.deviceId);
-                        if (supLvl >= 0 && val > supLvl) {
-                            ChargeMonitorPrefs.clearSuppressed(host, d.deviceId);
+                    if (ChargeMonitorPrefs.isActive(host)) {
+                        ChargeMonitorService.refreshConfig(host);
+                    } else if (!wasEnabled || val > prevThr) {
+                        List<DiscoveredDevice> snapshot;
+                        synchronized (host.onlineMap) {
+                            snapshot = new ArrayList<>(host.onlineMap.values());
                         }
+                        for (DiscoveredDevice d : snapshot) {
+                            int supLvl = ChargeMonitorPrefs.getSuppressedLevel(host, d.deviceId);
+                            if (supLvl >= 0 && val > supLvl) {
+                                ChargeMonitorPrefs.clearSuppressed(host, d.deviceId);
+                            }
+                        }
+                        host.checkAutoStartChargeMonitorAll();
                     }
-                    host.checkAutoStartChargeMonitorAll();
+                    if (refreshHolder[0] != null) refreshHolder[0].run();
+                };
+                if (!ChargeMonitorPrefs.isEnabled(host) && !host.hasNotificationPermission()) {
+                    host.requestNotificationPermission(applyThreshold);
+                } else {
+                    applyThreshold.run();
                 }
-                if (refreshHolder[0] != null) refreshHolder[0].run();
             });
-            chipViews[i] = chip;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, host.dp(38), 1f);
-            if (i < options.length - 1) lp.setMarginEnd(host.dp(6));
-            chipRow.addView(chip, lp);
+            segViews[i] = seg;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, host.dp(40), 1f);
+            if (i < segments.length - 1) lp.setMarginEnd(host.dp(4));
+            segTrack.addView(seg, lp);
         }
-        body.addView(chipRow, new LinearLayout.LayoutParams(
+        body.addView(segTrack, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView hintTv = new TextView(host);
-        hintTv.setText("系统上报已充满（Full）时也会提前提醒");
-        hintTv.setTextColor(mutedCol);
-        hintTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        hintTv.setPadding(host.dp(4), host.dp(8), host.dp(4), 0);
-        body.addView(hintTv);
-
-        // 3. Dynamic status card (only shown when active or charging candidate exists)
-        final LinearLayout statusCard = new LinearLayout(host);
-        statusCard.setOrientation(LinearLayout.HORIZONTAL);
-        statusCard.setGravity(Gravity.CENTER_VERTICAL);
-        statusCard.setBackground(host.makeRoundedBg(cardBg, Color.TRANSPARENT, host.dp(16)));
-        statusCard.setPadding(host.dp(14), host.dp(10), host.dp(10), host.dp(10));
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = host.dp(14);
-
-        final View statusDot = new View(host);
-        statusDot.setBackground(host.makeRoundedBg(0xFF10B981, Color.TRANSPARENT, host.dp(4)));
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(host.dp(8), host.dp(8));
-        dotLp.setMarginEnd(host.dp(8));
-        statusCard.addView(statusDot, dotLp);
-
-        final TextView statusText = new TextView(host);
-        statusText.setTextColor(inkCol);
-        statusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        statusText.setMaxLines(2);
-        statusText.setEllipsize(TextUtils.TruncateAt.END);
-        statusCard.addView(statusText, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        final TextView statusActionBtn = makeSheetChipButton(
-                "停止", dark ? 0x26FFFFFF : 0x140F172A, 0, inkCol, ripple, host.dp(10));
-        statusActionBtn.setPadding(host.dp(12), host.dp(6), host.dp(12), host.dp(6));
-        statusActionBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        actLp.setMarginStart(host.dp(8));
-        statusCard.addView(statusActionBtn, actLp);
-        body.addView(statusCard, statusLp);
 
         refreshHolder[0] = () -> {
-            boolean enabled = ChargeMonitorPrefs.isEnabled(host);
-            int curThr = ChargeMonitorPrefs.getThreshold(host);
-            if (enableSwitch.isChecked() != enabled) {
-                suppressSwitchEvent[0] = true;
-                enableSwitch.setChecked(enabled);
-                suppressSwitchEvent[0] = false;
-            }
-            for (int i = 0; i < options.length; i++) {
-                boolean selected = options[i] == curThr;
-                chipViews[i].setBackground(host.makeRippleRoundedBg(
-                        selected ? selBg : cardBg, Color.TRANSPARENT, ripple, host.dp(12)));
-                chipViews[i].setTextColor(selected ? selText : inkCol);
-            }
-
-            if (ChargeMonitorPrefs.isActive(host)) {
-                String name = ChargeMonitorPrefs.getDeviceName(host);
-                int lvl = ChargeMonitorPrefs.getLastLevel(host);
-                String lvlStr = lvl >= 0 ? (lvl + "% → ") : "";
-                statusDot.setVisibility(View.VISIBLE);
-                statusText.setText("正在监测 " + name + " · " + lvlStr + curThr + "%");
-                statusActionBtn.setText("停止");
-                statusActionBtn.setOnClickListener(v -> {
-                    ChargeMonitorService.stop(host, true);
-                    host.toast("已停止充电提醒");
-                });
-                statusCard.setVisibility(View.VISIBLE);
-            } else if (enabled) {
-                DiscoveredDevice cand = null;
-                BoundDevice candBound = null;
-                List<DiscoveredDevice> snapshot;
-                synchronized (host.onlineMap) {
-                    snapshot = new ArrayList<>(host.onlineMap.values());
-                }
-                for (DiscoveredDevice d : snapshot) {
-                    if (!d.batteryCharging) continue;
-                    if (d.batteryLevel >= 0 && d.batteryLevel >= curThr) continue;
-                    BoundDevice b = host.store.findById(d.deviceId);
-                    if (b != null) {
-                        cand = d;
-                        candBound = b;
-                        break;
-                    }
-                }
-                if (cand != null) {
-                    final DiscoveredDevice targetDev = cand;
-                    final BoundDevice targetBound = candBound;
-                    String lvlStr = targetDev.batteryLevel >= 0 ? ("（" + targetDev.batteryLevel + "%）") : "";
-                    statusDot.setVisibility(View.GONE);
-                    statusText.setText(targetDev.displayName() + " 正在充电" + lvlStr);
-                    statusActionBtn.setText("开始监测");
-                    statusActionBtn.setOnClickListener(v -> {
-                        Runnable startTask = () -> {
-                            String token = targetBound.clientToken != null ? targetBound.clientToken : "";
-                            ChargeMonitorService.startForDevice(
-                                    host, targetDev.deviceId, targetDev.displayName(),
-                                    targetDev.ip, targetDev.port, token, targetDev.batteryLevel);
-                            host.toast("已开始监测「" + targetDev.displayName() + "」充电");
-                        };
-                        if (host.hasNotificationPermission()) {
-                            startTask.run();
-                        } else {
-                            host.requestNotificationPermission(startTask);
-                        }
-                    });
-                    statusCard.setVisibility(View.VISIBLE);
+            int activeVal = ChargeMonitorPrefs.isEnabled(host)
+                    ? ChargeMonitorPrefs.getThreshold(host)
+                    : 0;
+            for (int i = 0; i < segments.length; i++) {
+                int val = segments[i];
+                boolean selected = val == activeVal;
+                if (!selected) {
+                    segViews[i].setBackground(host.makeRippleRoundedBg(
+                            Color.TRANSPARENT, Color.TRANSPARENT, ripple, host.dp(10)));
+                    segViews[i].setTextColor(val == 0 ? mutedCol : inkCol);
+                    segViews[i].setElevation(0f);
+                } else if (val == 0) {
+                    segViews[i].setBackground(host.makeRippleRoundedBg(
+                            offSelBg, Color.TRANSPARENT, ripple, host.dp(10)));
+                    segViews[i].setTextColor(inkCol);
+                    segViews[i].setElevation(dark ? 0f : host.dp(2));
                 } else {
-                    statusCard.setVisibility(View.GONE);
+                    segViews[i].setBackground(host.makeRippleRoundedBg(
+                            selBg, Color.TRANSPARENT, ripple, host.dp(10)));
+                    segViews[i].setTextColor(selText);
+                    segViews[i].setElevation(host.dp(2));
                 }
-            } else {
-                statusCard.setVisibility(View.GONE);
             }
         };
 
@@ -888,13 +721,13 @@ final class MainDeviceActionsController {
         refreshHolder[0].run();
 
         showModernModalSheet(
-                "充满电提醒",
-                "插电时自动后台监测，达到设定电量后发通知并停服",
+                "充电提醒",
+                null,
                 body,
                 null,
                 false,
                 null,
-                "关闭",
+                "完成",
                 v -> {
                     ChargeMonitorPrefs.removeListener(stateListener);
                     dismissModernModalSheet(null);
