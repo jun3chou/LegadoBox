@@ -124,7 +124,8 @@ func TestShelf050SkipRefreshAndBatchCatalog(t *testing.T) {
 			id, _ := payload["id"].(string)
 			skip, _ := payload["skip"].(bool)
 			skipState[id] = skip
-			return []byte(`{"ok":true,"result":{"ok":true}}`), nil, nil
+			b, _ := json.Marshal(map[string]any{"ok": true, "result": map[string]any{"status": "saved", "skipShelfRefresh": skip}})
+			return b, nil, nil
 		case "refresh_shelf_catalog":
 			id, _ := payload["id"].(string)
 			refreshedIDs = append(refreshedIDs, id)
@@ -192,10 +193,10 @@ func TestShelf050ExportCachedAndDownloadSecurity(t *testing.T) {
 			return []byte(`{"ok":true,"result":{"groups":[],"books":[{"id":"b1","binding":"bind1"}]}}`), nil, nil
 		case "export_cached_book":
 			inbox, _ := payload["inbox"].(string)
-			expFile := filepath.Join(inbox, "exports", "测试网文.epub")
+			expFile := filepath.Join(filepath.Dir(inbox), "exports", "测试网文.epub")
 			_ = os.MkdirAll(filepath.Dir(expFile), 0o755)
 			_ = os.WriteFile(expFile, []byte("PK-dummy-epub"), 0o644)
-			return []byte(`{"ok":true,"result":{"ok":true,"file":"exports/测试网文.epub"}}`), nil, nil
+			return []byte(`{"ok":true,"result":{"ok":true,"status":"exported","file":"测试网文.epub"}}`), nil, nil
 		}
 		return []byte(`{"ok":true,"result":{}}`), nil, nil
 	}
@@ -219,7 +220,7 @@ func TestShelf050ExportCachedAndDownloadSecurity(t *testing.T) {
 		t.Fatalf("unexpected export-cached result: %+v", expRes)
 	}
 
-	dlResp, err := http.Get(ts.URL + "/api/shelf/export-cached/download?file=" + expRes.FileName)
+	dlResp, err := http.Get(ts.URL + "/api/shelf/export-cached/download?native=1&file=" + expRes.FileName)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -291,8 +291,8 @@ func TestEditIndependentNativeIndexes(t *testing.T) {
 			t.Fatal(e)
 		}
 		id := app.getDeviceID()
-		seedLAN(t, app, lanTestBook, `{"version":1,"books":{"book":{"binding":{"source":"local-book","bookUrl":"local://`+hash+`","tocUrl":"local://`+hash+`"},"name":"`+id+`","author":"`+id+`","positions":{"`+id+`":{"chapter":"1","offset":11}}}}}`, 10)
-		seedLAN(t, app, editsDir+"shelf_covers_v1.json", `{"`+hash+`":"`+strings.Repeat(strings.ToLower(id[:1]), 64)+`"}`, 10)
+		seedLAN(t, app, davV2LibraryPath, `{"version":2,"books":{"book":{"binding":{"source":"local-book","bookUrl":"local://`+hash+`","tocUrl":"local://`+hash+`"},"name":"`+id+`","author":"`+id+`","positions":{"`+id+`":{"chapter":"1","offset":11}}}}}`, 10)
+		seedLAN(t, app, davV2CoverIndex, `{"`+hash+`":"`+strings.Repeat(strings.ToLower(id[:1]), 64)+`"}`, 10)
 	}
 	if e := syncTestLAN(a, p); e == nil {
 		t.Fatal("independent data overwritten without edits")
@@ -303,7 +303,7 @@ func TestEditIndependentNativeIndexes(t *testing.T) {
 	lanSyncOK(t, b, testLANServe(t, a, nil), "auto")
 	assertChange(t, b, "我的书", "新作者", 100)
 	for _, app := range []*App{a, b} {
-		raw, _, _, e := app.readWebDavLocalFile(lanTestBook)
+		raw, _, _, e := app.readWebDavLocalFile(davV2LibraryPath)
 		if e != nil || !bytes.Contains(raw, []byte("AAA")) || !bytes.Contains(raw, []byte("BBB")) || !bytes.Contains(raw, []byte("我的书")) {
 			t.Fatalf("positions lost %v %s", e, raw)
 		}

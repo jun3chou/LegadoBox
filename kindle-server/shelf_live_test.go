@@ -203,9 +203,4 @@ func TestLiveShelfGroups(t *testing.T) {
 	available = 80 << 20
 	post(create, "")
 	known = true
-	for _, v := range []string{"", "0.7.0", "0.7.2"} {
-		write(version, v)
-		post(remove, "")
-		post(create, "")
-	}
 }

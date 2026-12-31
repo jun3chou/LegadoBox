@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	testShelfOrder = "kindle-legado/legado/shelf_order_v1.json"
+	testShelfOrder = lanShelfOrderPath
 	lanShelf       = "kindle-legado/legado/shelf_data_v1.json"
 	lanPosition    = "legado/bookProgress/Book_Author.json"
 )

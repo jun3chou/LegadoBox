@@ -368,7 +368,7 @@ func TestShelf040GroupsPinsUnreadCoverResetCatalogAndSwitchP1(t *testing.T) {
 		case "shelf_edit":
 			return []byte(`{"ok":true,"result":{}}`), nil, nil
 		case "set_shelf_cover":
-			return []byte(`{"ok":true,"result":{"coverFile":"restored.jpg"}}`), nil, nil
+			return []byte(`{"ok":true,"result":{"status":"reset","coverFile":"restored.jpg"}}`), nil, nil
 		case "refresh_shelf_catalog":
 			return []byte(`{"ok":true,"result":{"status":"updated","unreadChapters":5}}`), nil, nil
 		case "switch_sources":
@@ -788,8 +788,8 @@ func TestSourcesLiveWorkerSyncAndNoDelete040(t *testing.T) {
 	}
 	bDelResp, _ := http.Post(ts.URL+"/api/sources/batch", "application/json", strings.NewReader(`{"action":"delete","indices":[0]}`))
 	bDelResp.Body.Close()
-	if bDelResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 on batch delete, got %d", bDelResp.StatusCode)
+	if bDelResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on batch delete, got %d", bDelResp.StatusCode)
 	}
 
 	// 5. While Legado is running with healthy memory & idle importer: GET/PATCH/batch all succeed via worker

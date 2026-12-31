@@ -324,7 +324,7 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 	app := newTestAppNoPin(root, 9527, "daemon", "TestKindle", 0)
 	kindleDevKey := "087498fff2c242ac890c66c79cbe63b1"
 	origStats := `{"` + kindleDevKey + `":{"total":500,"days":{"20261219":500},"years":{"2026":500},"books":{"b_epub":{"title":"测试流式书","seconds":500,"days":{"20261219":500}}}}}`
-	if err := app.writeWebDavLocalFile("kindle-legado/legado/reading_stats_v1.json", []byte(origStats), time.Now().Unix()); err != nil {
+	if err := app.writeWebDavLocalFile(phoneStatsPath, []byte(origStats), time.Now().Unix()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -349,7 +349,7 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 	}
 
 	// Verify local reading_stats_v1.json kept Kindle entry and added 32-hex phone entry.
-	rawStats, _, ok, err := app.readWebDavLocalFile("kindle-legado/legado/reading_stats_v1.json")
+	rawStats, _, ok, err := app.readWebDavLocalFile(phoneStatsPath)
 	if err != nil || !ok {
 		t.Fatalf("reading_stats_v1.json missing: ok=%v err=%v", ok, err)
 	}
@@ -455,7 +455,7 @@ func TestReaderSyncReadingStatsWebDavAndReadablePhoneDevice(t *testing.T) {
 			mkcolCount++
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		case http.MethodGet:
-			if strings.HasSuffix(r.URL.Path, "/kindle-legado/legado/reading_stats_v1.json") {
+			if strings.HasSuffix(r.URL.Path, "/"+phoneStatsPath) {
 				w.Header().Set("ETag", `"etag-1"`)
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(extServerData)

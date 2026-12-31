@@ -684,12 +684,6 @@ test('运行中单本菜单按版本开放，查看候选不会触发换源，�
   assert.ok(await choice.isDisabled());
   assert.deepEqual(ops,['switch-sources']);
   await page.evaluate(() => closeModal('bookSwitchModal'));
-  await setVersion('0.7.0');
-  await tap('#shelfMoreBtn');
-  for (const name of ['startBookRename','refreshSingleBookCatalog','openBookSwitchModal','exportCachedBook']) {
-    assert.ok(await action(name).first().isDisabled(),name);
-  }
-  await setVersion('0.7.1');
   await tap('#shelfMoreBtn');
   await action('startBookRename').tap();
   assert.equal(await page.locator('#shelfMezz [data-live-edit]:enabled').count(),2);
@@ -720,20 +714,10 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   await tap('#shelfMoreGroupsItem');
   await tap('#shelfGroupsManageList .grp-summary');
   assert.equal(await page.locator('.grp-actions .grp-delete.is-locked').count(), 0);
-  await apply({legadoVersion:'0.7.0'});
-  await tap('.grp-actions .grp-delete.is-locked');
-  await page.getByText('请先退出开源阅读，再删除分组').waitFor();
-  assert.ok(await page.locator('#confirmModal').isHidden());
-  await apply(state.status);
   assert.ok(await page.getByRole('button',{name:'置顶',exact:true}).isEnabled());
   await page.keyboard.press('Escape');
   await page.locator('#shelfGrid [data-book-id]').first().tap();
   const controls = page.locator('#shelfDetail [data-shelf-group]:enabled');
-  assert.equal(await controls.count(),2);
-  await apply({legadoVersion:'0.7.0'});
-  assert.equal(await controls.count(),0);
-  assert.ok(await page.locator('#shelfMoreGroupsItem').isDisabled());
-  await apply(state.status);
   assert.equal(await controls.count(),2);
   await page.keyboard.press('Escape');
   await tap('#shelfTypeBtn');
@@ -744,9 +728,6 @@ test('运行中只对已验证版本开放分组和置顶，保留进度和删�
   assert.ok(await page.locator('#batchGroupBooksBtn').isEnabled());
   assert.ok(await page.locator('#batchFinishToggleBtn').isDisabled());
   assert.ok(await page.locator('#batchDeleteBooksBtn').isDisabled());
-  await apply({legadoVersion:'0.7.0'});
-  assert.ok(await page.locator('#batchPinToggleBtn').isDisabled());
-  assert.ok(await page.locator('#batchGroupBooksBtn').isDisabled());
   await apply({legadoRunning:false});
   assert.ok(await page.locator('#batchFinishToggleBtn').isEnabled());
 });

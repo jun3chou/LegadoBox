@@ -198,15 +198,18 @@ test('0.7.0 UI 适配与移除回退后移动端布局无错乱或溢出', async
     }),
   }));
 
-  // 2. 低版本隐藏 0.7.0 入口；切至 0.7.0 后「存储与备份」位于「访问安全」紧上方
+  // 2. 未安装开源阅读时隐藏入口；安装后「存储与备份」位于「访问安全」紧上方
   await tab(3);
   await page.locator('#mgmtTabSeg button').filter({ hasText: '设置' }).tap();
-  const hiddenBefore070 = await page.evaluate(() => ({
+  state.status.legadoVersion = '';
+  await page.evaluate(() => refreshStatus());
+  await page.waitForFunction(() => document.getElementById('legadoStorageRow')?.style.display === 'none' && document.getElementById('dictSettingRow')?.style.display === 'none');
+  const hiddenWhenMissing = await page.evaluate(() => ({
     storageHidden: document.getElementById('legadoStorageRow')?.style.display === 'none',
     dictHidden: document.getElementById('dictSettingRow')?.style.display === 'none',
   }));
-  assert.equal(hiddenBefore070.storageHidden, true);
-  assert.equal(hiddenBefore070.dictHidden, true);
+  assert.equal(hiddenWhenMissing.storageHidden, true);
+  assert.equal(hiddenWhenMissing.dictHidden, true);
 
   state.status.legadoVersion = '0.7.0';
   await refresh('刷新成功', '/api/settings/security');

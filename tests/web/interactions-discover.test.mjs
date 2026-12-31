@@ -25,14 +25,15 @@ test('WebDAV 云端同步仅编辑开源阅读的连接参数和三项同步内�
   assert.deepEqual(await modal.getByRole('switch').evaluateAll(rows => rows.map(r =>
     [r.getAttribute('aria-label'), r.getAttribute('aria-checked')])), [
     ['返回书架后自动同步', 'false'], ['允许 HTTP', 'false'], ['书架、原书与进度', 'true'],
-    ['分组与书源', 'false'], ['书签、划线与笔记', 'true']
+    ['分组与书源', 'false'], ['书签、划线与笔记', 'true'], ['自备字体', 'false'], ['离线词典', 'false']
   ]);
   await modal.getByRole('switch', { name: '分组与书源' }).tap();
   await modal.locator('#davCfgSaveAllBtn').tap();
   await modal.waitFor({ state: 'hidden' });
   assert.deepEqual(saved, {
     url: config.url, username: config.username, password: '', keepPassword: true,
-    autoSync: false, allowHttp: false, syncContent: { library: true, shelfData: true, annotations: true }
+    autoSync: false, allowHttp: false,
+    syncContent: { library: true, shelfData: true, annotations: true, fonts: false, dictionaries: false }
   });
 });
 

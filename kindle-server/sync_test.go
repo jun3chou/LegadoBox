@@ -1511,7 +1511,7 @@ func TestWebDavPutAutoMirrorsCatalogAndIfNewerGuard(t *testing.T) {
 	_ = appA.writeWebDavLocalFile("kindle-legado/legado/seed.txt", []byte("seed"), time.Now().Unix()+10)
 
 	defer waitLANIdle(t, appA)
-	putReq, _ := http.NewRequest(http.MethodPut, tsA.URL+"/webdav/kindle-legado/legado/files_v1/auto.mobi", strings.NewReader("auto-mirrored-mobi"))
+	putReq, _ := http.NewRequest(http.MethodPut, tsA.URL+"/webdav/LegadoPlus/Books/auto.mobi", strings.NewReader("auto-mirrored-mobi"))
 	putResp, err := http.DefaultClient.Do(putReq)
 	if err != nil {
 		t.Fatal(err)
@@ -1522,14 +1522,14 @@ func TestWebDavPutAutoMirrorsCatalogAndIfNewerGuard(t *testing.T) {
 	}
 
 	waitLANIdle(t, appA)
-	if fileExists(appB.lanPath(editsDir + "files_v1/auto.mobi")) {
+	if fileExists(appB.lanPath(davV2BooksDir + "auto.mobi")) {
 		t.Fatal("mirror copied the original")
 	}
-	list := testLANReq(appB, "PROPFIND", "/webdav/legado/books/", nil)
+	list := testLANReq(appB, "PROPFIND", "/webdav/LegadoPlus/Books/", nil)
 	if list.Code != 207 || !strings.Contains(list.Body.String(), "auto.mobi") {
 		t.Fatal(list.Code, list.Body)
 	}
-	got := testLANReq(appB, "GET", "/webdav/legado/books/auto.mobi", nil)
+	got := testLANReq(appB, "GET", "/webdav/LegadoPlus/Books/auto.mobi", nil)
 	if got.Code != 200 || got.Body.String() != "auto-mirrored-mobi" {
 		t.Fatal(got.Code, got.Body)
 	}

@@ -86,32 +86,23 @@ func TestUpdater070PreservesBackupsExportsAndFiltersDSStore(t *testing.T) {
 }
 
 func TestBookUploadLimits070(t *testing.T) {
-	root061 := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(root061, "kindle-legado"), 0o755)
-	_ = os.WriteFile(filepath.Join(root061, "kindle-legado", "VERSION"), []byte("0.6.1\n"), 0o644)
+	for _, ver := range []string{"0.6.1", "0.7.0"} {
+		root := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(root, "kindle-legado"), 0o755)
+		_ = os.WriteFile(filepath.Join(root, "kindle-legado", "VERSION"), []byte(ver+"\n"), 0o644)
 
-	if st, _ := validateBookUploadBudget(root061, "big.txt", 20<<20); st == 0 {
-		t.Fatalf("expected 0.6.1 to reject 20 MiB TXT")
-	}
-	if st, _ := validateBookUploadBudget(root061, "big.mobi", 40<<20); st == 0 {
-		t.Fatalf("expected 0.6.1 to reject 40 MiB MOBI")
-	}
-
-	root070 := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(root070, "kindle-legado"), 0o755)
-	_ = os.WriteFile(filepath.Join(root070, "kindle-legado", "VERSION"), []byte("0.7.0\n"), 0o644)
-
-	if st, msg := validateBookUploadBudget(root070, "big.txt", 200<<20); st != 0 && st != http.StatusInsufficientStorage {
-		t.Fatalf("expected 0.7.0 to allow 200 MiB TXT (or only disk-space check), got %d: %s", st, msg)
-	}
-	if st, _ := validateBookUploadBudget(root070, "huge.txt", 260<<20); st != http.StatusBadRequest {
-		t.Fatalf("expected 0.7.0 to reject 260 MiB TXT, got %d", st)
-	}
-	if st, msg := validateBookUploadBudget(root070, "big.mobi", 400<<20); st != 0 && st != http.StatusInsufficientStorage {
-		t.Fatalf("expected 0.7.0 to allow 400 MiB MOBI (or only disk-space check), got %d: %s", st, msg)
-	}
-	if st, _ := validateBookUploadBudget(root070, "huge.azw3", 520<<20); st != http.StatusBadRequest {
-		t.Fatalf("expected 0.7.0 to reject 520 MiB AZW3, got %d", st)
+		if st, msg := validateBookUploadBudget(root, "big.txt", 200<<20); st != 0 && st != http.StatusInsufficientStorage {
+			t.Fatalf("expected %s to allow 200 MiB TXT (or only disk-space check), got %d: %s", ver, st, msg)
+		}
+		if st, _ := validateBookUploadBudget(root, "huge.txt", 260<<20); st != http.StatusBadRequest {
+			t.Fatalf("expected %s to reject 260 MiB TXT, got %d", ver, st)
+		}
+		if st, msg := validateBookUploadBudget(root, "big.mobi", 400<<20); st != 0 && st != http.StatusInsufficientStorage {
+			t.Fatalf("expected %s to allow 400 MiB MOBI (or only disk-space check), got %d: %s", ver, st, msg)
+		}
+		if st, _ := validateBookUploadBudget(root, "huge.azw3", 520<<20); st != http.StatusBadRequest {
+			t.Fatalf("expected %s to reject 520 MiB AZW3, got %d", ver, st)
+		}
 	}
 }
 

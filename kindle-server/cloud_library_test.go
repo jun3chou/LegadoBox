@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -39,18 +38,18 @@ func TestCloudLibraryLAN(t *testing.T) {
 	testLANPeers(t)
 	src, dst := testLANApp(t, "a"), testLANApp(t, "b")
 	peer := testLANServe(t, src, nil)
-	const book = "LegadoPlus/Books/推文/春.txt"
+	const book = "LegadoPlus/Books/春.txt"
 	const dupA = "LegadoPlus/Books/dup-a.txt"
 	const dupB = "LegadoPlus/Books/dup-b.txt"
 	seedLAN(t, src, book, "original", 23)
 	seedLAN(t, src, dupA, "shared", 23)
 	seedLAN(t, src, dupB, "shared", 23)
-	seedLAN(t, src, davV2ResourcesPath, fmt.Sprintf(`{"version":2,"books":{"%s":"推文/春.txt","%s":"dup-b.txt"},"pending":{}}`, checkDigest("original"), checkDigest("shared")), 23)
+	seedLAN(t, src, davV2ResourcesPath, fmt.Sprintf(`{"version":2,"books":{"%s":"春.txt","%s":"dup-b.txt"},"pending":{}}`, checkDigest("original"), checkDigest("shared")), 23)
 	seedLAN(t, src, "LegadoPlus/Books/image.jpg", "cover", 23)
 	seedLAN(t, src, "elsewhere/books/x.txt", "different directory", 23)
 	lanSyncOK(t, dst, peer, "pull")
 	seedLAN(t, dst, "LegadoPlus/Books/local.epub", "local", 10)
-	seedLAN(t, dst, davV2ResourcesPath, fmt.Sprintf(`{"version":2,"books":{"%s":"推文/春.txt","%s":"dup-b.txt","%s":"local.epub"},"pending":{}}`, checkDigest("original"), checkDigest("shared"), checkDigest("local")), 10)
+	seedLAN(t, dst, davV2ResourcesPath, fmt.Sprintf(`{"version":2,"books":{"%s":"春.txt","%s":"dup-b.txt","%s":"local.epub"},"pending":{}}`, checkDigest("original"), checkDigest("shared"), checkDigest("local")), 10)
 	write := func(p, data string) {
 		t.Helper()
 		if err := writeFileAtomic0600(p, []byte(data)); err != nil {
@@ -71,7 +70,7 @@ func TestCloudLibraryLAN(t *testing.T) {
 		switch b.File {
 		case "local.epub":
 			one = b
-		case "推文/春.txt":
+		case "春.txt":
 			two = b
 		case "dup-a.txt":
 			delDupA = b
@@ -117,7 +116,7 @@ func TestCloudLibraryLAN(t *testing.T) {
 func TestCloudLibraryDetachAndRevision(t *testing.T) {
 	testLANPeers(t)
 	a := testLANApp(t, "one")
-	key := "legado/books/name.epub"
+	key := davV2BooksDir + "name.epub"
 	seedLAN(t, a, key, "old", 1)
 	stale := getCloud(t, a).Books[0].ID
 	seedLAN(t, a, key, "replacement", 2)
@@ -159,7 +158,7 @@ func TestCloudLibraryExternal(t *testing.T) {
 			w.WriteHeader(401)
 			return
 		}
-		const dir = "/nas/我的书/books/"
+		const dir = "/nas/" + davV2BooksDir
 		if r.Method == "DELETE" {
 			if r.Header.Get("If-Match") != fmt.Sprintf(`"tag-%d"`, rev.Load()) {
 				t.Error("missing revision")
@@ -245,7 +244,7 @@ func TestCloudLibraryGuards(t *testing.T) {
 		t.Fatal("sleeping device", w.Code)
 	}
 	a.sleeping.Store(false)
-	const file = "legado/books/test.txt"
+	const file = davV2BooksDir + "test.txt"
 	seedLAN(t, a, file, "one", 1)
 	a.webdavETagCache = nil // simulate first visit after restart
 	c := getCloud(t, a)
@@ -257,10 +256,10 @@ func TestCloudLibraryGuards(t *testing.T) {
 	}
 	postCloud(t, a, 409, false, c.Books[0].ID)
 	checkLAN(t, a, file, "two")
-	if err := os.Rename(a.lanPath("legado/books"), a.lanPath("legado/copy")); err != nil {
+	if err := os.Rename(a.lanPath("LegadoPlus/Books"), a.lanPath("LegadoPlus/copy")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(a.lanPath("legado/copy"), a.lanPath("legado/books")); err != nil {
+	if err := os.Symlink(a.lanPath("LegadoPlus/copy"), a.lanPath("LegadoPlus/Books")); err != nil {
 		t.Fatal(err)
 	}
 	if w := testLANReq(a, "GET", cloudAPI, nil); w.Code == 200 {
@@ -275,17 +274,16 @@ func TestCloudLibraryGuards(t *testing.T) {
 
 func TestCloudLibraryCovers(t *testing.T) {
 	a := testLANApp(t, "covers")
-	const file = "legado/books/春日.epub"
+	const file = davV2BooksDir + "春日.epub"
 	seedLAN(t, a, file, "a", 1)
-	seedLAN(t, a, "legado/books/同名/春日.epub", "b", 2)
+	seedLAN(t, a, davV2BooksDir+"同名/春日.epub", "b", 2)
 	hash, other := checkDigest("a"), checkDigest("b")
 	png := editCoverPNG(t, 100)
 	image := editDigest(png)
 	index := fmt.Sprintf(`{"%s":"%s","bad":"invalid"}`, other, image)
-	thumb, _ := json.Marshal(base64.StdEncoding.EncodeToString(png))
-	thumbPath := editsDir + "cover_thumbnail_" + image + ".json"
-	seedLAN(t, a, editsDir+"shelf_covers_v1.json", index, 2)
-	seedLAN(t, a, thumbPath, string(thumb), 2)
+	thumbPath := davV2CoversDir + image + ".png"
+	seedLAN(t, a, davV2CoverIndex, index, 2)
+	seedLAN(t, a, thumbPath, string(png), 2)
 	id := strings.Repeat("a", 32)
 	if err := writeFileAtomic0600(shelfStatePath(a.root), []byte(fmt.Sprintf(`[{"id":"%s","bookUrl":"local://%s","coverFile":"original.png","name":"春日"}]`, id, hash))); err != nil {
 		t.Fatal(err)
@@ -329,7 +327,7 @@ func TestCloudLibraryCovers(t *testing.T) {
 	}
 	read("&image=../books/a", 400)
 	read("x", 409)
-	seedLAN(t, a, thumbPath, `"AAAA"`, 3)
+	seedLAN(t, a, thumbPath, "AAAA", 3)
 	read("&image="+image, 404)
 	a.sleeping.Store(true)
 	read("", 409)

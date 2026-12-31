@@ -104,8 +104,6 @@ func TestLiveShelfPreferences(t *testing.T) {
 	f.a.sleeping.Store(true)
 	f.post(t, path, body, 409)
 	f.a.sleeping.Store(false)
-	f.write(t, filepath.Join(f.a.root, "kindle-legado/VERSION"), "0.7.0")
-	f.post(t, path, body, 409)
 	if len(f.calls) != 0 {
 		t.Fatal(f.calls)
 	}
@@ -337,23 +335,18 @@ func TestLiveShelfNativeCover(t *testing.T) {
 
 func TestLiveShelfSleepAndVersion(t *testing.T) {
 	f := newLiveFixture(t)
-	for _, asleep := range []bool{true, false} {
-		f.a.sleeping.Store(asleep)
-		if !asleep {
-			f.write(t, filepath.Join(f.a.root, "kindle-legado/VERSION"), "0.7.2")
+	f.a.sleeping.Store(true)
+	for _, path := range []string{"/api/shelf", "/api/shelf/cover?id=" + liveID, "/api/shelf/cover/reset", "/api/shelf/refresh-catalog", "/api/shelf/switch-sources", "/api/shelf/refresh-skip", "/api/shelf/export-cached", "/api/android-books/upload", "/api/shelf/edit", "/api/shelf/batch"} {
+		body := `{"id":"BOOK","ids":["BOOK"],"name":"new","expected":{},"format":"txt","action":"sync-info"}`
+		if path == "/api/shelf/edit" {
+			body = `{"action":"move_before","id":"BOOK","before":"b"}`
 		}
-		for _, path := range []string{"/api/shelf", "/api/shelf/cover?id=" + liveID, "/api/shelf/cover/reset", "/api/shelf/refresh-catalog", "/api/shelf/switch-sources", "/api/shelf/refresh-skip", "/api/shelf/export-cached", "/api/android-books/upload", "/api/shelf/edit", "/api/shelf/batch"} {
-			body := `{"id":"BOOK","ids":["BOOK"],"name":"new","expected":{},"format":"txt","action":"sync-info"}`
-			if path == "/api/shelf/edit" {
-				body = `{"action":"move_before","id":"BOOK","before":"b"}`
-			}
-			if path == "/api/shelf/refresh-catalog" {
-				body = `{"id":"BOOK"}`
-			}
-			f.post(t, path, body, 409)
-			if f.a.isDeviceSleeping() != asleep || len(f.calls) != 0 {
-				t.Fatal(path, f.calls)
-			}
+		if path == "/api/shelf/refresh-catalog" {
+			body = `{"id":"BOOK"}`
+		}
+		f.post(t, path, body, 409)
+		if !f.a.isDeviceSleeping() || len(f.calls) != 0 {
+			t.Fatal(path, f.calls)
 		}
 	}
 }
@@ -403,7 +396,7 @@ func TestLiveShelfCoverPeers(t *testing.T) {
 	}
 	lanSyncOK(t, a, pb, "auto")
 	lanSyncOK(t, b, pc, "auto")
-	assertChange(t, legacy, "旧名", "原作者", 188)
+	assertChange(t, legacy, "旧名", "原作者", -1)
 	for _, app := range []*App{a, b} {
 		items, _ := shelfForDisplay(app.root)
 		if editTestRead(t, app).CoverFile != "base.jpg" || items[0].CoverFile != app.getDeviceID()+".img" {

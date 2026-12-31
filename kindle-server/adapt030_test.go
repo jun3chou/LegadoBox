@@ -112,12 +112,18 @@ func TestSharedFontsManagementP0(t *testing.T) {
 		t.Fatalf("expected 404 deleting legacy-only font, status=%d", dlResp.StatusCode)
 	}
 
-	// Deleting LXGWWenKai-Regular.ttf from /fonts succeeds
-	delSh, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/fonts?name=LXGWWenKai-Regular.ttf", nil)
+	// Deleting LXGWWenKai-Regular.ttf from /fonts requires force=1 protection
+	delShProtected, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/fonts?name=LXGWWenKai-Regular.ttf", nil)
+	dspResp, _ := http.DefaultClient.Do(delShProtected)
+	dspResp.Body.Close()
+	if dspResp.StatusCode != http.StatusConflict || !fileExists(filepath.Join(sharedDir, "LXGWWenKai-Regular.ttf")) {
+		t.Fatalf("expected 409 protecting default font without force=1, status=%d", dspResp.StatusCode)
+	}
+	delSh, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/fonts?name=LXGWWenKai-Regular.ttf&force=1", nil)
 	dsResp, _ := http.DefaultClient.Do(delSh)
 	dsResp.Body.Close()
 	if dsResp.StatusCode != http.StatusOK || fileExists(filepath.Join(sharedDir, "LXGWWenKai-Regular.ttf")) {
-		t.Fatalf("expected shared font deletion to succeed, status=%d", dsResp.StatusCode)
+		t.Fatalf("expected forced shared font deletion to succeed, status=%d", dsResp.StatusCode)
 	}
 }
 
@@ -377,16 +383,16 @@ func TestBookPreflightSourceStatsAndBackupOptimizationsP1(t *testing.T) {
 	ts := httptest.NewServer(app.routes())
 	defer ts.Close()
 
-	// P1-6: oversized TXT (> 16 MiB) rejected at preflight via filename + X-File-Size
+	// P1-6: oversized TXT (> 256 MiB) rejected at preflight via filename + X-File-Size
 	reqOver, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/books?target=legado&autoImport=0&filename=big.txt", strings.NewReader("tiny"))
-	reqOver.Header.Set("X-File-Size", "17825792")
+	reqOver.Header.Set("X-File-Size", "272629760")
 	overResp, err := http.DefaultClient.Do(reqOver)
 	if err != nil {
 		t.Fatalf("POST oversized preflight: %v", err)
 	}
 	overResp.Body.Close()
 	if overResp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for >16MiB TXT preflight, got %d", overResp.StatusCode)
+		t.Fatalf("expected 400 for >256MiB TXT preflight, got %d", overResp.StatusCode)
 	}
 
 	// P1-6: parseWorkerImportResponse extracts per-book items
