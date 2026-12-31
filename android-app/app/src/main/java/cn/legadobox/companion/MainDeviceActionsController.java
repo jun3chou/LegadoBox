@@ -3,7 +3,9 @@ package cn.legadobox.companion;
 import android.Manifest;
 import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
+import android.animation.ArgbEvaluator;
 import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
@@ -608,41 +610,141 @@ final class MainDeviceActionsController {
         final int offSelBg = dark ? 0x29FFFFFF : Color.WHITE;
         final int selBg = dark ? Color.parseColor("#F3F4F6") : Color.parseColor("#111827");
         final int selText = dark ? Color.parseColor("#111827") : Color.WHITE;
-        final int ripple = dark ? 0x26FFFFFF : 0x140F172A;
 
-        final Runnable[] refreshHolder = new Runnable[1];
+        final int[] segments = {0, 80, 90, 100};
+        final TextView[] segViews = new TextView[segments.length];
+        final int[] lastActiveIdx = {-1};
+        final int[] curIndicatorColor = {0};
+        final ValueAnimator[] colorAnimHolder = new ValueAnimator[1];
+        final PathInterpolator segEase = new PathInterpolator(0.2f, 0.9f, 0.2f, 1f);
+
+        final View indicator = new View(host);
+        final GradientDrawable indicatorBg = new GradientDrawable();
+        indicatorBg.setCornerRadius(host.dp(10));
+        indicator.setBackground(indicatorBg);
+
+        final boolean[] detached = {false};
+        final java.util.function.Consumer<Boolean> applyState = animate -> {
+            if (detached[0]) return;
+            int activeVal = ChargeMonitorPrefs.isEnabled(host)
+                    ? ChargeMonitorPrefs.getThreshold(host)
+                    : 0;
+            int activeIdx = 0;
+            for (int i = 0; i < segments.length; i++) {
+                if (segments[i] == activeVal) {
+                    activeIdx = i;
+                    break;
+                }
+            }
+            for (int i = 0; i < segments.length; i++) {
+                int val = segments[i];
+                if (i == activeIdx) {
+                    segViews[i].setTextColor(val == 0 ? inkCol : selText);
+                } else {
+                    segViews[i].setTextColor(val == 0 ? mutedCol : inkCol);
+                }
+            }
+            int targetColor = (activeIdx == 0) ? offSelBg : selBg;
+            float targetElev = (activeIdx == 0 && dark) ? 0f : host.dp(2);
+            TextView targetView = segViews[activeIdx];
+            int w = targetView.getWidth();
+            if (w <= 0) {
+                indicatorBg.setColor(targetColor);
+                curIndicatorColor[0] = targetColor;
+                indicator.setElevation(targetElev);
+                return;
+            }
+            ViewGroup.LayoutParams indLp = indicator.getLayoutParams();
+            if (animate && lastActiveIdx[0] == activeIdx && indLp.width == w) {
+                return;
+            }
+            if (indLp.width != w) {
+                indLp.width = w;
+                indicator.setLayoutParams(indLp);
+            }
+            float targetX = targetView.getLeft();
+            if (!animate || lastActiveIdx[0] < 0) {
+                indicator.animate().cancel();
+                if (colorAnimHolder[0] != null) {
+                    colorAnimHolder[0].cancel();
+                    colorAnimHolder[0] = null;
+                }
+                indicator.setTranslationX(targetX);
+                indicator.setElevation(targetElev);
+                indicatorBg.setColor(targetColor);
+                curIndicatorColor[0] = targetColor;
+            } else {
+                indicator.animate().cancel();
+                indicator.animate()
+                        .translationX(targetX)
+                        .setDuration(220L)
+                        .setInterpolator(segEase)
+                        .start();
+                indicator.setElevation(targetElev);
+                if (curIndicatorColor[0] != targetColor) {
+                    int fromColor = curIndicatorColor[0];
+                    if (colorAnimHolder[0] != null) {
+                        colorAnimHolder[0].cancel();
+                    }
+                    ValueAnimator ca = ValueAnimator.ofObject(new ArgbEvaluator(), fromColor, targetColor);
+                    ca.setDuration(200L);
+                    ca.setInterpolator(segEase);
+                    ca.addUpdateListener(anim -> {
+                        int col = (int) anim.getAnimatedValue();
+                        curIndicatorColor[0] = col;
+                        indicatorBg.setColor(col);
+                    });
+                    colorAnimHolder[0] = ca;
+                    ca.start();
+                }
+            }
+            lastActiveIdx[0] = activeIdx;
+        };
+
         final ChargeMonitorPrefs.Listener stateListener = new ChargeMonitorPrefs.Listener() {
             @Override
             public void onChargeMonitorStateChanged() {
-                if (refreshHolder[0] != null) refreshHolder[0].run();
+                applyState.accept(true);
             }
         };
 
         LinearLayout body = new LinearLayout(host) {
             @Override
             protected void onDetachedFromWindow() {
+                detached[0] = true;
+                indicator.animate().cancel();
+                if (colorAnimHolder[0] != null) {
+                    colorAnimHolder[0].cancel();
+                    colorAnimHolder[0] = null;
+                }
                 ChargeMonitorPrefs.removeListener(stateListener);
                 super.onDetachedFromWindow();
             }
         };
         body.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout segTrack = new LinearLayout(host);
-        segTrack.setOrientation(LinearLayout.HORIZONTAL);
-        segTrack.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout segTrack = new FrameLayout(host);
         segTrack.setClipToPadding(false);
         segTrack.setClipChildren(false);
         segTrack.setBackground(host.makeRoundedBg(trackBg, Color.TRANSPARENT, host.dp(14)));
         int pad = host.dp(4);
         segTrack.setPadding(pad, pad, pad, pad);
 
-        final int[] segments = {0, 80, 90, 100};
-        final TextView[] segViews = new TextView[segments.length];
+        segTrack.addView(indicator, new FrameLayout.LayoutParams(
+                0, host.dp(40), Gravity.START | Gravity.CENTER_VERTICAL));
+
+        LinearLayout segRow = new LinearLayout(host);
+        segRow.setOrientation(LinearLayout.HORIZONTAL);
+        segRow.setGravity(Gravity.CENTER_VERTICAL);
+        segRow.setOutlineProvider(null);
+        segRow.setTranslationZ(host.dp(4));
+
         for (int i = 0; i < segments.length; i++) {
             final int val = segments[i];
-            String label = val == 0 ? "关闭" : (val + "%");
-            TextView seg = makeSheetChipButton(label, Color.TRANSPARENT, 0,
-                    val == 0 ? mutedCol : inkCol, ripple, host.dp(10));
+            TextView seg = new TextView(host);
+            seg.setText(val == 0 ? "关闭" : (val + "%"));
+            seg.setBackground(null);
+            seg.setClickable(true);
             seg.setGravity(Gravity.CENTER);
             seg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             seg.setTypeface(Typeface.DEFAULT_BOLD);
@@ -650,7 +752,7 @@ final class MainDeviceActionsController {
                 if (val == 0) {
                     ChargeMonitorPrefs.setEnabled(host, false);
                     ChargeMonitorService.stop(host, false);
-                    if (refreshHolder[0] != null) refreshHolder[0].run();
+                    applyState.accept(true);
                     return;
                 }
                 final Runnable applyThreshold = () -> {
@@ -675,7 +777,7 @@ final class MainDeviceActionsController {
                         }
                         host.checkAutoStartChargeMonitorAll();
                     }
-                    if (refreshHolder[0] != null) refreshHolder[0].run();
+                    applyState.accept(true);
                 };
                 if (!ChargeMonitorPrefs.isEnabled(host) && !host.hasNotificationPermission()) {
                     host.requestNotificationPermission(applyThreshold);
@@ -686,39 +788,24 @@ final class MainDeviceActionsController {
             segViews[i] = seg;
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, host.dp(40), 1f);
             if (i < segments.length - 1) lp.setMarginEnd(host.dp(4));
-            segTrack.addView(seg, lp);
+            segRow.addView(seg, lp);
         }
+
+        segRow.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newW = right - left;
+            int oldW = oldRight - oldLeft;
+            if (newW > 0 && (newW != oldW || lastActiveIdx[0] < 0)) {
+                applyState.accept(false);
+            }
+        });
+
+        segTrack.addView(segRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         body.addView(segTrack, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        refreshHolder[0] = () -> {
-            int activeVal = ChargeMonitorPrefs.isEnabled(host)
-                    ? ChargeMonitorPrefs.getThreshold(host)
-                    : 0;
-            for (int i = 0; i < segments.length; i++) {
-                int val = segments[i];
-                boolean selected = val == activeVal;
-                if (!selected) {
-                    segViews[i].setBackground(host.makeRippleRoundedBg(
-                            Color.TRANSPARENT, Color.TRANSPARENT, ripple, host.dp(10)));
-                    segViews[i].setTextColor(val == 0 ? mutedCol : inkCol);
-                    segViews[i].setElevation(0f);
-                } else if (val == 0) {
-                    segViews[i].setBackground(host.makeRippleRoundedBg(
-                            offSelBg, Color.TRANSPARENT, ripple, host.dp(10)));
-                    segViews[i].setTextColor(inkCol);
-                    segViews[i].setElevation(dark ? 0f : host.dp(2));
-                } else {
-                    segViews[i].setBackground(host.makeRippleRoundedBg(
-                            selBg, Color.TRANSPARENT, ripple, host.dp(10)));
-                    segViews[i].setTextColor(selText);
-                    segViews[i].setElevation(host.dp(2));
-                }
-            }
-        };
-
         ChargeMonitorPrefs.addListener(stateListener);
-        refreshHolder[0].run();
+        applyState.accept(false);
 
         showModernModalSheet(
                 "充电提醒",
