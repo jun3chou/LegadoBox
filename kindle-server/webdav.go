@@ -25,6 +25,23 @@ import (
 )
 
 const (
+	davV2BooksDir      = "LegadoPlus/Books/"
+	davV2CoversDir     = "LegadoPlus/Covers/"
+	davV2FontsDir      = "LegadoPlus/Fonts/"
+	davV2DictsDir      = "LegadoPlus/Dictionaries/"
+	davV2LibraryPath   = "LegadoPlus/Sync/library.json"
+	davV2ProgressPath  = "LegadoPlus/Sync/progress.json"
+	davV2ResourcesPath = "LegadoPlus/Sync/resources.json"
+	davV2GroupsPath    = "LegadoPlus/Sync/groups.json"
+	davV2OrderPath     = "LegadoPlus/Sync/order.json"
+	davV2EditionsPath  = "LegadoPlus/Sync/editions.json"
+	davV2SourceRules   = "LegadoPlus/Sources/rules.json"
+	davV2CoverIndex    = "LegadoPlus/Covers/index.json"
+	davV2FontsIndex    = "LegadoPlus/Fonts/index.json"
+	davV2DictsIndex    = "LegadoPlus/Dictionaries/index.json"
+)
+
+const (
 	webdavProxyHopHeader = "X-LegadoBox-Proxy-Hop"
 	syncPeerTokenHeader  = "X-LegadoBox-Peer-Token"
 	syncPeerPinHeader    = "X-LegadoBox-Pin"
@@ -484,7 +501,7 @@ func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
 	case http.MethodOptions:
 		w.Header().Set("DAV", "1, 2")
 		w.Header().Set("MS-Author-Via", "DAV")
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, COPY, DELETE, MKCOL, PROPFIND")
 		w.WriteHeader(http.StatusOK)
 	case "PROPFIND":
 		if isLoopbackRemote(r.RemoteAddr) && a.lanProtocol() != 0 && bookCollection(relPath) == "" {
@@ -493,6 +510,8 @@ func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
 		a.handleWebDavPropfind(w, r, storeRoot, relPath, absPath)
 	case "MKCOL":
 		a.handleWebDavMkcol(w, relPath, absPath)
+	case "COPY":
+		a.handleWebDavCopy(w, r, relPath, absPath)
 	case http.MethodGet, http.MethodHead:
 		a.handleWebDavGet(w, r, relPath, absPath)
 	case http.MethodPut:
@@ -500,7 +519,7 @@ func (a *App) handleWebDav(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		a.handleWebDavDelete(w, r, relPath, absPath)
 	default:
-		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, PROPFIND")
+		w.Header().Set("Allow", "OPTIONS, GET, HEAD, PUT, COPY, DELETE, MKCOL, PROPFIND")
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 	}
 }
@@ -551,9 +570,8 @@ type davMultiStatus struct {
 }
 
 func bookCollection(key string) string {
-	dir, rest, ok := strings.Cut(key, "/")
-	if ok && (rest == "books" || strings.HasPrefix(rest, "books/")) {
-		return dir + "/books"
+	if key == "LegadoPlus/Books" || strings.HasPrefix(key, "LegadoPlus/Books/") {
+		return "LegadoPlus/Books"
 	}
 	return ""
 }
@@ -761,6 +779,117 @@ func (a *App) handleWebDavMkcol(w http.ResponseWriter, relPath, absPath string) 
 	}
 	a.bumpWebDavRev()
 	w.WriteHeader(http.StatusCreated)
+}
+
+func resolveWebDavDestination(r *http.Request, raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return "", false
+	}
+	if u.Host != "" && !strings.EqualFold(u.Host, r.Host) {
+		return "", false
+	}
+	if !strings.HasPrefix(u.Path, "/webdav/") {
+		return "", false
+	}
+	rel, ok := cleanWebDavRelPath(u.Path)
+	if !ok || rel == "" || !validLANPath(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func (a *App) handleWebDavCopy(w http.ResponseWriter, r *http.Request, relPath, absPath string) {
+	if relPath == "" {
+		http.Error(w, "Cannot COPY root collection", http.StatusMethodNotAllowed)
+		return
+	}
+	dstRel, ok := resolveWebDavDestination(r, r.Header.Get("Destination"))
+	if !ok || dstRel == relPath {
+		http.Error(w, "Invalid Destination", http.StatusBadRequest)
+		return
+	}
+	noOverwrite := strings.EqualFold(strings.TrimSpace(r.Header.Get("Overwrite")), "F")
+	dstAbs := a.lanPath(dstRel)
+
+	a.webdavMu.Lock()
+	srcInfo, err := os.Stat(absPath)
+	if err != nil {
+		a.webdavMu.Unlock()
+		if os.IsNotExist(err) {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if srcInfo.IsDir() || !srcInfo.Mode().IsRegular() {
+		a.webdavMu.Unlock()
+		http.Error(w, "Only regular files can be copied", http.StatusMethodNotAllowed)
+		return
+	}
+	if pInfo, err := os.Stat(filepath.Dir(dstAbs)); err != nil || !pInfo.IsDir() {
+		a.webdavMu.Unlock()
+		http.Error(w, "Parent collection missing", http.StatusConflict)
+		return
+	}
+	_, dstItem, err := a.davItemLocked(dstRel)
+	if err != nil {
+		a.webdavMu.Unlock()
+		lanHTTPError(w, err)
+		return
+	}
+	exists := dstItem.SHA256 != "" && !dstItem.Deleted
+	if noOverwrite && exists {
+		a.webdavMu.Unlock()
+		w.Header().Set("ETag", `"`+dstItem.SHA256+`"`)
+		http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
+		return
+	}
+	srcFile, err := os.Open(absPath)
+	a.webdavMu.Unlock()
+	if err != nil {
+		lanHTTPError(w, err)
+		return
+	}
+	defer srcFile.Close()
+
+	tmp, sum, size, err := a.stageReader(srcFile, srcInfo.Size())
+	if err != nil {
+		lanHTTPError(w, err)
+		return
+	}
+	defer os.Remove(tmp)
+
+	newETag := `"` + sum + `"`
+	a.webdavMu.Lock()
+	physical, now, err := a.davItemLocked(dstRel)
+	if err == nil && !now.lanVersion.same(dstItem.lanVersion) {
+		err = errLANChanged
+	}
+	if err == nil {
+		after := dstItem.next(a.getDeviceID(), sum, false)
+		c := lanChange{Path: dstRel, Before: physical.lanVersion, After: after, Size: size, stage: tmp}
+		err = a.commitLocked([]lanChange{c}, true)
+	}
+	a.webdavMu.Unlock()
+	if err != nil {
+		lanHTTPError(w, err)
+		return
+	}
+	w.Header().Set("ETag", newETag)
+	if exists {
+		w.WriteHeader(http.StatusNoContent)
+	} else {
+		w.WriteHeader(http.StatusCreated)
+	}
+	if a.isLanSyncEnabled() && !a.isDeviceSleeping() {
+		a.scheduleWebDavFileMirror(dstRel)
+	}
 }
 
 func (a *App) handleWebDavGet(w http.ResponseWriter, r *http.Request, relPath, absPath string) {
@@ -1119,19 +1248,23 @@ func legadoWebDavSyncConfigPath(root string) string {
 	return filepath.Join(root, "kindle-legado", "inbox", "webdav-sync.json")
 }
 
-// WebDavSyncContentConfig mirrors 0.6.0's inbox/webdav-sync.json sync scope switches.
+// WebDavSyncContentConfig mirrors 0.7.6's inbox/webdav-sync.json sync scope switches.
 type WebDavSyncContentConfig struct {
-	Library     bool `json:"library"`
-	ShelfData   bool `json:"shelfData"`
-	Annotations bool `json:"annotations"`
+	Library      bool `json:"library"`
+	ShelfData    bool `json:"shelfData"`
+	Annotations  bool `json:"annotations"`
+	Fonts        bool `json:"fonts"`
+	Dictionaries bool `json:"dictionaries"`
 }
 
-// ReadLegadoWebDavSyncContent reads inbox/webdav-sync.json with 0.6.0 defaults (all enabled).
+// ReadLegadoWebDavSyncContent reads inbox/webdav-sync.json with 0.7.6 defaults.
 func ReadLegadoWebDavSyncContent(root string) WebDavSyncContentConfig {
 	out := WebDavSyncContentConfig{
-		Library:     true,
-		ShelfData:   true,
-		Annotations: true,
+		Library:      true,
+		ShelfData:    true,
+		Annotations:  true,
+		Fonts:        false,
+		Dictionaries: false,
 	}
 	b, err := os.ReadFile(legadoWebDavSyncConfigPath(root))
 	if err != nil {
@@ -1149,6 +1282,12 @@ func ReadLegadoWebDavSyncContent(root string) WebDavSyncContentConfig {
 	}
 	if v, ok := m["annotations"].(bool); ok {
 		out.Annotations = v
+	}
+	if v, ok := m["fonts"].(bool); ok {
+		out.Fonts = v
+	}
+	if v, ok := m["dictionaries"].(bool); ok {
+		out.Dictionaries = v
 	}
 	return out
 }
@@ -1168,6 +1307,8 @@ func saveLegadoWebDavSyncContent(root string, sc WebDavSyncContentConfig) error 
 	obj["library"] = sc.Library
 	obj["shelfData"] = sc.ShelfData
 	obj["annotations"] = sc.Annotations
+	obj["fonts"] = sc.Fonts
+	obj["dictionaries"] = sc.Dictionaries
 	data, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {
 		return fmt.Errorf("序列化 webdav-sync.json 失败: %w", err)

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	lanShelfOrderPath  = editsDir + "shelf_order_v1.json"
+	lanShelfOrderPath  = "LegadoPlus/Sync/order.json"
 	lanTransferTimeout = 30 * time.Minute
 	lanFileAPI         = "/api/sync/peer/webdav-file"
 	lanListAPI         = "/api/sync/peer/webdav-manifest"
@@ -737,7 +737,7 @@ func (p lanPeer) resolve(l, r WebDavManifestItem, edits func() shelfChanges) (We
 		return l, "", e
 	}
 	data, e := mergeLANJSON(l.RelPath, first, second)
-	if e == errLANConflict && (l.RelPath == editsDir+"library_v1.json" || l.RelPath == editsDir+"shelf_covers_v1.json") {
+	if e == errLANConflict && (l.RelPath == davV2LibraryPath || l.RelPath == davV2CoverIndex) {
 		data, e = reconcileShelfCache(l.RelPath, first, second, edits())
 	}
 	if e != nil {
@@ -852,10 +852,11 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		}
 		return entry.local, entry.remote
 	}
-	// Check both the alternate filename and the native book_file lookup,
+	// Check both the alternate filename and LegadoPlus/Sync/resources.json,
 	// even if the mirror batch originally contained just the book.
 	if paths != nil {
 		var extra []string
+		needRes := false
 		for _, key := range keys {
 			l, r := lookup(key)
 			if _, other, ok := lanBookCollision(*l, *r, direction); ok {
@@ -864,10 +865,14 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 						extra = append(extra, name)
 					}
 				}
-				location := bookLocationKey(other.SHA256)
-				if _, exists := pairs[location]; !exists {
-					extra = append(extra, location)
+				if filepath.Dir(key) == bookCollection(key) {
+					needRes = true
 				}
+			}
+		}
+		if needRes {
+			if _, exists := pairs[davV2ResourcesPath]; !exists {
+				extra = append(extra, davV2ResourcesPath)
 			}
 		}
 		if len(extra) > 0 {
@@ -891,7 +896,7 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 			}
 		}
 	}
-	split, locations, err := planBookNames(keys, lookup, direction)
+	split, renames, err := planBookNames(keys, lookup, direction)
 	if err != nil {
 		return res, err
 	}
@@ -906,10 +911,8 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 				keys = append(keys, k)
 			}
 		}
-		for k := range locations {
-			if !seen[k] {
-				keys = append(keys, k)
-			}
+		if len(renames) > 0 && !seen[davV2ResourcesPath] {
+			keys = append(keys, davV2ResourcesPath)
 		}
 		if paths != nil {
 			res.bookPaths = slices.Clone(keys[start:])
@@ -968,7 +971,8 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		}
 		left, right := lookup(key)
 		l, r := *left, *right
-		if l.lanVersion.same(r.lanVersion) && split[key].SHA256 == "" && locations[key] == "" {
+		updateRes := key == davV2ResourcesPath && len(renames) > 0
+		if l.lanVersion.same(r.lanVersion) && split[key].SHA256 == "" && !updateRes {
 			res.SkippedFiles++
 			continue
 		}
@@ -976,8 +980,8 @@ func (a *App) syncLANOnce(ctx context.Context, base, token, id, direction string
 		target, renamed := split[key]
 		var stage string
 		var err error
-		if filename := locations[key]; filename != "" {
-			target, stage, err = a.stageBookLocation(key, filename, l, r)
+		if updateRes {
+			target, stage, err = peer.stageRenamedResources(l, r, renames)
 		} else if !renamed {
 			target, stage, err = peer.resolve(l, r, loadEdits)
 		}

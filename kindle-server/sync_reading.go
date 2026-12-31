@@ -1166,9 +1166,6 @@ func mergeReadingLedgerDevices(dst, remote ReadingLedger) bool {
 }
 
 func hasLegadoNativeReadingStatsSync(root string) bool {
-	if !isLegadoAtLeast(root, 0, 6, 0) {
-		return false
-	}
 	stateDir := filepath.Join(root, "kindle-legado", "data", "source-state")
 	if fileExists(filepath.Join(stateDir, "reading-time-peers-v1")) || fileExists(filepath.Join(stateDir, "kindle-reading-device.json")) {
 		return true

@@ -24,9 +24,6 @@ func liveBlocked(msg string) error {
 }
 
 func liveReady(root string, minBytes uint64) error {
-	if ReadLegadoVersion(root) != "0.7.1" {
-		return &workerOpError{Status: 409, Code: "legado_running", Msg: "当前版本请先退出开源阅读后再操作"}
-	}
 	if nativeOperationPending(root) {
 		return liveBlocked("升级或恢复尚未结束，请稍后再试")
 	}

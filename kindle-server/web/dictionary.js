@@ -12,7 +12,7 @@ function isDictModalOpen() {
 function syncDictSettingRow() {
   const row = document.getElementById('dictSettingRow');
   if (!row) return;
-  const show = typeof isLegadoVersion070Plus === 'function' && isLegadoVersion070Plus();
+  const show = typeof isLegadoInstalled === 'function' && isLegadoInstalled();
   row.style.display = show ? '' : 'none';
   if (show && S.dictNativeStatus) {
     updateDictRowSummary(S.dictNativeStatus);
@@ -189,7 +189,7 @@ async function deleteNativeDictInbox(name) {
 }
 
 async function loadNativeDict(refreshWorker = false) {
-  if (typeof isLegadoVersion070Plus !== 'function' || !isLegadoVersion070Plus()) return false;
+  if (typeof isLegadoInstalled !== 'function' || !isLegadoInstalled()) return false;
   try {
     const url = '/api/dictionary/native' + (refreshWorker ? '?refresh=1' : '');
     const r = await fetch(url, { cache: 'no-store' });

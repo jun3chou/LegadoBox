@@ -282,7 +282,7 @@ type editFields struct{ name, author, cover, reset bool }
 // fields, and these values always lose to a normal edit on any device.
 func (a *App) recordEdits(ctx context.Context, ids []string, fields editFields, history bool) (int, error) {
 	live := ctx.Value(shelfRequestKey{}) != nil || isLegadoRunningFn()
-	native := (fields.cover || fields.reset) && ReadLegadoVersion(a.root) == "0.7.1"
+	native := fields.cover || fields.reset
 	versions := map[string]os.FileInfo{}
 	remember := func(path string) error {
 		if !live {
@@ -458,7 +458,6 @@ func (a *App) applyShelfEdits() error {
 	if e = json.Unmarshal(bytesTrimSpaceBOM(data), &rows); e != nil {
 		return e
 	}
-	var version string
 	dirty := false
 	for _, row := range rows {
 		get := func(k string) string { var s string; _ = json.Unmarshal(row[k], &s); return s }
@@ -487,12 +486,7 @@ func (a *App) applyShelfEdits() error {
 			continue
 		}
 		if c.Original == nativeCoverOrigin {
-			if version == "" {
-				version = ReadLegadoVersion(a.root)
-			}
-			if version == "0.7.1" {
-				continue
-			}
+			continue
 		}
 		if c.Value == "" {
 			if get("coverFile") != "" {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -14,9 +15,9 @@ var errLANConflict = errors.New("两端均有独立修改，已保留双方内�
 
 const (
 	lanMergeLimit      = 2 << 20
-	lanShelfEditsPath  = editsDir + "shelf_edits_v1.json"
-	lanSourceEditsPath = editsDir + "source_edits_v1.json"
-	lanCoverEditsPath  = editsDir + "cover_edits_v1.json"
+	lanShelfEditsPath  = "LegadoPlus/Sync/changes.json"
+	lanSourceEditsPath = "LegadoPlus/Sources/changes.json"
+	lanCoverEditsPath  = "LegadoPlus/Covers/changes.json"
 )
 
 func validHexID(s string, n int) bool {
@@ -188,6 +189,367 @@ func mergeLANCoverEdits(left, right []byte) ([]byte, error) {
 	return marshalLANMerge(wire)
 }
 
+func isSafeDAVSegment(name string) bool {
+	if name == "" || len(name) > 255 || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return false
+	}
+	for _, r := range name {
+		if r < 32 {
+			return false
+		}
+	}
+	return true
+}
+
+func mergeLANProgressV2(left, right []byte) ([]byte, error) {
+	type doc struct {
+		Version int                           `json:"version"`
+		Books   map[string]map[string]json.RawMessage `json:"books"`
+	}
+	decode := func(raw []byte) (doc, error) {
+		var d doc
+		if len(raw) > lanMergeLimit || !json.Valid(raw) {
+			return d, errLANConflict
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&d) != nil || d.Version != 2 || d.Books == nil {
+			return d, errLANConflict
+		}
+		for id, positions := range d.Books {
+			if id == "" || positions == nil || len(positions) > 8 {
+				return d, errLANConflict
+			}
+		}
+		return d, nil
+	}
+	l, err := decode(left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decode(right)
+	if err != nil {
+		return nil, err
+	}
+	out := doc{Version: 2, Books: make(map[string]map[string]json.RawMessage, len(l.Books)+len(r.Books))}
+	for id, pos := range l.Books {
+		cp := make(map[string]json.RawMessage, len(pos))
+		for rev, val := range pos {
+			cp[rev] = val
+		}
+		out.Books[id] = cp
+	}
+	for id, pos := range r.Books {
+		dst := out.Books[id]
+		if dst == nil {
+			dst = make(map[string]json.RawMessage, len(pos))
+			out.Books[id] = dst
+		}
+		for rev, val := range pos {
+			if prev, exists := dst[rev]; exists {
+				var a, b any
+				if json.Unmarshal(prev, &a) != nil || json.Unmarshal(val, &b) != nil || !reflect.DeepEqual(a, b) {
+					return nil, errLANConflict
+				}
+				continue
+			}
+			dst[rev] = val
+		}
+		if len(dst) > 8 {
+			return nil, errLANConflict
+		}
+	}
+	return marshalLANMerge(out)
+}
+
+type davV2ResourcesDoc struct {
+	Version int               `json:"version"`
+	Books   map[string]string `json:"books"`
+	Pending map[string]string `json:"pending"`
+}
+
+func decodeDAVV2Resources(raw []byte) (davV2ResourcesDoc, error) {
+	var d davV2ResourcesDoc
+	if len(raw) > lanMergeLimit || !json.Valid(raw) {
+		return d, errLANConflict
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&d) != nil || d.Version != 2 || d.Books == nil || d.Pending == nil {
+		return d, errLANConflict
+	}
+	for hash, file := range d.Books {
+		if !validSum(hash) || !isSafeDAVSegment(file) || !lanOriginal(davV2BooksDir+file) {
+			return d, errLANConflict
+		}
+	}
+	for hash, title := range d.Pending {
+		if !validSum(hash) || d.Books[hash] != "" || title == "" || len(title) > 255 || strings.ContainsRune(title, 0) {
+			return d, errLANConflict
+		}
+	}
+	return d, nil
+}
+
+func mergeLANResourcesWithRenames(left, right []byte, renames map[string]string) ([]byte, error) {
+	out := davV2ResourcesDoc{
+		Version: 2,
+		Books:   make(map[string]string),
+		Pending: make(map[string]string),
+	}
+	for _, raw := range [][]byte{left, right} {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		d, err := decodeDAVV2Resources(raw)
+		if err != nil {
+			return nil, err
+		}
+		for hash, file := range d.Books {
+			if override := renames[hash]; override != "" {
+				continue
+			}
+			if prev := out.Books[hash]; prev != "" && prev != file {
+				return nil, errLANConflict
+			}
+			out.Books[hash] = file
+		}
+		for hash, title := range d.Pending {
+			if _, exists := out.Pending[hash]; !exists {
+				out.Pending[hash] = title
+			}
+		}
+	}
+	for hash, file := range renames {
+		if !validSum(hash) || !isSafeDAVSegment(file) || !lanOriginal(davV2BooksDir+file) {
+			return nil, errLANConflict
+		}
+		out.Books[hash] = file
+	}
+	for hash := range out.Books {
+		delete(out.Pending, hash)
+	}
+	return marshalLANMerge(out)
+}
+
+func mergeLANResourcesV2(left, right []byte) ([]byte, error) {
+	return mergeLANResourcesWithRenames(left, right, nil)
+}
+
+func mergeLANEditionsV2(left, right []byte) ([]byte, error) {
+	const maxRev = (1 << 53) - 1
+	type family struct {
+		Revision uint64   `json:"revision"`
+		Selected string   `json:"selected"`
+		Members  []string `json:"members"`
+	}
+	decode := func(raw []byte) (map[string]family, error) {
+		var m map[string]family
+		if len(raw) > lanMergeLimit || !json.Valid(raw) {
+			return nil, errLANConflict
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&m) != nil || m == nil {
+			return nil, errLANConflict
+		}
+		owners := make(map[string]string)
+		for root, fam := range m {
+			if !validHexID(root, 32) || fam.Revision == 0 || fam.Revision > maxRev || !validHexID(fam.Selected, 32) || len(fam.Members) == 0 || len(fam.Members) > 256 {
+				return nil, errLANConflict
+			}
+			hasRoot, hasSel := false, false
+			for i, mem := range fam.Members {
+				if !validHexID(mem, 32) || (i > 0 && fam.Members[i-1] >= mem) {
+					return nil, errLANConflict
+				}
+				if prev := owners[mem]; prev != "" && prev != root {
+					return nil, errLANConflict
+				}
+				owners[mem] = root
+				if mem == root {
+					hasRoot = true
+				}
+				if mem == fam.Selected {
+					hasSel = true
+				}
+			}
+			if !hasRoot || !hasSel {
+				return nil, errLANConflict
+			}
+		}
+		return m, nil
+	}
+	l, err := decode(left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decode(right)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]family, len(l)+len(r))
+	owners := make(map[string]string)
+	for root, fam := range l {
+		out[root] = family{Revision: fam.Revision, Selected: fam.Selected, Members: append([]string(nil), fam.Members...)}
+		for _, mem := range fam.Members {
+			owners[mem] = root
+		}
+	}
+	for root, fam := range r {
+		for _, mem := range fam.Members {
+			if prev := owners[mem]; prev != "" && prev != root {
+				return nil, errLANConflict
+			}
+		}
+		cur, ok := out[root]
+		if !ok {
+			out[root] = family{Revision: fam.Revision, Selected: fam.Selected, Members: append([]string(nil), fam.Members...)}
+			for _, mem := range fam.Members {
+				owners[mem] = root
+			}
+			continue
+		}
+		if fam.Revision > cur.Revision || (fam.Revision == cur.Revision && fam.Selected > cur.Selected) {
+			cur.Revision = fam.Revision
+			cur.Selected = fam.Selected
+		}
+		seen := make(map[string]bool, len(cur.Members)+len(fam.Members))
+		merged := make([]string, 0, len(cur.Members)+len(fam.Members))
+		for _, mem := range cur.Members {
+			seen[mem] = true
+			merged = append(merged, mem)
+		}
+		for _, mem := range fam.Members {
+			if !seen[mem] {
+				seen[mem] = true
+				merged = append(merged, mem)
+				owners[mem] = root
+			}
+		}
+		if len(merged) > 256 {
+			return nil, errLANConflict
+		}
+		sort.Strings(merged)
+		cur.Members = merged
+		out[root] = cur
+	}
+	return marshalLANMerge(out)
+}
+
+func mergeLANSourcesV2(left, right []byte) ([]byte, error) {
+	decode := func(raw []byte) (map[string]any, error) {
+		var m map[string]any
+		if len(raw) > lanMergeLimit || !json.Valid(raw) {
+			return nil, errLANConflict
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if dec.Decode(&m) != nil || m == nil {
+			return nil, errLANConflict
+		}
+		return m, nil
+	}
+	l, err := decode(left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decode(right)
+	if err != nil {
+		return nil, err
+	}
+	for k, rv := range r {
+		if lv, exists := l[k]; exists && !reflect.DeepEqual(lv, rv) {
+			return nil, errLANConflict
+		}
+		l[k] = rv
+	}
+	return marshalLANMerge(l)
+}
+
+func mergeLANResourceIndexV2(left, right []byte) ([]byte, error) {
+	type asset struct {
+		Name   string `json:"name"`
+		Format string `json:"format"`
+		Bytes  uint64 `json:"bytes"`
+	}
+	type doc struct {
+		Version int              `json:"version"`
+		Items   map[string]asset `json:"items"`
+	}
+	decode := func(raw []byte) (doc, error) {
+		var d doc
+		if len(raw) > lanMergeLimit || !json.Valid(raw) {
+			return d, errLANConflict
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&d) != nil || d.Version != 1 || d.Items == nil || len(d.Items) > 256 {
+			return d, errLANConflict
+		}
+		for hash, it := range d.Items {
+			if !validSum(hash) || strings.TrimSpace(it.Name) == "" || len(it.Name) > 120 || it.Bytes < 12 || it.Format == "" {
+				return d, errLANConflict
+			}
+		}
+		return d, nil
+	}
+	l, err := decode(left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decode(right)
+	if err != nil {
+		return nil, err
+	}
+	for hash, it := range r.Items {
+		if prev, exists := l.Items[hash]; exists {
+			if prev.Format != it.Format || prev.Bytes != it.Bytes {
+				return nil, errLANConflict
+			}
+			if it.Name < prev.Name {
+				l.Items[hash] = it
+			}
+			continue
+		}
+		l.Items[hash] = it
+	}
+	if len(l.Items) > 256 {
+		return nil, errLANConflict
+	}
+	return marshalLANMerge(l)
+}
+
+func mergeLANCoverIndexV2(left, right []byte) ([]byte, error) {
+	decode := func(raw []byte) (map[string]string, error) {
+		var m map[string]string
+		if len(raw) > lanMergeLimit || !json.Valid(raw) || json.Unmarshal(raw, &m) != nil || m == nil {
+			return nil, errLANConflict
+		}
+		for k, v := range m {
+			if !validSum(k) || !validSum(v) {
+				return nil, errLANConflict
+			}
+		}
+		return m, nil
+	}
+	l, err := decode(left)
+	if err != nil {
+		return nil, err
+	}
+	r, err := decode(right)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range r {
+		if old := l[k]; old != "" && old != v {
+			return nil, errLANConflict
+		}
+		l[k] = v
+	}
+	return marshalLANMerge(l)
+}
+
 // Only merge recognizable, individually versioned records. In particular,
 // never infer a revision from chapter number, byte offset, file mtime, or
 // the ordering of hashes. The worker owns unknown schemas and binary data.
@@ -206,6 +568,18 @@ func mergeLANJSON(path string, left, right []byte) ([]byte, error) {
 		return mergeLANBoolEdits(left, right, 64)
 	case lanCoverEditsPath:
 		return mergeLANCoverEdits(left, right)
+	case davV2ProgressPath:
+		return mergeLANProgressV2(left, right)
+	case davV2ResourcesPath:
+		return mergeLANResourcesV2(left, right)
+	case davV2EditionsPath:
+		return mergeLANEditionsV2(left, right)
+	case davV2SourceRules:
+		return mergeLANSourcesV2(left, right)
+	case davV2FontsIndex, davV2DictsIndex:
+		return mergeLANResourceIndexV2(left, right)
+	case davV2CoverIndex:
+		return mergeLANCoverIndexV2(left, right)
 	}
 	decode := func(b []byte) (map[string]any, error) {
 		var v map[string]any
@@ -405,7 +779,7 @@ func (a *App) checkPositionPut(it WebDavManifestItem, stage, sum string, n int64
 // which this same transaction carries explicit Box edits. Positions still
 // pass through the native merge and incompatible bindings still fail.
 func reconcileShelfCache(path string, left, right []byte, edits shelfChanges) ([]byte, error) {
-	if path == editsDir+"shelf_covers_v1.json" {
+	if path == davV2CoverIndex {
 		var x, y map[string]string
 		if json.Unmarshal(left, &x) != nil || json.Unmarshal(right, &y) != nil || x == nil || y == nil {
 			return nil, errLANConflict
@@ -431,14 +805,14 @@ func reconcileShelfCache(path string, left, right []byte, edits shelfChanges) ([
 		}
 		return marshalLANMerge(x)
 	}
-	if path != editsDir+"library_v1.json" || len(edits) == 0 {
+	if path != davV2LibraryPath || len(edits) == 0 {
 		return nil, errLANConflict
 	}
 	parse := func(raw []byte) map[string]any {
 		var doc map[string]any
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber()
-		if !json.Valid(raw) || dec.Decode(&doc) != nil || doc["version"] != json.Number("1") {
+		if !json.Valid(raw) || dec.Decode(&doc) != nil || doc["version"] != json.Number("2") {
 			return nil
 		}
 		return doc

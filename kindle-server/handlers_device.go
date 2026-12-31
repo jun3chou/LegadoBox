@@ -352,8 +352,8 @@ func (a *App) handleFonts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		force := r.URL.Query().Get("force") == "1" || strings.EqualFold(r.URL.Query().Get("force"), "true")
-		if name == "LXGWWenKai-Regular.ttf" && isLegadoAtLeast(a.root, 0, 4, 0) && !force {
-			writeJSONError(w, http.StatusConflict, "LXGWWenKai-Regular.ttf 是开源阅读 0.4.0 启动必需的默认正文字体，删除将导致无法启动；如确认删除请勾选强制删除")
+		if name == "LXGWWenKai-Regular.ttf" && !force {
+			writeJSONError(w, http.StatusConflict, "LXGWWenKai-Regular.ttf 是开源阅读启动必需的默认正文字体，删除将导致无法启动；如确认删除请勾选强制删除")
 			return
 		}
 		if err := os.Remove(targetPath); err != nil {

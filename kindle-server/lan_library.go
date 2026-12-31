@@ -363,7 +363,7 @@ func (a *App) handleLibraryCheck(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "report": report})
 }
 
-const lanLibraryPath = editsDir + "library_v1.json"
+const lanLibraryPath = "LegadoPlus/Sync/library.json"
 
 func libraryKey(id, url string) string {
 	if id == "" || url == "" {
@@ -620,61 +620,14 @@ func (a *App) commitCatalogLocked(ctx context.Context, changes []lanChange) erro
 	return nil
 }
 
-// Project legacy hash-addressed files into the native book browser too.
-// Resolve aliases back to their real LAN paths on GET, never create files
-// at the alias, and prefer the native filename when both formats exist.
+// Project catalog-only originals under LegadoPlus/Books/ without creating
+// placeholder files on disk.
 func (a *App) bookViewLocked(ctx context.Context, root string, books lanCatalog) (lanCatalog, error) {
 	view := lanCatalog{}
-	legacy := lanCatalog{}
-	named := map[string]bool{}
-	const old = editsDir + "files_v1/"
 	for key, it := range books {
 		if strings.HasPrefix(key, root+"/") {
 			view[key] = it
-			named[it.SHA256] = true
 		}
-		if strings.HasPrefix(key, old) && filepath.Dir(key) == strings.TrimSuffix(old, "/") {
-			legacy[key] = it
-		}
-	}
-	for key, v := range a.lan.index.Versions {
-		if v.Deleted {
-			continue
-		}
-		if strings.HasPrefix(key, root+"/") {
-			named[v.SHA256] = true
-		}
-		if strings.HasPrefix(key, old) && filepath.Dir(key) == strings.TrimSuffix(old, "/") && legacy[key].SHA256 == "" {
-			if st, err := os.Stat(a.lanPath(key)); err == nil && st.Mode().IsRegular() {
-				legacy[key] = WebDavManifestItem{RelPath: key, Size: st.Size(), ModTimeUnix: st.ModTime().Unix(), lanVersion: v}
-			}
-		}
-	}
-	if len(legacy) == 0 || root != ReadLegadoWebDavFullConfig(a.root, a.port).AndroidProgress.Directory+"/books" {
-		return view, nil
-	}
-	titles := map[string]string{}
-	_ = readLibraryRecords(ctx, a.lanPath(lanLibraryPath), "books", func(b libraryRecord) {
-		sum, ok := strings.CutPrefix(b.Binding.URL, "local://")
-		if ok && validSum(sum) && b.Name != "" {
-			titles[sum] = b.Name
-		}
-	})
-	for key, it := range legacy {
-		if named[it.SHA256] {
-			continue
-		}
-		name := filepath.Base(key)
-		ext := filepath.Ext(name)
-		if title := titles[it.SHA256]; title != "" && strings.TrimSuffix(name, ext) == it.SHA256 {
-			title = strings.NewReplacer("/", "_", "\\", "_").Replace(title)
-			name = strings.TrimLeft(sanitizeAndTruncateBookNameUTF8(title, 160), ".") + "-" + it.SHA256[:12] + ext
-		}
-		alias := root + "/" + name
-		if !lanOriginal(alias) || !validLANPath(alias) || view[alias].SHA256 != "" || a.lan.index.Versions[alias].SHA256 != "" || fileExists(a.lanPath(alias)) {
-			continue
-		}
-		view[alias] = it
 	}
 	return view, ctx.Err()
 }
@@ -706,11 +659,9 @@ func lanBookCollision(l, r WebDavManifestItem, direction string) (keep, rename W
 	return l, r, true
 }
 
-func bookLocationKey(sum string) string { return editsDir + "book_file_" + sum + ".json" }
-
 func planBookNames(keys []string, lookup func(string) (*WebDavManifestItem, *WebDavManifestItem), direction string) (lanCatalog, map[string]string, error) {
 	var split lanCatalog
-	var locations map[string]string
+	var renames map[string]string
 	for _, key := range keys {
 		l, r := lookup(key)
 		keep, other, ok := lanBookCollision(*l, *r, direction)
@@ -719,7 +670,7 @@ func planBookNames(keys []string, lookup func(string) (*WebDavManifestItem, *Web
 		}
 		if split == nil {
 			split = lanCatalog{}
-			locations = map[string]string{}
+			renames = map[string]string{}
 		}
 		for _, alias := range lanBookAlternates(key, other.SHA256) {
 			x, y := lookup(alias)
@@ -731,7 +682,7 @@ func planBookNames(keys []string, lookup func(string) (*WebDavManifestItem, *Web
 			other.Clock = other.Clock.join(x.Clock).join(y.Clock)
 			split[key], split[alias] = keep, other
 			if filepath.Dir(key) == bookCollection(key) {
-				locations[bookLocationKey(other.SHA256)] = filepath.Base(alias)
+				renames[other.SHA256] = filepath.Base(alias)
 			}
 			break
 		}
@@ -739,19 +690,41 @@ func planBookNames(keys []string, lookup func(string) (*WebDavManifestItem, *Web
 			return nil, nil, &lanPathError{key, errLANConflict}
 		}
 	}
-	return split, locations, nil
+	return split, renames, nil
 }
 
-func (a *App) stageBookLocation(key, filename string, l, r WebDavManifestItem) (WebDavManifestItem, string, error) {
-	raw, err := json.Marshal(filename)
+func (p lanPeer) stageRenamedResources(l, r WebDavManifestItem, renames map[string]string) (WebDavManifestItem, string, error) {
+	var localBytes, remoteBytes []byte
+	if l.SHA256 != "" && !l.Deleted {
+		var err error
+		localBytes, err = readLANRecord(p.a.lanPath(davV2ResourcesPath), l.SHA256)
+		if err != nil {
+			return l, "", err
+		}
+	}
+	if r.SHA256 != "" && !r.Deleted {
+		tmp, err := p.pull(r)
+		if err != nil {
+			return l, "", err
+		}
+		defer func() {
+			p.a.lan.verified.Delete(tmp)
+			_ = os.Remove(tmp)
+		}()
+		remoteBytes, err = readLANRecord(tmp, r.SHA256)
+		if err != nil {
+			return l, "", err
+		}
+	}
+	raw, err := mergeLANResourcesWithRenames(localBytes, remoteBytes, renames)
 	if err != nil {
 		return l, "", err
 	}
 	sum := editDigest(raw)
-	it := WebDavManifestItem{RelPath: key, Size: int64(len(raw)), lanVersion: lanVersion{SHA256: sum, Clock: l.Clock.join(r.Clock)}}
+	it := WebDavManifestItem{RelPath: davV2ResourcesPath, Size: int64(len(raw)), lanVersion: lanVersion{SHA256: sum, Clock: l.Clock.join(r.Clock)}}
 	it.lanVersion = it.next("book-name", sum, false)
-	stage := a.partFile(key, sum)
-	release, err := a.lockPart(stage)
+	stage := p.a.partFile(davV2ResourcesPath, sum)
+	release, err := p.a.lockPart(stage)
 	if err != nil {
 		return l, "", err
 	}

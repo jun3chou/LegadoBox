@@ -185,9 +185,40 @@ func (p lanPeer) preflight(bodies []lanBody) (int64, error) {
 	return incoming + outgoing, nil
 }
 
-// Native originals live in the legacy content-addressed store or under
-// <androidProgress.directory>/books/. Covers and reader records still travel.
+// Native originals live under LegadoPlus/{Books,Fonts,Dictionaries}/ (or legacy
+// leftover V1 stores so upgrades never flood LAN sync with full book/asset copies).
+func lanHashedAsset(prefix, key string, exts ...string) bool {
+	rest, ok := strings.CutPrefix(key, prefix)
+	if !ok || rest == "" || strings.Contains(rest, "/") {
+		return false
+	}
+	stem, ext, ok := strings.Cut(rest, ".")
+	if !ok || !validSum(stem) {
+		return false
+	}
+	ext = strings.ToLower(ext)
+	for _, want := range exts {
+		if ext == want {
+			return true
+		}
+	}
+	return false
+}
+
 func lanOriginal(key string) bool {
+	if strings.HasPrefix(key, davV2BooksDir) {
+		name := strings.ToLower(key)
+		for _, ext := range supportedLocalBookExts {
+			if strings.HasSuffix(name, ext) {
+				return true
+			}
+		}
+		return false
+	}
+	if lanHashedAsset(davV2FontsDir, key, "ttf", "otf", "ttc") || lanHashedAsset(davV2DictsDir, key, "kld") {
+		return true
+	}
+	// Guard legacy V1 leftover originals from being pushed in full across LAN.
 	if strings.HasPrefix(key, editsDir+"files_v1/") {
 		return true
 	}

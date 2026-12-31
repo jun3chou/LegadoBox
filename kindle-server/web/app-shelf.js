@@ -1389,7 +1389,6 @@ const shelfDrag = (() => {
   function allowed(card) {
     return !saving && !S.shelfMultiMode && !S.shelfLoading && !shelfGroupsLocked() &&
       S.online && S.authenticated && !S.pullRefreshing && !useBookcaseView() &&
-      (S.shelfSupports040 || S.shelfGroups.length || isLegadoVersion040Plus()) &&
       card.isConnected && card.parentElement === activeShelfGrid() &&
       (shelfFolderOpen() ? !folderClosing && _openModals.size === 1 :
         !_openModals.size && S.shelfFilter === 'all' && !document.getElementById('shelfSearch').value.trim());
@@ -2331,10 +2330,9 @@ function getLegadoBookLimit(name) {
   if (low.endsWith('.fb2.zip')) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
   const dot = low.lastIndexOf('.');
   const ext = dot >= 0 ? low.slice(dot) : '';
-  const is070 = isLegadoVersion070Plus();
   if (ext === '.epub' || ext === '.pdf' || ext === '.cbz') return { maxBytes: 4 * 1024 * 1024 * 1024 - 1, mult: 2 };
-  if (ext === '.mobi' || ext === '.azw3') return { maxBytes: (is070 ? 512 : 32) * 1024 * 1024, mult: 3 };
-  if (ext === '.txt') return { maxBytes: (is070 ? 256 : 16) * 1024 * 1024, mult: 3 };
+  if (ext === '.mobi' || ext === '.azw3') return { maxBytes: 512 * 1024 * 1024, mult: 3 };
+  if (ext === '.txt') return { maxBytes: 256 * 1024 * 1024, mult: 3 };
   if (['.fb2', '.fbz', '.html', '.htm', '.docx', '.rtf'].includes(ext)) return { maxBytes: 16 * 1024 * 1024, mult: 3 };
   return null;
 }

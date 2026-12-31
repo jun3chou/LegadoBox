@@ -817,7 +817,7 @@ func updateShelfMeta(root, id, newName string, newAuthor *string, fields *editFi
 		}
 	}
 	var unlock func()
-	if live || ReadLegadoVersion(root) == "0.7.1" {
+	{
 		release, err := lockShelfSnapshot(root)
 		if err != nil {
 			return ShelfBook{}, fmt.Errorf("%w: 书架正在更新，请稍后重试", ErrShelfConflict)

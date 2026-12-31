@@ -205,10 +205,6 @@ func removeInboxSources(sourcesPath string, deleted map[string]bool, sources []W
 }
 
 func (a *App) handleSourcesBatchDelete(w http.ResponseWriter, r *http.Request, rawSources []string, indices []int) {
-	if !isLegadoAtLeast(a.root, 0, 6, 0) {
-		writeJSONError(w, http.StatusBadRequest, "当前开源阅读版本不支持删除已入库书源，请升级至 0.6.0+")
-		return
-	}
 	if isLegadoRunningFn() {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
@@ -615,9 +611,7 @@ func (a *App) handleWebDavManualSync(w http.ResponseWriter, r *http.Request) {
 			"progress":   filepath.Join(a.root, "kindle-legado", "data", "progress"),
 			"background": false,
 			"shelf_data": shelfData,
-		}
-		if isLegadoAtLeast(a.root, 0, 6, 0) {
-			opReq["checkpoint"] = false
+			"checkpoint": false,
 		}
 	}
 

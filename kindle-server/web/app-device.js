@@ -597,7 +597,7 @@ async function handleUpdateFile(files) {
 function syncLegadoStorageRow() {
   const row = document.getElementById('legadoStorageRow');
   if (!row) return;
-  const show = isLegadoVersion070Plus();
+  const show = isLegadoInstalled();
   row.style.display = show ? '' : 'none';
   if (show && S.legadoStorage) {
     renderLegadoStorageModal();
@@ -1321,44 +1321,28 @@ async function handleFontFile(files) {
   }
 }
 function isLegadoVersion040Plus() {
-  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
-  const p = v.split('.').map(n => parseInt(n, 10));
-  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
-  if (p[0] !== 0) return p[0] > 0;
-  return p[1] >= 4;
+  return isLegadoInstalled();
 }
 function isLegadoVersion050Plus() {
-  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
-  const p = v.split('.').map(n => parseInt(n, 10));
-  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
-  if (p[0] !== 0) return p[0] > 0;
-  return p[1] >= 5;
+  return isLegadoInstalled();
 }
 function isLegadoVersion060Plus() {
-  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
-  const p = v.split('.').map(n => parseInt(n, 10));
-  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
-  if (p[0] !== 0) return p[0] > 0;
-  return p[1] >= 6;
+  return isLegadoInstalled();
 }
 function isLegadoVersion070Plus() {
-  const v = String(S.status?.legadoVersion || '').trim().replace(/^v/i, '').split(/[-+ ]/)[0];
-  const p = v.split('.').map(n => parseInt(n, 10));
-  if (p.length < 2 || Number.isNaN(p[0]) || Number.isNaN(p[1])) return false;
-  if (p[0] !== 0) return p[0] > 0;
-  return p[1] >= 7;
+  return isLegadoInstalled();
 }
 
 function deleteFont(idx) {
   const it = S.fonts[idx];
   if (!it) return;
   const isProtected = !!(it.protected || it.name === 'LXGWWenKai-Regular.ttf');
-  const requireForce = isProtected && isLegadoVersion040Plus();
+  const requireForce = isProtected;
   const opt = requireForce
-    ? { label: '我已知晓删除后开源阅读 0.4.0 将无法启动，仍要强制删除', checked: false }
+    ? { label: '我已知晓删除后开源阅读将无法启动，仍要强制删除', checked: false }
     : undefined;
   const desc = requireForce
-    ? `「${it.displayName || it.name}」是开源阅读 0.4.0 启动必需的默认正文字体，确定要删除吗？`
+    ? `「${it.displayName || it.name}」是开源阅读启动必需的默认正文字体，确定要删除吗？`
     : `删除自装字体「${it.displayName || it.name}」？`;
   openConfirm('删除字体', desc, '删除', true, async (forceChecked) => {
     if (requireForce && !forceChecked) {

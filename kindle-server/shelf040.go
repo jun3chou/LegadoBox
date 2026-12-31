@@ -1019,8 +1019,7 @@ func checkLiveShelfWorker(ctx context.Context, root string, req any) error {
 	}
 	edit, _ := payload["edit"].(map[string]any)
 	view := payload["op"] == "shelf_view" && (action == "set_membership" || action == "set_pinned")
-	if !liveGroupAction(action) || (!view && (payload["op"] != "shelf_edit" || edit["action"] != action)) ||
-		ReadLegadoVersion(root) != "0.7.1" {
+	if !liveGroupAction(action) || (!view && (payload["op"] != "shelf_edit" || edit["action"] != action)) {
 		return &workerOpError{Status: http.StatusConflict, Code: "legado_running", Msg: "请先退出开源阅读后再使用该功能"}
 	}
 	return liveReady(root, minLiveImportMemAvailBytes)
@@ -1105,7 +1104,7 @@ func (a *App) handleShelfEdit(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	if isLegadoRunningFn() {
-		if !liveGroupAction(action) || ReadLegadoVersion(a.root) != "0.7.1" {
+		if !liveGroupAction(action) {
 			writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "code": "legado_running", "error": "请先退出开源阅读后再进行此操作"})
 			return
 		}

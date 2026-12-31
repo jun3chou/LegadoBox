@@ -940,15 +940,22 @@ func TestLANCatalogMirrorThirdPeer(t *testing.T) {
 			seedLAN(t, b, key, "two", 1)
 			// Force the normal native suffix to be occupied by a third book.
 			sum := max(checkDigest("one"), checkDigest("two"))
-			short := "legado/books/Book-" + sum[:12] + ".epub"
-			long := "legado/books/Book-" + sum[:24] + ".epub"
+			short := "LegadoPlus/Books/Book-" + sum[:12] + ".epub"
+			long := "LegadoPlus/Books/Book-" + sum[:24] + ".epub"
 			seedLAN(t, b, short, "do not overwrite", 1)
 			testLANPeers(t, testLANServe(t, b, nil), testLANServe(t, c, nil))
 			a.mirrorLANBatch([]string{key})
 			checkLAN(t, b, short, "do not overwrite")
 			for _, app := range []*App{a, b, c} {
-				checkLAN(t, app, bookLocationKey(sum), fmt.Sprintf("%q", filepath.Base(long)))
-				list := testLANReq(app, "PROPFIND", "/webdav/legado/books/", nil)
+				raw, err := os.ReadFile(app.lanPath(davV2ResourcesPath))
+				if err != nil {
+					t.Fatal(err)
+				}
+				doc, err := decodeDAVV2Resources(raw)
+				if err != nil || doc.Books[sum] != filepath.Base(long) {
+					t.Fatalf("unexpected resources.json: %+v err=%v", doc, err)
+				}
+				list := testLANReq(app, "PROPFIND", "/webdav/LegadoPlus/Books/", nil)
 				if !strings.Contains(list.Body.String(), formatWebDavHref(long, false)) {
 					t.Fatal(list.Body)
 				}

@@ -348,17 +348,13 @@ func filterPendingFilesAgainstInstalled(inboxDir string, rawFiles []string, inst
 }
 
 func readNativeDictStatus(root string, workerRaw []byte, pendingOverride []string) NativeDictStatus {
-	supported := isLegadoAtLeast(root, 0, 7, 0)
 	st := NativeDictStatus{
 		OK:            true,
-		Supported:     supported,
+		Supported:     true,
 		LegadoRunning: isLegadoRunningFn(),
 		Items:         []NativeDictItem{},
 		PendingFiles:  []string{},
 		InboxEntries:  []NativeDictInboxEntry{},
-	}
-	if !supported {
-		return st
 	}
 	st.InboxEntries = listNativeDictInboxEntries(root)
 	if len(workerRaw) > 0 {
@@ -465,16 +461,6 @@ func (a *App) indexPendingNativeDictsLocked(ctx context.Context, reimportIfSingl
 func (a *App) handleDictionaryNative(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "仅支持 GET")
-		return
-	}
-	if !isLegadoAtLeast(a.root, 0, 7, 0) {
-		writeJSON(w, http.StatusOK, NativeDictStatus{
-			OK:           true,
-			Supported:    false,
-			Items:        []NativeDictItem{},
-			PendingFiles: []string{},
-			InboxEntries: []NativeDictInboxEntry{},
-		})
 		return
 	}
 
@@ -698,10 +684,6 @@ func (a *App) handleDictionaryNativeUpload(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	a.touchActivity()
-	if !isLegadoAtLeast(a.root, 0, 7, 0) {
-		writeJSONError(w, http.StatusBadRequest, "原生离线词典功能需要开源阅读 0.7.0+")
-		return
-	}
 
 	inboxDir := nativeDictInboxDir(a.root)
 	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
@@ -840,10 +822,6 @@ func (a *App) handleDictionaryNativeAction(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	a.touchActivity()
-	if !isLegadoAtLeast(a.root, 0, 7, 0) {
-		writeJSONError(w, http.StatusBadRequest, "原生离线词典功能需要开源阅读 0.7.0+")
-		return
-	}
 	if guard := checkLiveDictGuard(a.root); guard.Blocked {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"ok":    false,
@@ -977,10 +955,6 @@ func (a *App) handleDictionaryNativeInbox(w http.ResponseWriter, r *http.Request
 		return
 	}
 	a.touchActivity()
-	if !isLegadoAtLeast(a.root, 0, 7, 0) {
-		writeJSONError(w, http.StatusBadRequest, "原生离线词典功能需要开源阅读 0.7.0+")
-		return
-	}
 
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
 	if name == "" || name == "." || name == ".." || strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\") {
@@ -1260,7 +1234,7 @@ func (a *App) handleVocabulary(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":        true,
-		"supported": isLegadoAtLeast(a.root, 0, 7, 0),
+		"supported": true,
 		"total":     len(items),
 		"items":     items,
 	})
@@ -1304,10 +1278,6 @@ func (a *App) editVocabulary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.opMu.Unlock()
-	if !isLegadoAtLeast(a.root, 0, 7, 0) {
-		writeJSONError(w, http.StatusBadRequest, "需要开源阅读 0.7.0 或更高版本")
-		return
-	}
 	if guard := checkLiveDictGuard(a.root); guard.Blocked {
 		writeJSONError(w, http.StatusConflict, guard.Reason)
 		return

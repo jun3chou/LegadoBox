@@ -210,14 +210,13 @@ function openSrcRowMenu(index, btn, e) {
   closeAllCSelects();
   closeSrcRowMenu();
 
-  const is060 = isLegadoVersion060Plus();
   const pulseIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/></svg>';
   const copyIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const trashIc = '<svg class="ic ic-xs" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>';
   menu.innerHTML = `
-    ${is060 ? `<button type="button" class="popover-item" onclick="closeSrcRowMenu();testSingleSource(${index})">${pulseIc}<span>测活</span></button>` : ''}
+    <button type="button" class="popover-item" onclick="closeSrcRowMenu();testSingleSource(${index})">${pulseIc}<span>测活</span></button>
     <button type="button" class="popover-item" onclick="closeSrcRowMenu();copySourceUrl(${index})">${copyIc}<span>复制链接</span></button>
-    ${is060 ? `<div class="popover-sep"></div><button type="button" class="popover-item danger" onclick="closeSrcRowMenu();deleteSingleSource(${index})">${trashIc}<span>删除</span></button>` : ''}
+    <div class="popover-sep"></div><button type="button" class="popover-item danger" onclick="closeSrcRowMenu();deleteSingleSource(${index})">${trashIc}<span>删除</span></button>
   `;
   S.srcRowMenuIndex = index;
   btn.classList.add('is-open');
@@ -247,10 +246,9 @@ function renderSources() {
   const enBtn = document.getElementById('srcBatchEnBtn');
   const disBtn = document.getElementById('srcBatchDisBtn');
   const delBtn = document.getElementById('srcBatchDelBtn');
-  const is060 = isLegadoVersion060Plus();
   if (toggleBtn) toggleBtn.hidden = !list.length;
   if (!list.length && S.srcBatchMode) setSourceBatchMode(false);
-  if (delBtn) delBtn.hidden = !is060;
+  if (delBtn) delBtn.hidden = false;
   if (list.length > 0) {
     if (enBtn) enBtn.setAttribute('aria-label', `全部启用当前筛选 (${list.length} 条)`);
     if (disBtn) disBtn.setAttribute('aria-label', `全部禁用当前筛选 (${list.length} 条)`);
@@ -422,7 +420,7 @@ function syncSrcSubscribeVisibility() {
   const wrap = document.getElementById('srcSubscribeWrap');
   const chk = document.getElementById('srcSubscribeCheck');
   const val = (document.getElementById('srcTextInput')?.value || '').trim();
-  const show = isLegadoVersion070Plus() && /^https?:\/\/\S+$/i.test(val);
+  const show = /^https?:\/\/\S+$/i.test(val);
   if (wrap) wrap.style.display = show ? 'flex' : 'none';
   if (!show && chk) chk.checked = false;
 }
@@ -441,7 +439,7 @@ async function submitSrcTextImport() {
   S.isBusy = true;
   try {
     const isUrl = /^https?:\/\/\S+$/i.test(val);
-    const subscribe = isUrl && isLegadoVersion070Plus() && !!document.getElementById('srcSubscribeCheck')?.checked;
+    const subscribe = isUrl && !!document.getElementById('srcSubscribeCheck')?.checked;
     const payload = isUrl ? { url: val, mode: 'merge', subscribe } : { rawJson: val, mode: 'merge' };
     const r = await fetch('/api/sources', {
       method: 'POST',

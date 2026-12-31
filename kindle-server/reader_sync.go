@@ -1308,7 +1308,7 @@ func (a *App) mirrorAndroidBookProgressWebDav(book ShelfBook, chapters []ReaderC
 		return
 	}
 	ap := cfg.AndroidProgress
-	if isLowerHexLen(book.ID, 32) && isLegadoAtLeast(a.root, 0, 7, 1) {
+	if isLowerHexLen(book.ID, 32) {
 		// Only the original worker can resolve Android pairings, publisher
 		// formatting, replacement rules and a remote compare-and-swap together.
 		// Never override its conflict or disabled responses with a local write.
@@ -2019,7 +2019,7 @@ func mergePhoneReadingStatsJSON(existingRaw []byte, phoneDevID string, incoming 
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(existingRaw, []byte{0xEF, 0xBB, 0xBF}))
 	if len(trimmed) > 0 {
 		if err := json.Unmarshal(trimmed, &rootMap); err != nil || rootMap == nil {
-			return nil, false, fmt.Errorf("解析 reading_stats_v1.json 失败: %w", err)
+			return nil, false, fmt.Errorf("解析 statistics.json 失败: %w", err)
 		}
 	}
 

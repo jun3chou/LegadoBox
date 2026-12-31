@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -61,11 +60,7 @@ func (a *App) cloudSource() (cloudLibrary, error) {
 		return c, errors.New("请在设备唤醒后再管理书库")
 	}
 	cfg := ReadLegadoWebDavFullConfig(a.root, a.port)
-	dir := cfg.AndroidProgress.Directory
-	if !validLANPath(dir) || strings.Contains(dir, "/") || strings.Contains(dir, "..") {
-		return c, errors.New("同步目录无效，请检查 WebDAV 设置")
-	}
-	c.Directory = dir + "/books/"
+	c.Directory = davV2BooksDir
 	if a.isLanSyncEnabled() {
 		c.Mode, c.Host = "lan", "已配对设备"
 		c.source.DeviceRevision = "lan-" + a.getDeviceID()
@@ -439,9 +434,8 @@ func (a *App) deleteLANCloud(ctx context.Context, c *cloudLibrary, books []cloud
 			remainingBySHA[b.item.SHA256] = true
 		}
 	}
-	cleanedLoc := map[string]bool{}
 	dirNoSlash := strings.TrimSuffix(c.Directory, "/")
-	changes := make([]lanChange, 0, len(books))
+	changes := make([]lanChange, 0, len(books)+1)
 	device := a.getDeviceID()
 	for _, b := range books {
 		// An alias in books/ may refer to an older, content-addressed original.
@@ -458,27 +452,33 @@ func (a *App) deleteLANCloud(ctx context.Context, c *cloudLibrary, books []cloud
 			return errCloudChanged
 		}
 		changes = append(changes, lanChange{Path: key, Before: physical.lanVersion, After: current.next(device, current.SHA256, true)})
-
-		// Also remove dangling book_file_<hash>.json pointers so the reader does
-		// not treat a deleted cloud original as already uploaded.
-		if sum := current.SHA256; validSum(sum) {
-			locKey := bookLocationKey(sum)
-			if !cleanedLoc[locKey] && a.cloudPathSafe(locKey) {
-				if locItem, err := a.itemContextLocked(ctx, locKey); err == nil && locItem.SHA256 != "" && !locItem.Deleted {
-					shouldClean := !remainingBySHA[sum]
-					if !shouldClean {
-						if raw, err := readEditFile(a.lanPath(locKey), 4096); err == nil {
-							var pointed string
-							if json.Unmarshal(raw, &pointed) == nil {
-								if pointed == b.File || (filepath.Dir(key) == dirNoSlash && pointed == filepath.Base(key)) {
-									shouldClean = true
-								}
-							}
-						}
+	}
+	// Also remove dangling LegadoPlus/Sync/resources.json entries so the reader
+	// does not treat a deleted cloud original as already uploaded.
+	if resItem, err := a.itemContextLocked(ctx, davV2ResourcesPath); err == nil && resItem.SHA256 != "" && !resItem.Deleted {
+		if raw, err := readEditFile(a.lanPath(davV2ResourcesPath), lanMergeLimit); err == nil {
+			if doc, err := decodeDAVV2Resources(raw); err == nil {
+				dirtyRes := false
+				for _, b := range books {
+					sum := b.item.SHA256
+					if !validSum(sum) {
+						continue
 					}
-					if shouldClean {
-						cleanedLoc[locKey] = true
-						changes = append(changes, lanChange{Path: locKey, Before: locItem.lanVersion, After: locItem.next(device, locItem.SHA256, true)})
+					pointed := doc.Books[sum]
+					if pointed == "" {
+						continue
+					}
+					if !remainingBySHA[sum] || pointed == b.File || (filepath.Dir(b.item.RelPath) == dirNoSlash && pointed == filepath.Base(b.item.RelPath)) {
+						delete(doc.Books, sum)
+						dirtyRes = true
+					}
+				}
+				if dirtyRes {
+					if updatedRaw, err := json.Marshal(doc); err == nil {
+						if tmp, sum, n, err := a.stageReader(bytes.NewReader(updatedRaw), int64(len(updatedRaw))); err == nil {
+							defer os.Remove(tmp)
+							changes = append(changes, lanChange{Path: davV2ResourcesPath, Before: resItem.lanVersion, After: resItem.next(device, sum, false), Size: n, stage: tmp})
+						}
 					}
 				}
 			}
@@ -732,7 +732,7 @@ func (a *App) handleCloudCover(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	image, book := q.Get("image"), q.Get("book")
-	key, limit := editsDir+"shelf_covers_v1.json", int64(4<<20)
+	key, limit := davV2CoverIndex, int64(4<<20)
 	const maxPNG = 208 * 1024
 	switch {
 	case q.Has("image"):
@@ -740,13 +740,13 @@ func (a *App) handleCloudCover(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(400)
 			return
 		}
-		key, limit = editsDir+"cover_thumbnail_"+image+".json", int64(base64.StdEncoding.EncodedLen(maxPNG)+2)
+		key, limit = davV2CoversDir+image+".png", int64(maxPNG)
 	case q.Has("book"):
 		if c.Mode != "dav" || !validSum(book) {
 			w.WriteHeader(400)
 			return
 		}
-		key, limit = bookLocationKey(book), 1024
+		key, limit = davV2ResourcesPath, int64(4<<20)
 	}
 	raw, err := a.cloudCoverData(ctx, c, key, limit)
 	if err != nil || !a.cloudCurrent(&c) {
@@ -767,30 +767,30 @@ func (a *App) handleCloudCover(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, index)
 		return
 	}
-	var value string
-	if json.Unmarshal(raw, &value) != nil {
-		w.WriteHeader(404)
-		return
-	}
 	if book != "" {
-		if !validLANPath(value) || strings.Contains(value, "/") {
+		doc, err := decodeDAVV2Resources(raw)
+		if err != nil {
+			w.WriteHeader(404)
+			return
+		}
+		value := doc.Books[book]
+		if value == "" || !validLANPath(value) || strings.Contains(value, "/") {
 			w.WriteHeader(404)
 			return
 		}
 		writeJSON(w, 200, value)
 		return
 	}
-	data, err := base64.StdEncoding.DecodeString(value)
-	if err != nil || len(data) > maxPNG || editDigest(data) != image {
+	if len(raw) > maxPNG || editDigest(raw) != image {
 		w.WriteHeader(404)
 		return
 	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
+	cfg, err := png.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || cfg.Width > 360 || cfg.Height > 540 {
 		w.WriteHeader(404)
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write(data)
+	w.Write(raw)
 }

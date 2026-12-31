@@ -1143,10 +1143,9 @@ function restoreAccState(id, defaultOpen) {
 function isLegadoLocked() {
   return !!(S.status && S.status.legadoRunning);
 }
-// Keep book edits locked. Only the version with verified shelf locking can
-// manage groups and pins while the reader is open.
-function shelfGroupsLocked(running = isLegadoLocked()) {
-  return running && S.status?.legadoVersion !== '0.7.1';
+// Live shelf management is enabled for the latest Kindle-Legado release.
+function shelfGroupsLocked() {
+  return false;
 }
 function isLegadoInstalled() {
   return !!(S.status && String(S.status.legadoVersion || '').trim());
@@ -1882,8 +1881,8 @@ async function submitPinAuth() {
     startPolling();
     if (S.tab === 3) {
       loadSecuritySettings(); loadSyncPanel(); loadWebdavConfig(); loadFonts();
-      if (typeof loadNativeDict === 'function' && isLegadoVersion070Plus()) loadNativeDict(false);
-      if (isLegadoVersion070Plus()) loadLegadoStorage();
+      if (typeof loadNativeDict === 'function' && isLegadoInstalled()) loadNativeDict(false);
+      if (isLegadoInstalled()) loadLegadoStorage();
     }
   } catch (e) {
     errEl.textContent = (e && e.name === 'AbortError')

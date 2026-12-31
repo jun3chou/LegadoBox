@@ -628,7 +628,7 @@ function renderReadingStatsCard() {
   }
   if (d.format === 'v1') {
     noticeEl.style.display = 'flex';
-    noticeEl.textContent = '当前为旧版统计格式，升级开源阅读 0.3.0 后可查看趋势与排行';
+    noticeEl.textContent = '当前为旧版统计格式，升级开源阅读后可查看趋势与排行';
     richBody.style.display = 'none';
     return;
   }

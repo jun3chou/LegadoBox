@@ -80,9 +80,6 @@ func setNativeCover(ctx context.Context, root, id string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if ReadLegadoVersion(root) != "0.7.1" {
-		return nil
-	}
 	var result struct{ Status, CoverFile string }
 	if json.Unmarshal(raw, &result) != nil {
 		return liveBlocked("无法确认封面状态，请刷新书架")

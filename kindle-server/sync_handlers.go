@@ -414,34 +414,16 @@ func (a *App) handlePeerReadingMerge(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	if hasLegadoNativeReadingStatsSync(a.root) || isLegadoAtLeast(a.root, 0, 6, 0) || (req.Sender != nil && isVersionAtLeast(req.Sender.LegadoVersion, 0, 6, 0)) {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":                true,
-			"changed":           false,
-			"flushed":           false,
-			"pendingFlush":      false,
-			"nativeReadingSync": true,
-			"ledger": ReadingLedger{
-				Version: 1,
-				Devices: map[string]*DeviceReadingContrib{},
-			},
-		})
-		return
-	}
-
-	merged, changed, flushed, err := a.MergeReadingLedger(req.Ledger)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	exportable := merged
-	exportable.LastObserved = nil
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"changed":      changed,
-		"flushed":      flushed,
-		"pendingFlush": merged.PendingFlush,
-		"ledger":       exportable,
+		"ok":                true,
+		"changed":           false,
+		"flushed":           false,
+		"pendingFlush":      false,
+		"nativeReadingSync": true,
+		"ledger": ReadingLedger{
+			Version: 1,
+			Devices: map[string]*DeviceReadingContrib{},
+		},
 	})
 }
 
@@ -1485,7 +1467,7 @@ type lanReadingResult struct {
 }
 
 func (a *App) canApplyLANReading() bool {
-	return a.lanProtocol() != 0 && isLegadoAtLeast(a.root, 0, 7, 0) && ReadLegadoWebDavStatus(a.root, a.port).MatchesBox
+	return a.lanProtocol() != 0 && ReadLegadoWebDavStatus(a.root, a.port).MatchesBox
 }
 
 func (a *App) localWebDavAccountDigest() string {
@@ -1641,7 +1623,7 @@ func (a *App) emptyLANReading(path string) bool {
 
 func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
 	cfg := ReadLegadoWebDavSyncContent(a.root)
-	if !cfg.Library && !cfg.Annotations && !cfg.ShelfData {
+	if !cfg.Library && !cfg.Annotations && !cfg.ShelfData && !cfg.Fonts && !cfg.Dictionaries {
 		return lanReadingResult{Disabled: true}
 	}
 	if !a.opMu.TryLock() {
@@ -1670,7 +1652,10 @@ func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
 	var result struct {
 		Status                    string
 		ReadingStats, Annotations *part
+		Resources                 *part
 		CoversFailed              bool
+		EditionsFailed            bool
+		MigrationPending          bool
 	}
 	if err != nil || json.Unmarshal(raw, &result) != nil || result.Status != "synced" {
 		return lanReadingResult{Hint: "同步库已更新，开源阅读未确认完成，请退出后重试"}
@@ -1688,6 +1673,15 @@ func (a *App) applyLANReading(ctx context.Context) lanReadingResult {
 	check("笔记", lanAnnotationsPath, cfg.Annotations, result.Annotations)
 	if cfg.Library && result.CoversFailed {
 		hints = append(hints, "部分封面同步失败")
+	}
+	if result.EditionsFailed {
+		hints = append(hints, "换源记录未同步完整")
+	}
+	if result.MigrationPending {
+		hints = append(hints, "部分旧版原书待继续迁移")
+	}
+	if (cfg.Fonts || cfg.Dictionaries) && result.Resources != nil && result.Resources.Status == "failed" {
+		hints = append(hints, "字体或词典同步失败")
 	}
 	return lanReadingResult{Applied: true, Hint: strings.Join(hints, "，")}
 }

@@ -2400,7 +2400,7 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         </div>
       </div>
 
-      <div class="sync-box" id="davSyncContentBox" style="display:none">
+      <div class="sync-box" id="davSyncContentBox">
         <div class="dav-sub-title">同步内容</div>
         <div class="dav-toggle-row">
           <span>书架、原书与进度</span>
@@ -2413,6 +2413,14 @@ html[data-theme="light"],html[data-theme="light"] body{background-color:#ffffff;
         <div class="dav-toggle-row">
           <span>书签、划线与笔记</span>
           <button class="switch" id="davCfgSyncAnnotations" aria-label="书签、划线与笔记" type="button" role="switch" aria-checked="true" onclick="toggleDavCfgSwitch('davCfgSyncAnnotations')"></button>
+        </div>
+        <div class="dav-toggle-row">
+          <span>自备字体</span>
+          <button class="switch" id="davCfgSyncFonts" aria-label="自备字体" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgSyncFonts')"></button>
+        </div>
+        <div class="dav-toggle-row">
+          <span>离线词典</span>
+          <button class="switch" id="davCfgSyncDictionaries" aria-label="离线词典" type="button" role="switch" aria-checked="false" onclick="toggleDavCfgSwitch('davCfgSyncDictionaries')"></button>
         </div>
       </div>
     </div>

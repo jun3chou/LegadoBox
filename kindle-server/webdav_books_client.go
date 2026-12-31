@@ -479,7 +479,6 @@ func parseWebDavPropfindXML(body []byte, baseURL, currentRelPath string, root st
 	if ms.XMLName.Space != "" && ms.XMLName.Space != "DAV:" {
 		return nil, errors.New("无效的 WebDAV 目录响应")
 	}
-	is070 := isLegadoAtLeast(root, 0, 7, 0)
 	baseParsed, _ := url.Parse(baseURL)
 	basePath := "/"
 	if baseParsed != nil && strings.TrimRight(baseParsed.Path, "/") != "" {
@@ -582,7 +581,7 @@ func parseWebDavPropfindXML(body []byte, baseURL, currentRelPath string, root st
 			continue
 		}
 
-		if _, _, known := legadoBookLimitsForVersion(is070, filename); !known {
+		if _, _, known := legadoBookLimitsForVersion(true, filename); !known {
 			continue
 		}
 

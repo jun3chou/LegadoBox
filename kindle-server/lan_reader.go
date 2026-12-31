@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-const lanAnnotationsPath = "kindle-legado/legado/annotations_v1.json"
+const lanAnnotationsPath = "LegadoPlus/Sync/annotations.json"
 
 // A device id owns one cumulative counter, even when a phone reached
 // multiple Kindles via different routes. Never add two copies of it.

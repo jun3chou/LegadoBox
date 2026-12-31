@@ -296,7 +296,7 @@ function sync040RunningUI(running) {
     renderBookSwitchList();
   }
   if (running) closeShelfBookMoreMenu();
-  const can040 = !!(S.shelfSupports040 || (S.shelfGroups || []).length > 0 || (typeof isLegadoVersion040Plus === 'function' && isLegadoVersion040Plus()));
+  const can040 = true;
   const grpItem = document.getElementById('shelfMoreGroupsItem');
   if (grpItem) {
     grpItem.style.display = can040 ? 'flex' : 'none';
@@ -321,8 +321,8 @@ function sync040RunningUI(running) {
   const exExp = document.getElementById('exchangeExportBtn');
   const exExpAnn = document.getElementById('exchangeExportAnnBtn');
   const exExpHist = document.getElementById('exchangeExportHistBtn');
-  const can050 = typeof isLegadoVersion050Plus === 'function' && isLegadoVersion050Plus();
-  const can060 = typeof isLegadoVersion060Plus === 'function' && isLegadoVersion060Plus();
+  const can050 = true;
+  const can060 = true;
   if (exUp) exUp.disabled = running || L040.exchangeBusy;
   if (exUpHist) {
     exUpHist.style.display = can060 ? 'inline-flex' : 'none';
@@ -520,7 +520,7 @@ function fillGroupPreviews(list) {
 function renderShelfGroupsManageList() {
   const box = document.getElementById('shelfGroupsManageList');
   const folders = shelfHomeItems(S.shelf).filter(item => item.group);
-  const canPin = isLegadoVersion070Plus();
+  const canPin = true;
   box.innerHTML = folders.map(folder => {
     const g = folder.group;
     if (L040.groupEditingId === g.id) {
@@ -690,7 +690,7 @@ function syncGroupSelection() {
   all.textContent = selected.size === groups.length ? '取消全选' : '全选';
   for (const [id, pin] of [['grpPin', true], ['grpUnpin', false]]) {
     const button = document.getElementById(id);
-    button.hidden = !isLegadoVersion070Plus();
+    button.hidden = false;
     button.disabled = !groups.some(g => selected.has(g.id) && !!g.pinned !== pin);
   }
   document.getElementById('grpRemove').disabled = !selected.size;
@@ -1738,9 +1738,9 @@ function toggleShelfBookMoreMenu(e, bookId) {
   const parts = [];
   const topActs = [];
 
-  const is050 = typeof isLegadoVersion050Plus === 'function' && isLegadoVersion050Plus();
-  const is060 = typeof isLegadoVersion060Plus === 'function' && isLegadoVersion060Plus();
-  const is070 = typeof isLegadoVersion070Plus === 'function' && isLegadoVersion070Plus();
+  const is050 = true;
+  const is060 = true;
+  const is070 = true;
   if (b.cloudOnly && is060) {
     topActs.push(
       `<button type="button" class="popover-item" role="menuitem" ${disAttr} onclick="closeShelfBookMoreMenu();downloadCloudShelfBook('${bid}')">` +

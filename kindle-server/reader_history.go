@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const phoneStatsPath = "kindle-legado/legado/reading_stats_v1.json"
+const phoneStatsPath = "LegadoPlus/Sync/statistics.json"
 const phoneStatsLimit = 8 << 20
 
 var nutstoreVersion = regexp.MustCompile("^[a-zA-Z0-9._~+/=-]{22}$")
@@ -107,7 +107,7 @@ func (d statsDAV) write(ctx context.Context, method, path string, body []byte, h
 // If-None-Match:* does not prevent a second creator on Nutstore. Only the
 // random temporary object can be overwritten; MOVE refuses an existing target.
 func (d statsDAV) create(ctx context.Context, body []byte) (int, error) {
-	for _, dir := range []string{"kindle-legado", "kindle-legado/legado"} {
+	for _, dir := range []string{"LegadoPlus", "LegadoPlus/Sync"} {
 		if _, err := d.write(ctx, "MKCOL", dir, nil, nil); err != nil {
 			return 0, err
 		}
@@ -149,7 +149,11 @@ func (d statsDAV) update(ctx context.Context, batch map[string]legadoWebDavReadi
 			return err
 		}
 		tag := strings.TrimSpace(r.Header.Get("ETag"))
-		switch r.StatusCode {
+		statusCode := r.StatusCode
+		if statusCode == http.StatusConflict && d.nutstore && bytes.Contains(data, []byte("AncestorsNotFound")) {
+			statusCode = http.StatusNotFound
+		}
+		switch statusCode {
 		case 200:
 			if len(data) > phoneStatsLimit || len(bytes.TrimSpace(data)) == 0 {
 				return errors.New("时长文件无效")
@@ -177,7 +181,7 @@ func (d statsDAV) update(ctx context.Context, batch map[string]legadoWebDavReadi
 			return errors.New("时长文件过大")
 		}
 		var code int
-		if r.StatusCode == 404 {
+		if statusCode == 404 {
 			code, err = d.create(ctx, data)
 		} else {
 			if !readerMatchTag(tag, d.nutstore) {

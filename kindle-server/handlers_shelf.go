@@ -258,9 +258,9 @@ func (a *App) handleShelf(w http.ResponseWriter, r *http.Request) {
 			"bagColors":   visibleShelfColors(a.root, groups),
 			"groups":      groups,
 			"shelfOrder":  readShelfOrderModeDisk(a.root),
-			"supports040": isLegadoAtLeast(a.root, 0, 4, 0) || len(groups) > 0,
-			"supports060": isLegadoAtLeast(a.root, 0, 6, 0),
-			"supports070": isLegadoAtLeast(a.root, 0, 7, 0),
+			"supports040": true,
+			"supports060": true,
+			"supports070": true,
 		})
 	case http.MethodPatch:
 		if !a.beginShelfAction(w) {
@@ -408,7 +408,7 @@ func (a *App) handleShelfCover(w http.ResponseWriter, r *http.Request) {
 			writeWorkerOpError(w, err)
 			return
 		}
-		native := ReadLegadoVersion(a.root) == "0.7.1" && isValidLegadoBookID(id)
+		native := isValidLegadoBookID(id)
 		if !native && isLegadoRunningFn() {
 			writeJSONError(w, 409, "无法校验封面目标")
 			return
@@ -955,11 +955,11 @@ var storeZipExts = map[string]bool{
 }
 
 func legadoBookLimits(filename string) (maxBytes int64, spaceMultiplier int64, known bool) {
-	return legadoBookLimitsForVersion(false, filename)
+	return legadoBookLimitsForVersion(true, filename)
 }
 
 func legadoBookLimitsForRoot(root, filename string) (maxBytes int64, spaceMultiplier int64, known bool) {
-	return legadoBookLimitsForVersion(isLegadoAtLeast(root, 0, 7, 0), filename)
+	return legadoBookLimitsForVersion(true, filename)
 }
 
 func legadoBookLimitsForVersion(is070Plus bool, filename string) (maxBytes int64, spaceMultiplier int64, known bool) {
@@ -988,17 +988,12 @@ func legadoBookLimitsForVersion(is070Plus bool, filename string) (maxBytes int64
 }
 
 func validateBookUploadBudget(root, filename string, size int64) (int, string) {
-	is070 := isLegadoAtLeast(root, 0, 7, 0)
-	maxBytes, spaceMult, known := legadoBookLimitsForVersion(is070, filename)
+	maxBytes, spaceMult, known := legadoBookLimitsForVersion(true, filename)
 	if !known {
 		return http.StatusBadRequest, fmt.Sprintf("「%s」格式暂不被开源阅读支持", filename)
 	}
 	if size > maxBytes {
-		verTag := "0.3.0+"
-		if is070 {
-			verTag = "0.7.0+"
-		}
-		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读 %s 单文件上限（当前 %s，上限 %s）", filename, verTag, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))
+		return http.StatusBadRequest, fmt.Sprintf("「%s」超过开源阅读单文件上限（当前 %s，上限 %s）", filename, formatBytes(uint64(size)), formatBytes(uint64(maxBytes)))
 	}
 	if free, _, err := platformDiskUsage(root); err == nil && free > 0 {
 		required := uint64(size)*uint64(spaceMult) + (16 << 20)

@@ -119,7 +119,7 @@ func (a *App) handleShelfSetRefreshSkip(w http.ResponseWriter, r *http.Request) 
 		Status           string
 		SkipShelfRefresh *bool
 	}
-	if json.Unmarshal(raw, &result) != nil || (result.Status != "" || isLegadoAtLeast(a.root, 0, 7, 1)) && (result.Status != "saved" || result.SkipShelfRefresh == nil || *result.SkipShelfRefresh != req.Skip) {
+	if json.Unmarshal(raw, &result) != nil || result.Status != "saved" || result.SkipShelfRefresh == nil || *result.SkipShelfRefresh != req.Skip {
 		writeJSONError(w, 409, "刷新设置未确认，请刷新书架后重试")
 		return
 	}
@@ -179,8 +179,7 @@ func (a *App) handleShelfExportCached(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inboxDir := filepath.Join(a.root, "kindle-legado", "inbox")
-	// 0.7.1 writes beside inbox, earlier workers may write inside it.
-	native := isLegadoAtLeast(a.root, 0, 7, 1)
+	native := true
 	exportsDir := cacheExportDir(a.root, native)
 	if err := os.MkdirAll(exportsDir, 0o755); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())

@@ -832,13 +832,14 @@ function renderWebdavConfig() {
   setSwitchState('davCfgAutoSync', c.autoSync !== false);
   setSwitchState('davCfgAllowHttp', !!c.allowHttp);
 
-  const is060 = isLegadoVersion060Plus();
   const scBox = document.getElementById('davSyncContentBox');
-  if (scBox) scBox.style.display = is060 ? 'flex' : 'none';
+  if (scBox) scBox.style.display = 'flex';
   const sc = c.syncContent || {};
   setSwitchState('davCfgSyncLibrary', sc.library !== false);
   setSwitchState('davCfgSyncShelfData', sc.shelfData !== false);
   setSwitchState('davCfgSyncAnnotations', sc.annotations !== false);
+  setSwitchState('davCfgSyncFonts', !!sc.fonts);
+  setSwitchState('davCfgSyncDictionaries', !!sc.dictionaries);
 
   syncWebdavReadonlyState();
 }
@@ -851,22 +852,21 @@ async function saveWebdavConfig() {
   const passInp = document.getElementById('davCfgPass');
   const passVal = passInp?.value || '';
   const keepPassword = !!(passInp && passInp.dataset.unchanged === '1' && passVal === DAV_PASS_MASK);
-  const is060 = isLegadoVersion060Plus();
   const payload = {
     url: (document.getElementById('davCfgUrl')?.value || '').trim(),
     username: (document.getElementById('davCfgUser')?.value || '').trim(),
     password: keepPassword ? '' : passVal,
     keepPassword,
     autoSync: getSwitchState('davCfgAutoSync'),
-    allowHttp: getSwitchState('davCfgAllowHttp')
-  };
-  if (is060) {
-    payload.syncContent = {
+    allowHttp: getSwitchState('davCfgAllowHttp'),
+    syncContent: {
       library: getSwitchState('davCfgSyncLibrary'),
       shelfData: getSwitchState('davCfgSyncShelfData'),
-      annotations: getSwitchState('davCfgSyncAnnotations')
-    };
-  }
+      annotations: getSwitchState('davCfgSyncAnnotations'),
+      fonts: getSwitchState('davCfgSyncFonts'),
+      dictionaries: getSwitchState('davCfgSyncDictionaries')
+    }
+  };
   try {
     const r = await fetch('/api/webdav-config', {
       method: 'POST',
@@ -907,8 +907,14 @@ function webDavOutcome(result = {}) {
     }
   }
   if (result.coversFailed) issues.push('封面未同步完整');
+  if (result.editionsFailed) issues.push('换源记录未同步完整');
+  if (result.migrationPending) issues.push('部分旧版原书待继续迁移');
+  if (result.resources?.status === 'failed') issues.push('字体或词典同步失败');
   if (issues.length) return [issues.join('，'), result.status === 'failed' ? 'err' : 'warn'];
-  return result.status === 'synced' ? ['WebDAV 云端同步完成','ok'] : ['未返回可确认的同步结果','warn'];
+  if (result.status === 'synced') {
+    return [result.migrated > 0 ? `WebDAV 云端同步完成（已迁移 ${result.migrated} 本原书到 V2）` : 'WebDAV 云端同步完成', 'ok'];
+  }
+  return ['未返回可确认的同步结果','warn'];
 }
 
 async function runManualWebDavSync(triggerBtn) {
@@ -947,8 +953,8 @@ async function runManualWebDavSync(triggerBtn) {
 function loadSettingsRows(includeReadingImport) {
   const tasks = [loadFonts()];
   if (typeof loadBtMapperStatus === 'function') tasks.push(loadBtMapperStatus(false));
-  if (typeof loadNativeDict === 'function' && isLegadoVersion070Plus()) tasks.push(loadNativeDict(false));
-  if (isLegadoVersion070Plus()) tasks.push(loadLegadoStorage());
+  if (typeof loadNativeDict === 'function' && isLegadoInstalled()) tasks.push(loadNativeDict(false));
+  if (isLegadoInstalled()) tasks.push(loadLegadoStorage());
   if (includeReadingImport && typeof loadReadingImportStatus === 'function') tasks.push(loadReadingImportStatus(false));
   return tasks;
 }

@@ -39,19 +39,18 @@ func TestCloudLibraryLAN(t *testing.T) {
 	testLANPeers(t)
 	src, dst := testLANApp(t, "a"), testLANApp(t, "b")
 	peer := testLANServe(t, src, nil)
-	const book = "legado/books/推文/春.txt"
-	const dupA = "legado/books/dup-a.txt"
-	const dupB = "legado/books/dup-b.txt"
+	const book = "LegadoPlus/Books/推文/春.txt"
+	const dupA = "LegadoPlus/Books/dup-a.txt"
+	const dupB = "LegadoPlus/Books/dup-b.txt"
 	seedLAN(t, src, book, "original", 23)
-	seedLAN(t, src, bookLocationKey(checkDigest("original")), `"推文/春.txt"`, 23)
 	seedLAN(t, src, dupA, "shared", 23)
 	seedLAN(t, src, dupB, "shared", 23)
-	seedLAN(t, src, bookLocationKey(checkDigest("shared")), `"dup-b.txt"`, 23)
-	seedLAN(t, src, "legado/books/image.jpg", "cover", 23)
+	seedLAN(t, src, davV2ResourcesPath, fmt.Sprintf(`{"version":2,"books":{"%s":"推文/春.txt","%s":"dup-b.txt"},"pending":{}}`, checkDigest("original"), checkDigest("shared")), 23)
+	seedLAN(t, src, "LegadoPlus/Books/image.jpg", "cover", 23)
 	seedLAN(t, src, "elsewhere/books/x.txt", "different directory", 23)
 	lanSyncOK(t, dst, peer, "pull")
-	seedLAN(t, dst, "legado/books/local.epub", "local", 10)
-	seedLAN(t, dst, bookLocationKey(checkDigest("local")), `"local.epub"`, 10)
+	seedLAN(t, dst, "LegadoPlus/Books/local.epub", "local", 10)
+	seedLAN(t, dst, davV2ResourcesPath, fmt.Sprintf(`{"version":2,"books":{"%s":"推文/春.txt","%s":"dup-b.txt","%s":"local.epub"},"pending":{}}`, checkDigest("original"), checkDigest("shared"), checkDigest("local")), 10)
 	write := func(p, data string) {
 		t.Helper()
 		if err := writeFileAtomic0600(p, []byte(data)); err != nil {
@@ -82,11 +81,11 @@ func TestCloudLibraryLAN(t *testing.T) {
 		t.Fatal(c)
 	}
 	postCloud(t, dst, 409, false, one.ID, one.ID)
-	postCloud(t, dst, 409, false, one.ID, "../legado/books/local.epub")
-	checkLAN(t, dst, "legado/books/local.epub", "local")
+	postCloud(t, dst, 409, false, one.ID, "../LegadoPlus/Books/local.epub")
+	checkLAN(t, dst, "LegadoPlus/Books/local.epub", "local")
 	postCloud(t, dst, 200, false, one.ID, two.ID, delDupA.ID)
 	waitLANIdle(t, dst)
-	// Only dup-b.txt remains, and its book_file pointer must survive.
+	// Only dup-b.txt remains, and its resources.json pointer must survive.
 	if rem := getCloud(t, dst).Books; len(rem) != 1 || rem[0].File != "dup-b.txt" {
 		t.Fatalf("unexpected remaining books: %+v", rem)
 	}
@@ -94,13 +93,18 @@ func TestCloudLibraryLAN(t *testing.T) {
 	if rem := getCloud(t, src).Books; len(rem) != 1 || rem[0].File != "dup-b.txt" || fileExists(src.lanPath(book)) {
 		t.Fatal("tombstone did not propagate", rem)
 	}
-	for _, gone := range []string{bookLocationKey(checkDigest("original")), bookLocationKey(checkDigest("local"))} {
-		if fileExists(dst.lanPath(gone)) || fileExists(src.lanPath(gone)) {
-			t.Fatalf("dangling pointer survived: %s", gone)
-		}
+	resRaw, resErr := os.ReadFile(src.lanPath(davV2ResourcesPath))
+	if resErr != nil {
+		t.Fatalf("missing resources.json: %v", resErr)
 	}
-	checkLAN(t, src, bookLocationKey(checkDigest("shared")), `"dup-b.txt"`)
-	checkLAN(t, src, "legado/books/image.jpg", "cover")
+	resDoc, resErr := decodeDAVV2Resources(resRaw)
+	if resErr != nil {
+		t.Fatalf("invalid resources.json: %v", resErr)
+	}
+	if resDoc.Books[checkDigest("original")] != "" || resDoc.Books[checkDigest("local")] != "" || resDoc.Books[checkDigest("shared")] != "dup-b.txt" {
+		t.Fatalf("unexpected resources.json books: %+v", resDoc.Books)
+	}
+	checkLAN(t, src, "LegadoPlus/Books/image.jpg", "cover")
 	checkLAN(t, src, "elsewhere/books/x.txt", "different directory")
 	for p, want := range map[string]string{shelfStatePath(dst.root): shelf, copyFile: "local"} {
 		got, e := os.ReadFile(p)
@@ -347,12 +351,12 @@ func TestCloudLibraryDAVCovers(t *testing.T) {
 			t.Error(r.Method)
 		}
 		switch r.URL.Path {
-		case "/nas/" + bookLocationKey(hash):
-			fmt.Fprint(w, `"春日.epub"`)
-		case "/nas/" + editsDir + "shelf_covers_v1.json":
+		case "/nas/" + davV2ResourcesPath:
+			fmt.Fprintf(w, `{"version":2,"books":{"%s":"春日.epub"},"pending":{}}`, hash)
+		case "/nas/" + davV2CoverIndex:
 			fmt.Fprintf(w, `{"%s":"%s"}`, hash, image)
-		case "/nas/" + editsDir + "cover_thumbnail_" + image + ".json":
-			json.NewEncoder(w).Encode(png)
+		case "/nas/" + davV2CoversDir + image + ".png":
+			_, _ = w.Write(png)
 		default:
 			t.Error("unexpected request", r.URL.Path)
 			w.WriteHeader(404)

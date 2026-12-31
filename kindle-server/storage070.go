@@ -139,16 +139,6 @@ func backupGroups(root string) (map[string][]string, string) {
 }
 
 func ReadLegadoStorageStatus(root string) LegadoStorageStatus {
-	supported := isLegadoAtLeast(root, 0, 7, 0)
-	if !supported {
-		return LegadoStorageStatus{
-			OK:            true,
-			Supported:     false,
-			LegadoRunning: isLegadoRunningFn(),
-			Exports:       []LegadoExportFile{},
-		}
-	}
-
 	dataDir := filepath.Join(root, "kindle-legado", "data")
 	stateDir := filepath.Join(dataDir, "source-state")
 	cacheBytes := dirSizeBytes(filepath.Join(stateDir, "reader", "cache", "chapters"))
@@ -193,10 +183,6 @@ func (a *App) handleLegadoStorage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, ReadLegadoStorageStatus(a.root))
 	case http.MethodPost:
 		a.touchActivity()
-		if !isLegadoAtLeast(a.root, 0, 7, 0) {
-			writeJSONError(w, http.StatusBadRequest, "存储与备份功能需要开源阅读 0.7.0+")
-			return
-		}
 		if isLegadoRunningFn() {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"ok":    false,

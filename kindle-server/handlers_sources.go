@@ -127,7 +127,7 @@ func (a *App) handleSources(w http.ResponseWriter, r *http.Request) {
 			if strings.TrimSpace(req.RawJSON) != "" {
 				rawData = []byte(req.RawJSON)
 			} else if strings.TrimSpace(req.URL) != "" {
-				if req.Subscribe && isLegadoAtLeast(a.root, 0, 7, 0) {
+				if req.Subscribe {
 					if isLegadoRunningFn() {
 						writeJSONError(w, http.StatusConflict, "开源阅读运行中，请先退出后再订阅书源链接")
 						return
@@ -605,10 +605,10 @@ func fetchBookSourcesURL(ctx context.Context, rawURL string) ([]byte, error) {
 
 func sourceSizeWarning(sz int64) string {
 	if sz > 16<<20 {
-		return fmt.Sprintf("当前 sources.json 大小为 %s，已超出开源阅读 0.3.0+ 的 16 MiB 上限，导入可能被截断或失败", formatBytes(uint64(sz)))
+		return fmt.Sprintf("当前 sources.json 大小为 %s，已超出开源阅读的 16 MiB 上限，导入可能被截断或失败", formatBytes(uint64(sz)))
 	}
 	if sz > 12<<20 {
-		return fmt.Sprintf("当前 sources.json 大小为 %s，接近开源阅读 0.3.0+ 的 16 MiB 上限", formatBytes(uint64(sz)))
+		return fmt.Sprintf("当前 sources.json 大小为 %s，接近开源阅读的 16 MiB 上限", formatBytes(uint64(sz)))
 	}
 	return ""
 }

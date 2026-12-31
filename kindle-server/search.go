@@ -82,6 +82,8 @@ type workerEnvelope struct {
 	Error             string          `json:"error"`
 	Message           string          `json:"message"`
 	ErrorCode         string          `json:"errorCode"`
+	OfferLogin        bool            `json:"offerLogin"`
+	SourceName        string          `json:"sourceName"`
 	HTTPStatus        int             `json:"httpStatus"`
 	HTTPMethod        string          `json:"httpMethod"`
 	RetryAfterSeconds int             `json:"retryAfterSeconds"`
@@ -543,6 +545,10 @@ func humanizeWorkerEnvelopeError(env workerEnvelope) *workerOpError {
 
 	var wErr *workerOpError
 	switch code {
+	case "DICTIONARY_ALREADY_INSTALLED":
+		wErr = &workerOpError{Status: http.StatusConflict, Code: "dictionary_already_installed", Msg: "该词典已安装，无需重复导入"}
+	case "DICTIONARY_CATALOG_FULL":
+		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_catalog_full", Msg: "已安装词典已达 16 本上限，请先移除部分词典"}
 	case "DICTIONARY_SYN_MISSING":
 		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_syn_missing", Msg: "请放入同名 .syn 别名文件后重试"}
 	case "DICTIONARY_SYN_INVALID":
@@ -551,6 +557,12 @@ func humanizeWorkerEnvelopeError(env workerEnvelope) *workerOpError {
 		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_entry_limit", Msg: "词条和别名合计不能超过 50 万条"}
 	case "DICTIONARY_INTEGRITY":
 		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "dictionary_integrity", Msg: "词典索引校验失败，请重新导入"}
+	case "SOURCE_LOGIN_REQUIRED":
+		msg := "该书源需要登录后访问，请在 Kindle 开源阅读的「搜书 → 书源列表」中登录"
+		if name := strings.TrimSpace(env.SourceName); name != "" {
+			msg = fmt.Sprintf("书源「%s」需要登录后访问，请在 Kindle 开源阅读中登录", name)
+		}
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "source_login_required", Msg: msg}
 	case "SOURCE_LOGIN_CHECK_FAILED":
 		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "source_login_check_failed", Msg: "书源登录检查失败"}
 	case "SOURCE_VERIFICATION_REQUIRED":
@@ -578,7 +590,7 @@ func humanizeWorkerEnvelopeError(env workerEnvelope) *workerOpError {
 	case "WEBDAV_TIMEOUT":
 		wErr = &workerOpError{Status: http.StatusGatewayTimeout, Code: "webdav_timeout", Msg: "WebDAV 请求超时，请检查网络或稍后重试" + httpTag}
 	case "WEBDAV_STRONG_ETAG_REQUIRED":
-		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "webdav_strong_etag_required", Msg: "WebDAV 服务器未返回强 ETag，不满足 0.6.0 安全同步要求" + httpTag}
+		wErr = &workerOpError{Status: http.StatusBadGateway, Code: "webdav_strong_etag_required", Msg: "WebDAV 服务器未返回强 ETag，不满足安全同步要求" + httpTag}
 	case "WEBDAV_ENDPOINT_INVALID":
 		wErr = &workerOpError{Status: http.StatusBadRequest, Code: "webdav_endpoint_invalid", Msg: "WebDAV 服务器地址无效" + httpTag}
 	case "WEBDAV_SERVER_ERROR":
