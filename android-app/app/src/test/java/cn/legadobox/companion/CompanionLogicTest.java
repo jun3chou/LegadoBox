@@ -838,8 +838,10 @@ public class CompanionLogicTest {
         assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("http://evil.example.com/a.apk"));
         assertFalse(AppSelfUpdateManager.isAllowedUpdateUrl("https://evil.example.com/a.apk"));
 
-        // Version comparison including prerelease (-r1) -> release (1.0.2)
-        assertTrue(AppSelfUpdateManager.isNewerVersion("1.0.2-r1", "1.0.2"));
+        // Version comparison ignores test suffixes (-r1 / -main-r11) to match Kindle-side behavior.
+        assertFalse(AppSelfUpdateManager.isNewerVersion("1.0.2-r1", "1.0.2"));
+        assertFalse(AppSelfUpdateManager.isNewerVersion("2.2.0-main-r11", "2.2.0"));
+        assertTrue(AppSelfUpdateManager.isNewerVersion("2.2.0-main-r11", "2.2.1"));
         assertFalse(AppSelfUpdateManager.isNewerVersion("1.0.2", "1.0.2"));
         assertFalse(AppSelfUpdateManager.isNewerVersion("1.0.2", "1.0.2-r1"));
         assertTrue(AppSelfUpdateManager.isNewerVersion("1.0.1", "1.0.2"));
@@ -858,10 +860,14 @@ public class CompanionLogicTest {
                 + "}";
         AppUpdateCheckResult mTest = AppSelfUpdateManager.parseManifestJson(manifestJson, "1.0.2-r1");
         assertTrue(mTest.ok);
-        assertTrue(mTest.hasUpdate);
+        assertFalse(mTest.hasUpdate);
         assertEquals("1.0.2", mTest.latestVersion);
         assertEquals("ce793fb5040e15529edc655257ae9187da14e8cdefa39f5aae1a7fdb664b3470", mTest.expectedSha256);
         assertEquals(5298815L, mTest.assetSize);
+
+        AppUpdateCheckResult mPrevTest = AppSelfUpdateManager.parseManifestJson(manifestJson, "1.0.1-r1");
+        assertTrue(mPrevTest.ok);
+        assertTrue(mPrevTest.hasUpdate);
 
         AppUpdateCheckResult mSame = AppSelfUpdateManager.parseManifestJson(manifestJson, "1.0.2");
         assertTrue(mSame.ok);

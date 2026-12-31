@@ -273,6 +273,10 @@ public final class AppSelfUpdateManager {
                         .remove(KEY_CACHE).remove(KEY_LAST_OK_MS).apply();
                 return null;
             }
+            if (res.hasUpdate && !installed.isEmpty() && !isNewerVersion(installed, res.latestVersion)) {
+                prefs.edit().remove(KEY_CACHE).remove(KEY_LAST_OK_MS).apply();
+                return null;
+            }
             return res;
         } catch (Exception ignored) {
             return null;
@@ -308,26 +312,11 @@ public final class AppSelfUpdateManager {
         return m.matches() ? m.group(1) : "";
     }
 
-    private static boolean hasPrereleaseSuffix(String raw) {
-        if (raw == null) return false;
-        String s = raw.trim();
-        if (s.startsWith("v") || s.startsWith("V")) {
-            s = s.substring(1).trim();
-        }
-        int plus = s.indexOf('+');
-        if (plus >= 0) s = s.substring(0, plus);
-        return s.indexOf('-') >= 0;
-    }
-
     public static boolean isNewerVersion(String currentVersion, String latestVersion) {
         String cur = currentVersion != null ? currentVersion.trim() : "";
         String lat = latestVersion != null ? latestVersion.trim() : "";
         if (cur.isEmpty() || lat.isEmpty()) return false;
-        int cmp = DeviceModels.compareSemver(cur, lat);
-        if (cmp != 0) {
-            return cmp < 0;
-        }
-        return hasPrereleaseSuffix(cur) && !hasPrereleaseSuffix(lat);
+        return DeviceModels.compareSemver(cur, lat) < 0;
     }
 
     public static AppUpdateCheckResult parseManifestJson(String json, String currentVersion) {
