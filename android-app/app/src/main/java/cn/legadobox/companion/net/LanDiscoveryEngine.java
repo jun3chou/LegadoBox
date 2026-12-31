@@ -13,13 +13,14 @@ import cn.legadobox.companion.model.DeviceModels.BoundDevice;
 import cn.legadobox.companion.model.DeviceModels.DiscoveredDevice;
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.net.ConnectException;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
+import java.net.NoRouteToHostException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONObject;
 
 public final class LanDiscoveryEngine {
@@ -68,10 +70,29 @@ public final class LanDiscoveryEngine {
             Context context, List<BoundDevice> savedDevices, DeviceFoundCallback earlyCallback, ScanMode mode
     ) {
         final boolean manual = mode != ScanMode.AUTOMATIC;
+        final Set<String> expectedSavedIds = new LinkedHashSet<>();
+        if (savedDevices != null) {
+            for (BoundDevice b : savedDevices) {
+                if (b != null && b.deviceId != null && !b.deviceId.trim().isEmpty()) {
+                    expectedSavedIds.add(b.deviceId.trim());
+                }
+            }
+        }
+        final boolean hasSaved = !expectedSavedIds.isEmpty();
+
         // mDNS callbacks can overlap direct requests and TCP discovery. Claim each endpoint once.
         final Set<String> queried = ConcurrentHashMap.newKeySet();
         final Map<String, DiscoveredDevice> found = new ConcurrentHashMap<>();
         final AtomicBoolean closed = new AtomicBoolean();
+        final AtomicBoolean stopFast = new AtomicBoolean();
+        final AtomicBoolean stopSubnet = new AtomicBoolean();
+        final CountDownLatch nsdStop = new CountDownLatch(1);
+        final CountDownLatch fastAllDone = new CountDownLatch(3);
+        final AtomicInteger remainingFast = new AtomicInteger(3);
+        final CountDownLatch fastWake = new CountDownLatch(1);
+        final AtomicBoolean allSavedSignaled = new AtomicBoolean();
+        final CountDownLatch subnetStop = new CountDownLatch(1);
+
         final DeviceFoundCallback publish = device -> {
             if (device == null || device.deviceId == null || device.deviceId.isEmpty()) return;
             // NSD resolution and blocked sockets can finish after the scan has returned.
@@ -80,11 +101,17 @@ public final class LanDiscoveryEngine {
                 DiscoveredDevice prev = found.get(device.deviceId);
                 if (prev != null && (!prev.healthFallback || device.healthFallback)) return;
                 found.put(device.deviceId, device);
+                if (hasSaved && !allSavedSignaled.get() && allSavedPresent(found, expectedSavedIds, true)
+                        && allSavedSignaled.compareAndSet(false, true)) {
+                    fastWake.countDown();
+                }
+                if (hasSaved && !stopSubnet.get() && allSavedPresent(found, expectedSavedIds, false)
+                        && stopSubnet.compareAndSet(false, true)) {
+                    subnetStop.countDown();
+                }
             }
             if (earlyCallback != null) earlyCallback.onDeviceFound(device);
         };
-
-        final CountDownLatch fastTiersDone = new CountDownLatch(3);
 
         // Tier 1: Probe previously known IPs directly (sub-100ms when IP hasn't changed).
         Thread t1 = new Thread(new Runnable() {
@@ -93,7 +120,8 @@ public final class LanDiscoveryEngine {
                 try {
                     probeSavedIps(savedDevices, publish, manual);
                 } finally {
-                    fastTiersDone.countDown();
+                    fastAllDone.countDown();
+                    if (remainingFast.decrementAndGet() == 0) fastWake.countDown();
                 }
             }
         }, "lb-disc-saved");
@@ -103,9 +131,10 @@ public final class LanDiscoveryEngine {
             @Override
             public void run() {
                 try {
-                    discoverUdp(context, 1300, publish);
+                    discoverUdp(context, 1000, publish, stopFast);
                 } finally {
-                    fastTiersDone.countDown();
+                    fastAllDone.countDown();
+                    if (remainingFast.decrementAndGet() == 0) fastWake.countDown();
                 }
             }
         }, "lb-disc-udp");
@@ -115,9 +144,10 @@ public final class LanDiscoveryEngine {
             @Override
             public void run() {
                 try {
-                    discoverNsd(context, 1400, publish, manual, queried, closed);
+                    discoverNsd(context, 1000, publish, manual, queried, closed, nsdStop);
                 } finally {
-                    fastTiersDone.countDown();
+                    fastAllDone.countDown();
+                    if (remainingFast.decrementAndGet() == 0) fastWake.countDown();
                 }
             }
         }, "lb-disc-nsd");
@@ -127,31 +157,41 @@ public final class LanDiscoveryEngine {
         t3.start();
 
         try {
-            fastTiersDone.await(manual ? 3800 : 2200, TimeUnit.MILLISECONDS);
+            fastWake.await(manual ? 1200 : 1100, TimeUnit.MILLISECONDS);
+            if (allSavedSignaled.get()) {
+                fastAllDone.await(220, TimeUnit.MILLISECONDS);
+                stopFast.set(true);
+                nsdStop.countDown();
+            }
         } catch (InterruptedException ignored) {
         }
 
         // Tier 4: Unicast TCP /24 subnet scan (crucial on phone hotspots & routers dropping UDP broadcast).
-        boolean missingSaved = false;
-        if (savedDevices != null && !savedDevices.isEmpty()) {
-            for (BoundDevice b : savedDevices) {
-                if (!found.containsKey(b.deviceId)) {
-                    missingSaved = true;
-                    break;
-                }
-            }
-        }
-        if (mode == ScanMode.REFRESH || found.isEmpty() || missingSaved) {
+        boolean missingSaved = hasSaved && !allSavedPresent(found, expectedSavedIds, false);
+        if (found.isEmpty() || missingSaved) {
             if (manual) {
                 for (DiscoveredDevice d : found.values()) queried.add(d.baseUrl());
             }
-            discoverSubnetTcp(context, DEFAULT_HTTP_PORT, publish, manual, queried);
+            discoverSubnetTcp(context, DEFAULT_HTTP_PORT, publish, manual, queried, stopSubnet, subnetStop);
         }
+
+        stopFast.set(true);
+        nsdStop.countDown();
 
         synchronized (found) {
             closed.set(true);
             return new LinkedHashMap<>(found);
         }
+    }
+
+    private static boolean allSavedPresent(
+            Map<String, DiscoveredDevice> found, Set<String> expected, boolean requireFull) {
+        if (expected.isEmpty()) return false;
+        for (String id : expected) {
+            DiscoveredDevice d = found.get(id);
+            if (d == null || (requireFull && d.healthFallback)) return false;
+        }
+        return true;
     }
 
     public static boolean canProbeSavedAddress(BoundDevice saved) {
@@ -187,11 +227,16 @@ public final class LanDiscoveryEngine {
                 public void run() {
                     int port = b.port > 0 ? b.port : DEFAULT_HTTP_PORT;
                     try {
-                        DiscoveredDevice d = manual ? KindleBoxApi.probeInfo(b.lastIp, port, 1200, 3000)
-                                : KindleBoxApi.probeInfo(b.lastIp, port, 1800);
+                        DiscoveredDevice d = manual ? KindleBoxApi.probeInfo(b.lastIp, port, 900, 2200)
+                                : KindleBoxApi.probeInfo(b.lastIp, port, 900, 1800);
                         cb.onDeviceFound(d);
-                    } catch (Exception ignored) {
-                        if (Thread.currentThread().isInterrupted()) return;
+                    } catch (Exception e) {
+                        if (Thread.currentThread().isInterrupted()
+                                || e instanceof ConnectException
+                                || e instanceof NoRouteToHostException
+                                || KindleBoxApi.isConnectTimeout(e)) {
+                            return;
+                        }
                         KindleBoxApi.HealthInfo h = KindleBoxApi.probeHealth(b.lastIp, port, 1000);
                         if (h != null) {
                             BoundDevice owner = b;
@@ -211,7 +256,7 @@ public final class LanDiscoveryEngine {
         }
         pool.shutdown();
         try {
-            if (!pool.awaitTermination(manual ? 5700 : 2600, TimeUnit.MILLISECONDS)) pool.shutdownNow();
+            if (!pool.awaitTermination(manual ? 3600 : 2400, TimeUnit.MILLISECONDS)) pool.shutdownNow();
         } catch (InterruptedException ignored) {
             pool.shutdownNow();
         }
@@ -266,7 +311,7 @@ public final class LanDiscoveryEngine {
         return null;
     }
 
-    private static void discoverUdp(Context context, int timeoutMs, DeviceFoundCallback cb) {
+    private static void discoverUdp(Context context, int timeoutMs, DeviceFoundCallback cb, AtomicBoolean stopFast) {
         WifiManager.MulticastLock lock = null;
         try {
             WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
@@ -280,7 +325,7 @@ public final class LanDiscoveryEngine {
 
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.setBroadcast(true);
-            socket.setSoTimeout(300);
+            socket.setSoTimeout(150);
 
             String nonce = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
             byte[] probeBytes = new JSONObject()
@@ -292,13 +337,13 @@ public final class LanDiscoveryEngine {
             List<InetAddress> targets = collectBroadcastTargets();
             sendUdpRound(socket, probeBytes, targets);
 
-            long secondRoundAt = System.currentTimeMillis() + 350L;
+            long secondRoundAt = System.currentTimeMillis() + 300L;
             boolean secondSent = false;
             long deadline = System.currentTimeMillis() + timeoutMs;
             byte[] buf = new byte[8192];
 
-            while (System.currentTimeMillis() < deadline) {
-                if (!secondSent && System.currentTimeMillis() >= secondRoundAt) {
+            while (!stopFast.get() && System.currentTimeMillis() < deadline) {
+                if (!secondSent && !stopFast.get() && System.currentTimeMillis() >= secondRoundAt) {
                     sendUdpRound(socket, probeBytes, targets);
                     secondSent = true;
                 }
@@ -333,7 +378,7 @@ public final class LanDiscoveryEngine {
     }
 
     private static void discoverNsd(Context context, int timeoutMs, DeviceFoundCallback cb, boolean manual,
-                                    Set<String> queried, AtomicBoolean closed) {
+                                    Set<String> queried, AtomicBoolean closed, CountDownLatch stopLatch) {
         final NsdManager nsd;
         try {
             nsd = (NsdManager) context.getApplicationContext().getSystemService(Context.NSD_SERVICE);
@@ -342,7 +387,7 @@ public final class LanDiscoveryEngine {
         }
         if (nsd == null) return;
 
-        final CountDownLatch done = new CountDownLatch(1);
+        final CountDownLatch done = stopLatch != null ? stopLatch : new CountDownLatch(1);
         NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
             @Override
             public void onStartDiscoveryFailed(String serviceType, int errorCode) {
@@ -409,43 +454,50 @@ public final class LanDiscoveryEngine {
         }
     }
 
-    private static void discoverSubnetTcp(Context context, int port, DeviceFoundCallback cb, boolean manual, Set<String> queried) {
+    private static void discoverSubnetTcp(Context context, int port, DeviceFoundCallback cb, boolean manual,
+                                          Set<String> queried, AtomicBoolean stopSubnet, CountDownLatch subnetStop) {
         List<String> targets = collectLocalSubnetTargets(context, 512, manual);
         if (targets.isEmpty()) return;
 
-        int workers = Math.min(48, targets.size());
+        int workers = Math.min(96, targets.size());
         ExecutorService pool = Executors.newFixedThreadPool(workers);
+        final AtomicInteger remaining = new AtomicInteger(targets.size());
         for (final String ip : targets) {
             pool.submit(new Runnable() {
                 @Override
                 public void run() {
-                    String endpoint = "http://" + ip + ":" + port;
-                    if (manual && queried.contains(endpoint)) return;
-                    try (Socket s = KindleBoxApi.connectLanSocket(ip, port, manual ? 400 : 280)) {
-                        // Port accepted TCP connection.
-                    } catch (Exception e) {
-                        return;
-                    }
-                    if (Thread.currentThread().isInterrupted() || (manual && !queried.add(endpoint))) return;
                     try {
-                        DiscoveredDevice d = probeCandidate(ip, port, manual);
-                        cb.onDeviceFound(d);
-                    } catch (SocketTimeoutException e) {
-                        DiscoveredDevice lite = KindleBoxApi.probeLiteInfo(ip, port, 1000, 2000);
-                        if (lite != null) {
-                            cb.onDeviceFound(lite);
+                        if (stopSubnet.get() || Thread.currentThread().isInterrupted()) return;
+                        String endpoint = "http://" + ip + ":" + port;
+                        if (manual && queried.contains(endpoint)) return;
+                        try (Socket s = KindleBoxApi.connectLanSocket(ip, port, manual ? 320 : 260)) {
+                            // Port accepted TCP connection.
+                        } catch (Exception e) {
+                            return;
                         }
-                    } catch (Exception ignored) {
+                        if (stopSubnet.get() || Thread.currentThread().isInterrupted() || (manual && !queried.add(endpoint))) return;
+                        try {
+                            DiscoveredDevice d = probeCandidate(ip, port, manual);
+                            cb.onDeviceFound(d);
+                        } catch (SocketTimeoutException e) {
+                            DiscoveredDevice lite = KindleBoxApi.probeLiteInfo(ip, port, 1000, 2000);
+                            if (lite != null) {
+                                cb.onDeviceFound(lite);
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) subnetStop.countDown();
                     }
                 }
             });
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(manual ? 6500 : 3000, TimeUnit.MILLISECONDS);
+            subnetStop.await(manual ? 3200 : 2200, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {
-            pool.shutdownNow();
         } finally {
+            stopSubnet.set(true);
             pool.shutdownNow();
         }
     }
