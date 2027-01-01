@@ -306,8 +306,9 @@ func epubFallbackCachedCoverPath(root, hash string) string {
 	return ""
 }
 
-// Status, automatic receipt generation and statistics also read the shelf.
-// Only interactive shelf responses need the extra cover directory lookup.
+// Background receipt generation keeps raw ReadLegadoShelf.
+// Interactive display endpoints (shelf, status recent book, reading stats, reader bundle)
+// overlay custom covers and original EPUB color covers.
 func overlayCustomCover(root string, b *ShelfBook) {
 	if name := b.ID + ".img"; nativeCoverPath(root, name) != "" {
 		b.CoverFile, b.HasCover = name, true

@@ -512,7 +512,7 @@ func (s *macSim) api(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "requirePin": true, "trustedClients": []any{}})
 	// Never forward arbitrary routes. Device controls, actual downloads, LAN
 	// discovery and external service calls must stay outside the simulator.
-	case "GET /manifest.json", "GET /icon.svg", "GET /api/reading-stats", "GET /api/medals/state", "POST /api/medals/state", "GET /api/shelf", "GET /api/books",
+	case "GET /manifest.json", "GET /icon.svg", "GET /api/reading-stats", "GET /api/reading-stubs", "POST /api/reading-stubs", "DELETE /api/reading-stubs", "GET /api/medals/state", "POST /api/medals/state", "GET /api/shelf", "GET /api/books",
 		"GET /api/shelf/bookcase", "GET /api/shelf/annotations", "GET /api/annotations", "GET /api/reading-import/status",
 		"GET /api/legado/autostart", "GET /api/legado/storage",
 		"PATCH /api/wallpapers", "GET /api/wallpapers/receipt-auto", "POST /api/wallpapers/receipt-auto", "POST /api/wallpapers/calendar-auto",

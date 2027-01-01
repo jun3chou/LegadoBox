@@ -91,6 +91,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/status", a.requireAuth(a.handleStatus))
 	mux.HandleFunc("/api/reading-stats", a.requireAuth(a.handleReadingStats))
 	mux.HandleFunc("/api/reading-stats/book/delete", a.requireAuth(a.handleDeleteReadingBook))
+	mux.HandleFunc("/api/reading-stubs", a.requireAuth(a.handleReadingStubs))
 	mux.HandleFunc("/api/medals/state", a.requireAuth(a.handleMedalState))
 	mux.HandleFunc("/api/reading-import/status", a.requireAuth(a.handleReadingImportStatus))
 	mux.HandleFunc("/api/reading-import/preview", a.requireAuth(a.handleReadingImportPreview))
@@ -299,7 +300,8 @@ func (a *App) handleReadingStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	stats, devices, pendingFlush := a.getMergedReadingStats(time.Now())
+	shelf, _ := shelfForDisplay(a.root)
+	stats, devices, pendingFlush := a.getMergedReadingStatsWithShelf(time.Now(), shelf)
 	writeJSON(w, http.StatusOK, struct {
 		ReadingStatsResponse
 		Devices      []DeviceReadingSummary `json:"devices,omitempty"`

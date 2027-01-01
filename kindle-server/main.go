@@ -73,6 +73,7 @@ type App struct {
 	webdavMirrorRunning bool
 
 	readingMu          sync.Mutex
+	stubMu             sync.Mutex
 	legadoCtrlMu       sync.Mutex
 	deviceCtrlMu       sync.Mutex
 	searchCancelMu     sync.Mutex

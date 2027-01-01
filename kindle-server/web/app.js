@@ -760,12 +760,13 @@ const midFixedSettingsDialogs = new Set([
   'dictModal', 'readingImportModal', 'releaseModal', 'legadoStorageModal', 'webdavBooksModal'
 ]);
 const tallFixedSettingsDialogs = new Set([
-  'cloudLibrary', 'sourcesManageModal', 'zlibDownloadedModal', 'kmoeFollowedModal'
+  'cloudLibrary', 'sourcesManageModal', 'zlibDownloadedModal', 'kmoeFollowedModal', 'stubWallModal'
 ]);
 const settingsSheets = new WeakMap();
 function prepareSettingsSheet(el) {
   settingsSheets.get(el)?.dispose();
   const enabled = el.id === 'medalModal' || el.id === 'reportModal' || el.id === 'quoteCardModal' ||
+    el.id === 'stubWallModal' || el.id === 'stubDetailModal' || el.id === 'stubMintModal' || el.id === 'stubExportModal' ||
     (S.tab === 2 && findDialogs.has(el.id)) ||
     (S.tab === 3 && S.mgmtTab === 'settings' && settingsDialogs.has(el.id));
   el.classList.toggle('settings-sheet', enabled);
@@ -865,6 +866,10 @@ function scheduleBoxModalHistoryCleanup() {
 }
 
 function dismissTopModalLayer() {
+  if (typeof isStubCalendarOpen === 'function' && isStubCalendarOpen()) {
+    closeStubCalendarPopover();
+    return true;
+  }
   const releaseMenu = document.getElementById('releaseMenu');
   if (releaseMenu && releaseMenu.getAttribute('aria-hidden') === 'false') {
     document.getElementById('releaseSelect')?.click();
@@ -955,6 +960,7 @@ function openModal(id) {
 }
 function closeModal(id) {
   if (id === 'batteryTrendModal') batteryDetails.close();
+  if (id === 'stubDetailModal' && typeof closeStubCalendarPopover === 'function') closeStubCalendarPopover();
   if (id === 'shelfGroupsModal' && L040.groupBusy) return;
   if (id === 'bookGroupsModal' && document.getElementById('bookGroupsDone').disabled) return;
   const el = document.getElementById(id);

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func makeTestGrayPNG(t *testing.T, w, h int, withAlpha bool) []byte {
@@ -261,6 +263,43 @@ func TestEpubGrayscaleCoverReturnsOriginalColorCover(t *testing.T) {
 				t.Fatalf("expected cloud coverFile %s, got %+v", wantName, cloud.Books)
 			}
 
+			// /api/reading-stats upgrades grayscale PNG to epub-<hash>.jpg, while ReadLegadoReadingStats stays raw.
+			now := time.Now()
+			today := now.Format("20060102")
+			year := now.Format("2006")
+			statsV2 := fmt.Sprintf("2 600\n%s 600\nyears\n%s 600\nbooks\n%s 600 \"咸的玩笑\" %s:600\n", today, year, id, today)
+			statsPath := filepath.Join(root, "kindle-legado", "data", "source-state", "reading-time-v2")
+			if err := os.WriteFile(statsPath, []byte(statsV2), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			rawStats := ReadLegadoReadingStats(root, now)
+			if len(rawStats.Books) != 1 || rawStats.Books[0].CoverFile != cachedName || !rawStats.Books[0].HasCover {
+				t.Fatalf("expected ReadLegadoReadingStats to keep cached cover %s, got %+v", cachedName, rawStats.Books)
+			}
+
+			recStats := httptest.NewRecorder()
+			app.handleReadingStats(recStats, httptest.NewRequest(http.MethodGet, "/api/reading-stats", nil))
+			if recStats.Code != http.StatusOK {
+				t.Fatalf("/api/reading-stats status=%d body=%s", recStats.Code, recStats.Body.String())
+			}
+			var statsResp ReadingStatsResponse
+			if err := json.Unmarshal(recStats.Body.Bytes(), &statsResp); err != nil {
+				t.Fatalf("decode /api/reading-stats: %v body=%s", err, recStats.Body.String())
+			}
+			for _, tcList := range []struct {
+				label string
+				list  []ReadingBookStat
+			}{
+				{"Books", statsResp.Books},
+				{"TopBooksTotal", statsResp.TopBooksTotal},
+				{"TopBooksRecent", statsResp.TopBooksRecent},
+			} {
+				if len(tcList.list) != 1 || !tcList.list[0].HasCover || tcList.list[0].CoverFile != wantName {
+					t.Fatalf("expected /api/reading-stats %s[0] cover %s, got %+v", tcList.label, wantName, tcList.list)
+				}
+			}
+
 			// Custom cover <id>.img takes priority over epub-<hash>.jpg.
 			customDir := customCoverDir(root)
 			if err := os.MkdirAll(customDir, 0o755); err != nil {
@@ -272,6 +311,27 @@ func TestEpubGrayscaleCoverReturnsOriginalColorCover(t *testing.T) {
 			customBooks, _ := shelfForDisplay(root)
 			if customBooks[0].CoverFile != id+".img" {
 				t.Fatalf("expected custom cover priority %s.img, got %s", id, customBooks[0].CoverFile)
+			}
+			recCustomStats := httptest.NewRecorder()
+			app.handleReadingStats(recCustomStats, httptest.NewRequest(http.MethodGet, "/api/reading-stats", nil))
+			if recCustomStats.Code != http.StatusOK {
+				t.Fatalf("/api/reading-stats (custom) status=%d body=%s", recCustomStats.Code, recCustomStats.Body.String())
+			}
+			var customStatsResp ReadingStatsResponse
+			if err := json.Unmarshal(recCustomStats.Body.Bytes(), &customStatsResp); err != nil {
+				t.Fatalf("decode /api/reading-stats (custom): %v", err)
+			}
+			for _, tcList := range []struct {
+				label string
+				list  []ReadingBookStat
+			}{
+				{"Books", customStatsResp.Books},
+				{"TopBooksTotal", customStatsResp.TopBooksTotal},
+				{"TopBooksRecent", customStatsResp.TopBooksRecent},
+			} {
+				if len(tcList.list) != 1 || !tcList.list[0].HasCover || tcList.list[0].CoverFile != id+".img" {
+					t.Fatalf("expected /api/reading-stats (custom) %s[0] cover %s.img, got %+v", tcList.label, id, tcList.list)
+				}
 			}
 		})
 	}

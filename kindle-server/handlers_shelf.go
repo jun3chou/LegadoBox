@@ -879,6 +879,11 @@ func (a *App) handleShelfFinished(w http.ResponseWriter, r *http.Request) {
 	a.notifyReceiptWatch()
 
 	items, groups := ReadLegadoShelfLive(r.Context(), a.root)
+	if req.Finished {
+		a.stubMu.Lock()
+		_ = recordFinishedBookStubs(a.root, cleanIDs, items)
+		a.stubMu.Unlock()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":       true,
 		"updated":  updated,

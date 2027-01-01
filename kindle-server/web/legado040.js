@@ -446,8 +446,10 @@ async function postShelfFinished(ids, finished) {
 async function toggleBookFinished(bookId, finished) {
   if (!bookId || isLegadoLocked()) return;
   try {
-    await postShelfFinished([bookId], !!finished);
-    toast(finished ? '已标记为已读完' : '已取消已读完标记', 'ok');
+    const d = await postShelfFinished([bookId], !!finished);
+    if (!d) return;
+    if (finished && typeof openStubMintModal === 'function') openStubMintModal(bookId);
+    else toast(finished ? '已标记为已读完' : '已取消已读完标记', 'ok');
   } catch (e) {
     toast(e.message || '更新已读完状态失败', 'err');
   }
